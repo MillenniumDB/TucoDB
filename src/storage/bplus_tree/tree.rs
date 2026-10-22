@@ -1,0 +1,125 @@
+use std::sync::Arc;
+
+use crate::error::{DatabaseError, Result};
+use crate::storage::bplus_tree::dir::BPlusTreeDir;
+use crate::storage::bplus_tree::iter::BptIter;
+use crate::storage::bplus_tree::record::Record;
+use crate::storage::buffer_manager::BufferManager;
+use crate::storage::page::{PAGE_SIZE, PageId};
+
+/// A high-performance B+Tree implementation with byte-level prefix compression.
+/// Parameterized by record byte size `N`.
+pub struct BPlusTree<const N: usize> {
+    buffer_manager: Arc<BufferManager>,
+    pub root_page_id: PageId,
+}
+
+impl<const N: usize> BPlusTree<N> {
+    pub const LEAF_MAX_RECORDS: usize = (PAGE_SIZE - 8) / N;
+    pub const DIR_MAX_RECORDS: usize = BPlusTreeDir::<N>::MAX_RECORDS;
+
+    /// Initializes a new B+Tree on the given graph file, creating an initial root directory
+    /// page and an initial leaf page.
+    pub fn create(buffer_manager: Arc<BufferManager>, graph_id: u32) -> Result<Self> {
+        let root_page = buffer_manager.append_page(graph_id)?;
+        let root_page_id = root_page.page_id();
+
+        let leaf_page = buffer_manager.append_page(graph_id)?;
+        let leaf_page_num = leaf_page.page_number();
+
+        // Initialize root directory: key_count = 0, child[0] = leaf_page_num
+        {
+            let mut data = root_page.write();
+            BPlusTreeDir::<N>::set_node_key_count(&mut *data, 0);
+            BPlusTreeDir::<N>::set_node_child(&mut *data, 0, leaf_page_num as i32);
+        }
+
+        // Initialize empty leaf: value_count = 0, next_leaf = 0
+        {
+            let mut data = leaf_page.write();
+            data[0..4].copy_from_slice(&0u32.to_le_bytes());
+            data[4..8].copy_from_slice(&0u32.to_le_bytes());
+        }
+
+        Ok(Self {
+            buffer_manager,
+            root_page_id,
+        })
+    }
+
+    /// Opens an existing B+Tree given its root PageId.
+    pub fn open(buffer_manager: Arc<BufferManager>, root_page_id: PageId) -> Self {
+        Self {
+            buffer_manager,
+            root_page_id,
+        }
+    }
+
+    /// Inserts a record into the B+Tree.
+    /// Returns `Ok(true)` if inserted, or `Ok(false)` if the record already exists.
+    pub fn insert(&self, record: &Record<N>) -> Result<bool> {
+        let root_page = self.buffer_manager.get_page(self.root_page_id)?;
+        let mut root_dir = BPlusTreeDir::<N>::new(root_page);
+
+        match root_dir.insert(&self.buffer_manager, self.root_page_id, record) {
+            Ok(_) => Ok(true),
+            Err(DatabaseError::DuplicateRecord) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Deletes a record from the B+Tree.
+    /// Returns `Ok(true)` if deleted, `Ok(false)` if the record was not present.
+    pub fn delete(&self, record: &Record<N>) -> Result<bool> {
+        let root_page = self.buffer_manager.get_page(self.root_page_id)?;
+        let mut root_dir = BPlusTreeDir::<N>::new(root_page);
+        root_dir.delete_record(&self.buffer_manager, record)
+    }
+
+    /// Returns an iterator over records in the range `[min, max]` inclusive.
+    pub fn get_range(&self, min: &Record<N>, max: &Record<N>) -> Result<BptIter<N>> {
+        let root_page = self.buffer_manager.get_page(self.root_page_id)?;
+        let root_dir = BPlusTreeDir::<N>::new(root_page);
+        let search_res = root_dir.search_leaf(&self.buffer_manager, min)?;
+        Ok(BptIter::new(self.buffer_manager.clone(), search_res, *max))
+    }
+
+    /// Validates the structural integrity of the entire B+Tree.
+    pub fn check(&self) -> Result<()> {
+        let root_page = self.buffer_manager.get_page(self.root_page_id)?;
+        let root_dir = BPlusTreeDir::<N>::new(root_page);
+        root_dir.check(&self.buffer_manager)
+    }
+
+    /// Estimates the number of records between `min` and `max`.
+    pub fn estimate_records(&self, min: &Record<N>, max: &Record<N>) -> Result<f64> {
+        let root_page = self.buffer_manager.get_page(self.root_page_id)?;
+        let root_dir = BPlusTreeDir::<N>::new(root_page);
+
+        let mut min_idxs = Vec::new();
+        let mut max_idxs = Vec::new();
+
+        root_dir.get_branch_indexes(&self.buffer_manager, min, &mut min_idxs)?;
+        root_dir.get_branch_indexes(&self.buffer_manager, max, &mut max_idxs)?;
+
+        assert_eq!(min_idxs.len(), max_idxs.len());
+        if min_idxs.is_empty() {
+            return Ok(0.0);
+        }
+
+        let mut estimated_min = 0.0;
+        let mut estimated_max = 0.0;
+        let mut current_exponent = (max_idxs.len() - 1) as i32;
+
+        let base = (Self::DIR_MAX_RECORDS + 1) as f64;
+
+        for i in 0..min_idxs.len() {
+            let factor = base.powi(current_exponent);
+            estimated_min += min_idxs[i] as f64 * factor;
+            estimated_max += max_idxs[i] as f64 * factor;
+            current_exponent -= 1;
+        }
+
+        Ok(1.0 + (estimated_max - estimated_min) * (Self::LEAF_MAX_RECORDS as f64))
+    }
+}

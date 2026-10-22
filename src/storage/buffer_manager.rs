@@ -1,0 +1,301 @@
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use crate::error::{DatabaseError, Result};
+use crate::storage::file::PositionedIo;
+use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
+
+pub const DEFAULT_PAGE_POOL_SIZE_BYTES: usize = 1024 * 1024 * 1024; // 1 GB
+pub const SCRAP_BUFFER_SIZE: usize = 1024 * 1024; // 1 MB
+
+pub(crate) struct Frame {
+    pub(crate) data: RwLock<[u8; PAGE_SIZE]>,
+    pub(crate) pins: AtomicU32,
+    pub(crate) second_chance: AtomicBool,
+    pub(crate) dirty: AtomicBool,
+    pub(crate) page_id: RwLock<PageId>,
+}
+
+impl Frame {
+    fn new() -> Self {
+        Self {
+            data: RwLock::new([0u8; PAGE_SIZE]),
+            pins: AtomicU32::new(0),
+            second_chance: AtomicBool::new(false),
+            dirty: AtomicBool::new(false),
+            page_id: RwLock::new(PageId::unassigned()),
+        }
+    }
+}
+
+struct BufferManagerState {
+    clock: usize,
+    page_map: HashMap<PageId, usize>,
+    db_page_counts: Vec<u32>,
+}
+
+struct FileEntry {
+    file: File,
+    #[allow(dead_code)]
+    path: PathBuf,
+}
+
+pub struct BufferManager {
+    page_pool_size: usize,
+    frames: Box<[Frame]>,
+    state: Mutex<BufferManagerState>,
+    files: RwLock<Vec<FileEntry>>,
+}
+
+impl BufferManager {
+    /// Creates a new BufferManager with the specified buffer pool size in bytes.
+    pub fn new(pool_size_bytes: usize) -> Result<Arc<Self>> {
+        let num_pages = pool_size_bytes / PAGE_SIZE;
+        Self::with_page_count(num_pages.max(1))
+    }
+
+    /// Creates a new BufferManager with a specific number of page frames.
+    pub fn with_page_count(num_pages: usize) -> Result<Arc<Self>> {
+        let mut frames = Vec::with_capacity(num_pages);
+        for _ in 0..num_pages {
+            frames.push(Frame::new());
+        }
+
+        Ok(Arc::new(Self {
+            page_pool_size: num_pages,
+            frames: frames.into_boxed_slice(),
+            state: Mutex::new(BufferManagerState {
+                clock: 0,
+                page_map: HashMap::with_capacity(num_pages),
+                db_page_counts: Vec::new(),
+            }),
+            files: RwLock::new(Vec::new()),
+        }))
+    }
+
+    /// Returns the number of frames in the pool.
+    pub fn page_pool_size(&self) -> usize {
+        self.page_pool_size
+    }
+
+    /// Registers a database/graph file with the buffer manager, opening or creating it.
+    /// Returns the `graph_id` allocated for this file.
+    pub fn register_graph<P: AsRef<Path>>(&self, path: P) -> Result<u32> {
+        let path_buf = path.as_ref().to_path_buf();
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path_buf)?;
+
+        let file_size = file.metadata()?.len();
+        if file_size % (PAGE_SIZE as u64) != 0 {
+            return Err(DatabaseError::CorruptedDatabase(
+                path_buf,
+                format!(
+                    "File size ({} bytes) is not a multiple of page size ({})",
+                    file_size, PAGE_SIZE
+                ),
+            ));
+        }
+
+        let page_count = (file_size / (PAGE_SIZE as u64)) as u32;
+
+        let mut files = self.files.write().unwrap();
+        let mut state = self.state.lock().unwrap();
+
+        let graph_id = files.len() as u32;
+        files.push(FileEntry {
+            file,
+            path: path_buf,
+        });
+        state.db_page_counts.push(page_count);
+
+        Ok(graph_id)
+    }
+
+    /// Returns the total number of pages in the registered graph file.
+    pub fn page_count(&self, graph_id: u32) -> Result<u32> {
+        let state = self.state.lock().unwrap();
+        state
+            .db_page_counts
+            .get(graph_id as usize)
+            .copied()
+            .ok_or(DatabaseError::InvalidGraphId(graph_id))
+    }
+
+    /// Retrieves an existing page from the buffer manager, reading it from disk if not cached.
+    /// The returned `PageGuard` pins the frame until dropped.
+    pub fn get_page(self: &Arc<Self>, page_id: PageId) -> Result<PageGuard> {
+        let mut state = self.state.lock().unwrap();
+
+        let max_pages = state
+            .db_page_counts
+            .get(page_id.graph_id as usize)
+            .copied()
+            .ok_or(DatabaseError::InvalidGraphId(page_id.graph_id))?;
+
+        if page_id.page_number >= max_pages {
+            return Err(DatabaseError::PageOutOfBounds(page_id, max_pages));
+        }
+
+        if let Some(&frame_idx) = state.page_map.get(&page_id) {
+            let frame = &self.frames[frame_idx];
+            frame.pins.fetch_add(1, Ordering::SeqCst);
+            frame.second_chance.store(true, Ordering::SeqCst);
+            return Ok(PageGuard::new(self.clone(), frame_idx, page_id));
+        }
+
+        // Frame not in cache, find victim frame
+        let victim_idx = self.find_available_frame_locked(&mut state)?;
+        let frame = &self.frames[victim_idx];
+
+        // Read page data from disk
+        let files = self.files.read().unwrap();
+        let file_entry = &files[page_id.graph_id as usize];
+        let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
+
+        {
+            let mut data_guard = frame.data.write().unwrap();
+            file_entry.file.read_exact_at(&mut *data_guard, offset)?;
+        }
+
+        *frame.page_id.write().unwrap() = page_id;
+        state.page_map.insert(page_id, victim_idx);
+        frame.pins.store(1, Ordering::SeqCst);
+        frame.second_chance.store(true, Ordering::SeqCst);
+        frame.dirty.store(false, Ordering::SeqCst);
+
+        Ok(PageGuard::new(self.clone(), victim_idx, page_id))
+    }
+
+    /// Appends a new, zeroed, dirty page at the end of the specified graph file.
+    /// The returned `PageGuard` pins the frame until dropped.
+    pub fn append_page(self: &Arc<Self>, graph_id: u32) -> Result<PageGuard> {
+        let mut state = self.state.lock().unwrap();
+
+        let page_number = *state
+            .db_page_counts
+            .get(graph_id as usize)
+            .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+
+        let page_id = PageId::new(graph_id, page_number);
+        state.db_page_counts[graph_id as usize] += 1;
+
+        let victim_idx = self.find_available_frame_locked(&mut state)?;
+        let frame = &self.frames[victim_idx];
+
+        {
+            let mut data_guard = frame.data.write().unwrap();
+            data_guard.fill(0);
+        }
+
+        *frame.page_id.write().unwrap() = page_id;
+        state.page_map.insert(page_id, victim_idx);
+        frame.pins.store(1, Ordering::SeqCst);
+        frame.second_chance.store(true, Ordering::SeqCst);
+        frame.dirty.store(true, Ordering::SeqCst);
+
+        Ok(PageGuard::new(self.clone(), victim_idx, page_id))
+    }
+
+    /// Unpins a page frame. Called automatically by `PageGuard::drop`.
+    pub(crate) fn unpin(&self, frame_idx: usize) {
+        let frame = &self.frames[frame_idx];
+        let old_pins = frame.pins.fetch_sub(1, Ordering::SeqCst);
+        debug_assert!(old_pins > 0, "Attempted to unpin page with 0 pins");
+    }
+
+    pub(crate) fn mark_dirty(&self, frame_idx: usize) {
+        self.frames[frame_idx].dirty.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn get_frame_read(&self, frame_idx: usize) -> RwLockReadGuard<'_, [u8; PAGE_SIZE]> {
+        self.frames[frame_idx].data.read().unwrap()
+    }
+
+    pub(crate) fn get_frame_write(
+        &self,
+        frame_idx: usize,
+    ) -> RwLockWriteGuard<'_, [u8; PAGE_SIZE]> {
+        self.frames[frame_idx].data.write().unwrap()
+    }
+
+    /// Clock eviction algorithm. Finds an unpinned frame, flushing it if dirty.
+    fn find_available_frame_locked(&self, state: &mut BufferManagerState) -> Result<usize> {
+        let mut iterations = 0;
+        let max_iterations = self.page_pool_size * 2 + 1;
+
+        while iterations < max_iterations {
+            let candidate_idx = state.clock;
+            state.clock = (state.clock + 1) % self.page_pool_size;
+            iterations += 1;
+
+            let frame = &self.frames[candidate_idx];
+
+            if frame.pins.load(Ordering::SeqCst) != 0 {
+                continue;
+            }
+
+            if frame.second_chance.swap(false, Ordering::SeqCst) {
+                continue;
+            }
+
+            // Candidate found! If dirty, flush to disk.
+            let old_page_id = *frame.page_id.read().unwrap();
+            if frame.dirty.load(Ordering::SeqCst) && !old_page_id.is_unassigned() {
+                self.flush_frame_data(candidate_idx, old_page_id)?;
+                frame.dirty.store(false, Ordering::SeqCst);
+            }
+
+            if !old_page_id.is_unassigned() {
+                state.page_map.remove(&old_page_id);
+            }
+
+            return Ok(candidate_idx);
+        }
+
+        Err(DatabaseError::BufferPoolFull)
+    }
+
+    fn flush_frame_data(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
+        let files = self.files.read().unwrap();
+        if let Some(entry) = files.get(page_id.graph_id as usize) {
+            let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
+            let data_guard = self.frames[frame_idx].data.read().unwrap();
+            entry.file.write_all_at(&*data_guard, offset)?;
+        }
+        Ok(())
+    }
+
+    /// Flushes all dirty pages currently in the buffer pool to disk and syncs files.
+    pub fn flush_all(&self) -> Result<()> {
+        let _state = self.state.lock().unwrap();
+        for (i, frame) in self.frames.iter().enumerate() {
+            if frame.dirty.load(Ordering::SeqCst) {
+                let page_id = *frame.page_id.read().unwrap();
+                if !page_id.is_unassigned() {
+                    self.flush_frame_data(i, page_id)?;
+                    frame.dirty.store(false, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let files = self.files.read().unwrap();
+        for entry in files.iter() {
+            entry.file.sync_all()?;
+        }
+
+        Ok(())
+    }
+}
+
+impl Drop for BufferManager {
+    fn drop(&mut self) {
+        let _ = self.flush_all();
+    }
+}
