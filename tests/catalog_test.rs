@@ -1,0 +1,311 @@
+use tempfile::NamedTempFile;
+
+use rust_db::catalog::{Catalog, DateTime, Decimal, EdgeId, GraphCatalog, NodeId, Value};
+use rust_db::storage::bplus_tree::Record;
+use rust_db::storage::buffer_manager::BufferManager;
+
+#[test]
+fn test_create_and_reopen_graph_catalog() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let path = temp_file.path().to_path_buf();
+
+    let buffer_manager = BufferManager::with_page_count(100).unwrap();
+
+    let node_alice = NodeId::new(1, 0);
+    let node_bob = NodeId::new(2, 0);
+    let edge_1 = EdgeId::new(100, 0);
+
+    let person_label;
+    let knows_label;
+    let age_key;
+    let city_key;
+
+    // 1. Create a brand new graph catalog and insert data
+    {
+        let graph_id = buffer_manager.register_graph(&path).unwrap();
+        assert_eq!(graph_id, 0);
+
+        let catalog = GraphCatalog::create(buffer_manager.clone(), graph_id).unwrap();
+
+        person_label = catalog.get_or_create_label_id("Person").unwrap();
+        knows_label = catalog.get_or_create_label_id("KNOWS").unwrap();
+        age_key = catalog.get_or_create_key_id("age").unwrap();
+        city_key = catalog.get_or_create_key_id("city").unwrap();
+
+        assert_eq!(person_label.id, 0);
+        assert_eq!(knows_label.id, 1);
+        assert_eq!(age_key.id, 0);
+        assert_eq!(city_key.id, 1);
+
+        // Insert node names (one inline <= 8B, one external > 8B)
+        catalog
+            .insert_node_name(node_alice, &Value::from("Alice"))
+            .unwrap();
+        catalog
+            .insert_node_name(node_bob, &Value::from("Bob_The_Builder_Extraordinaire"))
+            .unwrap();
+
+        // Insert node labels
+        catalog.insert_node_label(node_alice, person_label).unwrap();
+        catalog.insert_node_label(node_bob, person_label).unwrap();
+
+        // Insert properties
+        catalog
+            .insert_node_property(node_alice, age_key, &Value::from(30i64))
+            .unwrap();
+        catalog
+            .insert_node_property(
+                node_alice,
+                city_key,
+                &Value::from("San Francisco, California"),
+            )
+            .unwrap();
+
+        // Insert edge
+        catalog
+            .insert_edge(edge_1, node_alice, node_bob, knows_label)
+            .unwrap();
+
+        // Flush all pages to disk
+        buffer_manager.flush_all().unwrap();
+    }
+
+    // 2. Open existing graph catalog in a new BufferManager and verify data
+    {
+        let buffer_manager2 = BufferManager::with_page_count(100).unwrap();
+        let graph_id2 = buffer_manager2.register_graph(&path).unwrap();
+        assert_eq!(graph_id2, 0);
+
+        let catalog2 = GraphCatalog::open(buffer_manager2.clone(), graph_id2).unwrap();
+
+        // Verify label and key lookups
+        let l_person = catalog2.get_label_id("Person");
+        let l_knows = catalog2.get_label_id("KNOWS");
+        let k_age = catalog2.get_key_id("age");
+        let k_city = catalog2.get_key_id("city");
+
+        assert_eq!(l_person.id, person_label.id);
+        assert_eq!(l_knows.id, knows_label.id);
+        assert_eq!(k_age.id, age_key.id);
+        assert_eq!(k_city.id, city_key.id);
+
+        // Verify node lookups by name
+        let found_alice = catalog2.get_node("Alice").unwrap();
+        assert_eq!(found_alice, Some(node_alice));
+
+        let found_bob = catalog2.get_node("Bob_The_Builder_Extraordinaire").unwrap();
+        assert_eq!(found_bob, Some(node_bob));
+
+        // Verify node name retrieval by NodeId
+        let name_alice = catalog2.get_node_name(node_alice).unwrap();
+        assert_eq!(name_alice, Some(Value::from("Alice")));
+
+        let name_bob = catalog2.get_node_name(node_bob).unwrap();
+        assert_eq!(
+            name_bob,
+            Some(Value::from("Bob_The_Builder_Extraordinaire"))
+        );
+
+        // Verify edge lookup in from_to_label_edge
+        let from_bytes = node_alice.to_6_bytes();
+        let to_bytes = node_bob.to_6_bytes();
+        let label_bytes = knows_label.to_4_bytes();
+
+        let mut min_ftle = [0u8; 22];
+        min_ftle[0..6].copy_from_slice(&from_bytes);
+        min_ftle[6..12].copy_from_slice(&to_bytes);
+        min_ftle[12..16].copy_from_slice(&label_bytes);
+        // last 6 bytes are edge_id range
+
+        let mut max_ftle = [0u8; 22];
+        max_ftle[0..6].copy_from_slice(&from_bytes);
+        max_ftle[6..12].copy_from_slice(&to_bytes);
+        max_ftle[12..16].copy_from_slice(&label_bytes);
+        max_ftle[16..22].fill(0xFF);
+
+        let mut iter = catalog2
+            .from_to_label_edge
+            .get_range(&Record::new(min_ftle), &Record::new(max_ftle))
+            .unwrap();
+
+        let rec = iter.next().expect("Edge must be found").unwrap();
+        let mut edge_bytes = [0u8; 6];
+        edge_bytes.copy_from_slice(&rec[16..22]);
+        let found_edge = EdgeId::from_6_bytes(&edge_bytes, graph_id2);
+        assert_eq!(found_edge, edge_1);
+    }
+}
+
+#[test]
+fn test_string_deduplication_and_large_multipage_string() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let path = temp_file.path().to_path_buf();
+    let buffer_manager = BufferManager::with_page_count(50).unwrap();
+
+    let graph_id = buffer_manager.register_graph(&path).unwrap();
+    let catalog = GraphCatalog::create(buffer_manager.clone(), graph_id).unwrap();
+
+    // 1. Test external string deduplication
+    let sample = "This is a string longer than 8 bytes for testing deduplication.";
+    let off1 = catalog.put_ext_str(sample).unwrap();
+    let off2 = catalog.put_ext_str(sample).unwrap();
+    assert_eq!(off1, off2, "Identical strings must return the same offset");
+
+    let read_back = catalog.get_ext_str(off1).unwrap();
+    assert_eq!(read_back, sample);
+
+    // 2. Test large multi-page spanning string (> 10,000 bytes)
+    let large_string = "A".repeat(12_345);
+    let large_off = catalog.put_ext_str(&large_string).unwrap();
+    let large_read = catalog.get_ext_str(large_off).unwrap();
+    assert_eq!(large_read.len(), 12_345);
+    assert_eq!(large_read, large_string);
+}
+
+#[test]
+fn test_free_page_gc_recycling() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let path = temp_file.path().to_path_buf();
+    let buffer_manager = BufferManager::with_page_count(50).unwrap();
+
+    let graph_id = buffer_manager.register_graph(&path).unwrap();
+    let catalog = GraphCatalog::create(buffer_manager.clone(), graph_id).unwrap();
+
+    let page_count_before = buffer_manager.page_count(graph_id).unwrap();
+
+    // Allocate a page
+    let page1 = catalog
+        .strings
+        .allocate_page(&catalog.catalog_root)
+        .unwrap();
+    let p1_num = page1.page_number();
+    drop(page1);
+
+    assert_eq!(
+        buffer_manager.page_count(graph_id).unwrap(),
+        page_count_before + 1
+    );
+
+    // Free the page
+    catalog
+        .strings
+        .free_page(p1_num, &catalog.catalog_root)
+        .unwrap();
+
+    // Allocate again: should recycle p1_num without increasing page_count
+    let page2 = catalog
+        .strings
+        .allocate_page(&catalog.catalog_root)
+        .unwrap();
+    let p2_num = page2.page_number();
+    drop(page2);
+
+    assert_eq!(p2_num, p1_num, "Should have recycled the freed page");
+    assert_eq!(
+        buffer_manager.page_count(graph_id).unwrap(),
+        page_count_before + 1,
+        "Page count should not have increased"
+    );
+}
+
+#[test]
+fn test_dictionary_continuation_pages() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let path = temp_file.path().to_path_buf();
+    let buffer_manager = BufferManager::with_page_count(100).unwrap();
+
+    let graph_id = buffer_manager.register_graph(&path).unwrap();
+    let catalog = GraphCatalog::create(buffer_manager.clone(), graph_id).unwrap();
+
+    // Register 200 keys with long names to exceed Page 0's 4096-byte limit and force continuation pages
+    for i in 0..200 {
+        let key_name = format!("long_property_key_name_with_lots_of_characters_{:04}", i);
+        let key_id = catalog.get_or_create_key_id(&key_name).unwrap();
+        assert_eq!(key_id.id, i as u32);
+    }
+
+    buffer_manager.flush_all().unwrap();
+
+    // Re-open and verify all 200 keys were read across continuation pages
+    let buffer_manager2 = BufferManager::with_page_count(100).unwrap();
+    let graph_id2 = buffer_manager2.register_graph(&path).unwrap();
+    let catalog2 = GraphCatalog::open(buffer_manager2.clone(), graph_id2).unwrap();
+
+    for i in 0..200 {
+        let key_name = format!("long_property_key_name_with_lots_of_characters_{:04}", i);
+        let key_id = catalog2.get_key_id(&key_name);
+        assert!(key_id.is_valid(), "Key {} must be found", key_name);
+        assert_eq!(key_id.id, i as u32);
+    }
+}
+
+#[test]
+fn test_global_catalog_registry() {
+    let temp_file1 = NamedTempFile::new().unwrap();
+    let temp_file2 = NamedTempFile::new().unwrap();
+
+    let buffer_manager = BufferManager::with_page_count(100).unwrap();
+    let mut catalog = Catalog::new();
+
+    let (g1, cat1) = catalog
+        .get_or_open_graph(buffer_manager.clone(), temp_file1.path())
+        .unwrap();
+    let (g2, cat2) = catalog
+        .get_or_open_graph(buffer_manager.clone(), temp_file2.path())
+        .unwrap();
+
+    assert_eq!(g1, 0);
+    assert_eq!(g2, 1);
+    assert_eq!(catalog.num_graphs(), 2);
+
+    cat1.get_or_create_label_id("LabelInGraph1").unwrap();
+    cat2.get_or_create_label_id("LabelInGraph2").unwrap();
+
+    assert!(cat1.get_label_id("LabelInGraph1").is_valid());
+    assert!(!cat1.get_label_id("LabelInGraph2").is_valid());
+
+    assert!(!cat2.get_label_id("LabelInGraph1").is_valid());
+    assert!(cat2.get_label_id("LabelInGraph2").is_valid());
+}
+
+#[test]
+fn test_value_encoding_and_ordering() {
+    // Test basic values
+    let v_null = Value::Null;
+    let v_int = Value::from(42i64);
+    let v_double = Value::from(std::f64::consts::PI);
+    let v_bool = Value::from(true);
+    let v_dec = Value::from(Decimal(12345));
+    let v_dt = Value::from(DateTime(1600000000));
+    let v_str_inl = Value::from("short");
+
+    assert!(v_null.is_null());
+    assert!(v_int.is_int());
+    assert_eq!(v_int.get_int(), Some(42));
+    assert!(v_double.is_double());
+    assert_eq!(v_double.get_double(), Some(std::f64::consts::PI));
+    assert!(v_bool.is_bool());
+    assert_eq!(v_bool.get_bool(), Some(true));
+    assert!(v_dec.is_decimal());
+    assert_eq!(v_dec.get_decimal(), Some(Decimal(12345)));
+    assert!(v_dt.is_datetime());
+    assert_eq!(v_dt.get_datetime(), Some(DateTime(1600000000)));
+
+    // Test ordering
+    assert!(v_null < v_int);
+    assert!(v_int > v_null);
+    assert!(v_int < Value::from(100i64));
+    assert!(Value::from(10i64) < Value::from(20.0f64));
+
+    // Test inline string roundtrip
+    let rec = v_str_inl
+        .to_record(|_| panic!("Should not be called for inline"))
+        .unwrap();
+    let decoded = Value::from_record(&rec, |_| panic!("Should not be called for inline")).unwrap();
+    assert_eq!(decoded, v_str_inl);
+
+    // Test int roundtrip
+    let rec_int = v_int.to_record(|_| panic!()).unwrap();
+    let decoded_int = Value::from_record(&rec_int, |_| panic!()).unwrap();
+    assert_eq!(decoded_int, v_int);
+}
