@@ -1,0 +1,209 @@
+use std::env;
+use std::path::Path;
+use std::process;
+
+use rust_db::catalog::ids::{EdgeId, NodeId};
+use rust_db::catalog::{GraphCatalog, Value};
+use rust_db::storage::bplus_tree::Record;
+use rust_db::storage::buffer_manager::BufferManager;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 2 {
+        eprintln!("Usage: {} <db_file>", args[0]);
+        eprintln!("Example: {} my_graph.db", args[0]);
+        process::exit(1);
+    }
+
+    let db_path = Path::new(&args[1]);
+    if !db_path.exists() {
+        eprintln!("Error: file '{}' does not exist.", db_path.display());
+        process::exit(1);
+    }
+
+    let file_metadata = std::fs::metadata(db_path)?;
+    let file_size = file_metadata.len();
+    let total_pages = file_size / 4096;
+
+    let buffer_manager = BufferManager::with_page_count(1024)?;
+    let graph_id = buffer_manager.register_graph(db_path)?;
+    let catalog = GraphCatalog::open(buffer_manager, graph_id)?;
+
+    println!("========================================================");
+    println!(" DATABASE FILE: {}", db_path.display());
+    println!(" File size: {} bytes ({} pages)", file_size, total_pages);
+    println!("========================================================");
+
+    // Global Statistics
+    let stats = catalog.stats.read().unwrap();
+    println!("\n--- CATALOG STATISTICS ---");
+    println!("  Total Nodes:           {}", stats.node_count);
+    println!("  Total Edges:           {}", stats.edge_count);
+    println!("  Node Label Tuples:     {}", stats.node_label_count);
+    println!("  Node Property Tuples:  {}", stats.node_key_count);
+    println!("  Edge Property Tuples:  {}", stats.edge_key_count);
+
+    // Dictionaries
+    println!("\n--- LABELS DICTIONARY ---");
+    if stats.labels.is_empty() {
+        println!("  (none)");
+    } else {
+        let mut labels: Vec<_> = stats.labels.iter().collect();
+        labels.sort_by_key(|(_, info)| info.id);
+        for (name, info) in labels {
+            println!(
+                "  [{}] \"{}\" -> nodes: {}, edges: {}",
+                info.id, name, info.node_count, info.edge_count
+            );
+        }
+    }
+
+    println!("\n--- PROPERTY KEYS DICTIONARY ---");
+    if stats.keys.is_empty() {
+        println!("  (none)");
+    } else {
+        let mut keys: Vec<_> = stats.keys.iter().collect();
+        keys.sort_by_key(|(_, info)| info.id);
+        for (name, info) in keys {
+            println!(
+                "  [{}] \"{}\" -> nodes: {}, edges: {}",
+                info.id, name, info.node_count, info.edge_count
+            );
+        }
+    }
+
+    // Helper closures to resolve names
+    let get_label_name = |lid: u32| -> String {
+        stats
+            .labels_vec
+            .get(lid as usize)
+            .cloned()
+            .unwrap_or_else(|| format!("<label:{}>", lid))
+    };
+    let get_key_name = |kid: u32| -> String {
+        stats
+            .keys_vec
+            .get(kid as usize)
+            .cloned()
+            .unwrap_or_else(|| format!("<key:{}>", kid))
+    };
+
+    // Helper to decode Node name
+    let resolve_node_name = |nid: NodeId| -> String {
+        if let Ok(Some(val)) = catalog.get_node_name(nid) {
+            val.to_string()
+        } else {
+            format!("<node:{}>", nid)
+        }
+    };
+
+    // Nodes
+    println!("\n--- NODES (scanned from node_name B+Tree) ---");
+    let node_iter = catalog
+        .node_name
+        .get_range(&Record::zero(), &Record::max_value())?;
+    let mut node_count = 0;
+    for rec_res in node_iter {
+        let rec = rec_res?;
+        let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
+        let val_rec = Record::<9>::from_slice(&rec[6..15]);
+        let val = Value::from_record(&val_rec, |off| catalog.get_ext_str(off))?;
+        println!("  Node #{}: name = {}", nid, val);
+        node_count += 1;
+    }
+    if node_count == 0 {
+        println!("  (none)");
+    }
+
+    // Node Labels
+    println!("\n--- NODE LABELS (scanned from node_label B+Tree) ---");
+    let nl_iter = catalog
+        .node_label
+        .get_range(&Record::zero(), &Record::max_value())?;
+    let mut nl_count = 0;
+    for rec_res in nl_iter {
+        let rec = rec_res?;
+        let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
+        let lid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
+        println!(
+            "  Node {} has label :{}",
+            resolve_node_name(nid),
+            get_label_name(lid)
+        );
+        nl_count += 1;
+    }
+    if nl_count == 0 {
+        println!("  (none)");
+    }
+
+    // Node Properties
+    println!("\n--- NODE PROPERTIES (scanned from node_key_value B+Tree) ---");
+    let nkv_iter = catalog
+        .node_key_value
+        .get_range(&Record::zero(), &Record::max_value())?;
+    let mut nkv_count = 0;
+    for rec_res in nkv_iter {
+        let rec = rec_res?;
+        let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
+        let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
+        let val_rec = Record::<9>::from_slice(&rec[10..19]);
+        let val = Value::from_record(&val_rec, |off| catalog.get_ext_str(off))?;
+        println!(
+            "  Node {} . {}: {}",
+            resolve_node_name(nid),
+            get_key_name(kid),
+            val
+        );
+        nkv_count += 1;
+    }
+    if nkv_count == 0 {
+        println!("  (none)");
+    }
+
+    // Edges
+    println!("\n--- EDGES (scanned from from_to_label_edge B+Tree) ---");
+    let ftle_iter = catalog
+        .from_to_label_edge
+        .get_range(&Record::zero(), &Record::max_value())?;
+    let mut edge_count = 0;
+    for rec_res in ftle_iter {
+        let rec = rec_res?;
+        let from_nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
+        let to_nid = NodeId::from_6_bytes(rec[6..12].try_into().unwrap(), graph_id);
+        let lid = u32::from_be_bytes(rec[12..16].try_into().unwrap());
+        let eid = EdgeId::from_6_bytes(rec[16..22].try_into().unwrap(), graph_id);
+        println!(
+            "  Edge #{} : {} -> {} :{}",
+            eid,
+            resolve_node_name(from_nid),
+            resolve_node_name(to_nid),
+            get_label_name(lid)
+        );
+        edge_count += 1;
+    }
+    if edge_count == 0 {
+        println!("  (none)");
+    }
+
+    // Edge Properties
+    println!("\n--- EDGE PROPERTIES (scanned from edge_key_value B+Tree) ---");
+    let ekv_iter = catalog
+        .edge_key_value
+        .get_range(&Record::zero(), &Record::max_value())?;
+    let mut ekv_count = 0;
+    for rec_res in ekv_iter {
+        let rec = rec_res?;
+        let eid = EdgeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
+        let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
+        let val_rec = Record::<9>::from_slice(&rec[10..19]);
+        let val = Value::from_record(&val_rec, |off| catalog.get_ext_str(off))?;
+        println!("  Edge #{} . {}: {}", eid, get_key_name(kid), val);
+        ekv_count += 1;
+    }
+    if ekv_count == 0 {
+        println!("  (none)");
+    }
+
+    println!("\n========================================================");
+    Ok(())
+}

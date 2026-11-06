@@ -3,8 +3,8 @@ pub mod error;
 pub mod storage;
 
 pub use catalog::{
-    Catalog, CatalogStats, DateTime, Decimal, EdgeId, GraphCatalog, KeyId, LabelId, NodeId,
-    StatInfo, StatType, StringManager, Value, ValueDiskType,
+    BulkImporter, Catalog, CatalogStats, DateTime, Decimal, EdgeId, GraphCatalog, ImportConfig,
+    ImportSummary, KeyId, LabelId, NodeId, StatInfo, StatType, StringManager, Value, ValueDiskType,
 };
 pub use error::{DatabaseError, Result};
 pub use storage::bplus_tree::{BPlusTree, BptIter, Record};

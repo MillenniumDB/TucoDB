@@ -1,4 +1,5 @@
 pub mod bitset;
+pub mod bulk_load;
 pub mod dir;
 pub mod iter;
 pub mod leaf;
@@ -7,6 +8,9 @@ pub mod split;
 pub mod tree;
 
 pub use bitset::BitSet;
+pub use bulk_load::{
+    BptDirWriter, BptLeafWriter, BulkLoadResult, DictCountStat, NoStat, StatsProcessor, bulk_load,
+};
 pub use dir::BPlusTreeDir;
 pub use iter::BptIter;
 pub use leaf::{BPlusTreeLeaf, SearchLeafResult};

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::error::{DatabaseError, Result};
+use crate::storage::bplus_tree::bulk_load::{self, BulkLoadResult, StatsProcessor};
 use crate::storage::bplus_tree::dir::BPlusTreeDir;
 use crate::storage::bplus_tree::iter::BptIter;
 use crate::storage::bplus_tree::record::Record;
@@ -17,6 +18,21 @@ pub struct BPlusTree<const N: usize> {
 impl<const N: usize> BPlusTree<N> {
     pub const LEAF_MAX_RECORDS: usize = (PAGE_SIZE - 8) / N;
     pub const DIR_MAX_RECORDS: usize = BPlusTreeDir::<N>::MAX_RECORDS;
+
+    /// Builds a dense B+Tree bottom-up from an iterator of pre-sorted records, writing pages to `writer`.
+    pub fn bulk_load<I, W, S>(
+        writer: &mut W,
+        records: I,
+        first_leaf_page: u32,
+        stat_processor: S,
+    ) -> Result<BulkLoadResult>
+    where
+        I: IntoIterator<Item = Record<N>>,
+        W: std::io::Write,
+        S: StatsProcessor<N>,
+    {
+        bulk_load::bulk_load(writer, records, first_leaf_page, stat_processor)
+    }
 
     /// Initializes a new B+Tree on the given graph file, creating an initial root directory
     /// page and an initial leaf page.

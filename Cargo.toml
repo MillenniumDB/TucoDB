@@ -5,7 +5,7 @@ edition = "2024"
 default-run = "rust_db"
 
 [dependencies]
+tempfile = "3.27.0"
 thiserror = "2.0.21"
 
 [dev-dependencies]
-tempfile = "3.27.0"

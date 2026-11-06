@@ -1,6 +1,7 @@
 pub mod graph_catalog;
 pub mod header;
 pub mod ids;
+pub mod import;
 pub mod stats;
 pub mod strings;
 pub mod value;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 pub use graph_catalog::GraphCatalog;
 pub use header::*;
 pub use ids::{EdgeId, KeyId, LabelId, NodeId};
+pub use import::{BulkImporter, ImportConfig, ImportSummary};
 pub use stats::{CatalogStats, StatInfo, StatType};
 pub use strings::StringManager;
 pub use value::{DateTime, Decimal, Value, ValueDiskType};
