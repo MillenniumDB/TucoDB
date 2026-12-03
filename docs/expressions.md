@@ -111,15 +111,19 @@ RETURN ?a, ?b, ?e
 
 - **Syntax:** `LABELS(<expr>)` (case-insensitive function name, single argument)
 - **Behavior:**
-  - When `<expr>` evaluates to a `Value::Node`, returns a `Value::List` of `Value::String` label names attached to that node, **always sorted in ascending lexicographical (UTF-8 byte) order** (or an empty list `[]` if the node has no labels).
-  - The canonical sorted order is independent of the order labels appear in the input graph or internal label ID assignment. As a result, `LABELS(?x) == LABELS(?y)` and `LABELS(?x) != LABELS(?y)` behave as order-independent label-set comparisons (e.g., a node declared `:City :Capital` returns `["Capital", "City"]`), and `ORDER BY LABELS(?x)` is deterministic.
-  - Returns `null` when `<expr>` evaluates to `null` or any non-node value (such as an edge, string, or number).
+  - When `<expr>` evaluates to a `Value::Node`, returns a `Value::List` of `Value::String` label names attached to that node (0 or more elements), **always sorted in ascending lexicographical (UTF-8 byte) order** (or an empty list `[]` if the node has no labels).
+  - When `<expr>` evaluates to a `Value::Edge`, returns a single-element `Value::List` containing the edge's label as a `Value::String` (e.g., `["Married"]`).
+  - The canonical sorted order for nodes is independent of the order labels appear in the input graph or internal label ID assignment. As a result, `LABELS(?x) == LABELS(?y)` and `LABELS(?x) != LABELS(?y)` behave as order-independent label-set comparisons (e.g., a node declared `:City :Capital` returns `["Capital", "City"]`), and `ORDER BY LABELS(?x)` is deterministic.
+  - Returns `null` when `<expr>` evaluates to `null` or any non-entity value (such as a string, number, or boolean).
   - When `LABELS(?var)` appears in `WHERE` or `ORDER BY`, `RETURN *` projects it automatically under the column name `?.LABELS(?var)`.
 
 **Examples:**
 ```mql
 MATCH (?x)
 RETURN LABELS(?x)
+
+MATCH (?x)-[?e]->(?y)
+RETURN LABELS(?e) AS ?l
 
 MATCH (?x)->(?y)
 WHERE LABELS(?x) != LABELS(?y)

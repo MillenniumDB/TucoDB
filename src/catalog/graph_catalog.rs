@@ -561,6 +561,31 @@ impl GraphCatalog {
         Ok(labels)
     }
 
+    /// Looks up the label name associated with an edge from the `edge_from_to_label` index.
+    pub fn get_edge_label(&self, edge_id: EdgeId) -> Result<Option<String>> {
+        let edge_bytes = edge_id.to_6_bytes();
+
+        // edge_from_to_label: Record<22> -> EdgeId (6B) + From (6B) + To (6B) + LabelId (4B)
+        let mut min_rec = [0u8; 22];
+        min_rec[0..6].copy_from_slice(&edge_bytes);
+        let mut max_rec = [0u8; 22];
+        max_rec[0..6].copy_from_slice(&edge_bytes);
+        max_rec[6..22].fill(0xFF);
+
+        let mut iter = self
+            .edge_from_to_label
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
+        if let Some(record_res) = iter.next() {
+            let record = record_res?;
+            let mut l_bytes = [0u8; 4];
+            l_bytes.copy_from_slice(&record[18..22]);
+            let label_id = LabelId::from_4_bytes(&l_bytes, self.graph_id);
+            return Ok(self.get_label_name(label_id));
+        }
+
+        Ok(None)
+    }
+
     // ==================== High-Level Graph Mutation Helpers ====================
 
     /// Associates a name/value with a node in `node_name` and `name_node`.

@@ -112,6 +112,10 @@ impl BindingExpr for LabelsExpr {
                 let list = labels.into_iter().map(Value::string).collect();
                 Ok(Cow::Owned(Value::List(list)))
             }
+            Value::Edge(eid) => match ctx.catalog.get_edge_label(*eid)? {
+                Some(label) => Ok(Cow::Owned(Value::List(vec![Value::string(label)]))),
+                None => Ok(Cow::Owned(Value::List(Vec::new()))),
+            },
             _ => Ok(Cow::Owned(Value::Null)),
         }
     }

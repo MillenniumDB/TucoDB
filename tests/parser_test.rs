@@ -821,3 +821,137 @@ fn test_return_star_includes_labels_and_deduplicates() {
         &["?x", "?.LABELS(?x)"],
     );
 }
+
+#[test]
+fn test_return_edge_labels() {
+    let graph = r#"
+N1 :Person name:"Alice"
+N2 :Person name:"Bob"
+C1 :City name:"Paris"
+N1->N2 :Knows
+N1->C1 :LivesIn
+"#;
+    let db_temp = NamedTempFile::new().unwrap();
+    let db_path = db_temp.path().to_path_buf();
+
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    importer.import_from_str(graph, &db_path).unwrap();
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
+    let catalog = Arc::new(GraphCatalog::open(bm, gid).unwrap());
+
+    // 1. MATCH (?x)-[?e]->(?y) RETURN LABELS(?e) AS ?l
+    let mut var_mgr = VarManager::new();
+    let op = parse_query_with_catalog(
+        "MATCH (?x)-[?e]->(?y) RETURN LABELS(?e) AS ?l",
+        &mut var_mgr,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let l_var = match &op {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            assert_eq!(projection.len(), 1);
+            assert_eq!(format!("{}", projection[0].1), "?l");
+            projection[0].1.clone()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
+    let mut plan = optimizer.optimize(&op).expect("optimizer failed");
+    let mut ctx = optimizer.create_context();
+    plan.begin(&mut ctx).unwrap();
+
+    let mut edge_labels = Vec::new();
+    while plan.next(&mut ctx).unwrap() {
+        edge_labels.push(ctx.binding.get(&l_var).clone());
+    }
+    edge_labels.sort_by(|a, b| a.partial_cmp(b).unwrap());
+
+    assert_eq!(
+        edge_labels,
+        vec![
+            Value::List(vec![Value::from("Knows")]),
+            Value::List(vec![Value::from("LivesIn")]),
+        ]
+    );
+
+    // 2. RETURN * with edge LABELS(?e) in WHERE
+    let mut var_mgr2 = VarManager::new();
+    let op2 = parse_query_with_catalog(
+        "MATCH (?x)-[?e]->(?y) WHERE LABELS(?e) != LABELS(?x) RETURN *",
+        &mut var_mgr2,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let proj_vars2 = match &op2 {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            let headers: Vec<String> = projection.iter().map(|(_, v)| format!("{}", v)).collect();
+            assert_eq!(
+                headers,
+                vec!["?x", "?e", "?y", "?.LABELS(?e)", "?.LABELS(?x)"]
+            );
+            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer2 = Optimizer::new(catalog.clone(), var_mgr2);
+    let mut plan2 = optimizer2.optimize(&op2).expect("optimizer failed");
+    let mut ctx2 = optimizer2.create_context();
+    plan2.begin(&mut ctx2).unwrap();
+
+    let mut rows2 = Vec::new();
+    while plan2.next(&mut ctx2).unwrap() {
+        rows2.push((
+            ctx2.binding.get(&proj_vars2[3]).clone(),
+            ctx2.binding.get(&proj_vars2[4]).clone(),
+        ));
+    }
+    rows2.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+
+    assert_eq!(
+        rows2,
+        vec![
+            (
+                Value::List(vec![Value::from("Knows")]),
+                Value::List(vec![Value::from("Person")]),
+            ),
+            (
+                Value::List(vec![Value::from("LivesIn")]),
+                Value::List(vec![Value::from("Person")]),
+            ),
+        ]
+    );
+
+    // 3. Fixed edge literal _e0 and non-entity (string) return list vs null
+    let mut var_mgr3 = VarManager::new();
+    let op3 = parse_query_with_catalog(
+        "RETURN LABELS(_e0) AS ?fixed_e, LABELS(\"hello\") AS ?non_entity",
+        &mut var_mgr3,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let proj_vars3 = match &op3 {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer3 = Optimizer::new(catalog.clone(), var_mgr3);
+    let mut plan3 = optimizer3.optimize(&op3).expect("optimizer failed");
+    let mut ctx3 = optimizer3.create_context();
+    plan3.begin(&mut ctx3).unwrap();
+    assert!(plan3.next(&mut ctx3).unwrap());
+    assert_eq!(
+        ctx3.binding.get(&proj_vars3[0]),
+        &Value::List(vec![Value::from("Knows")])
+    );
+    assert_eq!(ctx3.binding.get(&proj_vars3[1]), &Value::Null);
+    assert!(!plan3.next(&mut ctx3).unwrap());
+}
