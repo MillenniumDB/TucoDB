@@ -1,0 +1,11 @@
+{
+  "src-integration-tests": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File hooks\\stop-integration-tests.ps1",
+        "timeout": 180
+      }
+    ]
+  }
+}

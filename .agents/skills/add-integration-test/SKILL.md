@@ -1,0 +1,60 @@
+---
+name: add-integration-test
+description: >-
+  Use this skill when adding, updating, or debugging end-to-end MQL integration
+  tests under integration_tests/, or when creating new dataset fixtures,
+  expected CSV results, or negative error-case queries.
+---
+
+# Adding & Running Integration Tests
+
+Integration tests live under `integration_tests/` and are executed by
+`scripts/run-tests.cmd` (Windows) or `scripts/run-tests.sh` (Unix/Git Bash).
+
+## Directory Layout
+
+Each top-level folder under `integration_tests/` is a self-contained dataset:
+
+```text
+integration_tests/<dataset>/
+├── db.qm                           # Required: Quad Model graph input
+├── queries/                        # Positive MQL queries (subfolders allowed)
+│   ├── basic/all_persons.mql
+│   └── ordering/by_age.ordered.mql # *.ordered.<ext> enforces exact row order
+├── results/                        # Mirrors queries/ paths with .csv outputs
+│   ├── basic/all_persons.csv
+│   └── ordering/by_age.ordered.csv
+└── errors/                         # Optional: queries expected to fail cleanly
+    └── syntax_error.mql
+```
+
+## Fixture Conventions
+
+1. **Graph file (`db.qm`)**:
+   - Nodes: `N1 :Person age:10 name:"John Doe"`
+   - Edges: `N2->N3 :Married date:"2020-01-01" valid:true`
+   - Imported fresh via `bulk_import` before running the dataset's queries.
+2. **Positive queries (`queries/`)**:
+   - Recognized extensions: `.mql` (preferred), `.query`, `.rq`, `.sql`, `.txt`.
+   - Every query must have a matching result file at `results/<relative_stem>.csv`.
+   - **Ordering**: By default, CSV rows (excluding header) are sorted before comparison. Append `.ordered` before the extension (e.g., `top_users.ordered.mql` + `top_users.ordered.csv`) to assert exact row order (such as `ORDER BY` / `LIMIT`).
+   - **No orphans**: Every file in `results/` must match a query in `queries/`, or the suite fails with `[orphan]`.
+3. **Expected CSV (`results/`)**:
+   - Line 1 must match the exact CSV header emitted by `query --csv` (e.g., `?n,?age`).
+   - CRLF and trailing blank lines are normalized automatically.
+4. **Negative error tests (`errors/`)**:
+   - Must exit with a non-zero status code **without** panicking (exit code `101` or `"panicked at"` in stderr fails the test).
+   - No matching file in `results/` is needed.
+
+## Verification
+
+1. Run only the new/modified dataset or query first:
+   ```powershell
+   scripts\run-tests.cmd --no-color --failures-only <filter>
+   ```
+   Add `--no-build` if `src/` has not changed since the last build.
+2. If you want to inspect the imported `.db` file with `inspect_db` or `query`, pass `--keep-dbs` (writes to `target/integration_dbs/<dataset>.db`).
+3. Run the full suite before finishing to ensure no orphan results or regressions:
+   ```powershell
+   scripts\run-tests.cmd --no-color --failures-only
+   ```

@@ -1,0 +1,31 @@
+# rust-db Agent Guide
+
+Single-file property graph database engine in Rust (edition 2024) with MQL query execution.
+Binaries: `bulk_import`, `query`, `inspect_db`, `test_bpt`, `rust_db`.
+
+## Subsystem Map
+
+Read only the doc(s) and run only the test binary relevant to the subsystem you touch:
+
+| Subsystem | Source | Docs | Targeted Cargo Test |
+| :--- | :--- | :--- | :--- |
+| Storage & B+Tree | `src/storage/` | `docs/architecture.md`, `docs/storage.md` | `cargo test -q --test bplus_tree_test --test buffer_manager_test --test bulk_load_test` |
+| Catalog & Values | `src/catalog/` (excl. `import/`) | `docs/catalog_architecture.md` | `cargo test -q --test catalog_test` |
+| Bulk Import | `src/catalog/import/`, `src/bin/bulk_import.rs` | `docs/import_architecture.md` | `cargo test -q --test bulk_import_test` |
+| Query Parser & AST | `src/query/parser/`, `src/query/logical/` | `docs/query_execution.md` | `cargo test -q --test parser_test` |
+| Query Optimizer | `src/query/optimizer/` | `docs/query_execution.md` | `cargo test -q --test optimizer_test` |
+| Query Executor & CLI | `src/query/executor/`, `src/bin/query.rs` | `docs/query_execution.md` | `cargo test -q --test query_test` |
+| E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `scripts/run-tests.cmd --no-color --failures-only [FILTER]` |
+
+## Token-Efficient Build & Test Workflow
+
+- **Fast compile loop:** Use `cargo check --message-format=short` while iterating across files.
+- **Targeted tests first:** Run the specific `cargo test -q --test <suite>` for your subsystem before running the full `cargo test -q`.
+- **Integration tests:** Always pass `--no-color --failures-only` to `scripts/run-tests.cmd` (or `./scripts/run-tests.sh`). Pass a `FILTER` substring (dataset or query path) and `--no-build` when iterating on fixtures without Rust changes.
+- **Automatic `Stop` hook:** `.agents/hooks.json` automatically runs the integration tests when files under `src/` have uncommitted changes since the last green run.
+
+## Exploration & Hygiene
+
+- Never traverse `target/` or read `Cargo.lock`. Use `git ls-files` or `rg` for discovery.
+- Do not load all files in `docs/` up front; read only the subsystem doc listed above.
+- Never commit generated `*.db` files.

@@ -21,6 +21,7 @@ PROFILE="debug"
 DO_BUILD=1
 USE_COLOR=1
 KEEP_DBS=0
+FAILURES_ONLY=0
 FILTER=""
 
 if [[ -n "${NO_COLOR:-}" ]]; then
@@ -34,11 +35,12 @@ Usage: ./scripts/run-tests [OPTIONS] [FILTER]
 Run all integration tests under integration_tests/.
 
 Options:
-  --release     Build and run using release binaries
-  --no-build    Skip running 'cargo build' before tests
-  --keep-dbs    Keep imported .db files in target/integration_dbs/
-  --no-color    Disable colored terminal output
-  -h, --help    Show this help message
+  --release         Build and run using release binaries
+  --no-build        Skip running 'cargo build' before tests
+  --keep-dbs        Keep imported .db files in target/integration_dbs/
+  --no-color        Disable colored terminal output
+  --failures-only   Suppress PASS lines and build status; show only failures and summary
+  -h, --help        Show this help message
 
 Arguments:
   FILTER        Optional substring filter matching dataset name or test path
@@ -61,6 +63,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --no-color)
             USE_COLOR=0
+            shift
+            ;;
+        --failures-only|-q)
+            FAILURES_ONLY=1
             shift
             ;;
         -h|--help)
@@ -172,12 +178,16 @@ print_diff_snippet() {
 
 # Build binaries
 if [[ "$DO_BUILD" -eq 1 ]]; then
-    printf '%sBuilding binaries (%s)...%s\n' "$DIM" "$PROFILE" "$RESET"
+    build_args=(build --bin bulk_import --bin query)
     if [[ "$PROFILE" == "release" ]]; then
-        (cd "$ROOT_DIR" && cargo build --release --bin bulk_import --bin query) || exit 1
-    else
-        (cd "$ROOT_DIR" && cargo build --bin bulk_import --bin query) || exit 1
+        build_args+=(--release)
     fi
+    if [[ "$FAILURES_ONLY" -eq 1 ]]; then
+        build_args+=(--quiet)
+    else
+        printf '%sBuilding binaries (%s)...%s\n' "$DIM" "$PROFILE" "$RESET"
+    fi
+    (cd "$ROOT_DIR" && cargo "${build_args[@]}") || exit 1
 fi
 
 BIN_DIR="$ROOT_DIR/target/$PROFILE"
@@ -239,7 +249,9 @@ GRAND_TOTAL=0
 GRAND_PASSED=0
 GRAND_FAILED=0
 
-printf '\n%s=== rust-db Integration Test Suite ===%s\n' "$BOLD" "$RESET"
+if [[ "$FAILURES_ONLY" -eq 0 ]]; then
+    printf '\n%s=== rust-db Integration Test Suite ===%s\n' "$BOLD" "$RESET"
+fi
 
 for ds_dir in "${DATASETS[@]}"; do
     ds_name="$(basename "$ds_dir")"
@@ -283,13 +295,24 @@ for ds_dir in "${DATASETS[@]}"; do
         continue
     fi
 
-    printf '\n%s[%s]%s %s(%s/db.qm)%s\n' "$CYAN$BOLD" "$ds_name" "$RESET" "$DIM" "$ds_name" "$RESET"
+    ds_header_printed=0
+    ensure_ds_header() {
+        if [[ "$ds_header_printed" -eq 0 ]]; then
+            printf '\n%s[%s]%s %s(%s/db.qm)%s\n' "$CYAN$BOLD" "$ds_name" "$RESET" "$DIM" "$ds_name" "$RESET"
+            ds_header_printed=1
+        fi
+    }
+
+    if [[ "$FAILURES_ONLY" -eq 0 ]]; then
+        ensure_ds_header
+    fi
 
     ds_total=0
     ds_passed=0
     ds_failed=0
 
     if [[ ! -f "$db_qm" ]]; then
+        ensure_ds_header
         printf '  %sFAIL%s  Missing graph file: %s/db.qm\n' "$BOLD_RED" "$RESET" "$ds_name"
         ds_total=1
         ds_failed=1
@@ -307,6 +330,7 @@ for ds_dir in "${DATASETS[@]}"; do
     rm -f "$db_file"
     import_log="$TMP_DIR/${ds_name}.import.log"
     if ! "$BULK_IMPORT_BIN" "$(to_native_path "$db_qm")" "$(to_native_path "$db_file")" >"$import_log" 2>&1; then
+        ensure_ds_header
         printf '  %sFAIL%s  Bulk import failed for %s/db.qm\n' "$BOLD_RED" "$RESET" "$ds_name"
         while IFS= read -r line; do
             printf '        %s%s%s\n' "$RED" "$line" "$RESET"
@@ -355,6 +379,7 @@ for ds_dir in "${DATASETS[@]}"; do
 
         if [[ -z "$expected_path" ]]; then
             ds_failed=$((ds_failed + 1))
+            ensure_ds_header
             printf '  %sFAIL%s  %s%s\n' "$BOLD_RED" "$RESET" "$rel" "$tag"
             printf '        %sMissing expected result file (expected results/%s.csv)%s\n' "$RED" "$stem" "$RESET"
             continue
@@ -369,6 +394,7 @@ for ds_dir in "${DATASETS[@]}"; do
 
         if [[ "$rc" -ne 0 ]]; then
             ds_failed=$((ds_failed + 1))
+            ensure_ds_header
             printf '  %sFAIL%s  %s%s\n' "$BOLD_RED" "$RESET" "$rel" "$tag"
             printf '        %sQuery exited with code %d:%s\n' "$RED" "$rc" "$RESET"
             while IFS= read -r line; do
@@ -387,6 +413,7 @@ for ds_dir in "${DATASETS[@]}"; do
 
         if [[ "$exp_header" != "$act_header" ]]; then
             ds_failed=$((ds_failed + 1))
+            ensure_ds_header
             printf '  %sFAIL%s  %s%s\n' "$BOLD_RED" "$RESET" "$rel" "$tag"
             printf '        %sCSV header mismatch:%s\n' "$RED" "$RESET"
             printf '        %s- expected: %s%s\n' "$RED" "$exp_header" "$RESET"
@@ -406,9 +433,12 @@ for ds_dir in "${DATASETS[@]}"; do
 
         if cmp -s "$exp_body" "$act_body"; then
             ds_passed=$((ds_passed + 1))
-            printf '  %sPASS%s  %s%s\n' "$GREEN" "$RESET" "$rel" "$tag"
+            if [[ "$FAILURES_ONLY" -eq 0 ]]; then
+                printf '  %sPASS%s  %s%s\n' "$GREEN" "$RESET" "$rel" "$tag"
+            fi
         else
             ds_failed=$((ds_failed + 1))
+            ensure_ds_header
             printf '  %sFAIL%s  %s%s\n' "$BOLD_RED" "$RESET" "$rel" "$tag"
             if [[ "$is_ordered" -eq 1 ]]; then
                 print_diff_snippet "$exp_body" "$act_body" "expected (ordered)" "actual (ordered)"
@@ -426,6 +456,7 @@ for ds_dir in "${DATASETS[@]}"; do
             if ! grep -Fxq "$r_rel" "$matched_results_file"; then
                 ds_total=$((ds_total + 1))
                 ds_failed=$((ds_failed + 1))
+                ensure_ds_header
                 printf '  %sFAIL%s  results/%s %s[orphan]%s\n' "$BOLD_RED" "$RESET" "$r_rel" "$DIM" "$RESET"
                 printf '        %sResult file has no matching query in queries/%s\n' "$RED" "$RESET"
             fi
@@ -444,10 +475,12 @@ for ds_dir in "${DATASETS[@]}"; do
 
         if [[ "$rc" -eq 0 ]]; then
             ds_failed=$((ds_failed + 1))
+            ensure_ds_header
             printf '  %sFAIL%s  errors/%s %s[error]%s\n' "$BOLD_RED" "$RESET" "$rel" "$DIM" "$RESET"
             printf '        %sExpected query to fail, but it succeeded%s\n' "$RED" "$RESET"
         elif [[ "$rc" -eq 101 ]] || grep -q "panicked at" "$stderr_file"; then
             ds_failed=$((ds_failed + 1))
+            ensure_ds_header
             printf '  %sFAIL%s  errors/%s %s[error]%s\n' "$BOLD_RED" "$RESET" "$rel" "$DIM" "$RESET"
             printf '        %sQuery panicked (exit %d) instead of returning a clean error:%s\n' "$RED" "$rc" "$RESET"
             while IFS= read -r line; do
@@ -455,11 +488,14 @@ for ds_dir in "${DATASETS[@]}"; do
             done < "$stderr_file"
         else
             ds_passed=$((ds_passed + 1))
-            printf '  %sPASS%s  errors/%s %s[error]%s\n' "$GREEN" "$RESET" "$rel" "$DIM" "$RESET"
+            if [[ "$FAILURES_ONLY" -eq 0 ]]; then
+                printf '  %sPASS%s  errors/%s %s[error]%s\n' "$GREEN" "$RESET" "$rel" "$DIM" "$RESET"
+            fi
         fi
     done
 
     if [[ "$ds_total" -eq 0 ]]; then
+        ensure_ds_header
         printf '  %s(no tests found)%s\n' "$YELLOW" "$RESET"
     fi
 
