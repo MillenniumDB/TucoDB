@@ -10,6 +10,7 @@ pub mod tree;
 pub use bitset::BitSet;
 pub use bulk_load::{
     BptDirWriter, BptLeafWriter, BulkLoadResult, DictCountStat, NoStat, StatsProcessor, bulk_load,
+    bulk_load_fallible,
 };
 pub use dir::BPlusTreeDir;
 pub use iter::BptIter;

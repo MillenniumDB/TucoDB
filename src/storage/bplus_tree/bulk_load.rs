@@ -317,18 +317,44 @@ pub fn bulk_load<const N: usize, I, W, S>(
     writer: &mut W,
     records: I,
     first_leaf_page: u32,
-    mut stat_processor: S,
+    stat_processor: S,
 ) -> Result<BulkLoadResult>
 where
     I: IntoIterator<Item = Record<N>>,
     W: Write,
     S: StatsProcessor<N>,
 {
-    let mut iter = records.into_iter().peekable();
+    bulk_load_fallible(
+        writer,
+        records.into_iter().map(Ok),
+        first_leaf_page,
+        stat_processor,
+    )
+}
+
+/// Bottom-up B+Tree bulk loader accepting a fallible stream of pre-sorted records.
+/// Streams records one leaf page at a time so datasets larger than RAM can be bulk-loaded.
+pub fn bulk_load_fallible<const N: usize, I, W, S>(
+    writer: &mut W,
+    records: I,
+    first_leaf_page: u32,
+    mut stat_processor: S,
+) -> Result<BulkLoadResult>
+where
+    I: IntoIterator<Item = Result<Record<N>>>,
+    W: Write,
+    S: StatsProcessor<N>,
+{
+    let mut iter = records.into_iter();
+    let mut peeked: Option<Record<N>> = match iter.next() {
+        Some(res) => Some(res?),
+        None => None,
+    };
+
     let mut leaf_writer = BptLeafWriter::<N>::new();
     let mut dir_writer = BptDirWriter::<N>::new();
 
-    if iter.peek().is_none() {
+    if peeked.is_none() {
         // Empty tree
         leaf_writer.write_empty(writer)?;
         let (root_page_number, dir_pages_count) =
@@ -346,15 +372,19 @@ where
     let mut current_leaf_page = first_leaf_page;
     let mut leaf_pages_count = 0u32;
 
-    while iter.peek().is_some() {
+    while let Some(first) = peeked.take() {
+        peeked = match iter.next() {
+            Some(res) => Some(res?),
+            None => None,
+        };
+
         leaf_records.clear();
-        let first = iter.next().unwrap();
         stat_processor.process_tuple(&first);
         leaf_records.push(first);
         bitset = BitSet::<N>::all_set();
 
         // Greedily accumulate records that fit in this leaf page
-        while let Some(next_rec) = iter.peek() {
+        while let Some(next_rec) = peeked {
             let mut test_bitset = bitset;
             for i in 0..N {
                 if test_bitset.get(i) && next_rec[i] != first[i] {
@@ -366,12 +396,15 @@ where
                 break;
             }
             bitset = test_bitset;
-            let rec = iter.next().unwrap();
-            stat_processor.process_tuple(&rec);
-            leaf_records.push(rec);
+            stat_processor.process_tuple(&next_rec);
+            leaf_records.push(next_rec);
+            peeked = match iter.next() {
+                Some(res) => Some(res?),
+                None => None,
+            };
         }
 
-        let has_more = iter.peek().is_some();
+        let has_more = peeked.is_some();
         let next_leaf = if has_more { current_leaf_page + 1 } else { 0 };
 
         if leaf_pages_count > 0 {

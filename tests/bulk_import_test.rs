@@ -201,6 +201,54 @@ fn test_bulk_import_disk_spillover() {
 }
 
 #[test]
+fn test_bulk_import_multi_pass_external_sort_matches_in_memory() {
+    let mut input = String::new();
+    for i in (0..80).rev() {
+        input.push_str(&format!(
+            "node_{:03} :LabelA :LabelB prop:{} tag:\"external_string_value_{:03}\"\n",
+            i,
+            i % 15,
+            i % 20
+        ));
+    }
+    for i in (0..79).rev() {
+        input.push_str(&format!(
+            "node_{:03} -> node_{:03} :CONNECTS weight:{}\n",
+            i,
+            (i + 7) % 80,
+            i % 10
+        ));
+    }
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_disk = NamedTempFile::new().unwrap();
+    let db_mem = NamedTempFile::new().unwrap();
+
+    // Very small mem_limit_tuples (3) forces multi-pass external merge sort on all streams.
+    let mut disk_importer = BulkImporter::new(ImportConfig {
+        temp_dir: Some(temp_dir.path().to_path_buf()),
+        mem_limit_tuples: 3,
+    })
+    .unwrap();
+    let mut mem_importer = BulkImporter::new(ImportConfig::default()).unwrap();
+
+    let disk_summary = disk_importer.import_from_str(&input, db_disk.path()).unwrap();
+    let mem_summary = mem_importer.import_from_str(&input, db_mem.path()).unwrap();
+
+    assert_eq!(disk_summary.node_count, mem_summary.node_count);
+    assert_eq!(disk_summary.edge_count, mem_summary.edge_count);
+    assert_eq!(disk_summary.node_label_count, mem_summary.node_label_count);
+    assert_eq!(disk_summary.node_key_count, mem_summary.node_key_count);
+    assert_eq!(disk_summary.edge_key_count, mem_summary.edge_key_count);
+    assert_eq!(disk_summary.total_pages, mem_summary.total_pages);
+
+    // The entire produced .db files should be byte-for-byte identical.
+    let disk_bytes = std::fs::read(db_disk.path()).unwrap();
+    let mem_bytes = std::fs::read(db_mem.path()).unwrap();
+    assert_eq!(disk_bytes, mem_bytes);
+}
+
+#[test]
 fn test_import_db_graph_file() {
     let input = std::fs::read_to_string("db.graph").expect("db.graph must exist");
     let db_temp = NamedTempFile::new().unwrap();
