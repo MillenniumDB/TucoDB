@@ -21,12 +21,13 @@ pub use explain::{
     ExplainReport, OperatorKind, OperatorStats, PlanEstimate, PlanNode, explain_query, run_explain,
 };
 pub use expr::{
-    BindingExpr, LabelsExpr, and, eq, gt, gte, labels, lt, lte, neq, not, or, val, var as expr_var,
+    BindingExpr, LabelsExpr, PropertiesExpr, and, eq, gt, gte, labels, lt, lte, neq, not, or,
+    properties, val, var as expr_var,
 };
 pub use logical::{
     DerivedExpr, EdgePattern, EdgeProperty, LogicalExpr, NodeLabel, NodeProperty, Op,
     OpBasicGraphPattern, VarOr, log_add, log_and, log_eq, log_gt, log_gte, log_labels, log_lt,
-    log_lte, log_neq, log_not, log_or, log_prop, log_sub, log_val, log_var,
+    log_lte, log_neq, log_not, log_or, log_prop, log_properties, log_sub, log_val, log_var,
 };
 pub use optimizer::{GreedyOptimizer, Optimizer, Plan};
 pub use parser::{QueryParser, parse_query, parse_query_with_catalog};

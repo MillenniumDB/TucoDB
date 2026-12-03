@@ -1,0 +1,7 @@
+?x,?y,?.PROPERTIES(?x),?.PROPERTIES(?y)
+N10,N11,"{""age"": 48, ""name"": ""David Brown""}","{""age"": 45, ""name"": ""Sarah Brown""}"
+N12,N13,"{""age"": 32, ""name"": ""Daniel Doe""}","{""age"": 30, ""name"": ""Emily Doe""}"
+N2,N3,"{""age"": 60, ""name"": ""John Senior""}","{""age"": 50, ""name"": ""Jane Doe""}"
+N4,N5,"{""age"": 85, ""name"": ""Arthur Doe""}","{""age"": 82, ""name"": ""Eleanor Doe""}"
+N6,N7,"{""age"": 78, ""name"": ""Robert Smith""}","{""age"": 75, ""name"": ""Margaret Smith""}"
+N8,N9,"{""age"": 55, ""name"": ""Michael Doe""}","{""age"": 53, ""name"": ""Laura Doe""}"

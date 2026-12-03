@@ -9,6 +9,7 @@ use crate::query::var::Var;
 pub enum DerivedExpr {
     Property { var: Var, key: String },
     Labels(Var),
+    Properties(Var),
 }
 
 /// Logical query expression before optimization and physical lowering.
@@ -17,6 +18,7 @@ pub enum LogicalExpr {
     Var(Var),
     Property { var: Var, key: String },
     Labels(Box<LogicalExpr>),
+    Properties(Box<LogicalExpr>),
     Literal(Value),
     // Arithmetic
     Add(Box<LogicalExpr>, Box<LogicalExpr>),
@@ -52,7 +54,7 @@ impl LogicalExpr {
                 }
             }
             Self::Var(_) | Self::Literal(_) => {}
-            Self::Labels(e) | Self::Not(e) => e.collect_properties(out),
+            Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.collect_properties(out),
             Self::Add(l, r)
             | Self::Sub(l, r)
             | Self::Eq(l, r)
@@ -69,7 +71,7 @@ impl LogicalExpr {
         }
     }
 
-    /// Appends all unique derived expressions (property accesses and `LABELS(?var)` calls)
+    /// Appends all unique derived expressions (property accesses, `LABELS(?var)`, and `PROPERTIES(?var)`)
     /// in left-to-right traversal order.
     pub fn collect_derived_exprs(&self, out: &mut Vec<DerivedExpr>) {
         match self {
@@ -85,6 +87,16 @@ impl LogicalExpr {
             Self::Labels(inner) => {
                 if let Self::Var(var) = inner.as_ref() {
                     let item = DerivedExpr::Labels(var.clone());
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                } else {
+                    inner.collect_derived_exprs(out);
+                }
+            }
+            Self::Properties(inner) => {
+                if let Self::Var(var) = inner.as_ref() {
+                    let item = DerivedExpr::Properties(var.clone());
                     if !out.contains(&item) {
                         out.push(item);
                     }
@@ -117,6 +129,7 @@ impl fmt::Display for LogicalExpr {
             Self::Var(v) => write!(f, "{}", v),
             Self::Property { var, key } => write!(f, "{}.{}", var, key),
             Self::Labels(e) => write!(f, "LABELS({})", e),
+            Self::Properties(e) => write!(f, "PROPERTIES({})", e),
             Self::Literal(val) => write!(f, "{:?}", val),
             Self::Add(l, r) => write!(f, "({} + {})", l, r),
             Self::Sub(l, r) => write!(f, "({} - {})", l, r),
@@ -147,6 +160,10 @@ pub fn log_prop(var: Var, key: impl Into<String>) -> LogicalExpr {
 
 pub fn log_labels(expr: LogicalExpr) -> LogicalExpr {
     LogicalExpr::Labels(Box::new(expr))
+}
+
+pub fn log_properties(expr: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Properties(Box::new(expr))
 }
 
 pub fn log_val(val: impl Into<Value>) -> LogicalExpr {

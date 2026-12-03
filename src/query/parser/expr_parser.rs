@@ -207,27 +207,36 @@ impl<'a, 'b> ExprParser<'a, 'b> {
 
         match name.to_uppercase().as_str() {
             "LABELS" => {
-                if self.peek().kind == TokenKind::RPar {
-                    return Err(format!(
-                        "LABELS() requires 1 argument at line {}, col {}",
-                        span.line, span.col
-                    ));
-                }
-                let arg = self.parse(0)?;
-                if self.peek().kind == TokenKind::Comma {
-                    return Err(format!(
-                        "LABELS() accepts exactly 1 argument at line {}, col {}",
-                        span.line, span.col
-                    ));
-                }
-                self.expect(&TokenKind::RPar)?;
+                let arg = self.parse_single_fn_arg("LABELS", span)?;
                 Ok(LogicalExpr::Labels(Box::new(arg)))
+            }
+            "PROPERTIES" => {
+                let arg = self.parse_single_fn_arg("PROPERTIES", span)?;
+                Ok(LogicalExpr::Properties(Box::new(arg)))
             }
             _ => Err(format!(
                 "Unknown function '{}' at line {}, col {}",
                 name, span.line, span.col
             )),
         }
+    }
+
+    fn parse_single_fn_arg(&mut self, fn_name: &str, span: Span) -> Result<LogicalExpr, String> {
+        if self.peek().kind == TokenKind::RPar {
+            return Err(format!(
+                "{}() requires 1 argument at line {}, col {}",
+                fn_name, span.line, span.col
+            ));
+        }
+        let arg = self.parse(0)?;
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "{}() accepts exactly 1 argument at line {}, col {}",
+                fn_name, span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+        Ok(arg)
     }
 
     fn apply_postfix(&mut self, lhs: LogicalExpr, op_token: Token) -> Result<LogicalExpr, String> {
@@ -509,6 +518,8 @@ mod tests {
         for (input, expected_err) in [
             ("LABELS()", "requires 1 argument"),
             ("LABELS(?x, ?y)", "accepts exactly 1 argument"),
+            ("PROPERTIES()", "requires 1 argument"),
+            ("PROPERTIES(?x, ?y)", "accepts exactly 1 argument"),
             ("UNKNOWN_FN(?x)", "Unknown function"),
         ] {
             let mut lexer = Lexer::new(input);
@@ -523,5 +534,24 @@ mod tests {
                 input
             );
         }
+    }
+
+    #[test]
+    fn test_parse_properties_function() {
+        let (expr, var_mgr) = parse_test_expr("PROPERTIES(?x)");
+        let x = var_mgr.vars()[0].clone();
+        assert_eq!(expr, LogicalExpr::Properties(Box::new(LogicalExpr::Var(x))));
+
+        // Case-insensitive
+        let (expr_lower, var_mgr2) = parse_test_expr("properties(?x) != Properties(?y)");
+        let x2 = var_mgr2.vars()[0].clone();
+        let y2 = var_mgr2.vars()[1].clone();
+        assert_eq!(
+            expr_lower,
+            LogicalExpr::Neq(
+                Box::new(LogicalExpr::Properties(Box::new(LogicalExpr::Var(x2)))),
+                Box::new(LogicalExpr::Properties(Box::new(LogicalExpr::Var(y2)))),
+            )
+        );
     }
 }

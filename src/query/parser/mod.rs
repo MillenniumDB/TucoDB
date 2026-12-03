@@ -745,6 +745,21 @@ impl<'a> QueryParser<'a> {
                         ));
                     }
                 }
+                DerivedExpr::Properties(var) => {
+                    if var.is_anonymous() {
+                        continue;
+                    }
+                    let props_name = format!(".PROPERTIES({})", var);
+                    let out_var = self
+                        .var_mgr
+                        .get_or_create_var(&props_name, VarType::Variant);
+                    if !projection.iter().any(|(_, v)| v == &out_var) {
+                        projection.push((
+                            LogicalExpr::Properties(Box::new(LogicalExpr::Var(var))),
+                            out_var,
+                        ));
+                    }
+                }
             }
         }
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use crate::catalog::header::*;
@@ -584,6 +585,64 @@ impl GraphCatalog {
         }
 
         Ok(None)
+    }
+
+    /// Looks up all properties associated with a node from the `node_key_value` index.
+    pub fn get_node_properties(&self, node_id: NodeId) -> Result<BTreeMap<String, Value>> {
+        let node_bytes = node_id.to_6_bytes();
+
+        // node_key_value: Record<19> -> NodeId (6B) + KeyId (4B) + Value (9B)
+        let mut min_rec = [0u8; 19];
+        min_rec[0..6].copy_from_slice(&node_bytes);
+        let mut max_rec = [0u8; 19];
+        max_rec[0..6].copy_from_slice(&node_bytes);
+        max_rec[6..19].fill(0xFF);
+
+        let mut props = BTreeMap::new();
+        let mut iter = self
+            .node_key_value
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
+        for record_res in &mut iter {
+            let record = record_res?;
+            let mut k_bytes = [0u8; 4];
+            k_bytes.copy_from_slice(&record[6..10]);
+            let key_id = KeyId::from_4_bytes(&k_bytes, self.graph_id);
+            if let Some(key_name) = self.get_key_name(key_id) {
+                let val_rec = Record::<9>::from_slice(&record[10..19]);
+                let val = Value::from_record(&val_rec, |off| self.get_ext_str(off))?;
+                props.insert(key_name, val);
+            }
+        }
+        Ok(props)
+    }
+
+    /// Looks up all properties associated with an edge from the `edge_key_value` index.
+    pub fn get_edge_properties(&self, edge_id: EdgeId) -> Result<BTreeMap<String, Value>> {
+        let edge_bytes = edge_id.to_6_bytes();
+
+        // edge_key_value: Record<19> -> EdgeId (6B) + KeyId (4B) + Value (9B)
+        let mut min_rec = [0u8; 19];
+        min_rec[0..6].copy_from_slice(&edge_bytes);
+        let mut max_rec = [0u8; 19];
+        max_rec[0..6].copy_from_slice(&edge_bytes);
+        max_rec[6..19].fill(0xFF);
+
+        let mut props = BTreeMap::new();
+        let mut iter = self
+            .edge_key_value
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
+        for record_res in &mut iter {
+            let record = record_res?;
+            let mut k_bytes = [0u8; 4];
+            k_bytes.copy_from_slice(&record[6..10]);
+            let key_id = KeyId::from_4_bytes(&k_bytes, self.graph_id);
+            if let Some(key_name) = self.get_key_name(key_id) {
+                let val_rec = Record::<9>::from_slice(&record[10..19]);
+                let val = Value::from_record(&val_rec, |off| self.get_ext_str(off))?;
+                props.insert(key_name, val);
+            }
+        }
+        Ok(props)
     }
 
     // ==================== High-Level Graph Mutation Helpers ====================

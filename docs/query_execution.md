@@ -265,7 +265,7 @@ Goodbye!
 | **Order By** | `ORDER BY ?p.age DESC, ?p.name ASC` | Placed before `RETURN` |
 | **Pagination** | `LIMIT 10 OFFSET 5` | Slicing without full materialization |
 | **Return Aliasing**| `RETURN ?p.age AS ?age, ?p.name AS ?name` | Column renaming with `?` alias |
-| **Wildcard Return**| `RETURN *` | Projects all named query variables, referenced properties (`?var.key`), and `LABELS(?var)` calls (`?.LABELS(?var)`), excluding anonymous variables |
+| **Wildcard Return**| `RETURN *` | Projects all named query variables, referenced properties (`?var.key`), `LABELS(?var)` (`?.LABELS(?var)`), and `PROPERTIES(?var)` (`?.PROPERTIES(?var)`), excluding anonymous variables |
 | **Explain Plan** | `EXPLAIN MATCH ...` | Prints logical & physical plans with optimizer estimates without executing the query |
 | **Explain Analyze** | `EXPLAIN ANALYZE MATCH ...` | Executes the query and prints logical & physical plans with phase timings, per-operator stats, and buffer pool I/O |
 

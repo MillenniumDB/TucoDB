@@ -24,7 +24,7 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 
 | Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
 | :---: | :--- | :--- | :--- |
-| Primary | Literals, `?var`, `NodeName`, `_a<id>`, `_e<id>`, `LABELS(<expr>)`, `(expr)` | Atomic / Call / Grouping | Primary |
+| Primary | Literals, `?var`, `NodeName`, `_a<id>`, `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
 | 50 | `+`, `-` | Infix, left-associative | Arithmetic |
@@ -57,6 +57,7 @@ Keyword operators (`AND`, `OR`, `NOT`, `IS`, `NULL`, `true`, `false`) are **case
 | `String` | Non-empty (`len > 0`) | Empty string (`""`) |
 | `Node`, `Edge`, `Label`, `Key`, `DateTime` | Always | Never |
 | `List` | Non-empty | Empty list (`[]`) |
+| `Dict` | Non-empty | Empty dictionary (`{}`) |
 
 Because `null` is falsy, `NOT null` evaluates to `true`.
 
@@ -127,6 +128,28 @@ RETURN LABELS(?e) AS ?l
 
 MATCH (?x)->(?y)
 WHERE LABELS(?x) != LABELS(?y)
+RETURN *
+```
+
+#### `PROPERTIES(<expr>)`
+
+- **Syntax:** `PROPERTIES(<expr>)` (case-insensitive function name, single argument)
+- **Behavior:**
+  - When `<expr>` evaluates to a `Value::Node` or `Value::Edge`, returns a `Value::Dict` mapping each property key (`String`) to its `Value` (e.g., `{"age": 10, "name": "John Doe"}`), or an empty dictionary `{}` if the entity has no properties.
+  - Keys in the returned dictionary are **always sorted in ascending lexicographical (UTF-8 byte) order** (backed by `BTreeMap`), independent of the order properties appear in the input graph or internal key ID assignment. As a result, `PROPERTIES(?x) == PROPERTIES(?y)` and `PROPERTIES(?x) != PROPERTIES(?y)` behave as order-independent map comparisons, and `ORDER BY PROPERTIES(?x)` is deterministic.
+  - Returns `null` when `<expr>` evaluates to `null` or any non-entity value (such as a string, number, or boolean).
+  - When `PROPERTIES(?var)` appears in `WHERE` or `ORDER BY`, `RETURN *` projects it automatically under the column name `?.PROPERTIES(?var)`.
+
+**Examples:**
+```mql
+MATCH (?x)
+RETURN ?x, PROPERTIES(?x)
+
+MATCH (?x)-[?e]->(?y)
+RETURN PROPERTIES(?e) AS ?props
+
+MATCH (?x)->(?y)
+WHERE PROPERTIES(?x) != PROPERTIES(?y)
 RETURN *
 ```
 
@@ -277,11 +300,11 @@ RETURN ?i, ?i.note == null AS ?no_note
     - `Int`, `Double`, `Decimal`, `DateTime`: numeric / chronological order.
     - `Bool`: `false < true`.
     - `String`: lexicographical UTF-8 byte order (e.g. `"Alpha" < "Delta"`).
-    - `Node`, `Edge`, `Label`, `Key`, `List`: ordered by internal ID / element-wise order.
+    - `Node`, `Edge`, `Label`, `Key`, `List`, `Dict`: ordered by internal ID / element-wise / sorted key-value order.
   - **Mixed numeric (`Int` vs `Double`):** Compares numerically by converting `Int` to `f64` (so `10 <= 10.0` and `10 >= 10.0` are both `true`, and `-5 < -1.5` is `true`).
   - **`Null` ordering:** `Null` is strictly smaller than every non-`Null` value (`null < -100`, `null < false`, and `null <= ""` are all `true`).
   - **Other cross-type comparisons:** Ordered by variant type rank:
-    `Null (0) < Int (1) < Double (2) < Decimal (3) < Bool (4) < DateTime (5) < String (6) < Node (7) < Edge (8) < Label (9) < Key (10) < List (11)`.
+    `Null (0) < Int (1) < Double (2) < Decimal (3) < Bool (4) < DateTime (5) < String (6) < Node (7) < Edge (8) < Label (9) < Key (10) < List (11) < Dict (12)`.
 
 **Example:**
 ```mql

@@ -1,0 +1,3 @@
+MATCH (?x :Person)-[:Married]->(?y :Person)
+WHERE PROPERTIES(?x) != PROPERTIES(?y)
+RETURN *

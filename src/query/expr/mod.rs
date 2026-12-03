@@ -26,6 +26,7 @@ pub fn is_truthy(val: &Value) -> bool {
         Value::Node(_) | Value::Edge(_) | Value::Label(_) | Value::Key(_) => true,
         Value::DateTime(_) => true,
         Value::List(l) => !l.is_empty(),
+        Value::Dict(d) => !d.is_empty(),
     }
 }
 
@@ -116,6 +117,40 @@ impl BindingExpr for LabelsExpr {
                 Some(label) => Ok(Cow::Owned(Value::List(vec![Value::string(label)]))),
                 None => Ok(Cow::Owned(Value::List(Vec::new()))),
             },
+            _ => Ok(Cow::Owned(Value::Null)),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct PropertiesExpr {
+    pub inner: Box<dyn BindingExpr>,
+}
+
+impl PropertiesExpr {
+    pub fn new(inner: Box<dyn BindingExpr>) -> Self {
+        Self { inner }
+    }
+}
+
+impl fmt::Display for PropertiesExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PROPERTIES({})", self.inner)
+    }
+}
+
+impl BindingExpr for PropertiesExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let val = self.inner.eval(ctx)?;
+        match &*val {
+            Value::Node(nid) => {
+                let props = ctx.catalog.get_node_properties(*nid)?;
+                Ok(Cow::Owned(Value::Dict(props)))
+            }
+            Value::Edge(eid) => {
+                let props = ctx.catalog.get_edge_properties(*eid)?;
+                Ok(Cow::Owned(Value::Dict(props)))
+            }
             _ => Ok(Cow::Owned(Value::Null)),
         }
     }
@@ -446,4 +481,8 @@ pub fn not(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
 
 pub fn labels(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
     Box::new(LabelsExpr::new(inner))
+}
+
+pub fn properties(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(PropertiesExpr::new(inner))
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -85,6 +86,7 @@ pub enum Value {
     Label(LabelId),
     Key(KeyId),
     List(Vec<Value>),
+    Dict(BTreeMap<String, Value>),
 }
 
 impl Value {
@@ -106,6 +108,7 @@ impl Value {
             Self::Label(_) => 9,
             Self::Key(_) => 10,
             Self::List(_) => 11,
+            Self::Dict(_) => 12,
         }
     }
 
@@ -155,6 +158,10 @@ impl Value {
 
     pub fn is_list(&self) -> bool {
         matches!(self, Self::List(_))
+    }
+
+    pub fn is_dict(&self) -> bool {
+        matches!(self, Self::Dict(_))
     }
 
     pub fn get_int(&self) -> Option<i64> {
@@ -232,6 +239,22 @@ impl Value {
     pub fn get_key(&self) -> Option<KeyId> {
         if let Self::Key(v) = self {
             Some(*v)
+        } else {
+            None
+        }
+    }
+
+    pub fn get_list(&self) -> Option<&[Value]> {
+        if let Self::List(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+
+    pub fn get_dict(&self) -> Option<&BTreeMap<String, Value>> {
+        if let Self::Dict(v) = self {
+            Some(v)
         } else {
             None
         }
@@ -331,6 +354,10 @@ impl Value {
                 // Lists are external structures stored via list encoder
                 bytes[0] = ValueDiskType::List as u8;
             }
+            Self::Dict(_) => {
+                // Dictionaries are external structures stored via dict encoder
+                bytes[0] = ValueDiskType::Dict as u8;
+            }
         }
         Ok(Record::new(bytes))
     }
@@ -416,6 +443,16 @@ impl fmt::Display for Value {
                 }
                 write!(f, "]")
             }
+            Self::Dict(d) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in d.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "\"{}\": {}", k, v)?;
+                }
+                write!(f, "}}")
+            }
         }
     }
 }
@@ -438,6 +475,7 @@ impl std::hash::Hash for Value {
             Self::Label(l) => l.hash(state),
             Self::Key(k) => k.hash(state),
             Self::List(l) => l.hash(state),
+            Self::Dict(d) => d.hash(state),
         }
     }
 }
@@ -464,6 +502,7 @@ impl PartialOrd for Value {
             (Self::Label(a), Self::Label(b)) => a.partial_cmp(b),
             (Self::Key(a), Self::Key(b)) => a.partial_cmp(b),
             (Self::List(a), Self::List(b)) => a.partial_cmp(b),
+            (Self::Dict(a), Self::Dict(b)) => a.partial_cmp(b),
 
             (a, b) => a.type_order().partial_cmp(&b.type_order()),
         }
@@ -539,5 +578,11 @@ impl From<KeyId> for Value {
 impl From<Vec<Value>> for Value {
     fn from(v: Vec<Value>) -> Self {
         Self::List(v)
+    }
+}
+
+impl From<BTreeMap<String, Value>> for Value {
+    fn from(v: BTreeMap<String, Value>) -> Self {
+        Self::Dict(v)
     }
 }

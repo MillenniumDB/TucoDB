@@ -955,3 +955,158 @@ N1->C1 :LivesIn
     assert_eq!(ctx3.binding.get(&proj_vars3[1]), &Value::Null);
     assert!(!plan3.next(&mut ctx3).unwrap());
 }
+
+#[test]
+fn test_return_properties_nodes_edges_and_star() {
+    use std::collections::BTreeMap;
+
+    let graph = r#"
+N1 :Person name:"Alice" age:30
+N2 :Person name:"Bob" age:25
+N3 :Thing
+N1->N2 :Knows since:2020 active:true
+N1->N3 :Owns
+"#;
+    let db_temp = NamedTempFile::new().unwrap();
+    let db_path = db_temp.path().to_path_buf();
+
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    importer.import_from_str(graph, &db_path).unwrap();
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
+    let catalog = Arc::new(GraphCatalog::open(bm, gid).unwrap());
+
+    // 1. Node properties (multiple and empty)
+    let mut var_mgr = VarManager::new();
+    let op = parse_query_with_catalog(
+        "MATCH (?x) RETURN ?x, PROPERTIES(?x)",
+        &mut var_mgr,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let proj_vars = match &op {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
+    let mut plan = optimizer.optimize(&op).expect("optimizer failed");
+    let mut ctx = optimizer.create_context();
+    plan.begin(&mut ctx).unwrap();
+
+    let mut rows = Vec::new();
+    while plan.next(&mut ctx).unwrap() {
+        let name = match ctx.binding.get(&proj_vars[0]) {
+            Value::Node(nid) => catalog.get_node_name(*nid).unwrap().unwrap(),
+            other => panic!("Expected Node, got {:?}", other),
+        };
+        rows.push((name, ctx.binding.get(&proj_vars[1]).clone()));
+    }
+    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+
+    let n1_dict = BTreeMap::from([
+        ("age".to_string(), Value::Int(30)),
+        ("name".to_string(), Value::from("Alice")),
+    ]);
+    let n2_dict = BTreeMap::from([
+        ("age".to_string(), Value::Int(25)),
+        ("name".to_string(), Value::from("Bob")),
+    ]);
+    assert_eq!(
+        rows,
+        vec![
+            (Value::from("N1"), Value::Dict(n1_dict.clone())),
+            (Value::from("N2"), Value::Dict(n2_dict.clone())),
+            (Value::from("N3"), Value::Dict(BTreeMap::new())),
+        ]
+    );
+    assert_eq!(
+        format!("{}", rows[0].1),
+        "{\"age\": 30, \"name\": \"Alice\"}"
+    );
+    assert_eq!(format!("{}", rows[2].1), "{}");
+
+    // 2. Edge properties + truthiness filter + RETURN *
+    let mut var_mgr2 = VarManager::new();
+    let op2 = parse_query_with_catalog(
+        "MATCH (?x)-[?e]->(?y) WHERE PROPERTIES(?x) != PROPERTIES(?y) AND PROPERTIES(?e) RETURN *",
+        &mut var_mgr2,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let proj_vars2 = match &op2 {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            let headers: Vec<String> = projection.iter().map(|(_, v)| format!("{}", v)).collect();
+            assert_eq!(
+                headers,
+                vec![
+                    "?x",
+                    "?e",
+                    "?y",
+                    "?.PROPERTIES(?x)",
+                    "?.PROPERTIES(?y)",
+                    "?.PROPERTIES(?e)",
+                ]
+            );
+            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer2 = Optimizer::new(catalog.clone(), var_mgr2);
+    let mut plan2 = optimizer2.optimize(&op2).expect("optimizer failed");
+    let mut ctx2 = optimizer2.create_context();
+    plan2.begin(&mut ctx2).unwrap();
+
+    let mut matched = Vec::new();
+    while plan2.next(&mut ctx2).unwrap() {
+        matched.push((
+            ctx2.binding.get(&proj_vars2[3]).clone(),
+            ctx2.binding.get(&proj_vars2[4]).clone(),
+            ctx2.binding.get(&proj_vars2[5]).clone(),
+        ));
+    }
+
+    let e0_dict = BTreeMap::from([
+        ("active".to_string(), Value::Bool(true)),
+        ("since".to_string(), Value::Int(2020)),
+    ]);
+    assert_eq!(
+        matched,
+        vec![(
+            Value::Dict(n1_dict),
+            Value::Dict(n2_dict),
+            Value::Dict(e0_dict.clone()),
+        )]
+    );
+
+    // 3. Fixed node/edge literals and non-entity returning null
+    let mut var_mgr3 = VarManager::new();
+    let op3 = parse_query_with_catalog(
+        "RETURN PROPERTIES(_e0) AS ?ep, PROPERTIES(42) AS ?num_p",
+        &mut var_mgr3,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let proj_vars3 = match &op3 {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer3 = Optimizer::new(catalog.clone(), var_mgr3);
+    let mut plan3 = optimizer3.optimize(&op3).expect("optimizer failed");
+    let mut ctx3 = optimizer3.create_context();
+    plan3.begin(&mut ctx3).unwrap();
+    assert!(plan3.next(&mut ctx3).unwrap());
+    assert_eq!(ctx3.binding.get(&proj_vars3[0]), &Value::Dict(e0_dict));
+    assert_eq!(ctx3.binding.get(&proj_vars3[1]), &Value::Null);
+    assert!(!plan3.next(&mut ctx3).unwrap());
+}

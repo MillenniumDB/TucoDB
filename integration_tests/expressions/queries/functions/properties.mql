@@ -1,0 +1,3 @@
+MATCH (?a)-[?e :Links]->(?b)
+WHERE ?a == I1 OR ?a == I3
+RETURN ?a, ?b, PROPERTIES(?a) AS ?a_props, PROPERTIES(?e) AS ?e_props, PROPERTIES(?a.name) AS ?str_props

@@ -1,0 +1,3 @@
+?a,?b,?a_props,?e_props,?str_props
+I1,I2,"{""active"": true, ""count"": 10, ""name"": ""Alpha"", ""note"": ""long external string"", ""score"": 2.5, ""tag"": ""short""}","{""label_text"": ""first"", ""ratio"": 1.5, ""verified"": true, ""weight"": 3}",null
+I3,I4,"{""active"": true, ""count"": -5, ""name"": ""Gamma"", ""note"": ""other"", ""score"": -1.5, ""tag"": ""mid""}",{},null

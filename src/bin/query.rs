@@ -185,6 +185,16 @@ fn execute_query(
                             cols.push((format!("?.LABELS({})", var), labels_var.clone()));
                         }
                     }
+                    DerivedExpr::Properties(var) => {
+                        if var.is_anonymous() {
+                            continue;
+                        }
+                        if let Some(props_var) = optimizer.get_entity_properties_var(&var)
+                            && !cols.iter().any(|(_, v)| v == props_var)
+                        {
+                            cols.push((format!("?.PROPERTIES({})", var), props_var.clone()));
+                        }
+                    }
                 }
             }
             cols
