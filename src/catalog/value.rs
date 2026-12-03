@@ -420,6 +420,28 @@ impl fmt::Display for Value {
     }
 }
 
+impl Eq for Value {}
+
+impl std::hash::Hash for Value {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Null => {}
+            Self::Int(i) => i.hash(state),
+            Self::Double(d) => d.to_bits().hash(state),
+            Self::Decimal(d) => d.hash(state),
+            Self::Bool(b) => b.hash(state),
+            Self::DateTime(dt) => dt.hash(state),
+            Self::String(s) => s.hash(state),
+            Self::Node(n) => n.hash(state),
+            Self::Edge(e) => e.hash(state),
+            Self::Label(l) => l.hash(state),
+            Self::Key(k) => k.hash(state),
+            Self::List(l) => l.hash(state),
+        }
+    }
+}
+
 impl PartialOrd for Value {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         use std::cmp::Ordering;

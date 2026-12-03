@@ -37,6 +37,12 @@ pub struct GraphCatalog {
     pub stats: RwLock<CatalogStats>,
 }
 
+impl std::fmt::Debug for GraphCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GraphCatalog(graph_id={})", self.graph_id)
+    }
+}
+
 impl GraphCatalog {
     /// Initializes a brand new empty graph on Page 0, creating all 14 B+Trees.
     pub fn create(buffer_manager: Arc<BufferManager>, graph_id: u32) -> Result<Self> {
@@ -382,6 +388,10 @@ impl GraphCatalog {
 
     pub fn edge_count_estimation(&self) -> u64 {
         self.stats.read().unwrap().edge_count
+    }
+
+    pub fn node_labels_count_estimation(&self) -> u64 {
+        self.stats.read().unwrap().node_label_count
     }
 
     pub fn nodes_with_label_count(&self, label_id: LabelId) -> u64 {

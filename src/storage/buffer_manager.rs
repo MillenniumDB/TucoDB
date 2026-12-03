@@ -50,6 +50,14 @@ pub struct BufferManager {
     files: RwLock<Vec<FileEntry>>,
 }
 
+impl std::fmt::Debug for BufferManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BufferManager")
+            .field("page_pool_size", &self.page_pool_size)
+            .finish()
+    }
+}
+
 impl BufferManager {
     /// Creates a new BufferManager with the specified buffer pool size in bytes.
     pub fn new(pool_size_bytes: usize) -> Result<Arc<Self>> {

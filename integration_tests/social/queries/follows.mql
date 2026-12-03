@@ -1,0 +1,2 @@
+MATCH (?a :User)-[:Follows]->(?b :User)
+RETURN ?a, ?b

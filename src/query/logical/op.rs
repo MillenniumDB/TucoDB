@@ -1,0 +1,245 @@
+use std::collections::HashSet;
+use std::fmt;
+
+use crate::query::logical::expr::LogicalExpr;
+use crate::query::logical::pattern::OpBasicGraphPattern;
+use crate::query::var::Var;
+
+/// Logical query operator corresponding to the C++ MQL `Op` AST interface.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    BasicGraphPattern(OpBasicGraphPattern),
+    Where {
+        op: Box<Op>,
+        expr: LogicalExpr,
+    },
+    OrderBy {
+        op: Box<Op>,
+        items: Vec<LogicalExpr>,
+        ascending: Vec<bool>,
+    },
+    Return {
+        op: Box<Op>,
+        projection: Vec<(LogicalExpr, Var)>,
+        distinct: bool,
+        limit: Option<u64>,
+        offset: Option<u64>,
+    },
+    Sequence(Vec<Op>),
+    UnitTable,
+}
+
+impl Op {
+    pub fn bgp(bgp: OpBasicGraphPattern) -> Self {
+        Self::BasicGraphPattern(bgp)
+    }
+
+    pub fn unit_table() -> Self {
+        Self::UnitTable
+    }
+
+    pub fn r#where(self, expr: LogicalExpr) -> Self {
+        Self::Where {
+            op: Box::new(self),
+            expr,
+        }
+    }
+
+    pub fn order_by(self, items: Vec<(LogicalExpr, bool)>) -> Self {
+        let mut exprs = Vec::with_capacity(items.len());
+        let mut asc = Vec::with_capacity(items.len());
+        for (e, a) in items {
+            exprs.push(e);
+            asc.push(a);
+        }
+        Self::OrderBy {
+            op: Box::new(self),
+            items: exprs,
+            ascending: asc,
+        }
+    }
+
+    pub fn r#return(
+        self,
+        projection: Vec<(LogicalExpr, Var)>,
+        distinct: bool,
+        limit: Option<u64>,
+        offset: Option<u64>,
+    ) -> Self {
+        Self::Return {
+            op: Box::new(self),
+            projection,
+            distinct,
+            limit,
+            offset,
+        }
+    }
+
+    pub fn sequence(self, next: Op) -> Self {
+        match self {
+            Self::Sequence(mut list) => {
+                list.push(next);
+                Self::Sequence(list)
+            }
+            other => Self::Sequence(vec![other, next]),
+        }
+    }
+
+    /// Recursively collects all variables mentioned in this logical plan.
+    pub fn get_all_vars(&self) -> HashSet<Var> {
+        let mut vars = HashSet::new();
+        self.collect_vars(&mut vars);
+        vars
+    }
+
+    fn collect_vars(&self, out: &mut HashSet<Var>) {
+        match self {
+            Self::BasicGraphPattern(bgp) => {
+                for nl in &bgp.node_labels {
+                    if let Some(v) = nl.node.get_var() {
+                        out.insert(v.clone());
+                    }
+                }
+                for edge in &bgp.edges {
+                    if let Some(v) = edge.from.get_var() {
+                        out.insert(v.clone());
+                    }
+                    if let Some(v) = edge.to.get_var() {
+                        out.insert(v.clone());
+                    }
+                    if let Some(v) = edge.edge.get_var() {
+                        out.insert(v.clone());
+                    }
+                }
+                for np in &bgp.node_properties {
+                    if let Some(v) = np.node.get_var() {
+                        out.insert(v.clone());
+                    }
+                }
+                for ep in &bgp.edge_properties {
+                    if let Some(v) = ep.edge.get_var() {
+                        out.insert(v.clone());
+                    }
+                }
+                for dv in &bgp.disjoint_vars {
+                    out.insert(dv.clone());
+                }
+            }
+            Self::Where { op, .. } => {
+                op.collect_vars(out);
+            }
+            Self::OrderBy { op, .. } => {
+                op.collect_vars(out);
+            }
+            Self::Return { op, projection, .. } => {
+                op.collect_vars(out);
+                for (_, v) in projection {
+                    out.insert(v.clone());
+                }
+            }
+            Self::Sequence(ops) => {
+                for op in ops {
+                    op.collect_vars(out);
+                }
+            }
+            Self::UnitTable => {}
+        }
+    }
+}
+
+impl fmt::Display for Op {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.print_indent(f, 0)
+    }
+}
+
+impl Op {
+    fn print_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
+        let pad = " ".repeat(indent);
+        match self {
+            Self::BasicGraphPattern(bgp) => {
+                writeln!(f, "{}OpBasicGraphPattern(", pad)?;
+                for nl in &bgp.node_labels {
+                    writeln!(f, "{}  NodeLabel({}, {})", pad, nl.node, nl.label)?;
+                }
+                for edge in &bgp.edges {
+                    writeln!(
+                        f,
+                        "{}  EdgePattern(from: {}, to: {}, label: {}, edge: {})",
+                        pad, edge.from, edge.to, edge.label, edge.edge
+                    )?;
+                }
+                for np in &bgp.node_properties {
+                    writeln!(
+                        f,
+                        "{}  NodeProperty({}, {}, {:?})",
+                        pad, np.node, np.key, np.value
+                    )?;
+                }
+                for ep in &bgp.edge_properties {
+                    writeln!(
+                        f,
+                        "{}  EdgeProperty({}, {}, {:?})",
+                        pad, ep.edge, ep.key, ep.value
+                    )?;
+                }
+                writeln!(f, "{})", pad)
+            }
+            Self::Where { op, expr } => {
+                writeln!(f, "{}OpWhere({})", pad, expr)?;
+                op.print_indent(f, indent + 2)
+            }
+            Self::OrderBy {
+                op,
+                items,
+                ascending,
+            } => {
+                write!(f, "{}OpOrderBy(", pad)?;
+                for (i, (expr, asc)) in items.iter().zip(ascending).enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} {}", expr, if *asc { "ASC" } else { "DESC" })?;
+                }
+                writeln!(f, ")")?;
+                op.print_indent(f, indent + 2)
+            }
+            Self::Return {
+                op,
+                projection,
+                distinct,
+                limit,
+                offset,
+            } => {
+                write!(f, "{}OpReturn(", pad)?;
+                if *distinct {
+                    write!(f, "DISTINCT ")?;
+                }
+                for (i, (expr, var)) in projection.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} AS {}", expr, var)?;
+                }
+                if let Some(l) = limit {
+                    write!(f, "; LIMIT {}", l)?;
+                }
+                if let Some(o) = offset {
+                    write!(f, "; OFFSET {}", o)?;
+                }
+                writeln!(f, ")")?;
+                op.print_indent(f, indent + 2)
+            }
+            Self::Sequence(ops) => {
+                writeln!(f, "{}OpSequence(", pad)?;
+                for child in ops {
+                    child.print_indent(f, indent + 2)?;
+                }
+                writeln!(f, "{})", pad)
+            }
+            Self::UnitTable => {
+                writeln!(f, "{}OpUnitTable", pad)
+            }
+        }
+    }
+}

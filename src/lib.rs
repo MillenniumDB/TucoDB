@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod error;
+pub mod query;
 pub mod storage;
 
 pub use catalog::{
@@ -7,6 +8,7 @@ pub use catalog::{
     ImportSummary, KeyId, LabelId, NodeId, StatInfo, StatType, StringManager, Value, ValueDiskType,
 };
 pub use error::{DatabaseError, Result};
+pub use query::{ExecutionContext, PlanBuilder, Var, VarType};
 pub use storage::bplus_tree::{BPlusTree, BptIter, Record};
 pub use storage::buffer_manager::BufferManager;
 pub use storage::page::{PAGE_SIZE, PageGuard, PageId};

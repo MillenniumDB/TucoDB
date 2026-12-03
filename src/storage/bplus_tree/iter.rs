@@ -14,6 +14,16 @@ pub struct BptIter<const N: usize> {
     max: Record<N>,
 }
 
+impl<const N: usize> std::fmt::Debug for BptIter<N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BptIter")
+            .field("current_pos", &self.current_pos)
+            .field("current_record", &self.current_record)
+            .field("max", &self.max)
+            .finish()
+    }
+}
+
 impl<const N: usize> BptIter<N> {
     pub fn new(
         buffer_manager: Arc<BufferManager>,

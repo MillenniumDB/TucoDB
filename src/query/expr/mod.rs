@@ -1,0 +1,364 @@
+use std::borrow::Cow;
+use std::fmt;
+
+use crate::catalog::Value;
+use crate::error::Result;
+use crate::query::context::ExecutionContext;
+use crate::query::var::Var;
+
+pub trait BindingExpr: fmt::Debug + Send + Sync {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>>;
+
+    fn eval_bool(&self, ctx: &ExecutionContext) -> Result<bool> {
+        let val = self.eval(ctx)?;
+        Ok(is_truthy(&val))
+    }
+}
+
+pub fn is_truthy(val: &Value) -> bool {
+    match val {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Int(i) => *i != 0,
+        Value::Double(d) => *d != 0.0 && !d.is_nan(),
+        Value::Decimal(d) => d.0 != 0,
+        Value::String(s) => !s.is_empty(),
+        Value::Node(_) | Value::Edge(_) | Value::Label(_) | Value::Key(_) => true,
+        Value::DateTime(_) => true,
+        Value::List(l) => !l.is_empty(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Leaf Expressions
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct VarExpr {
+    pub var: Var,
+}
+
+impl VarExpr {
+    pub fn new(var: Var) -> Self {
+        Self { var }
+    }
+}
+
+impl BindingExpr for VarExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        Ok(Cow::Borrowed(ctx.binding.get(&self.var)))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstantExpr {
+    pub val: Value,
+}
+
+impl ConstantExpr {
+    pub fn new(val: impl Into<Value>) -> Self {
+        Self { val: val.into() }
+    }
+}
+
+impl BindingExpr for ConstantExpr {
+    fn eval<'a>(&'a self, _ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        Ok(Cow::Borrowed(&self.val))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Comparison Expressions
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub struct EqExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl EqExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for EqExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        Ok(Cow::Owned(Value::Bool(*l == *r)))
+    }
+}
+
+#[derive(Debug)]
+pub struct NotEqExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl NotEqExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for NotEqExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        Ok(Cow::Owned(Value::Bool(*l != *r)))
+    }
+}
+
+#[derive(Debug)]
+pub struct LtExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl LtExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for LtExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        Ok(Cow::Owned(Value::Bool(*l < *r)))
+    }
+}
+
+#[derive(Debug)]
+pub struct LteExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl LteExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for LteExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        Ok(Cow::Owned(Value::Bool(*l <= *r)))
+    }
+}
+
+#[derive(Debug)]
+pub struct GtExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl GtExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for GtExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        Ok(Cow::Owned(Value::Bool(*l > *r)))
+    }
+}
+
+#[derive(Debug)]
+pub struct GteExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl GteExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for GteExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        Ok(Cow::Owned(Value::Bool(*l >= *r)))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Boolean Logic Expressions
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub struct AndExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl AndExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for AndExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval_bool(ctx)?;
+        if !l {
+            return Ok(Cow::Owned(Value::Bool(false)));
+        }
+        let r = self.rhs.eval_bool(ctx)?;
+        Ok(Cow::Owned(Value::Bool(r)))
+    }
+}
+
+#[derive(Debug)]
+pub struct OrExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl OrExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for OrExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval_bool(ctx)?;
+        if l {
+            return Ok(Cow::Owned(Value::Bool(true)));
+        }
+        let r = self.rhs.eval_bool(ctx)?;
+        Ok(Cow::Owned(Value::Bool(r)))
+    }
+}
+
+#[derive(Debug)]
+pub struct NotExpr {
+    pub inner: Box<dyn BindingExpr>,
+}
+
+impl NotExpr {
+    pub fn new(inner: Box<dyn BindingExpr>) -> Self {
+        Self { inner }
+    }
+}
+
+impl BindingExpr for NotExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let b = self.inner.eval_bool(ctx)?;
+        Ok(Cow::Owned(Value::Bool(!b)))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Arithmetic Expressions
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub struct AddExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl AddExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for AddExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        match (&*l, &*r) {
+            (Value::Int(a), Value::Int(b)) => Ok(Cow::Owned(Value::Int(a + b))),
+            (Value::Double(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(a + b))),
+            (Value::Int(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(*a as f64 + b))),
+            (Value::Double(a), Value::Int(b)) => Ok(Cow::Owned(Value::Double(a + *b as f64))),
+            _ => Ok(Cow::Owned(Value::Null)),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct SubExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl SubExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for SubExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        match (&*l, &*r) {
+            (Value::Int(a), Value::Int(b)) => Ok(Cow::Owned(Value::Int(a - b))),
+            (Value::Double(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(a - b))),
+            (Value::Int(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(*a as f64 - b))),
+            (Value::Double(a), Value::Int(b)) => Ok(Cow::Owned(Value::Double(a - *b as f64))),
+            _ => Ok(Cow::Owned(Value::Null)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fluent helpers for building expressions
+// ---------------------------------------------------------------------------
+
+pub fn var(v: Var) -> Box<dyn BindingExpr> {
+    Box::new(VarExpr::new(v))
+}
+
+pub fn val(v: impl Into<Value>) -> Box<dyn BindingExpr> {
+    Box::new(ConstantExpr::new(v))
+}
+
+pub fn eq(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(EqExpr::new(lhs, rhs))
+}
+
+pub fn neq(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(NotEqExpr::new(lhs, rhs))
+}
+
+pub fn lt(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(LtExpr::new(lhs, rhs))
+}
+
+pub fn lte(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(LteExpr::new(lhs, rhs))
+}
+
+pub fn gt(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(GtExpr::new(lhs, rhs))
+}
+
+pub fn gte(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(GteExpr::new(lhs, rhs))
+}
+
+pub fn and(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(AndExpr::new(lhs, rhs))
+}
+
+pub fn or(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(OrExpr::new(lhs, rhs))
+}
+
+pub fn not(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(NotExpr::new(inner))
+}

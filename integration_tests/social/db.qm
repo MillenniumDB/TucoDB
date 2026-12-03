@@ -1,0 +1,8 @@
+U1 :User name:"Alice, PhD" active:true
+U2 :User name:"Bob" active:true
+U3 :User name:"Charlie" active:false
+C1 :Company name:"Acme Corp"
+U1->U2 :Follows since:2021
+U2->U3 :Follows since:2022
+U1->C1 :WorksAt
+U2->C1 :WorksAt

@@ -1,0 +1,451 @@
+use crate::catalog::ids::{EdgeId, NodeId};
+use crate::catalog::{GraphCatalog, Value};
+use crate::query::logical::expr::LogicalExpr;
+use crate::query::parser::lexer::{Token, TokenKind};
+use crate::query::var::{VarManager, VarType};
+
+/// Pratt parser for MQL expressions.
+pub struct ExprParser<'a, 'b> {
+    tokens: &'a [Token],
+    pos: &'b mut usize,
+    var_mgr: &'b mut VarManager,
+    catalog: Option<&'b GraphCatalog>,
+}
+
+impl<'a, 'b> ExprParser<'a, 'b> {
+    pub fn new(tokens: &'a [Token], pos: &'b mut usize, var_mgr: &'b mut VarManager) -> Self {
+        Self {
+            tokens,
+            pos,
+            var_mgr,
+            catalog: None,
+        }
+    }
+
+    pub fn with_catalog(
+        tokens: &'a [Token],
+        pos: &'b mut usize,
+        var_mgr: &'b mut VarManager,
+        catalog: Option<&'b GraphCatalog>,
+    ) -> Self {
+        Self {
+            tokens,
+            pos,
+            var_mgr,
+            catalog,
+        }
+    }
+
+    fn peek(&self) -> &'a Token {
+        self.tokens.get(*self.pos).unwrap_or_else(|| {
+            self.tokens
+                .last()
+                .expect("token stream must have at least EOF")
+        })
+    }
+
+    fn advance(&mut self) -> &'a Token {
+        let idx = *self.pos;
+        if self
+            .tokens
+            .get(idx)
+            .is_some_and(|t| t.kind != TokenKind::Eof)
+        {
+            *self.pos += 1;
+        }
+        &self.tokens[idx]
+    }
+
+    fn expect(&mut self, expected: &TokenKind) -> Result<Token, String> {
+        let tok = self.peek().clone();
+        if std::mem::discriminant(&tok.kind) == std::mem::discriminant(expected) {
+            self.advance();
+            Ok(tok)
+        } else {
+            Err(format!(
+                "Expected token '{:?}' but found '{:?}' at line {}, col {}",
+                expected, tok.kind, tok.span.line, tok.span.col
+            ))
+        }
+    }
+
+    /// Parses an expression using Pratt parsing with the given minimum binding power.
+    pub fn parse(&mut self, min_bp: u8) -> Result<LogicalExpr, String> {
+        let mut lhs = self.parse_prefix()?;
+
+        loop {
+            // 1. Postfix operators (property access `.key`, `IS NULL`, `IS NOT NULL`)
+            let next_tok = self.peek().clone();
+            if let Some(lbp) = postfix_binding_power(&next_tok.kind) {
+                if lbp < min_bp {
+                    break;
+                }
+                self.advance();
+                lhs = self.apply_postfix(lhs, next_tok)?;
+                continue;
+            }
+
+            // 2. Infix binary operators
+            if let Some((lbp, rbp)) = infix_binding_power(&next_tok.kind) {
+                if lbp < min_bp {
+                    break;
+                }
+                self.advance();
+                let rhs = self.parse(rbp)?;
+                lhs = self.apply_infix(lhs, next_tok, rhs)?;
+                continue;
+            }
+
+            break;
+        }
+
+        Ok(lhs)
+    }
+
+    fn parse_prefix(&mut self) -> Result<LogicalExpr, String> {
+        let tok = self.peek().clone();
+        match &tok.kind {
+            TokenKind::Integer(i) => {
+                let val = *i;
+                self.advance();
+                Ok(LogicalExpr::Literal(Value::Int(val)))
+            }
+            TokenKind::Float(f) => {
+                let val = *f;
+                self.advance();
+                Ok(LogicalExpr::Literal(Value::Double(val)))
+            }
+            TokenKind::String(s) => {
+                let val = s.clone();
+                self.advance();
+                Ok(LogicalExpr::Literal(Value::string(val)))
+            }
+            TokenKind::True => {
+                self.advance();
+                Ok(LogicalExpr::Literal(Value::Bool(true)))
+            }
+            TokenKind::False => {
+                self.advance();
+                Ok(LogicalExpr::Literal(Value::Bool(false)))
+            }
+            TokenKind::Null => {
+                self.advance();
+                Ok(LogicalExpr::Literal(Value::Null))
+            }
+            TokenKind::Variable(name) => {
+                let var = self.var_mgr.get_or_create_var(name, VarType::Unassigned);
+                self.advance();
+                Ok(LogicalExpr::Var(var))
+            }
+            TokenKind::Ident(name) => {
+                // In MQL, identifiers without '?' are fixed node names, anon node IDs (_aN), or edge IDs (_eN)
+                let graph_id = self.catalog.map_or(0, |c| c.graph_id);
+                if let Some(id_str) = name.strip_prefix("_a")
+                    && let Ok(id) = id_str.parse::<u64>()
+                {
+                    self.advance();
+                    return Ok(LogicalExpr::Literal(Value::Node(NodeId::new(id, graph_id))));
+                }
+                if let Some(id_str) = name.strip_prefix("_e")
+                    && let Ok(id) = id_str.parse::<u64>()
+                {
+                    self.advance();
+                    return Ok(LogicalExpr::Literal(Value::Edge(EdgeId::new(id, graph_id))));
+                }
+                if let Some(catalog) = self.catalog
+                    && let Ok(Some(nid)) = catalog.get_node(name)
+                {
+                    self.advance();
+                    return Ok(LogicalExpr::Literal(Value::Node(nid)));
+                }
+                Err(format!(
+                    "Fixed node '{}' not found (variables must begin with '?', e.g. '?{}') at line {}, col {}",
+                    name, name, tok.span.line, tok.span.col
+                ))
+            }
+            TokenKind::LPar => {
+                self.advance();
+                let inner = self.parse(0)?;
+                self.expect(&TokenKind::RPar)?;
+                Ok(inner)
+            }
+            TokenKind::Not => {
+                self.advance();
+                let inner = self.parse(30)?;
+                Ok(LogicalExpr::Not(Box::new(inner)))
+            }
+            TokenKind::Minus => {
+                self.advance();
+                let inner = self.parse(60)?;
+                Ok(LogicalExpr::Sub(
+                    Box::new(LogicalExpr::Literal(Value::Int(0))),
+                    Box::new(inner),
+                ))
+            }
+            TokenKind::Plus => {
+                self.advance();
+                let inner = self.parse(60)?;
+                Ok(inner)
+            }
+            other => Err(format!(
+                "Unexpected token '{:?}' in expression at line {}, col {}",
+                other, tok.span.line, tok.span.col
+            )),
+        }
+    }
+
+    fn apply_postfix(&mut self, lhs: LogicalExpr, op_token: Token) -> Result<LogicalExpr, String> {
+        match op_token.kind {
+            TokenKind::PropertyKey(key) => {
+                let var = match lhs {
+                    LogicalExpr::Var(v) => v,
+                    _ => {
+                        return Err(format!(
+                            "Property access '.{}' is only supported on variables at line {}, col {}",
+                            key, op_token.span.line, op_token.span.col
+                        ));
+                    }
+                };
+                Ok(LogicalExpr::Property { var, key })
+            }
+            TokenKind::Dot => {
+                let next = self.peek().clone();
+                let key = match next.kind {
+                    TokenKind::Ident(k) | TokenKind::PropertyKey(k) => {
+                        self.advance();
+                        k
+                    }
+                    _ => {
+                        return Err(format!(
+                            "Expected property name after '.' at line {}, col {}",
+                            next.span.line, next.span.col
+                        ));
+                    }
+                };
+                let var = match lhs {
+                    LogicalExpr::Var(v) => v,
+                    _ => {
+                        return Err(format!(
+                            "Property access '.{}' is only supported on variables at line {}, col {}",
+                            key, op_token.span.line, op_token.span.col
+                        ));
+                    }
+                };
+                Ok(LogicalExpr::Property { var, key })
+            }
+            TokenKind::Is => {
+                let next = self.peek().clone();
+                if next.kind == TokenKind::Not {
+                    self.advance();
+                    self.expect(&TokenKind::Null)?;
+                    Ok(LogicalExpr::Neq(
+                        Box::new(lhs),
+                        Box::new(LogicalExpr::Literal(Value::Null)),
+                    ))
+                } else if next.kind == TokenKind::Null {
+                    self.advance();
+                    Ok(LogicalExpr::Eq(
+                        Box::new(lhs),
+                        Box::new(LogicalExpr::Literal(Value::Null)),
+                    ))
+                } else {
+                    Err(format!(
+                        "Expected NULL or NOT NULL after IS at line {}, col {}",
+                        next.span.line, next.span.col
+                    ))
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn apply_infix(
+        &mut self,
+        lhs: LogicalExpr,
+        op_token: Token,
+        rhs: LogicalExpr,
+    ) -> Result<LogicalExpr, String> {
+        let boxed_l = Box::new(lhs);
+        let boxed_r = Box::new(rhs);
+
+        match op_token.kind {
+            TokenKind::Or => Ok(LogicalExpr::Or(boxed_l, boxed_r)),
+            TokenKind::And => Ok(LogicalExpr::And(boxed_l, boxed_r)),
+            TokenKind::Eq => Ok(LogicalExpr::Eq(boxed_l, boxed_r)),
+            TokenKind::Neq => Ok(LogicalExpr::Neq(boxed_l, boxed_r)),
+            TokenKind::Lt => Ok(LogicalExpr::Lt(boxed_l, boxed_r)),
+            TokenKind::Lte => Ok(LogicalExpr::Lte(boxed_l, boxed_r)),
+            TokenKind::Gt => Ok(LogicalExpr::Gt(boxed_l, boxed_r)),
+            TokenKind::Gte => Ok(LogicalExpr::Gte(boxed_l, boxed_r)),
+            TokenKind::Plus => Ok(LogicalExpr::Add(boxed_l, boxed_r)),
+            TokenKind::Minus => Ok(LogicalExpr::Sub(boxed_l, boxed_r)),
+            _ => Err(format!(
+                "Unexpected infix operator '{:?}' at line {}, col {}",
+                op_token.kind, op_token.span.line, op_token.span.col
+            )),
+        }
+    }
+}
+
+fn postfix_binding_power(kind: &TokenKind) -> Option<u8> {
+    match kind {
+        TokenKind::PropertyKey(_) | TokenKind::Dot => Some(80),
+        TokenKind::Is => Some(40),
+        _ => None,
+    }
+}
+
+fn infix_binding_power(kind: &TokenKind) -> Option<(u8, u8)> {
+    match kind {
+        TokenKind::Or => Some((10, 11)),
+        TokenKind::And => Some((20, 21)),
+        TokenKind::Eq
+        | TokenKind::Neq
+        | TokenKind::Lt
+        | TokenKind::Lte
+        | TokenKind::Gt
+        | TokenKind::Gte => Some((40, 41)),
+        TokenKind::Plus | TokenKind::Minus => Some((50, 51)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::parser::lexer::Lexer;
+
+    fn parse_test_expr(input: &str) -> (LogicalExpr, VarManager) {
+        let mut lexer = Lexer::new(input);
+        let tokens = lexer.tokenize().expect("lexing failed");
+        let mut pos = 0;
+        let mut var_mgr = VarManager::new();
+        let expr = ExprParser::new(&tokens, &mut pos, &mut var_mgr)
+            .parse(0)
+            .expect("expr parsing failed");
+        (expr, var_mgr)
+    }
+
+    #[test]
+    fn test_parse_literals_and_variables() {
+        let (expr, _) = parse_test_expr("123");
+        assert_eq!(expr, LogicalExpr::Literal(Value::Int(123)));
+
+        let (expr, _) = parse_test_expr("2.75");
+        assert_eq!(expr, LogicalExpr::Literal(Value::Double(2.75)));
+
+        let (expr, _) = parse_test_expr("\"hello\"");
+        assert_eq!(expr, LogicalExpr::Literal(Value::string("hello")));
+
+        let (expr, _) = parse_test_expr("true");
+        assert_eq!(expr, LogicalExpr::Literal(Value::Bool(true)));
+
+        let (expr, _) = parse_test_expr("null");
+        assert_eq!(expr, LogicalExpr::Literal(Value::Null));
+
+        let (expr, var_mgr) = parse_test_expr("?person");
+        let var = var_mgr.vars()[0].clone();
+        assert_eq!(expr, LogicalExpr::Var(var));
+    }
+
+    #[test]
+    fn test_parse_property_access() {
+        let (expr, var_mgr) = parse_test_expr("?p.age");
+        let var = var_mgr.vars()[0].clone();
+        assert_eq!(
+            expr,
+            LogicalExpr::Property {
+                var,
+                key: "age".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_comparison_and_precedence() {
+        let (expr, var_mgr) = parse_test_expr("?p.age >= 50 AND ?p.active == true");
+        let var = var_mgr.vars()[0].clone();
+        let expected = LogicalExpr::And(
+            Box::new(LogicalExpr::Gte(
+                Box::new(LogicalExpr::Property {
+                    var: var.clone(),
+                    key: "age".to_string(),
+                }),
+                Box::new(LogicalExpr::Literal(Value::Int(50))),
+            )),
+            Box::new(LogicalExpr::Eq(
+                Box::new(LogicalExpr::Property {
+                    var,
+                    key: "active".to_string(),
+                }),
+                Box::new(LogicalExpr::Literal(Value::Bool(true))),
+            )),
+        );
+        assert_eq!(expr, expected);
+    }
+
+    #[test]
+    fn test_parse_arithmetic_precedence() {
+        let (expr, var_mgr) = parse_test_expr("?p.age + 10 >= 50");
+        let var = var_mgr.vars()[0].clone();
+        let expected = LogicalExpr::Gte(
+            Box::new(LogicalExpr::Add(
+                Box::new(LogicalExpr::Property {
+                    var,
+                    key: "age".to_string(),
+                }),
+                Box::new(LogicalExpr::Literal(Value::Int(10))),
+            )),
+            Box::new(LogicalExpr::Literal(Value::Int(50))),
+        );
+        assert_eq!(expr, expected);
+    }
+
+    #[test]
+    fn test_parse_parentheses_and_not() {
+        let (expr, var_mgr) = parse_test_expr("NOT (?p.age < 18 OR ?p.age > 65)");
+        let var = var_mgr.vars()[0].clone();
+        let expected = LogicalExpr::Not(Box::new(LogicalExpr::Or(
+            Box::new(LogicalExpr::Lt(
+                Box::new(LogicalExpr::Property {
+                    var: var.clone(),
+                    key: "age".to_string(),
+                }),
+                Box::new(LogicalExpr::Literal(Value::Int(18))),
+            )),
+            Box::new(LogicalExpr::Gt(
+                Box::new(LogicalExpr::Property {
+                    var,
+                    key: "age".to_string(),
+                }),
+                Box::new(LogicalExpr::Literal(Value::Int(65))),
+            )),
+        )));
+        assert_eq!(expr, expected);
+    }
+
+    #[test]
+    fn test_parse_is_null_and_is_not_null() {
+        let (expr, var_mgr) = parse_test_expr("?p.email IS NOT NULL");
+        let var = var_mgr.vars()[0].clone();
+        let expected = LogicalExpr::Neq(
+            Box::new(LogicalExpr::Property {
+                var,
+                key: "email".to_string(),
+            }),
+            Box::new(LogicalExpr::Literal(Value::Null)),
+        );
+        assert_eq!(expr, expected);
+    }
+
+    #[test]
+    fn test_rejects_variable_without_question_mark() {
+        let mut lexer = Lexer::new("p.age >= 50");
+        let tokens = lexer.tokenize().expect("lexing failed");
+        let mut pos = 0;
+        let mut var_mgr = VarManager::new();
+        let res = ExprParser::new(&tokens, &mut pos, &mut var_mgr).parse(0);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("variables must begin with '?'"));
+    }
+}

@@ -1,0 +1,6 @@
+N1 :Person age:10 name:"John Doe"
+N2 :Person age:60 name:"John Senior"
+N3 :Person age:50 name:"Jane Doe"
+N2->N3 :Married date:"2020-01-01" valid:true
+N2->N1 :Father
+N3->N1 :Mother

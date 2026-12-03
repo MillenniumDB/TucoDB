@@ -1,0 +1,63 @@
+use std::collections::HashSet;
+use std::fmt;
+
+use crate::error::Result;
+use crate::query::executor::binding_id_iter::BindingIdIter;
+use crate::query::executor::binding_id_iter::assign_range::{
+    AssignRange, InputVar, OutputVar, Term,
+};
+use crate::query::logical::pattern::VarOr;
+use crate::query::var::Var;
+
+/// Cost-based execution plan node used for ordering and index selection within a BGP.
+pub trait Plan: fmt::Debug + Send {
+    fn clone_box(&self) -> Box<dyn Plan>;
+    fn estimate_output_size(&self) -> f64;
+    fn estimate_cost(&self) -> f64 {
+        self.estimate_output_size()
+    }
+    fn get_vars(&self) -> HashSet<Var>;
+    fn set_input_vars(&mut self, input_vars: &HashSet<Var>);
+    fn get_iter(&self) -> Result<Box<dyn BindingIdIter>>;
+
+    fn cartesian_product_needed(&self, other: &dyn Plan) -> bool {
+        let other_vars = other.get_vars();
+        for v in &self.get_vars() {
+            if other_vars.contains(v) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Clone for Box<dyn Plan> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
+pub fn check_set_input_var<T>(input_vars: &HashSet<Var>, target: &VarOr<T>, assigned: &mut bool) {
+    if let VarOr::Var(v) = target
+        && input_vars.contains(v)
+    {
+        *assigned = true;
+    }
+}
+
+pub fn get_assign_range_var_or<const N: usize, const M: usize>(
+    target: &VarOr<[u8; M]>,
+    assigned: bool,
+    record_pos: usize,
+) -> Box<dyn AssignRange<N>> {
+    match target {
+        VarOr::Var(v) => {
+            if assigned {
+                Box::new(InputVar::<N, M>::new(v.binding_id_pos, record_pos))
+            } else {
+                Box::new(OutputVar::<N, M>::new(v.binding_id_pos, record_pos))
+            }
+        }
+        VarOr::Term(term) => Box::new(Term::<N, M>::new(*term, record_pos)),
+    }
+}

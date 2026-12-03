@@ -1,0 +1,2 @@
+MATCH (?h :Person)-[:Married]->(?w :Person), (?h)-[:Father]->(?c :Person), (?w)-[:Mother]->(?c)
+RETURN ?h, ?w, ?c

@@ -1,0 +1,4 @@
+MATCH (?n :Person)
+ORDER BY ?n.age DESC
+RETURN ?n, ?n.age AS ?age
+LIMIT 2

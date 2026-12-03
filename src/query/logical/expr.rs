@@ -1,0 +1,116 @@
+use std::fmt;
+
+use crate::catalog::Value;
+use crate::query::var::Var;
+
+/// Logical query expression before optimization and physical lowering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LogicalExpr {
+    Var(Var),
+    Property { var: Var, key: String },
+    Literal(Value),
+    // Arithmetic
+    Add(Box<LogicalExpr>, Box<LogicalExpr>),
+    Sub(Box<LogicalExpr>, Box<LogicalExpr>),
+    // Comparisons
+    Eq(Box<LogicalExpr>, Box<LogicalExpr>),
+    Neq(Box<LogicalExpr>, Box<LogicalExpr>),
+    Lt(Box<LogicalExpr>, Box<LogicalExpr>),
+    Lte(Box<LogicalExpr>, Box<LogicalExpr>),
+    Gt(Box<LogicalExpr>, Box<LogicalExpr>),
+    Gte(Box<LogicalExpr>, Box<LogicalExpr>),
+    // Boolean logic
+    And(Box<LogicalExpr>, Box<LogicalExpr>),
+    Or(Box<LogicalExpr>, Box<LogicalExpr>),
+    Not(Box<LogicalExpr>),
+}
+
+impl LogicalExpr {
+    pub fn get_var(&self) -> Option<&Var> {
+        match self {
+            Self::Var(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for LogicalExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Var(v) => write!(f, "{}", v),
+            Self::Property { var, key } => write!(f, "{}.{}", var, key),
+            Self::Literal(val) => write!(f, "{:?}", val),
+            Self::Add(l, r) => write!(f, "({} + {})", l, r),
+            Self::Sub(l, r) => write!(f, "({} - {})", l, r),
+            Self::Eq(l, r) => write!(f, "({} == {})", l, r),
+            Self::Neq(l, r) => write!(f, "({} != {})", l, r),
+            Self::Lt(l, r) => write!(f, "({} < {})", l, r),
+            Self::Lte(l, r) => write!(f, "({} <= {})", l, r),
+            Self::Gt(l, r) => write!(f, "({} > {})", l, r),
+            Self::Gte(l, r) => write!(f, "({} >= {})", l, r),
+            Self::And(l, r) => write!(f, "({} && {})", l, r),
+            Self::Or(l, r) => write!(f, "({} || {})", l, r),
+            Self::Not(e) => write!(f, "!({})", e),
+        }
+    }
+}
+
+// Fluent expression constructors
+pub fn log_var(var: Var) -> LogicalExpr {
+    LogicalExpr::Var(var)
+}
+
+pub fn log_prop(var: Var, key: impl Into<String>) -> LogicalExpr {
+    LogicalExpr::Property {
+        var,
+        key: key.into(),
+    }
+}
+
+pub fn log_val(val: impl Into<Value>) -> LogicalExpr {
+    LogicalExpr::Literal(val.into())
+}
+
+pub fn log_eq(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Eq(Box::new(left), Box::new(right))
+}
+
+pub fn log_neq(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Neq(Box::new(left), Box::new(right))
+}
+
+pub fn log_lt(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Lt(Box::new(left), Box::new(right))
+}
+
+pub fn log_lte(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Lte(Box::new(left), Box::new(right))
+}
+
+pub fn log_gt(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Gt(Box::new(left), Box::new(right))
+}
+
+pub fn log_gte(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Gte(Box::new(left), Box::new(right))
+}
+
+pub fn log_and(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::And(Box::new(left), Box::new(right))
+}
+
+pub fn log_or(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Or(Box::new(left), Box::new(right))
+}
+
+pub fn log_not(expr: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Not(Box::new(expr))
+}
+
+pub fn log_add(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Add(Box::new(left), Box::new(right))
+}
+
+pub fn log_sub(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Sub(Box::new(left), Box::new(right))
+}

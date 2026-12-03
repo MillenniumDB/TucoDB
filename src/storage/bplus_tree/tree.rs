@@ -10,6 +10,7 @@ use crate::storage::page::{PAGE_SIZE, PageId};
 
 /// A high-performance B+Tree implementation with byte-level prefix compression.
 /// Parameterized by record byte size `N`.
+#[derive(Clone, Debug)]
 pub struct BPlusTree<const N: usize> {
     buffer_manager: Arc<BufferManager>,
     pub root_page_id: PageId,
