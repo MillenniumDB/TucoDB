@@ -24,7 +24,7 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 
 | Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
 | :---: | :--- | :--- | :--- |
-| Primary | Literals, `?var`, `NodeName`, `_a<id>`, `_e<id>`, `(expr)` | Atomic / Grouping | Primary |
+| Primary | Literals, `?var`, `NodeName`, `_a<id>`, `_e<id>`, `LABELS(<expr>)`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
 | 50 | `+`, `-` | Infix, left-associative | Arithmetic |
@@ -105,7 +105,28 @@ WHERE ?a == I1 AND ?e == _e0
 RETURN ?a, ?b, ?e
 ```
 
-### 4.4 Parenthesized Grouping
+### 4.4 Built-in Functions
+
+#### `LABELS(<expr>)`
+
+- **Syntax:** `LABELS(<expr>)` (case-insensitive function name, single argument)
+- **Behavior:**
+  - When `<expr>` evaluates to a `Value::Node`, returns a `Value::List` of `Value::String` label names attached to that node, **always sorted in ascending lexicographical (UTF-8 byte) order** (or an empty list `[]` if the node has no labels).
+  - The canonical sorted order is independent of the order labels appear in the input graph or internal label ID assignment. As a result, `LABELS(?x) == LABELS(?y)` and `LABELS(?x) != LABELS(?y)` behave as order-independent label-set comparisons (e.g., a node declared `:City :Capital` returns `["Capital", "City"]`), and `ORDER BY LABELS(?x)` is deterministic.
+  - Returns `null` when `<expr>` evaluates to `null` or any non-node value (such as an edge, string, or number).
+  - When `LABELS(?var)` appears in `WHERE` or `ORDER BY`, `RETURN *` projects it automatically under the column name `?.LABELS(?var)`.
+
+**Examples:**
+```mql
+MATCH (?x)
+RETURN LABELS(?x)
+
+MATCH (?x)->(?y)
+WHERE LABELS(?x) != LABELS(?y)
+RETURN *
+```
+
+### 4.5 Parenthesized Grouping
 
 - **Syntax:** `(<expr>)`
 - **Behavior:** Evaluates `<expr>` and returns its value unchanged; used to override operator precedence.
@@ -335,7 +356,7 @@ RETURN ?i
 
 ## 11. Running the Expression Integration Tests
 
-All expression integration tests live under [`integration_tests/expressions/`](../integration_tests/expressions/) and are grouped by feature folder (`literals/`, `property_access/`, `arithmetic/`, `comparisons/`, `null_checks/`, `boolean/`, `precedence/`, `clauses/`, and `errors/`).
+All expression integration tests live under [`integration_tests/expressions/`](../integration_tests/expressions/) and are grouped by feature folder (`literals/`, `functions/`, `property_access/`, `arithmetic/`, `comparisons/`, `null_checks/`, `boolean/`, `precedence/`, `clauses/`, and `errors/`).
 
 Run only the expression suite:
 

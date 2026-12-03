@@ -605,3 +605,219 @@ N2->N3 :Knows
         ]]
     );
 }
+
+#[test]
+fn test_return_labels_single_multi_and_empty() {
+    let graph = r#"
+N1 :Person :Employee name:"Alice"
+N2 :City name:"Paris"
+N3 name:"Unlabeled"
+N1->N2 :LivesIn
+N1->N3 :Knows
+N2->N1 :HasResident
+"#;
+    let db_temp = NamedTempFile::new().unwrap();
+    let db_path = db_temp.path().to_path_buf();
+
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    importer.import_from_str(graph, &db_path).unwrap();
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
+    let catalog = Arc::new(GraphCatalog::open(bm, gid).unwrap());
+
+    // 1. MATCH (?x) RETURN ?x, LABELS(?x)
+    let mut var_mgr = VarManager::new();
+    let op = parse_query_with_catalog(
+        "MATCH (?x) RETURN ?x, LABELS(?x)",
+        &mut var_mgr,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let proj_vars = match &op {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            assert_eq!(projection.len(), 2);
+            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
+    let mut plan = optimizer.optimize(&op).expect("optimizer failed");
+    let mut ctx = optimizer.create_context();
+    plan.begin(&mut ctx).unwrap();
+
+    let mut rows = Vec::new();
+    while plan.next(&mut ctx).unwrap() {
+        let name = match ctx.binding.get(&proj_vars[0]) {
+            Value::Node(nid) => catalog.get_node_name(*nid).unwrap().unwrap(),
+            other => panic!("Expected Node, got {:?}", other),
+        };
+        let lbls = ctx.binding.get(&proj_vars[1]).clone();
+        rows.push((name, lbls));
+    }
+    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+
+    assert_eq!(
+        rows,
+        vec![
+            (
+                Value::from("N1"),
+                Value::List(vec![Value::from("Employee"), Value::from("Person")]),
+            ),
+            (Value::from("N2"), Value::List(vec![Value::from("City")])),
+            (Value::from("N3"), Value::List(vec![])),
+        ]
+    );
+
+    // 2. MATCH (?x) RETURN LABELS(?x)
+    let mut var_mgr2 = VarManager::new();
+    let op2 = parse_query_with_catalog(
+        "MATCH (?x) RETURN LABELS(?x)",
+        &mut var_mgr2,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+    let lbl_var = match &op2 {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            assert_eq!(projection.len(), 1);
+            projection[0].1.clone()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+    let mut optimizer2 = Optimizer::new(catalog.clone(), var_mgr2);
+    let mut plan2 = optimizer2.optimize(&op2).expect("optimizer failed");
+    let mut ctx2 = optimizer2.create_context();
+    plan2.begin(&mut ctx2).unwrap();
+    let mut all_lbls = Vec::new();
+    while plan2.next(&mut ctx2).unwrap() {
+        all_lbls.push(ctx2.binding.get(&lbl_var).clone());
+    }
+    assert_eq!(all_lbls.len(), 3);
+    assert!(all_lbls.contains(&Value::List(vec![
+        Value::from("Employee"),
+        Value::from("Person"),
+    ])));
+    assert!(all_lbls.contains(&Value::List(vec![Value::from("City")])));
+    assert!(all_lbls.contains(&Value::List(vec![])));
+}
+
+#[test]
+fn test_return_star_with_where_labels_neq() {
+    let graph = r#"
+N1 :Person name:"Alice"
+N2 :Person name:"Bob"
+C1 :City name:"Paris"
+N3 name:"Unlabeled"
+N1->N2 :Knows
+N1->C1 :LivesIn
+N1->N3 :Mentions
+"#;
+    let db_temp = NamedTempFile::new().unwrap();
+    let db_path = db_temp.path().to_path_buf();
+
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    importer.import_from_str(graph, &db_path).unwrap();
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
+    let catalog = Arc::new(GraphCatalog::open(bm, gid).unwrap());
+
+    let mut var_mgr = VarManager::new();
+    let op = parse_query_with_catalog(
+        "MATCH (?x)->(?y) WHERE LABELS(?x) != LABELS(?y) RETURN *",
+        &mut var_mgr,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let proj_vars = match &op {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            let headers: Vec<String> = projection.iter().map(|(_, v)| format!("{}", v)).collect();
+            assert_eq!(
+                headers,
+                vec!["?x", "?y", "?.LABELS(?x)", "?.LABELS(?y)"]
+            );
+            assert!(projection.iter().all(|(_, v)| !v.is_anonymous()));
+            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
+    let mut plan = optimizer.optimize(&op).expect("optimizer failed");
+    let mut ctx = optimizer.create_context();
+    plan.begin(&mut ctx).unwrap();
+
+    let mut rows = Vec::new();
+    while plan.next(&mut ctx).unwrap() {
+        let x = match ctx.binding.get(&proj_vars[0]) {
+            Value::Node(nid) => catalog.get_node_name(*nid).unwrap().unwrap(),
+            other => panic!("Expected Node, got {:?}", other),
+        };
+        let y = match ctx.binding.get(&proj_vars[1]) {
+            Value::Node(nid) => catalog.get_node_name(*nid).unwrap().unwrap(),
+            other => panic!("Expected Node, got {:?}", other),
+        };
+        let lx = ctx.binding.get(&proj_vars[2]).clone();
+        let ly = ctx.binding.get(&proj_vars[3]).clone();
+        rows.push((x, y, lx, ly));
+    }
+    rows.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+
+    assert_eq!(
+        rows,
+        vec![
+            (
+                Value::from("N1"),
+                Value::from("C1"),
+                Value::List(vec![Value::from("Person")]),
+                Value::List(vec![Value::from("City")]),
+            ),
+            (
+                Value::from("N1"),
+                Value::from("N3"),
+                Value::List(vec![Value::from("Person")]),
+                Value::List(vec![]),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_return_star_includes_labels_and_deduplicates() {
+    let assert_headers = |query: &str, expected: &[&str]| {
+        let mut var_mgr = VarManager::new();
+        let op = parse_query(query, &mut var_mgr).expect("query parsing failed");
+        match op {
+            rust_db::query::logical::op::Op::Return { projection, .. } => {
+                let headers: Vec<String> =
+                    projection.iter().map(|(_, v)| format!("{}", v)).collect();
+                assert_eq!(headers, expected, "Failed for query: {}", query);
+            }
+            other => panic!("Expected Op::Return for '{}', got {:?}", query, other),
+        }
+    };
+
+    assert_headers(
+        "MATCH (?x)->(?y) WHERE LABELS(?x) != LABELS(?y) RETURN *",
+        &["?x", "?y", "?.LABELS(?x)", "?.LABELS(?y)"],
+    );
+    assert_headers(
+        "MATCH (?x)->(?y) WHERE LABELS(?x) != LABELS(?y) AND LABELS(?x) IS NOT NULL RETURN *",
+        &["?x", "?y", "?.LABELS(?x)", "?.LABELS(?y)"],
+    );
+    assert_headers(
+        "MATCH (?x)->(?y) WHERE ?x.name == 'Alice' AND LABELS(?x) != LABELS(?y) RETURN *",
+        &["?x", "?y", "?x.name", "?.LABELS(?x)", "?.LABELS(?y)"],
+    );
+    assert_headers(
+        "MATCH (?x) ORDER BY LABELS(?x) DESC RETURN *",
+        &["?x", "?.LABELS(?x)"],
+    );
+    assert_headers(
+        "MATCH (?x) RETURN * ORDER BY LABELS(?x) ASC",
+        &["?x", "?.LABELS(?x)"],
+    );
+}

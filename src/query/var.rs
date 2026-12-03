@@ -51,7 +51,9 @@ impl Var {
     }
 
     pub fn is_anonymous(&self) -> bool {
-        self.name.starts_with('.')
+        self.name
+            .strip_prefix('.')
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
     }
 }
 

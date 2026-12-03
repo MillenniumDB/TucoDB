@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use rust_db::catalog::{GraphCatalog, Value};
 use rust_db::query::explain::run_explain;
+use rust_db::query::logical::expr::DerivedExpr;
 use rust_db::query::logical::op::Op;
 use rust_db::query::optimizer::Optimizer;
 use rust_db::query::parse_query_with_catalog;
@@ -162,14 +163,28 @@ fn execute_query(
                 .into_iter()
                 .map(|v| (format!("?{}", v.name), v))
                 .collect();
-            for (var, key) in op.get_all_properties() {
-                if var.is_anonymous() {
-                    continue;
-                }
-                if let Some(prop_var) = optimizer.get_property_var(&var, &key)
-                    && !cols.iter().any(|(_, v)| v == prop_var)
-                {
-                    cols.push((format!("?{}.{}", var.name, key), prop_var.clone()));
+            for derived in op.get_all_derived_exprs() {
+                match derived {
+                    DerivedExpr::Property { var, key } => {
+                        if var.is_anonymous() {
+                            continue;
+                        }
+                        if let Some(prop_var) = optimizer.get_property_var(&var, &key)
+                            && !cols.iter().any(|(_, v)| v == prop_var)
+                        {
+                            cols.push((format!("?{}.{}", var.name, key), prop_var.clone()));
+                        }
+                    }
+                    DerivedExpr::Labels(var) => {
+                        if var.is_anonymous() {
+                            continue;
+                        }
+                        if let Some(labels_var) = optimizer.get_labels_var(&var)
+                            && !cols.iter().any(|(_, v)| v == labels_var)
+                        {
+                            cols.push((format!("?.LABELS({})", var), labels_var.clone()));
+                        }
+                    }
                 }
             }
             cols

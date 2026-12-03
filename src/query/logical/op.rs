@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::query::logical::expr::LogicalExpr;
+use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::pattern::OpBasicGraphPattern;
 use crate::query::var::Var;
 
@@ -108,6 +108,43 @@ impl Op {
         let mut props = Vec::new();
         self.collect_properties(&mut props);
         props
+    }
+
+    /// Recursively collects all unique derived expressions (properties and `LABELS(?var)`) in traversal order.
+    pub fn get_all_derived_exprs(&self) -> Vec<DerivedExpr> {
+        let mut derived = Vec::new();
+        self.collect_derived_exprs(&mut derived);
+        derived
+    }
+
+    fn collect_derived_exprs(&self, out: &mut Vec<DerivedExpr>) {
+        match self {
+            Self::BasicGraphPattern(_) | Self::UnitTable => {}
+            Self::Where { op, expr } => {
+                op.collect_derived_exprs(out);
+                expr.collect_derived_exprs(out);
+            }
+            Self::OrderBy { op, items, .. } => {
+                op.collect_derived_exprs(out);
+                for item in items {
+                    item.collect_derived_exprs(out);
+                }
+            }
+            Self::Return { op, projection, .. } => {
+                op.collect_derived_exprs(out);
+                for (expr, _) in projection {
+                    expr.collect_derived_exprs(out);
+                }
+            }
+            Self::Sequence(ops) => {
+                for op in ops {
+                    op.collect_derived_exprs(out);
+                }
+            }
+            Self::Explain { op, .. } => {
+                op.collect_derived_exprs(out);
+            }
+        }
     }
 
     fn collect_properties(&self, out: &mut Vec<(Var, String)>) {

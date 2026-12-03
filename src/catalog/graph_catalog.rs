@@ -533,6 +533,34 @@ impl GraphCatalog {
         Ok(None)
     }
 
+    /// Looks up all label names associated with a node from the `node_label` index, sorted alphabetically.
+    pub fn get_node_labels(&self, node_id: NodeId) -> Result<Vec<String>> {
+        let node_bytes = node_id.to_6_bytes();
+
+        // node_label: Record<10> -> NodeId (6B) + LabelId (4B)
+        let mut min_rec = [0u8; 10];
+        min_rec[0..6].copy_from_slice(&node_bytes);
+        let mut max_rec = [0u8; 10];
+        max_rec[0..6].copy_from_slice(&node_bytes);
+        max_rec[6..10].fill(0xFF);
+
+        let mut labels = Vec::new();
+        let mut iter = self
+            .node_label
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
+        for record_res in &mut iter {
+            let record = record_res?;
+            let mut l_bytes = [0u8; 4];
+            l_bytes.copy_from_slice(&record[6..10]);
+            let label_id = LabelId::from_4_bytes(&l_bytes, self.graph_id);
+            if let Some(name) = self.get_label_name(label_id) {
+                labels.push(name);
+            }
+        }
+        labels.sort();
+        Ok(labels)
+    }
+
     // ==================== High-Level Graph Mutation Helpers ====================
 
     /// Associates a name/value with a node in `node_name` and `name_node`.

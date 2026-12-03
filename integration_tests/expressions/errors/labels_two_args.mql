@@ -1,0 +1,2 @@
+MATCH (?x)->(?y)
+RETURN LABELS(?x, ?y)

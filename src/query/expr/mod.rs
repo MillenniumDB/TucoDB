@@ -83,6 +83,41 @@ impl BindingExpr for ConstantExpr {
 }
 
 // ---------------------------------------------------------------------------
+// Graph Function Expressions
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub struct LabelsExpr {
+    pub inner: Box<dyn BindingExpr>,
+}
+
+impl LabelsExpr {
+    pub fn new(inner: Box<dyn BindingExpr>) -> Self {
+        Self { inner }
+    }
+}
+
+impl fmt::Display for LabelsExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LABELS({})", self.inner)
+    }
+}
+
+impl BindingExpr for LabelsExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let val = self.inner.eval(ctx)?;
+        match &*val {
+            Value::Node(nid) => {
+                let labels = ctx.catalog.get_node_labels(*nid)?;
+                let list = labels.into_iter().map(Value::string).collect();
+                Ok(Cow::Owned(Value::List(list)))
+            }
+            _ => Ok(Cow::Owned(Value::Null)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Comparison Expressions
 // ---------------------------------------------------------------------------
 
@@ -403,4 +438,8 @@ pub fn or(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Box<dyn Bindi
 
 pub fn not(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
     Box::new(NotExpr::new(inner))
+}
+
+pub fn labels(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(LabelsExpr::new(inner))
 }

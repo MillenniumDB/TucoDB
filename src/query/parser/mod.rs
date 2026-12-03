@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{GraphCatalog, Value};
-use crate::query::logical::expr::LogicalExpr;
+use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::op::Op;
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::parser::expr_parser::ExprParser;
@@ -718,14 +718,33 @@ impl<'a> QueryParser<'a> {
             .map(|v| (LogicalExpr::Var(v.clone()), v))
             .collect();
 
-        for (var, key) in current_op.get_all_properties() {
-            if var.is_anonymous() {
-                continue;
-            }
-            let prop_name = format!("{}.{}", var.name, key);
-            let out_var = self.var_mgr.get_or_create_var(&prop_name, VarType::Unassigned);
-            if !projection.iter().any(|(_, v)| v == &out_var) {
-                projection.push((LogicalExpr::Property { var, key }, out_var));
+        for derived in current_op.get_all_derived_exprs() {
+            match derived {
+                DerivedExpr::Property { var, key } => {
+                    if var.is_anonymous() {
+                        continue;
+                    }
+                    let prop_name = format!("{}.{}", var.name, key);
+                    let out_var = self.var_mgr.get_or_create_var(&prop_name, VarType::Unassigned);
+                    if !projection.iter().any(|(_, v)| v == &out_var) {
+                        projection.push((LogicalExpr::Property { var, key }, out_var));
+                    }
+                }
+                DerivedExpr::Labels(var) => {
+                    if var.is_anonymous() {
+                        continue;
+                    }
+                    let labels_name = format!(".LABELS({})", var);
+                    let out_var = self
+                        .var_mgr
+                        .get_or_create_var(&labels_name, VarType::Variant);
+                    if !projection.iter().any(|(_, v)| v == &out_var) {
+                        projection.push((
+                            LogicalExpr::Labels(Box::new(LogicalExpr::Var(var))),
+                            out_var,
+                        ));
+                    }
+                }
             }
         }
 

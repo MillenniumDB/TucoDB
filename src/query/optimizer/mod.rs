@@ -14,8 +14,8 @@ use crate::query::executor::binding_iter::{
     IndexNestedLoopJoin, OrderBy, ProfiledBindingIter, SingleResultBindingIter, Slice,
 };
 use crate::query::expr::{
-    AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, GtExpr, GteExpr, LtExpr, LteExpr,
-    NotEqExpr, NotExpr, OrExpr, SubExpr, VarExpr,
+    AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, GtExpr, GteExpr, LabelsExpr, LtExpr,
+    LteExpr, NotEqExpr, NotExpr, OrExpr, SubExpr, VarExpr,
 };
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::logical::op::Op;
@@ -35,6 +35,9 @@ pub struct Optimizer {
     pending_properties: Vec<PropertyRequest>,
     assigned_properties: HashSet<(Var, String)>,
     property_var_cache: HashMap<(Var, String), Var>,
+    pending_labels: Vec<(Var, Var)>,
+    assigned_labels: HashSet<Var>,
+    labels_var_cache: HashMap<Var, Var>,
     profile: bool,
 }
 
@@ -47,6 +50,9 @@ impl Optimizer {
             pending_properties: Vec::new(),
             assigned_properties: HashSet::new(),
             property_var_cache: HashMap::new(),
+            pending_labels: Vec::new(),
+            assigned_labels: HashSet::new(),
+            labels_var_cache: HashMap::new(),
             profile: false,
         }
     }
@@ -112,15 +118,57 @@ impl Optimizer {
         prop_var
     }
 
+    pub fn get_labels_var(&self, var: &Var) -> Option<&Var> {
+        self.labels_var_cache.get(var)
+    }
+
+    pub fn get_or_create_labels_var(&mut self, var: Var) -> Var {
+        if let Some(lv) = self.labels_var_cache.get(&var) {
+            return lv.clone();
+        }
+        let labels_var_name = format!(".LABELS({})", var);
+        let labels_var = self
+            .var_manager
+            .get_or_create_var(&labels_var_name, VarType::Variant);
+        self.labels_var_cache.insert(var, labels_var.clone());
+        labels_var
+    }
+
+    pub fn request_labels(&mut self, var: Var) -> Var {
+        let labels_var = self.get_or_create_labels_var(var.clone());
+        if self.assigned_labels.insert(var.clone()) {
+            self.pending_labels.push((var, labels_var.clone()));
+        }
+        labels_var
+    }
+
+    fn take_pending_label_evals(&mut self) -> Vec<(Var, Box<dyn BindingExpr>)> {
+        std::mem::take(&mut self.pending_labels)
+            .into_iter()
+            .map(|(node_var, target_var)| {
+                let expr: Box<dyn BindingExpr> =
+                    Box::new(LabelsExpr::new(Box::new(VarExpr::new(node_var))));
+                (target_var, expr)
+            })
+            .collect()
+    }
+
     pub fn apply_pending_properties(
         &mut self,
         child: Box<dyn BindingIter>,
     ) -> Box<dyn BindingIter> {
-        if self.pending_properties.is_empty() {
+        let current = if self.pending_properties.is_empty() {
             child
         } else {
             let reqs = std::mem::take(&mut self.pending_properties);
             self.wrap_iter(Box::new(AssignProperties::new(child, reqs)))
+        };
+
+        let label_evals = self.take_pending_label_evals();
+        if label_evals.is_empty() {
+            current
+        } else {
+            self.wrap_iter(Box::new(ExprEvaluator::new(current, label_evals)))
         }
     }
 
@@ -130,6 +178,14 @@ impl Optimizer {
             LogicalExpr::Property { var, key } => {
                 let prop_var = self.request_property(var.clone(), key);
                 Ok(Box::new(VarExpr::new(prop_var)))
+            }
+            LogicalExpr::Labels(inner) => {
+                if let LogicalExpr::Var(var) = inner.as_ref() {
+                    let labels_var = self.request_labels(var.clone());
+                    Ok(Box::new(VarExpr::new(labels_var)))
+                } else {
+                    Ok(Box::new(LabelsExpr::new(self.lower_expr(inner)?)))
+                }
             }
             LogicalExpr::Literal(val) => Ok(Box::new(ConstantExpr::new(val.clone()))),
             LogicalExpr::Eq(l, r) => Ok(Box::new(EqExpr::new(
@@ -281,6 +337,7 @@ impl Optimizer {
 
                 for v in root_plan.get_vars() {
                     self.assigned_properties.retain(|(pv, _)| pv != &v);
+                    self.assigned_labels.retain(|lv| lv != &v);
                     self.safe_assigned_vars.insert(v);
                 }
 
@@ -316,6 +373,12 @@ impl Optimizer {
                             let prop_var = self.request_property(var.clone(), key);
                             criteria.push((prop_var, *asc));
                         }
+                        LogicalExpr::Labels(inner) if matches!(inner.as_ref(), LogicalExpr::Var(_)) => {
+                            if let LogicalExpr::Var(v) = inner.as_ref() {
+                                let labels_var = self.request_labels(v.clone());
+                                criteria.push((labels_var, *asc));
+                            }
+                        }
                         other => {
                             let anon_var = self.var_manager.create_anonymous_var(VarType::Variant);
                             let binding_expr = self.lower_expr(other)?;
@@ -325,10 +388,12 @@ impl Optimizer {
                     }
                 }
 
+                let mut combined_evals = self.take_pending_label_evals();
+                combined_evals.extend(eval_exprs);
                 let mut child_with_props = self.apply_pending_properties(child);
-                if !eval_exprs.is_empty() {
+                if !combined_evals.is_empty() {
                     child_with_props =
-                        self.wrap_iter(Box::new(ExprEvaluator::new(child_with_props, eval_exprs)));
+                        self.wrap_iter(Box::new(ExprEvaluator::new(child_with_props, combined_evals)));
                 }
                 Ok(self.wrap_iter(Box::new(OrderBy::new(child_with_props, criteria))))
             }
@@ -348,6 +413,9 @@ impl Optimizer {
                     let binding_expr = self.lower_expr(expr)?;
                     let is_redundant = match expr {
                         LogicalExpr::Var(v) => v == out_var,
+                        LogicalExpr::Labels(inner) => {
+                            matches!(inner.as_ref(), LogicalExpr::Var(v) if self.get_labels_var(v) == Some(out_var))
+                        }
                         _ => false,
                     };
                     if !is_redundant {
@@ -355,10 +423,12 @@ impl Optimizer {
                     }
                 }
 
+                let mut combined_evals = self.take_pending_label_evals();
+                combined_evals.extend(eval_exprs);
                 let mut current = self.apply_pending_properties(child);
 
-                if !eval_exprs.is_empty() {
-                    current = self.wrap_iter(Box::new(ExprEvaluator::new(current, eval_exprs)));
+                if !combined_evals.is_empty() {
+                    current = self.wrap_iter(Box::new(ExprEvaluator::new(current, combined_evals)));
                 }
 
                 if *distinct {

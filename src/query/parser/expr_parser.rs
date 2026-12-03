@@ -1,7 +1,7 @@
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{GraphCatalog, Value};
 use crate::query::logical::expr::LogicalExpr;
-use crate::query::parser::lexer::{Token, TokenKind};
+use crate::query::parser::lexer::{Span, Token, TokenKind};
 use crate::query::var::{VarManager, VarType};
 
 /// Pratt parser for MQL expressions.
@@ -42,6 +42,10 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 .last()
                 .expect("token stream must have at least EOF")
         })
+    }
+
+    fn peek_next(&self) -> Option<&'a Token> {
+        self.tokens.get(*self.pos + 1)
     }
 
     fn advance(&mut self) -> &'a Token {
@@ -138,6 +142,9 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 Ok(LogicalExpr::Var(var))
             }
             TokenKind::Ident(name) => {
+                if self.peek_next().is_some_and(|t| t.kind == TokenKind::LPar) {
+                    return self.parse_function_call(name.clone(), tok.span);
+                }
                 // In MQL, identifiers without '?' are fixed node names, anon node IDs (_aN), or edge IDs (_eN)
                 let graph_id = self.catalog.map_or(0, |c| c.graph_id);
                 if let Some(id_str) = name.strip_prefix("_a")
@@ -190,6 +197,35 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             other => Err(format!(
                 "Unexpected token '{:?}' in expression at line {}, col {}",
                 other, tok.span.line, tok.span.col
+            )),
+        }
+    }
+
+    fn parse_function_call(&mut self, name: String, span: Span) -> Result<LogicalExpr, String> {
+        self.advance(); // consume function name
+        self.expect(&TokenKind::LPar)?;
+
+        match name.to_uppercase().as_str() {
+            "LABELS" => {
+                if self.peek().kind == TokenKind::RPar {
+                    return Err(format!(
+                        "LABELS() requires 1 argument at line {}, col {}",
+                        span.line, span.col
+                    ));
+                }
+                let arg = self.parse(0)?;
+                if self.peek().kind == TokenKind::Comma {
+                    return Err(format!(
+                        "LABELS() accepts exactly 1 argument at line {}, col {}",
+                        span.line, span.col
+                    ));
+                }
+                self.expect(&TokenKind::RPar)?;
+                Ok(LogicalExpr::Labels(Box::new(arg)))
+            }
+            _ => Err(format!(
+                "Unknown function '{}' at line {}, col {}",
+                name, span.line, span.col
             )),
         }
     }
@@ -447,5 +483,45 @@ mod tests {
         let res = ExprParser::new(&tokens, &mut pos, &mut var_mgr).parse(0);
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("variables must begin with '?'"));
+    }
+
+    #[test]
+    fn test_parse_labels_function() {
+        let (expr, var_mgr) = parse_test_expr("LABELS(?x)");
+        let x = var_mgr.vars()[0].clone();
+        assert_eq!(expr, LogicalExpr::Labels(Box::new(LogicalExpr::Var(x))));
+
+        // Case-insensitive
+        let (expr_lower, var_mgr2) = parse_test_expr("labels(?x) != Labels(?y)");
+        let x2 = var_mgr2.vars()[0].clone();
+        let y2 = var_mgr2.vars()[1].clone();
+        assert_eq!(
+            expr_lower,
+            LogicalExpr::Neq(
+                Box::new(LogicalExpr::Labels(Box::new(LogicalExpr::Var(x2)))),
+                Box::new(LogicalExpr::Labels(Box::new(LogicalExpr::Var(y2)))),
+            )
+        );
+    }
+
+    #[test]
+    fn test_parse_labels_errors() {
+        for (input, expected_err) in [
+            ("LABELS()", "requires 1 argument"),
+            ("LABELS(?x, ?y)", "accepts exactly 1 argument"),
+            ("UNKNOWN_FN(?x)", "Unknown function"),
+        ] {
+            let mut lexer = Lexer::new(input);
+            let tokens = lexer.tokenize().expect("lexing failed");
+            let mut pos = 0;
+            let mut var_mgr = VarManager::new();
+            let res = ExprParser::new(&tokens, &mut pos, &mut var_mgr).parse(0);
+            assert!(res.is_err(), "Expected error for '{}'", input);
+            assert!(
+                res.unwrap_err().contains(expected_err),
+                "Unexpected error for '{}'",
+                input
+            );
+        }
     }
 }

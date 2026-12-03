@@ -20,6 +20,8 @@ C1 :City name:"Springfield" country:"USA"
 C2 :City name:"Shelbyville" country:"USA"
 C3 :City name:"Boston" country:"USA"
 C4 :City name:"Seattle" country:"USA"
+C5 :City :Capital name:"Santiago" country:"Chile"
+T1 name:"thing1"
 N2->N3 :Married date:"2020-01-01" valid:true
 N2->N1 :Father
 N3->N1 :Mother

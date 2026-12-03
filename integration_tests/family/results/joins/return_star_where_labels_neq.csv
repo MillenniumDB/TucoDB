@@ -1,0 +1,5 @@
+?x,?y,?.LABELS(?x),?.LABELS(?y)
+N12,C4,"[""Person""]","[""City""]"
+N2,C1,"[""Person""]","[""City""]"
+N4,C2,"[""Person""]","[""City""]"
+N8,C3,"[""Person""]","[""City""]"
