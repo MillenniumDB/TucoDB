@@ -25,10 +25,6 @@ impl NodeScan {
 
 impl BindingIdIter for NodeScan {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        self.reset(ctx)
-    }
-
-    fn reset(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         ctx.check_interrupted()?;
 
         let (min, max) = if self.assigned {

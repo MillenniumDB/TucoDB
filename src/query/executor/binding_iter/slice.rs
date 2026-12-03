@@ -26,11 +26,6 @@ impl Slice {
 impl BindingIter for Slice {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         self.child.begin(ctx)?;
-        self.reset(ctx)
-    }
-
-    fn reset(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        self.child.reset(ctx)?;
         self.current_offset = 0;
         self.yielded_count = 0;
         Ok(())

@@ -19,11 +19,6 @@ impl BindingIter for SingleResultBindingIter {
         Ok(())
     }
 
-    fn reset(&mut self, _ctx: &mut ExecutionContext) -> Result<()> {
-        self.returned = false;
-        Ok(())
-    }
-
     fn next(&mut self, _ctx: &mut ExecutionContext) -> Result<bool> {
         if self.returned {
             Ok(false)

@@ -39,18 +39,9 @@ impl BindingIdIter for IndexNestedLoopJoinId {
             }
             self.lhs_has_next = self.lhs.next(ctx)?;
             if self.lhs_has_next {
-                self.rhs.reset(ctx)?;
+                self.rhs.begin(ctx)?;
             }
         }
-    }
-
-    fn reset(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        self.lhs.reset(ctx)?;
-        self.lhs_has_next = self.lhs.next(ctx)?;
-        if self.lhs_has_next {
-            self.rhs.reset(ctx)?;
-        }
-        Ok(())
     }
 
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {

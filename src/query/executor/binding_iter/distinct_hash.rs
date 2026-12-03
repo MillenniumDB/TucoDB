@@ -29,11 +29,6 @@ impl BindingIter for DistinctHash {
         self.child.begin(ctx)
     }
 
-    fn reset(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        self.seen.clear();
-        self.child.reset(ctx)
-    }
-
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
         while self.child.next(ctx)? {
             let key: Vec<Value> = self

@@ -50,11 +50,6 @@ impl BindingIter for OrderBy {
         Ok(())
     }
 
-    fn reset(&mut self, _ctx: &mut ExecutionContext) -> Result<()> {
-        self.cursor = 0;
-        Ok(())
-    }
-
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
         if self.cursor < self.materialized.len() {
             ctx.binding = self.materialized[self.cursor].clone();

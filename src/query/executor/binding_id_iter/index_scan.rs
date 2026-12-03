@@ -30,10 +30,6 @@ impl<const N: usize> std::fmt::Debug for IndexScan<N> {
 
 impl<const N: usize> BindingIdIter for IndexScan<N> {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        self.reset(ctx)
-    }
-
-    fn reset(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         ctx.check_interrupted()?;
 
         let mut min = Record::<N>::zero();

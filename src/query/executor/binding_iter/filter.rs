@@ -20,10 +20,6 @@ impl BindingIter for Filter {
         self.child.begin(ctx)
     }
 
-    fn reset(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        self.child.reset(ctx)
-    }
-
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
         while self.child.next(ctx)? {
             let mut pass = true;

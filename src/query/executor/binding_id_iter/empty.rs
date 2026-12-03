@@ -14,9 +14,5 @@ impl BindingIdIter for EmptyBindingIdIter {
         Ok(false)
     }
 
-    fn reset(&mut self, _ctx: &mut ExecutionContext) -> Result<()> {
-        Ok(())
-    }
-
     fn assign_nulls(&mut self, _ctx: &mut ExecutionContext) {}
 }

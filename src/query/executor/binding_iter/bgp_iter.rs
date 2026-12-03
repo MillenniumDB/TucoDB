@@ -24,10 +24,6 @@ impl BindingIter for BGPIter {
         self.child.begin(ctx)
     }
 
-    fn reset(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        self.child.reset(ctx)
-    }
-
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
         if self.child.next(ctx)? {
             let gid = ctx.graph_id;

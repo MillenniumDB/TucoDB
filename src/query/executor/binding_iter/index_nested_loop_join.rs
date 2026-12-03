@@ -22,16 +22,9 @@ impl IndexNestedLoopJoin {
 impl BindingIter for IndexNestedLoopJoin {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         self.lhs.begin(ctx)?;
-        self.rhs.begin(ctx)?;
-        self.has_lhs = self.lhs.next(ctx)?;
-        Ok(())
-    }
-
-    fn reset(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        self.lhs.reset(ctx)?;
         self.has_lhs = self.lhs.next(ctx)?;
         if self.has_lhs {
-            self.rhs.reset(ctx)?;
+            self.rhs.begin(ctx)?;
         }
         Ok(())
     }
@@ -43,7 +36,7 @@ impl BindingIter for IndexNestedLoopJoin {
             }
             self.has_lhs = self.lhs.next(ctx)?;
             if self.has_lhs {
-                self.rhs.reset(ctx)?;
+                self.rhs.begin(ctx)?;
             }
         }
         Ok(false)

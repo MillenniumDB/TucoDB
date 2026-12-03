@@ -26,8 +26,8 @@ pub use slice::Slice;
 /// Volcano-style physical iterator operating on materialized `Value` tuples
 /// inside the shared `ExecutionContext::binding`.
 pub trait BindingIter: std::fmt::Debug + Send {
+    /// Initializes or restarts the iterator according to the current input in `ctx` (if any).
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()>;
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool>;
-    fn reset(&mut self, ctx: &mut ExecutionContext) -> Result<()>;
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext);
 }

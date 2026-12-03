@@ -16,10 +16,6 @@ impl BindingIter for EmptyBindingIter {
         Ok(())
     }
 
-    fn reset(&mut self, _ctx: &mut ExecutionContext) -> Result<()> {
-        Ok(())
-    }
-
     fn next(&mut self, _ctx: &mut ExecutionContext) -> Result<bool> {
         Ok(false)
     }
