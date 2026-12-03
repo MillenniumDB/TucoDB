@@ -124,6 +124,54 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 self.advance();
                 Ok(LogicalExpr::Literal(Value::string(val)))
             }
+            TokenKind::Hex(hex_str) => {
+                let hex_str = hex_str.clone();
+                if let Some(catalog) = self.catalog {
+                    match catalog.get_node_by_hex(&hex_str) {
+                        Ok(Some(nid)) => {
+                            self.advance();
+                            Ok(LogicalExpr::Literal(Value::Node(nid)))
+                        }
+                        Ok(None) => Err(format!(
+                            "Fixed node '{}' not found at line {}, col {}",
+                            hex_str, tok.span.line, tok.span.col
+                        )),
+                        Err(e) => Err(format!(
+                            "Catalog error resolving node '{}' at line {}, col {}: {}",
+                            hex_str, tok.span.line, tok.span.col, e
+                        )),
+                    }
+                } else {
+                    Err(format!(
+                        "Fixed node '{}' requires a catalog to resolve at line {}, col {}",
+                        hex_str, tok.span.line, tok.span.col
+                    ))
+                }
+            }
+            TokenKind::Uuid(uuid_str) => {
+                let uuid_str = uuid_str.clone();
+                if let Some(catalog) = self.catalog {
+                    match catalog.get_node_by_uuid(&uuid_str) {
+                        Ok(Some(nid)) => {
+                            self.advance();
+                            Ok(LogicalExpr::Literal(Value::Node(nid)))
+                        }
+                        Ok(None) => Err(format!(
+                            "Fixed node '{}' not found at line {}, col {}",
+                            uuid_str, tok.span.line, tok.span.col
+                        )),
+                        Err(e) => Err(format!(
+                            "Catalog error resolving node '{}' at line {}, col {}: {}",
+                            uuid_str, tok.span.line, tok.span.col, e
+                        )),
+                    }
+                } else {
+                    Err(format!(
+                        "Fixed node '{}' requires a catalog to resolve at line {}, col {}",
+                        uuid_str, tok.span.line, tok.span.col
+                    ))
+                }
+            }
             TokenKind::True => {
                 self.advance();
                 Ok(LogicalExpr::Literal(Value::Bool(true)))
@@ -145,13 +193,44 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 if self.peek_next().is_some_and(|t| t.kind == TokenKind::LPar) {
                     return self.parse_function_call(name.clone(), tok.span);
                 }
-                // In MQL, identifiers without '?' are fixed node names, anon node IDs (_aN), or edge IDs (_eN)
+                // In MQL, identifiers without '?' are fixed node names (String or uint64 _nN) or edge IDs (_eN)
                 let graph_id = self.catalog.map_or(0, |c| c.graph_id);
-                if let Some(id_str) = name.strip_prefix("_a")
-                    && let Ok(id) = id_str.parse::<u64>()
+                if let Some(id_str) = name.strip_prefix("_n")
+                    && !id_str.is_empty()
+                    && id_str.bytes().all(|b| b.is_ascii_digit())
                 {
-                    self.advance();
-                    return Ok(LogicalExpr::Literal(Value::Node(NodeId::new(id, graph_id))));
+                    let id = id_str.parse::<u64>().map_err(|_| {
+                        format!(
+                            "Invalid uint64 node name '{}': value exceeds u64::MAX ({}) at line {}, col {}",
+                            name,
+                            u64::MAX,
+                            tok.span.line,
+                            tok.span.col
+                        )
+                    })?;
+                    if let Some(catalog) = self.catalog {
+                        match catalog.get_node_by_uint64(id) {
+                            Ok(Some(nid)) => {
+                                self.advance();
+                                return Ok(LogicalExpr::Literal(Value::Node(nid)));
+                            }
+                            Ok(None) => {
+                                return Err(format!(
+                                    "Fixed node '{}' not found at line {}, col {}",
+                                    name, tok.span.line, tok.span.col
+                                ));
+                            }
+                            Err(e) => {
+                                return Err(format!(
+                                    "Catalog error resolving node '{}' at line {}, col {}: {}",
+                                    name, tok.span.line, tok.span.col, e
+                                ));
+                            }
+                        }
+                    } else {
+                        self.advance();
+                        return Ok(LogicalExpr::Literal(Value::Node(NodeId::new(id, graph_id))));
+                    }
                 }
                 if let Some(id_str) = name.strip_prefix("_e")
                     && let Ok(id) = id_str.parse::<u64>()

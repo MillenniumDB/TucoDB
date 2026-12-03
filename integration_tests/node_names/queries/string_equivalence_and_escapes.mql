@@ -1,0 +1,3 @@
+MATCH (?a :MergedQuote), ("N1")-[:Next]->(?second), ("MY NAME")-[:Next]->(?after_space)-[:Next]->("quote: \"hi\" \\ slash")
+WHERE ?a == N1
+RETURN ?a AS ?n1, LABELS(?a) AS ?n1_labels, ?a.extra AS ?extra, ?second, ?after_space

@@ -1,0 +1,1 @@
+MATCH (_a1) RETURN _a1

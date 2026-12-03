@@ -254,7 +254,7 @@ Goodbye!
 | Feature | Syntax Example | Notes |
 | :--- | :--- | :--- |
 | **Variables** | `(?p :Person)` | Variables **must** start with `?` |
-| **Fixed Nodes** | `(N2)`, `("N2")`, `(_a1)` | Bare identifiers without `?` resolve to fixed nodes in the catalog or anon node IDs |
+| **Fixed Nodes** | `(N2)`, `("N2")`, `(_n1)`, `(0xFACADE)`, `(f47ac10b-58cc-4372-a567-0e02b2c3d479)` | Fixed `NodeName`s (String, `uint64`, HEX, or UUID) resolve via the catalog `name_node` index |
 | **Fixed Edges** | `-[_e0 :Married]->` | `_e<id>` resolves to a fixed edge ID |
 | **Node Labels** | `(:Person)` or `(?p :Person :Employee)` | Single or multiple label assertions |
 | **Outgoing Edges** | `(?a)-[:Rel]->(?b)`, `(?a)->(?b)`, `(?a)-[?e :Rel]->(?b)` | Anonymous or named edge variables and labels |

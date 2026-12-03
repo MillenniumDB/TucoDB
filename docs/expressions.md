@@ -24,7 +24,7 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 
 | Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
 | :---: | :--- | :--- | :--- |
-| Primary | Literals, `?var`, `NodeName`, `_a<id>`, `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `(expr)` | Atomic / Call / Grouping | Primary |
+| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
 | 50 | `+`, `-` | Infix, left-associative | Arithmetic |
@@ -95,8 +95,10 @@ RETURN ?i
 
 Bare identifiers without `?` inside an expression resolve to fixed graph entity literals:
 
-- **Fixed named node:** `I1` — looked up in the graph catalog at parse time and lowered to `Value::Node(NodeId)`. If the identifier does not match any node in the database, parsing fails with an error (reminding that variables must start with `?`).
-- **Anonymous node ID:** `_a<u64>` (e.g. `_a0`) — lowered to `Value::Node(NodeId)`.
+- **Fixed named node (String):** `I1` — looked up in the graph catalog at parse time and lowered to `Value::Node(NodeId)`. If the identifier does not match any node in the database, parsing fails with an error (reminding that variables must start with `?`).
+- **Fixed `uint64` node name:** `_n<u64>` (e.g. `_n0`, `_n1`) — looked up in the graph catalog (`name_node` index) and lowered to `Value::Node(NodeId)`.
+- **Fixed HEX node name:** `0x<hex-digits>` (e.g. `0xFACADE`, `0x010203040506070809`) — normalized and looked up in the graph catalog (`name_node` index) and lowered to `Value::Node(NodeId)`.
+- **Fixed UUID node name:** `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (e.g. `f47ac10b-58cc-4372-a567-0e02b2c3d479`) — decoded to 16 bytes, looked up in the graph catalog (`name_node` index), and lowered to `Value::Node(NodeId)`.
 - **Fixed edge ID:** `_e<u64>` (e.g. `_e0`) — lowered to `Value::Edge(EdgeId)`.
 
 **Example:**

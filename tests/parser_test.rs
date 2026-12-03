@@ -1110,3 +1110,219 @@ N1->N3 :Owns
     assert_eq!(ctx3.binding.get(&proj_vars3[1]), &Value::Null);
     assert!(!plan3.next(&mut ctx3).unwrap());
 }
+
+#[test]
+fn test_fixed_uint64_node_name_in_pattern_and_where() {
+    let graph = r#"
+_n42 :Node name:"FortyTwo"
+_n100 :Node name:"Hundred"
+_n42 -> _n100 :LINKS
+"#;
+    let db_temp = NamedTempFile::new().unwrap();
+    let db_path = db_temp.path().to_path_buf();
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    importer.import_from_str(graph, &db_path).unwrap();
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
+    let catalog = Arc::new(GraphCatalog::open(bm, gid).unwrap());
+
+    // 1. Fixed _n42 in MATCH pattern
+    let mut var_mgr = VarManager::new();
+    let op = parse_query_with_catalog(
+        "MATCH (_n42)-[:LINKS]->(?target) RETURN ?target",
+        &mut var_mgr,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let target_var = var_mgr
+        .vars()
+        .iter()
+        .find(|v| v.name == "target")
+        .cloned()
+        .unwrap();
+    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
+    let mut plan = optimizer.optimize(&op).unwrap();
+    let mut ctx = optimizer.create_context();
+    plan.begin(&mut ctx).unwrap();
+    assert!(plan.next(&mut ctx).unwrap());
+    let target_id = ctx.binding.get(&target_var).get_node().unwrap();
+    assert_eq!(
+        catalog.get_node_name(target_id).unwrap(),
+        Some(Value::from("_n100"))
+    );
+    assert!(!plan.next(&mut ctx).unwrap());
+
+    // 2. Fixed _n42 in WHERE expression
+    let mut var_mgr2 = VarManager::new();
+    let op2 = parse_query_with_catalog(
+        "MATCH (?x :Node) WHERE ?x == _n42 RETURN ?x.name AS ?name",
+        &mut var_mgr2,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let name_var = var_mgr2
+        .vars()
+        .iter()
+        .find(|v| v.name == "name")
+        .cloned()
+        .unwrap();
+    let mut optimizer2 = Optimizer::new(catalog.clone(), var_mgr2);
+    let mut plan2 = optimizer2.optimize(&op2).unwrap();
+    let mut ctx2 = optimizer2.create_context();
+    plan2.begin(&mut ctx2).unwrap();
+    assert!(plan2.next(&mut ctx2).unwrap());
+    assert_eq!(ctx2.binding.get(&name_var), &Value::from("FortyTwo"));
+    assert!(!plan2.next(&mut ctx2).unwrap());
+
+    // 3. Unknown _n999 fails cleanly
+    let mut var_mgr3 = VarManager::new();
+    let err = parse_query_with_catalog("MATCH (_n999) RETURN _n999", &mut var_mgr3, catalog.clone());
+    assert!(err.is_err());
+
+    // 4. Overflow (> u64::MAX) gives explicit u64::MAX error in both MATCH and WHERE
+    let mut var_mgr4 = VarManager::new();
+    let err_match = parse_query_with_catalog(
+        "MATCH (_n99999999999999999999999999) RETURN _n99999999999999999999999999",
+        &mut var_mgr4,
+        catalog.clone(),
+    )
+    .unwrap_err();
+    assert!(
+        err_match.contains("exceeds u64::MAX"),
+        "Unexpected error for MATCH overflow: {}",
+        err_match
+    );
+
+    let mut var_mgr5 = VarManager::new();
+    let err_where = parse_query_with_catalog(
+        "MATCH (?x :Node) WHERE ?x == _n99999999999999999999999999 RETURN ?x",
+        &mut var_mgr5,
+        catalog.clone(),
+    )
+    .unwrap_err();
+    assert!(
+        err_where.contains("exceeds u64::MAX"),
+        "Unexpected error for WHERE overflow: {}",
+        err_where
+    );
+
+    let mut var_mgr6 = VarManager::new();
+    let err_one_over = parse_query_with_catalog(
+        "MATCH (_n18446744073709551616) RETURN _n18446744073709551616",
+        &mut var_mgr6,
+        catalog,
+    )
+    .unwrap_err();
+    assert!(
+        err_one_over.contains("exceeds u64::MAX"),
+        "Unexpected error for u64::MAX+1 overflow: {}",
+        err_one_over
+    );
+}
+
+#[test]
+fn test_fixed_hex_and_uuid_node_names_in_queries() {
+    let graph = r#"
+0xFACADE :HexNode name:"Facade"
+0x010203040506070809 :HexNode name:"ExtHex"
+f47ac10b-58cc-4372-a567-0e02b2c3d479 :UuidNode name:"UuidA"
+00000000-0000-0000-0000-000000000001 :UuidNode name:"UuidB"
+0xFACADE -> 0x010203040506070809 :LINKS
+f47ac10b-58cc-4372-a567-0e02b2c3d479 -> 00000000-0000-0000-0000-000000000001 :LINKS
+"#;
+    let db_temp = NamedTempFile::new().unwrap();
+    let db_path = db_temp.path().to_path_buf();
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    importer.import_from_str(graph, &db_path).unwrap();
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
+    let catalog = Arc::new(GraphCatalog::open(bm, gid).unwrap());
+
+    // 1. Standalone MATCH with UUID + RETURN UUID
+    let mut vm1 = VarManager::new();
+    let op1 = parse_query_with_catalog(
+        "MATCH (f47ac10b-58cc-4372-a567-0e02b2c3d479) RETURN f47ac10b-58cc-4372-a567-0e02b2c3d479 AS ?u",
+        &mut vm1,
+        catalog.clone(),
+    )
+    .expect("UUID standalone MATCH failed");
+    let u_var = vm1.vars().iter().find(|v| v.name == "u").cloned().unwrap();
+    let mut opt1 = Optimizer::new(catalog.clone(), vm1);
+    let mut plan1 = opt1.optimize(&op1).unwrap();
+    let mut ctx1 = opt1.create_context();
+    plan1.begin(&mut ctx1).unwrap();
+    assert!(plan1.next(&mut ctx1).unwrap());
+    let u_nid = ctx1.binding.get(&u_var).get_node().unwrap();
+    assert_eq!(
+        catalog.get_node_name(u_nid).unwrap(),
+        Some(Value::from("f47ac10b-58cc-4372-a567-0e02b2c3d479"))
+    );
+    assert!(!plan1.next(&mut ctx1).unwrap());
+
+    // 2. Fixed uppercase UUID traversal + WHERE hex equality (inline & external)
+    let mut vm2 = VarManager::new();
+    let op2 = parse_query_with_catalog(
+        "MATCH (F47AC10B-58CC-4372-A567-0E02B2C3D479)-[:LINKS]->(?to) WHERE ?to == 00000000-0000-0000-0000-000000000001 RETURN ?to.name AS ?name",
+        &mut vm2,
+        catalog.clone(),
+    )
+    .expect("UUID edge traversal failed");
+    let name_var = vm2
+        .vars()
+        .iter()
+        .find(|v| v.name == "name")
+        .cloned()
+        .unwrap();
+    let mut opt2 = Optimizer::new(catalog.clone(), vm2);
+    let mut plan2 = opt2.optimize(&op2).unwrap();
+    let mut ctx2 = opt2.create_context();
+    plan2.begin(&mut ctx2).unwrap();
+    assert!(plan2.next(&mut ctx2).unwrap());
+    assert_eq!(ctx2.binding.get(&name_var), &Value::from("UuidB"));
+    assert!(!plan2.next(&mut ctx2).unwrap());
+
+    // 3. Fixed HEX (normalized lowercase + leading zeros) -> external HEX in WHERE
+    let mut vm3 = VarManager::new();
+    let op3 = parse_query_with_catalog(
+        "MATCH (0x00facade)-[:LINKS]->(?ext) WHERE ?ext == 0x010203040506070809 RETURN ?ext.name AS ?name",
+        &mut vm3,
+        catalog.clone(),
+    )
+    .expect("HEX edge traversal failed");
+    let name_var3 = vm3
+        .vars()
+        .iter()
+        .find(|v| v.name == "name")
+        .cloned()
+        .unwrap();
+    let mut opt3 = Optimizer::new(catalog.clone(), vm3);
+    let mut plan3 = opt3.optimize(&op3).unwrap();
+    let mut ctx3 = opt3.create_context();
+    plan3.begin(&mut ctx3).unwrap();
+    assert!(plan3.next(&mut ctx3).unwrap());
+    assert_eq!(ctx3.binding.get(&name_var3), &Value::from("ExtHex"));
+    assert!(!plan3.next(&mut ctx3).unwrap());
+
+    // 4. Malformed hex and unknown hex/UUID fail cleanly
+    let mut vm4 = VarManager::new();
+    assert!(
+        parse_query_with_catalog("MATCH (0x123G) RETURN 0x123G", &mut vm4, catalog.clone())
+            .is_err()
+    );
+    let mut vm5 = VarManager::new();
+    assert!(
+        parse_query_with_catalog("MATCH (0xDEADBEEF) RETURN 0xDEADBEEF", &mut vm5, catalog.clone())
+            .is_err()
+    );
+    let mut vm6 = VarManager::new();
+    assert!(
+        parse_query_with_catalog(
+            "MATCH (11111111-2222-3333-4444-555555555555) RETURN 11111111-2222-3333-4444-555555555555",
+            &mut vm6,
+            catalog
+        )
+        .is_err()
+    );
+}

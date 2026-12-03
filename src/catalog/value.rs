@@ -24,6 +24,7 @@ pub enum ValueDiskType {
     List = 10,
     Dict = 11,
     Invalid = 12,
+    Uint64 = 13,
 }
 
 impl TryFrom<u8> for ValueDiskType {
@@ -44,6 +45,7 @@ impl TryFrom<u8> for ValueDiskType {
             10 => Ok(Self::List),
             11 => Ok(Self::Dict),
             12 => Ok(Self::Invalid),
+            13 => Ok(Self::Uint64),
             other => Err(DatabaseError::InvalidNodeFormat(
                 crate::storage::page::PageId::unassigned(),
                 format!("Unknown ValueDiskType byte: 0x{:02X}", other),
@@ -264,8 +266,44 @@ impl Value {
 
     /// Encodes an external string offset into a 9-byte STR_EXT record.
     pub fn encode_str_ext(prefix: &[u8], offset: u64) -> Record<9> {
+        Self::encode_ext_with_prefix(ValueDiskType::StrExt, prefix, offset)
+    }
+
+    /// Encodes an inline unsigned 64-bit integer (`_n<uint64>`) into a 9-byte UINT64 record.
+    pub fn encode_uint64(val: u64) -> Record<9> {
         let mut bytes = [0u8; 9];
-        bytes[0] = ValueDiskType::StrExt as u8;
+        bytes[0] = ValueDiskType::Uint64 as u8;
+        bytes[1..9].copy_from_slice(&val.to_be_bytes());
+        Record::new(bytes)
+    }
+
+    /// Encodes an inline hexadecimal byte slice (`<= 8` bytes) right-aligned into a 9-byte HEX_INL record.
+    ///
+    /// Example: `[0xFA, 0xCA, 0xDE]` -> `[HexInl, 00, 00, 00, 00, 00, FA, CA, DE]`.
+    pub fn encode_hex_inl(hex_bytes: &[u8]) -> Record<9> {
+        assert!(hex_bytes.len() <= 8, "HEX_INL supports at most 8 bytes");
+        let mut bytes = [0u8; 9];
+        bytes[0] = ValueDiskType::HexInl as u8;
+        let start = 9 - hex_bytes.len();
+        bytes[start..9].copy_from_slice(hex_bytes);
+        Record::new(bytes)
+    }
+
+    /// Encodes an external hexadecimal byte slice (`> 8` bytes) into a 9-byte HEX_EXT record
+    /// (tag + 2-byte prefix + 48-bit big-endian file offset).
+    pub fn encode_hex_ext(prefix: &[u8], offset: u64) -> Record<9> {
+        Self::encode_ext_with_prefix(ValueDiskType::HexExt, prefix, offset)
+    }
+
+    /// Encodes a 16-byte UUID stored externally into a 9-byte UUID record
+    /// (tag + 2-byte UUID prefix + 48-bit big-endian file offset).
+    pub fn encode_uuid(uuid_bytes: &[u8; 16], offset: u64) -> Record<9> {
+        Self::encode_ext_with_prefix(ValueDiskType::Uuid, uuid_bytes, offset)
+    }
+
+    fn encode_ext_with_prefix(disk_type: ValueDiskType, prefix: &[u8], offset: u64) -> Record<9> {
+        let mut bytes = [0u8; 9];
+        bytes[0] = disk_type as u8;
         if !prefix.is_empty() {
             bytes[1] = prefix[0];
         }
@@ -484,7 +522,7 @@ impl Value {
                 })?;
                 Ok(Self::string(s))
             }
-            ValueDiskType::StrExt | ValueDiskType::HexExt | ValueDiskType::Uuid => {
+            ValueDiskType::StrExt => {
                 let offset = Self::decode_ext_offset(&**record);
                 let bytes = get_ext_fn(offset)?;
                 let s = String::from_utf8(bytes).map_err(|e| {
@@ -495,10 +533,42 @@ impl Value {
                 })?;
                 Ok(Self::string(s))
             }
+            ValueDiskType::Uint64 => {
+                let val = u64::from_be_bytes(record[1..9].try_into().unwrap());
+                Ok(Self::string(format!("_n{}", val)))
+            }
             ValueDiskType::HexInl => {
-                // Hex inline formatted as string
-                let hex_str = format!("0x{:02x}{:02x}", record[1], record[2]);
-                Ok(Self::string(hex_str))
+                let norm = crate::catalog::node_name::normalize_hex_bytes(&record[1..9]);
+                Ok(Self::string(crate::catalog::node_name::format_hex_bytes(
+                    &norm,
+                )))
+            }
+            ValueDiskType::HexExt => {
+                let offset = Self::decode_ext_offset(&**record);
+                let bytes = get_ext_fn(offset)?;
+                if bytes.is_empty() {
+                    return Err(DatabaseError::InvalidNodeFormat(
+                        PageId::unassigned(),
+                        "External HEX value cannot be empty".into(),
+                    ));
+                }
+                let norm = crate::catalog::node_name::normalize_hex_bytes(&bytes);
+                Ok(Self::string(crate::catalog::node_name::format_hex_bytes(
+                    &norm,
+                )))
+            }
+            ValueDiskType::Uuid => {
+                let offset = Self::decode_ext_offset(&**record);
+                let bytes = get_ext_fn(offset)?;
+                let arr: [u8; 16] = bytes.try_into().map_err(|v: Vec<u8>| {
+                    DatabaseError::InvalidNodeFormat(
+                        PageId::unassigned(),
+                        format!("External UUID must be 16 bytes, found {} bytes", v.len()),
+                    )
+                })?;
+                Ok(Self::string(crate::catalog::node_name::format_uuid_bytes(
+                    &arr,
+                )))
             }
             ValueDiskType::List => {
                 let offset = Self::decode_ext_offset(&**record);

@@ -1,0 +1,3 @@
+MATCH (0x00facade)-[:HexNext]->(?odd), (0x010203040506070809)-[:HexNext]->(?hex16), (123E4567-E89B-12D3-A456-426614174000)-[:UuidNext]->(?u2)
+WHERE ?odd == 0xABC AND ?u2 == 00000000-0000-0000-0000-000000000001
+RETURN 0xFACADE AS ?facade, ?odd, ?hex16, ?u2

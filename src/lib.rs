@@ -5,7 +5,8 @@ pub mod storage;
 
 pub use catalog::{
     BulkImporter, Catalog, CatalogStats, DateTime, Decimal, EdgeId, GraphCatalog, ImportConfig,
-    ImportSummary, KeyId, LabelId, NodeId, StatInfo, StatType, StringManager, Value, ValueDiskType,
+    ImportSummary, KeyId, LabelId, NodeId, NodeName, StatInfo, StatType, StringManager, Value,
+    ValueDiskType,
 };
 pub use error::{DatabaseError, Result};
 pub use query::{ExecutionContext, PlanBuilder, Var, VarType};

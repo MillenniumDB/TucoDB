@@ -1,0 +1,4 @@
+MATCH (?n)
+WHERE ?n.seq IS NOT NULL
+ORDER BY ?n.seq ASC
+RETURN ?n, ?n.seq AS ?seq

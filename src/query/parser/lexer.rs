@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::catalog::node_name::is_uuid_bytes;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     pub line: usize,
@@ -64,6 +66,8 @@ pub enum TokenKind {
     Integer(i64),
     Float(f64),
     String(String),
+    Hex(String),
+    Uuid(String),
 
     // Punctuation & Operators
     LPar,
@@ -142,6 +146,8 @@ impl fmt::Display for TokenKind {
             Self::Integer(i) => write!(f, "{}", i),
             Self::Float(fl) => write!(f, "{}", fl),
             Self::String(s) => write!(f, "\"{}\"", s),
+            Self::Hex(h) => write!(f, "{}", h),
+            Self::Uuid(u) => write!(f, "{}", u),
             Self::LPar => write!(f, "("),
             Self::RPar => write!(f, ")"),
             Self::LBracket => write!(f, "["),
@@ -515,8 +521,18 @@ impl<'a> Lexer<'a> {
             return self.scan_string(c);
         }
 
-        // Numbers
+        // UUID literals `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (can start with 0-9 or a-f/A-F)
+        if c.is_ascii_hexdigit()
+            && let Some(uuid_tok) = self.try_scan_uuid()
+        {
+            return Ok(uuid_tok);
+        }
+
+        // Hex literals `0x...` / `0X...` and Numbers
         if c.is_ascii_digit() {
+            if c == '0' && matches!(self.peek_next(), Some('x' | 'X')) {
+                return self.scan_hex();
+            }
             return self.scan_number();
         }
 
@@ -708,6 +724,76 @@ impl<'a> Lexer<'a> {
         }
 
         Err("Unterminated string literal".to_string())
+    }
+
+    fn try_scan_uuid(&mut self) -> Option<Token> {
+        let start_pos = self.current_byte_pos();
+        let start_line = self.line;
+        let start_col = self.col;
+
+        let bytes = self.input.as_bytes();
+        let candidate_bytes = bytes.get(start_pos..start_pos + 36)?;
+        if !is_uuid_bytes(candidate_bytes) {
+            return None;
+        }
+        if let Some(&next) = bytes.get(start_pos + 36) {
+            if next.is_ascii_alphanumeric() || next == b'_' {
+                return None;
+            }
+            if next == b'-' && bytes.get(start_pos + 37) != Some(&b'>') {
+                return None;
+            }
+        }
+
+        // Safe to slice because all 36 bytes are verified ASCII
+        let text = self.input[start_pos..start_pos + 36].to_string();
+        for _ in 0..36 {
+            self.advance();
+        }
+        let end = self.current_byte_pos();
+        Some(Token::new(
+            TokenKind::Uuid(text),
+            Span::new(start_line, start_col, start_pos, end),
+        ))
+    }
+
+    fn scan_hex(&mut self) -> Result<Token, String> {
+        let start_pos = self.current_byte_pos();
+        let start_line = self.line;
+        let start_col = self.col;
+
+        self.advance(); // '0'
+        self.advance(); // 'x' or 'X'
+
+        let mut hex = String::from("0x");
+        let mut all_valid = true;
+        let mut digit_count = 0usize;
+
+        while let Some(c) = self.peek() {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                if !c.is_ascii_hexdigit() {
+                    all_valid = false;
+                }
+                hex.push(c);
+                digit_count += 1;
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        if digit_count == 0 || !all_valid {
+            return Err(format!(
+                "Invalid hex literal '{}' at line {}, col {}",
+                hex, start_line, start_col
+            ));
+        }
+
+        let end = self.current_byte_pos();
+        Ok(Token::new(
+            TokenKind::Hex(hex),
+            Span::new(start_line, start_col, start_pos, end),
+        ))
     }
 
     fn scan_number(&mut self) -> Result<Token, String> {

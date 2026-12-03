@@ -1,0 +1,2 @@
+MATCH (?s)-[:SameTextDiffType]->(?t)
+RETURN ?s, ?s.kind AS ?s_kind, ?t, ?t.kind AS ?t_kind, ?s == ?t AS ?same_node

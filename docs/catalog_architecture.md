@@ -134,16 +134,24 @@ To support bidirectional and type-filtered graph queries at $O(\log N)$ speed, 1
 | **Ext2ID** | `16` | `Len (2) + Hash (8) + FileOffset (6)` | External string deduplication & lookup |
 
 ### The 9-Byte Value Format
-All property values and node names in the index records use a uniform **9-byte format**:
+All property values and node names (`NodeName`) in the index records use a uniform **9-byte format** (`ValueDiskType` tag byte + 8-byte payload):
 - **Byte 0 (`ValueDiskType`)**: Type tag.
-  - `STR_INL` (0x01): Short string (length $\le 8$). Bytes 1..8 contain raw UTF-8 characters! Zero external storage required.
-  - `STR_EXT` (0x02): External string. Bytes 1..2 contain the first 2 characters (for quick prefix checks), bytes 3..8 contain a **48-bit file offset** pointing into the string collection.
-  - `INTEGER` (0x03): 64-bit integer payload in bytes 1..8.
-  - `DOUBLE` (0x04): 64-bit floating point payload in bytes 1..8.
-  - `BOOL` (0x05): Boolean payload.
-  - `UUID` (0x06): UUID stored as external string with prefix.
-  - `HEX_INL` / `HEX_EXT` (0x07 / 0x08): Compact hexadecimal binaries.
-  - `DATETIME` (0x09): Timestamp.
+  - `StrInl` (`0x00`): Short string (UTF-8 length $\le 8$). Bytes `1..8` contain raw UTF-8 characters (right zero-padded). Zero external storage required.
+  - `StrExt` (`0x01`): External string (UTF-8 length $> 8$). Bytes `1..2` contain the first 2 bytes (for quick prefix checks), bytes `3..8` contain a **48-bit big-endian file offset** pointing into External Data pages.
+  - `HexInl` (`0x02`): Inline hexadecimal node name ($\le 8$ normalized bytes). Bytes `1..8` store the raw bytes right-aligned (left zero-padded; e.g., `0xFACADE` $\rightarrow$ `00 00 00 00 00 FA CA DE`).
+  - `HexExt` (`0x03`): External hexadecimal node name ($> 8$ normalized bytes). Bytes `1..2` store the first 2 raw bytes, bytes `3..8` store a 48-bit offset to the **raw binary bytes** in External Data pages.
+  - `Uuid` (`0x04`): UUID node name. Bytes `1..2` store the first 2 raw UUID bytes, bytes `3..8` store a 48-bit offset to the **16 raw bytes** in External Data pages (instead of 36 ASCII characters).
+  - `Integer` (`0x05`): Signed 64-bit integer (`i64`) payload in bytes `1..8` (big-endian).
+  - `Decimal` (`0x06`): Fixed-point `i64` payload in bytes `1..8` (big-endian).
+  - `Double` (`0x07`): 64-bit IEEE-754 floating point payload in bytes `1..8` (big-endian).
+  - `Bool` (`0x08`): Boolean payload (`0` or `1` in byte 1).
+  - `DateTime` (`0x09`): 64-bit timestamp payload in bytes `1..8` (big-endian).
+  - `List` (`0x0A`): External serialized list (`0x00, 0x00` + 48-bit file offset).
+  - `Dict` (`0x0B`): External serialized dictionary (`0x00, 0x00` + 48-bit file offset).
+  - `Invalid` (`0x0C`): Null / sentinel value.
+  - `Uint64` (`0x0D`): Unsigned 64-bit integer node name (`_n<uint64>`) stored inline as big-endian `u64` in bytes `1..8`.
+
+See [docs/storage.md](storage.md) for the full `NodeName` specification and normalization rules.
 
 ---
 

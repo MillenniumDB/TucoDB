@@ -1,7 +1,7 @@
 use tempfile::NamedTempFile;
 
 use rust_db::catalog::import::{BulkImporter, ImportConfig};
-use rust_db::catalog::{GraphCatalog, Value};
+use rust_db::catalog::{GraphCatalog, NodeName, Value, ValueDiskType};
 use rust_db::storage::bplus_tree::Record;
 use rust_db::storage::buffer_manager::BufferManager;
 
@@ -13,7 +13,7 @@ Alice :Person :Employee name:"Alice Cooper" age:30 active:true
 Bob :Person name:"Robert" age:25
 Charlie :Person name:"Charlie Brown" age:40
 0x01A3 :Device ip:"192.168.1.1"
-_a1 :AnonymousNode weight:75
+_n1 :NumericNode weight:75
 LongNode :Resource desc:"This is an external string that exceeds 8 bytes significantly"
 
 # Edges
@@ -357,4 +357,350 @@ fn test_import_db_graph_file() {
         let read = catalog.get_ext_str(offset).unwrap();
         assert_eq!(&read, name);
     }
+}
+
+#[test]
+fn test_bulk_import_all_node_name_types_and_disk_formats() {
+    let input = r#"
+# 1. String node names: unquoted & quoted equivalence, escapes, inline vs external
+N1 :StrNode a:1
+"N1" :SameNode b:2
+"MY NAME" :QuotedSpace
+"quote: \"hi\" \\ slash" :EscapedExt
+"LongExternalStringName" :ExtStr
+
+# 2. uint64 node names (_n<uint64>) and distinction from quoted "_n1"
+_n0 :UintNode val:0
+_n1 :UintNode val:1
+_n18446744073709551615 :UintNode val:2
+"_n1" :QuotedStringNotUint
+
+# 3. HEX node names: inline, case-insensitive, odd-nibble left-padding, leading-zero normalization, external raw bytes
+0xFACADE :HexInl tag:"first"
+0xfacade :HexInlSame
+0x00FACADE :HexInlZeroNorm
+0x000000000000000000FACADE :HexInlLongZeroNorm
+0xABC :HexOdd
+0x0 :HexZero
+0x0102030405060708 :HexInl8B
+0x010203040506070809 :HexExt9B
+0x0102030405060708090a0b0c0d0e0f10 :HexExt16B
+"0xFACADE" :QuotedStringNotHex
+
+# 4. UUID node names: 16 raw bytes on disk, case-insensitive, distinct from quoted UUID string
+123e4567-e89b-12d3-a456-426614174000 :UuidNode
+123E4567-E89B-12D3-A456-426614174000 :UuidNodeUpper
+"123e4567-e89b-12d3-a456-426614174000" :QuotedStringNotUuid
+
+# Edges mixing all 4 node name types (including no-space arrows)
+"N1"->0xFACADE :TO_HEX
+0x0ABC -> _n1 :ODD_HEX_TO_UINT
+123e4567-e89b-12d3-a456-426614174000->_n18446744073709551615 :UUID_TO_MAX_UINT
+0x010203040506070809 <- "MY NAME" :FROM_QUOTED
+"#;
+
+    let db_temp = NamedTempFile::new().unwrap();
+    let db_path = db_temp.path().to_path_buf();
+
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    let summary = importer.import_from_str(input, &db_path).unwrap();
+
+    assert_eq!(summary.parsing_errors, 0);
+    // Distinct nodes:
+    // Strings (7): N1, "MY NAME", "quote: \"hi\" \\ slash", "LongExternalStringName", "_n1", "0xFACADE", "123e4567-..."
+    // Uint64 (3): _n0, _n1, _n(u64::MAX)
+    // Hex (6): 0xFACADE, 0x0ABC, 0x00, 0x0102030405060708, 0x010203040506070809, 0x01..10
+    // Uuid (1): 123e4567-e89b-12d3-a456-426614174000
+    assert_eq!(summary.node_count, 17);
+    assert_eq!(summary.edge_count, 4);
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
+    let catalog = GraphCatalog::open(bm, gid).unwrap();
+
+    // Helper to read raw 9-byte NodeNameID record from node_name B+Tree
+    let get_raw_name_rec = |nid: rust_db::NodeId| -> Record<9> {
+        let nb = nid.to_6_bytes();
+        let mut min_r = [0u8; 15];
+        min_r[0..6].copy_from_slice(&nb);
+        let mut max_r = [0xFFu8; 15];
+        max_r[0..6].copy_from_slice(&nb);
+        let rec = catalog
+            .node_name
+            .get_range(&Record::new(min_r), &Record::new(max_r))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        Record::<9>::from_slice(&rec[6..15])
+    };
+
+    // 1. String: N1 and "N1" merged into one node with both labels & properties
+    let n1 = catalog.get_node("N1").unwrap().expect("N1 must exist");
+    assert_eq!(
+        catalog.get_node_labels(n1).unwrap(),
+        vec!["SameNode", "StrNode"]
+    );
+    let n1_props = catalog.get_node_properties(n1).unwrap();
+    assert_eq!(n1_props.get("a"), Some(&Value::Int(1)));
+    assert_eq!(n1_props.get("b"), Some(&Value::Int(2)));
+    assert_eq!(
+        catalog.get_node_name_typed(n1).unwrap(),
+        Some(NodeName::string("N1"))
+    );
+
+    let my_name = catalog
+        .get_node("MY NAME")
+        .unwrap()
+        .expect("MY NAME must exist");
+    assert_eq!(
+        catalog.get_node_name_typed(my_name).unwrap(),
+        Some(NodeName::string("MY NAME"))
+    );
+    assert_eq!(
+        catalog.get_node_name_typed(my_name).unwrap().unwrap().to_string(),
+        "\"MY NAME\""
+    );
+
+    let escaped = catalog
+        .get_node("quote: \"hi\" \\ slash")
+        .unwrap()
+        .expect("Escaped node must exist");
+    assert_eq!(
+        catalog.get_node_name_typed(escaped).unwrap(),
+        Some(NodeName::string("quote: \"hi\" \\ slash"))
+    );
+
+    // 2. uint64 (_n<u64>): stored inline as ValueDiskType::Uint64, distinct from quoted "_n1"
+    let u0 = catalog.get_node_by_uint64(0).unwrap().expect("_n0 must exist");
+    let u1 = catalog.get_node_by_uint64(1).unwrap().expect("_n1 must exist");
+    let umax = catalog
+        .get_node_by_uint64(u64::MAX)
+        .unwrap()
+        .expect("_n(u64::MAX) must exist");
+    let str_n1 = catalog.get_node("_n1").unwrap().expect("\"_n1\" must exist");
+    assert_ne!(u1, str_n1);
+
+    let u1_rec = get_raw_name_rec(u1);
+    assert_eq!(u1_rec[0], ValueDiskType::Uint64 as u8);
+    assert_eq!(&u1_rec[1..9], &1u64.to_be_bytes());
+    assert_eq!(
+        catalog.get_node_name_typed(u1).unwrap(),
+        Some(NodeName::Uint64(1))
+    );
+    assert_eq!(
+        catalog.get_node_name(u1).unwrap(),
+        Some(Value::from("_n1"))
+    );
+    assert_eq!(
+        catalog.get_node_name_typed(u0).unwrap(),
+        Some(NodeName::Uint64(0))
+    );
+    assert_eq!(
+        catalog.get_node_name_typed(umax).unwrap(),
+        Some(NodeName::Uint64(u64::MAX))
+    );
+    assert_eq!(
+        catalog.get_node_name(umax).unwrap(),
+        Some(Value::from(format!("_n{}", u64::MAX)))
+    );
+
+    // 3. HEX inline: 0xFACADE right-aligned in 8 bytes [00, 00, 00, 00, 00, FA, CA, DE]
+    let hex_facade = catalog
+        .get_node_by_hex("0xFACADE")
+        .unwrap()
+        .expect("0xFACADE must exist");
+    assert_eq!(
+        catalog.get_node_by_hex("0xfacade").unwrap(),
+        Some(hex_facade)
+    );
+    assert_eq!(
+        catalog.get_node_by_hex("0x00FACADE").unwrap(),
+        Some(hex_facade)
+    );
+    assert_eq!(
+        catalog.get_node_labels(hex_facade).unwrap(),
+        vec!["HexInl", "HexInlLongZeroNorm", "HexInlSame", "HexInlZeroNorm"]
+    );
+    let facade_rec = get_raw_name_rec(hex_facade);
+    assert_eq!(
+        facade_rec.as_bytes(),
+        &[ValueDiskType::HexInl as u8, 0, 0, 0, 0, 0, 0xFA, 0xCA, 0xDE]
+    );
+    assert_eq!(
+        catalog.get_node_name_typed(hex_facade).unwrap(),
+        Some(NodeName::Hex(vec![0xFA, 0xCA, 0xDE]))
+    );
+    assert_eq!(
+        catalog.get_node_name(hex_facade).unwrap(),
+        Some(Value::from("0xFACADE"))
+    );
+    let str_facade = catalog
+        .get_node("0xFACADE")
+        .unwrap()
+        .expect("\"0xFACADE\" must exist");
+    assert_ne!(hex_facade, str_facade);
+
+    // Odd hex digits left-padded: 0xABC == 0x0ABC -> [0x0A, 0xBC]
+    let hex_odd = catalog
+        .get_node_by_hex("0xABC")
+        .unwrap()
+        .expect("0xABC must exist");
+    assert_eq!(catalog.get_node_by_hex("0x0ABC").unwrap(), Some(hex_odd));
+    let odd_rec = get_raw_name_rec(hex_odd);
+    assert_eq!(
+        odd_rec.as_bytes(),
+        &[ValueDiskType::HexInl as u8, 0, 0, 0, 0, 0, 0, 0x0A, 0xBC]
+    );
+    assert_eq!(
+        catalog.get_node_name(hex_odd).unwrap(),
+        Some(Value::from("0x0ABC"))
+    );
+
+    // 0x0 -> [0x00]
+    let hex_zero = catalog
+        .get_node_by_hex("0x0")
+        .unwrap()
+        .expect("0x0 must exist");
+    assert_eq!(catalog.get_node_by_hex("0x00").unwrap(), Some(hex_zero));
+    assert_eq!(
+        get_raw_name_rec(hex_zero).as_bytes(),
+        &[ValueDiskType::HexInl as u8, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        catalog.get_node_name(hex_zero).unwrap(),
+        Some(Value::from("0x00"))
+    );
+
+    // 8-byte hex fits inline in HEX_INL
+    let hex_8b = catalog
+        .get_node_by_hex("0x0102030405060708")
+        .unwrap()
+        .expect("8-byte hex must exist");
+    assert_eq!(
+        get_raw_name_rec(hex_8b).as_bytes(),
+        &[
+            ValueDiskType::HexInl as u8,
+            0x01,
+            0x02,
+            0x03,
+            0x04,
+            0x05,
+            0x06,
+            0x07,
+            0x08
+        ]
+    );
+
+    // 9-byte and 16-byte hex stored externally as RAW BYTES (not ASCII hex strings!)
+    let hex_9b = catalog
+        .get_node_by_hex("0x010203040506070809")
+        .unwrap()
+        .expect("9-byte hex must exist");
+    let hex_9b_rec = get_raw_name_rec(hex_9b);
+    assert_eq!(hex_9b_rec[0], ValueDiskType::HexExt as u8);
+    assert_eq!(hex_9b_rec[1], 0x01);
+    assert_eq!(hex_9b_rec[2], 0x02);
+    let hex_9b_off = Value::decode_ext_offset(hex_9b_rec.as_bytes());
+    let hex_9b_ext = catalog.get_ext_bytes(hex_9b_off).unwrap();
+    assert_eq!(hex_9b_ext, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(
+        catalog.get_node_name(hex_9b).unwrap(),
+        Some(Value::from("0x010203040506070809"))
+    );
+
+    let hex_16b = catalog
+        .get_node_by_hex("0x0102030405060708090A0B0C0D0E0F10")
+        .unwrap()
+        .expect("16-byte hex must exist");
+    let hex_16b_rec = get_raw_name_rec(hex_16b);
+    assert_eq!(hex_16b_rec[0], ValueDiskType::HexExt as u8);
+    let hex_16b_off = Value::decode_ext_offset(hex_16b_rec.as_bytes());
+    assert_eq!(catalog.get_ext_bytes(hex_16b_off).unwrap().len(), 16);
+
+    // 4. UUID stored on disk as 16 raw bytes (not 36 ASCII chars!), case-insensitive
+    let uuid_str = "123e4567-e89b-12d3-a456-426614174000";
+    let uuid_node = catalog
+        .get_node_by_uuid(uuid_str)
+        .unwrap()
+        .expect("UUID node must exist");
+    assert_eq!(
+        catalog
+            .get_node_by_uuid("123E4567-E89B-12D3-A456-426614174000")
+            .unwrap(),
+        Some(uuid_node)
+    );
+    assert_eq!(
+        catalog.get_node_labels(uuid_node).unwrap(),
+        vec!["UuidNode", "UuidNodeUpper"]
+    );
+    let uuid_rec = get_raw_name_rec(uuid_node);
+    assert_eq!(uuid_rec[0], ValueDiskType::Uuid as u8);
+    assert_eq!(uuid_rec[1], 0x12);
+    assert_eq!(uuid_rec[2], 0x3e);
+    let uuid_off = Value::decode_ext_offset(uuid_rec.as_bytes());
+    let uuid_ext = catalog.get_ext_bytes(uuid_off).unwrap();
+    assert_eq!(
+        uuid_ext,
+        vec![
+            0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17,
+            0x40, 0x00
+        ]
+    );
+    assert_eq!(uuid_ext.len(), 16);
+    assert_eq!(
+        catalog.get_node_name(uuid_node).unwrap(),
+        Some(Value::from(uuid_str))
+    );
+
+    // Quoted UUID string is a separate StrExt node storing 36 UTF-8 bytes
+    let str_uuid = catalog
+        .get_node(uuid_str)
+        .unwrap()
+        .expect("Quoted UUID string node must exist");
+    assert_ne!(uuid_node, str_uuid);
+    let str_uuid_rec = get_raw_name_rec(str_uuid);
+    assert_eq!(str_uuid_rec[0], ValueDiskType::StrExt as u8);
+    let str_uuid_off = Value::decode_ext_offset(str_uuid_rec.as_bytes());
+    assert_eq!(catalog.get_ext_bytes(str_uuid_off).unwrap().len(), 36);
+}
+
+#[test]
+fn test_bulk_import_rejects_invalid_node_names() {
+    let input = r#"
+ValidNode :Ok
+_a1 :OldAnonPrefixRejected
+_invalid_underscore :MustBeQuoted
+_n18446744073709551616 :Uint64Overflow
+_n99999999999999999999999999 :Uint64HugeOverflow
+0x :EmptyHex
+0x123G :NonHexDigit
+12345 :BareNumberNotNodeName
+@special :UnquotedSpecialChar
+"unterminated string :MissingQuote
+AnotherValid :Ok
+"#;
+
+    let db_temp = NamedTempFile::new().unwrap();
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+
+    assert_eq!(summary.node_count, 2);
+    assert_eq!(summary.parsing_errors, 9);
+    assert!(
+        summary
+            .error_messages
+            .iter()
+            .any(|m| m.contains("_n18446744073709551616") && m.contains("exceeds u64::MAX")),
+        "Expected u64::MAX overflow message for _n18446744073709551616, got {:?}",
+        summary.error_messages
+    );
+    assert!(
+        summary
+            .error_messages
+            .iter()
+            .any(|m| m.contains("_n99999999999999999999999999") && m.contains("exceeds u64::MAX")),
+        "Expected u64::MAX overflow message for _n99999999999999999999999999, got {:?}",
+        summary.error_messages
+    );
 }

@@ -67,5 +67,8 @@ fn main() {
     );
     if summary.parsing_errors > 0 {
         eprintln!("  Parsing warnings/errors: {}", summary.parsing_errors);
+        for msg in &summary.error_messages {
+            eprintln!("    {}", msg);
+        }
     }
 }

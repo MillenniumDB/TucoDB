@@ -62,25 +62,33 @@ The **Bulk Import** engine builds the graph database bottom-up:
 
 The input format is line-oriented, representing nodes and directed labeled edges with properties:
 
-### 3.1 Node Lines
+### 3.1 Node Lines & `NodeName` Specification
 ```text
-<NodeId> [:<Label>]* [<Key>:<Value>]*
+<NodeName> [:<Label>]* [<Key>:<Value>]*
 ```
-- `<NodeId>`:
-  - Alphanumeric Identifier: `Alice`, `Node_1`
-  - Quoted String: `"Alice Cooper"`, `"Entity #42"`
-  - Hex Identifier: `0x1A2B3C4D`
-  - UUID: `123e4567-e89b-12d3-a456-426614174000`
-  - Anonymous Node: `_a1`, `_a100`
+Every node has a first-class identifier (`Name` / `NodeName`) so queries can reference nodes directly without matching a property. `<NodeName>` must be one of four types:
+
+- **String** — Unquoted identifier or double-quoted string:
+  - Unquoted form: matches `[A-Za-z][A-Za-z_0-9]*` (e.g. `N1`, `Alice`, `Node_1`), excluding reserved literals (`true`, `false`, `null`).
+  - Quoted form: `"N1"`, `"MY NAME"`, `"Entity #42"`, `"quote: \"hi\""`, `"path\\dir"`. Double quotes are optional for valid identifiers, and `N1` and `"N1"` denote the **exact same node**. Anything outside `[A-Za-z][A-Za-z_0-9]*` (spaces, punctuation, leading digits or `_`, etc.) must be quoted, using backslash escaping (`\"`, `\\`, `\n`, `\t`, `\r`) inside quotes.
+  - Stored as `STR_INL` ($\le 8$ UTF-8 bytes) or `STR_EXT` ($> 8$ UTF-8 bytes).
+- **`uint64` Node Name** — `_n<uint64>` (e.g. `_n0`, `_n1`, `_n100`, up to `18446744073709551615`):
+  - Stored inline as 8 big-endian bytes under `ValueDiskType::Uint64` (zero external storage). Distinct from the quoted string `"_n1"`.
+- **HEX** — `0x<hex-digits>` or `0X<hex-digits>` (e.g. `0xFACADE`, `0x01A3`, `0xABC`, `0x010203040506070809`):
+  - Case-insensitive; odd digit counts are left-padded with a `0` nibble (`0xABC` $\rightarrow$ `0x0ABC` $\rightarrow$ `[0x0A, 0xBC]`), and leading `0x00` bytes are stripped (keeping `[0x00]` for zero).
+  - Optimized binary storage: normalized values $\le 8$ bytes are stored inline right-aligned in `HEX_INL` (`0xFACADE` $\rightarrow$ `00 00 00 00 00 FA CA DE`), and values $> 8$ bytes are stored as raw binary bytes in External Data pages under `HEX_EXT` (half the size of storing hex characters as strings).
+- **UUID** — `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (e.g. `123e4567-e89b-12d3-a456-426614174000`):
+  - Case-insensitive 36-character hyphenated UUID.
+  - Stored on disk as **16 raw bytes** in External Data pages under `ValueDiskType::Uuid` (with a 2-byte prefix + 6-byte file offset in the 9-byte record) instead of 36 ASCII characters.
 - `:<Label>`: Zero or more labels prefixed by colon (e.g. `:Person :Author`).
 - `<Key>:<Value>`: Properties with typed values (e.g. `age:30 active:true score:9.8`).
 
 ### 3.2 Edge Lines
 ```text
-<FromNodeId> -> <ToNodeId> :<Label> [<Key>:<Value>]*
-<ToNodeId>   <- <FromNodeId> :<Label> [<Key>:<Value>]*
+<FromNodeName> -> <ToNodeName> :<Label> [<Key>:<Value>]*
+<ToNodeName>   <- <FromNodeName> :<Label> [<Key>:<Value>]*
 ```
-- Defines a directed edge between two nodes with a mandatory label and optional properties.
+- Defines a directed edge between two nodes (each identified by any valid `<NodeName>`) with a mandatory label and optional properties.
 
 ### 3.3 Property Values
 - **String**: Inlined if $\le 8$ bytes (`STR_INL`), otherwise external file offset (`STR_EXT`).

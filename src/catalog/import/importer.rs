@@ -7,6 +7,7 @@ use crate::catalog::header::*;
 use crate::catalog::import::disk_vector::DiskVector;
 use crate::catalog::import::external_writer::ExternalWriter;
 use crate::catalog::import::lexer::{Lexer, Token};
+use crate::catalog::node_name::NodeName;
 use crate::catalog::stats::StatType;
 use crate::catalog::strings::hash64;
 use crate::catalog::value::{DateTime, Value, ValueDiskType};
@@ -43,6 +44,7 @@ pub struct ImportSummary {
     pub edge_key_count: u64,
     pub total_pages: u32,
     pub parsing_errors: u64,
+    pub error_messages: Vec<String>,
 }
 
 /// Orchestrates end-to-end bulk import from Quad Model text streams into graph database files.
@@ -61,6 +63,7 @@ pub struct BulkImporter {
     node_key_count: u64,
     edge_key_count: u64,
     parsing_errors: u64,
+    error_messages: Vec<String>,
 
     node_name: DiskVector<15>,
     node_label: DiskVector<10>,
@@ -107,6 +110,7 @@ impl BulkImporter {
             node_key_count: 0,
             edge_key_count: 0,
             parsing_errors: 0,
+            error_messages: Vec::new(),
             node_name,
             node_label,
             node_key_value,
@@ -363,6 +367,7 @@ impl BulkImporter {
             edge_key_count: self.edge_key_count,
             total_pages,
             parsing_errors: self.parsing_errors,
+            error_messages: self.error_messages.clone(),
         })
     }
 
@@ -431,72 +436,44 @@ impl BulkImporter {
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<Record<9>> {
-        match tok {
-            Token::Identifier(s) | Token::StringLiteral(s) => {
-                let s_bytes = s.as_bytes();
-                if s_bytes.len() <= 8 {
-                    let mut b = [0u8; 9];
-                    b[0] = ValueDiskType::StrInl as u8;
-                    b[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
-                    Ok(Record::new(b))
-                } else {
-                    let offset = self.intern_ext_bytes(s_bytes, writer, ext_writer)?;
-                    Ok(Value::encode_str_ext(s_bytes, offset))
+        let node_name = match tok {
+            Token::Identifier(s) => {
+                if !NodeName::is_valid_unquoted_string(s) {
+                    return Err(DatabaseError::InvalidNodeFormat(
+                        crate::storage::page::PageId::unassigned(),
+                        format!(
+                            "Unquoted string node name '{}' must match [A-Za-z][A-Za-z_0-9]*",
+                            s
+                        ),
+                    ));
                 }
+                NodeName::String(s.clone())
             }
-            Token::HexId(hex_str) => {
-                let clean = if hex_str.starts_with("0x") || hex_str.starts_with("0X") {
-                    &hex_str[2..]
-                } else {
-                    hex_str.as_str()
-                };
-                let mut hex_bytes = Vec::with_capacity(clean.len() / 2);
-                let chars: Vec<char> = clean.chars().collect();
-                let mut i = 0;
-                while i < chars.len() {
-                    let hi = chars[i].to_digit(16).unwrap_or(0);
-                    let lo = if i + 1 < chars.len() {
-                        chars[i + 1].to_digit(16).unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    hex_bytes.push(((hi << 4) | lo) as u8);
-                    i += 2;
-                }
+            Token::StringLiteral(s) => NodeName::String(s.clone()),
+            Token::NodeNum(id) => NodeName::Uint64(*id),
+            Token::HexId(hex_str) => NodeName::hex_from_str(hex_str)?,
+            Token::Uuid(uuid_str) => NodeName::uuid_from_str(uuid_str)?,
+            Token::Invalid(msg) => {
+                return Err(DatabaseError::InvalidNodeFormat(
+                    crate::storage::page::PageId::unassigned(),
+                    msg.clone(),
+                ));
+            }
+            _ => {
+                return Err(DatabaseError::InvalidNodeFormat(
+                    crate::storage::page::PageId::unassigned(),
+                    format!("Invalid node identifier token: {:?}", tok),
+                ));
+            }
+        };
 
-                if hex_bytes.len() <= 8 {
-                    let mut b = [0u8; 9];
-                    b[0] = ValueDiskType::HexInl as u8;
-                    b[1..1 + hex_bytes.len()].copy_from_slice(&hex_bytes);
-                    Ok(Record::new(b))
-                } else {
-                    let offset = self.intern_ext_bytes(clean.as_bytes(), writer, ext_writer)?;
-                    let mut b = [0u8; 9];
-                    b[0] = ValueDiskType::HexExt as u8;
-                    b[1] = hex_bytes[0];
-                    b[2] = hex_bytes[1];
-                    b[3..9].copy_from_slice(&offset.to_be_bytes()[2..8]);
-                    Ok(Record::new(b))
-                }
-            }
-            Token::Uuid(uuid_str) => {
-                let offset = self.intern_ext_bytes(uuid_str.as_bytes(), writer, ext_writer)?;
-                let mut b = [0u8; 9];
-                b[0] = ValueDiskType::Uuid as u8;
-                b[3..9].copy_from_slice(&offset.to_be_bytes()[2..8]);
-                Ok(Record::new(b))
-            }
-            Token::Anon(id) => {
-                let mut b = [0u8; 9];
-                b[0] = ValueDiskType::Integer as u8;
-                b[1..9].copy_from_slice(&id.to_be_bytes());
-                Ok(Record::new(b))
-            }
-            _ => Err(DatabaseError::InvalidNodeFormat(
-                crate::storage::page::PageId::unassigned(),
-                format!("Invalid node identifier token: {:?}", tok),
-            )),
-        }
+        node_name.to_record(|bytes| self.intern_ext_bytes(bytes, writer, ext_writer))
+    }
+
+    fn record_parse_error(&mut self, line: usize, msg: impl Into<String>) {
+        self.parsing_errors += 1;
+        self.error_messages
+            .push(format!("Line {}: {}", line, msg.into()));
     }
 
     fn parse_quad_model<W: Write>(
@@ -511,12 +488,13 @@ impl BulkImporter {
             if tok == Token::Endline {
                 continue;
             }
+            let line = lexer.current_line();
 
             // Line starts with first node identifier
             let first_node_rec = match self.encode_node_token(&tok, writer, ext_writer) {
                 Ok(r) => r,
-                Err(_) => {
-                    self.parsing_errors += 1;
+                Err(e) => {
+                    self.record_parse_error(line, e.to_string());
                     // Skip rest of line
                     while let Some(t) = lexer.next_token() {
                         if t == Token::Endline {
@@ -547,7 +525,7 @@ impl BulkImporter {
                 let second_tok = match lexer.next_token() {
                     Some(t) => t,
                     None => {
-                        self.parsing_errors += 1;
+                        self.record_parse_error(line, "Unexpected EOF after edge arrow");
                         break;
                     }
                 };
@@ -555,8 +533,8 @@ impl BulkImporter {
                 let second_node_rec = match self.encode_node_token(&second_tok, writer, ext_writer)
                 {
                     Ok(r) => r,
-                    Err(_) => {
-                        self.parsing_errors += 1;
+                    Err(e) => {
+                        self.record_parse_error(line, e.to_string());
                         while let Some(t) = lexer.next_token() {
                             if t == Token::Endline {
                                 break;

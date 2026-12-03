@@ -77,7 +77,7 @@ Type `exit` or `quit` to leave the shell.
 | Feature | Example |
 | :--- | :--- |
 | Variables | `(?p :Person)` (variables start with `?`) |
-| Fixed nodes / edges | `(N2)`, `(_a1)`, `-[_e0 :Married]->` |
+| Fixed nodes / edges | `(N2)`, `("MY NAME")`, `(_n1)`, `(0xFACADE)`, `(f47ac10b-58cc-4372-a567-0e02b2c3d479)`, `-[_e0 :Married]->` |
 | Directed edges | `(?a)-[:Father]->(?b)`, `(?b)<-[?e :Married]-(?a)` |
 | Inline properties | `(?p :Person {age: 60, name: "John Senior"})` |
 | Filters & expressions | `WHERE ?p.age >= 20 + 30 AND ?p.name IS NOT NULL` |

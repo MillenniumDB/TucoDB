@@ -1,0 +1,2 @@
+MATCH (N1)-[:CrossType]->(?u)-[:CrossType]->(?h)-[:CrossType]->(?id)-[:CrossType]->(?q)
+RETURN ?u, ?h, ?id, ?q

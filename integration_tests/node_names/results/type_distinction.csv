@@ -1,0 +1,4 @@
+?s,?s_kind,?t,?t_kind,?same_node
+_n1,string,_n1,uint64,false
+0xFACADE,string,0xFACADE,hex,false
+123e4567-e89b-12d3-a456-426614174000,string,123e4567-e89b-12d3-a456-426614174000,uuid,false

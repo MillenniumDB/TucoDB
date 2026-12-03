@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process;
 
 use rust_db::catalog::ids::{EdgeId, NodeId};
-use rust_db::catalog::{GraphCatalog, Value};
+use rust_db::catalog::{GraphCatalog, NodeName, Value};
 use rust_db::storage::bplus_tree::Record;
 use rust_db::storage::buffer_manager::BufferManager;
 
@@ -90,8 +90,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Helper to decode Node name
     let resolve_node_name = |nid: NodeId| -> String {
-        if let Ok(Some(val)) = catalog.get_node_name(nid) {
-            val.to_string()
+        if let Ok(Some(name)) = catalog.get_node_name_typed(nid) {
+            name.to_string()
         } else {
             format!("<node:{}>", nid)
         }
@@ -107,8 +107,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let rec = rec_res?;
         let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
         let val_rec = Record::<9>::from_slice(&rec[6..15]);
-        let val = Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off))?;
-        println!("  Node #{}: name = {}", nid, val);
+        let name = NodeName::from_record(&val_rec, |off| catalog.get_ext_bytes(off))?;
+        println!("  Node #{}: name = {}", nid, name);
         node_count += 1;
     }
     if node_count == 0 {

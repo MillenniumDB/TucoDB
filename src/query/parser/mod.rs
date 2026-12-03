@@ -305,12 +305,35 @@ impl<'a> QueryParser<'a> {
             TokenKind::Ident(name) => {
                 self.advance();
                 let graph_id = self.catalog.as_ref().map_or(0, |c| c.graph_id);
-                // In MQL grammar: fixedNode: identifier | ANON_ID | UUID | HEX | STRING;
-                // An identifier without '?' is a fixed node name or anon node ID (_aN)!
-                if let Some(id_str) = name.strip_prefix("_a")
-                    && let Ok(id) = id_str.parse::<u64>()
+                // In MQL grammar: fixedNode: identifier | NODE_NUM | UUID | HEX | STRING;
+                // An identifier without '?' is a fixed node name (String or uint64 _n<u64>)!
+                if let Some(id_str) = name.strip_prefix("_n")
+                    && !id_str.is_empty()
+                    && id_str.bytes().all(|b| b.is_ascii_digit())
                 {
-                    VarOr::Term(NodeId::new(id, graph_id))
+                    let id = id_str.parse::<u64>().map_err(|_| {
+                        format!(
+                            "Invalid uint64 node name '{}': value exceeds u64::MAX ({})",
+                            name,
+                            u64::MAX
+                        )
+                    })?;
+                    if let Some(catalog) = &self.catalog {
+                        match catalog.get_node_by_uint64(id) {
+                            Ok(Some(nid)) => VarOr::Term(nid),
+                            Ok(None) => {
+                                return Err(format!("Fixed node '{}' not found in database", name));
+                            }
+                            Err(e) => {
+                                return Err(format!(
+                                    "Catalog error resolving node '{}': {}",
+                                    name, e
+                                ));
+                            }
+                        }
+                    } else {
+                        VarOr::Term(NodeId::new(id, graph_id))
+                    }
                 } else if let Some(catalog) = &self.catalog {
                     match catalog.get_node(&name) {
                         Ok(Some(nid)) => VarOr::Term(nid),
@@ -350,6 +373,50 @@ impl<'a> QueryParser<'a> {
                     return Err(format!(
                         "Fixed node '\"{}\"' requires a catalog to resolve",
                         name
+                    ));
+                }
+            }
+            TokenKind::Hex(hex_str) => {
+                self.advance();
+                if let Some(catalog) = &self.catalog {
+                    match catalog.get_node_by_hex(&hex_str) {
+                        Ok(Some(nid)) => VarOr::Term(nid),
+                        Ok(None) => {
+                            return Err(format!("Fixed node '{}' not found in database", hex_str));
+                        }
+                        Err(e) => {
+                            return Err(format!(
+                                "Catalog error resolving node '{}': {}",
+                                hex_str, e
+                            ));
+                        }
+                    }
+                } else {
+                    return Err(format!(
+                        "Fixed node '{}' requires a catalog to resolve",
+                        hex_str
+                    ));
+                }
+            }
+            TokenKind::Uuid(uuid_str) => {
+                self.advance();
+                if let Some(catalog) = &self.catalog {
+                    match catalog.get_node_by_uuid(&uuid_str) {
+                        Ok(Some(nid)) => VarOr::Term(nid),
+                        Ok(None) => {
+                            return Err(format!("Fixed node '{}' not found in database", uuid_str));
+                        }
+                        Err(e) => {
+                            return Err(format!(
+                                "Catalog error resolving node '{}': {}",
+                                uuid_str, e
+                            ));
+                        }
+                    }
+                } else {
+                    return Err(format!(
+                        "Fixed node '{}' requires a catalog to resolve",
+                        uuid_str
                     ));
                 }
             }
@@ -992,7 +1059,7 @@ mod tests {
     #[test]
     fn test_fixed_node_pattern() {
         let mut var_mgr = VarManager::new();
-        let op = parse_query("MATCH (_a1 :Person) RETURN _a1", &mut var_mgr).unwrap();
+        let op = parse_query("MATCH (_n1 :Person) RETURN _n1", &mut var_mgr).unwrap();
         match op {
             Op::Return { op, .. } => match *op {
                 Op::BasicGraphPattern(bgp) => {

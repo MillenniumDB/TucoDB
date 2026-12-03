@@ -1,12 +1,14 @@
 use std::str::FromStr;
 
+use crate::catalog::node_name::is_uuid_bytes;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
     Identifier(String),
     StringLiteral(String),
     HexId(String),
     Uuid(String),
-    Anon(i64),
+    NodeNum(u64),
     Integer(i64),
     Double(f64),
     Bool(bool),
@@ -21,6 +23,7 @@ pub enum Token {
     RBrace,   // }
     Comma,    // ,
     Endline,
+    Invalid(String),
 }
 
 pub struct Lexer<'a> {
@@ -74,7 +77,7 @@ impl<'a> Lexer<'a> {
                             self.chars.next();
                         }
                     } else {
-                        // Bare slash treated as unrecognized, skip
+                        return Some(Token::Invalid("/".to_string()));
                     }
                 }
                 ':' => {
@@ -107,6 +110,7 @@ impl<'a> Lexer<'a> {
                         self.chars.next();
                         return Some(Token::LArrow);
                     }
+                    return Some(Token::Invalid("<".to_string()));
                 }
                 '-' => {
                     self.chars.next();
@@ -118,6 +122,7 @@ impl<'a> Lexer<'a> {
                     if self.chars.peek().is_some_and(|&(_, d)| d.is_ascii_digit()) {
                         return Some(self.read_number(idx, true));
                     }
+                    return Some(Token::Invalid("-".to_string()));
                 }
                 '"' => {
                     return Some(self.read_string_literal());
@@ -142,8 +147,9 @@ impl<'a> Lexer<'a> {
                     }
                     return Some(self.read_word_or_typed());
                 }
-                _ => {
+                other => {
                     self.chars.next();
+                    return Some(Token::Invalid(other.to_string()));
                 }
             }
         }
@@ -154,11 +160,17 @@ impl<'a> Lexer<'a> {
         self.chars.next(); // consume opening quote
         let mut s = String::new();
         while let Some(&(_, ch)) = self.chars.peek() {
+            if ch == '\n' {
+                return Token::Invalid("Unterminated string literal".to_string());
+            }
             self.chars.next();
             if ch == '"' {
-                break;
+                return Token::StringLiteral(s);
             } else if ch == '\\' {
                 if let Some(&(_, escaped)) = self.chars.peek() {
+                    if escaped == '\n' {
+                        return Token::Invalid("Unterminated string escape".to_string());
+                    }
                     self.chars.next();
                     match escaped {
                         'n' => s.push('\n'),
@@ -171,27 +183,39 @@ impl<'a> Lexer<'a> {
                             s.push(other);
                         }
                     }
+                } else {
+                    return Token::Invalid("Unterminated string literal".to_string());
                 }
             } else {
                 s.push(ch);
             }
         }
-        Token::StringLiteral(s)
+        Token::Invalid("Unterminated string literal".to_string())
     }
 
     fn read_hex(&mut self) -> Token {
         self.chars.next(); // '0'
-        self.chars.next(); // 'x'
+        self.chars.next(); // 'x' or 'X'
         let mut hex = String::from("0x");
+        let mut all_valid = true;
+        let mut digit_count = 0usize;
         while let Some(&(_, ch)) = self.chars.peek() {
-            if ch.is_ascii_hexdigit() {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                if !ch.is_ascii_hexdigit() {
+                    all_valid = false;
+                }
                 hex.push(ch);
+                digit_count += 1;
                 self.chars.next();
             } else {
                 break;
             }
         }
-        Token::HexId(hex)
+        if digit_count == 0 || !all_valid {
+            Token::Invalid(format!("Invalid hex literal: {}", hex))
+        } else {
+            Token::HexId(hex)
+        }
     }
 
     fn read_number(&mut self, start_idx: usize, _is_negative: bool) -> Token {
@@ -249,23 +273,25 @@ impl<'a> Lexer<'a> {
     }
 
     fn try_read_uuid(&mut self, start_idx: usize) -> Option<Token> {
-        if start_idx + 36 <= self.input.len() {
-            let candidate = &self.input[start_idx..start_idx + 36];
-            if is_uuid(candidate) {
-                if self.input[start_idx + 36..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    return None;
-                }
-                for _ in 0..36 {
-                    self.chars.next();
-                }
-                return Some(Token::Uuid(candidate.to_string()));
+        let bytes = self.input.as_bytes();
+        let candidate_bytes = bytes.get(start_idx..start_idx + 36)?;
+        if !is_uuid_bytes(candidate_bytes) {
+            return None;
+        }
+        if let Some(&next) = bytes.get(start_idx + 36) {
+            if next.is_ascii_alphanumeric() || next == b'_' {
+                return None;
+            }
+            if next == b'-' && bytes.get(start_idx + 37) != Some(&b'>') {
+                return None;
             }
         }
-        None
+        // Safe to slice because all 36 bytes are verified ASCII
+        let candidate = &self.input[start_idx..start_idx + 36];
+        for _ in 0..36 {
+            self.chars.next();
+        }
+        Some(Token::Uuid(candidate.to_string()))
     }
 
     fn read_word_or_typed(&mut self) -> Token {
@@ -332,30 +358,23 @@ impl<'a> Lexer<'a> {
             return Token::Null;
         }
 
-        // Check if anonymous node: _a<int>
-        if let Some(id) = word.strip_prefix("_a").and_then(|r| i64::from_str(r).ok()) {
-            return Token::Anon(id);
+        // Check if uint64 node name: _n<u64>
+        if let Some(rest) = word.strip_prefix("_n")
+            && !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_digit())
+        {
+            return match u64::from_str(rest) {
+                Ok(id) => Token::NodeNum(id),
+                Err(_) => Token::Invalid(format!(
+                    "Invalid uint64 node name '{}': value exceeds u64::MAX ({})",
+                    word,
+                    u64::MAX
+                )),
+            };
         }
 
         Token::Identifier(word.to_string())
     }
-}
-
-fn is_uuid(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    for (i, &b) in bytes.iter().enumerate() {
-        if i == 8 || i == 13 || i == 18 || i == 23 {
-            if b != b'-' {
-                return false;
-            }
-        } else if !b.is_ascii_hexdigit() {
-            return false;
-        }
-    }
-    true
 }
 
 #[cfg(test)]
@@ -369,7 +388,8 @@ Alice :Person :Employee name:"Alice Cooper" age:30 active:true
 Bob :Person
 Alice -> Bob :KNOWS since:2020 score:9.5
 0x01A3 -> 0x01A4 :CONNECTED
-_a1 -> _a2 :LINKS
+_n1 -> _n2 :LINKS
+123e4567-e89b-12d3-a456-426614174000->Alice :REFERS
 date_node :Event at:dateTime("2023-10-29T18:00:00Z")
 "#;
         let mut lexer = Lexer::new(input);
@@ -386,7 +406,11 @@ date_node :Event at:dateTime("2023-10-29T18:00:00Z")
         assert!(tokens.contains(&Token::Bool(true)));
         assert!(tokens.contains(&Token::RArrow));
         assert!(tokens.contains(&Token::HexId("0x01A3".into())));
-        assert!(tokens.contains(&Token::Anon(1)));
+        assert!(tokens.contains(&Token::NodeNum(1)));
+        assert!(tokens.contains(&Token::NodeNum(2)));
+        assert!(tokens.contains(&Token::Uuid(
+            "123e4567-e89b-12d3-a456-426614174000".into()
+        )));
         assert!(tokens.contains(&Token::TypedString {
             datatype: "dateTime".into(),
             value: "2023-10-29T18:00:00Z".into(),

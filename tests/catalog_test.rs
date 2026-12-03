@@ -309,3 +309,81 @@ fn test_value_encoding_and_ordering() {
     let decoded_int = Value::from_record(&rec_int, |_| panic!()).unwrap();
     assert_eq!(decoded_int, v_int);
 }
+
+#[test]
+fn test_node_name_encoding_and_catalog_roundtrip() {
+    use rust_db::catalog::NodeName;
+
+    let temp_file = NamedTempFile::new().unwrap();
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(temp_file.path()).unwrap();
+    let catalog = GraphCatalog::create(bm.clone(), gid).unwrap();
+
+    let n_str = NodeId::new(1, gid);
+    let n_u64 = NodeId::new(2, gid);
+    let n_hex_inl = NodeId::new(3, gid);
+    let n_hex_ext = NodeId::new(4, gid);
+    let n_uuid = NodeId::new(5, gid);
+
+    catalog
+        .insert_node_name_typed(n_str, &NodeName::string("MY NAME"))
+        .unwrap();
+    catalog
+        .insert_node_name_typed(n_u64, &NodeName::Uint64(u64::MAX))
+        .unwrap();
+    catalog
+        .insert_node_name_typed(n_hex_inl, &NodeName::hex_from_str("0xFACADE").unwrap())
+        .unwrap();
+    catalog
+        .insert_node_name_typed(
+            n_hex_ext,
+            &NodeName::hex_from_str("0x010203040506070809").unwrap(),
+        )
+        .unwrap();
+    catalog
+        .insert_node_name_typed(
+            n_uuid,
+            &NodeName::uuid_from_str("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+        )
+        .unwrap();
+
+    assert_eq!(catalog.get_node("MY NAME").unwrap(), Some(n_str));
+    assert_eq!(catalog.get_node_by_uint64(u64::MAX).unwrap(), Some(n_u64));
+    assert_eq!(
+        catalog.get_node_by_hex("0x00facade").unwrap(),
+        Some(n_hex_inl)
+    );
+    assert_eq!(
+        catalog.get_node_by_hex("0x010203040506070809").unwrap(),
+        Some(n_hex_ext)
+    );
+    assert_eq!(
+        catalog
+            .get_node_by_uuid("123E4567-E89B-12D3-A456-426614174000")
+            .unwrap(),
+        Some(n_uuid)
+    );
+
+    assert_eq!(
+        catalog.get_node_name_typed(n_str).unwrap(),
+        Some(NodeName::string("MY NAME"))
+    );
+    assert_eq!(
+        catalog.get_node_name_typed(n_u64).unwrap(),
+        Some(NodeName::Uint64(u64::MAX))
+    );
+    assert_eq!(
+        catalog.get_node_name_typed(n_hex_inl).unwrap(),
+        Some(NodeName::Hex(vec![0xFA, 0xCA, 0xDE]))
+    );
+    assert_eq!(
+        catalog.get_node_name_typed(n_hex_ext).unwrap(),
+        Some(NodeName::Hex(vec![1, 2, 3, 4, 5, 6, 7, 8, 9]))
+    );
+    assert_eq!(
+        catalog.get_node_name_typed(n_uuid).unwrap(),
+        Some(
+            NodeName::uuid_from_str("123e4567-e89b-12d3-a456-426614174000").unwrap()
+        )
+    );
+}

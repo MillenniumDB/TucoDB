@@ -1,0 +1,5 @@
+?a,?b,?from_is_42,?to_is_max
+_n0,_n1,false,false
+_n1,_n42,false,false
+_n42,_n1000000,true,false
+_n1000000,_n18446744073709551615,false,true

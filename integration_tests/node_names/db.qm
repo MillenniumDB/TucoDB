@@ -1,0 +1,68 @@
+# String node names: unquoted & quoted equivalence, escapes, inline (<= 8B) and external (> 8B)
+N1 :StrNode :InlineStr seq:1
+"N1" :MergedQuote extra:"same_as_unquoted"
+Node_2 :StrNode :InlineStr seq:2
+LongUnquotedIdentifier :StrNode :ExternalStr seq:3
+"MY NAME" :StrNode :QuotedStr :InlineStr seq:4
+"Entity #42" :StrNode :QuotedStr :ExternalStr seq:5
+"quote: \"hi\" \\ slash" :StrNode :QuotedStr :ExternalStr seq:6
+"_n1" :StrNode :QuotedStr :CollisionCheck kind:"string"
+"0xFACADE" :StrNode :QuotedStr :CollisionCheck kind:"string"
+"123e4567-e89b-12d3-a456-426614174000" :StrNode :QuotedStr :ExternalStr :CollisionCheck kind:"string"
+
+# uint64 node names (_n<uint64>)
+_n0 :UintNode seq:10
+_n1 :UintNode :CollisionCheck kind:"uint64" seq:11
+_n42 :UintNode seq:12
+_n1000000 :UintNode seq:13
+_n18446744073709551615 :UintNode :MaxUint seq:14
+
+# HEX node names: inline (<= 8B), case/zero/odd-nibble normalization, and external raw bytes (> 8B)
+0xFACADE :HexNode :HexInline :CollisionCheck kind:"hex" seq:20
+0xfacade :HexCaseMerged
+0x00FACADE :HexZeroNormMerged
+0x000000000000000000FACADE :HexLongZeroNormMerged
+0xABC :HexNode :HexInline seq:21
+0x0ABC :HexOddMerged
+0x0 :HexNode :HexInline seq:22
+0x00 :HexZeroMerged
+0x0102030405060708 :HexNode :HexInline seq:23
+0x010203040506070809 :HexNode :HexExternal seq:24
+0x0102030405060708090a0b0c0d0e0f10 :HexNode :HexExternal seq:25
+
+# UUID node names: stored as 16 raw bytes on disk, case-insensitive
+123e4567-e89b-12d3-a456-426614174000 :UuidNode :CollisionCheck kind:"uuid" seq:30
+123E4567-E89B-12D3-A456-426614174000 :UuidCaseMerged
+00000000-0000-0000-0000-000000000001 :UuidNode seq:31
+f47ac10b-58cc-4372-a567-0e02b2c3d479 :UuidNode seq:32
+ffffffff-ffff-ffff-ffff-ffffffffffff :UuidNode seq:33
+
+# Edges within each type
+"N1"->Node_2 :Next step:1
+Node_2 -> LongUnquotedIdentifier :Next step:2
+LongUnquotedIdentifier -> "MY NAME" :Next step:3
+"MY NAME"->"Entity #42" :Next step:4
+"Entity #42" -> "quote: \"hi\" \\ slash" :Next step:5
+_n0 -> _n1 :NumNext step:1
+_n1 -> _n42 :NumNext step:2
+_n42 -> _n1000000 :NumNext step:3
+_n1000000 -> _n18446744073709551615 :NumNext step:4
+0xFACADE -> 0xABC :HexNext step:1
+0x0ABC -> 0x0 :HexNext step:2
+0x00 -> 0x0102030405060708 :HexNext step:3
+0x0102030405060708 -> 0x010203040506070809 :HexNext step:4
+0x010203040506070809 -> 0x0102030405060708090a0b0c0d0e0f10 :HexNext step:5
+123e4567-e89b-12d3-a456-426614174000->00000000-0000-0000-0000-000000000001 :UuidNext step:1
+00000000-0000-0000-0000-000000000001 -> f47ac10b-58cc-4372-a567-0e02b2c3d479 :UuidNext step:2
+f47ac10b-58cc-4372-a567-0e02b2c3d479 -> ffffffff-ffff-ffff-ffff-ffffffffffff :UuidNext step:3
+
+# Cross-type chain: String -> uint64 -> HEX -> UUID -> Quoted String
+N1 -> _n42 :CrossType
+_n42 -> 0xfacade :CrossType
+0x00FACADE -> 123E4567-E89B-12D3-A456-426614174000 :CrossType
+123e4567-e89b-12d3-a456-426614174000 -> "MY NAME" :CrossType
+
+# Same textual spelling, different NodeName types (must remain distinct nodes)
+"_n1" -> _n1 :SameTextDiffType
+"0xFACADE" -> 0xFACADE :SameTextDiffType
+123e4567-e89b-12d3-a456-426614174000 <- "123e4567-e89b-12d3-a456-426614174000" :SameTextDiffType

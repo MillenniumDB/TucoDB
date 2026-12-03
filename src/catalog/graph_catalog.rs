@@ -3,9 +3,10 @@ use std::sync::{Arc, RwLock};
 
 use crate::catalog::header::*;
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
+use crate::catalog::node_name::NodeName;
 use crate::catalog::stats::{CatalogStats, StatInfo};
 use crate::catalog::strings::StringManager;
-use crate::catalog::value::{Value, ValueDiskType};
+use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
 use crate::storage::buffer_manager::BufferManager;
@@ -488,20 +489,10 @@ impl GraphCatalog {
         self.strings.find_string_offset(s, &self.ext2id)
     }
 
-    /// Looks up a NodeId by its name from the `name_node` index.
-    pub fn get_node(&self, node_name: &str) -> Result<Option<NodeId>> {
-        let name_bytes = node_name.as_bytes();
-        let name_val_rec = if name_bytes.len() <= 8 {
-            let mut b = [0u8; 9];
-            b[0] = ValueDiskType::StrInl as u8;
-            b[1..1 + name_bytes.len()].copy_from_slice(name_bytes);
-            Record::new(b)
-        } else {
-            let offset = match self.get_ext_str_offset(node_name)? {
-                Some(off) => off,
-                None => return Ok(None),
-            };
-            Value::encode_str_ext(name_bytes, offset)
+    /// Looks up a NodeId by its typed `NodeName` from the `name_node` index.
+    pub fn get_node_by_name(&self, name: &NodeName) -> Result<Option<NodeId>> {
+        let Some(name_val_rec) = name.to_lookup_record(|b| self.get_ext_bytes_offset(b))? else {
+            return Ok(None);
         };
 
         // name_node: Record<15> -> Value (9B) + NodeId (6B)
@@ -519,6 +510,55 @@ impl GraphCatalog {
             let mut b6 = [0u8; 6];
             b6.copy_from_slice(&record[9..15]);
             return Ok(Some(NodeId::from_6_bytes(&b6, self.graph_id)));
+        }
+
+        Ok(None)
+    }
+
+    /// Looks up a NodeId by its string name from the `name_node` index.
+    pub fn get_node(&self, node_name: &str) -> Result<Option<NodeId>> {
+        self.get_node_by_name(&NodeName::String(node_name.to_string()))
+    }
+
+    /// Looks up a NodeId by its uint64 node name (`_n<id>`) from the `name_node` index.
+    pub fn get_node_by_uint64(&self, id: u64) -> Result<Option<NodeId>> {
+        self.get_node_by_name(&NodeName::Uint64(id))
+    }
+
+    /// Looks up a NodeId by its HEX node name (`0x...`) from the `name_node` index.
+    pub fn get_node_by_hex(&self, hex_str: &str) -> Result<Option<NodeId>> {
+        let name = NodeName::hex_from_str(hex_str)?;
+        self.get_node_by_name(&name)
+    }
+
+    /// Looks up a NodeId by its UUID node name (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) from the `name_node` index.
+    pub fn get_node_by_uuid(&self, uuid_str: &str) -> Result<Option<NodeId>> {
+        let name = NodeName::uuid_from_str(uuid_str)?;
+        self.get_node_by_name(&name)
+    }
+
+    /// Looks up a node's typed `NodeName` by its NodeId from the `node_name` index.
+    pub fn get_node_name_typed(&self, node_id: NodeId) -> Result<Option<NodeName>> {
+        let node_bytes = node_id.to_6_bytes();
+
+        // node_name: Record<15> -> NodeId (6B) + Value (9B)
+        let mut min_rec = [0u8; 15];
+        min_rec[0..6].copy_from_slice(&node_bytes);
+        let mut max_rec = [0u8; 15];
+        max_rec[0..6].copy_from_slice(&node_bytes);
+        max_rec[6..15].fill(0xFF);
+
+        let mut iter = self
+            .node_name
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
+        if let Some(record_res) = iter.next() {
+            let record = record_res?;
+            let mut val_bytes = [0u8; 9];
+            val_bytes.copy_from_slice(&record[6..15]);
+            let name = NodeName::from_record(&Record::new(val_bytes), |offset| {
+                self.get_ext_bytes(offset)
+            })?;
+            return Ok(Some(name));
         }
 
         Ok(None)
@@ -667,6 +707,16 @@ impl GraphCatalog {
     /// Associates a name/value with a node in `node_name` and `name_node`.
     pub fn insert_node_name(&self, node_id: NodeId, value: &Value) -> Result<()> {
         let val_rec = value.to_record(|b| self.put_ext_bytes(b))?;
+        self.insert_node_name_record(node_id, val_rec)
+    }
+
+    /// Associates a typed `NodeName` with a node in `node_name` and `name_node`.
+    pub fn insert_node_name_typed(&self, node_id: NodeId, name: &NodeName) -> Result<()> {
+        let val_rec = name.to_record(|b| self.put_ext_bytes(b))?;
+        self.insert_node_name_record(node_id, val_rec)
+    }
+
+    fn insert_node_name_record(&self, node_id: NodeId, val_rec: Record<9>) -> Result<()> {
         let node_bytes = node_id.to_6_bytes();
 
         // 1. node_name: Record<15> -> NodeID (6B) + Value (9B)
