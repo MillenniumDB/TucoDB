@@ -1,0 +1,13 @@
+?a,?b,?e.weights,?e.meta
+N1,N2,"[1, 2, 3]","{""flags"": [true, null], ""kind"": ""dup"", ""score"": 9.5}"
+N2,N3,[],{}
+N3,N4,"[[10, 20], [30]]","{""nested"": {""ok"": true}}"
+N4,N5,null,null
+N5,N6,"[{""step"": 1}, {""step"": 2}]","{""edge key"": ""val""}"
+N6,N7,"[1, 2, 3]","{""flags"": [true, null], ""kind"": ""dup"", ""score"": 9.5}"
+N7,N8,"[-1, 0, 1]",null
+N8,N9,null,"{""only"": ""dict""}"
+N9,N10,[null],"{""x"": null}"
+N10,N11,"[""x"", ""y""]",null
+N11,N12,null,"{""a"": [1, 2], ""b"": {""c"": 3}}"
+N12,N1,"[0.5, 1.5]",null

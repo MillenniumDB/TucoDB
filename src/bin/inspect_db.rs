@@ -107,7 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let rec = rec_res?;
         let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
         let val_rec = Record::<9>::from_slice(&rec[6..15]);
-        let val = Value::from_record(&val_rec, |off| catalog.get_ext_str(off))?;
+        let val = Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off))?;
         println!("  Node #{}: name = {}", nid, val);
         node_count += 1;
     }
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
         let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-        let val = Value::from_record(&val_rec, |off| catalog.get_ext_str(off))?;
+        let val = Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off))?;
         println!(
             "  Node {} . {}: {}",
             resolve_node_name(nid),
@@ -196,7 +196,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let eid = EdgeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
         let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-        let val = Value::from_record(&val_rec, |off| catalog.get_ext_str(off))?;
+        let val = Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off))?;
         println!("  Edge #{} . {}: {}", eid, get_key_name(kid), val);
         ekv_count += 1;
     }

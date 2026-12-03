@@ -15,13 +15,13 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | Query Parser & AST | `src/query/parser/`, `src/query/logical/` | `docs/query_execution.md` | `cargo test -q --test parser_test` |
 | Query Optimizer | `src/query/optimizer/` | `docs/query_execution.md` | `cargo test -q --test optimizer_test` |
 | Query Executor & CLI | `src/query/executor/`, `src/bin/query.rs` | `docs/query_execution.md` | `cargo test -q --test query_test` |
-| E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `scripts/run-tests.cmd --no-color --failures-only [FILTER]` |
+| E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `scripts\run-tests.cmd --no-color --failures-only [FILTER]` |
 
 ## Token-Efficient Build & Test Workflow
 
 - **Fast compile loop:** Use `cargo check --message-format=short` while iterating across files.
 - **Targeted tests first:** Run the specific `cargo test -q --test <suite>` for your subsystem before running the full `cargo test -q`.
-- **Integration tests:** Always pass `--no-color --failures-only` to `scripts/run-tests.cmd` (or `./scripts/run-tests.sh`). Pass a `FILTER` substring (dataset or query path) and `--no-build` when iterating on fixtures without Rust changes.
+- **Integration tests:** On Windows, always invoke the runner using the exact prefix `scripts\run-tests.cmd` (no `.\` or `/` variants, and avoid shell wrappers or `$(...)` substitutions so prefix-based command allowlists always match). Always pass `--no-color --failures-only`, plus a `FILTER` substring (dataset or query path) and `--no-build` when iterating on fixtures without Rust changes. (On Unix/Git Bash, use `./scripts/run-tests.sh`.)
 - **Automatic `Stop` hook:** `.agents/hooks.json` automatically runs the integration tests when files under `src/` have uncommitted changes since the last green run.
 
 ## Exploration & Hygiene

@@ -3,8 +3,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
+use crate::catalog::strings::write_size;
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
+use crate::storage::page::PageId;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -280,6 +282,84 @@ impl Value {
         Record::new(bytes)
     }
 
+    /// Encodes an external list offset into a 9-byte LIST record (tag + 2 zero bytes + 48-bit offset).
+    pub fn encode_list_ext(offset: u64) -> Record<9> {
+        Self::encode_ext_container(ValueDiskType::List, offset)
+    }
+
+    /// Encodes an external dictionary offset into a 9-byte DICT record (tag + 2 zero bytes + 48-bit offset).
+    pub fn encode_dict_ext(offset: u64) -> Record<9> {
+        Self::encode_ext_container(ValueDiskType::Dict, offset)
+    }
+
+    fn encode_ext_container(disk_type: ValueDiskType, offset: u64) -> Record<9> {
+        let mut bytes = [0u8; 9];
+        bytes[0] = disk_type as u8;
+        bytes[3] = ((offset >> 40) & 0xFF) as u8;
+        bytes[4] = ((offset >> 32) & 0xFF) as u8;
+        bytes[5] = ((offset >> 24) & 0xFF) as u8;
+        bytes[6] = ((offset >> 16) & 0xFF) as u8;
+        bytes[7] = ((offset >> 8) & 0xFF) as u8;
+        bytes[8] = (offset & 0xFF) as u8;
+        Record::new(bytes)
+    }
+
+    /// Serializes a list of values into a canonical self-contained byte representation.
+    pub fn encode_list_bytes(elems: &[Value]) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_size(elems.len(), &mut out);
+        for elem in elems {
+            encode_nested_value(elem, &mut out);
+        }
+        out
+    }
+
+    /// Serializes a dictionary into a canonical self-contained byte representation
+    /// (entries are written in ascending BTreeMap key order).
+    pub fn encode_dict_bytes(map: &BTreeMap<String, Value>) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_size(map.len(), &mut out);
+        for (k, v) in map {
+            let k_bytes = k.as_bytes();
+            write_size(k_bytes.len(), &mut out);
+            out.extend_from_slice(k_bytes);
+            encode_nested_value(v, &mut out);
+        }
+        out
+    }
+
+    /// Deserializes a list from its canonical byte representation.
+    pub fn decode_list_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut cursor = BinaryDecoder::new(bytes);
+        let list = cursor.read_list(0)?;
+        if cursor.remaining() != 0 {
+            return Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                format!(
+                    "Trailing {} bytes in serialized list",
+                    cursor.remaining()
+                ),
+            ));
+        }
+        Ok(Self::List(list))
+    }
+
+    /// Deserializes a dictionary from its canonical byte representation.
+    pub fn decode_dict_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut cursor = BinaryDecoder::new(bytes);
+        let dict = cursor.read_dict(0)?;
+        if cursor.remaining() != 0 {
+            return Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                format!(
+                    "Trailing {} bytes in serialized dictionary",
+                    cursor.remaining()
+                ),
+            ));
+        }
+        Ok(Self::Dict(dict))
+    }
+
     /// Decodes the 48-bit external file offset from bytes 3..9 of a 9-byte record.
     pub fn decode_ext_offset(bytes: &[u8]) -> u64 {
         assert!(bytes.len() >= 9);
@@ -292,10 +372,11 @@ impl Value {
     }
 
     /// Encodes this value into a 9-byte record for storage in B+Trees.
-    /// If the value is a string > 8 bytes, `put_str_fn` is called to allocate/dedup external storage.
-    pub fn to_record<F>(&self, put_str_fn: F) -> Result<Record<9>>
+    /// If the value requires external storage (string > 8 bytes, list, or dictionary),
+    /// `put_ext_fn` is called to allocate/dedup external storage.
+    pub fn to_record<F>(&self, put_ext_fn: F) -> Result<Record<9>>
     where
-        F: FnOnce(&str) -> Result<u64>,
+        F: FnOnce(&[u8]) -> Result<u64>,
     {
         let mut bytes = [0u8; 9];
         match self {
@@ -328,7 +409,7 @@ impl Value {
                     bytes[0] = ValueDiskType::StrInl as u8;
                     bytes[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
                 } else {
-                    let offset = put_str_fn(s.as_ref())?;
+                    let offset = put_ext_fn(s_bytes)?;
                     return Ok(Self::encode_str_ext(s_bytes, offset));
                 }
             }
@@ -350,22 +431,24 @@ impl Value {
                 bytes[0] = ValueDiskType::Integer as u8;
                 bytes[5..9].copy_from_slice(&k.id.to_be_bytes());
             }
-            Self::List(_) => {
-                // Lists are external structures stored via list encoder
-                bytes[0] = ValueDiskType::List as u8;
+            Self::List(elems) => {
+                let encoded = Self::encode_list_bytes(elems);
+                let offset = put_ext_fn(&encoded)?;
+                return Ok(Self::encode_list_ext(offset));
             }
-            Self::Dict(_) => {
-                // Dictionaries are external structures stored via dict encoder
-                bytes[0] = ValueDiskType::Dict as u8;
+            Self::Dict(map) => {
+                let encoded = Self::encode_dict_bytes(map);
+                let offset = put_ext_fn(&encoded)?;
+                return Ok(Self::encode_dict_ext(offset));
             }
         }
         Ok(Record::new(bytes))
     }
 
-    /// Decodes a 9-byte record into a Value, using `get_str_fn` if the value is stored externally.
-    pub fn from_record<F>(record: &Record<9>, get_str_fn: F) -> Result<Self>
+    /// Decodes a 9-byte record into a Value, using `get_ext_fn` if the value is stored externally.
+    pub fn from_record<F>(record: &Record<9>, get_ext_fn: F) -> Result<Self>
     where
-        F: FnOnce(u64) -> Result<String>,
+        F: FnOnce(u64) -> Result<Vec<u8>>,
     {
         let disk_type = ValueDiskType::try_from(record[0])?;
         match disk_type {
@@ -395,7 +478,7 @@ impl Value {
                 }
                 let s = std::str::from_utf8(&record[1..1 + len]).map_err(|e| {
                     DatabaseError::InvalidNodeFormat(
-                        crate::storage::page::PageId::unassigned(),
+                        PageId::unassigned(),
                         format!("Invalid UTF-8 in inline string: {}", e),
                     )
                 })?;
@@ -403,7 +486,13 @@ impl Value {
             }
             ValueDiskType::StrExt | ValueDiskType::HexExt | ValueDiskType::Uuid => {
                 let offset = Self::decode_ext_offset(&**record);
-                let s = get_str_fn(offset)?;
+                let bytes = get_ext_fn(offset)?;
+                let s = String::from_utf8(bytes).map_err(|e| {
+                    DatabaseError::InvalidNodeFormat(
+                        PageId::unassigned(),
+                        format!("Invalid UTF-8 in external string: {}", e),
+                    )
+                })?;
                 Ok(Self::string(s))
             }
             ValueDiskType::HexInl => {
@@ -411,10 +500,241 @@ impl Value {
                 let hex_str = format!("0x{:02x}{:02x}", record[1], record[2]);
                 Ok(Self::string(hex_str))
             }
-            ValueDiskType::List | ValueDiskType::Dict => {
-                // For now, placeholder or external list decoding
-                Ok(Self::Null)
+            ValueDiskType::List => {
+                let offset = Self::decode_ext_offset(&**record);
+                let bytes = get_ext_fn(offset)?;
+                Self::decode_list_bytes(&bytes)
             }
+            ValueDiskType::Dict => {
+                let offset = Self::decode_ext_offset(&**record);
+                let bytes = get_ext_fn(offset)?;
+                Self::decode_dict_bytes(&bytes)
+            }
+        }
+    }
+}
+
+const MAX_NESTING_DEPTH: usize = 256;
+
+const TAG_NULL: u8 = 0;
+const TAG_INT: u8 = 1;
+const TAG_DOUBLE: u8 = 2;
+const TAG_DECIMAL: u8 = 3;
+const TAG_BOOL: u8 = 4;
+const TAG_DATETIME: u8 = 5;
+const TAG_STRING: u8 = 6;
+const TAG_LIST: u8 = 7;
+const TAG_DICT: u8 = 8;
+const TAG_NODE: u8 = 9;
+const TAG_EDGE: u8 = 10;
+const TAG_LABEL: u8 = 11;
+const TAG_KEY: u8 = 12;
+
+fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
+    match val {
+        Value::Null => out.push(TAG_NULL),
+        Value::Int(v) => {
+            out.push(TAG_INT);
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        Value::Double(v) => {
+            out.push(TAG_DOUBLE);
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        Value::Decimal(v) => {
+            out.push(TAG_DECIMAL);
+            out.extend_from_slice(&v.0.to_be_bytes());
+        }
+        Value::Bool(v) => {
+            out.push(TAG_BOOL);
+            out.push(if *v { 1 } else { 0 });
+        }
+        Value::DateTime(v) => {
+            out.push(TAG_DATETIME);
+            out.extend_from_slice(&v.0.to_be_bytes());
+        }
+        Value::String(s) => {
+            out.push(TAG_STRING);
+            let s_bytes = s.as_bytes();
+            write_size(s_bytes.len(), out);
+            out.extend_from_slice(s_bytes);
+        }
+        Value::List(elems) => {
+            out.push(TAG_LIST);
+            write_size(elems.len(), out);
+            for elem in elems {
+                encode_nested_value(elem, out);
+            }
+        }
+        Value::Dict(map) => {
+            out.push(TAG_DICT);
+            write_size(map.len(), out);
+            for (k, v) in map {
+                let k_bytes = k.as_bytes();
+                write_size(k_bytes.len(), out);
+                out.extend_from_slice(k_bytes);
+                encode_nested_value(v, out);
+            }
+        }
+        Value::Node(n) => {
+            out.push(TAG_NODE);
+            out.extend_from_slice(&n.to_6_bytes());
+        }
+        Value::Edge(e) => {
+            out.push(TAG_EDGE);
+            out.extend_from_slice(&e.to_6_bytes());
+        }
+        Value::Label(l) => {
+            out.push(TAG_LABEL);
+            out.extend_from_slice(&l.to_4_bytes());
+        }
+        Value::Key(k) => {
+            out.push(TAG_KEY);
+            out.extend_from_slice(&k.to_4_bytes());
+        }
+    }
+}
+
+struct BinaryDecoder<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> BinaryDecoder<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    fn read_u8(&mut self) -> Result<u8> {
+        if self.pos >= self.bytes.len() {
+            return Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                "Unexpected EOF while decoding external value".into(),
+            ));
+        }
+        let b = self.bytes[self.pos];
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn read_exact<const N: usize>(&mut self) -> Result<[u8; N]> {
+        if self.pos + N > self.bytes.len() {
+            return Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                "Unexpected EOF while decoding external value".into(),
+            ));
+        }
+        let mut buf = [0u8; N];
+        buf.copy_from_slice(&self.bytes[self.pos..self.pos + N]);
+        self.pos += N;
+        Ok(buf)
+    }
+
+    fn read_leb128(&mut self) -> Result<usize> {
+        let mut res = 0usize;
+        let mut shift = 0u32;
+        for _ in 0..10 {
+            let b = self.read_u8()?;
+            res |= ((b & 0x7F) as usize) << shift;
+            if (b & 0x80) == 0 {
+                return Ok(res);
+            }
+            shift += 7;
+        }
+        Err(DatabaseError::InvalidNodeFormat(
+            PageId::unassigned(),
+            "Malformed LEB128 length in external value".into(),
+        ))
+    }
+
+    fn read_string(&mut self) -> Result<String> {
+        let len = self.read_leb128()?;
+        if self.pos + len > self.bytes.len() {
+            return Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                "Unexpected EOF while decoding string in external value".into(),
+            ));
+        }
+        let slice = &self.bytes[self.pos..self.pos + len];
+        self.pos += len;
+        let s = std::str::from_utf8(slice).map_err(|e| {
+            DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                format!("Invalid UTF-8 in nested external string: {}", e),
+            )
+        })?;
+        Ok(s.to_string())
+    }
+
+    fn read_list(&mut self, depth: usize) -> Result<Vec<Value>> {
+        if depth > MAX_NESTING_DEPTH {
+            return Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                "Maximum nesting depth exceeded while decoding list".into(),
+            ));
+        }
+        let count = self.read_leb128()?;
+        let mut elems = Vec::with_capacity(count.min(self.remaining()));
+        for _ in 0..count {
+            elems.push(self.read_value(depth + 1)?);
+        }
+        Ok(elems)
+    }
+
+    fn read_dict(&mut self, depth: usize) -> Result<BTreeMap<String, Value>> {
+        if depth > MAX_NESTING_DEPTH {
+            return Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                "Maximum nesting depth exceeded while decoding dictionary".into(),
+            ));
+        }
+        let count = self.read_leb128()?;
+        let mut map = BTreeMap::new();
+        for _ in 0..count {
+            let key = self.read_string()?;
+            let val = self.read_value(depth + 1)?;
+            map.insert(key, val);
+        }
+        Ok(map)
+    }
+
+    fn read_value(&mut self, depth: usize) -> Result<Value> {
+        let tag = self.read_u8()?;
+        match tag {
+            TAG_NULL => Ok(Value::Null),
+            TAG_INT => Ok(Value::Int(i64::from_be_bytes(self.read_exact::<8>()?))),
+            TAG_DOUBLE => Ok(Value::Double(f64::from_be_bytes(self.read_exact::<8>()?))),
+            TAG_DECIMAL => Ok(Value::Decimal(Decimal(i64::from_be_bytes(
+                self.read_exact::<8>()?,
+            )))),
+            TAG_BOOL => Ok(Value::Bool(self.read_u8()? != 0)),
+            TAG_DATETIME => Ok(Value::DateTime(DateTime(i64::from_be_bytes(
+                self.read_exact::<8>()?,
+            )))),
+            TAG_STRING => Ok(Value::string(self.read_string()?)),
+            TAG_LIST => Ok(Value::List(self.read_list(depth)?)),
+            TAG_DICT => Ok(Value::Dict(self.read_dict(depth)?)),
+            TAG_NODE => Ok(Value::Node(NodeId::from_6_bytes(
+                &self.read_exact::<6>()?,
+                0,
+            ))),
+            TAG_EDGE => Ok(Value::Edge(EdgeId::from_6_bytes(
+                &self.read_exact::<6>()?,
+                0,
+            ))),
+            TAG_LABEL => Ok(Value::Label(LabelId::from_4_bytes(
+                &self.read_exact::<4>()?,
+                0,
+            ))),
+            TAG_KEY => Ok(Value::Key(KeyId::from_4_bytes(&self.read_exact::<4>()?, 0))),
+            other => Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                format!("Unknown nested value tag: 0x{:02X}", other),
+            )),
         }
     }
 }

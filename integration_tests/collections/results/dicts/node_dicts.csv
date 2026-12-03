@@ -1,0 +1,13 @@
+?d,?d.meta
+N1,"{""a"": 2, ""m"": 3, ""z"": 1}"
+N2,"{""a"": 2, ""m"": 3, ""z"": 1}"
+N3,{}
+N4,"{""flag"": false, ""missing"": null, ""neg"": -7, ""ratio"": 1.5}"
+N5,"{""empty"": {}, ""outer"": {""inner"": {""deep"": ""ok"", ""nums"": [1, 2]}}}"
+N6,"{"""": ""empty_key"", ""a:b"": 42, ""first name"": ""Alice""}"
+N7,"{""note"": ""a very long external value stored inside a dictionary""}"
+N8,null
+N9,null
+N10,{}
+N11,null
+N12,"{""k"": 2}"

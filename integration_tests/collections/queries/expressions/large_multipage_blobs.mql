@@ -1,0 +1,2 @@
+MATCH (?a :LargeBlob)-[?e :SameBlob]->(?b :LargeBlob)
+RETURN ?a, ?b, ?a.big_list IS NOT NULL AS ?has_list, ?a.big_dict IS NOT NULL AS ?has_dict, ?a.big_list == ?b.big_list AS ?same_big_list, ?a.big_dict == ?b.big_dict AS ?same_big_dict

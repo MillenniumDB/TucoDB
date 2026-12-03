@@ -10,12 +10,15 @@ pub enum Token {
     Integer(i64),
     Double(f64),
     Bool(bool),
+    Null,
     TypedString { datatype: String, value: String },
     Colon,
     LArrow,   // <-
     RArrow,   // ->
     LBracket, // [
     RBracket, // ]
+    LBrace,   // {
+    RBrace,   // }
     Comma,    // ,
     Endline,
 }
@@ -85,6 +88,14 @@ impl<'a> Lexer<'a> {
                 ']' => {
                     self.chars.next();
                     return Some(Token::RBracket);
+                }
+                '{' => {
+                    self.chars.next();
+                    return Some(Token::LBrace);
+                }
+                '}' => {
+                    self.chars.next();
+                    return Some(Token::RBrace);
                 }
                 ',' => {
                     self.chars.next();
@@ -310,12 +321,15 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        // Check if boolean
+        // Check if boolean or null
         if word == "true" {
             return Token::Bool(true);
         }
         if word == "false" {
             return Token::Bool(false);
+        }
+        if word == "null" {
+            return Token::Null;
         }
 
         // Check if anonymous node: _a<int>

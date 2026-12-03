@@ -1,0 +1,2 @@
+MATCH (?a)-[?e :Rel]->(?b)
+RETURN ?a, ?b, ?e.weights, ?e.meta

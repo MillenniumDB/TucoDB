@@ -50,7 +50,8 @@ impl BindingIter for BGPIter {
                         let slice =
                             &ctx.binding_id.as_slice()[var.binding_id_pos..var.binding_id_pos + 9];
                         let val_rec = Record::<9>::from_slice(slice);
-                        let val = Value::from_record(&val_rec, |off| ctx.catalog.get_ext_str(off))?;
+                        let val =
+                            Value::from_record(&val_rec, |off| ctx.catalog.get_ext_bytes(off))?;
                         ctx.binding.set(var, val);
                     }
                     _ => {}

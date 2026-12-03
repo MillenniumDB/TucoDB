@@ -46,24 +46,28 @@ impl ExternalWriter {
 
     /// Adds a string to external pages, returning its 64-bit absolute file offset.
     pub fn add<W: Write>(&mut self, writer: &mut W, s: &str) -> Result<u64> {
+        self.add_bytes(writer, s.as_bytes())
+    }
+
+    /// Adds an arbitrary byte slice to external pages, returning its 64-bit absolute file offset.
+    pub fn add_bytes<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64> {
         self.total_strings_added += 1;
-        let s_bytes = s.as_bytes();
 
         let mut len_buf = Vec::with_capacity(4);
-        write_size(s_bytes.len(), &mut len_buf);
+        write_size(bytes.len(), &mut len_buf);
 
         if PAGE_SIZE - self.current_pos < len_buf.len() {
             self.finish_page(writer)?;
         }
 
-        let string_offset = self.base_file_offset
+        let blob_offset = self.base_file_offset
             + (self.pages_written as u64 * PAGE_SIZE as u64)
             + (self.current_pos as u64);
 
         self.buffer[self.current_pos..self.current_pos + len_buf.len()].copy_from_slice(&len_buf);
         self.current_pos += len_buf.len();
 
-        let mut remaining = s_bytes.len();
+        let mut remaining = bytes.len();
         let mut written = 0;
 
         while remaining > 0 {
@@ -72,13 +76,13 @@ impl ExternalWriter {
             }
             let to_write = std::cmp::min(remaining, PAGE_SIZE - self.current_pos);
             self.buffer[self.current_pos..self.current_pos + to_write]
-                .copy_from_slice(&s_bytes[written..written + to_write]);
+                .copy_from_slice(&bytes[written..written + to_write]);
             self.current_pos += to_write;
             written += to_write;
             remaining -= to_write;
         }
 
-        Ok(string_offset)
+        Ok(blob_offset)
     }
 
     /// Flushes the last partial string page to `writer`.

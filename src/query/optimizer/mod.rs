@@ -335,7 +335,7 @@ impl Optimizer {
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
-                    let val_rec = np.value.to_record(|s| self.catalog.put_ext_str(s))?;
+                    let val_rec = np.value.to_record(|b| self.catalog.put_ext_bytes(b))?;
                     base_plans.push(Box::new(NodePropertyPlan::new(
                         self.catalog.clone(),
                         np.node.clone(),
@@ -350,7 +350,7 @@ impl Optimizer {
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
-                    let val_rec = ep.value.to_record(|s| self.catalog.put_ext_str(s))?;
+                    let val_rec = ep.value.to_record(|b| self.catalog.put_ext_bytes(b))?;
                     base_plans.push(Box::new(EdgePropertyPlan::new(
                         self.catalog.clone(),
                         ep.edge.clone(),

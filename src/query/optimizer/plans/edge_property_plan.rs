@@ -87,7 +87,7 @@ impl Plan for EdgePropertyPlan {
             .catalog
             .get_key_name(self.key)
             .unwrap_or_else(|| format!("Key({})", self.key.id));
-        let val_desc = Value::from_record(&self.value, |off| self.catalog.get_ext_str(off))
+        let val_desc = Value::from_record(&self.value, |off| self.catalog.get_ext_bytes(off))
             .map(|v| match v {
                 Value::String(s) => format!("\"{}\"", s),
                 other => format!("{}", other),

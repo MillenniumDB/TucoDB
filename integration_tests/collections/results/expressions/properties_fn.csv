@@ -1,0 +1,4 @@
+?a,?b,?a_props,?e_props
+N1,N2,"{""meta"": {""a"": 2, ""m"": 3, ""z"": 1}, ""nums"": [1, 2, 3], ""tags"": [""alpha"", ""beta""]}","{""meta"": {""flags"": [true, null], ""kind"": ""dup"", ""score"": 9.5}, ""weights"": [1, 2, 3]}"
+N3,N4,"{""meta"": {}, ""nums"": [], ""tags"": []}","{""meta"": {""nested"": {""ok"": true}}, ""weights"": [[10, 20], [30]]}"
+N5,N6,"{""meta"": {""empty"": {}, ""outer"": {""inner"": {""deep"": ""ok"", ""nums"": [1, 2]}}}, ""tags"": [[1, 2], [3, [4, 5]], []]}","{""meta"": {""edge key"": ""val""}, ""weights"": [{""step"": 1}, {""step"": 2}]}"

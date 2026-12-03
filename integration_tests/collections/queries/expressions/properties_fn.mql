@@ -1,0 +1,3 @@
+MATCH (?a)-[?e :Rel]->(?b)
+WHERE ?a == N1 OR ?a == N3 OR ?a == N5
+RETURN ?a, ?b, PROPERTIES(?a) AS ?a_props, PROPERTIES(?e) AS ?e_props

@@ -1,0 +1,13 @@
+?d,?tags_null,?meta_null,?tags_truthy,?meta_truthy
+N1,false,false,true,true
+N2,false,false,true,true
+N3,false,false,false,false
+N4,false,false,true,true
+N5,false,false,true,true
+N6,false,false,true,true
+N7,false,false,true,true
+N8,true,true,false,false
+N9,false,true,false,false
+N10,true,false,false,false
+N11,true,true,false,false
+N12,true,false,false,true

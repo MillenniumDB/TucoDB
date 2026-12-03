@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ pub struct ImportSummary {
 /// Orchestrates end-to-end bulk import from Quad Model text streams into graph database files.
 pub struct BulkImporter {
     config: ImportConfig,
-    str2ext_id: HashMap<String, u64>,
+    ext_bytes2id: HashMap<Vec<u8>, u64>,
     label2id: HashMap<String, u32>,
     key2id: HashMap<String, u32>,
     labels_vec: Vec<String>,
@@ -95,7 +95,7 @@ impl BulkImporter {
 
         Ok(Self {
             config,
-            str2ext_id: HashMap::new(),
+            ext_bytes2id: HashMap::new(),
             label2id: HashMap::new(),
             key2id: HashMap::new(),
             labels_vec: Vec::new(),
@@ -144,11 +144,10 @@ impl BulkImporter {
 
         let (first_str_page, last_str_page) = external_writer.finish(&mut db_file)?;
 
-        // Convert external strings into ext2id records: Record<16>
-        for (s, offset) in &self.str2ext_id {
-            let s_bytes = s.as_bytes();
-            let len16 = std::cmp::min(s_bytes.len(), u16::MAX as usize) as u16;
-            let h = hash64(s_bytes);
+        // Convert external blobs (strings, lists, dicts) into ext2id records: Record<16>
+        for (bytes, offset) in &self.ext_bytes2id {
+            let len16 = std::cmp::min(bytes.len(), u16::MAX as usize) as u16;
+            let h = hash64(bytes);
 
             let mut rec = [0u8; 16];
             rec[0..2].copy_from_slice(&len16.to_be_bytes());
@@ -411,6 +410,21 @@ impl BulkImporter {
         }
     }
 
+    fn intern_ext_bytes<W: Write>(
+        &mut self,
+        bytes: &[u8],
+        writer: &mut W,
+        ext_writer: &mut ExternalWriter,
+    ) -> Result<u64> {
+        if let Some(&off) = self.ext_bytes2id.get(bytes) {
+            Ok(off)
+        } else {
+            let off = ext_writer.add_bytes(writer, bytes)?;
+            self.ext_bytes2id.insert(bytes.to_vec(), off);
+            Ok(off)
+        }
+    }
+
     fn encode_node_token<W: Write>(
         &mut self,
         tok: &Token,
@@ -426,13 +440,7 @@ impl BulkImporter {
                     b[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
                     Ok(Record::new(b))
                 } else {
-                    let offset = if let Some(&off) = self.str2ext_id.get(s) {
-                        off
-                    } else {
-                        let off = ext_writer.add(writer, s)?;
-                        self.str2ext_id.insert(s.clone(), off);
-                        off
-                    };
+                    let offset = self.intern_ext_bytes(s_bytes, writer, ext_writer)?;
                     Ok(Value::encode_str_ext(s_bytes, offset))
                 }
             }
@@ -462,14 +470,7 @@ impl BulkImporter {
                     b[1..1 + hex_bytes.len()].copy_from_slice(&hex_bytes);
                     Ok(Record::new(b))
                 } else {
-                    let hex_s = clean.to_string();
-                    let offset = if let Some(&off) = self.str2ext_id.get(&hex_s) {
-                        off
-                    } else {
-                        let off = ext_writer.add(writer, &hex_s)?;
-                        self.str2ext_id.insert(hex_s, off);
-                        off
-                    };
+                    let offset = self.intern_ext_bytes(clean.as_bytes(), writer, ext_writer)?;
                     let mut b = [0u8; 9];
                     b[0] = ValueDiskType::HexExt as u8;
                     b[1] = hex_bytes[0];
@@ -479,13 +480,7 @@ impl BulkImporter {
                 }
             }
             Token::Uuid(uuid_str) => {
-                let offset = if let Some(&off) = self.str2ext_id.get(uuid_str) {
-                    off
-                } else {
-                    let off = ext_writer.add(writer, uuid_str)?;
-                    self.str2ext_id.insert(uuid_str.clone(), off);
-                    off
-                };
+                let offset = self.intern_ext_bytes(uuid_str.as_bytes(), writer, ext_writer)?;
                 let mut b = [0u8; 9];
                 b[0] = ValueDiskType::Uuid as u8;
                 b[3..9].copy_from_slice(&offset.to_be_bytes()[2..8]);
@@ -670,7 +665,11 @@ impl BulkImporter {
                 && let Some(Token::Colon) = lexer.next_token()
                 && let Some(val_tok) = lexer.next_token()
             {
-                let val_rec = self.encode_property_value(&val_tok, writer, ext_writer)?;
+                let Some(val_rec) =
+                    self.encode_property_value(val_tok, lexer, writer, ext_writer)?
+                else {
+                    break;
+                };
                 let key_id = self.get_or_create_key(&key);
                 self.edge_key_count += 1;
 
@@ -728,7 +727,11 @@ impl BulkImporter {
                     if let Some(Token::Colon) = lexer.next_token()
                         && let Some(val_tok) = lexer.next_token()
                     {
-                        let val_rec = self.encode_property_value(&val_tok, writer, ext_writer)?;
+                        let Some(val_rec) =
+                            self.encode_property_value(val_tok, lexer, writer, ext_writer)?
+                        else {
+                            break;
+                        };
                         let key_id = self.get_or_create_key(&key);
                         self.node_key_count += 1;
 
@@ -759,10 +762,11 @@ impl BulkImporter {
 
     fn encode_property_value<W: Write>(
         &mut self,
-        tok: &Token,
+        tok: Token,
+        lexer: &mut Lexer<'_>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
-    ) -> Result<Record<9>> {
+    ) -> Result<Option<Record<9>>> {
         let mut b = [0u8; 9];
         match tok {
             Token::Integer(v) => {
@@ -775,22 +779,19 @@ impl BulkImporter {
             }
             Token::Bool(v) => {
                 b[0] = ValueDiskType::Bool as u8;
-                b[1] = if *v { 1 } else { 0 };
+                b[1] = if v { 1 } else { 0 };
             }
-            Token::StringLiteral(s) | Token::Identifier(s) => {
+            Token::Null => {
+                b[0] = ValueDiskType::Invalid as u8;
+            }
+            Token::StringLiteral(s) | Token::Identifier(s) | Token::HexId(s) | Token::Uuid(s) => {
                 let s_bytes = s.as_bytes();
                 if s_bytes.len() <= 8 {
                     b[0] = ValueDiskType::StrInl as u8;
                     b[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
                 } else {
-                    let offset = if let Some(&off) = self.str2ext_id.get(s) {
-                        off
-                    } else {
-                        let off = ext_writer.add(writer, s)?;
-                        self.str2ext_id.insert(s.clone(), off);
-                        off
-                    };
-                    return Ok(Value::encode_str_ext(s_bytes, offset));
+                    let offset = self.intern_ext_bytes(s_bytes, writer, ext_writer)?;
+                    return Ok(Some(Value::encode_str_ext(s_bytes, offset)));
                 }
             }
             Token::TypedString { datatype, value } => {
@@ -804,15 +805,49 @@ impl BulkImporter {
                     b[1..9].copy_from_slice(&dt.0.to_be_bytes());
                 } else {
                     // Fall back to external string for arbitrary datatypes
-                    let offset = ext_writer.add(writer, value)?;
-                    return Ok(Value::encode_str_ext(value.as_bytes(), offset));
+                    let offset = self.intern_ext_bytes(value.as_bytes(), writer, ext_writer)?;
+                    return Ok(Some(Value::encode_str_ext(value.as_bytes(), offset)));
                 }
             }
+            Token::LBracket => match parse_list_value(lexer, 0) {
+                Ok(elems) => {
+                    let encoded = Value::encode_list_bytes(&elems);
+                    let offset = self.intern_ext_bytes(&encoded, writer, ext_writer)?;
+                    return Ok(Some(Value::encode_list_ext(offset)));
+                }
+                Err(err) => {
+                    self.parsing_errors += 1;
+                    if !err.hit_endline {
+                        skip_to_endline(lexer);
+                    }
+                    return Ok(None);
+                }
+            },
+            Token::LBrace => match parse_dict_value(lexer, 0) {
+                Ok(map) => {
+                    let encoded = Value::encode_dict_bytes(&map);
+                    let offset = self.intern_ext_bytes(&encoded, writer, ext_writer)?;
+                    return Ok(Some(Value::encode_dict_ext(offset)));
+                }
+                Err(err) => {
+                    self.parsing_errors += 1;
+                    if !err.hit_endline {
+                        skip_to_endline(lexer);
+                    }
+                    return Ok(None);
+                }
+            },
+            Token::Endline => {
+                self.parsing_errors += 1;
+                return Ok(None);
+            }
             _ => {
-                b[0] = ValueDiskType::Invalid as u8;
+                self.parsing_errors += 1;
+                skip_to_endline(lexer);
+                return Ok(None);
             }
         }
-        Ok(Record::new(b))
+        Ok(Some(Record::new(b)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -997,5 +1032,135 @@ impl BulkImporter {
 
         db_file.flush()?;
         Ok(())
+    }
+}
+
+const MAX_PARSE_DEPTH: usize = 256;
+
+struct ParseValueError {
+    hit_endline: bool,
+}
+
+fn skip_to_endline(lexer: &mut Lexer<'_>) {
+    while let Some(t) = lexer.next_token() {
+        if t == Token::Endline {
+            break;
+        }
+    }
+}
+
+fn parse_nested_value(
+    tok: Token,
+    lexer: &mut Lexer<'_>,
+    depth: usize,
+) -> std::result::Result<Value, ParseValueError> {
+    if depth > MAX_PARSE_DEPTH {
+        return Err(ParseValueError { hit_endline: false });
+    }
+    match tok {
+        Token::Integer(v) => Ok(Value::Int(v)),
+        Token::Double(v) => Ok(Value::Double(v)),
+        Token::Bool(v) => Ok(Value::Bool(v)),
+        Token::Null => Ok(Value::Null),
+        Token::StringLiteral(s) | Token::Identifier(s) | Token::HexId(s) | Token::Uuid(s) => {
+            Ok(Value::string(s))
+        }
+        Token::TypedString { datatype, value } => {
+            if datatype == "dateTime"
+                || datatype == "date"
+                || datatype == "time"
+                || datatype == "dateTimeStamp"
+            {
+                Ok(Value::DateTime(DateTime(0)))
+            } else {
+                Ok(Value::string(value))
+            }
+        }
+        Token::LBracket => Ok(Value::List(parse_list_value(lexer, depth + 1)?)),
+        Token::LBrace => Ok(Value::Dict(parse_dict_value(lexer, depth + 1)?)),
+        Token::Endline => Err(ParseValueError { hit_endline: true }),
+        _ => Err(ParseValueError { hit_endline: false }),
+    }
+}
+
+fn parse_list_value(
+    lexer: &mut Lexer<'_>,
+    depth: usize,
+) -> std::result::Result<Vec<Value>, ParseValueError> {
+    if depth > MAX_PARSE_DEPTH {
+        return Err(ParseValueError { hit_endline: false });
+    }
+    let mut elems = Vec::new();
+    let mut tok = match lexer.next_token() {
+        Some(Token::RBracket) => return Ok(elems),
+        Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
+        Some(t) => t,
+    };
+
+    loop {
+        elems.push(parse_nested_value(tok, lexer, depth)?);
+        match lexer.next_token() {
+            Some(Token::Comma) => {
+                tok = match lexer.next_token() {
+                    Some(Token::Endline) | None => {
+                        return Err(ParseValueError { hit_endline: true });
+                    }
+                    Some(t) => t,
+                };
+            }
+            Some(Token::RBracket) => return Ok(elems),
+            Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
+            Some(_) => return Err(ParseValueError { hit_endline: false }),
+        }
+    }
+}
+
+fn parse_dict_value(
+    lexer: &mut Lexer<'_>,
+    depth: usize,
+) -> std::result::Result<BTreeMap<String, Value>, ParseValueError> {
+    if depth > MAX_PARSE_DEPTH {
+        return Err(ParseValueError { hit_endline: false });
+    }
+    let mut map = BTreeMap::new();
+    let mut key_tok = match lexer.next_token() {
+        Some(Token::RBrace) => return Ok(map),
+        Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
+        Some(t) => t,
+    };
+
+    loop {
+        let key = match key_tok {
+            Token::StringLiteral(k) | Token::Identifier(k) => k,
+            Token::Endline => return Err(ParseValueError { hit_endline: true }),
+            _ => return Err(ParseValueError { hit_endline: false }),
+        };
+
+        match lexer.next_token() {
+            Some(Token::Colon) => {}
+            Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
+            Some(_) => return Err(ParseValueError { hit_endline: false }),
+        }
+
+        let val_tok = match lexer.next_token() {
+            Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
+            Some(t) => t,
+        };
+        let val = parse_nested_value(val_tok, lexer, depth)?;
+        map.insert(key, val);
+
+        match lexer.next_token() {
+            Some(Token::Comma) => {
+                key_tok = match lexer.next_token() {
+                    Some(Token::Endline) | None => {
+                        return Err(ParseValueError { hit_endline: true });
+                    }
+                    Some(t) => t,
+                };
+            }
+            Some(Token::RBrace) => return Ok(map),
+            Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
+            Some(_) => return Err(ParseValueError { hit_endline: false }),
+        }
     }
 }

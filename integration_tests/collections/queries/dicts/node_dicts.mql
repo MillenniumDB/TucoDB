@@ -1,0 +1,2 @@
+MATCH (?d :Doc)
+RETURN ?d, ?d.meta

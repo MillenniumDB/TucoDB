@@ -1,0 +1,3 @@
+MATCH (?a :Doc), (?b :Doc)
+WHERE ?a == N1 AND (?b == N2 OR ?b == N3)
+RETURN ?a, ?b, ?a.tags == ?b.tags AS ?same_tags, ?a.meta == ?b.meta AS ?same_meta, ?a.meta != ?b.meta AS ?diff_meta

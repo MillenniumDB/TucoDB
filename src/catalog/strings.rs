@@ -151,8 +151,8 @@ impl StringManager {
         Ok(())
     }
 
-    /// Retrieves an external string starting at `offset_id`, following continuation pages if needed.
-    pub fn get_string(&self, offset_id: u64) -> Result<String> {
+    /// Retrieves an external byte blob starting at `offset_id`, following continuation pages if needed.
+    pub fn get_bytes(&self, offset_id: u64) -> Result<Vec<u8>> {
         let page_number = (offset_id / (PAGE_SIZE as u64)) as u32;
         let page_offset = (offset_id % (PAGE_SIZE as u64)) as usize;
 
@@ -203,21 +203,31 @@ impl StringManager {
             next_page_num = read_u32(&*data, 0);
         }
 
+        Ok(result)
+    }
+
+    /// Retrieves an external string starting at `offset_id`, following continuation pages if needed.
+    pub fn get_string(&self, offset_id: u64) -> Result<String> {
+        let result = self.get_bytes(offset_id)?;
         String::from_utf8(result).map_err(|e| {
+            let page_number = (offset_id / (PAGE_SIZE as u64)) as u32;
             DatabaseError::InvalidNodeFormat(
-                current_page.page_id(),
+                PageId::new(self.graph_id, page_number),
                 format!("Invalid UTF-8 in external string: {}", e),
             )
         })
     }
 
-    /// Checks if a string already exists in the collection via Ext2ID index.
-    pub fn find_string_offset(&self, s: &str, ext2id_bpt: &BPlusTree<16>) -> Result<Option<u64>> {
-        let s_bytes = s.as_bytes();
-        let len16 = min(s_bytes.len(), u16::MAX as usize) as u16;
-        let h = hash64(s_bytes);
+    /// Checks if a byte blob already exists in the collection via Ext2ID index.
+    pub fn find_bytes_offset(
+        &self,
+        bytes: &[u8],
+        ext2id_bpt: &BPlusTree<16>,
+    ) -> Result<Option<u64>> {
+        let len16 = min(bytes.len(), u16::MAX as usize) as u16;
+        let h = hash64(bytes);
 
-        // Probe Ext2ID for existing string deduplication
+        // Probe Ext2ID for existing deduplication
         let mut min_rec = [0u8; 16];
         min_rec[0..2].copy_from_slice(&len16.to_be_bytes());
         min_rec[2..10].copy_from_slice(&h.to_be_bytes());
@@ -242,8 +252,8 @@ impl StringManager {
                 | (rec[15] as u64);
 
             if self
-                .get_string(existing_offset)
-                .is_ok_and(|existing_str| existing_str == s)
+                .get_bytes(existing_offset)
+                .is_ok_and(|existing_bytes| existing_bytes.as_slice() == bytes)
             {
                 return Ok(Some(existing_offset));
             }
@@ -251,26 +261,30 @@ impl StringManager {
         Ok(None)
     }
 
-    /// Appends a new string to the collection, using Ext2ID to deduplicate identical strings.
-    pub fn put_string(
+    /// Checks if a string already exists in the collection via Ext2ID index.
+    pub fn find_string_offset(&self, s: &str, ext2id_bpt: &BPlusTree<16>) -> Result<Option<u64>> {
+        self.find_bytes_offset(s.as_bytes(), ext2id_bpt)
+    }
+
+    /// Appends a new byte blob to the collection, using Ext2ID to deduplicate identical blobs.
+    pub fn put_bytes(
         &self,
-        s: &str,
+        bytes: &[u8],
         ext2id_bpt: &BPlusTree<16>,
         catalog_root: &PageGuard,
     ) -> Result<u64> {
-        let s_bytes = s.as_bytes();
-        let len16 = min(s_bytes.len(), u16::MAX as usize) as u16;
-        let h = hash64(s_bytes);
+        let len16 = min(bytes.len(), u16::MAX as usize) as u16;
+        let h = hash64(bytes);
 
-        // 1. Probe Ext2ID for existing string deduplication
-        if let Some(existing_offset) = self.find_string_offset(s, ext2id_bpt)? {
+        // 1. Probe Ext2ID for existing deduplication
+        if let Some(existing_offset) = self.find_bytes_offset(bytes, ext2id_bpt)? {
             return Ok(existing_offset);
         }
 
-        // 2. String not found, append to string collection
+        // 2. Blob not found, append to collection
         let mut cursor = self.write_cursor.lock().unwrap();
         let mut len_prefix = Vec::with_capacity(4);
-        write_size(s_bytes.len(), &mut len_prefix);
+        write_size(bytes.len(), &mut len_prefix);
 
         // Ensure we have an active string page
         if cursor.current_page == 0 || cursor.current_offset + len_prefix.len() >= PAGE_SIZE {
@@ -298,7 +312,7 @@ impl StringManager {
             cursor.current_offset = 4;
         }
 
-        let string_file_offset =
+        let blob_file_offset =
             (cursor.current_page as u64) * (PAGE_SIZE as u64) + (cursor.current_offset as u64);
 
         // Write length prefix
@@ -314,7 +328,7 @@ impl StringManager {
 
         // Write payload, creating continuation pages as needed
         let mut written = 0;
-        while written < s_bytes.len() {
+        while written < bytes.len() {
             let left_in_page = PAGE_SIZE - cursor.current_offset;
             if left_in_page == 0 {
                 let next_page = self.allocate_page(catalog_root)?;
@@ -337,32 +351,42 @@ impl StringManager {
                 cursor.current_offset = 4;
             }
 
-            let can_write = min(s_bytes.len() - written, PAGE_SIZE - cursor.current_offset);
+            let can_write = min(bytes.len() - written, PAGE_SIZE - cursor.current_offset);
             let page = self
                 .buffer_manager
                 .get_page(PageId::new(self.graph_id, cursor.current_page))?;
             {
                 let mut data = page.write();
                 data[cursor.current_offset..cursor.current_offset + can_write]
-                    .copy_from_slice(&s_bytes[written..written + can_write]);
+                    .copy_from_slice(&bytes[written..written + can_write]);
             }
             cursor.current_offset += can_write;
             written += can_write;
         }
 
-        // 3. Register string in Ext2ID index
+        // 3. Register blob in Ext2ID index
         let mut index_entry = [0u8; 16];
         index_entry[0..2].copy_from_slice(&len16.to_be_bytes());
         index_entry[2..10].copy_from_slice(&h.to_be_bytes());
-        index_entry[10] = ((string_file_offset >> 40) & 0xFF) as u8;
-        index_entry[11] = ((string_file_offset >> 32) & 0xFF) as u8;
-        index_entry[12] = ((string_file_offset >> 24) & 0xFF) as u8;
-        index_entry[13] = ((string_file_offset >> 16) & 0xFF) as u8;
-        index_entry[14] = ((string_file_offset >> 8) & 0xFF) as u8;
-        index_entry[15] = (string_file_offset & 0xFF) as u8;
+        index_entry[10] = ((blob_file_offset >> 40) & 0xFF) as u8;
+        index_entry[11] = ((blob_file_offset >> 32) & 0xFF) as u8;
+        index_entry[12] = ((blob_file_offset >> 24) & 0xFF) as u8;
+        index_entry[13] = ((blob_file_offset >> 16) & 0xFF) as u8;
+        index_entry[14] = ((blob_file_offset >> 8) & 0xFF) as u8;
+        index_entry[15] = (blob_file_offset & 0xFF) as u8;
 
         ext2id_bpt.insert(&Record::new(index_entry))?;
 
-        Ok(string_file_offset)
+        Ok(blob_file_offset)
+    }
+
+    /// Appends a new string to the collection, using Ext2ID to deduplicate identical strings.
+    pub fn put_string(
+        &self,
+        s: &str,
+        ext2id_bpt: &BPlusTree<16>,
+        catalog_root: &PageGuard,
+    ) -> Result<u64> {
+        self.put_bytes(s.as_bytes(), ext2id_bpt, catalog_root)
     }
 }

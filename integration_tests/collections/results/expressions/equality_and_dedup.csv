@@ -1,0 +1,3 @@
+?a,?b,?same_tags,?same_meta,?diff_meta
+N1,N2,true,true,false
+N1,N3,false,false,true

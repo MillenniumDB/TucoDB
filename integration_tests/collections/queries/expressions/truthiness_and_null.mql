@@ -1,0 +1,2 @@
+MATCH (?d :Doc)
+RETURN ?d, ?d.tags IS NULL AS ?tags_null, ?d.meta IS NULL AS ?meta_null, NOT (NOT ?d.tags) AS ?tags_truthy, NOT (NOT ?d.meta) AS ?meta_truthy

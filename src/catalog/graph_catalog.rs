@@ -457,6 +457,22 @@ impl GraphCatalog {
             .map_or(0, |info| info.edge_count)
     }
 
+    /// Stores a byte blob externally and returns its 64-bit file offset.
+    pub fn put_ext_bytes(&self, bytes: &[u8]) -> Result<u64> {
+        self.strings
+            .put_bytes(bytes, &self.ext2id, &self.catalog_root)
+    }
+
+    /// Reads an external byte blob from its file offset.
+    pub fn get_ext_bytes(&self, offset: u64) -> Result<Vec<u8>> {
+        self.strings.get_bytes(offset)
+    }
+
+    /// Gets the external offset for an existing byte blob if present.
+    pub fn get_ext_bytes_offset(&self, bytes: &[u8]) -> Result<Option<u64>> {
+        self.strings.find_bytes_offset(bytes, &self.ext2id)
+    }
+
     /// Stores a string externally and returns its 64-bit file offset.
     pub fn put_ext_str(&self, s: &str) -> Result<u64> {
         self.strings.put_string(s, &self.ext2id, &self.catalog_root)
@@ -526,8 +542,9 @@ impl GraphCatalog {
             let record = record_res?;
             let mut val_bytes = [0u8; 9];
             val_bytes.copy_from_slice(&record[6..15]);
-            let val =
-                Value::from_record(&Record::new(val_bytes), |offset| self.get_ext_str(offset))?;
+            let val = Value::from_record(&Record::new(val_bytes), |offset| {
+                self.get_ext_bytes(offset)
+            })?;
             return Ok(Some(val));
         }
 
@@ -609,7 +626,7 @@ impl GraphCatalog {
             let key_id = KeyId::from_4_bytes(&k_bytes, self.graph_id);
             if let Some(key_name) = self.get_key_name(key_id) {
                 let val_rec = Record::<9>::from_slice(&record[10..19]);
-                let val = Value::from_record(&val_rec, |off| self.get_ext_str(off))?;
+                let val = Value::from_record(&val_rec, |off| self.get_ext_bytes(off))?;
                 props.insert(key_name, val);
             }
         }
@@ -638,7 +655,7 @@ impl GraphCatalog {
             let key_id = KeyId::from_4_bytes(&k_bytes, self.graph_id);
             if let Some(key_name) = self.get_key_name(key_id) {
                 let val_rec = Record::<9>::from_slice(&record[10..19]);
-                let val = Value::from_record(&val_rec, |off| self.get_ext_str(off))?;
+                let val = Value::from_record(&val_rec, |off| self.get_ext_bytes(off))?;
                 props.insert(key_name, val);
             }
         }
@@ -649,7 +666,7 @@ impl GraphCatalog {
 
     /// Associates a name/value with a node in `node_name` and `name_node`.
     pub fn insert_node_name(&self, node_id: NodeId, value: &Value) -> Result<()> {
-        let val_rec = value.to_record(|s| self.put_ext_str(s))?;
+        let val_rec = value.to_record(|b| self.put_ext_bytes(b))?;
         let node_bytes = node_id.to_6_bytes();
 
         // 1. node_name: Record<15> -> NodeID (6B) + Value (9B)
@@ -750,7 +767,7 @@ impl GraphCatalog {
         key_id: KeyId,
         value: &Value,
     ) -> Result<()> {
-        let val_rec = value.to_record(|s| self.put_ext_str(s))?;
+        let val_rec = value.to_record(|b| self.put_ext_bytes(b))?;
         let node_bytes = node_id.to_6_bytes();
         let key_bytes = key_id.to_4_bytes();
 
@@ -778,7 +795,7 @@ impl GraphCatalog {
         key_id: KeyId,
         value: &Value,
     ) -> Result<()> {
-        let val_rec = value.to_record(|s| self.put_ext_str(s))?;
+        let val_rec = value.to_record(|b| self.put_ext_bytes(b))?;
         let edge_bytes = edge_id.to_6_bytes();
         let key_bytes = key_id.to_4_bytes();
 

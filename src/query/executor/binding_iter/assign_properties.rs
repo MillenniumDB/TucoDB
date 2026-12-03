@@ -70,7 +70,8 @@ impl BindingIter for AssignProperties {
                     if let Some(rec_res) = it.next() {
                         let rec = rec_res?;
                         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-                        let val = Value::from_record(&val_rec, |off| ctx.catalog.get_ext_str(off))?;
+                        let val =
+                            Value::from_record(&val_rec, |off| ctx.catalog.get_ext_bytes(off))?;
                         ctx.binding.set(&req.target_var, val);
                     } else {
                         ctx.binding.set(&req.target_var, Value::Null);
@@ -91,7 +92,8 @@ impl BindingIter for AssignProperties {
                     if let Some(rec_res) = it.next() {
                         let rec = rec_res?;
                         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-                        let val = Value::from_record(&val_rec, |off| ctx.catalog.get_ext_str(off))?;
+                        let val =
+                            Value::from_record(&val_rec, |off| ctx.catalog.get_ext_bytes(off))?;
                         ctx.binding.set(&req.target_var, val);
                     } else {
                         ctx.binding.set(&req.target_var, Value::Null);
