@@ -1,0 +1,337 @@
+use std::process::Command;
+use std::sync::Arc;
+use tempfile::NamedTempFile;
+
+use rust_db::catalog::GraphCatalog;
+use rust_db::catalog::import::{BulkImporter, ImportConfig};
+use rust_db::query::explain::{PlanNode, explain_query};
+use rust_db::query::logical::op::Op;
+use rust_db::query::parse_query;
+use rust_db::query::var::VarManager;
+use rust_db::storage::buffer_manager::BufferManager;
+
+const TEST_GRAPH: &str = r#"
+N1 :Person age:10 name:"John Doe"
+N2 :Person age:60 name:"John Senior"
+N3 :Person age:50 name:"Jane Doe"
+N2->N3 :Married date:"2020-01-01" valid:true
+N2->N1 :Father
+N3->N1 :Mother
+"#;
+
+fn setup_db() -> (Arc<GraphCatalog>, NamedTempFile) {
+    let db_temp = NamedTempFile::new().unwrap();
+    let db_path = db_temp.path().to_path_buf();
+
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    importer.import_from_str(TEST_GRAPH, &db_path).unwrap();
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
+    let catalog = GraphCatalog::open(bm, gid).unwrap();
+
+    (Arc::new(catalog), db_temp)
+}
+
+fn find_node<'a>(root: &'a PlanNode, name: &str) -> Option<&'a PlanNode> {
+    if root.name == name {
+        return Some(root);
+    }
+    for child in &root.children {
+        if let Some(found) = find_node(child, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn assert_no_stats(node: &PlanNode) {
+    assert!(
+        node.stats.is_none(),
+        "Expected no runtime stats for EXPLAIN node '{}'",
+        node.name
+    );
+    for child in &node.children {
+        assert_no_stats(child);
+    }
+}
+
+fn assert_all_have_stats(node: &PlanNode) {
+    assert!(
+        node.stats.is_some(),
+        "Expected runtime stats for EXPLAIN ANALYZE node '{}'",
+        node.name
+    );
+    for child in &node.children {
+        assert_all_have_stats(child);
+    }
+}
+
+#[test]
+fn test_parse_explain_and_explain_analyze() {
+    let mut vm = VarManager::new();
+    let op = parse_query("EXPLAIN MATCH (?p :Person) RETURN ?p", &mut vm).unwrap();
+    match op {
+        Op::Explain { op: inner, analyze } => {
+            assert!(!analyze);
+            assert!(matches!(*inner, Op::Return { .. }));
+        }
+        other => panic!("Expected Op::Explain, got {:?}", other),
+    }
+
+    let mut vm2 = VarManager::new();
+    let op2 = parse_query("explain analyze match (?p :Person) return ?p;", &mut vm2).unwrap();
+    match op2 {
+        Op::Explain { op: inner, analyze } => {
+            assert!(analyze);
+            assert!(matches!(*inner, Op::Return { .. }));
+        }
+        other => panic!("Expected Op::Explain, got {:?}", other),
+    }
+
+    // Invalid EXPLAIN forms
+    let mut vm3 = VarManager::new();
+    assert!(parse_query("EXPLAIN", &mut vm3).is_err());
+    assert!(parse_query("EXPLAIN ANALYZE", &mut vm3).is_err());
+    assert!(parse_query("EXPLAIN EXPLAIN MATCH (?p) RETURN ?p", &mut vm3).is_err());
+    assert!(parse_query("ANALYZE MATCH (?p) RETURN ?p", &mut vm3).is_err());
+}
+
+#[test]
+fn test_explain_does_not_execute_plan() {
+    let (catalog, _guard) = setup_db();
+    let bm_before = catalog.buffer_manager.stats();
+
+    let report = explain_query(
+        catalog.clone(),
+        "EXPLAIN MATCH (?p :Person) WHERE ?p.age >= 50 RETURN ?p, ?p.age",
+    )
+    .unwrap();
+
+    let bm_after = catalog.buffer_manager.stats();
+
+    assert!(!report.analyze);
+    assert!(report.execution_time.is_none());
+    assert!(report.result_rows.is_none());
+    assert!(report.buffer_pool_exec.is_none());
+    assert_no_stats(&report.physical_plan);
+
+    // No B+Tree pages should have been accessed since the plan was not executed.
+    assert_eq!(bm_before, bm_after);
+
+    let rendered = report.to_string();
+    assert!(rendered.contains("=== Logical Plan ==="));
+    assert!(rendered.contains("=== Physical Plan ==="));
+    assert!(rendered.contains("Filter("));
+    assert!(rendered.contains("AssignProperties("));
+    assert!(rendered.contains("IndexScan(label_node:"));
+    assert!(rendered.contains("est_rows="));
+    assert!(rendered.contains("(Plan not executed)"));
+}
+
+#[test]
+fn test_explain_analyze_simple_scan_counters() {
+    let (catalog, _guard) = setup_db();
+
+    let report = explain_query(
+        catalog,
+        "EXPLAIN ANALYZE MATCH (?p :Person) RETURN ?p",
+    )
+    .unwrap();
+
+    assert!(report.analyze);
+    assert_eq!(report.result_rows, Some(3));
+    assert!(report.execution_time.is_some());
+    assert!(report.buffer_pool_exec.is_some());
+    assert_all_have_stats(&report.physical_plan);
+
+    let bgp = find_node(&report.physical_plan, "BGPIter").expect("BGPIter must exist");
+    let bgp_stats = bgp.stats.unwrap();
+    assert_eq!(bgp_stats.begin_calls, 1);
+    assert_eq!(bgp_stats.results, 3);
+    assert_eq!(bgp_stats.next_calls, 4);
+
+    let scan = find_node(&report.physical_plan, "IndexScan").expect("IndexScan must exist");
+    let scan_stats = scan.stats.unwrap();
+    assert_eq!(scan_stats.begin_calls, 1);
+    assert_eq!(scan_stats.results, 3);
+    assert_eq!(scan_stats.next_calls, 4);
+    assert!(scan.estimate.is_some());
+
+    let rendered = report.to_string();
+    assert!(rendered.contains("=== Physical Plan (Analyzed) ==="));
+    assert!(rendered.contains("=== Execution Summary ==="));
+    assert!(rendered.contains("Rows returned:        3"));
+    assert!(rendered.contains("Parser time:"));
+    assert!(rendered.contains("Optimizer time:"));
+    assert!(rendered.contains("Execution time:"));
+    assert!(rendered.contains("Buffer pool (exec):"));
+}
+
+#[test]
+fn test_explain_analyze_full_pipeline_operators() {
+    let (catalog, _guard) = setup_db();
+
+    let report = explain_query(
+        catalog,
+        "EXPLAIN ANALYZE MATCH (?p :Person) WHERE ?p.age >= 50 ORDER BY ?p.age DESC RETURN DISTINCT ?p, ?p.age + 1 AS ?next_age LIMIT 1",
+    )
+    .unwrap();
+
+    assert!(report.analyze);
+    assert_eq!(report.result_rows, Some(1));
+    assert_all_have_stats(&report.physical_plan);
+
+    let slice = find_node(&report.physical_plan, "Slice").unwrap();
+    assert_eq!(slice.stats.unwrap().results, 1);
+    assert_eq!(slice.stats.unwrap().begin_calls, 1);
+    assert_eq!(slice.stats.unwrap().next_calls, 2);
+
+    let distinct = find_node(&report.physical_plan, "DistinctHash").unwrap();
+    assert_eq!(distinct.stats.unwrap().results, 1);
+
+    let order_by = find_node(&report.physical_plan, "OrderBy").unwrap();
+    assert_eq!(order_by.stats.unwrap().results, 1);
+    assert_eq!(order_by.stats.unwrap().begin_calls, 1);
+
+    let filter = find_node(&report.physical_plan, "Filter").unwrap();
+    assert_eq!(filter.stats.unwrap().results, 2);
+
+    let assign_props = find_node(&report.physical_plan, "AssignProperties").unwrap();
+    assert_eq!(assign_props.stats.unwrap().results, 3);
+
+    let rendered = report.to_string();
+    assert!(rendered.contains("selectivity=66.7%"));
+    assert!(rendered.contains("materialized=2"));
+    assert!(rendered.contains("lookups=3"));
+    assert!(rendered.contains("unique=100.0%"));
+}
+
+#[test]
+fn test_explain_analyze_join_begin_calls() {
+    let (catalog, _guard) = setup_db();
+
+    let report = explain_query(
+        catalog,
+        "EXPLAIN ANALYZE MATCH (?h :Person)-[:Married]->(?w :Person), (?h)-[:Father]->(?c :Person), (?w)-[:Mother]->(?c) RETURN ?h, ?w, ?c",
+    )
+    .unwrap();
+
+    assert!(report.analyze);
+    assert_eq!(report.result_rows, Some(1));
+    assert_all_have_stats(&report.physical_plan);
+
+    let join = find_node(&report.physical_plan, "IndexNestedLoopJoinId")
+        .expect("Expected IndexNestedLoopJoinId in triangle join");
+    assert_eq!(join.children.len(), 2);
+
+    let lhs_results = join.children[0].stats.unwrap().results;
+    let rhs_begins = join.children[1].stats.unwrap().begin_calls;
+    assert_eq!(
+        rhs_begins, lhs_results,
+        "RHS begin_calls must match LHS intermediate results in IndexNestedLoopJoinId"
+    );
+}
+
+#[test]
+fn test_explain_analyze_disjoint_property_and_empty_plans() {
+    let (catalog, _guard) = setup_db();
+
+    // Disjoint node scan
+    let disjoint = explain_query(catalog.clone(), "EXPLAIN ANALYZE MATCH (?x) RETURN ?x").unwrap();
+    assert_eq!(disjoint.result_rows, Some(3));
+    assert!(find_node(&disjoint.physical_plan, "NodeScan").is_some());
+    assert!(disjoint.to_string().contains("DisjointVar(?x)"));
+
+    // Pattern property scan
+    let prop = explain_query(
+        catalog.clone(),
+        "EXPLAIN ANALYZE MATCH (?p :Person {name: \"John Senior\"}) RETURN ?p",
+    )
+    .unwrap();
+    assert_eq!(prop.result_rows, Some(1));
+    let prop_text = prop.to_string();
+    assert!(prop_text.contains("key=name, value=\"John Senior\""));
+
+    // Unknown label short-circuits to Empty
+    let empty = explain_query(
+        catalog,
+        "EXPLAIN ANALYZE MATCH (?x :UnknownLabel) RETURN ?x",
+    )
+    .unwrap();
+    assert_eq!(empty.result_rows, Some(0));
+    let empty_node = find_node(&empty.physical_plan, "Empty").expect("Expected Empty operator");
+    assert_eq!(empty_node.stats.unwrap().begin_calls, 1);
+    assert_eq!(empty_node.stats.unwrap().next_calls, 1);
+    assert_eq!(empty_node.stats.unwrap().results, 0);
+}
+
+#[test]
+fn test_explain_analyze_buffer_pool_cold_vs_warm() {
+    let (catalog, _guard) = setup_db();
+
+    // First execution touches pages from disk (misses > 0)
+    let first = explain_query(
+        catalog.clone(),
+        "EXPLAIN ANALYZE MATCH (?p :Person) RETURN ?p, ?p.name",
+    )
+    .unwrap();
+    let bp1 = first.buffer_pool_exec.unwrap();
+    assert!(bp1.total_accesses() > 0);
+    assert!(bp1.page_misses > 0);
+
+    // Second execution on the same catalog hits warm buffer pool (misses == 0, hits > 0)
+    let second = explain_query(
+        catalog,
+        "EXPLAIN ANALYZE MATCH (?p :Person) RETURN ?p, ?p.name",
+    )
+    .unwrap();
+    let bp2 = second.buffer_pool_exec.unwrap();
+    assert!(bp2.page_hits > 0);
+    assert_eq!(bp2.page_misses, 0);
+    assert_eq!(bp2.hit_rate(), Some(100.0));
+}
+
+#[test]
+fn test_query_cli_explain_and_explain_analyze() {
+    let (_catalog, db_temp) = setup_db();
+    let db_path = db_temp.path().to_str().unwrap();
+    let bin = env!("CARGO_BIN_EXE_query");
+
+    // EXPLAIN via CLI
+    let out = Command::new(bin)
+        .args([db_path, "EXPLAIN MATCH (?p :Person) RETURN ?p, ?p.age"])
+        .output()
+        .expect("Failed to execute query binary");
+    assert!(
+        out.status.success(),
+        "CLI EXPLAIN failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("=== Logical Plan ==="));
+    assert!(stdout.contains("=== Physical Plan ==="));
+    assert!(stdout.contains("(Plan not executed)"));
+
+    // EXPLAIN ANALYZE via CLI
+    let out2 = Command::new(bin)
+        .args([
+            db_path,
+            "EXPLAIN ANALYZE MATCH (?h :Person)-[?e :Married]->(?w :Person) WHERE ?h.age >= 50 ORDER BY ?h.age DESC RETURN ?h, ?w, ?h.age LIMIT 2",
+        ])
+        .output()
+        .expect("Failed to execute query binary");
+    assert!(
+        out2.status.success(),
+        "CLI EXPLAIN ANALYZE failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(stdout2.contains("=== Logical Plan ==="));
+    assert!(stdout2.contains("=== Physical Plan (Analyzed) ==="));
+    assert!(stdout2.contains("=== Execution Summary ==="));
+    assert!(stdout2.contains("Rows returned:        1"));
+    assert!(stdout2.contains("begin="));
+    assert!(stdout2.contains("next="));
+    assert!(stdout2.contains("results="));
+}

@@ -6,6 +6,7 @@ use crate::catalog::ids::{LabelId, NodeId};
 use crate::error::Result;
 use crate::query::executor::binding_id_iter::assign_range::AssignRange;
 use crate::query::executor::binding_id_iter::{BindingIdIter, IndexScan};
+use crate::query::explain::PlanEstimate;
 use crate::query::logical::pattern::VarOr;
 use crate::query::optimizer::plan::{Plan, check_set_input_var, get_assign_range_var_or};
 use crate::query::var::Var;
@@ -95,23 +96,50 @@ impl Plan for NodeLabelPlan {
             VarOr::Term(lid) => VarOr::Term(lid.to_4_bytes()),
         };
 
+        let node_desc = match &self.node {
+            VarOr::Var(v) => format!("{} [{}]", v, if self.node_assigned { "in" } else { "out" }),
+            VarOr::Term(nid) => format!("Node({})", nid.id),
+        };
+        let label_desc = match &self.label {
+            VarOr::Var(v) => format!(
+                "{} [{}]",
+                v,
+                if self.label_assigned { "in" } else { "out" }
+            ),
+            VarOr::Term(lid) => self
+                .catalog
+                .get_label_name(*lid)
+                .map(|name| format!(":{}", name))
+                .unwrap_or_else(|| format!(":Label({})", lid.id)),
+        };
+        let estimate = Some(PlanEstimate::new(
+            self.estimate_output_size(),
+            self.estimate_cost(),
+        ));
+
         if self.node_assigned {
             let ranges: Vec<Box<dyn AssignRange<10>>> = vec![
                 get_assign_range_var_or::<10, 6>(&node_target, self.node_assigned, 0),
                 get_assign_range_var_or::<10, 4>(&label_target, self.label_assigned, 6),
             ];
-            Ok(Box::new(IndexScan::new(
+            let desc = format!("node_label: node={}, label={}", node_desc, label_desc);
+            Ok(Box::new(IndexScan::with_explain(
                 self.catalog.node_label.clone(),
                 ranges,
+                desc,
+                estimate,
             )))
         } else {
             let ranges: Vec<Box<dyn AssignRange<10>>> = vec![
                 get_assign_range_var_or::<10, 4>(&label_target, self.label_assigned, 0),
                 get_assign_range_var_or::<10, 6>(&node_target, self.node_assigned, 4),
             ];
-            Ok(Box::new(IndexScan::new(
+            let desc = format!("label_node: label={}, node={}", label_desc, node_desc);
+            Ok(Box::new(IndexScan::with_explain(
                 self.catalog.label_node.clone(),
                 ranges,
+                desc,
+                estimate,
             )))
         }
     }

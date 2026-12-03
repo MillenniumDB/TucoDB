@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
+use crate::query::explain::PlanNode;
 
 #[derive(Clone, Debug, Default)]
 pub struct EmptyBindingIdIter;
@@ -15,4 +16,8 @@ impl BindingIdIter for EmptyBindingIdIter {
     }
 
     fn assign_nulls(&mut self, _ctx: &mut ExecutionContext) {}
+
+    fn explain(&self) -> PlanNode {
+        PlanNode::new("EmptyId")
+    }
 }

@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::PlanNode;
 
 #[derive(Debug)]
 pub struct IndexNestedLoopJoin {
@@ -45,5 +46,10 @@ impl BindingIter for IndexNestedLoopJoin {
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
         self.lhs.assign_nulls(ctx);
         self.rhs.assign_nulls(ctx);
+    }
+
+    fn explain(&self) -> PlanNode {
+        PlanNode::new("IndexNestedLoopJoin")
+            .with_children(vec![self.lhs.explain(), self.rhs.explain()])
     }
 }

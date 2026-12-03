@@ -2,6 +2,7 @@ use crate::catalog::Value;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::PlanNode;
 use crate::query::expr::BindingExpr;
 use crate::query::var::Var;
 
@@ -39,5 +40,16 @@ impl BindingIter for ExprEvaluator {
             ctx.binding.set(var, Value::Null);
         }
         self.child.assign_nulls(ctx);
+    }
+
+    fn explain(&self) -> PlanNode {
+        let items: Vec<String> = self
+            .exprs
+            .iter()
+            .map(|(var, expr)| format!("{} = {}", var, expr))
+            .collect();
+        PlanNode::new("ExprEvaluator")
+            .with_details(items.join(", "))
+            .with_child(self.child.explain())
     }
 }

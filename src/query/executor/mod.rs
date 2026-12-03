@@ -7,9 +7,9 @@ pub use binding::Binding;
 pub use binding_id::BindingId;
 pub use binding_id_iter::{
     AssignRange, BindingIdIter, EmptyBindingIdIter, IndexNestedLoopJoinId, IndexScan, InputVar,
-    NodeScan, OutputVar, Term,
+    NodeScan, OutputVar, ProfiledBindingIdIter, Term,
 };
 pub use binding_iter::{
     AssignProperties, BGPIter, BindingIter, DistinctHash, EmptyBindingIter, ExprEvaluator, Filter,
-    IndexNestedLoopJoin, OrderBy, SingleResultBindingIter, Slice,
+    IndexNestedLoopJoin, OrderBy, ProfiledBindingIter, SingleResultBindingIter, Slice,
 };

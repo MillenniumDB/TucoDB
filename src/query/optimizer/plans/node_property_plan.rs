@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::catalog::GraphCatalog;
 use crate::catalog::ids::{KeyId, NodeId};
+use crate::catalog::{GraphCatalog, Value};
 use crate::error::Result;
 use crate::query::executor::binding_id_iter::assign_range::{AssignRange, Term};
 use crate::query::executor::binding_id_iter::{BindingIdIter, IndexScan};
+use crate::query::explain::PlanEstimate;
 use crate::query::logical::pattern::VarOr;
 use crate::query::optimizer::plan::{Plan, check_set_input_var, get_assign_range_var_or};
 use crate::query::var::Var;
@@ -78,6 +79,25 @@ impl Plan for NodePropertyPlan {
             VarOr::Term(nid) => VarOr::Term(nid.to_6_bytes()),
         };
 
+        let node_desc = match &self.node {
+            VarOr::Var(v) => format!("{} [{}]", v, if self.node_assigned { "in" } else { "out" }),
+            VarOr::Term(nid) => format!("Node({})", nid.id),
+        };
+        let key_desc = self
+            .catalog
+            .get_key_name(self.key)
+            .unwrap_or_else(|| format!("Key({})", self.key.id));
+        let val_desc = Value::from_record(&self.value, |off| self.catalog.get_ext_str(off))
+            .map(|v| match v {
+                Value::String(s) => format!("\"{}\"", s),
+                other => format!("{}", other),
+            })
+            .unwrap_or_else(|_| "<val>".to_string());
+        let estimate = Some(PlanEstimate::new(
+            self.estimate_output_size(),
+            self.estimate_cost(),
+        ));
+
         if self.node_assigned {
             // node_key_value (19B): Node (6) + Key (4) + Value (9)
             let ranges: Vec<Box<dyn AssignRange<19>>> = vec![
@@ -85,9 +105,15 @@ impl Plan for NodePropertyPlan {
                 Box::new(Term::<19, 4>::new(self.key.to_4_bytes(), 6)),
                 Box::new(Term::<19, 9>::new(*self.value.as_bytes(), 10)),
             ];
-            Ok(Box::new(IndexScan::new(
+            let desc = format!(
+                "node_key_value: node={}, key={}, value={}",
+                node_desc, key_desc, val_desc
+            );
+            Ok(Box::new(IndexScan::with_explain(
                 self.catalog.node_key_value.clone(),
                 ranges,
+                desc,
+                estimate,
             )))
         } else {
             // key_value_node (19B): Key (4) + Value (9) + Node (6)
@@ -96,9 +122,15 @@ impl Plan for NodePropertyPlan {
                 Box::new(Term::<19, 9>::new(*self.value.as_bytes(), 4)),
                 get_assign_range_var_or::<19, 6>(&node_target, self.node_assigned, 13),
             ];
-            Ok(Box::new(IndexScan::new(
+            let desc = format!(
+                "key_value_node: key={}, value={}, node={}",
+                key_desc, val_desc, node_desc
+            );
+            Ok(Box::new(IndexScan::with_explain(
                 self.catalog.key_value_node.clone(),
                 ranges,
+                desc,
+                estimate,
             )))
         }
     }

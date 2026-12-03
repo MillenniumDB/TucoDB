@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
+use crate::query::explain::{OperatorKind, PlanEstimate, PlanNode};
 use crate::query::var::Var;
 use crate::storage::bplus_tree::{BPlusTree, BptIter, Record};
 
@@ -10,6 +11,7 @@ pub struct NodeScan {
     var: Var,
     assigned: bool,
     iter: Option<BptIter<15>>,
+    estimate: Option<PlanEstimate>,
 }
 
 impl NodeScan {
@@ -19,6 +21,22 @@ impl NodeScan {
             var,
             assigned,
             iter: None,
+            estimate: None,
+        }
+    }
+
+    pub fn with_estimate(
+        node_name: BPlusTree<15>,
+        var: Var,
+        assigned: bool,
+        estimate: PlanEstimate,
+    ) -> Self {
+        Self {
+            node_name,
+            var,
+            assigned,
+            iter: None,
+            estimate: Some(estimate),
         }
     }
 }
@@ -61,5 +79,13 @@ impl BindingIdIter for NodeScan {
         if !self.assigned {
             ctx.binding_id.fill_zeros(self.var.binding_id_pos, 6);
         }
+    }
+
+    fn explain(&self) -> PlanNode {
+        let mode = if self.assigned { "in" } else { "out" };
+        PlanNode::new("NodeScan")
+            .with_details(format!("node_name: {} [{}]", self.var, mode))
+            .with_kind(OperatorKind::NodeScan)
+            .with_estimate(self.estimate)
     }
 }

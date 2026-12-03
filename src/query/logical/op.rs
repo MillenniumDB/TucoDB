@@ -27,6 +27,10 @@ pub enum Op {
     },
     Sequence(Vec<Op>),
     UnitTable,
+    Explain {
+        op: Box<Op>,
+        analyze: bool,
+    },
 }
 
 impl Op {
@@ -36,6 +40,13 @@ impl Op {
 
     pub fn unit_table() -> Self {
         Self::UnitTable
+    }
+
+    pub fn explain(op: Self, analyze: bool) -> Self {
+        Self::Explain {
+            op: Box::new(op),
+            analyze,
+        }
     }
 
     pub fn r#where(self, expr: LogicalExpr) -> Self {
@@ -123,6 +134,9 @@ impl Op {
                     op.collect_properties(out);
                 }
             }
+            Self::Explain { op, .. } => {
+                op.collect_properties(out);
+            }
         }
     }
 
@@ -182,6 +196,9 @@ impl Op {
                     op.collect_vars(out);
                 }
             }
+            Self::Explain { op, .. } => {
+                op.collect_vars(out);
+            }
             Self::UnitTable => {}
         }
     }
@@ -222,6 +239,9 @@ impl Op {
                         "{}  EdgeProperty({}, {}, {:?})",
                         pad, ep.edge, ep.key, ep.value
                     )?;
+                }
+                for dv in &bgp.disjoint_vars {
+                    writeln!(f, "{}  DisjointVar({})", pad, dv)?;
                 }
                 writeln!(f, "{})", pad)
             }
@@ -279,6 +299,14 @@ impl Op {
             }
             Self::UnitTable => {
                 writeln!(f, "{}OpUnitTable", pad)
+            }
+            Self::Explain { op, analyze } => {
+                if *analyze {
+                    writeln!(f, "{}OpExplainAnalyze", pad)?;
+                } else {
+                    writeln!(f, "{}OpExplain", pad)?;
+                }
+                op.print_indent(f, indent + 2)
             }
         }
     }

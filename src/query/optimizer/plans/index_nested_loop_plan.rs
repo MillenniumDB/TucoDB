@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 
 use crate::error::Result;
-use crate::query::executor::binding_id_iter::{BindingIdIter, IndexNestedLoopJoinId};
+use crate::query::executor::binding_id_iter::{
+    BindingIdIter, IndexNestedLoopJoinId, ProfiledBindingIdIter,
+};
+use crate::query::explain::PlanEstimate;
 use crate::query::optimizer::plan::Plan;
 use crate::query::var::Var;
 
@@ -59,9 +62,19 @@ impl Plan for IndexNestedLoopPlan {
     }
 
     fn get_iter(&self) -> Result<Box<dyn BindingIdIter>> {
-        Ok(Box::new(IndexNestedLoopJoinId::new(
+        Ok(Box::new(IndexNestedLoopJoinId::with_estimate(
             self.lhs.get_iter()?,
             self.rhs.get_iter()?,
+            PlanEstimate::new(self.estimated_output_size, self.estimated_cost),
         )))
+    }
+
+    fn get_profiled_iter(&self) -> Result<Box<dyn BindingIdIter>> {
+        let join = IndexNestedLoopJoinId::with_estimate(
+            self.lhs.get_profiled_iter()?,
+            self.rhs.get_profiled_iter()?,
+            PlanEstimate::new(self.estimated_output_size, self.estimated_cost),
+        );
+        Ok(Box::new(ProfiledBindingIdIter::new(Box::new(join))))
     }
 }

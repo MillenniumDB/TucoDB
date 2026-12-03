@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::catalog::GraphCatalog;
 use crate::error::Result;
 use crate::query::executor::binding_id_iter::{BindingIdIter, NodeScan};
+use crate::query::explain::PlanEstimate;
 use crate::query::optimizer::plan::Plan;
 use crate::query::var::Var;
 
@@ -52,10 +53,12 @@ impl Plan for DisjointNodePlan {
     }
 
     fn get_iter(&self) -> Result<Box<dyn BindingIdIter>> {
-        Ok(Box::new(NodeScan::new(
+        let estimate = PlanEstimate::new(self.estimate_output_size(), self.estimate_cost());
+        Ok(Box::new(NodeScan::with_estimate(
             self.catalog.node_name.clone(),
             self.node.clone(),
             self.node_assigned,
+            estimate,
         )))
     }
 }

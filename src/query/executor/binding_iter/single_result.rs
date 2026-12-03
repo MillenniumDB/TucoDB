@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::PlanNode;
 
 #[derive(Debug, Default)]
 pub struct SingleResultBindingIter {
@@ -29,4 +30,8 @@ impl BindingIter for SingleResultBindingIter {
     }
 
     fn assign_nulls(&mut self, _ctx: &mut ExecutionContext) {}
+
+    fn explain(&self) -> PlanNode {
+        PlanNode::new("SingleResult")
+    }
 }

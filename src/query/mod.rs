@@ -1,6 +1,7 @@
 pub mod builder;
 pub mod context;
 pub mod executor;
+pub mod explain;
 pub mod expr;
 pub mod logical;
 pub mod optimizer;
@@ -14,7 +15,10 @@ pub use executor::{
     AssignProperties, AssignRange, BGPIter, Binding, BindingId, BindingIdIter, BindingIter,
     DistinctHash, EmptyBindingIdIter, EmptyBindingIter, ExprEvaluator, Filter, IndexNestedLoopJoin,
     IndexNestedLoopJoinId, IndexScan, InputVar, NodeScan, OrderBy, OutputVar,
-    SingleResultBindingIter, Slice, Term,
+    ProfiledBindingIdIter, ProfiledBindingIter, SingleResultBindingIter, Slice, Term,
+};
+pub use explain::{
+    ExplainReport, OperatorKind, OperatorStats, PlanEstimate, PlanNode, explain_query, run_explain,
 };
 pub use expr::{BindingExpr, and, eq, gt, gte, lt, lte, neq, not, or, val, var as expr_var};
 pub use logical::{

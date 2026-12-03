@@ -3,6 +3,7 @@ use crate::catalog::ids::KeyId;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::{OperatorKind, PlanNode};
 use crate::query::var::Var;
 use crate::storage::bplus_tree::Record;
 
@@ -110,5 +111,26 @@ impl BindingIter for AssignProperties {
         for req in &self.requests {
             ctx.binding.set(&req.target_var, Value::Null);
         }
+    }
+
+    fn explain(&self) -> PlanNode {
+        let props: Vec<String> = self
+            .requests
+            .iter()
+            .map(|r| {
+                let default_name = format!("{}.{}", r.object_var.name, r.key_name);
+                if r.target_var.name == default_name {
+                    format!("{}.{}", r.object_var, r.key_name)
+                } else {
+                    format!("{}.{} -> {}", r.object_var, r.key_name, r.target_var)
+                }
+            })
+            .collect();
+        PlanNode::new("AssignProperties")
+            .with_details(props.join(", "))
+            .with_kind(OperatorKind::AssignProperties {
+                property_count: self.requests.len(),
+            })
+            .with_child(self.child.explain())
     }
 }

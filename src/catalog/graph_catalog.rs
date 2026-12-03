@@ -310,6 +310,19 @@ impl GraphCatalog {
         }
     }
 
+    /// Resolves a LabelId back to its string name using in-memory catalog metadata.
+    pub fn get_label_name(&self, label_id: LabelId) -> Option<String> {
+        if !label_id.is_valid() {
+            return None;
+        }
+        let stats = self.stats.read().unwrap();
+        stats
+            .labels_vec
+            .get(label_id.id as usize)
+            .filter(|s| !s.is_empty())
+            .cloned()
+    }
+
     /// Looks up a LabelId, or registers it if it doesn't exist yet.
     pub fn get_or_create_label_id(&self, label: &str) -> Result<LabelId> {
         {
@@ -349,6 +362,19 @@ impl GraphCatalog {
         } else {
             KeyId::new(KeyId::INVALID, self.graph_id)
         }
+    }
+
+    /// Resolves a KeyId back to its string name using in-memory catalog metadata.
+    pub fn get_key_name(&self, key_id: KeyId) -> Option<String> {
+        if !key_id.is_valid() {
+            return None;
+        }
+        let stats = self.stats.read().unwrap();
+        stats
+            .keys_vec
+            .get(key_id.id as usize)
+            .filter(|s| !s.is_empty())
+            .cloned()
     }
 
     /// Looks up a KeyId, or registers it if it doesn't exist yet.

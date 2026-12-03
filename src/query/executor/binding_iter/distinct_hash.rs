@@ -4,6 +4,7 @@ use crate::catalog::Value;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::{OperatorKind, PlanNode};
 use crate::query::var::Var;
 
 #[derive(Debug)]
@@ -46,5 +47,17 @@ impl BindingIter for DistinctHash {
 
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
         self.child.assign_nulls(ctx);
+    }
+
+    fn explain(&self) -> PlanNode {
+        let vars: Vec<String> = self
+            .projected_vars
+            .iter()
+            .map(|v| format!("{}", v))
+            .collect();
+        PlanNode::new("DistinctHash")
+            .with_details(format!("vars=[{}]", vars.join(", ")))
+            .with_kind(OperatorKind::DistinctHash)
+            .with_child(self.child.explain())
     }
 }

@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::var::Var;
 
-pub trait BindingExpr: fmt::Debug + Send + Sync {
+pub trait BindingExpr: fmt::Debug + fmt::Display + Send + Sync {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>>;
 
     fn eval_bool(&self, ctx: &ExecutionContext) -> Result<bool> {
@@ -44,6 +44,12 @@ impl VarExpr {
     }
 }
 
+impl fmt::Display for VarExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.var)
+    }
+}
+
 impl BindingExpr for VarExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         Ok(Cow::Borrowed(ctx.binding.get(&self.var)))
@@ -58,6 +64,15 @@ pub struct ConstantExpr {
 impl ConstantExpr {
     pub fn new(val: impl Into<Value>) -> Self {
         Self { val: val.into() }
+    }
+}
+
+impl fmt::Display for ConstantExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.val {
+            Value::String(s) => write!(f, "\"{}\"", s),
+            other => write!(f, "{}", other),
+        }
     }
 }
 
@@ -312,6 +327,33 @@ impl BindingExpr for SubExpr {
             (Value::Double(a), Value::Int(b)) => Ok(Cow::Owned(Value::Double(a - *b as f64))),
             _ => Ok(Cow::Owned(Value::Null)),
         }
+    }
+}
+
+macro_rules! impl_binary_display {
+    ($ty:ty, $op:expr) => {
+        impl fmt::Display for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "({} {} {})", self.lhs, $op, self.rhs)
+            }
+        }
+    };
+}
+
+impl_binary_display!(EqExpr, "==");
+impl_binary_display!(NotEqExpr, "!=");
+impl_binary_display!(LtExpr, "<");
+impl_binary_display!(LteExpr, "<=");
+impl_binary_display!(GtExpr, ">");
+impl_binary_display!(GteExpr, ">=");
+impl_binary_display!(AndExpr, "AND");
+impl_binary_display!(OrExpr, "OR");
+impl_binary_display!(AddExpr, "+");
+impl_binary_display!(SubExpr, "-");
+
+impl fmt::Display for NotExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "NOT ({})", self.inner)
     }
 }
 

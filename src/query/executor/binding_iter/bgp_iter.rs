@@ -4,6 +4,7 @@ use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::PlanNode;
 use crate::query::var::{Var, VarType};
 use crate::storage::bplus_tree::Record;
 
@@ -66,5 +67,14 @@ impl BindingIter for BGPIter {
         for var in &self.vars {
             ctx.binding.set(var, Value::Null);
         }
+    }
+
+    fn explain(&self) -> PlanNode {
+        let mut sorted_vars = self.vars.clone();
+        sorted_vars.sort_by_key(|v| v.id);
+        let var_list: Vec<String> = sorted_vars.iter().map(|v| format!("{}", v)).collect();
+        PlanNode::new("BGPIter")
+            .with_details(format!("vars=[{}]", var_list.join(", ")))
+            .with_child(self.child.explain())
     }
 }

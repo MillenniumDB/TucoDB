@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::{OperatorKind, PlanNode};
 use crate::query::expr::BindingExpr;
 
 #[derive(Debug)]
@@ -38,5 +39,13 @@ impl BindingIter for Filter {
 
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
         self.child.assign_nulls(ctx);
+    }
+
+    fn explain(&self) -> PlanNode {
+        let preds: Vec<String> = self.filters.iter().map(|f| format!("{}", f)).collect();
+        PlanNode::new("Filter")
+            .with_details(preds.join(" AND "))
+            .with_kind(OperatorKind::Filter)
+            .with_child(self.child.explain())
     }
 }

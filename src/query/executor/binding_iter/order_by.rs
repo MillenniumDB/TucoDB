@@ -4,6 +4,7 @@ use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding::Binding;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::{OperatorKind, PlanNode};
 use crate::query::var::Var;
 
 #[derive(Debug)]
@@ -62,5 +63,17 @@ impl BindingIter for OrderBy {
 
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
         self.child.assign_nulls(ctx);
+    }
+
+    fn explain(&self) -> PlanNode {
+        let keys: Vec<String> = self
+            .criteria
+            .iter()
+            .map(|(v, asc)| format!("{} {}", v, if *asc { "ASC" } else { "DESC" }))
+            .collect();
+        PlanNode::new("OrderBy")
+            .with_details(keys.join(", "))
+            .with_kind(OperatorKind::OrderBy)
+            .with_child(self.child.explain())
     }
 }

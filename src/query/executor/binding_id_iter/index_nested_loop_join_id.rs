@@ -1,12 +1,14 @@
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
+use crate::query::explain::{PlanEstimate, PlanNode};
 
 #[derive(Debug)]
 pub struct IndexNestedLoopJoinId {
     lhs: Box<dyn BindingIdIter>,
     rhs: Box<dyn BindingIdIter>,
     lhs_has_next: bool,
+    estimate: Option<PlanEstimate>,
 }
 
 impl IndexNestedLoopJoinId {
@@ -15,6 +17,20 @@ impl IndexNestedLoopJoinId {
             lhs,
             rhs,
             lhs_has_next: false,
+            estimate: None,
+        }
+    }
+
+    pub fn with_estimate(
+        lhs: Box<dyn BindingIdIter>,
+        rhs: Box<dyn BindingIdIter>,
+        estimate: PlanEstimate,
+    ) -> Self {
+        Self {
+            lhs,
+            rhs,
+            lhs_has_next: false,
+            estimate: Some(estimate),
         }
     }
 }
@@ -47,5 +63,11 @@ impl BindingIdIter for IndexNestedLoopJoinId {
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
         self.lhs.assign_nulls(ctx);
         self.rhs.assign_nulls(ctx);
+    }
+
+    fn explain(&self) -> PlanNode {
+        PlanNode::new("IndexNestedLoopJoinId")
+            .with_estimate(self.estimate)
+            .with_children(vec![self.lhs.explain(), self.rhs.explain()])
     }
 }

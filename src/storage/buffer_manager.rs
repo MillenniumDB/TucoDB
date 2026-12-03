@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::error::{DatabaseError, Result};
@@ -10,6 +10,43 @@ use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
 pub const DEFAULT_PAGE_POOL_SIZE_BYTES: usize = 1024 * 1024 * 1024; // 1 GB
 pub const SCRAP_BUFFER_SIZE: usize = 1024 * 1024; // 1 MB
+
+/// Snapshot of buffer pool I/O and cache activity counters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BufferPoolStats {
+    pub page_hits: u64,
+    pub page_misses: u64,
+    pub evictions: u64,
+    pub dirty_flushes: u64,
+}
+
+impl BufferPoolStats {
+    pub fn total_accesses(&self) -> u64 {
+        self.page_hits + self.page_misses
+    }
+
+    pub fn hit_rate(&self) -> Option<f64> {
+        let total = self.total_accesses();
+        if total == 0 {
+            None
+        } else {
+            Some((self.page_hits as f64 / total as f64) * 100.0)
+        }
+    }
+
+    pub fn bytes_read(&self) -> u64 {
+        self.page_misses * PAGE_SIZE as u64
+    }
+
+    pub fn delta(after: Self, before: Self) -> Self {
+        Self {
+            page_hits: after.page_hits.saturating_sub(before.page_hits),
+            page_misses: after.page_misses.saturating_sub(before.page_misses),
+            evictions: after.evictions.saturating_sub(before.evictions),
+            dirty_flushes: after.dirty_flushes.saturating_sub(before.dirty_flushes),
+        }
+    }
+}
 
 pub(crate) struct Frame {
     pub(crate) data: RwLock<[u8; PAGE_SIZE]>,
@@ -48,6 +85,10 @@ pub struct BufferManager {
     frames: Box<[Frame]>,
     state: Mutex<BufferManagerState>,
     files: RwLock<Vec<FileEntry>>,
+    page_hits: AtomicU64,
+    page_misses: AtomicU64,
+    evictions: AtomicU64,
+    dirty_flushes: AtomicU64,
 }
 
 impl std::fmt::Debug for BufferManager {
@@ -81,7 +122,21 @@ impl BufferManager {
                 db_page_counts: Vec::new(),
             }),
             files: RwLock::new(Vec::new()),
+            page_hits: AtomicU64::new(0),
+            page_misses: AtomicU64::new(0),
+            evictions: AtomicU64::new(0),
+            dirty_flushes: AtomicU64::new(0),
         }))
+    }
+
+    /// Returns a snapshot of cumulative buffer pool I/O counters.
+    pub fn stats(&self) -> BufferPoolStats {
+        BufferPoolStats {
+            page_hits: self.page_hits.load(Ordering::Relaxed),
+            page_misses: self.page_misses.load(Ordering::Relaxed),
+            evictions: self.evictions.load(Ordering::Relaxed),
+            dirty_flushes: self.dirty_flushes.load(Ordering::Relaxed),
+        }
     }
 
     /// Returns the number of frames in the pool.
@@ -152,6 +207,7 @@ impl BufferManager {
         }
 
         if let Some(&frame_idx) = state.page_map.get(&page_id) {
+            self.page_hits.fetch_add(1, Ordering::Relaxed);
             let frame = &self.frames[frame_idx];
             frame.pins.fetch_add(1, Ordering::SeqCst);
             frame.second_chance.store(true, Ordering::SeqCst);
@@ -171,6 +227,7 @@ impl BufferManager {
             let mut data_guard = frame.data.write().unwrap();
             file_entry.file.read_exact_at(&mut *data_guard, offset)?;
         }
+        self.page_misses.fetch_add(1, Ordering::Relaxed);
 
         *frame.page_id.write().unwrap() = page_id;
         state.page_map.insert(page_id, victim_idx);
@@ -258,10 +315,12 @@ impl BufferManager {
             if frame.dirty.load(Ordering::SeqCst) && !old_page_id.is_unassigned() {
                 self.flush_frame_data(candidate_idx, old_page_id)?;
                 frame.dirty.store(false, Ordering::SeqCst);
+                self.dirty_flushes.fetch_add(1, Ordering::Relaxed);
             }
 
             if !old_page_id.is_unassigned() {
                 state.page_map.remove(&old_page_id);
+                self.evictions.fetch_add(1, Ordering::Relaxed);
             }
 
             return Ok(candidate_idx);

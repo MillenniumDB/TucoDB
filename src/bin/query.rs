@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rust_db::catalog::{GraphCatalog, Value};
+use rust_db::query::explain::run_explain;
 use rust_db::query::logical::op::Op;
 use rust_db::query::optimizer::Optimizer;
 use rust_db::query::parse_query_with_catalog;
@@ -120,7 +121,17 @@ fn execute_query(
     let start = Instant::now();
     let mut var_mgr = VarManager::new();
 
+    let parse_start = Instant::now();
     let op = parse_query_with_catalog(query_str, &mut var_mgr, catalog.clone())?;
+    let parse_time = parse_start.elapsed();
+
+    if let Op::Explain { op: inner_op, analyze } = op {
+        let report = run_explain(catalog, var_mgr, *inner_op, analyze, parse_time)?;
+        let mut out = BufWriter::new(io::stdout().lock());
+        writeln!(out, "{}", report).map_err(|e| format!("Output error: {}", e))?;
+        out.flush().map_err(|e| format!("Output error: {}", e))?;
+        return Ok(());
+    }
 
     let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
     let mut physical_plan = optimizer

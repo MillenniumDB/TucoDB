@@ -22,6 +22,8 @@ impl Span {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     // Keywords
+    Explain,
+    Analyze,
     Match,
     Where,
     Order,
@@ -102,6 +104,8 @@ pub enum TokenKind {
 impl fmt::Display for TokenKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Explain => write!(f, "EXPLAIN"),
+            Self::Analyze => write!(f, "ANALYZE"),
             Self::Match => write!(f, "MATCH"),
             Self::Where => write!(f, "WHERE"),
             Self::Order => write!(f, "ORDER"),
@@ -623,6 +627,8 @@ impl<'a> Lexer<'a> {
             let end = self.current_byte_pos();
 
             let kind = match text.to_uppercase().as_str() {
+                "EXPLAIN" => TokenKind::Explain,
+                "ANALYZE" => TokenKind::Analyze,
                 "MATCH" => TokenKind::Match,
                 "WHERE" => TokenKind::Where,
                 "ORDER" => TokenKind::Order,

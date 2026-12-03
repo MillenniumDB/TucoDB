@@ -120,6 +120,30 @@ impl<'a> QueryParser<'a> {
 
     /// Parses an entire MQL / Cypher query string into an `Op` AST.
     pub fn parse(&mut self) -> Result<Op, String> {
+        if *self.peek_kind() == TokenKind::Explain {
+            self.advance();
+            let analyze = if *self.peek_kind() == TokenKind::Analyze {
+                self.advance();
+                true
+            } else {
+                false
+            };
+
+            if matches!(self.peek_kind(), TokenKind::Eof | TokenKind::Semicolon) {
+                return Err("Expected a query after EXPLAIN".to_string());
+            }
+            if *self.peek_kind() == TokenKind::Explain {
+                return Err("Nested EXPLAIN is not supported".to_string());
+            }
+
+            let inner = self.parse_query_body()?;
+            return Ok(Op::explain(inner, analyze));
+        }
+
+        self.parse_query_body()
+    }
+
+    fn parse_query_body(&mut self) -> Result<Op, String> {
         let mut current_op = if *self.peek_kind() == TokenKind::Match {
             self.advance();
             let bgp = self.parse_match()?;

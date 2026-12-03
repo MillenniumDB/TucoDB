@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::{OperatorKind, PlanNode};
 
 #[derive(Debug)]
 pub struct Slice {
@@ -53,5 +54,21 @@ impl BindingIter for Slice {
 
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
         self.child.assign_nulls(ctx);
+    }
+
+    fn explain(&self) -> PlanNode {
+        let details = match (self.offset, self.limit) {
+            (0, usize::MAX) => "offset=0".to_string(),
+            (0, lim) => format!("limit={}", lim),
+            (off, usize::MAX) => format!("offset={}", off),
+            (off, lim) => format!("offset={}, limit={}", off, lim),
+        };
+        PlanNode::new("Slice")
+            .with_details(details)
+            .with_kind(OperatorKind::Slice {
+                offset: self.offset,
+                limit: self.limit,
+            })
+            .with_child(self.child.explain())
     }
 }

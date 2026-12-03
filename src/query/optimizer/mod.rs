@@ -11,7 +11,7 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
     AssignProperties, BGPIter, BindingIter, DistinctHash, EmptyBindingIter, ExprEvaluator, Filter,
-    IndexNestedLoopJoin, OrderBy, SingleResultBindingIter, Slice,
+    IndexNestedLoopJoin, OrderBy, ProfiledBindingIter, SingleResultBindingIter, Slice,
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, GtExpr, GteExpr, LtExpr, LteExpr,
@@ -35,6 +35,7 @@ pub struct Optimizer {
     pending_properties: Vec<PropertyRequest>,
     assigned_properties: HashSet<(Var, String)>,
     property_var_cache: HashMap<(Var, String), Var>,
+    profile: bool,
 }
 
 impl Optimizer {
@@ -46,7 +47,26 @@ impl Optimizer {
             pending_properties: Vec::new(),
             assigned_properties: HashSet::new(),
             property_var_cache: HashMap::new(),
+            profile: false,
         }
+    }
+
+    fn wrap_iter(&self, iter: Box<dyn BindingIter>) -> Box<dyn BindingIter> {
+        if self.profile {
+            Box::new(ProfiledBindingIter::new(iter))
+        } else {
+            iter
+        }
+    }
+
+    /// Translates `op` into a physical plan where every operator is wrapped with
+    /// runtime profiling instrumentation (for `EXPLAIN ANALYZE`).
+    pub fn optimize_profiled(&mut self, op: &Op) -> Result<Box<dyn BindingIter>> {
+        let prev = self.profile;
+        self.profile = true;
+        let res = self.optimize(op);
+        self.profile = prev;
+        res
     }
 
     pub fn catalog(&self) -> &Arc<GraphCatalog> {
@@ -100,7 +120,7 @@ impl Optimizer {
             child
         } else {
             let reqs = std::mem::take(&mut self.pending_properties);
-            Box::new(AssignProperties::new(child, reqs))
+            self.wrap_iter(Box::new(AssignProperties::new(child, reqs)))
         }
     }
 
@@ -168,7 +188,7 @@ impl Optimizer {
                         VarOr::Term(name) => {
                             let lid = self.catalog.get_label_id(name);
                             if !lid.is_valid() {
-                                return Ok(Box::new(EmptyBindingIter::new()));
+                                return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                             }
                             VarOr::Term(lid)
                         }
@@ -187,7 +207,7 @@ impl Optimizer {
                         VarOr::Term(name) => {
                             let lid = self.catalog.get_label_id(name);
                             if !lid.is_valid() {
-                                return Ok(Box::new(EmptyBindingIter::new()));
+                                return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                             }
                             VarOr::Term(lid)
                         }
@@ -205,7 +225,7 @@ impl Optimizer {
                 for np in &bgp.node_properties {
                     let kid = self.catalog.get_key_id(&np.key);
                     if !kid.is_valid() {
-                        return Ok(Box::new(EmptyBindingIter::new()));
+                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
                     let val_rec = np.value.to_record(|s| self.catalog.put_ext_str(s))?;
                     base_plans.push(Box::new(NodePropertyPlan::new(
@@ -220,7 +240,7 @@ impl Optimizer {
                 for ep in &bgp.edge_properties {
                     let kid = self.catalog.get_key_id(&ep.key);
                     if !kid.is_valid() {
-                        return Ok(Box::new(EmptyBindingIter::new()));
+                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
                     let val_rec = ep.value.to_record(|s| self.catalog.put_ext_str(s))?;
                     base_plans.push(Box::new(EdgePropertyPlan::new(
@@ -248,7 +268,7 @@ impl Optimizer {
                 }
 
                 if base_plans.is_empty() {
-                    return Ok(Box::new(SingleResultBindingIter::new()));
+                    return Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new())));
                 }
 
                 // Set input vars
@@ -264,15 +284,19 @@ impl Optimizer {
                     self.safe_assigned_vars.insert(v);
                 }
 
-                let binding_id_iter = root_plan.get_iter()?;
+                let binding_id_iter = if self.profile {
+                    root_plan.get_profiled_iter()?
+                } else {
+                    root_plan.get_iter()?
+                };
                 let vars: Vec<Var> = root_plan.get_vars().into_iter().collect();
-                Ok(Box::new(BGPIter::new(binding_id_iter, vars)))
+                Ok(self.wrap_iter(Box::new(BGPIter::new(binding_id_iter, vars))))
             }
             Op::Where { op, expr } => {
                 let child = self.optimize(op)?;
                 let binding_expr = self.lower_expr(expr)?;
                 let child_with_props = self.apply_pending_properties(child);
-                Ok(Box::new(Filter::new(child_with_props, vec![binding_expr])))
+                Ok(self.wrap_iter(Box::new(Filter::new(child_with_props, vec![binding_expr]))))
             }
             Op::OrderBy {
                 op,
@@ -303,9 +327,10 @@ impl Optimizer {
 
                 let mut child_with_props = self.apply_pending_properties(child);
                 if !eval_exprs.is_empty() {
-                    child_with_props = Box::new(ExprEvaluator::new(child_with_props, eval_exprs));
+                    child_with_props =
+                        self.wrap_iter(Box::new(ExprEvaluator::new(child_with_props, eval_exprs)));
                 }
-                Ok(Box::new(OrderBy::new(child_with_props, criteria)))
+                Ok(self.wrap_iter(Box::new(OrderBy::new(child_with_props, criteria))))
             }
             Op::Return {
                 op,
@@ -333,34 +358,35 @@ impl Optimizer {
                 let mut current = self.apply_pending_properties(child);
 
                 if !eval_exprs.is_empty() {
-                    current = Box::new(ExprEvaluator::new(current, eval_exprs));
+                    current = self.wrap_iter(Box::new(ExprEvaluator::new(current, eval_exprs)));
                 }
 
                 if *distinct {
-                    current = Box::new(DistinctHash::new(current, proj_vars));
+                    current = self.wrap_iter(Box::new(DistinctHash::new(current, proj_vars)));
                 }
 
                 if offset.is_some() || limit.is_some() {
                     let off = offset.unwrap_or(0).try_into().unwrap_or(usize::MAX);
                     let lim = limit.unwrap_or(u64::MAX).try_into().unwrap_or(usize::MAX);
-                    current = Box::new(Slice::new(current, off, lim));
+                    current = self.wrap_iter(Box::new(Slice::new(current, off, lim)));
                 }
 
                 Ok(current)
             }
             Op::Sequence(sequence) => {
                 if sequence.is_empty() {
-                    return Ok(Box::new(SingleResultBindingIter::new()));
+                    return Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new())));
                 }
                 let mut current = self.optimize(&sequence[0])?;
                 for next_op in &sequence[1..] {
                     let next_iter = self.optimize(next_op)?;
                     current = self.apply_pending_properties(current);
-                    current = Box::new(IndexNestedLoopJoin::new(current, next_iter));
+                    current = self.wrap_iter(Box::new(IndexNestedLoopJoin::new(current, next_iter)));
                 }
                 Ok(current)
             }
-            Op::UnitTable => Ok(Box::new(SingleResultBindingIter::new())),
+            Op::UnitTable => Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new()))),
+            Op::Explain { op, .. } => self.optimize(op),
         }
     }
 }

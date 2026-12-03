@@ -207,6 +207,14 @@ Filter nodes directly inside the pattern definition:
 cargo run --bin query -- test.db "MATCH (?n :Person {name: \"John Senior\"}) RETURN ?n, ?n.age"
 ```
 
+##### 9. Query Plans & Profiling (`EXPLAIN` / `EXPLAIN ANALYZE`)
+Prefix any query with `EXPLAIN` to inspect the logical and physical plans without executing them, or `EXPLAIN ANALYZE` to execute the query and print phase timings (parser, optimizer, execution), per-operator execution counters (`results`, `begin`, `next`, `self`/`total` time, selectivity, cardinality estimates), and buffer pool I/O statistics:
+
+```bash
+cargo run --bin query -- test.db "EXPLAIN MATCH (?p :Person) WHERE ?p.age >= 50 RETURN ?p, ?p.age"
+cargo run --bin query -- test.db "EXPLAIN ANALYZE MATCH (?p :Person) WHERE ?p.age >= 50 RETURN ?p, ?p.age"
+```
+
 ---
 
 #### Option B: Interactive Query Shell (REPL)
@@ -258,6 +266,8 @@ Goodbye!
 | **Pagination** | `LIMIT 10 OFFSET 5` | Slicing without full materialization |
 | **Return Aliasing**| `RETURN ?p.age AS ?age, ?p.name AS ?name` | Column renaming with `?` alias |
 | **Wildcard Return**| `RETURN *` | Projects all named query variables and referenced properties (excludes anonymous variables) |
+| **Explain Plan** | `EXPLAIN MATCH ...` | Prints logical & physical plans with optimizer estimates without executing the query |
+| **Explain Analyze** | `EXPLAIN ANALYZE MATCH ...` | Executes the query and prints logical & physical plans with phase timings, per-operator stats, and buffer pool I/O |
 
 ---
 
