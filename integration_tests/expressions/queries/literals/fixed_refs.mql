@@ -1,0 +1,3 @@
+MATCH (?a :Item)-[?e :Links]->(?b :Item)
+WHERE ?a == I1 AND ?e == _e0
+RETURN ?a, ?b, ?e, ?a == I1 AS ?is_i1, ?b == I2 AS ?is_i2, ?e == _e0 AS ?is_e0

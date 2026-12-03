@@ -1,0 +1,11 @@
+MATCH (?i :Item)
+WHERE ?i == I1 OR ?i == I5
+RETURN
+    ?i,
+    ?i.count + 1 AS ?add_num,
+    ?i.count - 1 AS ?sub_num,
+    ?i.name + "!" AS ?str_add,
+    ?i.name - 1 AS ?str_sub,
+    ?i.active + 1 AS ?bool_add,
+    null + 1 AS ?null_lhs,
+    1 - null AS ?null_rhs

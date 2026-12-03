@@ -1,0 +1,11 @@
+MATCH (?i :Item)
+RETURN
+    ?i,
+    ?i.count == 10 AS ?eq_double_sym,
+    ?i.count = 10 AS ?eq_single_sym,
+    ?i.count != 10 AS ?neq_bang,
+    ?i.count <> 10 AS ?neq_angle,
+    ?i.name == "Alpha" AS ?str_eq,
+    ?i.active == true AS ?bool_eq,
+    ?i.note == null AS ?null_eq,
+    ?i.count == ?i.score AS ?int_vs_dbl

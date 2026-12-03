@@ -252,7 +252,7 @@ Goodbye!
 | **Outgoing Edges** | `(?a)-[:Rel]->(?b)`, `(?a)->(?b)`, `(?a)-[?e :Rel]->(?b)` | Anonymous or named edge variables and labels |
 | **Incoming Edges** | `(?b)<-[:Rel]-(?a)`, `(?b)<-(?a)`, `(?b)<-[?e :Rel]-(?a)` | Re-orients directed graph lookups |
 | **Pattern Properties** | `(?p :Person {age: 30, name: "Alice"})` | Inline literal property match |
-| **Expressions** | `?p.age >= 20 + 30`, `NOT (?p.flag == true)` | Full Pratt operator precedence climbing |
+| **Expressions** | `?p.age >= 20 + 30`, `NOT (?p.flag == true)` | Full Pratt operator precedence climbing (see [`docs/expressions.md`](expressions.md)) |
 | **Null Checks** | `?p.email IS NULL`, `?p.email IS NOT NULL` | Null testing |
 | **Order By** | `ORDER BY ?p.age DESC, ?p.name ASC` | Placed before `RETURN` |
 | **Pagination** | `LIMIT 10 OFFSET 5` | Slicing without full materialization |

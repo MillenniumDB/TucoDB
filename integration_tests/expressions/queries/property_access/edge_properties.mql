@@ -1,0 +1,2 @@
+MATCH (?a :Item)-[?e :Links]->(?b :Item)
+RETURN ?a, ?b, ?e.weight, ?e.ratio, ?e.verified, ?e.label_text

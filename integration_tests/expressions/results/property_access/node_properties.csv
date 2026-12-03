@@ -1,0 +1,6 @@
+?i,?i.name,?i.count,?i.score,?i.active,?i.tag,?i.note,?i.missing_key
+I1,Alpha,10,2.5,true,short,long external string,null
+I2,Beta,0,0,false,,null,null
+I3,Gamma,-5,-1.5,true,mid,other,null
+I4,Delta,10,10,false,null,null,null
+I5,Epsilon,null,null,null,null,null,null

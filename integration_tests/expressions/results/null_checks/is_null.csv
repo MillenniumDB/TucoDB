@@ -1,0 +1,6 @@
+?i,?note_null,?missing_null,?expr_null,?lit_null
+I1,false,true,true,true
+I2,true,true,true,true
+I3,false,true,true,true
+I4,true,true,true,true
+I5,true,true,true,true

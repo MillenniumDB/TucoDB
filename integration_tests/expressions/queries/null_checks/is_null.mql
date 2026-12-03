@@ -1,0 +1,7 @@
+MATCH (?i :Item)
+RETURN
+    ?i,
+    ?i.note IS NULL AS ?note_null,
+    ?i.missing_key is null AS ?missing_null,
+    (?i.count + ?i.name) IS NULL AS ?expr_null,
+    null IS NULL AS ?lit_null

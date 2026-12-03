@@ -1,0 +1,6 @@
+?i,?eq_double_sym,?eq_single_sym,?neq_bang,?neq_angle,?str_eq,?bool_eq,?null_eq,?int_vs_dbl
+I1,true,true,false,false,true,true,false,false
+I2,false,false,true,true,false,false,true,false
+I3,false,false,true,true,false,true,false,false
+I4,true,true,false,false,false,false,true,false
+I5,false,false,true,true,false,false,true,true

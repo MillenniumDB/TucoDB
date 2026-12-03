@@ -1,0 +1,5 @@
+?i,?lt_10,?lte_10,?gt_0,?gte_0,?int_lt_dbl,?int_lte_dbl,?int_gte_dbl,?dbl_gt
+I1,false,true,true,true,false,false,true,true
+I2,true,true,false,true,false,true,true,true
+I3,true,true,false,false,true,true,false,false
+I4,false,true,true,true,false,true,true,true

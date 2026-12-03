@@ -1,0 +1,7 @@
+MATCH (?a :Item)-[?e :Links]->(?b :Item)
+WHERE ?e.weight is not null
+RETURN
+    ?a,
+    ?b,
+    ?e.weight IS NOT NULL AS ?has_weight,
+    ?e.label_text IS NOT NULL AS ?has_label

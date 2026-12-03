@@ -1,0 +1,6 @@
+?i,?and_over_or,?parens_override,?cmp_over_not,?add_over_cmp,?unary_over_add,?is_null_over_not
+I1,true,false,true,true,0,true
+I2,false,false,true,false,10,false
+I3,true,false,false,false,15,true
+I4,true,true,true,true,0,false
+I5,false,false,false,false,null,false

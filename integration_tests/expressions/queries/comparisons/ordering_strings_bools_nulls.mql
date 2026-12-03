@@ -1,0 +1,8 @@
+MATCH (?i :Item)
+RETURN
+    ?i,
+    ?i.name < "Delta" AS ?str_lt,
+    ?i.name >= "Delta" AS ?str_gte,
+    ?i.active < true AS ?bool_lt_true,
+    ?i.count < -100 AS ?null_lt_neg,
+    ?i.note <= "" AS ?null_lte_empty

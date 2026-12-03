@@ -1,0 +1,348 @@
+# MQL Expressions Reference
+
+This document describes every expression currently implemented in `rust-db`'s MQL query engine, including syntax, operator precedence, type behavior, `null` semantics, and examples.
+
+All behaviors documented here are verified end-to-end by the integration test suite under [`integration_tests/expressions/`](../integration_tests/expressions/).
+
+---
+
+## 1. Where Expressions Can Be Used
+
+Expressions are parsed by the Pratt parser ([`src/query/parser/expr_parser.rs`](../src/query/parser/expr_parser.rs)) and evaluated by `BindingExpr` ([`src/query/expr/mod.rs`](../src/query/expr/mod.rs)). They can appear in:
+
+- **`WHERE <expr>`**: Keeps rows where `<expr>` evaluates to a [truthy](#3-truthiness-rules) value.
+- **`RETURN <expr> [AS ?alias], ...`**: Projects computed values for each matched row.
+  - Queries without a `MATCH` clause evaluate against a single unit row (e.g. `RETURN 1 + 2 AS ?sum`).
+  - Aliases must begin with `?` (e.g. `AS ?total`). Without an alias, simple variables keep `?var`, property accesses keep `?var.key`, and compound expressions use their formatted expression string.
+- **`ORDER BY <expr> [ASC | DESC], ...`**: Sorts rows by the evaluated expression result (ascending by default). `ORDER BY` evaluates against matched variables before `RETURN` aliases are assigned.
+
+---
+
+## 2. Operator Precedence & Associativity
+
+Operators are listed from **highest precedence** (binds tightest) to **lowest precedence** (binds loosest):
+
+| Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
+| :---: | :--- | :--- | :--- |
+| Primary | Literals, `?var`, `NodeName`, `_a<id>`, `_e<id>`, `(expr)` | Atomic / Grouping | Primary |
+| 80 | `.key` | Postfix | Property access |
+| 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
+| 50 | `+`, `-` | Infix, left-associative | Arithmetic |
+| 40 | `==`, `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=` | Infix, left-associative | Comparison |
+| 40 | `IS NULL`, `IS NOT NULL` | Postfix | Null check |
+| 30 | `NOT expr` | Prefix (unary) | Logical negation |
+| 20 | `AND` | Infix, left-associative | Logical conjunction |
+| 10 | `OR` | Infix, left-associative | Logical disjunction |
+
+Keyword operators (`AND`, `OR`, `NOT`, `IS`, `NULL`, `true`, `false`) are **case-insensitive**.
+
+> **Precedence notes:**
+> - `NOT` (30) binds looser than comparisons and `IS NULL` (40), and tighter than `AND` (20) and `OR` (10). Thus `NOT ?i.count < 0` parses as `NOT (?i.count < 0)`, and `NOT ?i.note IS NULL` parses as `NOT (?i.note IS NULL)`.
+> - `AND` (20) binds tighter than `OR` (10), so `A OR B AND C` parses as `A OR (B AND C)`.
+> - Use parentheses `(...)` to override precedence.
+
+---
+
+## 3. Truthiness Rules
+
+`rust-db` uses **two-valued truthiness** (not SQL three-valued logic) in boolean contexts (`WHERE`, `AND`, `OR`, `NOT`). Any `Value` can be evaluated as a boolean according to `is_truthy`:
+
+| Value Type | Truthy (`true`) | Falsy (`false`) |
+| :--- | :--- | :--- |
+| `Null` | Never | Always (`null`) |
+| `Bool` | `true` | `false` |
+| `Int` | Non-zero (`!= 0`, including negative integers) | `0` |
+| `Double` | Non-zero and not `NaN` | `0.0` or `NaN` |
+| `Decimal` | Non-zero internal value | `0` |
+| `String` | Non-empty (`len > 0`) | Empty string (`""`) |
+| `Node`, `Edge`, `Label`, `Key`, `DateTime` | Always | Never |
+| `List` | Non-empty | Empty list (`[]`) |
+
+Because `null` is falsy, `NOT null` evaluates to `true`.
+
+---
+
+## 4. Primary Expressions
+
+### 4.1 Literals
+
+| Literal Kind | Syntax Examples | Runtime `Value` | Notes |
+| :--- | :--- | :--- | :--- |
+| **Integer** | `42`, `0`, `-7` | `Value::Int(i64)` | Signed 64-bit integer. |
+| **Double** | `3.5`, `0.0`, `-2.25` | `Value::Double(f64)` | Requires digits on both sides of `.`. |
+| **String** | `"hello"`, `'world'` | `Value::String` | Single or double quotes. Supports escapes `\n`, `\t`, `\r`, `\\`, `\"`, `\'`. |
+| **Boolean** | `true`, `false`, `TRUE`, `FALSE` | `Value::Bool(bool)` | Case-insensitive keywords. |
+| **Null** | `null`, `NULL` | `Value::Null` | Case-insensitive keyword. |
+
+**Example:**
+```mql
+RETURN 42 AS ?n, -2.25 AS ?f, "hello" AS ?s, true AS ?b, null AS ?empty
+```
+
+### 4.2 Variables
+
+- **Syntax:** `?<name>` (letters, digits, and `_`)
+- **Behavior:** Evaluates to the current row's bound `Value` for `?name`. If a variable was never bound in the query, it evaluates to `null`.
+
+**Example:**
+```mql
+MATCH (?i :Item)
+RETURN ?i
+```
+
+### 4.3 Fixed Node & Edge References
+
+Bare identifiers without `?` inside an expression resolve to fixed graph entity literals:
+
+- **Fixed named node:** `I1` — looked up in the graph catalog at parse time and lowered to `Value::Node(NodeId)`. If the identifier does not match any node in the database, parsing fails with an error (reminding that variables must start with `?`).
+- **Anonymous node ID:** `_a<u64>` (e.g. `_a0`) — lowered to `Value::Node(NodeId)`.
+- **Fixed edge ID:** `_e<u64>` (e.g. `_e0`) — lowered to `Value::Edge(EdgeId)`.
+
+**Example:**
+```mql
+MATCH (?a :Item)-[?e :Links]->(?b :Item)
+WHERE ?a == I1 AND ?e == _e0
+RETURN ?a, ?b, ?e
+```
+
+### 4.4 Parenthesized Grouping
+
+- **Syntax:** `(<expr>)`
+- **Behavior:** Evaluates `<expr>` and returns its value unchanged; used to override operator precedence.
+
+---
+
+## 5. Property Access
+
+### `?var.key`
+
+- **Syntax:** `<var>.<key>` (postfix, precedence 80)
+- **Behavior:**
+  - Fetches property `<key>` on the `Node` or `Edge` bound to `<var>`.
+  - Returns `null` if:
+    - the node or edge does not have that property,
+    - the property key does not exist anywhere in the database, or
+    - `<var>` is bound to `null` or a non-entity value.
+  - Property access is only allowed on a variable (including a parenthesized variable such as `(?i).name`, since parentheses unwrap to the inner expression). Accessing a property on a literal or computed expression (e.g. `(?i.count + 1).name`) produces a parse error.
+
+**Example:**
+```mql
+MATCH (?a :Item)-[?e :Links]->(?b :Item)
+RETURN ?a.name, ?e.weight, ?b.note
+```
+
+---
+
+## 6. Unary Operators
+
+### 6.1 Unary Plus (`+expr`)
+
+- **Syntax:** `+<expr>` (prefix, precedence 60)
+- **Behavior:** Acts as a pass-through identity operator — evaluates and returns `<expr>` unchanged for any value type.
+
+**Example:**
+```mql
+MATCH (?i :Item)
+RETURN +?i.count AS ?same_count
+```
+
+### 6.2 Unary Minus (`-expr`)
+
+- **Syntax:** `-<expr>` (prefix, precedence 60)
+- **Behavior:**
+  - When `-` is immediately followed by an ASCII digit (e.g. `-7`, `-2.25`), the lexer scans it directly as a negative numeric literal.
+  - Otherwise (e.g. `-?i.count`, `-(?i.count + 2)`), the parser lowers `-<expr>` to `0 - <expr>`.
+  - Negates `Int` (returning `Int`) and `Double` (returning `Double`).
+  - Returns `null` for `null` or any non-numeric operand (such as strings or booleans).
+
+> **Lexer spacing note:** Because `-` followed directly by a digit is lexed as a negative literal, always write binary subtraction with a space after `-` when the right-hand side is a numeric literal (e.g. `?i.count - 5`, not `?i.count -5`).
+
+**Example:**
+```mql
+MATCH (?i :Item)
+RETURN -?i.count AS ?neg_count, -(?i.count + 2) AS ?neg_sum
+```
+
+### 6.3 Logical Negation (`NOT expr`)
+
+- **Syntax:** `NOT <expr>` (prefix, precedence 30, case-insensitive)
+- **Behavior:** Evaluates `<expr>` using [truthiness rules](#3-truthiness-rules) and returns the negated `Value::Bool`.
+  - `NOT true` → `false`
+  - `NOT false` → `true`
+  - `NOT null` → `true`
+  - `NOT 0` → `true`, `NOT 10` → `false`
+  - `NOT ""` → `true`, `NOT "abc"` → `false`
+  - Can be chained (e.g. `NOT NOT ?i.count` coerces any value to its `Bool` truthiness).
+  - Note: `!` is **not** a unary negation operator (use `NOT`).
+
+**Example:**
+```mql
+MATCH (?i :Item)
+WHERE NOT ?i.active
+RETURN ?i, NOT ?i.count < 0 AS ?non_negative
+```
+
+---
+
+## 7. Arithmetic Operators
+
+Currently implemented binary arithmetic operators are `+` and `-` (both infix, left-associative, precedence 50).
+
+### 7.1 Addition (`+`)
+
+- **Syntax:** `<lhs> + <rhs>`
+- **Behavior:**
+  - `Int + Int` → `Int`
+  - `Double + Double` → `Double`
+  - `Int + Double` or `Double + Int` → `Double` (promotes `Int` to `f64`)
+  - Any other operand types — including `null`, `String`, `Bool`, `Node`, `Edge` — return `null`. (`+` does **not** concatenate strings.)
+
+**Example:**
+```mql
+MATCH (?i :Item)
+WHERE ?i.count IS NOT NULL
+RETURN ?i, ?i.count + 5 AS ?plus_five, ?i.count + ?i.score AS ?mixed_sum
+```
+
+### 7.2 Subtraction (`-`)
+
+- **Syntax:** `<lhs> - <rhs>`
+- **Behavior:**
+  - `Int - Int` → `Int`
+  - `Double - Double` → `Double`
+  - `Int - Double` or `Double - Int` → `Double` (promotes `Int` to `f64`)
+  - Any other operand types (including `null`) return `null`.
+  - Left-associative: `10 - 3 - 2` evaluates as `(10 - 3) - 2 = 5`.
+
+**Example:**
+```mql
+MATCH (?i :Item)
+WHERE ?i.count IS NOT NULL
+RETURN ?i, ?i.count - 3 AS ?minus_three, ?i.score - ?i.count AS ?diff
+```
+
+---
+
+## 8. Comparison Operators
+
+All comparison operators are infix, left-associative, precedence 40, and always return `Value::Bool`.
+
+### 8.1 Equality (`==`, `=`) and Inequality (`!=`, `<>`)
+
+- **Syntax:**
+  - Equality: `<lhs> == <rhs>` or `<lhs> = <rhs>` (synonymous)
+  - Inequality: `<lhs> != <rhs>` or `<lhs> <> <rhs>` (synonymous)
+- **Behavior:** Uses exact `Value` equality (`PartialEq`):
+  - Two values of the same variant are equal if their inner values are equal.
+  - `null == null` evaluates to **`true`**; `null != null` evaluates to **`false`**; `null != 10` evaluates to **`true`**.
+  - Different value types are **not** equal, including `Int` vs `Double` (e.g. `10 == 10.0` evaluates to **`false`**).
+
+**Example:**
+```mql
+MATCH (?i :Item)
+WHERE ?i.count == 10 AND ?i.name <> "Alpha"
+RETURN ?i, ?i.note == null AS ?no_note
+```
+
+### 8.2 Ordering Comparisons (`<`, `<=`, `>`, `>=`)
+
+- **Syntax:** `<lhs> < <rhs>`, `<lhs> <= <rhs>`, `<lhs> > <rhs>`, `<lhs> >= <rhs>`
+- **Behavior:** Uses `Value::partial_cmp` ([`src/catalog/value.rs`](../src/catalog/value.rs)):
+  - **Same type:**
+    - `Int`, `Double`, `Decimal`, `DateTime`: numeric / chronological order.
+    - `Bool`: `false < true`.
+    - `String`: lexicographical UTF-8 byte order (e.g. `"Alpha" < "Delta"`).
+    - `Node`, `Edge`, `Label`, `Key`, `List`: ordered by internal ID / element-wise order.
+  - **Mixed numeric (`Int` vs `Double`):** Compares numerically by converting `Int` to `f64` (so `10 <= 10.0` and `10 >= 10.0` are both `true`, and `-5 < -1.5` is `true`).
+  - **`Null` ordering:** `Null` is strictly smaller than every non-`Null` value (`null < -100`, `null < false`, and `null <= ""` are all `true`).
+  - **Other cross-type comparisons:** Ordered by variant type rank:
+    `Null (0) < Int (1) < Double (2) < Decimal (3) < Bool (4) < DateTime (5) < String (6) < Node (7) < Edge (8) < Label (9) < Key (10) < List (11)`.
+
+**Example:**
+```mql
+MATCH (?i :Item)
+WHERE ?i.count IS NOT NULL AND ?i.count >= 0 AND ?i.score < 10.0
+RETURN ?i, ?i.name
+```
+
+> **Tip:** Because `null` compares less than any number (e.g. `null < 10` is `true`), combine upper-bound filters with `?x.prop IS NOT NULL` when missing properties should be excluded.
+
+---
+
+## 9. Null Checks
+
+### 9.1 `IS NULL`
+
+- **Syntax:** `<expr> IS NULL` (postfix, precedence 40, case-insensitive)
+- **Behavior:** Desugars to `<expr> == null`. Returns `true` if `<expr>` evaluates to `Value::Null` (missing property, unbound variable, `null` literal, or arithmetic type mismatch), and `false` otherwise.
+
+**Example:**
+```mql
+MATCH (?i :Item)
+WHERE ?i.note IS NULL
+RETURN ?i
+```
+
+### 9.2 `IS NOT NULL`
+
+- **Syntax:** `<expr> IS NOT NULL` (postfix, precedence 40, case-insensitive)
+- **Behavior:** Desugars to `<expr> != null`. Returns `true` if `<expr>` evaluates to any non-`Null` value, and `false` if it evaluates to `Value::Null`.
+
+**Example:**
+```mql
+MATCH (?a :Item)-[?e :Links]->(?b :Item)
+WHERE ?e.weight IS NOT NULL
+RETURN ?a, ?b, ?e.weight
+```
+
+---
+
+## 10. Logical Operators
+
+### 10.1 `AND`
+
+- **Syntax:** `<lhs> AND <rhs>` (infix, left-associative, precedence 20, case-insensitive)
+- **Behavior:**
+  - Evaluates `<lhs>` for [truthiness](#3-truthiness-rules).
+  - **Short-circuits:** if `<lhs>` is falsy, immediately returns `Value::Bool(false)` without evaluating `<rhs>`.
+  - Otherwise evaluates `<rhs>` for truthiness and returns `Value::Bool(is_truthy(rhs))`.
+  - Always returns a `Bool` (even when operands are non-boolean values such as integers or strings).
+
+**Example:**
+```mql
+MATCH (?i :Item)
+WHERE ?i.active AND ?i.count > 0
+RETURN ?i
+```
+
+### 10.2 `OR`
+
+- **Syntax:** `<lhs> OR <rhs>` (infix, left-associative, precedence 10, case-insensitive)
+- **Behavior:**
+  - Evaluates `<lhs>` for [truthiness](#3-truthiness-rules).
+  - **Short-circuits:** if `<lhs>` is truthy, immediately returns `Value::Bool(true)` without evaluating `<rhs>`.
+  - Otherwise evaluates `<rhs>` for truthiness and returns `Value::Bool(is_truthy(rhs))`.
+  - Always returns a `Bool`.
+
+**Example:**
+```mql
+MATCH (?i :Item)
+WHERE ?i.active OR ?i.count == 10
+RETURN ?i
+```
+
+---
+
+## 11. Running the Expression Integration Tests
+
+All expression integration tests live under [`integration_tests/expressions/`](../integration_tests/expressions/) and are grouped by feature folder (`literals/`, `property_access/`, `arithmetic/`, `comparisons/`, `null_checks/`, `boolean/`, `precedence/`, `clauses/`, and `errors/`).
+
+Run only the expression suite:
+
+```powershell
+# Windows
+scripts\run-tests.cmd --no-color --failures-only expressions
+
+# Unix / Git Bash
+./scripts/run-tests.sh --no-color --failures-only expressions
+```

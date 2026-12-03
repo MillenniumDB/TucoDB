@@ -1,0 +1,2 @@
+MATCH (?i :Item)
+RETURN ?i, ?i.name, ?i.count, ?i.score, ?i.active, ?i.tag, ?i.note, ?i.missing_key

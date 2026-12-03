@@ -1,0 +1,11 @@
+MATCH (?i :Item)
+WHERE ?i.count IS NOT NULL
+RETURN
+    ?i,
+    ?i.count + 5 AS ?int_add,
+    ?i.count - 3 AS ?int_sub,
+    ?i.score + 1.5 AS ?dbl_add,
+    ?i.score - 0.5 AS ?dbl_sub,
+    ?i.count + ?i.score AS ?mixed_add,
+    ?i.score - ?i.count AS ?mixed_sub,
+    ?i.count - 3 - 2 AS ?left_assoc

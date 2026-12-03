@@ -1,0 +1,9 @@
+MATCH (?i :Item)
+RETURN
+    ?i,
+    ?i.active OR ?i.count == 10 AND ?i.score == 10.0 AS ?and_over_or,
+    (?i.active OR ?i.count == 10) AND ?i.score == 10.0 AS ?parens_override,
+    NOT ?i.count < 0 AS ?cmp_over_not,
+    ?i.count + 5 >= 15 AS ?add_over_cmp,
+    -?i.count + 10 AS ?unary_over_add,
+    NOT ?i.note IS NULL AS ?is_null_over_not

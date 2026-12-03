@@ -1,0 +1,9 @@
+MATCH (?i :Item)
+RETURN
+    ?i,
+    + ?i.count AS ?plus_int,
+    - ?i.count AS ?neg_int,
+    - ?i.score AS ?neg_dbl,
+    -(?i.count + 2) AS ?neg_group,
+    + ?i.name AS ?plus_str,
+    - ?i.name AS ?neg_str

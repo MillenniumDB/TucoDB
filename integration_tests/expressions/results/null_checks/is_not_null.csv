@@ -1,0 +1,3 @@
+?a,?b,?has_weight,?has_label
+I1,I2,true,true
+I2,I3,true,false

@@ -1,0 +1,12 @@
+MATCH (?i :Item)
+WHERE ?i.count IS NOT NULL
+RETURN
+    ?i,
+    ?i.count < 10 AS ?lt_10,
+    ?i.count <= 10 AS ?lte_10,
+    ?i.count > 0 AS ?gt_0,
+    ?i.count >= 0 AS ?gte_0,
+    ?i.count < ?i.score AS ?int_lt_dbl,
+    ?i.count <= ?i.score AS ?int_lte_dbl,
+    ?i.count >= ?i.score AS ?int_gte_dbl,
+    ?i.score > -1.5 AS ?dbl_gt

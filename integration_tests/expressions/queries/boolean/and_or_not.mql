@@ -1,0 +1,8 @@
+MATCH (?i :Item)
+RETURN
+    ?i,
+    ?i.active AND ?i.count > 0 AS ?and_res,
+    ?i.active OR ?i.count == 10 AS ?or_res,
+    NOT ?i.active AS ?not_active,
+    not not ?i.active AS ?double_not,
+    ?i.active and (?i.count < 0 or ?i.score > 2.0) AS ?compound

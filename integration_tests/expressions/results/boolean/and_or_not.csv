@@ -1,0 +1,6 @@
+?i,?and_res,?or_res,?not_active,?double_not,?compound
+I1,true,true,false,true,true
+I2,false,false,true,false,false
+I3,false,true,false,true,true
+I4,false,true,true,false,false
+I5,false,false,true,false,false

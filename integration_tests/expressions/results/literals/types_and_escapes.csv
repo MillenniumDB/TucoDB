@@ -1,0 +1,2 @@
+?int_pos,?int_neg,?dbl_pos,?dbl_neg,?str_dq,?str_sq,?str_esc,?b_true,?b_false,?n_null
+42,-7,3.5,-2.25,double quoted,single quoted,"a""b\c",true,false,null

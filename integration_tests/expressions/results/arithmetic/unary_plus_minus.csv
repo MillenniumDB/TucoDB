@@ -1,0 +1,6 @@
+?i,?plus_int,?neg_int,?neg_dbl,?neg_group,?plus_str,?neg_str
+I1,10,-10,-2.5,-12,Alpha,null
+I2,0,0,0,-2,Beta,null
+I3,-5,5,1.5,3,Gamma,null
+I4,10,-10,-10,-12,Delta,null
+I5,null,null,null,null,Epsilon,null

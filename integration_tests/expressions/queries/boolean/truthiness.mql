@@ -1,0 +1,9 @@
+MATCH (?i :Item)
+RETURN
+    ?i,
+    NOT NOT ?i.count AS ?int_truthy,
+    NOT NOT ?i.score AS ?dbl_truthy,
+    NOT NOT ?i.tag AS ?str_truthy,
+    NOT NOT ?i AS ?node_truthy,
+    (?i.count AND ?i.tag) AS ?coerced_and,
+    (?i.count OR ?i.tag) AS ?coerced_or

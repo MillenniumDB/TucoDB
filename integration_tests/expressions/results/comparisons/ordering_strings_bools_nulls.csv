@@ -1,0 +1,6 @@
+?i,?str_lt,?str_gte,?bool_lt_true,?null_lt_neg,?null_lte_empty
+I1,true,false,false,false,false
+I2,true,false,true,false,true
+I3,false,true,false,false,false
+I4,false,true,true,false,true
+I5,false,true,true,true,true

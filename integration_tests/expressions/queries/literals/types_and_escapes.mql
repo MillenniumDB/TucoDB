@@ -1,0 +1,11 @@
+RETURN
+    42 AS ?int_pos,
+    -7 AS ?int_neg,
+    3.5 AS ?dbl_pos,
+    -2.25 AS ?dbl_neg,
+    "double quoted" AS ?str_dq,
+    'single quoted' AS ?str_sq,
+    "a\"b\\c" AS ?str_esc,
+    true AS ?b_true,
+    FALSE AS ?b_false,
+    NULL AS ?n_null
