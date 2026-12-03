@@ -1,8 +1,55 @@
 U1 :User name:"Alice, PhD" active:true
 U2 :User name:"Bob" active:true
 U3 :User name:"Charlie" active:false
+U4 :User name:"Diana" active:true
+U5 :User name:"Ethan" active:true
+U6 :User name:"Fiona" active:false
+U7 :User name:"George" active:true
+U8 :User name:"Hannah" active:true
+U9 :User name:"Ivan" active:false
+U10 :User name:"Julia" active:true
+U11 :User name:"Kevin" active:true
+U12 :User name:"Liam" active:false
+U13 :User name:"Maya, Jr." active:true
+U14 :User name:"Noah" active:true
+U15 :User name:"Olivia" active:true
+U16 :User name:"Paul" active:false
 C1 :Company name:"Acme Corp"
+C2 :Company name:"Globex"
+C3 :Company name:"Initech"
+C4 :Company name:"Umbrella Labs"
+C5 :Company name:"Soylent Systems"
+C6 :Company name:"Stark Analytics"
 U1->U2 :Follows since:2021
 U2->U3 :Follows since:2022
 U1->C1 :WorksAt
 U2->C1 :WorksAt
+U1->U4 :Follows since:2020
+U2->U5 :Follows since:2021
+U3->U1 :Follows since:2023
+U4->U5 :Follows since:2021
+U4->U7 :Follows since:2022
+U5->U6 :Follows since:2020
+U6->U8 :Follows since:2023
+U7->U8 :Follows since:2022
+U8->U9 :Follows since:2021
+U9->U10 :Follows since:2024
+U10->U11 :Follows since:2022
+U10->U1 :Follows since:2023
+U11->U12 :Follows since:2021
+U12->U13 :Follows since:2024
+U13->U14 :Follows since:2022
+U14->U15 :Follows since:2023
+U15->U16 :Follows since:2024
+U16->U4 :Follows since:2023
+U4->C2 :WorksAt
+U5->C2 :WorksAt
+U7->C3 :WorksAt
+U8->C3 :WorksAt
+U10->C4 :WorksAt
+U11->C4 :WorksAt
+U13->C5 :WorksAt
+U14->C6 :WorksAt
+C1->C2 :PartnersWith since:2019
+C3->C4 :PartnersWith since:2021
+C1->C3 :Follows since:2022

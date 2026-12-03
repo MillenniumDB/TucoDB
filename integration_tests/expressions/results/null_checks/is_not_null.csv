@@ -1,3 +1,14 @@
 ?a,?b,?has_weight,?has_label
 I1,I2,true,true
 I2,I3,true,false
+I4,I5,true,true
+I5,I6,true,true
+I6,I7,true,true
+I7,I8,true,false
+I9,I10,true,false
+I10,I11,true,true
+I11,I12,true,true
+I13,I14,true,false
+I14,I15,true,true
+I15,I16,true,true
+I16,I1,true,true

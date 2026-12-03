@@ -102,7 +102,7 @@ cargo test --test query_test
 
 ### End-to-end MQL integration tests
 
-The integration test suite imports each dataset under `integration_tests/<dataset>/db.qm`, executes positive queries against `results/*.csv`, and verifies negative queries in `errors/` fail cleanly without panicking.
+The integration test suite imports each dataset under `integration_tests/<dataset>/db.qm` (requiring at least 20 nodes and 20 edges per dataset), executes positive queries against `results/*.csv`, and verifies negative queries in `errors/` fail cleanly without panicking.
 
 ```bash
 # Linux / macOS / Git Bash

@@ -1,4 +1,17 @@
 ?u,?u.name,?u.active
-U3,Charlie,false
 U1,"Alice, PhD",true
 U2,Bob,true
+U3,Charlie,false
+U4,Diana,true
+U5,Ethan,true
+U6,Fiona,false
+U7,George,true
+U8,Hannah,true
+U9,Ivan,false
+U10,Julia,true
+U11,Kevin,true
+U12,Liam,false
+U13,"Maya, Jr.",true
+U14,Noah,true
+U15,Olivia,true
+U16,Paul,false

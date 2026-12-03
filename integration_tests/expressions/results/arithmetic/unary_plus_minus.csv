@@ -4,3 +4,14 @@ I2,0,0,0,-2,Beta,null
 I3,-5,5,1.5,3,Gamma,null
 I4,10,-10,-10,-12,Delta,null
 I5,null,null,null,null,Epsilon,null
+I6,1,-1,-1,-3,Zeta,null
+I7,-10,10,-10,8,Eta,null
+I8,25,-25,5.5,-27,Theta,null
+I9,0,0,-3.25,-2,Iota,null
+I10,-1,1,0,-1,Kappa,null
+I11,15,-15,-5,-17,Lambda,null
+I12,7,-7,null,-9,Mu,null
+I13,null,null,-4.5,null,Nu,null
+I14,-5,5,5,3,Xi,null
+I15,100,-100,-0.5,-102,Omicron,null
+I16,3,-3,3,-5,Pi,null

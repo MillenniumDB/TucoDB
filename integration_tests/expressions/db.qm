@@ -3,6 +3,43 @@ I2 :Item name:"Beta" count:0 score:0.0 active:false tag:""
 I3 :Item name:"Gamma" count:-5 score:-1.5 active:true tag:"mid" note:"other"
 I4 :Item name:"Delta" count:10 score:10.0 active:false
 I5 :Item name:"Epsilon"
+I6 :Item name:"Zeta" count:1 score:1.0 active:true tag:"z" note:""
+I7 :Item name:"Eta" count:-10 score:10.0 active:false tag:"neg" note:"cancel sum"
+I8 :Item name:"Theta" count:25 score:-5.5 active:true tag:"high"
+I9 :Item name:"Iota" count:0 score:3.25 active:true tag:"" note:"zero int nonzero dbl"
+I10 :Item name:"Kappa" count:-1 score:0.0 active:false tag:"k" note:"neg int zero dbl"
+I11 :Item name:"Lambda" count:15 score:5.0 active:true note:"no tag here"
+I12 :Item name:"Mu" count:7 active:false tag:"only_int"
+I13 :Item name:"Nu" score:4.5 active:true tag:"only_dbl" note:"missing count"
+I14 :Item name:"Xi" count:-5 score:-5.0 active:false tag:"eq_neg" note:"equal negative values"
+I15 :Item name:"Omicron" count:100 score:0.5 active:true tag:"big" note:"a very long external note string"
+I16 :Item name:"Pi" count:3 score:-3.0 active:false tag:"" note:"zero sum"
+K1 :Category name:"Core"
+K2 :Category name:"Edge"
+K3 :Category name:"Numeric"
+K4 :Category name:"Sparse"
+K5 :Category name:"Archive"
 I1->I2 :Links weight:3 ratio:1.5 verified:true label_text:"first"
 I2->I3 :Links weight:-2 ratio:0.5 verified:false
 I3->I4 :Links
+I4->I5 :Links weight:0 ratio:0.0 verified:true label_text:""
+I5->I6 :Links weight:8 ratio:-1.25 verified:false label_text:"bridge"
+I6->I7 :Links weight:1 ratio:1.0 verified:true label_text:"long external edge label"
+I7->I8 :Links weight:-10 ratio:2.5
+I8->I9 :Links ratio:0.75 verified:true label_text:"no_weight"
+I9->I10 :Links weight:4 verified:false
+I10->I11 :Links weight:12 ratio:3.0 verified:true label_text:"hop"
+I11->I12 :Links weight:-1 ratio:-0.5 verified:false label_text:"rev"
+I12->I13 :Links
+I13->I14 :Links weight:5 ratio:2.0 verified:true
+I14->I15 :Links weight:9 ratio:4.5 verified:false label_text:"jump"
+I15->I16 :Links weight:2 ratio:0.25 verified:true label_text:"end"
+I16->I1 :Links weight:-3 ratio:-2.0 verified:false label_text:"cycle"
+I1->K1 :InCategory
+I2->K1 :InCategory
+I3->K2 :InCategory
+I4->K3 :InCategory
+I5->K4 :InCategory
+I11->K3 :InCategory
+I12->K4 :InCategory
+I15->K5 :InCategory

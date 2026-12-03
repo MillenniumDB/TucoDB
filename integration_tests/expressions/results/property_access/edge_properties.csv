@@ -2,3 +2,16 @@
 I1,I2,3,1.5,true,first
 I2,I3,-2,0.5,false,null
 I3,I4,null,null,null,null
+I4,I5,0,0,true,
+I5,I6,8,-1.25,false,bridge
+I6,I7,1,1,true,long external edge label
+I7,I8,-10,2.5,null,null
+I8,I9,null,0.75,true,no_weight
+I9,I10,4,null,false,null
+I10,I11,12,3,true,hop
+I11,I12,-1,-0.5,false,rev
+I12,I13,null,null,null,null
+I13,I14,5,2,true,null
+I14,I15,9,4.5,false,jump
+I15,I16,2,0.25,true,end
+I16,I1,-3,-2,false,cycle

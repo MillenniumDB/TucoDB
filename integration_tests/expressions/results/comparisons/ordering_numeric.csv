@@ -3,3 +3,13 @@ I1,false,true,true,true,false,false,true,true
 I2,true,true,false,true,false,true,true,true
 I3,true,true,false,false,true,true,false,false
 I4,false,true,true,true,false,true,true,true
+I6,true,true,true,true,false,true,true,true
+I7,true,true,false,false,true,true,false,true
+I8,false,false,true,true,false,false,true,false
+I9,true,true,false,true,true,true,false,true
+I10,true,true,false,false,true,true,false,true
+I11,false,false,true,true,false,false,true,true
+I12,true,true,true,true,false,false,true,false
+I14,true,true,false,false,false,true,true,false
+I15,false,false,true,true,false,false,true,true
+I16,true,true,true,true,false,false,true,false

@@ -4,3 +4,14 @@ I2,Beta,0,0,false,,null,null
 I3,Gamma,-5,-1.5,true,mid,other,null
 I4,Delta,10,10,false,null,null,null
 I5,Epsilon,null,null,null,null,null,null
+I6,Zeta,1,1,true,z,,null
+I7,Eta,-10,10,false,neg,cancel sum,null
+I8,Theta,25,-5.5,true,high,null,null
+I9,Iota,0,3.25,true,,zero int nonzero dbl,null
+I10,Kappa,-1,0,false,k,neg int zero dbl,null
+I11,Lambda,15,5,true,null,no tag here,null
+I12,Mu,7,null,false,only_int,null,null
+I13,Nu,null,4.5,true,only_dbl,missing count,null
+I14,Xi,-5,-5,false,eq_neg,equal negative values,null
+I15,Omicron,100,0.5,true,big,a very long external note string,null
+I16,Pi,3,-3,false,,zero sum,null

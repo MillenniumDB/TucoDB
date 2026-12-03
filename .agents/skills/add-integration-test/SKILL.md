@@ -33,6 +33,7 @@ integration_tests/<dataset>/
 1. **Graph file (`db.qm`)**:
    - Nodes: `N1 :Person age:10 name:"John Doe"`
    - Edges: `N2->N3 :Married date:"2020-01-01" valid:true`
+   - **Minimum size**: Must contain at least **20 nodes** and **20 edges** to avoid overly trivial test graphs. Enforced automatically by `scripts/run-tests.sh` (fails with `[min-size]` if below the threshold).
    - Imported fresh via `bulk_import` before running the dataset's queries.
 2. **Positive queries (`queries/`)**:
    - Recognized extensions: `.mql` (preferred), `.query`, `.rq`, `.sql`, `.txt`.

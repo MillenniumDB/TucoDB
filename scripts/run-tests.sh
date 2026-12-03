@@ -7,7 +7,7 @@ set -uo pipefail
 # Directory structure:
 #   integration_tests/
 #     <dataset>/
-#       db.qm
+#       db.qm       (must contain at least 20 nodes and 20 edges)
 #       queries/    (supports nested subfolders; *.ordered.* enforces row order)
 #       results/    (mirrors queries/ with CSV files)
 #       errors/     (optional; supports nested subfolders; any clean error passes)
@@ -16,6 +16,9 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TESTS_DIR="${INTEGRATION_TESTS_DIR:-$ROOT_DIR/integration_tests}"
+
+MIN_NODES=20
+MIN_EDGES=20
 
 PROFILE="debug"
 DO_BUILD=1
@@ -344,6 +347,24 @@ for ds_dir in "${DATASETS[@]}"; do
         GRAND_TOTAL=$((GRAND_TOTAL + ds_total))
         GRAND_FAILED=$((GRAND_FAILED + ds_failed))
         continue
+    fi
+
+    # Enforce minimum dataset size (at least MIN_NODES nodes and MIN_EDGES edges)
+    node_count="$(tr -d '\r' < "$import_log" | awk '/^[[:space:]]*Nodes imported:[[:space:]]*[0-9]+[[:space:]]*$/ { print $NF; exit }')"
+    edge_count="$(tr -d '\r' < "$import_log" | awk '/^[[:space:]]*Edges imported:[[:space:]]*[0-9]+[[:space:]]*$/ { print $NF; exit }')"
+    if [[ -z "$node_count" || -z "$edge_count" ]]; then
+        ds_total=$((ds_total + 1))
+        ds_failed=$((ds_failed + 1))
+        ensure_ds_header
+        printf '  %sFAIL%s  db.qm %s[min-size]%s\n' "$BOLD_RED" "$RESET" "$DIM" "$RESET"
+        printf '        %sCould not determine imported node/edge counts from bulk_import output%s\n' "$RED" "$RESET"
+    elif [[ "$node_count" -lt "$MIN_NODES" || "$edge_count" -lt "$MIN_EDGES" ]]; then
+        ds_total=$((ds_total + 1))
+        ds_failed=$((ds_failed + 1))
+        ensure_ds_header
+        printf '  %sFAIL%s  db.qm %s[min-size]%s\n' "$BOLD_RED" "$RESET" "$DIM" "$RESET"
+        printf '        %sDataset has %d nodes and %d edges (minimum required: %d nodes and %d edges)%s\n' \
+            "$RED" "$node_count" "$edge_count" "$MIN_NODES" "$MIN_EDGES" "$RESET"
     fi
 
     native_db="$(to_native_path "$db_file")"
