@@ -32,6 +32,33 @@ impl LogicalExpr {
             _ => None,
         }
     }
+
+    /// Appends all unique `(var, key)` property accesses in left-to-right traversal order.
+    pub fn collect_properties(&self, out: &mut Vec<(Var, String)>) {
+        match self {
+            Self::Property { var, key } => {
+                let pair = (var.clone(), key.clone());
+                if !out.contains(&pair) {
+                    out.push(pair);
+                }
+            }
+            Self::Var(_) | Self::Literal(_) => {}
+            Self::Not(e) => e.collect_properties(out),
+            Self::Add(l, r)
+            | Self::Sub(l, r)
+            | Self::Eq(l, r)
+            | Self::Neq(l, r)
+            | Self::Lt(l, r)
+            | Self::Lte(l, r)
+            | Self::Gt(l, r)
+            | Self::Gte(l, r)
+            | Self::And(l, r)
+            | Self::Or(l, r) => {
+                l.collect_properties(out);
+                r.collect_properties(out);
+            }
+        }
+    }
 }
 
 impl fmt::Display for LogicalExpr {

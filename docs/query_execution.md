@@ -257,7 +257,7 @@ Goodbye!
 | **Order By** | `ORDER BY ?p.age DESC, ?p.name ASC` | Placed before `RETURN` |
 | **Pagination** | `LIMIT 10 OFFSET 5` | Slicing without full materialization |
 | **Return Aliasing**| `RETURN ?p.age AS ?age, ?p.name AS ?name` | Column renaming with `?` alias |
-| **Wildcard Return**| `RETURN *` | Projects all bound query variables |
+| **Wildcard Return**| `RETURN *` | Projects all named query variables and referenced properties (excludes anonymous variables) |
 
 ---
 

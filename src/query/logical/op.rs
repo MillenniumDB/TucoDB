@@ -92,11 +92,48 @@ impl Op {
         vars
     }
 
+    /// Recursively collects all unique `(var, key)` property accesses in traversal order.
+    pub fn get_all_properties(&self) -> Vec<(Var, String)> {
+        let mut props = Vec::new();
+        self.collect_properties(&mut props);
+        props
+    }
+
+    fn collect_properties(&self, out: &mut Vec<(Var, String)>) {
+        match self {
+            Self::BasicGraphPattern(_) | Self::UnitTable => {}
+            Self::Where { op, expr } => {
+                op.collect_properties(out);
+                expr.collect_properties(out);
+            }
+            Self::OrderBy { op, items, .. } => {
+                op.collect_properties(out);
+                for item in items {
+                    item.collect_properties(out);
+                }
+            }
+            Self::Return { op, projection, .. } => {
+                op.collect_properties(out);
+                for (expr, _) in projection {
+                    expr.collect_properties(out);
+                }
+            }
+            Self::Sequence(ops) => {
+                for op in ops {
+                    op.collect_properties(out);
+                }
+            }
+        }
+    }
+
     fn collect_vars(&self, out: &mut HashSet<Var>) {
         match self {
             Self::BasicGraphPattern(bgp) => {
                 for nl in &bgp.node_labels {
                     if let Some(v) = nl.node.get_var() {
+                        out.insert(v.clone());
+                    }
+                    if let Some(v) = nl.label.get_var() {
                         out.insert(v.clone());
                     }
                 }
@@ -105,6 +142,9 @@ impl Op {
                         out.insert(v.clone());
                     }
                     if let Some(v) = edge.to.get_var() {
+                        out.insert(v.clone());
+                    }
+                    if let Some(v) = edge.label.get_var() {
                         out.insert(v.clone());
                     }
                     if let Some(v) = edge.edge.get_var() {

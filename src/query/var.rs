@@ -49,6 +49,10 @@ impl Var {
     pub fn size(&self) -> usize {
         self.var_type.size()
     }
+
+    pub fn is_anonymous(&self) -> bool {
+        self.name.starts_with('.')
+    }
 }
 
 impl fmt::Debug for Var {
@@ -103,7 +107,7 @@ impl VarManager {
 
     /// Creates an internal anonymous variable (e.g. for expression evaluation or property lookups).
     pub fn create_anonymous_var(&mut self, var_type: VarType) -> Var {
-        let name = format!(".anon_{}", self.next_id);
+        let name = format!(".{}", self.next_id);
         self.create_var(name, var_type)
     }
 

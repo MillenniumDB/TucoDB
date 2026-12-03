@@ -122,12 +122,17 @@ fn execute_query(
 
     let op = parse_query_with_catalog(query_str, &mut var_mgr, catalog.clone())?;
 
+    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
+    let mut physical_plan = optimizer
+        .optimize(&op)
+        .map_err(|e| format!("Optimizer error: {}", e))?;
+
     // Determine projected columns and their display headers (prefixed with '?')
     let columns: Vec<(String, Var)> = match &op {
         Op::Return { projection, .. } => projection
             .iter()
             .map(|(expr, var)| {
-                let header = if !var.name.starts_with('.') {
+                let header = if !var.is_anonymous() {
                     format!("?{}", var.name)
                 } else {
                     format!("{}", expr)
@@ -136,18 +141,30 @@ fn execute_query(
             })
             .collect(),
         _ => {
-            let mut vars: Vec<Var> = op.get_all_vars().into_iter().collect();
+            let mut vars: Vec<Var> = op
+                .get_all_vars()
+                .into_iter()
+                .filter(|v| !v.is_anonymous())
+                .collect();
             vars.sort_by_key(|v| v.id);
-            vars.into_iter()
+            let mut cols: Vec<(String, Var)> = vars
+                .into_iter()
                 .map(|v| (format!("?{}", v.name), v))
-                .collect()
+                .collect();
+            for (var, key) in op.get_all_properties() {
+                if var.is_anonymous() {
+                    continue;
+                }
+                if let Some(prop_var) = optimizer.get_property_var(&var, &key)
+                    && !cols.iter().any(|(_, v)| v == prop_var)
+                {
+                    cols.push((format!("?{}.{}", var.name, key), prop_var.clone()));
+                }
+            }
+            cols
         }
     };
 
-    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
-    let mut physical_plan = optimizer
-        .optimize(&op)
-        .map_err(|e| format!("Optimizer error: {}", e))?;
     let mut ctx = optimizer.create_context();
     physical_plan
         .begin(&mut ctx)
@@ -527,4 +544,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn repl_line_handles_normal_query() {
+        let mut cursor = Cursor::new(b"MATCH (?x) RETURN ?x\n".to_vec());
+        assert_eq!(
+            read_repl_line(&mut cursor, false).unwrap(),
+            ReplInput::Line("MATCH (?x) RETURN ?x\n".to_string())
+        );
+    }
+
+    #[test]
+    fn repl_line_handles_eof() {
+        let mut cursor = Cursor::new(Vec::new());
+        assert_eq!(
+            read_repl_line(&mut cursor, false).unwrap(),
+            ReplInput::Eof {
+                needs_newline: false
+            }
+        );
+    }
+
+    #[test]
+    fn repl_line_handles_ctrl_d_byte() {
+        let mut cursor = Cursor::new(b"\x04".to_vec());
+        assert_eq!(
+            read_repl_line(&mut cursor, false).unwrap(),
+            ReplInput::Eof {
+                needs_newline: true
+            }
+        );
+    }
 }

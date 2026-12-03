@@ -33,6 +33,7 @@ pub struct Optimizer {
     var_manager: VarManager,
     safe_assigned_vars: HashSet<Var>,
     pending_properties: Vec<PropertyRequest>,
+    assigned_properties: HashSet<(Var, String)>,
     property_var_cache: HashMap<(Var, String), Var>,
 }
 
@@ -43,6 +44,7 @@ impl Optimizer {
             var_manager,
             safe_assigned_vars: HashSet::new(),
             pending_properties: Vec::new(),
+            assigned_properties: HashSet::new(),
             property_var_cache: HashMap::new(),
         }
     }
@@ -63,6 +65,10 @@ impl Optimizer {
         self.var_manager.create_context(self.catalog.clone())
     }
 
+    pub fn get_property_var(&self, var: &Var, key: &str) -> Option<&Var> {
+        self.property_var_cache.get(&(var.clone(), key.to_string()))
+    }
+
     pub fn get_or_create_property_var(&mut self, var: Var, key: &str) -> Var {
         if let Some(pv) = self.property_var_cache.get(&(var.clone(), key.to_string())) {
             return pv.clone();
@@ -71,6 +77,18 @@ impl Optimizer {
         let prop_var = self.var_manager.create_var(prop_var_name, VarType::Value);
         self.property_var_cache
             .insert((var, key.to_string()), prop_var.clone());
+        prop_var
+    }
+
+    pub fn request_property(&mut self, var: Var, key: &str) -> Var {
+        let prop_var = self.get_or_create_property_var(var.clone(), key);
+        if self.assigned_properties.insert((var.clone(), key.to_string())) {
+            self.pending_properties.push(PropertyRequest::new(
+                var,
+                key.to_string(),
+                prop_var.clone(),
+            ));
+        }
         prop_var
     }
 
@@ -90,12 +108,7 @@ impl Optimizer {
         match expr {
             LogicalExpr::Var(v) => Ok(Box::new(VarExpr::new(v.clone()))),
             LogicalExpr::Property { var, key } => {
-                let prop_var = self.get_or_create_property_var(var.clone(), key);
-                self.pending_properties.push(PropertyRequest::new(
-                    var.clone(),
-                    key.clone(),
-                    prop_var.clone(),
-                ));
+                let prop_var = self.request_property(var.clone(), key);
                 Ok(Box::new(VarExpr::new(prop_var)))
             }
             LogicalExpr::Literal(val) => Ok(Box::new(ConstantExpr::new(val.clone()))),
@@ -247,6 +260,7 @@ impl Optimizer {
                 let root_plan = GreedyOptimizer::get_plan(&base_plans);
 
                 for v in root_plan.get_vars() {
+                    self.assigned_properties.retain(|(pv, _)| pv != &v);
                     self.safe_assigned_vars.insert(v);
                 }
 
@@ -275,12 +289,7 @@ impl Optimizer {
                             criteria.push((v.clone(), *asc));
                         }
                         LogicalExpr::Property { var, key } => {
-                            let prop_var = self.get_or_create_property_var(var.clone(), key);
-                            self.pending_properties.push(PropertyRequest::new(
-                                var.clone(),
-                                key.clone(),
-                                prop_var.clone(),
-                            ));
+                            let prop_var = self.request_property(var.clone(), key);
                             criteria.push((prop_var, *asc));
                         }
                         other => {

@@ -423,3 +423,185 @@ fn test_query_arithmetic_in_where() {
 
     assert_eq!(count, 2);
 }
+
+#[test]
+fn test_return_star_excludes_anonymous_vars() {
+    let mut var_mgr = VarManager::new();
+    let query = "MATCH (?x)->(?y)->(?z) RETURN *";
+    let op = parse_query(query, &mut var_mgr).expect("query parsing failed");
+
+    match op {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
+            assert_eq!(names, vec!["x", "y", "z"]);
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    }
+
+    // Anonymous intermediate node and unlabeled edges should also be excluded
+    let mut var_mgr2 = VarManager::new();
+    let query2 = "MATCH (?x)->()->(?z) RETURN *";
+    let op2 = parse_query(query2, &mut var_mgr2).expect("query parsing failed");
+
+    match op2 {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
+            assert_eq!(names, vec!["x", "z"]);
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    }
+
+    // Implicit projection with LIMIT (no RETURN clause) should also exclude anonymous vars
+    let mut var_mgr3 = VarManager::new();
+    let query3 = "MATCH (?x)->(?y) LIMIT 5";
+    let op3 = parse_query(query3, &mut var_mgr3).expect("query parsing failed");
+
+    match op3 {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
+            assert_eq!(names, vec!["x", "y"]);
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    }
+}
+
+#[test]
+fn test_return_star_includes_referenced_properties() {
+    let assert_proj = |query: &str, expected: &[&str]| {
+        let mut var_mgr = VarManager::new();
+        let op = parse_query(query, &mut var_mgr).expect("query parsing failed");
+        match op {
+            rust_db::query::logical::op::Op::Return { projection, .. } => {
+                let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
+                assert_eq!(names, expected, "Failed for query: {}", query);
+            }
+            other => panic!("Expected Op::Return for '{}', got {:?}", query, other),
+        }
+    };
+
+    assert_proj(
+        "MATCH (?x) WHERE ?x.name == 'Joe' RETURN *",
+        &["x", "x.name"],
+    );
+    assert_proj(
+        "MATCH (?x)->(?y) WHERE ?x.name == 'Joe' AND ?y.age > 20 AND ?x.name != 'Bob' RETURN *",
+        &["x", "y", "x.name", "y.age"],
+    );
+    assert_proj(
+        "MATCH (?x) ORDER BY ?x.age DESC RETURN *",
+        &["x", "x.age"],
+    );
+    assert_proj(
+        "MATCH (?x) RETURN * ORDER BY ?x.age DESC",
+        &["x", "x.age"],
+    );
+    assert_proj(
+        "MATCH (?x) WHERE ?x.name == 'Joe' ORDER BY ?x.age DESC RETURN *",
+        &["x", "x.name", "x.age"],
+    );
+    assert_proj(
+        "MATCH (?x) WHERE ?x.name == 'Joe' LIMIT 5",
+        &["x", "x.name"],
+    );
+    assert_proj(
+        "MATCH (?x)-[?e]->(?y) WHERE ?e.weight > 1 RETURN *",
+        &["x", "e", "y", "e.weight"],
+    );
+}
+
+#[test]
+fn test_return_star_executes_with_properties_and_chains() {
+    let graph = r#"
+N1 :Person name:"Joe" age:30
+N2 :Person name:"Bob" age:25
+N3 :Person name:"Ana" age:40
+N1->N2 :Knows
+N2->N3 :Knows
+"#;
+    let db_temp = NamedTempFile::new().unwrap();
+    let db_path = db_temp.path().to_path_buf();
+
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    importer.import_from_str(graph, &db_path).unwrap();
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
+    let catalog = Arc::new(GraphCatalog::open(bm, gid).unwrap());
+
+    // 1. Property referenced in WHERE is returned alongside ?x
+    let mut var_mgr = VarManager::new();
+    let op = parse_query_with_catalog(
+        "MATCH (?x) WHERE ?x.name == 'Joe' RETURN *",
+        &mut var_mgr,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let proj_vars = match &op {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
+            assert_eq!(names, vec!["x", "x.name"]);
+            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
+    let mut plan = optimizer.optimize(&op).expect("optimizer failed");
+    let mut ctx = optimizer.create_context();
+    plan.begin(&mut ctx).unwrap();
+
+    let mut rows = Vec::new();
+    while plan.next(&mut ctx).unwrap() {
+        let node = match ctx.binding.get(&proj_vars[0]) {
+            Value::Node(nid) => catalog.get_node_name(*nid).unwrap().unwrap(),
+            other => panic!("Expected Node, got {:?}", other),
+        };
+        let name = ctx.binding.get(&proj_vars[1]).clone();
+        rows.push((node, name));
+    }
+    assert_eq!(rows, vec![(Value::from("N1"), Value::from("Joe"))]);
+
+    // 2. Chain with anonymous edges returns only named variables
+    let mut var_mgr2 = VarManager::new();
+    let op2 = parse_query_with_catalog(
+        "MATCH (?x)->(?y)->(?z) RETURN *",
+        &mut var_mgr2,
+        catalog.clone(),
+    )
+    .expect("query parsing failed");
+
+    let proj_vars2 = match &op2 {
+        rust_db::query::logical::op::Op::Return { projection, .. } => {
+            let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
+            assert_eq!(names, vec!["x", "y", "z"]);
+            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("Expected Op::Return, got {:?}", other),
+    };
+
+    let mut optimizer2 = Optimizer::new(catalog.clone(), var_mgr2);
+    let mut plan2 = optimizer2.optimize(&op2).expect("optimizer failed");
+    let mut ctx2 = optimizer2.create_context();
+    plan2.begin(&mut ctx2).unwrap();
+
+    let mut chain_rows = Vec::new();
+    while plan2.next(&mut ctx2).unwrap() {
+        let row: Vec<Value> = proj_vars2
+            .iter()
+            .map(|v| match ctx2.binding.get(v) {
+                Value::Node(nid) => catalog.get_node_name(*nid).unwrap().unwrap(),
+                other => panic!("Expected Node, got {:?}", other),
+            })
+            .collect();
+        chain_rows.push(row);
+    }
+    assert_eq!(
+        chain_rows,
+        vec![vec![
+            Value::from("N1"),
+            Value::from("N2"),
+            Value::from("N3")
+        ]]
+    );
+}

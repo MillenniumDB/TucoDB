@@ -157,7 +157,12 @@ impl<'a> QueryParser<'a> {
                 false
             };
 
-            let projection = self.parse_return_items(&current_op)?;
+            let explicit_projection = if *self.peek_kind() == TokenKind::Star {
+                self.advance();
+                None
+            } else {
+                Some(self.parse_return_items()?)
+            };
 
             // Check if ORDER BY is placed after RETURN (Cypher style)
             if order_by_items.is_none() && *self.peek_kind() == TokenKind::Order {
@@ -170,6 +175,11 @@ impl<'a> QueryParser<'a> {
                 current_op = current_op.order_by(items);
             }
 
+            let projection = match explicit_projection {
+                Some(proj) => proj,
+                None => self.build_star_projection(&current_op),
+            };
+
             current_op = current_op.r#return(projection, distinct, limit, offset);
         } else {
             // No RETURN clause
@@ -179,13 +189,7 @@ impl<'a> QueryParser<'a> {
 
             let (limit, offset) = self.parse_limit_offset()?;
             if limit.is_some() || offset.is_some() {
-                let all_vars = current_op.get_all_vars();
-                let mut sorted_vars: Vec<Var> = all_vars.into_iter().collect();
-                sorted_vars.sort_by_key(|v| v.id);
-                let proj = sorted_vars
-                    .into_iter()
-                    .map(|v| (LogicalExpr::Var(v.clone()), v))
-                    .collect();
+                let proj = self.build_star_projection(&current_op);
                 current_op = current_op.r#return(proj, false, limit, offset);
             }
         }
@@ -677,18 +681,34 @@ impl<'a> QueryParser<'a> {
         Ok(items)
     }
 
-    fn parse_return_items(&mut self, current_op: &Op) -> Result<Vec<(LogicalExpr, Var)>, String> {
-        if *self.peek_kind() == TokenKind::Star {
-            self.advance();
-            let all_vars = current_op.get_all_vars();
-            let mut sorted_vars: Vec<Var> = all_vars.into_iter().collect();
-            sorted_vars.sort_by_key(|v| v.id);
-            return Ok(sorted_vars
-                .into_iter()
-                .map(|v| (LogicalExpr::Var(v.clone()), v))
-                .collect());
+    fn build_star_projection(&mut self, current_op: &Op) -> Vec<(LogicalExpr, Var)> {
+        let mut sorted_vars: Vec<Var> = current_op
+            .get_all_vars()
+            .into_iter()
+            .filter(|v| !v.is_anonymous())
+            .collect();
+        sorted_vars.sort_by_key(|v| v.id);
+
+        let mut projection: Vec<(LogicalExpr, Var)> = sorted_vars
+            .into_iter()
+            .map(|v| (LogicalExpr::Var(v.clone()), v))
+            .collect();
+
+        for (var, key) in current_op.get_all_properties() {
+            if var.is_anonymous() {
+                continue;
+            }
+            let prop_name = format!("{}.{}", var.name, key);
+            let out_var = self.var_mgr.get_or_create_var(&prop_name, VarType::Unassigned);
+            if !projection.iter().any(|(_, v)| v == &out_var) {
+                projection.push((LogicalExpr::Property { var, key }, out_var));
+            }
         }
 
+        projection
+    }
+
+    fn parse_return_items(&mut self) -> Result<Vec<(LogicalExpr, Var)>, String> {
         let mut projection = Vec::new();
         loop {
             let expr = ExprParser::with_catalog(
