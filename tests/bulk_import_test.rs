@@ -704,3 +704,88 @@ AnotherValid :Ok
         summary.error_messages
     );
 }
+
+#[test]
+fn test_bulk_import_temporal_values_inline_and_nested() {
+    use rust_db::catalog::{DateTime, DateTimeType};
+
+    let input = r#"
+E1 :Event key1: date("2026-12-04") key2:time("09:00:00") key3:datetime("2002-05-30T09:00:00")
+E2 :Event key1: date("2026-12-04Z") key2: time("09:14:00.500Z") key3: dateTime("2026-12-04T09:14:00.500Z")
+E3 :Event key3: datetime("2026-12-04T06:14:00.500-03:00") list_prop: [date("1999-12-31"), time("23:59:59"), datetime("2000-01-01T00:00:00Z")] dict_prop: { start: date("2020-02-29"), at: time("12:30:00-03:00") }
+E1 -> E2 :BEFORE at: datetime("2026-12-04T09:14:00.500Z") on: date("2026-12-04")
+"#;
+
+    let db_temp = NamedTempFile::new().unwrap();
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+
+    assert_eq!(summary.parsing_errors, 0, "{:?}", summary.error_messages);
+    assert_eq!(summary.node_count, 3);
+    assert_eq!(summary.edge_count, 1);
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(db_temp.path()).unwrap();
+    let catalog = GraphCatalog::open(bm, gid).unwrap();
+
+    let e1 = catalog.get_node("E1").unwrap().unwrap();
+    let e2 = catalog.get_node("E2").unwrap().unwrap();
+    let e3 = catalog.get_node("E3").unwrap().unwrap();
+
+    let props1 = catalog.get_node_properties(e1).unwrap();
+    assert_eq!(props1["key1"].to_string(), "date(\"2026-12-04\")");
+    assert_eq!(props1["key1"].get_datetime().unwrap().kind(), DateTimeType::Date);
+    assert_eq!(props1["key2"].to_string(), "time(\"09:00:00\")");
+    assert_eq!(props1["key2"].get_datetime().unwrap().kind(), DateTimeType::Time);
+    assert_eq!(props1["key3"].to_string(), "datetime(\"2002-05-30T09:00:00\")");
+    assert_eq!(props1["key3"].get_datetime().unwrap().kind(), DateTimeType::DateTime);
+
+    let props2 = catalog.get_node_properties(e2).unwrap();
+    assert_eq!(props2["key1"].to_string(), "date(\"2026-12-04Z\")");
+    assert_eq!(props2["key2"].to_string(), "time(\"09:14:00.500Z\")");
+    assert_eq!(props2["key3"].to_string(), "datetime(\"2026-12-04T09:14:00.500Z\")");
+
+    let props3 = catalog.get_node_properties(e3).unwrap();
+    assert_eq!(
+        props3["key3"].to_string(),
+        "datetime(\"2026-12-04T06:14:00.500-03:00\")"
+    );
+    // Same UTC instant across timezones
+    assert_eq!(props2["key3"], props3["key3"]);
+    assert_eq!(
+        props3["list_prop"].to_string(),
+        "[date(\"1999-12-31\"), time(\"23:59:59\"), datetime(\"2000-01-01T00:00:00Z\")]"
+    );
+    assert_eq!(
+        props3["dict_prop"].get_dict().unwrap()["start"],
+        Value::from(DateTime::parse_date("2020-02-29").unwrap())
+    );
+
+    // Check edge properties
+    let edge_props = catalog
+        .get_edge_properties(rust_db::catalog::EdgeId::new(0, gid))
+        .unwrap();
+    assert_eq!(
+        edge_props["at"].to_string(),
+        "datetime(\"2026-12-04T09:14:00.500Z\")"
+    );
+    assert_eq!(edge_props["on"].to_string(), "date(\"2026-12-04\")");
+}
+
+#[test]
+fn test_bulk_import_rejects_invalid_temporal_literals() {
+    let input = r#"
+Good :Event d: date("2026-12-04")
+BadDate :Event d: date("2026-02-30")
+BadTime :Event t: time("25:00:00")
+BadDt :Event dt: datetime("2026-12-04")
+BadStamp :Event dt: dateTimeStamp("2026-12-04T09:00:00")
+"#;
+
+    let db_temp = NamedTempFile::new().unwrap();
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+
+    assert_eq!(summary.parsing_errors, 4, "{:?}", summary.error_messages);
+    assert_eq!(summary.node_key_count, 1);
+}

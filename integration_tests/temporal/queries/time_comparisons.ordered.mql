@@ -1,0 +1,4 @@
+MATCH (?x :Event)
+WHERE ?x.at >= time("09:00:00Z") AND ?x.at <= time("12:00:00Z")
+ORDER BY ?x.at ASC, ?x ASC
+RETURN ?x, ?x.at

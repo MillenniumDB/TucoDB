@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog::ids::{KeyId, NodeId};
-use crate::catalog::{GraphCatalog, Value};
+use crate::catalog::{DateTime, GraphCatalog, Value, ValueDiskType};
 use crate::error::Result;
-use crate::query::executor::binding_id_iter::assign_range::{AssignRange, Term};
+use crate::query::executor::binding_id_iter::assign_range::{AssignRange, Term, TermRange};
 use crate::query::executor::binding_id_iter::{BindingIdIter, IndexScan};
 use crate::query::explain::PlanEstimate;
 use crate::query::logical::pattern::VarOr;
@@ -98,12 +98,28 @@ impl Plan for NodePropertyPlan {
             self.estimate_cost(),
         ));
 
+        let val_range = |pos: usize| -> Box<dyn AssignRange<19>> {
+            if self.value[0] == ValueDiskType::DateTime as u8
+                && let Ok(dt) = DateTime::from_bytes(self.value[1..9].try_into().unwrap())
+            {
+                let (min_dt, max_dt) = dt.timeline_range_bytes();
+                let mut min_rec = [0u8; 9];
+                let mut max_rec = [0u8; 9];
+                min_rec[0] = ValueDiskType::DateTime as u8;
+                max_rec[0] = ValueDiskType::DateTime as u8;
+                min_rec[1..9].copy_from_slice(&min_dt);
+                max_rec[1..9].copy_from_slice(&max_dt);
+                return Box::new(TermRange::<19, 9>::new(min_rec, max_rec, pos));
+            }
+            Box::new(Term::<19, 9>::new(*self.value.as_bytes(), pos))
+        };
+
         if self.node_assigned {
             // node_key_value (19B): Node (6) + Key (4) + Value (9)
             let ranges: Vec<Box<dyn AssignRange<19>>> = vec![
                 get_assign_range_var_or::<19, 6>(&node_target, self.node_assigned, 0),
                 Box::new(Term::<19, 4>::new(self.key.to_4_bytes(), 6)),
-                Box::new(Term::<19, 9>::new(*self.value.as_bytes(), 10)),
+                val_range(10),
             ];
             let desc = format!(
                 "node_key_value: node={}, key={}, value={}",
@@ -119,7 +135,7 @@ impl Plan for NodePropertyPlan {
             // key_value_node (19B): Key (4) + Value (9) + Node (6)
             let ranges: Vec<Box<dyn AssignRange<19>>> = vec![
                 Box::new(Term::<19, 4>::new(self.key.to_4_bytes(), 0)),
-                Box::new(Term::<19, 9>::new(*self.value.as_bytes(), 4)),
+                val_range(4),
                 get_assign_range_var_or::<19, 6>(&node_target, self.node_assigned, 13),
             ];
             let desc = format!(

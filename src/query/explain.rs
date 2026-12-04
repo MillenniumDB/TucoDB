@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use crate::catalog::GraphCatalog;
 use crate::query::logical::op::Op;
 use crate::query::optimizer::Optimizer;
-use crate::query::parser::parse_query_with_catalog;
+use crate::query::params::Params;
+use crate::query::parser::{parse_query_with_catalog, parse_query_with_params};
 use crate::query::var::VarManager;
 use crate::storage::buffer_manager::BufferPoolStats;
 
@@ -379,6 +380,25 @@ pub fn run_explain(
     analyze: bool,
     parse_time: Duration,
 ) -> Result<ExplainReport, String> {
+    run_explain_with_params(
+        catalog,
+        var_mgr,
+        inner_op,
+        Arc::new(Params::new()),
+        analyze,
+        parse_time,
+    )
+}
+
+/// Runs `EXPLAIN` or `EXPLAIN ANALYZE` with bound query parameters.
+pub fn run_explain_with_params(
+    catalog: Arc<GraphCatalog>,
+    var_mgr: VarManager,
+    inner_op: Op,
+    params: Arc<Params>,
+    analyze: bool,
+    parse_time: Duration,
+) -> Result<ExplainReport, String> {
     let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
 
     let opt_start = Instant::now();
@@ -398,7 +418,7 @@ pub fn run_explain(
 
     let (execution_time, result_rows, buffer_pool_exec) = if analyze {
         let bm_before = catalog.buffer_manager.stats();
-        let mut ctx = optimizer.create_context();
+        let mut ctx = optimizer.create_context().with_params(params);
 
         let exec_start = Instant::now();
         physical_plan
@@ -459,6 +479,33 @@ pub fn explain_query(
     };
 
     run_explain(catalog, var_mgr, inner_op, analyze, parse_time)
+}
+
+/// Parses and explains an MQL query string with bound parameters.
+pub fn explain_query_with_params(
+    catalog: Arc<GraphCatalog>,
+    query_str: &str,
+    params: &Params,
+    default_analyze: bool,
+) -> Result<ExplainReport, String> {
+    let mut var_mgr = VarManager::new();
+    let parse_start = Instant::now();
+    let op = parse_query_with_params(query_str, &mut var_mgr, catalog.clone(), params)?;
+    let parse_time = parse_start.elapsed();
+
+    let (inner_op, analyze) = match op {
+        Op::Explain { op, analyze } => (*op, analyze),
+        other => (other, default_analyze),
+    };
+
+    run_explain_with_params(
+        catalog,
+        var_mgr,
+        inner_op,
+        Arc::new(params.clone()),
+        analyze,
+        parse_time,
+    )
 }
 
 fn to_ms(d: Duration) -> f64 {

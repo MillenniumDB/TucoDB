@@ -4,7 +4,7 @@ use std::sync::{Arc, RwLock};
 use crate::catalog::header::*;
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
 use crate::catalog::node_name::NodeName;
-use crate::catalog::stats::{CatalogStats, StatInfo};
+use crate::catalog::stats::{CatalogStats, SecondaryIndexMeta, StatInfo};
 use crate::catalog::strings::StringManager;
 use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
@@ -456,6 +456,75 @@ impl GraphCatalog {
             .get(key_id.id as usize)
             .and_then(|name| stats.keys.get(name))
             .map_or(0, |info| info.edge_count)
+    }
+
+    // ==================== Secondary Index Registry ====================
+
+    /// Persists the current in-memory catalog statistics, dictionaries, and secondary index
+    /// metadata to Page 0 and continuation pages.
+    pub fn save_stats(&self) -> Result<()> {
+        let stats = self.stats.read().unwrap();
+        stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)
+    }
+
+    /// Registers a named secondary index in the catalog and persists metadata to disk.
+    /// If `meta.id == 0`, an auto-incrementing ID is assigned.
+    pub fn register_secondary_index(
+        &self,
+        mut meta: SecondaryIndexMeta,
+    ) -> Result<SecondaryIndexMeta> {
+        let mut stats = self.stats.write().unwrap();
+        if stats.secondary_indexes.contains_key(&meta.name) {
+            return Err(DatabaseError::DuplicateIndex(meta.name));
+        }
+        if meta.id == 0 {
+            meta.id = stats.next_index_id;
+            stats.next_index_id = stats.next_index_id.saturating_add(1);
+        } else {
+            stats.next_index_id = stats.next_index_id.max(meta.id.saturating_add(1));
+        }
+        stats
+            .secondary_indexes
+            .insert(meta.name.clone(), meta.clone());
+        stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
+        Ok(meta)
+    }
+
+    /// Looks up a registered secondary index by name.
+    pub fn get_secondary_index(&self, name: &str) -> Option<SecondaryIndexMeta> {
+        let stats = self.stats.read().unwrap();
+        stats.secondary_indexes.get(name).cloned()
+    }
+
+    /// Lists all registered secondary indexes sorted by ID.
+    pub fn list_secondary_indexes(&self) -> Vec<SecondaryIndexMeta> {
+        let stats = self.stats.read().unwrap();
+        let mut out: Vec<SecondaryIndexMeta> = stats.secondary_indexes.values().cloned().collect();
+        out.sort_by_key(|m| m.id);
+        out
+    }
+
+    /// Updates an existing secondary index descriptor (e.g. root/aux page or config) and persists it.
+    /// Returns `Ok(true)` if the index existed and was updated, or `Ok(false)` if not found.
+    pub fn update_secondary_index(&self, meta: SecondaryIndexMeta) -> Result<bool> {
+        let mut stats = self.stats.write().unwrap();
+        if !stats.secondary_indexes.contains_key(&meta.name) {
+            return Ok(false);
+        }
+        stats.next_index_id = stats.next_index_id.max(meta.id.saturating_add(1));
+        stats.secondary_indexes.insert(meta.name.clone(), meta);
+        stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
+        Ok(true)
+    }
+
+    /// Removes a secondary index from the catalog registry and persists the update.
+    pub fn unregister_secondary_index(&self, name: &str) -> Result<Option<SecondaryIndexMeta>> {
+        let mut stats = self.stats.write().unwrap();
+        let removed = stats.secondary_indexes.remove(name);
+        if removed.is_some() {
+            stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
+        }
+        Ok(removed)
     }
 
     /// Stores a byte blob externally and returns its 64-bit file offset.

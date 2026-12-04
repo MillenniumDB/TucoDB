@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -9,6 +9,8 @@ use crate::storage::file::PositionedIo;
 use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
 pub const DEFAULT_PAGE_POOL_SIZE_BYTES: usize = 1024 * 1024 * 1024; // 1 GB
+/// Default buffer pool size (64 MB) tailored for embedded Rust, Python, and JS/TS usage.
+pub const DEFAULT_EMBEDDED_BUFFER_POOL_BYTES: usize = 64 * 1024 * 1024; // 64 MB
 pub const SCRAP_BUFFER_SIZE: usize = 1024 * 1024; // 1 MB
 
 /// Snapshot of buffer pool I/O and cache activity counters.
@@ -147,13 +149,48 @@ impl BufferManager {
     /// Registers a database/graph file with the buffer manager, opening or creating it.
     /// Returns the `graph_id` allocated for this file.
     pub fn register_graph<P: AsRef<Path>>(&self, path: P) -> Result<u32> {
+        self.register_graph_with_options(path, false, false)
+    }
+
+    /// Registers a database/graph file with explicit read-only and OS file-locking options.
+    ///
+    /// When `lock_file` is `true`, acquires a non-blocking shared OS lock (`try_lock_shared`)
+    /// in read-only mode or an exclusive OS lock (`try_lock`) in read-write mode, returning
+    /// `DatabaseError::DatabaseLocked` if another handle holds a conflicting lock.
+    pub fn register_graph_with_options<P: AsRef<Path>>(
+        &self,
+        path: P,
+        read_only: bool,
+        lock_file: bool,
+    ) -> Result<u32> {
         let path_buf = path.as_ref().to_path_buf();
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path_buf)?;
+        let file = if read_only {
+            OpenOptions::new().read(true).open(&path_buf)?
+        } else {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path_buf)?
+        };
+
+        if lock_file {
+            let lock_res = if read_only {
+                file.try_lock_shared()
+            } else {
+                file.try_lock()
+            };
+            match lock_res {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => {
+                    return Err(DatabaseError::DatabaseLocked(path_buf));
+                }
+                Err(TryLockError::Error(io_err)) => {
+                    return Err(DatabaseError::Io(io_err));
+                }
+            }
+        }
 
         let file_size = file.metadata()?.len();
         if file_size % (PAGE_SIZE as u64) != 0 {

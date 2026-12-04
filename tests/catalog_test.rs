@@ -276,7 +276,8 @@ fn test_value_encoding_and_ordering() {
     let v_double = Value::from(std::f64::consts::PI);
     let v_bool = Value::from(true);
     let v_dec = Value::from(Decimal(12345));
-    let v_dt = Value::from(DateTime(1600000000));
+    let dt_sample = DateTime::parse_datetime("2026-12-04T09:14:00.500Z").unwrap();
+    let v_dt = Value::from(dt_sample);
     let v_str_inl = Value::from("short");
 
     assert!(v_null.is_null());
@@ -289,7 +290,8 @@ fn test_value_encoding_and_ordering() {
     assert!(v_dec.is_decimal());
     assert_eq!(v_dec.get_decimal(), Some(Decimal(12345)));
     assert!(v_dt.is_datetime());
-    assert_eq!(v_dt.get_datetime(), Some(DateTime(1600000000)));
+    assert_eq!(v_dt.get_datetime(), Some(dt_sample));
+    assert_eq!(v_dt.to_string(), "datetime(\"2026-12-04T09:14:00.500Z\")");
 
     // Test ordering
     assert!(v_null < v_int);
@@ -385,5 +387,80 @@ fn test_node_name_encoding_and_catalog_roundtrip() {
         Some(
             NodeName::uuid_from_str("123e4567-e89b-12d3-a456-426614174000").unwrap()
         )
+    );
+}
+
+#[test]
+fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
+    use rust_db::catalog::DateTimeType;
+    use std::collections::BTreeMap;
+
+    let d_plain = DateTime::parse_date("2026-12-04").unwrap();
+    let d_tz = DateTime::parse_date("2026-12-04-03:00").unwrap();
+    let dt_utc_ms = DateTime::parse_datetime("2026-12-04T09:14:00.500Z").unwrap();
+    let dt_tz = DateTime::parse_datetime("2026-12-04T06:14:00.500-03:00").unwrap();
+    let dt_naive = DateTime::parse_datetime("2002-05-30T09:00:00").unwrap();
+    let t_plain = DateTime::parse_time("09:00:00").unwrap();
+    let t_tz_ms = DateTime::parse_time("09:14:00.500Z").unwrap();
+
+    // Verify printing & types
+    assert_eq!(d_plain.kind(), DateTimeType::Date);
+    assert_eq!(d_plain.to_string(), "date(\"2026-12-04\")");
+    assert_eq!(dt_utc_ms.kind(), DateTimeType::DateTime);
+    assert_eq!(dt_utc_ms.to_string(), "datetime(\"2026-12-04T09:14:00.500Z\")");
+    assert_eq!(t_plain.kind(), DateTimeType::Time);
+    assert_eq!(t_plain.to_string(), "time(\"09:00:00\")");
+
+    // Verify 100% inline 8-byte serialization in Record<9> (no external storage called)
+    for dt in [d_plain, d_tz, dt_utc_ms, dt_tz, dt_naive, t_plain, t_tz_ms] {
+        let v = Value::from(dt);
+        let rec = v
+            .to_record(|_| panic!("DateTime must be stored inline in 8 bytes"))
+            .unwrap();
+        let decoded = Value::from_record(&rec, |_| {
+            panic!("DateTime must not read external storage")
+        })
+        .unwrap();
+        let decoded_dt = decoded.get_datetime().expect("Expected DateTime");
+        assert!(dt.identical(&decoded_dt));
+        assert_eq!(decoded.to_string(), dt.to_string());
+    }
+
+    // Cross-type Date vs DateTime comparisons
+    assert!(Value::from(dt_naive) < Value::from(d_plain));
+    assert!(Value::from(d_plain) < Value::from(dt_utc_ms));
+    assert_eq!(Value::from(dt_utc_ms), Value::from(dt_tz));
+    assert!(Value::from(dt_utc_ms) < Value::from(t_plain));
+
+    // Roundtrip inside List & Dict external blobs
+    let list_val = Value::List(vec![
+        Value::from(d_plain),
+        Value::from(dt_utc_ms),
+        Value::from(t_plain),
+    ]);
+    let list_bytes = Value::encode_list_bytes(list_val.get_list().unwrap());
+    let decoded_list = Value::decode_list_bytes(&list_bytes).unwrap();
+    assert_eq!(decoded_list, list_val);
+    assert_eq!(
+        decoded_list.to_string(),
+        "[date(\"2026-12-04\"), datetime(\"2026-12-04T09:14:00.500Z\"), time(\"09:00:00\")]"
+    );
+
+    let mut map = BTreeMap::new();
+    map.insert("d".to_string(), Value::from(d_plain));
+    map.insert("dt".to_string(), Value::from(dt_tz));
+    map.insert("t".to_string(), Value::from(t_tz_ms));
+    let dict_val = Value::Dict(map);
+    let dict_bytes = Value::encode_dict_bytes(dict_val.get_dict().unwrap());
+    let decoded_dict = Value::decode_dict_bytes(&dict_bytes).unwrap();
+    assert_eq!(decoded_dict, dict_val);
+    assert_eq!(
+        decoded_dict
+            .get_dict()
+            .unwrap()
+            .get("dt")
+            .unwrap()
+            .to_string(),
+        "datetime(\"2026-12-04T06:14:00.500-03:00\")"
     );
 }

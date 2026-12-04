@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use crate::catalog::Value;
-use crate::error::Result;
+use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
 use crate::query::var::Var;
 
@@ -80,6 +80,33 @@ impl fmt::Display for ConstantExpr {
 impl BindingExpr for ConstantExpr {
     fn eval<'a>(&'a self, _ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         Ok(Cow::Borrowed(&self.val))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamExpr {
+    pub name: String,
+}
+
+impl ParamExpr {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
+    }
+}
+
+impl fmt::Display for ParamExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "${}", self.name)
+    }
+}
+
+impl BindingExpr for ParamExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let val = ctx
+            .params
+            .get(&self.name)
+            .ok_or_else(|| DatabaseError::MissingParameter(self.name.clone()))?;
+        Ok(Cow::Borrowed(val))
     }
 }
 
@@ -485,4 +512,8 @@ pub fn labels(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
 
 pub fn properties(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
     Box::new(PropertiesExpr::new(inner))
+}
+
+pub fn param(name: impl Into<String>) -> Box<dyn BindingExpr> {
+    Box::new(ParamExpr::new(name))
 }

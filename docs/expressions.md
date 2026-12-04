@@ -74,6 +74,9 @@ Because `null` is falsy, `NOT null` evaluates to `true`.
 | **String** | `"hello"`, `'world'` | `Value::String` | Single or double quotes. Supports escapes `\n`, `\t`, `\r`, `\\`, `\"`, `\'`. |
 | **Boolean** | `true`, `false`, `TRUE`, `FALSE` | `Value::Bool(bool)` | Case-insensitive keywords. |
 | **Null** | `null`, `NULL` | `Value::Null` | Case-insensitive keyword. |
+| **Date** | `date("2026-12-04")`, `date("2026-12-04-03:00")` | `Value::DateTime(DateTime)` | XSD `xsd:date` (`-?YYYY+-MM-DD[Z|[+-]HH:MM]`). Case-insensitive constructor. |
+| **Time** | `time("09:00:00")`, `time("09:14:00.500Z")` | `Value::DateTime(DateTime)` | XSD `xsd:time` (`hh:mm:ss[.s+][Z|[+-]HH:MM]`). Case-insensitive constructor. |
+| **DateTime** | `datetime("2026-12-04T09:14:00.500Z")`, `dateTime("2002-05-30T09:00:00")` | `Value::DateTime(DateTime)` | XSD `xsd:dateTime` (also `dateTimeStamp("...")` requiring an explicit timezone). |
 
 **Example:**
 ```mql
@@ -299,7 +302,8 @@ RETURN ?i, ?i.note == null AS ?no_note
 - **Syntax:** `<lhs> < <rhs>`, `<lhs> <= <rhs>`, `<lhs> > <rhs>`, `<lhs> >= <rhs>`
 - **Behavior:** Uses `Value::partial_cmp` ([`src/catalog/value.rs`](../src/catalog/value.rs)):
   - **Same type:**
-    - `Int`, `Double`, `Decimal`, `DateTime`: numeric / chronological order.
+    - `Int`, `Double`, `Decimal`: numeric order.
+    - `DateTime`: chronological UTC timeline order. `date` (anchored at `00:00:00.000`) and `datetime` share a single timeline and compare directly across types and timezones (e.g. `date("2000-01-01") == datetime("2000-01-01T00:00:00")`, `datetime("2026-12-04T06:14:00.500-03:00") == datetime("2026-12-04T09:14:00.500Z")`). `time` compares by UTC-normalized time-of-day and sorts after `date`/`datetime`.
     - `Bool`: `false < true`.
     - `String`: lexicographical UTF-8 byte order (e.g. `"Alpha" < "Delta"`).
     - `Node`, `Edge`, `Label`, `Key`, `List`, `Dict`: ordered by internal ID / element-wise / sorted key-value order.

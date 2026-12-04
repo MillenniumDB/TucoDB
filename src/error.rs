@@ -29,6 +29,24 @@ pub enum DatabaseError {
     #[error("Invalid node format at page {0:?}: {1}")]
     InvalidNodeFormat(PageId, String),
 
+    #[error("Query parse error: {0}")]
+    ParseError(String),
+
+    #[error("Missing query parameter '${0}'")]
+    MissingParameter(String),
+
+    #[error("Invalid query parameter '${0}': {1}")]
+    InvalidParameter(String, String),
+
+    #[error("Secondary index '{0}' already exists")]
+    DuplicateIndex(String),
+
+    #[error("Query execution error: {0}")]
+    QueryExecution(String),
+
+    #[error("Database file {0} is already locked by another writer")]
+    DatabaseLocked(PathBuf),
+
     #[error("Interrupted")]
     Interrupted,
 }

@@ -324,7 +324,19 @@ impl<'a> Lexer<'a> {
             if let Some((_, '"')) = lookahead.peek() {
                 // Confirmed typed string!
                 self.chars.next(); // consume '('
+                while let Some(&(_, ws)) = self.chars.peek() {
+                    if ws == ' ' || ws == '\t' {
+                        self.chars.next();
+                    } else {
+                        break;
+                    }
+                }
                 let str_tok = self.read_string_literal();
+                let val_str = match str_tok {
+                    Token::StringLiteral(s) => s,
+                    Token::Invalid(msg) => return Token::Invalid(msg),
+                    _ => unreachable!(),
+                };
                 // Consume optional whitespace and closing ')'
                 while let Some(&(_, ws)) = self.chars.peek() {
                     if ws == ' ' || ws == '\t' {
@@ -335,11 +347,12 @@ impl<'a> Lexer<'a> {
                 }
                 if let Some(&(_, ')')) = self.chars.peek() {
                     self.chars.next();
+                } else {
+                    return Token::Invalid(format!(
+                        "Expected closing ')' for typed literal {}(\"{}\")",
+                        word, val_str
+                    ));
                 }
-                let val_str = match str_tok {
-                    Token::StringLiteral(s) => s,
-                    _ => String::new(),
-                };
                 return Token::TypedString {
                     datatype: word.to_string(),
                     value: val_str,

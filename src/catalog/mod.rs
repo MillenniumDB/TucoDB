@@ -1,3 +1,4 @@
+pub mod datetime;
 pub mod graph_catalog;
 pub mod header;
 pub mod ids;
@@ -16,9 +17,10 @@ pub use header::*;
 pub use ids::{EdgeId, KeyId, LabelId, NodeId};
 pub use import::{BulkImporter, ImportConfig, ImportSummary};
 pub use node_name::NodeName;
-pub use stats::{CatalogStats, StatInfo, StatType};
+pub use stats::{CatalogStats, IndexKind, IndexTarget, SecondaryIndexMeta, StatInfo, StatType};
 pub use strings::StringManager;
-pub use value::{DateTime, Decimal, Value, ValueDiskType};
+pub use datetime::{DateTime, DateTimeType};
+pub use value::{Decimal, Value, ValueDiskType};
 
 use crate::error::{DatabaseError, Result};
 use crate::storage::buffer_manager::BufferManager;

@@ -1,0 +1,4 @@
+MATCH (?x :Event)
+WHERE ?x.date >= date("2026-12-04") AND ?x.date <= datetime("2026-12-04T12:00:00Z")
+ORDER BY ?x.date ASC, ?x ASC
+RETURN ?x, ?x.date

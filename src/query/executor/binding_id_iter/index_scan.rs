@@ -65,14 +65,17 @@ impl<const N: usize> BindingIdIter for IndexScan<N> {
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
-        if let Some(it) = &mut self.iter
-            && let Some(rec_res) = it.next()
-        {
-            let rec = rec_res?;
-            for range in &self.assign_ranges {
-                range.assign(ctx, &rec);
+        if let Some(it) = &mut self.iter {
+            for rec_res in it.by_ref() {
+                let rec = rec_res?;
+                if !self.assign_ranges.iter().all(|r| r.matches(ctx, &rec)) {
+                    continue;
+                }
+                for range in &self.assign_ranges {
+                    range.assign(ctx, &rec);
+                }
+                return Ok(true);
             }
-            return Ok(true);
         }
         Ok(false)
     }

@@ -1,0 +1,2 @@
+?x,?x.dates,?x.meta,?d_lit,?t_lit,?dt_lit,?date_eq_midnight,?date_lt_after_midnight,?tz_eq
+E19,"[date(""2026-12-04""), time(""09:00:00""), datetime(""2002-05-30T09:00:00"")]","{""at"": datetime(""2026-12-04T09:14:00.500Z""), ""created"": date(""2026-12-04"")}","date(""2026-12-04"")","time(""09:00:00"")","datetime(""2026-12-04T09:14:00.500Z"")",true,true,true

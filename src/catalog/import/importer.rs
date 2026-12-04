@@ -749,11 +749,11 @@ impl BulkImporter {
         match tok {
             Token::Integer(v) => {
                 b[0] = ValueDiskType::Integer as u8;
-                b[1..9].copy_from_slice(&v.to_be_bytes());
+                b[1..9].copy_from_slice(&Value::encode_sortable_i64(v));
             }
             Token::Double(v) => {
                 b[0] = ValueDiskType::Double as u8;
-                b[1..9].copy_from_slice(&v.to_be_bytes());
+                b[1..9].copy_from_slice(&Value::encode_sortable_f64(v));
             }
             Token::Bool(v) => {
                 b[0] = ValueDiskType::Bool as u8;
@@ -773,14 +773,22 @@ impl BulkImporter {
                 }
             }
             Token::TypedString { datatype, value } => {
-                if datatype == "dateTime"
-                    || datatype == "date"
-                    || datatype == "time"
-                    || datatype == "dateTimeStamp"
-                {
-                    let dt = DateTime(0); // placeholder or parsed timestamp
-                    b[0] = ValueDiskType::DateTime as u8;
-                    b[1..9].copy_from_slice(&dt.0.to_be_bytes());
+                if let Some(res) = DateTime::parse_typed(&datatype, &value) {
+                    match res {
+                        Ok(dt) => {
+                            b[0] = ValueDiskType::DateTime as u8;
+                            b[1..9].copy_from_slice(&dt.to_bytes());
+                        }
+                        Err(msg) => {
+                            let line = lexer.current_line();
+                            self.record_parse_error(
+                                line,
+                                format!("Invalid {} literal '{}': {}", datatype, value, msg),
+                            );
+                            skip_to_endline(lexer);
+                            return Ok(None);
+                        }
+                    }
                 } else {
                     // Fall back to external string for arbitrary datatypes
                     let offset = self.intern_ext_bytes(value.as_bytes(), writer, ext_writer)?;
@@ -1044,12 +1052,11 @@ fn parse_nested_value(
             Ok(Value::string(s))
         }
         Token::TypedString { datatype, value } => {
-            if datatype == "dateTime"
-                || datatype == "date"
-                || datatype == "time"
-                || datatype == "dateTimeStamp"
-            {
-                Ok(Value::DateTime(DateTime(0)))
+            if let Some(res) = DateTime::parse_typed(&datatype, &value) {
+                match res {
+                    Ok(dt) => Ok(Value::DateTime(dt)),
+                    Err(_) => Err(ParseValueError { hit_endline: false }),
+                }
             } else {
                 Ok(Value::string(value))
             }

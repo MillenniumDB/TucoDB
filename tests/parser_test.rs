@@ -1326,3 +1326,179 @@ f47ac10b-58cc-4372-a567-0e02b2c3d479 -> 00000000-0000-0000-0000-000000000001 :LI
         .is_err()
     );
 }
+
+#[test]
+fn test_temporal_queries_end_to_end() {
+    use rust_db::catalog::DateTime;
+
+    let input = r#"
+E1 :Event date: date("1999-05-15") at: time("08:30:00")
+E2 :Event date: datetime("1999-12-31T23:59:59.500") at: time("09:00:00")
+E3 :Event date: date("2000-01-01") at: time("09:00:00-03:00")
+E4 :Event date: datetime("2000-01-01T00:00:00") at: time("12:00:00Z")
+E5 :Event date: datetime("2026-12-04T09:14:00.500-03:00") at: time("15:45:00")
+E1 -> E5 :FOLLOWED_BY on: date("2000-01-01")
+"#;
+
+    let db_temp = NamedTempFile::new().unwrap();
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+    assert_eq!(summary.parsing_errors, 0);
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(db_temp.path()).unwrap();
+    let catalog = Arc::new(GraphCatalog::open(bm, gid).unwrap());
+
+    // 1. Compare Date and DateTime properties with date("2000-01-01")
+    let mut vm = VarManager::new();
+    let op = parse_query_with_catalog(
+        "MATCH (?x) WHERE ?x.date < date(\"2000-01-01\") ORDER BY ?x.date ASC RETURN ?x, ?x.date",
+        &mut vm,
+        catalog.clone(),
+    )
+    .expect("parse failed");
+    let x_var = vm.vars().iter().find(|v| v.name == "x").cloned().unwrap();
+    let d_var = vm
+        .vars()
+        .iter()
+        .find(|v| v.name == "x.date")
+        .cloned()
+        .unwrap();
+
+    let mut opt = Optimizer::new(catalog.clone(), vm);
+    let mut plan = opt.optimize(&op).unwrap();
+    let mut ctx = opt.create_context();
+    plan.begin(&mut ctx).unwrap();
+
+    let mut rows = Vec::new();
+    while plan.next(&mut ctx).unwrap() {
+        let nid = ctx.binding.get(&x_var).get_node().unwrap();
+        let name = catalog
+            .get_node_name(nid)
+            .unwrap()
+            .unwrap()
+            .get_string()
+            .unwrap()
+            .to_string();
+        let d_str = ctx.binding.get(&d_var).to_string();
+        rows.push((name, d_str));
+    }
+    assert_eq!(
+        rows,
+        vec![
+            ("E1".to_string(), "date(\"1999-05-15\")".to_string()),
+            (
+                "E2".to_string(),
+                "datetime(\"1999-12-31T23:59:59.500\")".to_string()
+            ),
+        ]
+    );
+
+    // 2. Pattern literal property index scan matches timezone-equivalent DateTime
+    let mut vm2 = VarManager::new();
+    let op2 = parse_query_with_catalog(
+        "MATCH (?x :Event { date: datetime(\"2026-12-04T12:14:00.500Z\") }) RETURN ?x, ?x.date",
+        &mut vm2,
+        catalog.clone(),
+    )
+    .expect("pattern property parse failed");
+    let x2 = vm2.vars().iter().find(|v| v.name == "x").cloned().unwrap();
+    let d2 = vm2
+        .vars()
+        .iter()
+        .find(|v| v.name == "x.date")
+        .cloned()
+        .unwrap();
+    let mut opt2 = Optimizer::new(catalog.clone(), vm2);
+    let mut plan2 = opt2.optimize(&op2).unwrap();
+    let mut ctx2 = opt2.create_context();
+    plan2.begin(&mut ctx2).unwrap();
+    assert!(plan2.next(&mut ctx2).unwrap());
+    let nid2 = ctx2.binding.get(&x2).get_node().unwrap();
+    assert_eq!(
+        catalog.get_node_name(nid2).unwrap(),
+        Some(Value::from("E5"))
+    );
+    assert_eq!(
+        ctx2.binding.get(&d2).to_string(),
+        "datetime(\"2026-12-04T09:14:00.500-03:00\")"
+    );
+    assert!(!plan2.next(&mut ctx2).unwrap());
+
+    // 3. Time comparison across timezones
+    let mut vm3 = VarManager::new();
+    let op3 = parse_query_with_catalog(
+        "MATCH (?x :Event) WHERE ?x.at == time(\"12:00:00Z\") RETURN ?x",
+        &mut vm3,
+        catalog.clone(),
+    )
+    .expect("time query parse failed");
+    let x3 = vm3.vars().iter().find(|v| v.name == "x").cloned().unwrap();
+    let mut opt3 = Optimizer::new(catalog.clone(), vm3);
+    let mut plan3 = opt3.optimize(&op3).unwrap();
+    let mut ctx3 = opt3.create_context();
+    plan3.begin(&mut ctx3).unwrap();
+    let mut names3 = Vec::new();
+    while plan3.next(&mut ctx3).unwrap() {
+        let nid = ctx3.binding.get(&x3).get_node().unwrap();
+        names3.push(
+            catalog
+                .get_node_name(nid)
+                .unwrap()
+                .unwrap()
+                .get_string()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    names3.sort();
+    assert_eq!(names3, vec!["E3", "E4"]);
+
+    // 4. Standalone RETURN with date/datetime/time literals
+    let mut vm4 = VarManager::new();
+    let op4 = parse_query_with_catalog(
+        "RETURN date(\"2026-12-04\") AS ?d, time(\"09:00:00\") AS ?t, datetime(\"2026-12-04T09:14:00.500Z\") AS ?dt",
+        &mut vm4,
+        catalog.clone(),
+    )
+    .unwrap();
+    let vd = vm4.vars().iter().find(|v| v.name == "d").cloned().unwrap();
+    let vt = vm4.vars().iter().find(|v| v.name == "t").cloned().unwrap();
+    let vdt = vm4.vars().iter().find(|v| v.name == "dt").cloned().unwrap();
+    let mut opt4 = Optimizer::new(catalog.clone(), vm4);
+    let mut plan4 = opt4.optimize(&op4).unwrap();
+    let mut ctx4 = opt4.create_context();
+    plan4.begin(&mut ctx4).unwrap();
+    assert!(plan4.next(&mut ctx4).unwrap());
+    assert_eq!(
+        ctx4.binding.get(&vd),
+        &Value::from(DateTime::parse_date("2026-12-04").unwrap())
+    );
+    assert_eq!(
+        ctx4.binding.get(&vt),
+        &Value::from(DateTime::parse_time("09:00:00").unwrap())
+    );
+    assert_eq!(
+        ctx4.binding.get(&vdt),
+        &Value::from(DateTime::parse_datetime("2026-12-04T09:14:00.500Z").unwrap())
+    );
+
+    // 5. Invalid temporal literals fail cleanly
+    for bad_q in [
+        "RETURN date(\"2026-02-30\")",
+        "RETURN time(\"25:00:00\")",
+        "RETURN datetime(\"2026-12-04\")",
+        "RETURN dateTimeStamp(\"2026-12-04T09:00:00\")",
+        "RETURN date()",
+        "RETURN date(123)",
+        "RETURN date(\"2026-12-04\", \"extra\")",
+        "MATCH (?x { d: date(\"not-a-date\") }) RETURN ?x",
+    ] {
+        let mut vm_err = VarManager::new();
+        assert!(
+            parse_query_with_catalog(bad_q, &mut vm_err, catalog.clone()).is_err(),
+            "Expected parse error for: {}",
+            bad_q
+        );
+    }
+}

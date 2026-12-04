@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use crate::catalog::header::{
@@ -16,6 +17,7 @@ pub enum StatType {
     PageEnd = 0,
     Label = 1,
     Key = 2,
+    SecondaryIndex = 3,
 }
 
 impl TryFrom<u8> for StatType {
@@ -25,11 +27,147 @@ impl TryFrom<u8> for StatType {
             0 => Ok(Self::PageEnd),
             1 => Ok(Self::Label),
             2 => Ok(Self::Key),
+            3 => Ok(Self::SecondaryIndex),
             other => Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 format!("Unknown StatType: {}", other),
             )),
         }
+    }
+}
+
+/// Extensible classification for dynamically registered secondary indexes
+/// stored in the single-file catalog metadata stream.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IndexKind {
+    TextTrie = 1,
+    Bm25 = 2,
+    VectorHnsw = 3,
+    VectorIvf = 4,
+    PropertyBTree = 5,
+}
+
+impl TryFrom<u8> for IndexKind {
+    type Error = DatabaseError;
+
+    fn try_from(v: u8) -> Result<Self> {
+        match v {
+            1 => Ok(Self::TextTrie),
+            2 => Ok(Self::Bm25),
+            3 => Ok(Self::VectorHnsw),
+            4 => Ok(Self::VectorIvf),
+            5 => Ok(Self::PropertyBTree),
+            other => Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                format!("Unknown IndexKind: {}", other),
+            )),
+        }
+    }
+}
+
+impl fmt::Display for IndexKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TextTrie => write!(f, "TextTrie"),
+            Self::Bm25 => write!(f, "BM25"),
+            Self::VectorHnsw => write!(f, "VectorHNSW"),
+            Self::VectorIvf => write!(f, "VectorIVF"),
+            Self::PropertyBTree => write!(f, "PropertyBTree"),
+        }
+    }
+}
+
+/// Entity scope targeted by a secondary index.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IndexTarget {
+    NodeProperty = 1,
+    EdgeProperty = 2,
+    NodeLabel = 3,
+    EdgeLabel = 4,
+    Graph = 5,
+}
+
+impl TryFrom<u8> for IndexTarget {
+    type Error = DatabaseError;
+
+    fn try_from(v: u8) -> Result<Self> {
+        match v {
+            1 => Ok(Self::NodeProperty),
+            2 => Ok(Self::EdgeProperty),
+            3 => Ok(Self::NodeLabel),
+            4 => Ok(Self::EdgeLabel),
+            5 => Ok(Self::Graph),
+            other => Err(DatabaseError::InvalidNodeFormat(
+                PageId::unassigned(),
+                format!("Unknown IndexTarget: {}", other),
+            )),
+        }
+    }
+}
+
+impl fmt::Display for IndexTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NodeProperty => write!(f, "NodeProperty"),
+            Self::EdgeProperty => write!(f, "EdgeProperty"),
+            Self::NodeLabel => write!(f, "NodeLabel"),
+            Self::EdgeLabel => write!(f, "EdgeLabel"),
+            Self::Graph => write!(f, "Graph"),
+        }
+    }
+}
+
+/// Persistent catalog descriptor for a named secondary index (e.g., TextTrie, BM25, Vector).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecondaryIndexMeta {
+    pub id: u32,
+    pub name: String,
+    pub kind: IndexKind,
+    pub target: IndexTarget,
+    /// Property key or label name covered by the index (empty for graph-wide indexes).
+    pub key_or_label: String,
+    /// Primary root page number within the single `.db` file (0 if unassigned).
+    pub root_page: u32,
+    /// Optional auxiliary metadata page (e.g., BM25 corpus/doc-length stats or ANN entry point).
+    pub aux_page: u32,
+    /// Opaque index-specific configuration payload (tokenizer settings, vector dimensions, k1/b, etc.).
+    pub config: Vec<u8>,
+}
+
+impl SecondaryIndexMeta {
+    pub fn new(
+        name: impl Into<String>,
+        kind: IndexKind,
+        target: IndexTarget,
+        key_or_label: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: 0,
+            name: name.into(),
+            kind,
+            target,
+            key_or_label: key_or_label.into(),
+            root_page: 0,
+            aux_page: 0,
+            config: Vec::new(),
+        }
+    }
+
+    pub fn with_root_page(mut self, root_page: u32) -> Self {
+        self.root_page = root_page;
+        self
+    }
+
+    pub fn with_aux_page(mut self, aux_page: u32) -> Self {
+        self.aux_page = aux_page;
+        self
+    }
+
+    pub fn with_config(mut self, config: Vec<u8>) -> Self {
+        self.config = config;
+        self
     }
 }
 
@@ -40,7 +178,7 @@ pub struct StatInfo {
     pub id: u32,
 }
 
-/// In-memory catalog dictionaries and statistics.
+/// In-memory catalog dictionaries, statistics, and secondary index registry.
 pub struct CatalogStats {
     pub node_count: u64,
     pub edge_count: u64,
@@ -54,6 +192,8 @@ pub struct CatalogStats {
     pub keys: HashMap<String, StatInfo>,
     pub labels_vec: Vec<String>,
     pub keys_vec: Vec<String>,
+    pub secondary_indexes: HashMap<String, SecondaryIndexMeta>,
+    pub next_index_id: u32,
 }
 
 impl Default for CatalogStats {
@@ -76,10 +216,13 @@ impl CatalogStats {
             keys: HashMap::new(),
             labels_vec: Vec::new(),
             keys_vec: Vec::new(),
+            secondary_indexes: HashMap::new(),
+            next_index_id: 1,
         }
     }
 
-    /// Loads statistics and dictionary entries starting from Page 0 and following continuation pages.
+    /// Loads statistics, dictionaries, and secondary index metadata starting from Page 0
+    /// and following continuation pages.
     pub fn load_from_pages(
         graph_id: u32,
         catalog_root: &PageGuard,
@@ -99,17 +242,12 @@ impl CatalogStats {
             stats.deleted_edges = read_u64(&*data, OFFSET_DELETED_EDGES);
         }
 
-        // 2. Read dictionary entries across Page 0 and continuation pages
+        // 2. Read dictionary & index registry entries across Page 0 and continuation pages
         let mut current_page_num = 0u32;
         let mut current_offset = OFFSET_START_STATS;
 
         loop {
-            let page = if current_page_num == 0 {
-                buffer_manager.get_page(PageId::new(graph_id, 0))?
-            } else {
-                buffer_manager.get_page(PageId::new(graph_id, current_page_num))?
-            };
-
+            let page = buffer_manager.get_page(PageId::new(graph_id, current_page_num))?;
             let data = page.read();
 
             while current_offset < OFFSET_NEXT_CATALOG_PAGE {
@@ -120,47 +258,152 @@ impl CatalogStats {
                     break;
                 }
 
-                let name_len = u16::from_le_bytes(
-                    data[current_offset + 1..current_offset + 3]
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-                let name_bytes = &data[current_offset + 3..current_offset + 3 + name_len];
-                let name = std::str::from_utf8(name_bytes)
-                    .map_err(|e| {
-                        DatabaseError::InvalidNodeFormat(
-                            page.page_id(),
-                            format!("Invalid UTF-8 in dictionary name: {}", e),
-                        )
-                    })?
-                    .to_string();
+                match stat_type {
+                    StatType::Label | StatType::Key => {
+                        if current_offset + 3 > OFFSET_NEXT_CATALOG_PAGE {
+                            return Err(DatabaseError::InvalidNodeFormat(
+                                page.page_id(),
+                                "Truncated dictionary entry header in catalog page".into(),
+                            ));
+                        }
+                        let name_len = u16::from_le_bytes(
+                            data[current_offset + 1..current_offset + 3]
+                                .try_into()
+                                .unwrap(),
+                        ) as usize;
+                        let item_size = 1 + 2 + name_len + 4 + 8 + 8;
+                        if current_offset + item_size > OFFSET_NEXT_CATALOG_PAGE {
+                            return Err(DatabaseError::InvalidNodeFormat(
+                                page.page_id(),
+                                "Truncated dictionary entry payload in catalog page".into(),
+                            ));
+                        }
+                        let name_bytes = &data[current_offset + 3..current_offset + 3 + name_len];
+                        let name = std::str::from_utf8(name_bytes)
+                            .map_err(|e| {
+                                DatabaseError::InvalidNodeFormat(
+                                    page.page_id(),
+                                    format!("Invalid UTF-8 in dictionary name: {}", e),
+                                )
+                            })?
+                            .to_string();
 
-                let id_offset = current_offset + 3 + name_len;
-                let id = read_u32(&*data, id_offset);
-                let n_count = read_u64(&*data, id_offset + 4);
-                let e_count = read_u64(&*data, id_offset + 12);
+                        let id_offset = current_offset + 3 + name_len;
+                        let id = read_u32(&*data, id_offset);
+                        let n_count = read_u64(&*data, id_offset + 4);
+                        let e_count = read_u64(&*data, id_offset + 12);
 
-                let info = StatInfo {
-                    node_count: n_count,
-                    edge_count: e_count,
-                    id,
-                };
+                        let info = StatInfo {
+                            node_count: n_count,
+                            edge_count: e_count,
+                            id,
+                        };
 
-                if stat_type == StatType::Label {
-                    stats.labels.insert(name.clone(), info);
-                    if stats.labels_vec.len() <= id as usize {
-                        stats.labels_vec.resize(id as usize + 1, String::new());
+                        if stat_type == StatType::Label {
+                            stats.labels.insert(name.clone(), info);
+                            if stats.labels_vec.len() <= id as usize {
+                                stats.labels_vec.resize(id as usize + 1, String::new());
+                            }
+                            stats.labels_vec[id as usize] = name;
+                        } else {
+                            stats.keys.insert(name.clone(), info);
+                            if stats.keys_vec.len() <= id as usize {
+                                stats.keys_vec.resize(id as usize + 1, String::new());
+                            }
+                            stats.keys_vec[id as usize] = name;
+                        }
+
+                        current_offset += item_size;
                     }
-                    stats.labels_vec[id as usize] = name;
-                } else if stat_type == StatType::Key {
-                    stats.keys.insert(name.clone(), info);
-                    if stats.keys_vec.len() <= id as usize {
-                        stats.keys_vec.resize(id as usize + 1, String::new());
+                    StatType::SecondaryIndex => {
+                        let mut pos = current_offset + 1;
+                        if pos + 2 > OFFSET_NEXT_CATALOG_PAGE {
+                            return Err(DatabaseError::InvalidNodeFormat(
+                                page.page_id(),
+                                "Truncated secondary index name length in catalog page".into(),
+                            ));
+                        }
+                        let name_len =
+                            u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap()) as usize;
+                        pos += 2;
+                        if pos + name_len + 4 + 1 + 1 + 2 > OFFSET_NEXT_CATALOG_PAGE {
+                            return Err(DatabaseError::InvalidNodeFormat(
+                                page.page_id(),
+                                "Truncated secondary index header in catalog page".into(),
+                            ));
+                        }
+                        let name = std::str::from_utf8(&data[pos..pos + name_len])
+                            .map_err(|e| {
+                                DatabaseError::InvalidNodeFormat(
+                                    page.page_id(),
+                                    format!("Invalid UTF-8 in secondary index name: {}", e),
+                                )
+                            })?
+                            .to_string();
+                        pos += name_len;
+
+                        let id = read_u32(&*data, pos);
+                        pos += 4;
+                        let kind = IndexKind::try_from(data[pos])?;
+                        pos += 1;
+                        let target = IndexTarget::try_from(data[pos])?;
+                        pos += 1;
+
+                        let key_len =
+                            u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap()) as usize;
+                        pos += 2;
+                        if pos + key_len + 4 + 4 + 2 > OFFSET_NEXT_CATALOG_PAGE {
+                            return Err(DatabaseError::InvalidNodeFormat(
+                                page.page_id(),
+                                "Truncated secondary index key/pages in catalog page".into(),
+                            ));
+                        }
+                        let key_or_label = std::str::from_utf8(&data[pos..pos + key_len])
+                            .map_err(|e| {
+                                DatabaseError::InvalidNodeFormat(
+                                    page.page_id(),
+                                    format!("Invalid UTF-8 in secondary index target key: {}", e),
+                                )
+                            })?
+                            .to_string();
+                        pos += key_len;
+
+                        let root_page = read_u32(&*data, pos);
+                        pos += 4;
+                        let aux_page = read_u32(&*data, pos);
+                        pos += 4;
+
+                        let config_len =
+                            u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap()) as usize;
+                        pos += 2;
+                        if pos + config_len > OFFSET_NEXT_CATALOG_PAGE {
+                            return Err(DatabaseError::InvalidNodeFormat(
+                                page.page_id(),
+                                "Truncated secondary index config in catalog page".into(),
+                            ));
+                        }
+                        let config = data[pos..pos + config_len].to_vec();
+                        pos += config_len;
+
+                        stats.next_index_id = stats.next_index_id.max(id.saturating_add(1));
+                        stats.secondary_indexes.insert(
+                            name.clone(),
+                            SecondaryIndexMeta {
+                                id,
+                                name,
+                                kind,
+                                target,
+                                key_or_label,
+                                root_page,
+                                aux_page,
+                                config,
+                            },
+                        );
+
+                        current_offset = pos;
                     }
-                    stats.keys_vec[id as usize] = name;
+                    StatType::PageEnd => unreachable!(),
                 }
-
-                current_offset += 1 + 2 + name_len + 4 + 8 + 8;
             }
 
             let next_page = read_u32(&*data, OFFSET_NEXT_CATALOG_PAGE);
@@ -174,7 +417,8 @@ impl CatalogStats {
         Ok(stats)
     }
 
-    /// Serializes dictionary entries and statistics back into Page 0 and continuation pages.
+    /// Serializes dictionary entries, statistics, and secondary index metadata back into
+    /// Page 0 and continuation pages.
     pub fn save_to_pages(
         &self,
         graph_id: u32,
@@ -193,34 +437,46 @@ impl CatalogStats {
             write_u64(&mut *data, OFFSET_DELETED_EDGES, self.deleted_edges);
         }
 
-        // 2. Serialize items
-        let mut current_page_num = 0u32;
+        // 2. Serialize items across Page 0 and continuation pages
         let mut current_offset = OFFSET_START_STATS;
-
         let mut current_page = buffer_manager.get_page(PageId::new(graph_id, 0))?;
 
-        let mut write_entry =
+        let advance_page = |current_page: &mut PageGuard,
+                            current_offset: &mut usize,
+                            item_size: usize|
+         -> Result<()> {
+            if item_size > OFFSET_NEXT_CATALOG_PAGE {
+                return Err(DatabaseError::InvalidNodeFormat(
+                    current_page.page_id(),
+                    format!(
+                        "Catalog metadata entry of {} bytes exceeds single-page limit ({})",
+                        item_size, OFFSET_NEXT_CATALOG_PAGE
+                    ),
+                ));
+            }
+            if *current_offset + item_size > OFFSET_NEXT_CATALOG_PAGE {
+                let next_page = buffer_manager.append_page(graph_id)?;
+                let next_page_num = next_page.page_number();
+
+                {
+                    let mut data = current_page.write();
+                    if *current_offset < OFFSET_NEXT_CATALOG_PAGE {
+                        data[*current_offset] = StatType::PageEnd as u8;
+                    }
+                    write_u32(&mut *data, OFFSET_NEXT_CATALOG_PAGE, next_page_num);
+                }
+
+                *current_page = next_page;
+                *current_offset = 0;
+            }
+            Ok(())
+        };
+
+        let mut write_dict_entry =
             |stat_type: StatType, name: &str, id: u32, n_count: u64, e_count: u64| -> Result<()> {
                 let name_bytes = name.as_bytes();
                 let item_size = 1 + 2 + name_bytes.len() + 4 + 8 + 8;
-
-                if current_offset + item_size > OFFSET_NEXT_CATALOG_PAGE {
-                    // Terminate current page with PageEnd and link to next continuation page
-                    let next_page = buffer_manager.append_page(graph_id)?;
-                    let next_page_num = next_page.page_number();
-
-                    {
-                        let mut data = current_page.write();
-                        if current_offset < OFFSET_NEXT_CATALOG_PAGE {
-                            data[current_offset] = StatType::PageEnd as u8;
-                        }
-                        write_u32(&mut *data, OFFSET_NEXT_CATALOG_PAGE, next_page_num);
-                    }
-
-                    current_page = next_page;
-                    current_page_num = next_page_num;
-                    current_offset = 0;
-                }
+                advance_page(&mut current_page, &mut current_offset, item_size)?;
 
                 {
                     let mut data = current_page.write();
@@ -241,9 +497,11 @@ impl CatalogStats {
                 Ok(())
             };
 
-        // Write labels
-        for (name, info) in &self.labels {
-            write_entry(
+        // Write labels sorted by ID for deterministic persistence
+        let mut labels: Vec<(&String, &StatInfo)> = self.labels.iter().collect();
+        labels.sort_by_key(|(_, info)| info.id);
+        for (name, info) in labels {
+            write_dict_entry(
                 StatType::Label,
                 name,
                 info.id,
@@ -252,15 +510,66 @@ impl CatalogStats {
             )?;
         }
 
-        // Write keys
-        for (name, info) in &self.keys {
-            write_entry(
+        // Write keys sorted by ID
+        let mut keys: Vec<(&String, &StatInfo)> = self.keys.iter().collect();
+        keys.sort_by_key(|(_, info)| info.id);
+        for (name, info) in keys {
+            write_dict_entry(
                 StatType::Key,
                 name,
                 info.id,
                 info.node_count,
                 info.edge_count,
             )?;
+        }
+
+        // Write secondary index descriptors sorted by ID
+        let mut indexes: Vec<&SecondaryIndexMeta> = self.secondary_indexes.values().collect();
+        indexes.sort_by_key(|meta| meta.id);
+        for meta in indexes {
+            let name_bytes = meta.name.as_bytes();
+            let key_bytes = meta.key_or_label.as_bytes();
+            let item_size =
+                1 + 2 + name_bytes.len() + 4 + 1 + 1 + 2 + key_bytes.len() + 4 + 4 + 2 + meta.config.len();
+            advance_page(&mut current_page, &mut current_offset, item_size)?;
+
+            {
+                let mut data = current_page.write();
+                let mut pos = current_offset;
+                data[pos] = StatType::SecondaryIndex as u8;
+                pos += 1;
+
+                let name_len = name_bytes.len() as u16;
+                data[pos..pos + 2].copy_from_slice(&name_len.to_le_bytes());
+                pos += 2;
+                data[pos..pos + name_bytes.len()].copy_from_slice(name_bytes);
+                pos += name_bytes.len();
+
+                write_u32(&mut *data, pos, meta.id);
+                pos += 4;
+                data[pos] = meta.kind as u8;
+                pos += 1;
+                data[pos] = meta.target as u8;
+                pos += 1;
+
+                let key_len = key_bytes.len() as u16;
+                data[pos..pos + 2].copy_from_slice(&key_len.to_le_bytes());
+                pos += 2;
+                data[pos..pos + key_bytes.len()].copy_from_slice(key_bytes);
+                pos += key_bytes.len();
+
+                write_u32(&mut *data, pos, meta.root_page);
+                pos += 4;
+                write_u32(&mut *data, pos, meta.aux_page);
+                pos += 4;
+
+                let config_len = meta.config.len() as u16;
+                data[pos..pos + 2].copy_from_slice(&config_len.to_le_bytes());
+                pos += 2;
+                data[pos..pos + meta.config.len()].copy_from_slice(&meta.config);
+            }
+
+            current_offset += item_size;
         }
 
         // Finalize last page with PageEnd and next_page = 0

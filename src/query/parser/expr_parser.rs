@@ -1,5 +1,5 @@
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{GraphCatalog, Value};
+use crate::catalog::{DateTime, GraphCatalog, Value};
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::parser::lexer::{Span, Token, TokenKind};
 use crate::query::var::{VarManager, VarType};
@@ -123,6 +123,11 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let val = s.clone();
                 self.advance();
                 Ok(LogicalExpr::Literal(Value::string(val)))
+            }
+            TokenKind::Parameter(name) => {
+                let param_name = name.clone();
+                self.advance();
+                Ok(LogicalExpr::Param(param_name))
             }
             TokenKind::Hex(hex_str) => {
                 let hex_str = hex_str.clone();
@@ -293,11 +298,56 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let arg = self.parse_single_fn_arg("PROPERTIES", span)?;
                 Ok(LogicalExpr::Properties(Box::new(arg)))
             }
+            "DATE" | "TIME" | "DATETIME" | "DATETIMESTAMP" => {
+                let dt = self.parse_temporal_literal_args(&name, span)?;
+                Ok(LogicalExpr::Literal(Value::DateTime(dt)))
+            }
             _ => Err(format!(
                 "Unknown function '{}' at line {}, col {}",
                 name, span.line, span.col
             )),
         }
+    }
+
+    fn parse_temporal_literal_args(
+        &mut self,
+        fn_name: &str,
+        span: Span,
+    ) -> Result<DateTime, String> {
+        let tok = self.peek().clone();
+        if tok.kind == TokenKind::RPar {
+            return Err(format!(
+                "{}() requires 1 string literal argument at line {}, col {}",
+                fn_name, span.line, span.col
+            ));
+        }
+        let val_str = match tok.kind {
+            TokenKind::String(s) => {
+                self.advance();
+                s
+            }
+            other => {
+                return Err(format!(
+                    "{}() expects a string literal argument, found '{:?}' at line {}, col {}",
+                    fn_name, other, tok.span.line, tok.span.col
+                ));
+            }
+        };
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "{}() accepts exactly 1 argument at line {}, col {}",
+                fn_name, span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+        DateTime::parse_typed(fn_name, &val_str)
+            .expect("caller checked temporal constructor name")
+            .map_err(|msg| {
+                format!(
+                    "Invalid {} literal '{}': {} at line {}, col {}",
+                    fn_name, val_str, msg, span.line, span.col
+                )
+            })
     }
 
     fn parse_single_fn_arg(&mut self, fn_name: &str, span: Span) -> Result<LogicalExpr, String> {

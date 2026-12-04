@@ -95,7 +95,7 @@ Every node has a first-class identifier (`Name` / `NodeName`) so queries can ref
 - **Integer**: 64-bit signed integer (`INTEGER`).
 - **Double**: 64-bit IEEE floating point (`DOUBLE`).
 - **Boolean**: `true` or `false` (`BOOL`).
-- **DateTime**: `dateTime("...")`, `date("...")`, `time("...")` (`DATETIME`).
+- **DateTime / Date / Time**: `date("YYYY-MM-DD[tz]")`, `time("hh:mm:ss[.sss][tz]")`, `datetime("YYYY-MM-DDThh:mm:ss[.sss][tz]")` (case-insensitive, also `dateTime` and `dateTimeStamp`), stored inline in 8 bytes under `DATETIME`.
 - **Lists**: `[1, 2, "three"]` (`LIST`).
 
 ---

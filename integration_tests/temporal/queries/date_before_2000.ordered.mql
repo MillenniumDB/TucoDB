@@ -1,0 +1,4 @@
+MATCH (?x)
+WHERE ?x.date IS NOT NULL AND ?x.date < date("2000-01-01")
+ORDER BY ?x.date ASC
+RETURN ?x, ?x.date

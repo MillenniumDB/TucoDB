@@ -5,10 +5,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{GraphCatalog, Value};
+use crate::catalog::{DateTime, GraphCatalog, Value};
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::op::Op;
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
+use crate::query::params::Params;
 use crate::query::parser::expr_parser::ExprParser;
 use crate::query::parser::lexer::{Lexer, Token, TokenKind};
 use crate::query::var::{Var, VarManager, VarType};
@@ -33,11 +34,26 @@ pub fn parse_query_with_catalog(
     parser.parse()
 }
 
+/// Parses an MQL query string with access to a `GraphCatalog` and bound query `Params`
+/// (used to resolve `$param` in inline property patterns and `LIMIT`/`OFFSET` clauses).
+pub fn parse_query_with_params(
+    input: &str,
+    var_mgr: &mut VarManager,
+    catalog: Arc<GraphCatalog>,
+    params: &Params,
+) -> Result<Op, String> {
+    let mut lexer = Lexer::new(input);
+    let tokens = lexer.tokenize()?;
+    let mut parser = QueryParser::with_catalog_and_params(tokens, var_mgr, catalog, params);
+    parser.parse()
+}
+
 pub struct QueryParser<'a> {
     tokens: Vec<Token>,
     pos: usize,
     var_mgr: &'a mut VarManager,
     catalog: Option<Arc<GraphCatalog>>,
+    params: Option<&'a Params>,
 }
 
 impl<'a> QueryParser<'a> {
@@ -47,6 +63,7 @@ impl<'a> QueryParser<'a> {
             pos: 0,
             var_mgr,
             catalog: None,
+            params: None,
         }
     }
 
@@ -60,6 +77,22 @@ impl<'a> QueryParser<'a> {
             pos: 0,
             var_mgr,
             catalog: Some(catalog),
+            params: None,
+        }
+    }
+
+    pub fn with_catalog_and_params(
+        tokens: Vec<Token>,
+        var_mgr: &'a mut VarManager,
+        catalog: Arc<GraphCatalog>,
+        params: &'a Params,
+    ) -> Self {
+        Self {
+            tokens,
+            pos: 0,
+            var_mgr,
+            catalog: Some(catalog),
+            params: Some(params),
         }
     }
 
@@ -495,6 +528,20 @@ impl<'a> QueryParser<'a> {
                 TokenKind::True => Value::Bool(true),
                 TokenKind::False => Value::Bool(false),
                 TokenKind::Null => Value::Null,
+                TokenKind::Parameter(param_name) => {
+                    let Some(params) = self.params else {
+                        return Err(format!(
+                            "Parameter '${}' used in property '{}' without bound parameters",
+                            param_name, key
+                        ));
+                    };
+                    params.get(&param_name).cloned().ok_or_else(|| {
+                        format!(
+                            "Missing query parameter '${}' referenced in property '{}'",
+                            param_name, key
+                        )
+                    })?
+                }
                 TokenKind::Minus => {
                     // Check next token for negative number
                     let next = self.advance().clone();
@@ -508,6 +555,35 @@ impl<'a> QueryParser<'a> {
                             ));
                         }
                     }
+                }
+                TokenKind::Ident(name)
+                    if DateTime::is_temporal_type_name(&name)
+                        && *self.peek_kind() == TokenKind::LPar =>
+                {
+                    self.advance(); // consume '('
+                    let tok = self.peek().clone();
+                    let val_str = match tok.kind {
+                        TokenKind::String(s) => {
+                            self.advance();
+                            s
+                        }
+                        other => {
+                            return Err(format!(
+                                "Expected string literal inside {}(...) for property '{}', found {:?} at line {}, col {}",
+                                name, key, other, tok.span.line, tok.span.col
+                            ));
+                        }
+                    };
+                    self.expect(&TokenKind::RPar)?;
+                    let dt = DateTime::parse_typed(&name, &val_str)
+                        .expect("temporal constructor checked above")
+                        .map_err(|msg| {
+                            format!(
+                                "Invalid {} literal '{}' for property '{}': {}",
+                                name, val_str, key, msg
+                            )
+                        })?;
+                    Value::DateTime(dt)
                 }
                 other => {
                     return Err(format!(
@@ -896,6 +972,26 @@ impl<'a> QueryParser<'a> {
                 let tok = self.advance().clone();
                 match tok.kind {
                     TokenKind::Integer(i) if i >= 0 => limit = Some(i as u64),
+                    TokenKind::Parameter(param_name) => {
+                        let val = self
+                            .params
+                            .and_then(|p| p.get(&param_name))
+                            .ok_or_else(|| {
+                                format!(
+                                    "Missing query parameter '${}' after LIMIT at line {}, col {}",
+                                    param_name, tok.span.line, tok.span.col
+                                )
+                            })?;
+                        match val {
+                            Value::Int(i) if *i >= 0 => limit = Some(*i as u64),
+                            other => {
+                                return Err(format!(
+                                    "Expected non-negative integer for parameter '${}' after LIMIT, found {:?}",
+                                    param_name, other
+                                ));
+                            }
+                        }
+                    }
                     other => {
                         return Err(format!(
                             "Expected non-negative integer after LIMIT at line {}, col {}, found {:?}",
@@ -910,6 +1006,26 @@ impl<'a> QueryParser<'a> {
                 let tok = self.advance().clone();
                 match tok.kind {
                     TokenKind::Integer(i) if i >= 0 => offset = Some(i as u64),
+                    TokenKind::Parameter(param_name) => {
+                        let val = self
+                            .params
+                            .and_then(|p| p.get(&param_name))
+                            .ok_or_else(|| {
+                                format!(
+                                    "Missing query parameter '${}' after OFFSET/SKIP at line {}, col {}",
+                                    param_name, tok.span.line, tok.span.col
+                                )
+                            })?;
+                        match val {
+                            Value::Int(i) if *i >= 0 => offset = Some(*i as u64),
+                            other => {
+                                return Err(format!(
+                                    "Expected non-negative integer for parameter '${}' after OFFSET/SKIP, found {:?}",
+                                    param_name, other
+                                ));
+                            }
+                        }
+                    }
                     other => {
                         return Err(format!(
                             "Expected non-negative integer after OFFSET/SKIP at line {}, col {}, found {:?}",

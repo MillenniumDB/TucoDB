@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+pub use crate::catalog::datetime::{DateTime, DateTimeType};
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
 use crate::catalog::strings::write_size;
 use crate::error::{DatabaseError, Result};
@@ -61,16 +62,6 @@ pub struct Decimal(pub i64);
 impl fmt::Display for Decimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
-    }
-}
-
-/// Represents an 8-byte DateTime (e.g. microseconds timestamp).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct DateTime(pub i64);
-
-impl fmt::Display for DateTime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DateTime({})", self.0)
     }
 }
 
@@ -138,6 +129,14 @@ impl Value {
 
     pub fn is_datetime(&self) -> bool {
         matches!(self, Self::DateTime(_))
+    }
+
+    pub fn is_date(&self) -> bool {
+        matches!(self, Self::DateTime(dt) if dt.is_date())
+    }
+
+    pub fn is_time(&self) -> bool {
+        matches!(self, Self::DateTime(dt) if dt.is_time())
     }
 
     pub fn is_string(&self) -> bool {
@@ -409,6 +408,45 @@ impl Value {
             | (bytes[8] as u64)
     }
 
+    /// Encodes a signed `i64` into 8 big-endian bytes whose unsigned lexicographical order
+    /// matches numeric `i64` order (`i64::MIN < -1 < 0 < 1 < i64::MAX`).
+    #[inline]
+    pub fn encode_sortable_i64(val: i64) -> [u8; 8] {
+        ((val as u64) ^ (1u64 << 63)).to_be_bytes()
+    }
+
+    /// Decodes an 8-byte sortable integer representation back into a signed `i64`.
+    #[inline]
+    pub fn decode_sortable_i64(bytes: [u8; 8]) -> i64 {
+        (u64::from_be_bytes(bytes) ^ (1u64 << 63)) as i64
+    }
+
+    /// Encodes an IEEE-754 `f64` into 8 big-endian bytes whose unsigned lexicographical order
+    /// matches numeric order (`-inf < -10.0 < -1.0 < 0.0 < 1.0 < 10.0 < +inf`).
+    /// Canonicalizes `-0.0` to `+0.0` so equal zeros map to the same index key.
+    #[inline]
+    pub fn encode_sortable_f64(val: f64) -> [u8; 8] {
+        let bits = if val == 0.0 { 0u64 } else { val.to_bits() };
+        let sortable = if (bits & (1u64 << 63)) != 0 {
+            !bits
+        } else {
+            bits ^ (1u64 << 63)
+        };
+        sortable.to_be_bytes()
+    }
+
+    /// Decodes an 8-byte sortable floating-point representation back into an `f64`.
+    #[inline]
+    pub fn decode_sortable_f64(bytes: [u8; 8]) -> f64 {
+        let sortable = u64::from_be_bytes(bytes);
+        let bits = if (sortable & (1u64 << 63)) != 0 {
+            sortable ^ (1u64 << 63)
+        } else {
+            !sortable
+        };
+        f64::from_bits(bits)
+    }
+
     /// Encodes this value into a 9-byte record for storage in B+Trees.
     /// If the value requires external storage (string > 8 bytes, list, or dictionary),
     /// `put_ext_fn` is called to allocate/dedup external storage.
@@ -423,15 +461,15 @@ impl Value {
             }
             Self::Int(val) => {
                 bytes[0] = ValueDiskType::Integer as u8;
-                bytes[1..9].copy_from_slice(&val.to_be_bytes());
+                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(*val));
             }
             Self::Double(val) => {
                 bytes[0] = ValueDiskType::Double as u8;
-                bytes[1..9].copy_from_slice(&val.to_be_bytes());
+                bytes[1..9].copy_from_slice(&Self::encode_sortable_f64(*val));
             }
             Self::Decimal(val) => {
                 bytes[0] = ValueDiskType::Decimal as u8;
-                bytes[1..9].copy_from_slice(&val.0.to_be_bytes());
+                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(val.0));
             }
             Self::Bool(val) => {
                 bytes[0] = ValueDiskType::Bool as u8;
@@ -439,7 +477,7 @@ impl Value {
             }
             Self::DateTime(val) => {
                 bytes[0] = ValueDiskType::DateTime as u8;
-                bytes[1..9].copy_from_slice(&val.0.to_be_bytes());
+                bytes[1..9].copy_from_slice(&val.to_bytes());
             }
             Self::String(s) => {
                 let s_bytes = s.as_bytes();
@@ -453,21 +491,19 @@ impl Value {
             }
             Self::Node(n) => {
                 bytes[0] = ValueDiskType::Integer as u8;
-                let b6 = n.to_6_bytes();
-                bytes[3..9].copy_from_slice(&b6);
+                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(n.id as i64));
             }
             Self::Edge(e) => {
                 bytes[0] = ValueDiskType::Integer as u8;
-                let b6 = e.to_6_bytes();
-                bytes[3..9].copy_from_slice(&b6);
+                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(e.id as i64));
             }
             Self::Label(l) => {
                 bytes[0] = ValueDiskType::Integer as u8;
-                bytes[5..9].copy_from_slice(&l.id.to_be_bytes());
+                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(l.id as i64));
             }
             Self::Key(k) => {
                 bytes[0] = ValueDiskType::Integer as u8;
-                bytes[5..9].copy_from_slice(&k.id.to_be_bytes());
+                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(k.id as i64));
             }
             Self::List(elems) => {
                 let encoded = Self::encode_list_bytes(elems);
@@ -483,6 +519,38 @@ impl Value {
         Ok(Record::new(bytes))
     }
 
+    /// Encodes this value into a 9-byte lookup record without allocating external storage.
+    /// Returns `Ok(None)` if the value requires external storage and the bytes are not present.
+    pub fn to_lookup_record<F>(&self, find_ext_fn: F) -> Result<Option<Record<9>>>
+    where
+        F: FnOnce(&[u8]) -> Result<Option<u64>>,
+    {
+        match self {
+            Self::String(s) if s.len() > 8 => {
+                let s_bytes = s.as_bytes();
+                match find_ext_fn(s_bytes)? {
+                    Some(offset) => Ok(Some(Self::encode_str_ext(s_bytes, offset))),
+                    None => Ok(None),
+                }
+            }
+            Self::List(elems) => {
+                let encoded = Self::encode_list_bytes(elems);
+                match find_ext_fn(&encoded)? {
+                    Some(offset) => Ok(Some(Self::encode_list_ext(offset))),
+                    None => Ok(None),
+                }
+            }
+            Self::Dict(map) => {
+                let encoded = Self::encode_dict_bytes(map);
+                match find_ext_fn(&encoded)? {
+                    Some(offset) => Ok(Some(Self::encode_dict_ext(offset))),
+                    None => Ok(None),
+                }
+            }
+            _ => self.to_record(|_| unreachable!("inline value does not allocate external bytes")).map(Some),
+        }
+    }
+
     /// Decodes a 9-byte record into a Value, using `get_ext_fn` if the value is stored externally.
     pub fn from_record<F>(record: &Record<9>, get_ext_fn: F) -> Result<Self>
     where
@@ -492,21 +560,23 @@ impl Value {
         match disk_type {
             ValueDiskType::Invalid => Ok(Self::Null),
             ValueDiskType::Integer => {
-                let val = i64::from_be_bytes(record[1..9].try_into().unwrap());
+                let val = Self::decode_sortable_i64(record[1..9].try_into().unwrap());
                 Ok(Self::Int(val))
             }
             ValueDiskType::Double => {
-                let val = f64::from_be_bytes(record[1..9].try_into().unwrap());
+                let val = Self::decode_sortable_f64(record[1..9].try_into().unwrap());
                 Ok(Self::Double(val))
             }
             ValueDiskType::Decimal => {
-                let val = i64::from_be_bytes(record[1..9].try_into().unwrap());
+                let val = Self::decode_sortable_i64(record[1..9].try_into().unwrap());
                 Ok(Self::Decimal(Decimal(val)))
             }
             ValueDiskType::Bool => Ok(Self::Bool(record[1] != 0)),
             ValueDiskType::DateTime => {
-                let val = i64::from_be_bytes(record[1..9].try_into().unwrap());
-                Ok(Self::DateTime(DateTime(val)))
+                let raw: [u8; 8] = record[1..9].try_into().unwrap();
+                let dt = DateTime::from_bytes(raw)
+                    .map_err(|msg| DatabaseError::InvalidNodeFormat(PageId::unassigned(), msg))?;
+                Ok(Self::DateTime(dt))
             }
             ValueDiskType::StrInl => {
                 // Find length (non-zero bytes or valid UTF-8 slice)
@@ -621,7 +691,7 @@ fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
         }
         Value::DateTime(v) => {
             out.push(TAG_DATETIME);
-            out.extend_from_slice(&v.0.to_be_bytes());
+            out.extend_from_slice(&v.to_bytes());
         }
         Value::String(s) => {
             out.push(TAG_STRING);
@@ -782,9 +852,11 @@ impl<'a> BinaryDecoder<'a> {
                 self.read_exact::<8>()?,
             )))),
             TAG_BOOL => Ok(Value::Bool(self.read_u8()? != 0)),
-            TAG_DATETIME => Ok(Value::DateTime(DateTime(i64::from_be_bytes(
-                self.read_exact::<8>()?,
-            )))),
+            TAG_DATETIME => {
+                let dt = DateTime::from_bytes(self.read_exact::<8>()?)
+                    .map_err(|msg| DatabaseError::InvalidNodeFormat(PageId::unassigned(), msg))?;
+                Ok(Value::DateTime(dt))
+            }
             TAG_STRING => Ok(Value::string(self.read_string()?)),
             TAG_LIST => Ok(Value::List(self.read_list(depth)?)),
             TAG_DICT => Ok(Value::Dict(self.read_dict(depth)?)),

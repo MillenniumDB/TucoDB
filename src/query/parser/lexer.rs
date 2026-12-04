@@ -58,6 +58,7 @@ pub enum TokenKind {
 
     // Identifiers & Variables
     Variable(String),
+    Parameter(String),
     Ident(String),
     Label(String),
     PropertyKey(String),
@@ -140,6 +141,7 @@ impl fmt::Display for TokenKind {
             Self::Min => write!(f, "MIN"),
             Self::Max => write!(f, "MAX"),
             Self::Variable(v) => write!(f, "?{}", v),
+            Self::Parameter(p) => write!(f, "${}", p),
             Self::Ident(i) => write!(f, "{}", i),
             Self::Label(l) => write!(f, ":{}", l),
             Self::PropertyKey(k) => write!(f, ".{}", k),
@@ -454,6 +456,37 @@ impl<'a> Lexer<'a> {
             let end = self.current_byte_pos();
             return Ok(Token::new(
                 TokenKind::Variable(name),
+                Span::new(start_line, start_col, start_pos, end),
+            ));
+        }
+
+        // Query parameter `$param`
+        if c == '$' {
+            self.advance(); // consume '$'
+            let Some(first) = self.peek() else {
+                return Err(format!(
+                    "Expected parameter identifier after '$' at line {}, col {}",
+                    start_line, start_col
+                ));
+            };
+            if !(first.is_alphabetic() || first == '_') {
+                return Err(format!(
+                    "Invalid parameter name after '$' at line {}, col {}: must start with a letter or '_'",
+                    start_line, start_col
+                ));
+            }
+            let mut name = String::new();
+            while let Some(ch) = self.peek() {
+                if ch.is_alphanumeric() || ch == '_' {
+                    name.push(ch);
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            let end = self.current_byte_pos();
+            return Ok(Token::new(
+                TokenKind::Parameter(name),
                 Span::new(start_line, start_col, start_pos, end),
             ));
         }

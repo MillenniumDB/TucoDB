@@ -117,6 +117,43 @@ impl Op {
         derived
     }
 
+    /// Recursively collects all unique `$param` names referenced in expressions in traversal order.
+    pub fn get_all_params(&self) -> Vec<String> {
+        let mut params = Vec::new();
+        self.collect_params(&mut params);
+        params
+    }
+
+    fn collect_params(&self, out: &mut Vec<String>) {
+        match self {
+            Self::BasicGraphPattern(_) | Self::UnitTable => {}
+            Self::Where { op, expr } => {
+                op.collect_params(out);
+                expr.collect_params(out);
+            }
+            Self::OrderBy { op, items, .. } => {
+                op.collect_params(out);
+                for item in items {
+                    item.collect_params(out);
+                }
+            }
+            Self::Return { op, projection, .. } => {
+                op.collect_params(out);
+                for (expr, _) in projection {
+                    expr.collect_params(out);
+                }
+            }
+            Self::Sequence(ops) => {
+                for op in ops {
+                    op.collect_params(out);
+                }
+            }
+            Self::Explain { op, .. } => {
+                op.collect_params(out);
+            }
+        }
+    }
+
     fn collect_derived_exprs(&self, out: &mut Vec<DerivedExpr>) {
         match self {
             Self::BasicGraphPattern(_) | Self::UnitTable => {}

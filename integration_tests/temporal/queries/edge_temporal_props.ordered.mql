@@ -1,0 +1,4 @@
+MATCH (?a)-[?e :NEXT { on: date("2026-12-04") }]->(?b)
+WHERE ?e.at IS NOT NULL
+ORDER BY ?a ASC
+RETURN ?a, ?b, ?e.on, ?e.at

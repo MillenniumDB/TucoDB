@@ -72,6 +72,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    println!("\n--- SECONDARY INDEXES ---");
+    if stats.secondary_indexes.is_empty() {
+        println!("  (none)");
+    } else {
+        let mut indexes: Vec<_> = stats.secondary_indexes.values().collect();
+        indexes.sort_by_key(|m| m.id);
+        for meta in indexes {
+            println!(
+                "  [{}] \"{}\" ({} on {} \"{}\") -> root_page: {}, aux_page: {}, config: {}B",
+                meta.id,
+                meta.name,
+                meta.kind,
+                meta.target,
+                meta.key_or_label,
+                meta.root_page,
+                meta.aux_page,
+                meta.config.len()
+            );
+        }
+    }
+
     // Helper closures to resolve names
     let get_label_name = |lid: u32| -> String {
         stats

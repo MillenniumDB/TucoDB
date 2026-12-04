@@ -15,7 +15,7 @@ use crate::query::executor::binding_iter::{
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, GtExpr, GteExpr, LabelsExpr, LtExpr,
-    LteExpr, NotEqExpr, NotExpr, OrExpr, PropertiesExpr, SubExpr, VarExpr,
+    LteExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, SubExpr, VarExpr,
 };
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::logical::op::Op;
@@ -219,6 +219,7 @@ impl Optimizer {
     pub fn lower_expr(&mut self, expr: &LogicalExpr) -> Result<Box<dyn BindingExpr>> {
         match expr {
             LogicalExpr::Var(v) => Ok(Box::new(VarExpr::new(v.clone()))),
+            LogicalExpr::Param(name) => Ok(Box::new(ParamExpr::new(name.clone()))),
             LogicalExpr::Property { var, key } => {
                 let prop_var = self.request_property(var.clone(), key);
                 Ok(Box::new(VarExpr::new(prop_var)))
@@ -335,7 +336,12 @@ impl Optimizer {
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
-                    let val_rec = np.value.to_record(|b| self.catalog.put_ext_bytes(b))?;
+                    let Some(val_rec) = np
+                        .value
+                        .to_lookup_record(|b| self.catalog.get_ext_bytes_offset(b))?
+                    else {
+                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                    };
                     base_plans.push(Box::new(NodePropertyPlan::new(
                         self.catalog.clone(),
                         np.node.clone(),
@@ -350,7 +356,12 @@ impl Optimizer {
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
-                    let val_rec = ep.value.to_record(|b| self.catalog.put_ext_bytes(b))?;
+                    let Some(val_rec) = ep
+                        .value
+                        .to_lookup_record(|b| self.catalog.get_ext_bytes_offset(b))?
+                    else {
+                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                    };
                     base_plans.push(Box::new(EdgePropertyPlan::new(
                         self.catalog.clone(),
                         ep.edge.clone(),

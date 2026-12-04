@@ -1,0 +1,662 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
+use std::time::Instant;
+
+use crate::catalog::{
+    BulkImporter, GraphCatalog, ImportConfig, ImportSummary, NodeId, NodeName, SecondaryIndexMeta,
+    Value,
+};
+use crate::error::{DatabaseError, Result};
+use crate::query::context::ExecutionContext;
+use crate::query::executor::binding_iter::BindingIter;
+use crate::query::explain::{ExplainReport, run_explain_with_params};
+use crate::query::logical::expr::DerivedExpr;
+use crate::query::logical::op::Op;
+use crate::query::optimizer::Optimizer;
+use crate::query::params::Params;
+use crate::query::parser::parse_query_with_params;
+use crate::query::var::{Var, VarManager};
+use crate::storage::buffer_manager::{
+    BufferManager, BufferPoolStats, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
+};
+
+/// Configuration for opening or creating an embedded `Database` instance.
+#[derive(Debug, Clone)]
+pub struct DatabaseConfig {
+    /// Size of the in-memory page buffer pool in bytes.
+    /// Defaults to `DEFAULT_EMBEDDED_BUFFER_POOL_BYTES` (64 MB).
+    pub buffer_pool_bytes: usize,
+    /// Open the database in read-only mode (acquires a shared OS lock when `lock_file` is enabled).
+    pub read_only: bool,
+    /// Acquire an OS-level file lock (`try_lock` / `try_lock_shared`) to prevent concurrent writers
+    /// across processes from corrupting the single `.db` file. Defaults to `true`.
+    pub lock_file: bool,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            buffer_pool_bytes: DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
+            read_only: false,
+            lock_file: true,
+        }
+    }
+}
+
+impl DatabaseConfig {
+    pub fn with_buffer_pool_bytes(mut self, bytes: usize) -> Self {
+        self.buffer_pool_bytes = bytes;
+        self
+    }
+
+    pub fn with_buffer_pool_mb(mut self, megabytes: usize) -> Self {
+        self.buffer_pool_bytes = megabytes.saturating_mul(1024 * 1024);
+        self
+    }
+
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    pub fn with_lock_file(mut self, lock_file: bool) -> Self {
+        self.lock_file = lock_file;
+        self
+    }
+}
+
+/// Snapshot of high-level graph statistics exposed by [`Database::stats`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseStats {
+    pub node_count: u64,
+    pub edge_count: u64,
+    pub node_label_count: u64,
+    pub node_key_count: u64,
+    pub edge_key_count: u64,
+    pub label_count: usize,
+    pub key_count: usize,
+    pub secondary_index_count: usize,
+    pub page_count: u32,
+}
+
+/// A single materialized result row from an MQL query.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    columns: Arc<[String]>,
+    values: Vec<Value>,
+}
+
+impl Row {
+    pub fn new(columns: Arc<[String]>, values: Vec<Value>) -> Self {
+        Self { columns, values }
+    }
+
+    /// Returns the column headers associated with this row.
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    /// Returns the raw values slice in projection order.
+    pub fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    /// Consumes the row and returns its owned values vector.
+    pub fn into_values(self) -> Vec<Value> {
+        self.values
+    }
+
+    /// Returns the number of columns in this row.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Accesses a value by 0-based column index.
+    pub fn get(&self, index: usize) -> Option<&Value> {
+        self.values.get(index)
+    }
+
+    /// Accesses a value by column name (accepts with or without a leading `?`).
+    pub fn get_by_name(&self, name: &str) -> Option<&Value> {
+        let stripped = name.strip_prefix('?').unwrap_or(name);
+        self.columns.iter().position(|col| {
+            col == name || col.strip_prefix('?').unwrap_or(col) == stripped
+        }).and_then(|idx| self.values.get(idx))
+    }
+}
+
+/// Fully materialized result set returned by [`Database::query`] and [`Database::query_with_params`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryResult {
+    columns: Arc<[String]>,
+    rows: Vec<Row>,
+}
+
+impl QueryResult {
+    pub fn new(columns: Arc<[String]>, rows: Vec<Row>) -> Self {
+        Self { columns, rows }
+    }
+
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn into_rows(self) -> Vec<Row> {
+        self.rows
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, Row> {
+        self.rows.iter()
+    }
+}
+
+/// Lazy, `Send` streaming iterator over MQL query results.
+///
+/// Designed for zero-copy streaming in Rust as well as Python generators (`PyO3`)
+/// and JS/TS async iterators (`napi-rs`). Calling [`RowStream::cancel_token`] returns a
+/// thread-safe cancellation flag that can interrupt execution mid-scan from another thread.
+pub struct RowStream {
+    columns: Arc<[String]>,
+    proj_vars: Vec<Var>,
+    plan: Box<dyn BindingIter>,
+    ctx: ExecutionContext,
+    started: bool,
+    finished: bool,
+}
+
+impl RowStream {
+    /// Returns the projected column names (in order).
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    /// Returns a thread-safe cancellation flag for this query execution.
+    pub fn cancel_token(&self) -> Arc<AtomicBool> {
+        self.ctx.cancel_token()
+    }
+
+    /// Signals cancellation for this query stream.
+    pub fn cancel(&self) {
+        self.ctx.request_interruption();
+    }
+
+    /// Advances the stream and returns the next row, or `Ok(None)` when exhausted.
+    pub fn next_row(&mut self) -> Result<Option<Row>> {
+        if self.finished {
+            return Ok(None);
+        }
+
+        if !self.started {
+            self.ctx.check_interrupted()?;
+            self.started = true;
+            if let Err(e) = self.plan.begin(&mut self.ctx) {
+                self.finished = true;
+                return Err(e);
+            }
+        }
+
+        self.ctx.check_interrupted()?;
+        match self.plan.next(&mut self.ctx) {
+            Ok(true) => {
+                let mut values = Vec::with_capacity(self.proj_vars.len());
+                for var in &self.proj_vars {
+                    values.push(self.ctx.binding.get(var).clone());
+                }
+                Ok(Some(Row::new(self.columns.clone(), values)))
+            }
+            Ok(false) => {
+                self.finished = true;
+                Ok(None)
+            }
+            Err(e) => {
+                self.finished = true;
+                Err(e)
+            }
+        }
+    }
+
+    /// Consumes the stream and collects all remaining rows into a [`QueryResult`].
+    pub fn collect_all(mut self) -> Result<QueryResult> {
+        let mut rows = Vec::new();
+        while let Some(row) = self.next_row()? {
+            rows.push(row);
+        }
+        Ok(QueryResult::new(self.columns, rows))
+    }
+}
+
+impl Iterator for RowStream {
+    type Item = Result<Row>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.next_row() {
+            Ok(Some(row)) => Some(Ok(row)),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        }
+    }
+}
+
+/// High-level embedded property graph database handle.
+///
+/// Thread-safe (`Send + Sync`) facade over [`BufferManager`], [`GraphCatalog`], and the MQL
+/// query engine, designed to be used directly in Rust or wrapped cleanly by Python (`PyO3`)
+/// and JS/TS (`napi-rs`) bindings.
+pub struct Database {
+    path: PathBuf,
+    config: DatabaseConfig,
+    buffer_manager: Arc<BufferManager>,
+    catalog: Arc<GraphCatalog>,
+    /// Coordinates single-writer / multi-reader access for upcoming transactional mutations.
+    rw_lock: RwLock<()>,
+}
+
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Database")
+            .field("path", &self.path)
+            .field("read_only", &self.config.read_only)
+            .field("buffer_pool_bytes", &self.config.buffer_pool_bytes)
+            .finish()
+    }
+}
+
+impl Database {
+    /// Opens an existing `.db` file using the default embedded configuration (64 MB buffer pool).
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+        Self::open_with_config(path, DatabaseConfig::default())
+    }
+
+    /// Opens an existing `.db` file with explicit [`DatabaseConfig`].
+    pub fn open_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
+        let path_buf = path.as_ref().to_path_buf();
+        if !path_buf.exists() {
+            return Err(DatabaseError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("Database file '{}' does not exist", path_buf.display()),
+            )));
+        }
+
+        let buffer_manager = BufferManager::new(config.buffer_pool_bytes)?;
+        let graph_id =
+            buffer_manager.register_graph_with_options(&path_buf, config.read_only, config.lock_file)?;
+        let catalog = Arc::new(GraphCatalog::open(buffer_manager.clone(), graph_id)?);
+
+        Ok(Self {
+            path: path_buf,
+            config,
+            buffer_manager,
+            catalog,
+            rw_lock: RwLock::new(()),
+        })
+    }
+
+    /// Creates a new empty database file using the default embedded configuration.
+    /// Fails with `AlreadyExists` if `path` already contains data (> 0 bytes).
+    pub fn create<P: AsRef<Path>>(path: P) -> Result<Self> {
+        Self::create_with_config(path, DatabaseConfig::default())
+    }
+
+    /// Creates a new empty database file with explicit [`DatabaseConfig`].
+    pub fn create_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
+        if config.read_only {
+            return Err(DatabaseError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Cannot create a database in read-only mode",
+            )));
+        }
+
+        let path_buf = path.as_ref().to_path_buf();
+        if let Ok(meta) = fs::metadata(&path_buf)
+            && meta.len() > 0
+        {
+            return Err(DatabaseError::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("Database file '{}' already exists and is non-empty", path_buf.display()),
+            )));
+        }
+
+        let buffer_manager = BufferManager::new(config.buffer_pool_bytes)?;
+        let graph_id =
+            buffer_manager.register_graph_with_options(&path_buf, false, config.lock_file)?;
+        let catalog = Arc::new(GraphCatalog::create(buffer_manager.clone(), graph_id)?);
+        buffer_manager.flush_all()?;
+
+        Ok(Self {
+            path: path_buf,
+            config,
+            buffer_manager,
+            catalog,
+            rw_lock: RwLock::new(()),
+        })
+    }
+
+    /// Opens an existing database file if non-empty, or initializes a brand new empty database.
+    pub fn open_or_create<P: AsRef<Path>>(path: P) -> Result<Self> {
+        Self::open_or_create_with_config(path, DatabaseConfig::default())
+    }
+
+    /// Opens an existing database file if non-empty, or initializes a new one with explicit config.
+    pub fn open_or_create_with_config<P: AsRef<Path>>(
+        path: P,
+        config: DatabaseConfig,
+    ) -> Result<Self> {
+        let path_buf = path.as_ref().to_path_buf();
+        let exists_and_non_empty = fs::metadata(&path_buf).is_ok_and(|m| m.len() > 0);
+        if exists_and_non_empty {
+            Self::open_with_config(path_buf, config)
+        } else {
+            Self::create_with_config(path_buf, config)
+        }
+    }
+
+    /// Bulk-imports a Quad Model (`.qm`) string into `db_path` and immediately opens the resulting database.
+    pub fn import_from_str<P: AsRef<Path>>(
+        qm_text: &str,
+        db_path: P,
+        import_config: ImportConfig,
+        db_config: DatabaseConfig,
+    ) -> Result<(Self, ImportSummary)> {
+        let mut importer = BulkImporter::new(import_config)?;
+        let summary = importer.import_from_str(qm_text, &db_path)?;
+        let db = Self::open_with_config(db_path, db_config)?;
+        Ok((db, summary))
+    }
+
+    /// Bulk-imports a Quad Model (`.qm`) file into `db_path` and immediately opens the resulting database.
+    pub fn import_from_file<P: AsRef<Path>, Q: AsRef<Path>>(
+        qm_path: P,
+        db_path: Q,
+        import_config: ImportConfig,
+        db_config: DatabaseConfig,
+    ) -> Result<(Self, ImportSummary)> {
+        let qm_text = fs::read_to_string(qm_path)?;
+        Self::import_from_str(&qm_text, db_path, import_config, db_config)
+    }
+
+    /// Returns the filesystem path backing this database.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Returns the active [`DatabaseConfig`].
+    pub fn config(&self) -> &DatabaseConfig {
+        &self.config
+    }
+
+    /// Returns a reference to the underlying [`GraphCatalog`].
+    pub fn catalog(&self) -> &Arc<GraphCatalog> {
+        &self.catalog
+    }
+
+    /// Returns a reference to the underlying [`BufferManager`].
+    pub fn buffer_manager(&self) -> &Arc<BufferManager> {
+        &self.buffer_manager
+    }
+
+    /// Returns cumulative buffer pool I/O counters.
+    pub fn buffer_pool_stats(&self) -> BufferPoolStats {
+        self.buffer_manager.stats()
+    }
+
+    /// Returns a snapshot of catalog statistics.
+    pub fn stats(&self) -> Result<DatabaseStats> {
+        let _guard = self.rw_lock.read().unwrap();
+        let stats = self.catalog.stats.read().unwrap();
+        let page_count = self.buffer_manager.page_count(self.catalog.graph_id)?;
+        Ok(DatabaseStats {
+            node_count: stats.node_count,
+            edge_count: stats.edge_count,
+            node_label_count: stats.node_label_count,
+            node_key_count: stats.node_key_count,
+            edge_key_count: stats.edge_key_count,
+            label_count: stats.labels.len(),
+            key_count: stats.keys.len(),
+            secondary_index_count: stats.secondary_indexes.len(),
+            page_count,
+        })
+    }
+
+    /// Resolves a `NodeId` to its typed [`NodeName`] (useful for displaying or exporting nodes).
+    pub fn node_name(&self, node_id: NodeId) -> Result<Option<NodeName>> {
+        let _guard = self.rw_lock.read().unwrap();
+        self.catalog.get_node_name_typed(node_id)
+    }
+
+    /// Registers a named secondary index in the catalog and flushes metadata.
+    pub fn register_secondary_index(
+        &self,
+        meta: SecondaryIndexMeta,
+    ) -> Result<SecondaryIndexMeta> {
+        if self.config.read_only {
+            return Err(DatabaseError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cannot register a secondary index on a read-only database",
+            )));
+        }
+        let _guard = self.rw_lock.write().unwrap();
+        let registered = self.catalog.register_secondary_index(meta)?;
+        Ok(registered)
+    }
+
+    /// Looks up a registered secondary index by name.
+    pub fn secondary_index(&self, name: &str) -> Option<SecondaryIndexMeta> {
+        let _guard = self.rw_lock.read().unwrap();
+        self.catalog.get_secondary_index(name)
+    }
+
+    /// Lists all registered secondary indexes sorted by ID.
+    pub fn secondary_indexes(&self) -> Vec<SecondaryIndexMeta> {
+        let _guard = self.rw_lock.read().unwrap();
+        self.catalog.list_secondary_indexes()
+    }
+
+    /// Unregisters a secondary index by name.
+    pub fn unregister_secondary_index(&self, name: &str) -> Result<Option<SecondaryIndexMeta>> {
+        if self.config.read_only {
+            return Err(DatabaseError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cannot unregister a secondary index on a read-only database",
+            )));
+        }
+        let _guard = self.rw_lock.write().unwrap();
+        self.catalog.unregister_secondary_index(name)
+    }
+
+    /// Persists catalog statistics/metadata and flushes all dirty buffer pages to disk.
+    pub fn flush(&self) -> Result<()> {
+        if self.config.read_only {
+            return Ok(());
+        }
+        let _guard = self.rw_lock.write().unwrap();
+        self.catalog.save_stats()?;
+        self.buffer_manager.flush_all()
+    }
+
+    /// Executes an MQL query without parameters and collects all resulting rows.
+    pub fn query(&self, mql: &str) -> Result<QueryResult> {
+        self.query_with_params(mql, &Params::new())
+    }
+
+    /// Executes an MQL query with bound `$param` values and collects all resulting rows.
+    pub fn query_with_params(&self, mql: &str, params: &Params) -> Result<QueryResult> {
+        self.query_stream(mql, params)?.collect_all()
+    }
+
+    /// Parses and optimizes an MQL query, returning a lazy, cancellable [`RowStream`].
+    pub fn query_stream(&self, mql: &str, params: &Params) -> Result<RowStream> {
+        self.query_stream_with_cancel(mql, params, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Parses and optimizes an MQL query with an externally controlled cancellation token.
+    pub fn query_stream_with_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<RowStream> {
+        let _guard = self.rw_lock.read().unwrap();
+        let mut var_mgr = VarManager::new();
+        let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
+            .map_err(DatabaseError::ParseError)?;
+
+        if matches!(op, Op::Explain { .. }) {
+            return Err(DatabaseError::QueryExecution(
+                "EXPLAIN queries must be executed via Database::explain()".into(),
+            ));
+        }
+
+        // Fail fast if any `$param` referenced in expressions is missing from `params`
+        for param_name in op.get_all_params() {
+            if !params.contains(&param_name) {
+                return Err(DatabaseError::MissingParameter(param_name));
+            }
+        }
+
+        let mut optimizer = Optimizer::new(self.catalog.clone(), var_mgr);
+        let plan = optimizer.optimize(&op)?;
+
+        let (col_names, proj_vars) = compute_projection(&op, &optimizer);
+        let ctx = optimizer
+            .create_context()
+            .with_params(Arc::new(params.clone()))
+            .with_cancel_token(cancel_token);
+
+        Ok(RowStream {
+            columns: Arc::from(col_names),
+            proj_vars,
+            plan,
+            ctx,
+            started: false,
+            finished: false,
+        })
+    }
+
+    /// Generates an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query without parameters.
+    pub fn explain(&self, mql: &str, analyze: bool) -> Result<ExplainReport> {
+        self.explain_with_params(mql, &Params::new(), analyze)
+    }
+
+    /// Generates an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query with bound parameters.
+    pub fn explain_with_params(
+        &self,
+        mql: &str,
+        params: &Params,
+        default_analyze: bool,
+    ) -> Result<ExplainReport> {
+        let _guard = self.rw_lock.read().unwrap();
+        let mut var_mgr = VarManager::new();
+        let parse_start = Instant::now();
+        let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
+            .map_err(DatabaseError::ParseError)?;
+        let parse_time = parse_start.elapsed();
+
+        let (inner_op, analyze) = match op {
+            Op::Explain { op, analyze } => (*op, analyze),
+            other => (other, default_analyze),
+        };
+
+        for param_name in inner_op.get_all_params() {
+            if !params.contains(&param_name) {
+                return Err(DatabaseError::MissingParameter(param_name));
+            }
+        }
+
+        run_explain_with_params(
+            self.catalog.clone(),
+            var_mgr,
+            inner_op,
+            Arc::new(params.clone()),
+            analyze,
+            parse_time,
+        )
+        .map_err(DatabaseError::QueryExecution)
+    }
+}
+
+fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>) {
+    match op {
+        Op::Return { projection, .. } => {
+            let mut headers = Vec::with_capacity(projection.len());
+            let mut vars = Vec::with_capacity(projection.len());
+            for (expr, var) in projection {
+                let header = if !var.is_anonymous() {
+                    format!("?{}", var.name)
+                } else {
+                    format!("{}", expr)
+                };
+                headers.push(header);
+                vars.push(var.clone());
+            }
+            (headers, vars)
+        }
+        _ => {
+            let mut vars: Vec<Var> = op
+                .get_all_vars()
+                .into_iter()
+                .filter(|v| !v.is_anonymous())
+                .collect();
+            vars.sort_by_key(|v| v.id);
+
+            let mut headers: Vec<String> = vars.iter().map(|v| format!("?{}", v.name)).collect();
+
+            for derived in op.get_all_derived_exprs() {
+                match derived {
+                    DerivedExpr::Property { var, key } => {
+                        if var.is_anonymous() {
+                            continue;
+                        }
+                        if let Some(prop_var) = optimizer.get_property_var(&var, &key)
+                            && !vars.contains(prop_var)
+                        {
+                            headers.push(format!("?{}.{}", var.name, key));
+                            vars.push(prop_var.clone());
+                        }
+                    }
+                    DerivedExpr::Labels(var) => {
+                        if var.is_anonymous() {
+                            continue;
+                        }
+                        if let Some(labels_var) = optimizer.get_labels_var(&var)
+                            && !vars.contains(labels_var)
+                        {
+                            headers.push(format!("?.LABELS({})", var));
+                            vars.push(labels_var.clone());
+                        }
+                    }
+                    DerivedExpr::Properties(var) => {
+                        if var.is_anonymous() {
+                            continue;
+                        }
+                        if let Some(props_var) = optimizer.get_entity_properties_var(&var)
+                            && !vars.contains(props_var)
+                        {
+                            headers.push(format!("?.PROPERTIES({})", var));
+                            vars.push(props_var.clone());
+                        }
+                    }
+                }
+            }
+            (headers, vars)
+        }
+    }
+}

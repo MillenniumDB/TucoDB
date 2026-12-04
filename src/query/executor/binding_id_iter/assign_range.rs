@@ -6,6 +6,9 @@ use crate::storage::bplus_tree::Record;
 pub trait AssignRange<const N: usize>: fmt::Debug + Send + Sync {
     fn assign_min(&self, ctx: &ExecutionContext, out: &mut Record<N>);
     fn assign_max(&self, ctx: &ExecutionContext, out: &mut Record<N>);
+    fn matches(&self, _ctx: &ExecutionContext, _record: &Record<N>) -> bool {
+        true
+    }
     fn assign(&self, ctx: &mut ExecutionContext, record: &Record<N>);
     fn assign_null(&self, ctx: &mut ExecutionContext);
 }
@@ -29,6 +32,46 @@ impl<const N: usize, const M: usize> AssignRange<N> for Term<N, M> {
 
     fn assign_max(&self, _ctx: &ExecutionContext, out: &mut Record<N>) {
         out[self.record_pos..self.record_pos + M].copy_from_slice(&self.term);
+    }
+
+    fn matches(&self, _ctx: &ExecutionContext, record: &Record<N>) -> bool {
+        record[self.record_pos..self.record_pos + M] == self.term
+    }
+
+    fn assign(&self, _ctx: &mut ExecutionContext, _record: &Record<N>) {}
+
+    fn assign_null(&self, _ctx: &mut ExecutionContext) {}
+}
+
+#[derive(Clone, Debug)]
+pub struct TermRange<const N: usize, const M: usize> {
+    pub min: [u8; M],
+    pub max: [u8; M],
+    pub record_pos: usize,
+}
+
+impl<const N: usize, const M: usize> TermRange<N, M> {
+    pub fn new(min: [u8; M], max: [u8; M], record_pos: usize) -> Self {
+        Self {
+            min,
+            max,
+            record_pos,
+        }
+    }
+}
+
+impl<const N: usize, const M: usize> AssignRange<N> for TermRange<N, M> {
+    fn assign_min(&self, _ctx: &ExecutionContext, out: &mut Record<N>) {
+        out[self.record_pos..self.record_pos + M].copy_from_slice(&self.min);
+    }
+
+    fn assign_max(&self, _ctx: &ExecutionContext, out: &mut Record<N>) {
+        out[self.record_pos..self.record_pos + M].copy_from_slice(&self.max);
+    }
+
+    fn matches(&self, _ctx: &ExecutionContext, record: &Record<N>) -> bool {
+        let slice = &record[self.record_pos..self.record_pos + M];
+        slice >= self.min.as_slice() && slice <= self.max.as_slice()
     }
 
     fn assign(&self, _ctx: &mut ExecutionContext, _record: &Record<N>) {}
@@ -60,6 +103,11 @@ impl<const N: usize, const M: usize> AssignRange<N> for InputVar<N, M> {
     fn assign_max(&self, ctx: &ExecutionContext, out: &mut Record<N>) {
         let bytes = ctx.binding_id.read_bytes::<M>(self.binding_id_pos);
         out[self.record_pos..self.record_pos + M].copy_from_slice(&bytes);
+    }
+
+    fn matches(&self, ctx: &ExecutionContext, record: &Record<N>) -> bool {
+        let expected = ctx.binding_id.read_bytes::<M>(self.binding_id_pos);
+        record[self.record_pos..self.record_pos + M] == expected
     }
 
     fn assign(&self, _ctx: &mut ExecutionContext, _record: &Record<N>) {}

@@ -16,6 +16,7 @@ pub enum DerivedExpr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogicalExpr {
     Var(Var),
+    Param(String),
     Property { var: Var, key: String },
     Labels(Box<LogicalExpr>),
     Properties(Box<LogicalExpr>),
@@ -53,7 +54,7 @@ impl LogicalExpr {
                     out.push(pair);
                 }
             }
-            Self::Var(_) | Self::Literal(_) => {}
+            Self::Var(_) | Self::Param(_) | Self::Literal(_) => {}
             Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.collect_properties(out),
             Self::Add(l, r)
             | Self::Sub(l, r)
@@ -104,7 +105,7 @@ impl LogicalExpr {
                     inner.collect_derived_exprs(out);
                 }
             }
-            Self::Var(_) | Self::Literal(_) => {}
+            Self::Var(_) | Self::Param(_) | Self::Literal(_) => {}
             Self::Not(e) => e.collect_derived_exprs(out),
             Self::Add(l, r)
             | Self::Sub(l, r)
@@ -121,12 +122,38 @@ impl LogicalExpr {
             }
         }
     }
+    /// Appends all unique parameter names referenced in this expression in traversal order.
+    pub fn collect_params(&self, out: &mut Vec<String>) {
+        match self {
+            Self::Param(name) => {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            Self::Var(_) | Self::Property { .. } | Self::Literal(_) => {}
+            Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.collect_params(out),
+            Self::Add(l, r)
+            | Self::Sub(l, r)
+            | Self::Eq(l, r)
+            | Self::Neq(l, r)
+            | Self::Lt(l, r)
+            | Self::Lte(l, r)
+            | Self::Gt(l, r)
+            | Self::Gte(l, r)
+            | Self::And(l, r)
+            | Self::Or(l, r) => {
+                l.collect_params(out);
+                r.collect_params(out);
+            }
+        }
+    }
 }
 
 impl fmt::Display for LogicalExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Var(v) => write!(f, "{}", v),
+            Self::Param(name) => write!(f, "${}", name),
             Self::Property { var, key } => write!(f, "{}.{}", var, key),
             Self::Labels(e) => write!(f, "LABELS({})", e),
             Self::Properties(e) => write!(f, "PROPERTIES({})", e),
@@ -149,6 +176,10 @@ impl fmt::Display for LogicalExpr {
 // Fluent expression constructors
 pub fn log_var(var: Var) -> LogicalExpr {
     LogicalExpr::Var(var)
+}
+
+pub fn log_param(name: impl Into<String>) -> LogicalExpr {
+    LogicalExpr::Param(name.into())
 }
 
 pub fn log_prop(var: Var, key: impl Into<String>) -> LogicalExpr {

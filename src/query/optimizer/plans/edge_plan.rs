@@ -166,7 +166,25 @@ impl Plan for EdgePlan {
             self.estimate_cost(),
         ));
 
-        if self.from_assigned {
+        if self.edge_assigned {
+            // edge_from_to_label: Edge(0..6), From(6..12), To(12..18), Label(18..22)
+            let ranges: Vec<Box<dyn AssignRange<22>>> = vec![
+                get_assign_range_var_or::<22, 6>(&edge_target, self.edge_assigned, 0),
+                get_assign_range_var_or::<22, 6>(&from_target, self.from_assigned, 6),
+                get_assign_range_var_or::<22, 6>(&to_target, self.to_assigned, 12),
+                get_assign_range_var_or::<22, 4>(&label_target, self.label_assigned, 18),
+            ];
+            let desc = format!(
+                "edge_from_to_label: edge={}, from={}, to={}, label={}",
+                edge_desc, from_desc, to_desc, label_desc
+            );
+            Ok(Box::new(IndexScan::with_explain(
+                self.catalog.edge_from_to_label.clone(),
+                ranges,
+                desc,
+                estimate,
+            )))
+        } else if self.from_assigned {
             if self.label_assigned {
                 // label_from_to_edge: Label(0..4), From(4..10), To(10..16), Edge(16..22)
                 let ranges: Vec<Box<dyn AssignRange<22>>> = vec![

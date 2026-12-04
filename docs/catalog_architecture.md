@@ -145,7 +145,7 @@ All property values and node names (`NodeName`) in the index records use a unifo
   - `Decimal` (`0x06`): Fixed-point `i64` payload in bytes `1..8` (big-endian).
   - `Double` (`0x07`): 64-bit IEEE-754 floating point payload in bytes `1..8` (big-endian).
   - `Bool` (`0x08`): Boolean payload (`0` or `1` in byte 1).
-  - `DateTime` (`0x09`): 64-bit timestamp payload in bytes `1..8` (big-endian).
+  - `DateTime` (`0x09`): 64-bit packed XSD temporal payload (`date`, `time`, `dateTime`) in bytes `1..8` (big-endian): bit 63 domain (`0` = date/datetime, `1` = time), bits 62..12 UTC instant in milliseconds, bit 11 subkind (`0` = date/time, `1` = datetime), bits 10..0 timezone offset (`0` = none, `1..=1681` = `-14:00..=+14:00` in 1-minute steps).
   - `List` (`0x0A`): External serialized list (`0x00, 0x00` + 48-bit file offset).
   - `Dict` (`0x0B`): External serialized dictionary (`0x00, 0x00` + 48-bit file offset).
   - `Invalid` (`0x0C`): Null / sentinel value.

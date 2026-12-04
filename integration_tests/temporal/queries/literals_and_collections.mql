@@ -1,0 +1,12 @@
+MATCH (?x :Archive)
+WHERE ?x.dates IS NOT NULL
+RETURN
+    ?x,
+    ?x.dates,
+    ?x.meta,
+    date("2026-12-04") AS ?d_lit,
+    time("09:00:00") AS ?t_lit,
+    datetime("2026-12-04T09:14:00.500Z") AS ?dt_lit,
+    date("2000-01-01") == datetime("2000-01-01T00:00:00") AS ?date_eq_midnight,
+    date("2000-01-01") < datetime("2000-01-01T00:00:00.001") AS ?date_lt_after_midnight,
+    datetime("2026-12-04T06:14:00.500-03:00") == datetime("2026-12-04T09:14:00.500Z") AS ?tz_eq
