@@ -98,7 +98,12 @@ impl<const N: usize> BPlusTree<N> {
         let root_page = self.buffer_manager.get_page(self.root_page_id)?;
         let root_dir = BPlusTreeDir::<N>::new(root_page);
         let search_res = root_dir.search_leaf(&self.buffer_manager, min)?;
-        Ok(BptIter::new(self.buffer_manager.clone(), search_res, *max))
+        Ok(BptIter::new(
+            self.buffer_manager.clone(),
+            self.root_page_id,
+            search_res,
+            *max,
+        ))
     }
 
     /// Validates the structural integrity of the entire B+Tree.

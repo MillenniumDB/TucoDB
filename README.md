@@ -7,7 +7,7 @@ A single-file property graph database engine written in Rust (edition 2024) with
 - **Single-file paged storage & ACID transactions** — 4 KB pages managed by a thread-safe `BufferManager` with Clock page replacement, RAII `PageGuard` pinning, OS file locking, unified free-page reclamation (`OFFSET_GC_PAGE`), and a page-level rollback journal (`<db>-journal`) with automatic crash recovery.
 - **Compressed B+Trees & extensible catalog** — Fixed-width `Record<N>` B+Trees with byte-level prefix compression, order-preserving numeric key encoding, linked leaf range iterators across 14 property-graph indexes, and a persistent secondary-index registry + `SecondaryIndex` mutation hooks.
 - **Fast bottom-up bulk importer** — Ingests Quad Model (`.qm`) graph files into a compact `.db` file without random page splits.
-- **MQL query & update engine** — Lexer & Pratt expression parser, logical plan builder, greedy join-order optimizer, and pull-based physical iterators supporting `MATCH`, `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
+- **MQL query & update engine** — Lexer & Pratt expression parser, logical rewriter (`TopK` fusion, numeric range pushdown, `SemiJoin`/`AntiJoin`, `HashJoin`), worst-case optimal Leapfrog Triejoin (`BptIter::seek()`) with greedy join-order fallback, and pull-based physical iterators supporting `MATCH`, `OPTIONAL { ... }`, `EXISTS` / `NOT EXISTS`, `UNION [ALL]`, `GROUP BY` / `HAVING` / aggregates, MillenniumDB MQL regular path queries (`=[...]=>(?b)` with Bidirectional BFS & `ALL SHORTEST`), `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
 - **Embedded Rust API & CLI tools** — `Database` / `WriteTransaction` / `RowStream` embedded facade with thread-safe cancellation, plus `bulk_import`, `query`, and `inspect_db` CLIs.
 
 ## Prerequisites
@@ -79,6 +79,11 @@ Type `exit` or `quit` to leave the shell.
 | Variables | `(?p :Person)` (variables start with `?`) |
 | Fixed nodes / edges | `(N2)`, `("MY NAME")`, `(_n1)`, `(0xFACADE)`, `(f47ac10b-58cc-4372-a567-0e02b2c3d479)`, `-[_e0 :Married]->` |
 | Directed edges | `(?a)-[:Father]->(?b)`, `(?b)<-[?e :Married]-(?a)` |
+| Optional patterns | `MATCH (?p :Person) OPTIONAL { (?p)-[:WorksAt]->(?c) }` |
+| Subquery predicates | `WHERE EXISTS { (?p)-[:Knows]->(?f) }`, `WHERE NOT EXISTS { ... }` |
+| Union | `MATCH ... RETURN ?x UNION [ALL] MATCH ... RETURN ?y` |
+| Grouping & aggregates | `GROUP BY ?p.city HAVING COUNT(*) > 1 RETURN ?p.city, AVG(?p.age) AS ?avg` |
+| Regular path queries | `(?a)=[ANY SHORTEST ?p :Knows+ / :Follows]=>(?b)`, `(?b)<=[(:A \| ^:B){1,3}]=(?a)` |
 | Inline properties | `(?p :Person {age: 60, name: "John Senior"})` |
 | Filters & expressions | `WHERE ?p.age >= 20 + 30 AND ?p.name IS NOT NULL` |
 | Ordering & pagination | `ORDER BY ?p.age DESC LIMIT 10 OFFSET 5` |
@@ -146,3 +151,5 @@ rust-db/
 | [docs/transactions_and_updates.md](docs/transactions_and_updates.md) | Page-level rollback journal, crash recovery, MQL updates, secondary index hooks, and embedded `Database` API |
 | [docs/import_architecture.md](docs/import_architecture.md) | Quad Model ingestion and bottom-up B+Tree bulk loader |
 | [docs/query_execution.md](docs/query_execution.md) | MQL query pipeline, CLI guide, and supported syntax |
+| [docs/leapfrog_triejoin.md](docs/leapfrog_triejoin.md) | Leapfrog Triejoin (WCOJ) architecture, MillenniumDB comparison, and correctness proof |
+| [docs/roadmap_pending.md](docs/roadmap_pending.md) | Pending Phases 3–4 roadmap, deferred polish items, and resume guide |

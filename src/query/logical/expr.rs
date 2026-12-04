@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::catalog::Value;
+use crate::query::logical::op::Op;
 use crate::query::var::Var;
 
 /// Derived expression referenced in a query clause (e.g. `WHERE`, `ORDER BY`)
@@ -12,6 +13,30 @@ pub enum DerivedExpr {
     Properties(Var),
 }
 
+/// Supported MQL aggregate functions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AggregateKind {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    Collect,
+}
+
+impl fmt::Display for AggregateKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Count => write!(f, "COUNT"),
+            Self::Sum => write!(f, "SUM"),
+            Self::Avg => write!(f, "AVG"),
+            Self::Min => write!(f, "MIN"),
+            Self::Max => write!(f, "MAX"),
+            Self::Collect => write!(f, "COLLECT"),
+        }
+    }
+}
+
 /// Logical query expression before optimization and physical lowering.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogicalExpr {
@@ -20,6 +45,11 @@ pub enum LogicalExpr {
     Property { var: Var, key: String },
     Labels(Box<LogicalExpr>),
     Properties(Box<LogicalExpr>),
+    Aggregate {
+        kind: AggregateKind,
+        expr: Option<Box<LogicalExpr>>,
+        distinct: bool,
+    },
     Literal(Value),
     // Arithmetic
     Add(Box<LogicalExpr>, Box<LogicalExpr>),
@@ -35,6 +65,7 @@ pub enum LogicalExpr {
     And(Box<LogicalExpr>, Box<LogicalExpr>),
     Or(Box<LogicalExpr>, Box<LogicalExpr>),
     Not(Box<LogicalExpr>),
+    Exists(Box<Op>),
 }
 
 impl LogicalExpr {
@@ -55,7 +86,13 @@ impl LogicalExpr {
                 }
             }
             Self::Var(_) | Self::Param(_) | Self::Literal(_) => {}
+            Self::Exists(op) => op.collect_properties(out),
             Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.collect_properties(out),
+            Self::Aggregate { expr, .. } => {
+                if let Some(e) = expr {
+                    e.collect_properties(out);
+                }
+            }
             Self::Add(l, r)
             | Self::Sub(l, r)
             | Self::Eq(l, r)
@@ -105,8 +142,13 @@ impl LogicalExpr {
                     inner.collect_derived_exprs(out);
                 }
             }
-            Self::Var(_) | Self::Param(_) | Self::Literal(_) => {}
+            Self::Var(_) | Self::Param(_) | Self::Literal(_) | Self::Exists(_) => {}
             Self::Not(e) => e.collect_derived_exprs(out),
+            Self::Aggregate { expr, .. } => {
+                if let Some(e) = expr {
+                    e.collect_derived_exprs(out);
+                }
+            }
             Self::Add(l, r)
             | Self::Sub(l, r)
             | Self::Eq(l, r)
@@ -131,7 +173,13 @@ impl LogicalExpr {
                 }
             }
             Self::Var(_) | Self::Property { .. } | Self::Literal(_) => {}
+            Self::Exists(op) => op.collect_params(out),
             Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.collect_params(out),
+            Self::Aggregate { expr, .. } => {
+                if let Some(e) = expr {
+                    e.collect_params(out);
+                }
+            }
             Self::Add(l, r)
             | Self::Sub(l, r)
             | Self::Eq(l, r)
@@ -157,6 +205,17 @@ impl fmt::Display for LogicalExpr {
             Self::Property { var, key } => write!(f, "{}.{}", var, key),
             Self::Labels(e) => write!(f, "LABELS({})", e),
             Self::Properties(e) => write!(f, "PROPERTIES({})", e),
+            Self::Aggregate {
+                kind,
+                expr,
+                distinct,
+            } => {
+                let d = if *distinct { "DISTINCT " } else { "" };
+                match expr {
+                    None => write!(f, "{}(*)", kind),
+                    Some(e) => write!(f, "{}({}{})", kind, d, e),
+                }
+            }
             Self::Literal(val) => write!(f, "{:?}", val),
             Self::Add(l, r) => write!(f, "({} + {})", l, r),
             Self::Sub(l, r) => write!(f, "({} - {})", l, r),
@@ -169,6 +228,7 @@ impl fmt::Display for LogicalExpr {
             Self::And(l, r) => write!(f, "({} && {})", l, r),
             Self::Or(l, r) => write!(f, "({} || {})", l, r),
             Self::Not(e) => write!(f, "!({})", e),
+            Self::Exists(_) => write!(f, "EXISTS {{ ... }}"),
         }
     }
 }

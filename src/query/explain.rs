@@ -49,6 +49,7 @@ pub enum OperatorKind {
     Filter,
     DistinctHash,
     OrderBy,
+    TopK { offset: usize, limit: usize },
     AssignProperties { property_count: usize },
     IndexScan,
     NodeScan,
@@ -226,7 +227,7 @@ impl PlanNode {
                     parts.push(format!("unique={:.1}%", unique_pct));
                 }
             }
-            OperatorKind::OrderBy => {
+            OperatorKind::OrderBy | OperatorKind::TopK { .. } => {
                 if let Some(child_stats) = self.children.first().and_then(|c| c.stats) {
                     parts.push(format!("materialized={}", child_stats.results));
                 }
@@ -403,9 +404,9 @@ pub fn run_explain_with_params(
 
     let opt_start = Instant::now();
     let mut physical_plan = if analyze {
-        optimizer.optimize_profiled(&inner_op)
+        optimizer.optimize_profiled_with_params(&inner_op, &params)
     } else {
-        optimizer.optimize(&inner_op)
+        optimizer.optimize_with_params(&inner_op, &params)
     }
     .map_err(|e| format!("Optimizer error: {}", e))?;
     let optimize_time = opt_start.elapsed();

@@ -1,10 +1,19 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
+use crate::query::logical::expr::{AggregateKind, DerivedExpr, LogicalExpr};
 use crate::query::logical::pattern::OpBasicGraphPattern;
 use crate::query::logical::update::UpdateAction;
 use crate::query::var::Var;
+
+/// Logical aggregate specification attached to `Op::GroupBy`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AggregateSpec {
+    pub kind: AggregateKind,
+    pub expr: Option<LogicalExpr>,
+    pub distinct: bool,
+    pub target_var: Var,
+}
 
 /// Logical query operator corresponding to the C++ MQL `Op` AST interface.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +28,18 @@ pub enum Op {
         items: Vec<LogicalExpr>,
         ascending: Vec<bool>,
     },
+    GroupBy {
+        op: Box<Op>,
+        group_items: Vec<(LogicalExpr, Var)>,
+        aggregates: Vec<AggregateSpec>,
+    },
+    TopK {
+        op: Box<Op>,
+        items: Vec<LogicalExpr>,
+        ascending: Vec<bool>,
+        limit: u64,
+        offset: u64,
+    },
     Return {
         op: Box<Op>,
         projection: Vec<(LogicalExpr, Var)>,
@@ -27,6 +48,30 @@ pub enum Op {
         offset: Option<u64>,
     },
     Sequence(Vec<Op>),
+    Optional {
+        left: Box<Op>,
+        right: Box<Op>,
+    },
+    SemiJoin {
+        left: Box<Op>,
+        right: Box<Op>,
+    },
+    AntiJoin {
+        left: Box<Op>,
+        right: Box<Op>,
+    },
+    HashJoin {
+        left: Box<Op>,
+        right: Box<Op>,
+        left_keys: Vec<LogicalExpr>,
+        right_keys: Vec<LogicalExpr>,
+    },
+    Union {
+        branches: Vec<(Op, Vec<Var>)>,
+        out_vars: Vec<Var>,
+        headers: Vec<String>,
+        all: bool,
+    },
     UnitTable,
     Explain {
         op: Box<Op>,
@@ -58,6 +103,27 @@ impl Op {
         Self::Update {
             input: input.map(Box::new),
             actions,
+        }
+    }
+
+    pub fn optional(self, right: Self) -> Self {
+        Self::Optional {
+            left: Box::new(self),
+            right: Box::new(right),
+        }
+    }
+
+    pub fn semi_join(self, right: Self) -> Self {
+        Self::SemiJoin {
+            left: Box::new(self),
+            right: Box::new(right),
+        }
+    }
+
+    pub fn anti_join(self, right: Self) -> Self {
+        Self::AntiJoin {
+            left: Box::new(self),
+            right: Box::new(right),
         }
     }
 
@@ -136,17 +202,32 @@ impl Op {
         params
     }
 
-    fn collect_params(&self, out: &mut Vec<String>) {
+    pub(crate) fn collect_params(&self, out: &mut Vec<String>) {
         match self {
             Self::BasicGraphPattern(_) | Self::UnitTable => {}
             Self::Where { op, expr } => {
                 op.collect_params(out);
                 expr.collect_params(out);
             }
-            Self::OrderBy { op, items, .. } => {
+            Self::OrderBy { op, items, .. } | Self::TopK { op, items, .. } => {
                 op.collect_params(out);
                 for item in items {
                     item.collect_params(out);
+                }
+            }
+            Self::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                op.collect_params(out);
+                for (expr, _) in group_items {
+                    expr.collect_params(out);
+                }
+                for agg in aggregates {
+                    if let Some(expr) = &agg.expr {
+                        expr.collect_params(out);
+                    }
                 }
             }
             Self::Return { op, projection, .. } => {
@@ -157,6 +238,29 @@ impl Op {
             }
             Self::Sequence(ops) => {
                 for op in ops {
+                    op.collect_params(out);
+                }
+            }
+            Self::Optional { left, right }
+            | Self::SemiJoin { left, right }
+            | Self::AntiJoin { left, right } => {
+                left.collect_params(out);
+                right.collect_params(out);
+            }
+            Self::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+            } => {
+                left.collect_params(out);
+                right.collect_params(out);
+                for k in left_keys.iter().chain(right_keys.iter()) {
+                    k.collect_params(out);
+                }
+            }
+            Self::Union { branches, .. } => {
+                for (op, _) in branches {
                     op.collect_params(out);
                 }
             }
@@ -181,10 +285,25 @@ impl Op {
                 op.collect_derived_exprs(out);
                 expr.collect_derived_exprs(out);
             }
-            Self::OrderBy { op, items, .. } => {
+            Self::OrderBy { op, items, .. } | Self::TopK { op, items, .. } => {
                 op.collect_derived_exprs(out);
                 for item in items {
                     item.collect_derived_exprs(out);
+                }
+            }
+            Self::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                op.collect_derived_exprs(out);
+                for (expr, _) in group_items {
+                    expr.collect_derived_exprs(out);
+                }
+                for agg in aggregates {
+                    if let Some(expr) = &agg.expr {
+                        expr.collect_derived_exprs(out);
+                    }
                 }
             }
             Self::Return { op, projection, .. } => {
@@ -198,6 +317,26 @@ impl Op {
                     op.collect_derived_exprs(out);
                 }
             }
+            Self::Optional { left, right } => {
+                left.collect_derived_exprs(out);
+                right.collect_derived_exprs(out);
+            }
+            Self::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+            } => {
+                left.collect_derived_exprs(out);
+                right.collect_derived_exprs(out);
+                for k in left_keys.iter().chain(right_keys.iter()) {
+                    k.collect_derived_exprs(out);
+                }
+            }
+            Self::SemiJoin { left, .. } | Self::AntiJoin { left, .. } => {
+                left.collect_derived_exprs(out);
+            }
+            Self::Union { .. } => {}
             Self::Explain { op, .. } => {
                 op.collect_derived_exprs(out);
             }
@@ -209,17 +348,32 @@ impl Op {
         }
     }
 
-    fn collect_properties(&self, out: &mut Vec<(Var, String)>) {
+    pub(crate) fn collect_properties(&self, out: &mut Vec<(Var, String)>) {
         match self {
             Self::BasicGraphPattern(_) | Self::UnitTable => {}
             Self::Where { op, expr } => {
                 op.collect_properties(out);
                 expr.collect_properties(out);
             }
-            Self::OrderBy { op, items, .. } => {
+            Self::OrderBy { op, items, .. } | Self::TopK { op, items, .. } => {
                 op.collect_properties(out);
                 for item in items {
                     item.collect_properties(out);
+                }
+            }
+            Self::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                op.collect_properties(out);
+                for (expr, _) in group_items {
+                    expr.collect_properties(out);
+                }
+                for agg in aggregates {
+                    if let Some(expr) = &agg.expr {
+                        expr.collect_properties(out);
+                    }
                 }
             }
             Self::Return { op, projection, .. } => {
@@ -230,6 +384,29 @@ impl Op {
             }
             Self::Sequence(ops) => {
                 for op in ops {
+                    op.collect_properties(out);
+                }
+            }
+            Self::Optional { left, right }
+            | Self::SemiJoin { left, right }
+            | Self::AntiJoin { left, right } => {
+                left.collect_properties(out);
+                right.collect_properties(out);
+            }
+            Self::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+            } => {
+                left.collect_properties(out);
+                right.collect_properties(out);
+                for k in left_keys.iter().chain(right_keys.iter()) {
+                    k.collect_properties(out);
+                }
+            }
+            Self::Union { branches, .. } => {
+                for (op, _) in branches {
                     op.collect_properties(out);
                 }
             }
@@ -282,6 +459,17 @@ impl Op {
                         out.insert(v.clone());
                     }
                 }
+                for path in &bgp.paths {
+                    if let Some(v) = path.from.get_var() {
+                        out.insert(v.clone());
+                    }
+                    if let Some(v) = path.to.get_var() {
+                        out.insert(v.clone());
+                    }
+                    if let Some(v) = &path.path_var {
+                        out.insert(v.clone());
+                    }
+                }
                 for dv in &bgp.disjoint_vars {
                     out.insert(dv.clone());
                 }
@@ -289,8 +477,21 @@ impl Op {
             Self::Where { op, .. } => {
                 op.collect_vars(out);
             }
-            Self::OrderBy { op, .. } => {
+            Self::OrderBy { op, .. } | Self::TopK { op, .. } => {
                 op.collect_vars(out);
+            }
+            Self::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                op.collect_vars(out);
+                for (_, v) in group_items {
+                    out.insert(v.clone());
+                }
+                for agg in aggregates {
+                    out.insert(agg.target_var.clone());
+                }
             }
             Self::Return { op, projection, .. } => {
                 op.collect_vars(out);
@@ -301,6 +502,19 @@ impl Op {
             Self::Sequence(ops) => {
                 for op in ops {
                     op.collect_vars(out);
+                }
+            }
+            Self::Optional { left, right }
+            | Self::HashJoin { left, right, .. } => {
+                left.collect_vars(out);
+                right.collect_vars(out);
+            }
+            Self::SemiJoin { left, .. } | Self::AntiJoin { left, .. } => {
+                left.collect_vars(out);
+            }
+            Self::Union { out_vars, .. } => {
+                for v in out_vars {
+                    out.insert(v.clone());
                 }
             }
             Self::Explain { op, .. } => {
@@ -352,6 +566,9 @@ impl Op {
                         pad, ep.edge, ep.key, ep.value
                     )?;
                 }
+                for path in &bgp.paths {
+                    writeln!(f, "{}  PathPattern({})", pad, path)?;
+                }
                 for dv in &bgp.disjoint_vars {
                     writeln!(f, "{}  DisjointVar({})", pad, dv)?;
                 }
@@ -374,6 +591,49 @@ impl Op {
                     write!(f, "{} {}", expr, if *asc { "ASC" } else { "DESC" })?;
                 }
                 writeln!(f, ")")?;
+                op.print_indent(f, indent + 2)
+            }
+            Self::TopK {
+                op,
+                items,
+                ascending,
+                limit,
+                offset,
+            } => {
+                write!(f, "{}OpTopK(", pad)?;
+                for (i, (expr, asc)) in items.iter().zip(ascending).enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} {}", expr, if *asc { "ASC" } else { "DESC" })?;
+                }
+                writeln!(f, "; LIMIT {}, OFFSET {})", limit, offset)?;
+                op.print_indent(f, indent + 2)
+            }
+            Self::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                write!(f, "{}OpGroupBy(groups=[", pad)?;
+                for (i, (expr, var)) in group_items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} AS {}", expr, var)?;
+                }
+                write!(f, "], aggs=[")?;
+                for (i, agg) in aggregates.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    let d = if agg.distinct { "DISTINCT " } else { "" };
+                    match &agg.expr {
+                        None => write!(f, "{}(*) AS {}", agg.kind, agg.target_var)?,
+                        Some(e) => write!(f, "{}({}{}) AS {}", agg.kind, d, e, agg.target_var)?,
+                    }
+                }
+                writeln!(f, "])")?;
                 op.print_indent(f, indent + 2)
             }
             Self::Return {
@@ -406,6 +666,49 @@ impl Op {
                 writeln!(f, "{}OpSequence(", pad)?;
                 for child in ops {
                     child.print_indent(f, indent + 2)?;
+                }
+                writeln!(f, "{})", pad)
+            }
+            Self::Optional { left, right } => {
+                writeln!(f, "{}OpOptional(", pad)?;
+                left.print_indent(f, indent + 2)?;
+                right.print_indent(f, indent + 2)?;
+                writeln!(f, "{})", pad)
+            }
+            Self::SemiJoin { left, right } => {
+                writeln!(f, "{}OpSemiJoin(", pad)?;
+                left.print_indent(f, indent + 2)?;
+                right.print_indent(f, indent + 2)?;
+                writeln!(f, "{})", pad)
+            }
+            Self::AntiJoin { left, right } => {
+                writeln!(f, "{}OpAntiJoin(", pad)?;
+                left.print_indent(f, indent + 2)?;
+                right.print_indent(f, indent + 2)?;
+                writeln!(f, "{})", pad)
+            }
+            Self::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+            } => {
+                write!(f, "{}OpHashJoin(", pad)?;
+                for (i, (l, r)) in left_keys.iter().zip(right_keys).enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} == {}", l, r)?;
+                }
+                writeln!(f, ")")?;
+                left.print_indent(f, indent + 2)?;
+                right.print_indent(f, indent + 2)?;
+                writeln!(f, "{})", pad)
+            }
+            Self::Union { branches, all, .. } => {
+                writeln!(f, "{}OpUnion({}", pad, if *all { "ALL" } else { "DISTINCT" })?;
+                for (branch, _) in branches {
+                    branch.print_indent(f, indent + 2)?;
                 }
                 writeln!(f, "{})", pad)
             }

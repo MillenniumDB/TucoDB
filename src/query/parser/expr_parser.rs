@@ -1,6 +1,10 @@
+use std::sync::Arc;
+
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{DateTime, GraphCatalog, Value};
-use crate::query::logical::expr::LogicalExpr;
+use crate::query::logical::expr::{AggregateKind, LogicalExpr};
+use crate::query::params::Params;
+use crate::query::parser::QueryParser;
 use crate::query::parser::lexer::{Span, Token, TokenKind};
 use crate::query::var::{VarManager, VarType};
 
@@ -10,6 +14,8 @@ pub struct ExprParser<'a, 'b> {
     pos: &'b mut usize,
     var_mgr: &'b mut VarManager,
     catalog: Option<&'b GraphCatalog>,
+    catalog_arc: Option<Arc<GraphCatalog>>,
+    params: Option<&'b Params>,
 }
 
 impl<'a, 'b> ExprParser<'a, 'b> {
@@ -19,6 +25,8 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             pos,
             var_mgr,
             catalog: None,
+            catalog_arc: None,
+            params: None,
         }
     }
 
@@ -33,7 +41,30 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             pos,
             var_mgr,
             catalog,
+            catalog_arc: None,
+            params: None,
         }
+    }
+
+    pub fn with_context(
+        tokens: &'a [Token],
+        pos: &'b mut usize,
+        var_mgr: &'b mut VarManager,
+        catalog_arc: Option<Arc<GraphCatalog>>,
+        params: Option<&'b Params>,
+    ) -> Self {
+        Self {
+            tokens,
+            pos,
+            var_mgr,
+            catalog: None,
+            catalog_arc,
+            params,
+        }
+    }
+
+    fn catalog_ref(&self) -> Option<&GraphCatalog> {
+        self.catalog.or(self.catalog_arc.as_deref())
     }
 
     fn peek(&self) -> &'a Token {
@@ -131,7 +162,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             }
             TokenKind::Hex(hex_str) => {
                 let hex_str = hex_str.clone();
-                if let Some(catalog) = self.catalog {
+                if let Some(catalog) = self.catalog_ref() {
                     match catalog.get_node_by_hex(&hex_str) {
                         Ok(Some(nid)) => {
                             self.advance();
@@ -155,7 +186,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             }
             TokenKind::Uuid(uuid_str) => {
                 let uuid_str = uuid_str.clone();
-                if let Some(catalog) = self.catalog {
+                if let Some(catalog) = self.catalog_ref() {
                     match catalog.get_node_by_uuid(&uuid_str) {
                         Ok(Some(nid)) => {
                             self.advance();
@@ -189,6 +220,60 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 self.advance();
                 Ok(LogicalExpr::Literal(Value::Null))
             }
+            TokenKind::Exists => {
+                self.advance(); // consume EXISTS
+                self.expect(&TokenKind::LBrace)?;
+                let sub_op = QueryParser::parse_embedded_pattern_block(
+                    self.tokens,
+                    self.pos,
+                    self.var_mgr,
+                    self.catalog_arc.clone(),
+                    self.params,
+                )?;
+                self.expect(&TokenKind::RBrace)?;
+                Ok(LogicalExpr::Exists(Box::new(sub_op)))
+            }
+            TokenKind::Count
+            | TokenKind::Sum
+            | TokenKind::Avg
+            | TokenKind::Min
+            | TokenKind::Max
+            | TokenKind::Collect => {
+                let kind = match tok.kind {
+                    TokenKind::Count => AggregateKind::Count,
+                    TokenKind::Sum => AggregateKind::Sum,
+                    TokenKind::Avg => AggregateKind::Avg,
+                    TokenKind::Min => AggregateKind::Min,
+                    TokenKind::Max => AggregateKind::Max,
+                    TokenKind::Collect => AggregateKind::Collect,
+                    _ => unreachable!(),
+                };
+                self.advance(); // consume aggregate keyword
+                self.expect(&TokenKind::LPar)?;
+
+                let (expr, distinct) = if kind == AggregateKind::Count
+                    && self.peek().kind == TokenKind::Star
+                {
+                    self.advance(); // consume '*'
+                    (None, false)
+                } else {
+                    let distinct = if self.peek().kind == TokenKind::Distinct {
+                        self.advance();
+                        true
+                    } else {
+                        false
+                    };
+                    let inner = self.parse(0)?;
+                    (Some(Box::new(inner)), distinct)
+                };
+
+                self.expect(&TokenKind::RPar)?;
+                Ok(LogicalExpr::Aggregate {
+                    kind,
+                    expr,
+                    distinct,
+                })
+            }
             TokenKind::Variable(name) => {
                 let var = self.var_mgr.get_or_create_var(name, VarType::Unassigned);
                 self.advance();
@@ -199,7 +284,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     return self.parse_function_call(name.clone(), tok.span);
                 }
                 // In MQL, identifiers without '?' are fixed node names (String or uint64 _nN) or edge IDs (_eN)
-                let graph_id = self.catalog.map_or(0, |c| c.graph_id);
+                let graph_id = self.catalog_ref().map_or(0, |c| c.graph_id);
                 if let Some(id_str) = name.strip_prefix("_n")
                     && !id_str.is_empty()
                     && id_str.bytes().all(|b| b.is_ascii_digit())
@@ -213,7 +298,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                             tok.span.col
                         )
                     })?;
-                    if let Some(catalog) = self.catalog {
+                    if let Some(catalog) = self.catalog_ref() {
                         match catalog.get_node_by_uint64(id) {
                             Ok(Some(nid)) => {
                                 self.advance();
@@ -243,7 +328,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     self.advance();
                     return Ok(LogicalExpr::Literal(Value::Edge(EdgeId::new(id, graph_id))));
                 }
-                if let Some(catalog) = self.catalog
+                if let Some(catalog) = self.catalog_ref()
                     && let Ok(Some(nid)) = catalog.get_node(name)
                 {
                     self.advance();

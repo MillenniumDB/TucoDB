@@ -55,6 +55,13 @@ pub enum TokenKind {
     Avg,
     Min,
     Max,
+    Collect,
+    Group,
+    Having,
+    Optional,
+    Union,
+    All,
+    Exists,
 
     // Identifiers & Variables
     Variable(String),
@@ -86,6 +93,8 @@ pub enum TokenKind {
     Minus,
     Slash,
     Percent,
+    Pipe,
+    Caret,
 
     // Comparison Operators
     Eq,
@@ -100,8 +109,12 @@ pub enum TokenKind {
     ArrowLeft,         // <-
     DashBracket,       // -[
     BracketDash,       // ]-
-    BracketRightArrow, // ]->
-    LeftArrowBracket,  // <-[
+    BracketRightArrow,  // ]->
+    LeftArrowBracket,   // <-[
+    EqBracket,          // =[
+    BracketEqArrow,     // ]=>
+    LeftArrowEqBracket, // <=[
+    BracketEq,          // ]=
 
     Eof,
 }
@@ -140,6 +153,13 @@ impl fmt::Display for TokenKind {
             Self::Avg => write!(f, "AVG"),
             Self::Min => write!(f, "MIN"),
             Self::Max => write!(f, "MAX"),
+            Self::Collect => write!(f, "COLLECT"),
+            Self::Group => write!(f, "GROUP"),
+            Self::Having => write!(f, "HAVING"),
+            Self::Optional => write!(f, "OPTIONAL"),
+            Self::Union => write!(f, "UNION"),
+            Self::All => write!(f, "ALL"),
+            Self::Exists => write!(f, "EXISTS"),
             Self::Variable(v) => write!(f, "?{}", v),
             Self::Parameter(p) => write!(f, "${}", p),
             Self::Ident(i) => write!(f, "{}", i),
@@ -165,6 +185,8 @@ impl fmt::Display for TokenKind {
             Self::Minus => write!(f, "-"),
             Self::Slash => write!(f, "/"),
             Self::Percent => write!(f, "%"),
+            Self::Pipe => write!(f, "|"),
+            Self::Caret => write!(f, "^"),
             Self::Eq => write!(f, "=="),
             Self::Neq => write!(f, "!="),
             Self::Lt => write!(f, "<"),
@@ -177,6 +199,10 @@ impl fmt::Display for TokenKind {
             Self::BracketDash => write!(f, "]-"),
             Self::BracketRightArrow => write!(f, "]->"),
             Self::LeftArrowBracket => write!(f, "<-["),
+            Self::EqBracket => write!(f, "=["),
+            Self::BracketEqArrow => write!(f, "]=>"),
+            Self::LeftArrowEqBracket => write!(f, "<=["),
+            Self::BracketEq => write!(f, "]="),
             Self::Eof => write!(f, "<EOF>"),
         }
     }
@@ -301,6 +327,15 @@ impl<'a> Lexer<'a> {
                     TokenKind::ArrowLeft,
                     Span::new(start_line, start_col, start_pos, end),
                 ));
+            } else if self.peek_next() == Some('=') && self.peek_n(2) == Some('[') {
+                self.advance();
+                self.advance();
+                self.advance();
+                let end = self.current_byte_pos();
+                return Ok(Token::new(
+                    TokenKind::LeftArrowEqBracket,
+                    Span::new(start_line, start_col, start_pos, end),
+                ));
             } else if self.peek_next() == Some('=') {
                 self.advance();
                 self.advance();
@@ -367,6 +402,23 @@ impl<'a> Lexer<'a> {
                     TokenKind::BracketRightArrow,
                     Span::new(start_line, start_col, start_pos, end),
                 ));
+            } else if self.peek_next() == Some('=') && self.peek_n(2) == Some('>') {
+                self.advance();
+                self.advance();
+                self.advance();
+                let end = self.current_byte_pos();
+                return Ok(Token::new(
+                    TokenKind::BracketEqArrow,
+                    Span::new(start_line, start_col, start_pos, end),
+                ));
+            } else if self.peek_next() == Some('=') {
+                self.advance();
+                self.advance();
+                let end = self.current_byte_pos();
+                return Ok(Token::new(
+                    TokenKind::BracketEq,
+                    Span::new(start_line, start_col, start_pos, end),
+                ));
             } else if self.peek_next() == Some('-') {
                 self.advance();
                 self.advance();
@@ -405,7 +457,15 @@ impl<'a> Lexer<'a> {
         }
 
         if c == '=' {
-            if self.peek_next() == Some('=') {
+            if self.peek_next() == Some('[') {
+                self.advance();
+                self.advance();
+                let end = self.current_byte_pos();
+                return Ok(Token::new(
+                    TokenKind::EqBracket,
+                    Span::new(start_line, start_col, start_pos, end),
+                ));
+            } else if self.peek_next() == Some('=') {
                 self.advance();
                 self.advance();
                 let end = self.current_byte_pos();
@@ -611,6 +671,22 @@ impl<'a> Lexer<'a> {
                     Span::new(start_line, start_col, start_pos, end),
                 ));
             }
+            '|' => {
+                self.advance();
+                let end = self.current_byte_pos();
+                return Ok(Token::new(
+                    TokenKind::Pipe,
+                    Span::new(start_line, start_col, start_pos, end),
+                ));
+            }
+            '^' => {
+                self.advance();
+                let end = self.current_byte_pos();
+                return Ok(Token::new(
+                    TokenKind::Caret,
+                    Span::new(start_line, start_col, start_pos, end),
+                ));
+            }
             ',' => {
                 self.advance();
                 let end = self.current_byte_pos();
@@ -707,6 +783,13 @@ impl<'a> Lexer<'a> {
                 "AVG" => TokenKind::Avg,
                 "MIN" => TokenKind::Min,
                 "MAX" => TokenKind::Max,
+                "COLLECT" => TokenKind::Collect,
+                "GROUP" => TokenKind::Group,
+                "HAVING" => TokenKind::Having,
+                "OPTIONAL" => TokenKind::Optional,
+                "UNION" => TokenKind::Union,
+                "ALL" => TokenKind::All,
+                "EXISTS" => TokenKind::Exists,
                 _ => TokenKind::Ident(text),
             };
 

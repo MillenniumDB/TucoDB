@@ -593,7 +593,7 @@ impl Database {
         }
 
         let mut optimizer = Optimizer::new(self.catalog.clone(), var_mgr);
-        let plan = optimizer.optimize(&op)?;
+        let plan = optimizer.optimize_with_params(&op, params)?;
 
         let (col_names, proj_vars) = compute_projection(&op, &optimizer);
         let ctx = optimizer
@@ -655,6 +655,9 @@ impl Database {
 
 fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>) {
     match op {
+        Op::Union {
+            headers, out_vars, ..
+        } => (headers.clone(), out_vars.clone()),
         Op::Return { projection, .. } => {
             let mut headers = Vec::with_capacity(projection.len());
             let mut vars = Vec::with_capacity(projection.len());

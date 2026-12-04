@@ -189,6 +189,13 @@ fn execute_query(
 
     // Determine projected columns and their display headers (prefixed with '?')
     let columns: Vec<(String, Var)> = match &op {
+        Op::Union {
+            headers, out_vars, ..
+        } => headers
+            .iter()
+            .cloned()
+            .zip(out_vars.iter().cloned())
+            .collect(),
         Op::Return { projection, .. } => projection
             .iter()
             .map(|(expr, var)| {

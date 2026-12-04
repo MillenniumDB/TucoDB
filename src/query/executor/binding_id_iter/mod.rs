@@ -2,8 +2,11 @@ pub mod assign_range;
 pub mod empty;
 pub mod index_nested_loop_join_id;
 pub mod index_scan;
+pub mod leapfrog;
 pub mod node_scan;
+pub mod path_iter;
 pub mod profiled;
+pub mod union_id;
 
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
@@ -13,8 +16,11 @@ pub use assign_range::{AssignRange, InputVar, OutputVar, Term};
 pub use empty::EmptyBindingIdIter;
 pub use index_nested_loop_join_id::IndexNestedLoopJoinId;
 pub use index_scan::IndexScan;
+pub use leapfrog::{BptTrieIter, LeapfrogJoin, LeapfrogLevel, PrefixBinding, TrieColumn, TrieIter};
 pub use node_scan::NodeScan;
+pub use path_iter::{BfsPathIter, RpqNfa};
 pub use profiled::ProfiledBindingIdIter;
+pub use union_id::UnionBindingIdIter;
 
 /// Volcano-style physical iterator operating directly on raw ID byte representations
 /// inside the shared `ExecutionContext::binding_id`.

@@ -124,7 +124,7 @@ fn test_explain_does_not_execute_plan() {
     assert!(rendered.contains("=== Physical Plan ==="));
     assert!(rendered.contains("Filter("));
     assert!(rendered.contains("AssignProperties("));
-    assert!(rendered.contains("IndexScan(label_node:"));
+    assert!(rendered.contains("key_value_node"));
     assert!(rendered.contains("est_rows="));
     assert!(rendered.contains("(Plan not executed)"));
 }
@@ -174,7 +174,7 @@ fn test_explain_analyze_full_pipeline_operators() {
 
     let report = explain_query(
         catalog,
-        "EXPLAIN ANALYZE MATCH (?p :Person) WHERE ?p.age >= 50 ORDER BY ?p.age DESC RETURN DISTINCT ?p, ?p.age + 1 AS ?next_age LIMIT 1",
+        "EXPLAIN ANALYZE MATCH (?p :Person) WHERE ?p.age != 10 ORDER BY ?p.age DESC RETURN DISTINCT ?p, ?p.age + 1 AS ?next_age LIMIT 1",
     )
     .unwrap();
 
@@ -211,8 +211,9 @@ fn test_explain_analyze_full_pipeline_operators() {
 fn test_explain_analyze_join_begin_calls() {
     let (catalog, _guard) = setup_db();
 
+    // Triangle query selects LeapfrogJoin (WCOJ)
     let report = explain_query(
-        catalog,
+        catalog.clone(),
         "EXPLAIN ANALYZE MATCH (?h :Person)-[:Married]->(?w :Person), (?h)-[:Father]->(?c :Person), (?w)-[:Mother]->(?c) RETURN ?h, ?w, ?c",
     )
     .unwrap();
@@ -220,9 +221,23 @@ fn test_explain_analyze_join_begin_calls() {
     assert!(report.analyze);
     assert_eq!(report.result_rows, Some(1));
     assert_all_have_stats(&report.physical_plan);
+    assert!(
+        find_node(&report.physical_plan, "LeapfrogJoin").is_some(),
+        "Expected LeapfrogJoin for triangle query"
+    );
 
-    let join = find_node(&report.physical_plan, "IndexNestedLoopJoinId")
-        .expect("Expected IndexNestedLoopJoinId in triangle join");
+    // Range-predicate join falls back to GreedyOptimizer IndexNestedLoopJoinId
+    let inlj_report = explain_query(
+        catalog,
+        "EXPLAIN ANALYZE MATCH (?h :Person)-[:Married]->(?w :Person) WHERE ?h.age >= 50 RETURN ?h, ?w",
+    )
+    .unwrap();
+    assert!(inlj_report.analyze);
+    assert_eq!(inlj_report.result_rows, Some(1));
+    assert_all_have_stats(&inlj_report.physical_plan);
+
+    let join = find_node(&inlj_report.physical_plan, "IndexNestedLoopJoinId")
+        .expect("Expected IndexNestedLoopJoinId in range-predicate join");
     assert_eq!(join.children.len(), 2);
 
     let lhs_results = join.children[0].stats.unwrap().results;
@@ -243,10 +258,10 @@ fn test_explain_analyze_disjoint_property_and_empty_plans() {
     assert!(find_node(&disjoint.physical_plan, "NodeScan").is_some());
     assert!(disjoint.to_string().contains("DisjointVar(?x)"));
 
-    // Pattern property scan
+    // Pattern property scan (single-relation BGP -> direct IndexScan)
     let prop = explain_query(
         catalog.clone(),
-        "EXPLAIN ANALYZE MATCH (?p :Person {name: \"John Senior\"}) RETURN ?p",
+        "EXPLAIN ANALYZE MATCH (?p {name: \"John Senior\"}) RETURN ?p",
     )
     .unwrap();
     assert_eq!(prop.result_rows, Some(1));

@@ -4,11 +4,17 @@ pub mod distinct_hash;
 pub mod empty;
 pub mod expr_evaluator;
 pub mod filter;
+pub mod group_by;
+pub mod hash_join;
 pub mod index_nested_loop_join;
+pub mod left_outer_join;
 pub mod order_by;
 pub mod profiled;
+pub mod semi_anti_join;
 pub mod single_result;
 pub mod slice;
+pub mod top_k;
+pub mod union;
 
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
@@ -20,11 +26,17 @@ pub use distinct_hash::DistinctHash;
 pub use empty::EmptyBindingIter;
 pub use expr_evaluator::ExprEvaluator;
 pub use filter::Filter;
+pub use group_by::{HashGroupBy, PhysicalAggregate};
+pub use hash_join::{HashJoin, HashJoinKind};
 pub use index_nested_loop_join::IndexNestedLoopJoin;
+pub use left_outer_join::IndexLeftOuterJoin;
 pub use order_by::OrderBy;
 pub use profiled::ProfiledBindingIter;
+pub use semi_anti_join::SemiAntiJoin;
 pub use single_result::SingleResultBindingIter;
 pub use slice::Slice;
+pub use top_k::TopK;
+pub use union::UnionIter;
 
 /// Volcano-style physical iterator operating on materialized `Value` tuples
 /// inside the shared `ExecutionContext::binding`.

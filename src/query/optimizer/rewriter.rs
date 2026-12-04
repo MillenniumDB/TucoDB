@@ -1,0 +1,679 @@
+use std::collections::HashMap;
+
+use crate::catalog::Value;
+use crate::query::logical::expr::LogicalExpr;
+use crate::query::logical::op::Op;
+use crate::query::logical::pattern::{EdgePropertyRange, NodePropertyRange, PropertyBound};
+use crate::query::params::Params;
+use crate::query::var::{Var, VarType};
+
+/// Applies semantics-preserving logical plan rewrites prior to physical planning:
+/// 1. Fuses `Return { distinct: false, limit: Some(k), offset, op: OrderBy { .. } }` into `Op::TopK`.
+/// 2. Extracts conjunctive numeric property range bounds from `WHERE` into `NodePropertyRange` /
+///    `EdgePropertyRange` on the underlying `BasicGraphPattern` while retaining the residual filter.
+pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
+    let rewritten = match op {
+        Op::Where { op: child, expr } => {
+            let mut cur = rewrite_logical_plan(*child, params);
+
+            // Split top-level AND conjuncts to extract EXISTS / NOT EXISTS into SemiJoin / AntiJoin
+            let mut conjuncts = Vec::new();
+            flatten_and_owned(expr, &mut conjuncts);
+
+            let mut remaining = Vec::new();
+            let mut semi_anti: Vec<(bool, Op)> = Vec::new();
+
+            for c in conjuncts {
+                match c {
+                    LogicalExpr::Exists(sub) => {
+                        semi_anti.push((false, rewrite_logical_plan(*sub, params)));
+                    }
+                    LogicalExpr::Not(inner) => match *inner {
+                        LogicalExpr::Exists(sub) => {
+                            semi_anti.push((true, rewrite_logical_plan(*sub, params)));
+                        }
+                        other => remaining.push(LogicalExpr::Not(Box::new(other))),
+                    },
+                    other => remaining.push(other),
+                }
+            }
+
+            if let Some(residual) = rebuild_and(remaining) {
+                if let Op::BasicGraphPattern(mut bgp) = cur {
+                    pushdown_numeric_ranges(&mut bgp, &residual, params);
+                    if let Some((hj_op, leftover)) = try_split_into_hash_join(bgp.clone(), &residual) {
+                        cur = if let Some(rem) = leftover {
+                            Op::Where {
+                                op: Box::new(hj_op),
+                                expr: rem,
+                            }
+                        } else {
+                            hj_op
+                        };
+                    } else {
+                        cur = Op::Where {
+                            op: Box::new(Op::BasicGraphPattern(bgp)),
+                            expr: residual,
+                        };
+                    }
+                } else {
+                    cur = Op::Where {
+                        op: Box::new(cur),
+                        expr: residual,
+                    };
+                }
+            }
+
+            for (is_anti, sub) in semi_anti {
+                cur = if is_anti {
+                    Op::AntiJoin {
+                        left: Box::new(cur),
+                        right: Box::new(sub),
+                    }
+                } else {
+                    Op::SemiJoin {
+                        left: Box::new(cur),
+                        right: Box::new(sub),
+                    }
+                };
+            }
+
+            cur
+        }
+        Op::Optional { left, right } => Op::Optional {
+            left: Box::new(rewrite_logical_plan(*left, params)),
+            right: Box::new(rewrite_logical_plan(*right, params)),
+        },
+        Op::SemiJoin { left, right } => Op::SemiJoin {
+            left: Box::new(rewrite_logical_plan(*left, params)),
+            right: Box::new(rewrite_logical_plan(*right, params)),
+        },
+        Op::AntiJoin { left, right } => Op::AntiJoin {
+            left: Box::new(rewrite_logical_plan(*left, params)),
+            right: Box::new(rewrite_logical_plan(*right, params)),
+        },
+        Op::HashJoin {
+            left,
+            right,
+            left_keys,
+            right_keys,
+        } => Op::HashJoin {
+            left: Box::new(rewrite_logical_plan(*left, params)),
+            right: Box::new(rewrite_logical_plan(*right, params)),
+            left_keys,
+            right_keys,
+        },
+        Op::Union {
+            branches,
+            out_vars,
+            headers,
+            all,
+        } => Op::Union {
+            branches: branches
+                .into_iter()
+                .map(|(op, vars)| (rewrite_logical_plan(op, params), vars))
+                .collect(),
+            out_vars,
+            headers,
+            all,
+        },
+        Op::OrderBy {
+            op: child,
+            items,
+            ascending,
+        } => Op::OrderBy {
+            op: Box::new(rewrite_logical_plan(*child, params)),
+            items,
+            ascending,
+        },
+        Op::GroupBy {
+            op: child,
+            group_items,
+            aggregates,
+        } => Op::GroupBy {
+            op: Box::new(rewrite_logical_plan(*child, params)),
+            group_items,
+            aggregates,
+        },
+        Op::TopK {
+            op: child,
+            items,
+            ascending,
+            limit,
+            offset,
+        } => Op::TopK {
+            op: Box::new(rewrite_logical_plan(*child, params)),
+            items,
+            ascending,
+            limit,
+            offset,
+        },
+        Op::Return {
+            op: child,
+            projection,
+            distinct,
+            limit,
+            offset,
+        } => {
+            let child = rewrite_logical_plan(*child, params);
+            if !distinct
+                && let Some(lim) = limit
+                && let Op::OrderBy {
+                    op: inner,
+                    items,
+                    ascending,
+                } = child
+            {
+                let top_k = Op::TopK {
+                    op: inner,
+                    items,
+                    ascending,
+                    limit: lim,
+                    offset: offset.unwrap_or(0),
+                };
+                Op::Return {
+                    op: Box::new(top_k),
+                    projection,
+                    distinct: false,
+                    limit: None,
+                    offset: None,
+                }
+            } else {
+                Op::Return {
+                    op: Box::new(child),
+                    projection,
+                    distinct,
+                    limit,
+                    offset,
+                }
+            }
+        }
+        Op::Sequence(ops) => Op::Sequence(
+            ops.into_iter()
+                .map(|o| rewrite_logical_plan(o, params))
+                .collect(),
+        ),
+        Op::Explain { op: child, analyze } => Op::Explain {
+            op: Box::new(rewrite_logical_plan(*child, params)),
+            analyze,
+        },
+        other => other,
+    };
+
+    rewritten
+}
+
+#[derive(Default)]
+struct MergedBounds {
+    min: Option<PropertyBound>,
+    max: Option<PropertyBound>,
+}
+
+impl MergedBounds {
+    fn tighten_min(&mut self, bound: PropertyBound) {
+        let replace = match &self.min {
+            None => true,
+            Some(cur) => match bound.value.partial_cmp(&cur.value) {
+                Some(std::cmp::Ordering::Greater) => true,
+                Some(std::cmp::Ordering::Equal) => !bound.inclusive && cur.inclusive,
+                _ => false,
+            },
+        };
+        if replace {
+            self.min = Some(bound);
+        }
+    }
+
+    fn tighten_max(&mut self, bound: PropertyBound) {
+        let replace = match &self.max {
+            None => true,
+            Some(cur) => match bound.value.partial_cmp(&cur.value) {
+                Some(std::cmp::Ordering::Less) => true,
+                Some(std::cmp::Ordering::Equal) => !bound.inclusive && cur.inclusive,
+                _ => false,
+            },
+        };
+        if replace {
+            self.max = Some(bound);
+        }
+    }
+}
+
+fn pushdown_numeric_ranges(
+    bgp: &mut crate::query::logical::pattern::OpBasicGraphPattern,
+    expr: &LogicalExpr,
+    params: &Params,
+) {
+    // Collect node and edge vars present in this BGP
+    let mut bgp_vars = std::collections::HashSet::new();
+    for nl in &bgp.node_labels {
+        if let Some(v) = nl.node.get_var() {
+            bgp_vars.insert(v.clone());
+        }
+    }
+    for e in &bgp.edges {
+        if let Some(v) = e.from.get_var() {
+            bgp_vars.insert(v.clone());
+        }
+        if let Some(v) = e.to.get_var() {
+            bgp_vars.insert(v.clone());
+        }
+        if let Some(v) = e.edge.get_var() {
+            bgp_vars.insert(v.clone());
+        }
+    }
+    for np in &bgp.node_properties {
+        if let Some(v) = np.node.get_var() {
+            bgp_vars.insert(v.clone());
+        }
+    }
+    for ep in &bgp.edge_properties {
+        if let Some(v) = ep.edge.get_var() {
+            bgp_vars.insert(v.clone());
+        }
+    }
+    for p in &bgp.paths {
+        if let Some(v) = p.from.get_var() {
+            bgp_vars.insert(v.clone());
+        }
+        if let Some(v) = p.to.get_var() {
+            bgp_vars.insert(v.clone());
+        }
+        if let Some(v) = &p.path_var {
+            bgp_vars.insert(v.clone());
+        }
+    }
+    for dv in &bgp.disjoint_vars {
+        bgp_vars.insert(dv.clone());
+    }
+
+    let mut conjuncts = Vec::new();
+    flatten_and(expr, &mut conjuncts);
+
+    let mut bounds_map: HashMap<(Var, String), MergedBounds> = HashMap::new();
+    for c in conjuncts {
+        if let Some((var, key, is_min, bound)) = extract_numeric_bound(c, params)
+            && bgp_vars.contains(&var)
+        {
+            let entry = bounds_map.entry((var, key)).or_default();
+            if is_min {
+                entry.tighten_min(bound);
+            } else {
+                entry.tighten_max(bound);
+            }
+        }
+    }
+
+    let mut entries: Vec<((Var, String), MergedBounds)> = bounds_map.into_iter().collect();
+    entries.sort_by(|a, b| (a.0.0.id, &a.0.1).cmp(&(b.0.0.id, &b.0.1)));
+
+    for ((var, key), bounds) in entries {
+        if bounds.min.is_none() && bounds.max.is_none() {
+            continue;
+        }
+        match var.var_type {
+            VarType::Node => {
+                bgp.node_property_ranges
+                    .push(NodePropertyRange::new(var, key, bounds.min, bounds.max));
+            }
+            VarType::Edge => {
+                bgp.edge_property_ranges
+                    .push(EdgePropertyRange::new(var, key, bounds.min, bounds.max));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn flatten_and<'a>(expr: &'a LogicalExpr, out: &mut Vec<&'a LogicalExpr>) {
+    match expr {
+        LogicalExpr::And(l, r) => {
+            flatten_and(l, out);
+            flatten_and(r, out);
+        }
+        other => out.push(other),
+    }
+}
+
+fn flatten_and_owned(expr: LogicalExpr, out: &mut Vec<LogicalExpr>) {
+    match expr {
+        LogicalExpr::And(l, r) => {
+            flatten_and_owned(*l, out);
+            flatten_and_owned(*r, out);
+        }
+        other => out.push(other),
+    }
+}
+
+fn rebuild_and(mut exprs: Vec<LogicalExpr>) -> Option<LogicalExpr> {
+    if exprs.is_empty() {
+        return None;
+    }
+    let mut iter = exprs.drain(..);
+    let mut acc = iter.next().unwrap();
+    for e in iter {
+        acc = LogicalExpr::And(Box::new(acc), Box::new(e));
+    }
+    Some(acc)
+}
+
+/// Splits a disconnected BGP (2 connected components) linked by a `WHERE` property/var
+/// equi-join predicate (e.g. `MATCH (?a :Person), (?b :Person) WHERE ?a.city == ?b.city`)
+/// into an `Op::HashJoin` to avoid a Cartesian product.
+fn try_split_into_hash_join(
+    bgp: crate::query::logical::pattern::OpBasicGraphPattern,
+    residual: &LogicalExpr,
+) -> Option<(Op, Option<LogicalExpr>)> {
+    use std::collections::HashSet;
+    use crate::query::logical::pattern::OpBasicGraphPattern;
+
+    // Build variable adjacency across BGP clauses to find connected components
+    let mut var_groups: Vec<HashSet<Var>> = Vec::new();
+    let mut add_group = |vars: Vec<Var>| {
+        if vars.is_empty() {
+            return;
+        }
+        let mut merged: HashSet<Var> = vars.into_iter().collect();
+        let mut i = 0;
+        while i < var_groups.len() {
+            if var_groups[i].iter().any(|v| merged.contains(v)) {
+                let removed = var_groups.swap_remove(i);
+                merged.extend(removed);
+            } else {
+                i += 1;
+            }
+        }
+        var_groups.push(merged);
+    };
+
+    for nl in &bgp.node_labels {
+        let mut vs = Vec::new();
+        if let Some(v) = nl.node.get_var() {
+            vs.push(v.clone());
+        }
+        if let Some(v) = nl.label.get_var() {
+            vs.push(v.clone());
+        }
+        add_group(vs);
+    }
+    for e in &bgp.edges {
+        let mut vs = Vec::new();
+        for opt in [e.from.get_var(), e.to.get_var(), e.label.get_var(), e.edge.get_var()] {
+            if let Some(v) = opt {
+                vs.push(v.clone());
+            }
+        }
+        add_group(vs);
+    }
+    for np in &bgp.node_properties {
+        if let Some(v) = np.node.get_var() {
+            add_group(vec![v.clone()]);
+        }
+    }
+    for ep in &bgp.edge_properties {
+        if let Some(v) = ep.edge.get_var() {
+            add_group(vec![v.clone()]);
+        }
+    }
+    for nr in &bgp.node_property_ranges {
+        if let Some(v) = nr.node.get_var() {
+            add_group(vec![v.clone()]);
+        }
+    }
+    for er in &bgp.edge_property_ranges {
+        if let Some(v) = er.edge.get_var() {
+            add_group(vec![v.clone()]);
+        }
+    }
+    for p in &bgp.paths {
+        let mut vs = Vec::new();
+        if let Some(v) = p.from.get_var() {
+            vs.push(v.clone());
+        }
+        if let Some(v) = p.to.get_var() {
+            vs.push(v.clone());
+        }
+        if let Some(v) = &p.path_var {
+            vs.push(v.clone());
+        }
+        add_group(vs);
+    }
+    for dv in &bgp.disjoint_vars {
+        add_group(vec![dv.clone()]);
+    }
+
+    // Only rewrite when there are exactly 2 disconnected components
+    if var_groups.len() != 2 {
+        return None;
+    }
+
+    let left_vars = &var_groups[0];
+    let right_vars = &var_groups[1];
+
+    // Inspect top-level AND conjuncts for an equality linking left_vars and right_vars
+    let mut conjuncts = Vec::new();
+    flatten_and_owned(residual.clone(), &mut conjuncts);
+
+    let mut left_keys = Vec::new();
+    let mut right_keys = Vec::new();
+    let mut leftover = Vec::new();
+
+    for c in conjuncts {
+        if let LogicalExpr::Eq(ref l, ref r) = c {
+            let l_vars = expr_referenced_vars(l);
+            let r_vars = expr_referenced_vars(r);
+            if !l_vars.is_empty() && !r_vars.is_empty() {
+                if l_vars.iter().all(|v| left_vars.contains(v))
+                    && r_vars.iter().all(|v| right_vars.contains(v))
+                {
+                    left_keys.push((**l).clone());
+                    right_keys.push((**r).clone());
+                    continue;
+                }
+                if r_vars.iter().all(|v| left_vars.contains(v))
+                    && l_vars.iter().all(|v| right_vars.contains(v))
+                {
+                    left_keys.push((**r).clone());
+                    right_keys.push((**l).clone());
+                    continue;
+                }
+            }
+        }
+        leftover.push(c);
+    }
+
+    if left_keys.is_empty() {
+        return None;
+    }
+
+    // Partition the BGP cleanly into left_bgp and right_bgp
+    let mut left_bgp = OpBasicGraphPattern::new();
+    let mut right_bgp = OpBasicGraphPattern::new();
+
+    for nl in bgp.node_labels {
+        let in_left = nl.node.get_var().is_some_and(|v| left_vars.contains(v))
+            || nl.label.get_var().is_some_and(|v| left_vars.contains(v));
+        if in_left {
+            left_bgp.node_labels.push(nl);
+        } else {
+            right_bgp.node_labels.push(nl);
+        }
+    }
+    for e in bgp.edges {
+        let in_left = [e.from.get_var(), e.to.get_var(), e.label.get_var(), e.edge.get_var()]
+            .into_iter()
+            .flatten()
+            .any(|v| left_vars.contains(v));
+        if in_left {
+            left_bgp.edges.push(e);
+        } else {
+            right_bgp.edges.push(e);
+        }
+    }
+    for np in bgp.node_properties {
+        if np.node.get_var().is_some_and(|v| left_vars.contains(v)) {
+            left_bgp.node_properties.push(np);
+        } else {
+            right_bgp.node_properties.push(np);
+        }
+    }
+    for ep in bgp.edge_properties {
+        if ep.edge.get_var().is_some_and(|v| left_vars.contains(v)) {
+            left_bgp.edge_properties.push(ep);
+        } else {
+            right_bgp.edge_properties.push(ep);
+        }
+    }
+    for nr in bgp.node_property_ranges {
+        if nr.node.get_var().is_some_and(|v| left_vars.contains(v)) {
+            left_bgp.node_property_ranges.push(nr);
+        } else {
+            right_bgp.node_property_ranges.push(nr);
+        }
+    }
+    for er in bgp.edge_property_ranges {
+        if er.edge.get_var().is_some_and(|v| left_vars.contains(v)) {
+            left_bgp.edge_property_ranges.push(er);
+        } else {
+            right_bgp.edge_property_ranges.push(er);
+        }
+    }
+    for p in bgp.paths {
+        let in_left = [p.from.get_var(), p.to.get_var(), p.path_var.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|v| left_vars.contains(v));
+        if in_left {
+            left_bgp.paths.push(p);
+        } else {
+            right_bgp.paths.push(p);
+        }
+    }
+    for dv in bgp.disjoint_vars {
+        if left_vars.contains(&dv) {
+            left_bgp.disjoint_vars.push(dv);
+        } else {
+            right_bgp.disjoint_vars.push(dv);
+        }
+    }
+
+    let hj = Op::HashJoin {
+        left: Box::new(Op::BasicGraphPattern(left_bgp)),
+        right: Box::new(Op::BasicGraphPattern(right_bgp)),
+        left_keys,
+        right_keys,
+    };
+    Some((hj, rebuild_and(leftover)))
+}
+
+fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
+    let mut out = Vec::new();
+    fn rec(e: &LogicalExpr, out: &mut Vec<Var>) {
+        match e {
+            LogicalExpr::Var(v) | LogicalExpr::Property { var: v, .. } => {
+                if !out.contains(v) {
+                    out.push(v.clone());
+                }
+            }
+            LogicalExpr::Literal(_) | LogicalExpr::Param(_) | LogicalExpr::Exists(_) => {}
+            LogicalExpr::Labels(inner)
+            | LogicalExpr::Properties(inner)
+            | LogicalExpr::Not(inner) => rec(inner, out),
+            LogicalExpr::Aggregate { expr, .. } => {
+                if let Some(inner) = expr {
+                    rec(inner, out);
+                }
+            }
+            LogicalExpr::Add(l, r)
+            | LogicalExpr::Sub(l, r)
+            | LogicalExpr::Eq(l, r)
+            | LogicalExpr::Neq(l, r)
+            | LogicalExpr::Lt(l, r)
+            | LogicalExpr::Lte(l, r)
+            | LogicalExpr::Gt(l, r)
+            | LogicalExpr::Gte(l, r)
+            | LogicalExpr::And(l, r)
+            | LogicalExpr::Or(l, r) => {
+                rec(l, out);
+                rec(r, out);
+            }
+        }
+    }
+    rec(expr, &mut out);
+    out
+}
+
+fn resolve_numeric_const(expr: &LogicalExpr, params: &Params) -> Option<Value> {
+    let val = match expr {
+        LogicalExpr::Literal(v) => v,
+        LogicalExpr::Param(name) => params.get(name)?,
+        _ => return None,
+    };
+    match val {
+        Value::Int(_) => Some(val.clone()),
+        Value::Double(d) if !d.is_nan() => Some(val.clone()),
+        _ => None,
+    }
+}
+
+/// Extracts `(var, key, is_min_bound, PropertyBound)` from a comparison conjunct.
+fn extract_numeric_bound(
+    expr: &LogicalExpr,
+    params: &Params,
+) -> Option<(Var, String, bool, PropertyBound)> {
+    match expr {
+        LogicalExpr::Gt(l, r) => {
+            if let LogicalExpr::Property { var, key } = l.as_ref()
+                && let Some(v) = resolve_numeric_const(r, params)
+            {
+                return Some((var.clone(), key.clone(), true, PropertyBound::exclusive(v)));
+            }
+            if let LogicalExpr::Property { var, key } = r.as_ref()
+                && let Some(v) = resolve_numeric_const(l, params)
+            {
+                return Some((var.clone(), key.clone(), false, PropertyBound::exclusive(v)));
+            }
+            None
+        }
+        LogicalExpr::Gte(l, r) => {
+            if let LogicalExpr::Property { var, key } = l.as_ref()
+                && let Some(v) = resolve_numeric_const(r, params)
+            {
+                return Some((var.clone(), key.clone(), true, PropertyBound::inclusive(v)));
+            }
+            if let LogicalExpr::Property { var, key } = r.as_ref()
+                && let Some(v) = resolve_numeric_const(l, params)
+            {
+                return Some((var.clone(), key.clone(), false, PropertyBound::inclusive(v)));
+            }
+            None
+        }
+        LogicalExpr::Lt(l, r) => {
+            if let LogicalExpr::Property { var, key } = l.as_ref()
+                && let Some(v) = resolve_numeric_const(r, params)
+            {
+                return Some((var.clone(), key.clone(), false, PropertyBound::exclusive(v)));
+            }
+            if let LogicalExpr::Property { var, key } = r.as_ref()
+                && let Some(v) = resolve_numeric_const(l, params)
+            {
+                return Some((var.clone(), key.clone(), true, PropertyBound::exclusive(v)));
+            }
+            None
+        }
+        LogicalExpr::Lte(l, r) => {
+            if let LogicalExpr::Property { var, key } = l.as_ref()
+                && let Some(v) = resolve_numeric_const(r, params)
+            {
+                return Some((var.clone(), key.clone(), false, PropertyBound::inclusive(v)));
+            }
+            if let LogicalExpr::Property { var, key } = r.as_ref()
+                && let Some(v) = resolve_numeric_const(l, params)
+            {
+                return Some((var.clone(), key.clone(), true, PropertyBound::inclusive(v)));
+            }
+            None
+        }
+        _ => None,
+    }
+}

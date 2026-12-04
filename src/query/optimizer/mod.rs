@@ -1,6 +1,7 @@
 pub mod join_order;
 pub mod plan;
 pub mod plans;
+pub mod rewriter;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -8,23 +9,29 @@ use std::sync::Arc;
 use crate::catalog::GraphCatalog;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
+use crate::query::executor::binding_id_iter::ProfiledBindingIdIter;
 use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
     AssignProperties, BGPIter, BindingIter, DistinctHash, EmptyBindingIter, ExprEvaluator, Filter,
-    IndexNestedLoopJoin, OrderBy, ProfiledBindingIter, SingleResultBindingIter, Slice,
+    HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy,
+    PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, SingleResultBindingIter, Slice, TopK,
+    UnionIter,
 };
 use crate::query::expr::{
-    AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, GtExpr, GteExpr, LabelsExpr, LtExpr,
-    LteExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, SubExpr, VarExpr,
+    AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr,
+    LtExpr, LteExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, SubExpr, VarExpr,
 };
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::logical::op::Op;
 use crate::query::logical::pattern::VarOr;
-pub use crate::query::optimizer::join_order::GreedyOptimizer;
+pub use crate::query::optimizer::join_order::{GreedyOptimizer, LeapfrogOptimizer};
 pub use crate::query::optimizer::plan::Plan;
 use crate::query::optimizer::plans::{
-    DisjointNodePlan, EdgePlan, EdgePropertyPlan, NodeLabelPlan, NodePropertyPlan,
+    DisjointNodePlan, EdgePlan, EdgePropertyPlan, EdgePropertyRangePlan, NodeLabelPlan,
+    NodePropertyPlan, NodePropertyRangePlan, PathPlan,
 };
+pub use crate::query::optimizer::rewriter::rewrite_logical_plan;
+use crate::query::params::Params;
 use crate::query::var::{Var, VarManager, VarType};
 
 /// Translates a logical query operator `Op` into a physical Volcano iterator pipeline `BindingIter`.
@@ -74,11 +81,26 @@ impl Optimizer {
     /// Translates `op` into a physical plan where every operator is wrapped with
     /// runtime profiling instrumentation (for `EXPLAIN ANALYZE`).
     pub fn optimize_profiled(&mut self, op: &Op) -> Result<Box<dyn BindingIter>> {
+        self.optimize_profiled_with_params(op, &Params::new())
+    }
+
+    /// Translates `op` with logical rewrites using `params` and profiling enabled.
+    pub fn optimize_profiled_with_params(
+        &mut self,
+        op: &Op,
+        params: &Params,
+    ) -> Result<Box<dyn BindingIter>> {
         let prev = self.profile;
         self.profile = true;
-        let res = self.optimize(op);
+        let res = self.optimize_with_params(op, params);
         self.profile = prev;
         res
+    }
+
+    /// Runs logical rewrites with `params` and then builds the physical iterator pipeline.
+    pub fn optimize_with_params(&mut self, op: &Op, params: &Params) -> Result<Box<dyn BindingIter>> {
+        let rewritten = rewrite_logical_plan(op.clone(), params);
+        self.optimize_inner(&rewritten)
     }
 
     pub fn catalog(&self) -> &Arc<GraphCatalog> {
@@ -282,10 +304,46 @@ impl Optimizer {
                 self.lower_expr(l)?,
                 self.lower_expr(r)?,
             ))),
+            LogicalExpr::Exists(sub_op) => {
+                let sub_iter = self.optimize_scoped_subplan(sub_op)?;
+                Ok(Box::new(ExistsExpr::new(sub_iter)))
+            }
+            LogicalExpr::Aggregate { .. } => Err(crate::error::DatabaseError::QueryExecution(
+                "Aggregate functions are only valid in RETURN, HAVING, or ORDER BY clauses".into(),
+            )),
         }
     }
 
+    /// Optimizes a correlated subplan (used by `OPTIONAL`, `SemiJoin`, `AntiJoin`, and `ExistsExpr`)
+    /// without mutating the outer scope's `safe_assigned_vars` or pending property queues.
+    fn optimize_scoped_subplan(&mut self, sub_op: &Op) -> Result<Box<dyn BindingIter>> {
+        let saved_safe = self.safe_assigned_vars.clone();
+        let saved_pending_props = std::mem::take(&mut self.pending_properties);
+        let saved_assigned_props = self.assigned_properties.clone();
+        let saved_pending_labels = std::mem::take(&mut self.pending_labels);
+        let saved_assigned_labels = self.assigned_labels.clone();
+        let saved_pending_ent_props = std::mem::take(&mut self.pending_entity_properties);
+        let saved_assigned_ent_props = self.assigned_entity_properties.clone();
+
+        let raw_iter = self.optimize_inner(sub_op)?;
+        let iter = self.apply_pending_properties(raw_iter);
+
+        self.safe_assigned_vars = saved_safe;
+        self.pending_properties = saved_pending_props;
+        self.assigned_properties = saved_assigned_props;
+        self.pending_labels = saved_pending_labels;
+        self.assigned_labels = saved_assigned_labels;
+        self.pending_entity_properties = saved_pending_ent_props;
+        self.assigned_entity_properties = saved_assigned_ent_props;
+
+        Ok(iter)
+    }
+
     pub fn optimize(&mut self, op: &Op) -> Result<Box<dyn BindingIter>> {
+        self.optimize_with_params(op, &Params::new())
+    }
+
+    fn optimize_inner(&mut self, op: &Op) -> Result<Box<dyn BindingIter>> {
         match op {
             Op::BasicGraphPattern(bgp) => {
                 let mut base_plans: Vec<Box<dyn Plan>> = Vec::new();
@@ -370,6 +428,46 @@ impl Optimizer {
                     )));
                 }
 
+                // 4b. Pushed-down numeric property range scans
+                for nr in &bgp.node_property_ranges {
+                    let kid = self.catalog.get_key_id(&nr.key);
+                    if !kid.is_valid() {
+                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                    }
+                    base_plans.push(Box::new(NodePropertyRangePlan::new(
+                        self.catalog.clone(),
+                        nr.node.clone(),
+                        kid,
+                        nr.min.clone(),
+                        nr.max.clone(),
+                    )));
+                }
+                for er in &bgp.edge_property_ranges {
+                    let kid = self.catalog.get_key_id(&er.key);
+                    if !kid.is_valid() {
+                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                    }
+                    base_plans.push(Box::new(EdgePropertyRangePlan::new(
+                        self.catalog.clone(),
+                        er.edge.clone(),
+                        kid,
+                        er.min.clone(),
+                        er.max.clone(),
+                    )));
+                }
+
+                // 4c. Variable-length Regular Path Queries (RPQs)
+                for path in &bgp.paths {
+                    base_plans.push(Box::new(PathPlan::new(
+                        self.catalog.clone(),
+                        path.from.clone(),
+                        path.to.clone(),
+                        path.path_var.clone(),
+                        path.mode,
+                        path.expr.clone(),
+                    )));
+                }
+
                 // 5. Disjoint vars
                 let mut join_vars = HashSet::new();
                 for plan in &base_plans {
@@ -390,7 +488,43 @@ impl Optimizer {
                     return Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new())));
                 }
 
-                // Set input vars
+                // Collect input vars from outer scope that this BGP consumes
+                let mut bgp_all_vars = HashSet::new();
+                for plan in &base_plans {
+                    for v in plan.get_vars() {
+                        bgp_all_vars.insert(v);
+                    }
+                }
+                let input_vars: Vec<Var> = bgp_all_vars
+                    .into_iter()
+                    .filter(|v| self.safe_assigned_vars.contains(v))
+                    .collect();
+
+                // Prefer Leapfrog Triejoin (WCOJ) whenever a valid variable order & B+Tree
+                // permutation covers all relations in the BGP.
+                if let Some((lf_join, lf_vars)) =
+                    LeapfrogOptimizer::try_build(&self.catalog, bgp, &self.safe_assigned_vars)?
+                {
+                    for v in &lf_vars {
+                        self.assigned_properties.retain(|(pv, _)| pv != v);
+                        self.assigned_labels.retain(|lv| lv != v);
+                        self.assigned_entity_properties.retain(|epv| epv != v);
+                        self.safe_assigned_vars.insert(v.clone());
+                    }
+                    let binding_id_iter: Box<dyn crate::query::executor::binding_id_iter::BindingIdIter> =
+                        if self.profile {
+                            Box::new(ProfiledBindingIdIter::new(Box::new(lf_join)))
+                        } else {
+                            Box::new(lf_join)
+                        };
+                    return Ok(self.wrap_iter(Box::new(BGPIter::with_input_vars(
+                        binding_id_iter,
+                        lf_vars,
+                        input_vars,
+                    ))));
+                }
+
+                // Fallback: GreedyOptimizer (left-deep IndexNestedLoopJoin)
                 for plan in &mut base_plans {
                     plan.set_input_vars(&self.safe_assigned_vars);
                 }
@@ -411,10 +545,14 @@ impl Optimizer {
                     root_plan.get_iter()?
                 };
                 let vars: Vec<Var> = root_plan.get_vars().into_iter().collect();
-                Ok(self.wrap_iter(Box::new(BGPIter::new(binding_id_iter, vars))))
+                Ok(self.wrap_iter(Box::new(BGPIter::with_input_vars(
+                    binding_id_iter,
+                    vars,
+                    input_vars,
+                ))))
             }
             Op::Where { op, expr } => {
-                let child = self.optimize(op)?;
+                let child = self.optimize_inner(op)?;
                 let binding_expr = self.lower_expr(expr)?;
                 let child_with_props = self.apply_pending_properties(child);
                 Ok(self.wrap_iter(Box::new(Filter::new(child_with_props, vec![binding_expr]))))
@@ -424,50 +562,53 @@ impl Optimizer {
                 items,
                 ascending,
             } => {
-                let child = self.optimize(op)?;
-                let mut eval_exprs = Vec::new();
-                let mut criteria = Vec::with_capacity(items.len());
-
-                for (item, asc) in items.iter().zip(ascending) {
-                    match item {
-                        LogicalExpr::Var(v) => {
-                            criteria.push((v.clone(), *asc));
-                        }
-                        LogicalExpr::Property { var, key } => {
-                            let prop_var = self.request_property(var.clone(), key);
-                            criteria.push((prop_var, *asc));
-                        }
-                        LogicalExpr::Labels(inner) if matches!(inner.as_ref(), LogicalExpr::Var(_)) => {
-                            if let LogicalExpr::Var(v) = inner.as_ref() {
-                                let labels_var = self.request_labels(v.clone());
-                                criteria.push((labels_var, *asc));
-                            }
-                        }
-                        LogicalExpr::Properties(inner)
-                            if matches!(inner.as_ref(), LogicalExpr::Var(_)) =>
-                        {
-                            if let LogicalExpr::Var(v) = inner.as_ref() {
-                                let props_var = self.request_entity_properties(v.clone());
-                                criteria.push((props_var, *asc));
-                            }
-                        }
-                        other => {
-                            let anon_var = self.var_manager.create_anonymous_var(VarType::Variant);
-                            let binding_expr = self.lower_expr(other)?;
-                            eval_exprs.push((anon_var.clone(), binding_expr));
-                            criteria.push((anon_var, *asc));
-                        }
-                    }
-                }
-
-                let mut combined_evals = self.take_pending_derived_evals();
-                combined_evals.extend(eval_exprs);
-                let mut child_with_props = self.apply_pending_properties(child);
-                if !combined_evals.is_empty() {
-                    child_with_props =
-                        self.wrap_iter(Box::new(ExprEvaluator::new(child_with_props, combined_evals)));
-                }
+                let child = self.optimize_inner(op)?;
+                let (child_with_props, criteria) = self.prepare_order_criteria(child, items, ascending)?;
                 Ok(self.wrap_iter(Box::new(OrderBy::new(child_with_props, criteria))))
+            }
+            Op::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                let child = self.optimize_inner(op)?;
+                let mut lowered_groups = Vec::with_capacity(group_items.len());
+                for (expr, target_var) in group_items {
+                    let bexpr = self.lower_expr(expr)?;
+                    lowered_groups.push((bexpr, target_var.clone()));
+                }
+                let mut lowered_aggs = Vec::with_capacity(aggregates.len());
+                for agg in aggregates {
+                    let bexpr = match &agg.expr {
+                        Some(e) => Some(self.lower_expr(e)?),
+                        None => None,
+                    };
+                    lowered_aggs.push(PhysicalAggregate {
+                        kind: agg.kind,
+                        expr: bexpr,
+                        distinct: agg.distinct,
+                        target_var: agg.target_var.clone(),
+                    });
+                }
+                let child_with_props = self.apply_pending_properties(child);
+                Ok(self.wrap_iter(Box::new(HashGroupBy::new(
+                    child_with_props,
+                    lowered_groups,
+                    lowered_aggs,
+                ))))
+            }
+            Op::TopK {
+                op,
+                items,
+                ascending,
+                limit,
+                offset,
+            } => {
+                let child = self.optimize_inner(op)?;
+                let (child_with_props, criteria) = self.prepare_order_criteria(child, items, ascending)?;
+                let off = (*offset).try_into().unwrap_or(usize::MAX);
+                let lim = (*limit).try_into().unwrap_or(usize::MAX);
+                Ok(self.wrap_iter(Box::new(TopK::new(child_with_props, criteria, off, lim))))
             }
             Op::Return {
                 op,
@@ -476,7 +617,7 @@ impl Optimizer {
                 limit,
                 offset,
             } => {
-                let child = self.optimize(op)?;
+                let child = self.optimize_inner(op)?;
                 let mut eval_exprs = Vec::new();
                 let mut proj_vars = Vec::with_capacity(projection.len());
 
@@ -522,19 +663,243 @@ impl Optimizer {
                 if sequence.is_empty() {
                     return Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new())));
                 }
-                let mut current = self.optimize(&sequence[0])?;
+                let mut current = self.optimize_inner(&sequence[0])?;
                 for next_op in &sequence[1..] {
-                    let next_iter = self.optimize(next_op)?;
+                    let next_iter = self.optimize_inner(next_op)?;
                     current = self.apply_pending_properties(current);
                     current = self.wrap_iter(Box::new(IndexNestedLoopJoin::new(current, next_iter)));
                 }
                 Ok(current)
             }
+            Op::Optional { left, right } => {
+                let left_iter = self.optimize_inner(left)?;
+                let left_iter = self.apply_pending_properties(left_iter);
+
+                let left_vars = left.get_all_vars();
+                let right_vars = right.get_all_vars();
+                let right_only_vars: Vec<Var> = right_vars
+                    .into_iter()
+                    .filter(|v| !left_vars.contains(v))
+                    .collect();
+
+                let right_iter = self.optimize_scoped_subplan(right)?;
+                Ok(self.wrap_iter(Box::new(IndexLeftOuterJoin::new(
+                    left_iter,
+                    right_iter,
+                    right_only_vars,
+                ))))
+            }
+            Op::SemiJoin { left, right } => {
+                let left_iter = self.optimize_inner(left)?;
+                let left_iter = self.apply_pending_properties(left_iter);
+                let right_iter = self.optimize_scoped_subplan(right)?;
+                Ok(self.wrap_iter(Box::new(SemiAntiJoin::semi(left_iter, right_iter))))
+            }
+            Op::AntiJoin { left, right } => {
+                let left_iter = self.optimize_inner(left)?;
+                let left_iter = self.apply_pending_properties(left_iter);
+                let right_iter = self.optimize_scoped_subplan(right)?;
+                Ok(self.wrap_iter(Box::new(SemiAntiJoin::anti(left_iter, right_iter))))
+            }
+            Op::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+            } => {
+                let left_raw = self.optimize_inner(left)?;
+                let (left_iter, left_key_vars) = self.materialize_key_exprs(left_raw, left_keys)?;
+
+                // Optimize right branch independently (uncorrelated build side!)
+                let saved_safe = std::mem::take(&mut self.safe_assigned_vars);
+                let saved_pending_props = std::mem::take(&mut self.pending_properties);
+                let saved_assigned_props = std::mem::take(&mut self.assigned_properties);
+                let saved_pending_labels = std::mem::take(&mut self.pending_labels);
+                let saved_assigned_labels = std::mem::take(&mut self.assigned_labels);
+                let saved_pending_ent_props = std::mem::take(&mut self.pending_entity_properties);
+                let saved_assigned_ent_props = std::mem::take(&mut self.assigned_entity_properties);
+
+                let right_raw = self.optimize_inner(right)?;
+                let (right_iter, right_key_vars) =
+                    self.materialize_key_exprs(right_raw, right_keys)?;
+                let right_safe = std::mem::replace(&mut self.safe_assigned_vars, saved_safe);
+                let right_assigned_props =
+                    std::mem::replace(&mut self.assigned_properties, saved_assigned_props);
+                let right_assigned_labels =
+                    std::mem::replace(&mut self.assigned_labels, saved_assigned_labels);
+                let right_assigned_ent_props = std::mem::replace(
+                    &mut self.assigned_entity_properties,
+                    saved_assigned_ent_props,
+                );
+                self.pending_properties = saved_pending_props;
+                self.pending_labels = saved_pending_labels;
+                self.pending_entity_properties = saved_pending_ent_props;
+
+                // Merge right-side outputs into outer scope
+                let mut right_out_vars: Vec<Var> = right_safe.iter().cloned().collect();
+                for (v, k) in &right_assigned_props {
+                    if let Some(pv) = self.get_property_var(v, k)
+                        && !right_out_vars.contains(pv)
+                    {
+                        right_out_vars.push(pv.clone());
+                    }
+                    self.assigned_properties.insert((v.clone(), k.clone()));
+                }
+                for v in &right_assigned_labels {
+                    if let Some(lv) = self.get_labels_var(v)
+                        && !right_out_vars.contains(lv)
+                    {
+                        right_out_vars.push(lv.clone());
+                    }
+                    self.assigned_labels.insert(v.clone());
+                }
+                for v in &right_assigned_ent_props {
+                    if let Some(ev) = self.get_entity_properties_var(v)
+                        && !right_out_vars.contains(ev)
+                    {
+                        right_out_vars.push(ev.clone());
+                    }
+                    self.assigned_entity_properties.insert(v.clone());
+                }
+                for kv in &right_key_vars {
+                    if !right_out_vars.contains(kv) {
+                        right_out_vars.push(kv.clone());
+                    }
+                }
+                self.safe_assigned_vars.extend(right_safe);
+
+                Ok(self.wrap_iter(Box::new(HashJoin::new(
+                    left_iter,
+                    right_iter,
+                    left_key_vars,
+                    right_key_vars,
+                    right_out_vars,
+                    HashJoinKind::Inner,
+                ))))
+            }
+            Op::Union {
+                branches,
+                out_vars,
+                all,
+                ..
+            } => {
+                let mut compiled = Vec::with_capacity(branches.len());
+                for (branch_op, branch_vars) in branches {
+                    // Each UNION branch is planned independently
+                    let saved_safe = std::mem::take(&mut self.safe_assigned_vars);
+                    let saved_assigned_props = std::mem::take(&mut self.assigned_properties);
+                    let saved_assigned_labels = std::mem::take(&mut self.assigned_labels);
+                    let saved_assigned_ent_props =
+                        std::mem::take(&mut self.assigned_entity_properties);
+
+                    let b_iter = self.optimize_inner(branch_op)?;
+                    let b_iter = self.apply_pending_properties(b_iter);
+
+                    self.safe_assigned_vars = saved_safe;
+                    self.assigned_properties = saved_assigned_props;
+                    self.assigned_labels = saved_assigned_labels;
+                    self.assigned_entity_properties = saved_assigned_ent_props;
+
+                    compiled.push((b_iter, branch_vars.clone()));
+                }
+
+                let union_iter: Box<dyn BindingIter> =
+                    self.wrap_iter(Box::new(UnionIter::new(compiled, out_vars.clone())));
+                if *all {
+                    Ok(union_iter)
+                } else {
+                    Ok(self.wrap_iter(Box::new(DistinctHash::new(union_iter, out_vars.clone()))))
+                }
+            }
             Op::UnitTable => Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new()))),
-            Op::Explain { op, .. } => self.optimize(op),
+            Op::Explain { op, .. } => self.optimize_inner(op),
             Op::Update { .. } => Err(crate::error::DatabaseError::QueryExecution(
                 "Update queries must be executed via Database::execute() or WriteTransaction::execute()".into(),
             )),
         }
+    }
+
+    fn materialize_key_exprs(
+        &mut self,
+        child: Box<dyn BindingIter>,
+        exprs: &[LogicalExpr],
+    ) -> Result<(Box<dyn BindingIter>, Vec<Var>)> {
+        let mut eval_exprs = Vec::new();
+        let mut key_vars = Vec::with_capacity(exprs.len());
+
+        for expr in exprs {
+            match expr {
+                LogicalExpr::Var(v) => key_vars.push(v.clone()),
+                LogicalExpr::Property { var, key } => {
+                    let pv = self.request_property(var.clone(), key);
+                    key_vars.push(pv);
+                }
+                other => {
+                    let anon = self.var_manager.create_anonymous_var(VarType::Variant);
+                    let lowered = self.lower_expr(other)?;
+                    eval_exprs.push((anon.clone(), lowered));
+                    key_vars.push(anon);
+                }
+            }
+        }
+
+        let mut combined_evals = self.take_pending_derived_evals();
+        combined_evals.extend(eval_exprs);
+        let mut iter = self.apply_pending_properties(child);
+        if !combined_evals.is_empty() {
+            iter = self.wrap_iter(Box::new(ExprEvaluator::new(iter, combined_evals)));
+        }
+        Ok((iter, key_vars))
+    }
+
+    fn prepare_order_criteria(
+        &mut self,
+        child: Box<dyn BindingIter>,
+        items: &[LogicalExpr],
+        ascending: &[bool],
+    ) -> Result<(Box<dyn BindingIter>, Vec<(Var, bool)>)> {
+        let mut eval_exprs = Vec::new();
+        let mut criteria = Vec::with_capacity(items.len());
+
+        for (item, asc) in items.iter().zip(ascending) {
+            match item {
+                LogicalExpr::Var(v) => {
+                    criteria.push((v.clone(), *asc));
+                }
+                LogicalExpr::Property { var, key } => {
+                    let prop_var = self.request_property(var.clone(), key);
+                    criteria.push((prop_var, *asc));
+                }
+                LogicalExpr::Labels(inner) if matches!(inner.as_ref(), LogicalExpr::Var(_)) => {
+                    if let LogicalExpr::Var(v) = inner.as_ref() {
+                        let labels_var = self.request_labels(v.clone());
+                        criteria.push((labels_var, *asc));
+                    }
+                }
+                LogicalExpr::Properties(inner)
+                    if matches!(inner.as_ref(), LogicalExpr::Var(_)) =>
+                {
+                    if let LogicalExpr::Var(v) = inner.as_ref() {
+                        let props_var = self.request_entity_properties(v.clone());
+                        criteria.push((props_var, *asc));
+                    }
+                }
+                other => {
+                    let anon_var = self.var_manager.create_anonymous_var(VarType::Variant);
+                    let binding_expr = self.lower_expr(other)?;
+                    eval_exprs.push((anon_var.clone(), binding_expr));
+                    criteria.push((anon_var, *asc));
+                }
+            }
+        }
+
+        let mut combined_evals = self.take_pending_derived_evals();
+        combined_evals.extend(eval_exprs);
+        let mut child_with_props = self.apply_pending_properties(child);
+        if !combined_evals.is_empty() {
+            child_with_props =
+                self.wrap_iter(Box::new(ExprEvaluator::new(child_with_props, combined_evals)));
+        }
+        Ok((child_with_props, criteria))
     }
 }

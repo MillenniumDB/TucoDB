@@ -13,27 +13,29 @@ pub use builder::PlanBuilder;
 pub use context::ExecutionContext;
 pub use executor::binding_iter::assign_properties::PropertyRequest;
 pub use executor::{
-    AssignProperties, AssignRange, BGPIter, Binding, BindingId, BindingIdIter, BindingIter,
-    DistinctHash, EmptyBindingIdIter, EmptyBindingIter, ExprEvaluator, Filter, IndexNestedLoopJoin,
-    IndexNestedLoopJoinId, IndexScan, InputVar, MutationSummary, NodeScan, OrderBy, OutputVar,
-    ProfiledBindingIdIter, ProfiledBindingIter, SingleResultBindingIter, Slice, Term,
-    execute_update,
+    AssignProperties, AssignRange, BGPIter, BfsPathIter, Binding, BindingId, BindingIdIter,
+    BindingIter, BptTrieIter, DistinctHash, EmptyBindingIdIter, EmptyBindingIter, ExprEvaluator,
+    Filter, HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin, IndexNestedLoopJoin,
+    IndexNestedLoopJoinId, IndexScan, InputVar, LeapfrogJoin, LeapfrogLevel, MutationSummary,
+    NodeScan, OrderBy, OutputVar, PhysicalAggregate, ProfiledBindingIdIter, ProfiledBindingIter,
+    RpqNfa, SemiAntiJoin, SingleResultBindingIter, Slice, Term, TopK, TrieIter, UnionBindingIdIter,
+    UnionIter, execute_update,
 };
 pub use explain::{
     ExplainReport, OperatorKind, OperatorStats, PlanEstimate, PlanNode, explain_query,
     explain_query_with_params, run_explain, run_explain_with_params,
 };
 pub use expr::{
-    BindingExpr, LabelsExpr, ParamExpr, PropertiesExpr, and, eq, gt, gte, labels, lt, lte, neq,
-    not, or, param, properties, val, var as expr_var,
+    BindingExpr, ExistsExpr, LabelsExpr, ParamExpr, PropertiesExpr, and, eq, gt, gte, labels, lt,
+    lte, neq, not, or, param, properties, val, var as expr_var,
 };
 pub use logical::{
-    DerivedExpr, EdgePattern, EdgeProperty, InsertNodeTarget, LogicalExpr, NodeLabel, NodeProperty,
-    Op, OpBasicGraphPattern, UpdateAction, VarOr, log_add, log_and, log_eq, log_gt, log_gte,
-    log_labels, log_lt, log_lte, log_neq, log_not, log_or, log_param, log_prop, log_properties,
-    log_sub, log_val, log_var,
+    AggregateKind, AggregateSpec, DerivedExpr, EdgePattern, EdgeProperty, InsertNodeTarget,
+    LogicalExpr, NodeLabel, NodeProperty, Op, OpBasicGraphPattern, PathExpr, PathMode, PathPattern,
+    UpdateAction, VarOr, log_add, log_and, log_eq, log_gt, log_gte, log_labels, log_lt, log_lte,
+    log_neq, log_not, log_or, log_param, log_prop, log_properties, log_sub, log_val, log_var,
 };
-pub use optimizer::{GreedyOptimizer, Optimizer, Plan};
+pub use optimizer::{GreedyOptimizer, LeapfrogOptimizer, Optimizer, Plan, rewrite_logical_plan};
 pub use params::Params;
 pub use parser::{QueryParser, parse_query, parse_query_with_catalog, parse_query_with_params};
 pub use var::{Var, VarManager, VarType};

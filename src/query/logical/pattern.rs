@@ -2,6 +2,7 @@ use std::fmt;
 
 use crate::catalog::Value;
 use crate::catalog::ids::{EdgeId, LabelId, NodeId};
+use crate::query::logical::path::PathPattern;
 use crate::query::var::Var;
 
 /// Represents either an unbound/bound query variable or a concrete term/constant ID.
@@ -180,13 +181,89 @@ impl EdgeProperty {
     }
 }
 
-/// Logical Basic Graph Pattern (BGP) combining node labels, edges, properties, and disjoint vars.
+/// Inclusive or exclusive bound value for a pushed-down property range scan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropertyBound {
+    pub value: Value,
+    pub inclusive: bool,
+}
+
+impl PropertyBound {
+    pub fn inclusive(value: impl Into<Value>) -> Self {
+        Self {
+            value: value.into(),
+            inclusive: true,
+        }
+    }
+
+    pub fn exclusive(value: impl Into<Value>) -> Self {
+        Self {
+            value: value.into(),
+            inclusive: false,
+        }
+    }
+}
+
+/// Pushed-down node property range constraint: `min <= node.key <= max`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodePropertyRange {
+    pub node: VarOr<NodeId>,
+    pub key: String,
+    pub min: Option<PropertyBound>,
+    pub max: Option<PropertyBound>,
+}
+
+impl NodePropertyRange {
+    pub fn new(
+        node: impl Into<VarOr<NodeId>>,
+        key: impl Into<String>,
+        min: Option<PropertyBound>,
+        max: Option<PropertyBound>,
+    ) -> Self {
+        Self {
+            node: node.into(),
+            key: key.into(),
+            min,
+            max,
+        }
+    }
+}
+
+/// Pushed-down edge property range constraint: `min <= edge.key <= max`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgePropertyRange {
+    pub edge: VarOr<EdgeId>,
+    pub key: String,
+    pub min: Option<PropertyBound>,
+    pub max: Option<PropertyBound>,
+}
+
+impl EdgePropertyRange {
+    pub fn new(
+        edge: impl Into<VarOr<EdgeId>>,
+        key: impl Into<String>,
+        min: Option<PropertyBound>,
+        max: Option<PropertyBound>,
+    ) -> Self {
+        Self {
+            edge: edge.into(),
+            key: key.into(),
+            min,
+            max,
+        }
+    }
+}
+
+/// Logical Basic Graph Pattern (BGP) combining node labels, edges, properties, ranges, paths, and disjoint vars.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OpBasicGraphPattern {
     pub node_labels: Vec<NodeLabel>,
     pub edges: Vec<EdgePattern>,
     pub node_properties: Vec<NodeProperty>,
     pub edge_properties: Vec<EdgeProperty>,
+    pub node_property_ranges: Vec<NodePropertyRange>,
+    pub edge_property_ranges: Vec<EdgePropertyRange>,
+    pub paths: Vec<PathPattern>,
     pub disjoint_vars: Vec<Var>,
 }
 

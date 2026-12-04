@@ -14,8 +14,8 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | Catalog & Values | `src/catalog/` (excl. `import/`) | `docs/catalog_architecture.md` | `cargo test -q --test catalog_test` |
 | Bulk Import | `src/catalog/import/`, `src/bin/bulk_import.rs` | `docs/import_architecture.md` | `cargo test -q --test bulk_import_test` |
 | Query Parser & AST | `src/query/parser/`, `src/query/logical/` | `docs/query_execution.md` | `cargo test -q --test parser_test` |
-| Query Optimizer | `src/query/optimizer/` | `docs/query_execution.md` | `cargo test -q --test optimizer_test` |
-| Query Executor & CLI | `src/query/executor/`, `src/bin/query.rs` | `docs/query_execution.md` | `cargo test -q --test query_test` |
+| Query Optimizer | `src/query/optimizer/` | `docs/query_execution.md` | `cargo test -q --test phase2_optimizer_test --test join_test --test explain_test` |
+| Query Executor & CLI | `src/query/executor/`, `src/bin/query.rs` | `docs/query_execution.md` | `cargo test -q --test optional_union_test --test aggregation_test --test path_query_test` |
 | E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `scripts\run-tests.cmd --no-color --failures-only [FILTER]` |
 
 ## Token-Efficient Build & Test Workflow

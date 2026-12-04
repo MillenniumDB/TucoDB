@@ -1,9 +1,11 @@
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Mutex;
 
 use crate::catalog::Value;
 use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
+use crate::query::executor::binding_iter::BindingIter;
 use crate::query::var::Var;
 
 pub trait BindingExpr: fmt::Debug + fmt::Display + Send + Sync {
@@ -107,6 +109,43 @@ impl BindingExpr for ParamExpr {
             .get(&self.name)
             .ok_or_else(|| DatabaseError::MissingParameter(self.name.clone()))?;
         Ok(Cow::Borrowed(val))
+    }
+}
+
+/// Evaluates an `EXISTS { ... }` subplan against the current binding, returning `Value::Bool`.
+#[derive(Debug)]
+pub struct ExistsExpr {
+    subplan: Mutex<Box<dyn BindingIter>>,
+}
+
+impl ExistsExpr {
+    pub fn new(subplan: Box<dyn BindingIter>) -> Self {
+        Self {
+            subplan: Mutex::new(subplan),
+        }
+    }
+}
+
+impl fmt::Display for ExistsExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "EXISTS {{ ... }}")
+    }
+}
+
+impl BindingExpr for ExistsExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let mut sub_ctx = ExecutionContext {
+            graph_id: ctx.graph_id,
+            binding_id: ctx.binding_id.clone(),
+            binding: ctx.binding.clone(),
+            catalog: ctx.catalog.clone(),
+            params: ctx.params.clone(),
+            interruption_requested: ctx.interruption_requested.clone(),
+        };
+        let mut plan = self.subplan.lock().unwrap();
+        plan.begin(&mut sub_ctx)?;
+        let matched = plan.next(&mut sub_ctx)?;
+        Ok(Cow::Owned(Value::Bool(matched)))
     }
 }
 

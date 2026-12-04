@@ -7,7 +7,8 @@ use std::sync::Arc;
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{DateTime, GraphCatalog, NodeName, Value};
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
-use crate::query::logical::op::Op;
+use crate::query::logical::op::{AggregateSpec, Op};
+use crate::query::logical::path::{PathExpr, PathMode, PathPattern};
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
 use crate::query::params::Params;
@@ -152,7 +153,14 @@ impl<'a> QueryParser<'a> {
                 || self.peek_next_kind() == Some(&TokenKind::Gt)))
     }
 
-    /// Parses an entire MQL / Cypher query string into an `Op` AST.
+    fn is_path_start(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::EqBracket | TokenKind::LeftArrowEqBracket
+        )
+    }
+
+    /// Parses an entire MQL query string into an `Op` AST.
     pub fn parse(&mut self) -> Result<Op, String> {
         if *self.peek_kind() == TokenKind::Explain {
             self.advance();
@@ -170,11 +178,166 @@ impl<'a> QueryParser<'a> {
                 return Err("Nested EXPLAIN is not supported".to_string());
             }
 
-            let inner = self.parse_query_body()?;
+            let inner = self.parse_union_or_query()?;
             return Ok(Op::explain(inner, analyze));
         }
 
-        self.parse_query_body()
+        self.parse_union_or_query()
+    }
+
+    fn parse_union_or_query(&mut self) -> Result<Op, String> {
+        let first = self.parse_query_body()?;
+        if *self.peek_kind() != TokenKind::Union {
+            if *self.peek_kind() == TokenKind::Semicolon {
+                self.advance();
+            }
+            if *self.peek_kind() != TokenKind::Eof {
+                let tok = self.peek();
+                return Err(format!(
+                    "Unexpected trailing token '{:?}' at line {}, col {}",
+                    tok.kind, tok.span.line, tok.span.col
+                ));
+            }
+            return Ok(first);
+        }
+
+        let mut branches_raw = vec![first];
+        let mut all_flag: Option<bool> = None;
+
+        while *self.peek_kind() == TokenKind::Union {
+            self.advance(); // consume UNION
+            let is_all = if *self.peek_kind() == TokenKind::All {
+                self.advance();
+                true
+            } else {
+                false
+            };
+            if let Some(prev) = all_flag
+                && prev != is_all
+            {
+                return Err("Cannot mix UNION and UNION ALL in the same query".to_string());
+            }
+            all_flag = Some(is_all);
+            branches_raw.push(self.parse_query_body()?);
+        }
+
+        if *self.peek_kind() == TokenKind::Semicolon {
+            self.advance();
+        }
+        if *self.peek_kind() != TokenKind::Eof {
+            let tok = self.peek();
+            return Err(format!(
+                "Unexpected trailing token '{:?}' at line {}, col {}",
+                tok.kind, tok.span.line, tok.span.col
+            ));
+        }
+
+        let mut branches: Vec<(Op, Vec<Var>)> = Vec::with_capacity(branches_raw.len());
+        let mut expected_headers: Option<Vec<String>> = None;
+
+        for branch_op in branches_raw {
+            let (b_headers, b_vars) = match &branch_op {
+                Op::Return { projection, .. } => {
+                    let mut hs = Vec::with_capacity(projection.len());
+                    let mut vs = Vec::with_capacity(projection.len());
+                    for (expr, var) in projection {
+                        let header = if !var.is_anonymous() {
+                            format!("?{}", var.name)
+                        } else {
+                            format!("{}", expr)
+                        };
+                        hs.push(header);
+                        vs.push(var.clone());
+                    }
+                    (hs, vs)
+                }
+                _ => {
+                    return Err(
+                        "Each branch of a UNION query must end with a RETURN clause".to_string(),
+                    );
+                }
+            };
+
+            if let Some(ref exp) = expected_headers {
+                if exp.len() != b_headers.len() {
+                    return Err(format!(
+                        "UNION branches must return the same number of columns ({} vs {})",
+                        exp.len(),
+                        b_headers.len()
+                    ));
+                }
+            } else {
+                expected_headers = Some(b_headers);
+            }
+            branches.push((branch_op, b_vars));
+        }
+
+        let headers = expected_headers.unwrap_or_default();
+        let out_vars: Vec<Var> = headers
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let clean = h.strip_prefix('?').unwrap_or(h);
+                self.var_mgr
+                    .create_var(format!(".union_{}_{}", i, clean), VarType::Variant)
+            })
+            .collect();
+
+        Ok(Op::Union {
+            branches,
+            out_vars,
+            headers,
+            all: all_flag.unwrap_or(false),
+        })
+    }
+
+    /// Parses an embedded graph pattern block (`<pattern> [OPTIONAL { ... }]* [WHERE <expr>]`)
+    /// inside `EXISTS { ... }` or `OPTIONAL { ... }`.
+    pub(crate) fn parse_embedded_pattern_block(
+        tokens: &[Token],
+        pos: &mut usize,
+        var_mgr: &mut VarManager,
+        catalog: Option<Arc<GraphCatalog>>,
+        params: Option<&Params>,
+    ) -> Result<Op, String> {
+        let mut sub_parser = QueryParser {
+            tokens: tokens.to_vec(),
+            pos: *pos,
+            var_mgr,
+            catalog,
+            params,
+        };
+        let op = sub_parser.parse_pattern_block()?;
+        *pos = sub_parser.pos;
+        Ok(op)
+    }
+
+    fn parse_pattern_block(&mut self) -> Result<Op, String> {
+        let bgp = self.parse_match()?;
+        let mut op = Op::bgp(bgp);
+
+        while *self.peek_kind() == TokenKind::Optional {
+            self.advance();
+            self.expect(&TokenKind::LBrace)?;
+            let right = self.parse_pattern_block()?;
+            self.expect(&TokenKind::RBrace)?;
+            op = op.optional(right);
+        }
+
+        if *self.peek_kind() == TokenKind::Where {
+            self.advance();
+            let expr = ExprParser::with_context(
+                &self.tokens,
+                &mut self.pos,
+                self.var_mgr,
+                self.catalog.clone(),
+                self.params,
+            )
+            .parse(0)?;
+            op = op.r#where(expr);
+        }
+
+        Ok(op)
     }
 
     fn is_update_clause_start(&self) -> bool {
@@ -193,7 +356,15 @@ impl<'a> QueryParser<'a> {
         let mut current_op = if has_match {
             self.advance();
             let bgp = self.parse_match()?;
-            Op::bgp(bgp)
+            let mut op = Op::bgp(bgp);
+            while *self.peek_kind() == TokenKind::Optional {
+                self.advance();
+                self.expect(&TokenKind::LBrace)?;
+                let right = self.parse_pattern_block()?;
+                self.expect(&TokenKind::RBrace)?;
+                op = op.optional(right);
+            }
+            op
         } else {
             Op::unit_table()
         };
@@ -201,11 +372,12 @@ impl<'a> QueryParser<'a> {
         // Optional WHERE clause
         if *self.peek_kind() == TokenKind::Where {
             self.advance();
-            let expr = ExprParser::with_catalog(
+            let expr = ExprParser::with_context(
                 &self.tokens,
                 &mut self.pos,
                 self.var_mgr,
-                self.catalog.as_deref(),
+                self.catalog.clone(),
+                self.params,
             )
             .parse(0)?;
             current_op = current_op.r#where(expr);
@@ -256,6 +428,45 @@ impl<'a> QueryParser<'a> {
             return Ok(Op::update(input, actions));
         }
 
+        // Optional GROUP BY & HAVING clauses
+        let mut group_by_exprs: Option<Vec<LogicalExpr>> = None;
+        if *self.peek_kind() == TokenKind::Group {
+            self.advance();
+            self.expect(&TokenKind::By)?;
+            let mut items = Vec::new();
+            loop {
+                let expr = ExprParser::with_context(
+                    &self.tokens,
+                    &mut self.pos,
+                    self.var_mgr,
+                    self.catalog.clone(),
+                    self.params,
+                )
+                .parse(0)?;
+                items.push(expr);
+                if *self.peek_kind() == TokenKind::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            group_by_exprs = Some(items);
+        }
+
+        let mut having_expr: Option<LogicalExpr> = None;
+        if *self.peek_kind() == TokenKind::Having {
+            self.advance();
+            let expr = ExprParser::with_context(
+                &self.tokens,
+                &mut self.pos,
+                self.var_mgr,
+                self.catalog.clone(),
+                self.params,
+            )
+            .parse(0)?;
+            having_expr = Some(expr);
+        }
+
         // Optional ORDER BY (if placed before RETURN, MQL style)
         let mut order_by_items = None;
         if *self.peek_kind() == TokenKind::Order {
@@ -286,17 +497,52 @@ impl<'a> QueryParser<'a> {
 
             let (limit, offset) = self.parse_limit_offset()?;
 
-            if let Some(items) = order_by_items {
-                current_op = current_op.order_by(items);
-            }
-
-            let projection = match explicit_projection {
+            let mut projection = match explicit_projection {
                 Some(proj) => proj,
                 None => self.build_star_projection(&current_op),
             };
 
+            // Resolve RETURN aliases referenced in ORDER BY (e.g. `RETURN COUNT(?p) AS ?cnt ORDER BY ?cnt DESC`)
+            if let Some(items) = order_by_items.as_mut() {
+                for (o_expr, _) in items.iter_mut() {
+                    *o_expr = substitute_return_aliases(o_expr.clone(), &projection);
+                }
+            }
+
+            // Detect whether GROUP BY / HAVING / aggregate functions are present
+            let has_agg = group_by_exprs.is_some()
+                || having_expr.is_some()
+                || projection.iter().any(|(e, _)| expr_has_aggregate(e))
+                || order_by_items
+                    .as_ref()
+                    .is_some_and(|items| items.iter().any(|(e, _)| expr_has_aggregate(e)));
+
+            if has_agg {
+                current_op = self.build_group_by_plan(
+                    current_op,
+                    group_by_exprs.unwrap_or_default(),
+                    &mut having_expr,
+                    &mut order_by_items,
+                    &mut projection,
+                )?;
+            }
+
+            if let Some(items) = order_by_items {
+                current_op = current_op.order_by(items);
+            }
+
             current_op = current_op.r#return(projection, distinct, limit, offset);
         } else {
+            if group_by_exprs.is_some() || having_expr.is_some() {
+                let mut empty_proj = Vec::new();
+                current_op = self.build_group_by_plan(
+                    current_op,
+                    group_by_exprs.unwrap_or_default(),
+                    &mut having_expr,
+                    &mut order_by_items,
+                    &mut empty_proj,
+                )?;
+            }
             // No RETURN clause
             if let Some(items) = order_by_items {
                 current_op = current_op.order_by(items);
@@ -307,20 +553,6 @@ impl<'a> QueryParser<'a> {
                 let proj = self.build_star_projection(&current_op);
                 current_op = current_op.r#return(proj, false, limit, offset);
             }
-        }
-
-        // Optional trailing semicolon
-        if *self.peek_kind() == TokenKind::Semicolon {
-            self.advance();
-        }
-
-        // Must be EOF
-        if *self.peek_kind() != TokenKind::Eof {
-            let tok = self.peek();
-            return Err(format!(
-                "Unexpected trailing token '{:?}' at line {}, col {}",
-                tok.kind, tok.span.line, tok.span.col
-            ));
         }
 
         Ok(current_op)
@@ -354,6 +586,14 @@ impl<'a> QueryParser<'a> {
                 connected_vars.insert(v.clone());
             }
         }
+        for path in &bgp.paths {
+            if let Some(v) = path.from.get_var() {
+                connected_vars.insert(v.clone());
+            }
+            if let Some(v) = path.to.get_var() {
+                connected_vars.insert(v.clone());
+            }
+        }
 
         for v in all_nodes {
             if !connected_vars.contains(&v) {
@@ -374,14 +614,243 @@ impl<'a> QueryParser<'a> {
             all_nodes.insert(v.clone());
         }
 
-        while self.is_edge_start() {
-            current_node = self.parse_edge_pattern(current_node, bgp)?;
+        while self.is_edge_start() || self.is_path_start() {
+            if self.is_path_start() {
+                current_node = self.parse_path_pattern(current_node, bgp)?;
+            } else {
+                current_node = self.parse_edge_pattern(current_node, bgp)?;
+            }
             if let Some(v) = current_node.get_var() {
                 all_nodes.insert(v.clone());
             }
         }
 
         Ok(())
+    }
+
+    // ==================== MillenniumDB MQL RPQ Parser (=[...]=>(?b) / <=[...]=(?a)) ====================
+
+    fn parse_path_pattern(
+        &mut self,
+        left_node: VarOr<NodeId>,
+        bgp: &mut OpBasicGraphPattern,
+    ) -> Result<VarOr<NodeId>, String> {
+        let outgoing = match self.advance().kind {
+            TokenKind::EqBracket => true,
+            TokenKind::LeftArrowEqBracket => false,
+            other => {
+                return Err(format!(
+                    "Expected '=[' or '<=[' starting path pattern, found {:?}",
+                    other
+                ));
+            }
+        };
+
+        // 1. Optional mode: ANY | ANY SHORTEST | ALL SHORTEST
+        let mode = match self.peek_kind() {
+            TokenKind::Ident(s) if s.eq_ignore_ascii_case("ANY") => {
+                self.advance();
+                if matches!(self.peek_kind(), TokenKind::Ident(s2) if s2.eq_ignore_ascii_case("SHORTEST"))
+                {
+                    self.advance();
+                    PathMode::AnyShortest
+                } else {
+                    PathMode::Any
+                }
+            }
+            TokenKind::All => {
+                self.advance();
+                match self.peek_kind() {
+                    TokenKind::Ident(s2) if s2.eq_ignore_ascii_case("SHORTEST") => {
+                        self.advance();
+                        PathMode::AllShortest
+                    }
+                    other => {
+                        return Err(format!(
+                            "Expected 'SHORTEST' after 'ALL' in path pattern, found {:?}",
+                            other
+                        ));
+                    }
+                }
+            }
+            _ => PathMode::Any,
+        };
+
+        // 2. Optional path variable `?p`
+        let path_var = match self.peek_kind().clone() {
+            TokenKind::Variable(name) if !name.is_empty() => {
+                self.advance();
+                Some(self.var_mgr.get_or_create_var(&name, VarType::Variant))
+            }
+            _ => None,
+        };
+
+        // 3. Regular Path Expression
+        let expr = self.parse_rpq_alt()?;
+
+        // 4. Closing delimiter: `]=>` for outgoing, `]=` for incoming
+        if outgoing {
+            self.expect(&TokenKind::BracketEqArrow)?;
+        } else {
+            self.expect(&TokenKind::BracketEq)?;
+        }
+
+        // 5. Right-hand target node
+        let right_node = self.parse_node(bgp)?;
+        let (from, to) = if outgoing {
+            (left_node, right_node.clone())
+        } else {
+            (right_node.clone(), left_node)
+        };
+
+        bgp.paths.push(PathPattern::new(from, to, path_var, mode, expr));
+        Ok(right_node)
+    }
+
+    fn parse_rpq_alt(&mut self) -> Result<PathExpr, String> {
+        let mut branches = vec![self.parse_rpq_seq()?];
+        while *self.peek_kind() == TokenKind::Pipe {
+            self.advance();
+            branches.push(self.parse_rpq_seq()?);
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().unwrap())
+        } else {
+            Ok(PathExpr::Alt(branches))
+        }
+    }
+
+    fn parse_rpq_seq(&mut self) -> Result<PathExpr, String> {
+        let mut parts = vec![self.parse_rpq_postfix()?];
+        while *self.peek_kind() == TokenKind::Slash {
+            self.advance();
+            parts.push(self.parse_rpq_postfix()?);
+        }
+        if parts.len() == 1 {
+            Ok(parts.pop().unwrap())
+        } else {
+            Ok(PathExpr::Seq(parts))
+        }
+    }
+
+    fn parse_rpq_postfix(&mut self) -> Result<PathExpr, String> {
+        let mut expr = self.parse_rpq_atom()?;
+        loop {
+            match self.peek_kind() {
+                TokenKind::Star => {
+                    self.advance();
+                    expr = PathExpr::Repeat {
+                        inner: Box::new(expr),
+                        min: 0,
+                        max: None,
+                    };
+                }
+                TokenKind::Plus => {
+                    self.advance();
+                    expr = PathExpr::Repeat {
+                        inner: Box::new(expr),
+                        min: 1,
+                        max: None,
+                    };
+                }
+                TokenKind::Variable(s) if s.is_empty() => {
+                    // Bare `?` quantifier (0 or 1)
+                    self.advance();
+                    expr = PathExpr::Repeat {
+                        inner: Box::new(expr),
+                        min: 0,
+                        max: Some(1),
+                    };
+                }
+                TokenKind::LBrace => {
+                    self.advance(); // consume '{'
+                    let min_tok = self.advance().clone();
+                    let min = match min_tok.kind {
+                        TokenKind::Integer(i) if i >= 0 => i as u32,
+                        other => {
+                            return Err(format!(
+                                "Expected non-negative integer in RPQ bound '{{min,max}}', found {:?}",
+                                other
+                            ));
+                        }
+                    };
+                    let max = if *self.peek_kind() == TokenKind::Comma {
+                        self.advance();
+                        if *self.peek_kind() == TokenKind::RBrace {
+                            None
+                        } else {
+                            let max_tok = self.advance().clone();
+                            match max_tok.kind {
+                                TokenKind::Integer(i) if i >= 0 => {
+                                    let m = i as u32;
+                                    if m < min {
+                                        return Err(format!(
+                                            "RPQ bound max ({}) cannot be less than min ({})",
+                                            m, min
+                                        ));
+                                    }
+                                    Some(m)
+                                }
+                                other => {
+                                    return Err(format!(
+                                        "Expected non-negative integer max in RPQ bound, found {:?}",
+                                        other
+                                    ));
+                                }
+                            }
+                        }
+                    } else {
+                        Some(min)
+                    };
+                    self.expect(&TokenKind::RBrace)?;
+                    expr = PathExpr::Repeat {
+                        inner: Box::new(expr),
+                        min,
+                        max,
+                    };
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_rpq_atom(&mut self) -> Result<PathExpr, String> {
+        let inverse = if *self.peek_kind() == TokenKind::Caret {
+            self.advance();
+            true
+        } else {
+            false
+        };
+
+        match self.peek_kind().clone() {
+            TokenKind::Label(label) => {
+                self.advance();
+                Ok(PathExpr::Label { label, inverse })
+            }
+            TokenKind::Colon => {
+                self.advance();
+                match self.advance().kind.clone() {
+                    TokenKind::Ident(label) | TokenKind::Label(label) => {
+                        Ok(PathExpr::Label { label, inverse })
+                    }
+                    other => Err(format!(
+                        "Expected edge label after ':' in RPQ, found {:?}",
+                        other
+                    )),
+                }
+            }
+            TokenKind::LPar if !inverse => {
+                self.advance();
+                let inner = self.parse_rpq_alt()?;
+                self.expect(&TokenKind::RPar)?;
+                Ok(inner)
+            }
+            other => Err(format!(
+                "Expected ':Label', '^:Label', or '(' in RPQ expression, found {:?}",
+                other
+            )),
+        }
     }
 
     fn parse_node(&mut self, bgp: &mut OpBasicGraphPattern) -> Result<VarOr<NodeId>, String> {
@@ -877,11 +1346,12 @@ impl<'a> QueryParser<'a> {
 
         let mut items = Vec::new();
         loop {
-            let expr = ExprParser::with_catalog(
+            let expr = ExprParser::with_context(
                 &self.tokens,
                 &mut self.pos,
                 self.var_mgr,
-                self.catalog.as_deref(),
+                self.catalog.clone(),
+                self.params,
             )
             .parse(0)?;
             let asc = if *self.peek_kind() == TokenKind::Desc {
@@ -970,11 +1440,12 @@ impl<'a> QueryParser<'a> {
     fn parse_return_items(&mut self) -> Result<Vec<(LogicalExpr, Var)>, String> {
         let mut projection = Vec::new();
         loop {
-            let expr = ExprParser::with_catalog(
+            let expr = ExprParser::with_context(
                 &self.tokens,
                 &mut self.pos,
                 self.var_mgr,
-                self.catalog.as_deref(),
+                self.catalog.clone(),
+                self.params,
             )
             .parse(0)?;
 
@@ -1334,11 +1805,12 @@ impl<'a> QueryParser<'a> {
                 }
             };
             self.expect(&TokenKind::Colon)?;
-            let expr = ExprParser::with_catalog(
+            let expr = ExprParser::with_context(
                 &self.tokens,
                 &mut self.pos,
                 self.var_mgr,
-                self.catalog.as_deref(),
+                self.catalog.clone(),
+                self.params,
             )
             .parse(0)?;
             props.push((key, expr));
@@ -1571,6 +2043,244 @@ impl<'a> QueryParser<'a> {
         }
         actions.push(UpdateAction::Delete { targets, detach });
         Ok(())
+    }
+
+    // ==================== GROUP BY & Aggregate Extraction ====================
+
+    fn build_group_by_plan(
+        &mut self,
+        input: Op,
+        group_exprs: Vec<LogicalExpr>,
+        having: &mut Option<LogicalExpr>,
+        order_by: &mut Option<Vec<(LogicalExpr, bool)>>,
+        projection: &mut [(LogicalExpr, Var)],
+    ) -> Result<Op, String> {
+        // 1. Assign a target variable for each GROUP BY expression
+        let mut group_items: Vec<(LogicalExpr, Var)> = Vec::with_capacity(group_exprs.len());
+        for g_expr in group_exprs {
+            let target_var = match &g_expr {
+                LogicalExpr::Var(v) => v.clone(),
+                _ => self.var_mgr.create_anonymous_var(VarType::Variant),
+            };
+            group_items.push((g_expr, target_var));
+        }
+
+        // 2. Extract all aggregate calls and rewrite matching group expressions to Var(target_var)
+        let mut aggregates: Vec<AggregateSpec> = Vec::new();
+        if let Some(h_expr) = having.as_mut() {
+            *h_expr = self.rewrite_post_group_expr(h_expr.clone(), &group_items, &mut aggregates)?;
+        }
+        if let Some(items) = order_by.as_mut() {
+            for (o_expr, _) in items.iter_mut() {
+                *o_expr =
+                    self.rewrite_post_group_expr(o_expr.clone(), &group_items, &mut aggregates)?;
+            }
+        }
+        for (p_expr, p_var) in projection.iter_mut() {
+            let orig_display = if p_var.is_anonymous() {
+                Some(format!("{}", p_expr))
+            } else {
+                None
+            };
+            *p_expr = self.rewrite_post_group_expr(p_expr.clone(), &group_items, &mut aggregates)?;
+            if let Some(label) = orig_display {
+                *p_var = self
+                    .var_mgr
+                    .create_var(format!(".{}", label), VarType::Variant);
+            }
+        }
+
+        let mut op = Op::GroupBy {
+            op: Box::new(input),
+            group_items,
+            aggregates,
+        };
+        if let Some(h_expr) = having.take() {
+            op = op.r#where(h_expr);
+        }
+        Ok(op)
+    }
+
+    fn rewrite_post_group_expr(
+        &mut self,
+        expr: LogicalExpr,
+        group_items: &[(LogicalExpr, Var)],
+        aggregates: &mut Vec<AggregateSpec>,
+    ) -> Result<LogicalExpr, String> {
+        // If this expression matches a GROUP BY key directly, replace with its grouped Var
+        if let Some((_, g_var)) = group_items.iter().find(|(ge, _)| ge == &expr) {
+            return Ok(LogicalExpr::Var(g_var.clone()));
+        }
+
+        match expr {
+            LogicalExpr::Aggregate {
+                kind,
+                expr: inner,
+                distinct,
+            } => {
+                if let Some(inner_e) = &inner
+                    && expr_has_aggregate(inner_e)
+                {
+                    return Err("Nested aggregate functions are not supported".to_string());
+                }
+                let inner_opt = inner.map(|b| *b);
+                if let Some(existing) = aggregates.iter().find(|a| {
+                    a.kind == kind && a.distinct == distinct && a.expr == inner_opt
+                }) {
+                    return Ok(LogicalExpr::Var(existing.target_var.clone()));
+                }
+                let target_var = self.var_mgr.create_anonymous_var(VarType::Variant);
+                aggregates.push(AggregateSpec {
+                    kind,
+                    expr: inner_opt,
+                    distinct,
+                    target_var: target_var.clone(),
+                });
+                Ok(LogicalExpr::Var(target_var))
+            }
+            LogicalExpr::Add(l, r) => Ok(LogicalExpr::Add(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::Sub(l, r) => Ok(LogicalExpr::Sub(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::Eq(l, r) => Ok(LogicalExpr::Eq(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::Neq(l, r) => Ok(LogicalExpr::Neq(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::Lt(l, r) => Ok(LogicalExpr::Lt(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::Lte(l, r) => Ok(LogicalExpr::Lte(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::Gt(l, r) => Ok(LogicalExpr::Gt(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::Gte(l, r) => Ok(LogicalExpr::Gte(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::And(l, r) => Ok(LogicalExpr::And(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::Or(l, r) => Ok(LogicalExpr::Or(
+                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+            )),
+            LogicalExpr::Not(e) => Ok(LogicalExpr::Not(Box::new(
+                self.rewrite_post_group_expr(*e, group_items, aggregates)?,
+            ))),
+            LogicalExpr::Labels(e) => Ok(LogicalExpr::Labels(Box::new(
+                self.rewrite_post_group_expr(*e, group_items, aggregates)?,
+            ))),
+            LogicalExpr::Properties(e) => Ok(LogicalExpr::Properties(Box::new(
+                self.rewrite_post_group_expr(*e, group_items, aggregates)?,
+            ))),
+            other => Ok(other),
+        }
+    }
+}
+
+fn substitute_return_aliases(
+    expr: LogicalExpr,
+    projection: &[(LogicalExpr, Var)],
+) -> LogicalExpr {
+    match expr {
+        LogicalExpr::Var(ref v) => {
+            if let Some((p_expr, _)) = projection
+                .iter()
+                .find(|(pe, pv)| !pv.is_anonymous() && pv == v && !matches!(pe, LogicalExpr::Var(ev) if ev == v))
+            {
+                p_expr.clone()
+            } else {
+                expr
+            }
+        }
+        LogicalExpr::Add(l, r) => LogicalExpr::Add(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Sub(l, r) => LogicalExpr::Sub(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Eq(l, r) => LogicalExpr::Eq(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Neq(l, r) => LogicalExpr::Neq(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Lt(l, r) => LogicalExpr::Lt(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Lte(l, r) => LogicalExpr::Lte(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Gt(l, r) => LogicalExpr::Gt(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Gte(l, r) => LogicalExpr::Gte(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::And(l, r) => LogicalExpr::And(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Or(l, r) => LogicalExpr::Or(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Not(e) => {
+            LogicalExpr::Not(Box::new(substitute_return_aliases(*e, projection)))
+        }
+        LogicalExpr::Labels(e) => {
+            LogicalExpr::Labels(Box::new(substitute_return_aliases(*e, projection)))
+        }
+        LogicalExpr::Properties(e) => {
+            LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
+        }
+        other => other,
+    }
+}
+
+fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
+    match expr {
+        LogicalExpr::Aggregate { .. } => true,
+        LogicalExpr::Var(_)
+        | LogicalExpr::Param(_)
+        | LogicalExpr::Property { .. }
+        | LogicalExpr::Literal(_)
+        | LogicalExpr::Exists(_) => false,
+        LogicalExpr::Labels(e) | LogicalExpr::Properties(e) | LogicalExpr::Not(e) => {
+            expr_has_aggregate(e)
+        }
+        LogicalExpr::Add(l, r)
+        | LogicalExpr::Sub(l, r)
+        | LogicalExpr::Eq(l, r)
+        | LogicalExpr::Neq(l, r)
+        | LogicalExpr::Lt(l, r)
+        | LogicalExpr::Lte(l, r)
+        | LogicalExpr::Gt(l, r)
+        | LogicalExpr::Gte(l, r)
+        | LogicalExpr::And(l, r)
+        | LogicalExpr::Or(l, r) => expr_has_aggregate(l) || expr_has_aggregate(r),
     }
 }
 

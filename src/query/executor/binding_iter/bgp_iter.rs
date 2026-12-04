@@ -12,20 +12,73 @@ use crate::storage::bplus_tree::Record;
 pub struct BGPIter {
     child: Box<dyn BindingIdIter>,
     vars: Vec<Var>,
+    input_vars: Vec<Var>,
+    empty_due_to_null: bool,
 }
 
 impl BGPIter {
     pub fn new(child: Box<dyn BindingIdIter>, vars: Vec<Var>) -> Self {
-        Self { child, vars }
+        Self {
+            child,
+            vars,
+            input_vars: Vec::new(),
+            empty_due_to_null: false,
+        }
+    }
+
+    pub fn with_input_vars(
+        child: Box<dyn BindingIdIter>,
+        vars: Vec<Var>,
+        input_vars: Vec<Var>,
+    ) -> Self {
+        Self {
+            child,
+            vars,
+            input_vars,
+            empty_due_to_null: false,
+        }
     }
 }
 
 impl BindingIter for BGPIter {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
+        self.empty_due_to_null = false;
+
+        // Synchronize correlated input variables from `ctx.binding` into `ctx.binding_id`.
+        // If any input variable is Null (e.g. from an earlier OPTIONAL) or has a mismatched type,
+        // short-circuit so we never probe NodeId(0).
+        for var in &self.input_vars {
+            match ctx.binding.get(var) {
+                Value::Node(nid) => {
+                    ctx.binding_id
+                        .write_bytes::<6>(var.binding_id_pos, &nid.to_6_bytes());
+                }
+                Value::Edge(eid) => {
+                    ctx.binding_id
+                        .write_bytes::<6>(var.binding_id_pos, &eid.to_6_bytes());
+                }
+                Value::Label(lid) => {
+                    ctx.binding_id
+                        .write_bytes::<4>(var.binding_id_pos, &lid.to_4_bytes());
+                }
+                Value::Key(kid) => {
+                    ctx.binding_id
+                        .write_bytes::<4>(var.binding_id_pos, &kid.to_4_bytes());
+                }
+                _ => {
+                    self.empty_due_to_null = true;
+                    return Ok(());
+                }
+            }
+        }
+
         self.child.begin(ctx)
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
+        if self.empty_due_to_null {
+            return Ok(false);
+        }
         if self.child.next(ctx)? {
             let gid = ctx.graph_id;
             for var in &self.vars {

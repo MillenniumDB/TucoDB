@@ -6,35 +6,49 @@ This document provides instructions on how to import graph data, inspect it, and
 
 ## 1. Query Engine Architecture
 
-The query engine translates declarative MQL query strings into physical B+Tree index scan iterators through a four-stage pipeline:
+The query engine translates declarative MQL query strings into physical B+Tree index scan and graph traversal iterators through a five-stage pipeline:
 
 ```text
 [ Query String (MQL) ]
                │
                ▼
    [ Lexer & Pratt Parser ]
-     - Tokenizer with compound edge arrows (->, <-, -[, ]->, <-[, ]-)
+     - Tokenizer with directed edge arrows (->, <-, -[, ]->, <-[, ]-)
+       and RPQ path arrows (=[, ]=>, <=[, ]=)
      - Variables prefixed with `?` (e.g. `?p`); bare identifiers resolve to fixed nodes/edges
-     - Pratt precedence expression parser (logic, arithmetic, comparisons)
-     - Recursive descent clause parser (MATCH, WHERE, ORDER BY, RETURN)
+     - Pratt precedence expression parser (logic, arithmetic, comparisons, aggregates, EXISTS)
+     - Recursive descent clause parser (MATCH, OPTIONAL { ... }, WHERE, GROUP BY, HAVING,
+       ORDER BY, RETURN, UNION [ALL], LIMIT/OFFSET, and updates)
                │
                ▼
       [ Logical Plan: Op ]
-     - BasicGraphPattern (NodeLabels, Edges, Properties, DisjointVars)
-     - Op::Where, Op::OrderBy, Op::Return
+     - BasicGraphPattern (NodeLabels, Edges, Properties, PropertyRanges, Paths, DisjointVars)
+     - Op::Where, Op::Optional, Op::SemiJoin, Op::AntiJoin, Op::HashJoin, Op::Union,
+       Op::GroupBy, Op::OrderBy, Op::TopK, Op::Return
                │
                ▼
-   [ Greedy Cost-Based Optimizer ]
-     - Heuristic cardinality and cost estimations
-     - Dynamic join ordering (NodeLabelPlan, EdgePlan, IndexScan, etc.)
+      [ Logical Rewriter ]
+     - OrderBy + Limit/Offset (non-DISTINCT) -> bounded Op::TopK heap
+     - Numeric WHERE range bounds (>=, >, <=, <) -> indexed PropertyRange scans
+     - Top-level EXISTS / NOT EXISTS -> Op::SemiJoin / Op::AntiJoin
+     - Disconnected 2-component BGP + WHERE equi-join -> Op::HashJoin
+               │
+               ▼
+   [ Physical Optimizer (WCOJ + Greedy Fallback) ]
+     - LeapfrogOptimizer: prefers worst-case optimal Leapfrog Triejoin across all 14 B+Trees
+       using BptIter::seek() whenever valid permutations cover the BGP
+     - GreedyOptimizer: cost-based left-deep IndexNestedLoopJoin fallback (for range scans,
+       RPQs, single-relation scans, or uncovered patterns)
      - Lazy property binding (PropertyRequest & AssignProperties)
                │
                ▼
-     [ Physical Plan: BindingIter ]
-     - BGPIter, Filter, OrderBy, Slice, DistinctHash, ExprEvaluator
+     [ Physical Plan: BindingIter / BindingIdIter ]
+     - BGPIter (LeapfrogJoin / IndexNestedLoopJoinId / IndexScan / UnionBindingIdIter / BfsPathIter)
+     - IndexLeftOuterJoin, SemiAntiJoin, HashJoin, UnionIter, HashGroupBy,
+       Filter, OrderBy, TopK, Slice, DistinctHash, ExprEvaluator
                │
                ▼
-   [ Terminal Runner / ASCII Table Output + Total Execution Time (ms) ]
+   [ Terminal Runner / Embedded RowStream + Total Execution Time (ms) ]
 ```
 
 ---
@@ -259,10 +273,15 @@ Goodbye!
 | **Node Labels** | `(:Person)` or `(?p :Person :Employee)` | Single or multiple label assertions |
 | **Outgoing Edges** | `(?a)-[:Rel]->(?b)`, `(?a)->(?b)`, `(?a)-[?e :Rel]->(?b)` | Anonymous or named edge variables and labels |
 | **Incoming Edges** | `(?b)<-[:Rel]-(?a)`, `(?b)<-(?a)`, `(?b)<-[?e :Rel]-(?a)` | Re-orients directed graph lookups |
-| **Pattern Properties** | `(?p :Person {age: 30, name: "Alice"})` | Inline literal property match |
+| **Pattern Properties** | `(?p :Person {age: 30, name: "Alice"})` | Inline literal or `$param` property match |
+| **Optional Patterns** | `MATCH (?p :Person) OPTIONAL { (?p)-[:WorksAt]->(?c) WHERE ?c.active == true }` | MillenniumDB MQL `OPTIONAL { ... }` (supports nested & sibling blocks; unmatched variables bind to `NULL`) |
+| **Subquery Predicates** | `WHERE EXISTS { (?p)-[:Knows]->(?f) }` / `WHERE NOT EXISTS { ... }` | Top-level predicates rewrite to `SemiJoin` / `AntiJoin`; nested occurrences evaluate via `ExistsExpr` |
+| **Union** | `MATCH ... RETURN ?x UNION [ALL] MATCH ... RETURN ?y` | `UNION` deduplicates rows; `UNION ALL` preserves duplicates (branches must match column counts) |
+| **Grouping & Aggregates** | `GROUP BY ?p.city HAVING COUNT(*) > 2 RETURN ?p.city, SUM(?p.age) AS ?s, COLLECT(DISTINCT ?p.tag)` | Supports `COUNT(*)`, `COUNT([DISTINCT] expr)`, `SUM`, `AVG`, `MIN`, `MAX`, `COLLECT([DISTINCT] expr)`, implicit global aggregation (including empty-input 1-row semantics), and `ORDER BY` on `RETURN` aliases |
+| **Regular Path Queries (RPQs)** | `(?a)=[:Knows*]=>(?b)`, `(?b)<=[ :Knows+ / :Follows ]=(?a)`, `(?a)=[ALL SHORTEST ?p (:A \| ^:B){1,3}]=>(?b)` | MillenniumDB MQL path syntax supporting `ANY`, `ANY SHORTEST` (Bidirectional BFS when both endpoints are bound), `ALL SHORTEST`, optional path variable `?p` (`Value::List` of nodes), alternation `\|`, sequence `/`, inverse `^:Label`, and quantifiers `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` |
 | **Expressions** | `?p.age >= 20 + 30`, `NOT (?p.flag == true)` | Full Pratt operator precedence climbing (see [`docs/expressions.md`](expressions.md)) |
 | **Null Checks** | `?p.email IS NULL`, `?p.email IS NOT NULL` | Null testing |
-| **Order By** | `ORDER BY ?p.age DESC, ?p.name ASC` | Placed before `RETURN` |
+| **Order By & TopK** | `ORDER BY ?p.age DESC, ?p.name ASC` | Allowed before or after `RETURN`; fused with `LIMIT`/`OFFSET` into a bounded `TopK` heap when `DISTINCT` is absent |
 | **Pagination** | `LIMIT 10 OFFSET 5` | Slicing without full materialization |
 | **Return Aliasing**| `RETURN ?p.age AS ?age, ?p.name AS ?name` | Column renaming with `?` alias |
 | **Wildcard Return**| `RETURN *` | Projects all named query variables, referenced properties (`?var.key`), `LABELS(?var)` (`?.LABELS(?var)`), and `PROPERTIES(?var)` (`?.PROPERTIES(?var)`), excluding anonymous variables |
@@ -282,12 +301,11 @@ See [docs/transactions_and_updates.md](transactions_and_updates.md) for full MQL
 To verify the parser, optimizer, and physical execution engine across all unit and integration tests:
 
 ```bash
-# Run parser integration tests
-cargo test --test parser_test
+# Run Phase 2 query engine suites (TopK/range pushdown, OPTIONAL/EXISTS/UNION,
+# Leapfrog/HashJoin, GROUP BY/aggregates, RPQ paths, and EXPLAIN [ANALYZE])
+cargo test -q --test phase2_optimizer_test --test optional_union_test --test join_test --test aggregation_test --test path_query_test --test explain_test
 
-# Run optimizer tests
-cargo test --test optimizer_test
-
-# Run all workspace tests
-cargo test
+# Run end-to-end MQL integration tests (Windows / Unix)
+scripts\run-tests.cmd --no-color --failures-only
+./scripts/run-tests.sh --no-color --failures-only
 ```
