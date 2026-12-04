@@ -268,6 +268,12 @@ Goodbye!
 | **Wildcard Return**| `RETURN *` | Projects all named query variables, referenced properties (`?var.key`), `LABELS(?var)` (`?.LABELS(?var)`), and `PROPERTIES(?var)` (`?.PROPERTIES(?var)`), excluding anonymous variables |
 | **Explain Plan** | `EXPLAIN MATCH ...` | Prints logical & physical plans with optimizer estimates without executing the query |
 | **Explain Analyze** | `EXPLAIN ANALYZE MATCH ...` | Executes the query and prints logical & physical plans with phase timings, per-operator stats, and buffer pool I/O |
+| **Query Parameters** | `WHERE ?p.age >= $min_age LIMIT $lim` | Bound via `Params` in the embedded `Database` API (`$param` works in expressions, inline properties, `LIMIT`/`OFFSET`, `INSERT`, and `SET`) |
+| **Insert** | `INSERT (N1 :Person {name: "Alice"}), (N1)-[:Knows]->(:Person)` | Get-or-create for named nodes; auto-generated `_n<id>` for anonymous nodes. Also works after `MATCH` |
+| **Set / Remove** | `MATCH (?p :Person) SET ?p.age = ?p.age + 1, ?p :Verified REMOVE ?p.tmp` | Single-valued overwrite (`SET ?p.k = NULL` removes property); Halloween-safe eager execution |
+| **Delete / Detach Delete** | `MATCH (?p :Person) DETACH DELETE ?p` | `DELETE` fails if incident edges exist; `DETACH DELETE` cascades to all incident edges (including self-loops) |
+
+See [docs/transactions_and_updates.md](transactions_and_updates.md) for full MQL update semantics, ACID write transactions (`WriteTransaction`), rollback journal recovery, and the embedded `Database` API.
 
 ---
 

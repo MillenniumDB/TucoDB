@@ -70,10 +70,13 @@ impl PageGuard {
     }
 
     /// Acquires exclusive write access to the 4096-byte page contents,
+    /// captures a rollback journal before-image if a write transaction is active,
     /// and automatically marks the frame as dirty.
     pub fn write(&self) -> RwLockWriteGuard<'_, [u8; PAGE_SIZE]> {
+        let guard = self.buffer_manager.get_frame_write(self.frame_idx);
+        self.buffer_manager.before_page_write(self.page_id, &*guard);
         self.make_dirty();
-        self.buffer_manager.get_frame_write(self.frame_idx)
+        guard
     }
 
     /// Explicitly marks the page as dirty so it will be flushed to disk on eviction or shutdown.

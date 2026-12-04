@@ -1,9 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use crate::catalog::header::*;
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
+use crate::catalog::index_hook::{MutationEvent, SecondaryIndex};
 use crate::catalog::node_name::NodeName;
+use crate::catalog::page_allocator::PageAllocator;
 use crate::catalog::stats::{CatalogStats, SecondaryIndexMeta, StatInfo};
 use crate::catalog::strings::StringManager;
 use crate::catalog::value::Value;
@@ -12,8 +14,32 @@ use crate::storage::bplus_tree::{BPlusTree, Record};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
 
+/// Outcome of setting a node or edge property.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropertyChange {
+    pub changed: bool,
+    pub old_value: Option<Value>,
+    pub removed: bool,
+}
+
+/// Outcome of deleting an edge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeleteEdgeOutcome {
+    pub deleted: bool,
+    pub properties_removed: u64,
+}
+
+/// Outcome of deleting a node (optionally with cascading `DETACH DELETE`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeleteNodeOutcome {
+    pub deleted: bool,
+    pub edges_deleted: u64,
+    pub labels_removed: u64,
+    pub properties_removed: u64,
+}
+
 /// Manages a single graph database catalog, holding its 14 predefined B+Trees,
-/// string collection, and label/key dictionaries.
+/// string collection, free-page allocator, label/key dictionaries, and secondary index hooks.
 pub struct GraphCatalog {
     pub graph_id: u32,
     pub buffer_manager: Arc<BufferManager>,
@@ -35,8 +61,10 @@ pub struct GraphCatalog {
     pub label_to_from_edge: BPlusTree<22>,
     pub ext2id: BPlusTree<16>,
 
+    pub page_allocator: Arc<PageAllocator>,
     pub strings: Arc<StringManager>,
     pub stats: RwLock<CatalogStats>,
+    index_hooks: RwLock<Vec<Arc<dyn SecondaryIndex>>>,
 }
 
 impl std::fmt::Debug for GraphCatalog {
@@ -167,7 +195,14 @@ impl GraphCatalog {
             write_u32(&mut *data, OFFSET_NEXT_CATALOG_PAGE, 0);
         }
 
-        let strings = Arc::new(StringManager::new(graph_id, buffer_manager.clone(), 0)?);
+        let page_allocator = Arc::new(PageAllocator::new(graph_id, buffer_manager.clone()));
+        let strings = Arc::new(StringManager::with_allocator(
+            graph_id,
+            buffer_manager.clone(),
+            page_allocator.clone(),
+            0,
+        )?);
+        buffer_manager.enable_catalog_free_list(graph_id);
 
         Ok(Self {
             graph_id,
@@ -187,8 +222,10 @@ impl GraphCatalog {
             label_from_to_edge,
             label_to_from_edge,
             ext2id,
+            page_allocator,
             strings,
             stats: RwLock::new(CatalogStats::new()),
+            index_hooks: RwLock::new(Vec::new()),
         })
     }
 
@@ -272,12 +309,15 @@ impl GraphCatalog {
             BPlusTree::<22>::open(buffer_manager.clone(), PageId::new(graph_id, bpt_ltfe));
         let ext2id = BPlusTree::<16>::open(buffer_manager.clone(), PageId::new(graph_id, bpt_ext));
 
-        let strings = Arc::new(StringManager::new(
+        let page_allocator = Arc::new(PageAllocator::new(graph_id, buffer_manager.clone()));
+        let strings = Arc::new(StringManager::with_allocator(
             graph_id,
             buffer_manager.clone(),
+            page_allocator.clone(),
             last_str_page,
         )?);
         let stats = CatalogStats::load_from_pages(graph_id, &catalog_root, &buffer_manager)?;
+        buffer_manager.enable_catalog_free_list(graph_id);
 
         Ok(Self {
             graph_id,
@@ -297,8 +337,10 @@ impl GraphCatalog {
             label_from_to_edge,
             label_to_from_edge,
             ext2id,
+            page_allocator,
             strings,
             stats: RwLock::new(stats),
+            index_hooks: RwLock::new(Vec::new()),
         })
     }
 
@@ -352,7 +394,12 @@ impl GraphCatalog {
         }
         stats.labels_vec[id as usize] = label.to_string();
 
-        stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
+        stats.save_to_pages_with_allocator(
+            self.graph_id,
+            &self.catalog_root,
+            &self.buffer_manager,
+            &self.page_allocator,
+        )?;
         Ok(LabelId::new(id, self.graph_id))
     }
 
@@ -406,7 +453,12 @@ impl GraphCatalog {
         }
         stats.keys_vec[id as usize] = key.to_string();
 
-        stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
+        stats.save_to_pages_with_allocator(
+            self.graph_id,
+            &self.catalog_root,
+            &self.buffer_manager,
+            &self.page_allocator,
+        )?;
         Ok(KeyId::new(id, self.graph_id))
     }
 
@@ -461,10 +513,25 @@ impl GraphCatalog {
     // ==================== Secondary Index Registry ====================
 
     /// Persists the current in-memory catalog statistics, dictionaries, and secondary index
-    /// metadata to Page 0 and continuation pages.
+    /// metadata to Page 0 and continuation pages, recycling old continuation pages.
     pub fn save_stats(&self) -> Result<()> {
         let stats = self.stats.read().unwrap();
-        stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)
+        stats.save_to_pages_with_allocator(
+            self.graph_id,
+            &self.catalog_root,
+            &self.buffer_manager,
+            &self.page_allocator,
+        )
+    }
+
+    /// Reloads in-memory catalog metadata (`CatalogStats` and `StringManager` write cursor)
+    /// from Page 0. Called automatically after rolling back a write transaction.
+    pub fn reload_in_memory_state(&self) -> Result<()> {
+        let fresh_stats =
+            CatalogStats::load_from_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
+        *self.stats.write().unwrap() = fresh_stats;
+        self.strings.reload_from_catalog(&self.catalog_root)?;
+        Ok(())
     }
 
     /// Registers a named secondary index in the catalog and persists metadata to disk.
@@ -486,7 +553,12 @@ impl GraphCatalog {
         stats
             .secondary_indexes
             .insert(meta.name.clone(), meta.clone());
-        stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
+        stats.save_to_pages_with_allocator(
+            self.graph_id,
+            &self.catalog_root,
+            &self.buffer_manager,
+            &self.page_allocator,
+        )?;
         Ok(meta)
     }
 
@@ -513,7 +585,12 @@ impl GraphCatalog {
         }
         stats.next_index_id = stats.next_index_id.max(meta.id.saturating_add(1));
         stats.secondary_indexes.insert(meta.name.clone(), meta);
-        stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
+        stats.save_to_pages_with_allocator(
+            self.graph_id,
+            &self.catalog_root,
+            &self.buffer_manager,
+            &self.page_allocator,
+        )?;
         Ok(true)
     }
 
@@ -522,9 +599,56 @@ impl GraphCatalog {
         let mut stats = self.stats.write().unwrap();
         let removed = stats.secondary_indexes.remove(name);
         if removed.is_some() {
-            stats.save_to_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
+            stats.save_to_pages_with_allocator(
+                self.graph_id,
+                &self.catalog_root,
+                &self.buffer_manager,
+                &self.page_allocator,
+            )?;
         }
         Ok(removed)
+    }
+
+    /// Attaches a live secondary index hook to receive incremental `MutationEvent` notifications.
+    pub fn attach_index_hook(&self, hook: Arc<dyn SecondaryIndex>) {
+        let mut hooks = self.index_hooks.write().unwrap();
+        let name = hook.meta().name.as_str();
+        hooks.retain(|h| h.meta().name != name);
+        hooks.push(hook);
+    }
+
+    /// Detaches a live secondary index hook by name.
+    pub fn detach_index_hook(&self, name: &str) -> Option<Arc<dyn SecondaryIndex>> {
+        let mut hooks = self.index_hooks.write().unwrap();
+        let pos = hooks.iter().position(|h| h.meta().name == name)?;
+        Some(hooks.remove(pos))
+    }
+
+    /// Dispatches a mutation event to all attached secondary index hooks.
+    fn emit_mutation_event(&self, event: &MutationEvent) -> Result<()> {
+        let hooks: Vec<Arc<dyn SecondaryIndex>> = self.index_hooks.read().unwrap().clone();
+        for hook in hooks {
+            hook.on_event(event, self)?;
+        }
+        Ok(())
+    }
+
+    /// Notifies all attached secondary index hooks that the active transaction is committing.
+    pub fn notify_hooks_commit(&self) -> Result<()> {
+        let hooks: Vec<Arc<dyn SecondaryIndex>> = self.index_hooks.read().unwrap().clone();
+        for hook in hooks {
+            hook.on_commit(self)?;
+        }
+        Ok(())
+    }
+
+    /// Notifies all attached secondary index hooks that the active transaction rolled back.
+    pub fn notify_hooks_rollback(&self) -> Result<()> {
+        let hooks: Vec<Arc<dyn SecondaryIndex>> = self.index_hooks.read().unwrap().clone();
+        for hook in hooks {
+            hook.on_rollback(self)?;
+        }
+        Ok(())
     }
 
     /// Stores a byte blob externally and returns its 64-bit file offset.
@@ -933,5 +1057,824 @@ impl GraphCatalog {
         self.key_value_edge.insert(&Record::new(kve))?;
 
         Ok(())
+    }
+
+    // ==================== Transactional Graph CRUD API ====================
+
+    /// Checks whether a node with `node_id` currently exists in `node_name`.
+    pub fn node_exists(&self, node_id: NodeId) -> Result<bool> {
+        let node_bytes = node_id.to_6_bytes();
+        let mut min_rec = [0u8; 15];
+        min_rec[0..6].copy_from_slice(&node_bytes);
+        let mut max_rec = [0xFFu8; 15];
+        max_rec[0..6].copy_from_slice(&node_bytes);
+        let mut iter = self
+            .node_name
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
+        Ok(iter.next().transpose()?.is_some())
+    }
+
+    /// Checks whether an edge with `edge_id` currently exists in `edge_from_to_label`.
+    pub fn edge_exists(&self, edge_id: EdgeId) -> Result<bool> {
+        let edge_bytes = edge_id.to_6_bytes();
+        let mut min_rec = [0u8; 22];
+        min_rec[0..6].copy_from_slice(&edge_bytes);
+        let mut max_rec = [0xFFu8; 22];
+        max_rec[0..6].copy_from_slice(&edge_bytes);
+        let mut iter = self
+            .edge_from_to_label
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
+        Ok(iter.next().transpose()?.is_some())
+    }
+
+    /// Allocates a new monotonic `NodeId` and inserts a node with the given `NodeName`.
+    /// Fails with `DatabaseError::DuplicateNode` if a node with `name` already exists.
+    pub fn create_node(&self, name: &NodeName) -> Result<NodeId> {
+        if self.get_node_by_name(name)?.is_some() {
+            return Err(DatabaseError::DuplicateNode(name.to_string()));
+        }
+
+        let node_id = {
+            let mut stats = self.stats.write().unwrap();
+            let next_id = stats.node_count + stats.deleted_nodes;
+            stats.node_count += 1;
+            NodeId::new(next_id, self.graph_id)
+        };
+
+        self.insert_node_name_typed(node_id, name)?;
+        self.emit_mutation_event(&MutationEvent::NodeCreated {
+            node_id,
+            name: name.clone(),
+        })?;
+        Ok(node_id)
+    }
+
+    /// Creates a new anonymous node with an auto-generated `_n<id>` (`NodeName::Uint64(id)`).
+    pub fn create_anonymous_node(&self) -> Result<NodeId> {
+        let mut candidate = {
+            let stats = self.stats.read().unwrap();
+            stats.node_count + stats.deleted_nodes
+        };
+        // Guard against a pre-existing user-supplied `_n<candidate>` node name
+        while self.get_node_by_name(&NodeName::Uint64(candidate))?.is_some() {
+            candidate += 1;
+        }
+        let (node_id, name) = {
+            let mut stats = self.stats.write().unwrap();
+            let next_id = (stats.node_count + stats.deleted_nodes).max(candidate);
+            let gap = next_id - (stats.node_count + stats.deleted_nodes);
+            stats.deleted_nodes += gap;
+            stats.node_count += 1;
+            (NodeId::new(next_id, self.graph_id), NodeName::Uint64(next_id))
+        };
+
+        self.insert_node_name_typed(node_id, &name)?;
+        self.emit_mutation_event(&MutationEvent::NodeCreated { node_id, name })?;
+        Ok(node_id)
+    }
+
+    /// Looks up a node by `NodeName`, or creates it if it does not yet exist.
+    /// Returns `(node_id, created)` where `created` is `true` if a new node was inserted.
+    pub fn get_or_create_node(&self, name: &NodeName) -> Result<(NodeId, bool)> {
+        if let Some(existing) = self.get_node_by_name(name)? {
+            return Ok((existing, false));
+        }
+        let nid = self.create_node(name)?;
+        Ok((nid, true))
+    }
+
+    /// Adds a label to a node, updating `node_label`, `label_node`, `CatalogStats`, and hooks.
+    /// Returns `Ok(true)` if the label was newly added, or `Ok(false)` if already present.
+    pub fn add_node_label(&self, node_id: NodeId, label: &str) -> Result<bool> {
+        let label_id = self.get_or_create_label_id(label)?;
+        let node_bytes = node_id.to_6_bytes();
+        let label_bytes = label_id.to_4_bytes();
+
+        let mut nl = [0u8; 10];
+        nl[0..6].copy_from_slice(&node_bytes);
+        nl[6..10].copy_from_slice(&label_bytes);
+        let inserted = self.node_label.insert(&Record::new(nl))?;
+        if !inserted {
+            return Ok(false);
+        }
+
+        let mut ln = [0u8; 10];
+        ln[0..4].copy_from_slice(&label_bytes);
+        ln[4..10].copy_from_slice(&node_bytes);
+        self.label_node.insert(&Record::new(ln))?;
+
+        {
+            let mut stats = self.stats.write().unwrap();
+            stats.node_label_count += 1;
+            if let Some(info) = stats.labels.get_mut(label) {
+                info.node_count += 1;
+            }
+        }
+
+        self.emit_mutation_event(&MutationEvent::NodeLabelAdded {
+            node_id,
+            label_id,
+            label: label.to_string(),
+        })?;
+        Ok(true)
+    }
+
+    /// Removes a label from a node, updating `node_label`, `label_node`, `CatalogStats`, and hooks.
+    /// Returns `Ok(true)` if the label existed and was removed.
+    pub fn remove_node_label(&self, node_id: NodeId, label: &str) -> Result<bool> {
+        let label_id = self.get_label_id(label);
+        if !label_id.is_valid() {
+            return Ok(false);
+        }
+        let node_bytes = node_id.to_6_bytes();
+        let label_bytes = label_id.to_4_bytes();
+
+        let mut nl = [0u8; 10];
+        nl[0..6].copy_from_slice(&node_bytes);
+        nl[6..10].copy_from_slice(&label_bytes);
+        let deleted = self.node_label.delete(&Record::new(nl))?;
+        if !deleted {
+            return Ok(false);
+        }
+
+        let mut ln = [0u8; 10];
+        ln[0..4].copy_from_slice(&label_bytes);
+        ln[4..10].copy_from_slice(&node_bytes);
+        self.label_node.delete(&Record::new(ln))?;
+
+        {
+            let mut stats = self.stats.write().unwrap();
+            stats.node_label_count = stats.node_label_count.saturating_sub(1);
+            if let Some(info) = stats.labels.get_mut(label) {
+                info.node_count = info.node_count.saturating_sub(1);
+            }
+        }
+
+        self.emit_mutation_event(&MutationEvent::NodeLabelRemoved {
+            node_id,
+            label_id,
+            label: label.to_string(),
+        })?;
+        Ok(true)
+    }
+
+    /// Sets a node property with single-valued overwrite semantics.
+    /// Setting `Value::Null` removes the property if present.
+    pub fn set_node_property(
+        &self,
+        node_id: NodeId,
+        key: &str,
+        value: &Value,
+    ) -> Result<PropertyChange> {
+        if value.is_null() {
+            let old = self.remove_node_property(node_id, key)?;
+            let removed = old.is_some();
+            return Ok(PropertyChange {
+                changed: removed,
+                old_value: old,
+                removed,
+            });
+        }
+
+        let key_id = self.get_or_create_key_id(key)?;
+        let node_bytes = node_id.to_6_bytes();
+        let key_bytes = key_id.to_4_bytes();
+
+        // Collect existing records for (node_id, key_id) before mutating B+Trees
+        let existing_recs = self.collect_node_key_records(node_id, key_id)?;
+        let mut old_value: Option<Value> = None;
+
+        if existing_recs.len() == 1 {
+            let existing_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
+            let decoded =
+                Value::from_record(&existing_val_rec, |off| self.get_ext_bytes(off))?;
+            if &decoded == value {
+                return Ok(PropertyChange {
+                    changed: false,
+                    old_value: Some(decoded),
+                    removed: false,
+                });
+            }
+            old_value = Some(decoded);
+        } else if let Some(first) = existing_recs.first() {
+            let existing_val_rec = Record::<9>::from_slice(&first[10..19]);
+            old_value = Some(Value::from_record(&existing_val_rec, |off| {
+                self.get_ext_bytes(off)
+            })?);
+        }
+
+        let removed_count = existing_recs.len() as u64;
+        for rec in &existing_recs {
+            self.node_key_value.delete(rec)?;
+            let mut kvn = [0u8; 19];
+            kvn[0..4].copy_from_slice(&rec[6..10]);
+            kvn[4..13].copy_from_slice(&rec[10..19]);
+            kvn[13..19].copy_from_slice(&rec[0..6]);
+            self.key_value_node.delete(&Record::new(kvn))?;
+        }
+
+        let val_rec = value.to_record(|b| self.put_ext_bytes(b))?;
+        let mut nkv = [0u8; 19];
+        nkv[0..6].copy_from_slice(&node_bytes);
+        nkv[6..10].copy_from_slice(&key_bytes);
+        nkv[10..19].copy_from_slice(val_rec.as_bytes());
+        self.node_key_value.insert(&Record::new(nkv))?;
+
+        let mut kvn = [0u8; 19];
+        kvn[0..4].copy_from_slice(&key_bytes);
+        kvn[4..13].copy_from_slice(val_rec.as_bytes());
+        kvn[13..19].copy_from_slice(&node_bytes);
+        self.key_value_node.insert(&Record::new(kvn))?;
+
+        {
+            let mut stats = self.stats.write().unwrap();
+            stats.node_key_count = stats.node_key_count.saturating_sub(removed_count) + 1;
+            if let Some(info) = stats.keys.get_mut(key) {
+                info.node_count = info.node_count.saturating_sub(removed_count) + 1;
+            }
+        }
+
+        self.emit_mutation_event(&MutationEvent::NodePropertySet {
+            node_id,
+            key_id,
+            key: key.to_string(),
+            old_value: old_value.clone(),
+            new_value: value.clone(),
+        })?;
+
+        Ok(PropertyChange {
+            changed: true,
+            old_value,
+            removed: false,
+        })
+    }
+
+    /// Removes a property from a node, returning its previous value if present.
+    pub fn remove_node_property(&self, node_id: NodeId, key: &str) -> Result<Option<Value>> {
+        let key_id = self.get_key_id(key);
+        if !key_id.is_valid() {
+            return Ok(None);
+        }
+
+        let existing_recs = self.collect_node_key_records(node_id, key_id)?;
+        if existing_recs.is_empty() {
+            return Ok(None);
+        }
+
+        let first_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
+        let old_value = Value::from_record(&first_val_rec, |off| self.get_ext_bytes(off))?;
+
+        let removed_count = existing_recs.len() as u64;
+        for rec in &existing_recs {
+            self.node_key_value.delete(rec)?;
+            let mut kvn = [0u8; 19];
+            kvn[0..4].copy_from_slice(&rec[6..10]);
+            kvn[4..13].copy_from_slice(&rec[10..19]);
+            kvn[13..19].copy_from_slice(&rec[0..6]);
+            self.key_value_node.delete(&Record::new(kvn))?;
+        }
+
+        {
+            let mut stats = self.stats.write().unwrap();
+            stats.node_key_count = stats.node_key_count.saturating_sub(removed_count);
+            if let Some(info) = stats.keys.get_mut(key) {
+                info.node_count = info.node_count.saturating_sub(removed_count);
+            }
+        }
+
+        self.emit_mutation_event(&MutationEvent::NodePropertyRemoved {
+            node_id,
+            key_id,
+            key: key.to_string(),
+            old_value: old_value.clone(),
+        })?;
+
+        Ok(Some(old_value))
+    }
+
+    /// Creates a new directed edge between `from` and `to` with the given label,
+    /// updating all 5 directional edge B+Trees, `CatalogStats`, and secondary index hooks.
+    pub fn create_edge(&self, from: NodeId, to: NodeId, label: &str) -> Result<EdgeId> {
+        if !self.node_exists(from)? {
+            return Err(DatabaseError::EntityNotFound(format!(
+                "Source node {} does not exist",
+                from
+            )));
+        }
+        if !self.node_exists(to)? {
+            return Err(DatabaseError::EntityNotFound(format!(
+                "Target node {} does not exist",
+                to
+            )));
+        }
+
+        let label_id = self.get_or_create_label_id(label)?;
+        let edge_id = {
+            let mut stats = self.stats.write().unwrap();
+            let next_id = stats.edge_count + stats.deleted_edges;
+            stats.edge_count += 1;
+            if let Some(info) = stats.labels.get_mut(label) {
+                info.edge_count += 1;
+            }
+            EdgeId::new(next_id, self.graph_id)
+        };
+
+        self.insert_edge(edge_id, from, to, label_id)?;
+        self.emit_mutation_event(&MutationEvent::EdgeCreated {
+            edge_id,
+            from,
+            to,
+            label_id,
+            label: label.to_string(),
+        })?;
+        Ok(edge_id)
+    }
+
+    /// Sets an edge property with single-valued overwrite semantics.
+    /// Setting `Value::Null` removes the property if present.
+    pub fn set_edge_property(
+        &self,
+        edge_id: EdgeId,
+        key: &str,
+        value: &Value,
+    ) -> Result<PropertyChange> {
+        if value.is_null() {
+            let old = self.remove_edge_property(edge_id, key)?;
+            let removed = old.is_some();
+            return Ok(PropertyChange {
+                changed: removed,
+                old_value: old,
+                removed,
+            });
+        }
+
+        let key_id = self.get_or_create_key_id(key)?;
+        let edge_bytes = edge_id.to_6_bytes();
+        let key_bytes = key_id.to_4_bytes();
+
+        let existing_recs = self.collect_edge_key_records(edge_id, key_id)?;
+        let mut old_value: Option<Value> = None;
+
+        if existing_recs.len() == 1 {
+            let existing_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
+            let decoded =
+                Value::from_record(&existing_val_rec, |off| self.get_ext_bytes(off))?;
+            if &decoded == value {
+                return Ok(PropertyChange {
+                    changed: false,
+                    old_value: Some(decoded),
+                    removed: false,
+                });
+            }
+            old_value = Some(decoded);
+        } else if let Some(first) = existing_recs.first() {
+            let existing_val_rec = Record::<9>::from_slice(&first[10..19]);
+            old_value = Some(Value::from_record(&existing_val_rec, |off| {
+                self.get_ext_bytes(off)
+            })?);
+        }
+
+        let removed_count = existing_recs.len() as u64;
+        for rec in &existing_recs {
+            self.edge_key_value.delete(rec)?;
+            let mut kve = [0u8; 19];
+            kve[0..4].copy_from_slice(&rec[6..10]);
+            kve[4..13].copy_from_slice(&rec[10..19]);
+            kve[13..19].copy_from_slice(&rec[0..6]);
+            self.key_value_edge.delete(&Record::new(kve))?;
+        }
+
+        let val_rec = value.to_record(|b| self.put_ext_bytes(b))?;
+        let mut ekv = [0u8; 19];
+        ekv[0..6].copy_from_slice(&edge_bytes);
+        ekv[6..10].copy_from_slice(&key_bytes);
+        ekv[10..19].copy_from_slice(val_rec.as_bytes());
+        self.edge_key_value.insert(&Record::new(ekv))?;
+
+        let mut kve = [0u8; 19];
+        kve[0..4].copy_from_slice(&key_bytes);
+        kve[4..13].copy_from_slice(val_rec.as_bytes());
+        kve[13..19].copy_from_slice(&edge_bytes);
+        self.key_value_edge.insert(&Record::new(kve))?;
+
+        {
+            let mut stats = self.stats.write().unwrap();
+            stats.edge_key_count = stats.edge_key_count.saturating_sub(removed_count) + 1;
+            if let Some(info) = stats.keys.get_mut(key) {
+                info.edge_count = info.edge_count.saturating_sub(removed_count) + 1;
+            }
+        }
+
+        self.emit_mutation_event(&MutationEvent::EdgePropertySet {
+            edge_id,
+            key_id,
+            key: key.to_string(),
+            old_value: old_value.clone(),
+            new_value: value.clone(),
+        })?;
+
+        Ok(PropertyChange {
+            changed: true,
+            old_value,
+            removed: false,
+        })
+    }
+
+    /// Removes a property from an edge, returning its previous value if present.
+    pub fn remove_edge_property(&self, edge_id: EdgeId, key: &str) -> Result<Option<Value>> {
+        let key_id = self.get_key_id(key);
+        if !key_id.is_valid() {
+            return Ok(None);
+        }
+
+        let existing_recs = self.collect_edge_key_records(edge_id, key_id)?;
+        if existing_recs.is_empty() {
+            return Ok(None);
+        }
+
+        let first_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
+        let old_value = Value::from_record(&first_val_rec, |off| self.get_ext_bytes(off))?;
+
+        let removed_count = existing_recs.len() as u64;
+        for rec in &existing_recs {
+            self.edge_key_value.delete(rec)?;
+            let mut kve = [0u8; 19];
+            kve[0..4].copy_from_slice(&rec[6..10]);
+            kve[4..13].copy_from_slice(&rec[10..19]);
+            kve[13..19].copy_from_slice(&rec[0..6]);
+            self.key_value_edge.delete(&Record::new(kve))?;
+        }
+
+        {
+            let mut stats = self.stats.write().unwrap();
+            stats.edge_key_count = stats.edge_key_count.saturating_sub(removed_count);
+            if let Some(info) = stats.keys.get_mut(key) {
+                info.edge_count = info.edge_count.saturating_sub(removed_count);
+            }
+        }
+
+        self.emit_mutation_event(&MutationEvent::EdgePropertyRemoved {
+            edge_id,
+            key_id,
+            key: key.to_string(),
+            old_value: old_value.clone(),
+        })?;
+
+        Ok(Some(old_value))
+    }
+
+    /// Deletes an edge and all of its properties across all 7 edge-related B+Trees,
+    /// updating `CatalogStats` and dispatching secondary index hooks.
+    pub fn delete_edge(&self, edge_id: EdgeId) -> Result<DeleteEdgeOutcome> {
+        let edge_bytes = edge_id.to_6_bytes();
+        let mut min_rec = [0u8; 22];
+        min_rec[0..6].copy_from_slice(&edge_bytes);
+        let mut max_rec = [0xFFu8; 22];
+        max_rec[0..6].copy_from_slice(&edge_bytes);
+
+        let edge_rec = {
+            let mut iter = self
+                .edge_from_to_label
+                .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
+            iter.next().transpose()?
+        };
+
+        let Some(rec) = edge_rec else {
+            return Ok(DeleteEdgeOutcome::default());
+        };
+
+        let mut from_b = [0u8; 6];
+        from_b.copy_from_slice(&rec[6..12]);
+        let mut to_b = [0u8; 6];
+        to_b.copy_from_slice(&rec[12..18]);
+        let mut label_b = [0u8; 4];
+        label_b.copy_from_slice(&rec[18..22]);
+
+        let from = NodeId::from_6_bytes(&from_b, self.graph_id);
+        let to = NodeId::from_6_bytes(&to_b, self.graph_id);
+        let label_id = LabelId::from_4_bytes(&label_b, self.graph_id);
+        let label_name = self.get_label_name(label_id).unwrap_or_default();
+
+        // 1. Delete all properties belonging to this edge
+        let prop_recs = self.collect_all_edge_property_records(edge_id)?;
+        let mut properties_removed = 0u64;
+        for prec in &prop_recs {
+            self.edge_key_value.delete(prec)?;
+            let mut kve = [0u8; 19];
+            kve[0..4].copy_from_slice(&prec[6..10]);
+            kve[4..13].copy_from_slice(&prec[10..19]);
+            kve[13..19].copy_from_slice(&prec[0..6]);
+            self.key_value_edge.delete(&Record::new(kve))?;
+
+            let mut kb = [0u8; 4];
+            kb.copy_from_slice(&prec[6..10]);
+            let kid = KeyId::from_4_bytes(&kb, self.graph_id);
+            let kname = self.get_key_name(kid).unwrap_or_default();
+            let val_rec = Record::<9>::from_slice(&prec[10..19]);
+            let old_val = Value::from_record(&val_rec, |off| self.get_ext_bytes(off))?;
+
+            {
+                let mut stats = self.stats.write().unwrap();
+                stats.edge_key_count = stats.edge_key_count.saturating_sub(1);
+                if let Some(info) = stats.keys.get_mut(&kname) {
+                    info.edge_count = info.edge_count.saturating_sub(1);
+                }
+            }
+
+            self.emit_mutation_event(&MutationEvent::EdgePropertyRemoved {
+                edge_id,
+                key_id: kid,
+                key: kname,
+                old_value: old_val,
+            })?;
+            properties_removed += 1;
+        }
+
+        // 2. Delete from all 5 directional edge indexes
+        self.edge_from_to_label.delete(&rec)?;
+
+        let mut ftle = [0u8; 22];
+        ftle[0..6].copy_from_slice(&from_b);
+        ftle[6..12].copy_from_slice(&to_b);
+        ftle[12..16].copy_from_slice(&label_b);
+        ftle[16..22].copy_from_slice(&edge_bytes);
+        self.from_to_label_edge.delete(&Record::new(ftle))?;
+
+        let mut tlfe = [0u8; 22];
+        tlfe[0..6].copy_from_slice(&to_b);
+        tlfe[6..10].copy_from_slice(&label_b);
+        tlfe[10..16].copy_from_slice(&from_b);
+        tlfe[16..22].copy_from_slice(&edge_bytes);
+        self.to_label_from_edge.delete(&Record::new(tlfe))?;
+
+        let mut lfte = [0u8; 22];
+        lfte[0..4].copy_from_slice(&label_b);
+        lfte[4..10].copy_from_slice(&from_b);
+        lfte[10..16].copy_from_slice(&to_b);
+        lfte[16..22].copy_from_slice(&edge_bytes);
+        self.label_from_to_edge.delete(&Record::new(lfte))?;
+
+        let mut ltfe = [0u8; 22];
+        ltfe[0..4].copy_from_slice(&label_b);
+        ltfe[4..10].copy_from_slice(&to_b);
+        ltfe[10..16].copy_from_slice(&from_b);
+        ltfe[16..22].copy_from_slice(&edge_bytes);
+        self.label_to_from_edge.delete(&Record::new(ltfe))?;
+
+        {
+            let mut stats = self.stats.write().unwrap();
+            stats.edge_count = stats.edge_count.saturating_sub(1);
+            stats.deleted_edges += 1;
+            if let Some(info) = stats.labels.get_mut(&label_name) {
+                info.edge_count = info.edge_count.saturating_sub(1);
+            }
+        }
+
+        self.emit_mutation_event(&MutationEvent::EdgeDeleted {
+            edge_id,
+            from,
+            to,
+            label_id,
+            label: label_name,
+        })?;
+
+        Ok(DeleteEdgeOutcome {
+            deleted: true,
+            properties_removed,
+        })
+    }
+
+    /// Deletes a node across all relevant B+Trees (`node_name`, `name_node`, `node_label`,
+    /// `label_node`, `node_key_value`, `key_value_node`).
+    ///
+    /// If `detach == false` and the node still has incoming or outgoing edges, returns
+    /// `Err(DatabaseError::NodeHasEdges(node_id.id))`.
+    /// If `detach == true`, cascades `delete_edge` for all incident edges (including self-loops).
+    pub fn delete_node(&self, node_id: NodeId, detach: bool) -> Result<DeleteNodeOutcome> {
+        let node_bytes = node_id.to_6_bytes();
+
+        // Check existence in `node_name`
+        let nn_rec = {
+            let mut min_rec = [0u8; 15];
+            min_rec[0..6].copy_from_slice(&node_bytes);
+            let mut max_rec = [0xFFu8; 15];
+            max_rec[0..6].copy_from_slice(&node_bytes);
+            let mut iter = self
+                .node_name
+                .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
+            iter.next().transpose()?
+        };
+
+        let Some(nn_rec) = nn_rec else {
+            return Ok(DeleteNodeOutcome::default());
+        };
+
+        // 1. Collect all distinct incident edges (outgoing + incoming; deduplicates self-loops)
+        let mut incident_edge_ids: BTreeSet<u64> = BTreeSet::new();
+        {
+            let mut min_e = [0u8; 22];
+            min_e[0..6].copy_from_slice(&node_bytes);
+            let mut max_e = [0xFFu8; 22];
+            max_e[0..6].copy_from_slice(&node_bytes);
+
+            for rec_res in self
+                .from_to_label_edge
+                .get_range(&Record::new(min_e), &Record::new(max_e))?
+            {
+                let rec = rec_res?;
+                let mut eb = [0u8; 6];
+                eb.copy_from_slice(&rec[16..22]);
+                incident_edge_ids.insert(EdgeId::from_6_bytes(&eb, self.graph_id).id);
+            }
+
+            for rec_res in self
+                .to_label_from_edge
+                .get_range(&Record::new(min_e), &Record::new(max_e))?
+            {
+                let rec = rec_res?;
+                let mut eb = [0u8; 6];
+                eb.copy_from_slice(&rec[16..22]);
+                incident_edge_ids.insert(EdgeId::from_6_bytes(&eb, self.graph_id).id);
+            }
+        }
+
+        if !incident_edge_ids.is_empty() && !detach {
+            return Err(DatabaseError::NodeHasEdges(node_id.id));
+        }
+
+        let mut outcome = DeleteNodeOutcome {
+            deleted: true,
+            ..Default::default()
+        };
+
+        // 2. Cascade-delete incident edges when detach == true
+        for eid_raw in incident_edge_ids {
+            let e_out = self.delete_edge(EdgeId::new(eid_raw, self.graph_id))?;
+            if e_out.deleted {
+                outcome.edges_deleted += 1;
+                outcome.properties_removed += e_out.properties_removed;
+            }
+        }
+
+        // 3. Remove all labels belonging to this node
+        let label_recs = {
+            let mut min_l = [0u8; 10];
+            min_l[0..6].copy_from_slice(&node_bytes);
+            let mut max_l = [0xFFu8; 10];
+            max_l[0..6].copy_from_slice(&node_bytes);
+            let mut recs = Vec::new();
+            for rec_res in self
+                .node_label
+                .get_range(&Record::new(min_l), &Record::new(max_l))?
+            {
+                recs.push(rec_res?);
+            }
+            recs
+        };
+        for lrec in &label_recs {
+            self.node_label.delete(lrec)?;
+            let mut ln = [0u8; 10];
+            ln[0..4].copy_from_slice(&lrec[6..10]);
+            ln[4..10].copy_from_slice(&lrec[0..6]);
+            self.label_node.delete(&Record::new(ln))?;
+
+            let mut lb = [0u8; 4];
+            lb.copy_from_slice(&lrec[6..10]);
+            let lid = LabelId::from_4_bytes(&lb, self.graph_id);
+            let lname = self.get_label_name(lid).unwrap_or_default();
+
+            {
+                let mut stats = self.stats.write().unwrap();
+                stats.node_label_count = stats.node_label_count.saturating_sub(1);
+                if let Some(info) = stats.labels.get_mut(&lname) {
+                    info.node_count = info.node_count.saturating_sub(1);
+                }
+            }
+
+            self.emit_mutation_event(&MutationEvent::NodeLabelRemoved {
+                node_id,
+                label_id: lid,
+                label: lname,
+            })?;
+            outcome.labels_removed += 1;
+        }
+
+        // 4. Remove all properties belonging to this node
+        let prop_recs = self.collect_all_node_property_records(node_id)?;
+        for prec in &prop_recs {
+            self.node_key_value.delete(prec)?;
+            let mut kvn = [0u8; 19];
+            kvn[0..4].copy_from_slice(&prec[6..10]);
+            kvn[4..13].copy_from_slice(&prec[10..19]);
+            kvn[13..19].copy_from_slice(&prec[0..6]);
+            self.key_value_node.delete(&Record::new(kvn))?;
+
+            let mut kb = [0u8; 4];
+            kb.copy_from_slice(&prec[6..10]);
+            let kid = KeyId::from_4_bytes(&kb, self.graph_id);
+            let kname = self.get_key_name(kid).unwrap_or_default();
+            let val_rec = Record::<9>::from_slice(&prec[10..19]);
+            let old_val = Value::from_record(&val_rec, |off| self.get_ext_bytes(off))?;
+
+            {
+                let mut stats = self.stats.write().unwrap();
+                stats.node_key_count = stats.node_key_count.saturating_sub(1);
+                if let Some(info) = stats.keys.get_mut(&kname) {
+                    info.node_count = info.node_count.saturating_sub(1);
+                }
+            }
+
+            self.emit_mutation_event(&MutationEvent::NodePropertyRemoved {
+                node_id,
+                key_id: kid,
+                key: kname,
+                old_value: old_val,
+            })?;
+            outcome.properties_removed += 1;
+        }
+
+        // 5. Remove from `node_name` and `name_node`
+        self.node_name.delete(&nn_rec)?;
+        let mut nm = [0u8; 15];
+        nm[0..9].copy_from_slice(&nn_rec[6..15]);
+        nm[9..15].copy_from_slice(&nn_rec[0..6]);
+        self.name_node.delete(&Record::new(nm))?;
+
+        {
+            let mut stats = self.stats.write().unwrap();
+            stats.node_count = stats.node_count.saturating_sub(1);
+            stats.deleted_nodes += 1;
+        }
+
+        self.emit_mutation_event(&MutationEvent::NodeDeleted { node_id })?;
+        Ok(outcome)
+    }
+
+    fn collect_node_key_records(&self, node_id: NodeId, key_id: KeyId) -> Result<Vec<Record<19>>> {
+        let mut min_rec = [0u8; 19];
+        min_rec[0..6].copy_from_slice(&node_id.to_6_bytes());
+        min_rec[6..10].copy_from_slice(&key_id.to_4_bytes());
+        let mut max_rec = [0xFFu8; 19];
+        max_rec[0..6].copy_from_slice(&node_id.to_6_bytes());
+        max_rec[6..10].copy_from_slice(&key_id.to_4_bytes());
+
+        let mut recs = Vec::new();
+        for rec_res in self
+            .node_key_value
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?
+        {
+            recs.push(rec_res?);
+        }
+        Ok(recs)
+    }
+
+    fn collect_all_node_property_records(&self, node_id: NodeId) -> Result<Vec<Record<19>>> {
+        let mut min_rec = [0u8; 19];
+        min_rec[0..6].copy_from_slice(&node_id.to_6_bytes());
+        let mut max_rec = [0xFFu8; 19];
+        max_rec[0..6].copy_from_slice(&node_id.to_6_bytes());
+
+        let mut recs = Vec::new();
+        for rec_res in self
+            .node_key_value
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?
+        {
+            recs.push(rec_res?);
+        }
+        Ok(recs)
+    }
+
+    fn collect_edge_key_records(&self, edge_id: EdgeId, key_id: KeyId) -> Result<Vec<Record<19>>> {
+        let mut min_rec = [0u8; 19];
+        min_rec[0..6].copy_from_slice(&edge_id.to_6_bytes());
+        min_rec[6..10].copy_from_slice(&key_id.to_4_bytes());
+        let mut max_rec = [0xFFu8; 19];
+        max_rec[0..6].copy_from_slice(&edge_id.to_6_bytes());
+        max_rec[6..10].copy_from_slice(&key_id.to_4_bytes());
+
+        let mut recs = Vec::new();
+        for rec_res in self
+            .edge_key_value
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?
+        {
+            recs.push(rec_res?);
+        }
+        Ok(recs)
+    }
+
+    fn collect_all_edge_property_records(&self, edge_id: EdgeId) -> Result<Vec<Record<19>>> {
+        let mut min_rec = [0u8; 19];
+        min_rec[0..6].copy_from_slice(&edge_id.to_6_bytes());
+        let mut max_rec = [0xFFu8; 19];
+        max_rec[0..6].copy_from_slice(&edge_id.to_6_bytes());
+
+        let mut recs = Vec::new();
+        for rec_res in self
+            .edge_key_value
+            .get_range(&Record::new(min_rec), &Record::new(max_rec))?
+        {
+            recs.push(rec_res?);
+        }
+        Ok(recs)
     }
 }

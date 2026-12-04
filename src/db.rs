@@ -2,16 +2,17 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, RwLockWriteGuard};
 use std::time::Instant;
 
 use crate::catalog::{
-    BulkImporter, GraphCatalog, ImportConfig, ImportSummary, NodeId, NodeName, SecondaryIndexMeta,
-    Value,
+    BulkImporter, GraphCatalog, ImportConfig, ImportSummary, NodeId, NodeName, SecondaryIndex,
+    SecondaryIndexMeta, Value,
 };
 use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
+use crate::query::executor::update::{MutationSummary, execute_update};
 use crate::query::explain::{ExplainReport, run_explain_with_params};
 use crate::query::logical::expr::DerivedExpr;
 use crate::query::logical::op::Op;
@@ -482,6 +483,51 @@ impl Database {
         self.catalog.unregister_secondary_index(name)
     }
 
+    /// Attaches a live secondary index hook to receive incremental `MutationEvent` notifications.
+    pub fn attach_index_hook(&self, hook: Arc<dyn SecondaryIndex>) {
+        self.catalog.attach_index_hook(hook);
+    }
+
+    /// Detaches a live secondary index hook by name.
+    pub fn detach_index_hook(&self, name: &str) -> Option<Arc<dyn SecondaryIndex>> {
+        self.catalog.detach_index_hook(name)
+    }
+
+    /// Begins an explicit atomic write transaction backed by the page-level rollback journal.
+    ///
+    /// Changes become durable only when [`WriteTransaction::commit`] is called. If the
+    /// transaction is dropped without committing (or [`WriteTransaction::rollback`] is called),
+    /// all modified pages, catalog statistics, and secondary index hooks are rolled back cleanly.
+    pub fn begin_write(&self) -> Result<WriteTransaction<'_>> {
+        if self.config.read_only {
+            return Err(DatabaseError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cannot begin a write transaction on a read-only database",
+            )));
+        }
+        let write_guard = self.rw_lock.write().unwrap();
+        self.buffer_manager.begin_write_tx(self.catalog.graph_id)?;
+        Ok(WriteTransaction {
+            db: self,
+            _write_guard: write_guard,
+            completed: false,
+        })
+    }
+
+    /// Executes an MQL update statement (`INSERT`, `SET`, `REMOVE`, `[DETACH] DELETE`) inside an
+    /// auto-committed atomic write transaction.
+    pub fn execute(&self, mql: &str) -> Result<MutationSummary> {
+        self.execute_with_params(mql, &Params::new())
+    }
+
+    /// Executes a parameterized MQL update statement inside an auto-committed atomic write transaction.
+    pub fn execute_with_params(&self, mql: &str, params: &Params) -> Result<MutationSummary> {
+        let mut tx = self.begin_write()?;
+        let summary = tx.execute_with_params(mql, params)?;
+        tx.commit()?;
+        Ok(summary)
+    }
+
     /// Persists catalog statistics/metadata and flushes all dirty buffer pages to disk.
     pub fn flush(&self) -> Result<()> {
         if self.config.read_only {
@@ -515,6 +561,15 @@ impl Database {
         cancel_token: Arc<AtomicBool>,
     ) -> Result<RowStream> {
         let _guard = self.rw_lock.read().unwrap();
+        self.query_stream_unlocked(mql, params, cancel_token)
+    }
+
+    fn query_stream_unlocked(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<RowStream> {
         let mut var_mgr = VarManager::new();
         let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
             .map_err(DatabaseError::ParseError)?;
@@ -522,6 +577,11 @@ impl Database {
         if matches!(op, Op::Explain { .. }) {
             return Err(DatabaseError::QueryExecution(
                 "EXPLAIN queries must be executed via Database::explain()".into(),
+            ));
+        }
+        if matches!(op, Op::Update { .. }) {
+            return Err(DatabaseError::QueryExecution(
+                "Update queries must be executed via Database::execute() or WriteTransaction::execute()".into(),
             ));
         }
 
@@ -657,6 +717,125 @@ fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>)
                 }
             }
             (headers, vars)
+        }
+    }
+}
+
+/// Exclusive, ACID write transaction backed by the page-level rollback journal.
+///
+/// Automatically rolls back all changes if dropped without calling [`WriteTransaction::commit`].
+pub struct WriteTransaction<'a> {
+    db: &'a Database,
+    _write_guard: RwLockWriteGuard<'a, ()>,
+    completed: bool,
+}
+
+impl<'a> WriteTransaction<'a> {
+    /// Returns direct access to the underlying [`GraphCatalog`] for programmatic mutations
+    /// inside this transaction.
+    pub fn catalog(&self) -> &Arc<GraphCatalog> {
+        &self.db.catalog
+    }
+
+    /// Executes an MQL update statement (`INSERT`, `SET`, `REMOVE`, `[DETACH] DELETE`) within
+    /// this transaction without committing yet.
+    pub fn execute(&mut self, mql: &str) -> Result<MutationSummary> {
+        self.execute_with_params(mql, &Params::new())
+    }
+
+    /// Executes a parameterized MQL update statement within this transaction without committing yet.
+    pub fn execute_with_params(&mut self, mql: &str, params: &Params) -> Result<MutationSummary> {
+        self.execute_with_cancel(mql, params, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Executes a parameterized, cancellable MQL update statement within this transaction.
+    pub fn execute_with_cancel(
+        &mut self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<MutationSummary> {
+        let mut var_mgr = VarManager::new();
+        let op = parse_query_with_params(mql, &mut var_mgr, self.db.catalog.clone(), params)
+            .map_err(DatabaseError::ParseError)?;
+
+        if !matches!(op, Op::Update { .. }) {
+            return Err(DatabaseError::QueryExecution(
+                "Expected an update statement (INSERT, SET, REMOVE, DELETE); use query() for read queries".into(),
+            ));
+        }
+
+        for param_name in op.get_all_params() {
+            if !params.contains(&param_name) {
+                return Err(DatabaseError::MissingParameter(param_name));
+            }
+        }
+
+        let Op::Update { input, actions } = op else {
+            unreachable!()
+        };
+
+        execute_update(
+            self.db.catalog.clone(),
+            var_mgr,
+            input.as_deref(),
+            &actions,
+            Arc::new(params.clone()),
+            cancel_token,
+        )
+    }
+
+    /// Runs a read query inside this open transaction (supports read-your-own-writes).
+    pub fn query(&self, mql: &str) -> Result<QueryResult> {
+        self.query_with_params(mql, &Params::new())
+    }
+
+    /// Runs a parameterized read query inside this open transaction (read-your-own-writes).
+    pub fn query_with_params(&self, mql: &str, params: &Params) -> Result<QueryResult> {
+        self.db
+            .query_stream_unlocked(mql, params, Arc::new(AtomicBool::new(false)))?
+            .collect_all()
+    }
+
+    /// Commits all mutations performed in this transaction atomically to disk.
+    pub fn commit(mut self) -> Result<()> {
+        self.completed = true;
+        let commit_res = (|| -> Result<()> {
+            self.db.catalog.save_stats()?;
+            self.db.catalog.notify_hooks_commit()?;
+            self.db
+                .buffer_manager
+                .commit_write_tx(self.db.catalog.graph_id)?;
+            Ok(())
+        })();
+
+        if let Err(err) = commit_res {
+            let _ = self.rollback_inner();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Explicitly rolls back all mutations performed in this transaction.
+    pub fn rollback(mut self) -> Result<()> {
+        self.completed = true;
+        self.rollback_inner()
+    }
+
+    fn rollback_inner(&self) -> Result<()> {
+        self.db
+            .buffer_manager
+            .rollback_write_tx(self.db.catalog.graph_id)?;
+        self.db.catalog.reload_in_memory_state()?;
+        self.db.catalog.notify_hooks_rollback()?;
+        Ok(())
+    }
+}
+
+impl Drop for WriteTransaction<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            let _ = self.rollback_inner();
         }
     }
 }

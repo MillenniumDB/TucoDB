@@ -10,6 +10,7 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | Subsystem | Source | Docs | Targeted Cargo Test |
 | :--- | :--- | :--- | :--- |
 | Storage & B+Tree | `src/storage/` | `docs/architecture.md`, `docs/storage.md` | `cargo test -q --test bplus_tree_test --test buffer_manager_test --test bulk_load_test` |
+| Transactions, Updates & Embedded API | `src/storage/journal.rs`, `src/db.rs`, `src/catalog/index_hook.rs`, `src/query/executor/update.rs` | `docs/transactions_and_updates.md` | `cargo test -q --test embedded_db_test --test transaction_test --test update_test` |
 | Catalog & Values | `src/catalog/` (excl. `import/`) | `docs/catalog_architecture.md` | `cargo test -q --test catalog_test` |
 | Bulk Import | `src/catalog/import/`, `src/bin/bulk_import.rs` | `docs/import_architecture.md` | `cargo test -q --test bulk_import_test` |
 | Query Parser & AST | `src/query/parser/`, `src/query/logical/` | `docs/query_execution.md` | `cargo test -q --test parser_test` |

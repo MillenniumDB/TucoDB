@@ -3,6 +3,7 @@ use std::fmt;
 
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::pattern::OpBasicGraphPattern;
+use crate::query::logical::update::UpdateAction;
 use crate::query::var::Var;
 
 /// Logical query operator corresponding to the C++ MQL `Op` AST interface.
@@ -31,6 +32,10 @@ pub enum Op {
         op: Box<Op>,
         analyze: bool,
     },
+    Update {
+        input: Option<Box<Op>>,
+        actions: Vec<UpdateAction>,
+    },
 }
 
 impl Op {
@@ -46,6 +51,13 @@ impl Op {
         Self::Explain {
             op: Box::new(op),
             analyze,
+        }
+    }
+
+    pub fn update(input: Option<Self>, actions: Vec<UpdateAction>) -> Self {
+        Self::Update {
+            input: input.map(Box::new),
+            actions,
         }
     }
 
@@ -151,6 +163,14 @@ impl Op {
             Self::Explain { op, .. } => {
                 op.collect_params(out);
             }
+            Self::Update { input, actions } => {
+                if let Some(op) = input {
+                    op.collect_params(out);
+                }
+                for action in actions {
+                    action.collect_params(out);
+                }
+            }
         }
     }
 
@@ -181,6 +201,11 @@ impl Op {
             Self::Explain { op, .. } => {
                 op.collect_derived_exprs(out);
             }
+            Self::Update { input, .. } => {
+                if let Some(op) = input {
+                    op.collect_derived_exprs(out);
+                }
+            }
         }
     }
 
@@ -210,6 +235,14 @@ impl Op {
             }
             Self::Explain { op, .. } => {
                 op.collect_properties(out);
+            }
+            Self::Update { input, actions } => {
+                if let Some(op) = input {
+                    op.collect_properties(out);
+                }
+                for action in actions {
+                    action.collect_properties(out);
+                }
             }
         }
     }
@@ -272,6 +305,11 @@ impl Op {
             }
             Self::Explain { op, .. } => {
                 op.collect_vars(out);
+            }
+            Self::Update { input, .. } => {
+                if let Some(op) = input {
+                    op.collect_vars(out);
+                }
             }
             Self::UnitTable => {}
         }
@@ -381,6 +419,16 @@ impl Op {
                     writeln!(f, "{}OpExplain", pad)?;
                 }
                 op.print_indent(f, indent + 2)
+            }
+            Self::Update { input, actions } => {
+                writeln!(f, "{}OpUpdate(", pad)?;
+                for action in actions {
+                    writeln!(f, "{}  {}", pad, action)?;
+                }
+                if let Some(op) = input {
+                    op.print_indent(f, indent + 2)?;
+                }
+                writeln!(f, "{})", pad)
             }
         }
     }

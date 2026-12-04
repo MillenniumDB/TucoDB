@@ -1,0 +1,168 @@
+use std::fmt;
+
+use crate::catalog::NodeName;
+use crate::query::logical::expr::LogicalExpr;
+use crate::query::var::Var;
+
+/// Target node specification inside an `INSERT` pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InsertNodeTarget {
+    /// Fixed node name (e.g. `N1`, `"Alice"`, `_n42`, `0xCAFE`, UUID) — get-or-create semantics.
+    Named(NodeName),
+    /// Bound or unbound query variable (e.g. `?a`) — reuses bound `NodeId` or creates anonymous `_n<id>`.
+    Var(Var),
+    /// Anonymous node (`()` or `(:Label ...)`) — always creates a fresh `_n<id>` node.
+    Anonymous,
+}
+
+impl fmt::Display for InsertNodeTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Named(name) => write!(f, "{}", name),
+            Self::Var(v) => write!(f, "{}", v),
+            Self::Anonymous => write!(f, "_anon"),
+        }
+    }
+}
+
+/// Atomic mutation action inside an `Op::Update` plan.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpdateAction {
+    InsertNode {
+        target: InsertNodeTarget,
+        labels: Vec<String>,
+        properties: Vec<(String, LogicalExpr)>,
+    },
+    InsertEdge {
+        from: InsertNodeTarget,
+        to: InsertNodeTarget,
+        label: String,
+        edge_var: Option<Var>,
+        properties: Vec<(String, LogicalExpr)>,
+    },
+    SetProperty {
+        target: Var,
+        key: String,
+        value: LogicalExpr,
+    },
+    SetLabel {
+        target: Var,
+        label: String,
+    },
+    RemoveProperty {
+        target: Var,
+        key: String,
+    },
+    RemoveLabel {
+        target: Var,
+        label: String,
+    },
+    Delete {
+        targets: Vec<Var>,
+        detach: bool,
+    },
+}
+
+impl UpdateAction {
+    pub fn collect_params(&self, out: &mut Vec<String>) {
+        match self {
+            Self::InsertNode { properties, .. } | Self::InsertEdge { properties, .. } => {
+                for (_, expr) in properties {
+                    expr.collect_params(out);
+                }
+            }
+            Self::SetProperty { value, .. } => value.collect_params(out),
+            Self::SetLabel { .. }
+            | Self::RemoveProperty { .. }
+            | Self::RemoveLabel { .. }
+            | Self::Delete { .. } => {}
+        }
+    }
+
+    pub fn collect_properties(&self, out: &mut Vec<(Var, String)>) {
+        match self {
+            Self::InsertNode { properties, .. } | Self::InsertEdge { properties, .. } => {
+                for (_, expr) in properties {
+                    expr.collect_properties(out);
+                }
+            }
+            Self::SetProperty { value, .. } => value.collect_properties(out),
+            Self::SetLabel { .. }
+            | Self::RemoveProperty { .. }
+            | Self::RemoveLabel { .. }
+            | Self::Delete { .. } => {}
+        }
+    }
+}
+
+impl fmt::Display for UpdateAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InsertNode {
+                target,
+                labels,
+                properties,
+            } => {
+                write!(f, "InsertNode({}", target)?;
+                for l in labels {
+                    write!(f, " :{}", l)?;
+                }
+                if !properties.is_empty() {
+                    write!(f, " {{")?;
+                    for (i, (k, e)) in properties.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{}: {}", k, e)?;
+                    }
+                    write!(f, "}}")?;
+                }
+                write!(f, ")")
+            }
+            Self::InsertEdge {
+                from,
+                to,
+                label,
+                edge_var,
+                properties,
+            } => {
+                write!(f, "InsertEdge(({})-[", from)?;
+                if let Some(ev) = edge_var {
+                    write!(f, "{} ", ev)?;
+                }
+                write!(f, ":{}", label)?;
+                if !properties.is_empty() {
+                    write!(f, " {{")?;
+                    for (i, (k, e)) in properties.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{}: {}", k, e)?;
+                    }
+                    write!(f, "}}")?;
+                }
+                write!(f, "]->({}))", to)
+            }
+            Self::SetProperty { target, key, value } => {
+                write!(f, "SetProperty({}.{} = {})", target, key, value)
+            }
+            Self::SetLabel { target, label } => write!(f, "SetLabel({} :{})", target, label),
+            Self::RemoveProperty { target, key } => write!(f, "RemoveProperty({}.{})", target, key),
+            Self::RemoveLabel { target, label } => write!(f, "RemoveLabel({} :{})", target, label),
+            Self::Delete { targets, detach } => {
+                if *detach {
+                    write!(f, "DetachDelete(")?;
+                } else {
+                    write!(f, "Delete(")?;
+                }
+                for (i, v) in targets.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", v)?;
+                }
+                write!(f, ")")
+            }
+        }
+    }
+}

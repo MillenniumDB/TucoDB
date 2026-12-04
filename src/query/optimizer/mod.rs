@@ -532,6 +532,9 @@ impl Optimizer {
             }
             Op::UnitTable => Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new()))),
             Op::Explain { op, .. } => self.optimize(op),
+            Op::Update { .. } => Err(crate::error::DatabaseError::QueryExecution(
+                "Update queries must be executed via Database::execute() or WriteTransaction::execute()".into(),
+            )),
         }
     }
 }

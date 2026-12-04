@@ -5,10 +5,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{DateTime, GraphCatalog, Value};
+use crate::catalog::{DateTime, GraphCatalog, NodeName, Value};
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::op::Op;
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
+use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
 use crate::query::params::Params;
 use crate::query::parser::expr_parser::ExprParser;
 use crate::query::parser::lexer::{Lexer, Token, TokenKind};
@@ -176,8 +177,20 @@ impl<'a> QueryParser<'a> {
         self.parse_query_body()
     }
 
+    fn is_update_clause_start(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Insert
+                | TokenKind::Set
+                | TokenKind::Remove
+                | TokenKind::Delete
+                | TokenKind::Detach
+        )
+    }
+
     fn parse_query_body(&mut self) -> Result<Op, String> {
-        let mut current_op = if *self.peek_kind() == TokenKind::Match {
+        let has_match = *self.peek_kind() == TokenKind::Match;
+        let mut current_op = if has_match {
             self.advance();
             let bgp = self.parse_match()?;
             Op::bgp(bgp)
@@ -196,6 +209,51 @@ impl<'a> QueryParser<'a> {
             )
             .parse(0)?;
             current_op = current_op.r#where(expr);
+        }
+
+        // Update clauses: INSERT / SET / REMOVE / [DETACH] DELETE
+        if self.is_update_clause_start() {
+            let mut actions = Vec::new();
+            while self.is_update_clause_start() {
+                match self.peek_kind() {
+                    TokenKind::Insert => {
+                        self.advance();
+                        self.parse_insert_clause(&mut actions)?;
+                    }
+                    TokenKind::Set => {
+                        self.advance();
+                        self.parse_set_clause(&mut actions)?;
+                    }
+                    TokenKind::Remove => {
+                        self.advance();
+                        self.parse_remove_clause(&mut actions)?;
+                    }
+                    TokenKind::Detach => {
+                        self.advance();
+                        self.expect(&TokenKind::Delete)?;
+                        self.parse_delete_clause(true, &mut actions)?;
+                    }
+                    TokenKind::Delete => {
+                        self.advance();
+                        self.parse_delete_clause(false, &mut actions)?;
+                    }
+                    _ => break,
+                }
+            }
+
+            if *self.peek_kind() == TokenKind::Semicolon {
+                self.advance();
+            }
+            if *self.peek_kind() != TokenKind::Eof {
+                let tok = self.peek();
+                return Err(format!(
+                    "Unexpected token '{:?}' at line {}, col {}",
+                    tok.kind, tok.span.line, tok.span.col
+                ));
+            }
+
+            let input = if has_match { Some(current_op) } else { None };
+            return Ok(Op::update(input, actions));
         }
 
         // Optional ORDER BY (if placed before RETURN, MQL style)
@@ -1039,6 +1097,480 @@ impl<'a> QueryParser<'a> {
         }
 
         Ok((limit, offset))
+    }
+
+    // ==================== Update Clause Parsers ====================
+
+    fn parse_insert_clause(&mut self, actions: &mut Vec<UpdateAction>) -> Result<(), String> {
+        loop {
+            let mut left = self.parse_insert_node(actions)?;
+            while self.is_edge_start() {
+                left = self.parse_insert_edge_and_node(left, actions)?;
+            }
+            if *self.peek_kind() == TokenKind::Comma {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    fn parse_insert_node(
+        &mut self,
+        actions: &mut Vec<UpdateAction>,
+    ) -> Result<InsertNodeTarget, String> {
+        self.expect(&TokenKind::LPar)?;
+
+        let target = match self.peek_kind().clone() {
+            TokenKind::Variable(name) => {
+                self.advance();
+                InsertNodeTarget::Var(self.var_mgr.get_or_create_var(&name, VarType::Node))
+            }
+            TokenKind::Ident(name) => {
+                self.advance();
+                if let Some(id_str) = name.strip_prefix("_n") {
+                    if id_str.is_empty() || !id_str.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(format!(
+                            "Invalid uint64 node identifier '{}': expected '_n<uint64>'",
+                            name
+                        ));
+                    }
+                    let id = id_str.parse::<u64>().map_err(|_| {
+                        format!(
+                            "uint64 node identifier '{}' overflows u64 range (0..={})",
+                            name,
+                            u64::MAX
+                        )
+                    })?;
+                    InsertNodeTarget::Named(NodeName::Uint64(id))
+                } else {
+                    InsertNodeTarget::Named(NodeName::String(name))
+                }
+            }
+            TokenKind::String(name) => {
+                self.advance();
+                InsertNodeTarget::Named(NodeName::String(name))
+            }
+            TokenKind::Hex(hex_str) => {
+                self.advance();
+                let name = NodeName::hex_from_str(&hex_str).map_err(|e| e.to_string())?;
+                InsertNodeTarget::Named(name)
+            }
+            TokenKind::Uuid(uuid_str) => {
+                self.advance();
+                let name = NodeName::uuid_from_str(&uuid_str).map_err(|e| e.to_string())?;
+                InsertNodeTarget::Named(name)
+            }
+            _ => {
+                // Use an anonymous variable so chained edges in the same INSERT reuse this node
+                let anon = self.var_mgr.create_anonymous_var(VarType::Node);
+                InsertNodeTarget::Var(anon)
+            }
+        };
+
+        let mut labels = Vec::new();
+        loop {
+            if let TokenKind::Label(name) = self.peek_kind().clone() {
+                self.advance();
+                labels.push(name);
+            } else if *self.peek_kind() == TokenKind::Colon {
+                self.advance();
+                match self.advance().kind.clone() {
+                    TokenKind::Ident(name) | TokenKind::Label(name) => labels.push(name),
+                    other => {
+                        return Err(format!(
+                            "Expected label identifier after ':' in INSERT, found {:?}",
+                            other
+                        ));
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+
+        let properties = if *self.peek_kind() == TokenKind::LBrace {
+            self.parse_expr_properties()?
+        } else {
+            Vec::new()
+        };
+
+        self.expect(&TokenKind::RPar)?;
+
+        actions.push(UpdateAction::InsertNode {
+            target: target.clone(),
+            labels,
+            properties,
+        });
+
+        Ok(target)
+    }
+
+    fn parse_insert_edge_and_node(
+        &mut self,
+        left_node: InsertNodeTarget,
+        actions: &mut Vec<UpdateAction>,
+    ) -> Result<InsertNodeTarget, String> {
+        let mut edge_var: Option<Var> = None;
+        let mut edge_label: Option<String> = None;
+        let mut edge_props: Vec<(String, LogicalExpr)> = Vec::new();
+        let outgoing: bool;
+
+        if *self.peek_kind() == TokenKind::DashBracket {
+            self.advance();
+            self.parse_insert_edge_inside(&mut edge_var, &mut edge_label, &mut edge_props)?;
+            if *self.peek_kind() == TokenKind::BracketRightArrow {
+                self.advance();
+                outgoing = true;
+            } else if *self.peek_kind() == TokenKind::RBracket {
+                self.advance();
+                self.expect(&TokenKind::ArrowRight)?;
+                outgoing = true;
+            } else {
+                return Err(format!(
+                    "Expected ']->' closing outgoing edge in INSERT, found {:?}",
+                    self.peek_kind()
+                ));
+            }
+        } else if *self.peek_kind() == TokenKind::LeftArrowBracket {
+            self.advance();
+            self.parse_insert_edge_inside(&mut edge_var, &mut edge_label, &mut edge_props)?;
+            if *self.peek_kind() == TokenKind::BracketDash {
+                self.advance();
+                outgoing = false;
+            } else if *self.peek_kind() == TokenKind::RBracket {
+                self.advance();
+                self.expect(&TokenKind::Minus)?;
+                outgoing = false;
+            } else {
+                return Err(format!(
+                    "Expected ']-' closing incoming edge in INSERT, found {:?}",
+                    self.peek_kind()
+                ));
+            }
+        } else {
+            let tok = self.peek();
+            return Err(format!(
+                "Edges in INSERT require a label (e.g. '-[:Label]->') at line {}, col {}, found {:?}",
+                tok.span.line, tok.span.col, tok.kind
+            ));
+        }
+
+        let label = edge_label.ok_or_else(|| {
+            "Edges in INSERT must specify a label (e.g. '-[:Knows]->')".to_string()
+        })?;
+
+        let right_node = self.parse_insert_node(actions)?;
+        let (from, to) = if outgoing {
+            (left_node, right_node.clone())
+        } else {
+            (right_node.clone(), left_node)
+        };
+
+        actions.push(UpdateAction::InsertEdge {
+            from,
+            to,
+            label,
+            edge_var,
+            properties: edge_props,
+        });
+
+        Ok(right_node)
+    }
+
+    fn parse_insert_edge_inside(
+        &mut self,
+        edge_var: &mut Option<Var>,
+        edge_label: &mut Option<String>,
+        edge_props: &mut Vec<(String, LogicalExpr)>,
+    ) -> Result<(), String> {
+        if let TokenKind::Variable(name) = self.peek_kind().clone() {
+            self.advance();
+            *edge_var = Some(self.var_mgr.get_or_create_var(&name, VarType::Edge));
+        }
+
+        if let TokenKind::Label(name) = self.peek_kind().clone() {
+            self.advance();
+            *edge_label = Some(name);
+        } else if *self.peek_kind() == TokenKind::Colon {
+            self.advance();
+            match self.advance().kind.clone() {
+                TokenKind::Ident(name) | TokenKind::Label(name) => {
+                    *edge_label = Some(name);
+                }
+                other => {
+                    return Err(format!(
+                        "Expected edge label identifier after ':' in INSERT, found {:?}",
+                        other
+                    ));
+                }
+            }
+        }
+
+        if *self.peek_kind() == TokenKind::LBrace {
+            *edge_props = self.parse_expr_properties()?;
+        }
+
+        Ok(())
+    }
+
+    fn parse_expr_properties(&mut self) -> Result<Vec<(String, LogicalExpr)>, String> {
+        self.expect(&TokenKind::LBrace)?;
+        let mut props = Vec::new();
+        if *self.peek_kind() == TokenKind::RBrace {
+            self.advance();
+            return Ok(props);
+        }
+
+        loop {
+            let key = match self.advance().kind.clone() {
+                TokenKind::Ident(s) | TokenKind::PropertyKey(s) | TokenKind::String(s) => s,
+                other => {
+                    return Err(format!(
+                        "Expected property key inside '{{...}}', found {:?}",
+                        other
+                    ));
+                }
+            };
+            self.expect(&TokenKind::Colon)?;
+            let expr = ExprParser::with_catalog(
+                &self.tokens,
+                &mut self.pos,
+                self.var_mgr,
+                self.catalog.as_deref(),
+            )
+            .parse(0)?;
+            props.push((key, expr));
+
+            if *self.peek_kind() == TokenKind::Comma {
+                self.advance();
+                if *self.peek_kind() == TokenKind::RBrace {
+                    self.advance();
+                    break;
+                }
+            } else {
+                self.expect(&TokenKind::RBrace)?;
+                break;
+            }
+        }
+        Ok(props)
+    }
+
+    fn parse_set_clause(&mut self, actions: &mut Vec<UpdateAction>) -> Result<(), String> {
+        loop {
+            let tok = self.advance().clone();
+            let var = match tok.kind {
+                TokenKind::Variable(name) => {
+                    self.var_mgr.get_or_create_var(&name, VarType::Variant)
+                }
+                other => {
+                    return Err(format!(
+                        "Expected variable '?var' in SET at line {}, col {}, found {:?}",
+                        tok.span.line, tok.span.col, other
+                    ));
+                }
+            };
+
+            match self.peek_kind().clone() {
+                TokenKind::PropertyKey(key) => {
+                    self.advance();
+                    self.expect(&TokenKind::Eq)?;
+                    let value = ExprParser::with_catalog(
+                        &self.tokens,
+                        &mut self.pos,
+                        self.var_mgr,
+                        self.catalog.as_deref(),
+                    )
+                    .parse(0)?;
+                    actions.push(UpdateAction::SetProperty {
+                        target: var,
+                        key,
+                        value,
+                    });
+                }
+                TokenKind::Dot => {
+                    self.advance();
+                    let key = match self.advance().kind.clone() {
+                        TokenKind::Ident(k) | TokenKind::PropertyKey(k) => k,
+                        other => {
+                            return Err(format!(
+                                "Expected property key after '.' in SET, found {:?}",
+                                other
+                            ));
+                        }
+                    };
+                    self.expect(&TokenKind::Eq)?;
+                    let value = ExprParser::with_catalog(
+                        &self.tokens,
+                        &mut self.pos,
+                        self.var_mgr,
+                        self.catalog.as_deref(),
+                    )
+                    .parse(0)?;
+                    actions.push(UpdateAction::SetProperty {
+                        target: var,
+                        key,
+                        value,
+                    });
+                }
+                TokenKind::Label(_) | TokenKind::Colon => {
+                    let mut added_any = false;
+                    loop {
+                        if let TokenKind::Label(label) = self.peek_kind().clone() {
+                            self.advance();
+                            actions.push(UpdateAction::SetLabel {
+                                target: var.clone(),
+                                label,
+                            });
+                            added_any = true;
+                        } else if *self.peek_kind() == TokenKind::Colon {
+                            self.advance();
+                            match self.advance().kind.clone() {
+                                TokenKind::Ident(label) | TokenKind::Label(label) => {
+                                    actions.push(UpdateAction::SetLabel {
+                                        target: var.clone(),
+                                        label,
+                                    });
+                                    added_any = true;
+                                }
+                                other => {
+                                    return Err(format!(
+                                        "Expected label identifier after ':' in SET, found {:?}",
+                                        other
+                                    ));
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if !added_any {
+                        return Err("Expected label after ':' in SET".to_string());
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "Expected '.property = expr' or ':Label' after '{}' in SET, found {:?}",
+                        var, other
+                    ));
+                }
+            }
+
+            if *self.peek_kind() == TokenKind::Comma {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    fn parse_remove_clause(&mut self, actions: &mut Vec<UpdateAction>) -> Result<(), String> {
+        loop {
+            let tok = self.advance().clone();
+            let var = match tok.kind {
+                TokenKind::Variable(name) => {
+                    self.var_mgr.get_or_create_var(&name, VarType::Variant)
+                }
+                other => {
+                    return Err(format!(
+                        "Expected variable '?var' in REMOVE at line {}, col {}, found {:?}",
+                        tok.span.line, tok.span.col, other
+                    ));
+                }
+            };
+
+            match self.peek_kind().clone() {
+                TokenKind::PropertyKey(key) => {
+                    self.advance();
+                    actions.push(UpdateAction::RemoveProperty { target: var, key });
+                }
+                TokenKind::Dot => {
+                    self.advance();
+                    let key = match self.advance().kind.clone() {
+                        TokenKind::Ident(k) | TokenKind::PropertyKey(k) => k,
+                        other => {
+                            return Err(format!(
+                                "Expected property key after '.' in REMOVE, found {:?}",
+                                other
+                            ));
+                        }
+                    };
+                    actions.push(UpdateAction::RemoveProperty { target: var, key });
+                }
+                TokenKind::Label(_) | TokenKind::Colon => loop {
+                    if let TokenKind::Label(label) = self.peek_kind().clone() {
+                        self.advance();
+                        actions.push(UpdateAction::RemoveLabel {
+                            target: var.clone(),
+                            label,
+                        });
+                    } else if *self.peek_kind() == TokenKind::Colon {
+                        self.advance();
+                        match self.advance().kind.clone() {
+                            TokenKind::Ident(label) | TokenKind::Label(label) => {
+                                actions.push(UpdateAction::RemoveLabel {
+                                    target: var.clone(),
+                                    label,
+                                });
+                            }
+                            other => {
+                                return Err(format!(
+                                    "Expected label identifier after ':' in REMOVE, found {:?}",
+                                    other
+                                ));
+                            }
+                        }
+                    } else {
+                        break;
+                    }
+                },
+                other => {
+                    return Err(format!(
+                        "Expected '.property' or ':Label' after '{}' in REMOVE, found {:?}",
+                        var, other
+                    ));
+                }
+            }
+
+            if *self.peek_kind() == TokenKind::Comma {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    fn parse_delete_clause(
+        &mut self,
+        detach: bool,
+        actions: &mut Vec<UpdateAction>,
+    ) -> Result<(), String> {
+        let mut targets = Vec::new();
+        loop {
+            let tok = self.advance().clone();
+            match tok.kind {
+                TokenKind::Variable(name) => {
+                    targets.push(self.var_mgr.get_or_create_var(&name, VarType::Variant));
+                }
+                other => {
+                    return Err(format!(
+                        "Expected variable '?var' in DELETE at line {}, col {}, found {:?}",
+                        tok.span.line, tok.span.col, other
+                    ));
+                }
+            }
+
+            if *self.peek_kind() == TokenKind::Comma {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        actions.push(UpdateAction::Delete { targets, detach });
+        Ok(())
     }
 }
 

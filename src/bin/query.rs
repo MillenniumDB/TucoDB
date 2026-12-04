@@ -4,13 +4,16 @@ use std::io::{self, BufRead, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use rust_db::catalog::{GraphCatalog, Value};
+use rust_db::query::executor::execute_update;
 use rust_db::query::explain::run_explain;
 use rust_db::query::logical::expr::DerivedExpr;
 use rust_db::query::logical::op::Op;
 use rust_db::query::optimizer::Optimizer;
+use rust_db::query::params::Params;
 use rust_db::query::parse_query_with_catalog;
 use rust_db::query::var::{Var, VarManager};
 use rust_db::storage::buffer_manager::BufferManager;
@@ -130,6 +133,51 @@ fn execute_query(
         let report = run_explain(catalog, var_mgr, *inner_op, analyze, parse_time)?;
         let mut out = BufWriter::new(io::stdout().lock());
         writeln!(out, "{}", report).map_err(|e| format!("Output error: {}", e))?;
+        out.flush().map_err(|e| format!("Output error: {}", e))?;
+        return Ok(());
+    }
+
+    if let Op::Update { input, actions } = op {
+        catalog
+            .buffer_manager
+            .begin_write_tx(catalog.graph_id)
+            .map_err(|e| format!("Transaction start error: {}", e))?;
+
+        let update_res = execute_update(
+            catalog.clone(),
+            var_mgr,
+            input.as_deref(),
+            &actions,
+            Arc::new(Params::new()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let summary = match update_res {
+            Ok(summary) => {
+                if let Err(e) = catalog
+                    .save_stats()
+                    .and_then(|_| catalog.notify_hooks_commit())
+                    .and_then(|_| catalog.buffer_manager.commit_write_tx(catalog.graph_id))
+                {
+                    let _ = catalog.buffer_manager.rollback_write_tx(catalog.graph_id);
+                    let _ = catalog.reload_in_memory_state();
+                    let _ = catalog.notify_hooks_rollback();
+                    return Err(format!("Commit error: {}", e));
+                }
+                summary
+            }
+            Err(e) => {
+                let _ = catalog.buffer_manager.rollback_write_tx(catalog.graph_id);
+                let _ = catalog.reload_in_memory_state();
+                let _ = catalog.notify_hooks_rollback();
+                return Err(format!("Update error: {}", e));
+            }
+        };
+
+        let elapsed = start.elapsed();
+        let mut out = BufWriter::new(io::stdout().lock());
+        writeln!(out, "OK ({} in {:.3} ms)", summary, elapsed.as_secs_f64() * 1000.0)
+            .map_err(|e| format!("Output error: {}", e))?;
         out.flush().map_err(|e| format!("Output error: {}", e))?;
         return Ok(());
     }

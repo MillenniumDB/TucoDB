@@ -1,0 +1,215 @@
+# Transactions, Updates & Embedded Engine Guide
+
+This document describes the ACID transaction subsystem, page-level rollback journal, MQL update execution model, secondary index mutation hooks, and the high-level embedded `Database` API in `rust-db`.
+
+---
+
+## 1. High-Level Architecture
+
+All graph mutations—whether issued via MQL (`INSERT`, `SET`, `REMOVE`, `[DETACH] DELETE`) or programmatically through [`GraphCatalog`](../src/catalog/graph_catalog.rs)—flow through a single transactional write pipeline:
+
+```mermaid
+flowchart TD
+    Caller["Embedded Rust / CLI / Future Python & JS Bindings"]
+    Caller --> DB["Database (Send + Sync)<br/>OS File Lock + RwLock + DatabaseConfig"]
+    DB --> TX["WriteTransaction (RAII)<br/>commit() / rollback() / auto-rollback on Drop"]
+    TX --> Exec["Eager Update Executor (src/query/executor/update.rs)<br/>1. Materialize MATCH/WHERE bindings<br/>2. Apply mutations row-by-row"]
+    Exec --> Cat["GraphCatalog CRUD<br/>14 B+Trees + Incremental CatalogStats"]
+    Cat --> Hooks["SecondaryIndex Hooks<br/>MutationEvent -> on_event / on_commit / on_rollback"]
+    Cat --> Alloc["Unified PageAllocator<br/>OFFSET_GC_PAGE Free List"]
+    Hooks --> Alloc
+    Cat --> BM["BufferManager<br/>PageGuard::write() -> before_page_write()"]
+    Alloc --> BM
+    BM --> Journal["Page-Level Rollback Journal (<db>-journal)<br/>Original 4 KB Before-Images + Nonce Checksums"]
+    BM --> Disk[("Single Graph File (*.db)<br/>4096-Byte Pages")]
+```
+
+Because durability operates at the **4 KB page layer** inside [`BufferManager`](../src/storage/buffer_manager.rs), every B+Tree, Page 0 catalog header, external blob page, and future secondary index (TextTrie, BM25, Vector HNSW/IVF) automatically receives atomicity, crash recovery, and rollback with zero index-specific undo logging.
+
+---
+
+## 2. Page-Level Rollback Journal & Crash Recovery
+
+`rust-db` uses a **Page-Level Rollback Journal** ([`src/storage/journal.rs`](../src/storage/journal.rs)) modeled on SQLite's classic rollback journal:
+
+* **At rest, the database is a single `.db` file.** The sidecar journal (`<db_path>-journal`) exists only while a write transaction is in flight and is deleted as the atomic commit point.
+* **Zero read-path overhead.** Read queries access `.db` directly through `BufferManager::get_page` without consulting any WAL index.
+* **Supports arbitrarily large transactions.** Dirty pages may be evicted by the Clock algorithm mid-transaction (STEAL policy) because the buffer manager enforces the **undo-before-write** invariant: before any dirty page of an active transaction is flushed to `.db`, the journal is synced to disk.
+
+### 2.1 Journal Binary Format
+
+```text
++-------------------------------------------------------------------+
+| HEADER (32 Bytes)                                                 |
+|   [0..8]   magic               = b"RDBJRNL1"                      |
+|   [8..12]  original_page_count = u32 (LE)                         |
+|   [12..16] page_size           = u32 (LE, 4096)                   |
+|   [16..24] nonce               = u64 (LE, unique per tx)          |
+|   [24..32] header_checksum     = u64 (LE, FNV-1a over [0..24])    |
++-------------------------------------------------------------------+
+| PAGE RECORD 0 (4108 Bytes)                                        |
+|   [0..4]     page_number       = u32 (LE)                         |
+|   [4..12]    record_checksum   = u64 (LE, FNV-1a(nonce||pg||data))|
+|   [12..4108] original_bytes    = [u8; 4096]                       |
++-------------------------------------------------------------------+
+| PAGE RECORD 1 (4108 Bytes) ...                                    |
++-------------------------------------------------------------------+
+```
+
+Mixing a per-transaction `nonce` into every record checksum guarantees that stale tail bytes or partially written records from a power loss are never mistaken for valid before-images.
+
+### 2.2 Transaction Lifecycle
+
+```mermaid
+sequenceDiagram
+    participant App as Caller / WriteTransaction
+    participant Cat as GraphCatalog
+    participant BM as BufferManager
+    participant J as <db>-journal
+    participant DB as *.db
+
+    App->>BM: begin_write_tx(graph_id)
+    BM->>DB: flush_graph() (ensure clean baseline)
+    BM->>J: create header (original_page_count, nonce) + sync_data()
+
+    loop Mutations (B+Trees, Strings, Page 0, Secondary Indexes)
+        Cat->>BM: PageGuard::write()
+        BM->>J: record_page(page_num, original_4KB) [once per existing page]
+        Note over BM,J: If Clock evicts a dirty frame mid-tx,<br/>BM calls journal.sync() before writing DB
+    end
+
+    alt Commit
+        App->>Cat: save_stats() & notify_hooks_commit()
+        App->>BM: commit_write_tx(graph_id)
+        BM->>J: sync()
+        BM->>DB: flush_graph() + sync_all()
+        BM->>J: delete <db>-journal (atomic commit point)
+    else Rollback / Drop / Error
+        App->>BM: rollback_write_tx(graph_id)
+        BM->>DB: replay valid 4 KB before-images from journal
+        BM->>DB: set_len(original_page_count * 4096) + sync_all()
+        BM->>BM: evict appended frames & re-read modified/pinned frames in place
+        BM->>J: delete <db>-journal
+        App->>Cat: reload_in_memory_state() & notify_hooks_rollback()
+    end
+```
+
+### 2.3 Key Invariants
+
+* **Appended pages need no before-image:** Any page with `page_number >= original_page_count` did not exist before the transaction. On rollback, truncating `.db` to `original_page_count * 4096` and removing those frames from `BufferManager::page_map` cleanly discards them.
+* **Pinned frames (Page 0) are restored in place:** Because `GraphCatalog::catalog_root` keeps Page 0 pinned for the lifetime of the catalog, `rollback_write_tx` re-reads the restored 4 KB bytes from `.db` directly into the pinned frame buffer and clears `dirty = false`, followed by `GraphCatalog::reload_in_memory_state()` to reload `CatalogStats` and resync `StringManager`'s write cursor.
+* **Automatic crash recovery on open:** When `BufferManager::register_graph_with_options` opens a database in read-write mode and detects a leftover `<db>-journal`, it automatically runs `recover_journal_file` *before* computing `page_count` or reading Page 0. If the file is opened with `read_only: true` while an unrecovered journal is present, opening fails cleanly with `DatabaseError::CorruptedDatabase` so no write is attempted on a read-only handle.
+* **Corrupted/truncated journal headers or tails:** If a crash occurred before the 32-byte header was synced (or while appending a record prior to sync), no dirty page could have reached `.db`; recovery stops at the first invalid checksum and removes the journal safely.
+
+---
+
+## 3. Graph CRUD & Consistency Across All 14 B+Trees
+
+[`GraphCatalog`](../src/catalog/graph_catalog.rs) exposes complete transactional CRUD operations that keep all 14 B+Trees, `CatalogStats`, and attached secondary indexes synchronized:
+
+| Operation | Indexes Updated | Stats & ID Behavior |
+| :--- | :--- | :--- |
+| `create_node(name)` / `get_or_create_node(name)` | `node_name`, `name_node` | Allocates monotonic `NodeId = node_count + deleted_nodes`; increments `node_count` |
+| `create_anonymous_node()` | `node_name`, `name_node` | Auto-generates `NodeName::Uint64(id)` (`_n<id>`), skipping any colliding user-supplied `_n<id>` |
+| `add_node_label` / `remove_node_label` | `node_label`, `label_node` | Idempotent; updates `node_label_count` and `labels[label].node_count` |
+| `set_node_property` / `remove_node_property` | `node_key_value`, `key_value_node` | Single-valued overwrite (deletes previous value from both trees first); `Value::Null` removes the property |
+| `create_edge(from, to, label)` | All 5 edge trees (`edge_from_to_label`, `from_to_label_edge`, `to_label_from_edge`, `label_from_to_edge`, `label_to_from_edge`) | Validates both endpoints exist; allocates monotonic `EdgeId = edge_count + deleted_edges`; updates `edge_count` & `labels[label].edge_count` |
+| `set_edge_property` / `remove_edge_property` | `edge_key_value`, `key_value_edge` | Single-valued overwrite; `Value::Null` removes the property |
+| `delete_edge(edge_id)` | All 5 edge trees + `edge_key_value`, `key_value_edge` | Removes all edge properties first, then all 5 topology entries; decrements `edge_count`, increments `deleted_edges` |
+| `delete_node(node_id, detach)` | All incident edge trees (if `detach`), label trees, node property trees, `node_name`, `name_node` | Fails with `DatabaseError::NodeHasEdges` if `!detach` and incident edges exist; when `detach == true`, deduplicates incident edge IDs (handling self-loops) before cascading `delete_edge` |
+
+> [!NOTE]
+> Monotonic IDs (`node_count + deleted_nodes` and `edge_count + deleted_edges`) reuse the existing Page 0 header counters with zero format changes and guarantee deleted `NodeId`/`EdgeId` values are never recycled into collisions.
+
+---
+
+## 4. MQL Update Clauses & Execution Semantics
+
+### 4.1 Supported Clauses
+
+| Clause | Example | Semantics |
+| :--- | :--- | :--- |
+| **Standalone `INSERT`** | `INSERT (N1 :Person {name: "Alice", age: 30}), (N2 :Person), (N1)-[:Knows {since: 2024}]->(N2)` | Named nodes use **get-or-create** by `NodeName` (reusing existing `NodeId` and merging new labels/properties). Anonymous `(:Label)` nodes always create a fresh node with auto-generated `_n<id>` and share that node across chained edges in the same pattern. |
+| **`MATCH ... INSERT`** | `MATCH (?a :Person {name: "Alice"}), (?b :Person {name: "Bob"}) INSERT (?a)-[:Knows {since: $year}]->(?b)` | Creates edges/nodes for each matched binding. Bound variables reuse their `NodeId`; unbound variables create a new anonymous node and bind it for subsequent actions in the same row. |
+| **`SET` (properties & labels)** | `MATCH (?p :Person) SET ?p.age = ?p.age + $delta, ?p :Verified` | Evaluates arbitrary MQL expressions (including `$param` and properties not mentioned in `WHERE`). Overwrites existing property values; `SET ?p.k = NULL` deletes the property. |
+| **`REMOVE`** | `MATCH (?p :Person) REMOVE ?p.temp, ?p :Draft` | Deletes properties from nodes/edges and removes labels from nodes (no-op if absent). |
+| **`DELETE`** | `MATCH (?a)-[?e :Knows]->(?b) DELETE ?e` | Deletes matched edges or isolated nodes. Deleting a node with any incoming or outgoing edge fails with `DatabaseError::NodeHasEdges` and rolls back the entire statement. |
+| **`DETACH DELETE`** | `MATCH (?p :Person {name: "Bob"}) DETACH DELETE ?p` | Cascade-deletes all incident edges (including self-loops) and their properties before deleting the node. |
+
+Update clauses can be chained in a single statement (e.g., `MATCH ... SET ... REMOVE ...`) and support all typed `NodeName` literals (`N1`, `"quoted"`, `_n99`, `0xFACADE`, UUID) as well as `$param` bindings in `INSERT` property maps and `SET` expressions.
+
+### 4.2 Halloween-Safe Eager Execution
+
+Mutating B+Trees while a `BptIter` range scan is still open on the same trees risks iterator invalidation, leaf-lock contention, and the Halloween problem (re-visiting freshly updated records). [`execute_update`](../src/query/executor/update.rs) avoids this cleanly:
+
+1. Optimizes the optional `MATCH`/`WHERE` input pipeline.
+2. Lowers all expressions inside `INSERT`/`SET` actions through `Optimizer::lower_expr`, automatically attaching lazy `AssignProperties` / derived evaluations to the input pipeline even for properties never referenced in `WHERE`.
+3. **Materializes** all matched `Binding` rows into memory and drops the physical read plan (releasing every `BptIter` and `PageGuard` pin).
+4. Applies mutations sequentially inside the active write transaction, tracking deleted entity IDs within the statement and returning a structured `MutationSummary`.
+
+---
+
+## 5. Secondary Index Mutation Hooks
+
+To ensure future **Custom Trie**, **BM25**, and **Vector (HNSW/IVF)** indexes stay incrementally consistent with graph writes, [`src/catalog/index_hook.rs`](../src/catalog/index_hook.rs) defines:
+
+* **`MutationEvent`**: Typed enum covering `NodeCreated`, `NodeDeleted`, `NodeLabelAdded`, `NodeLabelRemoved`, `NodePropertySet` (with `old_value` and `new_value`), `NodePropertyRemoved`, `EdgeCreated`, `EdgeDeleted`, `EdgePropertySet`, and `EdgePropertyRemoved`.
+* **`SecondaryIndex` trait (`Send + Sync + Debug`)**:
+  ```rust
+  pub trait SecondaryIndex: std::fmt::Debug + Send + Sync {
+      fn meta(&self) -> &SecondaryIndexMeta;
+      fn on_event(&self, event: &MutationEvent, catalog: &GraphCatalog) -> Result<()>;
+      fn on_commit(&self, catalog: &GraphCatalog) -> Result<()> { Ok(()) }
+      fn on_rollback(&self, catalog: &GraphCatalog) -> Result<()> { Ok(()) }
+  }
+  ```
+
+Indexes are registered persistently in Page 0's extensible metadata stream (`StatType::SecondaryIndex`, see [catalog_architecture.md](catalog_architecture.md)) and attached at runtime via `Database::attach_index_hook`. Every page written by `on_event` or `on_commit` through `catalog.buffer_manager` and `catalog.page_allocator` automatically joins the active rollback journal.
+
+---
+
+## 6. Embedded `Database` API
+
+[`src/db.rs`](../src/db.rs) exposes a `Send + Sync` high-level Rust facade designed for both direct Rust embedding and thin Python (`PyO3`) / JS/TS (`napi-rs`) wrappers:
+
+```rust
+use rust_db::{Database, DatabaseConfig, Params};
+
+let db = Database::open_or_create_with_config(
+    "app.db",
+    DatabaseConfig::default().with_buffer_pool_mb(64),
+)?;
+
+// Auto-committed parameterized update
+db.execute_with_params(
+    "INSERT (N1 :Person {name: $name, age: $age})",
+    &Params::new().set("name", "Alice").set("age", 30i64),
+)?;
+
+// Explicit multi-statement ACID transaction with read-your-own-writes
+{
+    let mut tx = db.begin_write()?;
+    tx.execute("INSERT (N2 :Person {name: \"Bob\", age: 25}), (N1)-[:Knows]->(N2)")?;
+    let count = tx.query("MATCH (?p :Person) RETURN ?p")?.len();
+    assert_eq!(count, 2);
+    tx.commit()?; // If dropped without commit(), automatically rolls back
+}
+
+// Streaming, cancellable parameterized query
+let mut stream = db.query_stream(
+    "MATCH (?p :Person) WHERE ?p.age >= $min RETURN ?p.name AS ?name",
+    &Params::new().set("min", 25i64),
+)?;
+let cancel = stream.cancel_token(); // Arc<AtomicBool>, safe to trigger from another thread
+for row in stream {
+    let row = row?;
+    println!("{:?}", row.get_by_name("name"));
+}
+```
+
+### Embedded Guardrails
+
+* **Embedded-friendly buffer pool default:** `DatabaseConfig::default()` allocates **64 MB** (`DEFAULT_EMBEDDED_BUFFER_POOL_BYTES`) instead of 1 GB.
+* **Cross-process OS file locking:** Enabled by default (`lock_file: true`). Read-write handles acquire an exclusive lock (`File::try_lock`), returning `DatabaseError::DatabaseLocked` if another writer holds the file; `read_only: true` handles acquire shared locks (`File::try_lock_shared`) so multiple concurrent readers can open the same `.db` file safely.
+* **Strict read-only safety:** Inline property lookups use `Value::to_lookup_record` (probing `Ext2ID` without allocating external pages), and `flush()` / `begin_write()` / index registration enforce `read_only`.
+* **Thread-safe cancellation:** `RowStream::cancel_token()` exposes an `Arc<AtomicBool>` checked during index and node scans, cleanly returning `DatabaseError::Interrupted`.

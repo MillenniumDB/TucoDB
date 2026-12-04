@@ -78,9 +78,9 @@ The first byte defines the datatype (`ValueDiskType`), followed by 8 bytes encod
 | **HEX_INL** (`0x02`) | Inline normalized hex ($\le 8$ bytes, right-aligned / left zero-padded) | `0xFACADE` $\rightarrow$ `00 00 00 00 00 FA CA DE` |
 | **HEX_EXT** (`0x03`) | 2-byte raw hex prefix + 6-byte offset to external raw bytes | (External data stores LEB128 length + full raw bytes) |
 | **UUID** (`0x04`) | 2-byte raw UUID prefix + 6-byte offset to external 16 raw bytes | (External data stores LEB128 `16` + 16 raw bytes) |
-| **INTEGER** (`0x05`) | Signed `int64` stored as big-endian | — |
-| **DECIMAL** (`0x06`) | Fixed-point `int64` stored as big-endian | — |
-| **DOUBLE** (`0x07`) | IEEE-754 `f64` stored as big-endian | — |
+| **INTEGER** (`0x05`) | Order-preserving signed `int64`: `((v as u64) ^ (1 << 63))` in big-endian (`i64::MIN < -1 < 0 < 1 < i64::MAX`) | `0` $\rightarrow$ `80 00 00 00 00 00 00 00` |
+| **DECIMAL** (`0x06`) | Order-preserving fixed-point `int64`: `((v as u64) ^ (1 << 63))` in big-endian | — |
+| **DOUBLE** (`0x07`) | Order-preserving IEEE-754 `f64` (`-0.0` canonicalized to `+0.0`; negatives invert all bits, non-negatives flip sign bit) in big-endian | `0.0` $\rightarrow$ `80 00 00 00 00 00 00 00` |
 | **BOOL** (`0x08`) | 1-byte flag (`00` = false, `01` = true) at byte 1 + 7 zero bytes | `true` $\rightarrow$ `01 00 00 00 00 00 00 00` |
 | **DATETIME** (`0x09`) | Custom `int64` timestamp stored as big-endian | — |
 | **LIST** (`0x0A`) | 2 zero bytes + 6-byte offset to serialized list | — |

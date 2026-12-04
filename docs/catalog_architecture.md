@@ -141,9 +141,9 @@ All property values and node names (`NodeName`) in the index records use a unifo
   - `HexInl` (`0x02`): Inline hexadecimal node name ($\le 8$ normalized bytes). Bytes `1..8` store the raw bytes right-aligned (left zero-padded; e.g., `0xFACADE` $\rightarrow$ `00 00 00 00 00 FA CA DE`).
   - `HexExt` (`0x03`): External hexadecimal node name ($> 8$ normalized bytes). Bytes `1..2` store the first 2 raw bytes, bytes `3..8` store a 48-bit offset to the **raw binary bytes** in External Data pages.
   - `Uuid` (`0x04`): UUID node name. Bytes `1..2` store the first 2 raw UUID bytes, bytes `3..8` store a 48-bit offset to the **16 raw bytes** in External Data pages (instead of 36 ASCII characters).
-  - `Integer` (`0x05`): Signed 64-bit integer (`i64`) payload in bytes `1..8` (big-endian).
-  - `Decimal` (`0x06`): Fixed-point `i64` payload in bytes `1..8` (big-endian).
-  - `Double` (`0x07`): 64-bit IEEE-754 floating point payload in bytes `1..8` (big-endian).
+  - `Integer` (`0x05`): Order-preserving signed 64-bit integer (`((v as u64) ^ (1 << 63)).to_be_bytes()`) in bytes `1..8`, ensuring unsigned B+Tree byte order matches numeric order across negatives, zero, and positives.
+  - `Decimal` (`0x06`): Order-preserving fixed-point `i64` (`((v as u64) ^ (1 << 63)).to_be_bytes()`) in bytes `1..8`.
+  - `Double` (`0x07`): Order-preserving 64-bit IEEE-754 floating-point encoding in bytes `1..8` (`-0.0` canonicalized to `+0.0`; negative floats invert all 64 bits, non-negative floats flip the sign bit) so unsigned B+Tree key order matches numeric order (`-inf < -10.0 < 0.0 < 10.0 < +inf`).
   - `Bool` (`0x08`): Boolean payload (`0` or `1` in byte 1).
   - `DateTime` (`0x09`): 64-bit packed XSD temporal payload (`date`, `time`, `dateTime`) in bytes `1..8` (big-endian): bit 63 domain (`0` = date/datetime, `1` = time), bits 62..12 UTC instant in milliseconds, bit 11 subkind (`0` = date/time, `1` = datetime), bits 10..0 timezone offset (`0` = none, `1..=1681` = `-14:00..=+14:00` in 1-minute steps).
   - `List` (`0x0A`): External serialized list (`0x00, 0x00` + 48-bit file offset).
@@ -200,20 +200,41 @@ Before writing a new external string:
 
 ---
 
-## 5. Catalog Dictionary & Statistics (Labels & Property Keys)
+## 5. Catalog Dictionary, Statistics & Secondary Index Registry
 
-At Page 0 (and continuing across `next_catalog_page` links), metadata items for labels and keys are stored sequentially:
+At Page 0 (starting at `OFFSET_START_STATS = 136` and continuing across `next_catalog_page` links), metadata items for labels, property keys, and registered secondary indexes are stored sequentially in a tagged TLV stream:
 
-```
+### 5.1 Label & Property Key Entries (`StatType::Label = 0x01`, `StatType::Key = 0x02`)
+```text
 +-----------+------------+-----------------+----------+------------------+------------------+
 | TYPE (1B) | LEN (2B)   | NAME (LEN B)    | ID (4B)  | NODE_COUNT (8B)  | EDGE_COUNT (8B)  |
 +-----------+------------+-----------------+----------+------------------+------------------+
 ```
 - `TYPE`:
-  - `0x00` (`PAGE_END`): End of entries on this page. If `page.bytes[4092..4096] != 0`, jump to that page.
+  - `0x00` (`PAGE_END`): End of entries on this page. If `page.bytes[4092..4096] != 0`, jump to that continuation page.
   - `0x01` (`LABEL`): Label definition (`id: u32`, name, occurrence counts).
   - `0x02` (`KEY`): Property key definition (`id: u32`, name, occurrence counts).
-- In-Memory Cache: During `GraphCatalog::open()`, these items are loaded into two bidirectional hash maps (`name <-> id`) and vectors (`id -> name`) for $O(1)$ lookups during query planning.
+  - `0x03` (`SECONDARY_INDEX`): Persistent descriptor for a dynamically registered secondary index (`SecondaryIndexMeta`).
+- In-Memory Cache: During `GraphCatalog::open()`, these items are loaded into bidirectional hash maps (`name <-> id`), vectors (`id -> name`), and `secondary_indexes` for $O(1)$ lookups during query planning.
+
+### 5.2 Secondary Index Registry Entry (`StatType::SecondaryIndex = 0x03`)
+Stores extensible descriptors (`SecondaryIndexMeta` in [`src/catalog/stats.rs`](../src/catalog/stats.rs)) for future `TextTrie`, `BM25`, `VectorHNSW`, `VectorIVF`, and `PropertyBTree` indexes without altering Page 0's fixed header offsets:
+
+```text
++------+---------+---------+--------+---------+-----------+------------+---------------+--------------+-------------+------------+-----------+
+| 0x03 | NAME_LN | NAME    | ID(4B) | KIND(1B)| TARGET(1B)| KEY_LN(2B) | KEY_OR_LABEL  | ROOT_PG(4B)  | AUX_PG(4B)  | CFG_LN(2B) | CONFIG    |
++------+---------+---------+--------+---------+-----------+------------+---------------+--------------+-------------+------------+-----------+
+```
+
+* **`IndexKind`**: `TextTrie (1)`, `Bm25 (2)`, `VectorHnsw (3)`, `VectorIvf (4)`, `PropertyBTree (5)`.
+* **`IndexTarget`**: `NodeProperty (1)`, `EdgeProperty (2)`, `NodeLabel (3)`, `EdgeLabel (4)`, `Graph (5)`.
+* **Live Mutation Hooks**: Runtime index implementations register via `GraphCatalog::attach_index_hook` (implementing [`SecondaryIndex`](../src/catalog/index_hook.rs)) to receive `MutationEvent` notifications and `on_commit` / `on_rollback` callbacks inside the active transaction.
+
+### 5.3 Unified Free-Page Reclamation (`PageAllocator`)
+[`PageAllocator`](../src/catalog/page_allocator.rs) manages the intrusive singly-linked free-list stack headed by `OFFSET_GC_PAGE` in Page 0 (bytes `76..79`):
+* `StringManager`, `CatalogStats::save_to_pages_with_allocator` (which reuses existing catalog continuation pages and returns excess continuation pages to the free list), and `BPlusTree` splits (via `BufferManager::allocate_page`) all share the same free-page pool so repeated updates and catalog saves do not leak pages.
+
+See [docs/transactions_and_updates.md](transactions_and_updates.md) for transactional CRUD, rollback journal mechanics, and `GraphCatalog::reload_in_memory_state()`.
 
 ---
 

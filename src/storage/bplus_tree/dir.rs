@@ -261,10 +261,10 @@ impl<const N: usize> BPlusTreeDir<N> {
 
         // Subcase B1: This node is ROOT
         if self.page.page_id() == root_page_id {
-            let left_page = buffer_manager.append_page(self.page.graph_id())?;
+            let left_page = buffer_manager.allocate_page(self.page.graph_id())?;
             let left_page_num = left_page.page_number();
 
-            let right_page = buffer_manager.append_page(self.page.graph_id())?;
+            let right_page = buffer_manager.allocate_page(self.page.graph_id())?;
             let right_page_num = right_page.page_number();
 
             // Populate left directory node
@@ -300,7 +300,7 @@ impl<const N: usize> BPlusTreeDir<N> {
             Ok(None)
         } else {
             // Subcase B2: This node is NOT root, split and promote to parent
-            let right_page = buffer_manager.append_page(self.page.graph_id())?;
+            let right_page = buffer_manager.allocate_page(self.page.graph_id())?;
             let right_page_num = right_page.page_number();
 
             // Populate right directory node

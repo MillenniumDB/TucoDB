@@ -323,7 +323,7 @@ impl<const N: usize> BPlusTreeLeaf<N> {
 
         // Subcase 2A: Single split
         if n_records_left + n_records_right >= total {
-            let right_page = buffer_manager.append_page(self.page.graph_id())?;
+            let right_page = buffer_manager.allocate_page(self.page.graph_id())?;
             let right_page_num = right_page.page_number();
 
             if n_records_left + n_records_right > total {
@@ -365,10 +365,10 @@ impl<const N: usize> BPlusTreeLeaf<N> {
             )))
         } else {
             // Subcase 2B: Double split
-            let middle_page = buffer_manager.append_page(self.page.graph_id())?;
+            let middle_page = buffer_manager.allocate_page(self.page.graph_id())?;
             let middle_page_num = middle_page.page_number();
 
-            let right_page = buffer_manager.append_page(self.page.graph_id())?;
+            let right_page = buffer_manager.allocate_page(self.page.graph_id())?;
             let right_page_num = right_page.page_number();
 
             let old_next_leaf = self.next_leaf;

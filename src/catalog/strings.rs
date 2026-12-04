@@ -2,8 +2,9 @@ use std::cmp::min;
 use std::sync::{Arc, Mutex};
 
 use crate::catalog::header::{
-    OFFSET_FIRST_STR_PAGE, OFFSET_GC_PAGE, OFFSET_LAST_STR_PAGE, read_u32, write_u32,
+    OFFSET_FIRST_STR_PAGE, OFFSET_LAST_STR_PAGE, read_u32, write_u32,
 };
+use crate::catalog::page_allocator::PageAllocator;
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
 use crate::storage::buffer_manager::BufferManager;
@@ -56,6 +57,7 @@ struct WriteCursor {
 pub struct StringManager {
     graph_id: u32,
     buffer_manager: Arc<BufferManager>,
+    page_allocator: Arc<PageAllocator>,
     write_cursor: Mutex<WriteCursor>,
 }
 
@@ -65,27 +67,22 @@ impl StringManager {
         buffer_manager: Arc<BufferManager>,
         last_str_page: u32,
     ) -> Result<Self> {
-        let current_offset = if last_str_page != 0 {
-            // Scan last page to find the current active write cursor
-            let page = buffer_manager.get_page(PageId::new(graph_id, last_str_page))?;
-            let data = page.read();
-            let mut offset = 4usize; // Bytes 0..4 reserved for next_page pointer
-            while offset < PAGE_SIZE {
-                let (len, bytes_for_len) = read_size(&data[offset..]);
-                if len == 0 && bytes_for_len == 1 && data[offset] == 0 {
-                    // Empty / unwritten space reached
-                    break;
-                }
-                offset += bytes_for_len + len;
-            }
-            offset.min(PAGE_SIZE)
-        } else {
-            4
-        };
+        let page_allocator = Arc::new(PageAllocator::new(graph_id, buffer_manager.clone()));
+        Self::with_allocator(graph_id, buffer_manager, page_allocator, last_str_page)
+    }
+
+    pub fn with_allocator(
+        graph_id: u32,
+        buffer_manager: Arc<BufferManager>,
+        page_allocator: Arc<PageAllocator>,
+        last_str_page: u32,
+    ) -> Result<Self> {
+        let current_offset = Self::scan_last_page_offset(graph_id, &buffer_manager, last_str_page)?;
 
         Ok(Self {
             graph_id,
             buffer_manager,
+            page_allocator,
             write_cursor: Mutex::new(WriteCursor {
                 current_page: last_str_page,
                 current_offset,
@@ -93,62 +90,50 @@ impl StringManager {
         })
     }
 
-    /// Allocates a page, checking the free list (OFFSET_GC_PAGE) before appending to the file.
-    pub fn allocate_page(&self, catalog_root: &PageGuard) -> Result<PageGuard> {
-        let free_head = {
-            let data = catalog_root.read();
-            read_u32(&*data, OFFSET_GC_PAGE)
-        };
-
-        if free_head != 0 {
-            let page = self
-                .buffer_manager
-                .get_page(PageId::new(self.graph_id, free_head))?;
-            let next_free = {
-                let data = page.read();
-                read_u32(&*data, 0)
-            };
-
-            // Update free list head in catalog root
-            {
-                let mut root_data = catalog_root.write();
-                write_u32(&mut *root_data, OFFSET_GC_PAGE, next_free);
+    fn scan_last_page_offset(
+        graph_id: u32,
+        buffer_manager: &Arc<BufferManager>,
+        last_str_page: u32,
+    ) -> Result<usize> {
+        if last_str_page != 0 {
+            let page = buffer_manager.get_page(PageId::new(graph_id, last_str_page))?;
+            let data = page.read();
+            let mut offset = 4usize; // Bytes 0..4 reserved for next_page pointer
+            while offset < PAGE_SIZE {
+                let (len, bytes_for_len) = read_size(&data[offset..]);
+                if len == 0 && bytes_for_len == 1 && data[offset] == 0 {
+                    break;
+                }
+                offset += bytes_for_len + len;
             }
-
-            // Zero out recycled page
-            {
-                let mut data = page.write();
-                data.fill(0);
-            }
-
-            Ok(page)
+            Ok(offset.min(PAGE_SIZE))
         } else {
-            self.buffer_manager.append_page(self.graph_id)
+            Ok(4)
         }
     }
 
-    /// Recycles a deleted page by pushing it to the free-list stack (OFFSET_GC_PAGE).
-    pub fn free_page(&self, page_number: u32, catalog_root: &PageGuard) -> Result<()> {
-        let current_head = {
-            let root_data = catalog_root.read();
-            read_u32(&*root_data, OFFSET_GC_PAGE)
+    /// Re-synchronizes the in-memory append cursor from Page 0 (called after transaction rollback).
+    pub fn reload_from_catalog(&self, catalog_root: &PageGuard) -> Result<()> {
+        let last_str_page = {
+            let data = catalog_root.read();
+            read_u32(&*data, OFFSET_LAST_STR_PAGE)
         };
-
-        let page = self
-            .buffer_manager
-            .get_page(PageId::new(self.graph_id, page_number))?;
-        {
-            let mut data = page.write();
-            data.fill(0);
-            write_u32(&mut *data, 0, current_head);
-        }
-
-        {
-            let mut root_data = catalog_root.write();
-            write_u32(&mut *root_data, OFFSET_GC_PAGE, page_number);
-        }
-
+        let current_offset =
+            Self::scan_last_page_offset(self.graph_id, &self.buffer_manager, last_str_page)?;
+        let mut cursor = self.write_cursor.lock().unwrap();
+        cursor.current_page = last_str_page;
+        cursor.current_offset = current_offset;
         Ok(())
+    }
+
+    /// Allocates a page via the shared catalog free-list allocator.
+    pub fn allocate_page(&self, catalog_root: &PageGuard) -> Result<PageGuard> {
+        self.page_allocator.allocate_page(catalog_root)
+    }
+
+    /// Recycles a deleted page by pushing it onto the shared catalog free-list stack.
+    pub fn free_page(&self, page_number: u32, catalog_root: &PageGuard) -> Result<()> {
+        self.page_allocator.free_page(page_number, catalog_root)
     }
 
     /// Retrieves an external byte blob starting at `offset_id`, following continuation pages if needed.

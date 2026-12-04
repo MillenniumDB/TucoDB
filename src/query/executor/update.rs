@@ -1,0 +1,466 @@
+use std::collections::HashSet;
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use crate::catalog::{GraphCatalog, NodeId, Value};
+use crate::error::{DatabaseError, Result};
+use crate::query::executor::binding::Binding;
+use crate::query::expr::BindingExpr;
+use crate::query::logical::op::Op;
+use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
+use crate::query::optimizer::Optimizer;
+use crate::query::params::Params;
+use crate::query::var::{Var, VarManager};
+
+/// Counters summarizing the graph mutations performed by an MQL update statement or transaction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MutationSummary {
+    pub nodes_created: u64,
+    pub nodes_deleted: u64,
+    pub edges_created: u64,
+    pub edges_deleted: u64,
+    pub labels_added: u64,
+    pub labels_removed: u64,
+    pub properties_set: u64,
+    pub properties_removed: u64,
+}
+
+impl MutationSummary {
+    pub fn merge(&mut self, other: MutationSummary) {
+        self.nodes_created += other.nodes_created;
+        self.nodes_deleted += other.nodes_deleted;
+        self.edges_created += other.edges_created;
+        self.edges_deleted += other.edges_deleted;
+        self.labels_added += other.labels_added;
+        self.labels_removed += other.labels_removed;
+        self.properties_set += other.properties_set;
+        self.properties_removed += other.properties_removed;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes_created == 0
+            && self.nodes_deleted == 0
+            && self.edges_created == 0
+            && self.edges_deleted == 0
+            && self.labels_added == 0
+            && self.labels_removed == 0
+            && self.properties_set == 0
+            && self.properties_removed == 0
+    }
+}
+
+impl fmt::Display for MutationSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "nodes_created={}, nodes_deleted={}, edges_created={}, edges_deleted={}, labels_added={}, labels_removed={}, properties_set={}, properties_removed={}",
+            self.nodes_created,
+            self.nodes_deleted,
+            self.edges_created,
+            self.edges_deleted,
+            self.labels_added,
+            self.labels_removed,
+            self.properties_set,
+            self.properties_removed
+        )
+    }
+}
+
+enum LoweredAction {
+    InsertNode {
+        target: InsertNodeTarget,
+        labels: Vec<String>,
+        properties: Vec<(String, Box<dyn BindingExpr>)>,
+    },
+    InsertEdge {
+        from: InsertNodeTarget,
+        to: InsertNodeTarget,
+        label: String,
+        edge_var: Option<Var>,
+        properties: Vec<(String, Box<dyn BindingExpr>)>,
+    },
+    SetProperty {
+        target: Var,
+        key: String,
+        value: Box<dyn BindingExpr>,
+    },
+    SetLabel {
+        target: Var,
+        label: String,
+    },
+    RemoveProperty {
+        target: Var,
+        key: String,
+    },
+    RemoveLabel {
+        target: Var,
+        label: String,
+    },
+    Delete {
+        targets: Vec<Var>,
+        detach: bool,
+    },
+}
+
+/// Executes an `Op::Update` plan using Halloween-safe eager materialization:
+/// 1. Optimizes the optional `MATCH`/`WHERE` input and lowers all update expressions
+///    (attaching any referenced lazy properties to the input pipeline).
+/// 2. Materializes all matched bindings first so no B+Tree read iterators remain open.
+/// 3. Applies all update actions against `catalog` in order.
+pub fn execute_update(
+    catalog: Arc<GraphCatalog>,
+    var_mgr: VarManager,
+    input: Option<&Op>,
+    actions: &[UpdateAction],
+    params: Arc<Params>,
+    cancel_token: Arc<AtomicBool>,
+) -> Result<MutationSummary> {
+    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
+
+    // 1. Optimize input query (if any) before lowering action expressions so property requests attach cleanly
+    let base_iter = if let Some(input_op) = input {
+        Some(optimizer.optimize(input_op)?)
+    } else {
+        None
+    };
+
+    // 2. Lower all expressions inside update actions (this registers any lazy properties needed!)
+    let mut lowered_actions = Vec::with_capacity(actions.len());
+    for action in actions {
+        match action {
+            UpdateAction::InsertNode {
+                target,
+                labels,
+                properties,
+            } => {
+                let mut lowered_props = Vec::with_capacity(properties.len());
+                for (k, expr) in properties {
+                    lowered_props.push((k.clone(), optimizer.lower_expr(expr)?));
+                }
+                lowered_actions.push(LoweredAction::InsertNode {
+                    target: target.clone(),
+                    labels: labels.clone(),
+                    properties: lowered_props,
+                });
+            }
+            UpdateAction::InsertEdge {
+                from,
+                to,
+                label,
+                edge_var,
+                properties,
+            } => {
+                let mut lowered_props = Vec::with_capacity(properties.len());
+                for (k, expr) in properties {
+                    lowered_props.push((k.clone(), optimizer.lower_expr(expr)?));
+                }
+                lowered_actions.push(LoweredAction::InsertEdge {
+                    from: from.clone(),
+                    to: to.clone(),
+                    label: label.clone(),
+                    edge_var: edge_var.clone(),
+                    properties: lowered_props,
+                });
+            }
+            UpdateAction::SetProperty { target, key, value } => {
+                lowered_actions.push(LoweredAction::SetProperty {
+                    target: target.clone(),
+                    key: key.clone(),
+                    value: optimizer.lower_expr(value)?,
+                });
+            }
+            UpdateAction::SetLabel { target, label } => {
+                lowered_actions.push(LoweredAction::SetLabel {
+                    target: target.clone(),
+                    label: label.clone(),
+                });
+            }
+            UpdateAction::RemoveProperty { target, key } => {
+                lowered_actions.push(LoweredAction::RemoveProperty {
+                    target: target.clone(),
+                    key: key.clone(),
+                });
+            }
+            UpdateAction::RemoveLabel { target, label } => {
+                lowered_actions.push(LoweredAction::RemoveLabel {
+                    target: target.clone(),
+                    label: label.clone(),
+                });
+            }
+            UpdateAction::Delete { targets, detach } => {
+                lowered_actions.push(LoweredAction::Delete {
+                    targets: targets.clone(),
+                    detach: *detach,
+                });
+            }
+        }
+    }
+
+    // 3. Attach any pending properties/labels requested by SET/INSERT expressions and materialize bindings
+    let mut ctx = optimizer
+        .create_context()
+        .with_params(params)
+        .with_cancel_token(cancel_token);
+
+    let materialized_bindings: Vec<Binding> = if let Some(base) = base_iter {
+        let mut plan = optimizer.apply_pending_properties(base);
+        plan.begin(&mut ctx)?;
+        let mut rows = Vec::new();
+        while plan.next(&mut ctx)? {
+            ctx.check_interrupted()?;
+            rows.push(ctx.binding.clone());
+        }
+        // Dropping `plan` here guarantees every B+Tree iterator/pin is released before writes begin.
+        rows
+    } else {
+        // Standalone INSERT executes once with an empty binding
+        vec![ctx.binding.clone()]
+    };
+
+    // 4. Apply mutations row-by-row
+    let mut summary = MutationSummary::default();
+    let mut deleted_nodes_in_stmt: HashSet<u64> = HashSet::new();
+    let mut deleted_edges_in_stmt: HashSet<u64> = HashSet::new();
+
+    for binding in materialized_bindings {
+        ctx.check_interrupted()?;
+        ctx.binding = binding;
+
+        for action in &lowered_actions {
+            match action {
+                LoweredAction::InsertNode {
+                    target,
+                    labels,
+                    properties,
+                } => {
+                    let nid = resolve_or_create_insert_node(
+                        &catalog,
+                        target,
+                        &mut ctx.binding,
+                        &mut summary,
+                    )?;
+                    for label in labels {
+                        if catalog.add_node_label(nid, label)? {
+                            summary.labels_added += 1;
+                        }
+                    }
+                    for (key, expr) in properties {
+                        let val = expr.eval(&ctx)?.into_owned();
+                        let change = catalog.set_node_property(nid, key, &val)?;
+                        if change.removed {
+                            summary.properties_removed += 1;
+                        } else if change.changed {
+                            summary.properties_set += 1;
+                        }
+                    }
+                }
+                LoweredAction::InsertEdge {
+                    from,
+                    to,
+                    label,
+                    edge_var,
+                    properties,
+                } => {
+                    let from_id = resolve_or_create_insert_node(
+                        &catalog,
+                        from,
+                        &mut ctx.binding,
+                        &mut summary,
+                    )?;
+                    let to_id = resolve_or_create_insert_node(
+                        &catalog,
+                        to,
+                        &mut ctx.binding,
+                        &mut summary,
+                    )?;
+                    let eid = catalog.create_edge(from_id, to_id, label)?;
+                    summary.edges_created += 1;
+                    if let Some(ev) = edge_var {
+                        ctx.binding.set(ev, Value::Edge(eid));
+                    }
+                    for (key, expr) in properties {
+                        let val = expr.eval(&ctx)?.into_owned();
+                        let change = catalog.set_edge_property(eid, key, &val)?;
+                        if change.removed {
+                            summary.properties_removed += 1;
+                        } else if change.changed {
+                            summary.properties_set += 1;
+                        }
+                    }
+                }
+                LoweredAction::SetProperty { target, key, value } => {
+                    let val = value.eval(&ctx)?.into_owned();
+                    match ctx.binding.get(target).clone() {
+                        Value::Node(nid) => {
+                            if deleted_nodes_in_stmt.contains(&nid.id) {
+                                continue;
+                            }
+                            let change = catalog.set_node_property(nid, key, &val)?;
+                            if change.removed {
+                                summary.properties_removed += 1;
+                            } else if change.changed {
+                                summary.properties_set += 1;
+                            }
+                        }
+                        Value::Edge(eid) => {
+                            if deleted_edges_in_stmt.contains(&eid.id) {
+                                continue;
+                            }
+                            let change = catalog.set_edge_property(eid, key, &val)?;
+                            if change.removed {
+                                summary.properties_removed += 1;
+                            } else if change.changed {
+                                summary.properties_set += 1;
+                            }
+                        }
+                        Value::Null => {}
+                        other => {
+                            return Err(DatabaseError::QueryExecution(format!(
+                                "SET {}.{} requires a node or edge, found {:?}",
+                                target, key, other
+                            )));
+                        }
+                    }
+                }
+                LoweredAction::SetLabel { target, label } => {
+                    match ctx.binding.get(target).clone() {
+                        Value::Node(nid) => {
+                            if deleted_nodes_in_stmt.contains(&nid.id) {
+                                continue;
+                            }
+                            if catalog.add_node_label(nid, label)? {
+                                summary.labels_added += 1;
+                            }
+                        }
+                        Value::Null => {}
+                        other => {
+                            return Err(DatabaseError::QueryExecution(format!(
+                                "SET {} :{} requires a node, found {:?}",
+                                target, label, other
+                            )));
+                        }
+                    }
+                }
+                LoweredAction::RemoveProperty { target, key } => {
+                    match ctx.binding.get(target).clone() {
+                        Value::Node(nid) => {
+                            if deleted_nodes_in_stmt.contains(&nid.id) {
+                                continue;
+                            }
+                            if catalog.remove_node_property(nid, key)?.is_some() {
+                                summary.properties_removed += 1;
+                            }
+                        }
+                        Value::Edge(eid) => {
+                            if deleted_edges_in_stmt.contains(&eid.id) {
+                                continue;
+                            }
+                            if catalog.remove_edge_property(eid, key)?.is_some() {
+                                summary.properties_removed += 1;
+                            }
+                        }
+                        Value::Null => {}
+                        other => {
+                            return Err(DatabaseError::QueryExecution(format!(
+                                "REMOVE {}.{} requires a node or edge, found {:?}",
+                                target, key, other
+                            )));
+                        }
+                    }
+                }
+                LoweredAction::RemoveLabel { target, label } => {
+                    match ctx.binding.get(target).clone() {
+                        Value::Node(nid) => {
+                            if deleted_nodes_in_stmt.contains(&nid.id) {
+                                continue;
+                            }
+                            if catalog.remove_node_label(nid, label)? {
+                                summary.labels_removed += 1;
+                            }
+                        }
+                        Value::Null => {}
+                        other => {
+                            return Err(DatabaseError::QueryExecution(format!(
+                                "REMOVE {} :{} requires a node, found {:?}",
+                                target, label, other
+                            )));
+                        }
+                    }
+                }
+                LoweredAction::Delete { targets, detach } => {
+                    for target in targets {
+                        match ctx.binding.get(target).clone() {
+                            Value::Node(nid) => {
+                                if !deleted_nodes_in_stmt.insert(nid.id) {
+                                    continue;
+                                }
+                                let out = catalog.delete_node(nid, *detach)?;
+                                if out.deleted {
+                                    summary.nodes_deleted += 1;
+                                    summary.edges_deleted += out.edges_deleted;
+                                    summary.labels_removed += out.labels_removed;
+                                    summary.properties_removed += out.properties_removed;
+                                }
+                            }
+                            Value::Edge(eid) => {
+                                if !deleted_edges_in_stmt.insert(eid.id) {
+                                    continue;
+                                }
+                                let out = catalog.delete_edge(eid)?;
+                                if out.deleted {
+                                    summary.edges_deleted += 1;
+                                    summary.properties_removed += out.properties_removed;
+                                }
+                            }
+                            Value::Null => {}
+                            other => {
+                                return Err(DatabaseError::QueryExecution(format!(
+                                    "DELETE {} requires a node or edge, found {:?}",
+                                    target, other
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+fn resolve_or_create_insert_node(
+    catalog: &GraphCatalog,
+    target: &InsertNodeTarget,
+    binding: &mut Binding,
+    summary: &mut MutationSummary,
+) -> Result<NodeId> {
+    match target {
+        InsertNodeTarget::Named(name) => {
+            let (nid, created) = catalog.get_or_create_node(name)?;
+            if created {
+                summary.nodes_created += 1;
+            }
+            Ok(nid)
+        }
+        InsertNodeTarget::Var(var) => match binding.get(var).clone() {
+            Value::Node(nid) => Ok(nid),
+            Value::Null => {
+                let nid = catalog.create_anonymous_node()?;
+                summary.nodes_created += 1;
+                binding.set(var, Value::Node(nid));
+                Ok(nid)
+            }
+            other => Err(DatabaseError::QueryExecution(format!(
+                "INSERT node variable {} is bound to non-node value {:?}",
+                var, other
+            ))),
+        },
+        InsertNodeTarget::Anonymous => {
+            let nid = catalog.create_anonymous_node()?;
+            summary.nodes_created += 1;
+            Ok(nid)
+        }
+    }
+}

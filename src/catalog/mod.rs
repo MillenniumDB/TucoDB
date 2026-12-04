@@ -3,7 +3,9 @@ pub mod graph_catalog;
 pub mod header;
 pub mod ids;
 pub mod import;
+pub mod index_hook;
 pub mod node_name;
+pub mod page_allocator;
 pub mod stats;
 pub mod strings;
 pub mod value;
@@ -12,14 +14,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use graph_catalog::GraphCatalog;
+pub use datetime::{DateTime, DateTimeType};
+pub use graph_catalog::{DeleteEdgeOutcome, DeleteNodeOutcome, GraphCatalog, PropertyChange};
 pub use header::*;
 pub use ids::{EdgeId, KeyId, LabelId, NodeId};
 pub use import::{BulkImporter, ImportConfig, ImportSummary};
+pub use index_hook::{MutationEvent, SecondaryIndex};
 pub use node_name::NodeName;
+pub use page_allocator::PageAllocator;
 pub use stats::{CatalogStats, IndexKind, IndexTarget, SecondaryIndexMeta, StatInfo, StatType};
 pub use strings::StringManager;
-pub use datetime::{DateTime, DateTimeType};
 pub use value::{Decimal, Value, ValueDiskType};
 
 use crate::error::{DatabaseError, Result};

@@ -4,11 +4,11 @@ A single-file property graph database engine written in Rust (edition 2024) with
 
 ## Features
 
-- **Single-file paged storage** — 4 KB pages managed by a thread-safe `BufferManager` with Clock page replacement and RAII `PageGuard` pinning.
-- **Compressed B+Trees** — Fixed-width `Record<N>` B+Trees with byte-level prefix compression and linked leaf range iterators across 14 property-graph indexes.
+- **Single-file paged storage & ACID transactions** — 4 KB pages managed by a thread-safe `BufferManager` with Clock page replacement, RAII `PageGuard` pinning, OS file locking, unified free-page reclamation (`OFFSET_GC_PAGE`), and a page-level rollback journal (`<db>-journal`) with automatic crash recovery.
+- **Compressed B+Trees & extensible catalog** — Fixed-width `Record<N>` B+Trees with byte-level prefix compression, order-preserving numeric key encoding, linked leaf range iterators across 14 property-graph indexes, and a persistent secondary-index registry + `SecondaryIndex` mutation hooks.
 - **Fast bottom-up bulk importer** — Ingests Quad Model (`.qm`) graph files into a compact `.db` file without random page splits.
-- **MQL query engine** — Lexer & Pratt expression parser, logical plan builder, greedy join-order optimizer, and pull-based physical iterators supporting `MATCH`, `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, and `OFFSET`.
-- **CLI tools** — `bulk_import`, `query` (one-shot, file-based, CSV output, or interactive REPL), and `inspect_db`.
+- **MQL query & update engine** — Lexer & Pratt expression parser, logical plan builder, greedy join-order optimizer, and pull-based physical iterators supporting `MATCH`, `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
+- **Embedded Rust API & CLI tools** — `Database` / `WriteTransaction` / `RowStream` embedded facade with thread-safe cancellation, plus `bulk_import`, `query`, and `inspect_db` CLIs.
 
 ## Prerequisites
 
@@ -140,8 +140,9 @@ rust-db/
 
 | Document | Description |
 | :--- | :--- |
-| [docs/architecture.md](docs/architecture.md) | Buffer manager, clock eviction, and B+Tree internals |
-| [docs/storage.md](docs/storage.md) | Single-file 4 KB page types, IDs, and B+Tree index catalog |
-| [docs/catalog_architecture.md](docs/catalog_architecture.md) | Catalog header layout, string storage, dictionaries, and statistics |
+| [docs/architecture.md](docs/architecture.md) | Buffer manager, clock eviction, rollback journal hooks, free-page reuse, and B+Tree internals |
+| [docs/storage.md](docs/storage.md) | Single-file 4 KB page types, IDs, order-preserving value encodings, and B+Tree index catalog |
+| [docs/catalog_architecture.md](docs/catalog_architecture.md) | Catalog header layout, string storage, dictionaries, secondary index registry, and statistics |
+| [docs/transactions_and_updates.md](docs/transactions_and_updates.md) | Page-level rollback journal, crash recovery, MQL updates, secondary index hooks, and embedded `Database` API |
 | [docs/import_architecture.md](docs/import_architecture.md) | Quad Model ingestion and bottom-up B+Tree bulk loader |
 | [docs/query_execution.md](docs/query_execution.md) | MQL query pipeline, CLI guide, and supported syntax |

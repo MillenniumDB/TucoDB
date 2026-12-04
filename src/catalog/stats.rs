@@ -7,6 +7,7 @@ use crate::catalog::header::{
     OFFSET_NEXT_CATALOG_PAGE, OFFSET_NODE_COUNT, OFFSET_NODE_KEY_COUNT, OFFSET_NODE_LABEL_COUNT,
     OFFSET_START_STATS, read_u32, read_u64, write_u32, write_u64,
 };
+use crate::catalog::page_allocator::PageAllocator;
 use crate::error::{DatabaseError, Result};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
@@ -418,13 +419,42 @@ impl CatalogStats {
     }
 
     /// Serializes dictionary entries, statistics, and secondary index metadata back into
-    /// Page 0 and continuation pages.
+    /// Page 0 and continuation pages, reusing/recycling continuation pages cleanly.
     pub fn save_to_pages(
         &self,
         graph_id: u32,
         catalog_root: &PageGuard,
         buffer_manager: &Arc<BufferManager>,
     ) -> Result<()> {
+        let allocator = PageAllocator::new(graph_id, buffer_manager.clone());
+        self.save_to_pages_with_allocator(graph_id, catalog_root, buffer_manager, &allocator)
+    }
+
+    /// Serializes catalog metadata using `page_allocator` to reuse existing continuation pages
+    /// and push any excess old continuation pages onto the `OFFSET_GC_PAGE` free list.
+    pub fn save_to_pages_with_allocator(
+        &self,
+        graph_id: u32,
+        catalog_root: &PageGuard,
+        buffer_manager: &Arc<BufferManager>,
+        page_allocator: &PageAllocator,
+    ) -> Result<()> {
+        // 0. Collect existing continuation pages before overwriting Page 0's chain
+        let mut old_continuation_pages: Vec<u32> = Vec::new();
+        {
+            let mut next = {
+                let data = catalog_root.read();
+                read_u32(&*data, OFFSET_NEXT_CATALOG_PAGE)
+            };
+            while next != 0 {
+                old_continuation_pages.push(next);
+                let page = buffer_manager.get_page(PageId::new(graph_id, next))?;
+                let data = page.read();
+                next = read_u32(&*data, OFFSET_NEXT_CATALOG_PAGE);
+            }
+        }
+        let mut reuse_iter = old_continuation_pages.into_iter();
+
         // 1. Write counters into Page 0
         {
             let mut data = catalog_root.write();
@@ -441,9 +471,9 @@ impl CatalogStats {
         let mut current_offset = OFFSET_START_STATS;
         let mut current_page = buffer_manager.get_page(PageId::new(graph_id, 0))?;
 
-        let advance_page = |current_page: &mut PageGuard,
-                            current_offset: &mut usize,
-                            item_size: usize|
+        let mut advance_page = |current_page: &mut PageGuard,
+                                current_offset: &mut usize,
+                                item_size: usize|
          -> Result<()> {
             if item_size > OFFSET_NEXT_CATALOG_PAGE {
                 return Err(DatabaseError::InvalidNodeFormat(
@@ -455,7 +485,13 @@ impl CatalogStats {
                 ));
             }
             if *current_offset + item_size > OFFSET_NEXT_CATALOG_PAGE {
-                let next_page = buffer_manager.append_page(graph_id)?;
+                let next_page = if let Some(reused_num) = reuse_iter.next() {
+                    let p = buffer_manager.get_page(PageId::new(graph_id, reused_num))?;
+                    p.write().fill(0);
+                    p
+                } else {
+                    page_allocator.allocate_page(catalog_root)?
+                };
                 let next_page_num = next_page.page_number();
 
                 {
@@ -472,8 +508,14 @@ impl CatalogStats {
             Ok(())
         };
 
-        let mut write_dict_entry =
-            |stat_type: StatType, name: &str, id: u32, n_count: u64, e_count: u64| -> Result<()> {
+        // Write labels and keys sorted by ID for deterministic persistence
+        {
+            let mut write_dict_entry = |stat_type: StatType,
+                                        name: &str,
+                                        id: u32,
+                                        n_count: u64,
+                                        e_count: u64|
+             -> Result<()> {
                 let name_bytes = name.as_bytes();
                 let item_size = 1 + 2 + name_bytes.len() + 4 + 8 + 8;
                 advance_page(&mut current_page, &mut current_offset, item_size)?;
@@ -497,30 +539,29 @@ impl CatalogStats {
                 Ok(())
             };
 
-        // Write labels sorted by ID for deterministic persistence
-        let mut labels: Vec<(&String, &StatInfo)> = self.labels.iter().collect();
-        labels.sort_by_key(|(_, info)| info.id);
-        for (name, info) in labels {
-            write_dict_entry(
-                StatType::Label,
-                name,
-                info.id,
-                info.node_count,
-                info.edge_count,
-            )?;
-        }
+            let mut labels: Vec<(&String, &StatInfo)> = self.labels.iter().collect();
+            labels.sort_by_key(|(_, info)| info.id);
+            for (name, info) in labels {
+                write_dict_entry(
+                    StatType::Label,
+                    name,
+                    info.id,
+                    info.node_count,
+                    info.edge_count,
+                )?;
+            }
 
-        // Write keys sorted by ID
-        let mut keys: Vec<(&String, &StatInfo)> = self.keys.iter().collect();
-        keys.sort_by_key(|(_, info)| info.id);
-        for (name, info) in keys {
-            write_dict_entry(
-                StatType::Key,
-                name,
-                info.id,
-                info.node_count,
-                info.edge_count,
-            )?;
+            let mut keys: Vec<(&String, &StatInfo)> = self.keys.iter().collect();
+            keys.sort_by_key(|(_, info)| info.id);
+            for (name, info) in keys {
+                write_dict_entry(
+                    StatType::Key,
+                    name,
+                    info.id,
+                    info.node_count,
+                    info.edge_count,
+                )?;
+            }
         }
 
         // Write secondary index descriptors sorted by ID
@@ -579,6 +620,12 @@ impl CatalogStats {
                 data[current_offset] = StatType::PageEnd as u8;
             }
             write_u32(&mut *data, OFFSET_NEXT_CATALOG_PAGE, 0);
+        }
+
+        // Free any leftover old continuation pages that are no longer needed
+        drop(advance_page);
+        for leftover_page in reuse_iter {
+            page_allocator.free_page(leftover_page, catalog_root)?;
         }
 
         Ok(())

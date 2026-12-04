@@ -1,11 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use crate::catalog::header::{OFFSET_GC_PAGE, read_u32, write_u32};
 use crate::error::{DatabaseError, Result};
 use crate::storage::file::PositionedIo;
+use crate::storage::journal::{ActiveJournal, journal_path_for, recover_journal_file};
 use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
 pub const DEFAULT_PAGE_POOL_SIZE_BYTES: usize = 1024 * 1024 * 1024; // 1 GB
@@ -78,8 +81,8 @@ struct BufferManagerState {
 
 struct FileEntry {
     file: File,
-    #[allow(dead_code)]
     path: PathBuf,
+    read_only: bool,
 }
 
 pub struct BufferManager {
@@ -87,6 +90,9 @@ pub struct BufferManager {
     frames: Box<[Frame]>,
     state: Mutex<BufferManagerState>,
     files: RwLock<Vec<FileEntry>>,
+    journals: Mutex<HashMap<u32, ActiveJournal>>,
+    free_list_graphs: RwLock<HashSet<u32>>,
+    gc_lock: Mutex<()>,
     page_hits: AtomicU64,
     page_misses: AtomicU64,
     evictions: AtomicU64,
@@ -124,6 +130,9 @@ impl BufferManager {
                 db_page_counts: Vec::new(),
             }),
             files: RwLock::new(Vec::new()),
+            journals: Mutex::new(HashMap::new()),
+            free_list_graphs: RwLock::new(HashSet::new()),
+            gc_lock: Mutex::new(()),
             page_hits: AtomicU64::new(0),
             page_misses: AtomicU64::new(0),
             evictions: AtomicU64::new(0),
@@ -192,6 +201,18 @@ impl BufferManager {
             }
         }
 
+        // Check for an unrecovered rollback journal from a prior crash.
+        let j_path = journal_path_for(&path_buf);
+        if j_path.exists() {
+            if read_only {
+                return Err(DatabaseError::CorruptedDatabase(
+                    path_buf,
+                    "Unrecovered rollback journal found; open the database in read-write mode to recover".into(),
+                ));
+            }
+            recover_journal_file(&j_path, &file)?;
+        }
+
         let file_size = file.metadata()?.len();
         if file_size % (PAGE_SIZE as u64) != 0 {
             return Err(DatabaseError::CorruptedDatabase(
@@ -212,10 +233,182 @@ impl BufferManager {
         files.push(FileEntry {
             file,
             path: path_buf,
+            read_only,
         });
         state.db_page_counts.push(page_count);
 
         Ok(graph_id)
+    }
+
+    /// Enables catalog `OFFSET_GC_PAGE` free-list page reuse for `graph_id`.
+    /// Called by `GraphCatalog::create` and `GraphCatalog::open`.
+    pub fn enable_catalog_free_list(&self, graph_id: u32) {
+        self.free_list_graphs.write().unwrap().insert(graph_id);
+    }
+
+    /// Allocates a zeroed 4 KB page for `graph_id`.
+    /// When the catalog free-list is enabled for `graph_id`, pops from Page 0's `OFFSET_GC_PAGE`
+    /// free-list stack before falling back to [`BufferManager::append_page`].
+    pub fn allocate_page(self: &Arc<Self>, graph_id: u32) -> Result<PageGuard> {
+        let use_gc = self.free_list_graphs.read().unwrap().contains(&graph_id);
+        if !use_gc {
+            return self.append_page(graph_id);
+        }
+
+        let _gc_guard = self.gc_lock.lock().unwrap();
+        let catalog_root = self.get_page(PageId::new(graph_id, 0))?;
+        let free_head = {
+            let data = catalog_root.read();
+            read_u32(&*data, OFFSET_GC_PAGE)
+        };
+
+        if free_head != 0 {
+            let page = self.get_page(PageId::new(graph_id, free_head))?;
+            let next_free = {
+                let data = page.read();
+                read_u32(&*data, 0)
+            };
+
+            {
+                let mut root_data = catalog_root.write();
+                write_u32(&mut *root_data, OFFSET_GC_PAGE, next_free);
+            }
+
+            {
+                let mut data = page.write();
+                data.fill(0);
+            }
+
+            Ok(page)
+        } else {
+            drop(catalog_root);
+            self.append_page(graph_id)
+        }
+    }
+
+    /// Records the unmodified 4 KB before-image of `page_id` in the active rollback journal
+    /// (if a write transaction is active for `page_id.graph_id`).
+    pub(crate) fn before_page_write(&self, page_id: PageId, original_bytes: &[u8; PAGE_SIZE]) {
+        let mut journals = self.journals.lock().unwrap();
+        if let Some(journal) = journals.get_mut(&page_id.graph_id) {
+            let _ = journal.record_page(page_id.page_number, original_bytes);
+        }
+    }
+
+    /// Begins an atomic page-level write transaction for `graph_id` backed by a rollback journal.
+    pub fn begin_write_tx(&self, graph_id: u32) -> Result<()> {
+        // Ensure no transaction is already active for this graph
+        {
+            let journals = self.journals.lock().unwrap();
+            if journals.contains_key(&graph_id) {
+                return Err(DatabaseError::Io(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("Write transaction already active for graph {}", graph_id),
+                )));
+            }
+        }
+
+        // Flush any pre-existing dirty frames for this graph so the on-disk file is clean
+        self.flush_graph(graph_id)?;
+
+        let (db_path, original_page_count) = {
+            let files = self.files.read().unwrap();
+            let entry = files
+                .get(graph_id as usize)
+                .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+            if entry.read_only {
+                return Err(DatabaseError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Cannot begin a write transaction on a read-only database",
+                )));
+            }
+            let page_count = self.page_count(graph_id)?;
+            (entry.path.clone(), page_count)
+        };
+
+        let journal = ActiveJournal::create(&db_path, original_page_count)?;
+        self.journals.lock().unwrap().insert(graph_id, journal);
+        Ok(())
+    }
+
+    /// Commits the active write transaction for `graph_id`:
+    /// 1. Syncs the rollback journal.
+    /// 2. Flushes all dirty pages for `graph_id` to `.db` and calls `sync_all()`.
+    /// 3. Deletes the rollback journal (atomic commit point).
+    pub fn commit_write_tx(&self, graph_id: u32) -> Result<()> {
+        // 1. Check for latched journal errors and sync pending before-images before writing .db
+        {
+            let mut journals = self.journals.lock().unwrap();
+            let journal = journals.get_mut(&graph_id).ok_or_else(|| {
+                DatabaseError::Io(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("No active write transaction for graph {}", graph_id),
+                ))
+            })?;
+            journal.sync()?;
+        }
+
+        // 2. Flush all dirty frames for this graph and sync the main DB file
+        self.flush_graph(graph_id)?;
+
+        // 3. Remove the journal file (atomic commit point)
+        let journal = self.journals.lock().unwrap().remove(&graph_id);
+        if let Some(j) = journal {
+            j.commit_and_remove()?;
+        }
+        Ok(())
+    }
+
+    /// Rolls back the active write transaction for `graph_id`, restoring all original 4 KB pages
+    /// from the rollback journal, truncating appended pages, and resyncing cached buffer frames.
+    pub fn rollback_write_tx(&self, graph_id: u32) -> Result<u32> {
+        let Some(journal) = self.journals.lock().unwrap().remove(&graph_id) else {
+            return self.page_count(graph_id);
+        };
+
+        let logged_pages = journal.logged_pages().clone();
+        let restored_page_count = {
+            let files = self.files.read().unwrap();
+            let entry = files
+                .get(graph_id as usize)
+                .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+            journal.rollback_into(&entry.file)?
+        };
+
+        // Synchronize in-memory frames and page count with the restored `.db` file
+        let mut state = self.state.lock().unwrap();
+        if let Some(cnt) = state.db_page_counts.get_mut(graph_id as usize) {
+            *cnt = restored_page_count;
+        }
+
+        let files = self.files.read().unwrap();
+        let entry = &files[graph_id as usize];
+
+        for frame in self.frames.iter() {
+            let pid = *frame.page_id.read().unwrap();
+            if pid.graph_id != graph_id {
+                continue;
+            }
+            if pid.page_number >= restored_page_count {
+                // Page was appended during the rolled-back tx: evict from map
+                state.page_map.remove(&pid);
+                *frame.page_id.write().unwrap() = PageId::unassigned();
+                frame.dirty.store(false, Ordering::SeqCst);
+            } else if frame.dirty.load(Ordering::SeqCst) || logged_pages.contains(&pid.page_number) {
+                // Re-read restored bytes in place (safe even for pinned frames like Page 0)
+                let offset = (pid.page_number as u64) * (PAGE_SIZE as u64);
+                let mut data_guard = frame.data.write().unwrap();
+                entry.file.read_exact_at(&mut *data_guard, offset)?;
+                frame.dirty.store(false, Ordering::SeqCst);
+            }
+        }
+
+        Ok(restored_page_count)
+    }
+
+    /// Returns `true` if a write transaction is currently active for `graph_id`.
+    pub fn has_active_write_tx(&self, graph_id: u32) -> bool {
+        self.journals.lock().unwrap().contains_key(&graph_id)
     }
 
     /// Returns the total number of pages in the registered graph file.
@@ -367,12 +560,50 @@ impl BufferManager {
     }
 
     fn flush_frame_data(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
+        // Strict undo-before-write rule: if a rollback journal is active for this graph,
+        // ensure all logged before-images are synced to disk before flushing any dirty page.
+        {
+            let mut journals = self.journals.lock().unwrap();
+            if let Some(journal) = journals.get_mut(&page_id.graph_id) {
+                journal.sync()?;
+            }
+        }
+
         let files = self.files.read().unwrap();
         if let Some(entry) = files.get(page_id.graph_id as usize) {
+            if entry.read_only {
+                return Err(DatabaseError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Attempted to flush dirty page on a read-only database",
+                )));
+            }
             let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
             let data_guard = self.frames[frame_idx].data.read().unwrap();
             entry.file.write_all_at(&*data_guard, offset)?;
         }
+        Ok(())
+    }
+
+    /// Flushes all dirty pages belonging to `graph_id` to disk and syncs that file.
+    pub fn flush_graph(&self, graph_id: u32) -> Result<()> {
+        let _state = self.state.lock().unwrap();
+        for (i, frame) in self.frames.iter().enumerate() {
+            if frame.dirty.load(Ordering::SeqCst) {
+                let page_id = *frame.page_id.read().unwrap();
+                if page_id.graph_id == graph_id {
+                    self.flush_frame_data(i, page_id)?;
+                    frame.dirty.store(false, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let files = self.files.read().unwrap();
+        if let Some(entry) = files.get(graph_id as usize)
+            && !entry.read_only
+        {
+            entry.file.sync_all()?;
+        }
+
         Ok(())
     }
 
@@ -391,7 +622,9 @@ impl BufferManager {
 
         let files = self.files.read().unwrap();
         for entry in files.iter() {
-            entry.file.sync_all()?;
+            if !entry.read_only {
+                entry.file.sync_all()?;
+            }
         }
 
         Ok(())
@@ -400,6 +633,11 @@ impl BufferManager {
 
 impl Drop for BufferManager {
     fn drop(&mut self) {
+        // Roll back any uncommitted write transactions before flushing remaining clean graphs
+        let active_ids: Vec<u32> = self.journals.lock().unwrap().keys().copied().collect();
+        for gid in active_ids {
+            let _ = self.rollback_write_tx(gid);
+        }
         let _ = self.flush_all();
     }
 }

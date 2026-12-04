@@ -47,6 +47,15 @@ pub enum DatabaseError {
     #[error("Database file {0} is already locked by another writer")]
     DatabaseLocked(PathBuf),
 
+    #[error("Cannot delete node {0} because it still has incident edges (use DETACH DELETE)")]
+    NodeHasEdges(u64),
+
+    #[error("Node with name '{0}' already exists")]
+    DuplicateNode(String),
+
+    #[error("Entity not found: {0}")]
+    EntityNotFound(String),
+
     #[error("Interrupted")]
     Interrupted,
 }

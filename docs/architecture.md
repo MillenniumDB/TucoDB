@@ -20,15 +20,16 @@ flowchart TD
         Iter["BptIter<const N: usize>\nRange Query Iterator across linked leaves"]
     end
 
-    subgraph BufferLayer["Buffer Subsystem"]
-        Guard["PageGuard (RAII pinned frame)"]
-        BM["BufferManager\n(Clock eviction, second-chance bit, page map)"]
-        Pool["Frame Pool [Frame; PoolSize]\nRwLock<[u8; 4096]> per frame"]
+    subgraph BufferLayer["Buffer & Transaction Subsystem"]
+        Guard["PageGuard (RAII pinned frame<br/>write() captures journal before-image)"]
+        BM["BufferManager<br/>(Clock eviction, undo-before-write sync,<br/>OS file locks, GC free-list allocator)"]
+        Pool["Frame Pool [Frame; PoolSize]<br/>RwLock<[u8; 4096]> per frame"]
+        Journal["Rollback Journal (<db>-journal)<br/>4 KB before-images + nonce FNV-1a checksums"]
     end
 
     subgraph DiskLayer["OS & Disk Storage"]
-        PIO["PositionedIo Trait\n(seek_read/seek_write on Win, pread/pwrite on Unix)"]
-        Files[("Database Files (*.db)\nPages of 4096 Bytes")]
+        PIO["PositionedIo Trait<br/>(seek_read/seek_write on Win, pread/pwrite on Unix)"]
+        Files[("Database Files (*.db)<br/>Pages of 4096 Bytes")]
     end
 
     API --> Dir
@@ -40,6 +41,7 @@ flowchart TD
     Leaf --> Guard
     Guard --> BM
     BM --> Pool
+    BM --> Journal
     BM --> PIO
     PIO --> Files
 ```
@@ -74,32 +76,42 @@ pub(crate) struct Frame {
 - **Second-Chance Bit (`second_chance`)**: Used by the Clock replacement algorithm. Set to `true` on page access.
 - **Dirty Bit (`dirty`)**: Tracks whether in-memory modifications have been flushed to disk.
 
-### 2.3 RAII Pinning (`PageGuard`)
-In the original C++ code, callers had to manually invoke `buffer_manager.unpin(*page)`, creating risk of pin leaks in error paths. The Rust implementation uses [`PageGuard`](src/storage/page.rs):
+### 2.3 RAII Pinning & Write Hook (`PageGuard`)
+In the original C++ code, callers had to manually invoke `buffer_manager.unpin(*page)`, creating risk of pin leaks in error paths. The Rust implementation uses [`PageGuard`](../src/storage/page.rs):
 - Creating a `PageGuard` increments the frame's `pins`.
 - Dropping a `PageGuard` automatically decrements `pins` via the `Drop` trait.
-- Nodes can hold a `PageGuard` for their entire lifecycle without manual bookkeeping.
+- Calling `PageGuard::write()` acquires the frame's write lock, notifies `BufferManager::before_page_write(page_id, &original_bytes)` so an active rollback journal records the unmodified 4 KB before-image once per transaction, and then marks the frame dirty.
 
-### 2.4 Clock Page Replacement Algorithm
+### 2.4 Clock Page Replacement & Undo-Before-Write Eviction
 
 ```mermaid
 flowchart TD
-    Start["Request page not in cache\nAcquire BufferManager lock"] --> CheckPin{"Frame[clock].pins == 0?"}
+    Start["Request page not in cache<br/>Acquire BufferManager lock"] --> CheckPin{"Frame[clock].pins == 0?"}
     CheckPin -- No (pinned) --> Advance["clock = (clock + 1) % pool_size"]
     Advance --> CheckPin
     CheckPin -- Yes (unpinned) --> CheckChance{"second_chance == true?"}
     CheckChance -- Yes --> ClearChance["second_chance = false"] --> Advance
     CheckChance -- No --> CheckDirty{"dirty == true?"}
-    CheckDirty -- Yes --> Flush["Write 4096 bytes to disk at\nold_page_id.page_number * 4096"] --> Evict["Remove old_page_id from page_map"]
+    CheckDirty -- Yes --> SyncJ["If write tx active for old_page_id.graph_id:<br/>sync rollback journal first (undo-before-write)"] --> Flush["Write 4096 bytes to disk at<br/>old_page_id.page_number * 4096"] --> Evict["Remove old_page_id from page_map"]
     CheckDirty -- No --> Evict
-    Evict --> Load["Assign new PageId\nInsert new PageId -> frame_idx in page_map\nRead 4096 bytes from disk into frame"]
+    Evict --> Load["Assign new PageId<br/>Insert new PageId -> frame_idx in page_map<br/>Read 4096 bytes from disk into frame"]
     Load --> Return["Return PageGuard (pins = 1, second_chance = true)"]
 ```
 
 If the buffer pool is completely exhausted and every single frame is pinned (`pins > 0`), the clock algorithm detects this cycle and returns `Err(DatabaseError::BufferPoolFull)` instead of looping indefinitely.
 
-### 2.5 Cross-Platform Positioned Disk I/O
-The C++ implementation used POSIX `pread` and `pwrite`. In Rust, the [`PositionedIo`](src/storage/file.rs) trait provides native, high-performance positioned I/O across platforms without modifying the file seek cursor:
+### 2.5 Embedded Configuration, OS File Locking & Crash Recovery
+To safely support embedded Rust, Python, and JS/TS consumers alongside CLI tools, `BufferManager` provides:
+- **Configurable pool sizing:** `DEFAULT_PAGE_POOL_SIZE_BYTES` (1 GB) for large CLI workloads and `DEFAULT_EMBEDDED_BUFFER_POOL_BYTES` (64 MB) as the default for [`Database`](../src/db.rs).
+- **Read-only & OS file locking (`register_graph_with_options`):** Acquires a non-blocking exclusive lock (`File::try_lock`) for read-write handles (returning `DatabaseError::DatabaseLocked` on conflict) or a shared lock (`File::try_lock_shared`) for concurrent `read_only` readers.
+- **Automatic crash recovery on open:** Before reading Page 0, `register_graph_with_options` checks for a leftover `<db>-journal`. In read-write mode, it replays valid 4 KB before-images, truncates `.db` back to `original_page_count`, syncs, and removes the journal. In read-only mode, it refuses to open until a read-write handle recovers the journal.
+- **Transactional lifecycle (`begin_write_tx`, `commit_write_tx`, `rollback_write_tx`):** Supports STEAL eviction with undo-before-write journal syncing, atomic commit via journal deletion after `flush_graph()` + `sync_all()`, and exact rollback that truncates appended pages and re-reads modified/pinned frames (including Page 0) in place. On `Drop`, any uncommitted write transaction is automatically rolled back instead of flushed.
+- **Unified free-page reuse (`allocate_page` & `enable_catalog_free_list`):** When a `GraphCatalog` registers on a graph ID, `BufferManager::allocate_page(graph_id)` pops recycled 4 KB pages from Page 0's `OFFSET_GC_PAGE` free-list stack before appending to EOF, allowing `BPlusTree` splits (`BPlusTreeDir` and `BPlusTreeLeaf`), `StringManager`, `CatalogStats` continuation pages, and future secondary indexes to share one free-page pool. Standalone B+Tree files without a catalog header fall back transparently to `append_page`.
+
+See [docs/transactions_and_updates.md](transactions_and_updates.md) for the complete rollback journal format, transaction sequence diagram, and `Database` API.
+
+### 2.6 Cross-Platform Positioned Disk I/O
+The C++ implementation used POSIX `pread` and `pwrite`. In Rust, the [`PositionedIo`](../src/storage/file.rs) trait provides native, high-performance positioned I/O across platforms without modifying the file seek cursor:
 - **Windows**: `std::os::windows::fs::FileExt::{seek_read, seek_write}` with partial transfer loops.
 - **Linux / Unix**: `std::os::unix::fs::FileExt::{read_exact_at, write_all_at}`.
 
