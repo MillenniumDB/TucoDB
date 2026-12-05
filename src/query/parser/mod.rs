@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{DateTime, GraphCatalog, NodeName, Value};
+use crate::catalog::{DateTime, GraphCatalog, IndexTarget, NodeName, Value};
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
-use crate::query::logical::op::{AggregateSpec, Op};
+use crate::query::logical::op::{AggregateSpec, Op, ProcedureKind};
 use crate::query::logical::path::{PathExpr, PathMode, PathPattern};
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
@@ -15,6 +15,7 @@ use crate::query::params::Params;
 use crate::query::parser::expr_parser::ExprParser;
 use crate::query::parser::lexer::{Lexer, Token, TokenKind};
 use crate::query::var::{Var, VarManager, VarType};
+use crate::storage::text_search::{NormalizeType, TokenizeType};
 
 /// Top-level convenience function to parse an MQL query string into a Logical Plan `Op`.
 pub fn parse_query(input: &str, var_mgr: &mut VarManager) -> Result<Op, String> {
@@ -340,6 +341,23 @@ impl<'a> QueryParser<'a> {
         Ok(op)
     }
 
+    fn is_ident_ci(&self, kw: &str) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(s) if s.eq_ignore_ascii_case(kw))
+    }
+
+    fn expect_ident_ci(&mut self, kw: &str) -> Result<(), String> {
+        if self.is_ident_ci(kw) {
+            self.advance();
+            Ok(())
+        } else {
+            let tok = self.peek();
+            Err(format!(
+                "Expected '{}' but found '{:?}' at line {}, col {}",
+                kw, tok.kind, tok.span.line, tok.span.col
+            ))
+        }
+    }
+
     fn is_update_clause_start(&self) -> bool {
         matches!(
             self.peek_kind(),
@@ -351,37 +369,438 @@ impl<'a> QueryParser<'a> {
         )
     }
 
-    fn parse_query_body(&mut self) -> Result<Op, String> {
-        let has_match = *self.peek_kind() == TokenKind::Match;
-        let mut current_op = if has_match {
-            self.advance();
-            let bgp = self.parse_match()?;
-            let mut op = Op::bgp(bgp);
-            while *self.peek_kind() == TokenKind::Optional {
-                self.advance();
-                self.expect(&TokenKind::LBrace)?;
-                let right = self.parse_pattern_block()?;
-                self.expect(&TokenKind::RBrace)?;
-                op = op.optional(right);
+    fn parse_create_index(&mut self) -> Result<Op, String> {
+        self.expect_ident_ci("CREATE")?;
+        let index_kind = match self.advance().kind {
+            TokenKind::Ident(s) => s,
+            other => {
+                return Err(format!(
+                    "Expected index type (e.g. 'TEXT') after CREATE, found {:?}",
+                    other
+                ));
             }
-            op
-        } else {
-            Op::unit_table()
+        };
+        if !index_kind.eq_ignore_ascii_case("TEXT") {
+            return Err(format!(
+                "Unknown index type \"{}\". Supported index types: TEXT",
+                index_kind
+            ));
+        }
+        self.expect_ident_ci("INDEX")?;
+
+        let index_name = match self.advance().kind {
+            TokenKind::String(s) => s,
+            other => {
+                return Err(format!(
+                    "Expected string literal index name after CREATE TEXT INDEX, found {:?}",
+                    other
+                ));
+            }
+        };
+        if index_name.is_empty() || index_name == "*" {
+            return Err(format!("Invalid index name: \"{}\"", index_name));
+        }
+
+        self.expect_ident_ci("WITH")?;
+        self.expect(&TokenKind::LBrace)?;
+
+        let mut property: Option<String> = None;
+        let mut normalization = NormalizeType::default();
+        let mut tokenization = TokenizeType::default();
+        let mut target = IndexTarget::NodeProperty;
+        let mut seen_keys: HashSet<String> = HashSet::new();
+
+        if *self.peek_kind() != TokenKind::RBrace {
+            loop {
+                let opt_key = match self.advance().kind {
+                    TokenKind::String(s) | TokenKind::Ident(s) => s,
+                    other => {
+                        return Err(format!(
+                            "Expected option name in WITH {{...}}, found {:?}",
+                            other
+                        ));
+                    }
+                };
+                if !seen_keys.insert(opt_key.clone()) {
+                    return Err(format!("Duplicate TEXT INDEX option: \"{}\"", opt_key));
+                }
+
+                // Accept '=' (MillenniumDB syntax) or ':'
+                match self.peek_kind() {
+                    TokenKind::Eq | TokenKind::Colon => {
+                        self.advance();
+                    }
+                    other => {
+                        return Err(format!(
+                            "Expected '=' after option \"{}\" in CREATE TEXT INDEX, found {:?}",
+                            opt_key, other
+                        ));
+                    }
+                }
+
+                let opt_val = match self.advance().kind {
+                    TokenKind::String(s) => s,
+                    other => {
+                        return Err(format!(
+                            "Option \"{}\" expects a string value, found {:?}",
+                            opt_key, other
+                        ));
+                    }
+                };
+
+                match opt_key.as_str() {
+                    "property" => {
+                        if opt_val.is_empty() {
+                            return Err("TEXT INDEX option \"property\" cannot be empty".into());
+                        }
+                        property = Some(opt_val);
+                    }
+                    "normalization" => {
+                        normalization = NormalizeType::from_option_str(&opt_val).ok_or_else(|| {
+                            format!(
+                                "Invalid normalization: \"{}\". Expected one of: {{ identity, nfkdCasefold }}",
+                                opt_val
+                            )
+                        })?;
+                    }
+                    "tokenization" => {
+                        tokenization = TokenizeType::from_option_str(&opt_val).ok_or_else(|| {
+                            format!(
+                                "Invalid tokenization: \"{}\". Expected one of: {{ identity, wsSplitPunc, wsRmPunc, wsKeepPunc }}",
+                                opt_val
+                            )
+                        })?;
+                    }
+                    "target" => {
+                        target = match opt_val.to_ascii_lowercase().as_str() {
+                            "node" | "nodes" => IndexTarget::NodeProperty,
+                            "edge" | "edges" => IndexTarget::EdgeProperty,
+                            _ => {
+                                return Err(format!(
+                                    "Invalid target: \"{}\". Expected one of: {{ node, edge }}",
+                                    opt_val
+                                ));
+                            }
+                        };
+                    }
+                    other => {
+                        return Err(format!(
+                            "Unknown TEXT INDEX option: \"{}\". Expected one of: {{ property, normalization, tokenization, target }}",
+                            other
+                        ));
+                    }
+                }
+
+                if *self.peek_kind() == TokenKind::Comma {
+                    self.advance();
+                    if *self.peek_kind() == TokenKind::RBrace {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RBrace)?;
+
+        let property = property
+            .ok_or_else(|| "Missing required TEXT INDEX option: \"property\"".to_string())?;
+
+        Ok(Op::update(
+            None,
+            vec![UpdateAction::CreateTextIndex {
+                name: index_name,
+                property,
+                target,
+                normalization,
+                tokenization,
+            }],
+        ))
+    }
+
+    fn parse_drop_index(&mut self) -> Result<Op, String> {
+        self.expect_ident_ci("DROP")?;
+        let index_kind = match self.advance().kind {
+            TokenKind::Ident(s) => s,
+            other => {
+                return Err(format!(
+                    "Expected index type (e.g. 'TEXT') after DROP, found {:?}",
+                    other
+                ));
+            }
+        };
+        if !index_kind.eq_ignore_ascii_case("TEXT") {
+            return Err(format!(
+                "Unknown index type \"{}\". Supported index types: TEXT",
+                index_kind
+            ));
+        }
+        self.expect_ident_ci("INDEX")?;
+
+        let index_name = match self.advance().kind {
+            TokenKind::String(s) => s,
+            other => {
+                return Err(format!(
+                    "Expected string literal index name after DROP TEXT INDEX, found {:?}",
+                    other
+                ));
+            }
         };
 
-        // Optional WHERE clause
-        if *self.peek_kind() == TokenKind::Where {
-            self.advance();
-            let expr = ExprParser::with_context(
-                &self.tokens,
-                &mut self.pos,
-                self.var_mgr,
-                self.catalog.clone(),
-                self.params,
-            )
-            .parse(0)?;
-            current_op = current_op.r#where(expr);
+        Ok(Op::update(
+            None,
+            vec![UpdateAction::DropTextIndex { name: index_name }],
+        ))
+    }
+
+    fn parse_show_index(&mut self) -> Result<Op, String> {
+        self.expect_ident_ci("SHOW")?;
+        let index_kind = match self.advance().kind {
+            TokenKind::Ident(s) => s,
+            other => {
+                return Err(format!(
+                    "Expected index type (e.g. 'TEXT') after SHOW, found {:?}",
+                    other
+                ));
+            }
+        };
+        if !index_kind.eq_ignore_ascii_case("TEXT") {
+            return Err(format!(
+                "Unknown index type \"{}\". Supported index types: TEXT",
+                index_kind
+            ));
         }
+        if self.is_ident_ci("INDEX") || self.is_ident_ci("INDEXES") {
+            self.advance();
+        } else {
+            let tok = self.peek();
+            return Err(format!(
+                "Expected 'INDEX' or 'INDEXES' after SHOW TEXT, found '{:?}' at line {}, col {}",
+                tok.kind, tok.span.line, tok.span.col
+            ));
+        }
+
+        let headers = vec![
+            "?name".to_string(),
+            "?target".to_string(),
+            "?property".to_string(),
+            "?normalization".to_string(),
+            "?tokenization".to_string(),
+        ];
+        let out_vars = vec![
+            self.var_mgr.get_or_create_var("name", VarType::Variant),
+            self.var_mgr.get_or_create_var("target", VarType::Variant),
+            self.var_mgr.get_or_create_var("property", VarType::Variant),
+            self.var_mgr
+                .get_or_create_var("normalization", VarType::Variant),
+            self.var_mgr
+                .get_or_create_var("tokenization", VarType::Variant),
+        ];
+
+        Ok(Op::ShowTextIndexes { out_vars, headers })
+    }
+
+    fn parse_call_statement(&mut self) -> Result<Op, String> {
+        self.expect_ident_ci("CALL")?;
+        let proc_name = match self.advance().kind {
+            TokenKind::Ident(s) => s,
+            other => {
+                return Err(format!(
+                    "Expected procedure name after CALL, found {:?}",
+                    other
+                ));
+            }
+        };
+
+        let procedure = if proc_name.eq_ignore_ascii_case("TEXT_SEARCH") {
+            ProcedureKind::TextSearch
+        } else {
+            return Err(format!("Unknown procedure: \"{}\"", proc_name));
+        };
+
+        self.expect(&TokenKind::LPar)?;
+        let mut args = Vec::new();
+        if *self.peek_kind() != TokenKind::RPar {
+            loop {
+                let expr = ExprParser::with_context(
+                    &self.tokens,
+                    &mut self.pos,
+                    self.var_mgr,
+                    self.catalog.clone(),
+                    self.params,
+                )
+                .parse(0)?;
+                args.push(expr);
+                if *self.peek_kind() == TokenKind::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RPar)?;
+
+        match procedure {
+            ProcedureKind::TextSearch => {
+                if args.len() < 2 || args.len() > 4 {
+                    return Err(format!(
+                        "TEXT_SEARCH expects between 2 and 4 arguments, got {}",
+                        args.len()
+                    ));
+                }
+            }
+        }
+
+        const VALID_SLOTS: &[&str] = &["object", "match", "score", "errors"];
+        const DEFAULT_SLOTS: &[&str] = &["object", "match"];
+
+        let mut yield_vars: Vec<(String, Var)> = Vec::new();
+        if self.is_ident_ci("YIELD") {
+            self.advance();
+            if *self.peek_kind() == TokenKind::Star {
+                self.advance();
+                for &slot in DEFAULT_SLOTS {
+                    let vt = if slot == "object" {
+                        VarType::Node
+                    } else {
+                        VarType::Variant
+                    };
+                    let v = self.var_mgr.get_or_create_var(slot, vt);
+                    yield_vars.push((slot.to_string(), v));
+                }
+            } else {
+                let mut seen_slots = HashSet::new();
+                loop {
+                    let slot_raw = match self.advance().kind {
+                        TokenKind::Variable(name) => name,
+                        other => {
+                            return Err(format!(
+                                "Expected variable after YIELD, found {:?}",
+                                other
+                            ));
+                        }
+                    };
+                    let slot = slot_raw.to_ascii_lowercase();
+                    if !VALID_SLOTS.contains(&slot.as_str()) {
+                        return Err(format!(
+                            "TEXT_SEARCH has an unexpected yield variable: \"{}\". Valid yield variables: {{ object, match, score, errors }}",
+                            slot_raw
+                        ));
+                    }
+                    if !seen_slots.insert(slot.clone()) {
+                        return Err(format!(
+                            "Duplicate yield variable \"{}\" in CALL {}",
+                            slot_raw, procedure
+                        ));
+                    }
+
+                    let target_name = if *self.peek_kind() == TokenKind::As {
+                        self.advance();
+                        match self.advance().kind {
+                            TokenKind::Variable(alias) => alias,
+                            other => {
+                                return Err(format!(
+                                    "Expected variable alias after AS in YIELD, found {:?}",
+                                    other
+                                ));
+                            }
+                        }
+                    } else {
+                        slot_raw
+                    };
+
+                    // Reserve 6 bytes in BindingId for `object` so downstream MATCH patterns
+                    // can probe NodeId/EdgeId directly without BindingId overlap.
+                    let vt = if slot == "object" {
+                        VarType::Node
+                    } else {
+                        VarType::Variant
+                    };
+                    let v = self.var_mgr.get_or_create_var(&target_name, vt);
+                    yield_vars.push((slot, v));
+
+                    if *self.peek_kind() == TokenKind::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        } else {
+            for &slot in DEFAULT_SLOTS {
+                let vt = if slot == "object" {
+                    VarType::Node
+                } else {
+                    VarType::Variant
+                };
+                let v = self.var_mgr.get_or_create_var(slot, vt);
+                yield_vars.push((slot.to_string(), v));
+            }
+        }
+
+        Ok(Op::Call {
+            procedure,
+            args,
+            yield_vars,
+        })
+    }
+
+    fn parse_query_body(&mut self) -> Result<Op, String> {
+        // DDL / metadata statements
+        if self.is_ident_ci("CREATE") {
+            return self.parse_create_index();
+        }
+        if self.is_ident_ci("DROP") {
+            return self.parse_drop_index();
+        }
+        if self.is_ident_ci("SHOW") {
+            return self.parse_show_index();
+        }
+
+        // Parse sequence of primitive statements: MATCH ... [OPTIONAL ...], CALL ... [YIELD ...], WHERE ...
+        let mut sequence: Vec<Op> = Vec::new();
+        loop {
+            if *self.peek_kind() == TokenKind::Match {
+                self.advance();
+                let bgp = self.parse_match()?;
+                let mut op = Op::bgp(bgp);
+                while *self.peek_kind() == TokenKind::Optional {
+                    self.advance();
+                    self.expect(&TokenKind::LBrace)?;
+                    let right = self.parse_pattern_block()?;
+                    self.expect(&TokenKind::RBrace)?;
+                    op = op.optional(right);
+                }
+                sequence.push(op);
+            } else if self.is_ident_ci("CALL") {
+                let call_op = self.parse_call_statement()?;
+                sequence.push(call_op);
+            } else if *self.peek_kind() == TokenKind::Where {
+                self.advance();
+                let expr = ExprParser::with_context(
+                    &self.tokens,
+                    &mut self.pos,
+                    self.var_mgr,
+                    self.catalog.clone(),
+                    self.params,
+                )
+                .parse(0)?;
+                if let Some(last) = sequence.pop() {
+                    sequence.push(last.r#where(expr));
+                } else {
+                    sequence.push(Op::unit_table().r#where(expr));
+                }
+            } else {
+                break;
+            }
+        }
+
+        let has_primitive = !sequence.is_empty();
+        let mut current_op = match sequence.len() {
+            0 => Op::unit_table(),
+            1 => sequence.pop().unwrap(),
+            _ => Op::Sequence(sequence),
+        };
 
         // Update clauses: INSERT / SET / REMOVE / [DETACH] DELETE
         if self.is_update_clause_start() {
@@ -424,7 +843,11 @@ impl<'a> QueryParser<'a> {
                 ));
             }
 
-            let input = if has_match { Some(current_op) } else { None };
+            let input = if has_primitive {
+                Some(current_op)
+            } else {
+                None
+            };
             return Ok(Op::update(input, actions));
         }
 

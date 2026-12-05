@@ -23,3 +23,7 @@ pub use storage::buffer_manager::{
     BufferManager, BufferPoolStats, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
 };
 pub use storage::page::{PAGE_SIZE, PageGuard, PageId};
+pub use storage::text_search::{
+    NormalizeType, PagedTrie, SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig,
+    TextIndexHook, TextSearchHit, TokenizeType,
+};

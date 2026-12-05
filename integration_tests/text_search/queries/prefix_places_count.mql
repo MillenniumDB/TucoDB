@@ -1,0 +1,3 @@
+CALL TEXT_SEARCH("name_idx", "san", "prefix") YIELD ?object
+MATCH (?object :Place)
+RETURN COUNT(*) AS ?filas, COUNT(DISTINCT ?object) AS ?nodos

@@ -1,0 +1,1 @@
+CREATE TEXT INDEX "note_idx" WITH {"property" = "note", "target" = "edge", "normalization" = "nfkdCasefold", "tokenization" = "wsSplitPunc"}

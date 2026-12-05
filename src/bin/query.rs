@@ -191,7 +191,8 @@ fn execute_query(
     let columns: Vec<(String, Var)> = match &op {
         Op::Union {
             headers, out_vars, ..
-        } => headers
+        }
+        | Op::ShowTextIndexes { headers, out_vars } => headers
             .iter()
             .cloned()
             .zip(out_vars.iter().cloned())

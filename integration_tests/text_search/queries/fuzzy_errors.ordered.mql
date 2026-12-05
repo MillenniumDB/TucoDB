@@ -1,0 +1,2 @@
+CALL TEXT_SEARCH("name_idx", "santigo", "match_errors", 1) YIELD ?object, ?match, ?errors
+RETURN ?match, ?errors

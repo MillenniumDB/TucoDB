@@ -1,0 +1,2 @@
+CALL TEXT_SEARCH("name_idx", "ÑUÑOA avila peñalolen", "match") YIELD ?object, ?match
+RETURN ?match

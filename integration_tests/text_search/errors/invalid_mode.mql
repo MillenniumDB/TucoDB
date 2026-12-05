@@ -1,0 +1,2 @@
+CALL TEXT_SEARCH("name_idx", "san", "invalid_mode") YIELD ?object
+RETURN ?object

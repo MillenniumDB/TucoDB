@@ -15,6 +15,20 @@ pub struct AggregateSpec {
     pub target_var: Var,
 }
 
+/// Supported built-in MQL procedures invoked via `CALL <name>(...) YIELD ...`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProcedureKind {
+    TextSearch,
+}
+
+impl fmt::Display for ProcedureKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TextSearch => write!(f, "TEXT_SEARCH"),
+        }
+    }
+}
+
 /// Logical query operator corresponding to the C++ MQL `Op` AST interface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -80,6 +94,16 @@ pub enum Op {
     Update {
         input: Option<Box<Op>>,
         actions: Vec<UpdateAction>,
+    },
+    Call {
+        procedure: ProcedureKind,
+        args: Vec<LogicalExpr>,
+        /// Pairs of `(canonical_output_name, target_var)`, e.g. `("object", ?object)`.
+        yield_vars: Vec<(String, Var)>,
+    },
+    ShowTextIndexes {
+        out_vars: Vec<Var>,
+        headers: Vec<String>,
     },
 }
 
@@ -275,6 +299,12 @@ impl Op {
                     action.collect_params(out);
                 }
             }
+            Self::Call { args, .. } => {
+                for arg in args {
+                    arg.collect_params(out);
+                }
+            }
+            Self::ShowTextIndexes { .. } => {}
         }
     }
 
@@ -345,6 +375,12 @@ impl Op {
                     op.collect_derived_exprs(out);
                 }
             }
+            Self::Call { args, .. } => {
+                for arg in args {
+                    arg.collect_derived_exprs(out);
+                }
+            }
+            Self::ShowTextIndexes { .. } => {}
         }
     }
 
@@ -421,6 +457,12 @@ impl Op {
                     action.collect_properties(out);
                 }
             }
+            Self::Call { args, .. } => {
+                for arg in args {
+                    arg.collect_properties(out);
+                }
+            }
+            Self::ShowTextIndexes { .. } => {}
         }
     }
 
@@ -523,6 +565,16 @@ impl Op {
             Self::Update { input, .. } => {
                 if let Some(op) = input {
                     op.collect_vars(out);
+                }
+            }
+            Self::Call { yield_vars, .. } => {
+                for (_, v) in yield_vars {
+                    out.insert(v.clone());
+                }
+            }
+            Self::ShowTextIndexes { out_vars, .. } => {
+                for v in out_vars {
+                    out.insert(v.clone());
                 }
             }
             Self::UnitTable => {}
@@ -732,6 +784,30 @@ impl Op {
                     op.print_indent(f, indent + 2)?;
                 }
                 writeln!(f, "{})", pad)
+            }
+            Self::Call {
+                procedure,
+                args,
+                yield_vars,
+            } => {
+                write!(f, "{}OpCall({}(", pad, procedure)?;
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", arg)?;
+                }
+                write!(f, ") -> [")?;
+                for (i, (slot, var)) in yield_vars.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} AS {}", slot, var)?;
+                }
+                writeln!(f, "])")
+            }
+            Self::ShowTextIndexes { .. } => {
+                writeln!(f, "{}OpShowTextIndexes", pad)
             }
         }
     }

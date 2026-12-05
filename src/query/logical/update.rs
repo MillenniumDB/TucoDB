@@ -1,8 +1,9 @@
 use std::fmt;
 
-use crate::catalog::NodeName;
+use crate::catalog::{IndexTarget, NodeName};
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::var::Var;
+use crate::storage::text_search::{NormalizeType, TokenizeType};
 
 /// Target node specification inside an `INSERT` pattern.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +62,16 @@ pub enum UpdateAction {
         targets: Vec<Var>,
         detach: bool,
     },
+    CreateTextIndex {
+        name: String,
+        property: String,
+        target: IndexTarget,
+        normalization: NormalizeType,
+        tokenization: TokenizeType,
+    },
+    DropTextIndex {
+        name: String,
+    },
 }
 
 impl UpdateAction {
@@ -75,7 +86,9 @@ impl UpdateAction {
             Self::SetLabel { .. }
             | Self::RemoveProperty { .. }
             | Self::RemoveLabel { .. }
-            | Self::Delete { .. } => {}
+            | Self::Delete { .. }
+            | Self::CreateTextIndex { .. }
+            | Self::DropTextIndex { .. } => {}
         }
     }
 
@@ -90,7 +103,9 @@ impl UpdateAction {
             Self::SetLabel { .. }
             | Self::RemoveProperty { .. }
             | Self::RemoveLabel { .. }
-            | Self::Delete { .. } => {}
+            | Self::Delete { .. }
+            | Self::CreateTextIndex { .. }
+            | Self::DropTextIndex { .. } => {}
         }
     }
 }
@@ -163,6 +178,18 @@ impl fmt::Display for UpdateAction {
                 }
                 write!(f, ")")
             }
+            Self::CreateTextIndex {
+                name,
+                property,
+                target,
+                normalization,
+                tokenization,
+            } => write!(
+                f,
+                "CreateTextIndex(\"{}\", target={}, property=\"{}\", normalization={}, tokenization={})",
+                name, target, property, normalization, tokenization
+            ),
+            Self::DropTextIndex { name } => write!(f, "DropTextIndex(\"{}\")", name),
         }
     }
 }

@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use crate::catalog::{GraphCatalog, NodeId, Value};
+use crate::catalog::{GraphCatalog, IndexTarget, NodeId, Value};
 use crate::error::{DatabaseError, Result};
 use crate::query::executor::binding::Binding;
 use crate::query::expr::BindingExpr;
@@ -12,6 +12,7 @@ use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
 use crate::query::optimizer::Optimizer;
 use crate::query::params::Params;
 use crate::query::var::{Var, VarManager};
+use crate::storage::text_search::{NormalizeType, TextIndexConfig, TokenizeType};
 
 /// Counters summarizing the graph mutations performed by an MQL update statement or transaction.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub struct MutationSummary {
     pub labels_removed: u64,
     pub properties_set: u64,
     pub properties_removed: u64,
+    pub indexes_created: u64,
+    pub indexes_dropped: u64,
 }
 
 impl MutationSummary {
@@ -36,6 +39,8 @@ impl MutationSummary {
         self.labels_removed += other.labels_removed;
         self.properties_set += other.properties_set;
         self.properties_removed += other.properties_removed;
+        self.indexes_created += other.indexes_created;
+        self.indexes_dropped += other.indexes_dropped;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -47,6 +52,8 @@ impl MutationSummary {
             && self.labels_removed == 0
             && self.properties_set == 0
             && self.properties_removed == 0
+            && self.indexes_created == 0
+            && self.indexes_dropped == 0
     }
 }
 
@@ -63,7 +70,15 @@ impl fmt::Display for MutationSummary {
             self.labels_removed,
             self.properties_set,
             self.properties_removed
-        )
+        )?;
+        if self.indexes_created > 0 || self.indexes_dropped > 0 {
+            write!(
+                f,
+                ", indexes_created={}, indexes_dropped={}",
+                self.indexes_created, self.indexes_dropped
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -100,6 +115,16 @@ enum LoweredAction {
     Delete {
         targets: Vec<Var>,
         detach: bool,
+    },
+    CreateTextIndex {
+        name: String,
+        property: String,
+        target: IndexTarget,
+        normalization: NormalizeType,
+        tokenization: TokenizeType,
+    },
+    DropTextIndex {
+        name: String,
     },
 }
 
@@ -193,6 +218,24 @@ pub fn execute_update(
                     targets: targets.clone(),
                     detach: *detach,
                 });
+            }
+            UpdateAction::CreateTextIndex {
+                name,
+                property,
+                target,
+                normalization,
+                tokenization,
+            } => {
+                lowered_actions.push(LoweredAction::CreateTextIndex {
+                    name: name.clone(),
+                    property: property.clone(),
+                    target: *target,
+                    normalization: *normalization,
+                    tokenization: *tokenization,
+                });
+            }
+            UpdateAction::DropTextIndex { name } => {
+                lowered_actions.push(LoweredAction::DropTextIndex { name: name.clone() });
             }
         }
     }
@@ -421,6 +464,22 @@ pub fn execute_update(
                                 )));
                             }
                         }
+                    }
+                }
+                LoweredAction::CreateTextIndex {
+                    name,
+                    property,
+                    target,
+                    normalization,
+                    tokenization,
+                } => {
+                    let config = TextIndexConfig::new(*normalization, *tokenization);
+                    catalog.create_text_index(name, *target, property, config)?;
+                    summary.indexes_created += 1;
+                }
+                LoweredAction::DropTextIndex { name } => {
+                    if catalog.drop_text_index(name)? {
+                        summary.indexes_dropped += 1;
                     }
                 }
             }

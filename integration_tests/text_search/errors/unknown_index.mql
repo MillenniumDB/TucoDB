@@ -1,0 +1,2 @@
+CALL TEXT_SEARCH("does_not_exist", "san", "prefix") YIELD ?object
+RETURN ?object

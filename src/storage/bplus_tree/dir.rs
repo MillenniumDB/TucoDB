@@ -403,4 +403,32 @@ impl<const N: usize> BPlusTreeDir<N> {
         }
         Ok(())
     }
+
+    /// Recursively collects all page numbers belonging to this directory subtree (including leaves).
+    pub fn collect_all_pages(
+        &self,
+        buffer_manager: &Arc<BufferManager>,
+        out: &mut Vec<u32>,
+    ) -> Result<()> {
+        let graph_id = self.page.graph_id();
+        out.push(self.page.page_number());
+
+        let children: Vec<i32> = {
+            let data = self.page.read();
+            let key_count = self.key_count(&*data) as usize;
+            (0..=key_count).map(|i| self.get_child(&*data, i)).collect()
+        };
+
+        for child_ptr in children {
+            if child_ptr < 0 {
+                let child_page_num = (-child_ptr) as u32;
+                let child_page = buffer_manager.get_page(PageId::new(graph_id, child_page_num))?;
+                let child_dir = BPlusTreeDir::<N>::new(child_page);
+                child_dir.collect_all_pages(buffer_manager, out)?;
+            } else if child_ptr > 0 {
+                out.push(child_ptr as u32);
+            }
+        }
+        Ok(())
+    }
 }

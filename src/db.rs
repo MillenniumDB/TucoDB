@@ -6,8 +6,8 @@ use std::sync::{Arc, RwLock, RwLockWriteGuard};
 use std::time::Instant;
 
 use crate::catalog::{
-    BulkImporter, GraphCatalog, ImportConfig, ImportSummary, NodeId, NodeName, SecondaryIndex,
-    SecondaryIndexMeta, Value,
+    BulkImporter, GraphCatalog, ImportConfig, ImportSummary, IndexTarget, NodeId, NodeName,
+    SecondaryIndex, SecondaryIndexMeta, Value,
 };
 use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
@@ -22,6 +22,9 @@ use crate::query::parser::parse_query_with_params;
 use crate::query::var::{Var, VarManager};
 use crate::storage::buffer_manager::{
     BufferManager, BufferPoolStats, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
+};
+use crate::storage::text_search::{
+    SearchType, TextIndexBuildSummary, TextIndexConfig, TextSearchHit,
 };
 
 /// Configuration for opening or creating an embedded `Database` instance.
@@ -493,6 +496,43 @@ impl Database {
         self.catalog.detach_index_hook(name)
     }
 
+    /// Creates, populates, and registers a persistent text search index inside an atomic write
+    /// transaction.
+    pub fn create_text_index(
+        &self,
+        name: &str,
+        target: IndexTarget,
+        property_key: &str,
+        config: TextIndexConfig,
+    ) -> Result<(SecondaryIndexMeta, TextIndexBuildSummary)> {
+        let tx = self.begin_write()?;
+        let res = tx.create_text_index(name, target, property_key, config)?;
+        tx.commit()?;
+        Ok(res)
+    }
+
+    /// Drops a named text search index inside an atomic write transaction and recycles all of
+    /// its allocated pages back to the catalog free list.
+    pub fn drop_text_index(&self, name: &str) -> Result<bool> {
+        let tx = self.begin_write()?;
+        let dropped = tx.drop_text_index(name)?;
+        tx.commit()?;
+        Ok(dropped)
+    }
+
+    /// Executes a direct text search against a named text index.
+    pub fn text_search(
+        &self,
+        index_name: &str,
+        query: &str,
+        search_type: SearchType,
+        max_errors: u8,
+    ) -> Result<Vec<TextSearchHit>> {
+        let _guard = self.rw_lock.read().unwrap();
+        self.catalog
+            .search_text_index(index_name, query, search_type, max_errors)
+    }
+
     /// Begins an explicit atomic write transaction backed by the page-level rollback journal.
     ///
     /// Changes become durable only when [`WriteTransaction::commit`] is called. If the
@@ -657,7 +697,8 @@ fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>)
     match op {
         Op::Union {
             headers, out_vars, ..
-        } => (headers.clone(), out_vars.clone()),
+        }
+        | Op::ShowTextIndexes { headers, out_vars } => (headers.clone(), out_vars.clone()),
         Op::Return { projection, .. } => {
             let mut headers = Vec::with_capacity(projection.len());
             let mut vars = Vec::with_capacity(projection.len());
@@ -798,6 +839,24 @@ impl<'a> WriteTransaction<'a> {
         self.db
             .query_stream_unlocked(mql, params, Arc::new(AtomicBool::new(false)))?
             .collect_all()
+    }
+
+    /// Creates, populates, and registers a persistent text search index inside this transaction.
+    pub fn create_text_index(
+        &self,
+        name: &str,
+        target: IndexTarget,
+        property_key: &str,
+        config: TextIndexConfig,
+    ) -> Result<(SecondaryIndexMeta, TextIndexBuildSummary)> {
+        self.db
+            .catalog
+            .create_text_index(name, target, property_key, config)
+    }
+
+    /// Drops a named text search index inside this transaction.
+    pub fn drop_text_index(&self, name: &str) -> Result<bool> {
+        self.db.catalog.drop_text_index(name)
     }
 
     /// Commits all mutations performed in this transaction atomically to disk.

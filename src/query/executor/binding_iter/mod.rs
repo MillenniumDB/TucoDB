@@ -13,6 +13,7 @@ pub mod profiled;
 pub mod semi_anti_join;
 pub mod single_result;
 pub mod slice;
+pub mod text_search_scan;
 pub mod top_k;
 pub mod union;
 
@@ -35,6 +36,7 @@ pub use profiled::ProfiledBindingIter;
 pub use semi_anti_join::SemiAntiJoin;
 pub use single_result::SingleResultBindingIter;
 pub use slice::Slice;
+pub use text_search_scan::{ShowTextIndexesIter, TextSearchScan};
 pub use top_k::TopK;
 pub use union::UnionIter;
 

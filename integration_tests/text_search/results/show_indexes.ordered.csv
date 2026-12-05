@@ -1,0 +1,3 @@
+?name,?target,?property,?normalization,?tokenization
+name_idx,node,name,nfkdCasefold,wsSplitPunc
+note_idx,edge,note,nfkdCasefold,wsSplitPunc

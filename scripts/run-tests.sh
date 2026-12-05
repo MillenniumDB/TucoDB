@@ -8,6 +8,7 @@ set -uo pipefail
 #   integration_tests/
 #     <dataset>/
 #       db.qm       (must contain at least 20 nodes and 20 edges)
+#       pre/        (optional; setup queries executed in alphabetical order after bulk_import)
 #       queries/    (supports nested subfolders; *.ordered.* enforces row order)
 #       results/    (mirrors queries/ with CSV files)
 #       errors/     (optional; supports nested subfolders; any clean error passes)
@@ -259,6 +260,7 @@ fi
 for ds_dir in "${DATASETS[@]}"; do
     ds_name="$(basename "$ds_dir")"
     db_qm="$ds_dir/db.qm"
+    pre_dir="$ds_dir/pre"
     queries_dir="$ds_dir/queries"
     results_dir="$ds_dir/results"
     errors_dir="$ds_dir/errors"
@@ -368,6 +370,49 @@ for ds_dir in "${DATASETS[@]}"; do
     fi
 
     native_db="$(to_native_path "$db_file")"
+
+    # Execute optional pre/ setup queries in alphabetical order before test queries
+    pre_failed=0
+    if [[ -d "$pre_dir" ]]; then
+        pre_files=()
+        while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            pre_files+=("${f#"$pre_dir/"}")
+        done < <(find "$pre_dir" -type f | LC_ALL=C sort)
+
+        for rel in "${pre_files[@]}"; do
+            pre_path="$pre_dir/$rel"
+            pre_out="$TMP_DIR/pre_actual.out"
+            pre_err="$TMP_DIR/pre_actual.stderr"
+            "$QUERY_BIN" --csv --file "$(to_native_path "$pre_path")" "$native_db" >"$pre_out" 2>"$pre_err"
+            rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+                pre_failed=1
+                ds_total=$((ds_total + 1))
+                ds_failed=$((ds_failed + 1))
+                ensure_ds_header
+                printf '  %sFAIL%s  pre/%s %s[pre]%s\n' "$BOLD_RED" "$RESET" "$rel" "$DIM" "$RESET"
+                printf '        %sPre-query exited with code %d:%s\n' "$RED" "$rc" "$RESET"
+                while IFS= read -r line; do
+                    printf '        %s%s%s\n' "$DIM" "$line" "$RESET"
+                done < "$pre_err"
+                break
+            elif [[ "$FAILURES_ONLY" -eq 0 ]]; then
+                printf '  %sPRE %s  pre/%s\n' "$CYAN" "$RESET" "$rel"
+            fi
+        done
+    fi
+
+    if [[ "$pre_failed" -eq 1 ]]; then
+        DS_NAMES+=("$ds_name")
+        DS_TOTAL+=("$ds_total")
+        DS_PASSED+=("$ds_passed")
+        DS_FAILED+=("$ds_failed")
+        GRAND_TOTAL=$((GRAND_TOTAL + ds_total))
+        GRAND_FAILED=$((GRAND_FAILED + ds_failed))
+        continue
+    fi
+
     matched_results_file="$TMP_DIR/${ds_name}.matched_results.txt"
     : > "$matched_results_file"
 

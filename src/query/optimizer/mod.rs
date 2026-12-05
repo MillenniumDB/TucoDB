@@ -14,15 +14,15 @@ use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
     AssignProperties, BGPIter, BindingIter, DistinctHash, EmptyBindingIter, ExprEvaluator, Filter,
     HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy,
-    PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, SingleResultBindingIter, Slice, TopK,
-    UnionIter,
+    PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, ShowTextIndexesIter,
+    SingleResultBindingIter, Slice, TextSearchScan, TopK, UnionIter,
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr,
     LtExpr, LteExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, SubExpr, VarExpr,
 };
 use crate::query::logical::expr::LogicalExpr;
-use crate::query::logical::op::Op;
+use crate::query::logical::op::{Op, ProcedureKind};
 use crate::query::logical::pattern::VarOr;
 pub use crate::query::optimizer::join_order::{GreedyOptimizer, LeapfrogOptimizer};
 pub use crate::query::optimizer::plan::Plan;
@@ -816,6 +816,33 @@ impl Optimizer {
             Op::Update { .. } => Err(crate::error::DatabaseError::QueryExecution(
                 "Update queries must be executed via Database::execute() or WriteTransaction::execute()".into(),
             )),
+            Op::Call {
+                procedure,
+                args,
+                yield_vars,
+            } => {
+                let mut lowered_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    lowered_args.push(self.lower_expr(arg)?);
+                }
+                for (_, v) in yield_vars {
+                    self.assigned_properties.retain(|(pv, _)| pv != v);
+                    self.assigned_labels.retain(|lv| lv != v);
+                    self.assigned_entity_properties.retain(|epv| epv != v);
+                    self.safe_assigned_vars.insert(v.clone());
+                }
+                match procedure {
+                    ProcedureKind::TextSearch => Ok(self.wrap_iter(Box::new(
+                        TextSearchScan::new(lowered_args, yield_vars.clone()),
+                    ))),
+                }
+            }
+            Op::ShowTextIndexes { out_vars, .. } => {
+                for v in out_vars {
+                    self.safe_assigned_vars.insert(v.clone());
+                }
+                Ok(self.wrap_iter(Box::new(ShowTextIndexesIter::new(out_vars.clone()))))
+            }
         }
     }
 

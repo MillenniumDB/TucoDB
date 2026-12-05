@@ -38,10 +38,10 @@ impl<const N: usize> BPlusTree<N> {
     /// Initializes a new B+Tree on the given graph file, creating an initial root directory
     /// page and an initial leaf page.
     pub fn create(buffer_manager: Arc<BufferManager>, graph_id: u32) -> Result<Self> {
-        let root_page = buffer_manager.append_page(graph_id)?;
+        let root_page = buffer_manager.allocate_page(graph_id)?;
         let root_page_id = root_page.page_id();
 
-        let leaf_page = buffer_manager.append_page(graph_id)?;
+        let leaf_page = buffer_manager.allocate_page(graph_id)?;
         let leaf_page_num = leaf_page.page_number();
 
         // Initialize root directory: key_count = 0, child[0] = leaf_page_num
@@ -143,5 +143,14 @@ impl<const N: usize> BPlusTree<N> {
         }
 
         Ok(1.0 + (estimated_max - estimated_min) * (Self::LEAF_MAX_RECORDS as f64))
+    }
+
+    /// Collects all page numbers (directory and leaf pages) belonging to this B+Tree.
+    pub fn collect_all_pages(&self) -> Result<Vec<u32>> {
+        let root_page = self.buffer_manager.get_page(self.root_page_id)?;
+        let root_dir = BPlusTreeDir::<N>::new(root_page);
+        let mut pages = Vec::new();
+        root_dir.collect_all_pages(&self.buffer_manager, &mut pages)?;
+        Ok(pages)
     }
 }

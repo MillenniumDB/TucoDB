@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
 use crate::catalog::header::*;
@@ -6,13 +6,18 @@ use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
 use crate::catalog::index_hook::{MutationEvent, SecondaryIndex};
 use crate::catalog::node_name::NodeName;
 use crate::catalog::page_allocator::PageAllocator;
-use crate::catalog::stats::{CatalogStats, SecondaryIndexMeta, StatInfo};
+use crate::catalog::stats::{
+    CatalogStats, IndexKind, IndexTarget, SecondaryIndexMeta, StatInfo,
+};
 use crate::catalog::strings::StringManager;
-use crate::catalog::value::Value;
+use crate::catalog::value::{Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
+use crate::storage::text_search::{
+    SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig, TextIndexHook, TextSearchHit,
+};
 
 /// Outcome of setting a node or edge property.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +70,7 @@ pub struct GraphCatalog {
     pub strings: Arc<StringManager>,
     pub stats: RwLock<CatalogStats>,
     index_hooks: RwLock<Vec<Arc<dyn SecondaryIndex>>>,
+    text_indexes: RwLock<HashMap<String, Arc<TextIndex>>>,
 }
 
 impl std::fmt::Debug for GraphCatalog {
@@ -226,6 +232,7 @@ impl GraphCatalog {
             strings,
             stats: RwLock::new(CatalogStats::new()),
             index_hooks: RwLock::new(Vec::new()),
+            text_indexes: RwLock::new(HashMap::new()),
         })
     }
 
@@ -319,7 +326,7 @@ impl GraphCatalog {
         let stats = CatalogStats::load_from_pages(graph_id, &catalog_root, &buffer_manager)?;
         buffer_manager.enable_catalog_free_list(graph_id);
 
-        Ok(Self {
+        let catalog = Self {
             graph_id,
             buffer_manager,
             catalog_root,
@@ -341,7 +348,10 @@ impl GraphCatalog {
             strings,
             stats: RwLock::new(stats),
             index_hooks: RwLock::new(Vec::new()),
-        })
+            text_indexes: RwLock::new(HashMap::new()),
+        };
+        catalog.sync_text_indexes_from_stats()?;
+        Ok(catalog)
     }
 
     /// Looks up a LabelId by name. Returns an invalid LabelId if not found.
@@ -531,7 +541,242 @@ impl GraphCatalog {
             CatalogStats::load_from_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
         *self.stats.write().unwrap() = fresh_stats;
         self.strings.reload_from_catalog(&self.catalog_root)?;
+        self.sync_text_indexes_from_stats()?;
         Ok(())
+    }
+
+    /// Synchronizes live `TextIndex` instances and their mutation hooks from `self.stats`.
+    fn sync_text_indexes_from_stats(&self) -> Result<()> {
+        let metas: Vec<SecondaryIndexMeta> = {
+            let stats = self.stats.read().unwrap();
+            stats
+                .secondary_indexes
+                .values()
+                .filter(|m| m.kind == IndexKind::TextTrie && m.root_page != 0 && m.aux_page != 0)
+                .cloned()
+                .collect()
+        };
+
+        let mut new_map: HashMap<String, Arc<TextIndex>> = HashMap::with_capacity(metas.len());
+        let mut new_hooks: Vec<Arc<dyn SecondaryIndex>> = Vec::with_capacity(metas.len());
+        for meta in metas {
+            let idx = Arc::new(TextIndex::open_from_meta(
+                self.buffer_manager.clone(),
+                self.graph_id,
+                &meta,
+            )?);
+            new_map.insert(meta.name.clone(), idx.clone());
+            new_hooks.push(Arc::new(TextIndexHook::new(meta, idx)));
+        }
+
+        // Preserve any non-TextTrie (or user-attached dummy) hooks, replacing live TextTrie hooks
+        let old_names: Vec<String> = {
+            let mut map = self.text_indexes.write().unwrap();
+            let names: Vec<String> = map.keys().cloned().collect();
+            *map = new_map;
+            names
+        };
+        {
+            let mut hooks = self.index_hooks.write().unwrap();
+            hooks.retain(|h| !old_names.contains(&h.meta().name));
+            for hook in new_hooks {
+                let name = hook.meta().name.clone();
+                hooks.retain(|h| h.meta().name != name);
+                hooks.push(hook);
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates, populates, registers, and attaches a persistent text search index on either
+    /// node properties (`IndexTarget::NodeProperty`) or edge properties (`IndexTarget::EdgeProperty`).
+    pub fn create_text_index(
+        &self,
+        name: &str,
+        target: IndexTarget,
+        property_key: &str,
+        config: TextIndexConfig,
+    ) -> Result<(SecondaryIndexMeta, TextIndexBuildSummary)> {
+        if !matches!(target, IndexTarget::NodeProperty | IndexTarget::EdgeProperty) {
+            return Err(DatabaseError::QueryExecution(format!(
+                "Text index target must be NodeProperty or EdgeProperty, got {}",
+                target
+            )));
+        }
+        if name.is_empty() || name == "*" {
+            return Err(DatabaseError::QueryExecution(format!(
+                "Invalid text index name: \"{}\"",
+                name
+            )));
+        }
+        if self.get_secondary_index(name).is_some() {
+            return Err(DatabaseError::DuplicateIndex(name.to_string()));
+        }
+
+        let text_index = Arc::new(TextIndex::create(
+            self.buffer_manager.clone(),
+            self.graph_id,
+            target,
+            config,
+        )?);
+
+        let mut summary = TextIndexBuildSummary::default();
+        let key_id = self.get_key_id(property_key);
+        if key_id.is_valid() {
+            let key_bytes = key_id.to_4_bytes();
+            let mut min_rec = [0u8; 19];
+            min_rec[0..4].copy_from_slice(&key_bytes);
+            min_rec[4] = ValueDiskType::StrInl as u8;
+
+            let mut max_rec = [0xFFu8; 19];
+            max_rec[0..4].copy_from_slice(&key_bytes);
+            max_rec[4] = ValueDiskType::StrExt as u8;
+
+            let tree = match target {
+                IndexTarget::NodeProperty => &self.key_value_node,
+                IndexTarget::EdgeProperty => &self.key_value_edge,
+                _ => unreachable!(),
+            };
+
+            let mut entries: Vec<(u64, String)> = Vec::new();
+            for rec_res in tree.get_range(&Record::new(min_rec), &Record::new(max_rec))? {
+                let rec = rec_res?;
+                let val_rec = Record::<9>::from_slice(&rec[4..13]);
+                if let Value::String(s) =
+                    Value::from_record(&val_rec, |off| self.get_ext_bytes(off))?
+                {
+                    let mut id_bytes = [0u8; 6];
+                    id_bytes.copy_from_slice(&rec[13..19]);
+                    let entity_id = NodeId::from_6_bytes(&id_bytes, self.graph_id).id;
+                    entries.push((entity_id, s.to_string()));
+                }
+            }
+
+            for (entity_id, text) in entries {
+                let inserted_tokens = text_index.index_str(entity_id, &text)?;
+                if inserted_tokens > 0 {
+                    summary.indexed_elements += 1;
+                    summary.indexed_tokens += inserted_tokens as u64;
+                }
+            }
+        }
+
+        let meta = SecondaryIndexMeta::new(name, IndexKind::TextTrie, target, property_key)
+            .with_root_page(text_index.root_page())
+            .with_aux_page(text_index.bpt_root_page())
+            .with_config(config.encode());
+
+        let registered = self.register_secondary_index(meta)?;
+        {
+            let mut map = self.text_indexes.write().unwrap();
+            map.insert(registered.name.clone(), text_index.clone());
+        }
+        self.attach_index_hook(Arc::new(TextIndexHook::new(
+            registered.clone(),
+            text_index,
+        )));
+
+        Ok((registered, summary))
+    }
+
+    /// Drops a named text search index, detaches its live mutation hook, unregisters its
+    /// catalog descriptor, and reclaims all trie & B+Tree pages back to `OFFSET_GC_PAGE`.
+    /// Returns `Ok(true)` if the index existed and was dropped, `Ok(false)` if not found.
+    pub fn drop_text_index(&self, name: &str) -> Result<bool> {
+        let Some(meta) = self.get_secondary_index(name) else {
+            return Ok(false);
+        };
+        if meta.kind != IndexKind::TextTrie {
+            return Err(DatabaseError::QueryExecution(format!(
+                "Index \"{}\" is of kind {}, not TextTrie",
+                name, meta.kind
+            )));
+        }
+
+        let live_index = {
+            let mut map = self.text_indexes.write().unwrap();
+            map.remove(name)
+        };
+        self.detach_index_hook(name);
+        self.unregister_secondary_index(name)?;
+
+        if meta.root_page != 0 && meta.aux_page != 0 {
+            let idx = match live_index {
+                Some(i) => i,
+                None => Arc::new(TextIndex::open_from_meta(
+                    self.buffer_manager.clone(),
+                    self.graph_id,
+                    &meta,
+                )?),
+            };
+            idx.free_all_pages(&self.page_allocator, &self.catalog_root)?;
+        }
+
+        Ok(true)
+    }
+
+    /// Looks up a live `TextIndex` and its catalog metadata by name.
+    pub fn get_text_index(&self, name: &str) -> Option<(SecondaryIndexMeta, Arc<TextIndex>)> {
+        let meta = self.get_secondary_index(name)?;
+        if meta.kind != IndexKind::TextTrie {
+            return None;
+        }
+        let idx = self.text_indexes.read().unwrap().get(name).cloned()?;
+        Some((meta, idx))
+    }
+
+    /// Lists all live `TextIndex` descriptors and handles sorted by index ID.
+    pub fn list_text_indexes(&self) -> Vec<(SecondaryIndexMeta, Arc<TextIndex>)> {
+        let metas = self.list_secondary_indexes();
+        let map = self.text_indexes.read().unwrap();
+        metas
+            .into_iter()
+            .filter(|m| m.kind == IndexKind::TextTrie)
+            .filter_map(|m| map.get(&m.name).cloned().map(|idx| (m, idx)))
+            .collect()
+    }
+
+    /// Runs a text search against a named text index.
+    pub fn search_text_index(
+        &self,
+        name: &str,
+        query: &str,
+        search_type: SearchType,
+        max_errors: u8,
+    ) -> Result<Vec<TextSearchHit>> {
+        let (_, idx) = self.get_text_index(name).ok_or_else(|| {
+            DatabaseError::QueryExecution(format!("Text index \"{}\" does not exist", name))
+        })?;
+        idx.search(query, search_type, max_errors)
+    }
+
+    /// Reads the current property value of a node or edge for `(target, entity_id, key)`.
+    pub fn get_entity_property(
+        &self,
+        target: IndexTarget,
+        entity_id: u64,
+        key: &str,
+    ) -> Result<Option<Value>> {
+        let key_id = self.get_key_id(key);
+        if !key_id.is_valid() {
+            return Ok(None);
+        }
+        let recs = match target {
+            IndexTarget::NodeProperty => {
+                self.collect_node_key_records(NodeId::new(entity_id, self.graph_id), key_id)?
+            }
+            IndexTarget::EdgeProperty => {
+                self.collect_edge_key_records(EdgeId::new(entity_id, self.graph_id), key_id)?
+            }
+            _ => return Ok(None),
+        };
+        let Some(first) = recs.first() else {
+            return Ok(None);
+        };
+        let val_rec = Record::<9>::from_slice(&first[10..19]);
+        Ok(Some(Value::from_record(&val_rec, |off| {
+            self.get_ext_bytes(off)
+        })?))
     }
 
     /// Registers a named secondary index in the catalog and persists metadata to disk.

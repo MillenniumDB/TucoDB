@@ -1,0 +1,3 @@
+CALL TEXT_SEARCH("note_idx", "ñuñoa", "match") YIELD ?object, ?match
+MATCH (?a)-[?object :Route]->(?b)
+RETURN ?a.name, ?b.name, ?match
