@@ -348,140 +348,9 @@ fn print_usage(prog: &str) {
 enum ReplInput {
     Line(String),
     Eof { needs_newline: bool },
-    Aborted,
-}
-
-#[cfg(windows)]
-mod win_console {
-    use std::ffi::c_void;
-    use std::io;
-    use std::os::windows::io::AsRawHandle;
-
-    type Handle = *mut c_void;
-    type Bool = i32;
-
-    const ENABLE_LINE_INPUT: u32 = 0x0002;
-    const CTRL_D: u16 = 0x0004;
-    const CTRL_Z: u16 = 0x001A;
-    const CTRL_D_MASK: u32 = 1 << CTRL_D;
-    const ERROR_OPERATION_ABORTED: i32 = 995;
-
-    #[repr(C)]
-    struct ConsoleReadConsoleControl {
-        n_length: u32,
-        n_initial_chars: u32,
-        dw_ctrl_wakeup_mask: u32,
-        dw_control_key_state: u32,
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetConsoleMode(h_console_handle: Handle, lp_mode: *mut u32) -> Bool;
-        fn ReadConsoleW(
-            h_console_input: Handle,
-            lp_buffer: *mut u16,
-            n_number_of_chars_to_read: u32,
-            lp_number_of_chars_read: *mut u32,
-            p_input_control: *mut ConsoleReadConsoleControl,
-        ) -> Bool;
-    }
-
-    pub enum ConsoleRead {
-        Line(String),
-        Eof { needs_newline: bool },
-        Aborted,
-        NotCookedConsole,
-    }
-
-    pub fn try_read_line() -> io::Result<ConsoleRead> {
-        let stdin = io::stdin();
-        let handle = stdin.as_raw_handle();
-
-        let mut mode: u32 = 0;
-        // SAFETY: `handle` is the standard input handle and `mode` is a valid out-pointer.
-        if unsafe { GetConsoleMode(handle, &mut mode) } == 0 {
-            return Ok(ConsoleRead::NotCookedConsole);
-        }
-        if (mode & ENABLE_LINE_INPUT) == 0 {
-            return Ok(ConsoleRead::NotCookedConsole);
-        }
-
-        let mut utf16 = Vec::new();
-        let mut chunk = [0u16; 1024];
-
-        loop {
-            let mut chars_read: u32 = 0;
-            let mut control = ConsoleReadConsoleControl {
-                n_length: std::mem::size_of::<ConsoleReadConsoleControl>() as u32,
-                n_initial_chars: 0,
-                dw_ctrl_wakeup_mask: CTRL_D_MASK,
-                dw_control_key_state: 0,
-            };
-
-            // SAFETY: `chunk` is valid for `chunk.len()` `u16` writes, `chars_read` and `control`
-            // are valid mutable pointers, and `control.n_length` matches its struct size.
-            let ok = unsafe {
-                ReadConsoleW(
-                    handle,
-                    chunk.as_mut_ptr(),
-                    chunk.len() as u32,
-                    &mut chars_read,
-                    &mut control,
-                )
-            };
-
-            if ok == 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(ERROR_OPERATION_ABORTED) {
-                    return Ok(ConsoleRead::Aborted);
-                }
-                return Err(err);
-            }
-
-            let n = chars_read as usize;
-            if n == 0 {
-                return Ok(ConsoleRead::Eof {
-                    needs_newline: true,
-                });
-            }
-
-            let slice = &chunk[..n];
-            if slice.contains(&CTRL_D) {
-                return Ok(ConsoleRead::Eof {
-                    needs_newline: true,
-                });
-            }
-
-            utf16.extend_from_slice(slice);
-
-            if slice.ends_with(&[b'\n' as u16]) {
-                break;
-            }
-        }
-
-        if utf16.first() == Some(&CTRL_Z) {
-            return Ok(ConsoleRead::Eof {
-                needs_newline: false,
-            });
-        }
-
-        Ok(ConsoleRead::Line(String::from_utf16_lossy(&utf16)))
-    }
 }
 
 fn read_repl_line<R: BufRead>(reader: &mut R, is_terminal: bool) -> io::Result<ReplInput> {
-    #[cfg(windows)]
-    if is_terminal {
-        match win_console::try_read_line()? {
-            win_console::ConsoleRead::Line(line) => return Ok(ReplInput::Line(line)),
-            win_console::ConsoleRead::Eof { needs_newline } => {
-                return Ok(ReplInput::Eof { needs_newline });
-            }
-            win_console::ConsoleRead::Aborted => return Ok(ReplInput::Aborted),
-            win_console::ConsoleRead::NotCookedConsole => {}
-        }
-    }
-
     let mut line = String::new();
     if reader.read_line(&mut line)? == 0 {
         return Ok(ReplInput::Eof {
@@ -602,6 +471,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(" rust-db MQL Shell");
     println!(" Connected to database: {}", db_path.display());
     println!(" Type your query and press Enter.");
+    #[cfg(windows)]
+    println!(" Type 'exit', 'quit', or press Ctrl+Z to leave.");
+    #[cfg(not(windows))]
     println!(" Type 'exit', 'quit', or press Ctrl+D to leave.");
     println!("========================================================\n");
 
@@ -624,7 +496,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 break;
             }
-            ReplInput::Aborted => break,
         };
 
         let trimmed = line.trim();
