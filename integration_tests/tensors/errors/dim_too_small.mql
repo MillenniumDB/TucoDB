@@ -1,0 +1,2 @@
+MATCH (?a :AcademicArticle)
+RETURN COSINE_DISTANCE(?a.embedding, tensorFloat("[1.0]"))

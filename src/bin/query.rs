@@ -17,6 +17,7 @@ use rust_db::query::params::Params;
 use rust_db::query::parse_query_with_catalog;
 use rust_db::query::var::{Var, VarManager};
 use rust_db::storage::buffer_manager::BufferManager;
+use rust_db::storage::resolve_existing_graph_folder;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputFormat {
@@ -142,6 +143,7 @@ fn execute_query(
             .buffer_manager
             .begin_write_tx(catalog.graph_id)
             .map_err(|e| format!("Transaction start error: {}", e))?;
+        catalog.begin_tensor_tx();
 
         let update_res = execute_update(
             catalog.clone(),
@@ -155,7 +157,8 @@ fn execute_query(
         let summary = match update_res {
             Ok(summary) => {
                 if let Err(e) = catalog
-                    .save_stats()
+                    .prepare_tensor_commit()
+                    .and_then(|_| catalog.save_stats())
                     .and_then(|_| catalog.notify_hooks_commit())
                     .and_then(|_| catalog.buffer_manager.commit_write_tx(catalog.graph_id))
                 {
@@ -164,6 +167,7 @@ fn execute_query(
                     let _ = catalog.notify_hooks_rollback();
                     return Err(format!("Commit error: {}", e));
                 }
+                catalog.finish_tensor_commit();
                 summary
             }
             Err(e) => {
@@ -323,15 +327,15 @@ fn execute_query(
 fn print_usage(prog: &str) {
     eprintln!("Usage:");
     eprintln!("  1. Single query execution:");
-    eprintln!("     {} [OPTIONS] <db_file> \"<query>\"", prog);
-    eprintln!("     {} [OPTIONS] <db_file> --file <query_file>", prog);
+    eprintln!("     {} [OPTIONS] <graph_folder> \"<query>\"", prog);
+    eprintln!("     {} [OPTIONS] <graph_folder> --file <query_file>", prog);
     eprintln!(
-        "     Example: {} test.db \"MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age\"",
+        "     Example: {} my_graph \"MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age\"",
         prog
     );
     eprintln!();
     eprintln!("  2. Interactive query shell (REPL):");
-    eprintln!("     {} [OPTIONS] <db_file>", prog);
+    eprintln!("     {} [OPTIONS] <graph_folder>", prog);
     eprintln!();
     eprintln!("Options:");
     eprintln!("  --csv                  Output results in CSV format");
@@ -559,14 +563,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         process::exit(1);
     }
 
-    let db_path = Path::new(&positional[0]);
-    if !db_path.exists() {
-        eprintln!("Error: Database file '{}' not found.", db_path.display());
-        process::exit(1);
-    }
+    let graph_folder = Path::new(&positional[0]);
+    let db_path = match resolve_existing_graph_folder(graph_folder) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            process::exit(1);
+        }
+    };
 
     let buffer_manager = BufferManager::with_page_count(1024)?;
-    let graph_id = buffer_manager.register_graph(db_path)?;
+    let graph_id = buffer_manager.register_graph(&db_path)?;
     let catalog = Arc::new(GraphCatalog::open(buffer_manager, graph_id)?);
 
     // Execute query from --file if provided

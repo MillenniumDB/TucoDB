@@ -5,6 +5,7 @@ use std::sync::Arc;
 pub use crate::catalog::datetime::{DateTime, DateTimeType};
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
 use crate::catalog::strings::write_size;
+use crate::catalog::tensor::{TensorDType, hash32_f32, hash32_f64};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
 use crate::storage::page::PageId;
@@ -26,6 +27,8 @@ pub enum ValueDiskType {
     Dict = 11,
     Invalid = 12,
     Uint64 = 13,
+    TensorF32 = 14,
+    TensorF64 = 15,
 }
 
 impl TryFrom<u8> for ValueDiskType {
@@ -47,6 +50,8 @@ impl TryFrom<u8> for ValueDiskType {
             11 => Ok(Self::Dict),
             12 => Ok(Self::Invalid),
             13 => Ok(Self::Uint64),
+            14 => Ok(Self::TensorF32),
+            15 => Ok(Self::TensorF64),
             other => Err(DatabaseError::InvalidNodeFormat(
                 crate::storage::page::PageId::unassigned(),
                 format!("Unknown ValueDiskType byte: 0x{:02X}", other),
@@ -82,6 +87,8 @@ pub enum Value {
     Key(KeyId),
     List(Vec<Value>),
     Dict(BTreeMap<String, Value>),
+    TensorF32(Arc<[f32]>),
+    TensorF64(Arc<[f64]>),
 }
 
 impl Value {
@@ -104,7 +111,61 @@ impl Value {
             Self::Key(_) => 10,
             Self::List(_) => 11,
             Self::Dict(_) => 12,
+            Self::TensorF32(_) => 13,
+            Self::TensorF64(_) => 14,
         }
+    }
+
+    pub fn is_tensor(&self) -> bool {
+        matches!(self, Self::TensorF32(_) | Self::TensorF64(_))
+    }
+
+    pub fn tensor_dtype(&self) -> Option<TensorDType> {
+        match self {
+            Self::TensorF32(_) => Some(TensorDType::F32),
+            Self::TensorF64(_) => Some(TensorDType::F64),
+            _ => None,
+        }
+    }
+
+    pub fn tensor_dim(&self) -> Option<usize> {
+        match self {
+            Self::TensorF32(v) => Some(v.len()),
+            Self::TensorF64(v) => Some(v.len()),
+            _ => None,
+        }
+    }
+
+    pub fn tensor_hash32(&self) -> Option<u32> {
+        match self {
+            Self::TensorF32(v) => Some(hash32_f32(v)),
+            Self::TensorF64(v) => Some(hash32_f64(v)),
+            _ => None,
+        }
+    }
+
+    /// Encodes a tensor reference (`dtype`, 32-bit content hash, 32-bit slot ID) into a 9-byte record.
+    pub fn encode_tensor(dtype: TensorDType, hash32: u32, slot_id: u32) -> Record<9> {
+        let mut bytes = [0u8; 9];
+        bytes[0] = match dtype {
+            TensorDType::F32 => ValueDiskType::TensorF32 as u8,
+            TensorDType::F64 => ValueDiskType::TensorF64 as u8,
+        };
+        bytes[1..5].copy_from_slice(&hash32.to_be_bytes());
+        bytes[5..9].copy_from_slice(&slot_id.to_be_bytes());
+        Record::new(bytes)
+    }
+
+    /// Decodes a tensor 9-byte record into `(dtype, hash32, slot_id)` if the tag is a tensor type.
+    pub fn decode_tensor_record(record: &Record<9>) -> Option<(TensorDType, u32, u32)> {
+        let dtype = match record[0] {
+            14 => TensorDType::F32,
+            15 => TensorDType::F64,
+            _ => return None,
+        };
+        let hash32 = u32::from_be_bytes(record[1..5].try_into().unwrap());
+        let slot_id = u32::from_be_bytes(record[5..9].try_into().unwrap());
+        Some((dtype, hash32, slot_id))
     }
 
     pub fn is_null(&self) -> bool {
@@ -515,6 +576,11 @@ impl Value {
                 let offset = put_ext_fn(&encoded)?;
                 return Ok(Self::encode_dict_ext(offset));
             }
+            Self::TensorF32(_) | Self::TensorF64(_) => {
+                return Err(DatabaseError::QueryExecution(
+                    "Tensor values must be encoded via a key-scoped tensor store".into(),
+                ));
+            }
         }
         Ok(Record::new(bytes))
     }
@@ -650,6 +716,12 @@ impl Value {
                 let bytes = get_ext_fn(offset)?;
                 Self::decode_dict_bytes(&bytes)
             }
+            ValueDiskType::TensorF32 | ValueDiskType::TensorF64 => {
+                Err(DatabaseError::InvalidNodeFormat(
+                    PageId::unassigned(),
+                    "Tensor records must be decoded via GraphCatalog with (key_id, entity_kind)".into(),
+                ))
+            }
         }
     }
 }
@@ -669,6 +741,8 @@ const TAG_NODE: u8 = 9;
 const TAG_EDGE: u8 = 10;
 const TAG_LABEL: u8 = 11;
 const TAG_KEY: u8 = 12;
+const TAG_TENSOR_F32: u8 = 13;
+const TAG_TENSOR_F64: u8 = 14;
 
 fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
     match val {
@@ -731,6 +805,22 @@ fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
         Value::Key(k) => {
             out.push(TAG_KEY);
             out.extend_from_slice(&k.to_4_bytes());
+        }
+        Value::TensorF32(vals) => {
+            out.push(TAG_TENSOR_F32);
+            write_size(vals.len(), out);
+            for &v in vals.iter() {
+                let c = if v == 0.0 { 0.0f32 } else { v };
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        Value::TensorF64(vals) => {
+            out.push(TAG_TENSOR_F64);
+            write_size(vals.len(), out);
+            for &v in vals.iter() {
+                let c = if v == 0.0 { 0.0f64 } else { v };
+                out.extend_from_slice(&c.to_le_bytes());
+            }
         }
     }
 }
@@ -873,6 +963,22 @@ impl<'a> BinaryDecoder<'a> {
                 0,
             ))),
             TAG_KEY => Ok(Value::Key(KeyId::from_4_bytes(&self.read_exact::<4>()?, 0))),
+            TAG_TENSOR_F32 => {
+                let len = self.read_leb128()?;
+                let mut vals = Vec::with_capacity(len.min(self.remaining() / 4));
+                for _ in 0..len {
+                    vals.push(f32::from_le_bytes(self.read_exact::<4>()?));
+                }
+                Ok(Value::TensorF32(Arc::from(vals)))
+            }
+            TAG_TENSOR_F64 => {
+                let len = self.read_leb128()?;
+                let mut vals = Vec::with_capacity(len.min(self.remaining() / 8));
+                for _ in 0..len {
+                    vals.push(f64::from_le_bytes(self.read_exact::<8>()?));
+                }
+                Ok(Value::TensorF64(Arc::from(vals)))
+            }
             other => Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 format!("Unknown nested value tag: 0x{:02X}", other),
@@ -915,6 +1021,26 @@ impl fmt::Display for Value {
                 }
                 write!(f, "}}")
             }
+            Self::TensorF32(vals) => {
+                write!(f, "tensorFloat(\"[")?;
+                for (i, v) in vals.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", v)?;
+                }
+                write!(f, "]\")")
+            }
+            Self::TensorF64(vals) => {
+                write!(f, "tensorDouble(\"[")?;
+                for (i, v) in vals.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", v)?;
+                }
+                write!(f, "]\")")
+            }
         }
     }
 }
@@ -938,6 +1064,20 @@ impl std::hash::Hash for Value {
             Self::Key(k) => k.hash(state),
             Self::List(l) => l.hash(state),
             Self::Dict(d) => d.hash(state),
+            Self::TensorF32(vals) => {
+                vals.len().hash(state);
+                for &v in vals.iter() {
+                    let c = if v == 0.0 { 0.0f32 } else { v };
+                    c.to_bits().hash(state);
+                }
+            }
+            Self::TensorF64(vals) => {
+                vals.len().hash(state);
+                for &v in vals.iter() {
+                    let c = if v == 0.0 { 0.0f64 } else { v };
+                    c.to_bits().hash(state);
+                }
+            }
         }
     }
 }
@@ -965,6 +1105,8 @@ impl PartialOrd for Value {
             (Self::Key(a), Self::Key(b)) => a.partial_cmp(b),
             (Self::List(a), Self::List(b)) => a.partial_cmp(b),
             (Self::Dict(a), Self::Dict(b)) => a.partial_cmp(b),
+            (Self::TensorF32(a), Self::TensorF32(b)) => a.partial_cmp(b),
+            (Self::TensorF64(a), Self::TensorF64(b)) => a.partial_cmp(b),
 
             (a, b) => a.type_order().partial_cmp(&b.type_order()),
         }

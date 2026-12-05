@@ -1,0 +1,6 @@
+LET ?fixedArticle = art101811
+MATCH (?similarArticle :AcademicArticle)
+LET ?distance = COSINE_DISTANCE(?fixedArticle.embedding, ?similarArticle.embedding)
+ORDER BY ?distance
+RETURN ?similarArticle, ?distance
+LIMIT 4

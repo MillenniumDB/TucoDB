@@ -1,6 +1,6 @@
 use std::process::Command;
 use std::sync::Arc;
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 
 use rust_db::catalog::GraphCatalog;
 use rust_db::catalog::import::{BulkImporter, ImportConfig};
@@ -8,6 +8,7 @@ use rust_db::query::explain::{PlanNode, explain_query};
 use rust_db::query::logical::op::Op;
 use rust_db::query::parse_query;
 use rust_db::query::var::VarManager;
+use rust_db::storage::MAIN_DB_FILENAME;
 use rust_db::storage::buffer_manager::BufferManager;
 
 const TEST_GRAPH: &str = r#"
@@ -19,18 +20,19 @@ N2->N1 :Father
 N3->N1 :Mother
 "#;
 
-fn setup_db() -> (Arc<GraphCatalog>, NamedTempFile) {
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+fn setup_db() -> (Arc<GraphCatalog>, TempDir) {
+    let graph_dir = TempDir::new().unwrap();
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    importer.import_from_str(TEST_GRAPH, &db_path).unwrap();
+    importer.import_from_str(TEST_GRAPH, graph_dir.path()).unwrap();
 
     let bm = BufferManager::with_page_count(100).unwrap();
-    let gid = bm.register_graph(&db_path).unwrap();
+    let gid = bm
+        .register_graph(graph_dir.path().join(MAIN_DB_FILENAME))
+        .unwrap();
     let catalog = GraphCatalog::open(bm, gid).unwrap();
 
-    (Arc::new(catalog), db_temp)
+    (Arc::new(catalog), graph_dir)
 }
 
 fn find_node<'a>(root: &'a PlanNode, name: &str) -> Option<&'a PlanNode> {

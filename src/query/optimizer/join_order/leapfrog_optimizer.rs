@@ -136,6 +136,9 @@ impl LeapfrogOptimizer {
         }
 
         for np in &bgp.node_properties {
+            if np.value.is_tensor() {
+                return Ok(None);
+            }
             let kid = catalog.get_key_id(&np.key);
             if !kid.is_valid() {
                 return Ok(None);
@@ -162,6 +165,9 @@ impl LeapfrogOptimizer {
         }
 
         for ep in &bgp.edge_properties {
+            if ep.value.is_tensor() {
+                return Ok(None);
+            }
             let kid = catalog.get_key_id(&ep.key);
             if !kid.is_valid() {
                 return Ok(None);

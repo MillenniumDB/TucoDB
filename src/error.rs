@@ -56,6 +56,9 @@ pub enum DatabaseError {
     #[error("Entity not found: {0}")]
     EntityNotFound(String),
 
+    #[error("Schema error: {0}")]
+    SchemaError(String),
+
     #[error("Interrupted")]
     Interrupted,
 }

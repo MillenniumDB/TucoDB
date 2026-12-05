@@ -8,6 +8,7 @@ use crate::catalog::header::{
     OFFSET_START_STATS, read_u32, read_u64, write_u32, write_u64,
 };
 use crate::catalog::page_allocator::PageAllocator;
+use crate::catalog::tensor::TensorDType;
 use crate::error::{DatabaseError, Result};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
@@ -19,6 +20,7 @@ pub enum StatType {
     Label = 1,
     Key = 2,
     SecondaryIndex = 3,
+    TensorKey = 4,
 }
 
 impl TryFrom<u8> for StatType {
@@ -29,10 +31,42 @@ impl TryFrom<u8> for StatType {
             1 => Ok(Self::Label),
             2 => Ok(Self::Key),
             3 => Ok(Self::SecondaryIndex),
+            4 => Ok(Self::TensorKey),
             other => Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 format!("Unknown StatType: {}", other),
             )),
+        }
+    }
+}
+
+/// Sentinel indicating no free slots remain in a tensor sidecar store.
+pub const NO_FREE_TENSOR_SLOT: u32 = u32::MAX;
+
+/// Persistent schema & slot metadata for a tensor-typed property key.
+/// Both nodes and edges using `key_id` share the same `(dtype, dim)` schema,
+/// while maintaining separate sibling sidecar stores (`node` vs `edge`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TensorKeyMeta {
+    pub key_id: u32,
+    pub dtype: TensorDType,
+    pub dim: u32,
+    pub node_slot_count: u32,
+    pub node_free_head: u32,
+    pub edge_slot_count: u32,
+    pub edge_free_head: u32,
+}
+
+impl TensorKeyMeta {
+    pub fn new(key_id: u32, dtype: TensorDType, dim: u32) -> Self {
+        Self {
+            key_id,
+            dtype,
+            dim,
+            node_slot_count: 0,
+            node_free_head: NO_FREE_TENSOR_SLOT,
+            edge_slot_count: 0,
+            edge_free_head: NO_FREE_TENSOR_SLOT,
         }
     }
 }
@@ -195,6 +229,7 @@ pub struct CatalogStats {
     pub keys_vec: Vec<String>,
     pub secondary_indexes: HashMap<String, SecondaryIndexMeta>,
     pub next_index_id: u32,
+    pub tensor_keys: HashMap<u32, TensorKeyMeta>,
 }
 
 impl Default for CatalogStats {
@@ -219,6 +254,7 @@ impl CatalogStats {
             keys_vec: Vec::new(),
             secondary_indexes: HashMap::new(),
             next_index_id: 1,
+            tensor_keys: HashMap::new(),
         }
     }
 
@@ -401,6 +437,44 @@ impl CatalogStats {
                             },
                         );
 
+                        current_offset = pos;
+                    }
+                    StatType::TensorKey => {
+                        const ITEM_SIZE: usize = 1 + 4 + 1 + 4 + 4 + 4 + 4 + 4;
+                        if current_offset + ITEM_SIZE > OFFSET_NEXT_CATALOG_PAGE {
+                            return Err(DatabaseError::InvalidNodeFormat(
+                                page.page_id(),
+                                "Truncated tensor key entry in catalog page".into(),
+                            ));
+                        }
+                        let mut pos = current_offset + 1;
+                        let key_id = read_u32(&*data, pos);
+                        pos += 4;
+                        let dtype = TensorDType::try_from(data[pos])?;
+                        pos += 1;
+                        let dim = read_u32(&*data, pos);
+                        pos += 4;
+                        let node_slot_count = read_u32(&*data, pos);
+                        pos += 4;
+                        let node_free_head = read_u32(&*data, pos);
+                        pos += 4;
+                        let edge_slot_count = read_u32(&*data, pos);
+                        pos += 4;
+                        let edge_free_head = read_u32(&*data, pos);
+                        pos += 4;
+
+                        stats.tensor_keys.insert(
+                            key_id,
+                            TensorKeyMeta {
+                                key_id,
+                                dtype,
+                                dim,
+                                node_slot_count,
+                                node_free_head,
+                                edge_slot_count,
+                                edge_free_head,
+                            },
+                        );
                         current_offset = pos;
                     }
                     StatType::PageEnd => unreachable!(),
@@ -611,6 +685,34 @@ impl CatalogStats {
             }
 
             current_offset += item_size;
+        }
+
+        // Write tensor key schema & sidecar store metadata sorted by key_id
+        let mut tensor_keys: Vec<&TensorKeyMeta> = self.tensor_keys.values().collect();
+        tensor_keys.sort_by_key(|m| m.key_id);
+        for meta in tensor_keys {
+            const ITEM_SIZE: usize = 1 + 4 + 1 + 4 + 4 + 4 + 4 + 4;
+            advance_page(&mut current_page, &mut current_offset, ITEM_SIZE)?;
+            {
+                let mut data = current_page.write();
+                let mut pos = current_offset;
+                data[pos] = StatType::TensorKey as u8;
+                pos += 1;
+                write_u32(&mut *data, pos, meta.key_id);
+                pos += 4;
+                data[pos] = meta.dtype as u8;
+                pos += 1;
+                write_u32(&mut *data, pos, meta.dim);
+                pos += 4;
+                write_u32(&mut *data, pos, meta.node_slot_count);
+                pos += 4;
+                write_u32(&mut *data, pos, meta.node_free_head);
+                pos += 4;
+                write_u32(&mut *data, pos, meta.edge_slot_count);
+                pos += 4;
+                write_u32(&mut *data, pos, meta.edge_free_head);
+            }
+            current_offset += ITEM_SIZE;
         }
 
         // Finalize last page with PageEnd and next_page = 0

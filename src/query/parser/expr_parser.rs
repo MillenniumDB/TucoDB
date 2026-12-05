@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{DateTime, GraphCatalog, Value};
+use crate::catalog::{DateTime, DistanceMetric, GraphCatalog, Value, parse_typed_tensor};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
 use crate::query::parser::QueryParser;
@@ -387,11 +387,118 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let dt = self.parse_temporal_literal_args(&name, span)?;
                 Ok(LogicalExpr::Literal(Value::DateTime(dt)))
             }
+            "TENSORFLOAT" | "TENSORDOUBLE" => {
+                let tensor = self.parse_tensor_literal_args(&name, span)?;
+                Ok(LogicalExpr::Literal(tensor))
+            }
+            "COSINE_DISTANCE" => {
+                let (lhs, rhs) = self.parse_two_fn_args("COSINE_DISTANCE", span)?;
+                Ok(LogicalExpr::TensorDistance {
+                    metric: DistanceMetric::Cosine,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                })
+            }
+            "EUCLIDEAN_DISTANCE" => {
+                let (lhs, rhs) = self.parse_two_fn_args("EUCLIDEAN_DISTANCE", span)?;
+                Ok(LogicalExpr::TensorDistance {
+                    metric: DistanceMetric::Euclidean,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                })
+            }
+            "MANHATTAN_DISTANCE" => {
+                let (lhs, rhs) = self.parse_two_fn_args("MANHATTAN_DISTANCE", span)?;
+                Ok(LogicalExpr::TensorDistance {
+                    metric: DistanceMetric::Manhattan,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                })
+            }
+            "DOT_PRODUCT" => {
+                let (lhs, rhs) = self.parse_two_fn_args("DOT_PRODUCT", span)?;
+                Ok(LogicalExpr::TensorDistance {
+                    metric: DistanceMetric::DotProduct,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                })
+            }
             _ => Err(format!(
                 "Unknown function '{}' at line {}, col {}",
                 name, span.line, span.col
             )),
         }
+    }
+
+    fn parse_tensor_literal_args(
+        &mut self,
+        fn_name: &str,
+        span: Span,
+    ) -> Result<Value, String> {
+        let tok = self.peek().clone();
+        if tok.kind == TokenKind::RPar {
+            return Err(format!(
+                "{}() requires 1 string literal argument at line {}, col {}",
+                fn_name, span.line, span.col
+            ));
+        }
+        let val_str = match tok.kind {
+            TokenKind::String(s) => {
+                self.advance();
+                s
+            }
+            other => {
+                return Err(format!(
+                    "{}() expects a string literal argument, found '{:?}' at line {}, col {}",
+                    fn_name, other, tok.span.line, tok.span.col
+                ));
+            }
+        };
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "{}() accepts exactly 1 argument at line {}, col {}",
+                fn_name, span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+        parse_typed_tensor(fn_name, &val_str)
+            .expect("caller checked tensor constructor name")
+            .map_err(|msg| {
+                format!(
+                    "Invalid {} literal: {} at line {}, col {}",
+                    fn_name, msg, span.line, span.col
+                )
+            })
+    }
+
+    fn parse_two_fn_args(
+        &mut self,
+        fn_name: &str,
+        span: Span,
+    ) -> Result<(LogicalExpr, LogicalExpr), String> {
+        if self.peek().kind == TokenKind::RPar {
+            return Err(format!(
+                "{}() requires 2 arguments at line {}, col {}",
+                fn_name, span.line, span.col
+            ));
+        }
+        let lhs = self.parse(0)?;
+        if self.peek().kind != TokenKind::Comma {
+            return Err(format!(
+                "{}() requires 2 arguments separated by ',' at line {}, col {}",
+                fn_name, span.line, span.col
+            ));
+        }
+        self.advance(); // consume ','
+        let rhs = self.parse(0)?;
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "{}() accepts exactly 2 arguments at line {}, col {}",
+                fn_name, span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+        Ok((lhs, rhs))
     }
 
     fn parse_temporal_literal_args(

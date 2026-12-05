@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{DateTime, GraphCatalog, IndexTarget, NodeName, Value};
+use crate::catalog::{DateTime, GraphCatalog, IndexTarget, NodeName, Value, parse_typed_tensor};
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::op::{AggregateSpec, Op, ProcedureKind};
 use crate::query::logical::path::{PathExpr, PathMode, PathPattern};
@@ -775,6 +775,15 @@ impl<'a> QueryParser<'a> {
             } else if self.is_ident_ci("CALL") {
                 let call_op = self.parse_call_statement()?;
                 sequence.push(call_op);
+            } else if *self.peek_kind() == TokenKind::Let {
+                self.advance();
+                let bindings = self.parse_let_bindings()?;
+                let base = match sequence.len() {
+                    0 => Op::unit_table(),
+                    1 => sequence.pop().unwrap(),
+                    _ => Op::Sequence(std::mem::take(&mut sequence)),
+                };
+                sequence.push(base.let_bindings(bindings));
             } else if *self.peek_kind() == TokenKind::Where {
                 self.advance();
                 let expr = ExprParser::with_context(
@@ -785,11 +794,12 @@ impl<'a> QueryParser<'a> {
                     self.params,
                 )
                 .parse(0)?;
-                if let Some(last) = sequence.pop() {
-                    sequence.push(last.r#where(expr));
-                } else {
-                    sequence.push(Op::unit_table().r#where(expr));
-                }
+                let base = match sequence.len() {
+                    0 => Op::unit_table(),
+                    1 => sequence.pop().unwrap(),
+                    _ => Op::Sequence(std::mem::take(&mut sequence)),
+                };
+                sequence.push(base.r#where(expr));
             } else {
                 break;
             }
@@ -1535,6 +1545,35 @@ impl<'a> QueryParser<'a> {
                         })?;
                     Value::DateTime(dt)
                 }
+                TokenKind::Ident(name)
+                    if (name.eq_ignore_ascii_case("tensorFloat")
+                        || name.eq_ignore_ascii_case("tensorDouble"))
+                        && *self.peek_kind() == TokenKind::LPar =>
+                {
+                    self.advance(); // consume '('
+                    let tok = self.peek().clone();
+                    let val_str = match tok.kind {
+                        TokenKind::String(s) => {
+                            self.advance();
+                            s
+                        }
+                        other => {
+                            return Err(format!(
+                                "Expected string literal inside {}(...) for property '{}', found {:?} at line {}, col {}",
+                                name, key, other, tok.span.line, tok.span.col
+                            ));
+                        }
+                    };
+                    self.expect(&TokenKind::RPar)?;
+                    parse_typed_tensor(&name, &val_str)
+                        .expect("tensor constructor checked above")
+                        .map_err(|msg| {
+                            format!(
+                                "Invalid {} literal for property '{}': {}",
+                                name, key, msg
+                            )
+                        })?
+                }
                 other => {
                     return Err(format!(
                         "Expected literal value for property '{}', found {:?}",
@@ -1761,6 +1800,44 @@ impl<'a> QueryParser<'a> {
         }
 
         Ok(())
+    }
+
+    fn parse_let_bindings(&mut self) -> Result<Vec<(Var, LogicalExpr)>, String> {
+        let mut bindings = Vec::new();
+        loop {
+            let var_name = match self.advance().kind {
+                TokenKind::Variable(name) => name,
+                other => {
+                    return Err(format!(
+                        "Expected variable '?name' after LET, found {:?}",
+                        other
+                    ));
+                }
+            };
+            self.expect(&TokenKind::Eq)?;
+            let expr = ExprParser::with_context(
+                &self.tokens,
+                &mut self.pos,
+                self.var_mgr,
+                self.catalog.clone(),
+                self.params,
+            )
+            .parse(0)?;
+            let vt = match &expr {
+                LogicalExpr::Literal(Value::Node(_)) => VarType::Node,
+                LogicalExpr::Literal(Value::Edge(_)) => VarType::Edge,
+                _ => VarType::Variant,
+            };
+            let var = self.var_mgr.get_or_create_var(&var_name, vt);
+            bindings.push((var, expr));
+
+            if *self.peek_kind() == TokenKind::Comma {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(bindings)
     }
 
     fn parse_order_by(&mut self) -> Result<Vec<(LogicalExpr, bool)>, String> {
@@ -2610,6 +2687,11 @@ impl<'a> QueryParser<'a> {
             LogicalExpr::Properties(e) => Ok(LogicalExpr::Properties(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, aggregates)?,
             ))),
+            LogicalExpr::TensorDistance { metric, lhs, rhs } => Ok(LogicalExpr::TensorDistance {
+                metric,
+                lhs: Box::new(self.rewrite_post_group_expr(*lhs, group_items, aggregates)?),
+                rhs: Box::new(self.rewrite_post_group_expr(*rhs, group_items, aggregates)?),
+            }),
             other => Ok(other),
         }
     }
@@ -2679,6 +2761,11 @@ fn substitute_return_aliases(
         LogicalExpr::Properties(e) => {
             LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
         }
+        LogicalExpr::TensorDistance { metric, lhs, rhs } => LogicalExpr::TensorDistance {
+            metric,
+            lhs: Box::new(substitute_return_aliases(*lhs, projection)),
+            rhs: Box::new(substitute_return_aliases(*rhs, projection)),
+        },
         other => other,
     }
 }
@@ -2703,7 +2790,10 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
         | LogicalExpr::Gt(l, r)
         | LogicalExpr::Gte(l, r)
         | LogicalExpr::And(l, r)
-        | LogicalExpr::Or(l, r) => expr_has_aggregate(l) || expr_has_aggregate(r),
+        | LogicalExpr::Or(l, r)
+        | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
+            expr_has_aggregate(l) || expr_has_aggregate(r)
+        }
     }
 }
 

@@ -41,7 +41,7 @@ Run all integration tests under integration_tests/.
 Options:
   --release         Build and run using release binaries
   --no-build        Skip running 'cargo build' before tests
-  --keep-dbs        Keep imported .db files in target/integration_dbs/
+  --keep-dbs        Keep imported graph folders in target/integration_dbs/
   --no-color        Disable colored terminal output
   --failures-only   Suppress PASS lines and build status; show only failures and summary
   -h, --help        Show this help message
@@ -330,11 +330,11 @@ for ds_dir in "${DATASETS[@]}"; do
         continue
     fi
 
-    # Bulk import db.qm into a .db file
-    db_file="$DB_OUT_DIR/${ds_name}.db"
-    rm -f "$db_file"
+    # Bulk import db.qm into a graph folder (containing graph.db and sibling files)
+    db_dir="$DB_OUT_DIR/${ds_name}"
+    rm -rf "$db_dir"
     import_log="$TMP_DIR/${ds_name}.import.log"
-    if ! "$BULK_IMPORT_BIN" "$(to_native_path "$db_qm")" "$(to_native_path "$db_file")" >"$import_log" 2>&1; then
+    if ! "$BULK_IMPORT_BIN" "$(to_native_path "$db_qm")" "$(to_native_path "$db_dir")" >"$import_log" 2>&1; then
         ensure_ds_header
         printf '  %sFAIL%s  Bulk import failed for %s/db.qm\n' "$BOLD_RED" "$RESET" "$ds_name"
         while IFS= read -r line; do
@@ -369,7 +369,7 @@ for ds_dir in "${DATASETS[@]}"; do
             "$RED" "$node_count" "$edge_count" "$MIN_NODES" "$MIN_EDGES" "$RESET"
     fi
 
-    native_db="$(to_native_path "$db_file")"
+    native_db="$(to_native_path "$db_dir")"
 
     # Execute optional pre/ setup queries in alphabetical order before test queries
     pre_failed=0

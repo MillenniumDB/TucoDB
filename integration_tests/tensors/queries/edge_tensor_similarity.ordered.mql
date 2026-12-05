@@ -1,0 +1,5 @@
+LET ?src = art101811
+MATCH (art101811)-[?e :CITES]->(?target)
+LET ?d = COSINE_DISTANCE(?src.embedding, ?e.embedding)
+ORDER BY ?d
+RETURN ?target, ?d

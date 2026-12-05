@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::catalog::Value;
+use crate::catalog::{DistanceMetric, Value};
 use crate::query::logical::op::Op;
 use crate::query::var::Var;
 
@@ -45,6 +45,11 @@ pub enum LogicalExpr {
     Property { var: Var, key: String },
     Labels(Box<LogicalExpr>),
     Properties(Box<LogicalExpr>),
+    TensorDistance {
+        metric: DistanceMetric,
+        lhs: Box<LogicalExpr>,
+        rhs: Box<LogicalExpr>,
+    },
     Aggregate {
         kind: AggregateKind,
         expr: Option<Box<LogicalExpr>>,
@@ -102,7 +107,8 @@ impl LogicalExpr {
             | Self::Gt(l, r)
             | Self::Gte(l, r)
             | Self::And(l, r)
-            | Self::Or(l, r) => {
+            | Self::Or(l, r)
+            | Self::TensorDistance { lhs: l, rhs: r, .. } => {
                 l.collect_properties(out);
                 r.collect_properties(out);
             }
@@ -158,7 +164,8 @@ impl LogicalExpr {
             | Self::Gt(l, r)
             | Self::Gte(l, r)
             | Self::And(l, r)
-            | Self::Or(l, r) => {
+            | Self::Or(l, r)
+            | Self::TensorDistance { lhs: l, rhs: r, .. } => {
                 l.collect_derived_exprs(out);
                 r.collect_derived_exprs(out);
             }
@@ -189,7 +196,8 @@ impl LogicalExpr {
             | Self::Gt(l, r)
             | Self::Gte(l, r)
             | Self::And(l, r)
-            | Self::Or(l, r) => {
+            | Self::Or(l, r)
+            | Self::TensorDistance { lhs: l, rhs: r, .. } => {
                 l.collect_params(out);
                 r.collect_params(out);
             }
@@ -205,6 +213,7 @@ impl fmt::Display for LogicalExpr {
             Self::Property { var, key } => write!(f, "{}.{}", var, key),
             Self::Labels(e) => write!(f, "LABELS({})", e),
             Self::Properties(e) => write!(f, "PROPERTIES({})", e),
+            Self::TensorDistance { metric, lhs, rhs } => write!(f, "{}({}, {})", metric, lhs, rhs),
             Self::Aggregate {
                 kind,
                 expr,

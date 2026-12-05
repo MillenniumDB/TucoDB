@@ -8,6 +8,7 @@ pub mod node_name;
 pub mod page_allocator;
 pub mod stats;
 pub mod strings;
+pub mod tensor;
 pub mod value;
 
 use std::collections::HashMap;
@@ -22,8 +23,15 @@ pub use import::{BulkImporter, ImportConfig, ImportSummary};
 pub use index_hook::{MutationEvent, SecondaryIndex};
 pub use node_name::NodeName;
 pub use page_allocator::PageAllocator;
-pub use stats::{CatalogStats, IndexKind, IndexTarget, SecondaryIndexMeta, StatInfo, StatType};
+pub use stats::{
+    CatalogStats, IndexKind, IndexTarget, NO_FREE_TENSOR_SLOT, SecondaryIndexMeta, StatInfo,
+    StatType, TensorKeyMeta,
+};
 pub use strings::StringManager;
+pub use tensor::{
+    DistanceMetric, MAX_TENSOR_DIM, MIN_TENSOR_DIM, QueryTensor, TensorDType, parse_tensor_f32,
+    parse_tensor_f64, parse_typed_tensor, validate_tensor_f32, validate_tensor_f64,
+};
 pub use value::{Decimal, Value, ValueDiskType};
 
 use crate::error::{DatabaseError, Result};

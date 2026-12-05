@@ -80,6 +80,10 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
 
             cur
         }
+        Op::Let { op: child, bindings } => Op::Let {
+            op: Box::new(rewrite_logical_plan(*child, params)),
+            bindings,
+        },
         Op::Optional { left, right } => Op::Optional {
             left: Box::new(rewrite_logical_plan(*left, params)),
             right: Box::new(rewrite_logical_plan(*right, params)),
@@ -593,7 +597,8 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
             | LogicalExpr::Gt(l, r)
             | LogicalExpr::Gte(l, r)
             | LogicalExpr::And(l, r)
-            | LogicalExpr::Or(l, r) => {
+            | LogicalExpr::Or(l, r)
+            | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
                 rec(l, out);
                 rec(r, out);
             }

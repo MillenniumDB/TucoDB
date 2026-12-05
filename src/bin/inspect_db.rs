@@ -3,33 +3,38 @@ use std::path::Path;
 use std::process;
 
 use rust_db::catalog::ids::{EdgeId, NodeId};
-use rust_db::catalog::{GraphCatalog, NodeName, Value};
+use rust_db::catalog::{GraphCatalog, NodeName};
 use rust_db::storage::bplus_tree::Record;
 use rust_db::storage::buffer_manager::BufferManager;
+use rust_db::storage::resolve_existing_graph_folder;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: {} <db_file>", args[0]);
-        eprintln!("Example: {} my_graph.db", args[0]);
+        eprintln!("Usage: {} <graph_folder>", args[0]);
+        eprintln!("Example: {} my_graph", args[0]);
         process::exit(1);
     }
 
-    let db_path = Path::new(&args[1]);
-    if !db_path.exists() {
-        eprintln!("Error: file '{}' does not exist.", db_path.display());
-        process::exit(1);
-    }
+    let graph_folder = Path::new(&args[1]);
+    let db_path = match resolve_existing_graph_folder(graph_folder) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            process::exit(1);
+        }
+    };
 
-    let file_metadata = std::fs::metadata(db_path)?;
+    let file_metadata = std::fs::metadata(&db_path)?;
     let file_size = file_metadata.len();
     let total_pages = file_size / 4096;
 
     let buffer_manager = BufferManager::with_page_count(1024)?;
-    let graph_id = buffer_manager.register_graph(db_path)?;
+    let graph_id = buffer_manager.register_graph(&db_path)?;
     let catalog = GraphCatalog::open(buffer_manager, graph_id)?;
 
     println!("========================================================");
+    println!(" GRAPH FOLDER:  {}", graph_folder.display());
     println!(" DATABASE FILE: {}", db_path.display());
     println!(" File size: {} bytes ({} pages)", file_size, total_pages);
     println!("========================================================");
@@ -68,6 +73,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "  [{}] \"{}\" -> nodes: {}, edges: {}",
                 info.id, name, info.node_count, info.edge_count
+            );
+        }
+    }
+
+    println!("\n--- TENSOR KEYS ---");
+    if stats.tensor_keys.is_empty() {
+        println!("  (none)");
+    } else {
+        let mut tkeys: Vec<_> = stats.tensor_keys.values().collect();
+        tkeys.sort_by_key(|m| m.key_id);
+        for meta in tkeys {
+            let kname = stats
+                .keys_vec
+                .get(meta.key_id as usize)
+                .cloned()
+                .unwrap_or_else(|| format!("<key:{}>", meta.key_id));
+            println!(
+                "  [{}] \"{}\" -> {}[{}] (node_slots: {}, edge_slots: {})",
+                meta.key_id,
+                kname,
+                meta.dtype,
+                meta.dim,
+                meta.node_slot_count,
+                meta.edge_slot_count
             );
         }
     }
@@ -168,7 +197,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
         let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-        let val = Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off))?;
+        let val = catalog.decode_property_value(
+            rust_db::catalog::ids::KeyId::new(kid, graph_id),
+            false,
+            &val_rec,
+        )?;
         println!(
             "  Node {} . {}: {}",
             resolve_node_name(nid),
@@ -217,7 +250,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let eid = EdgeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
         let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-        let val = Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off))?;
+        let val = catalog.decode_property_value(
+            rust_db::catalog::ids::KeyId::new(kid, graph_id),
+            true,
+            &val_rec,
+        )?;
         println!("  Edge #{} . {}: {}", eid, get_key_name(kid), val);
         ekv_count += 1;
     }

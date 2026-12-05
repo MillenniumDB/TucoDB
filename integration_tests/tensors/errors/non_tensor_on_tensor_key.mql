@@ -1,0 +1,3 @@
+MATCH (?a :AcademicArticle)
+WHERE ?a == art01
+SET ?a.embedding = "not a tensor"

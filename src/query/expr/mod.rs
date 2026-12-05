@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Mutex;
 
+use crate::catalog::tensor::{DistanceMetric, QueryTensor, eval_tensor_distance};
 use crate::catalog::Value;
 use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
@@ -29,6 +30,8 @@ pub fn is_truthy(val: &Value) -> bool {
         Value::DateTime(_) => true,
         Value::List(l) => !l.is_empty(),
         Value::Dict(d) => !d.is_empty(),
+        Value::TensorF32(v) => !v.is_empty(),
+        Value::TensorF64(v) => !v.is_empty(),
     }
 }
 
@@ -219,6 +222,191 @@ impl BindingExpr for PropertiesExpr {
             }
             _ => Ok(Cow::Owned(Value::Null)),
         }
+    }
+}
+
+/// Evaluates a tensor distance / similarity function (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`,
+/// `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) on two arbitrary sub-expressions.
+#[derive(Debug)]
+pub struct TensorDistanceExpr {
+    pub metric: DistanceMetric,
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl TensorDistanceExpr {
+    pub fn new(
+        metric: DistanceMetric,
+        lhs: Box<dyn BindingExpr>,
+        rhs: Box<dyn BindingExpr>,
+    ) -> Self {
+        Self { metric, lhs, rhs }
+    }
+}
+
+impl fmt::Display for TensorDistanceExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}({}, {})", self.metric, self.lhs, self.rhs)
+    }
+}
+
+impl BindingExpr for TensorDistanceExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        Ok(Cow::Owned(eval_tensor_distance(self.metric, &l, &r)))
+    }
+}
+
+/// Query-side operand for [`TensorPropDistanceExpr`].
+#[derive(Debug)]
+pub enum TensorQueryArg {
+    /// General expression (literal tensor, `$param`, or variable).
+    Expr(Box<dyn BindingExpr>),
+    /// Property on an entity variable (e.g. `?fixedArticle.embedding`), cached by `(entity_id, is_edge)`
+    /// so repeated rows with the same fixed entity read the query vector from disk only once!
+    Property { entity_var: Var, key_name: String },
+}
+
+impl fmt::Display for TensorQueryArg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Expr(e) => write!(f, "{}", e),
+            Self::Property {
+                entity_var,
+                key_name,
+            } => write!(f, "{}.{}", entity_var, key_name),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum CachedQuery {
+    ByValue(Value, Option<QueryTensor>),
+    ByEntity(u64, bool, Option<QueryTensor>),
+}
+
+/// Zero-materialization tensor distance expression when at least one operand is an entity property
+/// (`?entity.key`) stored in a sidecar tensor store: avoids allocating a full `Vec<f32>`/`Vec<f64>`
+/// for every scanned row and caches the query-side tensor when its source hasn't changed.
+#[derive(Debug)]
+pub struct TensorPropDistanceExpr {
+    pub metric: DistanceMetric,
+    pub query_arg: TensorQueryArg,
+    pub entity_var: Var,
+    pub key_name: String,
+    cache: Mutex<Option<CachedQuery>>,
+}
+
+impl TensorPropDistanceExpr {
+    pub fn new(
+        metric: DistanceMetric,
+        query_arg: TensorQueryArg,
+        entity_var: Var,
+        key_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            metric,
+            query_arg,
+            entity_var,
+            key_name: key_name.into(),
+            cache: Mutex::new(None),
+        }
+    }
+}
+
+impl fmt::Display for TensorPropDistanceExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}({}, {}.{})",
+            self.metric, self.query_arg, self.entity_var, self.key_name
+        )
+    }
+}
+
+impl BindingExpr for TensorPropDistanceExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let key_id = ctx.catalog.get_key_id(&self.key_name);
+        if !key_id.is_valid() {
+            return Ok(Cow::Owned(Value::Null));
+        }
+
+        let (entity_id, is_edge) = match ctx.binding.get(&self.entity_var) {
+            Value::Node(nid) => (nid.id, false),
+            Value::Edge(eid) => (eid.id, true),
+            _ => return Ok(Cow::Owned(Value::Null)),
+        };
+
+        let Some(store) = ctx.catalog.get_tensor_store(key_id, is_edge)? else {
+            return Ok(Cow::Owned(Value::Null));
+        };
+        let Some(slot_id) = ctx.catalog.get_tensor_slot(entity_id, key_id, is_edge)? else {
+            return Ok(Cow::Owned(Value::Null));
+        };
+
+        let query_tensor: Option<QueryTensor> = match &self.query_arg {
+            TensorQueryArg::Expr(expr) => {
+                let q_val = expr.eval(ctx)?;
+                let mut guard = self.cache.lock().unwrap();
+                let hit = matches!(guard.as_ref(), Some(CachedQuery::ByValue(v, _)) if v == &*q_val);
+                if hit {
+                    let Some(CachedQuery::ByValue(_, qt)) = guard.as_ref() else {
+                        unreachable!()
+                    };
+                    qt.clone()
+                } else {
+                    let qt = QueryTensor::from_value(&q_val);
+                    *guard = Some(CachedQuery::ByValue(q_val.into_owned(), qt.clone()));
+                    qt
+                }
+            }
+            TensorQueryArg::Property {
+                entity_var: q_var,
+                key_name: q_key,
+            } => {
+                let (q_eid, q_is_edge) = match ctx.binding.get(q_var) {
+                    Value::Node(nid) => (nid.id, false),
+                    Value::Edge(eid) => (eid.id, true),
+                    _ => return Ok(Cow::Owned(Value::Null)),
+                };
+                let mut guard = self.cache.lock().unwrap();
+                let hit = matches!(
+                    guard.as_ref(),
+                    Some(CachedQuery::ByEntity(id, ie, _)) if *id == q_eid && *ie == q_is_edge
+                );
+                if hit {
+                    let Some(CachedQuery::ByEntity(_, _, qt)) = guard.as_ref() else {
+                        unreachable!()
+                    };
+                    qt.clone()
+                } else {
+                    let q_kid = ctx.catalog.get_key_id(q_key);
+                    let qt = if q_kid.is_valid() {
+                        if let Some(q_store) = ctx.catalog.get_tensor_store(q_kid, q_is_edge)?
+                            && let Some(q_slot) =
+                                ctx.catalog.get_tensor_slot(q_eid, q_kid, q_is_edge)?
+                        {
+                            let q_val = q_store.read_value(q_slot)?;
+                            QueryTensor::from_value(&q_val)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    *guard = Some(CachedQuery::ByEntity(q_eid, q_is_edge, qt.clone()));
+                    qt
+                }
+            }
+        };
+
+        let Some(qt) = query_tensor else {
+            return Ok(Cow::Owned(Value::Null));
+        };
+
+        let score = store.distance_to_slot(slot_id, self.metric, &qt)?;
+        Ok(Cow::Owned(score.map(Value::Double).unwrap_or(Value::Null)))
     }
 }
 

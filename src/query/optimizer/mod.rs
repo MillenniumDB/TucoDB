@@ -15,11 +15,12 @@ use crate::query::executor::binding_iter::{
     AssignProperties, BGPIter, BindingIter, DistinctHash, EmptyBindingIter, ExprEvaluator, Filter,
     HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy,
     PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, ShowTextIndexesIter,
-    SingleResultBindingIter, Slice, TextSearchScan, TopK, UnionIter,
+    SingleResultBindingIter, Slice, TensorTopKScan, TextSearchScan, TopK, UnionIter,
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr,
-    LtExpr, LteExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, SubExpr, VarExpr,
+    LtExpr, LteExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, SubExpr,
+    TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg, VarExpr,
 };
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::logical::op::{Op, ProcedureKind};
@@ -28,7 +29,7 @@ pub use crate::query::optimizer::join_order::{GreedyOptimizer, LeapfrogOptimizer
 pub use crate::query::optimizer::plan::Plan;
 use crate::query::optimizer::plans::{
     DisjointNodePlan, EdgePlan, EdgePropertyPlan, EdgePropertyRangePlan, NodeLabelPlan,
-    NodePropertyPlan, NodePropertyRangePlan, PathPlan,
+    NodePropertyPlan, NodePropertyRangePlan, PathPlan, TensorExactPlan,
 };
 pub use crate::query::optimizer::rewriter::rewrite_logical_plan;
 use crate::query::params::Params;
@@ -262,6 +263,64 @@ impl Optimizer {
                     Ok(Box::new(PropertiesExpr::new(self.lower_expr(inner)?)))
                 }
             }
+            LogicalExpr::TensorDistance { metric, lhs, rhs } => {
+                // Zero-materialization fast path: if one or both sides are tensor property accesses,
+                // evaluate directly against sidecar tensor stores without allocating 12KB+ Vecs.
+                let lhs_tensor_prop = match lhs.as_ref() {
+                    LogicalExpr::Property { var, key }
+                        if self.catalog.get_tensor_key_meta_by_name(key).is_some() =>
+                    {
+                        Some((var.clone(), key.clone()))
+                    }
+                    _ => None,
+                };
+                let rhs_tensor_prop = match rhs.as_ref() {
+                    LogicalExpr::Property { var, key }
+                        if self.catalog.get_tensor_key_meta_by_name(key).is_some() =>
+                    {
+                        Some((var.clone(), key.clone()))
+                    }
+                    _ => None,
+                };
+
+                match (lhs_tensor_prop, rhs_tensor_prop) {
+                    (Some((l_var, l_key)), Some((r_var, r_key))) => {
+                        Ok(Box::new(TensorPropDistanceExpr::new(
+                            *metric,
+                            TensorQueryArg::Property {
+                                entity_var: l_var,
+                                key_name: l_key,
+                            },
+                            r_var,
+                            r_key,
+                        )))
+                    }
+                    (None, Some((r_var, r_key))) => {
+                        let q_expr = self.lower_expr(lhs)?;
+                        Ok(Box::new(TensorPropDistanceExpr::new(
+                            *metric,
+                            TensorQueryArg::Expr(q_expr),
+                            r_var,
+                            r_key,
+                        )))
+                    }
+                    (Some((l_var, l_key)), None) => {
+                        // All four metrics are symmetric: d(a, b) == d(b, a)
+                        let q_expr = self.lower_expr(rhs)?;
+                        Ok(Box::new(TensorPropDistanceExpr::new(
+                            *metric,
+                            TensorQueryArg::Expr(q_expr),
+                            l_var,
+                            l_key,
+                        )))
+                    }
+                    (None, None) => Ok(Box::new(TensorDistanceExpr::new(
+                        *metric,
+                        self.lower_expr(lhs)?,
+                        self.lower_expr(rhs)?,
+                    ))),
+                }
+            }
             LogicalExpr::Literal(val) => Ok(Box::new(ConstantExpr::new(val.clone()))),
             LogicalExpr::Eq(l, r) => Ok(Box::new(EqExpr::new(
                 self.lower_expr(l)?,
@@ -394,6 +453,31 @@ impl Optimizer {
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
+                    if np.value.is_tensor() {
+                        let ids = self.catalog.find_entities_with_tensor_property(
+                            kid,
+                            false,
+                            &np.value,
+                        )?;
+                        match &np.node {
+                            VarOr::Term(nid) => {
+                                if ids.binary_search(&nid.id).is_err() {
+                                    return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                                }
+                            }
+                            VarOr::Var(var) => {
+                                if ids.is_empty() {
+                                    return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                                }
+                                base_plans.push(Box::new(TensorExactPlan::new(
+                                    var.clone(),
+                                    np.key.clone(),
+                                    ids,
+                                )));
+                            }
+                        }
+                        continue;
+                    }
                     let Some(val_rec) = np
                         .value
                         .to_lookup_record(|b| self.catalog.get_ext_bytes_offset(b))?
@@ -413,6 +497,31 @@ impl Optimizer {
                     let kid = self.catalog.get_key_id(&ep.key);
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                    }
+                    if ep.value.is_tensor() {
+                        let ids = self.catalog.find_entities_with_tensor_property(
+                            kid,
+                            true,
+                            &ep.value,
+                        )?;
+                        match &ep.edge {
+                            VarOr::Term(eid) => {
+                                if ids.binary_search(&eid.id).is_err() {
+                                    return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                                }
+                            }
+                            VarOr::Var(var) => {
+                                if ids.is_empty() {
+                                    return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                                }
+                                base_plans.push(Box::new(TensorExactPlan::new(
+                                    var.clone(),
+                                    ep.key.clone(),
+                                    ids,
+                                )));
+                            }
+                        }
+                        continue;
                     }
                     let Some(val_rec) = ep
                         .value
@@ -557,6 +666,22 @@ impl Optimizer {
                 let child_with_props = self.apply_pending_properties(child);
                 Ok(self.wrap_iter(Box::new(Filter::new(child_with_props, vec![binding_expr]))))
             }
+            Op::Let { op, bindings } => {
+                let mut current = self.optimize_inner(op)?;
+                for (var, expr) in bindings {
+                    let binding_expr = self.lower_expr(expr)?;
+                    let derived_evals = self.take_pending_derived_evals();
+                    current = self.apply_pending_properties(current);
+                    let mut evals = derived_evals;
+                    evals.push((var.clone(), binding_expr));
+                    current = self.wrap_iter(Box::new(ExprEvaluator::new(current, evals)));
+                    self.assigned_properties.retain(|(pv, _)| pv != var);
+                    self.assigned_labels.retain(|lv| lv != var);
+                    self.assigned_entity_properties.retain(|epv| epv != var);
+                    self.safe_assigned_vars.insert(var.clone());
+                }
+                Ok(current)
+            }
             Op::OrderBy {
                 op,
                 items,
@@ -604,6 +729,11 @@ impl Optimizer {
                 limit,
                 offset,
             } => {
+                if let Some(fast_scan) =
+                    self.try_build_tensor_top_k_scan(op, items, ascending, *limit, *offset)?
+                {
+                    return Ok(self.wrap_iter(fast_scan));
+                }
                 let child = self.optimize_inner(op)?;
                 let (child_with_props, criteria) = self.prepare_order_criteria(child, items, ascending)?;
                 let off = (*offset).try_into().unwrap_or(usize::MAX);
@@ -844,6 +974,196 @@ impl Optimizer {
                 Ok(self.wrap_iter(Box::new(ShowTextIndexesIter::new(out_vars.clone()))))
             }
         }
+    }
+
+    /// Attempts to lower a single-node tensor similarity `Op::TopK` query into the parallel,
+    /// zero-materialization [`TensorTopKScan`] physical operator.
+    fn try_build_tensor_top_k_scan(
+        &mut self,
+        child_op: &Op,
+        items: &[LogicalExpr],
+        ascending: &[bool],
+        limit: u64,
+        offset: u64,
+    ) -> Result<Option<Box<dyn BindingIter>>> {
+        if items.len() != 1 || ascending.len() != 1 {
+            return Ok(None);
+        }
+        // Only activate when no outer correlated scope is active (top-level query)
+        if !self.safe_assigned_vars.is_empty() {
+            return Ok(None);
+        }
+
+        // 1. Extract (inner_op, dist_var_opt, metric, lhs, rhs)
+        let (inner_op, dist_var, metric, lhs, rhs) = match (child_op, &items[0]) {
+            (
+                Op::Let { op: inner, bindings },
+                LogicalExpr::Var(order_var),
+            ) if bindings.len() == 1 && &bindings[0].0 == order_var => {
+                if let LogicalExpr::TensorDistance { metric, lhs, rhs } = &bindings[0].1 {
+                    (inner.as_ref(), Some(order_var.clone()), *metric, lhs.as_ref(), rhs.as_ref())
+                } else {
+                    return Ok(None);
+                }
+            }
+            (inner, LogicalExpr::TensorDistance { metric, lhs, rhs }) => {
+                (inner, None, *metric, lhs.as_ref(), rhs.as_ref())
+            }
+            _ => return Ok(None),
+        };
+
+        // 2. Extract optional pre-MATCH LET bindings + single-node BGP
+        let (pre_let_bindings, bgp) = match inner_op {
+            Op::BasicGraphPattern(bgp) => (&[][..], bgp),
+            Op::Sequence(ops) if ops.len() == 2 => {
+                match (&ops[0], &ops[1]) {
+                    (
+                        Op::Let {
+                            op: unit,
+                            bindings,
+                        },
+                        Op::BasicGraphPattern(bgp),
+                    ) if matches!(unit.as_ref(), Op::UnitTable) => (bindings.as_slice(), bgp),
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+
+        // Verify BGP is a pure single-node scan with 0+ fixed labels
+        if !bgp.edges.is_empty()
+            || !bgp.node_properties.is_empty()
+            || !bgp.edge_properties.is_empty()
+            || !bgp.node_property_ranges.is_empty()
+            || !bgp.edge_property_ranges.is_empty()
+            || !bgp.paths.is_empty()
+        {
+            return Ok(None);
+        }
+
+        let mut target_var: Option<Var> = None;
+        let mut required_labels: Vec<String> = Vec::new();
+        for nl in &bgp.node_labels {
+            let (VarOr::Var(v), VarOr::Term(label_name)) = (&nl.node, &nl.label) else {
+                return Ok(None);
+            };
+            if let Some(ref existing) = target_var {
+                if existing != v {
+                    return Ok(None);
+                }
+            } else {
+                target_var = Some(v.clone());
+            }
+            if !required_labels.contains(label_name) {
+                required_labels.push(label_name.clone());
+            }
+        }
+        for dv in &bgp.disjoint_vars {
+            if let Some(ref existing) = target_var {
+                if existing != dv {
+                    return Ok(None);
+                }
+            } else {
+                target_var = Some(dv.clone());
+            }
+        }
+        let Some(target_var) = target_var else {
+            return Ok(None);
+        };
+
+        // Ensure pre-LET bindings don't reference `target_var` or require pending properties
+        let mut pre_let_vars = HashSet::new();
+        for (v, expr) in pre_let_bindings {
+            if v == &target_var {
+                return Ok(None);
+            }
+            let mut props = Vec::new();
+            expr.collect_properties(&mut props);
+            if !props.is_empty() {
+                return Ok(None);
+            }
+            pre_let_vars.insert(v.clone());
+        }
+
+        // 3. Identify which side of TensorDistance is `?target_var.<tensor_key>` and which is the constant query
+        let is_target_tensor_prop = |e: &LogicalExpr| -> Option<String> {
+            if let LogicalExpr::Property { var, key } = e
+                && var == &target_var
+                && self.catalog.get_tensor_key_meta_by_name(key).is_some()
+            {
+                Some(key.clone())
+            } else {
+                None
+            }
+        };
+
+        let expr_uses_target = |e: &LogicalExpr| -> bool {
+            let mut props = Vec::new();
+            e.collect_properties(&mut props);
+            if props.iter().any(|(v, _)| v == &target_var) {
+                return true;
+            }
+            match e {
+                LogicalExpr::Var(v) => v == &target_var,
+                _ => false,
+            }
+        };
+
+        let (key_name, query_expr_logical) = if let Some(k) = is_target_tensor_prop(rhs)
+            && !expr_uses_target(lhs)
+        {
+            (k, lhs)
+        } else if let Some(k) = is_target_tensor_prop(lhs)
+            && !expr_uses_target(rhs)
+        {
+            (k, rhs)
+        } else {
+            return Ok(None);
+        };
+
+        // Only allow query expressions that are literals, params, pre-LET vars, or properties of pre-LET vars
+        let query_arg = match query_expr_logical {
+            LogicalExpr::Property { var, key } if pre_let_vars.contains(var) => {
+                TensorQueryArg::Property {
+                    entity_var: var.clone(),
+                    key_name: key.clone(),
+                }
+            }
+            LogicalExpr::Literal(_) | LogicalExpr::Param(_) => {
+                TensorQueryArg::Expr(self.lower_expr(query_expr_logical)?)
+            }
+            LogicalExpr::Var(v) if pre_let_vars.contains(v) => {
+                TensorQueryArg::Expr(Box::new(VarExpr::new(v.clone())))
+            }
+            _ => return Ok(None),
+        };
+
+        // Lower pre-LET expressions
+        let mut lowered_pre_lets = Vec::with_capacity(pre_let_bindings.len());
+        for (v, e) in pre_let_bindings {
+            lowered_pre_lets.push((v.clone(), self.lower_expr(e)?));
+            self.safe_assigned_vars.insert(v.clone());
+        }
+        self.safe_assigned_vars.insert(target_var.clone());
+        if let Some(ref dv) = dist_var {
+            self.safe_assigned_vars.insert(dv.clone());
+        }
+
+        let off = offset.try_into().unwrap_or(usize::MAX);
+        let lim = limit.try_into().unwrap_or(usize::MAX);
+
+        Ok(Some(Box::new(TensorTopKScan::new(
+            lowered_pre_lets,
+            target_var,
+            dist_var,
+            key_name,
+            required_labels,
+            metric,
+            query_arg,
+            ascending[0],
+            off,
+            lim,
+        ))))
     }
 
     fn materialize_key_exprs(

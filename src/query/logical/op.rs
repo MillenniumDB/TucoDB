@@ -37,6 +37,10 @@ pub enum Op {
         op: Box<Op>,
         expr: LogicalExpr,
     },
+    Let {
+        op: Box<Op>,
+        bindings: Vec<(Var, LogicalExpr)>,
+    },
     OrderBy {
         op: Box<Op>,
         items: Vec<LogicalExpr>,
@@ -158,6 +162,13 @@ impl Op {
         }
     }
 
+    pub fn let_bindings(self, bindings: Vec<(Var, LogicalExpr)>) -> Self {
+        Self::Let {
+            op: Box::new(self),
+            bindings,
+        }
+    }
+
     pub fn order_by(self, items: Vec<(LogicalExpr, bool)>) -> Self {
         let mut exprs = Vec::with_capacity(items.len());
         let mut asc = Vec::with_capacity(items.len());
@@ -232,6 +243,12 @@ impl Op {
             Self::Where { op, expr } => {
                 op.collect_params(out);
                 expr.collect_params(out);
+            }
+            Self::Let { op, bindings } => {
+                op.collect_params(out);
+                for (_, expr) in bindings {
+                    expr.collect_params(out);
+                }
             }
             Self::OrderBy { op, items, .. } | Self::TopK { op, items, .. } => {
                 op.collect_params(out);
@@ -315,6 +332,12 @@ impl Op {
                 op.collect_derived_exprs(out);
                 expr.collect_derived_exprs(out);
             }
+            Self::Let { op, bindings } => {
+                op.collect_derived_exprs(out);
+                for (_, expr) in bindings {
+                    expr.collect_derived_exprs(out);
+                }
+            }
             Self::OrderBy { op, items, .. } | Self::TopK { op, items, .. } => {
                 op.collect_derived_exprs(out);
                 for item in items {
@@ -390,6 +413,12 @@ impl Op {
             Self::Where { op, expr } => {
                 op.collect_properties(out);
                 expr.collect_properties(out);
+            }
+            Self::Let { op, bindings } => {
+                op.collect_properties(out);
+                for (_, expr) in bindings {
+                    expr.collect_properties(out);
+                }
             }
             Self::OrderBy { op, items, .. } | Self::TopK { op, items, .. } => {
                 op.collect_properties(out);
@@ -519,6 +548,12 @@ impl Op {
             Self::Where { op, .. } => {
                 op.collect_vars(out);
             }
+            Self::Let { op, bindings } => {
+                op.collect_vars(out);
+                for (v, _) in bindings {
+                    out.insert(v.clone());
+                }
+            }
             Self::OrderBy { op, .. } | Self::TopK { op, .. } => {
                 op.collect_vars(out);
             }
@@ -628,6 +663,17 @@ impl Op {
             }
             Self::Where { op, expr } => {
                 writeln!(f, "{}OpWhere({})", pad, expr)?;
+                op.print_indent(f, indent + 2)
+            }
+            Self::Let { op, bindings } => {
+                write!(f, "{}OpLet(", pad)?;
+                for (i, (var, expr)) in bindings.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} = {}", var, expr)?;
+                }
+                writeln!(f, ")")?;
                 op.print_indent(f, indent + 2)
             }
             Self::OrderBy {

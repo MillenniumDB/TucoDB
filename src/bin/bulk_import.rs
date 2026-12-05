@@ -9,17 +9,33 @@ use rust_db::catalog::import::{BulkImporter, ImportConfig};
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
-        eprintln!("Usage: {} <input_graph_file> <output_db_file>", args[0]);
-        eprintln!("Example: {} data/graph.txt data/graph.db", args[0]);
+        eprintln!("Usage: {} <input_graph_file> <output_graph_folder>", args[0]);
+        eprintln!("Example: {} data/graph.qm data/my_graph", args[0]);
         process::exit(1);
     }
 
     let input_path = Path::new(&args[1]);
-    let output_path = Path::new(&args[2]);
+    let output_dir = Path::new(&args[2]);
+
+    if output_dir.is_file() {
+        eprintln!(
+            "Error: Output path '{}' is an existing file; expected a graph folder path.",
+            output_dir.display()
+        );
+        process::exit(1);
+    }
+    if let Err(e) = fs::create_dir_all(output_dir) {
+        eprintln!(
+            "Error creating graph folder {}: {}",
+            output_dir.display(),
+            e
+        );
+        process::exit(1);
+    }
 
     println!("Starting bulk import...");
     println!("  Input:  {}", input_path.display());
-    println!("  Output: {}", output_path.display());
+    println!("  Output: {}", output_dir.display());
 
     let start_read = Instant::now();
     let content = match fs::read_to_string(input_path) {
@@ -44,7 +60,7 @@ fn main() {
         }
     };
 
-    let summary = match importer.import_from_str(&content, output_path) {
+    let summary = match importer.import_from_str(&content, output_dir) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Error during bulk import: {}", e);

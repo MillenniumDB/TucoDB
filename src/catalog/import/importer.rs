@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::catalog::header::*;
@@ -8,13 +8,61 @@ use crate::catalog::import::disk_vector::DiskVector;
 use crate::catalog::import::external_writer::ExternalWriter;
 use crate::catalog::import::lexer::{Lexer, Token};
 use crate::catalog::node_name::NodeName;
-use crate::catalog::stats::StatType;
+use crate::catalog::stats::{StatType, TensorKeyMeta};
 use crate::catalog::strings::hash64;
+use crate::catalog::tensor::{
+    TensorDType, hash32_f32, hash32_f64, norm_f32, norm_f64, parse_typed_tensor,
+};
 use crate::catalog::value::{DateTime, Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
 use crate::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
+use crate::storage::file::resolve_graph_paths;
 use crate::storage::page::PAGE_SIZE;
+use crate::storage::tensor_store::{encode_alive_meta, tensor_meta_path, tensor_vec_path};
+
+struct BulkTensorWriter {
+    vec_writer: BufWriter<File>,
+    meta_writer: BufWriter<File>,
+    slot_count: u32,
+}
+
+impl BulkTensorWriter {
+    fn create(graph_dir: &Path, key_id: u32, is_edge: bool) -> Result<Self> {
+        let vec_file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(tensor_vec_path(graph_dir, key_id, is_edge))?;
+        let meta_file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(tensor_meta_path(graph_dir, key_id, is_edge))?;
+        Ok(Self {
+            vec_writer: BufWriter::with_capacity(256 * 1024, vec_file),
+            meta_writer: BufWriter::with_capacity(64 * 1024, meta_file),
+            slot_count: 0,
+        })
+    }
+
+    fn append(&mut self, entity_id: u64, raw_bytes: &[u8], norm: f64) -> Result<u32> {
+        let slot_id = self.slot_count;
+        self.slot_count = self.slot_count.checked_add(1).ok_or_else(|| {
+            DatabaseError::QueryExecution("Tensor slot count overflow during bulk import".into())
+        })?;
+        self.vec_writer.write_all(raw_bytes)?;
+        self.meta_writer
+            .write_all(&encode_alive_meta(entity_id, norm))?;
+        Ok(slot_id)
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.vec_writer.flush()?;
+        self.meta_writer.flush()?;
+        Ok(())
+    }
+}
 
 /// Configuration options for bulk import.
 #[derive(Debug, Clone)]
@@ -71,6 +119,11 @@ pub struct BulkImporter {
     edge_key_value: DiskVector<19>,
     from_to_label_edge: DiskVector<22>,
     ext2id: DiskVector<16>,
+
+    tensor_keys: HashMap<u32, TensorKeyMeta>,
+    non_tensor_keys: HashSet<u32>,
+    tensor_writers: HashMap<(u32, bool), BulkTensorWriter>,
+    graph_dir: PathBuf,
 }
 
 impl BulkImporter {
@@ -117,6 +170,10 @@ impl BulkImporter {
             edge_key_value,
             from_to_label_edge,
             ext2id,
+            tensor_keys: HashMap::new(),
+            non_tensor_keys: HashSet::new(),
+            tensor_writers: HashMap::new(),
+            graph_dir: PathBuf::new(),
         })
     }
 
@@ -124,18 +181,22 @@ impl BulkImporter {
         &self.config
     }
 
-    /// Performs the bulk import from `input_text` into `db_path`.
+    /// Performs the bulk import from `input_text` into `db_path` (a graph folder containing
+    /// `graph.db` and sibling tensor files, or an explicit `.db` file path).
     pub fn import_from_str<P: AsRef<Path>>(
         &mut self,
         input_text: &str,
         db_path: P,
     ) -> Result<ImportSummary> {
+        let (graph_dir, db_file_path) = resolve_graph_paths(db_path.as_ref());
+        std::fs::create_dir_all(&graph_dir)?;
+        self.graph_dir = graph_dir;
         let mut db_file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(true)
-            .open(&db_path)?;
+            .open(&db_file_path)?;
 
         // Reserve Page 0 (placeholder 4096 zeroed bytes)
         let page0_buf = [0u8; PAGE_SIZE];
@@ -145,6 +206,19 @@ impl BulkImporter {
 
         // Phase 1: Parse input tokens
         self.parse_quad_model(input_text, &mut db_file, &mut external_writer)?;
+
+        // Flush sidecar tensor writers and record final slot counts
+        for (&(key_id, is_edge), tw) in &mut self.tensor_writers {
+            tw.finish()?;
+            if let Some(meta) = self.tensor_keys.get_mut(&key_id) {
+                if is_edge {
+                    meta.edge_slot_count = tw.slot_count;
+                } else {
+                    meta.node_slot_count = tw.slot_count;
+                }
+            }
+        }
+        self.tensor_writers.clear();
 
         let (first_str_page, last_str_page) = external_writer.finish(&mut db_file)?;
 
@@ -643,12 +717,20 @@ impl BulkImporter {
                 && let Some(Token::Colon) = lexer.next_token()
                 && let Some(val_tok) = lexer.next_token()
             {
-                let Some(val_rec) =
-                    self.encode_property_value(val_tok, lexer, writer, ext_writer)?
+                let key_id = self.get_or_create_key(&key);
+                let Some(val_rec) = self.encode_property_value(
+                    &key,
+                    key_id,
+                    edge_id,
+                    true,
+                    val_tok,
+                    lexer,
+                    writer,
+                    ext_writer,
+                )?
                 else {
                     break;
                 };
-                let key_id = self.get_or_create_key(&key);
                 self.edge_key_count += 1;
 
                 // edge_key_value: Edge(6) + Key(4) + Value(9)
@@ -705,12 +787,20 @@ impl BulkImporter {
                     if let Some(Token::Colon) = lexer.next_token()
                         && let Some(val_tok) = lexer.next_token()
                     {
-                        let Some(val_rec) =
-                            self.encode_property_value(val_tok, lexer, writer, ext_writer)?
+                        let key_id = self.get_or_create_key(&key);
+                        let Some(val_rec) = self.encode_property_value(
+                            &key,
+                            key_id,
+                            node_id,
+                            false,
+                            val_tok,
+                            lexer,
+                            writer,
+                            ext_writer,
+                        )?
                         else {
                             break;
                         };
-                        let key_id = self.get_or_create_key(&key);
                         self.node_key_count += 1;
 
                         // node_key_value: Node(6) + Key(4) + Value(9)
@@ -738,13 +828,104 @@ impl BulkImporter {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn encode_property_value<W: Write>(
         &mut self,
+        key: &str,
+        key_id: u32,
+        entity_id: u64,
+        is_edge: bool,
         tok: Token,
         lexer: &mut Lexer<'_>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<Option<Record<9>>> {
+        // Intercept tensor typed literals first so strict per-key schema is enforced
+        if let Token::TypedString {
+            ref datatype,
+            ref value,
+        } = tok
+            && let Some(parsed_res) = parse_typed_tensor(datatype, value)
+        {
+            let line = lexer.current_line();
+            let tensor_val = parsed_res.map_err(|msg| {
+                DatabaseError::SchemaError(format!(
+                    "Line {}: Invalid {} literal for key '{}': {}",
+                    line, datatype, key, msg
+                ))
+            })?;
+
+            if self.non_tensor_keys.contains(&key_id) {
+                return Err(DatabaseError::SchemaError(format!(
+                    "Line {}: Property key '{}' already stores non-tensor values and cannot store tensors",
+                    line, key
+                )));
+            }
+
+            let (dtype, dim, raw_bytes, norm, h32) = match &tensor_val {
+                Value::TensorF32(vals) => {
+                    let mut buf = Vec::with_capacity(vals.len() * 4);
+                    for &v in vals.iter() {
+                        let c = if v == 0.0 { 0.0f32 } else { v };
+                        buf.extend_from_slice(&c.to_le_bytes());
+                    }
+                    (
+                        TensorDType::F32,
+                        vals.len() as u32,
+                        buf,
+                        norm_f32(vals),
+                        hash32_f32(vals),
+                    )
+                }
+                Value::TensorF64(vals) => {
+                    let mut buf = Vec::with_capacity(vals.len() * 8);
+                    for &v in vals.iter() {
+                        let c = if v == 0.0 { 0.0f64 } else { v };
+                        buf.extend_from_slice(&c.to_le_bytes());
+                    }
+                    (
+                        TensorDType::F64,
+                        vals.len() as u32,
+                        buf,
+                        norm_f64(vals),
+                        hash32_f64(vals),
+                    )
+                }
+                _ => unreachable!(),
+            };
+
+            if let Some(existing) = self.tensor_keys.get(&key_id) {
+                if existing.dtype != dtype || existing.dim != dim {
+                    return Err(DatabaseError::SchemaError(format!(
+                        "Line {}: Property key '{}' expects {}[{}] tensor, got {}[{}]",
+                        line, key, existing.dtype, existing.dim, dtype, dim
+                    )));
+                }
+            } else {
+                self.tensor_keys
+                    .insert(key_id, TensorKeyMeta::new(key_id, dtype, dim));
+            }
+
+            let tw = match self.tensor_writers.entry((key_id, is_edge)) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(BulkTensorWriter::create(&self.graph_dir, key_id, is_edge)?)
+                }
+            };
+            let slot_id = tw.append(entity_id, &raw_bytes, norm)?;
+            return Ok(Some(Value::encode_tensor(dtype, h32, slot_id)));
+        }
+
+        // Non-tensor value: reject if this key is already registered as a tensor property
+        if let Some(existing) = self.tensor_keys.get(&key_id) {
+            let line = lexer.current_line();
+            return Err(DatabaseError::SchemaError(format!(
+                "Line {}: Property key '{}' is a {}[{}] tensor property and cannot store non-tensor values",
+                line, key, existing.dtype, existing.dim
+            )));
+        }
+        self.non_tensor_keys.insert(key_id);
+
         let mut b = [0u8; 9];
         match tok {
             Token::Integer(v) => {
@@ -993,6 +1174,39 @@ impl BulkImporter {
             )?;
         }
 
+        // Write tensor key metadata entries sorted by key_id
+        let mut tkeys: Vec<&TensorKeyMeta> = self.tensor_keys.values().collect();
+        tkeys.sort_by_key(|m| m.key_id);
+        for meta in tkeys {
+            const ITEM_SIZE: usize = 1 + 4 + 1 + 4 + 4 + 4 + 4 + 4;
+            if current_offset + ITEM_SIZE > OFFSET_NEXT_CATALOG_PAGE {
+                let next_page_num = next_free_page;
+                next_free_page += 1;
+                current_buf[current_offset] = StatType::PageEnd as u8;
+                write_u32(&mut current_buf, OFFSET_NEXT_CATALOG_PAGE, next_page_num);
+                continuation_pages.push(current_buf);
+                current_buf = [0u8; PAGE_SIZE];
+                current_offset = 0;
+            }
+            let mut pos = current_offset;
+            current_buf[pos] = StatType::TensorKey as u8;
+            pos += 1;
+            write_u32(&mut current_buf, pos, meta.key_id);
+            pos += 4;
+            current_buf[pos] = meta.dtype as u8;
+            pos += 1;
+            write_u32(&mut current_buf, pos, meta.dim);
+            pos += 4;
+            write_u32(&mut current_buf, pos, meta.node_slot_count);
+            pos += 4;
+            write_u32(&mut current_buf, pos, meta.node_free_head);
+            pos += 4;
+            write_u32(&mut current_buf, pos, meta.edge_slot_count);
+            pos += 4;
+            write_u32(&mut current_buf, pos, meta.edge_free_head);
+            current_offset += ITEM_SIZE;
+        }
+
         // Finalize last page
         if current_offset < OFFSET_NEXT_CATALOG_PAGE {
             current_buf[current_offset] = StatType::PageEnd as u8;
@@ -1055,6 +1269,11 @@ fn parse_nested_value(
             if let Some(res) = DateTime::parse_typed(&datatype, &value) {
                 match res {
                     Ok(dt) => Ok(Value::DateTime(dt)),
+                    Err(_) => Err(ParseValueError { hit_endline: false }),
+                }
+            } else if let Some(res) = parse_typed_tensor(&datatype, &value) {
+                match res {
+                    Ok(v) => Ok(v),
                     Err(_) => Err(ParseValueError { hit_endline: false }),
                 }
             } else {

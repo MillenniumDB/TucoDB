@@ -1,0 +1,50 @@
+# Academic articles and authors graph with float (8D) and double (4D) tensor properties.
+# All 8D article vectors have exact norm 4.0 so cosine distances are exact dyadic fractions.
+
+art101811 :AcademicArticle title:"Vector Graphs" embedding:tensorFloat("[4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[1.0, 2.0, 3.0, 4.0]")
+art01 :AcademicArticle title:"Close Match" embedding:tensorFloat("[3.0, 2.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[1.0, 2.0, 3.0, 4.0]")
+art02 :AcademicArticle title:"Half Sim" embedding:tensorFloat("[2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[4.0, 6.0, 3.0, 4.0]")
+art03 :AcademicArticle title:"Quarter Sim" embedding:tensorFloat("[1.0, 3.0, 2.0, 1.0, 1.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[2.0, 2.0, 3.0, 4.0]")
+art04 :AcademicArticle title:"Orthogonal A" embedding:tensorFloat("[0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[1.0, 5.0, 7.0, 4.0]")
+art05 :AcademicArticle title:"Orthogonal B" embedding:tensorFloat("[0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[1.0, 2.0, 3.0, 6.0]")
+art06 :AcademicArticle title:"Neg Quarter" embedding:tensorFloat("[-1.0, 3.0, 2.0, 1.0, 1.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[0.0, 2.0, 3.0, 4.0]")
+art07 :AcademicArticle title:"Neg Half" embedding:tensorFloat("[-2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[1.0, 0.0, 3.0, 4.0]")
+art08 :AcademicArticle title:"Neg ThreeQ" embedding:tensorFloat("[-3.0, 2.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[1.0, 2.0, 0.0, 4.0]")
+art09 :AcademicArticle title:"Opposite" embedding:tensorFloat("[-4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]") metrics:tensorDouble("[1.0, 2.0, 3.0, 0.0]")
+art10 :AcademicArticle title:"Ortho C" embedding:tensorFloat("[0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0]")
+art11 :AcademicArticle title:"Ortho D" embedding:tensorFloat("[0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0]")
+art12 :AcademicArticle title:"Ortho E" embedding:tensorFloat("[0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0]")
+art13 :AcademicArticle title:"Ortho F" embedding:tensorFloat("[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0]")
+art14 :AcademicArticle title:"Ortho G" embedding:tensorFloat("[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0]")
+art15 :AcademicArticle title:"Zero Emb" embedding:tensorFloat("[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]")
+auth01 :Author name:"Alice" embedding:tensorFloat("[4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]")
+auth02 :Author name:"Bob"
+auth03 :Author name:"Carol"
+auth04 :Author name:"Dave"
+auth05 :Author name:"Eve"
+auth06 :Author name:"Frank"
+
+art101811->art01 :CITES embedding:tensorFloat("[4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]")
+art101811->art02 :CITES embedding:tensorFloat("[2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0]")
+art101811->art03 :CITES embedding:tensorFloat("[0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]")
+art101811->art04 :CITES embedding:tensorFloat("[-4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]")
+art01->art02 :CITES
+art01->art03 :CITES
+art02->art04 :CITES
+art03->art05 :CITES
+art04->art06 :CITES
+art05->art07 :CITES
+art06->art08 :CITES
+art07->art09 :CITES
+art08->art10 :CITES
+art09->art11 :CITES
+art10->art12 :CITES
+art11->art13 :CITES
+art12->art14 :CITES
+art13->art15 :CITES
+auth01->art101811 :AUTHORED
+auth02->art01 :AUTHORED
+auth03->art02 :AUTHORED
+auth04->art03 :AUTHORED
+auth05->art04 :AUTHORED
+auth06->art05 :AUTHORED

@@ -23,6 +23,7 @@ use crate::query::var::{Var, VarManager};
 use crate::storage::buffer_manager::{
     BufferManager, BufferPoolStats, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
 };
+use crate::storage::file::resolve_graph_paths;
 use crate::storage::text_search::{
     SearchType, TextIndexBuildSummary, TextIndexConfig, TextSearchHit,
 };
@@ -290,23 +291,23 @@ impl Database {
         Self::open_with_config(path, DatabaseConfig::default())
     }
 
-    /// Opens an existing `.db` file with explicit [`DatabaseConfig`].
+    /// Opens an existing graph folder (containing `graph.db`) or `.db` file with explicit [`DatabaseConfig`].
     pub fn open_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
-        let path_buf = path.as_ref().to_path_buf();
-        if !path_buf.exists() {
+        let (_graph_dir, db_file) = resolve_graph_paths(path.as_ref());
+        if !db_file.exists() {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("Database file '{}' does not exist", path_buf.display()),
+                format!("Database file '{}' does not exist", db_file.display()),
             )));
         }
 
         let buffer_manager = BufferManager::new(config.buffer_pool_bytes)?;
         let graph_id =
-            buffer_manager.register_graph_with_options(&path_buf, config.read_only, config.lock_file)?;
+            buffer_manager.register_graph_with_options(&db_file, config.read_only, config.lock_file)?;
         let catalog = Arc::new(GraphCatalog::open(buffer_manager.clone(), graph_id)?);
 
         Ok(Self {
-            path: path_buf,
+            path: path.as_ref().to_path_buf(),
             config,
             buffer_manager,
             catalog,
@@ -314,13 +315,13 @@ impl Database {
         })
     }
 
-    /// Creates a new empty database file using the default embedded configuration.
-    /// Fails with `AlreadyExists` if `path` already contains data (> 0 bytes).
+    /// Creates a new empty database folder (or `.db` file) using the default embedded configuration.
+    /// Fails with `AlreadyExists` if the target database file already contains data (> 0 bytes).
     pub fn create<P: AsRef<Path>>(path: P) -> Result<Self> {
         Self::create_with_config(path, DatabaseConfig::default())
     }
 
-    /// Creates a new empty database file with explicit [`DatabaseConfig`].
+    /// Creates a new empty database folder (or `.db` file) with explicit [`DatabaseConfig`].
     pub fn create_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
         if config.read_only {
             return Err(DatabaseError::Io(io::Error::new(
@@ -329,24 +330,26 @@ impl Database {
             )));
         }
 
-        let path_buf = path.as_ref().to_path_buf();
-        if let Ok(meta) = fs::metadata(&path_buf)
+        let (graph_dir, db_file) = resolve_graph_paths(path.as_ref());
+        if let Ok(meta) = fs::metadata(&db_file)
             && meta.len() > 0
         {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("Database file '{}' already exists and is non-empty", path_buf.display()),
+                format!("Database file '{}' already exists and is non-empty", db_file.display()),
             )));
         }
 
+        fs::create_dir_all(&graph_dir)?;
+
         let buffer_manager = BufferManager::new(config.buffer_pool_bytes)?;
         let graph_id =
-            buffer_manager.register_graph_with_options(&path_buf, false, config.lock_file)?;
+            buffer_manager.register_graph_with_options(&db_file, false, config.lock_file)?;
         let catalog = Arc::new(GraphCatalog::create(buffer_manager.clone(), graph_id)?);
         buffer_manager.flush_all()?;
 
         Ok(Self {
-            path: path_buf,
+            path: path.as_ref().to_path_buf(),
             config,
             buffer_manager,
             catalog,
@@ -354,22 +357,22 @@ impl Database {
         })
     }
 
-    /// Opens an existing database file if non-empty, or initializes a brand new empty database.
+    /// Opens an existing database if non-empty, or initializes a brand new empty database.
     pub fn open_or_create<P: AsRef<Path>>(path: P) -> Result<Self> {
         Self::open_or_create_with_config(path, DatabaseConfig::default())
     }
 
-    /// Opens an existing database file if non-empty, or initializes a new one with explicit config.
+    /// Opens an existing database if non-empty, or initializes a new one with explicit config.
     pub fn open_or_create_with_config<P: AsRef<Path>>(
         path: P,
         config: DatabaseConfig,
     ) -> Result<Self> {
-        let path_buf = path.as_ref().to_path_buf();
-        let exists_and_non_empty = fs::metadata(&path_buf).is_ok_and(|m| m.len() > 0);
+        let (_graph_dir, db_file) = resolve_graph_paths(path.as_ref());
+        let exists_and_non_empty = fs::metadata(&db_file).is_ok_and(|m| m.len() > 0);
         if exists_and_non_empty {
-            Self::open_with_config(path_buf, config)
+            Self::open_with_config(path, config)
         } else {
-            Self::create_with_config(path_buf, config)
+            Self::create_with_config(path, config)
         }
     }
 
@@ -547,6 +550,7 @@ impl Database {
         }
         let write_guard = self.rw_lock.write().unwrap();
         self.buffer_manager.begin_write_tx(self.catalog.graph_id)?;
+        self.catalog.begin_tensor_tx();
         Ok(WriteTransaction {
             db: self,
             _write_guard: write_guard,
@@ -863,11 +867,13 @@ impl<'a> WriteTransaction<'a> {
     pub fn commit(mut self) -> Result<()> {
         self.completed = true;
         let commit_res = (|| -> Result<()> {
+            self.db.catalog.prepare_tensor_commit()?;
             self.db.catalog.save_stats()?;
             self.db.catalog.notify_hooks_commit()?;
             self.db
                 .buffer_manager
                 .commit_write_tx(self.db.catalog.graph_id)?;
+            self.db.catalog.finish_tensor_commit();
             Ok(())
         })();
 

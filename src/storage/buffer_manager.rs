@@ -155,6 +155,35 @@ impl BufferManager {
         self.page_pool_size
     }
 
+    /// Returns the main database file path registered for `graph_id`.
+    pub fn graph_path(&self, graph_id: u32) -> Result<PathBuf> {
+        let files = self.files.read().unwrap();
+        let entry = files
+            .get(graph_id as usize)
+            .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+        Ok(entry.path.clone())
+    }
+
+    /// Returns the graph directory containing the main database file and sibling files.
+    pub fn graph_dir(&self, graph_id: u32) -> Result<PathBuf> {
+        let path = self.graph_path(graph_id)?;
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        Ok(dir)
+    }
+
+    /// Returns whether `graph_id` was registered in read-only mode.
+    pub fn is_read_only(&self, graph_id: u32) -> Result<bool> {
+        let files = self.files.read().unwrap();
+        let entry = files
+            .get(graph_id as usize)
+            .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+        Ok(entry.read_only)
+    }
+
     /// Registers a database/graph file with the buffer manager, opening or creating it.
     /// Returns the `graph_id` allocated for this file.
     pub fn register_graph<P: AsRef<Path>>(&self, path: P) -> Result<u32> {
