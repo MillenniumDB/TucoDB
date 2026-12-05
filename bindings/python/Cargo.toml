@@ -1,0 +1,17 @@
+[package]
+name = "rust_db_py"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "_rust_db"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["abi3-py311"] }
+rust_db = { path = "../.." }
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]

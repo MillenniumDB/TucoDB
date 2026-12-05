@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "bindings/python", "bindings/node"]
+default-members = ["."]
+
 [package]
 name = "rust_db"
 version = "0.1.0"

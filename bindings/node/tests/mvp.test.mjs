@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test, { after, before } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { open, tensorF32, tensorF64 } from "../index.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+let tempRoot;
+let tensorsDbPath;
+let nodeNamesDbPath;
+
+function resolveBulkImportBin() {
+  const exe = process.platform === "win32" ? "bulk_import.exe" : "bulk_import";
+  const binPath = path.join(REPO_ROOT, "target", "debug", exe);
+  if (!existsSync(binPath)) {
+    execFileSync("cargo", ["build", "--bin", "bulk_import"], {
+      cwd: REPO_ROOT,
+      stdio: "inherit",
+    });
+  }
+  return binPath;
+}
+
+function importDataset(datasetName, outRoot) {
+  const qmPath = path.join(REPO_ROOT, "integration_tests", datasetName, "db.qm");
+  const dbDir = path.join(outRoot, datasetName);
+  execFileSync(resolveBulkImportBin(), [qmPath, dbDir], {
+    cwd: REPO_ROOT,
+    stdio: "ignore",
+  });
+  return dbDir;
+}
+
+before(() => {
+  tempRoot = mkdtempSync(path.join(tmpdir(), "rust-db-node-"));
+  tensorsDbPath = importDataset("tensors", tempRoot);
+  nodeNamesDbPath = importDataset("node_names", tempRoot);
+});
+
+after(() => {
+  if (tempRoot) {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("open, query, destructure, and print table", () => {
+  const db = open(tensorsDbPath, { readOnly: true });
+  try {
+    assert.equal(db.isClosed, false);
+    assert.equal(db.readOnly, true);
+
+    const res = db.query(
+      "MATCH (?a :AcademicArticle) WHERE ?a.title == $title RETURN ?a, ?a.title",
+      { title: "Vector Graphs" }
+    );
+
+    assert.deepEqual(res.columns, ["?a", "?a.title"]);
+    assert.equal(res.length, 1);
+
+    const row = res.at(0);
+    assert.equal(row.at(0), "art101811");
+    assert.equal(row.get("a"), "art101811");
+    assert.equal(row.get("?a"), "art101811");
+    assert.equal(row.get("a.title"), "Vector Graphs");
+
+    const [nodeName, title] = row;
+    assert.equal(nodeName, "art101811");
+    assert.equal(title, "Vector Graphs");
+
+    assert.deepEqual(row.toObject(), { a: "art101811", "a.title": "Vector Graphs" });
+    assert.deepEqual(res.toObjects({ stripPrefix: false }), [
+      { "?a": "art101811", "?a.title": "Vector Graphs" },
+    ]);
+
+    const table = res.toString();
+    assert.match(table, /art101811/);
+    assert.match(table, /Vector Graphs/);
+    assert.match(table, /\(1 row\)/);
+  } finally {
+    db.close();
+  }
+
+  assert.equal(db.isClosed, true);
+  assert.throws(() => db.query("MATCH (?a :AcademicArticle) RETURN ?a"), /closed/i);
+});
+
+test("resolved node name types (string, uint64, UUID, hex bytes)", () => {
+  const db = open(nodeNamesDbPath, { readOnly: true });
+  try {
+    const res = db.query("MATCH (?n) RETURN ?n");
+    const values = [...res].map((row) => row.at(0));
+
+    assert.ok(values.some((v) => typeof v === "string" && !v.startsWith("_n") && !UUID_RE.test(v)));
+    assert.ok(values.some((v) => typeof v === "string" && v.startsWith("_n")));
+    assert.ok(values.some((v) => typeof v === "string" && UUID_RE.test(v)));
+    assert.ok(values.some((v) => v instanceof Uint8Array));
+
+    assert.match(res.toString(), /0x/);
+  } finally {
+    db.close();
+  }
+});
+
+test("tensor params with Float32Array/Float64Array, roundtrip, and queryAsync", async () => {
+  const query =
+    "MATCH (?a :AcademicArticle) " +
+    "LET ?d = COSINE_DISTANCE($q, ?a.embedding) " +
+    "ORDER BY ?d " +
+    "RETURN ?a, ?a.title, ?d, ?a.embedding " +
+    "LIMIT $k";
+
+  const db = open(tensorsDbPath, { readOnly: true });
+  try {
+    const q = tensorF32([4, 0, 0, 0, 0, 0, 0, 0]);
+    assert.ok(q instanceof Float32Array);
+
+    const res = db.query(query, { q, k: 3 });
+    assert.equal(res.length, 3);
+    assert.equal(res.at(0).get("a"), "art101811");
+    assert.ok(Math.abs(res.at(0).get("d")) < 1e-6);
+    assert.equal(res.at(1).get("a"), "art01");
+
+    // Returned embedding is a native Float32Array and round-trips directly into $q
+    const emb = res.at(0).get("a.embedding");
+    assert.ok(emb instanceof Float32Array);
+    assert.deepEqual([...emb], [4, 0, 0, 0, 0, 0, 0, 0]);
+
+    const resAsync = await db.queryAsync(query, { q: emb, k: 2 });
+    assert.deepEqual(
+      [...resAsync].map((r) => r.get("a")),
+      ["art101811", "art01"]
+    );
+
+    // Float64Array parameter for f64 tensor properties
+    const q64 = tensorF64([1, 2, 3, 4]);
+    assert.ok(q64 instanceof Float64Array);
+    const resF64 = db.query(
+      "MATCH (?a :AcademicArticle) LET ?d = EUCLIDEAN_DISTANCE($q, ?a.metrics) ORDER BY ?d RETURN ?a, ?d LIMIT 2",
+      { q: q64 }
+    );
+    assert.ok(Math.abs(resF64.at(0).get("d")) < 1e-9);
+  } finally {
+    db.close();
+  }
+});
+
+test("errors and tensor validation", () => {
+  assert.throws(() => open(path.join(tensorsDbPath, "does_not_exist.db")), /ERR_RUST_DB_IO/);
+  assert.throws(() => tensorF32([1.0]), /dimension/i);
+  assert.throws(() => tensorF32([1.0, Number.NaN]), /non-finite/i);
+
+  const db = open(tensorsDbPath, { readOnly: true });
+  try {
+    assert.throws(() => db.query("MATCH ??? INVALID"), /ERR_RUST_DB_PARSE/);
+    assert.throws(
+      () => db.query("MATCH (?a :AcademicArticle) WHERE ?a.title == $missing RETURN ?a"),
+      /ERR_RUST_DB_PARAMETER/
+    );
+  } finally {
+    db.close();
+  }
+});

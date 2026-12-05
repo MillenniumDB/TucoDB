@@ -1,0 +1,177 @@
+from __future__ import annotations
+
+import array
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+
+import rust_db
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _import_dataset(dataset_name: str, out_dir: Path) -> Path:
+    qm_path = REPO_ROOT / "integration_tests" / dataset_name / "db.qm"
+    assert qm_path.exists(), f"Missing dataset fixture: {qm_path}"
+
+    bulk_import = REPO_ROOT / "target" / "debug" / "bulk_import.exe"
+    if not bulk_import.exists():
+        bulk_import = REPO_ROOT / "target" / "debug" / "bulk_import"
+    if not bulk_import.exists():
+        subprocess.run(
+            ["cargo", "build", "--bin", "bulk_import"],
+            cwd=REPO_ROOT,
+            check=True,
+        )
+        bulk_import = REPO_ROOT / "target" / "debug" / (
+            "bulk_import.exe"
+            if (REPO_ROOT / "target" / "debug" / "bulk_import.exe").exists()
+            else "bulk_import"
+        )
+
+    db_dir = out_dir / dataset_name
+    subprocess.run(
+        [str(bulk_import), str(qm_path), str(db_dir)],
+        cwd=REPO_ROOT,
+        check=True,
+    )
+    return db_dir
+
+
+@pytest.fixture(scope="module")
+def tensors_db_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _import_dataset("tensors", tmp_path_factory.mktemp("graphs"))
+
+
+@pytest.fixture(scope="module")
+def node_names_db_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _import_dataset("node_names", tmp_path_factory.mktemp("graphs"))
+
+
+def test_open_query_and_print(tensors_db_path: Path) -> None:
+    with rust_db.open(tensors_db_path, read_only=True) as db:
+        assert not db.is_closed
+        assert db.read_only is True
+
+        res = db.query(
+            "MATCH (?a :AcademicArticle) "
+            "WHERE ?a.title == $title "
+            "RETURN ?a, ?a.title"
+            ,
+            {"title": "Vector Graphs"},
+        )
+
+        assert res.columns == ["?a", "?a.title"]
+        assert len(res) == 1
+
+        row = res[0]
+        assert row[0] == "art101811"
+        assert row["a"] == "art101811"
+        assert row["?a"] == "art101811"
+        assert row["a.title"] == "Vector Graphs"
+
+        node_name, title = row
+        assert (node_name, title) == ("art101811", "Vector Graphs")
+        assert row.to_dict() == {"a": "art101811", "a.title": "Vector Graphs"}
+        assert res.to_dicts(strip_prefix=False) == [
+            {"?a": "art101811", "?a.title": "Vector Graphs"}
+        ]
+
+        table = str(res)
+        assert "art101811" in table
+        assert "Vector Graphs" in table
+        assert "(1 row)" in table
+
+    assert db.is_closed
+    with pytest.raises(rust_db.DatabaseError):
+        db.query("MATCH (?a :AcademicArticle) RETURN ?a")
+
+
+def test_resolved_node_name_types(node_names_db_path: Path) -> None:
+    with rust_db.open(node_names_db_path, read_only=True) as db:
+        res = db.query("MATCH (?n) RETURN ?n")
+        values = [row[0] for row in res]
+
+        assert any(isinstance(v, str) and not v.startswith("_n") for v in values)
+        assert any(isinstance(v, str) and v.startswith("_n") for v in values)
+        assert any(isinstance(v, uuid.UUID) for v in values)
+        assert any(isinstance(v, bytes) for v in values)
+
+        table = str(res)
+        assert "0x" in table
+
+
+def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
+    query = (
+        "MATCH (?a :AcademicArticle) "
+        "LET ?d = COSINE_DISTANCE($q, ?a.embedding) "
+        "ORDER BY ?d "
+        "RETURN ?a, ?a.title, ?d, ?a.embedding "
+        "LIMIT $k"
+    )
+
+    # 1. Using rust_db.tensor_f32
+    q_tensor = rust_db.tensor_f32([4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert q_tensor.dtype == "f32"
+    assert q_tensor.dim == 8
+    assert len(q_tensor) == 8
+
+    with rust_db.open(tensors_db_path, read_only=True) as db:
+        res = db.query(query, {"q": q_tensor, "k": 3})
+        assert len(res) == 3
+        assert res[0]["a"] == "art101811"
+        assert res[0]["d"] == pytest.approx(0.0)
+        assert res[1]["a"] == "art01"
+
+        # Returned embedding is a Tensor implementing Python's buffer protocol
+        emb = res[0]["a.embedding"]
+        assert isinstance(emb, rust_db.Tensor)
+        assert emb.dtype == "f32"
+        assert emb.to_list() == [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+        mv = memoryview(emb)
+        assert mv.format == "f"
+        assert mv.shape == (8,)
+        assert list(mv) == [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        mv.release()
+
+        # Pass returned Tensor directly back into a follow-up query
+        res_roundtrip = db.query(query, {"q": emb, "k": 2})
+        assert [r["a"] for r in res_roundtrip] == ["art101811", "art01"]
+
+        # 2. Using stdlib array.array('f') via buffer protocol
+        arr_f32 = array.array("f", [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        res_arr = db.query(query, {"q": arr_f32, "k": 2})
+        assert [r["a"] for r in res_arr] == ["art101811", "art01"]
+
+        # 3. Using array.array('d') for f64 tensor properties
+        arr_f64 = array.array("d", [1.0, 2.0, 3.0, 4.0])
+        res_f64 = db.query(
+            "MATCH (?a :AcademicArticle) "
+            "LET ?d = EUCLIDEAN_DISTANCE($q, ?a.metrics) "
+            "ORDER BY ?d "
+            "RETURN ?a, ?d "
+            "LIMIT 2",
+            {"q": arr_f64},
+        )
+        assert res_f64[0]["d"] == pytest.approx(0.0)
+
+
+def test_errors_and_validation(tensors_db_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        rust_db.open(tensors_db_path / "does_not_exist.db")
+
+    with pytest.raises(ValueError):
+        rust_db.tensor_f32([1.0])  # dim < 2
+
+    with pytest.raises(ValueError):
+        rust_db.tensor_f32([1.0, float("nan")])
+
+    with rust_db.open(tensors_db_path, read_only=True) as db:
+        with pytest.raises(rust_db.ParseError):
+            db.query("MATCH ??? INVALID")
+
+        with pytest.raises(rust_db.ParameterError):
+            db.query("MATCH (?a :AcademicArticle) WHERE ?a.title == $missing RETURN ?a")

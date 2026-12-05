@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "rust-db"
+version = "0.1.0"
+description = "Embedded property graph database with MQL and vector/tensor support"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "rust_db._rust_db"
+features = ["extension-module"]
