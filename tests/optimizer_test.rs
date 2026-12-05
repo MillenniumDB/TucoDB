@@ -8,13 +8,21 @@ use rust_db::query::optimizer::Optimizer;
 use rust_db::query::var::{VarManager, VarType};
 use rust_db::storage::buffer_manager::BufferManager;
 
+const SAMPLE_GRAPH: &str = r#"
+N1 :Person age:10 name:"John Doe"
+N2 :Person age:60 name:"John Senior"
+N3 :Person age:50 name:"Jane Doe"
+N2->N3 :Married date:"2020-01-01" valid:true
+N2->N1 :Father
+N3->N1 :Mother
+"#;
+
 fn setup_db() -> (Arc<GraphCatalog>, NamedTempFile) {
-    let input = std::fs::read_to_string("db.graph").expect("db.graph must exist");
     let db_temp = NamedTempFile::new().unwrap();
     let db_path = db_temp.path().to_path_buf();
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    importer.import_from_str(&input, &db_path).unwrap();
+    importer.import_from_str(SAMPLE_GRAPH, &db_path).unwrap();
 
     let bm = BufferManager::with_page_count(100).unwrap();
     let gid = bm.register_graph(&db_path).unwrap();

@@ -932,7 +932,13 @@ impl<'a> QueryParser<'a> {
 
             let mut projection = match explicit_projection {
                 Some(proj) => proj,
-                None => self.build_star_projection(&current_op),
+                None => {
+                    let extra_exprs: Vec<LogicalExpr> = order_by_items
+                        .as_ref()
+                        .map(|items| items.iter().map(|(e, _)| e.clone()).collect())
+                        .unwrap_or_default();
+                    self.build_star_projection(&current_op, &extra_exprs)
+                }
             };
 
             // Resolve RETURN aliases referenced in ORDER BY (e.g. `RETURN COUNT(?p) AS ?cnt ORDER BY ?cnt DESC`)
@@ -983,7 +989,7 @@ impl<'a> QueryParser<'a> {
 
             let (limit, offset) = self.parse_limit_offset()?;
             if limit.is_some() || offset.is_some() {
-                let proj = self.build_star_projection(&current_op);
+                let proj = self.build_star_projection(&current_op, &[]);
                 current_op = current_op.r#return(proj, false, limit, offset);
             }
         }
@@ -1876,7 +1882,11 @@ impl<'a> QueryParser<'a> {
         Ok(items)
     }
 
-    fn build_star_projection(&mut self, current_op: &Op) -> Vec<(LogicalExpr, Var)> {
+    fn build_star_projection(
+        &mut self,
+        current_op: &Op,
+        extra_exprs: &[LogicalExpr],
+    ) -> Vec<(LogicalExpr, Var)> {
         let mut sorted_vars: Vec<Var> = current_op
             .get_all_vars()
             .into_iter()
@@ -1889,7 +1899,12 @@ impl<'a> QueryParser<'a> {
             .map(|v| (LogicalExpr::Var(v.clone()), v))
             .collect();
 
-        for derived in current_op.get_all_derived_exprs() {
+        let mut derived_exprs = current_op.get_all_derived_exprs();
+        for expr in extra_exprs {
+            expr.collect_derived_exprs(&mut derived_exprs);
+        }
+
+        for derived in derived_exprs {
             match derived {
                 DerivedExpr::Property { var, key } => {
                     if var.is_anonymous() {
