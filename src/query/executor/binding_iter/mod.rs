@@ -1,11 +1,13 @@
 pub mod assign_properties;
 pub mod bgp_iter;
+pub mod bm25_search_scan;
 pub mod distinct_hash;
 pub mod empty;
 pub mod expr_evaluator;
 pub mod filter;
 pub mod group_by;
 pub mod hash_join;
+pub mod hybrid_search_scan;
 pub mod index_nested_loop_join;
 pub mod left_outer_join;
 pub mod order_by;
@@ -24,12 +26,14 @@ use crate::query::explain::PlanNode;
 
 pub use assign_properties::AssignProperties;
 pub use bgp_iter::BGPIter;
+pub use bm25_search_scan::{Bm25SearchScan, ShowBm25IndexesIter};
 pub use distinct_hash::DistinctHash;
 pub use empty::EmptyBindingIter;
 pub use expr_evaluator::ExprEvaluator;
 pub use filter::Filter;
 pub use group_by::{HashGroupBy, PhysicalAggregate};
 pub use hash_join::{HashJoin, HashJoinKind};
+pub use hybrid_search_scan::HybridSearchScan;
 pub use index_nested_loop_join::IndexNestedLoopJoin;
 pub use left_outer_join::IndexLeftOuterJoin;
 pub use order_by::OrderBy;

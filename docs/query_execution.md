@@ -55,21 +55,21 @@ The query engine translates declarative MQL query strings into physical B+Tree i
 
 ## 2. Step-by-Step Terminal Instructions
 
-### Step 1: Import Graph Data into a Database File
+### Step 1: Import Graph Data into a Graph Folder
 
-The engine operates on database files (`.db`) created by the bottom-up bulk importer.
+The engine operates on graph folders (containing `graph.db` and any sibling sidecar files) created by the bottom-up bulk importer.
 
-To import the sample dataset `db.graph` into `test.db`:
+To import the sample dataset `db.graph` into `test_graph`:
 
 ```bash
-cargo run --bin bulk_import -- db.graph test.db
+cargo run -- import db.graph test_graph
 ```
 
 **Expected Output:**
 ```text
 Starting bulk import...
   Input:  db.graph
-  Output: test.db
+  Output: test_graph
 File read in 0.00s (184 bytes)
 Import completed successfully in 0.00s!
 Summary:
@@ -88,14 +88,14 @@ Summary:
 You can verify the imported database file, its dictionary tables, and raw B+Tree contents:
 
 ```bash
-cargo run --bin inspect_db -- test.db
+cargo run -- inspect test_graph
 ```
 
 ---
 
 ### Step 3: Run Queries from the Terminal
 
-The `query` CLI tool ([`src/bin/query.rs`](../src/bin/query.rs)) measures the **complete end-to-end execution time** in milliseconds (from parsing through finishing printing and flushing the output table), with 3 decimal places (e.g. `0.241 ms`).
+The `rust-db query` subcommand ([`src/cli/query.rs`](../src/cli/query.rs)) measures the **complete end-to-end execution time** in milliseconds (from parsing through finishing printing and flushing the output table), with 3 decimal places (e.g. `0.241 ms`).
 
 #### Option A: Single Query Execution
 
@@ -105,7 +105,7 @@ Pass the database path followed by the MQL query string enclosed in quotes.
 Scan all nodes with label `:Person` and retrieve their `name` and `age`:
 
 ```bash
-cargo run --bin query -- test.db "MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age"
+cargo run -- query test_graph "MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age"
 ```
 
 **Output:**
@@ -124,7 +124,7 @@ cargo run --bin query -- test.db "MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age"
 Find all people connected by the directed relationship `-[?e :Married]->`:
 
 ```bash
-cargo run --bin query -- test.db "MATCH (?husband :Person)-[?e :Married]->(?wife :Person) RETURN ?husband, ?wife, ?e"
+cargo run -- query test_graph "MATCH (?husband :Person)-[?e :Married]->(?wife :Person) RETURN ?husband, ?wife, ?e"
 ```
 
 **Output:**
@@ -141,7 +141,7 @@ cargo run --bin query -- test.db "MATCH (?husband :Person)-[?e :Married]->(?wife
 In MQL, an identifier without `?` is treated as a fixed node name (e.g., `N2`) or fixed edge identifier (e.g., `_e0`):
 
 ```bash
-cargo run --bin query -- test.db "MATCH (N2)-[?e :Married]->(?w :Person) RETURN ?w, ?w.name, ?e"
+cargo run -- query test_graph "MATCH (N2)-[?e :Married]->(?w :Person) RETURN ?w, ?w.name, ?e"
 ```
 
 **Output:**
@@ -158,7 +158,7 @@ cargo run --bin query -- test.db "MATCH (N2)-[?e :Married]->(?w :Person) RETURN 
 Filter nodes using arithmetic expressions, comparisons, and boolean logic:
 
 ```bash
-cargo run --bin query -- test.db "MATCH (?p :Person) WHERE ?p.age >= 20 + 30 RETURN ?p, ?p.name, ?p.age"
+cargo run -- query test_graph "MATCH (?p :Person) WHERE ?p.age >= 20 + 30 RETURN ?p, ?p.name, ?p.age"
 ```
 
 **Output:**
@@ -176,7 +176,7 @@ cargo run --bin query -- test.db "MATCH (?p :Person) WHERE ?p.age >= 20 + 30 RET
 Sort results descending by age and limit output rows with variable aliases (`AS ?alias`):
 
 ```bash
-cargo run --bin query -- test.db "MATCH (?p :Person) ORDER BY ?p.age DESC RETURN ?p, ?p.name AS ?name, ?p.age AS ?age LIMIT 2"
+cargo run -- query test_graph "MATCH (?p :Person) ORDER BY ?p.age DESC RETURN ?p, ?p.name AS ?name, ?p.age AS ?age LIMIT 2"
 ```
 
 **Output:**
@@ -194,7 +194,7 @@ cargo run --bin query -- test.db "MATCH (?p :Person) ORDER BY ?p.age DESC RETURN
 Join multiple linear patterns separated by commas (Marriage + Father + Mother):
 
 ```bash
-cargo run --bin query -- test.db "MATCH (?h :Person)-[:Married]->(?w :Person), (?h)-[:Father]->(?c :Person), (?w)-[:Mother]->(?c) RETURN ?h, ?w, ?c"
+cargo run -- query test_graph "MATCH (?h :Person)-[:Married]->(?w :Person), (?h)-[:Father]->(?c :Person), (?w)-[:Mother]->(?c) RETURN ?h, ?w, ?c"
 ```
 
 **Output:**
@@ -211,40 +211,40 @@ cargo run --bin query -- test.db "MATCH (?h :Person)-[:Married]->(?w :Person), (
 Directed edges can also point inwards using incoming arrow syntax `<-[...]-`:
 
 ```bash
-cargo run --bin query -- test.db "MATCH (?c :Person)<-[:Father]-(?h :Person) RETURN ?c, ?h"
+cargo run -- query test_graph "MATCH (?c :Person)<-[:Father]-(?h :Person) RETURN ?c, ?h"
 ```
 
 ##### 8. Node Properties in Pattern
 Filter nodes directly inside the pattern definition:
 
 ```bash
-cargo run --bin query -- test.db "MATCH (?n :Person {name: \"John Senior\"}) RETURN ?n, ?n.age"
+cargo run -- query test_graph "MATCH (?n :Person {name: \"John Senior\"}) RETURN ?n, ?n.age"
 ```
 
 ##### 9. Query Plans & Profiling (`EXPLAIN` / `EXPLAIN ANALYZE`)
 Prefix any query with `EXPLAIN` to inspect the logical and physical plans without executing them, or `EXPLAIN ANALYZE` to execute the query and print phase timings (parser, optimizer, execution), per-operator execution counters (`results`, `begin`, `next`, `self`/`total` time, selectivity, cardinality estimates), and buffer pool I/O statistics:
 
 ```bash
-cargo run --bin query -- test.db "EXPLAIN MATCH (?p :Person) WHERE ?p.age >= 50 RETURN ?p, ?p.age"
-cargo run --bin query -- test.db "EXPLAIN ANALYZE MATCH (?p :Person) WHERE ?p.age >= 50 RETURN ?p, ?p.age"
+cargo run -- query test_graph "EXPLAIN MATCH (?p :Person) WHERE ?p.age >= 50 RETURN ?p, ?p.age"
+cargo run -- query test_graph "EXPLAIN ANALYZE MATCH (?p :Person) WHERE ?p.age >= 50 RETURN ?p, ?p.age"
 ```
 
 ---
 
 #### Option B: Interactive Query Shell (REPL)
 
-To launch an interactive query shell session, run the `query` binary with only the database path:
+To launch an interactive query shell session, run `rust-db query` with only the graph folder path:
 
 ```bash
-cargo run --bin query -- test.db
+cargo run -- query test_graph
 ```
 
-You can now type queries interactively at the `rust-db>` prompt (for release-level timings, run with `cargo run --release --bin query -- test.db`):
+You can now type queries interactively at the `rust-db>` prompt (for release-level timings, run with `cargo run --release -- query test_graph`):
 
 ```text
 ========================================================
  rust-db MQL Shell
- Connected to database: test.db
+ Connected to database: test_graph/graph.db
  Type your query and press Enter.
  Type 'exit' or 'quit' to leave.
 ========================================================

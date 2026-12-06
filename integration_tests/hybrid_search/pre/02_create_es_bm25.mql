@@ -1,0 +1,6 @@
+CREATE BM25 INDEX "nota_es_bm25" WITH {
+    property: "texto",
+    normalization: "nfkdCasefold",
+    tokenization: "wsSplitPunc",
+    stopwords: "es"
+}

@@ -8,7 +8,7 @@ set -uo pipefail
 #   integration_tests/
 #     <dataset>/
 #       db.qm       (must contain at least 20 nodes and 20 edges)
-#       pre/        (optional; setup queries executed in alphabetical order after bulk_import)
+#       pre/        (optional; setup queries executed in alphabetical order after rust-db import)
 #       queries/    (supports nested subfolders; *.ordered.* enforces row order)
 #       results/    (mirrors queries/ with CSV files)
 #       errors/     (optional; supports nested subfolders; any clean error passes)
@@ -180,36 +180,27 @@ print_diff_snippet() {
     done < <(diff -u --label "$label_expected" --label "$label_actual" "$expected_file" "$actual_file" || true)
 }
 
-# Build binaries
+# Build CLI binary
 if [[ "$DO_BUILD" -eq 1 ]]; then
-    build_args=(build --bin bulk_import --bin query)
+    build_args=(build --bin rust-db)
     if [[ "$PROFILE" == "release" ]]; then
         build_args+=(--release)
     fi
     if [[ "$FAILURES_ONLY" -eq 1 ]]; then
         build_args+=(--quiet)
     else
-        printf '%sBuilding binaries (%s)...%s\n' "$DIM" "$PROFILE" "$RESET"
+        printf '%sBuilding rust-db (%s)...%s\n' "$DIM" "$PROFILE" "$RESET"
     fi
     (cd "$ROOT_DIR" && cargo "${build_args[@]}") || exit 1
 fi
 
 BIN_DIR="$ROOT_DIR/target/$PROFILE"
-if [[ -x "$BIN_DIR/bulk_import.exe" ]]; then
-    BULK_IMPORT_BIN="$BIN_DIR/bulk_import.exe"
-elif [[ -x "$BIN_DIR/bulk_import" ]]; then
-    BULK_IMPORT_BIN="$BIN_DIR/bulk_import"
+if [[ -x "$BIN_DIR/rust-db.exe" ]]; then
+    RUST_DB_BIN="$BIN_DIR/rust-db.exe"
+elif [[ -x "$BIN_DIR/rust-db" ]]; then
+    RUST_DB_BIN="$BIN_DIR/rust-db"
 else
-    printf '%sError: bulk_import binary not found in %s%s\n' "$BOLD_RED" "$BIN_DIR" "$RESET" >&2
-    exit 1
-fi
-
-if [[ -x "$BIN_DIR/query.exe" ]]; then
-    QUERY_BIN="$BIN_DIR/query.exe"
-elif [[ -x "$BIN_DIR/query" ]]; then
-    QUERY_BIN="$BIN_DIR/query"
-else
-    printf '%sError: query binary not found in %s%s\n' "$BOLD_RED" "$BIN_DIR" "$RESET" >&2
+    printf '%sError: rust-db binary not found in %s%s\n' "$BOLD_RED" "$BIN_DIR" "$RESET" >&2
     exit 1
 fi
 
@@ -334,7 +325,7 @@ for ds_dir in "${DATASETS[@]}"; do
     db_dir="$DB_OUT_DIR/${ds_name}"
     rm -rf "$db_dir"
     import_log="$TMP_DIR/${ds_name}.import.log"
-    if ! "$BULK_IMPORT_BIN" "$(to_native_path "$db_qm")" "$(to_native_path "$db_dir")" >"$import_log" 2>&1; then
+    if ! "$RUST_DB_BIN" import "$(to_native_path "$db_qm")" "$(to_native_path "$db_dir")" >"$import_log" 2>&1; then
         ensure_ds_header
         printf '  %sFAIL%s  Bulk import failed for %s/db.qm\n' "$BOLD_RED" "$RESET" "$ds_name"
         while IFS= read -r line; do
@@ -359,7 +350,7 @@ for ds_dir in "${DATASETS[@]}"; do
         ds_failed=$((ds_failed + 1))
         ensure_ds_header
         printf '  %sFAIL%s  db.qm %s[min-size]%s\n' "$BOLD_RED" "$RESET" "$DIM" "$RESET"
-        printf '        %sCould not determine imported node/edge counts from bulk_import output%s\n' "$RED" "$RESET"
+        printf '        %sCould not determine imported node/edge counts from rust-db import output%s\n' "$RED" "$RESET"
     elif [[ "$node_count" -lt "$MIN_NODES" || "$edge_count" -lt "$MIN_EDGES" ]]; then
         ds_total=$((ds_total + 1))
         ds_failed=$((ds_failed + 1))
@@ -384,7 +375,7 @@ for ds_dir in "${DATASETS[@]}"; do
             pre_path="$pre_dir/$rel"
             pre_out="$TMP_DIR/pre_actual.out"
             pre_err="$TMP_DIR/pre_actual.stderr"
-            "$QUERY_BIN" --csv --file "$(to_native_path "$pre_path")" "$native_db" >"$pre_out" 2>"$pre_err"
+            "$RUST_DB_BIN" query --csv --file "$(to_native_path "$pre_path")" "$native_db" >"$pre_out" 2>"$pre_err"
             rc=$?
             if [[ "$rc" -ne 0 ]]; then
                 pre_failed=1
@@ -455,7 +446,7 @@ for ds_dir in "${DATASETS[@]}"; do
 
         actual_raw="$TMP_DIR/actual_raw.csv"
         stderr_file="$TMP_DIR/query.stderr"
-        "$QUERY_BIN" --csv --file "$(to_native_path "$query_path")" "$native_db" >"$actual_raw" 2>"$stderr_file"
+        "$RUST_DB_BIN" query --csv --file "$(to_native_path "$query_path")" "$native_db" >"$actual_raw" 2>"$stderr_file"
         rc=$?
 
         if [[ "$rc" -ne 0 ]]; then
@@ -536,7 +527,7 @@ for ds_dir in "${DATASETS[@]}"; do
         actual_raw="$TMP_DIR/err_actual.out"
         stderr_file="$TMP_DIR/err_actual.stderr"
 
-        "$QUERY_BIN" --csv --file "$(to_native_path "$err_query_path")" "$native_db" >"$actual_raw" 2>"$stderr_file"
+        "$RUST_DB_BIN" query --csv --file "$(to_native_path "$err_query_path")" "$native_db" >"$actual_raw" 2>"$stderr_file"
         rc=$?
 
         if [[ "$rc" -eq 0 ]]; then

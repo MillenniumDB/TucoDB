@@ -1,0 +1,5 @@
+CREATE BM25 INDEX "cite_note_bm25" WITH {
+    property: "note",
+    target: "edge",
+    stopwords: "en"
+}

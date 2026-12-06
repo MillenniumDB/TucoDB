@@ -16,6 +16,9 @@ use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
+use crate::storage::sparse_search::{
+    Bm25BuildSummary, Bm25Config, Bm25Index, Bm25IndexHook, Bm25SearchHit, EntityFilter,
+};
 use crate::storage::tensor_store::{TensorFileStore, TensorStoreManager};
 use crate::storage::text_search::{
     SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig, TextIndexHook, TextSearchHit,
@@ -74,6 +77,7 @@ pub struct GraphCatalog {
     pub stats: RwLock<CatalogStats>,
     index_hooks: RwLock<Vec<Arc<dyn SecondaryIndex>>>,
     text_indexes: RwLock<HashMap<String, Arc<TextIndex>>>,
+    bm25_indexes: RwLock<HashMap<String, Arc<Bm25Index>>>,
 }
 
 impl std::fmt::Debug for GraphCatalog {
@@ -240,6 +244,7 @@ impl GraphCatalog {
             stats: RwLock::new(CatalogStats::new()),
             index_hooks: RwLock::new(Vec::new()),
             text_indexes: RwLock::new(HashMap::new()),
+            bm25_indexes: RwLock::new(HashMap::new()),
         })
     }
 
@@ -361,8 +366,10 @@ impl GraphCatalog {
             stats: RwLock::new(stats),
             index_hooks: RwLock::new(Vec::new()),
             text_indexes: RwLock::new(HashMap::new()),
+            bm25_indexes: RwLock::new(HashMap::new()),
         };
         catalog.sync_text_indexes_from_stats()?;
+        catalog.sync_bm25_indexes_from_stats()?;
         Ok(catalog)
     }
 
@@ -837,6 +844,7 @@ impl GraphCatalog {
         *self.stats.write().unwrap() = fresh_stats;
         self.strings.reload_from_catalog(&self.catalog_root)?;
         self.sync_text_indexes_from_stats()?;
+        self.sync_bm25_indexes_from_stats()?;
         Ok(())
     }
 
@@ -1043,6 +1051,208 @@ impl GraphCatalog {
             DatabaseError::QueryExecution(format!("Text index \"{}\" does not exist", name))
         })?;
         idx.search(query, search_type, max_errors)
+    }
+
+    /// Synchronizes live `Bm25Index` instances and their mutation hooks from `self.stats`.
+    fn sync_bm25_indexes_from_stats(&self) -> Result<()> {
+        let metas: Vec<SecondaryIndexMeta> = {
+            let stats = self.stats.read().unwrap();
+            stats
+                .secondary_indexes
+                .values()
+                .filter(|m| {
+                    m.kind == IndexKind::Bm25
+                        && m.root_page != 0
+                        && Bm25Config::is_encoded_config(&m.config)
+                })
+                .cloned()
+                .collect()
+        };
+
+        let mut new_map: HashMap<String, Arc<Bm25Index>> = HashMap::with_capacity(metas.len());
+        let mut new_hooks: Vec<Arc<dyn SecondaryIndex>> = Vec::with_capacity(metas.len());
+        for meta in metas {
+            let idx = Arc::new(Bm25Index::open_from_meta(
+                self.buffer_manager.clone(),
+                self.graph_id,
+                &meta,
+            )?);
+            new_map.insert(meta.name.clone(), idx.clone());
+            new_hooks.push(Arc::new(Bm25IndexHook::new(meta, idx)));
+        }
+
+        let old_names: Vec<String> = {
+            let mut map = self.bm25_indexes.write().unwrap();
+            let names: Vec<String> = map.keys().cloned().collect();
+            *map = new_map;
+            names
+        };
+        {
+            let mut hooks = self.index_hooks.write().unwrap();
+            hooks.retain(|h| !old_names.contains(&h.meta().name));
+            for hook in new_hooks {
+                let name = hook.meta().name.clone();
+                hooks.retain(|h| h.meta().name != name);
+                hooks.push(hook);
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates, bulk-loads, registers, and attaches a persistent BM25 sparse index on either
+    /// node properties (`IndexTarget::NodeProperty`) or edge properties (`IndexTarget::EdgeProperty`).
+    pub fn create_bm25_index(
+        &self,
+        name: &str,
+        target: IndexTarget,
+        property_key: &str,
+        config: Bm25Config,
+    ) -> Result<(SecondaryIndexMeta, Bm25BuildSummary)> {
+        if !matches!(target, IndexTarget::NodeProperty | IndexTarget::EdgeProperty) {
+            return Err(DatabaseError::QueryExecution(format!(
+                "BM25 index target must be NodeProperty or EdgeProperty, got {}",
+                target
+            )));
+        }
+        if name.is_empty() || name == "*" {
+            return Err(DatabaseError::QueryExecution(format!(
+                "Invalid BM25 index name: \"{}\"",
+                name
+            )));
+        }
+        config.validate()?;
+        if self.get_secondary_index(name).is_some() {
+            return Err(DatabaseError::DuplicateIndex(name.to_string()));
+        }
+
+        let mut entries: Vec<(u64, String)> = Vec::new();
+        let key_id = self.get_key_id(property_key);
+        if key_id.is_valid() {
+            let key_bytes = key_id.to_4_bytes();
+            let mut min_rec = [0u8; 19];
+            min_rec[0..4].copy_from_slice(&key_bytes);
+            min_rec[4] = ValueDiskType::StrInl as u8;
+
+            let mut max_rec = [0xFFu8; 19];
+            max_rec[0..4].copy_from_slice(&key_bytes);
+            max_rec[4] = ValueDiskType::StrExt as u8;
+
+            let tree = match target {
+                IndexTarget::NodeProperty => &self.key_value_node,
+                IndexTarget::EdgeProperty => &self.key_value_edge,
+                _ => unreachable!(),
+            };
+
+            for rec_res in tree.get_range(&Record::new(min_rec), &Record::new(max_rec))? {
+                let rec = rec_res?;
+                let val_rec = Record::<9>::from_slice(&rec[4..13]);
+                if let Value::String(s) =
+                    Value::from_record(&val_rec, |off| self.get_ext_bytes(off))?
+                {
+                    let mut id_bytes = [0u8; 6];
+                    id_bytes.copy_from_slice(&rec[13..19]);
+                    let entity_id = NodeId::from_6_bytes(&id_bytes, self.graph_id).id;
+                    entries.push((entity_id, s.to_string()));
+                }
+            }
+        }
+
+        let (bm25_index, summary) = Bm25Index::bulk_build(
+            self.buffer_manager.clone(),
+            self.graph_id,
+            target,
+            config,
+            entries,
+        )?;
+        let bm25_index = Arc::new(bm25_index);
+
+        let meta = SecondaryIndexMeta::new(name, IndexKind::Bm25, target, property_key)
+            .with_root_page(bm25_index.root_page())
+            .with_config(config.encode());
+
+        let registered = self.register_secondary_index(meta)?;
+        {
+            let mut map = self.bm25_indexes.write().unwrap();
+            map.insert(registered.name.clone(), bm25_index.clone());
+        }
+        self.attach_index_hook(Arc::new(Bm25IndexHook::new(
+            registered.clone(),
+            bm25_index,
+        )));
+
+        Ok((registered, summary))
+    }
+
+    /// Drops a named BM25 index, detaches its live mutation hook, unregisters its catalog
+    /// descriptor, and reclaims all header/trie/B+Tree pages back to `OFFSET_GC_PAGE`.
+    pub fn drop_bm25_index(&self, name: &str) -> Result<bool> {
+        let Some(meta) = self.get_secondary_index(name) else {
+            return Ok(false);
+        };
+        if meta.kind != IndexKind::Bm25 {
+            return Err(DatabaseError::QueryExecution(format!(
+                "Index \"{}\" is of kind {}, not BM25",
+                name, meta.kind
+            )));
+        }
+
+        let live_index = {
+            let mut map = self.bm25_indexes.write().unwrap();
+            map.remove(name)
+        };
+        self.detach_index_hook(name);
+        self.unregister_secondary_index(name)?;
+
+        if meta.root_page != 0 {
+            let idx = match live_index {
+                Some(i) => i,
+                None => Arc::new(Bm25Index::open_from_meta(
+                    self.buffer_manager.clone(),
+                    self.graph_id,
+                    &meta,
+                )?),
+            };
+            idx.free_all_pages(&self.page_allocator, &self.catalog_root)?;
+        }
+
+        Ok(true)
+    }
+
+    /// Looks up a live `Bm25Index` and its catalog metadata by name.
+    pub fn get_bm25_index(&self, name: &str) -> Option<(SecondaryIndexMeta, Arc<Bm25Index>)> {
+        let meta = self.get_secondary_index(name)?;
+        if meta.kind != IndexKind::Bm25 {
+            return None;
+        }
+        let idx = self.bm25_indexes.read().unwrap().get(name).cloned()?;
+        Some((meta, idx))
+    }
+
+    /// Lists all live `Bm25Index` descriptors and handles sorted by index ID.
+    pub fn list_bm25_indexes(&self) -> Vec<(SecondaryIndexMeta, Arc<Bm25Index>)> {
+        let metas = self.list_secondary_indexes();
+        let map = self.bm25_indexes.read().unwrap();
+        metas
+            .into_iter()
+            .filter(|m| m.kind == IndexKind::Bm25)
+            .filter_map(|m| map.get(&m.name).cloned().map(|idx| (m, idx)))
+            .collect()
+    }
+
+    /// Runs a BM25 Top-K search against a named BM25 index.
+    pub fn search_bm25_index(
+        &self,
+        name: &str,
+        query: &str,
+        top_k: usize,
+        k1_override: Option<f64>,
+        b_override: Option<f64>,
+        filter: &EntityFilter,
+    ) -> Result<Vec<Bm25SearchHit>> {
+        let (_, idx) = self.get_bm25_index(name).ok_or_else(|| {
+            DatabaseError::QueryExecution(format!("BM25 index \"{}\" does not exist", name))
+        })?;
+        idx.search_top_k(query, top_k, k1_override, b_override, filter)
     }
 
     /// Reads the current property value of a node or edge for `(target, entity_id, key)`.

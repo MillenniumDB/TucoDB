@@ -1,0 +1,4 @@
+?name,?target,?property,?normalization,?tokenization,?stopwords,?k1,?b
+paper_bm25,node,body,nfkdCasefold,wsSplitPunc,en,1.2,0.75
+nota_es_bm25,node,texto,nfkdCasefold,wsSplitPunc,es,1.2,0.75
+cite_note_bm25,edge,note,nfkdCasefold,wsSplitPunc,en,1.2,0.75

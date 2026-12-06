@@ -8,7 +8,7 @@ A single-file property graph database engine written in Rust (edition 2024) with
 - **Compressed B+Trees & extensible catalog** — Fixed-width `Record<N>` B+Trees with byte-level prefix compression, order-preserving numeric key encoding, linked leaf range iterators across 14 property-graph indexes, and a persistent secondary-index registry + `SecondaryIndex` mutation hooks.
 - **Fast bottom-up bulk importer** — Ingests Quad Model (`.qm`) graph files into a compact `.db` file without random page splits.
 - **MQL query & update engine** — Lexer & Pratt expression parser, logical rewriter (`TopK` fusion, numeric range pushdown, `SemiJoin`/`AntiJoin`, `HashJoin`), worst-case optimal Leapfrog Triejoin (`BptIter::seek()`) with greedy join-order fallback, and pull-based physical iterators supporting `MATCH`, `OPTIONAL { ... }`, `EXISTS` / `NOT EXISTS`, `UNION [ALL]`, `GROUP BY` / `HAVING` / aggregates, MillenniumDB MQL regular path queries (`=[...]=>(?b)` with Bidirectional BFS & `ALL SHORTEST`), `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
-- **Embedded Rust API & CLI tools** — `Database` / `WriteTransaction` / `RowStream` embedded facade with thread-safe cancellation, plus `bulk_import`, `query`, and `inspect_db` CLIs.
+- **Embedded Rust API & unified CLI** — `Database` / `WriteTransaction` / `RowStream` embedded facade with thread-safe cancellation, plus the `rust-db` CLI (`import`, `query`, `inspect`).
 
 ## Prerequisites
 
@@ -23,7 +23,7 @@ Build the project:
 cargo build --release
 ```
 
-### 1. Bulk import a graph (`.qm` -> `.db`)
+### 1. Bulk import a graph (`.qm` -> graph folder)
 
 A sample dataset is included at `integration_tests/family/db.qm`:
 
@@ -36,10 +36,10 @@ N2->N1 :Father
 N3->N1 :Mother
 ```
 
-Import it into a single `.db` file:
+Import it into a graph folder:
 
 ```bash
-cargo run --release --bin bulk_import -- integration_tests/family/db.qm family.db
+cargo run --release -- import integration_tests/family/db.qm family
 ```
 
 ### 2. Inspect the database
@@ -47,7 +47,7 @@ cargo run --release --bin bulk_import -- integration_tests/family/db.qm family.d
 View catalog statistics, label/property dictionaries, and index contents:
 
 ```bash
-cargo run --release --bin inspect_db -- family.db
+cargo run --release -- inspect family
 ```
 
 ### 3. Run MQL queries
@@ -55,19 +55,19 @@ cargo run --release --bin inspect_db -- family.db
 Run a single query from the command line:
 
 ```bash
-cargo run --release --bin query -- family.db "MATCH (?p :Person) WHERE ?p.age >= 50 ORDER BY ?p.age DESC RETURN ?p, ?p.name AS ?name, ?p.age AS ?age"
+cargo run --release -- query family "MATCH (?p :Person) WHERE ?p.age >= 50 ORDER BY ?p.age DESC RETURN ?p, ?p.name AS ?name, ?p.age AS ?age"
 ```
 
 Run a query from a file with CSV output:
 
 ```bash
-cargo run --release --bin query -- --csv --file integration_tests/family/queries/ordering/persons_by_age_desc.ordered.mql family.db
+cargo run --release -- query --csv --file integration_tests/family/queries/ordering/persons_by_age_desc.ordered.mql family
 ```
 
 Or launch the interactive MQL shell by omitting the query argument:
 
 ```bash
-cargo run --release --bin query -- family.db
+cargo run --release -- query family
 ```
 
 Type `exit` or `quit` to leave the shell.
@@ -134,7 +134,9 @@ rust-db/
 │   ├── storage/          # File I/O, BufferManager, PageGuard, compressed B+Trees
 │   ├── catalog/          # GraphCatalog, IDs, values, strings, stats, bulk importer
 │   ├── query/            # MQL lexer/parser, logical AST, join optimizer, physical iterators
-│   └── bin/              # CLI binaries (bulk_import, query, inspect_db, test_bpt)
+│   ├── cli/              # Unified `rust-db` CLI subcommands (import, query, inspect)
+│   └── main.rs           # `rust-db` CLI entrypoint
+├── examples/             # Standalone examples (e.g., test_bpt)
 ├── tests/                # Rust unit and subsystem integration tests
 ├── integration_tests/    # End-to-end Quad Model datasets, MQL queries, and expected CSVs
 ├── scripts/              # Integration test runners (run-tests.sh, run-tests.cmd)

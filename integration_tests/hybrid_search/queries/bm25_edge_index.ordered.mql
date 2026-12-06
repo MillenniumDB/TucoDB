@@ -1,0 +1,2 @@
+CALL BM25_SEARCH("cite_note_bm25", "reciprocal rank fusion hybrid", 2) YIELD ?object, ?match
+RETURN ?match

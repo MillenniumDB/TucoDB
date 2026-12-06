@@ -1,7 +1,7 @@
 # rust-db Agent Guide
 
 Single-file property graph database engine in Rust (edition 2024) with MQL query execution.
-Binaries: `bulk_import`, `query`, `inspect_db`, `test_bpt`, `rust_db`.
+Binary: `rust-db` (subcommands: `import`, `query`, `inspect`).
 
 ## Subsystem Map
 
@@ -12,10 +12,10 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | Storage & B+Tree | `src/storage/` | `docs/architecture.md`, `docs/storage.md` | `cargo test -q --test bplus_tree_test --test buffer_manager_test --test bulk_load_test` |
 | Transactions, Updates & Embedded API | `src/storage/journal.rs`, `src/db.rs`, `src/catalog/index_hook.rs`, `src/query/executor/update.rs` | `docs/transactions_and_updates.md` | `cargo test -q --test embedded_db_test --test transaction_test --test update_test` |
 | Catalog & Values | `src/catalog/` (excl. `import/`) | `docs/catalog_architecture.md` | `cargo test -q --test catalog_test` |
-| Bulk Import | `src/catalog/import/`, `src/bin/bulk_import.rs` | `docs/import_architecture.md` | `cargo test -q --test bulk_import_test` |
+| Bulk Import | `src/catalog/import/`, `src/cli/import.rs` | `docs/import_architecture.md` | `cargo test -q --test bulk_import_test` |
 | Query Parser & AST | `src/query/parser/`, `src/query/logical/` | `docs/query_execution.md` | `cargo test -q --test parser_test` |
 | Query Optimizer | `src/query/optimizer/` | `docs/query_execution.md` | `cargo test -q --test phase2_optimizer_test --test join_test --test explain_test` |
-| Query Executor & CLI | `src/query/executor/`, `src/bin/query.rs` | `docs/query_execution.md` | `cargo test -q --test optional_union_test --test aggregation_test --test path_query_test` |
+| Query Executor & CLI | `src/query/executor/`, `src/main.rs`, `src/cli/` | `docs/query_execution.md` | `cargo test -q --test cli_test --test optional_union_test --test aggregation_test --test path_query_test` |
 | E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `scripts\run-tests.cmd --no-color --failures-only [FILTER]` |
 
 ## Token-Efficient Build & Test Workflow

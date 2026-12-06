@@ -1,0 +1,2 @@
+CALL BM25_SEARCH("paper_bm25", "the bm25 and sparse inverted postings", 3) YIELD ?object, ?score
+RETURN ?object.title

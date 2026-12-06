@@ -1,22 +1,38 @@
-use std::env;
 use std::path::Path;
 use std::process;
 
-use rust_db::catalog::ids::{EdgeId, NodeId};
+use rust_db::catalog::ids::{EdgeId, KeyId, NodeId};
 use rust_db::catalog::{GraphCatalog, NodeName};
 use rust_db::storage::bplus_tree::Record;
 use rust_db::storage::buffer_manager::BufferManager;
 use rust_db::storage::resolve_existing_graph_folder;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 2 {
-        eprintln!("Usage: {} <graph_folder>", args[0]);
-        eprintln!("Example: {} my_graph", args[0]);
+pub fn print_usage(prog: &str) {
+    eprintln!("Usage:");
+    eprintln!("  {} inspect <graph_folder>", prog);
+    eprintln!();
+    eprintln!("Example:");
+    eprintln!("  {} inspect my_graph", prog);
+    eprintln!();
+    eprintln!("Options:");
+    eprintln!("  -h, --help    Show this help message");
+}
+
+pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print_usage(prog);
+        return Ok(());
+    }
+
+    if args.len() != 1 {
+        if args.len() > 1 {
+            eprintln!("Error: Too many arguments.");
+        }
+        print_usage(prog);
         process::exit(1);
     }
 
-    let graph_folder = Path::new(&args[1]);
+    let graph_folder = Path::new(&args[0]);
     let db_path = match resolve_existing_graph_folder(graph_folder) {
         Ok(p) => p,
         Err(e) => {
@@ -197,11 +213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
         let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-        let val = catalog.decode_property_value(
-            rust_db::catalog::ids::KeyId::new(kid, graph_id),
-            false,
-            &val_rec,
-        )?;
+        let val = catalog.decode_property_value(KeyId::new(kid, graph_id), false, &val_rec)?;
         println!(
             "  Node {} . {}: {}",
             resolve_node_name(nid),
@@ -250,11 +262,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let eid = EdgeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
         let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-        let val = catalog.decode_property_value(
-            rust_db::catalog::ids::KeyId::new(kid, graph_id),
-            true,
-            &val_rec,
-        )?;
+        let val = catalog.decode_property_value(KeyId::new(kid, graph_id), true, &val_rec)?;
         println!("  Edge #{} . {}: {}", eid, get_key_name(kid), val);
         ekv_count += 1;
     }

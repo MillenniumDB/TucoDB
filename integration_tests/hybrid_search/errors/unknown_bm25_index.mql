@@ -1,0 +1,2 @@
+CALL BM25_SEARCH("no_such_index", "graph") YIELD ?object
+RETURN ?object

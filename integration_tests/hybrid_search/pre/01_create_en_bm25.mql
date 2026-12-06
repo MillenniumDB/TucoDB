@@ -1,0 +1,8 @@
+CREATE BM25 INDEX "paper_bm25" WITH {
+    property: "body",
+    normalization: "nfkdCasefold",
+    tokenization: "wsSplitPunc",
+    stopwords: "en",
+    k1: 1.2,
+    b: 0.75
+}

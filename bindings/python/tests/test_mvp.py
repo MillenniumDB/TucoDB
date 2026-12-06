@@ -16,24 +16,24 @@ def _import_dataset(dataset_name: str, out_dir: Path) -> Path:
     qm_path = REPO_ROOT / "integration_tests" / dataset_name / "db.qm"
     assert qm_path.exists(), f"Missing dataset fixture: {qm_path}"
 
-    bulk_import = REPO_ROOT / "target" / "debug" / "bulk_import.exe"
-    if not bulk_import.exists():
-        bulk_import = REPO_ROOT / "target" / "debug" / "bulk_import"
-    if not bulk_import.exists():
+    rust_db_bin = REPO_ROOT / "target" / "debug" / "rust-db.exe"
+    if not rust_db_bin.exists():
+        rust_db_bin = REPO_ROOT / "target" / "debug" / "rust-db"
+    if not rust_db_bin.exists():
         subprocess.run(
-            ["cargo", "build", "--bin", "bulk_import"],
+            ["cargo", "build", "--bin", "rust-db"],
             cwd=REPO_ROOT,
             check=True,
         )
-        bulk_import = REPO_ROOT / "target" / "debug" / (
-            "bulk_import.exe"
-            if (REPO_ROOT / "target" / "debug" / "bulk_import.exe").exists()
-            else "bulk_import"
+        rust_db_bin = REPO_ROOT / "target" / "debug" / (
+            "rust-db.exe"
+            if (REPO_ROOT / "target" / "debug" / "rust-db.exe").exists()
+            else "rust-db"
         )
 
     db_dir = out_dir / dataset_name
     subprocess.run(
-        [str(bulk_import), str(qm_path), str(db_dir)],
+        [str(rust_db_bin), "import", str(qm_path), str(db_dir)],
         cwd=REPO_ROOT,
         check=True,
     )

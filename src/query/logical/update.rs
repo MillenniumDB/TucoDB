@@ -3,6 +3,7 @@ use std::fmt;
 use crate::catalog::{IndexTarget, NodeName};
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::var::Var;
+use crate::storage::sparse_search::StopwordList;
 use crate::storage::text_search::{NormalizeType, TokenizeType};
 
 /// Target node specification inside an `INSERT` pattern.
@@ -72,6 +73,19 @@ pub enum UpdateAction {
     DropTextIndex {
         name: String,
     },
+    CreateBm25Index {
+        name: String,
+        property: String,
+        target: IndexTarget,
+        normalization: NormalizeType,
+        tokenization: TokenizeType,
+        stopwords: StopwordList,
+        k1: f64,
+        b: f64,
+    },
+    DropBm25Index {
+        name: String,
+    },
 }
 
 impl UpdateAction {
@@ -88,7 +102,9 @@ impl UpdateAction {
             | Self::RemoveLabel { .. }
             | Self::Delete { .. }
             | Self::CreateTextIndex { .. }
-            | Self::DropTextIndex { .. } => {}
+            | Self::DropTextIndex { .. }
+            | Self::CreateBm25Index { .. }
+            | Self::DropBm25Index { .. } => {}
         }
     }
 
@@ -105,7 +121,9 @@ impl UpdateAction {
             | Self::RemoveLabel { .. }
             | Self::Delete { .. }
             | Self::CreateTextIndex { .. }
-            | Self::DropTextIndex { .. } => {}
+            | Self::DropTextIndex { .. }
+            | Self::CreateBm25Index { .. }
+            | Self::DropBm25Index { .. } => {}
         }
     }
 }
@@ -190,6 +208,21 @@ impl fmt::Display for UpdateAction {
                 name, target, property, normalization, tokenization
             ),
             Self::DropTextIndex { name } => write!(f, "DropTextIndex(\"{}\")", name),
+            Self::CreateBm25Index {
+                name,
+                property,
+                target,
+                normalization,
+                tokenization,
+                stopwords,
+                k1,
+                b,
+            } => write!(
+                f,
+                "CreateBm25Index(\"{}\", target={}, property=\"{}\", normalization={}, tokenization={}, stopwords={}, k1={}, b={})",
+                name, target, property, normalization, tokenization, stopwords, k1, b
+            ),
+            Self::DropBm25Index { name } => write!(f, "DropBm25Index(\"{}\")", name),
         }
     }
 }

@@ -1,0 +1,6 @@
+CALL HYBRID_SEARCH({
+    sparse: { index: "paper_bm25", query: "graph" },
+    dense:  { property: "emb", query: tensorFloat("[1.0, 0.0, 0.0, 0.0]") },
+    alpha: 1.5
+}) YIELD ?object
+RETURN ?object

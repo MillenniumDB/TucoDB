@@ -18,7 +18,7 @@ Each top-level folder under `integration_tests/` is a self-contained dataset:
 ```text
 integration_tests/<dataset>/
 ├── db.qm                           # Required: Quad Model graph input
-├── pre/                            # Optional: setup queries run in alphabetical order after bulk_import
+├── pre/                            # Optional: setup queries run in alphabetical order after `rust-db import`
 │   ├── 01_create_index.mql
 │   └── 02_insert_extra.mql
 ├── queries/                        # Positive MQL queries (subfolders allowed)
@@ -37,9 +37,9 @@ integration_tests/<dataset>/
    - Nodes: `N1 :Person age:10 name:"John Doe"`
    - Edges: `N2->N3 :Married date:"2020-01-01" valid:true`
    - **Minimum size**: Must contain at least **20 nodes** and **20 edges** to avoid overly trivial test graphs. Enforced automatically by `scripts/run-tests.sh` (fails with `[min-size]` if below the threshold).
-   - Imported fresh via `bulk_import` before running the dataset's queries.
+   - Imported fresh via `rust-db import` before running the dataset's queries.
 2. **Setup queries (`pre/`, optional)**:
-   - Executed in alphabetical (`LC_ALL=C sort`) order via `query --csv --file` right after `bulk_import` and before `queries/` and `errors/` (e.g., `01_create_index.mql`, `02_insert_data.mql`).
+   - Executed in alphabetical (`LC_ALL=C sort`) order via `rust-db query --csv --file` right after `rust-db import` and before `queries/` and `errors/` (e.g., `01_create_index.mql`, `02_insert_data.mql`).
    - No matching files in `results/` are needed; if any `pre/` query exits non-zero, the dataset fails with `[pre]` and skips its remaining queries.
 3. **Positive queries (`queries/`)**:
    - Recognized extensions: `.mql` (preferred), `.query`, `.rq`, `.sql`, `.txt`.
@@ -47,7 +47,7 @@ integration_tests/<dataset>/
    - **Ordering**: By default, CSV rows (excluding header) are sorted before comparison. Append `.ordered` before the extension (e.g., `top_users.ordered.mql` + `top_users.ordered.csv`) to assert exact row order (such as `ORDER BY` / `LIMIT`).
    - **No orphans**: Every file in `results/` must match a query in `queries/`, or the suite fails with `[orphan]`.
 4. **Expected CSV (`results/`)**:
-   - Line 1 must match the exact CSV header emitted by `query --csv` (e.g., `?n,?age`).
+   - Line 1 must match the exact CSV header emitted by `rust-db query --csv` (e.g., `?n,?age`).
    - CRLF and trailing blank lines are normalized automatically.
 5. **Negative error tests (`errors/`)**:
    - Must exit with a non-zero status code **without** panicking (exit code `101` or `"panicked at"` in stderr fails the test).
@@ -60,7 +60,7 @@ integration_tests/<dataset>/
    scripts\run-tests.cmd --no-color --failures-only <filter>
    ```
    Add `--no-build` if `src/` has not changed since the last build.
-2. If you want to inspect the imported `.db` file with `inspect_db` or `query`, pass `--keep-dbs` (writes to `target/integration_dbs/<dataset>.db`).
+2. If you want to inspect the imported graph folder with `rust-db inspect` or `rust-db query`, pass `--keep-dbs` (writes to `target/integration_dbs/<dataset>`).
 3. Run the full suite before finishing to ensure no orphan results or regressions:
    ```powershell
    scripts\run-tests.cmd --no-color --failures-only

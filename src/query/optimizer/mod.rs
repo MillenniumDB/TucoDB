@@ -12,10 +12,11 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::ProfiledBindingIdIter;
 use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
-    AssignProperties, BGPIter, BindingIter, DistinctHash, EmptyBindingIter, ExprEvaluator, Filter,
-    HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy,
-    PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, ShowTextIndexesIter,
-    SingleResultBindingIter, Slice, TensorTopKScan, TextSearchScan, TopK, UnionIter,
+    AssignProperties, BGPIter, BindingIter, Bm25SearchScan, DistinctHash, EmptyBindingIter,
+    ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind, HybridSearchScan,
+    IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, PhysicalAggregate, ProfiledBindingIter,
+    SemiAntiJoin, ShowBm25IndexesIter, ShowTextIndexesIter, SingleResultBindingIter, Slice,
+    TensorTopKScan, TextSearchScan, TopK, UnionIter,
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr,
@@ -23,7 +24,7 @@ use crate::query::expr::{
     TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg, VarExpr,
 };
 use crate::query::logical::expr::LogicalExpr;
-use crate::query::logical::op::{Op, ProcedureKind};
+use crate::query::logical::op::{Op, ProcedureCall};
 use crate::query::logical::pattern::VarOr;
 pub use crate::query::optimizer::join_order::{GreedyOptimizer, LeapfrogOptimizer};
 pub use crate::query::optimizer::plan::Plan;
@@ -946,32 +947,114 @@ impl Optimizer {
             Op::Update { .. } => Err(crate::error::DatabaseError::QueryExecution(
                 "Update queries must be executed via Database::execute() or WriteTransaction::execute()".into(),
             )),
-            Op::Call {
-                procedure,
-                args,
-                yield_vars,
-            } => {
-                let mut lowered_args = Vec::with_capacity(args.len());
-                for arg in args {
-                    lowered_args.push(self.lower_expr(arg)?);
-                }
+            Op::Call { call, yield_vars } => {
+                let iter: Box<dyn BindingIter> = match call {
+                    ProcedureCall::TextSearch { args } => {
+                        let mut lowered_args = Vec::with_capacity(args.len());
+                        for arg in args {
+                            lowered_args.push(self.lower_expr(arg)?);
+                        }
+                        Box::new(TextSearchScan::new(lowered_args, yield_vars.clone()))
+                    }
+                    ProcedureCall::Bm25Search {
+                        index_name,
+                        query,
+                        limit,
+                        k1,
+                        b,
+                        labels,
+                    } => {
+                        let index_name = self.lower_expr(index_name)?;
+                        let query = self.lower_expr(query)?;
+                        let limit = limit.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let k1 = k1.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let b = b.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let mut lowered_labels = Vec::with_capacity(labels.len());
+                        for l in labels {
+                            lowered_labels.push(self.lower_expr(l)?);
+                        }
+                        Box::new(Bm25SearchScan::new(
+                            index_name,
+                            query,
+                            limit,
+                            k1,
+                            b,
+                            lowered_labels,
+                            yield_vars.clone(),
+                        ))
+                    }
+                    ProcedureCall::HybridSearch {
+                        sparse_index,
+                        sparse_query,
+                        sparse_k1,
+                        sparse_b,
+                        dense_property,
+                        dense_query,
+                        dense_metric,
+                        fusion,
+                        alpha,
+                        rrf_k,
+                        oversample,
+                        limit,
+                        labels,
+                    } => {
+                        let sparse_index = self.lower_expr(sparse_index)?;
+                        let sparse_query = self.lower_expr(sparse_query)?;
+                        let sparse_k1 = sparse_k1.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let sparse_b = sparse_b.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let dense_property = self.lower_expr(dense_property)?;
+                        let dense_query = self.lower_expr(dense_query)?;
+                        let dense_metric = dense_metric
+                            .as_ref()
+                            .map(|e| self.lower_expr(e))
+                            .transpose()?;
+                        let fusion = fusion.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let alpha = alpha.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let rrf_k = rrf_k.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let oversample =
+                            oversample.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let limit = limit.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let mut lowered_labels = Vec::with_capacity(labels.len());
+                        for l in labels {
+                            lowered_labels.push(self.lower_expr(l)?);
+                        }
+                        Box::new(HybridSearchScan::new(
+                            sparse_index,
+                            sparse_query,
+                            sparse_k1,
+                            sparse_b,
+                            dense_property,
+                            dense_query,
+                            dense_metric,
+                            fusion,
+                            alpha,
+                            rrf_k,
+                            oversample,
+                            limit,
+                            lowered_labels,
+                            yield_vars.clone(),
+                        ))
+                    }
+                };
                 for (_, v) in yield_vars {
                     self.assigned_properties.retain(|(pv, _)| pv != v);
                     self.assigned_labels.retain(|lv| lv != v);
                     self.assigned_entity_properties.retain(|epv| epv != v);
                     self.safe_assigned_vars.insert(v.clone());
                 }
-                match procedure {
-                    ProcedureKind::TextSearch => Ok(self.wrap_iter(Box::new(
-                        TextSearchScan::new(lowered_args, yield_vars.clone()),
-                    ))),
-                }
+                Ok(self.wrap_iter(iter))
             }
             Op::ShowTextIndexes { out_vars, .. } => {
                 for v in out_vars {
                     self.safe_assigned_vars.insert(v.clone());
                 }
                 Ok(self.wrap_iter(Box::new(ShowTextIndexesIter::new(out_vars.clone()))))
+            }
+            Op::ShowBm25Indexes { out_vars, .. } => {
+                for v in out_vars {
+                    self.safe_assigned_vars.insert(v.clone());
+                }
+                Ok(self.wrap_iter(Box::new(ShowBm25IndexesIter::new(out_vars.clone()))))
             }
         }
     }

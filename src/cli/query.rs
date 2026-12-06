@@ -1,4 +1,3 @@
-use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -180,8 +179,13 @@ fn execute_query(
 
         let elapsed = start.elapsed();
         let mut out = BufWriter::new(io::stdout().lock());
-        writeln!(out, "OK ({} in {:.3} ms)", summary, elapsed.as_secs_f64() * 1000.0)
-            .map_err(|e| format!("Output error: {}", e))?;
+        writeln!(
+            out,
+            "OK ({} in {:.3} ms)",
+            summary,
+            elapsed.as_secs_f64() * 1000.0
+        )
+        .map_err(|e| format!("Output error: {}", e))?;
         out.flush().map_err(|e| format!("Output error: {}", e))?;
         return Ok(());
     }
@@ -196,7 +200,8 @@ fn execute_query(
         Op::Union {
             headers, out_vars, ..
         }
-        | Op::ShowTextIndexes { headers, out_vars } => headers
+        | Op::ShowTextIndexes { headers, out_vars }
+        | Op::ShowBm25Indexes { headers, out_vars } => headers
             .iter()
             .cloned()
             .zip(out_vars.iter().cloned())
@@ -324,18 +329,21 @@ fn execute_query(
     Ok(())
 }
 
-fn print_usage(prog: &str) {
+pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
     eprintln!("  1. Single query execution:");
-    eprintln!("     {} [OPTIONS] <graph_folder> \"<query>\"", prog);
-    eprintln!("     {} [OPTIONS] <graph_folder> --file <query_file>", prog);
+    eprintln!("     {} query [OPTIONS] <graph_folder> \"<query>\"", prog);
     eprintln!(
-        "     Example: {} my_graph \"MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age\"",
+        "     {} query [OPTIONS] <graph_folder> --file <query_file>",
+        prog
+    );
+    eprintln!(
+        "     Example: {} query my_graph \"MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age\"",
         prog
     );
     eprintln!();
     eprintln!("  2. Interactive query shell (REPL):");
-    eprintln!("     {} [OPTIONS] <graph_folder>", prog);
+    eprintln!("     {} query [OPTIONS] <graph_folder>", prog);
     eprintln!();
     eprintln!("Options:");
     eprintln!("  --csv                  Output results in CSV format");
@@ -365,15 +373,12 @@ fn read_repl_line<R: BufRead>(reader: &mut R, is_terminal: bool) -> io::Result<R
     Ok(ReplInput::Line(line))
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = env::args().collect();
-    let prog = &args[0];
-
+pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut format = OutputFormat::Table;
     let mut query_file: Option<PathBuf> = None;
     let mut positional: Vec<String> = Vec::new();
 
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {

@@ -17,11 +17,11 @@ let tempRoot;
 let tensorsDbPath;
 let nodeNamesDbPath;
 
-function resolveBulkImportBin() {
-  const exe = process.platform === "win32" ? "bulk_import.exe" : "bulk_import";
+function resolveRustDbBin() {
+  const exe = process.platform === "win32" ? "rust-db.exe" : "rust-db";
   const binPath = path.join(REPO_ROOT, "target", "debug", exe);
   if (!existsSync(binPath)) {
-    execFileSync("cargo", ["build", "--bin", "bulk_import"], {
+    execFileSync("cargo", ["build", "--bin", "rust-db"], {
       cwd: REPO_ROOT,
       stdio: "inherit",
     });
@@ -32,7 +32,7 @@ function resolveBulkImportBin() {
 function importDataset(datasetName, outRoot) {
   const qmPath = path.join(REPO_ROOT, "integration_tests", datasetName, "db.qm");
   const dbDir = path.join(outRoot, datasetName);
-  execFileSync(resolveBulkImportBin(), [qmPath, dbDir], {
+  execFileSync(resolveRustDbBin(), ["import", qmPath, dbDir], {
     cwd: REPO_ROOT,
     stdio: "ignore",
   });

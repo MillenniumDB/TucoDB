@@ -12,6 +12,7 @@ use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
 use crate::query::optimizer::Optimizer;
 use crate::query::params::Params;
 use crate::query::var::{Var, VarManager};
+use crate::storage::sparse_search::{Bm25Config, StopwordList};
 use crate::storage::text_search::{NormalizeType, TextIndexConfig, TokenizeType};
 
 /// Counters summarizing the graph mutations performed by an MQL update statement or transaction.
@@ -126,6 +127,19 @@ enum LoweredAction {
     DropTextIndex {
         name: String,
     },
+    CreateBm25Index {
+        name: String,
+        property: String,
+        target: IndexTarget,
+        normalization: NormalizeType,
+        tokenization: TokenizeType,
+        stopwords: StopwordList,
+        k1: f64,
+        b: f64,
+    },
+    DropBm25Index {
+        name: String,
+    },
 }
 
 /// Executes an `Op::Update` plan using Halloween-safe eager materialization:
@@ -236,6 +250,30 @@ pub fn execute_update(
             }
             UpdateAction::DropTextIndex { name } => {
                 lowered_actions.push(LoweredAction::DropTextIndex { name: name.clone() });
+            }
+            UpdateAction::CreateBm25Index {
+                name,
+                property,
+                target,
+                normalization,
+                tokenization,
+                stopwords,
+                k1,
+                b,
+            } => {
+                lowered_actions.push(LoweredAction::CreateBm25Index {
+                    name: name.clone(),
+                    property: property.clone(),
+                    target: *target,
+                    normalization: *normalization,
+                    tokenization: *tokenization,
+                    stopwords: *stopwords,
+                    k1: *k1,
+                    b: *b,
+                });
+            }
+            UpdateAction::DropBm25Index { name } => {
+                lowered_actions.push(LoweredAction::DropBm25Index { name: name.clone() });
             }
         }
     }
@@ -479,6 +517,31 @@ pub fn execute_update(
                 }
                 LoweredAction::DropTextIndex { name } => {
                     if catalog.drop_text_index(name)? {
+                        summary.indexes_dropped += 1;
+                    }
+                }
+                LoweredAction::CreateBm25Index {
+                    name,
+                    property,
+                    target,
+                    normalization,
+                    tokenization,
+                    stopwords,
+                    k1,
+                    b,
+                } => {
+                    let config = Bm25Config::new(
+                        *normalization,
+                        *tokenization,
+                        *stopwords,
+                        *k1,
+                        *b,
+                    );
+                    catalog.create_bm25_index(name, *target, property, config)?;
+                    summary.indexes_created += 1;
+                }
+                LoweredAction::DropBm25Index { name } => {
+                    if catalog.drop_bm25_index(name)? {
                         summary.indexes_dropped += 1;
                     }
                 }

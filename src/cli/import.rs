@@ -1,4 +1,3 @@
-use std::env;
 use std::fs;
 use std::path::Path;
 use std::process;
@@ -6,16 +5,33 @@ use std::time::Instant;
 
 use rust_db::catalog::import::{BulkImporter, ImportConfig};
 
-fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
-        eprintln!("Usage: {} <input_graph_file> <output_graph_folder>", args[0]);
-        eprintln!("Example: {} data/graph.qm data/my_graph", args[0]);
+pub fn print_usage(prog: &str) {
+    eprintln!("Usage:");
+    eprintln!("  {} import <input_graph_file> <output_graph_folder>", prog);
+    eprintln!();
+    eprintln!("Example:");
+    eprintln!("  {} import data/graph.qm data/my_graph", prog);
+    eprintln!();
+    eprintln!("Options:");
+    eprintln!("  -h, --help    Show this help message");
+}
+
+pub fn run(prog: &str, args: &[String]) {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print_usage(prog);
+        return;
+    }
+
+    if args.len() != 2 {
+        if args.len() > 2 {
+            eprintln!("Error: Too many arguments.");
+        }
+        print_usage(prog);
         process::exit(1);
     }
 
-    let input_path = Path::new(&args[1]);
-    let output_dir = Path::new(&args[2]);
+    let input_path = Path::new(&args[0]);
+    let output_dir = Path::new(&args[1]);
 
     if output_dir.is_file() {
         eprintln!(

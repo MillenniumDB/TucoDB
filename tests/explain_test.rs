@@ -313,13 +313,17 @@ fn test_explain_analyze_buffer_pool_cold_vs_warm() {
 fn test_query_cli_explain_and_explain_analyze() {
     let (_catalog, db_temp) = setup_db();
     let db_path = db_temp.path().to_str().unwrap();
-    let bin = env!("CARGO_BIN_EXE_query");
+    let bin = env!("CARGO_BIN_EXE_rust-db");
 
     // EXPLAIN via CLI
     let out = Command::new(bin)
-        .args([db_path, "EXPLAIN MATCH (?p :Person) RETURN ?p, ?p.age"])
+        .args([
+            "query",
+            db_path,
+            "EXPLAIN MATCH (?p :Person) RETURN ?p, ?p.age",
+        ])
         .output()
-        .expect("Failed to execute query binary");
+        .expect("Failed to execute rust-db binary");
     assert!(
         out.status.success(),
         "CLI EXPLAIN failed: {}",
@@ -333,11 +337,12 @@ fn test_query_cli_explain_and_explain_analyze() {
     // EXPLAIN ANALYZE via CLI
     let out2 = Command::new(bin)
         .args([
+            "query",
             db_path,
             "EXPLAIN ANALYZE MATCH (?h :Person)-[?e :Married]->(?w :Person) WHERE ?h.age >= 50 ORDER BY ?h.age DESC RETURN ?h, ?w, ?h.age LIMIT 2",
         ])
         .output()
-        .expect("Failed to execute query binary");
+        .expect("Failed to execute rust-db binary");
     assert!(
         out2.status.success(),
         "CLI EXPLAIN ANALYZE failed: {}",

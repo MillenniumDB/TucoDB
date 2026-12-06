@@ -1,0 +1,251 @@
+# Search Subsystem Architecture (Developer & AI Agent Reference)
+
+This document is the technical reference for `rust-db`'s search stack: **TextTrie** (`TEXT_SEARCH`), **BM25 Sparse Search** (`BM25_SEARCH`), **Dense Tensor Nearest Neighbor** (`TensorTopKScan`), and **Hybrid Search** (`HYBRID_SEARCH`). It covers storage formats, execution algorithms, invariants, parser/optimizer hooks, and planned extension points.
+
+---
+
+## 1. Subsystem Map
+
+| Component | Source Files | Targeted Tests |
+| :--- | :--- | :--- |
+| **Text Analysis** (Normalization, Tokenization, Stopwords) | `src/storage/text_search/normalize.rs`, `src/storage/text_search/tokenize.rs`, `src/storage/sparse_search/stopwords.rs` | `cargo test -q --lib text_search`, `cargo test -q --lib sparse_search` |
+| **TextTrie Index** (`IndexKind::TextTrie`) | `src/storage/text_search/trie.rs`, `src/storage/text_search/index.rs`, `src/query/executor/binding_iter/text_search_scan.rs` | `cargo test -q --test text_index_test`, `scripts\run-tests.cmd --no-color --failures-only text_search` |
+| **BM25 Sparse Index & MaxScore** (`IndexKind::Bm25`) | `src/storage/sparse_search/bm25.rs`, `src/storage/sparse_search/cursor.rs`, `src/query/executor/binding_iter/bm25_search_scan.rs` | `cargo test -q --test bm25_hybrid_test`, `scripts\run-tests.cmd --no-color --failures-only hybrid_search` |
+| **Transactional B+Tree Bulk Loader** | `src/storage/bplus_tree/bulk_load.rs` (`bulk_load_into_buffer_manager`), `src/storage/bplus_tree/tree.rs` | `cargo test -q --test bulk_load_test --test bm25_hybrid_test` |
+| **Dense Tensor Storage & NN Scan** | `src/catalog/tensor.rs`, `src/storage/tensor_store.rs`, `src/query/executor/binding_iter/tensor_top_k_scan.rs`, `src/query/optimizer/plans/tensor_exact_plan.rs` | `cargo test -q --test tensor_test`, `scripts\run-tests.cmd --no-color --failures-only tensors` |
+| **Hybrid Fusion & Executor** | `src/storage/sparse_search/hybrid.rs`, `src/query/executor/binding_iter/hybrid_search_scan.rs` | `cargo test -q --lib sparse_search --test bm25_hybrid_test`, `scripts\run-tests.cmd --no-color --failures-only hybrid_search` |
+| **Catalog Registry & Hooks** | `src/catalog/stats.rs`, `src/catalog/index_hook.rs`, `src/catalog/graph_catalog.rs` | `cargo test -q --test embedded_db_test --test transaction_test` |
+| **MQL Parser, AST, Optimizer & DDL** | `src/query/parser/mod.rs`, `src/query/logical/op.rs`, `src/query/logical/update.rs`, `src/query/optimizer/mod.rs`, `src/query/executor/update.rs` | `cargo test -q --test parser_test --test update_test` |
+
+---
+
+## 2. High-Level Architecture
+
+```mermaid
+flowchart TD
+    MQL["MQL Parser: DDL, CALL TEXT/BM25/HYBRID_SEARCH, Tensor ORDER BY LIMIT"]
+    MQL --> Opt["Optimizer (src/query/optimizer/mod.rs)"]
+
+    Opt --> TextScan["TextSearchScan"]
+    Opt --> Bm25Scan["Bm25SearchScan"]
+    Opt --> TensorScan["TensorTopKScan (try_build_tensor_top_k_scan)"]
+    Opt --> HybridScan["HybridSearchScan (parallel sparse + dense + fusion)"]
+
+    HybridScan --> Filter["Shared EntityFilter (All | Bitset | SortedIds)"]
+    HybridScan --> Bm25Idx["Bm25Index (MaxScore over PostingCursor)"]
+    HybridScan --> TensorStore["TensorFileStore (parallel_top_k_scan + distance_to_slot backfill)"]
+    HybridScan --> Fusion["fuse_hybrid_results (RRF | Linear Min-Max | DBSF)"]
+
+    TextScan --> TextIdx["TextIndex (PagedTrie + 14B B+Tree)"]
+    Bm25Scan --> Bm25Idx
+    TensorScan --> TensorStore
+
+    TextIdx --> BM["BufferManager (4 KB pages, ACID journal)"]
+    Bm25Idx --> BM
+    BM --> DB[("Single *.db File")]
+    TensorStore --> Sidecar[("Sidecar tensor_k{id}_{node|edge}.vec + .meta")]
+```
+
+### Key Architectural Invariant
+- **TextTrie** and **BM25** live entirely inside the single `.db` file on `BufferManager` 4 KB pages. All writes go through `PageGuard::write()`, so page-level rollback journals, crash recovery, and `PageAllocator` page reclamation work automatically with zero index-specific undo logging.
+- **Dense Tensors** live in contiguous sidecar `.vec` + `.meta` files managed by `TensorStoreManager`, synchronized with `.db` commits via two-phase deferred frees + `sync_all()` + truncation crash recovery.
+
+---
+
+## 3. Text Index Internals (`IndexKind::TextTrie`)
+
+Files: [`src/storage/text_search/trie.rs`](../src/storage/text_search/trie.rs), [`src/storage/text_search/index.rs`](../src/storage/text_search/index.rs), [`src/query/executor/binding_iter/text_search_scan.rs`](../src/query/executor/binding_iter/text_search_scan.rs).
+
+### 3.1 On-Disk Structures
+`SecondaryIndexMeta` stores:
+- `kind = IndexKind::TextTrie (1)`
+- `root_page = PagedTrie` header page number
+- `aux_page = BPlusTree<14>` root page number
+- `config = [version=1, normalize_u8, tokenize_u8]` (3 bytes)
+
+1. **`PagedTrie`**: Compact radix trie allocated in power-of-2 slot bins (`32..4092` bytes) inside 4 KB data pages, with per-bin free lists stored in its header page.
+   - Each node stores `trie_id: u32`, `doc_count: u32`, `capacity: u16`, `str_len: u8`, `child_count: u16`, UTF-8 edge bytes, and sorted `(byte, TriePtr)` children.
+   - Header tracks `indexed_elements` and `indexed_tokens` (**note:** in `TextIndex`, `indexed_tokens` counts *unique* tokens per document, not total occurrences).
+   - Supports exact (`Match`), `Prefix`, and character-level UTF-8 Levenshtein fuzzy search (`max_errors > 0`).
+2. **Postings `BPlusTree<14>`**:
+   - Record layout: `[trie_id: 4B BE | score: 4B BE | entity_id: 6B BE]`.
+   - `score = compute_token_score(token_count, total_tokens)` in `[0, u32::MAX]` where `0` is best (static ratio baked at insert time; lower is better).
+
+### 3.2 Retrieval & Mutation
+- Single-token exact match streams directly in `(score ASC, entity_id ASC)` order from `BPlusTree<14>`.
+- Multi-token and fuzzy/prefix searches accumulate into a `HashMap<u64, EntityAccum>` and rank by `(matched_tokens DESC, missing_weight ASC, total_errors ASC, avg_score ASC, avg_matched_chars ASC, entity_id ASC)`.
+- `TextIndexHook` implements `SecondaryIndex::on_event` for `NodePropertySet/Removed` and `EdgePropertySet/Removed`. Deletes reconstruct exact `(trie_id, score, entity_id)` tuples from `old_value` (no forward index required).
+
+---
+
+## 4. BM25 Sparse Search Internals (`IndexKind::Bm25`)
+
+Files: [`src/storage/sparse_search/bm25.rs`](../src/storage/sparse_search/bm25.rs), [`src/storage/sparse_search/cursor.rs`](../src/storage/sparse_search/cursor.rs), [`src/storage/sparse_search/stopwords.rs`](../src/storage/sparse_search/stopwords.rs), [`src/query/executor/binding_iter/bm25_search_scan.rs`](../src/query/executor/binding_iter/bm25_search_scan.rs).
+
+### 4.1 On-Disk Layout
+
+`SecondaryIndexMeta` stores:
+- `kind = IndexKind::Bm25 (2)`
+- `root_page` = BM25 Header Page number
+- `aux_page` = `0` (reserved)
+- `config` = 24-byte encoded `Bm25Config`:
+  ```text
+  [0..4]   magic       = b"BM25"
+  [4]      version     = 1u8
+  [5]      normalize   = NormalizeType as u8
+  [6]      tokenize    = TokenizeType as u8
+  [7]      stopwords   = StopwordList as u8 (0=None, 1=English, 2=Spanish)
+  [8..16]  k1          = f64 LE
+  [16..24] b           = f64 LE
+  ```
+  > **Catalog sync invariant:** `GraphCatalog::sync_bm25_indexes_from_stats` checks `Bm25Config::is_encoded_config(&meta.config)` (24+ bytes with `b"BM25"` magic) before opening a `Bm25Index`. This preserves backwards compatibility with tests/callers registering custom placeholder `SecondaryIndexMeta` entries with `IndexKind::Bm25` and arbitrary raw config bytes.
+
+**BM25 Header Page (4096 bytes):**
+```text
+[0..4]   magic                = b"BM25"
+[4..8]   version              = 1u32 LE
+[8]      backend_kind         = 1u8 (1 = BPlusTree; extensible to block segments)
+[12..16] trie_header_page     = u32 LE (PagedTrie vocabulary)
+[16..20] postings_root_page   = u32 LE (BPlusTree<14>)
+[20..24] term_stats_root_page = u32 LE (BPlusTree<8>)
+[24..32] doc_count (N)        = u64 LE
+[32..40] total_tokens         = u64 LE (sum of clamped doc_len; avgdl = total_tokens / N)
+```
+
+**Three Sub-Structures:**
+1. **Vocabulary (`PagedTrie`)**: Unmodified `PagedTrie` v1 mapping normalized non-stopword token → `(term_id: u32, df: u32)`.
+2. **Postings (`BPlusTree<14>`, doc-ID ordered)**:
+   ```text
+   [0..4]   term_id   (u32 BE)
+   [4..10]  entity_id (u48 BE)
+   [10..12] tf        (u16 BE, clamped at u16::MAX)
+   [12..14] doc_len   (u16 BE, clamped at u16::MAX)
+   ```
+   - Storing `doc_len: u16` inline eliminates a secondary per-posting doc-length lookup, keeps scores exact up to 65,535 tokens, stays live as `avgdl` drifts over updates, and makes deletes deterministic from `old_value`.
+   - Doc-ID ordering enables forward-only monotonic `BptIter::seek` skipping (MaxScore / WAND) and direct sorted intersection with label/graph candidate IDs.
+3. **Term Upper-Bound Stats (`BPlusTree<8>`)**:
+   ```text
+   [0..4]   term_id     (u32 BE)
+   [4..6]   max_tf      (u16 BE)
+   [6..8]   min_doc_len (u16 BE)
+   ```
+   - **Exact Live Upper-Bound Invariant:** BM25 TF-norm $f(tf, L) = \frac{tf(k_1 + 1)}{tf + k_1(1 - b + b \cdot L / \text{avgdl})}$ is monotonically increasing in $tf$ and non-increasing in $L$. Therefore $\text{UB}(t) = \text{IDF}(t; N, df) \cdot qtf \cdot f(\text{max\_tf}, \text{min\_doc\_len})$ is a **guaranteed exact upper bound** even as `avgdl` shifts or when the user overrides `k1`/`b` at query time.
+   - Inserts update `(max_tf, min_doc_len)` in $O(1)$ (only rewriting the `Record<8>` when a bound expands). Deletes leave bounds monotonically conservative ($O(1)$ delete; MaxScore stays 100% exact).
+
+### 4.2 Transactional Bottom-Up Bulk Loading
+On `CREATE BM25 INDEX`, `GraphCatalog::create_bm25_index` scans `key_value_node` or `key_value_edge` for `StrInl..=StrExt` records and calls `Bm25Index::bulk_build`, which sorts postings and term stats in memory and builds both B+Trees via `BPlusTree::bulk_load_into_buffer_manager` ([`src/storage/bplus_tree/bulk_load.rs`](../src/storage/bplus_tree/bulk_load.rs)).
+
+Unlike offline `bulk_load` (which writes contiguous page ranges to `W: Write`), `bulk_load_into_buffer_manager`:
+- Allocates real (potentially non-contiguous, recycled) pages via `BufferManager::allocate_page`,
+- Reuses `BptLeafWriter::write_block_to_slice` for full byte-level prefix compression,
+- Back-patches `next_leaf` pointers on the previous leaf as each new leaf is allocated,
+- Remaps `BptDirWriter` internal `-idx` directory pointers and `0` (first-leaf) sentinel to actual allocated page numbers in `finish_into_buffer_manager`,
+- Deduplicates adjacent identical records automatically and preserves full ACID rollback if the transaction aborts.
+
+### 4.3 Retrieval Engine (`PostingCursor` + Exact MaxScore)
+[`src/storage/sparse_search/cursor.rs`](../src/storage/sparse_search/cursor.rs) decouples retrieval from storage and scoring:
+- **`PostingPayload`**: `Bm25 { tf: u16, doc_len: u16 }` | `Weight(f32)` (forward-compatible with learned sparse vectors).
+- **`PostingCursor` trait**: `doc_id()`, `payload()`, `next()`, `seek(target_doc_id)`, `upper_bound()`, `score_current()`.
+- **`BptBm25Cursor`**: Wraps `BptIter<14>`; `seek()` delegates to `BptIter::seek` (zero-I/O binary search within the current leaf, $O(\log_B N)$ root descent across leaves).
+- **IDF formula**: Lucene-style non-negative $\text{IDF}(t) = \ln\!\left(1 + \frac{\max(0, N - df + 0.5)}{df + 0.5}\right)$.
+- **MaxScore (`maxscore_top_k`)**:
+  1. Drops empty/zero-UB cursors and sorts remaining cursors by `upper_bound ASC`.
+  2. Computes cumulative `prefix_ub[i] = sum(UB[0..=i])`.
+  3. **Selective filter fast path**: If `EntityFilter::SortedIds` has `< 256` IDs, `selective_seek_top_k` seeks cursors directly through the sorted candidate IDs with per-doc early exit.
+  4. **General MaxScore**: Partitions cursors into non-essential `[0..first_essential)` and essential `[first_essential..m)`. Advances `first_essential` whenever `heap.len() == top_k && prefix_ub[first_essential] < theta` (**strict `<`** guarantees exact `(score DESC, entity_id ASC)` tie-breaking). Rejects `EntityFilter` misses *before* probing non-essential cursors; seeks non-essential cursors monotonically forward and breaks as soon as `score + prefix_ub[i] < theta`.
+- **Stopwords** ([`stopwords.rs`](../src/storage/sparse_search/stopwords.rs)): Strictly sorted static slices (`ENGLISH_STOPWORDS`, `SPANISH_STOPWORDS`) checked via `binary_search` *after* `NormalizeType::normalize`. Spanish stopwords are pre-folded under `nfkdCasefold` (diacritics stripped, `ñ` kept).
+
+---
+
+## 5. Dense Nearest Neighbor Internals (`TensorFileStore` & `TensorTopKScan`)
+
+Files: [`src/catalog/tensor.rs`](../src/catalog/tensor.rs), [`src/storage/tensor_store.rs`](../src/storage/tensor_store.rs), [`src/query/executor/binding_iter/tensor_top_k_scan.rs`](../src/query/executor/binding_iter/tensor_top_k_scan.rs), [`src/query/optimizer/mod.rs`](../src/query/optimizer/mod.rs).
+
+### 5.1 Storage & Transactional Protocol
+- Every `(key_id, is_edge)` tensor collection has two sidecar files inside the graph directory:
+  - `tensor_k{key_id}_{node|edge}.vec`: Contiguous packed little-endian `f32`/`f64` vectors (`stride = dim * elem_size`).
+  - `tensor_k{key_id}_{node|edge}.meta`: Fixed 16-byte slot records:
+    ```text
+    [0..6]   entity_id (u48 BE)
+    [6]      flags     (1 = alive, 0 = free)
+    [7]      reserved  (0)
+    [8..16]  norm: f64 LE (when alive) OR [next_free: u32 LE, 0u32] (when free)
+    ```
+- Main `.db` B+Trees (`node_key_value`, `key_value_node`, etc.) store a compact 9-byte reference: `[ValueDiskType::TensorF32|F64 (1B), hash32 (4B BE), slot_id (4B BE)]`.
+- `CatalogStats::tensor_keys` persists `TensorKeyMeta { key_id, dtype, dim, node_slot_count, node_free_head, edge_slot_count, edge_free_head }` in Page 0 / continuation pages.
+- **Transaction safety:** Writes during an active transaction never overwrite committed slots (frees are queued in `deferred_frees`). At commit, `prepare_commit()` applies deferred frees (saving 16-byte in-memory undo records) and calls `sync_all()` on `.vec`/`.meta` *before* `.db` commits. On rollback or crash recovery, `rollback_to()` / `open_or_create()` restores undo records and truncates `.vec`/`.meta` to the committed `slot_count`.
+
+### 5.2 Fast-Path Execution & Optimizer Rewrite
+1. **Zero-materialization expressions (`TensorPropDistanceExpr`)**: When `COSINE_DISTANCE` / `EUCLIDEAN_DISTANCE` / `MANHATTAN_DISTANCE` / `DOT_PRODUCT` references a tensor property, `Optimizer::lower_expr` lowers it to `TensorPropDistanceExpr`, which calls `TensorFileStore::distance_to_slot` using thread-local scratch buffers (`SCRATCH_BYTES`, `SCRATCH_F32`, `SCRATCH_F64`) with zero per-row heap allocations.
+2. **Top-K Scan Rewrite (`try_build_tensor_top_k_scan` in [`src/query/optimizer/mod.rs`](../src/query/optimizer/mod.rs))**:
+   - Rewrites `Op::TopK` (fused from `ORDER BY ... LIMIT` by `rewriter.rs`) into `TensorTopKScan` when:
+     - Top-level scope (`safe_assigned_vars.is_empty()`), single sort item,
+     - Sort expression is a `TensorDistance` (directly or via single-binding `Op::Let`),
+     - Child is a single-node BGP with 0+ fixed labels (no edges, properties, ranges, or paths), optionally preceded by `Op::Let` on `UnitTable`,
+     - One side of the distance expression is `target_var.<tensor_key>`.
+   - **Adaptive label filtering inside `TensorTopKScan`:**
+     - No labels → `TensorFileStore::parallel_top_k_scan` across all slots (chunks of ~2 MB across `min(cpus, 16)` threads when `slot_count >= 2048`, pre-skipping chunks where no slot passes the filter).
+     - Selective labels (`candidates.len() * 16 < total_slots`) → direct `get_tensor_slot` + `distance_to_slot` probes with bounded `BinaryHeap`.
+     - Broad labels → compact `Vec<u64>` bitset (when `max_id < 16_777_216`, ≤ 2 MB) or binary search passed into `parallel_top_k_scan`.
+
+---
+
+## 6. Hybrid Search Internals
+
+Files: [`src/storage/sparse_search/hybrid.rs`](../src/storage/sparse_search/hybrid.rs), [`src/query/executor/binding_iter/hybrid_search_scan.rs`](../src/query/executor/binding_iter/hybrid_search_scan.rs).
+
+### 6.1 Execution Pipeline (`HybridSearchScan::begin`)
+1. Evaluates all dynamic expressions (`sparse.*`, `dense.*`, `fusion`, `alpha`, `rrf_k`, `oversample`, `limit`, `labels`) against the current `ExecutionContext` (supporting `$params` and upstream `LET`/`MATCH` variables).
+2. Resolves `bm25_idx` and checks `is_edge = (bm25_meta.target == IndexTarget::EdgeProperty)` so the dense side always opens the matching node or edge `TensorFileStore` (preventing node/edge ID collisions). Validates `query_tensor` `(dtype, dim)` against `store` schema.
+3. Resolves any label filter **once** via `resolve_entity_filter` (intersecting `label_node` for nodes or `label_from_to_edge` for edges) into a shared `EntityFilter`.
+4. Computes `candidate_k = max(limit * oversample, MIN_HYBRID_CANDIDATES (100))` and executes the sparse branch (`Bm25Index::search_top_k`) and dense branch (`run_dense_top_k`) concurrently inside `std::thread::scope`.
+5. **Exact Dense Score Backfill:** When `fusion` is `Linear` or `Dbsf`, any entity present in `sparse_hits` but absent from `dense_hits` is probed via `get_tensor_slot` + `store.distance_to_slot` so its true dense similarity enters normalization instead of `0.0`.
+6. Calls `fuse_hybrid_results`:
+   - `dense_to_similarity`: `Cosine -> 1 - d/2`, `Euclidean | Manhattan -> 1 / (1 + d)`, `DotProduct -> d`.
+   - `Rrf`: `(1 - alpha) / (rrf_k + r_sparse) + alpha / (rrf_k + r_dense)`.
+   - `Linear`: Min-Max normalize present scores to `[0, 1]` (span ≤ `1e-12` → `1.0`), absent → `0.0`.
+   - `Dbsf`: Normalize via `[mean - 3*std, mean + 3*std]` clamped to `[0, 1]` (`std <= 1e-12` → `1.0`), absent → `0.0`.
+   - Final sort: `(score DESC, entity_id ASC)`, truncated to `limit`.
+
+### 6.2 Parser & Optimizer Conventions for `CALL` Procedures
+- **Typed AST (`ProcedureCall` in [`src/query/logical/op.rs`](../src/query/logical/op.rs)):** `Op::Call { call: ProcedureCall, yield_vars }` holds strongly typed variants (`TextSearch`, `Bm25Search`, `HybridSearch`) with a single `visit_exprs` helper so `collect_params`, `collect_properties`, and `collect_derived_exprs` never miss nested expressions.
+- **Structured options parsing ([`src/query/parser/mod.rs`](../src/query/parser/mod.rs)):** `ExprParser` does not currently have general dict-literal expressions; `{ ... }` option blocks for `BM25_SEARCH` and `HYBRID_SEARCH` are parsed directly in `QueryParser` with `parse_option_key` (which explicitly handles reserved keyword tokens like `TokenKind::Limit` → `"limit"`!) and each value parsed by `ExprParser`.
+- **Downstream `MATCH` compatibility:** The `"object"` yield slot **must** be allocated with `VarType::Node` (reserving 6 bytes in `BindingId`) so downstream `MATCH` patterns joined via `IndexNestedLoopJoin` can probe `NodeId`/`EdgeId` without `BindingId` overlap.
+- **Upstream `LET` compatibility:** `Op::Sequence` flushes `apply_pending_properties` onto the left child before `IndexNestedLoopJoin`, so `LET ?seed = P1 CALL HYBRID_SEARCH({ ..., dense: { property: "emb", query: ?seed.emb } })` automatically materializes `?seed.emb` before `HybridSearchScan::begin`.
+
+---
+
+## 7. Extension Points (For Future Work & AI Agents)
+
+1. **Learned Sparse Vectors (SPLADE / BGE-M3 / miniCOIL):**
+   - Reuse `PostingCursor` + `maxscore_top_k` directly via `PostingPayload::Weight(f32)`.
+   - Postings `BPlusTree<14>`: `[dim_id: 4B BE | entity_id: 6B BE | weight: 4B]`.
+   - Term upper bounds `BPlusTree<8>`: `[dim_id: 4B BE | max_weight: 4B f32]`.
+   - No `PagedTrie` needed for integer dimension IDs; plug straight into `HybridSearchScan`'s sparse branch.
+2. **Block-Compressed Posting Backend (Block-Max WAND):**
+   - `Bm25Index` header already stores `backend_kind: u8` (`1 = BPlusTree`).
+   - Add `backend_kind = 2` backed by 128-doc VarInt/PForDelta blocks with per-block `max_impact`, implement `PostingCursor` (plus optional `block_max_bound()` / `block_end_doc_id()`), and keep `Bm25Index`, `Bm25SearchScan`, and `HybridSearchScan` unchanged.
+3. **Approximate Nearest Neighbor (ANN) Vector Indexes:**
+   - `IndexKind::VectorHnsw = 3` and `IndexKind::VectorIvf = 4` are already reserved in `src/catalog/stats.rs`.
+   - Hook into `TensorTopKScan` and `HybridSearchScan::run_dense_top_k`, keeping exact `TensorFileStore::distance_to_slot` for reranking and hybrid backfill.
+4. **Stemming & Multi-Field BM25F:**
+   - Stemming: bump `Bm25Config` version (or add a `stemmer: u8` byte) and apply inside `Bm25Index::analyze_text` right after stopword filtering.
+   - Declarative MQL (`BM25_SCORE(...)` + optimizer rewrite): can compile directly into the existing `Bm25SearchScan` / `HybridSearchScan` physical operators.
+
+---
+
+## 8. Verification Commands
+
+```powershell
+# Fast compile loop
+cargo check --tests --message-format=short
+
+# Unit & Rust integration tests for all search subsystems
+cargo test -q --lib sparse_search
+cargo test -q --test bm25_hybrid_test --test text_index_test --test tensor_test --test bulk_load_test --test parser_test
+
+# E2E MQL integration suites
+scripts\run-tests.cmd --no-color --failures-only hybrid_search
+scripts\run-tests.cmd --no-color --failures-only text_search
+scripts\run-tests.cmd --no-color --failures-only tensors
+```

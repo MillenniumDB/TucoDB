@@ -35,6 +35,27 @@ impl<const N: usize> BPlusTree<N> {
         bulk_load::bulk_load(writer, records, first_leaf_page, stat_processor)
     }
 
+    /// Builds a dense B+Tree bottom-up directly inside `buffer_manager` (transactional, supporting
+    /// non-contiguous recycled pages) from an iterator of pre-sorted records.
+    pub fn bulk_load_into_buffer_manager<I>(
+        buffer_manager: Arc<BufferManager>,
+        graph_id: u32,
+        records: I,
+    ) -> Result<(Self, BulkLoadResult)>
+    where
+        I: IntoIterator<Item = Record<N>>,
+    {
+        let (root_page_id, res) =
+            bulk_load::bulk_load_into_buffer_manager(&buffer_manager, graph_id, records)?;
+        Ok((
+            Self {
+                buffer_manager,
+                root_page_id,
+            },
+            res,
+        ))
+    }
+
     /// Initializes a new B+Tree on the given graph file, creating an initial root directory
     /// page and an initial leaf page.
     pub fn create(buffer_manager: Arc<BufferManager>, graph_id: u32) -> Result<Self> {

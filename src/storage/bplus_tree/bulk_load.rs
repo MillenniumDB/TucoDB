@@ -1,11 +1,13 @@
 use std::io::Write;
+use std::sync::Arc;
 
 use crate::error::Result;
 use crate::storage::bplus_tree::bitset::BitSet;
 use crate::storage::bplus_tree::dir::BPlusTreeDir;
 use crate::storage::bplus_tree::leaf::BPlusTreeLeaf;
 use crate::storage::bplus_tree::record::Record;
-use crate::storage::page::PAGE_SIZE;
+use crate::storage::buffer_manager::BufferManager;
+use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
 /// Trait for inspecting or counting records during bulk loading on the fly.
 pub trait StatsProcessor<const N: usize> {
@@ -101,25 +103,24 @@ impl<const N: usize> BptLeafWriter<N> {
         }
     }
 
-    /// Writes a single compressed leaf block to `writer`.
-    pub fn write_block<W: Write>(
-        &mut self,
-        writer: &mut W,
+    /// Formats a single compressed leaf block directly into `dst` (must be `PAGE_SIZE` bytes).
+    pub fn write_block_to_slice(
+        dst: &mut [u8],
         records: &[Record<N>],
         bitset: BitSet<N>,
         next_leaf: u32,
-    ) -> Result<()> {
+    ) {
         assert!(
             !records.is_empty(),
-            "Cannot write empty block via write_block"
+            "Cannot write empty block via write_block_to_slice"
         );
-        self.buffer.fill(0);
+        dst.fill(0);
 
         let n_records = records.len() as u32;
-        self.buffer[0..4].copy_from_slice(&n_records.to_le_bytes());
-        self.buffer[4..8].copy_from_slice(&next_leaf.to_le_bytes());
+        dst[0..4].copy_from_slice(&n_records.to_le_bytes());
+        dst[4..8].copy_from_slice(&next_leaf.to_le_bytes());
 
-        bitset.to_bytes(&mut self.buffer[8..8 + BitSet::<N>::BYTES]);
+        bitset.to_bytes(&mut dst[8..8 + BitSet::<N>::BYTES]);
 
         let first_record = &records[0];
         let mut pos = 8 + BitSet::<N>::BYTES;
@@ -127,7 +128,7 @@ impl<const N: usize> BptLeafWriter<N> {
         // Write redundant bytes
         for i in 0..N {
             if bitset.get(i) {
-                self.buffer[pos] = first_record[i];
+                dst[pos] = first_record[i];
                 pos += 1;
             }
         }
@@ -136,12 +137,22 @@ impl<const N: usize> BptLeafWriter<N> {
         for record in records {
             for j in 0..N {
                 if !bitset.get(j) {
-                    self.buffer[pos] = record[j];
+                    dst[pos] = record[j];
                     pos += 1;
                 }
             }
         }
+    }
 
+    /// Writes a single compressed leaf block to `writer`.
+    pub fn write_block<W: Write>(
+        &mut self,
+        writer: &mut W,
+        records: &[Record<N>],
+        bitset: BitSet<N>,
+        next_leaf: u32,
+    ) -> Result<()> {
+        Self::write_block_to_slice(&mut self.buffer, records, bitset, next_leaf);
         writer.write_all(&self.buffer)?;
         Ok(())
     }
@@ -309,6 +320,50 @@ impl<const N: usize> BptDirWriter<N> {
         // Root directory page is always at index 0, so its disk page number is dir_offset
         Ok((dir_offset, dir_pages_count))
     }
+
+    /// Allocates real pages through `buffer_manager` (which may be non-contiguous due to page
+    /// recycling), patches all child pointers, and writes directory pages transactionally.
+    /// Returns `(root_page_number, dir_pages_count)`.
+    pub fn finish_into_buffer_manager(
+        mut self,
+        buffer_manager: &Arc<BufferManager>,
+        graph_id: u32,
+        first_leaf_page_num: u32,
+    ) -> Result<(u32, u32)> {
+        let dir_pages_count = self.pages.len() as u32;
+        let mut allocated: Vec<PageGuard> = Vec::with_capacity(self.pages.len());
+        let mut page_nums: Vec<u32> = Vec::with_capacity(self.pages.len());
+        for _ in 0..self.pages.len() {
+            let pg = buffer_manager.allocate_page(graph_id)?;
+            page_nums.push(pg.page_number());
+            allocated.push(pg);
+        }
+
+        for i in 0..self.pages.len() {
+            let key_count = BPlusTreeDir::<N>::node_key_count(&self.pages[i]);
+            for j in 0..=(key_count as usize) {
+                let child = BPlusTreeDir::<N>::node_child(&self.pages[i], j);
+                if child < 0 {
+                    let idx = (-child) as usize;
+                    BPlusTreeDir::<N>::set_node_child(
+                        &mut self.pages[i],
+                        j,
+                        -(page_nums[idx] as i32),
+                    );
+                } else if child == 0 {
+                    BPlusTreeDir::<N>::set_node_child(
+                        &mut self.pages[i],
+                        j,
+                        first_leaf_page_num as i32,
+                    );
+                }
+            }
+            let mut dst = allocated[i].write();
+            dst.copy_from_slice(&self.pages[i]);
+        }
+
+        Ok((page_nums[0], dir_pages_count))
+    }
 }
 
 /// Bottom-up B+Tree bulk loader function.
@@ -429,4 +484,130 @@ where
         dir_pages_count,
         total_pages: leaf_pages_count + dir_pages_count,
     })
+}
+
+/// Bottom-up B+Tree bulk loader that allocates real (potentially non-contiguous) pages through
+/// [`BufferManager`], preserving full ACID transaction/rollback semantics while building a
+/// 100%-dense, split-free, prefix-compressed B+Tree from pre-sorted `records`.
+///
+/// Duplicate adjacent records are skipped automatically so callers do not need a separate dedup pass.
+pub fn bulk_load_into_buffer_manager<const N: usize, I>(
+    buffer_manager: &Arc<BufferManager>,
+    graph_id: u32,
+    records: I,
+) -> Result<(PageId, BulkLoadResult)>
+where
+    I: IntoIterator<Item = Record<N>>,
+{
+    let mut iter = records.into_iter();
+    let mut peeked = iter.next();
+
+    if peeked.is_none() {
+        let root_page = buffer_manager.allocate_page(graph_id)?;
+        let root_page_num = root_page.page_number();
+        let leaf_page = buffer_manager.allocate_page(graph_id)?;
+        let leaf_page_num = leaf_page.page_number();
+
+        {
+            let mut data = root_page.write();
+            data.fill(0);
+            BPlusTreeDir::<N>::set_node_key_count(&mut *data, 0);
+            BPlusTreeDir::<N>::set_node_child(&mut *data, 0, leaf_page_num as i32);
+        }
+        {
+            let mut data = leaf_page.write();
+            data.fill(0);
+            let bitset = BitSet::<N>::all_set();
+            bitset.to_bytes(&mut data[8..8 + BitSet::<N>::BYTES]);
+        }
+
+        return Ok((
+            PageId::new(graph_id, root_page_num),
+            BulkLoadResult {
+                root_page_number: root_page_num,
+                leaf_pages_count: 1,
+                dir_pages_count: 1,
+                total_pages: 2,
+            },
+        ));
+    }
+
+    let mut dir_writer = BptDirWriter::<N>::new();
+    let mut leaf_records: Vec<Record<N>> = Vec::new();
+    let mut first_leaf_page_num: Option<u32> = None;
+    let mut prev_leaf_guard: Option<PageGuard> = None;
+    let mut leaf_pages_count = 0u32;
+    let mut last_emitted: Option<Record<N>> = None;
+
+    while let Some(first) = peeked.take() {
+        if last_emitted == Some(first) {
+            peeked = iter.next();
+            continue;
+        }
+        last_emitted = Some(first);
+        peeked = iter.next();
+
+        leaf_records.clear();
+        leaf_records.push(first);
+        let mut bitset = BitSet::<N>::all_set();
+
+        while let Some(next_rec) = peeked {
+            if last_emitted == Some(next_rec) {
+                peeked = iter.next();
+                continue;
+            }
+            let mut test_bitset = bitset;
+            for i in 0..N {
+                if test_bitset.get(i) && next_rec[i] != first[i] {
+                    test_bitset.set(i, false);
+                }
+            }
+            let size = BPlusTreeLeaf::<N>::get_page_size(test_bitset, leaf_records.len() + 1);
+            if size > PAGE_SIZE {
+                break;
+            }
+            bitset = test_bitset;
+            last_emitted = Some(next_rec);
+            leaf_records.push(next_rec);
+            peeked = iter.next();
+        }
+
+        let leaf_guard = buffer_manager.allocate_page(graph_id)?;
+        let leaf_page_num = leaf_guard.page_number();
+
+        if let Some(prev) = prev_leaf_guard.take() {
+            let mut prev_data = prev.write();
+            prev_data[4..8].copy_from_slice(&leaf_page_num.to_le_bytes());
+        }
+
+        if first_leaf_page_num.is_none() {
+            first_leaf_page_num = Some(leaf_page_num);
+        } else {
+            dir_writer.bulk_insert(&first, 0, leaf_page_num as i32);
+        }
+
+        {
+            let mut leaf_data = leaf_guard.write();
+            BptLeafWriter::<N>::write_block_to_slice(&mut *leaf_data, &leaf_records, bitset, 0);
+        }
+
+        prev_leaf_guard = Some(leaf_guard);
+        leaf_pages_count += 1;
+    }
+
+    drop(prev_leaf_guard);
+
+    let first_leaf = first_leaf_page_num.unwrap();
+    let (root_page_number, dir_pages_count) =
+        dir_writer.finish_into_buffer_manager(buffer_manager, graph_id, first_leaf)?;
+
+    Ok((
+        PageId::new(graph_id, root_page_number),
+        BulkLoadResult {
+            root_page_number,
+            leaf_pages_count,
+            dir_pages_count,
+            total_pages: leaf_pages_count + dir_pages_count,
+        },
+    ))
 }

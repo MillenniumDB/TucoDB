@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{DateTime, GraphCatalog, IndexTarget, NodeName, Value, parse_typed_tensor};
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
-use crate::query::logical::op::{AggregateSpec, Op, ProcedureKind};
+use crate::query::logical::op::{AggregateSpec, Op, ProcedureCall, ProcedureKind};
 use crate::query::logical::path::{PathExpr, PathMode, PathPattern};
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
@@ -15,6 +15,7 @@ use crate::query::params::Params;
 use crate::query::parser::expr_parser::ExprParser;
 use crate::query::parser::lexer::{Lexer, Token, TokenKind};
 use crate::query::var::{Var, VarManager, VarType};
+use crate::storage::sparse_search::{DEFAULT_BM25_B, DEFAULT_BM25_K1, StopwordList};
 use crate::storage::text_search::{NormalizeType, TokenizeType};
 
 /// Top-level convenience function to parse an MQL query string into a Logical Plan `Op`.
@@ -380,19 +381,24 @@ impl<'a> QueryParser<'a> {
                 ));
             }
         };
-        if !index_kind.eq_ignore_ascii_case("TEXT") {
+        let is_bm25 = if index_kind.eq_ignore_ascii_case("TEXT") {
+            false
+        } else if index_kind.eq_ignore_ascii_case("BM25") {
+            true
+        } else {
             return Err(format!(
-                "Unknown index type \"{}\". Supported index types: TEXT",
+                "Unknown index type \"{}\". Supported index types: TEXT, BM25",
                 index_kind
             ));
-        }
+        };
         self.expect_ident_ci("INDEX")?;
 
         let index_name = match self.advance().kind {
             TokenKind::String(s) => s,
             other => {
                 return Err(format!(
-                    "Expected string literal index name after CREATE TEXT INDEX, found {:?}",
+                    "Expected string literal index name after CREATE {} INDEX, found {:?}",
+                    if is_bm25 { "BM25" } else { "TEXT" },
                     other
                 ));
             }
@@ -407,6 +413,9 @@ impl<'a> QueryParser<'a> {
         let mut property: Option<String> = None;
         let mut normalization = NormalizeType::default();
         let mut tokenization = TokenizeType::default();
+        let mut stopwords = StopwordList::None;
+        let mut k1: f64 = DEFAULT_BM25_K1;
+        let mut b: f64 = DEFAULT_BM25_B;
         let mut target = IndexTarget::NodeProperty;
         let mut seen_keys: HashSet<String> = HashSet::new();
 
@@ -422,7 +431,11 @@ impl<'a> QueryParser<'a> {
                     }
                 };
                 if !seen_keys.insert(opt_key.clone()) {
-                    return Err(format!("Duplicate TEXT INDEX option: \"{}\"", opt_key));
+                    return Err(format!(
+                        "Duplicate {} INDEX option: \"{}\"",
+                        if is_bm25 { "BM25" } else { "TEXT" },
+                        opt_key
+                    ));
                 }
 
                 // Accept '=' (MillenniumDB syntax) or ':'
@@ -432,30 +445,24 @@ impl<'a> QueryParser<'a> {
                     }
                     other => {
                         return Err(format!(
-                            "Expected '=' after option \"{}\" in CREATE TEXT INDEX, found {:?}",
-                            opt_key, other
+                            "Expected '=' or ':' after option \"{}\" in CREATE {} INDEX, found {:?}",
+                            opt_key,
+                            if is_bm25 { "BM25" } else { "TEXT" },
+                            other
                         ));
                     }
                 }
 
-                let opt_val = match self.advance().kind {
-                    TokenKind::String(s) => s,
-                    other => {
-                        return Err(format!(
-                            "Option \"{}\" expects a string value, found {:?}",
-                            opt_key, other
-                        ));
-                    }
-                };
-
                 match opt_key.as_str() {
                     "property" => {
+                        let opt_val = self.expect_string_option(&opt_key)?;
                         if opt_val.is_empty() {
-                            return Err("TEXT INDEX option \"property\" cannot be empty".into());
+                            return Err("INDEX option \"property\" cannot be empty".into());
                         }
                         property = Some(opt_val);
                     }
                     "normalization" => {
+                        let opt_val = self.expect_string_option(&opt_key)?;
                         normalization = NormalizeType::from_option_str(&opt_val).ok_or_else(|| {
                             format!(
                                 "Invalid normalization: \"{}\". Expected one of: {{ identity, nfkdCasefold }}",
@@ -464,6 +471,7 @@ impl<'a> QueryParser<'a> {
                         })?;
                     }
                     "tokenization" => {
+                        let opt_val = self.expect_string_option(&opt_key)?;
                         tokenization = TokenizeType::from_option_str(&opt_val).ok_or_else(|| {
                             format!(
                                 "Invalid tokenization: \"{}\". Expected one of: {{ identity, wsSplitPunc, wsRmPunc, wsKeepPunc }}",
@@ -472,6 +480,7 @@ impl<'a> QueryParser<'a> {
                         })?;
                     }
                     "target" => {
+                        let opt_val = self.expect_string_option(&opt_key)?;
                         target = match opt_val.to_ascii_lowercase().as_str() {
                             "node" | "nodes" => IndexTarget::NodeProperty,
                             "edge" | "edges" => IndexTarget::EdgeProperty,
@@ -483,11 +492,44 @@ impl<'a> QueryParser<'a> {
                             }
                         };
                     }
+                    "stopwords" if is_bm25 => {
+                        let opt_val = self.expect_string_option(&opt_key)?;
+                        stopwords = StopwordList::from_option_str(&opt_val).ok_or_else(|| {
+                            format!(
+                                "Invalid stopwords: \"{}\". Expected one of: {{ none, en, es }}",
+                                opt_val
+                            )
+                        })?;
+                    }
+                    "k1" if is_bm25 => {
+                        let v = self.expect_number_option(&opt_key)?;
+                        if !v.is_finite() || v < 0.0 {
+                            return Err(format!("BM25 option \"k1\" must be >= 0.0, got {}", v));
+                        }
+                        k1 = v;
+                    }
+                    "b" if is_bm25 => {
+                        let v = self.expect_number_option(&opt_key)?;
+                        if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                            return Err(format!(
+                                "BM25 option \"b\" must be in [0.0, 1.0], got {}",
+                                v
+                            ));
+                        }
+                        b = v;
+                    }
                     other => {
-                        return Err(format!(
-                            "Unknown TEXT INDEX option: \"{}\". Expected one of: {{ property, normalization, tokenization, target }}",
-                            other
-                        ));
+                        if is_bm25 {
+                            return Err(format!(
+                                "Unknown BM25 INDEX option: \"{}\". Expected one of: {{ property, normalization, tokenization, stopwords, k1, b, target }}",
+                                other
+                            ));
+                        } else {
+                            return Err(format!(
+                                "Unknown TEXT INDEX option: \"{}\". Expected one of: {{ property, normalization, tokenization, target }}",
+                                other
+                            ));
+                        }
                     }
                 }
 
@@ -503,19 +545,56 @@ impl<'a> QueryParser<'a> {
         }
         self.expect(&TokenKind::RBrace)?;
 
-        let property = property
-            .ok_or_else(|| "Missing required TEXT INDEX option: \"property\"".to_string())?;
+        let property = property.ok_or_else(|| {
+            format!(
+                "Missing required {} INDEX option: \"property\"",
+                if is_bm25 { "BM25" } else { "TEXT" }
+            )
+        })?;
 
-        Ok(Op::update(
-            None,
-            vec![UpdateAction::CreateTextIndex {
+        let action = if is_bm25 {
+            UpdateAction::CreateBm25Index {
                 name: index_name,
                 property,
                 target,
                 normalization,
                 tokenization,
-            }],
-        ))
+                stopwords,
+                k1,
+                b,
+            }
+        } else {
+            UpdateAction::CreateTextIndex {
+                name: index_name,
+                property,
+                target,
+                normalization,
+                tokenization,
+            }
+        };
+
+        Ok(Op::update(None, vec![action]))
+    }
+
+    fn expect_string_option(&mut self, opt_key: &str) -> Result<String, String> {
+        match self.advance().kind {
+            TokenKind::String(s) => Ok(s),
+            other => Err(format!(
+                "Option \"{}\" expects a string value, found {:?}",
+                opt_key, other
+            )),
+        }
+    }
+
+    fn expect_number_option(&mut self, opt_key: &str) -> Result<f64, String> {
+        match self.advance().kind {
+            TokenKind::Float(v) => Ok(v),
+            TokenKind::Integer(v) => Ok(v as f64),
+            other => Err(format!(
+                "Option \"{}\" expects a numeric value, found {:?}",
+                opt_key, other
+            )),
+        }
     }
 
     fn parse_drop_index(&mut self) -> Result<Op, String> {
@@ -524,33 +603,40 @@ impl<'a> QueryParser<'a> {
             TokenKind::Ident(s) => s,
             other => {
                 return Err(format!(
-                    "Expected index type (e.g. 'TEXT') after DROP, found {:?}",
+                    "Expected index type (e.g. 'TEXT', 'BM25') after DROP, found {:?}",
                     other
                 ));
             }
         };
-        if !index_kind.eq_ignore_ascii_case("TEXT") {
+        let is_bm25 = if index_kind.eq_ignore_ascii_case("TEXT") {
+            false
+        } else if index_kind.eq_ignore_ascii_case("BM25") {
+            true
+        } else {
             return Err(format!(
-                "Unknown index type \"{}\". Supported index types: TEXT",
+                "Unknown index type \"{}\". Supported index types: TEXT, BM25",
                 index_kind
             ));
-        }
+        };
         self.expect_ident_ci("INDEX")?;
 
         let index_name = match self.advance().kind {
             TokenKind::String(s) => s,
             other => {
                 return Err(format!(
-                    "Expected string literal index name after DROP TEXT INDEX, found {:?}",
+                    "Expected string literal index name after DROP {} INDEX, found {:?}",
+                    if is_bm25 { "BM25" } else { "TEXT" },
                     other
                 ));
             }
         };
 
-        Ok(Op::update(
-            None,
-            vec![UpdateAction::DropTextIndex { name: index_name }],
-        ))
+        let action = if is_bm25 {
+            UpdateAction::DropBm25Index { name: index_name }
+        } else {
+            UpdateAction::DropTextIndex { name: index_name }
+        };
+        Ok(Op::update(None, vec![action]))
     }
 
     fn parse_show_index(&mut self) -> Result<Op, String> {
@@ -559,25 +645,59 @@ impl<'a> QueryParser<'a> {
             TokenKind::Ident(s) => s,
             other => {
                 return Err(format!(
-                    "Expected index type (e.g. 'TEXT') after SHOW, found {:?}",
+                    "Expected index type (e.g. 'TEXT', 'BM25') after SHOW, found {:?}",
                     other
                 ));
             }
         };
-        if !index_kind.eq_ignore_ascii_case("TEXT") {
+        let is_bm25 = if index_kind.eq_ignore_ascii_case("TEXT") {
+            false
+        } else if index_kind.eq_ignore_ascii_case("BM25") {
+            true
+        } else {
             return Err(format!(
-                "Unknown index type \"{}\". Supported index types: TEXT",
+                "Unknown index type \"{}\". Supported index types: TEXT, BM25",
                 index_kind
             ));
-        }
+        };
         if self.is_ident_ci("INDEX") || self.is_ident_ci("INDEXES") {
             self.advance();
         } else {
             let tok = self.peek();
             return Err(format!(
-                "Expected 'INDEX' or 'INDEXES' after SHOW TEXT, found '{:?}' at line {}, col {}",
-                tok.kind, tok.span.line, tok.span.col
+                "Expected 'INDEX' or 'INDEXES' after SHOW {}, found '{:?}' at line {}, col {}",
+                if is_bm25 { "BM25" } else { "TEXT" },
+                tok.kind,
+                tok.span.line,
+                tok.span.col
             ));
+        }
+
+        if is_bm25 {
+            let headers = vec![
+                "?name".to_string(),
+                "?target".to_string(),
+                "?property".to_string(),
+                "?normalization".to_string(),
+                "?tokenization".to_string(),
+                "?stopwords".to_string(),
+                "?k1".to_string(),
+                "?b".to_string(),
+            ];
+            let out_vars = vec![
+                self.var_mgr.get_or_create_var("name", VarType::Variant),
+                self.var_mgr.get_or_create_var("target", VarType::Variant),
+                self.var_mgr.get_or_create_var("property", VarType::Variant),
+                self.var_mgr
+                    .get_or_create_var("normalization", VarType::Variant),
+                self.var_mgr
+                    .get_or_create_var("tokenization", VarType::Variant),
+                self.var_mgr
+                    .get_or_create_var("stopwords", VarType::Variant),
+                self.var_mgr.get_or_create_var("k1", VarType::Variant),
+                self.var_mgr.get_or_create_var("b", VarType::Variant),
+            ];
+            return Ok(Op::ShowBm25Indexes { out_vars, headers });
         }
 
         let headers = vec![
@@ -600,6 +720,320 @@ impl<'a> QueryParser<'a> {
         Ok(Op::ShowTextIndexes { out_vars, headers })
     }
 
+    fn parse_option_key(&mut self) -> Result<String, String> {
+        match self.advance().kind {
+            TokenKind::String(s) | TokenKind::Ident(s) => Ok(s),
+            TokenKind::Limit => Ok("limit".to_string()),
+            TokenKind::Offset => Ok("offset".to_string()),
+            TokenKind::All => Ok("all".to_string()),
+            other => Err(format!(
+                "Expected option name in {{...}}, found {:?}",
+                other
+            )),
+        }
+    }
+
+    fn expect_option_sep(&mut self, opt_key: &str, context: &str) -> Result<(), String> {
+        match self.peek_kind() {
+            TokenKind::Eq | TokenKind::Colon => {
+                self.advance();
+                Ok(())
+            }
+            other => Err(format!(
+                "Expected ':' or '=' after option \"{}\" in {}, found {:?}",
+                opt_key, context, other
+            )),
+        }
+    }
+
+    fn parse_expr(&mut self) -> Result<LogicalExpr, String> {
+        ExprParser::with_context(
+            &self.tokens,
+            &mut self.pos,
+            self.var_mgr,
+            self.catalog.clone(),
+            self.params,
+        )
+        .parse(0)
+    }
+
+    /// Parses either a single label expression or a bracketed list `[expr1, expr2, ...]`.
+    fn parse_label_expr_or_list(&mut self) -> Result<Vec<LogicalExpr>, String> {
+        if *self.peek_kind() == TokenKind::LBracket {
+            self.advance();
+            let mut out = Vec::new();
+            if *self.peek_kind() != TokenKind::RBracket {
+                loop {
+                    out.push(self.parse_expr()?);
+                    if *self.peek_kind() == TokenKind::Comma {
+                        self.advance();
+                        if *self.peek_kind() == TokenKind::RBracket {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect(&TokenKind::RBracket)?;
+            Ok(out)
+        } else {
+            Ok(vec![self.parse_expr()?])
+        }
+    }
+
+    fn parse_bm25_search_args(&mut self) -> Result<ProcedureCall, String> {
+        self.expect(&TokenKind::LPar)?;
+        let index_name = self.parse_expr()?;
+        self.expect(&TokenKind::Comma)?;
+        let query = self.parse_expr()?;
+
+        let mut limit: Option<LogicalExpr> = None;
+        let mut k1: Option<LogicalExpr> = None;
+        let mut b: Option<LogicalExpr> = None;
+        let mut labels: Vec<LogicalExpr> = Vec::new();
+
+        if *self.peek_kind() == TokenKind::Comma {
+            self.advance();
+            if *self.peek_kind() != TokenKind::LBrace {
+                limit = Some(self.parse_expr()?);
+                if *self.peek_kind() == TokenKind::Comma {
+                    self.advance();
+                    self.parse_bm25_options_block(&mut limit, &mut k1, &mut b, &mut labels)?;
+                }
+            } else {
+                self.parse_bm25_options_block(&mut limit, &mut k1, &mut b, &mut labels)?;
+            }
+        }
+        self.expect(&TokenKind::RPar)?;
+
+        Ok(ProcedureCall::Bm25Search {
+            index_name,
+            query,
+            limit,
+            k1,
+            b,
+            labels,
+        })
+    }
+
+    fn parse_bm25_options_block(
+        &mut self,
+        limit: &mut Option<LogicalExpr>,
+        k1: &mut Option<LogicalExpr>,
+        b: &mut Option<LogicalExpr>,
+        labels: &mut Vec<LogicalExpr>,
+    ) -> Result<(), String> {
+        self.expect(&TokenKind::LBrace)?;
+        let mut seen = HashSet::new();
+        if *self.peek_kind() != TokenKind::RBrace {
+            loop {
+                let key = self.parse_option_key()?;
+                let key_lc = key.to_ascii_lowercase();
+                if !seen.insert(key_lc.clone()) {
+                    return Err(format!("Duplicate BM25_SEARCH option: \"{}\"", key));
+                }
+                self.expect_option_sep(&key, "BM25_SEARCH")?;
+                match key_lc.as_str() {
+                    "limit" => {
+                        if limit.is_some() {
+                            return Err("BM25_SEARCH \"limit\" specified both positionally and in options".into());
+                        }
+                        *limit = Some(self.parse_expr()?);
+                    }
+                    "k1" => {
+                        *k1 = Some(self.parse_expr()?);
+                    }
+                    "b" => {
+                        *b = Some(self.parse_expr()?);
+                    }
+                    "label" | "labels" => {
+                        labels.extend(self.parse_label_expr_or_list()?);
+                    }
+                    other => {
+                        return Err(format!(
+                            "Unknown BM25_SEARCH option: \"{}\". Expected one of: {{ limit, k1, b, label, labels }}",
+                            other
+                        ));
+                    }
+                }
+                if *self.peek_kind() == TokenKind::Comma {
+                    self.advance();
+                    if *self.peek_kind() == TokenKind::RBrace {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RBrace)?;
+        Ok(())
+    }
+
+    fn parse_hybrid_search_args(&mut self) -> Result<ProcedureCall, String> {
+        self.expect(&TokenKind::LPar)?;
+        self.expect(&TokenKind::LBrace)?;
+
+        let mut sparse_index: Option<LogicalExpr> = None;
+        let mut sparse_query: Option<LogicalExpr> = None;
+        let mut sparse_k1: Option<LogicalExpr> = None;
+        let mut sparse_b: Option<LogicalExpr> = None;
+        let mut dense_property: Option<LogicalExpr> = None;
+        let mut dense_query: Option<LogicalExpr> = None;
+        let mut dense_metric: Option<LogicalExpr> = None;
+        let mut fusion: Option<LogicalExpr> = None;
+        let mut alpha: Option<LogicalExpr> = None;
+        let mut rrf_k: Option<LogicalExpr> = None;
+        let mut oversample: Option<LogicalExpr> = None;
+        let mut limit: Option<LogicalExpr> = None;
+        let mut labels: Vec<LogicalExpr> = Vec::new();
+        let mut seen = HashSet::new();
+
+        if *self.peek_kind() != TokenKind::RBrace {
+            loop {
+                let key = self.parse_option_key()?;
+                let key_lc = key.to_ascii_lowercase();
+                if !seen.insert(key_lc.clone()) {
+                    return Err(format!("Duplicate HYBRID_SEARCH option: \"{}\"", key));
+                }
+                self.expect_option_sep(&key, "HYBRID_SEARCH")?;
+
+                match key_lc.as_str() {
+                    "sparse" => {
+                        self.expect(&TokenKind::LBrace)?;
+                        let mut sub_seen = HashSet::new();
+                        if *self.peek_kind() != TokenKind::RBrace {
+                            loop {
+                                let sk = self.parse_option_key()?;
+                                let sk_lc = sk.to_ascii_lowercase();
+                                if !sub_seen.insert(sk_lc.clone()) {
+                                    return Err(format!(
+                                        "Duplicate HYBRID_SEARCH sparse option: \"{}\"",
+                                        sk
+                                    ));
+                                }
+                                self.expect_option_sep(&sk, "HYBRID_SEARCH.sparse")?;
+                                match sk_lc.as_str() {
+                                    "index" => sparse_index = Some(self.parse_expr()?),
+                                    "query" => sparse_query = Some(self.parse_expr()?),
+                                    "k1" => sparse_k1 = Some(self.parse_expr()?),
+                                    "b" => sparse_b = Some(self.parse_expr()?),
+                                    other => {
+                                        return Err(format!(
+                                            "Unknown HYBRID_SEARCH sparse option: \"{}\". Expected one of: {{ index, query, k1, b }}",
+                                            other
+                                        ));
+                                    }
+                                }
+                                if *self.peek_kind() == TokenKind::Comma {
+                                    self.advance();
+                                    if *self.peek_kind() == TokenKind::RBrace {
+                                        break;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        self.expect(&TokenKind::RBrace)?;
+                    }
+                    "dense" => {
+                        self.expect(&TokenKind::LBrace)?;
+                        let mut sub_seen = HashSet::new();
+                        if *self.peek_kind() != TokenKind::RBrace {
+                            loop {
+                                let dk = self.parse_option_key()?;
+                                let dk_lc = dk.to_ascii_lowercase();
+                                if !sub_seen.insert(dk_lc.clone()) {
+                                    return Err(format!(
+                                        "Duplicate HYBRID_SEARCH dense option: \"{}\"",
+                                        dk
+                                    ));
+                                }
+                                self.expect_option_sep(&dk, "HYBRID_SEARCH.dense")?;
+                                match dk_lc.as_str() {
+                                    "property" => dense_property = Some(self.parse_expr()?),
+                                    "query" => dense_query = Some(self.parse_expr()?),
+                                    "metric" => dense_metric = Some(self.parse_expr()?),
+                                    other => {
+                                        return Err(format!(
+                                            "Unknown HYBRID_SEARCH dense option: \"{}\". Expected one of: {{ property, query, metric }}",
+                                            other
+                                        ));
+                                    }
+                                }
+                                if *self.peek_kind() == TokenKind::Comma {
+                                    self.advance();
+                                    if *self.peek_kind() == TokenKind::RBrace {
+                                        break;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        self.expect(&TokenKind::RBrace)?;
+                    }
+                    "fusion" => fusion = Some(self.parse_expr()?),
+                    "alpha" => alpha = Some(self.parse_expr()?),
+                    "rrf_k" => rrf_k = Some(self.parse_expr()?),
+                    "oversample" => oversample = Some(self.parse_expr()?),
+                    "limit" => limit = Some(self.parse_expr()?),
+                    "label" | "labels" => {
+                        labels.extend(self.parse_label_expr_or_list()?);
+                    }
+                    other => {
+                        return Err(format!(
+                            "Unknown HYBRID_SEARCH option: \"{}\". Expected one of: {{ sparse, dense, fusion, alpha, rrf_k, oversample, limit, label, labels }}",
+                            other
+                        ));
+                    }
+                }
+
+                if *self.peek_kind() == TokenKind::Comma {
+                    self.advance();
+                    if *self.peek_kind() == TokenKind::RBrace {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RBrace)?;
+        self.expect(&TokenKind::RPar)?;
+
+        let sparse_index = sparse_index.ok_or_else(|| {
+            "Missing required HYBRID_SEARCH option: \"sparse.index\"".to_string()
+        })?;
+        let sparse_query = sparse_query.ok_or_else(|| {
+            "Missing required HYBRID_SEARCH option: \"sparse.query\"".to_string()
+        })?;
+        let dense_property = dense_property.ok_or_else(|| {
+            "Missing required HYBRID_SEARCH option: \"dense.property\"".to_string()
+        })?;
+        let dense_query = dense_query.ok_or_else(|| {
+            "Missing required HYBRID_SEARCH option: \"dense.query\"".to_string()
+        })?;
+
+        Ok(ProcedureCall::HybridSearch {
+            sparse_index,
+            sparse_query,
+            sparse_k1,
+            sparse_b,
+            dense_property,
+            dense_query,
+            dense_metric,
+            fusion,
+            alpha,
+            rrf_k,
+            oversample,
+            limit,
+            labels,
+        })
+    }
+
     fn parse_call_statement(&mut self) -> Result<Op, String> {
         self.expect_ident_ci("CALL")?;
         let proc_name = match self.advance().kind {
@@ -614,52 +1048,58 @@ impl<'a> QueryParser<'a> {
 
         let procedure = if proc_name.eq_ignore_ascii_case("TEXT_SEARCH") {
             ProcedureKind::TextSearch
+        } else if proc_name.eq_ignore_ascii_case("BM25_SEARCH") {
+            ProcedureKind::Bm25Search
+        } else if proc_name.eq_ignore_ascii_case("HYBRID_SEARCH") {
+            ProcedureKind::HybridSearch
         } else {
             return Err(format!("Unknown procedure: \"{}\"", proc_name));
         };
 
-        self.expect(&TokenKind::LPar)?;
-        let mut args = Vec::new();
-        if *self.peek_kind() != TokenKind::RPar {
-            loop {
-                let expr = ExprParser::with_context(
-                    &self.tokens,
-                    &mut self.pos,
-                    self.var_mgr,
-                    self.catalog.clone(),
-                    self.params,
-                )
-                .parse(0)?;
-                args.push(expr);
-                if *self.peek_kind() == TokenKind::Comma {
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-        }
-        self.expect(&TokenKind::RPar)?;
-
-        match procedure {
+        let call = match procedure {
             ProcedureKind::TextSearch => {
+                self.expect(&TokenKind::LPar)?;
+                let mut args = Vec::new();
+                if *self.peek_kind() != TokenKind::RPar {
+                    loop {
+                        args.push(self.parse_expr()?);
+                        if *self.peek_kind() == TokenKind::Comma {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&TokenKind::RPar)?;
                 if args.len() < 2 || args.len() > 4 {
                     return Err(format!(
                         "TEXT_SEARCH expects between 2 and 4 arguments, got {}",
                         args.len()
                     ));
                 }
+                ProcedureCall::TextSearch { args }
             }
-        }
+            ProcedureKind::Bm25Search => self.parse_bm25_search_args()?,
+            ProcedureKind::HybridSearch => self.parse_hybrid_search_args()?,
+        };
 
-        const VALID_SLOTS: &[&str] = &["object", "match", "score", "errors"];
-        const DEFAULT_SLOTS: &[&str] = &["object", "match"];
+        let (valid_slots, default_slots): (&[&str], &[&str]) = match procedure {
+            ProcedureKind::TextSearch => {
+                (&["object", "match", "score", "errors"], &["object", "match"])
+            }
+            ProcedureKind::Bm25Search => (&["object", "score", "match"], &["object", "score"]),
+            ProcedureKind::HybridSearch => (
+                &["object", "score", "sparse_score", "dense_score", "match"],
+                &["object", "score"],
+            ),
+        };
 
         let mut yield_vars: Vec<(String, Var)> = Vec::new();
         if self.is_ident_ci("YIELD") {
             self.advance();
             if *self.peek_kind() == TokenKind::Star {
                 self.advance();
-                for &slot in DEFAULT_SLOTS {
+                for &slot in default_slots {
                     let vt = if slot == "object" {
                         VarType::Node
                     } else {
@@ -681,10 +1121,12 @@ impl<'a> QueryParser<'a> {
                         }
                     };
                     let slot = slot_raw.to_ascii_lowercase();
-                    if !VALID_SLOTS.contains(&slot.as_str()) {
+                    if !valid_slots.contains(&slot.as_str()) {
                         return Err(format!(
-                            "TEXT_SEARCH has an unexpected yield variable: \"{}\". Valid yield variables: {{ object, match, score, errors }}",
-                            slot_raw
+                            "{} has an unexpected yield variable: \"{}\". Valid yield variables: {{ {} }}",
+                            procedure,
+                            slot_raw,
+                            valid_slots.join(", ")
                         ));
                     }
                     if !seen_slots.insert(slot.clone()) {
@@ -727,7 +1169,7 @@ impl<'a> QueryParser<'a> {
                 }
             }
         } else {
-            for &slot in DEFAULT_SLOTS {
+            for &slot in default_slots {
                 let vt = if slot == "object" {
                     VarType::Node
                 } else {
@@ -738,11 +1180,7 @@ impl<'a> QueryParser<'a> {
             }
         }
 
-        Ok(Op::Call {
-            procedure,
-            args,
-            yield_vars,
-        })
+        Ok(Op::Call { call, yield_vars })
     }
 
     fn parse_query_body(&mut self) -> Result<Op, String> {

@@ -1,90 +1,77 @@
+mod cli;
+
 use std::env;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
 use std::process;
 
-use rust_db::storage::bplus_tree::{BPlusTree, Record};
-use rust_db::storage::buffer_manager::BufferManager;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-struct TempDbFile(PathBuf);
-
-impl Drop for TempDbFile {
-    fn drop(&mut self) {
-        if self.0.exists() {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-}
-
-fn run_file_test(filepath: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let input_path = Path::new(filepath);
-    let file = File::open(input_path)?;
-
-    // Create temporary database file for the buffer manager
-    let temp_db_path = env::temp_dir().join(format!(
-        "main_bpt_{}_{}.db",
-        process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos()
-    ));
-    let _cleanup_guard = TempDbFile(temp_db_path.clone());
-
-    // Buffer manager with 1024 pages (4 MB pool)
-    let buffer_manager = BufferManager::with_page_count(1024)?;
-    let graph_id = buffer_manager.register_graph(&temp_db_path)?;
-
-    // Create a new B+Tree for 4-byte records
-    let btree = BPlusTree::<4>::create(buffer_manager.clone(), graph_id)?;
-
-    // Read the file line by line and insert positive integers
-    let reader = BufReader::new(file);
-    for (line_num, line_res) in reader.lines().enumerate() {
-        let line = line_res?;
-        let trimmed = line.trim().trim_start_matches('\u{feff}');
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let number: u32 = match trimmed.parse() {
-            Ok(n) => n,
-            Err(e) => {
-                eprintln!("Warning: skipping line {}: {}", line_num + 1, e);
-                continue;
-            }
-        };
-
-        // Big-endian encoding preserves unsigned integer numerical order in byte comparison
-        let bytes = number.to_be_bytes();
-        let record = Record::new(bytes);
-        btree.insert(&record)?;
-    }
-
-    // Iterate over all records in the B+Tree from min to max
-    let min = Record::<4>::zero();
-    let max = Record::<4>::max_value();
-    let iter = btree.get_range(&min, &max)?;
-
-    // Recreate the integer from the 4 big-endian bytes and print it
-    for record in iter {
-        let rec = record?;
-        let number = u32::from_be_bytes(*rec);
-        println!("{}", number);
-    }
-
-    Ok(())
+fn print_usage(prog: &str) {
+    eprintln!("rust-db {} — Property graph database CLI", VERSION);
+    eprintln!();
+    eprintln!("Usage:");
+    eprintln!("  {} <command> [OPTIONS] [ARGS]", prog);
+    eprintln!();
+    eprintln!("Commands:");
+    eprintln!("  import    Bulk import a Quad Model (.qm) file into a graph folder");
+    eprintln!("  query     Execute an MQL query or launch the interactive REPL");
+    eprintln!("  inspect   Inspect graph statistics, dictionaries, and B+Tree contents");
+    eprintln!("  help      Show help for a command");
+    eprintln!();
+    eprintln!("Options:");
+    eprintln!("  -h, --help       Show this help message");
+    eprintln!("  -V, --version    Show version information");
+    eprintln!();
+    eprintln!(
+        "Run '{} <command> --help' for more information on a command.",
+        prog
+    );
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
+    let prog = args.first().map(String::as_str).unwrap_or("rust-db");
 
-    if args.len() >= 2 {
-        run_file_test(&args[1])?;
-    } else {
-        println!("Usage: {} <filepath>", args[0]);
-        println!("Example: cargo run -- numbers.txt");
+    let Some(cmd) = args.get(1).map(String::as_str) else {
+        print_usage(prog);
+        process::exit(1);
+    };
+
+    let sub_args = &args[2..];
+
+    match cmd {
+        "import" => {
+            cli::import::run(prog, sub_args);
+            Ok(())
+        }
+        "query" => cli::query::run(prog, sub_args),
+        "inspect" => cli::inspect::run(prog, sub_args),
+        "help" => {
+            match sub_args.first().map(String::as_str) {
+                Some("import") => cli::import::print_usage(prog),
+                Some("query") => cli::query::print_usage(prog),
+                Some("inspect") => cli::inspect::print_usage(prog),
+                None => print_usage(prog),
+                Some(other) => {
+                    eprintln!("Error: Unknown command '{}'.", other);
+                    print_usage(prog);
+                    process::exit(1);
+                }
+            }
+            Ok(())
+        }
+        "-h" | "--help" => {
+            print_usage(prog);
+            Ok(())
+        }
+        "-V" | "--version" => {
+            println!("rust-db {}", VERSION);
+            Ok(())
+        }
+        other => {
+            eprintln!("Error: Unknown command '{}'.", other);
+            eprintln!();
+            print_usage(prog);
+            process::exit(1);
+        }
     }
-
-    Ok(())
 }

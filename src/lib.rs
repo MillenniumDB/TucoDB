@@ -23,6 +23,10 @@ pub use storage::buffer_manager::{
     BufferManager, BufferPoolStats, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
 };
 pub use storage::page::{PAGE_SIZE, PageGuard, PageId};
+pub use storage::sparse_search::{
+    Bm25BuildSummary, Bm25Config, Bm25Index, Bm25IndexHook, Bm25SearchHit, EntityFilter,
+    FusionMethod, HybridSearchHit, PostingCursor, PostingPayload, StopwordList,
+};
 pub use storage::text_search::{
     NormalizeType, PagedTrie, SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig,
     TextIndexHook, TextSearchHit, TokenizeType,

@@ -19,12 +19,137 @@ pub struct AggregateSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProcedureKind {
     TextSearch,
+    Bm25Search,
+    HybridSearch,
 }
 
 impl fmt::Display for ProcedureKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TextSearch => write!(f, "TEXT_SEARCH"),
+            Self::Bm25Search => write!(f, "BM25_SEARCH"),
+            Self::HybridSearch => write!(f, "HYBRID_SEARCH"),
+        }
+    }
+}
+
+/// Typed logical arguments for built-in MQL `CALL` procedures.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProcedureCall {
+    TextSearch {
+        args: Vec<LogicalExpr>,
+    },
+    Bm25Search {
+        index_name: LogicalExpr,
+        query: LogicalExpr,
+        limit: Option<LogicalExpr>,
+        k1: Option<LogicalExpr>,
+        b: Option<LogicalExpr>,
+        labels: Vec<LogicalExpr>,
+    },
+    HybridSearch {
+        sparse_index: LogicalExpr,
+        sparse_query: LogicalExpr,
+        sparse_k1: Option<LogicalExpr>,
+        sparse_b: Option<LogicalExpr>,
+        dense_property: LogicalExpr,
+        dense_query: LogicalExpr,
+        dense_metric: Option<LogicalExpr>,
+        fusion: Option<LogicalExpr>,
+        alpha: Option<LogicalExpr>,
+        rrf_k: Option<LogicalExpr>,
+        oversample: Option<LogicalExpr>,
+        limit: Option<LogicalExpr>,
+        labels: Vec<LogicalExpr>,
+    },
+}
+
+impl ProcedureCall {
+    pub fn kind(&self) -> ProcedureKind {
+        match self {
+            Self::TextSearch { .. } => ProcedureKind::TextSearch,
+            Self::Bm25Search { .. } => ProcedureKind::Bm25Search,
+            Self::HybridSearch { .. } => ProcedureKind::HybridSearch,
+        }
+    }
+
+    pub fn visit_exprs(&self, f: &mut impl FnMut(&LogicalExpr)) {
+        match self {
+            Self::TextSearch { args } => {
+                for arg in args {
+                    f(arg);
+                }
+            }
+            Self::Bm25Search {
+                index_name,
+                query,
+                limit,
+                k1,
+                b,
+                labels,
+            } => {
+                f(index_name);
+                f(query);
+                if let Some(e) = limit {
+                    f(e);
+                }
+                if let Some(e) = k1 {
+                    f(e);
+                }
+                if let Some(e) = b {
+                    f(e);
+                }
+                for e in labels {
+                    f(e);
+                }
+            }
+            Self::HybridSearch {
+                sparse_index,
+                sparse_query,
+                sparse_k1,
+                sparse_b,
+                dense_property,
+                dense_query,
+                dense_metric,
+                fusion,
+                alpha,
+                rrf_k,
+                oversample,
+                limit,
+                labels,
+            } => {
+                f(sparse_index);
+                f(sparse_query);
+                if let Some(e) = sparse_k1 {
+                    f(e);
+                }
+                if let Some(e) = sparse_b {
+                    f(e);
+                }
+                f(dense_property);
+                f(dense_query);
+                if let Some(e) = dense_metric {
+                    f(e);
+                }
+                if let Some(e) = fusion {
+                    f(e);
+                }
+                if let Some(e) = alpha {
+                    f(e);
+                }
+                if let Some(e) = rrf_k {
+                    f(e);
+                }
+                if let Some(e) = oversample {
+                    f(e);
+                }
+                if let Some(e) = limit {
+                    f(e);
+                }
+                for e in labels {
+                    f(e);
+                }
+            }
         }
     }
 }
@@ -100,12 +225,15 @@ pub enum Op {
         actions: Vec<UpdateAction>,
     },
     Call {
-        procedure: ProcedureKind,
-        args: Vec<LogicalExpr>,
+        call: ProcedureCall,
         /// Pairs of `(canonical_output_name, target_var)`, e.g. `("object", ?object)`.
         yield_vars: Vec<(String, Var)>,
     },
     ShowTextIndexes {
+        out_vars: Vec<Var>,
+        headers: Vec<String>,
+    },
+    ShowBm25Indexes {
         out_vars: Vec<Var>,
         headers: Vec<String>,
     },
@@ -316,12 +444,10 @@ impl Op {
                     action.collect_params(out);
                 }
             }
-            Self::Call { args, .. } => {
-                for arg in args {
-                    arg.collect_params(out);
-                }
+            Self::Call { call, .. } => {
+                call.visit_exprs(&mut |arg| arg.collect_params(out));
             }
-            Self::ShowTextIndexes { .. } => {}
+            Self::ShowTextIndexes { .. } | Self::ShowBm25Indexes { .. } => {}
         }
     }
 
@@ -398,12 +524,10 @@ impl Op {
                     op.collect_derived_exprs(out);
                 }
             }
-            Self::Call { args, .. } => {
-                for arg in args {
-                    arg.collect_derived_exprs(out);
-                }
+            Self::Call { call, .. } => {
+                call.visit_exprs(&mut |arg| arg.collect_derived_exprs(out));
             }
-            Self::ShowTextIndexes { .. } => {}
+            Self::ShowTextIndexes { .. } | Self::ShowBm25Indexes { .. } => {}
         }
     }
 
@@ -486,12 +610,10 @@ impl Op {
                     action.collect_properties(out);
                 }
             }
-            Self::Call { args, .. } => {
-                for arg in args {
-                    arg.collect_properties(out);
-                }
+            Self::Call { call, .. } => {
+                call.visit_exprs(&mut |arg| arg.collect_properties(out));
             }
-            Self::ShowTextIndexes { .. } => {}
+            Self::ShowTextIndexes { .. } | Self::ShowBm25Indexes { .. } => {}
         }
     }
 
@@ -607,7 +729,7 @@ impl Op {
                     out.insert(v.clone());
                 }
             }
-            Self::ShowTextIndexes { out_vars, .. } => {
+            Self::ShowTextIndexes { out_vars, .. } | Self::ShowBm25Indexes { out_vars, .. } => {
                 for v in out_vars {
                     out.insert(v.clone());
                 }
@@ -831,17 +953,41 @@ impl Op {
                 }
                 writeln!(f, "{})", pad)
             }
-            Self::Call {
-                procedure,
-                args,
-                yield_vars,
-            } => {
-                write!(f, "{}OpCall({}(", pad, procedure)?;
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
+            Self::Call { call, yield_vars } => {
+                write!(f, "{}OpCall({}(", pad, call.kind())?;
+                match call {
+                    ProcedureCall::TextSearch { args } => {
+                        for (i, arg) in args.iter().enumerate() {
+                            if i > 0 {
+                                write!(f, ", ")?;
+                            }
+                            write!(f, "{}", arg)?;
+                        }
                     }
-                    write!(f, "{}", arg)?;
+                    ProcedureCall::Bm25Search {
+                        index_name,
+                        query,
+                        limit,
+                        ..
+                    } => {
+                        write!(f, "{}, {}", index_name, query)?;
+                        if let Some(lim) = limit {
+                            write!(f, ", {}", lim)?;
+                        }
+                    }
+                    ProcedureCall::HybridSearch {
+                        sparse_index,
+                        sparse_query,
+                        dense_property,
+                        dense_query,
+                        ..
+                    } => {
+                        write!(
+                            f,
+                            "sparse=({}, {}), dense=({}, {})",
+                            sparse_index, sparse_query, dense_property, dense_query
+                        )?;
+                    }
                 }
                 write!(f, ") -> [")?;
                 for (i, (slot, var)) in yield_vars.iter().enumerate() {
@@ -854,6 +1000,9 @@ impl Op {
             }
             Self::ShowTextIndexes { .. } => {
                 writeln!(f, "{}OpShowTextIndexes", pad)
+            }
+            Self::ShowBm25Indexes { .. } => {
+                writeln!(f, "{}OpShowBm25Indexes", pad)
             }
         }
     }
