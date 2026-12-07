@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use crate::catalog::Value;
+use crate::catalog::{Decimal, Value};
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding::Binding;
@@ -11,16 +11,68 @@ use crate::query::expr::BindingExpr;
 use crate::query::logical::expr::AggregateKind;
 use crate::query::var::Var;
 
+/// Numeric sum state supporting `Int`, `Decimal`, and `Double` with overflow/mixed promotion.
+#[derive(Debug, Default)]
+enum NumSum {
+    #[default]
+    Empty,
+    Int(i64),
+    Decimal(i64),
+    Float(f64),
+}
+
+impl NumSum {
+    fn add_int(&mut self, i: i64) {
+        *self = match *self {
+            Self::Empty => Self::Int(i),
+            Self::Int(s) => match s.checked_add(i) {
+                Some(sum) => Self::Int(sum),
+                None => Self::Float((s as f64) + (i as f64)),
+            },
+            Self::Decimal(d) => Self::Float((d as f64) + (i as f64)),
+            Self::Float(f) => Self::Float(f + (i as f64)),
+        };
+    }
+
+    fn add_decimal(&mut self, d: i64) {
+        *self = match *self {
+            Self::Empty => Self::Decimal(d),
+            Self::Decimal(s) => match s.checked_add(d) {
+                Some(sum) => Self::Decimal(sum),
+                None => Self::Float((s as f64) + (d as f64)),
+            },
+            Self::Int(i) => Self::Float((i as f64) + (d as f64)),
+            Self::Float(f) => Self::Float(f + (d as f64)),
+        };
+    }
+
+    fn add_float(&mut self, x: f64) {
+        *self = match *self {
+            Self::Empty => Self::Float(x),
+            Self::Int(i) => Self::Float((i as f64) + x),
+            Self::Decimal(d) => Self::Float((d as f64) + x),
+            Self::Float(f) => Self::Float(f + x),
+        };
+    }
+
+    fn finalize(self) -> Value {
+        match self {
+            Self::Empty => Value::Null,
+            Self::Int(i) => Value::Int(i),
+            Self::Decimal(d) => Value::Decimal(Decimal(d)),
+            Self::Float(f) => Value::Double(f),
+        }
+    }
+}
+
 /// Runtime accumulator for a single aggregate call inside a `HashGroupBy` bucket.
 #[derive(Debug)]
 struct Accumulator {
     kind: AggregateKind,
     distinct_seen: Option<HashSet<Value>>,
     count: u64,
-    sum_int: i64,
-    sum_float: f64,
-    has_float: bool,
-    has_numeric: bool,
+    sum: NumSum,
+    avg_sum: f64,
     best: Option<Value>,
     collected: Vec<Value>,
 }
@@ -31,10 +83,8 @@ impl Accumulator {
             kind,
             distinct_seen: if distinct { Some(HashSet::new()) } else { None },
             count: 0,
-            sum_int: 0,
-            sum_float: 0.0,
-            has_float: false,
-            has_numeric: false,
+            sum: NumSum::Empty,
+            avg_sum: 0.0,
             best: None,
             collected: Vec::new(),
         }
@@ -44,8 +94,24 @@ impl Accumulator {
         self.count += 1;
     }
 
+    fn feed_star_distinct(&mut self, row_key: Vec<Value>) {
+        if let Some(seen) = &mut self.distinct_seen
+            && !seen.insert(Value::List(row_key))
+        {
+            return;
+        }
+        self.count += 1;
+    }
+
     fn feed(&mut self, val: Value) {
         if val.is_null() {
+            return;
+        }
+        if matches!(
+            self.kind,
+            AggregateKind::Sum | AggregateKind::Avg | AggregateKind::Min | AggregateKind::Max
+        ) && matches!(val, Value::Double(d) if d.is_nan())
+        {
             return;
         }
         if let Some(seen) = &mut self.distinct_seen
@@ -59,34 +125,22 @@ impl Accumulator {
                 self.count += 1;
             }
             AggregateKind::Sum => match val {
-                Value::Int(i) => {
-                    self.has_numeric = true;
-                    if self.has_float {
-                        self.sum_float += i as f64;
-                    } else if let Some(s) = self.sum_int.checked_add(i) {
-                        self.sum_int = s;
-                    } else {
-                        self.has_float = true;
-                        self.sum_float = (self.sum_int as f64) + (i as f64);
-                    }
-                }
-                Value::Double(d) if !d.is_nan() => {
-                    self.has_numeric = true;
-                    if !self.has_float {
-                        self.has_float = true;
-                        self.sum_float = self.sum_int as f64;
-                    }
-                    self.sum_float += d;
-                }
+                Value::Int(i) => self.sum.add_int(i),
+                Value::Decimal(d) => self.sum.add_decimal(d.0),
+                Value::Double(d) => self.sum.add_float(d),
                 _ => {}
             },
             AggregateKind::Avg => match val {
                 Value::Int(i) => {
-                    self.sum_float += i as f64;
+                    self.avg_sum += i as f64;
                     self.count += 1;
                 }
-                Value::Double(d) if !d.is_nan() => {
-                    self.sum_float += d;
+                Value::Decimal(d) => {
+                    self.avg_sum += d.0 as f64;
+                    self.count += 1;
+                }
+                Value::Double(d) => {
+                    self.avg_sum += d;
                     self.count += 1;
                 }
                 _ => {}
@@ -116,20 +170,12 @@ impl Accumulator {
     fn finalize(self) -> Value {
         match self.kind {
             AggregateKind::Count => Value::Int(self.count as i64),
-            AggregateKind::Sum => {
-                if !self.has_numeric {
-                    Value::Null
-                } else if self.has_float {
-                    Value::Double(self.sum_float)
-                } else {
-                    Value::Int(self.sum_int)
-                }
-            }
+            AggregateKind::Sum => self.sum.finalize(),
             AggregateKind::Avg => {
                 if self.count == 0 {
                     Value::Null
                 } else {
-                    Value::Double(self.sum_float / self.count as f64)
+                    Value::Double(self.avg_sum / self.count as f64)
                 }
             }
             AggregateKind::Min | AggregateKind::Max => self.best.unwrap_or(Value::Null),
@@ -144,6 +190,8 @@ pub struct PhysicalAggregate {
     pub kind: AggregateKind,
     pub expr: Option<Box<dyn BindingExpr>>,
     pub distinct: bool,
+    /// Named variables in scope used to deduplicate rows for `COUNT(DISTINCT *)`.
+    pub star_vars: Vec<Var>,
     pub target_var: Var,
 }
 
@@ -209,6 +257,14 @@ impl BindingIter for HashGroupBy {
             let accs = &mut group_accs[bucket_idx];
             for (agg, acc) in self.aggregates.iter().zip(accs.iter_mut()) {
                 match &agg.expr {
+                    None if agg.distinct => {
+                        let row_key: Vec<Value> = agg
+                            .star_vars
+                            .iter()
+                            .map(|v| ctx.binding.get(v).clone())
+                            .collect();
+                        acc.feed_star_distinct(row_key);
+                    }
                     None => acc.feed_star(),
                     Some(expr) => {
                         let val = expr.eval(ctx)?.into_owned();
@@ -275,7 +331,7 @@ impl BindingIter for HashGroupBy {
             .map(|a| {
                 let d = if a.distinct { "DISTINCT " } else { "" };
                 match &a.expr {
-                    None => format!("{}(*) -> {}", a.kind, a.target_var),
+                    None => format!("{}({}*) -> {}", a.kind, d, a.target_var),
                     Some(e) => format!("{}({}{}) -> {}", a.kind, d, e, a.target_var),
                 }
             })

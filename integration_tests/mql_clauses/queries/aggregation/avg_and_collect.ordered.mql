@@ -1,0 +1,9 @@
+MATCH (?p :Person)
+WHERE ?p.city == "LA" OR ?p.city == "Boston"
+GROUP BY ?p.city
+ORDER BY ?p.city ASC
+RETURN ?p.city AS ?city,
+       AVG(?p.age) AS ?avg_age,
+       SUM(DISTINCT ?p.age) AS ?sum_distinct_age,
+       COLLECT(?p.tag) AS ?all_tags,
+       COLLECT(DISTINCT ?p.tag) AS ?distinct_tags

@@ -669,6 +669,15 @@ impl Optimizer {
                 let child_with_props = self.apply_pending_properties(child);
                 Ok(self.wrap_iter(Box::new(Filter::new(child_with_props, vec![binding_expr]))))
             }
+            Op::Having { op, expr } => {
+                let child = self.optimize_inner(op)?;
+                let binding_expr = self.lower_expr(expr)?;
+                let child_with_props = self.apply_pending_properties(child);
+                Ok(self.wrap_iter(Box::new(Filter::new_having(
+                    child_with_props,
+                    vec![binding_expr],
+                ))))
+            }
             Op::Let { op, bindings } => {
                 let mut current = self.optimize_inner(op)?;
                 for (var, expr) in bindings {
@@ -705,6 +714,20 @@ impl Optimizer {
                     let bexpr = self.lower_expr(expr)?;
                     lowered_groups.push((bexpr, target_var.clone()));
                 }
+                let star_vars: Vec<Var> = if aggregates
+                    .iter()
+                    .any(|a| a.expr.is_none() && a.distinct)
+                {
+                    let mut vars: Vec<Var> = op
+                        .get_all_vars()
+                        .into_iter()
+                        .filter(|v| !v.is_anonymous())
+                        .collect();
+                    vars.sort_by_key(|v| v.id);
+                    vars
+                } else {
+                    Vec::new()
+                };
                 let mut lowered_aggs = Vec::with_capacity(aggregates.len());
                 for agg in aggregates {
                     let bexpr = match &agg.expr {
@@ -715,10 +738,27 @@ impl Optimizer {
                         kind: agg.kind,
                         expr: bexpr,
                         distinct: agg.distinct,
+                        star_vars: if agg.expr.is_none() && agg.distinct {
+                            star_vars.clone()
+                        } else {
+                            Vec::new()
+                        },
                         target_var: agg.target_var.clone(),
                     });
                 }
                 let child_with_props = self.apply_pending_properties(child);
+                // HashGroupBy builds fresh Bindings containing only group keys and aggregate
+                // outputs, so invalidate any pre-group cached property/label assignments.
+                self.assigned_properties.clear();
+                self.assigned_labels.clear();
+                self.assigned_entity_properties.clear();
+                self.safe_assigned_vars.clear();
+                for (_, target_var) in group_items {
+                    self.safe_assigned_vars.insert(target_var.clone());
+                }
+                for agg in aggregates {
+                    self.safe_assigned_vars.insert(agg.target_var.clone());
+                }
                 Ok(self.wrap_iter(Box::new(HashGroupBy::new(
                     child_with_props,
                     lowered_groups,

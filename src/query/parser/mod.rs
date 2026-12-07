@@ -338,6 +338,12 @@ impl<'a> QueryParser<'a> {
                 self.params,
             )
             .parse(0)?;
+            if expr_has_aggregate(&expr) {
+                return Err(
+                    "Aggregate functions are not allowed in WHERE clauses (use HAVING instead)"
+                        .to_string(),
+                );
+            }
             op = op.r#where(expr);
         }
 
@@ -1234,6 +1240,12 @@ impl<'a> QueryParser<'a> {
                     self.params,
                 )
                 .parse(0)?;
+                if expr_has_aggregate(&expr) {
+                    return Err(
+                        "Aggregate functions are not allowed in WHERE clauses (use HAVING instead)"
+                            .to_string(),
+                    );
+                }
                 let base = match sequence.len() {
                     0 => Op::unit_table(),
                     1 => sequence.pop().unwrap(),
@@ -1316,6 +1328,11 @@ impl<'a> QueryParser<'a> {
                     self.params,
                 )
                 .parse(0)?;
+                if expr_has_aggregate(&expr) {
+                    return Err(
+                        "Aggregate functions are not allowed in GROUP BY clauses".to_string(),
+                    );
+                }
                 items.push(expr);
                 if *self.peek_kind() == TokenKind::Comma {
                     self.advance();
@@ -1370,8 +1387,44 @@ impl<'a> QueryParser<'a> {
 
             let (limit, offset) = self.parse_limit_offset()?;
 
+            // Detect whether GROUP BY / HAVING / aggregate functions are present
+            let has_agg = group_by_exprs.is_some()
+                || having_expr.is_some()
+                || explicit_projection
+                    .as_ref()
+                    .is_some_and(|proj| proj.iter().any(|(e, _)| expr_has_aggregate(e)))
+                || order_by_items
+                    .as_ref()
+                    .is_some_and(|items| items.iter().any(|(e, _)| expr_has_aggregate(e)));
+
             let mut projection = match explicit_projection {
                 Some(proj) => proj,
+                None if has_agg => {
+                    let Some(g_exprs) = &group_by_exprs else {
+                        return Err(
+                            "RETURN * cannot be used with global aggregation without GROUP BY"
+                                .to_string(),
+                        );
+                    };
+                    g_exprs
+                        .iter()
+                        .map(|g_expr| {
+                            let out_var = match g_expr {
+                                LogicalExpr::Var(v) => v.clone(),
+                                LogicalExpr::Property { var, key } => self
+                                    .var_mgr
+                                    .get_or_create_var(
+                                        &format!("{}.{}", var.name, key),
+                                        VarType::Unassigned,
+                                    ),
+                                other => self
+                                    .var_mgr
+                                    .create_var(format!(".{}", other), VarType::Variant),
+                            };
+                            (g_expr.clone(), out_var)
+                        })
+                        .collect()
+                }
                 None => {
                     let extra_exprs: Vec<LogicalExpr> = order_by_items
                         .as_ref()
@@ -1381,20 +1434,16 @@ impl<'a> QueryParser<'a> {
                 }
             };
 
-            // Resolve RETURN aliases referenced in ORDER BY (e.g. `RETURN COUNT(?p) AS ?cnt ORDER BY ?cnt DESC`)
+            // Resolve RETURN aliases referenced in HAVING and ORDER BY
+            // (e.g. `HAVING ?cnt > 2 ORDER BY ?cnt DESC RETURN COUNT(?p) AS ?cnt`)
+            if let Some(h_expr) = having_expr.as_mut() {
+                *h_expr = substitute_return_aliases(h_expr.clone(), &projection);
+            }
             if let Some(items) = order_by_items.as_mut() {
                 for (o_expr, _) in items.iter_mut() {
                     *o_expr = substitute_return_aliases(o_expr.clone(), &projection);
                 }
             }
-
-            // Detect whether GROUP BY / HAVING / aggregate functions are present
-            let has_agg = group_by_exprs.is_some()
-                || having_expr.is_some()
-                || projection.iter().any(|(e, _)| expr_has_aggregate(e))
-                || order_by_items
-                    .as_ref()
-                    .is_some_and(|items| items.iter().any(|(e, _)| expr_has_aggregate(e)));
 
             if has_agg {
                 current_op = self.build_group_by_plan(
@@ -3012,23 +3061,37 @@ impl<'a> QueryParser<'a> {
     ) -> Result<Op, String> {
         // 1. Assign a target variable for each GROUP BY expression
         let mut group_items: Vec<(LogicalExpr, Var)> = Vec::with_capacity(group_exprs.len());
+        let mut grouped_vars: HashSet<Var> = HashSet::new();
         for g_expr in group_exprs {
             let target_var = match &g_expr {
-                LogicalExpr::Var(v) => v.clone(),
+                LogicalExpr::Var(v) => {
+                    grouped_vars.insert(v.clone());
+                    v.clone()
+                }
                 _ => self.var_mgr.create_anonymous_var(VarType::Variant),
             };
             group_items.push((g_expr, target_var));
         }
 
-        // 2. Extract all aggregate calls and rewrite matching group expressions to Var(target_var)
+        // 2. Extract all aggregate calls, validate post-group variable references,
+        //    and rewrite matching group expressions to Var(target_var)
         let mut aggregates: Vec<AggregateSpec> = Vec::new();
         if let Some(h_expr) = having.as_mut() {
-            *h_expr = self.rewrite_post_group_expr(h_expr.clone(), &group_items, &mut aggregates)?;
+            *h_expr = self.rewrite_post_group_expr(
+                h_expr.clone(),
+                &group_items,
+                &grouped_vars,
+                &mut aggregates,
+            )?;
         }
         if let Some(items) = order_by.as_mut() {
             for (o_expr, _) in items.iter_mut() {
-                *o_expr =
-                    self.rewrite_post_group_expr(o_expr.clone(), &group_items, &mut aggregates)?;
+                *o_expr = self.rewrite_post_group_expr(
+                    o_expr.clone(),
+                    &group_items,
+                    &grouped_vars,
+                    &mut aggregates,
+                )?;
             }
         }
         for (p_expr, p_var) in projection.iter_mut() {
@@ -3037,7 +3100,12 @@ impl<'a> QueryParser<'a> {
             } else {
                 None
             };
-            *p_expr = self.rewrite_post_group_expr(p_expr.clone(), &group_items, &mut aggregates)?;
+            *p_expr = self.rewrite_post_group_expr(
+                p_expr.clone(),
+                &group_items,
+                &grouped_vars,
+                &mut aggregates,
+            )?;
             if let Some(label) = orig_display {
                 *p_var = self
                     .var_mgr
@@ -3051,7 +3119,7 @@ impl<'a> QueryParser<'a> {
             aggregates,
         };
         if let Some(h_expr) = having.take() {
-            op = op.r#where(h_expr);
+            op = op.having(h_expr);
         }
         Ok(op)
     }
@@ -3060,6 +3128,7 @@ impl<'a> QueryParser<'a> {
         &mut self,
         expr: LogicalExpr,
         group_items: &[(LogicalExpr, Var)],
+        grouped_vars: &HashSet<Var>,
         aggregates: &mut Vec<AggregateSpec>,
     ) -> Result<LogicalExpr, String> {
         // If this expression matches a GROUP BY key directly, replace with its grouped Var
@@ -3093,59 +3162,183 @@ impl<'a> QueryParser<'a> {
                 });
                 Ok(LogicalExpr::Var(target_var))
             }
+            LogicalExpr::Var(v) => Err(format!(
+                "Variable '{}' must appear in GROUP BY or be used inside an aggregate function",
+                v
+            )),
+            LogicalExpr::Property { var, key } => {
+                if grouped_vars.contains(&var) {
+                    Ok(LogicalExpr::Property { var, key })
+                } else {
+                    Err(format!(
+                        "Property '{}.{}' must appear in GROUP BY or be used inside an aggregate function",
+                        var, key
+                    ))
+                }
+            }
             LogicalExpr::Add(l, r) => Ok(LogicalExpr::Add(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::Sub(l, r) => Ok(LogicalExpr::Sub(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::Eq(l, r) => Ok(LogicalExpr::Eq(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::Neq(l, r) => Ok(LogicalExpr::Neq(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::Lt(l, r) => Ok(LogicalExpr::Lt(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::Lte(l, r) => Ok(LogicalExpr::Lte(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::Gt(l, r) => Ok(LogicalExpr::Gt(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::Gte(l, r) => Ok(LogicalExpr::Gte(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::And(l, r) => Ok(LogicalExpr::And(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::Or(l, r) => Ok(LogicalExpr::Or(
-                Box::new(self.rewrite_post_group_expr(*l, group_items, aggregates)?),
-                Box::new(self.rewrite_post_group_expr(*r, group_items, aggregates)?),
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             )),
             LogicalExpr::Not(e) => Ok(LogicalExpr::Not(Box::new(
-                self.rewrite_post_group_expr(*e, group_items, aggregates)?,
+                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
             LogicalExpr::Labels(e) => Ok(LogicalExpr::Labels(Box::new(
-                self.rewrite_post_group_expr(*e, group_items, aggregates)?,
+                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
             LogicalExpr::Properties(e) => Ok(LogicalExpr::Properties(Box::new(
-                self.rewrite_post_group_expr(*e, group_items, aggregates)?,
+                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
             LogicalExpr::TensorDistance { metric, lhs, rhs } => Ok(LogicalExpr::TensorDistance {
                 metric,
-                lhs: Box::new(self.rewrite_post_group_expr(*lhs, group_items, aggregates)?),
-                rhs: Box::new(self.rewrite_post_group_expr(*rhs, group_items, aggregates)?),
+                lhs: Box::new(self.rewrite_post_group_expr(
+                    *lhs,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                rhs: Box::new(self.rewrite_post_group_expr(
+                    *rhs,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
             }),
             other => Ok(other),
         }

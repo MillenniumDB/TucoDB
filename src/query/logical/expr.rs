@@ -221,7 +221,7 @@ impl fmt::Display for LogicalExpr {
             } => {
                 let d = if *distinct { "DISTINCT " } else { "" };
                 match expr {
-                    None => write!(f, "{}(*)", kind),
+                    None => write!(f, "{}({}*)", kind, d),
                     Some(e) => write!(f, "{}({}{})", kind, d, e),
                 }
             }

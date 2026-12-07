@@ -1,0 +1,3 @@
+?city,?avg_age,?sum_distinct_age,?all_tags,?distinct_tags
+Boston,31,31,"[""dev""]","[""dev""]"
+LA,39,78,"[""dev"", ""ops"", ""dev""]","[""dev"", ""ops""]"

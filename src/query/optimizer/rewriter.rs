@@ -80,6 +80,10 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
 
             cur
         }
+        Op::Having { op: child, expr } => Op::Having {
+            op: Box::new(rewrite_logical_plan(*child, params)),
+            expr,
+        },
         Op::Let { op: child, bindings } => Op::Let {
             op: Box::new(rewrite_logical_plan(*child, params)),
             bindings,

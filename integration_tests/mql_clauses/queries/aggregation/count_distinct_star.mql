@@ -1,0 +1,2 @@
+MATCH (?a :Person)-[:Knows]->()-[:Knows]->(?b :Person)
+RETURN COUNT(*) AS ?raw, COUNT(DISTINCT *) AS ?distinct_pairs

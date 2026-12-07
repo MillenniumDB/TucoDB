@@ -6,13 +6,26 @@ use crate::query::expr::BindingExpr;
 
 #[derive(Debug)]
 pub struct Filter {
+    name: &'static str,
     child: Box<dyn BindingIter>,
     filters: Vec<Box<dyn BindingExpr>>,
 }
 
 impl Filter {
     pub fn new(child: Box<dyn BindingIter>, filters: Vec<Box<dyn BindingExpr>>) -> Self {
-        Self { child, filters }
+        Self {
+            name: "Filter",
+            child,
+            filters,
+        }
+    }
+
+    pub fn new_having(child: Box<dyn BindingIter>, filters: Vec<Box<dyn BindingExpr>>) -> Self {
+        Self {
+            name: "Having",
+            child,
+            filters,
+        }
     }
 }
 
@@ -43,7 +56,7 @@ impl BindingIter for Filter {
 
     fn explain(&self) -> PlanNode {
         let preds: Vec<String> = self.filters.iter().map(|f| format!("{}", f)).collect();
-        PlanNode::new("Filter")
+        PlanNode::new(self.name)
             .with_details(preds.join(" AND "))
             .with_kind(OperatorKind::Filter)
             .with_child(self.child.explain())

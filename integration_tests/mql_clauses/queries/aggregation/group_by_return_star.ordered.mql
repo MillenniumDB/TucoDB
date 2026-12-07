@@ -1,0 +1,5 @@
+MATCH (?p :Person)
+GROUP BY ?p.city
+HAVING COUNT(*) >= 3
+ORDER BY ?p.city ASC
+RETURN *

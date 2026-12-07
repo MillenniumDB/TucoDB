@@ -251,20 +251,17 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 self.advance(); // consume aggregate keyword
                 self.expect(&TokenKind::LPar)?;
 
-                let (expr, distinct) = if kind == AggregateKind::Count
-                    && self.peek().kind == TokenKind::Star
-                {
-                    self.advance(); // consume '*'
-                    (None, false)
+                let distinct = if self.peek().kind == TokenKind::Distinct {
+                    self.advance();
+                    true
                 } else {
-                    let distinct = if self.peek().kind == TokenKind::Distinct {
-                        self.advance();
-                        true
-                    } else {
-                        false
-                    };
-                    let inner = self.parse(0)?;
-                    (Some(Box::new(inner)), distinct)
+                    false
+                };
+                let expr = if kind == AggregateKind::Count && self.peek().kind == TokenKind::Star {
+                    self.advance(); // consume '*'
+                    None
+                } else {
+                    Some(Box::new(self.parse(0)?))
                 };
 
                 self.expect(&TokenKind::RPar)?;

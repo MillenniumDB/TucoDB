@@ -1,0 +1,7 @@
+MATCH (?p :Person)
+OPTIONAL { (?p)-[:Knows]->(?f :Person) }
+WHERE ?p.city == "NYC"
+GROUP BY ?p
+HAVING ?p.age >= 30
+ORDER BY ?p.name ASC
+RETURN ?p.name AS ?name, ?p.age AS ?age, COUNT(?f) AS ?friends

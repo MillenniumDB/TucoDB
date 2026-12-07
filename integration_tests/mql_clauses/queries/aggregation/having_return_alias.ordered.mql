@@ -1,0 +1,5 @@
+MATCH (?p :Person)
+GROUP BY ?p.city
+HAVING ?cnt >= 4 AND ?avg_age > 32
+ORDER BY ?city ASC
+RETURN ?p.city AS ?city, COUNT(*) AS ?cnt, AVG(?p.age) AS ?avg_age

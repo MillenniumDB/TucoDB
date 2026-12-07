@@ -24,7 +24,7 @@ The query engine translates declarative MQL query strings into physical B+Tree i
       [ Logical Plan: Op ]
      - BasicGraphPattern (NodeLabels, Edges, Properties, PropertyRanges, Paths, DisjointVars)
      - Op::Where, Op::Optional, Op::SemiJoin, Op::AntiJoin, Op::HashJoin, Op::Union,
-       Op::GroupBy, Op::OrderBy, Op::TopK, Op::Return
+       Op::GroupBy, Op::Having, Op::OrderBy, Op::TopK, Op::Return
                │
                ▼
       [ Logical Rewriter ]
@@ -277,7 +277,7 @@ Goodbye!
 | **Optional Patterns** | `MATCH (?p :Person) OPTIONAL { (?p)-[:WorksAt]->(?c) WHERE ?c.active == true }` | MillenniumDB MQL `OPTIONAL { ... }` (supports nested & sibling blocks; unmatched variables bind to `NULL`) |
 | **Subquery Predicates** | `WHERE EXISTS { (?p)-[:Knows]->(?f) }` / `WHERE NOT EXISTS { ... }` | Top-level predicates rewrite to `SemiJoin` / `AntiJoin`; nested occurrences evaluate via `ExistsExpr` |
 | **Union** | `MATCH ... RETURN ?x UNION [ALL] MATCH ... RETURN ?y` | `UNION` deduplicates rows; `UNION ALL` preserves duplicates (branches must match column counts) |
-| **Grouping & Aggregates** | `GROUP BY ?p.city HAVING COUNT(*) > 2 RETURN ?p.city, SUM(?p.age) AS ?s, COLLECT(DISTINCT ?p.tag)` | Supports `COUNT(*)`, `COUNT([DISTINCT] expr)`, `SUM`, `AVG`, `MIN`, `MAX`, `COLLECT([DISTINCT] expr)`, implicit global aggregation (including empty-input 1-row semantics), and `ORDER BY` on `RETURN` aliases |
+| **Grouping & Aggregates** | `GROUP BY ?p.city HAVING ?cnt > 2 RETURN ?p.city, COUNT(*) AS ?cnt, SUM(?p.age) AS ?s, COLLECT(DISTINCT ?p.tag)` | Supports `COUNT(*)`, `COUNT(DISTINCT *)`, `COUNT([DISTINCT] expr)`, `SUM`, `AVG`, `MIN`, `MAX`, `COLLECT([DISTINCT] expr)`, implicit global aggregation (including empty-input 1-row semantics), `Op::Having` with `RETURN` aliases, grouped-entity property access, and strict post-group variable validation |
 | **Regular Path Queries (RPQs)** | `(?a)=[:Knows*]=>(?b)`, `(?b)<=[ :Knows+ / :Follows ]=(?a)`, `(?a)=[ALL SHORTEST ?p (:A \| ^:B){1,3}]=>(?b)` | MillenniumDB MQL path syntax supporting `ANY`, `ANY SHORTEST` (Bidirectional BFS when both endpoints are bound), `ALL SHORTEST`, optional path variable `?p` (`Value::List` of nodes), alternation `\|`, sequence `/`, inverse `^:Label`, and quantifiers `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` |
 | **Expressions** | `?p.age >= 20 + 30`, `NOT (?p.flag == true)` | Full Pratt operator precedence climbing (see [`docs/expressions.md`](expressions.md)) |
 | **Null Checks** | `?p.email IS NULL`, `?p.email IS NOT NULL` | Null testing |

@@ -149,6 +149,10 @@ pub enum Op {
         op: Box<Op>,
         expr: LogicalExpr,
     },
+    Having {
+        op: Box<Op>,
+        expr: LogicalExpr,
+    },
     Let {
         op: Box<Op>,
         bindings: Vec<(Var, LogicalExpr)>,
@@ -277,6 +281,13 @@ impl Op {
         }
     }
 
+    pub fn having(self, expr: LogicalExpr) -> Self {
+        Self::Having {
+            op: Box::new(self),
+            expr,
+        }
+    }
+
     pub fn let_bindings(self, bindings: Vec<(Var, LogicalExpr)>) -> Self {
         Self::Let {
             op: Box::new(self),
@@ -355,7 +366,7 @@ impl Op {
     pub(crate) fn collect_params(&self, out: &mut Vec<String>) {
         match self {
             Self::BasicGraphPattern(_) | Self::UnitTable => {}
-            Self::Where { op, expr } => {
+            Self::Where { op, expr } | Self::Having { op, expr } => {
                 op.collect_params(out);
                 expr.collect_params(out);
             }
@@ -441,7 +452,7 @@ impl Op {
     fn collect_derived_exprs(&self, out: &mut Vec<DerivedExpr>) {
         match self {
             Self::BasicGraphPattern(_) | Self::UnitTable => {}
-            Self::Where { op, expr } => {
+            Self::Where { op, expr } | Self::Having { op, expr } => {
                 op.collect_derived_exprs(out);
                 expr.collect_derived_exprs(out);
             }
@@ -521,7 +532,7 @@ impl Op {
     pub(crate) fn collect_properties(&self, out: &mut Vec<(Var, String)>) {
         match self {
             Self::BasicGraphPattern(_) | Self::UnitTable => {}
-            Self::Where { op, expr } => {
+            Self::Where { op, expr } | Self::Having { op, expr } => {
                 op.collect_properties(out);
                 expr.collect_properties(out);
             }
@@ -654,7 +665,7 @@ impl Op {
                     out.insert(dv.clone());
                 }
             }
-            Self::Where { op, .. } => {
+            Self::Where { op, .. } | Self::Having { op, .. } => {
                 op.collect_vars(out);
             }
             Self::Let { op, bindings } => {
@@ -774,6 +785,10 @@ impl Op {
                 writeln!(f, "{}OpWhere({})", pad, expr)?;
                 op.print_indent(f, indent + 2)
             }
+            Self::Having { op, expr } => {
+                writeln!(f, "{}OpHaving({})", pad, expr)?;
+                op.print_indent(f, indent + 2)
+            }
             Self::Let { op, bindings } => {
                 write!(f, "{}OpLet(", pad)?;
                 for (i, (var, expr)) in bindings.iter().enumerate() {
@@ -836,7 +851,7 @@ impl Op {
                     }
                     let d = if agg.distinct { "DISTINCT " } else { "" };
                     match &agg.expr {
-                        None => write!(f, "{}(*) AS {}", agg.kind, agg.target_var)?,
+                        None => write!(f, "{}({}*) AS {}", agg.kind, d, agg.target_var)?,
                         Some(e) => write!(f, "{}({}{}) AS {}", agg.kind, d, e, agg.target_var)?,
                     }
                 }

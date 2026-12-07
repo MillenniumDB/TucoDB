@@ -10,11 +10,14 @@ All behaviors documented here are verified end-to-end by the integration test su
 
 Expressions are parsed by the Pratt parser ([`src/query/parser/expr_parser.rs`](../src/query/parser/expr_parser.rs)) and evaluated by `BindingExpr` ([`src/query/expr/mod.rs`](../src/query/expr/mod.rs)). They can appear in:
 
-- **`WHERE <expr>`**: Keeps rows where `<expr>` evaluates to a [truthy](#3-truthiness-rules) value.
-- **`ORDER BY <expr> [ASC | DESC], ...`**: Sorts rows by the evaluated expression result (ascending by default). `ORDER BY` evaluates against matched variables before `RETURN` aliases are assigned.
-- **`RETURN <expr> [AS ?alias], ...`**: Projects computed values for each matched row.
+- **`WHERE <expr>`**: Keeps rows where `<expr>` evaluates to a [truthy](#3-truthiness-rules) value. Aggregate functions are not allowed in `WHERE`.
+- **`GROUP BY <expr>, ...`**: Groups matched rows by the evaluated grouping key expression(s). Aggregate functions are not allowed in `GROUP BY`.
+- **`HAVING <expr>`**: Filters grouped rows after aggregation (supports aggregates, grouped expressions, properties/`LABELS`/`PROPERTIES` of grouped entity variables, and `RETURN` aliases).
+- **`ORDER BY <expr> [ASC | DESC], ...`**: Sorts rows by the evaluated expression result (ascending by default). Supports `RETURN` aliases as well as aggregates when grouping is active.
+- **`RETURN <expr> [AS ?alias], ...`**: Projects computed values for each matched or grouped row.
   - Queries without a `MATCH` clause evaluate against a single unit row (e.g. `RETURN 1 + 2 AS ?sum`).
   - Aliases must begin with `?` (e.g. `AS ?total`). Without an alias, simple variables keep `?var`, property accesses keep `?var.key`, and compound expressions use their formatted expression string.
+  - With `GROUP BY`, `RETURN *` projects the `GROUP BY` expressions (`RETURN *` is disallowed with global aggregation without `GROUP BY`).
 
 ---
 
@@ -387,7 +390,44 @@ RETURN ?i
 
 ---
 
-## 11. Running the Expression Integration Tests
+## 11. Aggregate Functions, `GROUP BY`, and `HAVING`
+
+Aggregate functions reduce multiple rows within each `GROUP BY` bucket (or across all matched rows for implicit global aggregation) into a single summary value. Function names are **case-insensitive**.
+
+| Function | Syntax | Empty / All-`NULL` Result | Behavior |
+| :--- | :--- | :---: | :--- |
+| **`COUNT(*)`** | `COUNT(*)` | `0` (`Int`) | Counts all rows in the group, including rows containing `null`. |
+| **`COUNT(DISTINCT *)`** | `COUNT(DISTINCT *)` | `0` (`Int`) | Counts distinct bindings of all named variables in scope within the group (rows containing `null` are preserved as distinct tuples). |
+| **`COUNT`** | `COUNT([DISTINCT] <expr>)` | `0` (`Int`) | Counts non-`null` values of `<expr>` (deduplicated when `DISTINCT` is specified). |
+| **`SUM`** | `SUM([DISTINCT] <expr>)` | `null` | Sums numeric values (`Int`, `Decimal`, `Double`). Pure `Int` stays `Int` and pure `Decimal` stays `Decimal` (promoting to `Double` on `i64` overflow); mixed numeric types promote to `Double`. Skips `null`, `NaN`, and non-numeric values. |
+| **`AVG`** | `AVG([DISTINCT] <expr>)` | `null` | Arithmetic mean of numeric values (`Int`, `Decimal`, `Double`) as `Double`. Skips `null`, `NaN`, and non-numeric values. |
+| **`MIN`** | `MIN([DISTINCT] <expr>)` | `null` | Smallest non-`null`, non-`NaN` value according to `Value::partial_cmp`. |
+| **`MAX`** | `MAX([DISTINCT] <expr>)` | `null` | Largest non-`null`, non-`NaN` value according to `Value::partial_cmp`. |
+| **`COLLECT`** | `COLLECT([DISTINCT] <expr>)` | `[]` (`List`) | Collects non-`null` values into a `Value::List` (preserving insertion order; deduplicated with `DISTINCT`). |
+
+### Scoping & Validation Rules
+
+- **Implicit global aggregation:** When aggregate functions or `HAVING` appear without `GROUP BY`, all input rows form a single group. If the input has 0 rows, 1 row is still emitted (`COUNT` → `0`, `COLLECT` → `[]`, `SUM`/`AVG`/`MIN`/`MAX` → `null`) before `HAVING` is evaluated.
+- **Valid post-group expressions (`HAVING`, `ORDER BY`, `RETURN`):** Every non-aggregate variable reference must either match a `GROUP BY` expression directly, or be a property access (`?v.key`) / `LABELS(?v)` / `PROPERTIES(?v)` on a grouped entity variable `?v` (`GROUP BY ?v`). Unrelated ungrouped variables raise a validation error.
+- **`HAVING` with `RETURN` aliases:** `HAVING` (and `ORDER BY`) may reference `RETURN` aliases directly (e.g. `HAVING ?cnt >= 3 ... RETURN COUNT(*) AS ?cnt`). `HAVING` lowers to a dedicated `OpHaving` / `Having` operator in `EXPLAIN` output.
+- **Disallowed placements:** Nested aggregates (e.g. `SUM(COUNT(*))`), aggregates in `WHERE`, and aggregates in `GROUP BY` are rejected at parse time.
+
+**Example:**
+```mql
+MATCH (?p :Person)
+GROUP BY ?p.city
+HAVING ?cnt >= 3 AND AVG(?p.age) > 30
+ORDER BY ?cnt DESC, ?p.city ASC
+RETURN ?p.city AS ?city,
+       COUNT(*) AS ?cnt,
+       COUNT(DISTINCT ?p.tag) AS ?tags,
+       AVG(?p.age) AS ?avg_age,
+       COLLECT(DISTINCT ?p.tag) AS ?tag_list
+```
+
+---
+
+## 12. Running the Expression Integration Tests
 
 All expression integration tests live under [`integration_tests/expressions/`](../integration_tests/expressions/) and are grouped by feature folder (`literals/`, `functions/`, `property_access/`, `arithmetic/`, `comparisons/`, `null_checks/`, `boolean/`, `precedence/`, `clauses/`, and `errors/`).
 
