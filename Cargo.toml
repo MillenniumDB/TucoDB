@@ -6,10 +6,15 @@ default-members = ["."]
 name = "rust_db"
 version = "0.1.0"
 edition = "2024"
+default-run = "rust-db"
 
 [[bin]]
 name = "rust-db"
 path = "src/main.rs"
+
+[[bin]]
+name = "run-integration-tests"
+path = "scripts/run_integration_tests.rs"
 
 [dependencies]
 tempfile = "3.27.0"

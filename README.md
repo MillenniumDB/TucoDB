@@ -15,7 +15,6 @@ A single-file property graph database engine written in Rust (edition 2024) with
 ## Prerequisites
 
 - Rust toolchain supporting **edition 2024** (`rustc` / `cargo`)
-- On Windows, **Git Bash** (included with Git for Windows) to run the integration test script `scripts/run-tests.cmd`
 
 ## Quick Start
 
@@ -143,6 +142,7 @@ Useful runner flags:
 - `--failures-only` / `-q` — suppress `PASS` lines and show only failures plus summary
 - `--no-color` — disable ANSI colors
 - `--keep-dbs` — keep generated `.db` files under `target/integration_dbs/`
+- `-j, --jobs <N>` — maximum number of datasets to run in parallel (defaults to CPU cores)
 - `[FILTER]` — run only datasets or query paths matching a substring (e.g., `scripts\run-tests.cmd family`)
 
 ## Repository Structure
@@ -162,7 +162,7 @@ rust-db/
 ├── examples/             # Standalone examples (e.g., test_bpt)
 ├── tests/                # Rust unit and subsystem integration tests
 ├── integration_tests/    # End-to-end Quad Model datasets, MQL queries, and expected CSVs
-├── scripts/              # Integration test runners (run-tests.sh, run-tests.cmd)
+├── scripts/              # Parallel Rust integration test runner + shell wrappers (run-tests.sh, run-tests.cmd)
 └── docs/                 # Architecture, search, and query execution documentation
 ```
 

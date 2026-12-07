@@ -36,7 +36,7 @@ integration_tests/<dataset>/
 1. **Graph file (`db.qm`)**:
    - Nodes: `N1 :Person age:10 name:"John Doe"`
    - Edges: `N2->N3 :Married date:"2020-01-01" valid:true`
-   - **Minimum size**: Must contain at least **20 nodes** and **20 edges** to avoid overly trivial test graphs. Enforced automatically by `scripts/run-tests.sh` (fails with `[min-size]` if below the threshold).
+   - **Minimum size**: Must contain at least **20 nodes** and **20 edges** to avoid overly trivial test graphs. Enforced automatically by the integration test runner (`scripts/run_integration_tests.rs`, fails with `[min-size]` if below the threshold).
    - Imported fresh via `rust-db import` before running the dataset's queries.
 2. **Setup queries (`pre/`, optional)**:
    - Executed in alphabetical (`LC_ALL=C sort`) order via `rust-db query --csv --file` right after `rust-db import` and before `queries/` and `errors/` (e.g., `01_create_index.mql`, `02_insert_data.mql`).
