@@ -12,7 +12,7 @@ use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::explain::PlanNode;
 
-pub use assign_range::{AssignRange, InputVar, OutputVar, Term};
+pub use assign_range::{AssignRange, EqualColumn, InputVar, OutputVar, Term};
 pub use empty::EmptyBindingIdIter;
 pub use index_nested_loop_join_id::IndexNestedLoopJoinId;
 pub use index_scan::IndexScan;

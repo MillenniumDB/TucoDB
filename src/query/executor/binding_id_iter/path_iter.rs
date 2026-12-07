@@ -711,8 +711,18 @@ impl BindingIdIter for BfsPathIter {
                 }
             }
             (None, None) => {
+                let is_self_loop = self.from == self.to;
                 for start_id in self.all_node_ids(ctx)? {
-                    self.run_bfs_from(nfa, start_id, None, false, want_path, ctx, &mut results)?;
+                    let filter_target = if is_self_loop { Some(start_id) } else { None };
+                    self.run_bfs_from(
+                        nfa,
+                        start_id,
+                        filter_target,
+                        false,
+                        want_path,
+                        ctx,
+                        &mut results,
+                    )?;
                 }
             }
         }

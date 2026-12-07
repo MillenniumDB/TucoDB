@@ -56,3 +56,4 @@ N2->C1 :LivesIn
 N4->C2 :LivesIn
 N8->C3 :LivesIn
 N12->C4 :LivesIn
+T1->T1 :Loop

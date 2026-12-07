@@ -5,7 +5,7 @@ use crate::catalog::Value;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::assign_range::{
-    AssignRange, InputVar, OutputVar, Term,
+    AssignRange, EqualColumn, InputVar, OutputVar, Term,
 };
 use crate::query::executor::binding_id_iter::{
     BindingIdIter, EmptyBindingIdIter, IndexNestedLoopJoinId, IndexScan, NodeScan,
@@ -174,7 +174,11 @@ impl PlanBuilder {
                 from_var.binding_id_pos,
                 4,
             )));
-            ranges.push(Box::new(OutputVar::<22, 6>::new(to_var.binding_id_pos, 10)));
+            if from_var == to_var {
+                ranges.push(Box::new(EqualColumn::<22, 6>::new(10, 4)));
+            } else {
+                ranges.push(Box::new(OutputVar::<22, 6>::new(to_var.binding_id_pos, 10)));
+            }
 
             if let Some(e_var) = edge_var {
                 ranges.push(Box::new(OutputVar::<22, 6>::new(e_var.binding_id_pos, 16)));

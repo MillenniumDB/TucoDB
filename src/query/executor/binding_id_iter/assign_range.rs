@@ -150,3 +150,39 @@ impl<const N: usize, const M: usize> AssignRange<N> for OutputVar<N, M> {
         ctx.binding_id.fill_zeros(self.binding_id_pos, M);
     }
 }
+
+/// Constrains a record column at `record_pos` (width `M`) to equal another column
+/// at `other_record_pos` within the same B+Tree record (e.g. self-loop edges `(?x)->(?x)`).
+#[derive(Clone, Debug)]
+pub struct EqualColumn<const N: usize, const M: usize> {
+    pub record_pos: usize,
+    pub other_record_pos: usize,
+}
+
+impl<const N: usize, const M: usize> EqualColumn<N, M> {
+    pub fn new(record_pos: usize, other_record_pos: usize) -> Self {
+        Self {
+            record_pos,
+            other_record_pos,
+        }
+    }
+}
+
+impl<const N: usize, const M: usize> AssignRange<N> for EqualColumn<N, M> {
+    fn assign_min(&self, _ctx: &ExecutionContext, out: &mut Record<N>) {
+        out[self.record_pos..self.record_pos + M].fill(0x00);
+    }
+
+    fn assign_max(&self, _ctx: &ExecutionContext, out: &mut Record<N>) {
+        out[self.record_pos..self.record_pos + M].fill(0xFF);
+    }
+
+    fn matches(&self, _ctx: &ExecutionContext, record: &Record<N>) -> bool {
+        record[self.record_pos..self.record_pos + M]
+            == record[self.other_record_pos..self.other_record_pos + M]
+    }
+
+    fn assign(&self, _ctx: &mut ExecutionContext, _record: &Record<N>) {}
+
+    fn assign_null(&self, _ctx: &mut ExecutionContext) {}
+}

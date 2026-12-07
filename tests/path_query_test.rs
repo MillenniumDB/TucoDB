@@ -235,3 +235,23 @@ fn test_any_shortest_bidirectional_and_all_shortest_diamond() {
         }
     }
 }
+
+#[test]
+fn test_rpq_same_source_and_target_var() {
+    let (_tmp, db) = create_graph_db();
+    // Add a cycle N2 -> N1 so N1 and N2 have non-empty :Knows+ self-paths, while N3..N6 do not.
+    db.execute("INSERT (N2)-[:Knows]->(N1)").unwrap();
+
+    let mut nodes: Vec<String> = db
+        .query("MATCH (?x)=[:Knows+]=>(?x) RETURN ?x.name")
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    nodes.sort();
+    assert_eq!(nodes, vec!["N1", "N2"]);
+}

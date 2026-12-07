@@ -310,3 +310,102 @@ fn test_hash_join_direct_all_four_modes() {
         vec![Value::String("L2".into()), Value::String("LN".into())]
     );
 }
+
+#[test]
+fn test_edge_self_loop_same_source_and_target_var() {
+    let tmp = NamedTempFile::new().unwrap();
+    let db = Database::create_with_config(
+        tmp.path(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+
+    db.execute(
+        r#"INSERT
+            (N1 :Node {name: "N1"}),
+            (N2 :Node {name: "N2"}),
+            (N3 :Node {name: "N3"}),
+            (N1)-[:E {tag: "non_loop"}]->(N2),
+            (N2)-[:E]->(N3),
+            (N1)-[:Loop {tag: "self"}]->(N1),
+            (N1)-[:Loop2]->(N1)"#,
+    )
+    .unwrap();
+
+    let single_col_sorted = |q: &str| -> Vec<String> {
+        let mut out: Vec<String> = db
+            .query(q)
+            .unwrap()
+            .into_rows()
+            .into_iter()
+            .map(|r| match r.get(0).unwrap() {
+                Value::String(s) => s.to_string(),
+                other => panic!("Unexpected value: {:?}", other),
+            })
+            .collect();
+        out.sort();
+        out
+    };
+
+    // 1. Unlabeled self-loop (both outgoing and incoming syntax): two self-loops on N1
+    assert_eq!(
+        single_col_sorted("MATCH (?x)->(?x) RETURN ?x.name"),
+        vec!["N1", "N1"]
+    );
+    assert_eq!(
+        single_col_sorted("MATCH (?x)<-(?x) RETURN ?x.name"),
+        vec!["N1", "N1"]
+    );
+
+    // 2. Labeled self-loop
+    assert_eq!(
+        single_col_sorted("MATCH (?x)-[:Loop]->(?x) RETURN ?x.name"),
+        vec!["N1"]
+    );
+    assert_eq!(
+        single_col_sorted("MATCH (?x)-[:E]->(?x) RETURN ?x.name"),
+        Vec::<String>::new()
+    );
+
+    // 3. Edge-bound self-loop (edge_from_to_label path when edge is bound by EdgePropertyPlan)
+    assert_eq!(
+        single_col_sorted(r#"MATCH (?x)-[?e {tag: "self"}]->(?x) RETURN ?x.name"#),
+        vec!["N1"]
+    );
+    assert_eq!(
+        single_col_sorted(r#"MATCH (?x)-[?e {tag: "non_loop"}]->(?x) RETURN ?x.name"#),
+        Vec::<String>::new()
+    );
+
+    // 4. Multi-relation BGP with self-loop + join
+    assert_eq!(
+        single_col_sorted("MATCH (?x :Node), (?x)-[:Loop]->(?x) RETURN ?x.name"),
+        vec!["N1"]
+    );
+    let joined: Vec<(String, String)> = db
+        .query("MATCH (?x)-[:Loop]->(?x), (?x)-[:E]->(?y) RETURN ?x.name, ?y.name")
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match (r.get(0).unwrap(), r.get(1).unwrap()) {
+            (Value::String(a), Value::String(b)) => (a.to_string(), b.to_string()),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(joined, vec![("N1".to_string(), "N2".to_string())]);
+
+    // 5. EXISTS and OPTIONAL with self-loop
+    assert_eq!(
+        single_col_sorted("MATCH (?x :Node) WHERE EXISTS { (?x)->(?x) } RETURN ?x.name"),
+        vec!["N1"]
+    );
+    let opt_rows = db
+        .query(
+            "MATCH (?x :Node) OPTIONAL { (?x)-[?e :Loop]->(?x) } RETURN ?x.name, ?e ORDER BY ?x.name ASC",
+        )
+        .unwrap();
+    assert_eq!(opt_rows.len(), 3);
+    assert!(matches!(opt_rows.rows()[0].get(1).unwrap(), Value::Edge(_)));
+    assert_eq!(opt_rows.rows()[1].get(1).unwrap(), &Value::Null);
+    assert_eq!(opt_rows.rows()[2].get(1).unwrap(), &Value::Null);
+}

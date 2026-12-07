@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::catalog::GraphCatalog;
 use crate::catalog::ids::{EdgeId, LabelId, NodeId};
 use crate::error::Result;
-use crate::query::executor::binding_id_iter::assign_range::AssignRange;
+use crate::query::executor::binding_id_iter::assign_range::{AssignRange, EqualColumn};
 use crate::query::executor::binding_id_iter::{BindingIdIter, IndexScan};
 use crate::query::explain::PlanEstimate;
 use crate::query::logical::pattern::VarOr;
@@ -137,11 +137,14 @@ impl Plan for EdgePlan {
             VarOr::Term(eid) => VarOr::Term(eid.to_6_bytes()),
         };
 
+        let is_unbound_self_loop = !self.from_assigned && !self.to_assigned && self.from == self.to;
+
         let from_desc = match &self.from {
             VarOr::Var(v) => format!("{} [{}]", v, if self.from_assigned { "in" } else { "out" }),
             VarOr::Term(nid) => format!("Node({})", nid.id),
         };
         let to_desc = match &self.to {
+            VarOr::Var(v) if is_unbound_self_loop => format!("{} [=from]", v),
             VarOr::Var(v) => format!("{} [{}]", v, if self.to_assigned { "in" } else { "out" }),
             VarOr::Term(nid) => format!("Node({})", nid.id),
         };
@@ -168,10 +171,15 @@ impl Plan for EdgePlan {
 
         if self.edge_assigned {
             // edge_from_to_label: Edge(0..6), From(6..12), To(12..18), Label(18..22)
+            let to_range = if is_unbound_self_loop {
+                Box::new(EqualColumn::<22, 6>::new(12, 6))
+            } else {
+                get_assign_range_var_or::<22, 6>(&to_target, self.to_assigned, 12)
+            };
             let ranges: Vec<Box<dyn AssignRange<22>>> = vec![
                 get_assign_range_var_or::<22, 6>(&edge_target, self.edge_assigned, 0),
                 get_assign_range_var_or::<22, 6>(&from_target, self.from_assigned, 6),
-                get_assign_range_var_or::<22, 6>(&to_target, self.to_assigned, 12),
+                to_range,
                 get_assign_range_var_or::<22, 4>(&label_target, self.label_assigned, 18),
             ];
             let desc = format!(
@@ -242,10 +250,15 @@ impl Plan for EdgePlan {
             )))
         } else {
             // label_from_to_edge: Label(0..4), From(4..10), To(10..16), Edge(16..22)
+            let to_range = if is_unbound_self_loop {
+                Box::new(EqualColumn::<22, 6>::new(10, 4))
+            } else {
+                get_assign_range_var_or::<22, 6>(&to_target, self.to_assigned, 10)
+            };
             let ranges: Vec<Box<dyn AssignRange<22>>> = vec![
                 get_assign_range_var_or::<22, 4>(&label_target, self.label_assigned, 0),
                 get_assign_range_var_or::<22, 6>(&from_target, self.from_assigned, 4),
-                get_assign_range_var_or::<22, 6>(&to_target, self.to_assigned, 10),
+                to_range,
                 get_assign_range_var_or::<22, 6>(&edge_target, self.edge_assigned, 16),
             ];
             let desc = format!(
