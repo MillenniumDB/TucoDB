@@ -1,0 +1,67 @@
+# Persons across 4 cities (14 initial persons; P15 inserted in pre/)
+P1  :Person name:"Alice"   city:"NYC"     age:30 tag:"dev"
+P2  :Person name:"Bob"     city:"NYC"     age:40 tag:"dev"
+P3  :Person name:"Carol"   city:"NYC"     age:20 tag:"ops"
+P4  :Person name:"Dave"    city:"NYC"     age:35 tag:"lead"
+P5  :Person name:"Eve"     city:"LA"      age:50 tag:"dev"
+P6  :Person name:"Frank"   city:"LA"      age:28 tag:"ops"
+P7  :Person name:"Grace"   city:"LA"      tag:"dev"
+P8  :Person name:"Heidi"   city:"Chicago" age:45 tag:"lead"
+P9  :Person name:"Ivan"    city:"Chicago" age:33 tag:"dev"
+P10 :Person name:"Judy"    city:"Chicago" age:27 tag:"ops"
+P11 :Person name:"Karl"    city:"Lima"    age:38 tag:"dev"
+P12 :Person name:"Laura"   city:"Lima"    age:42 tag:"lead"
+P13 :Person name:"Mallory" city:"Lima"    age:24 tag:"ops"
+P14 :Person name:"Niaj"    city:"Boston"  age:31 tag:"dev"
+
+# Companies
+C1 :Company name:"Acme"
+C2 :Company name:"Globex"
+C3 :Company name:"Initech"
+C4 :Company name:"Umbrella"
+
+# Projects
+PR1 :Project name:"Atlas"
+PR2 :Project name:"Beacon"
+PR3 :Project name:"Comet"
+PR4 :Project name:"Delta"
+
+# Temporary node removed via DETACH DELETE in pre/
+T1 :TempNode name:"Scratch"
+
+# Knows graph (diamond P1->{P2,P3}->P4->P5 + cycle P2->P1 + extra pairs)
+P1->P2 :Knows since:2020
+P1->P3 :Knows since:2021
+P2->P4 :Knows since:2021
+P3->P4 :Knows since:2022
+P4->P5 :Knows since:2022
+P2->P1 :Knows since:2023
+P6->P7 :Knows since:2020
+P7->P8 :Knows since:2021
+P9->P10 :Knows since:2022
+P11->P12 :Knows since:2023
+
+# Follows edges
+P5->P6 :Follows
+P8->P9 :Follows
+P10->P11 :Follows
+P12->P13 :Follows
+
+# WorksAt edges
+P1->C1 :WorksAt
+P2->C2 :WorksAt
+P4->C1 :WorksAt
+P6->C2 :WorksAt
+P7->C3 :WorksAt
+P9->C3 :WorksAt
+P11->C4 :WorksAt
+P13->C4 :WorksAt
+
+# ContributesTo edges
+P1->PR1 :ContributesTo
+P2->PR1 :ContributesTo
+P4->PR2 :ContributesTo
+P7->PR3 :ContributesTo
+
+# Temporary edge removed when T1 is DETACH DELETEd in pre/
+T1->P1 :TempEdge

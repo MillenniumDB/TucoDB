@@ -1,0 +1,4 @@
+MATCH (?p :Person)
+OPTIONAL { (?p)-[:WorksAt]->(?c :Company) }
+WHERE ?p.name == "Olga"
+RETURN ?p, ?p.age AS ?age, ?p.tag AS ?tag, LABELS(?p) AS ?labels, ?c.name AS ?company

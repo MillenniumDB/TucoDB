@@ -261,9 +261,9 @@ impl LeapfrogJoin {
 
     fn write_var_to_binding_id(ctx: &mut ExecutionContext, var: &Var, width: usize, key: u64) {
         let mut buf = [0u8; 8];
-        for i in 0..width {
+        for (i, byte) in buf.iter_mut().enumerate().take(width) {
             let shift = (width - 1 - i) * 8;
-            buf[i] = ((key >> shift) & 0xFF) as u8;
+            *byte = ((key >> shift) & 0xFF) as u8;
         }
         match width {
             4 => ctx

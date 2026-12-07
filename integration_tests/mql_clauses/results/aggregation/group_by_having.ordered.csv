@@ -1,0 +1,5 @@
+?city,?total,?with_age,?distinct_tags,?sum_age,?min_age,?max_age
+Lima,4,4,3,134,24,42
+NYC,4,4,3,125,20,40
+Chicago,3,3,3,105,27,45
+LA,3,2,2,78,28,50

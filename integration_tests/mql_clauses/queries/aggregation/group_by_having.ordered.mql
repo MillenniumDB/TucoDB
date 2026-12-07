@@ -1,0 +1,11 @@
+MATCH (?p :Person)
+GROUP BY ?p.city
+HAVING COUNT(*) >= 3
+RETURN ?p.city AS ?city,
+       COUNT(*) AS ?total,
+       COUNT(?p.age) AS ?with_age,
+       COUNT(DISTINCT ?p.tag) AS ?distinct_tags,
+       SUM(?p.age) AS ?sum_age,
+       MIN(?p.age) AS ?min_age,
+       MAX(?p.age) AS ?max_age
+ORDER BY ?total DESC, ?city ASC

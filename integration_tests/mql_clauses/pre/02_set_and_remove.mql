@@ -1,0 +1,1 @@
+MATCH (?p :Person {name: "Olga"}) SET ?p.age = ?p.age + 1, ?p :Verified REMOVE ?p.tag

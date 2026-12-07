@@ -1,0 +1,1 @@
+INSERT (P15 :Person {name: "Olga", city: "Lima", age: 29, tag: "dev"}), (P15)-[:WorksAt]->(C4)

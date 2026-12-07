@@ -1,0 +1,2 @@
+MATCH (P4)=[(:Knows | :Follows){2}]=>(?b)
+RETURN ?b.name AS ?target

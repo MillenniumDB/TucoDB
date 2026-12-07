@@ -16,11 +16,13 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | Query Parser & AST | `src/query/parser/`, `src/query/logical/` | `docs/query_execution.md` | `cargo test -q --test parser_test` |
 | Query Optimizer | `src/query/optimizer/` | `docs/query_execution.md` | `cargo test -q --test phase2_optimizer_test --test join_test --test explain_test` |
 | Query Executor & CLI | `src/query/executor/`, `src/main.rs`, `src/cli/` | `docs/query_execution.md` | `cargo test -q --test cli_test --test optional_union_test --test aggregation_test --test path_query_test` |
+| Search, Tensors & Hybrid | `src/storage/text_index/`, `src/storage/sparse_search/`, `src/storage/tensor_store.rs` | `docs/search_architecture.md`, `docs/search_user_guide.md` | `cargo test -q --test bm25_hybrid_test --test text_index_test --test tensor_test` |
+| Python & Node Bindings | `bindings/python/`, `bindings/node/` | `README.md` | `pytest bindings/python/tests` / `npm test` (in `bindings/node`) |
 | E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `scripts\run-tests.cmd --no-color --failures-only [FILTER]` |
 
 ## Token-Efficient Build & Test Workflow
 
-- **Fast compile loop:** Use `cargo check --message-format=short` while iterating across files.
+- **Fast compile loop:** Use `cargo check --message-format=short` while iterating across files, and keep `cargo clippy --all-targets -- -D warnings` clean before finishing.
 - **Targeted tests first:** Run the specific `cargo test -q --test <suite>` for your subsystem before running the full `cargo test -q`.
 - **Integration tests:** On Windows, always invoke the runner using the exact prefix `scripts\run-tests.cmd` (no `.\` or `/` variants, and avoid shell wrappers or `$(...)` substitutions so prefix-based command allowlists always match). Always pass `--no-color --failures-only`, plus a `FILTER` substring (dataset or query path) and `--no-build` when iterating on fixtures without Rust changes. (On Unix/Git Bash, use `./scripts/run-tests.sh`.)
 - **Automatic `Stop` hook:** `.agents/hooks.json` automatically runs the integration tests when files under `src/` have uncommitted changes since the last green run.

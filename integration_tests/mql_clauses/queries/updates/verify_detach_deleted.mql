@@ -1,0 +1,2 @@
+MATCH (?t :TempNode)
+RETURN COUNT(*) AS ?remaining_temp_nodes

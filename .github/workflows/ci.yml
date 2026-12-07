@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    tags:
+      - "*"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  clippy:
+    name: Rust Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+  rust:
+    name: Rust & E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust test suites
+        run: cargo test --locked
+      - name: Run E2E MQL integration tests (Unix)
+        if: runner.os != 'Windows'
+        run: ./scripts/run-tests.sh --no-color --failures-only
+      - name: Run E2E MQL integration tests (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: scripts\run-tests.cmd --no-color --failures-only
+
+  python-bindings:
+    name: Python Bindings (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build CLI binary for test fixtures
+        run: cargo build --locked --bin rust-db
+      - name: Build and test Python bindings
+        shell: bash
+        run: |
+          python -m venv .venv
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            source .venv/Scripts/activate
+          else
+            source .venv/bin/activate
+          fi
+          python -m pip install --upgrade pip
+          pip install maturin pytest
+          maturin develop --manifest-path bindings/python/Cargo.toml
+          pytest -v bindings/python/tests
+
+  node-bindings:
+    name: Node.js Bindings (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build CLI binary for test fixtures
+        run: cargo build --locked --bin rust-db
+      - name: Install Node devDependencies
+        working-directory: bindings/node
+        run: npm install
+      - name: Build native Node addon
+        working-directory: bindings/node
+        run: npm run build
+      - name: Typecheck TypeScript definitions
+        working-directory: bindings/node
+        run: npm run typecheck
+      - name: Run Node.js binding tests
+        working-directory: bindings/node
+        run: npm test

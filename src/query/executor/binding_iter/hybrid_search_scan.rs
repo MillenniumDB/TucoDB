@@ -120,6 +120,7 @@ impl HybridSearchScan {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_dense_top_k(
     ctx: &ExecutionContext,
     store: &TensorFileStore,

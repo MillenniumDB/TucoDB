@@ -12,7 +12,7 @@ use crate::query::var::{Var, VarType};
 /// 2. Extracts conjunctive numeric property range bounds from `WHERE` into `NodePropertyRange` /
 ///    `EdgePropertyRange` on the underlying `BasicGraphPattern` while retaining the residual filter.
 pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
-    let rewritten = match op {
+    match op {
         Op::Where { op: child, expr } => {
             let mut cur = rewrite_logical_plan(*child, params);
 
@@ -202,9 +202,7 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
             analyze,
         },
         other => other,
-    };
-
-    rewritten
+    }
 }
 
 #[derive(Default)]
@@ -402,10 +400,16 @@ fn try_split_into_hash_join(
     }
     for e in &bgp.edges {
         let mut vs = Vec::new();
-        for opt in [e.from.get_var(), e.to.get_var(), e.label.get_var(), e.edge.get_var()] {
-            if let Some(v) = opt {
-                vs.push(v.clone());
-            }
+        for v in [
+            e.from.get_var(),
+            e.to.get_var(),
+            e.label.get_var(),
+            e.edge.get_var(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            vs.push(v.clone());
         }
         add_group(vs);
     }

@@ -389,7 +389,7 @@ fn test_query_rejects_unprefixed_variable() {
     let (catalog, _guard) = setup_db();
     let mut var_mgr = VarManager::new();
 
-    // 'p' is not a node in db.graph and has no '?' prefix
+    // 'p' is not a node in the graph and has no '?' prefix
     let query = "MATCH (p :Person) RETURN p";
     let res = parse_query_with_catalog(query, &mut var_mgr, catalog);
     assert!(res.is_err());

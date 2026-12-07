@@ -8,7 +8,9 @@ A single-file property graph database engine written in Rust (edition 2024) with
 - **Compressed B+Trees & extensible catalog** — Fixed-width `Record<N>` B+Trees with byte-level prefix compression, order-preserving numeric key encoding, linked leaf range iterators across 14 property-graph indexes, and a persistent secondary-index registry + `SecondaryIndex` mutation hooks.
 - **Fast bottom-up bulk importer** — Ingests Quad Model (`.qm`) graph files into a compact `.db` file without random page splits.
 - **MQL query & update engine** — Lexer & Pratt expression parser, logical rewriter (`TopK` fusion, numeric range pushdown, `SemiJoin`/`AntiJoin`, `HashJoin`), worst-case optimal Leapfrog Triejoin (`BptIter::seek()`) with greedy join-order fallback, and pull-based physical iterators supporting `MATCH`, `OPTIONAL { ... }`, `EXISTS` / `NOT EXISTS`, `UNION [ALL]`, `GROUP BY` / `HAVING` / aggregates, MillenniumDB MQL regular path queries (`=[...]=>(?b)` with Bidirectional BFS & `ALL SHORTEST`), `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
-- **Embedded Rust API & unified CLI** — `Database` / `WriteTransaction` / `RowStream` embedded facade with thread-safe cancellation, plus the `rust-db` CLI (`import`, `query`, `inspect`).
+- **Tensors & exact vector search** — Compact `TensorF32` / `TensorF64` properties stored in transaction-safe `.vec` / `.meta` sidecar files with zero-materialization distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
+- **Full-text, BM25 & hybrid search** — ACID-journaled paged Trie text search (`CREATE TEXT INDEX` / `CALL TEXT_SEARCH`), Okapi BM25 inverted index (`CREATE BM25 INDEX` / `CALL BM25_SEARCH`), and concurrent sparse + dense `CALL HYBRID_SEARCH` with `rrf`, `linear`, and `dbsf` fusion.
+- **Embedded Rust API, Python & Node.js bindings, and unified CLI** — `Database` / `WriteTransaction` / `RowStream` Rust facade with thread-safe cancellation, native Python (`PyO3` / `maturin`) and Node.js/TypeScript (`napi-rs`) bindings, plus the `rust-db` CLI (`import`, `query`, `inspect`).
 
 ## Prerequisites
 
@@ -88,8 +90,25 @@ Type `exit` or `quit` to leave the shell.
 | Filters & expressions | `WHERE ?p.age >= 20 + 30 AND ?p.name IS NOT NULL` |
 | Ordering & pagination | `ORDER BY ?p.age DESC LIMIT 10 OFFSET 5` |
 | Projections & aliases | `RETURN ?p, ?p.age AS ?age` or `RETURN *` |
+| Tensors & vector top-K | `ORDER BY COSINE_DISTANCE(?a.emb, $q) ASC LIMIT 10` |
+| Text, BM25 & hybrid search | `CALL BM25_SEARCH({ index: "docs_bm25", query: "graph", limit: 5 }) YIELD ?object, ?score` |
+| Transactional updates | `INSERT (N4 :Person {name: "Ada"})`, `MATCH (?p :Person) SET ?p.age = 31`, `DETACH DELETE ?p` |
 
-See [docs/query_execution.md](docs/query_execution.md) for the full query manual and pipeline details.
+See [docs/query_execution.md](docs/query_execution.md) and [docs/search_user_guide.md](docs/search_user_guide.md) for the full query and search manuals.
+
+## Embedded Bindings (Python & Node.js)
+
+Native embedded bindings live under `bindings/` (currently read-query MVP with `$param` and `Tensor` support):
+
+```bash
+# Python (PyO3 + maturin, Python >= 3.11)
+maturin develop --manifest-path bindings/python/Cargo.toml
+pytest bindings/python/tests
+
+# Node.js / TypeScript (napi-rs, Node >= 18)
+cd bindings/node
+npm install && npm run build && npm run typecheck && npm test
+```
 
 ## Testing
 
@@ -130,17 +149,21 @@ Useful runner flags:
 
 ```text
 rust-db/
+├── .github/workflows/    # GitHub Actions CI (Clippy, Rust & E2E tests, Python/Node bindings)
 ├── src/
-│   ├── storage/          # File I/O, BufferManager, PageGuard, compressed B+Trees
+│   ├── storage/          # File I/O, BufferManager, PageGuard, B+Trees, Trie, BM25, Tensor store
 │   ├── catalog/          # GraphCatalog, IDs, values, strings, stats, bulk importer
 │   ├── query/            # MQL lexer/parser, logical AST, join optimizer, physical iterators
 │   ├── cli/              # Unified `rust-db` CLI subcommands (import, query, inspect)
 │   └── main.rs           # `rust-db` CLI entrypoint
+├── bindings/
+│   ├── python/           # Python embedded bindings (PyO3 / maturin)
+│   └── node/             # Node.js / TypeScript embedded bindings (napi-rs)
 ├── examples/             # Standalone examples (e.g., test_bpt)
 ├── tests/                # Rust unit and subsystem integration tests
 ├── integration_tests/    # End-to-end Quad Model datasets, MQL queries, and expected CSVs
 ├── scripts/              # Integration test runners (run-tests.sh, run-tests.cmd)
-└── docs/                 # Architecture and design documentation
+└── docs/                 # Architecture, search, and query execution documentation
 ```
 
 ## Documentation
@@ -153,5 +176,8 @@ rust-db/
 | [docs/transactions_and_updates.md](docs/transactions_and_updates.md) | Page-level rollback journal, crash recovery, MQL updates, secondary index hooks, and embedded `Database` API |
 | [docs/import_architecture.md](docs/import_architecture.md) | Quad Model ingestion and bottom-up B+Tree bulk loader |
 | [docs/query_execution.md](docs/query_execution.md) | MQL query pipeline, CLI guide, and supported syntax |
+| [docs/expressions.md](docs/expressions.md) | MQL expression grammar, operators, type semantics, and built-in functions |
 | [docs/leapfrog_triejoin.md](docs/leapfrog_triejoin.md) | Leapfrog Triejoin (WCOJ) architecture, MillenniumDB comparison, and correctness proof |
-| [docs/roadmap_pending.md](docs/roadmap_pending.md) | Pending Phases 3–4 roadmap, deferred polish items, and resume guide |
+| [docs/search_architecture.md](docs/search_architecture.md) | Paged Trie text index, BM25 sparse index, Tensor sidecar store, and Hybrid Search internals |
+| [docs/search_user_guide.md](docs/search_user_guide.md) | End-to-end guide for `CREATE TEXT/BM25 INDEX`, `CALL TEXT_SEARCH` / `BM25_SEARCH` / `HYBRID_SEARCH`, and vector top-K |
+| [docs/roadmap_pending.md](docs/roadmap_pending.md) | Completed milestones, pending roadmap, and deferred optimizer/engine refinements |

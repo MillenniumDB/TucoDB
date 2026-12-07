@@ -7,7 +7,9 @@ use std::sync::Arc;
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{DateTime, GraphCatalog, IndexTarget, NodeName, Value, parse_typed_tensor};
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
-use crate::query::logical::op::{AggregateSpec, Op, ProcedureCall, ProcedureKind};
+use crate::query::logical::op::{
+    AggregateSpec, Bm25SearchCall, HybridSearchCall, Op, ProcedureCall, ProcedureKind,
+};
 use crate::query::logical::path::{PathExpr, PathMode, PathPattern};
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
@@ -807,14 +809,14 @@ impl<'a> QueryParser<'a> {
         }
         self.expect(&TokenKind::RPar)?;
 
-        Ok(ProcedureCall::Bm25Search {
+        Ok(ProcedureCall::Bm25Search(Box::new(Bm25SearchCall {
             index_name,
             query,
             limit,
             k1,
             b,
             labels,
-        })
+        })))
     }
 
     fn parse_bm25_options_block(
@@ -1017,7 +1019,7 @@ impl<'a> QueryParser<'a> {
             "Missing required HYBRID_SEARCH option: \"dense.query\"".to_string()
         })?;
 
-        Ok(ProcedureCall::HybridSearch {
+        Ok(ProcedureCall::HybridSearch(Box::new(HybridSearchCall {
             sparse_index,
             sparse_query,
             sparse_k1,
@@ -1031,7 +1033,7 @@ impl<'a> QueryParser<'a> {
             oversample,
             limit,
             labels,
-        })
+        })))
     }
 
     fn parse_call_statement(&mut self) -> Result<Op, String> {

@@ -1,0 +1,5 @@
+MATCH (?p :Person) WHERE ?p.city == "Boston" RETURN ?p.name AS ?name
+UNION
+MATCH (?p :Person)-[:ContributesTo]->(?pr :Project) RETURN ?p.name AS ?name
+UNION
+MATCH (?p :Person)-[:WorksAt]->(C1) RETURN ?p.name AS ?name

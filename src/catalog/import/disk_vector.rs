@@ -297,19 +297,18 @@ impl<const N: usize> DiskVector<N> {
         let mut map_idx = [0usize; N];
         for i in 0..N {
             let target_orig = new_permutation[i];
-            let mut found = false;
-            for j in 0..N {
-                if self.current_permutation[j] == target_orig {
-                    map_idx[i] = j;
-                    found = true;
-                    break;
-                }
+            if let Some(j) = self
+                .current_permutation
+                .iter()
+                .position(|&col| col == target_orig)
+            {
+                map_idx[i] = j;
+            } else {
+                panic!(
+                    "Incomplete or invalid permutation: missing column {}",
+                    target_orig
+                );
             }
-            assert!(
-                found,
-                "Incomplete or invalid permutation: missing column {}",
-                target_orig
-            );
         }
 
         let needs_reorder = self.current_permutation != *new_permutation;

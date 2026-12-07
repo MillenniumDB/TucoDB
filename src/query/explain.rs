@@ -246,12 +246,12 @@ impl PlanNode {
             OperatorKind::Generic | OperatorKind::Slice { .. } => {}
         }
 
-        let self_dur = self.self_time().unwrap_or_else(|| stats.total_time());
         let total_dur = stats.total_time();
+        let self_dur = self.self_time().unwrap_or(total_dur);
         let denom_ns = exec_time
             .map(|d| d.as_nanos())
             .filter(|&ns| ns > 0)
-            .unwrap_or_else(|| total_dur.as_nanos());
+            .unwrap_or(total_dur.as_nanos());
 
         if denom_ns > 0 {
             let pct = ((self_dur.as_nanos() as f64 / denom_ns as f64) * 100.0).min(100.0);

@@ -497,6 +497,7 @@ impl BfsPathIter {
 
     /// Single-source product-graph BFS starting at `start_id` using `nfa`.
     /// If `reversed == true`, emitted matches swap `(from_id, to_id)` and reverse `path_nodes`.
+    #[allow(clippy::too_many_arguments)]
     fn run_bfs_from(
         &self,
         nfa: &RpqNfa,

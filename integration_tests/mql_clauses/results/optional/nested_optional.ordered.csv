@@ -1,0 +1,8 @@
+?person,?friend,?friend_company
+Alice,Bob,Globex
+Alice,Carol,null
+Bob,Alice,Acme
+Bob,Dave,Acme
+Carol,Dave,Acme
+Dave,Eve,null
+Niaj,null,null

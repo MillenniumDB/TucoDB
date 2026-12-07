@@ -33,43 +33,51 @@ impl fmt::Display for ProcedureKind {
     }
 }
 
+/// Arguments for `CALL HYBRID_SEARCH(...)`, boxed inside [`ProcedureCall`] to keep the enum small.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HybridSearchCall {
+    pub sparse_index: LogicalExpr,
+    pub sparse_query: LogicalExpr,
+    pub sparse_k1: Option<LogicalExpr>,
+    pub sparse_b: Option<LogicalExpr>,
+    pub dense_property: LogicalExpr,
+    pub dense_query: LogicalExpr,
+    pub dense_metric: Option<LogicalExpr>,
+    pub fusion: Option<LogicalExpr>,
+    pub alpha: Option<LogicalExpr>,
+    pub rrf_k: Option<LogicalExpr>,
+    pub oversample: Option<LogicalExpr>,
+    pub limit: Option<LogicalExpr>,
+    pub labels: Vec<LogicalExpr>,
+}
+
+/// Arguments for `CALL BM25_SEARCH(...)`, boxed inside [`ProcedureCall`] to keep the enum small.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bm25SearchCall {
+    pub index_name: LogicalExpr,
+    pub query: LogicalExpr,
+    pub limit: Option<LogicalExpr>,
+    pub k1: Option<LogicalExpr>,
+    pub b: Option<LogicalExpr>,
+    pub labels: Vec<LogicalExpr>,
+}
+
 /// Typed logical arguments for built-in MQL `CALL` procedures.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProcedureCall {
     TextSearch {
         args: Vec<LogicalExpr>,
     },
-    Bm25Search {
-        index_name: LogicalExpr,
-        query: LogicalExpr,
-        limit: Option<LogicalExpr>,
-        k1: Option<LogicalExpr>,
-        b: Option<LogicalExpr>,
-        labels: Vec<LogicalExpr>,
-    },
-    HybridSearch {
-        sparse_index: LogicalExpr,
-        sparse_query: LogicalExpr,
-        sparse_k1: Option<LogicalExpr>,
-        sparse_b: Option<LogicalExpr>,
-        dense_property: LogicalExpr,
-        dense_query: LogicalExpr,
-        dense_metric: Option<LogicalExpr>,
-        fusion: Option<LogicalExpr>,
-        alpha: Option<LogicalExpr>,
-        rrf_k: Option<LogicalExpr>,
-        oversample: Option<LogicalExpr>,
-        limit: Option<LogicalExpr>,
-        labels: Vec<LogicalExpr>,
-    },
+    Bm25Search(Box<Bm25SearchCall>),
+    HybridSearch(Box<HybridSearchCall>),
 }
 
 impl ProcedureCall {
     pub fn kind(&self) -> ProcedureKind {
         match self {
             Self::TextSearch { .. } => ProcedureKind::TextSearch,
-            Self::Bm25Search { .. } => ProcedureKind::Bm25Search,
-            Self::HybridSearch { .. } => ProcedureKind::HybridSearch,
+            Self::Bm25Search(_) => ProcedureKind::Bm25Search,
+            Self::HybridSearch(_) => ProcedureKind::HybridSearch,
         }
     }
 
@@ -80,73 +88,52 @@ impl ProcedureCall {
                     f(arg);
                 }
             }
-            Self::Bm25Search {
-                index_name,
-                query,
-                limit,
-                k1,
-                b,
-                labels,
-            } => {
-                f(index_name);
-                f(query);
-                if let Some(e) = limit {
+            Self::Bm25Search(args) => {
+                f(&args.index_name);
+                f(&args.query);
+                if let Some(e) = &args.limit {
                     f(e);
                 }
-                if let Some(e) = k1 {
+                if let Some(e) = &args.k1 {
                     f(e);
                 }
-                if let Some(e) = b {
+                if let Some(e) = &args.b {
                     f(e);
                 }
-                for e in labels {
+                for e in &args.labels {
                     f(e);
                 }
             }
-            Self::HybridSearch {
-                sparse_index,
-                sparse_query,
-                sparse_k1,
-                sparse_b,
-                dense_property,
-                dense_query,
-                dense_metric,
-                fusion,
-                alpha,
-                rrf_k,
-                oversample,
-                limit,
-                labels,
-            } => {
-                f(sparse_index);
-                f(sparse_query);
-                if let Some(e) = sparse_k1 {
+            Self::HybridSearch(args) => {
+                f(&args.sparse_index);
+                f(&args.sparse_query);
+                if let Some(e) = &args.sparse_k1 {
                     f(e);
                 }
-                if let Some(e) = sparse_b {
+                if let Some(e) = &args.sparse_b {
                     f(e);
                 }
-                f(dense_property);
-                f(dense_query);
-                if let Some(e) = dense_metric {
+                f(&args.dense_property);
+                f(&args.dense_query);
+                if let Some(e) = &args.dense_metric {
                     f(e);
                 }
-                if let Some(e) = fusion {
+                if let Some(e) = &args.fusion {
                     f(e);
                 }
-                if let Some(e) = alpha {
+                if let Some(e) = &args.alpha {
                     f(e);
                 }
-                if let Some(e) = rrf_k {
+                if let Some(e) = &args.rrf_k {
                     f(e);
                 }
-                if let Some(e) = oversample {
+                if let Some(e) = &args.oversample {
                     f(e);
                 }
-                if let Some(e) = limit {
+                if let Some(e) = &args.limit {
                     f(e);
                 }
-                for e in labels {
+                for e in &args.labels {
                     f(e);
                 }
             }
@@ -964,28 +951,20 @@ impl Op {
                             write!(f, "{}", arg)?;
                         }
                     }
-                    ProcedureCall::Bm25Search {
-                        index_name,
-                        query,
-                        limit,
-                        ..
-                    } => {
-                        write!(f, "{}, {}", index_name, query)?;
-                        if let Some(lim) = limit {
+                    ProcedureCall::Bm25Search(args) => {
+                        write!(f, "{}, {}", args.index_name, args.query)?;
+                        if let Some(lim) = &args.limit {
                             write!(f, ", {}", lim)?;
                         }
                     }
-                    ProcedureCall::HybridSearch {
-                        sparse_index,
-                        sparse_query,
-                        dense_property,
-                        dense_query,
-                        ..
-                    } => {
+                    ProcedureCall::HybridSearch(args) => {
                         write!(
                             f,
                             "sparse=({}, {}), dense=({}, {})",
-                            sparse_index, sparse_query, dense_property, dense_query
+                            args.sparse_index,
+                            args.sparse_query,
+                            args.dense_property,
+                            args.dense_query
                         )?;
                     }
                 }

@@ -618,8 +618,10 @@ fn parse_date_prefix(input: &str) -> Result<((i32, u8, u8), &str), String> {
     Ok(((year, month, day), &input[pos + 6..]))
 }
 
+type ParsedTime = (u8, u8, u8, u16, bool);
+
 /// Parses `hh:mm:ss(.s+)?` and returns `((hour, min, sec, ms, is_24_00_00), rest)`.
-fn parse_time_prefix(input: &str) -> Result<((u8, u8, u8, u16, bool), &str), String> {
+fn parse_time_prefix(input: &str) -> Result<(ParsedTime, &str), String> {
     let bytes = input.as_bytes();
     if bytes.len() < 8 || bytes[2] != b':' || bytes[5] != b':' {
         return Err(format!("Expected hh:mm:ss format in '{}'", input));

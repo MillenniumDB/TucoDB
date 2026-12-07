@@ -230,7 +230,7 @@ impl BindingIter for HashGroupBy {
         }
 
         let var_count = ctx.binding.len();
-        for (key_vals, accs) in group_order.into_iter().zip(group_accs.into_iter()) {
+        for (key_vals, accs) in group_order.into_iter().zip(group_accs) {
             let mut b = Binding::new(var_count);
             for ((_, gvar), val) in self.group_exprs.iter().zip(key_vals) {
                 b.set(gvar, val);

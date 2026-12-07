@@ -1,0 +1,2 @@
+MATCH (P1)=[:Knows*]=>(?b)
+RETURN ?b.name AS ?reachable

@@ -36,6 +36,8 @@ pub use crate::query::optimizer::rewriter::rewrite_logical_plan;
 use crate::query::params::Params;
 use crate::query::var::{Var, VarManager, VarType};
 
+type PreparedOrderCriteria = (Box<dyn BindingIter>, Vec<(Var, bool)>);
+
 /// Translates a logical query operator `Op` into a physical Volcano iterator pipeline `BindingIter`.
 pub struct Optimizer {
     catalog: Arc<GraphCatalog>,
@@ -956,21 +958,18 @@ impl Optimizer {
                         }
                         Box::new(TextSearchScan::new(lowered_args, yield_vars.clone()))
                     }
-                    ProcedureCall::Bm25Search {
-                        index_name,
-                        query,
-                        limit,
-                        k1,
-                        b,
-                        labels,
-                    } => {
-                        let index_name = self.lower_expr(index_name)?;
-                        let query = self.lower_expr(query)?;
-                        let limit = limit.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let k1 = k1.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let b = b.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let mut lowered_labels = Vec::with_capacity(labels.len());
-                        for l in labels {
+                    ProcedureCall::Bm25Search(args) => {
+                        let index_name = self.lower_expr(&args.index_name)?;
+                        let query = self.lower_expr(&args.query)?;
+                        let limit = args
+                            .limit
+                            .as_ref()
+                            .map(|e| self.lower_expr(e))
+                            .transpose()?;
+                        let k1 = args.k1.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let b = args.b.as_ref().map(|e| self.lower_expr(e)).transpose()?;
+                        let mut lowered_labels = Vec::with_capacity(args.labels.len());
+                        for l in &args.labels {
                             lowered_labels.push(self.lower_expr(l)?);
                         }
                         Box::new(Bm25SearchScan::new(
@@ -983,39 +982,53 @@ impl Optimizer {
                             yield_vars.clone(),
                         ))
                     }
-                    ProcedureCall::HybridSearch {
-                        sparse_index,
-                        sparse_query,
-                        sparse_k1,
-                        sparse_b,
-                        dense_property,
-                        dense_query,
-                        dense_metric,
-                        fusion,
-                        alpha,
-                        rrf_k,
-                        oversample,
-                        limit,
-                        labels,
-                    } => {
-                        let sparse_index = self.lower_expr(sparse_index)?;
-                        let sparse_query = self.lower_expr(sparse_query)?;
-                        let sparse_k1 = sparse_k1.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let sparse_b = sparse_b.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let dense_property = self.lower_expr(dense_property)?;
-                        let dense_query = self.lower_expr(dense_query)?;
-                        let dense_metric = dense_metric
+                    ProcedureCall::HybridSearch(args) => {
+                        let sparse_index = self.lower_expr(&args.sparse_index)?;
+                        let sparse_query = self.lower_expr(&args.sparse_query)?;
+                        let sparse_k1 = args
+                            .sparse_k1
                             .as_ref()
                             .map(|e| self.lower_expr(e))
                             .transpose()?;
-                        let fusion = fusion.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let alpha = alpha.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let rrf_k = rrf_k.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let oversample =
-                            oversample.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let limit = limit.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let mut lowered_labels = Vec::with_capacity(labels.len());
-                        for l in labels {
+                        let sparse_b = args
+                            .sparse_b
+                            .as_ref()
+                            .map(|e| self.lower_expr(e))
+                            .transpose()?;
+                        let dense_property = self.lower_expr(&args.dense_property)?;
+                        let dense_query = self.lower_expr(&args.dense_query)?;
+                        let dense_metric = args
+                            .dense_metric
+                            .as_ref()
+                            .map(|e| self.lower_expr(e))
+                            .transpose()?;
+                        let fusion = args
+                            .fusion
+                            .as_ref()
+                            .map(|e| self.lower_expr(e))
+                            .transpose()?;
+                        let alpha = args
+                            .alpha
+                            .as_ref()
+                            .map(|e| self.lower_expr(e))
+                            .transpose()?;
+                        let rrf_k = args
+                            .rrf_k
+                            .as_ref()
+                            .map(|e| self.lower_expr(e))
+                            .transpose()?;
+                        let oversample = args
+                            .oversample
+                            .as_ref()
+                            .map(|e| self.lower_expr(e))
+                            .transpose()?;
+                        let limit = args
+                            .limit
+                            .as_ref()
+                            .map(|e| self.lower_expr(e))
+                            .transpose()?;
+                        let mut lowered_labels = Vec::with_capacity(args.labels.len());
+                        for l in &args.labels {
                             lowered_labels.push(self.lower_expr(l)?);
                         }
                         Box::new(HybridSearchScan::new(
@@ -1287,7 +1300,7 @@ impl Optimizer {
         child: Box<dyn BindingIter>,
         items: &[LogicalExpr],
         ascending: &[bool],
-    ) -> Result<(Box<dyn BindingIter>, Vec<(Var, bool)>)> {
+    ) -> Result<PreparedOrderCriteria> {
         let mut eval_exprs = Vec::new();
         let mut criteria = Vec::with_capacity(items.len());
 
