@@ -13,7 +13,7 @@ This guide explains how to use `rust-db`'s search features in MQL—when to choo
 | **Nearest Neighbor (Vector)** | Semantic similarity search over dense embeddings (`tensorFloat` / `tensorDouble`) | `ORDER BY COSINE_DISTANCE(...) LIMIT k` (and L2, L1, dot product) | Exact vector distance or dot product |
 | **Hybrid Search** | Combining lexical precision (exact terms, IDs, rare jargon) with semantic vector recall | `CALL HYBRID_SEARCH({ ... })` | RRF, Min-Max Linear, or DBSF fusion |
 
-All search procedures compose naturally with graph patterns (`MATCH`, `WHERE`, `LET`, `RETURN`, `ORDER BY`, `LIMIT`).
+All search procedures compose naturally with graph patterns (`MATCH`, `WHERE`, `LET`, `ORDER BY`, `RETURN`, `LIMIT`).
 
 ---
 

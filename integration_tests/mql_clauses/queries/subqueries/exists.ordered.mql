@@ -1,4 +1,4 @@
 MATCH (?p :Person)
 WHERE EXISTS { (?p)-[:ContributesTo]->(?pr :Project) }
-RETURN ?p.name AS ?person
 ORDER BY ?p.name ASC
+RETURN ?p.name AS ?person

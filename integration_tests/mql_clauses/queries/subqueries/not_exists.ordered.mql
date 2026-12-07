@@ -1,4 +1,4 @@
 MATCH (?p :Person)
 WHERE ?p.city == "LA" AND NOT EXISTS { (?p)-[:WorksAt]->(?c :Company) }
-RETURN ?p.name AS ?person
 ORDER BY ?p.name ASC
+RETURN ?p.name AS ?person

@@ -1,6 +1,6 @@
 MATCH (?p :Person)
 GROUP BY ?p.city
 HAVING COUNT(*) >= 3
+ORDER BY SUM(?p.age) DESC
 RETURN ?p.city AS ?city, SUM(?p.age) AS ?sum_age
-ORDER BY ?sum_age DESC
 LIMIT 2

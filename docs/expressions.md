@@ -11,10 +11,10 @@ All behaviors documented here are verified end-to-end by the integration test su
 Expressions are parsed by the Pratt parser ([`src/query/parser/expr_parser.rs`](../src/query/parser/expr_parser.rs)) and evaluated by `BindingExpr` ([`src/query/expr/mod.rs`](../src/query/expr/mod.rs)). They can appear in:
 
 - **`WHERE <expr>`**: Keeps rows where `<expr>` evaluates to a [truthy](#3-truthiness-rules) value.
+- **`ORDER BY <expr> [ASC | DESC], ...`**: Sorts rows by the evaluated expression result (ascending by default). `ORDER BY` evaluates against matched variables before `RETURN` aliases are assigned.
 - **`RETURN <expr> [AS ?alias], ...`**: Projects computed values for each matched row.
   - Queries without a `MATCH` clause evaluate against a single unit row (e.g. `RETURN 1 + 2 AS ?sum`).
   - Aliases must begin with `?` (e.g. `AS ?total`). Without an alias, simple variables keep `?var`, property accesses keep `?var.key`, and compound expressions use their formatted expression string.
-- **`ORDER BY <expr> [ASC | DESC], ...`**: Sorts rows by the evaluated expression result (ascending by default). `ORDER BY` evaluates against matched variables before `RETURN` aliases are assigned.
 
 ---
 

@@ -1,4 +1,4 @@
 MATCH (?i :Item)
 WHERE ?i.active
-RETURN ?i, ?i.count + 1, ?i.count - 1 AS ?prev
 ORDER BY ?i.name ASC
+RETURN ?i, ?i.count + 1, ?i.count - 1 AS ?prev

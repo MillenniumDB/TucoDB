@@ -4,5 +4,5 @@ OPTIONAL {
     OPTIONAL { (?f)-[:WorksAt]->(?c :Company) }
 }
 WHERE ?p.city == "NYC" OR ?p.city == "Boston"
-RETURN ?p.name AS ?person, ?f.name AS ?friend, ?c.name AS ?friend_company
 ORDER BY ?p.name ASC, ?f.name ASC
+RETURN ?p.name AS ?person, ?f.name AS ?friend, ?c.name AS ?friend_company

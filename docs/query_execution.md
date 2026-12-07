@@ -281,7 +281,7 @@ Goodbye!
 | **Regular Path Queries (RPQs)** | `(?a)=[:Knows*]=>(?b)`, `(?b)<=[ :Knows+ / :Follows ]=(?a)`, `(?a)=[ALL SHORTEST ?p (:A \| ^:B){1,3}]=>(?b)` | MillenniumDB MQL path syntax supporting `ANY`, `ANY SHORTEST` (Bidirectional BFS when both endpoints are bound), `ALL SHORTEST`, optional path variable `?p` (`Value::List` of nodes), alternation `\|`, sequence `/`, inverse `^:Label`, and quantifiers `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` |
 | **Expressions** | `?p.age >= 20 + 30`, `NOT (?p.flag == true)` | Full Pratt operator precedence climbing (see [`docs/expressions.md`](expressions.md)) |
 | **Null Checks** | `?p.email IS NULL`, `?p.email IS NOT NULL` | Null testing |
-| **Order By & TopK** | `ORDER BY ?p.age DESC, ?p.name ASC` | Allowed before or after `RETURN`; fused with `LIMIT`/`OFFSET` into a bounded `TopK` heap when `DISTINCT` is absent |
+| **Order By & TopK** | `ORDER BY ?p.age DESC, ?p.name ASC` | Placed before `RETURN` (also accepted after `RETURN`); fused with `LIMIT`/`OFFSET` into a bounded `TopK` heap when `DISTINCT` is absent |
 | **Pagination** | `LIMIT 10 OFFSET 5` | Slicing without full materialization |
 | **Return Aliasing**| `RETURN ?p.age AS ?age, ?p.name AS ?name` | Column renaming with `?` alias |
 | **Wildcard Return**| `RETURN *` | Projects all named query variables, referenced properties (`?var.key`), `LABELS(?var)` (`?.LABELS(?var)`), and `PROPERTIES(?var)` (`?.PROPERTIES(?var)`), excluding anonymous variables |
