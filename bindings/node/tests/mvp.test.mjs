@@ -164,6 +164,53 @@ test("errors and tensor validation", () => {
       () => db.query("MATCH (?a :AcademicArticle) WHERE ?a.title == $missing RETURN ?a"),
       /ERR_RUST_DB_PARAMETER/
     );
+    assert.throws(
+      () =>
+        db.query("MATCH (?a :AcademicArticle) RETURN $bad LIMIT 1", {
+          bad: new Int32Array([1, 2, 3]),
+        }),
+      /Unsupported TypedArray/i
+    );
+    assert.throws(
+      () =>
+        db.query("MATCH (?a :AcademicArticle) RETURN $big LIMIT 1", {
+          big: 1n << 80n,
+        }),
+      /64-bit integer range/i
+    );
+    assert.throws(
+      () =>
+        db.query("MATCH (?a :AcademicArticle) RETURN $dt LIMIT 1", {
+          dt: new Date(Number.NaN),
+        }),
+      /Invalid Date/i
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("parameter conversions for BigInt, Date, Array, and nested Object", () => {
+  const db = open(tensorsDbPath, { readOnly: true });
+  try {
+    const big = 9_007_199_254_740_993n; // > Number.MAX_SAFE_INTEGER, fits in i64
+    const dt = new Date("2025-03-14T15:09:26.535Z");
+    const arr = [1, "two", true, null, [3.5]];
+    const obj = { nested: { flag: false, count: 42n } };
+
+    const res = db.query(
+      "MATCH (?a :AcademicArticle) RETURN $big, $dt, $arr, $obj LIMIT 1",
+      { big, dt, arr, obj }
+    );
+    assert.equal(res.length, 1);
+
+    const row = res.at(0);
+    assert.equal(row.at(0), big);
+    const outDate = row.at(1);
+    assert.ok(outDate instanceof Date);
+    assert.equal(outDate.getTime(), dt.getTime());
+    assert.deepEqual(row.at(2), arr);
+    assert.deepEqual(row.at(3), { nested: { flag: false, count: 42 } });
   } finally {
     db.close();
   }

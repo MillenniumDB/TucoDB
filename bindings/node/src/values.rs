@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use napi::{
-    Env, Error, JsBigInt, JsDate, JsObject, JsTypedArray, JsUnknown, Result as NapiResult, Status,
-    TypedArrayType, ValueType,
+use napi::bindgen_prelude::{
+    Array, BigInt, Float32Array, Float64Array, FromNapiValue, JsObjectValue, Null, Object,
+    ToNapiValue, Uint8Array, Unknown,
 };
+use napi::{Env, Error, JsDate, JsValue, Result as NapiResult, Status, ValueType};
 
 use rust_db::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
 use rust_db::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
@@ -84,61 +85,34 @@ impl ResolvedValue {
     }
 
     /// Converts this resolved value into a native JavaScript value.
-    pub fn to_js(&self, env: &Env) -> NapiResult<JsUnknown> {
+    pub fn to_js<'env>(&self, env: &'env Env) -> NapiResult<Unknown<'env>> {
         match self {
-            Self::Null => Ok(env.get_null()?.into_unknown()),
+            Self::Null => Null.into_unknown(env),
             Self::Int(i) => i64_to_js(env, *i),
-            Self::Double(f) => Ok(env.create_double(*f)?.into_unknown()),
+            Self::Double(f) => f.into_unknown(env),
             Self::Decimal(d) => i64_to_js(env, d.0),
-            Self::Bool(b) => Ok(env.get_boolean(*b)?.into_unknown()),
+            Self::Bool(b) => b.into_unknown(env),
             Self::DateTime(dt) => datetime_to_js(env, *dt),
-            Self::String(s) => Ok(env.create_string(s.as_ref())?.into_unknown()),
-            Self::HexBytes(bytes) => {
-                let len = bytes.len();
-                let ab = env.create_arraybuffer_with_data(bytes.clone())?;
-                Ok(ab
-                    .into_raw()
-                    .into_typedarray(TypedArrayType::Uint8, len, 0)?
-                    .into_unknown())
-            }
-            Self::Uuid(bytes) => Ok(env.create_string(&format_uuid_bytes(bytes))?.into_unknown()),
-            Self::Edge(id) => Ok(env.create_string(&format!("_e{}", id))?.into_unknown()),
+            Self::String(s) => s.as_ref().into_unknown(env),
+            Self::HexBytes(bytes) => Uint8Array::new(bytes.clone()).into_unknown(env),
+            Self::Uuid(bytes) => format_uuid_bytes(bytes).into_unknown(env),
+            Self::Edge(id) => format!("_e{}", id).into_unknown(env),
             Self::List(items) => {
-                let mut arr = env.create_array_with_length(items.len())?;
+                let mut arr = env.create_array(items.len() as u32)?;
                 for (i, item) in items.iter().enumerate() {
-                    arr.set_element(i as u32, item.to_js(env)?)?;
+                    arr.set(i as u32, item.to_js(env)?)?;
                 }
-                Ok(arr.into_unknown())
+                arr.into_unknown(env)
             }
             Self::Dict(map) => {
-                let mut obj = env.create_object()?;
+                let mut obj = Object::new(env)?;
                 for (k, v) in map {
                     obj.set_named_property(k, v.to_js(env)?)?;
                 }
-                Ok(obj.into_unknown())
+                obj.into_unknown(env)
             }
-            Self::TensorF32(vals) => {
-                let mut raw = Vec::with_capacity(vals.len() * std::mem::size_of::<f32>());
-                for &v in vals.iter() {
-                    raw.extend_from_slice(&v.to_ne_bytes());
-                }
-                let ab = env.create_arraybuffer_with_data(raw)?;
-                Ok(ab
-                    .into_raw()
-                    .into_typedarray(TypedArrayType::Float32, vals.len(), 0)?
-                    .into_unknown())
-            }
-            Self::TensorF64(vals) => {
-                let mut raw = Vec::with_capacity(vals.len() * std::mem::size_of::<f64>());
-                for &v in vals.iter() {
-                    raw.extend_from_slice(&v.to_ne_bytes());
-                }
-                let ab = env.create_arraybuffer_with_data(raw)?;
-                Ok(ab
-                    .into_raw()
-                    .into_typedarray(TypedArrayType::Float64, vals.len(), 0)?
-                    .into_unknown())
-            }
+            Self::TensorF32(vals) => Float32Array::new(vals.to_vec()).into_unknown(env),
+            Self::TensorF64(vals) => Float64Array::new(vals.to_vec()).into_unknown(env),
         }
     }
 
@@ -198,24 +172,24 @@ fn format_slice_compact<T: std::fmt::Display>(slice: &[T], max_shown: usize) -> 
     }
 }
 
-fn i64_to_js(env: &Env, val: i64) -> NapiResult<JsUnknown> {
+fn i64_to_js<'env>(env: &'env Env, val: i64) -> NapiResult<Unknown<'env>> {
     if (MIN_SAFE_INT..=MAX_SAFE_INT).contains(&val) {
-        Ok(env.create_int64(val)?.into_unknown())
+        val.into_unknown(env)
     } else {
-        env.create_bigint_from_i64(val)?.into_unknown()
+        BigInt::from(val).into_unknown(env)
     }
 }
 
-fn datetime_to_js(env: &Env, dt: DateTime) -> NapiResult<JsUnknown> {
+fn datetime_to_js<'env>(env: &'env Env, dt: DateTime) -> NapiResult<Unknown<'env>> {
     if dt.kind() == DateTimeType::DateTime
         && let Some(epoch_ms) = datetime_to_utc_epoch_ms(dt)
     {
         // JS Date range is ±8.64e15 ms from Unix epoch.
         if (-8_640_000_000_000_000..=8_640_000_000_000_000).contains(&epoch_ms) {
-            return Ok(env.create_date(epoch_ms as f64)?.into_unknown());
+            return Ok(env.create_date(epoch_ms as f64)?.to_unknown());
         }
     }
-    Ok(env.create_string(&dt.to_iso_string())?.into_unknown())
+    dt.to_iso_string().into_unknown(env)
 }
 
 fn datetime_to_utc_epoch_ms(dt: DateTime) -> Option<i64> {
@@ -321,11 +295,11 @@ fn validate_f64_tensor(vals: &[f64]) -> NapiResult<()> {
 }
 
 /// Converts a JS plain object (`Record<string, Value>`) into MQL [`Params`].
-pub fn js_object_to_params(obj: &JsObject) -> NapiResult<Params> {
+pub fn js_object_to_params(obj: &Object<'_>) -> NapiResult<Params> {
     let mut params = Params::new();
-    let keys = JsObject::keys(obj)?;
+    let keys = Object::keys(obj)?;
     for key in keys {
-        let js_val: JsUnknown = obj.get_named_property(&key)?;
+        let js_val: Unknown = obj.get_named_property(&key)?;
         let val = js_to_engine_value(js_val)?;
         params.insert(key, val);
     }
@@ -333,12 +307,12 @@ pub fn js_object_to_params(obj: &JsObject) -> NapiResult<Params> {
 }
 
 /// Converts a JS value into an engine [`Value`] for `$param` bindings.
-pub fn js_to_engine_value(val: JsUnknown) -> NapiResult<Value> {
+pub fn js_to_engine_value(val: Unknown<'_>) -> NapiResult<Value> {
     match val.get_type()? {
         ValueType::Undefined | ValueType::Null => Ok(Value::Null),
-        ValueType::Boolean => Ok(Value::Bool(val.coerce_to_bool()?.get_value()?)),
+        ValueType::Boolean => Ok(Value::Bool(bool::from_unknown(val)?)),
         ValueType::Number => {
-            let num = val.coerce_to_number()?.get_double()?;
+            let num = f64::from_unknown(val)?;
             if num.is_finite()
                 && num.fract() == 0.0
                 && num >= (MIN_SAFE_INT as f64)
@@ -350,8 +324,8 @@ pub fn js_to_engine_value(val: JsUnknown) -> NapiResult<Value> {
             }
         }
         ValueType::BigInt => {
-            let bi: JsBigInt = unsafe { val.cast() };
-            let (i, lossless) = bi.get_i64()?;
+            let bi = BigInt::from_unknown(val)?;
+            let (i, lossless) = bi.get_i64();
             if !lossless {
                 return Err(Error::new(
                     Status::InvalidArg,
@@ -360,59 +334,49 @@ pub fn js_to_engine_value(val: JsUnknown) -> NapiResult<Value> {
             }
             Ok(Value::Int(i))
         }
-        ValueType::String => {
-            let s = val.coerce_to_string()?.into_utf8()?.into_owned()?;
-            Ok(Value::string(s))
-        }
+        ValueType::String => Ok(Value::string(String::from_unknown(val)?)),
         ValueType::Object => {
             if val.is_typedarray()? {
-                let ta: JsTypedArray = unsafe { val.cast() };
-                let ta_val = ta.into_value()?;
-                match ta_val.typedarray_type {
-                    TypedArrayType::Float32 => {
-                        let slice: &[f32] = ta_val.as_ref();
-                        validate_f32_tensor(slice)?;
-                        return Ok(Value::TensorF32(Arc::from(slice)));
-                    }
-                    TypedArrayType::Float64 => {
-                        let slice: &[f64] = ta_val.as_ref();
-                        validate_f64_tensor(slice)?;
-                        return Ok(Value::TensorF64(Arc::from(slice)));
-                    }
-                    other => {
-                        return Err(Error::new(
-                            Status::InvalidArg,
-                            format!(
-                                "Unsupported TypedArray {:?} for parameter. Use Float32Array or Float64Array for tensor parameters.",
-                                other
-                            ),
-                        ));
-                    }
+                if let Ok(ta) = Float32Array::from_unknown(val) {
+                    let slice: &[f32] = ta.as_ref();
+                    validate_f32_tensor(slice)?;
+                    return Ok(Value::TensorF32(Arc::from(slice)));
                 }
+                if let Ok(ta) = Float64Array::from_unknown(val) {
+                    let slice: &[f64] = ta.as_ref();
+                    validate_f64_tensor(slice)?;
+                    return Ok(Value::TensorF64(Arc::from(slice)));
+                }
+                return Err(Error::new(
+                    Status::InvalidArg,
+                    "Unsupported TypedArray for parameter. Use Float32Array or Float64Array for tensor parameters.",
+                ));
             }
 
             if val.is_array()? {
-                let obj: JsObject = unsafe { val.cast() };
-                let len = obj.get_array_length()?;
+                let arr = Array::from_unknown(val)?;
+                let len = arr.len();
                 let mut out = Vec::with_capacity(len as usize);
                 for i in 0..len {
-                    let elem: JsUnknown = obj.get_element(i)?;
+                    let elem: Unknown = arr
+                        .get(i)?
+                        .ok_or_else(|| Error::new(Status::GenericFailure, "Array element missing"))?;
                     out.push(js_to_engine_value(elem)?);
                 }
                 return Ok(Value::List(out));
             }
 
             if val.is_date()? {
-                let date: JsDate = unsafe { val.cast() };
+                let date = JsDate::from_unknown(val)?;
                 let ms = date.value_of()?;
                 return Ok(Value::DateTime(epoch_ms_to_datetime(ms)?));
             }
 
-            let obj: JsObject = unsafe { val.cast() };
-            let keys = JsObject::keys(&obj)?;
+            let obj = Object::from_unknown(val)?;
+            let keys = Object::keys(&obj)?;
             let mut out = BTreeMap::new();
             for key in keys {
-                let prop: JsUnknown = obj.get_named_property(&key)?;
+                let prop: Unknown = obj.get_named_property(&key)?;
                 out.insert(key, js_to_engine_value(prop)?);
             }
             Ok(Value::Dict(out))

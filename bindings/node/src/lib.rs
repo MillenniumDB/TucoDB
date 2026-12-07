@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 mod errors;
 mod table;
 mod values;
@@ -5,8 +7,10 @@ mod values;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use napi::bindgen_prelude::{AsyncTask, Float32Array, Float64Array};
-use napi::{Env, Error, JsObject, JsUnknown, Result, Status, Task};
+use napi::bindgen_prelude::{
+    Array, AsyncTask, Float32Array, Float64Array, JsObjectValue, Object, Unknown,
+};
+use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
 use rust_db::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
 use rust_db::{Database, DatabaseConfig, Params};
@@ -79,44 +83,49 @@ impl Row {
 
     /// Accesses a value by 0-based (or negative) column index.
     #[napi]
-    pub fn at(&self, env: Env, index: i32) -> Result<JsUnknown> {
+    pub fn at<'env>(&self, env: &'env Env, index: i32) -> Result<Unknown<'env>> {
         let i = self.resolve_index(index)?;
-        self.values[i].to_js(&env)
+        self.values[i].to_js(env)
     }
 
     /// Accesses a value by column name (accepts with or without leading `?`).
     #[napi]
-    pub fn get(&self, env: Env, name: String) -> Result<JsUnknown> {
+    pub fn get<'env>(&self, env: &'env Env, name: String) -> Result<Unknown<'env>> {
         let idx = self.find_column(&name).ok_or_else(|| {
             Error::new(Status::InvalidArg, format!("Unknown column '{}'", name))
         })?;
-        self.values[idx].to_js(&env)
+        self.values[idx].to_js(env)
     }
 
     /// Returns all cell values in projection order as a JS array.
     #[napi]
-    pub fn values(&self, env: Env) -> Result<JsUnknown> {
-        let mut arr = env.create_array_with_length(self.values.len())?;
+    pub fn values<'env>(&self, env: &'env Env) -> Result<Array<'env>> {
+        let mut arr = env.create_array(self.values.len() as u32)?;
         for (i, val) in self.values.iter().enumerate() {
-            arr.set_element(i as u32, val.to_js(&env)?)?;
+            arr.set(i as u32, val.to_js(env)?)?;
         }
-        Ok(arr.into_unknown())
+        Ok(arr)
     }
 
     /// Converts this row into a plain JS object.
     ///
     /// By default (`stripPrefix: true`), leading `?` prefixes on variable names are stripped.
     #[napi]
-    pub fn to_object(&self, env: Env, options: Option<ToObjectOptions>) -> Result<JsObject> {
+    pub fn to_object<'env>(
+        &self,
+        env: &'env Env,
+        options: Option<ToObjectOptions>,
+    ) -> Result<Object<'env>> {
         let strip_prefix = options.and_then(|o| o.strip_prefix).unwrap_or(true);
-        let mut obj = env.create_object()?;
+        let mut obj = Object::new(env)?;
         for (col, val) in self.columns.iter().zip(self.values.iter()) {
-            obj.set_named_property(column_key(col, strip_prefix), val.to_js(&env)?)?;
+            obj.set_named_property(column_key(col, strip_prefix), val.to_js(env)?)?;
         }
         Ok(obj)
     }
 
     #[napi]
+    #[allow(clippy::inherent_to_string)]
     pub fn to_string(&self) -> String {
         let parts: Vec<String> = self
             .columns
@@ -179,31 +188,38 @@ impl QueryResult {
 
     /// Converts all rows into an array of plain JS objects.
     #[napi]
-    pub fn to_objects(&self, env: Env, options: Option<ToObjectOptions>) -> Result<JsUnknown> {
+    pub fn to_objects<'env>(
+        &self,
+        env: &'env Env,
+        options: Option<ToObjectOptions>,
+    ) -> Result<Array<'env>> {
         let strip_prefix = options.and_then(|o| o.strip_prefix).unwrap_or(true);
-        let mut arr = env.create_array_with_length(self.rows.len())?;
+        let mut arr = env.create_array(self.rows.len() as u32)?;
         for (idx, row) in self.rows.iter().enumerate() {
-            let mut obj = env.create_object()?;
+            let mut obj = Object::new(env)?;
             for (col, val) in self.columns.iter().zip(row.iter()) {
-                obj.set_named_property(column_key(col, strip_prefix), val.to_js(&env)?)?;
+                obj.set_named_property(column_key(col, strip_prefix), val.to_js(env)?)?;
             }
-            arr.set_element(idx as u32, obj)?;
+            arr.set(idx as u32, obj)?;
         }
-        Ok(arr.into_unknown())
+        Ok(arr)
     }
 
     /// Renders this result set as a formatted ASCII table.
     #[napi]
+    #[allow(clippy::inherent_to_string)]
     pub fn to_string(&self) -> String {
         format_ascii_table(&self.columns, &self.rows)
     }
 }
 
+type ResolvedQueryOutput = (Arc<[String]>, Vec<Vec<ResolvedValue>>);
+
 fn run_resolved_query(
     db: &Database,
     mql: &str,
     params: &Params,
-) -> rust_db::Result<(Arc<[String]>, Vec<Vec<ResolvedValue>>)> {
+) -> rust_db::Result<ResolvedQueryOutput> {
     let result = db.query_with_params(mql, params)?;
     let columns: Arc<[String]> = Arc::from(result.columns());
     let catalog = db.catalog();
@@ -226,7 +242,7 @@ pub struct AsyncQueryTask {
 }
 
 impl Task for AsyncQueryTask {
-    type Output = (Arc<[String]>, Vec<Vec<ResolvedValue>>);
+    type Output = ResolvedQueryOutput;
     type JsValue = QueryResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
@@ -286,7 +302,7 @@ impl JsDatabase {
 
     /// Synchronously executes an MQL read query, optionally with bound `$param` values.
     #[napi]
-    pub fn query(&self, mql: String, params: Option<JsObject>) -> Result<QueryResult> {
+    pub fn query(&self, mql: String, params: Option<Object<'_>>) -> Result<QueryResult> {
         let db = self.active_db()?;
         let rust_params = match params {
             Some(ref obj) => js_object_to_params(obj)?,
@@ -302,7 +318,7 @@ impl JsDatabase {
     pub fn query_async(
         &self,
         mql: String,
-        params: Option<JsObject>,
+        params: Option<Object<'_>>,
     ) -> Result<AsyncTask<AsyncQueryTask>> {
         let db = self.active_db()?;
         let rust_params = match params {
