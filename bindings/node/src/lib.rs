@@ -4,8 +4,11 @@ mod errors;
 mod table;
 mod values;
 
+use std::fs;
+use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use napi::bindgen_prelude::{
     Array, AsyncTask, Float32Array, Float64Array, JsObjectValue, Object, Unknown,
@@ -13,7 +16,7 @@ use napi::bindgen_prelude::{
 use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
 use rust_db::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
-use rust_db::{Database, DatabaseConfig, Params};
+use rust_db::{BulkImporter, Database, DatabaseConfig, ImportConfig, ImportSummary, Params};
 
 use crate::errors::to_napi_err;
 use crate::table::format_ascii_table;
@@ -34,6 +37,107 @@ pub struct OpenOptions {
     pub read_only: Option<bool>,
     pub buffer_pool_mb: Option<u32>,
     pub lock_file: Option<bool>,
+}
+
+/// Options accepted by `importFile`, `importFileAsync`, `importStdin`, and `importStdinAsync`.
+#[napi(object)]
+#[derive(Debug, Default, Clone)]
+pub struct ImportOptions {
+    pub temp_dir: Option<String>,
+    pub mem_limit_tuples: Option<u32>,
+}
+
+/// Summary returned by `importFile`, `importFileAsync`, `importStdin`, and `importStdinAsync`.
+#[napi(object, js_name = "ImportSummary")]
+#[derive(Debug, Clone)]
+pub struct JsImportSummary {
+    pub node_count: f64,
+    pub edge_count: f64,
+    pub node_label_count: f64,
+    pub node_key_count: f64,
+    pub edge_key_count: f64,
+    pub total_pages: u32,
+    pub parsing_errors: f64,
+    pub error_messages: Vec<String>,
+    pub total_secs: f64,
+}
+
+impl JsImportSummary {
+    fn from_rust(summary: ImportSummary, total_secs: f64) -> Self {
+        Self {
+            node_count: summary.node_count as f64,
+            edge_count: summary.edge_count as f64,
+            node_label_count: summary.node_label_count as f64,
+            node_key_count: summary.node_key_count as f64,
+            edge_key_count: summary.edge_key_count as f64,
+            total_pages: summary.total_pages,
+            parsing_errors: summary.parsing_errors as f64,
+            error_messages: summary.error_messages,
+            total_secs,
+        }
+    }
+}
+
+fn to_import_config(options: Option<ImportOptions>) -> ImportConfig {
+    let opts = options.unwrap_or_default();
+    let default = ImportConfig::default();
+    ImportConfig {
+        temp_dir: opts.temp_dir.map(PathBuf::from),
+        mem_limit_tuples: opts
+            .mem_limit_tuples
+            .map(|n| n as usize)
+            .unwrap_or(default.mem_limit_tuples),
+    }
+}
+
+fn run_import_file(
+    input_path: &PathBuf,
+    output_path: &PathBuf,
+    config: ImportConfig,
+) -> rust_db::Result<(ImportSummary, f64)> {
+    if input_path.as_os_str() == "-" {
+        return run_import_stdin(output_path, config);
+    }
+    let start = Instant::now();
+    let content = fs::read_to_string(input_path)?;
+    let mut importer = BulkImporter::new(config)?;
+    let summary = importer.import_from_str(&content, output_path)?;
+    Ok((summary, start.elapsed().as_secs_f64()))
+}
+
+fn run_import_stdin(
+    output_path: &PathBuf,
+    config: ImportConfig,
+) -> rust_db::Result<(ImportSummary, f64)> {
+    let start = Instant::now();
+    let stdin = io::stdin();
+    let mut reader = BufReader::with_capacity(4 * 1024 * 1024, stdin.lock());
+    let mut importer = BulkImporter::new(config)?;
+    let summary = importer.import_from_reader(&mut reader, output_path)?;
+    Ok((summary, start.elapsed().as_secs_f64()))
+}
+
+pub struct AsyncImportTask {
+    input_path: Option<PathBuf>,
+    output_path: PathBuf,
+    config: ImportConfig,
+}
+
+impl Task for AsyncImportTask {
+    type Output = (ImportSummary, f64);
+    type JsValue = JsImportSummary;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let res = match &self.input_path {
+            Some(path) => run_import_file(path, &self.output_path, self.config.clone()),
+            None => run_import_stdin(&self.output_path, self.config.clone()),
+        };
+        res.map_err(to_napi_err)
+    }
+
+    fn resolve(&mut self, _env: Env, (summary, total_secs): Self::Output) -> Result<Self::JsValue> {
+        Ok(JsImportSummary::from_rust(summary, total_secs))
+    }
 }
 
 /// Options accepted by `Row.toObject()` and `QueryResult.toObjects()`.
@@ -358,6 +462,63 @@ impl JsDatabase {
 #[napi]
 pub fn open(path: String, options: Option<OpenOptions>) -> Result<JsDatabase> {
     JsDatabase::open_impl(path, options)
+}
+
+/// Synchronously bulk-imports a Quad Model (`.qm`) file into `outputPath`.
+///
+/// Passing `"-"` as `inputPath` streams from standard input (`stdin`).
+#[napi]
+pub fn import_file(
+    input_path: String,
+    output_path: String,
+    options: Option<ImportOptions>,
+) -> Result<JsImportSummary> {
+    let config = to_import_config(options);
+    let (summary, total_secs) =
+        run_import_file(&PathBuf::from(input_path), &PathBuf::from(output_path), config)
+            .map_err(to_napi_err)?;
+    Ok(JsImportSummary::from_rust(summary, total_secs))
+}
+
+/// Asynchronously bulk-imports a Quad Model (`.qm`) file into `outputPath` on libuv's worker pool.
+///
+/// Passing `"-"` as `inputPath` streams from standard input (`stdin`).
+#[napi]
+pub fn import_file_async(
+    input_path: String,
+    output_path: String,
+    options: Option<ImportOptions>,
+) -> AsyncTask<AsyncImportTask> {
+    AsyncTask::new(AsyncImportTask {
+        input_path: Some(PathBuf::from(input_path)),
+        output_path: PathBuf::from(output_path),
+        config: to_import_config(options),
+    })
+}
+
+/// Synchronously streams a Quad Model (`.qm`) graph from `stdin` into `outputPath` in 4 MB chunks.
+#[napi]
+pub fn import_stdin(
+    output_path: String,
+    options: Option<ImportOptions>,
+) -> Result<JsImportSummary> {
+    let config = to_import_config(options);
+    let (summary, total_secs) =
+        run_import_stdin(&PathBuf::from(output_path), config).map_err(to_napi_err)?;
+    Ok(JsImportSummary::from_rust(summary, total_secs))
+}
+
+/// Asynchronously streams a Quad Model (`.qm`) graph from `stdin` into `outputPath` on libuv's worker pool.
+#[napi]
+pub fn import_stdin_async(
+    output_path: String,
+    options: Option<ImportOptions>,
+) -> AsyncTask<AsyncImportTask> {
+    AsyncTask::new(AsyncImportTask {
+        input_path: None,
+        output_path: PathBuf::from(output_path),
+        config: to_import_config(options),
+    })
 }
 
 /// Validates and constructs a 32-bit float tensor (`Float32Array`) for `$param` queries.

@@ -400,6 +400,20 @@ impl Database {
         Self::import_from_str(&qm_text, db_path, import_config, db_config)
     }
 
+    /// Bulk-imports a Quad Model (`.qm`) stream from any [`std::io::BufRead`] source into
+    /// `db_path` and immediately opens the resulting database.
+    pub fn import_from_reader<R: std::io::BufRead, P: AsRef<Path>>(
+        reader: &mut R,
+        db_path: P,
+        import_config: ImportConfig,
+        db_config: DatabaseConfig,
+    ) -> Result<(Self, ImportSummary)> {
+        let mut importer = BulkImporter::new(import_config)?;
+        let summary = importer.import_from_reader(reader, &db_path)?;
+        let db = Self::open_with_config(db_path, db_config)?;
+        Ok((db, summary))
+    }
+
     /// Returns the filesystem path backing this database.
     pub fn path(&self) -> &Path {
         &self.path

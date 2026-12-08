@@ -43,6 +43,13 @@ Import it into a graph folder:
 cargo run --release -- import integration_tests/family/db.qm family
 ```
 
+You can also stream directly from `stdin` (e.g. compressed `.qm.bz2` / `.qm.gz` files) using `-` or by piping with a single output folder argument. Input is processed in 4 MB line-aligned chunks so decompression overlaps with parsing:
+
+```bash
+bzcat data/graph.qm.bz2 | cargo run --release -- import - my_graph
+bzcat data/graph.qm.bz2 | cargo run --release -- import my_graph
+```
+
 ### 2. Inspect the database
 
 View catalog statistics, label/property dictionaries, and index contents:
@@ -97,7 +104,7 @@ See [docs/query_execution.md](docs/query_execution.md) and [docs/search_user_gui
 
 ## Embedded Bindings (Python & Node.js)
 
-Native embedded bindings live under `bindings/` (currently read-query MVP with `$param` and `Tensor` support):
+Native embedded bindings live under `bindings/` (bulk import from file or streaming `stdin`, read queries with `$param` and `Tensor` support):
 
 ```bash
 # Python (PyO3 + maturin, Python >= 3.11)
@@ -107,6 +114,44 @@ pytest bindings/python/tests
 # Node.js / TypeScript (napi-rs, Node >= 18)
 cd bindings/node
 npm install && npm run build && npm run typecheck && npm test
+```
+
+### Python import examples (`bindings/python/examples/import_example.py`)
+
+```python
+import rust_db
+
+# Import from a .qm file
+summary = rust_db.import_file("integration_tests/family/db.qm", "family")
+print(summary)
+
+# Or stream directly from stdin (e.g. `bzcat graph.qm.bz2 | python3 script.py`)
+summary = rust_db.import_stdin("my_graph")
+# (passing "-" to import_file("-", "my_graph") also reads from stdin)
+
+with rust_db.open("family", read_only=True) as db:
+    print(db.query("MATCH (?p :Person) RETURN ?p, ?p.name"))
+```
+
+### Node.js / TypeScript import examples (`bindings/node/examples/import_example.mjs`)
+
+```js
+import { importFile, importFileAsync, importStdin, importStdinAsync, open } from "rust-db";
+
+// Import from a .qm file (sync or async on libuv's worker pool)
+const summary = importFile("integration_tests/family/db.qm", "family");
+const asyncSummary = await importFileAsync("integration_tests/family/db.qm", "family_async");
+
+// Or stream directly from stdin (e.g. `bzcat graph.qm.bz2 | node script.mjs`)
+const stdinSummary = await importStdinAsync("my_graph");
+// (importStdin("my_graph") and importFile("-", "my_graph") are also available)
+
+const db = open("family", { readOnly: true });
+try {
+  console.log(db.query("MATCH (?p :Person) RETURN ?p, ?p.name").toObjects());
+} finally {
+  db.close();
+}
 ```
 
 ## Testing

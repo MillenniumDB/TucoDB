@@ -1,7 +1,27 @@
-import { open, tensorF32, tensorF64, type QueryResult, type Row } from "../index.mjs";
+import {
+  importFile,
+  importFileAsync,
+  importStdin,
+  importStdinAsync,
+  open,
+  tensorF32,
+  tensorF64,
+  type ImportSummary,
+  type QueryResult,
+  type Row,
+} from "../index.mjs";
 
 // Compile-time TypeScript API check (run with `npm run typecheck`)
-function _typecheckExample(dbPath: string): void {
+function _typecheckExample(dbPath: string, qmPath: string): void {
+  const s1: ImportSummary = importFile(qmPath, dbPath);
+  const s2: ImportSummary = importStdin(dbPath, { memLimitTuples: 1_000_000 });
+  const p1: Promise<ImportSummary> = importFileAsync(qmPath, dbPath);
+  const p2: Promise<ImportSummary> = importStdinAsync(dbPath);
+  void s1.nodeCount;
+  void s2.totalSecs;
+  void p1;
+  void p2;
+
   using db = open(dbPath, { readOnly: true, bufferPoolMb: 64 });
   const q: Float32Array = tensorF32([4, 0, 0, 0, 0, 0, 0, 0]);
   const q64: Float64Array = tensorF64([1, 2, 3, 4]);

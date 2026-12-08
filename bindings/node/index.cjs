@@ -21,7 +21,18 @@ function loadNativeBinding() {
 }
 
 const native = loadNativeBinding();
-const { Database, QueryResult, Row, open, tensorF32, tensorF64 } = native;
+const {
+  Database,
+  QueryResult,
+  Row,
+  importFile,
+  importFileAsync,
+  importStdin,
+  importStdinAsync,
+  open,
+  tensorF32,
+  tensorF64,
+} = native;
 
 const INSPECT = Symbol.for("nodejs.util.inspect.custom");
 
@@ -58,6 +69,10 @@ module.exports = {
   Database,
   QueryResult,
   Row,
+  importFile,
+  importFileAsync,
+  importStdin,
+  importStdinAsync,
   open,
   tensorF32,
   tensorF64,

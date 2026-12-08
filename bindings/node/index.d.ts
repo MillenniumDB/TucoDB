@@ -35,6 +35,25 @@ export interface OpenOptions {
   lockFile?: boolean;
 }
 
+export interface ImportOptions {
+  /** Optional directory for temporary external-sort spillover files. */
+  tempDir?: string;
+  /** Memory threshold in tuples before spilling to disk (default: 2_000_000). */
+  memLimitTuples?: number;
+}
+
+export interface ImportSummary {
+  nodeCount: number;
+  edgeCount: number;
+  nodeLabelCount: number;
+  nodeKeyCount: number;
+  edgeKeyCount: number;
+  totalPages: number;
+  parsingErrors: number;
+  errorMessages: string[];
+  totalSecs: number;
+}
+
 export interface ToObjectOptions {
   /** Strip leading `?` prefixes from variable column names (default: true). */
   stripPrefix?: boolean;
@@ -92,6 +111,32 @@ export declare class Database implements Disposable {
 
 /** Open an existing graph database folder (containing `graph.db`) or `.db` file. */
 export declare function open(path: string, options?: OpenOptions): Database;
+
+/** Synchronously bulk-import a Quad Model (`.qm`) file into `outputPath` (pass `"-"` to read from `stdin`). */
+export declare function importFile(
+  inputPath: string,
+  outputPath: string,
+  options?: ImportOptions
+): ImportSummary;
+
+/** Asynchronously bulk-import a Quad Model (`.qm`) file into `outputPath` on libuv's worker pool. */
+export declare function importFileAsync(
+  inputPath: string,
+  outputPath: string,
+  options?: ImportOptions
+): Promise<ImportSummary>;
+
+/** Synchronously stream a Quad Model (`.qm`) graph from `stdin` into `outputPath` in 4 MB chunks. */
+export declare function importStdin(
+  outputPath: string,
+  options?: ImportOptions
+): ImportSummary;
+
+/** Asynchronously stream a Quad Model (`.qm`) graph from `stdin` into `outputPath` on libuv's worker pool. */
+export declare function importStdinAsync(
+  outputPath: string,
+  options?: ImportOptions
+): Promise<ImportSummary>;
 
 /** Validate and create a 32-bit float tensor (`Float32Array`) for `$param` bindings. */
 export declare function tensorF32(values: number[]): Float32Array;

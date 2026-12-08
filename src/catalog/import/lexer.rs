@@ -39,11 +39,15 @@ pub struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     pub fn new(input: &'a str) -> Self {
+        Self::new_at_line(input, 1)
+    }
+
+    pub fn new_at_line(input: &'a str, start_line: usize) -> Self {
         Self {
             input,
             bytes: input.as_bytes(),
             pos: 0,
-            line: 1,
+            line: start_line,
         }
     }
 

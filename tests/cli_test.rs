@@ -184,3 +184,71 @@ fn test_cli_import_prints_line_warnings_to_stderr() {
     assert!(stdout.contains("Node property tuples:  1"));
     assert!(stdout.contains("Total import time:"));
 }
+
+#[test]
+fn test_cli_import_from_stdin_dash_and_piped() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let qm_data = concat!(
+        "N1 :Person name:\"Alice\" age:30\n",
+        "N2 :Person name:\"Bob\" age:45\n",
+        "N_bad :Place name:UnquotedBad\n",
+        "N1 -> N2 :Knows since:2024\n",
+    );
+
+    for (label, use_dash) in [("dash", true), ("piped", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let db_dir = dir.path().join(format!("stdin_{}", label));
+
+        let mut cmd = Command::new(CLI_BIN);
+        if use_dash {
+            cmd.args(["import", "-", db_dir.to_str().unwrap()]);
+        } else {
+            cmd.args(["import", db_dir.to_str().unwrap()]);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("failed to spawn rust-db import");
+
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(qm_data.as_bytes())
+            .unwrap();
+
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "stdin ({}) import failed: {}",
+            label,
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stdout.contains("Input:  <stdin>"), "stdout:\n{}", stdout);
+        assert!(stdout.contains("Nodes imported:        3"), "stdout:\n{}", stdout);
+        assert!(stdout.contains("Edges imported:        1"), "stdout:\n{}", stdout);
+        assert!(stdout.contains("Total import time:"), "stdout:\n{}", stdout);
+        assert!(stderr.contains("Warning: line 3:"), "stderr:\n{}", stderr);
+
+        // Verify the imported DB is queryable
+        let q_out = Command::new(CLI_BIN)
+            .args([
+                "query",
+                "--csv",
+                db_dir.to_str().unwrap(),
+                "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name AS ?a, ?b.name AS ?b",
+            ])
+            .output()
+            .unwrap();
+        assert!(q_out.status.success());
+        let csv = String::from_utf8_lossy(&q_out.stdout).replace("\r\n", "\n");
+        assert_eq!(csv, "?a,?b\nAlice,Bob\n");
+    }
+}

@@ -19,7 +19,7 @@ The **Bulk Import** engine builds the graph database bottom-up:
 ## 2. Pipeline Diagram
 
 ```text
-[ Input Text File (.txt / .mql) ]
+[ Input File (.qm) or Streaming stdin ]
                │
                ▼
    [ Quad Model Lexer & FSM ]
@@ -91,12 +91,17 @@ Every node has a first-class identifier (`Name` / `NodeName`) so queries can ref
 - Defines a directed edge between two nodes (each identified by any valid `<NodeName>`) with a mandatory label and optional properties.
 
 ### 3.3 Property Values
-- **String**: Inlined if $\le 8$ bytes (`STR_INL`), otherwise external file offset (`STR_EXT`).
+- **String**: Must be double-quoted (`"..."`); unquoted identifiers, bare hex literals, and bare UUIDs are rejected as property values (both at top level and inside lists/dicts). Inlined if $\le 8$ bytes (`STR_INL`), otherwise external file offset (`STR_EXT`).
 - **Integer**: 64-bit signed integer (`INTEGER`).
 - **Double**: 64-bit IEEE floating point (`DOUBLE`).
 - **Boolean**: `true` or `false` (`BOOL`).
 - **DateTime / Date / Time**: `date("YYYY-MM-DD[tz]")`, `time("hh:mm:ss[.sss][tz]")`, `datetime("YYYY-MM-DDThh:mm:ss[.sss][tz]")` (case-insensitive, also `dateTime` and `dateTimeStamp`), stored inline in 8 bytes under `DATETIME`.
-- **Lists**: `[1, 2, "three"]` (`LIST`).
+- **Lists & Dicts**: `[1, 2, "three"]` (`LIST`), `{id: 1, "name": "Alice"}` (`DICT`).
+
+### 3.4 Input Modes, Streaming `stdin`, & Error Handling
+- **File import:** `rust-db import <input.qm> <output_folder>` (Rust API: `BulkImporter::import_from_str`, `Database::import_from_file`). External string deduplication borrows slices directly from the input buffer with zero extra copies.
+- **Streaming `stdin` / `BufRead` import:** `bzcat graph.qm.bz2 | rust-db import - <output_folder>` or `bzcat graph.qm.bz2 | rust-db import <output_folder>` (Rust API: `BulkImporter::import_from_reader`, `Database::import_from_reader`). Reads 4 MB line-aligned chunks so upstream decompression overlaps with lexing/parsing without buffering the full uncompressed stream in RAM, while preserving exact 1-based line numbers across chunk boundaries and producing byte-for-byte identical `.db` output.
+- **Malformed lines:** When a syntax or value error occurs on a line, the importer prints `Warning: line <N>: <reason>` to `stderr` (and records it in `ImportSummary`), preserves any valid node/labels/properties parsed earlier on that line, and ignores the remainder of the line up to `\n`.
 
 ---
 

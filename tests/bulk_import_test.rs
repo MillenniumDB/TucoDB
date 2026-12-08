@@ -875,3 +875,52 @@ fn test_bulk_import_warns_and_ignores_from_error_to_eol() {
     assert_eq!(clean_props.get("name"), Some(&Value::from("Clean Place")));
     assert_eq!(clean_props.get("count"), Some(&Value::Int(7)));
 }
+
+#[test]
+fn test_bulk_import_from_reader_matches_str_across_chunk_boundaries() {
+    let input = concat!(
+        "N1 :Person name:\"Alice Cooper\" bio:\"A long external string value\"\n",
+        "N2 :Person name:\"Bob\" bio:\"A long external string value\"\n",
+        "N_bad1 :Place name:UnquotedBad extra:\"ignored\"\n",
+        "_n42 :UintNode note:\"escaped \\\"quote\\\" inside\"\n",
+        "0xCAFE :HexNode tags:[\"a\", \"long_list_element_here\"]\n",
+        "550e8400-e29b-41d4-a716-446655440000 :UuidNode meta:{k: \"value_over_8_bytes\"}\n",
+        "N_bad2 :Place name:\"Campamento \"El Sapo\"\" social:\"ignored\"\n",
+        "N1 -> N2 :KNOWS since:2020 note:\"shared external edge note\"\n",
+        "N2 -> _n42 :LINKS note:\"shared external edge note\" weight:3.5\n",
+        "N_bad3 :Place :123\n",
+        "N_final :Person name:\"Final\"\n",
+    );
+
+    let db_str = NamedTempFile::new().unwrap();
+    let db_stream = NamedTempFile::new().unwrap();
+
+    let mut imp_str = BulkImporter::new(ImportConfig::default()).unwrap();
+    let sum_str = imp_str.import_from_str(input, db_str.path()).unwrap();
+
+    // Force many chunk boundaries with a tiny 64-byte target chunk size
+    let mut cursor = std::io::Cursor::new(input.as_bytes());
+    let mut imp_stream = BulkImporter::new(ImportConfig::default()).unwrap();
+    let sum_stream = imp_stream
+        .import_from_reader_with_chunk_size(&mut cursor, db_stream.path(), 64)
+        .unwrap();
+
+    assert_eq!(sum_stream.node_count, sum_str.node_count);
+    assert_eq!(sum_stream.edge_count, sum_str.edge_count);
+    assert_eq!(sum_stream.node_label_count, sum_str.node_label_count);
+    assert_eq!(sum_stream.node_key_count, sum_str.node_key_count);
+    assert_eq!(sum_stream.edge_key_count, sum_str.edge_key_count);
+    assert_eq!(sum_stream.total_pages, sum_str.total_pages);
+    assert_eq!(sum_stream.parsing_errors, 3);
+    assert_eq!(sum_stream.error_messages, sum_str.error_messages);
+    assert!(sum_stream.error_messages[0].starts_with("Line 3: "));
+    assert!(sum_stream.error_messages[1].starts_with("Line 7: "));
+    assert!(sum_stream.error_messages[2].starts_with("Line 10: "));
+    assert_eq!(sum_stream.timings.bytes_read, input.len() as u64);
+
+    // Output .db files must be byte-for-byte identical
+    assert_eq!(
+        std::fs::read(db_stream.path()).unwrap(),
+        std::fs::read(db_str.path()).unwrap()
+    );
+}

@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { open, tensorF32, tensorF64 } from "../index.mjs";
+import {
+  importFile,
+  importFileAsync,
+  importStdin,
+  importStdinAsync,
+  open,
+  tensorF32,
+  tensorF64,
+} from "../index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
@@ -214,4 +222,79 @@ test("parameter conversions for BigInt, Date, Array, and nested Object", () => {
   } finally {
     db.close();
   }
+});
+
+test("importFile, importFileAsync, importStdin, and importStdinAsync", async () => {
+  const qmData =
+    'N1 :Person name:"Alice" age:30\n' +
+    'N2 :Person name:"Bob" age:45\n' +
+    "N_bad :Place name:UnquotedBad\n" +
+    "N1 -> N2 :Knows since:2024\n";
+
+  const qmPath = path.join(tempRoot, "sample.qm");
+  writeFileSync(qmPath, qmData, "utf8");
+
+  // 1. Sync importFile
+  const syncDir = path.join(tempRoot, "js_import_sync");
+  const s1 = importFile(qmPath, syncDir);
+  assert.equal(s1.nodeCount, 3);
+  assert.equal(s1.edgeCount, 1);
+  assert.equal(s1.parsingErrors, 1);
+  assert.ok(s1.errorMessages[0].startsWith("Line 3: "));
+  assert.ok(s1.totalSecs >= 0);
+
+  // 2. Async importFileAsync
+  const asyncDir = path.join(tempRoot, "js_import_async");
+  const s2 = await importFileAsync(qmPath, asyncDir);
+  assert.equal(s2.nodeCount, 3);
+  assert.equal(s2.edgeCount, 1);
+  assert.equal(s2.parsingErrors, 1);
+
+  for (const dir of [syncDir, asyncDir]) {
+    const db = open(dir, { readOnly: true });
+    try {
+      const res = db.query(
+        "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name AS ?a, ?b.name AS ?b"
+      );
+      assert.deepEqual(res.toObjects(), [{ a: "Alice", b: "Bob" }]);
+    } finally {
+      db.close();
+    }
+  }
+
+  // 3. Streaming stdin imports (importStdin, importStdinAsync, and importFile("-", ...))
+  const entryUrl = new URL("../index.mjs", import.meta.url).href;
+  const cases = [
+    ["stdin_sync", `const s = m.importStdin(process.argv[1]);`],
+    ["stdin_async", `const s = await m.importStdinAsync(process.argv[1]);`],
+    ["stdin_dash", `const s = m.importFile("-", process.argv[1]);`],
+  ];
+  for (const [label, call] of cases) {
+    const outDir = path.join(tempRoot, `js_${label}`);
+    const code = `const m = await import(${JSON.stringify(entryUrl)}); ${call} console.log(JSON.stringify(s));`;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", code, outDir], {
+      input: qmData,
+      encoding: "utf8",
+    });
+    assert.equal(child.status, 0, `${label} failed:\n${child.stderr}`);
+    assert.match(child.stderr, /Warning: line 3:/);
+    const summary = JSON.parse(child.stdout);
+    assert.equal(summary.nodeCount, 3);
+    assert.equal(summary.edgeCount, 1);
+    assert.equal(summary.parsingErrors, 1);
+
+    const db = open(outDir, { readOnly: true });
+    try {
+      const res = db.query(
+        "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name AS ?a, ?b.name AS ?b"
+      );
+      assert.deepEqual(res.toObjects(), [{ a: "Alice", b: "Bob" }]);
+    } finally {
+      db.close();
+    }
+  }
+
+  // Ensure both functions are referenced directly in-module as well
+  assert.equal(typeof importStdin, "function");
+  assert.equal(typeof importStdinAsync, "function");
 });

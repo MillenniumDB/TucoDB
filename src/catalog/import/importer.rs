@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
-use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufWriter, Seek, SeekFrom, Write};
 use std::ops::BitXor;
 use std::path::{Path, PathBuf};
 
@@ -79,6 +79,43 @@ impl Hasher for FxHasher {
 }
 
 type FastHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+
+trait ExtStore<'a> {
+    fn get(&self, bytes: &[u8]) -> Option<u64>;
+    fn insert(&mut self, bytes: Cow<'a, [u8]>, offset: u64);
+}
+
+struct BorrowedExtStore<'a>(FastHashMap<Cow<'a, [u8]>, u64>);
+
+impl<'a> ExtStore<'a> for BorrowedExtStore<'a> {
+    #[inline]
+    fn get(&self, bytes: &[u8]) -> Option<u64> {
+        self.0.get(bytes).copied()
+    }
+
+    #[inline]
+    fn insert(&mut self, bytes: Cow<'a, [u8]>, offset: u64) {
+        self.0.insert(bytes, offset);
+    }
+}
+
+struct OwnedExtStore(FastHashMap<Box<[u8]>, u64>);
+
+impl<'a> ExtStore<'a> for OwnedExtStore {
+    #[inline]
+    fn get(&self, bytes: &[u8]) -> Option<u64> {
+        self.0.get(bytes).copied()
+    }
+
+    #[inline]
+    fn insert(&mut self, bytes: Cow<'a, [u8]>, offset: u64) {
+        let boxed: Box<[u8]> = match bytes {
+            Cow::Borrowed(b) => Box::from(b),
+            Cow::Owned(v) => v.into_boxed_slice(),
+        };
+        self.0.insert(boxed, offset);
+    }
+}
 
 #[inline]
 fn cow_str_to_bytes(s: Cow<'_, str>) -> Cow<'_, [u8]> {
@@ -179,6 +216,8 @@ pub struct BptTreeTiming {
 /// Phase-level timing breakdown collected during bulk import.
 #[derive(Debug, Clone, Default)]
 pub struct ImportTimings {
+    pub read_secs: f64,
+    pub bytes_read: u64,
     pub parse_secs: f64,
     pub ext2id_prep_secs: f64,
     pub bpt_sort_secs: f64,
@@ -285,13 +324,7 @@ impl BulkImporter {
         &self.config
     }
 
-    /// Performs the bulk import from `input_text` into `db_path` (a graph folder containing
-    /// `graph.db` and sibling tensor files, or an explicit `.db` file path).
-    pub fn import_from_str<P: AsRef<Path>>(
-        &mut self,
-        input_text: &str,
-        db_path: P,
-    ) -> Result<ImportSummary> {
+    fn init_db_writer<P: AsRef<Path>>(&mut self, db_path: P) -> Result<BufWriter<File>> {
         let (graph_dir, db_file_path) = resolve_graph_paths(db_path.as_ref());
         std::fs::create_dir_all(&graph_dir)?;
         self.graph_dir = graph_dir;
@@ -306,13 +339,124 @@ impl BulkImporter {
         // Reserve Page 0 (placeholder 4096 zeroed bytes)
         let page0_buf = [0u8; PAGE_SIZE];
         db_writer.write_all(&page0_buf)?;
+        Ok(db_writer)
+    }
 
+    /// Performs the bulk import from `input_text` into `db_path` (a graph folder containing
+    /// `graph.db` and sibling tensor files, or an explicit `.db` file path).
+    pub fn import_from_str<P: AsRef<Path>>(
+        &mut self,
+        input_text: &str,
+        db_path: P,
+    ) -> Result<ImportSummary> {
+        let mut db_writer = self.init_db_writer(db_path)?;
         let mut external_writer = ExternalWriter::new(PAGE_SIZE as u64);
 
-        // Phase 1: Parse input tokens
+        // Phase 1: Parse input tokens (borrowing external strings directly from `input_text`)
         let t_parse = std::time::Instant::now();
-        self.parse_quad_model(input_text, &mut db_writer, &mut external_writer)?;
+        let mut ext_store = if input_text.len() > 64 * 1024 {
+            self.node_name2id
+                .reserve((input_text.len() / 1024).min(4_000_000));
+            BorrowedExtStore(FastHashMap::with_capacity_and_hasher(
+                (input_text.len() / 256).min(4_000_000),
+                FxBuildHasher,
+            ))
+        } else {
+            BorrowedExtStore(FastHashMap::default())
+        };
+        let mut edge_props_buf: Vec<[u8; 19]> = Vec::with_capacity(16);
+        self.parse_quad_model_chunk(
+            input_text,
+            1,
+            &mut ext_store,
+            &mut edge_props_buf,
+            &mut db_writer,
+            &mut external_writer,
+        )?;
+        drop(ext_store);
 
+        self.finish_import_after_parse(
+            db_writer,
+            external_writer,
+            0.0,
+            input_text.len() as u64,
+            t_parse.elapsed().as_secs_f64(),
+        )
+    }
+
+    /// Performs a streaming bulk import from any [`BufRead`] source (such as `stdin` piped from
+    /// `bzcat` / `zcat` or a `BufReader<File>`), reading line-aligned chunks without buffering
+    /// the entire input stream in memory.
+    pub fn import_from_reader<R: BufRead, P: AsRef<Path>>(
+        &mut self,
+        reader: &mut R,
+        db_path: P,
+    ) -> Result<ImportSummary> {
+        const CHUNK_TARGET_BYTES: usize = 4 * 1024 * 1024;
+        self.import_from_reader_with_chunk_size(reader, db_path, CHUNK_TARGET_BYTES)
+    }
+
+    #[doc(hidden)]
+    pub fn import_from_reader_with_chunk_size<R: BufRead, P: AsRef<Path>>(
+        &mut self,
+        reader: &mut R,
+        db_path: P,
+        chunk_target_bytes: usize,
+    ) -> Result<ImportSummary> {
+        let chunk_target_bytes = chunk_target_bytes.max(1);
+        let mut db_writer = self.init_db_writer(db_path)?;
+        let mut external_writer = ExternalWriter::new(PAGE_SIZE as u64);
+
+        let mut ext_store = OwnedExtStore(FastHashMap::default());
+        let mut edge_props_buf: Vec<[u8; 19]> = Vec::with_capacity(16);
+        let mut chunk = String::with_capacity(chunk_target_bytes.min(4 * 1024 * 1024) + 4096);
+        let mut current_line = 1usize;
+        let mut bytes_read = 0u64;
+        let mut read_secs = 0.0f64;
+        let mut parse_secs = 0.0f64;
+
+        loop {
+            chunk.clear();
+            let t_read = std::time::Instant::now();
+            while chunk.len() < chunk_target_bytes {
+                let n = reader.read_line(&mut chunk)?;
+                if n == 0 {
+                    break;
+                }
+                bytes_read += n as u64;
+            }
+            read_secs += t_read.elapsed().as_secs_f64();
+
+            if chunk.is_empty() {
+                break;
+            }
+
+            let t_parse = std::time::Instant::now();
+            current_line = self.parse_quad_model_chunk(
+                &chunk,
+                current_line,
+                &mut ext_store,
+                &mut edge_props_buf,
+                &mut db_writer,
+                &mut external_writer,
+            )?;
+            parse_secs += t_parse.elapsed().as_secs_f64();
+        }
+        drop(ext_store);
+        drop(chunk);
+
+        self.finish_import_after_parse(db_writer, external_writer, read_secs, bytes_read, parse_secs)
+    }
+
+    fn finish_import_after_parse(
+        &mut self,
+        mut db_writer: BufWriter<File>,
+        mut external_writer: ExternalWriter,
+        read_secs: f64,
+        bytes_read: u64,
+        mut parse_secs: f64,
+    ) -> Result<ImportSummary> {
+        let t_flush = std::time::Instant::now();
         // Flush sidecar tensor writers and record final slot counts
         for (&(key_id, is_edge), tw) in &mut self.tensor_writers {
             tw.finish()?;
@@ -327,7 +471,7 @@ impl BulkImporter {
         self.tensor_writers.clear();
 
         let (first_str_page, last_str_page) = external_writer.finish(&mut db_writer)?;
-        let parse_secs = t_parse.elapsed().as_secs_f64();
+        parse_secs += t_flush.elapsed().as_secs_f64();
 
         // Finalize stream appends (ext2id records were already emitted on external-string interning)
         let t_ext2id = std::time::Instant::now();
@@ -346,6 +490,8 @@ impl BulkImporter {
             1
         };
         let mut timings = ImportTimings {
+            read_secs,
+            bytes_read,
             parse_secs,
             ext2id_prep_secs,
             trees: Vec::with_capacity(14),
@@ -674,14 +820,14 @@ impl BulkImporter {
         }
     }
 
-    fn intern_ext_bytes<'a, W: Write>(
+    fn intern_ext_bytes<'a, W: Write, E: ExtStore<'a>>(
         &mut self,
         bytes: Cow<'a, [u8]>,
-        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
+        ext_bytes2id: &mut E,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<u64> {
-        if let Some(&off) = ext_bytes2id.get(bytes.as_ref()) {
+        if let Some(off) = ext_bytes2id.get(bytes.as_ref()) {
             Ok(off)
         } else {
             let off = ext_writer.add_bytes(writer, bytes.as_ref())?;
@@ -704,10 +850,10 @@ impl BulkImporter {
         }
     }
 
-    fn encode_node_token<'a, W: Write>(
+    fn encode_node_token<'a, W: Write, E: ExtStore<'a>>(
         &mut self,
         tok: Token<'a>,
-        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
+        ext_bytes2id: &mut E,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<Record<9>> {
@@ -796,24 +942,17 @@ impl BulkImporter {
         self.error_messages.push(format!("Line {}: {}", line, msg));
     }
 
-    fn parse_quad_model<'a, W: Write>(
+    #[allow(clippy::too_many_arguments)]
+    fn parse_quad_model_chunk<'a, W: Write, E: ExtStore<'a>>(
         &mut self,
         input_text: &'a str,
+        start_line: usize,
+        ext_bytes2id: &mut E,
+        edge_props_buf: &mut Vec<[u8; 19]>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
-    ) -> Result<()> {
-        let mut lexer = Lexer::new(input_text);
-        let mut edge_props_buf: Vec<[u8; 19]> = Vec::with_capacity(16);
-        let mut ext_bytes2id: FastHashMap<Cow<'a, [u8]>, u64> = if input_text.len() > 64 * 1024 {
-            self.node_name2id
-                .reserve((input_text.len() / 1024).min(4_000_000));
-            FastHashMap::with_capacity_and_hasher(
-                (input_text.len() / 256).min(4_000_000),
-                FxBuildHasher,
-            )
-        } else {
-            FastHashMap::default()
-        };
+    ) -> Result<usize> {
+        let mut lexer = Lexer::new_at_line(input_text, start_line);
 
         while let Some(tok) = lexer.next_token() {
             if tok == Token::Endline {
@@ -823,7 +962,7 @@ impl BulkImporter {
 
             // Line starts with first node identifier
             let first_node_rec =
-                match self.encode_node_token(tok, &mut ext_bytes2id, writer, ext_writer) {
+                match self.encode_node_token(tok, ext_bytes2id, writer, ext_writer) {
                     Ok(r) => r,
                     Err(e) => {
                         self.record_parse_error(line, e.to_string());
@@ -863,7 +1002,7 @@ impl BulkImporter {
 
                 let second_node_rec = match self.encode_node_token(
                     second_tok,
-                    &mut ext_bytes2id,
+                    ext_bytes2id,
                     writer,
                     ext_writer,
                 ) {
@@ -968,8 +1107,8 @@ impl BulkImporter {
                     line,
                     edge_id,
                     &mut lexer,
-                    &mut ext_bytes2id,
-                    &mut edge_props_buf,
+                    ext_bytes2id,
+                    edge_props_buf,
                     writer,
                     ext_writer,
                 )?;
@@ -981,23 +1120,23 @@ impl BulkImporter {
                     node_id,
                     next_tok,
                     &mut lexer,
-                    &mut ext_bytes2id,
+                    ext_bytes2id,
                     writer,
                     ext_writer,
                 )?;
             }
         }
 
-        Ok(())
+        Ok(lexer.current_line())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn parse_properties_for_edge<'a, W: Write>(
+    fn parse_properties_for_edge<'a, W: Write, E: ExtStore<'a>>(
         &mut self,
         line: usize,
         edge_id: u64,
         lexer: &mut Lexer<'a>,
-        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
+        ext_bytes2id: &mut E,
         edge_props_buf: &mut Vec<[u8; 19]>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
@@ -1096,13 +1235,13 @@ impl BulkImporter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn parse_labels_and_properties_for_node<'a, W: Write>(
+    fn parse_labels_and_properties_for_node<'a, W: Write, E: ExtStore<'a>>(
         &mut self,
         line: usize,
         node_id: u64,
         mut current_tok: Token<'a>,
         lexer: &mut Lexer<'a>,
-        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
+        ext_bytes2id: &mut E,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<()> {
@@ -1254,7 +1393,7 @@ impl BulkImporter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn encode_property_value<'a, W: Write>(
+    fn encode_property_value<'a, W: Write, E: ExtStore<'a>>(
         &mut self,
         line: usize,
         key: &str,
@@ -1262,7 +1401,7 @@ impl BulkImporter {
         is_edge: bool,
         tok: Token<'a>,
         lexer: &mut Lexer<'a>,
-        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
+        ext_bytes2id: &mut E,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<Option<(u32, Record<9>)>> {

@@ -2,13 +2,16 @@ mod errors;
 mod table;
 mod values;
 
+use std::fs;
+use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList};
-use rust_db::{Database, DatabaseConfig, Params};
+use rust_db::{BulkImporter, Database, DatabaseConfig, ImportConfig, ImportSummary, Params};
 
 use crate::errors::{DatabaseError, register_exceptions, to_py_err};
 use crate::table::format_ascii_table;
@@ -341,6 +344,129 @@ fn open(
     PyDatabase::open_impl(py, path, read_only, buffer_pool_mb, lock_file)
 }
 
+/// Summary returned by `import_file()` and `import_stdin()`.
+#[pyclass(name = "ImportSummary", frozen)]
+#[derive(Debug, Clone)]
+pub struct PyImportSummary {
+    #[pyo3(get)]
+    node_count: u64,
+    #[pyo3(get)]
+    edge_count: u64,
+    #[pyo3(get)]
+    node_label_count: u64,
+    #[pyo3(get)]
+    node_key_count: u64,
+    #[pyo3(get)]
+    edge_key_count: u64,
+    #[pyo3(get)]
+    total_pages: u32,
+    #[pyo3(get)]
+    parsing_errors: u64,
+    #[pyo3(get)]
+    error_messages: Vec<String>,
+    #[pyo3(get)]
+    total_secs: f64,
+}
+
+impl PyImportSummary {
+    fn from_rust(summary: ImportSummary, total_secs: f64) -> Self {
+        Self {
+            node_count: summary.node_count,
+            edge_count: summary.edge_count,
+            node_label_count: summary.node_label_count,
+            node_key_count: summary.node_key_count,
+            edge_key_count: summary.edge_key_count,
+            total_pages: summary.total_pages,
+            parsing_errors: summary.parsing_errors,
+            error_messages: summary.error_messages,
+            total_secs,
+        }
+    }
+}
+
+#[pymethods]
+impl PyImportSummary {
+    fn __repr__(&self) -> String {
+        format!(
+            "ImportSummary(nodes={}, edges={}, node_labels={}, node_props={}, edge_props={}, pages={}, warnings={}, total_secs={:.3})",
+            self.node_count,
+            self.edge_count,
+            self.node_label_count,
+            self.node_key_count,
+            self.edge_key_count,
+            self.total_pages,
+            self.parsing_errors,
+            self.total_secs,
+        )
+    }
+
+    fn __str__(&self) -> String {
+        self.__repr__()
+    }
+}
+
+fn make_import_config(temp_dir: Option<PathBuf>, mem_limit_tuples: usize) -> ImportConfig {
+    ImportConfig {
+        temp_dir,
+        mem_limit_tuples,
+    }
+}
+
+/// Bulk-imports a Quad Model (`.qm`) file into `output_path` (a graph folder or `.db` file).
+///
+/// Passing `"-"` as `input_path` streams from standard input (`stdin`).
+#[pyfunction]
+#[pyo3(signature = (input_path, output_path, *, temp_dir=None, mem_limit_tuples=2_000_000))]
+fn import_file(
+    py: Python<'_>,
+    input_path: PathBuf,
+    output_path: PathBuf,
+    temp_dir: Option<PathBuf>,
+    mem_limit_tuples: usize,
+) -> PyResult<PyImportSummary> {
+    if input_path.as_os_str() == "-" {
+        return import_stdin(py, output_path, temp_dir, mem_limit_tuples);
+    }
+
+    let config = make_import_config(temp_dir, mem_limit_tuples);
+    let (summary, total_secs) = py
+        .allow_threads(move || -> rust_db::Result<(ImportSummary, f64)> {
+            let start = Instant::now();
+            let content = fs::read_to_string(&input_path)?;
+            let mut importer = BulkImporter::new(config)?;
+            let summary = importer.import_from_str(&content, &output_path)?;
+            Ok((summary, start.elapsed().as_secs_f64()))
+        })
+        .map_err(to_py_err)?;
+
+    Ok(PyImportSummary::from_rust(summary, total_secs))
+}
+
+/// Bulk-imports a Quad Model (`.qm`) stream from standard input (`stdin`) into `output_path`
+/// in 4 MB line-aligned chunks without buffering the entire stream in memory.
+#[pyfunction]
+#[pyo3(signature = (output_path, *, temp_dir=None, mem_limit_tuples=2_000_000))]
+fn import_stdin(
+    py: Python<'_>,
+    output_path: PathBuf,
+    temp_dir: Option<PathBuf>,
+    mem_limit_tuples: usize,
+) -> PyResult<PyImportSummary> {
+    let config = make_import_config(temp_dir, mem_limit_tuples);
+    let (summary, total_secs) = py
+        .allow_threads(move || -> rust_db::Result<(ImportSummary, f64)> {
+            let start = Instant::now();
+            let stdin = io::stdin();
+            let mut reader = BufReader::with_capacity(4 * 1024 * 1024, stdin.lock());
+            let mut importer = BulkImporter::new(config)?;
+            let summary = importer.import_from_reader(&mut reader, &output_path)?;
+            Ok((summary, start.elapsed().as_secs_f64()))
+        })
+        .map_err(to_py_err)?;
+
+    Ok(PyImportSummary::from_rust(summary, total_secs))
+}
+
 /// Convenience helper to create a 32-bit float tensor (`tensorFloat`) for `$param` queries.
 #[pyfunction]
 fn tensor_f32(values: Vec<f32>) -> PyResult<PyTensor> {
@@ -358,10 +484,13 @@ fn tensor_f64(values: Vec<f64>) -> PyResult<PyTensor> {
 fn _rust_db(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_exceptions(py, m)?;
     m.add_class::<PyDatabase>()?;
+    m.add_class::<PyImportSummary>()?;
     m.add_class::<PyQueryResult>()?;
     m.add_class::<PyRow>()?;
     m.add_class::<PyTensor>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
+    m.add_function(wrap_pyfunction!(import_file, m)?)?;
+    m.add_function(wrap_pyfunction!(import_stdin, m)?)?;
     m.add_function(wrap_pyfunction!(tensor_f32, m)?)?;
     m.add_function(wrap_pyfunction!(tensor_f64, m)?)?;
     Ok(())

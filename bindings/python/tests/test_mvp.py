@@ -175,3 +175,58 @@ def test_errors_and_validation(tensors_db_path: Path) -> None:
 
         with pytest.raises(rust_db.ParameterError):
             db.query("MATCH (?a :AcademicArticle) WHERE ?a.title == $missing RETURN ?a")
+
+
+def test_import_file_and_stdin(tmp_path: Path) -> None:
+    import sys
+
+    qm_data = (
+        'N1 :Person name:"Alice" age:30\n'
+        'N2 :Person name:"Bob" age:45\n'
+        "N_bad :Place name:UnquotedBad\n"
+        "N1 -> N2 :Knows since:2024\n"
+    )
+    qm_path = tmp_path / "sample.qm"
+    qm_path.write_text(qm_data, encoding="utf-8")
+
+    # 1. Direct file import
+    file_db = tmp_path / "from_file"
+    summary = rust_db.import_file(qm_path, file_db)
+    assert summary.node_count == 3
+    assert summary.edge_count == 1
+    assert summary.parsing_errors == 1
+    assert summary.error_messages[0].startswith("Line 3: ")
+    assert summary.total_secs >= 0.0
+
+    with rust_db.open(file_db, read_only=True) as db:
+        res = db.query(
+            "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name AS ?a, ?b.name AS ?b"
+        )
+        assert res.to_dicts() == [{"a": "Alice", "b": "Bob"}]
+
+    # 2. Streaming stdin import (both import_stdin and import_file("-", ...))
+    for mode, script in [
+        (
+            "stdin",
+            "import sys, rust_db; s = rust_db.import_stdin(sys.argv[1]); "
+            "assert (s.node_count, s.edge_count, s.parsing_errors) == (3, 1, 1)",
+        ),
+        (
+            "dash",
+            "import sys, rust_db; s = rust_db.import_file('-', sys.argv[1]); "
+            "assert (s.node_count, s.edge_count, s.parsing_errors) == (3, 1, 1)",
+        ),
+    ]:
+        out_dir = tmp_path / f"from_{mode}"
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(out_dir)],
+            input=qm_data.encode("utf-8"),
+            capture_output=True,
+            check=True,
+        )
+        assert b"Warning: line 3:" in proc.stderr
+        with rust_db.open(out_dir, read_only=True) as db:
+            res = db.query(
+                "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name AS ?a, ?b.name AS ?b"
+            )
+            assert res.to_dicts() == [{"a": "Alice", "b": "Bob"}]
