@@ -53,7 +53,7 @@ pub fn run(prog: &str, args: &[String]) {
     println!("  Input:  {}", input_path.display());
     println!("  Output: {}", output_dir.display());
 
-    let start_read = Instant::now();
+    let start_total = Instant::now();
     let content = match fs::read_to_string(input_path) {
         Ok(c) => c,
         Err(e) => {
@@ -62,8 +62,8 @@ pub fn run(prog: &str, args: &[String]) {
         }
     };
     println!(
-        "File read in {:.2}s ({} bytes)",
-        start_read.elapsed().as_secs_f64(),
+        "File read in {:.3}s ({} bytes)",
+        start_total.elapsed().as_secs_f64(),
         content.len()
     );
 
@@ -85,7 +85,8 @@ pub fn run(prog: &str, args: &[String]) {
     };
 
     let elapsed = start_import.elapsed().as_secs_f64();
-    println!("Import completed successfully in {:.2}s!", elapsed);
+    let total_elapsed = start_total.elapsed().as_secs_f64();
+    println!("Import completed successfully in {:.3}s!", elapsed);
     println!("Summary:");
     println!("  Nodes imported:        {}", summary.node_count);
     println!("  Edges imported:        {}", summary.edge_count);
@@ -97,10 +98,8 @@ pub fn run(prog: &str, args: &[String]) {
         summary.total_pages,
         summary.total_pages * 4
     );
+    println!("  Total import time:     {:.3}s", total_elapsed);
     if summary.parsing_errors > 0 {
-        eprintln!("  Parsing warnings/errors: {}", summary.parsing_errors);
-        for msg in &summary.error_messages {
-            eprintln!("    {}", msg);
-        }
+        eprintln!("  Parsing warnings:      {}", summary.parsing_errors);
     }
 }

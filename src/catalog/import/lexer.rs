@@ -45,6 +45,16 @@ impl<'a> Lexer<'a> {
         self.line
     }
 
+    /// Skips all remaining characters on the current line, consuming the trailing `\n` (if any).
+    pub fn skip_to_endline(&mut self) {
+        for (_, ch) in self.chars.by_ref() {
+            if ch == '\n' {
+                self.line += 1;
+                break;
+            }
+        }
+    }
+
     pub fn next_token(&mut self) -> Option<Token> {
         while let Some(&(idx, ch)) = self.chars.peek() {
             match ch {
@@ -165,6 +175,35 @@ impl<'a> Lexer<'a> {
             }
             self.chars.next();
             if ch == '"' {
+                let valid_after_quote = match self.chars.peek() {
+                    None => true,
+                    Some(&(_, next_ch)) => match next_ch {
+                        ' ' | '\t' | '\r' | '\n' | ',' | ']' | '}' | ')' | ':' | '#' => true,
+                        '/' => {
+                            let mut la = self.chars.clone();
+                            la.next();
+                            matches!(la.peek(), Some(&(_, '/')))
+                        }
+                        '-' => {
+                            let mut la = self.chars.clone();
+                            la.next();
+                            matches!(la.peek(), Some(&(_, '>')))
+                        }
+                        '<' => {
+                            let mut la = self.chars.clone();
+                            la.next();
+                            matches!(la.peek(), Some(&(_, '-')))
+                        }
+                        _ => false,
+                    },
+                };
+                if !valid_after_quote {
+                    let bad_ch = self.chars.peek().unwrap().1;
+                    return Token::Invalid(format!(
+                        "Unexpected character '{}' immediately after closing quote (unescaped quote inside string?)",
+                        bad_ch
+                    ));
+                }
                 return Token::StringLiteral(s);
             } else if ch == '\\' {
                 if let Some(&(_, escaped)) = self.chars.peek() {
@@ -269,7 +308,7 @@ impl<'a> Lexer<'a> {
             return Token::Integer(val);
         }
 
-        Token::Identifier(num_str.to_string())
+        Token::Invalid(format!("Invalid number literal '{}'", num_str))
     }
 
     fn try_read_uuid(&mut self, start_idx: usize) -> Option<Token> {

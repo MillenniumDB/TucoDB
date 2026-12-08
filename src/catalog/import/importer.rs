@@ -545,9 +545,10 @@ impl BulkImporter {
     }
 
     fn record_parse_error(&mut self, line: usize, msg: impl Into<String>) {
+        let msg = msg.into();
+        eprintln!("Warning: line {}: {}", line, msg);
         self.parsing_errors += 1;
-        self.error_messages
-            .push(format!("Line {}: {}", line, msg.into()));
+        self.error_messages.push(format!("Line {}: {}", line, msg));
     }
 
     fn parse_quad_model<W: Write>(
@@ -569,12 +570,7 @@ impl BulkImporter {
                 Ok(r) => r,
                 Err(e) => {
                     self.record_parse_error(line, e.to_string());
-                    // Skip rest of line
-                    while let Some(t) = lexer.next_token() {
-                        if t == Token::Endline {
-                            break;
-                        }
-                    }
+                    lexer.skip_to_endline();
                     continue;
                 }
             };
@@ -597,6 +593,10 @@ impl BulkImporter {
             if next_tok == Token::RArrow || next_tok == Token::LArrow {
                 let is_right_arrow = next_tok == Token::RArrow;
                 let second_tok = match lexer.next_token() {
+                    Some(Token::Endline) => {
+                        self.record_parse_error(line, "Expected target node after edge arrow");
+                        continue;
+                    }
                     Some(t) => t,
                     None => {
                         self.record_parse_error(line, "Unexpected EOF after edge arrow");
@@ -609,37 +609,49 @@ impl BulkImporter {
                     Ok(r) => r,
                     Err(e) => {
                         self.record_parse_error(line, e.to_string());
-                        while let Some(t) = lexer.next_token() {
-                            if t == Token::Endline {
-                                break;
-                            }
-                        }
+                        lexer.skip_to_endline();
                         continue;
                     }
                 };
 
                 // Expect colon
-                let colon_tok = lexer.next_token();
-                if colon_tok != Some(Token::Colon) {
-                    self.parsing_errors += 1;
-                    while let Some(t) = lexer.next_token() {
-                        if t == Token::Endline {
-                            break;
-                        }
+                match lexer.next_token() {
+                    Some(Token::Colon) => {}
+                    Some(Token::Endline) => {
+                        self.record_parse_error(line, "Expected ':' and edge label");
+                        continue;
                     }
-                    continue;
+                    None => {
+                        self.record_parse_error(line, "Unexpected EOF: expected ':' and edge label");
+                        break;
+                    }
+                    Some(other) => {
+                        self.record_parse_error(
+                            line,
+                            format!("Expected ':' before edge label, found {:?}", other),
+                        );
+                        lexer.skip_to_endline();
+                        continue;
+                    }
                 }
 
                 // Expect edge label
                 let label_name = match lexer.next_token() {
                     Some(Token::Identifier(s)) | Some(Token::StringLiteral(s)) => s,
-                    _ => {
-                        self.parsing_errors += 1;
-                        while let Some(t) = lexer.next_token() {
-                            if t == Token::Endline {
-                                break;
-                            }
-                        }
+                    Some(Token::Endline) => {
+                        self.record_parse_error(line, "Expected edge label after ':'");
+                        continue;
+                    }
+                    None => {
+                        self.record_parse_error(line, "Unexpected EOF: expected edge label after ':'");
+                        break;
+                    }
+                    Some(other) => {
+                        self.record_parse_error(
+                            line,
+                            format!("Expected edge label after ':', found {:?}", other),
+                        );
+                        lexer.skip_to_endline();
                         continue;
                     }
                 };
@@ -689,12 +701,12 @@ impl BulkImporter {
                 self.from_to_label_edge.push(Record::new(ftle))?;
 
                 // Read edge properties
-                self.parse_properties_for_edge(edge_id, &mut lexer, writer, ext_writer)?;
+                self.parse_properties_for_edge(line, edge_id, &mut lexer, writer, ext_writer)?;
             } else {
                 // Node line: first :label* [k:v]*
                 let node_id = self.get_or_create_node_id(first_node_rec)?;
                 self.parse_labels_and_properties_for_node(
-                    node_id, next_tok, &mut lexer, writer, ext_writer,
+                    line, node_id, next_tok, &mut lexer, writer, ext_writer,
                 )?;
             }
         }
@@ -704,47 +716,90 @@ impl BulkImporter {
 
     fn parse_properties_for_edge<W: Write>(
         &mut self,
+        line: usize,
         edge_id: u64,
         lexer: &mut Lexer<'_>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<()> {
         while let Some(tok) = lexer.next_token() {
-            if tok == Token::Endline {
-                break;
-            }
-            if let Token::Identifier(key) = tok
-                && let Some(Token::Colon) = lexer.next_token()
-                && let Some(val_tok) = lexer.next_token()
-            {
-                let key_id = self.get_or_create_key(&key);
-                let Some(val_rec) = self.encode_property_value(
-                    &key,
-                    key_id,
-                    edge_id,
-                    true,
-                    val_tok,
-                    lexer,
-                    writer,
-                    ext_writer,
-                )?
-                else {
+            match tok {
+                Token::Endline => break,
+                Token::Identifier(key) => {
+                    match lexer.next_token() {
+                        Some(Token::Colon) => {}
+                        Some(Token::Endline) | None => {
+                            self.record_parse_error(
+                                line,
+                                format!("Expected ':' after edge property key '{}'", key),
+                            );
+                            break;
+                        }
+                        Some(other) => {
+                            self.record_parse_error(
+                                line,
+                                format!(
+                                    "Expected ':' after edge property key '{}', found {:?}",
+                                    key, other
+                                ),
+                            );
+                            lexer.skip_to_endline();
+                            break;
+                        }
+                    }
+
+                    let val_tok = match lexer.next_token() {
+                        Some(Token::Endline) | None => {
+                            self.record_parse_error(
+                                line,
+                                format!("Expected value for edge property '{}'", key),
+                            );
+                            break;
+                        }
+                        Some(t) => t,
+                    };
+
+                    let Some((key_id, val_rec)) = self.encode_property_value(
+                        line,
+                        &key,
+                        edge_id,
+                        true,
+                        val_tok,
+                        lexer,
+                        writer,
+                        ext_writer,
+                    )?
+                    else {
+                        break;
+                    };
+                    self.edge_key_count += 1;
+
+                    // edge_key_value: Edge(6) + Key(4) + Value(9)
+                    let mut ekv = [0u8; 19];
+                    ekv[0] = ((edge_id >> 40) & 0xFF) as u8;
+                    ekv[1] = ((edge_id >> 32) & 0xFF) as u8;
+                    ekv[2] = ((edge_id >> 24) & 0xFF) as u8;
+                    ekv[3] = ((edge_id >> 16) & 0xFF) as u8;
+                    ekv[4] = ((edge_id >> 8) & 0xFF) as u8;
+                    ekv[5] = (edge_id & 0xFF) as u8;
+                    ekv[6..10].copy_from_slice(&key_id.to_be_bytes());
+                    ekv[10..19].copy_from_slice(val_rec.as_bytes());
+
+                    self.edge_key_value.push(Record::new(ekv))?;
+                }
+                Token::Invalid(msg) => {
+                    self.record_parse_error(line, msg);
+                    lexer.skip_to_endline();
                     break;
-                };
-                self.edge_key_count += 1;
-
-                // edge_key_value: Edge(6) + Key(4) + Value(9)
-                let mut ekv = [0u8; 19];
-                ekv[0] = ((edge_id >> 40) & 0xFF) as u8;
-                ekv[1] = ((edge_id >> 32) & 0xFF) as u8;
-                ekv[2] = ((edge_id >> 24) & 0xFF) as u8;
-                ekv[3] = ((edge_id >> 16) & 0xFF) as u8;
-                ekv[4] = ((edge_id >> 8) & 0xFF) as u8;
-                ekv[5] = (edge_id & 0xFF) as u8;
-                ekv[6..10].copy_from_slice(&key_id.to_be_bytes());
-                ekv[10..19].copy_from_slice(val_rec.as_bytes());
-
-                self.edge_key_value.push(Record::new(ekv))?;
+                }
+                other => {
+                    self.record_parse_error(
+                        line,
+                        format!("Unexpected token {:?} in edge properties", other),
+                    );
+                    lexer.skip_to_endline();
+                    break;
+                }
             }
         }
         Ok(())
@@ -752,6 +807,7 @@ impl BulkImporter {
 
     fn parse_labels_and_properties_for_node<W: Write>(
         &mut self,
+        line: usize,
         node_id: u64,
         mut current_tok: Token,
         lexer: &mut Lexer<'_>,
@@ -763,61 +819,123 @@ impl BulkImporter {
                 Token::Endline => break,
                 Token::Colon => {
                     // Expect label
-                    if let Some(Token::Identifier(lbl) | Token::StringLiteral(lbl)) =
-                        lexer.next_token()
-                    {
-                        let label_id = self.get_or_create_label(&lbl);
-                        self.node_label_count += 1;
+                    match lexer.next_token() {
+                        Some(Token::Identifier(lbl) | Token::StringLiteral(lbl)) => {
+                            let label_id = self.get_or_create_label(&lbl);
+                            self.node_label_count += 1;
 
-                        // node_label: Node(6) + Label(4)
-                        let mut nl = [0u8; 10];
-                        nl[0] = ((node_id >> 40) & 0xFF) as u8;
-                        nl[1] = ((node_id >> 32) & 0xFF) as u8;
-                        nl[2] = ((node_id >> 24) & 0xFF) as u8;
-                        nl[3] = ((node_id >> 16) & 0xFF) as u8;
-                        nl[4] = ((node_id >> 8) & 0xFF) as u8;
-                        nl[5] = (node_id & 0xFF) as u8;
-                        nl[6..10].copy_from_slice(&label_id.to_be_bytes());
+                            // node_label: Node(6) + Label(4)
+                            let mut nl = [0u8; 10];
+                            nl[0] = ((node_id >> 40) & 0xFF) as u8;
+                            nl[1] = ((node_id >> 32) & 0xFF) as u8;
+                            nl[2] = ((node_id >> 24) & 0xFF) as u8;
+                            nl[3] = ((node_id >> 16) & 0xFF) as u8;
+                            nl[4] = ((node_id >> 8) & 0xFF) as u8;
+                            nl[5] = (node_id & 0xFF) as u8;
+                            nl[6..10].copy_from_slice(&label_id.to_be_bytes());
 
-                        self.node_label.push(Record::new(nl))?;
+                            self.node_label.push(Record::new(nl))?;
+                        }
+                        Some(Token::Endline) | None => {
+                            self.record_parse_error(line, "Expected label name after ':'");
+                            break;
+                        }
+                        Some(Token::Invalid(msg)) => {
+                            self.record_parse_error(line, msg);
+                            lexer.skip_to_endline();
+                            break;
+                        }
+                        Some(other) => {
+                            self.record_parse_error(
+                                line,
+                                format!("Expected label name after ':', found {:?}", other),
+                            );
+                            lexer.skip_to_endline();
+                            break;
+                        }
                     }
                 }
                 Token::Identifier(key) => {
                     // Expect colon
-                    if let Some(Token::Colon) = lexer.next_token()
-                        && let Some(val_tok) = lexer.next_token()
-                    {
-                        let key_id = self.get_or_create_key(&key);
-                        let Some(val_rec) = self.encode_property_value(
-                            &key,
-                            key_id,
-                            node_id,
-                            false,
-                            val_tok,
-                            lexer,
-                            writer,
-                            ext_writer,
-                        )?
-                        else {
+                    match lexer.next_token() {
+                        Some(Token::Colon) => {}
+                        Some(Token::Endline) | None => {
+                            self.record_parse_error(
+                                line,
+                                format!("Expected ':' after property key '{}'", key),
+                            );
                             break;
-                        };
-                        self.node_key_count += 1;
-
-                        // node_key_value: Node(6) + Key(4) + Value(9)
-                        let mut nkv = [0u8; 19];
-                        nkv[0] = ((node_id >> 40) & 0xFF) as u8;
-                        nkv[1] = ((node_id >> 32) & 0xFF) as u8;
-                        nkv[2] = ((node_id >> 24) & 0xFF) as u8;
-                        nkv[3] = ((node_id >> 16) & 0xFF) as u8;
-                        nkv[4] = ((node_id >> 8) & 0xFF) as u8;
-                        nkv[5] = (node_id & 0xFF) as u8;
-                        nkv[6..10].copy_from_slice(&key_id.to_be_bytes());
-                        nkv[10..19].copy_from_slice(val_rec.as_bytes());
-
-                        self.node_key_value.push(Record::new(nkv))?;
+                        }
+                        Some(Token::Invalid(msg)) => {
+                            self.record_parse_error(line, msg);
+                            lexer.skip_to_endline();
+                            break;
+                        }
+                        Some(other) => {
+                            self.record_parse_error(
+                                line,
+                                format!(
+                                    "Expected ':' after property key '{}', found {:?}",
+                                    key, other
+                                ),
+                            );
+                            lexer.skip_to_endline();
+                            break;
+                        }
                     }
+
+                    let val_tok = match lexer.next_token() {
+                        Some(Token::Endline) | None => {
+                            self.record_parse_error(
+                                line,
+                                format!("Expected value for property '{}'", key),
+                            );
+                            break;
+                        }
+                        Some(t) => t,
+                    };
+
+                    let Some((key_id, val_rec)) = self.encode_property_value(
+                        line,
+                        &key,
+                        node_id,
+                        false,
+                        val_tok,
+                        lexer,
+                        writer,
+                        ext_writer,
+                    )?
+                    else {
+                        break;
+                    };
+                    self.node_key_count += 1;
+
+                    // node_key_value: Node(6) + Key(4) + Value(9)
+                    let mut nkv = [0u8; 19];
+                    nkv[0] = ((node_id >> 40) & 0xFF) as u8;
+                    nkv[1] = ((node_id >> 32) & 0xFF) as u8;
+                    nkv[2] = ((node_id >> 24) & 0xFF) as u8;
+                    nkv[3] = ((node_id >> 16) & 0xFF) as u8;
+                    nkv[4] = ((node_id >> 8) & 0xFF) as u8;
+                    nkv[5] = (node_id & 0xFF) as u8;
+                    nkv[6..10].copy_from_slice(&key_id.to_be_bytes());
+                    nkv[10..19].copy_from_slice(val_rec.as_bytes());
+
+                    self.node_key_value.push(Record::new(nkv))?;
                 }
-                _ => {}
+                Token::Invalid(msg) => {
+                    self.record_parse_error(line, msg);
+                    lexer.skip_to_endline();
+                    break;
+                }
+                other => {
+                    self.record_parse_error(
+                        line,
+                        format!("Unexpected token {:?} in node definition", other),
+                    );
+                    lexer.skip_to_endline();
+                    break;
+                }
             }
 
             match lexer.next_token() {
@@ -831,15 +949,15 @@ impl BulkImporter {
     #[allow(clippy::too_many_arguments)]
     fn encode_property_value<W: Write>(
         &mut self,
+        line: usize,
         key: &str,
-        key_id: u32,
         entity_id: u64,
         is_edge: bool,
         tok: Token,
         lexer: &mut Lexer<'_>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
-    ) -> Result<Option<Record<9>>> {
+    ) -> Result<Option<(u32, Record<9>)>> {
         // Intercept tensor typed literals first so strict per-key schema is enforced
         if let Token::TypedString {
             ref datatype,
@@ -847,7 +965,6 @@ impl BulkImporter {
         } = tok
             && let Some(parsed_res) = parse_typed_tensor(datatype, value)
         {
-            let line = lexer.current_line();
             let tensor_val = parsed_res.map_err(|msg| {
                 DatabaseError::SchemaError(format!(
                     "Line {}: Invalid {} literal for key '{}': {}",
@@ -855,6 +972,7 @@ impl BulkImporter {
                 ))
             })?;
 
+            let key_id = self.get_or_create_key(key);
             if self.non_tensor_keys.contains(&key_id) {
                 return Err(DatabaseError::SchemaError(format!(
                     "Line {}: Property key '{}' already stores non-tensor values and cannot store tensors",
@@ -913,44 +1031,40 @@ impl BulkImporter {
                 }
             };
             let slot_id = tw.append(entity_id, &raw_bytes, norm)?;
-            return Ok(Some(Value::encode_tensor(dtype, h32, slot_id)));
+            return Ok(Some((key_id, Value::encode_tensor(dtype, h32, slot_id))));
         }
 
-        // Non-tensor value: reject if this key is already registered as a tensor property
-        if let Some(existing) = self.tensor_keys.get(&key_id) {
-            let line = lexer.current_line();
-            return Err(DatabaseError::SchemaError(format!(
-                "Line {}: Property key '{}' is a {}[{}] tensor property and cannot store non-tensor values",
-                line, key, existing.dtype, existing.dim
-            )));
-        }
-        self.non_tensor_keys.insert(key_id);
-
+        // Validate and encode non-tensor value before registering the key
         let mut b = [0u8; 9];
-        match tok {
+        let val_rec = match tok {
             Token::Integer(v) => {
                 b[0] = ValueDiskType::Integer as u8;
                 b[1..9].copy_from_slice(&Value::encode_sortable_i64(v));
+                Record::new(b)
             }
             Token::Double(v) => {
                 b[0] = ValueDiskType::Double as u8;
                 b[1..9].copy_from_slice(&Value::encode_sortable_f64(v));
+                Record::new(b)
             }
             Token::Bool(v) => {
                 b[0] = ValueDiskType::Bool as u8;
                 b[1] = if v { 1 } else { 0 };
+                Record::new(b)
             }
             Token::Null => {
                 b[0] = ValueDiskType::Invalid as u8;
+                Record::new(b)
             }
-            Token::StringLiteral(s) | Token::Identifier(s) | Token::HexId(s) | Token::Uuid(s) => {
+            Token::StringLiteral(s) => {
                 let s_bytes = s.as_bytes();
                 if s_bytes.len() <= 8 {
                     b[0] = ValueDiskType::StrInl as u8;
                     b[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
+                    Record::new(b)
                 } else {
                     let offset = self.intern_ext_bytes(s_bytes, writer, ext_writer)?;
-                    return Ok(Some(Value::encode_str_ext(s_bytes, offset)));
+                    Value::encode_str_ext(s_bytes, offset)
                 }
             }
             Token::TypedString { datatype, value } => {
@@ -959,33 +1073,36 @@ impl BulkImporter {
                         Ok(dt) => {
                             b[0] = ValueDiskType::DateTime as u8;
                             b[1..9].copy_from_slice(&dt.to_bytes());
+                            Record::new(b)
                         }
                         Err(msg) => {
-                            let line = lexer.current_line();
                             self.record_parse_error(
                                 line,
                                 format!("Invalid {} literal '{}': {}", datatype, value, msg),
                             );
-                            skip_to_endline(lexer);
+                            lexer.skip_to_endline();
                             return Ok(None);
                         }
                     }
                 } else {
                     // Fall back to external string for arbitrary datatypes
                     let offset = self.intern_ext_bytes(value.as_bytes(), writer, ext_writer)?;
-                    return Ok(Some(Value::encode_str_ext(value.as_bytes(), offset)));
+                    Value::encode_str_ext(value.as_bytes(), offset)
                 }
             }
             Token::LBracket => match parse_list_value(lexer, 0) {
                 Ok(elems) => {
                     let encoded = Value::encode_list_bytes(&elems);
                     let offset = self.intern_ext_bytes(&encoded, writer, ext_writer)?;
-                    return Ok(Some(Value::encode_list_ext(offset)));
+                    Value::encode_list_ext(offset)
                 }
                 Err(err) => {
-                    self.parsing_errors += 1;
+                    self.record_parse_error(
+                        line,
+                        format!("Invalid list value for property '{}': {}", key, err.reason),
+                    );
                     if !err.hit_endline {
-                        skip_to_endline(lexer);
+                        lexer.skip_to_endline();
                     }
                     return Ok(None);
                 }
@@ -994,27 +1111,88 @@ impl BulkImporter {
                 Ok(map) => {
                     let encoded = Value::encode_dict_bytes(&map);
                     let offset = self.intern_ext_bytes(&encoded, writer, ext_writer)?;
-                    return Ok(Some(Value::encode_dict_ext(offset)));
+                    Value::encode_dict_ext(offset)
                 }
                 Err(err) => {
-                    self.parsing_errors += 1;
+                    self.record_parse_error(
+                        line,
+                        format!("Invalid dict value for property '{}': {}", key, err.reason),
+                    );
                     if !err.hit_endline {
-                        skip_to_endline(lexer);
+                        lexer.skip_to_endline();
                     }
                     return Ok(None);
                 }
             },
+            Token::Identifier(s) => {
+                self.record_parse_error(
+                    line,
+                    format!(
+                        "Expected quoted string or literal value for property '{}', found unquoted identifier '{}'",
+                        key, s
+                    ),
+                );
+                lexer.skip_to_endline();
+                return Ok(None);
+            }
+            Token::HexId(s) => {
+                self.record_parse_error(
+                    line,
+                    format!(
+                        "Expected quoted string or literal value for property '{}', found bare hex literal '{}'",
+                        key, s
+                    ),
+                );
+                lexer.skip_to_endline();
+                return Ok(None);
+            }
+            Token::Uuid(s) => {
+                self.record_parse_error(
+                    line,
+                    format!(
+                        "Expected quoted string or literal value for property '{}', found bare UUID '{}'",
+                        key, s
+                    ),
+                );
+                lexer.skip_to_endline();
+                return Ok(None);
+            }
+            Token::Invalid(msg) => {
+                self.record_parse_error(
+                    line,
+                    format!("Invalid value for property '{}': {}", key, msg),
+                );
+                lexer.skip_to_endline();
+                return Ok(None);
+            }
             Token::Endline => {
-                self.parsing_errors += 1;
+                self.record_parse_error(
+                    line,
+                    format!("Expected value for property '{}', found end of line", key),
+                );
                 return Ok(None);
             }
-            _ => {
-                self.parsing_errors += 1;
-                skip_to_endline(lexer);
+            other => {
+                self.record_parse_error(
+                    line,
+                    format!("Invalid value token {:?} for property '{}'", other, key),
+                );
+                lexer.skip_to_endline();
                 return Ok(None);
             }
+        };
+
+        // Non-tensor value: reject if this key is already registered as a tensor property
+        let key_id = self.get_or_create_key(key);
+        if let Some(existing) = self.tensor_keys.get(&key_id) {
+            return Err(DatabaseError::SchemaError(format!(
+                "Line {}: Property key '{}' is a {}[{}] tensor property and cannot store non-tensor values",
+                line, key, existing.dtype, existing.dim
+            )));
         }
-        Ok(Some(Record::new(b)))
+        self.non_tensor_keys.insert(key_id);
+
+        Ok(Some((key_id, val_rec)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1239,12 +1417,14 @@ const MAX_PARSE_DEPTH: usize = 256;
 
 struct ParseValueError {
     hit_endline: bool,
+    reason: String,
 }
 
-fn skip_to_endline(lexer: &mut Lexer<'_>) {
-    while let Some(t) = lexer.next_token() {
-        if t == Token::Endline {
-            break;
+impl ParseValueError {
+    fn new(hit_endline: bool, reason: impl Into<String>) -> Self {
+        Self {
+            hit_endline,
+            reason: reason.into(),
         }
     }
 }
@@ -1255,26 +1435,30 @@ fn parse_nested_value(
     depth: usize,
 ) -> std::result::Result<Value, ParseValueError> {
     if depth > MAX_PARSE_DEPTH {
-        return Err(ParseValueError { hit_endline: false });
+        return Err(ParseValueError::new(false, "maximum nesting depth exceeded"));
     }
     match tok {
         Token::Integer(v) => Ok(Value::Int(v)),
         Token::Double(v) => Ok(Value::Double(v)),
         Token::Bool(v) => Ok(Value::Bool(v)),
         Token::Null => Ok(Value::Null),
-        Token::StringLiteral(s) | Token::Identifier(s) | Token::HexId(s) | Token::Uuid(s) => {
-            Ok(Value::string(s))
-        }
+        Token::StringLiteral(s) => Ok(Value::string(s)),
         Token::TypedString { datatype, value } => {
             if let Some(res) = DateTime::parse_typed(&datatype, &value) {
                 match res {
                     Ok(dt) => Ok(Value::DateTime(dt)),
-                    Err(_) => Err(ParseValueError { hit_endline: false }),
+                    Err(msg) => Err(ParseValueError::new(
+                        false,
+                        format!("invalid {} literal '{}': {}", datatype, value, msg),
+                    )),
                 }
             } else if let Some(res) = parse_typed_tensor(&datatype, &value) {
                 match res {
                     Ok(v) => Ok(v),
-                    Err(_) => Err(ParseValueError { hit_endline: false }),
+                    Err(msg) => Err(ParseValueError::new(
+                        false,
+                        format!("invalid {} literal '{}': {}", datatype, value, msg),
+                    )),
                 }
             } else {
                 Ok(Value::string(value))
@@ -1282,8 +1466,24 @@ fn parse_nested_value(
         }
         Token::LBracket => Ok(Value::List(parse_list_value(lexer, depth + 1)?)),
         Token::LBrace => Ok(Value::Dict(parse_dict_value(lexer, depth + 1)?)),
-        Token::Endline => Err(ParseValueError { hit_endline: true }),
-        _ => Err(ParseValueError { hit_endline: false }),
+        Token::Identifier(s) => Err(ParseValueError::new(
+            false,
+            format!("expected quoted string or literal value, found unquoted identifier '{}'", s),
+        )),
+        Token::HexId(s) => Err(ParseValueError::new(
+            false,
+            format!("expected quoted string or literal value, found bare hex literal '{}'", s),
+        )),
+        Token::Uuid(s) => Err(ParseValueError::new(
+            false,
+            format!("expected quoted string or literal value, found bare UUID '{}'", s),
+        )),
+        Token::Invalid(msg) => Err(ParseValueError::new(false, msg)),
+        Token::Endline => Err(ParseValueError::new(true, "unexpected end of line")),
+        other => Err(ParseValueError::new(
+            false,
+            format!("unexpected token {:?}", other),
+        )),
     }
 }
 
@@ -1292,12 +1492,14 @@ fn parse_list_value(
     depth: usize,
 ) -> std::result::Result<Vec<Value>, ParseValueError> {
     if depth > MAX_PARSE_DEPTH {
-        return Err(ParseValueError { hit_endline: false });
+        return Err(ParseValueError::new(false, "maximum nesting depth exceeded"));
     }
     let mut elems = Vec::new();
     let mut tok = match lexer.next_token() {
         Some(Token::RBracket) => return Ok(elems),
-        Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
+        Some(Token::Endline) | None => {
+            return Err(ParseValueError::new(true, "unterminated list (expected ']')"));
+        }
         Some(t) => t,
     };
 
@@ -1307,14 +1509,24 @@ fn parse_list_value(
             Some(Token::Comma) => {
                 tok = match lexer.next_token() {
                     Some(Token::Endline) | None => {
-                        return Err(ParseValueError { hit_endline: true });
+                        return Err(ParseValueError::new(
+                            true,
+                            "unexpected end of line after ',' in list",
+                        ));
                     }
                     Some(t) => t,
                 };
             }
             Some(Token::RBracket) => return Ok(elems),
-            Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
-            Some(_) => return Err(ParseValueError { hit_endline: false }),
+            Some(Token::Endline) | None => {
+                return Err(ParseValueError::new(true, "unterminated list (expected ']')"));
+            }
+            Some(other) => {
+                return Err(ParseValueError::new(
+                    false,
+                    format!("expected ',' or ']' in list, found {:?}", other),
+                ));
+            }
         }
     }
 }
@@ -1324,30 +1536,54 @@ fn parse_dict_value(
     depth: usize,
 ) -> std::result::Result<BTreeMap<String, Value>, ParseValueError> {
     if depth > MAX_PARSE_DEPTH {
-        return Err(ParseValueError { hit_endline: false });
+        return Err(ParseValueError::new(false, "maximum nesting depth exceeded"));
     }
     let mut map = BTreeMap::new();
     let mut key_tok = match lexer.next_token() {
         Some(Token::RBrace) => return Ok(map),
-        Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
+        Some(Token::Endline) | None => {
+            return Err(ParseValueError::new(true, "unterminated dict (expected '}')"));
+        }
         Some(t) => t,
     };
 
     loop {
         let key = match key_tok {
             Token::StringLiteral(k) | Token::Identifier(k) => k,
-            Token::Endline => return Err(ParseValueError { hit_endline: true }),
-            _ => return Err(ParseValueError { hit_endline: false }),
+            Token::Endline => {
+                return Err(ParseValueError::new(true, "unexpected end of line in dict"));
+            }
+            other => {
+                return Err(ParseValueError::new(
+                    false,
+                    format!("expected dict key, found {:?}", other),
+                ));
+            }
         };
 
         match lexer.next_token() {
             Some(Token::Colon) => {}
-            Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
-            Some(_) => return Err(ParseValueError { hit_endline: false }),
+            Some(Token::Endline) | None => {
+                return Err(ParseValueError::new(
+                    true,
+                    format!("expected ':' after dict key '{}'", key),
+                ));
+            }
+            Some(other) => {
+                return Err(ParseValueError::new(
+                    false,
+                    format!("expected ':' after dict key '{}', found {:?}", key, other),
+                ));
+            }
         }
 
         let val_tok = match lexer.next_token() {
-            Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
+            Some(Token::Endline) | None => {
+                return Err(ParseValueError::new(
+                    true,
+                    format!("expected value for dict key '{}'", key),
+                ));
+            }
             Some(t) => t,
         };
         let val = parse_nested_value(val_tok, lexer, depth)?;
@@ -1357,14 +1593,24 @@ fn parse_dict_value(
             Some(Token::Comma) => {
                 key_tok = match lexer.next_token() {
                     Some(Token::Endline) | None => {
-                        return Err(ParseValueError { hit_endline: true });
+                        return Err(ParseValueError::new(
+                            true,
+                            "unexpected end of line after ',' in dict",
+                        ));
                     }
                     Some(t) => t,
                 };
             }
             Some(Token::RBrace) => return Ok(map),
-            Some(Token::Endline) | None => return Err(ParseValueError { hit_endline: true }),
-            Some(_) => return Err(ParseValueError { hit_endline: false }),
+            Some(Token::Endline) | None => {
+                return Err(ParseValueError::new(true, "unterminated dict (expected '}')"));
+            }
+            Some(other) => {
+                return Err(ParseValueError::new(
+                    false,
+                    format!("expected ',' or '}}' in dict, found {:?}", other),
+                ));
+            }
         }
     }
 }

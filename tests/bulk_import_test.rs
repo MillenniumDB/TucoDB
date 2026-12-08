@@ -796,3 +796,82 @@ BadStamp :Event dt: dateTimeStamp("2026-12-04T09:00:00")
     assert_eq!(summary.parsing_errors, 4, "{:?}", summary.error_messages);
     assert_eq!(summary.node_key_count, 1);
 }
+
+#[test]
+fn test_bulk_import_warns_and_ignores_from_error_to_eol() {
+    let input = concat!(
+        "N05bdc :Place name:Región de Tula administrative_scale:Region\n",
+        "N4a2a4 :Place name:\"Campamento \"El Sapo\"\" social_space:\"Residential space\"\n",
+        "Nac7c3 :Place name:Altamira administrative_scale:Municipality\n",
+        "N_valid_prefix :Place ok:42 bad:Unquoted ignored:\"nope\" :IgnoredLabel\n",
+        "N_hex_val :Place h:0xCAFE after:\"ignored\"\n",
+        "N_uuid_val :Place u:550e8400-e29b-41d4-a716-446655440000 after:\"ignored\"\n",
+        "N_bad_list :Place tags:[\"ok\", Unquoted] after:\"ignored\"\n",
+        "N_bad_dict :Place meta:{a: Unquoted} after:\"ignored\"\n",
+        "N_missing_colon :Place stray_key another:\"ignored\"\n",
+        "N_bad_label :Place :123 after:\"ignored\"\n",
+        "N05bdc -> N4a2a4 :LINK since:2020 note:Unquoted extra:\"ignored\"\n",
+        "N05bdc -> N4a2a4 MissingColon\n",
+        "N_clean :Place name:\"Clean Place\" count:7\n",
+    );
+
+    let db_temp = NamedTempFile::new().unwrap();
+    let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+
+    // Lines 1..=12 all have errors; line 13 is completely valid.
+    assert_eq!(summary.parsing_errors, 12, "{:?}", summary.error_messages);
+    assert_eq!(summary.error_messages.len(), 12);
+    for expected_line in 1..=12 {
+        let prefix = format!("Line {}: ", expected_line);
+        assert!(
+            summary.error_messages[expected_line - 1].starts_with(&prefix),
+            "Expected error {} to start with '{}', got '{}'",
+            expected_line - 1,
+            prefix,
+            summary.error_messages[expected_line - 1]
+        );
+    }
+
+    // All 11 nodes were created (10 from lines 1..=10 + N_clean on line 13), and 1 valid edge (line 11)
+    assert_eq!(summary.node_count, 11);
+    assert_eq!(summary.edge_count, 1);
+    // Only the valid properties before errors + line 13's properties were kept:
+    // N_valid_prefix.ok=42 + N_clean.name + N_clean.count = 3 node properties; edge since=2020 = 1 edge property.
+    assert_eq!(summary.node_key_count, 3);
+    assert_eq!(summary.edge_key_count, 1);
+    assert_eq!(summary.node_label_count, 11); // Only :Place on each of the 11 nodes (no :IgnoredLabel!)
+
+    let bm = BufferManager::with_page_count(100).unwrap();
+    let gid = bm.register_graph(db_temp.path()).unwrap();
+    let catalog = GraphCatalog::open(bm, gid).unwrap();
+
+    // Line 1 & 2 kept :Place and dropped broken name / trailing properties
+    let n1 = catalog.get_node("N05bdc").unwrap().unwrap();
+    assert_eq!(catalog.get_node_labels(n1).unwrap(), vec!["Place"]);
+    assert!(catalog.get_node_properties(n1).unwrap().is_empty());
+
+    let n2 = catalog.get_node("N4a2a4").unwrap().unwrap();
+    assert_eq!(catalog.get_node_labels(n2).unwrap(), vec!["Place"]);
+    assert!(catalog.get_node_properties(n2).unwrap().is_empty());
+
+    // Line 4 kept :Place and ok:42, ignored bad:Unquoted, ignored:"nope", and :IgnoredLabel
+    let n_pref = catalog.get_node("N_valid_prefix").unwrap().unwrap();
+    assert_eq!(catalog.get_node_labels(n_pref).unwrap(), vec!["Place"]);
+    let pref_props = catalog.get_node_properties(n_pref).unwrap();
+    assert_eq!(pref_props.len(), 1);
+    assert_eq!(pref_props.get("ok"), Some(&Value::Int(42)));
+
+    // Line 11 kept edge :LINK with since:2020, ignored note and extra
+    let edge_props = catalog
+        .get_edge_properties(rust_db::catalog::EdgeId::new(0, gid))
+        .unwrap();
+    assert_eq!(edge_props.len(), 1);
+    assert_eq!(edge_props.get("since"), Some(&Value::Int(2020)));
+
+    // Line 13 imported cleanly after all the bad lines
+    let n_clean = catalog.get_node("N_clean").unwrap().unwrap();
+    let clean_props = catalog.get_node_properties(n_clean).unwrap();
+    assert_eq!(clean_props.get("name"), Some(&Value::from("Clean Place")));
+    assert_eq!(clean_props.get("count"), Some(&Value::Int(7)));
+}

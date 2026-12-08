@@ -145,3 +145,42 @@ fn test_cli_import_inspect_and_query_roundtrip() {
     let csv_stdout = String::from_utf8_lossy(&csv_out.stdout).replace("\r\n", "\n");
     assert_eq!(csv_stdout, "?p,?name,?age\nN2,Bob,45\nN1,Alice,30\n");
 }
+
+#[test]
+fn test_cli_import_prints_line_warnings_to_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let qm_path = dir.path().join("bad.qm");
+    let db_dir = dir.path().join("bad_db");
+
+    fs::write(
+        &qm_path,
+        concat!(
+            "N1 :Place name:Altamira administrative_scale:Municipality\n",
+            "N2 :Place name:\"Campamento \"El Sapo\"\" social_space:\"Residential\"\n",
+            "N3 :Place name:\"Valid\"\n",
+        ),
+    )
+    .unwrap();
+
+    let import_out = Command::new(CLI_BIN)
+        .args(["import", qm_path.to_str().unwrap(), db_dir.to_str().unwrap()])
+        .output()
+        .expect("failed to run rust-db import");
+    assert!(import_out.status.success());
+
+    let stderr = String::from_utf8_lossy(&import_out.stderr);
+    assert!(stderr.contains("Warning: line 1:"), "stderr:\n{}", stderr);
+    assert!(stderr.contains("Warning: line 2:"), "stderr:\n{}", stderr);
+    assert!(!stderr.contains("Warning: line 3:"), "stderr:\n{}", stderr);
+    assert!(
+        stderr.contains("Parsing warnings:      2"),
+        "stderr:\n{}",
+        stderr
+    );
+
+    let stdout = String::from_utf8_lossy(&import_out.stdout);
+    assert!(stdout.contains("Nodes imported:        3"));
+    assert!(stdout.contains("Node label tuples:     3"));
+    assert!(stdout.contains("Node property tuples:  1"));
+    assert!(stdout.contains("Total import time:"));
+}
