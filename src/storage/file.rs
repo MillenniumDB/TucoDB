@@ -141,3 +141,131 @@ impl PositionedIo for File {
         file.write_all(buf)
     }
 }
+
+/// Result of attempting to acquire a non-blocking OS file lock.
+#[derive(Debug)]
+pub enum FileLockError {
+    /// Another open handle holds a conflicting lock on the file.
+    WouldBlock,
+    /// An underlying OS I/O error occurred while attempting to lock the file.
+    Io(io::Error),
+}
+
+/// Attempts to acquire a non-blocking OS-level file lock on `file`.
+///
+/// When `shared` is `true`, acquires a shared (reader) lock; otherwise acquires
+/// an exclusive (writer) lock. The lock is released automatically by the OS
+/// when `file` is closed.
+#[cfg(windows)]
+pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
+    use std::fs::TryLockError;
+
+    let res = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    match res {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(FileLockError::WouldBlock),
+        Err(TryLockError::Error(err)) => Err(FileLockError::Io(err)),
+    }
+}
+
+#[cfg(unix)]
+pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
+    use std::ffi::c_int;
+    use std::os::fd::AsRawFd;
+
+    const LOCK_SH: c_int = 1;
+    const LOCK_EX: c_int = 2;
+    const LOCK_NB: c_int = 4;
+
+    unsafe extern "C" {
+        fn flock(fd: c_int, operation: c_int) -> c_int;
+    }
+
+    let op = if shared { LOCK_SH } else { LOCK_EX } | LOCK_NB;
+    let fd = file.as_raw_fd();
+
+    loop {
+        // SAFETY: `fd` is a valid open file descriptor borrowed from `file`,
+        // and `flock` operates solely on the descriptor without dereferencing pointers.
+        let rc = unsafe { flock(fd, op) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        match err.kind() {
+            ErrorKind::Interrupted => continue,
+            ErrorKind::WouldBlock => return Err(FileLockError::WouldBlock),
+            _ => return Err(FileLockError::Io(err)),
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
+    use std::fs::TryLockError;
+
+    let res = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    match res {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(FileLockError::WouldBlock),
+        Err(TryLockError::Error(err)) => Err(FileLockError::Io(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::OpenOptions;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn try_lock_file_enforces_exclusive_and_shared_modes() {
+        let tmp = NamedTempFile::new().unwrap();
+        let path = tmp.path();
+
+        // Exclusive lock blocks both another exclusive lock and a shared lock.
+        {
+            let f1 = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            try_lock_file(&f1, false).unwrap();
+
+            let f2 = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            assert!(matches!(
+                try_lock_file(&f2, false),
+                Err(FileLockError::WouldBlock)
+            ));
+
+            let f3 = OpenOptions::new().read(true).open(path).unwrap();
+            assert!(matches!(
+                try_lock_file(&f3, true),
+                Err(FileLockError::WouldBlock)
+            ));
+        }
+
+        // After releasing exclusive lock, multiple shared locks coexist and block exclusive locks.
+        {
+            let r1 = OpenOptions::new().read(true).open(path).unwrap();
+            try_lock_file(&r1, true).unwrap();
+
+            let r2 = OpenOptions::new().read(true).open(path).unwrap();
+            try_lock_file(&r2, true).unwrap();
+
+            let w = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            assert!(matches!(
+                try_lock_file(&w, false),
+                Err(FileLockError::WouldBlock)
+            ));
+        }
+
+        // After all shared locks drop, exclusive lock succeeds again.
+        let w = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        try_lock_file(&w, false).unwrap();
+    }
+}

@@ -1,5 +1,6 @@
 /target
 /src-cpp
+/data
 *.db
 .venv/
 __pycache__/

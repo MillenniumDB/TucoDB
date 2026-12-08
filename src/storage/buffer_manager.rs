@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::catalog::header::{OFFSET_GC_PAGE, read_u32, write_u32};
 use crate::error::{DatabaseError, Result};
-use crate::storage::file::PositionedIo;
+use crate::storage::file::{FileLockError, PositionedIo, try_lock_file};
 use crate::storage::journal::{ActiveJournal, journal_path_for, recover_journal_file};
 use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
@@ -214,17 +214,12 @@ impl BufferManager {
         };
 
         if lock_file {
-            let lock_res = if read_only {
-                file.try_lock_shared()
-            } else {
-                file.try_lock()
-            };
-            match lock_res {
+            match try_lock_file(&file, read_only) {
                 Ok(()) => {}
-                Err(TryLockError::WouldBlock) => {
+                Err(FileLockError::WouldBlock) => {
                     return Err(DatabaseError::DatabaseLocked(path_buf));
                 }
-                Err(TryLockError::Error(io_err)) => {
+                Err(FileLockError::Io(io_err)) => {
                     return Err(DatabaseError::Io(io_err));
                 }
             }
