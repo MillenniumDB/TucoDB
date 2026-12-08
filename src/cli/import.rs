@@ -61,9 +61,10 @@ pub fn run(prog: &str, args: &[String]) {
             process::exit(1);
         }
     };
+    let read_secs = start_total.elapsed().as_secs_f64();
     println!(
         "File read in {:.3}s ({} bytes)",
-        start_total.elapsed().as_secs_f64(),
+        read_secs,
         content.len()
     );
 
@@ -99,6 +100,28 @@ pub fn run(prog: &str, args: &[String]) {
         summary.total_pages * 4
     );
     println!("  Total import time:     {:.3}s", total_elapsed);
+    let t = &summary.timings;
+    let pct = |s: f64| {
+        if total_elapsed > 0.0 {
+            (s / total_elapsed) * 100.0
+        } else {
+            0.0
+        }
+    };
+    println!("Phase timings:");
+    println!("  File read:             {:.3}s ({:5.1}%)", read_secs, pct(read_secs));
+    println!("  Parse & intern:        {:.3}s ({:5.1}%)", t.parse_secs, pct(t.parse_secs));
+    println!("  Ext2ID prep:           {:.3}s ({:5.1}%)", t.ext2id_prep_secs, pct(t.ext2id_prep_secs));
+    println!("  B+Tree permute/sort:   {:.3}s ({:5.1}%)", t.bpt_sort_secs, pct(t.bpt_sort_secs));
+    println!("  B+Tree pack & write:   {:.3}s ({:5.1}%)", t.bpt_write_secs, pct(t.bpt_write_secs));
+    println!("  Catalog finalize:      {:.3}s ({:5.1}%)", t.finalize_secs, pct(t.finalize_secs));
+    println!("  Per-tree breakdown (sort / write / pages):");
+    for tree in &t.trees {
+        println!(
+            "    {:<20} {:7.3}s / {:7.3}s / {} pages",
+            tree.name, tree.sort_secs, tree.write_secs, tree.pages
+        );
+    }
     if summary.parsing_errors > 0 {
         eprintln!("  Parsing warnings:      {}", summary.parsing_errors);
     }

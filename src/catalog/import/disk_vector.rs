@@ -3,6 +3,7 @@ use std::collections::BinaryHeap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::error::Result;
 use crate::storage::bplus_tree::Record;
@@ -113,14 +114,377 @@ impl<const N: usize> Iterator for DiskRecordIter<'_, N> {
     }
 }
 
+/// Computes contiguous `(dst_off, src_off, len)` copy spans for a byte-level permutation.
+fn compute_perm_spans<const N: usize>(map_idx: &[usize; N]) -> ([(usize, usize, usize); N], usize) {
+    let mut spans = [(0usize, 0usize, 0usize); N];
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < N {
+        let dst_start = i;
+        let src_start = map_idx[i];
+        let mut len = 1usize;
+        while i + len < N && map_idx[i + len] == src_start + len {
+            len += 1;
+        }
+        spans[count] = (dst_start, src_start, len);
+        count += 1;
+        i += len;
+    }
+    (spans, count)
+}
+
+#[inline]
+fn apply_perm_spans<const N: usize>(
+    src: &[u8; N],
+    dst: &mut [u8; N],
+    spans: &[(usize, usize, usize)],
+) {
+    for &(d, s, len) in spans {
+        dst[d..d + len].copy_from_slice(&src[s..s + len]);
+    }
+}
+
 /// Applies a byte-level column permutation to each record in `records` in place.
 fn permute_slice<const N: usize>(records: &mut [[u8; N]], map_idx: &[usize; N]) {
+    let (spans_buf, span_count) = compute_perm_spans(map_idx);
+    let spans = &spans_buf[..span_count];
     for rec in records {
         let temp = *rec;
-        for i in 0..N {
-            rec[i] = temp[map_idx[i]];
+        apply_perm_spans(&temp, rec, spans);
+    }
+}
+
+/// Single-threaded MSD radix sort on fixed-width `[u8; N]` records, placing the sorted result in `a`.
+fn msd_radix_sort_into_a<const N: usize>(
+    a: &mut [[u8; N]],
+    b: &mut [[u8; N]],
+    depth: usize,
+    data_in_a: bool,
+) {
+    let len = a.len();
+    if len <= 256 || depth >= N {
+        if !data_in_a {
+            a.copy_from_slice(b);
+        }
+        if len > 1 && depth < N {
+            a.sort_unstable();
+        }
+        return;
+    }
+
+    let mut d = depth;
+    let mut counts = [0usize; 256];
+    loop {
+        if d >= N {
+            if !data_in_a {
+                a.copy_from_slice(b);
+            }
+            return;
+        }
+        counts.fill(0);
+        let src: &[[u8; N]] = if data_in_a { a } else { b };
+        for rec in src {
+            counts[rec[d] as usize] += 1;
+        }
+        if counts[src[0][d] as usize] == len {
+            d += 1;
+            continue;
+        }
+        break;
+    }
+
+    let mut offsets = [0usize; 256];
+    let mut sum = 0usize;
+    for i in 0..256 {
+        offsets[i] = sum;
+        sum += counts[i];
+    }
+    let mut cursors = offsets;
+
+    if data_in_a {
+        for rec in a.iter() {
+            let bucket = rec[d] as usize;
+            b[cursors[bucket]] = *rec;
+            cursors[bucket] += 1;
+        }
+    } else {
+        for rec in b.iter() {
+            let bucket = rec[d] as usize;
+            a[cursors[bucket]] = *rec;
+            cursors[bucket] += 1;
         }
     }
+
+    let next_in_a = !data_in_a;
+    for i in 0..256 {
+        let cnt = counts[i];
+        if cnt == 0 {
+            continue;
+        }
+        let start = offsets[i];
+        let end = start + cnt;
+        msd_radix_sort_into_a(&mut a[start..end], &mut b[start..end], d + 1, next_in_a);
+    }
+}
+
+enum ScatterOutcome {
+    Constant,
+    Split(Box<[usize; 256]>),
+}
+
+/// Safe parallel 256-bucket scatter (optionally fused with column permutation) from `src` to `dst`.
+fn parallel_scatter<const N: usize>(
+    src: &[[u8; N]],
+    dst: &mut [[u8; N]],
+    key_src_byte: usize,
+    perm_spans: Option<&[(usize, usize, usize)]>,
+    num_threads: usize,
+) -> ScatterOutcome {
+    let len = src.len();
+    let chunk_size = len.div_ceil(num_threads).max(1);
+    let num_chunks = len.div_ceil(chunk_size);
+
+    let mut hists = vec![[0usize; 256]; num_chunks];
+    std::thread::scope(|s| {
+        for (chunk, hist) in src.chunks(chunk_size).zip(hists.iter_mut()) {
+            s.spawn(move || {
+                for rec in chunk {
+                    hist[rec[key_src_byte] as usize] += 1;
+                }
+            });
+        }
+    });
+
+    let mut totals = [0usize; 256];
+    for hist in &hists {
+        for b in 0..256 {
+            totals[b] += hist[b];
+        }
+    }
+    if totals[src[0][key_src_byte] as usize] == len {
+        return ScatterOutcome::Constant;
+    }
+
+    // Partition `dst` into disjoint per-thread, per-bucket slices without unsafe code.
+    let mut thread_buckets: Vec<Vec<&mut [[u8; N]]>> = (0..num_chunks)
+        .map(|_| Vec::with_capacity(256))
+        .collect();
+    let mut rest = dst;
+    for b in 0..256 {
+        for (t, hist) in hists.iter().enumerate() {
+            let count = hist[b];
+            let (slice, tail) = rest.split_at_mut(count);
+            rest = tail;
+            thread_buckets[t].push(slice);
+        }
+    }
+
+    std::thread::scope(|s| {
+        for (chunk, mut buckets) in src.chunks(chunk_size).zip(thread_buckets.into_iter()) {
+            s.spawn(move || {
+                let mut cursors = [0usize; 256];
+                if let Some(spans) = perm_spans {
+                    for rec in chunk {
+                        let b = rec[key_src_byte] as usize;
+                        let pos = cursors[b];
+                        cursors[b] = pos + 1;
+                        apply_perm_spans(rec, &mut buckets[b][pos], spans);
+                    }
+                } else {
+                    for rec in chunk {
+                        let b = rec[key_src_byte] as usize;
+                        let pos = cursors[b];
+                        cursors[b] = pos + 1;
+                        buckets[b][pos] = *rec;
+                    }
+                }
+            });
+        }
+    });
+
+    ScatterOutcome::Split(Box::new(totals))
+}
+
+/// Multi-threaded fused column permutation + MSD radix sort on `[u8; N]` records.
+fn parallel_permute_and_sort<const N: usize>(
+    records: &mut [[u8; N]],
+    map_idx: &[usize; N],
+    needs_reorder: bool,
+) {
+    let len = records.len();
+    if len <= 1 {
+        if len == 1 && needs_reorder {
+            permute_slice(records, map_idx);
+        }
+        return;
+    }
+
+    let num_threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 16);
+
+    if len < 65_536 || num_threads == 1 {
+        if needs_reorder {
+            permute_slice(records, map_idx);
+        }
+        if len <= 256 {
+            records.sort_unstable();
+        } else {
+            let mut aux = vec![[0u8; N]; len];
+            msd_radix_sort_into_a(records, &mut aux, 0, true);
+        }
+        return;
+    }
+
+    let (spans_buf, span_count) = compute_perm_spans(map_idx);
+    let perm_spans = if needs_reorder {
+        Some(&spans_buf[..span_count])
+    } else {
+        None
+    };
+
+    let mut aux = vec![[0u8; N]; len];
+
+    // Top-level parallel fused permute + scatter on the first non-constant byte.
+    let mut top_depth = 0usize;
+    let top_totals = loop {
+        if top_depth >= N {
+            // All records are identical; apply permutation in parallel if needed and return.
+            if let Some(spans) = perm_spans {
+                let chunk_size = len.div_ceil(num_threads).max(1);
+                std::thread::scope(|s| {
+                    for chunk in records.chunks_mut(chunk_size) {
+                        s.spawn(move || {
+                            for rec in chunk {
+                                let temp = *rec;
+                                apply_perm_spans(&temp, rec, spans);
+                            }
+                        });
+                    }
+                });
+            }
+            return;
+        }
+        let key_src_byte = if needs_reorder {
+            map_idx[top_depth]
+        } else {
+            top_depth
+        };
+        match parallel_scatter(records, &mut aux, key_src_byte, perm_spans, num_threads) {
+            ScatterOutcome::Constant => top_depth += 1,
+            ScatterOutcome::Split(totals) => break totals,
+        }
+    };
+
+    // Collect initial bucket work items (start, end, next_depth, data_in_aux).
+    let mut work_ranges: Vec<(usize, usize, usize, bool)> = Vec::with_capacity(256);
+    let mut off = 0usize;
+    for &cnt in top_totals.iter() {
+        if cnt > 0 {
+            work_ranges.push((off, off + cnt, top_depth + 1, true));
+            off += cnt;
+        }
+    }
+
+    // Recursively split oversized buckets in parallel so no single worker bottlenecks on skewed keys.
+    let split_threshold = (len / (num_threads * 4)).max(32_768);
+    let mut idx = 0usize;
+    while idx < work_ranges.len() {
+        let (start, end, mut depth, in_aux) = work_ranges[idx];
+        if end - start <= split_threshold || depth >= N {
+            idx += 1;
+            continue;
+        }
+
+        let mut split_totals = None;
+        while depth < N {
+            let outcome = if in_aux {
+                parallel_scatter(
+                    &aux[start..end],
+                    &mut records[start..end],
+                    depth,
+                    None,
+                    num_threads,
+                )
+            } else {
+                parallel_scatter(
+                    &records[start..end],
+                    &mut aux[start..end],
+                    depth,
+                    None,
+                    num_threads,
+                )
+            };
+            match outcome {
+                ScatterOutcome::Constant => depth += 1,
+                ScatterOutcome::Split(totals) => {
+                    split_totals = Some((depth, totals));
+                    break;
+                }
+            }
+        }
+
+        if let Some((used_depth, totals)) = split_totals {
+            work_ranges.swap_remove(idx);
+            let mut sub_off = start;
+            for &cnt in totals.iter() {
+                if cnt > 0 {
+                    work_ranges.push((sub_off, sub_off + cnt, used_depth + 1, !in_aux));
+                    sub_off += cnt;
+                }
+            }
+        } else {
+            work_ranges[idx].2 = N;
+            idx += 1;
+        }
+    }
+
+    // Split `records` and `aux` into disjoint mutable slice pairs by ascending start offset.
+    work_ranges.sort_unstable_by_key(|&(start, _, _, _)| start);
+    struct BucketTask<'a, const M: usize> {
+        a: &'a mut [[u8; M]],
+        b: &'a mut [[u8; M]],
+        depth: usize,
+        in_aux: bool,
+    }
+    let mut tasks: Vec<BucketTask<'_, N>> = Vec::with_capacity(work_ranges.len());
+    let mut rem_a = records;
+    let mut rem_b = aux.as_mut_slice();
+    for (start, end, depth, in_aux) in work_ranges {
+        let cnt = end - start;
+        let (sa, ta) = rem_a.split_at_mut(cnt);
+        let (sb, tb) = rem_b.split_at_mut(cnt);
+        rem_a = ta;
+        rem_b = tb;
+        tasks.push(BucketTask {
+            a: sa,
+            b: sb,
+            depth,
+            in_aux,
+        });
+    }
+
+    // Schedule largest buckets first (LPT) so worker threads finish evenly.
+    tasks.sort_unstable_by_key(|t| t.a.len());
+    let queue = Mutex::new(tasks);
+
+    std::thread::scope(|s| {
+        for _ in 0..num_threads {
+            let q = &queue;
+            s.spawn(move || {
+                loop {
+                    let task = {
+                        let mut guard = q.lock().unwrap();
+                        guard.pop()
+                    };
+                    let Some(task) = task else {
+                        break;
+                    };
+                    msd_radix_sort_into_a(task.a, task.b, task.depth, !task.in_aux);
+                }
+            });
+        }
+    });
 }
 
 /// Merges a batch of sorted, locally deduplicated runs from `runs_file` into `out_file`,
@@ -293,6 +657,14 @@ impl<const N: usize> DiskVector<N> {
     /// Applies a column permutation, sorts records, and deduplicates identical records.
     /// For disk-backed vectors, performs an external merge sort bounded by `mem_limit_tuples`.
     pub fn reorder_and_sort(&mut self, new_permutation: &[usize; N]) -> Result<()> {
+        self.reorder_and_sort_opts(new_permutation, false)
+    }
+
+    fn reorder_and_sort_opts(
+        &mut self,
+        new_permutation: &[usize; N],
+        skip_dedup: bool,
+    ) -> Result<()> {
         // Build mapping: map_idx[i] = where the byte that belongs at position i is currently located
         let mut map_idx = [0usize; N];
         for i in 0..N {
@@ -316,12 +688,11 @@ impl<const N: usize> DiskVector<N> {
         if self.tmp_file.is_some() {
             self.reorder_and_sort_disk(&map_idx, needs_reorder)?;
         } else {
-            // Pure in-memory vector
-            if needs_reorder {
-                permute_slice(&mut self.records, &map_idx);
+            // Pure in-memory vector: fused parallel permute + MSD radix sort
+            parallel_permute_and_sort(&mut self.records, &map_idx, needs_reorder);
+            if !skip_dedup {
+                self.records.dedup();
             }
-            self.records.sort_unstable();
-            self.records.dedup();
             self.total_tuples = self.records.len() as u64;
         }
 
@@ -369,10 +740,7 @@ impl<const N: usize> DiskVector<N> {
             source_file.read_exact(chunk.as_flattened_mut())?;
             remaining -= to_read as u64;
 
-            if needs_reorder {
-                permute_slice(&mut chunk, map_idx);
-            }
-            chunk.sort_unstable();
+            parallel_permute_and_sort(&mut chunk, map_idx, needs_reorder);
             chunk.dedup();
 
             runs_file.write_all(chunk.as_flattened())?;
@@ -425,20 +793,73 @@ impl<const N: usize> DiskVector<N> {
         W: Write,
         S: StatsProcessor<N>,
     {
-        self.reorder_and_sort(new_permutation)?;
-        if let Some(file) = &mut self.tmp_file {
+        let (res, _, _) =
+            self.create_bpt_timed(writer, new_permutation, first_leaf_page, stat_processor)?;
+        Ok(res)
+    }
+
+    /// Same as [`Self::create_bpt`], also returning `(sort_secs, bulk_load_secs)`.
+    pub fn create_bpt_timed<W, S>(
+        &mut self,
+        writer: &mut W,
+        new_permutation: &[usize; N],
+        first_leaf_page: u32,
+        stat_processor: S,
+    ) -> Result<(BulkLoadResult, f64, f64)>
+    where
+        W: Write,
+        S: StatsProcessor<N>,
+    {
+        self.create_bpt_timed_opts(
+            writer,
+            new_permutation,
+            first_leaf_page,
+            stat_processor,
+            false,
+            false,
+        )
+    }
+
+    /// Same as [`Self::create_bpt_timed`], with optional fast paths when records are already
+    /// sorted & unique (`already_sorted`) or guaranteed duplicate-free (`skip_dedup`).
+    pub fn create_bpt_timed_opts<W, S>(
+        &mut self,
+        writer: &mut W,
+        new_permutation: &[usize; N],
+        first_leaf_page: u32,
+        stat_processor: S,
+        already_sorted: bool,
+        skip_dedup: bool,
+    ) -> Result<(BulkLoadResult, f64, f64)>
+    where
+        W: Write,
+        S: StatsProcessor<N>,
+    {
+        let t_sort = std::time::Instant::now();
+        if !(already_sorted && self.current_permutation == *new_permutation) {
+            self.reorder_and_sort_opts(new_permutation, skip_dedup)?;
+        } else if self.tmp_file.is_some() && !self.records.is_empty() {
+            self.flush_records_to_file()?;
+        }
+        let sort_secs = t_sort.elapsed().as_secs_f64();
+
+        let t_write = std::time::Instant::now();
+        let res = if let Some(file) = &mut self.tmp_file {
             file.seek(SeekFrom::Start(0))?;
             let buf_cap = self.mem_limit_tuples.clamp(1, MAX_IO_BUFFER_TUPLES);
             let iter = DiskRecordIter::<N>::new(file, self.total_tuples, buf_cap);
-            bulk_load_fallible(writer, iter, first_leaf_page, stat_processor)
+            bulk_load_fallible(writer, iter, first_leaf_page, stat_processor)?
         } else {
             bulk_load(
                 writer,
                 self.records.iter().copied().map(Record::new),
                 first_leaf_page,
                 stat_processor,
-            )
-        }
+            )?
+        };
+        let write_secs = t_write.elapsed().as_secs_f64();
+
+        Ok((res, sort_secs, write_secs))
     }
 }
 
@@ -596,5 +1017,33 @@ mod tests {
         );
         assert_eq!(d_out, m_out);
         assert_eq!(single_disk.len(), 5);
+    }
+
+    #[test]
+    fn test_parallel_permute_and_sort_large_skewed() {
+        // > 65_536 records to exercise parallel scatter, oversized-bucket splitting, and LPT pool
+        let n = 120_000usize;
+        let mut records: Vec<[u8; 16]> = Vec::with_capacity(n);
+        let mut x: u64 = 0x1234_5678_9abc_def0;
+        for i in 0..n {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let mut rec = [0u8; 16];
+            // Skewed key in bytes 8..12 (constant zeros in 8..11, only 3 distinct values in 11)
+            rec[11] = if i % 10 < 8 { 1 } else { (i % 3) as u8 };
+            // Constant zeros in bytes 0..2, varied payload elsewhere
+            rec[2..8].copy_from_slice(&x.to_be_bytes()[2..8]);
+            rec[12..16].copy_from_slice(&(i as u32).to_be_bytes());
+            records.push(rec);
+        }
+
+        let map_idx: [usize; 16] = [8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15];
+        let mut expected = records.clone();
+        permute_slice(&mut expected, &map_idx);
+        expected.sort_unstable();
+
+        parallel_permute_and_sort(&mut records, &map_idx, true);
+        assert_eq!(records, expected);
     }
 }

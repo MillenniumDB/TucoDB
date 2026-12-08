@@ -114,7 +114,6 @@ impl<const N: usize> BptLeafWriter<N> {
             !records.is_empty(),
             "Cannot write empty block via write_block_to_slice"
         );
-        dst.fill(0);
 
         let n_records = records.len() as u32;
         dst[0..4].copy_from_slice(&n_records.to_le_bytes());
@@ -124,23 +123,41 @@ impl<const N: usize> BptLeafWriter<N> {
 
         let first_record = &records[0];
         let mut pos = 8 + BitSet::<N>::BYTES;
+        let bits = bitset.raw_bits();
 
-        // Write redundant bytes
+        // Write redundant bytes and collect active (non-redundant) column indices once per page
+        let mut active = [0usize; N];
+        let mut active_len = 0usize;
         for i in 0..N {
-            if bitset.get(i) {
+            if (bits & (1u64 << i)) != 0 {
                 dst[pos] = first_record[i];
                 pos += 1;
+            } else {
+                active[active_len] = i;
+                active_len += 1;
             }
         }
 
         // Write non-redundant bytes of each record
-        for record in records {
-            for j in 0..N {
-                if !bitset.get(j) {
-                    dst[pos] = record[j];
+        if active_len == N {
+            for record in records {
+                dst[pos..pos + N].copy_from_slice(&record.0);
+                pos += N;
+            }
+        } else if active_len > 0 {
+            let active_cols = &active[..active_len];
+            for record in records {
+                let rec = &record.0;
+                for &j in active_cols {
+                    dst[pos] = rec[j];
                     pos += 1;
                 }
             }
+        }
+
+        // Zero only the unused tail of the 4 KB page
+        if pos < dst.len() {
+            dst[pos..].fill(0);
         }
     }
 
@@ -422,10 +439,11 @@ where
         });
     }
 
-    let mut leaf_records: Vec<Record<N>> = Vec::new();
-    let mut bitset;
+    let mut leaf_records: Vec<Record<N>> = Vec::with_capacity(PAGE_SIZE / N.max(1) + 64);
     let mut current_leaf_page = first_leaf_page;
     let mut leaf_pages_count = 0u32;
+    let all_bits = BitSet::<N>::all_set().raw_bits();
+    let header_bytes = 8 + BitSet::<N>::BYTES;
 
     while let Some(first) = peeked.take() {
         peeked = match iter.next() {
@@ -436,21 +454,25 @@ where
         leaf_records.clear();
         stat_processor.process_tuple(&first);
         leaf_records.push(first);
-        bitset = BitSet::<N>::all_set();
+        let mut redundant_bits = all_bits;
 
         // Greedily accumulate records that fit in this leaf page
         while let Some(next_rec) = peeked {
-            let mut test_bitset = bitset;
-            for i in 0..N {
-                if test_bitset.get(i) && next_rec[i] != first[i] {
-                    test_bitset.set(i, false);
+            let mut test_bits = redundant_bits;
+            let mut m = test_bits;
+            while m != 0 {
+                let i = m.trailing_zeros() as usize;
+                m &= m - 1;
+                if next_rec.0[i] != first.0[i] {
+                    test_bits &= !(1u64 << i);
                 }
             }
-            let size = BPlusTreeLeaf::<N>::get_page_size(test_bitset, leaf_records.len() + 1);
+            let red_cnt = test_bits.count_ones() as usize;
+            let size = header_bytes + red_cnt + (leaf_records.len() + 1) * (N - red_cnt);
             if size > PAGE_SIZE {
                 break;
             }
-            bitset = test_bitset;
+            redundant_bits = test_bits;
             stat_processor.process_tuple(&next_rec);
             leaf_records.push(next_rec);
             peeked = match iter.next() {
@@ -459,6 +481,7 @@ where
             };
         }
 
+        let bitset = BitSet::<N>::from_raw_bits(redundant_bits);
         let has_more = peeked.is_some();
         let next_leaf = if has_more { current_leaf_page + 1 } else { 0 };
 

@@ -1,6 +1,5 @@
 use std::io::Write;
 
-use crate::catalog::strings::write_size;
 use crate::error::Result;
 use crate::storage::page::PAGE_SIZE;
 
@@ -53,10 +52,18 @@ impl ExternalWriter {
     pub fn add_bytes<W: Write>(&mut self, writer: &mut W, bytes: &[u8]) -> Result<u64> {
         self.total_strings_added += 1;
 
-        let mut len_buf = Vec::with_capacity(4);
-        write_size(bytes.len(), &mut len_buf);
+        let mut len_buf = [0u8; 10];
+        let mut len_len = 0usize;
+        let mut val = bytes.len();
+        while val >= 0x80 {
+            len_buf[len_len] = (val as u8 & 0x7F) | 0x80;
+            len_len += 1;
+            val >>= 7;
+        }
+        len_buf[len_len] = val as u8;
+        len_len += 1;
 
-        if PAGE_SIZE - self.current_pos < len_buf.len() {
+        if PAGE_SIZE - self.current_pos < len_len {
             self.finish_page(writer)?;
         }
 
@@ -64,8 +71,9 @@ impl ExternalWriter {
             + (self.pages_written as u64 * PAGE_SIZE as u64)
             + (self.current_pos as u64);
 
-        self.buffer[self.current_pos..self.current_pos + len_buf.len()].copy_from_slice(&len_buf);
-        self.current_pos += len_buf.len();
+        self.buffer[self.current_pos..self.current_pos + len_len]
+            .copy_from_slice(&len_buf[..len_len]);
+        self.current_pos += len_len;
 
         let mut remaining = bytes.len();
         let mut written = 0;

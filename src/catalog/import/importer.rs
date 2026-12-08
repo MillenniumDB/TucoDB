@@ -1,7 +1,92 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
+use std::hash::{BuildHasher, Hasher};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::ops::BitXor;
 use std::path::{Path, PathBuf};
+
+/// Fast non-cryptographic FxHash `BuildHasher` for bulk-import interning maps.
+#[derive(Default, Clone, Copy)]
+struct FxBuildHasher;
+
+struct FxHasher {
+    hash: u64,
+}
+
+impl BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FxHasher { hash: 0 }
+    }
+}
+
+impl FxHasher {
+    const K: u64 = 0x517cc1b727220a95;
+
+    #[inline]
+    fn add_to_hash(&mut self, i: u64) {
+        self.hash = self.hash.rotate_left(5).bitxor(i).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        // SplitMix64 avalanche finalizer so entropy in upper bytes (e.g. big-endian
+        // offsets in Record<9>) mixes uniformly into both low (h1) and high (h2) SwissTable bits.
+        let mut z = self.hash;
+        z ^= z >> 30;
+        z = z.wrapping_mul(0xbf58476d1ce4e5b9);
+        z ^= z >> 27;
+        z = z.wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let chunk = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            self.add_to_hash(chunk);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let chunk = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64;
+            self.add_to_hash(chunk);
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            let chunk = u16::from_ne_bytes(bytes[..2].try_into().unwrap()) as u64;
+            self.add_to_hash(chunk);
+            bytes = &bytes[2..];
+        }
+        if let Some(&b) = bytes.first() {
+            self.add_to_hash(b as u64);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add_to_hash(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add_to_hash(i as u64);
+    }
+}
+
+type FastHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+
+#[inline]
+fn cow_str_to_bytes(s: Cow<'_, str>) -> Cow<'_, [u8]> {
+    match s {
+        Cow::Borrowed(b) => Cow::Borrowed(b.as_bytes()),
+        Cow::Owned(o) => Cow::Owned(o.into_bytes()),
+    }
+}
 
 use crate::catalog::header::*;
 use crate::catalog::import::disk_vector::DiskVector;
@@ -82,6 +167,26 @@ impl Default for ImportConfig {
     }
 }
 
+/// Per-B+Tree timing breakdown collected during bulk import.
+#[derive(Debug, Clone)]
+pub struct BptTreeTiming {
+    pub name: &'static str,
+    pub sort_secs: f64,
+    pub write_secs: f64,
+    pub pages: u32,
+}
+
+/// Phase-level timing breakdown collected during bulk import.
+#[derive(Debug, Clone, Default)]
+pub struct ImportTimings {
+    pub parse_secs: f64,
+    pub ext2id_prep_secs: f64,
+    pub bpt_sort_secs: f64,
+    pub bpt_write_secs: f64,
+    pub finalize_secs: f64,
+    pub trees: Vec<BptTreeTiming>,
+}
+
 /// Statistics reported upon import completion.
 #[derive(Debug, Clone, Default)]
 pub struct ImportSummary {
@@ -93,17 +198,17 @@ pub struct ImportSummary {
     pub total_pages: u32,
     pub parsing_errors: u64,
     pub error_messages: Vec<String>,
+    pub timings: ImportTimings,
 }
 
 /// Orchestrates end-to-end bulk import from Quad Model text streams into graph database files.
 pub struct BulkImporter {
     config: ImportConfig,
-    ext_bytes2id: HashMap<Vec<u8>, u64>,
-    label2id: HashMap<String, u32>,
-    key2id: HashMap<String, u32>,
+    label2id: FastHashMap<String, u32>,
+    key2id: FastHashMap<String, u32>,
     labels_vec: Vec<String>,
     keys_vec: Vec<String>,
-    node_name2id: HashMap<Record<9>, u64>,
+    node_name2id: FastHashMap<Record<9>, u64>,
 
     node_count: u64,
     edge_count: u64,
@@ -151,12 +256,11 @@ impl BulkImporter {
 
         Ok(Self {
             config,
-            ext_bytes2id: HashMap::new(),
-            label2id: HashMap::new(),
-            key2id: HashMap::new(),
+            label2id: FastHashMap::default(),
+            key2id: FastHashMap::default(),
             labels_vec: Vec::new(),
             keys_vec: Vec::new(),
-            node_name2id: HashMap::new(),
+            node_name2id: FastHashMap::default(),
             node_count: 0,
             edge_count: 0,
             node_label_count: 0,
@@ -191,21 +295,23 @@ impl BulkImporter {
         let (graph_dir, db_file_path) = resolve_graph_paths(db_path.as_ref());
         std::fs::create_dir_all(&graph_dir)?;
         self.graph_dir = graph_dir;
-        let mut db_file = OpenOptions::new()
+        let db_file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(true)
             .open(&db_file_path)?;
+        let mut db_writer = BufWriter::with_capacity(4 * 1024 * 1024, db_file);
 
         // Reserve Page 0 (placeholder 4096 zeroed bytes)
         let page0_buf = [0u8; PAGE_SIZE];
-        db_file.write_all(&page0_buf)?;
+        db_writer.write_all(&page0_buf)?;
 
         let mut external_writer = ExternalWriter::new(PAGE_SIZE as u64);
 
         // Phase 1: Parse input tokens
-        self.parse_quad_model(input_text, &mut db_file, &mut external_writer)?;
+        let t_parse = std::time::Instant::now();
+        self.parse_quad_model(input_text, &mut db_writer, &mut external_writer)?;
 
         // Flush sidecar tensor writers and record final slot counts
         for (&(key_id, is_edge), tw) in &mut self.tensor_writers {
@@ -220,32 +326,18 @@ impl BulkImporter {
         }
         self.tensor_writers.clear();
 
-        let (first_str_page, last_str_page) = external_writer.finish(&mut db_file)?;
+        let (first_str_page, last_str_page) = external_writer.finish(&mut db_writer)?;
+        let parse_secs = t_parse.elapsed().as_secs_f64();
 
-        // Convert external blobs (strings, lists, dicts) into ext2id records: Record<16>
-        for (bytes, offset) in &self.ext_bytes2id {
-            let len16 = std::cmp::min(bytes.len(), u16::MAX as usize) as u16;
-            let h = hash64(bytes);
-
-            let mut rec = [0u8; 16];
-            rec[0..2].copy_from_slice(&len16.to_be_bytes());
-            rec[2..10].copy_from_slice(&h.to_be_bytes());
-            rec[10] = ((offset >> 40) & 0xFF) as u8;
-            rec[11] = ((offset >> 32) & 0xFF) as u8;
-            rec[12] = ((offset >> 24) & 0xFF) as u8;
-            rec[13] = ((offset >> 16) & 0xFF) as u8;
-            rec[14] = ((offset >> 8) & 0xFF) as u8;
-            rec[15] = (offset & 0xFF) as u8;
-
-            self.ext2id.push(Record::new(rec))?;
-        }
-
+        // Finalize stream appends (ext2id records were already emitted on external-string interning)
+        let t_ext2id = std::time::Instant::now();
         self.ext2id.finish_appends()?;
         self.node_name.finish_appends()?;
         self.node_label.finish_appends()?;
         self.node_key_value.finish_appends()?;
         self.edge_key_value.finish_appends()?;
         self.from_to_label_edge.finish_appends()?;
+        let ext2id_prep_secs = t_ext2id.elapsed().as_secs_f64();
 
         // Phase 2 & 3: Permute, Sort & Bulk-load the 14 B+Trees
         let mut current_page = if last_str_page > 0 {
@@ -253,158 +345,249 @@ impl BulkImporter {
         } else {
             1
         };
+        let mut timings = ImportTimings {
+            parse_secs,
+            ext2id_prep_secs,
+            trees: Vec::with_capacity(14),
+            ..Default::default()
+        };
+        let mut record_tree = |name: &'static str, sort_s: f64, write_s: f64, pages: u32| {
+            timings.bpt_sort_secs += sort_s;
+            timings.bpt_write_secs += write_s;
+            timings.trees.push(BptTreeTiming {
+                name,
+                sort_secs: sort_s,
+                write_secs: write_s,
+                pages,
+            });
+        };
 
-        // 1. ext2id: Bpt<16>
+        // 1. ext2id: Bpt<16> (unique records emitted on external-string miss)
         let p_ext2id: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-        let r_ext = self
-            .ext2id
-            .create_bpt(&mut db_file, &p_ext2id, current_page, NoStat)?;
+        let (r_ext, s, w) = self.ext2id.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_ext2id,
+            current_page,
+            NoStat,
+            false,
+            true,
+        )?;
         let bpt_ext2id = r_ext.root_page_number;
         current_page += r_ext.total_pages;
+        record_tree("ext2id", s, w, r_ext.total_pages);
 
-        // 2. node_name: Bpt<15> -> Node(6) + Name(9)
+        // 2. node_name: Bpt<15> -> Node(6) + Name(9) (already strictly sorted by monotonic NodeId)
         let p_node_name: [usize; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
-        let r_nn = self
-            .node_name
-            .create_bpt(&mut db_file, &p_node_name, current_page, NoStat)?;
+        let (r_nn, s, w) = self.node_name.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_node_name,
+            current_page,
+            NoStat,
+            true,
+            true,
+        )?;
         let bpt_node_name = r_nn.root_page_number;
         current_page += r_nn.total_pages;
+        record_tree("node_name", s, w, r_nn.total_pages);
 
-        // 3. name_node: Bpt<15> -> Name(9) + Node(6)
+        // 3. name_node: Bpt<15> -> Name(9) + Node(6) (unique NodeId per entry)
         let p_name_node: [usize; 15] = [6, 7, 8, 9, 10, 11, 12, 13, 14, 0, 1, 2, 3, 4, 5];
-        let r_nm = self
-            .node_name
-            .create_bpt(&mut db_file, &p_name_node, current_page, NoStat)?;
+        let (r_nm, s, w) = self.node_name.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_name_node,
+            current_page,
+            NoStat,
+            false,
+            true,
+        )?;
         let bpt_name_node = r_nm.root_page_number;
         current_page += r_nm.total_pages;
+        record_tree("name_node", s, w, r_nm.total_pages);
 
         // 4. node_label: Bpt<10> -> Node(6) + Label(4)
         let p_node_label: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-        let r_nl = self
-            .node_label
-            .create_bpt(&mut db_file, &p_node_label, current_page, NoStat)?;
+        let (r_nl, s, w) = self.node_label.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_node_label,
+            current_page,
+            NoStat,
+            false,
+            false,
+        )?;
         let bpt_node_label = r_nl.root_page_number;
         current_page += r_nl.total_pages;
+        record_tree("node_label", s, w, r_nl.total_pages);
 
-        // 5. label_node: Bpt<10> -> Label(4) + Node(6) (Counts nodes per label)
+        // 5. label_node: Bpt<10> -> Label(4) + Node(6) (already deduped in node_label)
         let p_label_node: [usize; 10] = [6, 7, 8, 9, 0, 1, 2, 3, 4, 5];
         let mut label_stat = DictCountStat::new();
-        let r_ln = self.node_label.create_bpt(
-            &mut db_file,
+        let (r_ln, s, w) = self.node_label.create_bpt_timed_opts(
+            &mut db_writer,
             &p_label_node,
             current_page,
             &mut label_stat,
+            false,
+            true,
         )?;
         label_stat.finish();
         let bpt_label_node = r_ln.root_page_number;
         current_page += r_ln.total_pages;
+        record_tree("label_node", s, w, r_ln.total_pages);
 
         // 6. node_key_value: Bpt<19> -> Node(6) + Key(4) + Value(9)
         let p_nkv: [usize; 19] = [
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
         ];
-        let r_nkv = self
-            .node_key_value
-            .create_bpt(&mut db_file, &p_nkv, current_page, NoStat)?;
+        let (r_nkv, s, w) = self.node_key_value.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_nkv,
+            current_page,
+            NoStat,
+            false,
+            false,
+        )?;
         let bpt_node_key_value = r_nkv.root_page_number;
         current_page += r_nkv.total_pages;
+        record_tree("node_key_value", s, w, r_nkv.total_pages);
 
-        // 7. key_value_node: Bpt<19> -> Key(4) + Value(9) + Node(6) (Counts nodes per key)
+        // 7. key_value_node: Bpt<19> -> Key(4) + Value(9) + Node(6) (already deduped in node_key_value)
         let p_kvn: [usize; 19] = [
             6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 0, 1, 2, 3, 4, 5,
         ];
         let mut node_key_stat = DictCountStat::new();
-        let r_kvn = self.node_key_value.create_bpt(
-            &mut db_file,
+        let (r_kvn, s, w) = self.node_key_value.create_bpt_timed_opts(
+            &mut db_writer,
             &p_kvn,
             current_page,
             &mut node_key_stat,
+            false,
+            true,
         )?;
         node_key_stat.finish();
         let bpt_key_value_node = r_kvn.root_page_number;
         current_page += r_kvn.total_pages;
+        record_tree("key_value_node", s, w, r_kvn.total_pages);
 
-        // 8. edge_key_value: Bpt<19> -> Edge(6) + Key(4) + Value(9)
+        // 8. edge_key_value: Bpt<19> -> Edge(6) + Key(4) + Value(9) (already sorted & deduped per edge)
         let p_ekv: [usize; 19] = [
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
         ];
-        let r_ekv = self
-            .edge_key_value
-            .create_bpt(&mut db_file, &p_ekv, current_page, NoStat)?;
+        let (r_ekv, s, w) = self.edge_key_value.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_ekv,
+            current_page,
+            NoStat,
+            true,
+            true,
+        )?;
         let bpt_edge_key_value = r_ekv.root_page_number;
         current_page += r_ekv.total_pages;
+        record_tree("edge_key_value", s, w, r_ekv.total_pages);
 
-        // 9. key_value_edge: Bpt<19> -> Key(4) + Value(9) + Edge(6) (Counts edges per key)
+        // 9. key_value_edge: Bpt<19> -> Key(4) + Value(9) + Edge(6) (already deduped per edge)
         let p_kve: [usize; 19] = [
             6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 0, 1, 2, 3, 4, 5,
         ];
         let mut edge_key_stat = DictCountStat::new();
-        let r_kve = self.edge_key_value.create_bpt(
-            &mut db_file,
+        let (r_kve, s, w) = self.edge_key_value.create_bpt_timed_opts(
+            &mut db_writer,
             &p_kve,
             current_page,
             &mut edge_key_stat,
+            false,
+            true,
         )?;
         edge_key_stat.finish();
         let bpt_key_value_edge = r_kve.root_page_number;
         current_page += r_kve.total_pages;
+        record_tree("key_value_edge", s, w, r_kve.total_pages);
 
-        // 10. from_to_label_edge: Bpt<22> -> From(6) + To(6) + Label(4) + Edge(6)
-        let p_ftle: [usize; 22] = [
+        // Edge stream initial layout: Edge(0..6) + From(6..12) + To(12..18) + Label(18..22).
+        // 10. edge_from_to_label: already strictly sorted by monotonic EdgeId!
+        let p_eftl: [usize; 22] = [
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
         ];
-        let r_ftle =
-            self.from_to_label_edge
-                .create_bpt(&mut db_file, &p_ftle, current_page, NoStat)?;
+        let (r_eftl, s, w) = self.from_to_label_edge.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_eftl,
+            current_page,
+            NoStat,
+            true,
+            true,
+        )?;
+        let bpt_edge_from_to_label = r_eftl.root_page_number;
+        current_page += r_eftl.total_pages;
+        record_tree("edge_from_to_label", s, w, r_eftl.total_pages);
+
+        // 11. from_to_label_edge: Bpt<22> -> From(6) + To(6) + Label(4) + Edge(6)
+        let p_ftle: [usize; 22] = [
+            6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 0, 1, 2, 3, 4, 5,
+        ];
+        let (r_ftle, s, w) = self.from_to_label_edge.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_ftle,
+            current_page,
+            NoStat,
+            false,
+            true,
+        )?;
         let bpt_from_to_label_edge = r_ftle.root_page_number;
         current_page += r_ftle.total_pages;
+        record_tree("from_to_label_edge", s, w, r_ftle.total_pages);
 
-        // 11. to_label_from_edge: Bpt<22> -> To(6) + Label(4) + From(6) + Edge(6)
+        // 12. to_label_from_edge: Bpt<22> -> To(6) + Label(4) + From(6) + Edge(6)
         let p_tlfe: [usize; 22] = [
-            6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21,
+            12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5,
         ];
-        let r_tlfe =
-            self.from_to_label_edge
-                .create_bpt(&mut db_file, &p_tlfe, current_page, NoStat)?;
+        let (r_tlfe, s, w) = self.from_to_label_edge.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_tlfe,
+            current_page,
+            NoStat,
+            false,
+            true,
+        )?;
         let bpt_to_label_from_edge = r_tlfe.root_page_number;
         current_page += r_tlfe.total_pages;
+        record_tree("to_label_from_edge", s, w, r_tlfe.total_pages);
 
-        // 12. label_from_to_edge: Bpt<22> -> Label(4) + From(6) + To(6) + Edge(6) (Counts edges per label)
+        // 13. label_from_to_edge: Bpt<22> -> Label(4) + From(6) + To(6) + Edge(6) (Counts edges per label)
         let p_lfte: [usize; 22] = [
-            12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19, 20, 21,
+            18, 19, 20, 21, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 0, 1, 2, 3, 4, 5,
         ];
         let mut edge_label_stat = DictCountStat::new();
-        let r_lfte = self.from_to_label_edge.create_bpt(
-            &mut db_file,
+        let (r_lfte, s, w) = self.from_to_label_edge.create_bpt_timed_opts(
+            &mut db_writer,
             &p_lfte,
             current_page,
             &mut edge_label_stat,
+            false,
+            true,
         )?;
         edge_label_stat.finish();
         let bpt_label_from_to_edge = r_lfte.root_page_number;
         current_page += r_lfte.total_pages;
+        record_tree("label_from_to_edge", s, w, r_lfte.total_pages);
 
-        // 13. label_to_from_edge: Bpt<22> -> Label(4) + To(6) + From(6) + Edge(6)
+        // 14. label_to_from_edge: Bpt<22> -> Label(4) + To(6) + From(6) + Edge(6)
         let p_ltfe: [usize; 22] = [
-            12, 13, 14, 15, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21,
+            18, 19, 20, 21, 12, 13, 14, 15, 16, 17, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5,
         ];
-        let r_ltfe =
-            self.from_to_label_edge
-                .create_bpt(&mut db_file, &p_ltfe, current_page, NoStat)?;
+        let (r_ltfe, s, w) = self.from_to_label_edge.create_bpt_timed_opts(
+            &mut db_writer,
+            &p_ltfe,
+            current_page,
+            NoStat,
+            false,
+            true,
+        )?;
         let bpt_label_to_from_edge = r_ltfe.root_page_number;
         current_page += r_ltfe.total_pages;
+        record_tree("label_to_from_edge", s, w, r_ltfe.total_pages);
 
-        // 14. edge_from_to_label: Bpt<22> -> Edge(6) + From(6) + To(6) + Label(4)
-        let p_eftl: [usize; 22] = [
-            16, 17, 18, 19, 20, 21, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-        ];
-        let r_eftl =
-            self.from_to_label_edge
-                .create_bpt(&mut db_file, &p_eftl, current_page, NoStat)?;
-        let bpt_edge_from_to_label = r_eftl.root_page_number;
-        current_page += r_eftl.total_pages;
-
-        // Phase 4: Finalize Catalog Page 0 and write Dictionary Continuation Pages
+        // Phase 4: Flush buffered writes and finalize Catalog Page 0 + Dictionary Continuation Pages
+        let t_finalize = std::time::Instant::now();
+        let mut db_file = db_writer.into_inner().map_err(|e| e.into_error())?;
         self.finalize_catalog(
             &mut db_file,
             bpt_node_name,
@@ -429,6 +612,7 @@ impl BulkImporter {
             edge_key_stat.counts,
             current_page,
         )?;
+        timings.finalize_secs = t_finalize.elapsed().as_secs_f64();
 
         let final_file_size = db_file.metadata()?.len();
         let total_pages = (final_file_size / PAGE_SIZE as u64) as u32;
@@ -442,6 +626,7 @@ impl BulkImporter {
             total_pages,
             parsing_errors: self.parsing_errors,
             error_messages: self.error_messages.clone(),
+            timings,
         })
     }
 
@@ -489,28 +674,44 @@ impl BulkImporter {
         }
     }
 
-    fn intern_ext_bytes<W: Write>(
+    fn intern_ext_bytes<'a, W: Write>(
         &mut self,
-        bytes: &[u8],
+        bytes: Cow<'a, [u8]>,
+        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<u64> {
-        if let Some(&off) = self.ext_bytes2id.get(bytes) {
+        if let Some(&off) = ext_bytes2id.get(bytes.as_ref()) {
             Ok(off)
         } else {
-            let off = ext_writer.add_bytes(writer, bytes)?;
-            self.ext_bytes2id.insert(bytes.to_vec(), off);
+            let off = ext_writer.add_bytes(writer, bytes.as_ref())?;
+            let len16 = std::cmp::min(bytes.len(), u16::MAX as usize) as u16;
+            let h = hash64(bytes.as_ref());
+
+            let mut rec = [0u8; 16];
+            rec[0..2].copy_from_slice(&len16.to_be_bytes());
+            rec[2..10].copy_from_slice(&h.to_be_bytes());
+            rec[10] = ((off >> 40) & 0xFF) as u8;
+            rec[11] = ((off >> 32) & 0xFF) as u8;
+            rec[12] = ((off >> 24) & 0xFF) as u8;
+            rec[13] = ((off >> 16) & 0xFF) as u8;
+            rec[14] = ((off >> 8) & 0xFF) as u8;
+            rec[15] = (off & 0xFF) as u8;
+            self.ext2id.push(Record::new(rec))?;
+
+            ext_bytes2id.insert(bytes, off);
             Ok(off)
         }
     }
 
-    fn encode_node_token<W: Write>(
+    fn encode_node_token<'a, W: Write>(
         &mut self,
-        tok: &Token,
+        tok: Token<'a>,
+        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<Record<9>> {
-        let node_name = match tok {
+        match tok {
             Token::Identifier(s) => {
                 if !NodeName::is_valid_unquoted_string(s) {
                     return Err(DatabaseError::InvalidNodeFormat(
@@ -521,27 +722,71 @@ impl BulkImporter {
                         ),
                     ));
                 }
-                NodeName::String(s.clone())
+                let s_bytes = s.as_bytes();
+                if s_bytes.len() <= 8 {
+                    let mut b = [0u8; 9];
+                    b[0] = ValueDiskType::StrInl as u8;
+                    b[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
+                    Ok(Record::new(b))
+                } else {
+                    let off = self.intern_ext_bytes(
+                        Cow::Borrowed(s_bytes),
+                        ext_bytes2id,
+                        writer,
+                        ext_writer,
+                    )?;
+                    Ok(Value::encode_str_ext(s_bytes, off))
+                }
             }
-            Token::StringLiteral(s) => NodeName::String(s.clone()),
-            Token::NodeNum(id) => NodeName::Uint64(*id),
-            Token::HexId(hex_str) => NodeName::hex_from_str(hex_str)?,
-            Token::Uuid(uuid_str) => NodeName::uuid_from_str(uuid_str)?,
-            Token::Invalid(msg) => {
-                return Err(DatabaseError::InvalidNodeFormat(
-                    crate::storage::page::PageId::unassigned(),
-                    msg.clone(),
-                ));
+            Token::StringLiteral(s) => {
+                if s.len() <= 8 {
+                    let mut b = [0u8; 9];
+                    b[0] = ValueDiskType::StrInl as u8;
+                    b[1..1 + s.len()].copy_from_slice(s.as_bytes());
+                    Ok(Record::new(b))
+                } else {
+                    let prefix = [s.as_bytes()[0], s.as_bytes()[1]];
+                    let off = self.intern_ext_bytes(
+                        cow_str_to_bytes(s),
+                        ext_bytes2id,
+                        writer,
+                        ext_writer,
+                    )?;
+                    Ok(Value::encode_str_ext(&prefix, off))
+                }
             }
-            _ => {
-                return Err(DatabaseError::InvalidNodeFormat(
-                    crate::storage::page::PageId::unassigned(),
-                    format!("Invalid node identifier token: {:?}", tok),
-                ));
+            Token::NodeNum(id) => Ok(Value::encode_uint64(id)),
+            Token::HexId(hex_str) => {
+                let node_name = NodeName::hex_from_str(hex_str)?;
+                node_name.to_record(|bytes| {
+                    self.intern_ext_bytes(
+                        Cow::Owned(bytes.to_vec()),
+                        ext_bytes2id,
+                        writer,
+                        ext_writer,
+                    )
+                })
             }
-        };
-
-        node_name.to_record(|bytes| self.intern_ext_bytes(bytes, writer, ext_writer))
+            Token::Uuid(uuid_str) => {
+                let node_name = NodeName::uuid_from_str(uuid_str)?;
+                node_name.to_record(|bytes| {
+                    self.intern_ext_bytes(
+                        Cow::Owned(bytes.to_vec()),
+                        ext_bytes2id,
+                        writer,
+                        ext_writer,
+                    )
+                })
+            }
+            Token::Invalid(msg) => Err(DatabaseError::InvalidNodeFormat(
+                crate::storage::page::PageId::unassigned(),
+                msg,
+            )),
+            other => Err(DatabaseError::InvalidNodeFormat(
+                crate::storage::page::PageId::unassigned(),
+                format!("Invalid node identifier token: {:?}", other),
+            )),
+        }
     }
 
     fn record_parse_error(&mut self, line: usize, msg: impl Into<String>) {
@@ -551,13 +796,24 @@ impl BulkImporter {
         self.error_messages.push(format!("Line {}: {}", line, msg));
     }
 
-    fn parse_quad_model<W: Write>(
+    fn parse_quad_model<'a, W: Write>(
         &mut self,
-        input_text: &str,
+        input_text: &'a str,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<()> {
         let mut lexer = Lexer::new(input_text);
+        let mut edge_props_buf: Vec<[u8; 19]> = Vec::with_capacity(16);
+        let mut ext_bytes2id: FastHashMap<Cow<'a, [u8]>, u64> = if input_text.len() > 64 * 1024 {
+            self.node_name2id
+                .reserve((input_text.len() / 1024).min(4_000_000));
+            FastHashMap::with_capacity_and_hasher(
+                (input_text.len() / 256).min(4_000_000),
+                FxBuildHasher,
+            )
+        } else {
+            FastHashMap::default()
+        };
 
         while let Some(tok) = lexer.next_token() {
             if tok == Token::Endline {
@@ -566,14 +822,15 @@ impl BulkImporter {
             let line = lexer.current_line();
 
             // Line starts with first node identifier
-            let first_node_rec = match self.encode_node_token(&tok, writer, ext_writer) {
-                Ok(r) => r,
-                Err(e) => {
-                    self.record_parse_error(line, e.to_string());
-                    lexer.skip_to_endline();
-                    continue;
-                }
-            };
+            let first_node_rec =
+                match self.encode_node_token(tok, &mut ext_bytes2id, writer, ext_writer) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.record_parse_error(line, e.to_string());
+                        lexer.skip_to_endline();
+                        continue;
+                    }
+                };
 
             let next_tok = match lexer.next_token() {
                 Some(t) => t,
@@ -604,8 +861,12 @@ impl BulkImporter {
                     }
                 };
 
-                let second_node_rec = match self.encode_node_token(&second_tok, writer, ext_writer)
-                {
+                let second_node_rec = match self.encode_node_token(
+                    second_tok,
+                    &mut ext_bytes2id,
+                    writer,
+                    ext_writer,
+                ) {
                     Ok(r) => r,
                     Err(e) => {
                         self.record_parse_error(line, e.to_string());
@@ -636,8 +897,9 @@ impl BulkImporter {
                 }
 
                 // Expect edge label
-                let label_name = match lexer.next_token() {
-                    Some(Token::Identifier(s)) | Some(Token::StringLiteral(s)) => s,
+                let label_name: Cow<'a, str> = match lexer.next_token() {
+                    Some(Token::Identifier(s)) => Cow::Borrowed(s),
+                    Some(Token::StringLiteral(s)) => s,
                     Some(Token::Endline) => {
                         self.record_parse_error(line, "Expected edge label after ':'");
                         continue;
@@ -673,40 +935,55 @@ impl BulkImporter {
 
                 let label_id = self.get_or_create_label(&label_name);
 
-                // from_to_label_edge: From(6) + To(6) + Label(4) + Edge(6)
-                let mut ftle = [0u8; 22];
-                ftle[0] = ((from_id >> 40) & 0xFF) as u8;
-                ftle[1] = ((from_id >> 32) & 0xFF) as u8;
-                ftle[2] = ((from_id >> 24) & 0xFF) as u8;
-                ftle[3] = ((from_id >> 16) & 0xFF) as u8;
-                ftle[4] = ((from_id >> 8) & 0xFF) as u8;
-                ftle[5] = (from_id & 0xFF) as u8;
+                // Store initial edge stream in Edge(6) + From(6) + To(6) + Label(4) order so
+                // edge_from_to_label is already strictly sorted by monotonic EdgeId.
+                let mut eftl = [0u8; 22];
+                eftl[0] = ((edge_id >> 40) & 0xFF) as u8;
+                eftl[1] = ((edge_id >> 32) & 0xFF) as u8;
+                eftl[2] = ((edge_id >> 24) & 0xFF) as u8;
+                eftl[3] = ((edge_id >> 16) & 0xFF) as u8;
+                eftl[4] = ((edge_id >> 8) & 0xFF) as u8;
+                eftl[5] = (edge_id & 0xFF) as u8;
 
-                ftle[6] = ((to_id >> 40) & 0xFF) as u8;
-                ftle[7] = ((to_id >> 32) & 0xFF) as u8;
-                ftle[8] = ((to_id >> 24) & 0xFF) as u8;
-                ftle[9] = ((to_id >> 16) & 0xFF) as u8;
-                ftle[10] = ((to_id >> 8) & 0xFF) as u8;
-                ftle[11] = (to_id & 0xFF) as u8;
+                eftl[6] = ((from_id >> 40) & 0xFF) as u8;
+                eftl[7] = ((from_id >> 32) & 0xFF) as u8;
+                eftl[8] = ((from_id >> 24) & 0xFF) as u8;
+                eftl[9] = ((from_id >> 16) & 0xFF) as u8;
+                eftl[10] = ((from_id >> 8) & 0xFF) as u8;
+                eftl[11] = (from_id & 0xFF) as u8;
 
-                ftle[12..16].copy_from_slice(&label_id.to_be_bytes());
+                eftl[12] = ((to_id >> 40) & 0xFF) as u8;
+                eftl[13] = ((to_id >> 32) & 0xFF) as u8;
+                eftl[14] = ((to_id >> 24) & 0xFF) as u8;
+                eftl[15] = ((to_id >> 16) & 0xFF) as u8;
+                eftl[16] = ((to_id >> 8) & 0xFF) as u8;
+                eftl[17] = (to_id & 0xFF) as u8;
 
-                ftle[16] = ((edge_id >> 40) & 0xFF) as u8;
-                ftle[17] = ((edge_id >> 32) & 0xFF) as u8;
-                ftle[18] = ((edge_id >> 24) & 0xFF) as u8;
-                ftle[19] = ((edge_id >> 16) & 0xFF) as u8;
-                ftle[20] = ((edge_id >> 8) & 0xFF) as u8;
-                ftle[21] = (edge_id & 0xFF) as u8;
+                eftl[18..22].copy_from_slice(&label_id.to_be_bytes());
 
-                self.from_to_label_edge.push(Record::new(ftle))?;
+                self.from_to_label_edge.push(Record::new(eftl))?;
 
-                // Read edge properties
-                self.parse_properties_for_edge(line, edge_id, &mut lexer, writer, ext_writer)?;
+                // Read edge properties (sorted & deduped per edge so edge_key_value is pre-sorted)
+                self.parse_properties_for_edge(
+                    line,
+                    edge_id,
+                    &mut lexer,
+                    &mut ext_bytes2id,
+                    &mut edge_props_buf,
+                    writer,
+                    ext_writer,
+                )?;
             } else {
                 // Node line: first :label* [k:v]*
                 let node_id = self.get_or_create_node_id(first_node_rec)?;
                 self.parse_labels_and_properties_for_node(
-                    line, node_id, next_tok, &mut lexer, writer, ext_writer,
+                    line,
+                    node_id,
+                    next_tok,
+                    &mut lexer,
+                    &mut ext_bytes2id,
+                    writer,
+                    ext_writer,
                 )?;
             }
         }
@@ -714,14 +991,18 @@ impl BulkImporter {
         Ok(())
     }
 
-    fn parse_properties_for_edge<W: Write>(
+    #[allow(clippy::too_many_arguments)]
+    fn parse_properties_for_edge<'a, W: Write>(
         &mut self,
         line: usize,
         edge_id: u64,
-        lexer: &mut Lexer<'_>,
+        lexer: &mut Lexer<'a>,
+        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
+        edge_props_buf: &mut Vec<[u8; 19]>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<()> {
+        edge_props_buf.clear();
         while let Some(tok) = lexer.next_token() {
             match tok {
                 Token::Endline => break,
@@ -761,18 +1042,18 @@ impl BulkImporter {
 
                     let Some((key_id, val_rec)) = self.encode_property_value(
                         line,
-                        &key,
+                        key,
                         edge_id,
                         true,
                         val_tok,
                         lexer,
+                        ext_bytes2id,
                         writer,
                         ext_writer,
                     )?
                     else {
                         break;
                     };
-                    self.edge_key_count += 1;
 
                     // edge_key_value: Edge(6) + Key(4) + Value(9)
                     let mut ekv = [0u8; 19];
@@ -785,7 +1066,7 @@ impl BulkImporter {
                     ekv[6..10].copy_from_slice(&key_id.to_be_bytes());
                     ekv[10..19].copy_from_slice(val_rec.as_bytes());
 
-                    self.edge_key_value.push(Record::new(ekv))?;
+                    edge_props_buf.push(ekv);
                 }
                 Token::Invalid(msg) => {
                     self.record_parse_error(line, msg);
@@ -802,15 +1083,26 @@ impl BulkImporter {
                 }
             }
         }
+
+        if edge_props_buf.len() > 1 {
+            edge_props_buf.sort_unstable();
+            edge_props_buf.dedup();
+        }
+        for &ekv in edge_props_buf.iter() {
+            self.edge_key_count += 1;
+            self.edge_key_value.push(Record::new(ekv))?;
+        }
         Ok(())
     }
 
-    fn parse_labels_and_properties_for_node<W: Write>(
+    #[allow(clippy::too_many_arguments)]
+    fn parse_labels_and_properties_for_node<'a, W: Write>(
         &mut self,
         line: usize,
         node_id: u64,
-        mut current_tok: Token,
-        lexer: &mut Lexer<'_>,
+        mut current_tok: Token<'a>,
+        lexer: &mut Lexer<'a>,
+        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<()> {
@@ -820,11 +1112,25 @@ impl BulkImporter {
                 Token::Colon => {
                     // Expect label
                     match lexer.next_token() {
-                        Some(Token::Identifier(lbl) | Token::StringLiteral(lbl)) => {
+                        Some(Token::Identifier(lbl)) => {
+                            let label_id = self.get_or_create_label(lbl);
+                            self.node_label_count += 1;
+
+                            let mut nl = [0u8; 10];
+                            nl[0] = ((node_id >> 40) & 0xFF) as u8;
+                            nl[1] = ((node_id >> 32) & 0xFF) as u8;
+                            nl[2] = ((node_id >> 24) & 0xFF) as u8;
+                            nl[3] = ((node_id >> 16) & 0xFF) as u8;
+                            nl[4] = ((node_id >> 8) & 0xFF) as u8;
+                            nl[5] = (node_id & 0xFF) as u8;
+                            nl[6..10].copy_from_slice(&label_id.to_be_bytes());
+
+                            self.node_label.push(Record::new(nl))?;
+                        }
+                        Some(Token::StringLiteral(lbl)) => {
                             let label_id = self.get_or_create_label(&lbl);
                             self.node_label_count += 1;
 
-                            // node_label: Node(6) + Label(4)
                             let mut nl = [0u8; 10];
                             nl[0] = ((node_id >> 40) & 0xFF) as u8;
                             nl[1] = ((node_id >> 32) & 0xFF) as u8;
@@ -897,11 +1203,12 @@ impl BulkImporter {
 
                     let Some((key_id, val_rec)) = self.encode_property_value(
                         line,
-                        &key,
+                        key,
                         node_id,
                         false,
                         val_tok,
                         lexer,
+                        ext_bytes2id,
                         writer,
                         ext_writer,
                     )?
@@ -947,20 +1254,21 @@ impl BulkImporter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn encode_property_value<W: Write>(
+    fn encode_property_value<'a, W: Write>(
         &mut self,
         line: usize,
         key: &str,
         entity_id: u64,
         is_edge: bool,
-        tok: Token,
-        lexer: &mut Lexer<'_>,
+        tok: Token<'a>,
+        lexer: &mut Lexer<'a>,
+        ext_bytes2id: &mut FastHashMap<Cow<'a, [u8]>, u64>,
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<Option<(u32, Record<9>)>> {
         // Intercept tensor typed literals first so strict per-key schema is enforced
         if let Token::TypedString {
-            ref datatype,
+            datatype,
             ref value,
         } = tok
             && let Some(parsed_res) = parse_typed_tensor(datatype, value)
@@ -1057,18 +1365,23 @@ impl BulkImporter {
                 Record::new(b)
             }
             Token::StringLiteral(s) => {
-                let s_bytes = s.as_bytes();
-                if s_bytes.len() <= 8 {
+                if s.len() <= 8 {
                     b[0] = ValueDiskType::StrInl as u8;
-                    b[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
+                    b[1..1 + s.len()].copy_from_slice(s.as_bytes());
                     Record::new(b)
                 } else {
-                    let offset = self.intern_ext_bytes(s_bytes, writer, ext_writer)?;
-                    Value::encode_str_ext(s_bytes, offset)
+                    let prefix = [s.as_bytes()[0], s.as_bytes()[1]];
+                    let offset = self.intern_ext_bytes(
+                        cow_str_to_bytes(s),
+                        ext_bytes2id,
+                        writer,
+                        ext_writer,
+                    )?;
+                    Value::encode_str_ext(&prefix, offset)
                 }
             }
             Token::TypedString { datatype, value } => {
-                if let Some(res) = DateTime::parse_typed(&datatype, &value) {
+                if let Some(res) = DateTime::parse_typed(datatype, &value) {
                     match res {
                         Ok(dt) => {
                             b[0] = ValueDiskType::DateTime as u8;
@@ -1086,14 +1399,27 @@ impl BulkImporter {
                     }
                 } else {
                     // Fall back to external string for arbitrary datatypes
-                    let offset = self.intern_ext_bytes(value.as_bytes(), writer, ext_writer)?;
-                    Value::encode_str_ext(value.as_bytes(), offset)
+                    let prefix_bytes = value.as_bytes();
+                    let p0 = prefix_bytes.first().copied().unwrap_or(0);
+                    let p1 = prefix_bytes.get(1).copied().unwrap_or(0);
+                    let offset = self.intern_ext_bytes(
+                        cow_str_to_bytes(value),
+                        ext_bytes2id,
+                        writer,
+                        ext_writer,
+                    )?;
+                    Value::encode_str_ext(&[p0, p1], offset)
                 }
             }
             Token::LBracket => match parse_list_value(lexer, 0) {
                 Ok(elems) => {
                     let encoded = Value::encode_list_bytes(&elems);
-                    let offset = self.intern_ext_bytes(&encoded, writer, ext_writer)?;
+                    let offset = self.intern_ext_bytes(
+                        Cow::Owned(encoded),
+                        ext_bytes2id,
+                        writer,
+                        ext_writer,
+                    )?;
                     Value::encode_list_ext(offset)
                 }
                 Err(err) => {
@@ -1110,7 +1436,12 @@ impl BulkImporter {
             Token::LBrace => match parse_dict_value(lexer, 0) {
                 Ok(map) => {
                     let encoded = Value::encode_dict_bytes(&map);
-                    let offset = self.intern_ext_bytes(&encoded, writer, ext_writer)?;
+                    let offset = self.intern_ext_bytes(
+                        Cow::Owned(encoded),
+                        ext_bytes2id,
+                        writer,
+                        ext_writer,
+                    )?;
                     Value::encode_dict_ext(offset)
                 }
                 Err(err) => {
@@ -1430,7 +1761,7 @@ impl ParseValueError {
 }
 
 fn parse_nested_value(
-    tok: Token,
+    tok: Token<'_>,
     lexer: &mut Lexer<'_>,
     depth: usize,
 ) -> std::result::Result<Value, ParseValueError> {
@@ -1442,9 +1773,9 @@ fn parse_nested_value(
         Token::Double(v) => Ok(Value::Double(v)),
         Token::Bool(v) => Ok(Value::Bool(v)),
         Token::Null => Ok(Value::Null),
-        Token::StringLiteral(s) => Ok(Value::string(s)),
+        Token::StringLiteral(s) => Ok(Value::string(&s)),
         Token::TypedString { datatype, value } => {
-            if let Some(res) = DateTime::parse_typed(&datatype, &value) {
+            if let Some(res) = DateTime::parse_typed(datatype, &value) {
                 match res {
                     Ok(dt) => Ok(Value::DateTime(dt)),
                     Err(msg) => Err(ParseValueError::new(
@@ -1452,7 +1783,7 @@ fn parse_nested_value(
                         format!("invalid {} literal '{}': {}", datatype, value, msg),
                     )),
                 }
-            } else if let Some(res) = parse_typed_tensor(&datatype, &value) {
+            } else if let Some(res) = parse_typed_tensor(datatype, &value) {
                 match res {
                     Ok(v) => Ok(v),
                     Err(msg) => Err(ParseValueError::new(
@@ -1461,7 +1792,7 @@ fn parse_nested_value(
                     )),
                 }
             } else {
-                Ok(Value::string(value))
+                Ok(Value::string(&value))
             }
         }
         Token::LBracket => Ok(Value::List(parse_list_value(lexer, depth + 1)?)),
@@ -1549,7 +1880,8 @@ fn parse_dict_value(
 
     loop {
         let key = match key_tok {
-            Token::StringLiteral(k) | Token::Identifier(k) => k,
+            Token::StringLiteral(k) => k.into_owned(),
+            Token::Identifier(k) => k.to_string(),
             Token::Endline => {
                 return Err(ParseValueError::new(true, "unexpected end of line in dict"));
             }

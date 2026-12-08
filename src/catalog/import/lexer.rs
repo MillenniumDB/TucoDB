@@ -1,19 +1,23 @@
+use std::borrow::Cow;
 use std::str::FromStr;
 
 use crate::catalog::node_name::is_uuid_bytes;
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Token {
-    Identifier(String),
-    StringLiteral(String),
-    HexId(String),
-    Uuid(String),
+pub enum Token<'a> {
+    Identifier(&'a str),
+    StringLiteral(Cow<'a, str>),
+    HexId(&'a str),
+    Uuid(&'a str),
     NodeNum(u64),
     Integer(i64),
     Double(f64),
     Bool(bool),
     Null,
-    TypedString { datatype: String, value: String },
+    TypedString {
+        datatype: &'a str,
+        value: Cow<'a, str>,
+    },
     Colon,
     LArrow,   // <-
     RArrow,   // ->
@@ -28,7 +32,8 @@ pub enum Token {
 
 pub struct Lexer<'a> {
     input: &'a str,
-    chars: std::iter::Peekable<std::str::CharIndices<'a>>,
+    bytes: &'a [u8],
+    pos: usize,
     line: usize,
 }
 
@@ -36,220 +41,290 @@ impl<'a> Lexer<'a> {
     pub fn new(input: &'a str) -> Self {
         Self {
             input,
-            chars: input.char_indices().peekable(),
+            bytes: input.as_bytes(),
+            pos: 0,
             line: 1,
         }
     }
 
+    #[inline]
     pub fn current_line(&self) -> usize {
         self.line
     }
 
     /// Skips all remaining characters on the current line, consuming the trailing `\n` (if any).
     pub fn skip_to_endline(&mut self) {
-        for (_, ch) in self.chars.by_ref() {
-            if ch == '\n' {
-                self.line += 1;
-                break;
-            }
+        if let Some(rel) = self.bytes[self.pos..].iter().position(|&b| b == b'\n') {
+            self.pos += rel + 1;
+            self.line += 1;
+        } else {
+            self.pos = self.bytes.len();
         }
     }
 
-    pub fn next_token(&mut self) -> Option<Token> {
-        while let Some(&(idx, ch)) = self.chars.peek() {
-            match ch {
+    #[inline]
+    pub fn next_token(&mut self) -> Option<Token<'a>> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+
+        while self.pos < len {
+            let b = bytes[self.pos];
+            match b {
                 // Ignore horizontal whitespace
-                ' ' | '\t' | '\r' => {
-                    self.chars.next();
+                b' ' | b'\t' | b'\r' => {
+                    self.pos += 1;
                 }
                 // Endline
-                '\n' => {
-                    self.chars.next();
+                b'\n' => {
+                    self.pos += 1;
                     self.line += 1;
                     return Some(Token::Endline);
                 }
                 // Comments: skip until \n
-                '#' => {
-                    while let Some(&(_, c)) = self.chars.peek() {
-                        if c == '\n' {
-                            break;
-                        }
-                        self.chars.next();
+                b'#' => {
+                    if let Some(rel) = bytes[self.pos..].iter().position(|&c| c == b'\n') {
+                        self.pos += rel;
+                    } else {
+                        self.pos = len;
                     }
                 }
-                '/' => {
-                    self.chars.next();
-                    if let Some(&(_, '/')) = self.chars.peek() {
-                        while let Some(&(_, c)) = self.chars.peek() {
-                            if c == '\n' {
-                                break;
-                            }
-                            self.chars.next();
+                b'/' => {
+                    if bytes.get(self.pos + 1) == Some(&b'/') {
+                        self.pos += 2;
+                        if let Some(rel) = bytes[self.pos..].iter().position(|&c| c == b'\n') {
+                            self.pos += rel;
+                        } else {
+                            self.pos = len;
                         }
                     } else {
+                        self.pos += 1;
                         return Some(Token::Invalid("/".to_string()));
                     }
                 }
-                ':' => {
-                    self.chars.next();
+                b':' => {
+                    self.pos += 1;
                     return Some(Token::Colon);
                 }
-                '[' => {
-                    self.chars.next();
+                b'[' => {
+                    self.pos += 1;
                     return Some(Token::LBracket);
                 }
-                ']' => {
-                    self.chars.next();
+                b']' => {
+                    self.pos += 1;
                     return Some(Token::RBracket);
                 }
-                '{' => {
-                    self.chars.next();
+                b'{' => {
+                    self.pos += 1;
                     return Some(Token::LBrace);
                 }
-                '}' => {
-                    self.chars.next();
+                b'}' => {
+                    self.pos += 1;
                     return Some(Token::RBrace);
                 }
-                ',' => {
-                    self.chars.next();
+                b',' => {
+                    self.pos += 1;
                     return Some(Token::Comma);
                 }
-                '<' => {
-                    self.chars.next();
-                    if let Some(&(_, '-')) = self.chars.peek() {
-                        self.chars.next();
+                b'<' => {
+                    if bytes.get(self.pos + 1) == Some(&b'-') {
+                        self.pos += 2;
                         return Some(Token::LArrow);
                     }
+                    self.pos += 1;
                     return Some(Token::Invalid("<".to_string()));
                 }
-                '-' => {
-                    self.chars.next();
-                    if let Some(&(_, '>')) = self.chars.peek() {
-                        self.chars.next();
+                b'-' => {
+                    if bytes.get(self.pos + 1) == Some(&b'>') {
+                        self.pos += 2;
                         return Some(Token::RArrow);
                     }
-                    // Could be negative number
-                    if self.chars.peek().is_some_and(|&(_, d)| d.is_ascii_digit()) {
-                        return Some(self.read_number(idx, true));
+                    if bytes.get(self.pos + 1).is_some_and(|d| d.is_ascii_digit()) {
+                        let start = self.pos;
+                        self.pos += 1;
+                        return Some(self.read_number(start));
                     }
+                    self.pos += 1;
                     return Some(Token::Invalid("-".to_string()));
                 }
-                '"' => {
+                b'"' => {
                     return Some(self.read_string_literal());
                 }
-                '0'..='9' => {
-                    if let Some(uuid_tok) = self.try_read_uuid(idx) {
+                b'0'..=b'9' => {
+                    if bytes.get(self.pos + 8) == Some(&b'-')
+                        && let Some(uuid_tok) = self.try_read_uuid(self.pos)
+                    {
                         return Some(uuid_tok);
                     }
-                    // Check if 0x hex
-                    if ch == '0' {
-                        let mut lookahead = self.chars.clone();
-                        lookahead.next();
-                        if let Some((_, 'x' | 'X')) = lookahead.peek() {
-                            return Some(self.read_hex());
-                        }
+                    if b == b'0' && matches!(bytes.get(self.pos + 1), Some(b'x' | b'X')) {
+                        return Some(self.read_hex());
                     }
-                    return Some(self.read_number(idx, false));
+                    return Some(self.read_number(self.pos));
                 }
-                'a'..='z' | 'A'..='Z' | '_' => {
-                    if let Some(uuid_tok) = self.try_read_uuid(idx) {
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                    if b.is_ascii_hexdigit()
+                        && bytes.get(self.pos + 8) == Some(&b'-')
+                        && let Some(uuid_tok) = self.try_read_uuid(self.pos)
+                    {
                         return Some(uuid_tok);
                     }
                     return Some(self.read_word_or_typed());
                 }
-                other => {
-                    self.chars.next();
-                    return Some(Token::Invalid(other.to_string()));
+                _ => {
+                    let ch = self.input[self.pos..].chars().next().unwrap();
+                    self.pos += ch.len_utf8();
+                    return Some(Token::Invalid(ch.to_string()));
                 }
             }
         }
         None
     }
 
-    fn read_string_literal(&mut self) -> Token {
-        self.chars.next(); // consume opening quote
-        let mut s = String::new();
-        while let Some(&(_, ch)) = self.chars.peek() {
-            if ch == '\n' {
+    fn validate_after_closing_quote(&self) -> Option<char> {
+        let next_b = *self.bytes.get(self.pos)?;
+        let valid = match next_b {
+            b' ' | b'\t' | b'\r' | b'\n' | b',' | b']' | b'}' | b')' | b':' | b'#' => true,
+            b'/' => self.bytes.get(self.pos + 1) == Some(&b'/'),
+            b'-' => self.bytes.get(self.pos + 1) == Some(&b'>'),
+            b'<' => self.bytes.get(self.pos + 1) == Some(&b'-'),
+            _ => false,
+        };
+        if valid {
+            None
+        } else {
+            self.input[self.pos..].chars().next()
+        }
+    }
+
+    fn read_string_literal(&mut self) -> Token<'a> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+        self.pos += 1; // consume opening quote
+        let content_start = self.pos;
+
+        // Fast path: scan for closing quote without any escapes (zero allocation)
+        while self.pos < len {
+            match bytes[self.pos] {
+                b'"' => {
+                    let content_end = self.pos;
+                    self.pos += 1; // consume closing quote
+                    if let Some(bad_ch) = self.validate_after_closing_quote() {
+                        return Token::Invalid(format!(
+                            "Unexpected character '{}' immediately after closing quote (unescaped quote inside string?)",
+                            bad_ch
+                        ));
+                    }
+                    return Token::StringLiteral(Cow::Borrowed(
+                        &self.input[content_start..content_end],
+                    ));
+                }
+                b'\\' => break,
+                b'\n' => {
+                    return Token::Invalid("Unterminated string literal".to_string());
+                }
+                _ => {
+                    self.pos += 1;
+                }
+            }
+        }
+
+        if self.pos >= len {
+            return Token::Invalid("Unterminated string literal".to_string());
+        }
+
+        // Slow path: string contains backslash escapes
+        let mut s = String::with_capacity((self.pos - content_start) + 16);
+        s.push_str(&self.input[content_start..self.pos]);
+
+        while self.pos < len {
+            let b = bytes[self.pos];
+            if b == b'\n' {
                 return Token::Invalid("Unterminated string literal".to_string());
             }
-            self.chars.next();
-            if ch == '"' {
-                let valid_after_quote = match self.chars.peek() {
-                    None => true,
-                    Some(&(_, next_ch)) => match next_ch {
-                        ' ' | '\t' | '\r' | '\n' | ',' | ']' | '}' | ')' | ':' | '#' => true,
-                        '/' => {
-                            let mut la = self.chars.clone();
-                            la.next();
-                            matches!(la.peek(), Some(&(_, '/')))
-                        }
-                        '-' => {
-                            let mut la = self.chars.clone();
-                            la.next();
-                            matches!(la.peek(), Some(&(_, '>')))
-                        }
-                        '<' => {
-                            let mut la = self.chars.clone();
-                            la.next();
-                            matches!(la.peek(), Some(&(_, '-')))
-                        }
-                        _ => false,
-                    },
-                };
-                if !valid_after_quote {
-                    let bad_ch = self.chars.peek().unwrap().1;
+            if b == b'"' {
+                self.pos += 1; // consume closing quote
+                if let Some(bad_ch) = self.validate_after_closing_quote() {
                     return Token::Invalid(format!(
                         "Unexpected character '{}' immediately after closing quote (unescaped quote inside string?)",
                         bad_ch
                     ));
                 }
-                return Token::StringLiteral(s);
-            } else if ch == '\\' {
-                if let Some(&(_, escaped)) = self.chars.peek() {
-                    if escaped == '\n' {
-                        return Token::Invalid("Unterminated string escape".to_string());
-                    }
-                    self.chars.next();
-                    match escaped {
-                        'n' => s.push('\n'),
-                        't' => s.push('\t'),
-                        'r' => s.push('\r'),
-                        '\\' => s.push('\\'),
-                        '"' => s.push('"'),
-                        other => {
-                            s.push('\\');
-                            s.push(other);
-                        }
-                    }
-                } else {
+                return Token::StringLiteral(Cow::Owned(s));
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                if self.pos >= len {
                     return Token::Invalid("Unterminated string literal".to_string());
                 }
+                let esc = bytes[self.pos];
+                if esc == b'\n' {
+                    return Token::Invalid("Unterminated string escape".to_string());
+                }
+                match esc {
+                    b'n' => {
+                        s.push('\n');
+                        self.pos += 1;
+                    }
+                    b't' => {
+                        s.push('\t');
+                        self.pos += 1;
+                    }
+                    b'r' => {
+                        s.push('\r');
+                        self.pos += 1;
+                    }
+                    b'\\' => {
+                        s.push('\\');
+                        self.pos += 1;
+                    }
+                    b'"' => {
+                        s.push('"');
+                        self.pos += 1;
+                    }
+                    _ => {
+                        let ch = self.input[self.pos..].chars().next().unwrap();
+                        s.push('\\');
+                        s.push(ch);
+                        self.pos += ch.len_utf8();
+                    }
+                }
             } else {
-                s.push(ch);
+                // Copy maximal non-special slice in one go
+                let seg_start = self.pos;
+                self.pos += 1;
+                while self.pos < len {
+                    let nb = bytes[self.pos];
+                    if nb == b'"' || nb == b'\\' || nb == b'\n' {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                s.push_str(&self.input[seg_start..self.pos]);
             }
         }
+
         Token::Invalid("Unterminated string literal".to_string())
     }
 
-    fn read_hex(&mut self) -> Token {
-        self.chars.next(); // '0'
-        self.chars.next(); // 'x' or 'X'
-        let mut hex = String::from("0x");
+    fn read_hex(&mut self) -> Token<'a> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+        let start = self.pos;
+        self.pos += 2; // '0', 'x'|'X'
         let mut all_valid = true;
         let mut digit_count = 0usize;
-        while let Some(&(_, ch)) = self.chars.peek() {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
-                if !ch.is_ascii_hexdigit() {
+        while self.pos < len {
+            let b = bytes[self.pos];
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                if !b.is_ascii_hexdigit() {
                     all_valid = false;
                 }
-                hex.push(ch);
                 digit_count += 1;
-                self.chars.next();
+                self.pos += 1;
             } else {
                 break;
             }
         }
+        let hex = &self.input[start..self.pos];
         if digit_count == 0 || !all_valid {
             Token::Invalid(format!("Invalid hex literal: {}", hex))
         } else {
@@ -257,48 +332,35 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn read_number(&mut self, start_idx: usize, _is_negative: bool) -> Token {
+    fn read_number(&mut self, start_idx: usize) -> Token<'a> {
+        let bytes = self.bytes;
+        let len = bytes.len();
         let mut has_dot = false;
         let mut has_exp = false;
 
-        while let Some(&(_, ch)) = self.chars.peek() {
-            if ch.is_ascii_digit() {
-                self.chars.next();
-            } else if ch == '.' && !has_dot && !has_exp {
-                // Lookahead: is the next character a digit?
-                let mut lookahead = self.chars.clone();
-                lookahead.next();
-                if let Some((_, d)) = lookahead.peek() {
-                    if d.is_ascii_digit() {
-                        has_dot = true;
-                        self.chars.next();
-                    } else {
-                        break;
-                    }
+        while self.pos < len {
+            let b = bytes[self.pos];
+            if b.is_ascii_digit() {
+                self.pos += 1;
+            } else if b == b'.' && !has_dot && !has_exp {
+                if bytes.get(self.pos + 1).is_some_and(|d| d.is_ascii_digit()) {
+                    has_dot = true;
+                    self.pos += 1;
                 } else {
                     break;
                 }
-            } else if (ch == 'e' || ch == 'E') && !has_exp {
+            } else if (b == b'e' || b == b'E') && !has_exp {
                 has_exp = true;
-                self.chars.next();
-                if self
-                    .chars
-                    .peek()
-                    .is_some_and(|&(_, sign)| sign == '+' || sign == '-')
-                {
-                    self.chars.next();
+                self.pos += 1;
+                if matches!(bytes.get(self.pos), Some(b'+' | b'-')) {
+                    self.pos += 1;
                 }
             } else {
                 break;
             }
         }
 
-        let end_idx = self
-            .chars
-            .peek()
-            .map(|&(i, _)| i)
-            .unwrap_or(self.input.len());
-        let num_str = &self.input[start_idx..end_idx];
+        let num_str = &self.input[start_idx..self.pos];
 
         if has_dot || has_exp {
             if let Ok(val) = f64::from_str(num_str) {
@@ -311,8 +373,8 @@ impl<'a> Lexer<'a> {
         Token::Invalid(format!("Invalid number literal '{}'", num_str))
     }
 
-    fn try_read_uuid(&mut self, start_idx: usize) -> Option<Token> {
-        let bytes = self.input.as_bytes();
+    fn try_read_uuid(&mut self, start_idx: usize) -> Option<Token<'a>> {
+        let bytes = self.bytes;
         let candidate_bytes = bytes.get(start_idx..start_idx + 36)?;
         if !is_uuid_bytes(candidate_bytes) {
             return None;
@@ -326,66 +388,44 @@ impl<'a> Lexer<'a> {
             }
         }
         // Safe to slice because all 36 bytes are verified ASCII
-        let candidate = &self.input[start_idx..start_idx + 36];
-        for _ in 0..36 {
-            self.chars.next();
-        }
-        Some(Token::Uuid(candidate.to_string()))
+        self.pos = start_idx + 36;
+        Some(Token::Uuid(&self.input[start_idx..start_idx + 36]))
     }
 
-    fn read_word_or_typed(&mut self) -> Token {
-        let start_idx = self.chars.peek().unwrap().0;
-        while let Some(&(_, ch)) = self.chars.peek() {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
-                self.chars.next();
+    fn read_word_or_typed(&mut self) -> Token<'a> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+        let start_idx = self.pos;
+        self.pos += 1;
+        while self.pos < len {
+            let b = bytes[self.pos];
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                self.pos += 1;
             } else {
                 break;
             }
         }
-        let end_idx = self
-            .chars
-            .peek()
-            .map(|&(i, _)| i)
-            .unwrap_or(self.input.len());
-        let word = &self.input[start_idx..end_idx];
+        let word = &self.input[start_idx..self.pos];
 
         // Check if typed string: datatype("...")
-        if let Some(&(_, '(')) = self.chars.peek() {
-            let mut lookahead = self.chars.clone();
-            lookahead.next(); // '('
-            while let Some((_, ws)) = lookahead.peek() {
-                if *ws == ' ' || *ws == '\t' {
-                    lookahead.next();
-                } else {
-                    break;
-                }
+        if self.pos < len && bytes[self.pos] == b'(' {
+            let mut la = self.pos + 1;
+            while la < len && matches!(bytes[la], b' ' | b'\t') {
+                la += 1;
             }
-            if let Some((_, '"')) = lookahead.peek() {
+            if la < len && bytes[la] == b'"' {
                 // Confirmed typed string!
-                self.chars.next(); // consume '('
-                while let Some(&(_, ws)) = self.chars.peek() {
-                    if ws == ' ' || ws == '\t' {
-                        self.chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                let str_tok = self.read_string_literal();
-                let val_str = match str_tok {
+                self.pos = la;
+                let val_str = match self.read_string_literal() {
                     Token::StringLiteral(s) => s,
                     Token::Invalid(msg) => return Token::Invalid(msg),
                     _ => unreachable!(),
                 };
-                // Consume optional whitespace and closing ')'
-                while let Some(&(_, ws)) = self.chars.peek() {
-                    if ws == ' ' || ws == '\t' {
-                        self.chars.next();
-                    } else {
-                        break;
-                    }
+                while self.pos < len && matches!(bytes[self.pos], b' ' | b'\t') {
+                    self.pos += 1;
                 }
-                if let Some(&(_, ')')) = self.chars.peek() {
-                    self.chars.next();
+                if self.pos < len && bytes[self.pos] == b')' {
+                    self.pos += 1;
                 } else {
                     return Token::Invalid(format!(
                         "Expected closing ')' for typed literal {}(\"{}\")",
@@ -393,7 +433,7 @@ impl<'a> Lexer<'a> {
                     ));
                 }
                 return Token::TypedString {
-                    datatype: word.to_string(),
+                    datatype: word,
                     value: val_str,
                 };
             }
@@ -425,7 +465,7 @@ impl<'a> Lexer<'a> {
             };
         }
 
-        Token::Identifier(word.to_string())
+        Token::Identifier(word)
     }
 }
 
@@ -450,22 +490,20 @@ date_node :Event at:dateTime("2023-10-29T18:00:00Z")
             tokens.push(tok);
         }
 
-        assert!(tokens.contains(&Token::Identifier("Alice".into())));
+        assert!(tokens.contains(&Token::Identifier("Alice")));
         assert!(tokens.contains(&Token::Colon));
-        assert!(tokens.contains(&Token::Identifier("Person".into())));
-        assert!(tokens.contains(&Token::StringLiteral("Alice Cooper".into())));
+        assert!(tokens.contains(&Token::Identifier("Person")));
+        assert!(tokens.contains(&Token::StringLiteral(Cow::Borrowed("Alice Cooper"))));
         assert!(tokens.contains(&Token::Integer(30)));
         assert!(tokens.contains(&Token::Bool(true)));
         assert!(tokens.contains(&Token::RArrow));
-        assert!(tokens.contains(&Token::HexId("0x01A3".into())));
+        assert!(tokens.contains(&Token::HexId("0x01A3")));
         assert!(tokens.contains(&Token::NodeNum(1)));
         assert!(tokens.contains(&Token::NodeNum(2)));
-        assert!(tokens.contains(&Token::Uuid(
-            "123e4567-e89b-12d3-a456-426614174000".into()
-        )));
+        assert!(tokens.contains(&Token::Uuid("123e4567-e89b-12d3-a456-426614174000")));
         assert!(tokens.contains(&Token::TypedString {
-            datatype: "dateTime".into(),
-            value: "2023-10-29T18:00:00Z".into(),
+            datatype: "dateTime",
+            value: Cow::Borrowed("2023-10-29T18:00:00Z"),
         }));
     }
 }

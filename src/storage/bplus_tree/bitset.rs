@@ -20,6 +20,18 @@ impl<const N: usize> BitSet<N> {
         Self { bits: Self::MASK }
     }
 
+    #[inline]
+    pub const fn raw_bits(&self) -> u64 {
+        self.bits
+    }
+
+    #[inline]
+    pub const fn from_raw_bits(bits: u64) -> Self {
+        Self {
+            bits: bits & Self::MASK,
+        }
+    }
+
     pub fn get(&self, index: usize) -> bool {
         assert!(index < N, "Bit index out of bounds");
         (self.bits & (1u64 << index)) != 0
