@@ -476,6 +476,8 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     println!(" rust-db MQL Shell");
     println!(" Connected to database: {}", db_path.display());
     println!(" Type your query and press Enter.");
+    #[cfg(target_os = "linux")]
+    println!(" Use Shift+Enter (or Alt+Enter / Ctrl+J) for multi-line queries.");
     #[cfg(windows)]
     println!(" Type 'exit', 'quit', or press Ctrl+Z to leave.");
     #[cfg(not(windows))]
