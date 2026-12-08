@@ -484,13 +484,50 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 
     let stdin = io::stdin();
     let is_terminal = stdin.is_terminal();
-    let mut reader = stdin.lock();
+
+    #[cfg(target_os = "linux")]
+    let mut line_editor = if is_terminal {
+        Some(crate::cli::line_editor::LineEditor::new())
+    } else {
+        None
+    };
 
     loop {
-        print!("rust-db> ");
-        io::stdout().flush()?;
+        let repl_input = {
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(editor) = line_editor.as_mut() {
+                    match editor.read_line("rust-db> ") {
+                        Ok(crate::cli::line_editor::LineRead::Line(line)) => ReplInput::Line(line),
+                        Ok(crate::cli::line_editor::LineRead::Interrupted) => continue,
+                        Ok(crate::cli::line_editor::LineRead::Eof) => ReplInput::Eof {
+                            needs_newline: true,
+                        },
+                        Err(_) => {
+                            line_editor = None;
+                            print!("rust-db> ");
+                            io::stdout().flush()?;
+                            let mut reader = stdin.lock();
+                            read_repl_line(&mut reader, is_terminal)?
+                        }
+                    }
+                } else {
+                    print!("rust-db> ");
+                    io::stdout().flush()?;
+                    let mut reader = stdin.lock();
+                    read_repl_line(&mut reader, is_terminal)?
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                print!("rust-db> ");
+                io::stdout().flush()?;
+                let mut reader = stdin.lock();
+                read_repl_line(&mut reader, is_terminal)?
+            }
+        };
 
-        let line = match read_repl_line(&mut reader, is_terminal)? {
+        let line = match repl_input {
             ReplInput::Line(line) => line,
             ReplInput::Eof { needs_newline } => {
                 if is_terminal {
