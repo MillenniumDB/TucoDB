@@ -27,6 +27,27 @@ impl fmt::Display for InsertNodeTarget {
     }
 }
 
+/// Target entity specification inside a `[DETACH] DELETE` clause.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeleteTarget {
+    /// Bound query variable (e.g. `?n`, `?e`).
+    Var(Var),
+    /// Fixed node name (e.g. `X1`, `"Alice"`, `_n42`, `0xCAFE`, UUID).
+    Node(NodeName),
+    /// Fixed edge ID (e.g. `_e123`).
+    Edge(u64),
+}
+
+impl fmt::Display for DeleteTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Var(v) => write!(f, "{}", v),
+            Self::Node(name) => write!(f, "{}", name),
+            Self::Edge(id) => write!(f, "_e{}", id),
+        }
+    }
+}
+
 /// Atomic mutation action inside an `Op::Update` plan.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UpdateAction {
@@ -60,7 +81,7 @@ pub enum UpdateAction {
         label: String,
     },
     Delete {
-        targets: Vec<Var>,
+        targets: Vec<DeleteTarget>,
         detach: bool,
     },
     CreateTextIndex {

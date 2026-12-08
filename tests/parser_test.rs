@@ -1510,3 +1510,71 @@ E1 -> E5 :FOLLOWED_BY on: date("2000-01-01")
         );
     }
 }
+
+#[test]
+fn test_parse_direct_delete_targets() {
+    use rust_db::query::Op;
+    use rust_db::{DeleteTarget, NodeName, UpdateAction};
+
+    let mut vm = VarManager::new();
+    let op = parse_query(
+        r#"DETACH DELETE X1, _e123, _n42, "spaced node", 0xCAFE, 550e8400-e29b-41d4-a716-446655440000, _email, _node1, ?v"#,
+        &mut vm,
+    )
+    .expect("Failed to parse direct DELETE targets");
+
+    match op {
+        Op::Update { input, actions } => {
+            assert!(input.is_none());
+            assert_eq!(actions.len(), 1);
+            match &actions[0] {
+                UpdateAction::Delete { targets, detach } => {
+                    assert!(*detach);
+                    assert_eq!(targets.len(), 9);
+                    assert_eq!(targets[0], DeleteTarget::Node(NodeName::String("X1".into())));
+                    assert_eq!(targets[1], DeleteTarget::Edge(123));
+                    assert_eq!(targets[2], DeleteTarget::Node(NodeName::Uint64(42)));
+                    assert_eq!(
+                        targets[3],
+                        DeleteTarget::Node(NodeName::String("spaced node".into()))
+                    );
+                    assert_eq!(
+                        targets[4],
+                        DeleteTarget::Node(NodeName::hex_from_str("0xCAFE").unwrap())
+                    );
+                    assert_eq!(
+                        targets[5],
+                        DeleteTarget::Node(
+                            NodeName::uuid_from_str("550e8400-e29b-41d4-a716-446655440000")
+                                .unwrap()
+                        )
+                    );
+                    assert_eq!(
+                        targets[6],
+                        DeleteTarget::Node(NodeName::String("_email".into()))
+                    );
+                    assert_eq!(
+                        targets[7],
+                        DeleteTarget::Node(NodeName::String("_node1".into()))
+                    );
+                    assert!(matches!(&targets[8], DeleteTarget::Var(v) if v.name == "v"));
+                }
+                other => panic!("Expected UpdateAction::Delete, got {:?}", other),
+            }
+        }
+        other => panic!("Expected Op::Update, got {:?}", other),
+    }
+
+    for bad_q in [
+        "DELETE 123",
+        "DELETE _e99999999999999999999999999",
+        "DELETE _n99999999999999999999999999",
+    ] {
+        let mut vm_err = VarManager::new();
+        assert!(
+            parse_query(bad_q, &mut vm_err).is_err(),
+            "Expected parse error for: {}",
+            bad_q
+        );
+    }
+}

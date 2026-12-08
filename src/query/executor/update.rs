@@ -3,12 +3,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use crate::catalog::{GraphCatalog, IndexTarget, NodeId, Value};
+use crate::catalog::{EdgeId, GraphCatalog, IndexTarget, NodeId, Value};
 use crate::error::{DatabaseError, Result};
 use crate::query::executor::binding::Binding;
 use crate::query::expr::BindingExpr;
 use crate::query::logical::op::Op;
-use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
+use crate::query::logical::update::{DeleteTarget, InsertNodeTarget, UpdateAction};
 use crate::query::optimizer::Optimizer;
 use crate::query::params::Params;
 use crate::query::var::{Var, VarManager};
@@ -114,7 +114,7 @@ enum LoweredAction {
         label: String,
     },
     Delete {
-        targets: Vec<Var>,
+        targets: Vec<DeleteTarget>,
         detach: bool,
     },
     CreateTextIndex {
@@ -471,35 +471,66 @@ pub fn execute_update(
                 }
                 LoweredAction::Delete { targets, detach } => {
                     for target in targets {
-                        match ctx.binding.get(target).clone() {
-                            Value::Node(nid) => {
-                                if !deleted_nodes_in_stmt.insert(nid.id) {
-                                    continue;
+                        match target {
+                            DeleteTarget::Var(var) => match ctx.binding.get(var).clone() {
+                                Value::Node(nid) => {
+                                    if !deleted_nodes_in_stmt.insert(nid.id) {
+                                        continue;
+                                    }
+                                    let out = catalog.delete_node(nid, *detach)?;
+                                    if out.deleted {
+                                        summary.nodes_deleted += 1;
+                                        summary.edges_deleted += out.edges_deleted;
+                                        summary.labels_removed += out.labels_removed;
+                                        summary.properties_removed += out.properties_removed;
+                                    }
                                 }
-                                let out = catalog.delete_node(nid, *detach)?;
-                                if out.deleted {
-                                    summary.nodes_deleted += 1;
-                                    summary.edges_deleted += out.edges_deleted;
-                                    summary.labels_removed += out.labels_removed;
-                                    summary.properties_removed += out.properties_removed;
+                                Value::Edge(eid) => {
+                                    if !deleted_edges_in_stmt.insert(eid.id) {
+                                        continue;
+                                    }
+                                    let out = catalog.delete_edge(eid)?;
+                                    if out.deleted {
+                                        summary.edges_deleted += 1;
+                                        summary.properties_removed += out.properties_removed;
+                                    }
+                                }
+                                Value::Null => {}
+                                other => {
+                                    return Err(DatabaseError::QueryExecution(format!(
+                                        "DELETE {} requires a node or edge, found {:?}",
+                                        var, other
+                                    )));
+                                }
+                            },
+                            DeleteTarget::Node(name) => {
+                                if let Some(nid) = catalog.get_node_by_name(name)? {
+                                    if !deleted_nodes_in_stmt.insert(nid.id) {
+                                        continue;
+                                    }
+                                    let out = catalog.delete_node(nid, *detach)?;
+                                    if out.deleted {
+                                        summary.nodes_deleted += 1;
+                                        summary.edges_deleted += out.edges_deleted;
+                                        summary.labels_removed += out.labels_removed;
+                                        summary.properties_removed += out.properties_removed;
+                                    }
                                 }
                             }
-                            Value::Edge(eid) => {
-                                if !deleted_edges_in_stmt.insert(eid.id) {
+                            DeleteTarget::Edge(raw_id) => {
+                                // EdgeId is 48-bit; values beyond 48 bits can never exist in storage.
+                                if *raw_id > 0x0000_FFFF_FFFF_FFFF {
                                     continue;
                                 }
-                                let out = catalog.delete_edge(eid)?;
+                                if !deleted_edges_in_stmt.insert(*raw_id) {
+                                    continue;
+                                }
+                                let out =
+                                    catalog.delete_edge(EdgeId::new(*raw_id, catalog.graph_id))?;
                                 if out.deleted {
                                     summary.edges_deleted += 1;
                                     summary.properties_removed += out.properties_removed;
                                 }
-                            }
-                            Value::Null => {}
-                            other => {
-                                return Err(DatabaseError::QueryExecution(format!(
-                                    "DELETE {} requires a node or edge, found {:?}",
-                                    target, other
-                                )));
                             }
                         }
                     }

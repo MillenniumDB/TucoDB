@@ -1,0 +1,2 @@
+INSERT (Ephemeral1 :Ephemeral {v: 1})
+DELETE Ephemeral1, Ephemeral1

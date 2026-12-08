@@ -1,0 +1,2 @@
+MATCH (?n :DropGroup)
+DETACH DELETE ?n

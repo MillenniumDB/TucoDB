@@ -1,0 +1,62 @@
+# Nodes for direct isolated, edge-unlocked, and DETACH DELETE tests
+X1 :Isolated role:"direct_isolated"
+N1 :Endpoint role:"unlock_after_edge"
+N2 :Keep role:"keep"
+N3 :Keep role:"keep"
+Hub1 :Hub role:"direct_detach"
+
+# Surviving core nodes
+Keep1 :Keep role:"keep"
+Keep2 :Keep role:"keep"
+Keep3 :Keep role:"keep"
+Keep4 :Keep role:"keep"
+Keep5 :Keep role:"keep"
+Keep6 :Keep role:"keep"
+
+# Typed node names and string collision lookalikes
+_n42 :Typed role:"uint64_del"
+"_n42" :CollisionSurvivor role:"str_survives"
+"spaced node" :Typed role:"quoted_del"
+0xCAFE :Typed role:"hex_del"
+550e8400-e29b-41d4-a716-446655440000 :Typed role:"uuid_del"
+_email :Typed role:"ident_e_prefix_del"
+_node1 :Typed role:"ident_n_prefix_del"
+"_e1" :CollisionSurvivor role:"edge_lookalike_survives"
+"_e99" :QuotedLookalike role:"edge_lookalike_del"
+
+# Nodes for MATCH ... DELETE, MATCH ... DETACH DELETE, LET ... DETACH DELETE, and mixed DELETE
+M1 :MatchIsolated role:"match_isolated"
+M2 :MatchIsolated role:"match_isolated"
+M3 :Keep role:"keep"
+D1 :DropGroup role:"match_detach"
+D2 :DropGroup role:"match_detach"
+L1 :LetTarget role:"let_detach"
+PairA :MixedTarget role:"mixed_del"
+PairB :Keep role:"keep"
+
+# Edges (25 total; _e0.._e14 are deleted by pre/ scripts, _e15.._e24 survive)
+N1 -> N2 :DirectLink weight:10
+N2 -> N3 :EdgeOne weight:20
+PairA -> PairB :PairLink weight:30
+Hub1 -> Keep1 :HubOut
+Keep2 -> Hub1 :HubIn
+Hub1 -> Hub1 :HubSelf
+M1 -> M2 :TempEdge
+M2 -> M3 :TempEdge
+M1 -> M1 :TempEdge
+D1 -> D2 :GroupLink
+D1 -> Keep1 :CrossLink
+Keep2 -> D2 :CrossLink
+D2 -> D2 :SelfLoop
+L1 -> Keep1 :LetEdge
+Keep3 -> L1 :LetInEdge
+Keep1 -> Keep2 :KeepEdge tag:"k1_k2"
+Keep2 -> Keep3 :KeepEdge tag:"k2_k3"
+Keep3 -> Keep4 :KeepEdge tag:"k3_k4"
+Keep4 -> Keep5 :KeepEdge tag:"k4_k5"
+Keep5 -> Keep6 :KeepEdge tag:"k5_k6"
+Keep6 -> Keep1 :KeepEdge tag:"k6_k1"
+N2 -> Keep1 :KeepEdge tag:"n2_k1"
+N3 -> Keep2 :KeepEdge tag:"n3_k2"
+M3 -> Keep1 :KeepEdge tag:"m3_k1"
+PairB -> Keep6 :KeepEdge tag:"pb_k6"

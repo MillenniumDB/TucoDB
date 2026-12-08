@@ -12,7 +12,7 @@ use crate::query::logical::op::{
 };
 use crate::query::logical::path::{PathExpr, PathMode, PathPattern};
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
-use crate::query::logical::update::{InsertNodeTarget, UpdateAction};
+use crate::query::logical::update::{DeleteTarget, InsertNodeTarget, UpdateAction};
 use crate::query::params::Params;
 use crate::query::parser::expr_parser::ExprParser;
 use crate::query::parser::lexer::{Lexer, Token, TokenKind};
@@ -3029,11 +3029,57 @@ impl<'a> QueryParser<'a> {
             let tok = self.advance().clone();
             match tok.kind {
                 TokenKind::Variable(name) => {
-                    targets.push(self.var_mgr.get_or_create_var(&name, VarType::Variant));
+                    targets.push(DeleteTarget::Var(
+                        self.var_mgr.get_or_create_var(&name, VarType::Variant),
+                    ));
+                }
+                TokenKind::Ident(name) => {
+                    if let Some(id_str) = name.strip_prefix("_e")
+                        && !id_str.is_empty()
+                        && id_str.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        let id = id_str.parse::<u64>().map_err(|_| {
+                            format!(
+                                "Edge identifier '{}' overflows u64 range (0..={}) at line {}, col {}",
+                                name,
+                                u64::MAX,
+                                tok.span.line,
+                                tok.span.col
+                            )
+                        })?;
+                        targets.push(DeleteTarget::Edge(id));
+                    } else if let Some(id_str) = name.strip_prefix("_n")
+                        && !id_str.is_empty()
+                        && id_str.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        let id = id_str.parse::<u64>().map_err(|_| {
+                            format!(
+                                "uint64 node identifier '{}' overflows u64 range (0..={}) at line {}, col {}",
+                                name,
+                                u64::MAX,
+                                tok.span.line,
+                                tok.span.col
+                            )
+                        })?;
+                        targets.push(DeleteTarget::Node(NodeName::Uint64(id)));
+                    } else {
+                        targets.push(DeleteTarget::Node(NodeName::String(name)));
+                    }
+                }
+                TokenKind::String(name) => {
+                    targets.push(DeleteTarget::Node(NodeName::String(name)));
+                }
+                TokenKind::Hex(hex_str) => {
+                    let name = NodeName::hex_from_str(&hex_str).map_err(|e| e.to_string())?;
+                    targets.push(DeleteTarget::Node(name));
+                }
+                TokenKind::Uuid(uuid_str) => {
+                    let name = NodeName::uuid_from_str(&uuid_str).map_err(|e| e.to_string())?;
+                    targets.push(DeleteTarget::Node(name));
                 }
                 other => {
                     return Err(format!(
-                        "Expected variable '?var' in DELETE at line {}, col {}, found {:?}",
+                        "Expected variable '?var', node name, or edge id '_e<id>' in DELETE at line {}, col {}, found {:?}",
                         tok.span.line, tok.span.col, other
                     ));
                 }

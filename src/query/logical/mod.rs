@@ -15,4 +15,4 @@ pub use pattern::{
     EdgePattern, EdgeProperty, EdgePropertyRange, NodeLabel, NodeProperty, NodePropertyRange,
     OpBasicGraphPattern, PropertyBound, VarOr,
 };
-pub use update::{InsertNodeTarget, UpdateAction};
+pub use update::{DeleteTarget, InsertNodeTarget, UpdateAction};

@@ -1,0 +1,2 @@
+MATCH (?k :Keep)
+DELETE ?k

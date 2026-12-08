@@ -1,0 +1,2 @@
+LET ?x = 42
+DELETE ?x

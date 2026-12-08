@@ -381,3 +381,100 @@ fn test_secondary_index_mutation_hooks_on_commit_and_rollback() {
 
     check_all_14_trees(db.catalog());
 }
+
+#[test]
+fn test_direct_delete_by_node_name_and_edge_id() {
+    let tmp = NamedTempFile::new().unwrap();
+    let db = Database::create_with_config(
+        tmp.path(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+
+    // Insert named, typed, and connected nodes
+    db.execute(
+        r#"INSERT (X1 :Isolated {tag: "solo"}),
+                  (X2 :Person {name: "Alice"}),
+                  (X3 :Person {name: "Bob"}),
+                  (X2)-[:Knows {since: 2024}]->(X3),
+                  (X3)-[:SelfRef]->(X3),
+                  (_n99 :Uint),
+                  ("quoted node" :Quoted),
+                  (0xCAFE :HexNode),
+                  (550e8400-e29b-41d4-a716-446655440000 :UuidNode)"#,
+    )
+    .unwrap();
+    assert_eq!(db.stats().unwrap().node_count, 7);
+    assert_eq!(db.stats().unwrap().edge_count, 2);
+
+    // 1. Direct DELETE on isolated node X1
+    let s1 = db.execute("DELETE X1").unwrap();
+    assert_eq!(s1.nodes_deleted, 1);
+    assert_eq!(s1.labels_removed, 1);
+    assert_eq!(s1.properties_removed, 1);
+    assert_eq!(db.stats().unwrap().node_count, 6);
+
+    // 2. Direct DELETE on connected node X2 fails with NodeHasEdges
+    let err = db.execute("DELETE X2");
+    assert!(matches!(err, Err(DatabaseError::NodeHasEdges(_))));
+    assert_eq!(db.stats().unwrap().node_count, 6);
+    assert_eq!(db.stats().unwrap().edge_count, 2);
+
+    // 3. Edge IDs > 48 bits must NOT truncate to _e0
+    let noop_big = db.execute("DELETE _e281474976710656").unwrap();
+    assert_eq!(noop_big.edges_deleted, 0);
+    assert_eq!(db.stats().unwrap().edge_count, 2);
+
+    // 4. Direct DELETE _e0 deletes the Knows edge; then X2 becomes isolated and DELETE X2 succeeds
+    let s_edge = db.execute("DELETE _e0").unwrap();
+    assert_eq!(s_edge.edges_deleted, 1);
+    assert_eq!(s_edge.properties_removed, 1);
+    assert_eq!(db.stats().unwrap().edge_count, 1);
+
+    let s_x2 = db.execute("DELETE X2").unwrap();
+    assert_eq!(s_x2.nodes_deleted, 1);
+    assert_eq!(db.stats().unwrap().node_count, 5);
+
+    // 5. Direct DETACH DELETE X3 cascades its self-loop edge _e1
+    let s_x3 = db.execute("DETACH DELETE X3").unwrap();
+    assert_eq!(s_x3.nodes_deleted, 1);
+    assert_eq!(s_x3.edges_deleted, 1);
+    assert_eq!(db.stats().unwrap().node_count, 4);
+    assert_eq!(db.stats().unwrap().edge_count, 0);
+
+    // 6. Direct DELETE with typed node names (uint64, quoted string, hex, UUID) in one statement
+    let s_typed = db
+        .execute(r#"DELETE _n99, "quoted node", 0xCAFE, 550e8400-e29b-41d4-a716-446655440000"#)
+        .unwrap();
+    assert_eq!(s_typed.nodes_deleted, 4);
+    assert_eq!(db.stats().unwrap().node_count, 0);
+
+    // 7. Non-existent targets are clean no-ops
+    let s_missing = db.execute("DELETE DoesNotExist, _e999999").unwrap();
+    assert!(s_missing.is_empty());
+
+    // 8. Chained INSERT + direct DELETE in a single statement, and duplicate target dedup
+    let s_chain = db.execute("INSERT (Z1 :Tmp) DELETE Z1, Z1").unwrap();
+    assert_eq!(s_chain.nodes_created, 1);
+    assert_eq!(s_chain.nodes_deleted, 1);
+    assert_eq!(db.stats().unwrap().node_count, 0);
+
+    // 9. Mixed edge + node deletion in order (`DELETE _e<id>, NodeName`)
+    db.execute("INSERT (A1), (A2), (A1)-[:Link]->(A2)").unwrap();
+    let edge_rows = db
+        .query("MATCH (A1)-[?e :Link]->(A2) RETURN ?e AS ?e")
+        .unwrap();
+    let eid = match edge_rows.rows()[0].get_by_name("e") {
+        Some(Value::Edge(e)) => e.id,
+        other => panic!("Expected Edge value, got {:?}", other),
+    };
+    let s_mixed = db
+        .execute(&format!("DELETE _e{}, A1, A2", eid))
+        .unwrap();
+    assert_eq!(s_mixed.edges_deleted, 1);
+    assert_eq!(s_mixed.nodes_deleted, 2);
+    assert_eq!(db.stats().unwrap().node_count, 0);
+    assert_eq!(db.stats().unwrap().edge_count, 0);
+
+    check_all_14_trees(db.catalog());
+}

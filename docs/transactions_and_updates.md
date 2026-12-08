@@ -133,8 +133,8 @@ sequenceDiagram
 | **`MATCH ... INSERT`** | `MATCH (?a :Person {name: "Alice"}), (?b :Person {name: "Bob"}) INSERT (?a)-[:Knows {since: $year}]->(?b)` | Creates edges/nodes for each matched binding. Bound variables reuse their `NodeId`; unbound variables create a new anonymous node and bind it for subsequent actions in the same row. |
 | **`SET` (properties & labels)** | `MATCH (?p :Person) SET ?p.age = ?p.age + $delta, ?p :Verified` | Evaluates arbitrary MQL expressions (including `$param` and properties not mentioned in `WHERE`). Overwrites existing property values; `SET ?p.k = NULL` deletes the property. |
 | **`REMOVE`** | `MATCH (?p :Person) REMOVE ?p.temp, ?p :Draft` | Deletes properties from nodes/edges and removes labels from nodes (no-op if absent). |
-| **`DELETE`** | `MATCH (?a)-[?e :Knows]->(?b) DELETE ?e` | Deletes matched edges or isolated nodes. Deleting a node with any incoming or outgoing edge fails with `DatabaseError::NodeHasEdges` and rolls back the entire statement. |
-| **`DETACH DELETE`** | `MATCH (?p :Person {name: "Bob"}) DETACH DELETE ?p` | Cascade-deletes all incident edges (including self-loops) and their properties before deleting the node. |
+| **`DELETE`** | `MATCH (?a)-[?e :Knows]->(?b) DELETE ?e` / `DELETE X1, _e123` | Deletes matched variables (`?var`) or direct entity targets (node names like `X1`, `"quoted"`, `_n42`, `0xCAFE`, UUID, or edge IDs like `_e123`). Deleting a node with any incoming or outgoing edge fails with `DatabaseError::NodeHasEdges` and rolls back the entire statement. |
+| **`DETACH DELETE`** | `MATCH (?p :Person {name: "Bob"}) DETACH DELETE ?p` / `DETACH DELETE X1` | Cascade-deletes all incident edges (including self-loops) and their properties before deleting the node. |
 
 Update clauses can be chained in a single statement (e.g., `MATCH ... SET ... REMOVE ...`) and support all typed `NodeName` literals (`N1`, `"quoted"`, `_n99`, `0xFACADE`, UUID) as well as `$param` bindings in `INSERT` property maps and `SET` expressions.
 

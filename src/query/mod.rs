@@ -30,7 +30,8 @@ pub use expr::{
     lte, neq, not, or, param, properties, val, var as expr_var,
 };
 pub use logical::{
-    AggregateKind, AggregateSpec, DerivedExpr, EdgePattern, EdgeProperty, InsertNodeTarget,
+    AggregateKind, AggregateSpec, DeleteTarget, DerivedExpr, EdgePattern, EdgeProperty,
+    InsertNodeTarget,
     LogicalExpr, NodeLabel, NodeProperty, Op, OpBasicGraphPattern, PathExpr, PathMode, PathPattern,
     UpdateAction, VarOr, log_add, log_and, log_eq, log_gt, log_gte, log_labels, log_lt, log_lte,
     log_neq, log_not, log_or, log_param, log_prop, log_properties, log_sub, log_val, log_var,

@@ -1,0 +1,2 @@
+MATCH (?a)-[?e :TempEdge]->(?b)
+DELETE ?e

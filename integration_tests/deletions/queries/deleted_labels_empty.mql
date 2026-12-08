@@ -1,0 +1,19 @@
+MATCH (?n :Isolated) RETURN ?n
+UNION ALL
+MATCH (?n :Endpoint) RETURN ?n
+UNION ALL
+MATCH (?n :Hub) RETURN ?n
+UNION ALL
+MATCH (?n :Typed) RETURN ?n
+UNION ALL
+MATCH (?n :QuotedLookalike) RETURN ?n
+UNION ALL
+MATCH (?n :MatchIsolated) RETURN ?n
+UNION ALL
+MATCH (?n :DropGroup) RETURN ?n
+UNION ALL
+MATCH (?n :LetTarget) RETURN ?n
+UNION ALL
+MATCH (?n :MixedTarget) RETURN ?n
+UNION ALL
+MATCH (?n :Ephemeral) RETURN ?n

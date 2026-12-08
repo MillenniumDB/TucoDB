@@ -15,7 +15,8 @@ pub use db::{
 };
 pub use error::{DatabaseError, Result};
 pub use query::{
-    ExecutionContext, InsertNodeTarget, MutationSummary, Params, PlanBuilder, UpdateAction, Var,
+    DeleteTarget, ExecutionContext, InsertNodeTarget, MutationSummary, Params, PlanBuilder,
+    UpdateAction, Var,
     VarType,
 };
 pub use storage::bplus_tree::{BPlusTree, BptIter, Record};

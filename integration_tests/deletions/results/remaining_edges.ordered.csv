@@ -1,0 +1,11 @@
+?a,?b,?tag
+Keep1,Keep2,k1_k2
+Keep2,Keep3,k2_k3
+Keep3,Keep4,k3_k4
+Keep4,Keep5,k4_k5
+Keep5,Keep6,k5_k6
+Keep6,Keep1,k6_k1
+M3,Keep1,m3_k1
+N2,Keep1,n2_k1
+N3,Keep2,n3_k2
+PairB,Keep6,pb_k6
