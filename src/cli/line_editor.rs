@@ -1,7 +1,6 @@
-use std::ffi::{c_int, c_ulong, c_ushort};
-use std::io::{self, Read, Write};
-use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
+#[cfg(any(target_os = "linux", test))]
+use std::io::Read;
+use std::io::{self, Write};
 
 /// Outcome of reading a single interactive REPL input (single- or multi-line).
 #[derive(Debug, PartialEq, Eq)]
@@ -11,109 +10,1023 @@ pub enum LineRead {
     Eof,
 }
 
-// Linux termios & ioctl constants (from <bits/termios*.h> and <asm-generic/ioctls.h>).
-const TCSANOW: c_int = 0;
-const ICRNL: u32 = 0o000_400;
-const IXON: u32 = 0o002_000;
-const ISIG: u32 = 0o000_001;
-const ICANON: u32 = 0o000_002;
-const ECHO: u32 = 0o000_010;
-const IEXTEN: u32 = 0o100_000;
-const VTIME: usize = 5;
-const VMIN: usize = 6;
-const NCCS: usize = 32;
-const TIOCGWINSZ: c_ulong = 0x5413;
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::ffi::{c_int, c_ulong, c_ushort};
+    use std::io::{self, Write};
+    use std::mem::MaybeUninit;
 
-// Terminal mode escape sequences:
-// - Bracketed paste (?2004h/?2004l) so multi-line pastes insert newlines instead of executing.
-// - xterm modifyOtherKeys level 1 (>4;1m / >4;0m) for Shift+Enter in xterm-compatible terminals.
-// - Kitty keyboard protocol disambiguate mode (>1u / <u) for Shift+Enter in modern terminals.
-const ENABLE_ENHANCED_MODES: &[u8] = b"\x1b[?2004h\x1b[>4;1m\x1b[>1u";
-const DISABLE_ENHANCED_MODES: &[u8] = b"\x1b[<u\x1b[>4;0m\x1b[?2004l";
+    // Linux termios & ioctl constants (from <bits/termios*.h> and <asm-generic/ioctls.h>).
+    const TCSANOW: c_int = 0;
+    const ICRNL: u32 = 0o000_400;
+    const IXON: u32 = 0o002_000;
+    const ISIG: u32 = 0o000_001;
+    const ICANON: u32 = 0o000_002;
+    const ECHO: u32 = 0o000_010;
+    const IEXTEN: u32 = 0o100_000;
+    const VTIME: usize = 5;
+    const VMIN: usize = 6;
+    const NCCS: usize = 32;
+    const TIOCGWINSZ: c_ulong = 0x5413;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Termios {
-    c_iflag: u32,
-    c_oflag: u32,
-    c_cflag: u32,
-    c_lflag: u32,
-    c_line: u8,
-    c_cc: [u8; NCCS],
-    c_ispeed: u32,
-    c_ospeed: u32,
-}
+    // Terminal mode escape sequences:
+    // - Bracketed paste (?2004h/?2004l) so multi-line pastes insert newlines instead of executing.
+    // - xterm modifyOtherKeys level 1 (>4;1m / >4;0m) for Shift+Enter in xterm-compatible terminals.
+    // - Kitty keyboard protocol disambiguate mode (>1u / <u) for Shift+Enter in modern terminals.
+    const ENABLE_ENHANCED_MODES: &[u8] = b"\x1b[?2004h\x1b[>4;1m\x1b[>1u";
+    const DISABLE_ENHANCED_MODES: &[u8] = b"\x1b[<u\x1b[>4;0m\x1b[?2004l";
 
-#[repr(C)]
-struct Winsize {
-    ws_row: c_ushort,
-    ws_col: c_ushort,
-    ws_xpixel: c_ushort,
-    ws_ypixel: c_ushort,
-}
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Termios {
+        c_iflag: u32,
+        c_oflag: u32,
+        c_cflag: u32,
+        c_lflag: u32,
+        c_line: u8,
+        c_cc: [u8; NCCS],
+        c_ispeed: u32,
+        c_ospeed: u32,
+    }
 
-unsafe extern "C" {
-    fn tcgetattr(fd: c_int, termios_p: *mut Termios) -> c_int;
-    fn tcsetattr(fd: c_int, optional_actions: c_int, termios_p: *const Termios) -> c_int;
-    fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
-}
+    #[repr(C)]
+    struct Winsize {
+        ws_row: c_ushort,
+        ws_col: c_ushort,
+        ws_xpixel: c_ushort,
+        ws_ypixel: c_ushort,
+    }
 
-fn query_terminal_cols(stdout_fd: c_int) -> Option<usize> {
-    let mut ws = MaybeUninit::<Winsize>::zeroed();
-    // SAFETY: `TIOCGWINSZ` writes a `Winsize` struct to the pointer argument.
-    if unsafe { ioctl(stdout_fd, TIOCGWINSZ, ws.as_mut_ptr()) } == 0 {
-        // SAFETY: `ioctl` returned 0 and initialized `ws`.
-        let ws = unsafe { ws.assume_init() };
-        if ws.ws_col > 0 {
-            return Some(ws.ws_col as usize);
+    unsafe extern "C" {
+        fn tcgetattr(fd: c_int, termios_p: *mut Termios) -> c_int;
+        fn tcsetattr(fd: c_int, optional_actions: c_int, termios_p: *const Termios) -> c_int;
+        fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+    }
+
+    pub(super) fn query_terminal_cols(stdout_fd: c_int) -> Option<usize> {
+        let mut ws = MaybeUninit::<Winsize>::zeroed();
+        // SAFETY: `TIOCGWINSZ` writes a `Winsize` struct to the pointer argument.
+        if unsafe { ioctl(stdout_fd, TIOCGWINSZ, ws.as_mut_ptr()) } == 0 {
+            // SAFETY: `ioctl` returned 0 and initialized `ws`.
+            let ws = unsafe { ws.assume_init() };
+            if ws.ws_col > 0 {
+                return Some(ws.ws_col as usize);
+            }
+        }
+        None
+    }
+
+    /// RAII guard that puts a TTY file descriptor into non-canonical, no-echo mode
+    /// with enhanced keyboard/paste reporting and always restores previous state on drop.
+    pub(super) struct RawModeGuard {
+        fd: c_int,
+        orig: Termios,
+    }
+
+    impl RawModeGuard {
+        pub(super) fn enter(fd: c_int) -> io::Result<Self> {
+            let mut orig = MaybeUninit::<Termios>::zeroed();
+            // SAFETY: `orig` is a valid writable `Termios` buffer and `tcgetattr` initializes it on 0.
+            if unsafe { tcgetattr(fd, orig.as_mut_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `tcgetattr` succeeded and populated `orig`.
+            let orig = unsafe { orig.assume_init() };
+
+            let mut raw = orig;
+            raw.c_iflag &= !(ICRNL | IXON);
+            raw.c_lflag &= !(ICANON | ECHO | ISIG | IEXTEN);
+            raw.c_cc[VMIN] = 1;
+            raw.c_cc[VTIME] = 0;
+
+            // SAFETY: `raw` is a valid initialized `Termios` struct.
+            if unsafe { tcsetattr(fd, TCSANOW, &raw) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut stdout = io::stdout();
+            let _ = stdout.write_all(ENABLE_ENHANCED_MODES);
+            let _ = stdout.flush();
+
+            Ok(Self { fd, orig })
         }
     }
-    None
-}
 
-/// RAII guard that puts a TTY file descriptor into non-canonical, no-echo mode
-/// with enhanced keyboard/paste reporting and always restores previous state on drop.
-struct RawModeGuard {
-    fd: c_int,
-    orig: Termios,
-}
-
-impl RawModeGuard {
-    fn enter(fd: c_int) -> io::Result<Self> {
-        let mut orig = MaybeUninit::<Termios>::zeroed();
-        // SAFETY: `orig` is a valid writable `Termios` buffer and `tcgetattr` initializes it on 0.
-        if unsafe { tcgetattr(fd, orig.as_mut_ptr()) } != 0 {
-            return Err(io::Error::last_os_error());
+    impl Drop for RawModeGuard {
+        fn drop(&mut self) {
+            let mut stdout = io::stdout();
+            let _ = stdout.write_all(DISABLE_ENHANCED_MODES);
+            let _ = stdout.flush();
+            // SAFETY: restoring the previously captured `Termios` state.
+            let _ = unsafe { tcsetattr(self.fd, TCSANOW, &self.orig) };
         }
-        // SAFETY: `tcgetattr` succeeded and populated `orig`.
-        let orig = unsafe { orig.assume_init() };
-
-        let mut raw = orig;
-        raw.c_iflag &= !(ICRNL | IXON);
-        raw.c_lflag &= !(ICANON | ECHO | ISIG | IEXTEN);
-        raw.c_cc[VMIN] = 1;
-        raw.c_cc[VTIME] = 0;
-
-        // SAFETY: `raw` is a valid initialized `Termios` struct.
-        if unsafe { tcsetattr(fd, TCSANOW, &raw) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        let mut stdout = io::stdout();
-        let _ = stdout.write_all(ENABLE_ENHANCED_MODES);
-        let _ = stdout.flush();
-
-        Ok(Self { fd, orig })
     }
 }
 
-impl Drop for RawModeGuard {
-    fn drop(&mut self) {
-        let mut stdout = io::stdout();
-        let _ = stdout.write_all(DISABLE_ENHANCED_MODES);
-        let _ = stdout.flush();
-        // SAFETY: restoring the previously captured `Termios` state.
-        let _ = unsafe { tcsetattr(self.fd, TCSANOW, &self.orig) };
+#[cfg(windows)]
+mod win32 {
+    use std::collections::VecDeque;
+    use std::ffi::c_void;
+    use std::io::{self, Write};
+    use std::mem::MaybeUninit;
+    use std::time::{Duration, Instant};
+
+    use super::{EditorState, KeyEvent, LineRead, parse_kitty_csi_u, parse_modify_other_keys};
+
+    pub(super) type Handle = *mut c_void;
+    type Bool = i32;
+    type Dword = u32;
+    type Word = u16;
+    type Short = i16;
+    type Wchar = u16;
+
+    // Console input mode flags.
+    const ENABLE_PROCESSED_INPUT: Dword = 0x0001;
+    const ENABLE_LINE_INPUT: Dword = 0x0002;
+    const ENABLE_ECHO_INPUT: Dword = 0x0004;
+    const ENABLE_WINDOW_INPUT: Dword = 0x0008;
+    const ENABLE_MOUSE_INPUT: Dword = 0x0010;
+    const ENABLE_VIRTUAL_TERMINAL_INPUT: Dword = 0x0200;
+
+    // Console output mode flags.
+    const ENABLE_PROCESSED_OUTPUT: Dword = 0x0001;
+    const ENABLE_WRAP_AT_EOL_OUTPUT: Dword = 0x0002;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: Dword = 0x0004;
+    const DISABLE_NEWLINE_AUTO_RETURN: Dword = 0x0008;
+
+    // INPUT_RECORD event types.
+    pub(super) const KEY_EVENT: Word = 0x0001;
+    pub(super) const WINDOW_BUFFER_SIZE_EVENT: Word = 0x0004;
+
+    // KEY_EVENT_RECORD control key state flags.
+    pub(super) const RIGHT_ALT_PRESSED: Dword = 0x0001;
+    pub(super) const LEFT_ALT_PRESSED: Dword = 0x0002;
+    pub(super) const RIGHT_CTRL_PRESSED: Dword = 0x0004;
+    pub(super) const LEFT_CTRL_PRESSED: Dword = 0x0008;
+    pub(super) const SHIFT_PRESSED: Dword = 0x0010;
+
+    // Virtual key codes.
+    pub(super) const VK_BACK: Word = 0x08;
+    pub(super) const VK_TAB: Word = 0x09;
+    pub(super) const VK_RETURN: Word = 0x0D;
+    pub(super) const VK_MENU: Word = 0x12;
+    pub(super) const VK_ESCAPE: Word = 0x1B;
+    pub(super) const VK_END: Word = 0x23;
+    pub(super) const VK_HOME: Word = 0x24;
+    pub(super) const VK_LEFT: Word = 0x25;
+    pub(super) const VK_UP: Word = 0x26;
+    pub(super) const VK_RIGHT: Word = 0x27;
+    pub(super) const VK_DOWN: Word = 0x28;
+    pub(super) const VK_DELETE: Word = 0x2E;
+
+    const VK_SHIFT_I32: i32 = 0x10;
+    const VK_CONTROL_I32: i32 = 0x11;
+    const VK_MENU_I32: i32 = 0x12;
+
+    const WAIT_OBJECT_0: Dword = 0x0000_0000;
+    const WAIT_FAILED: Dword = 0xFFFF_FFFF;
+    const PASTE_LOOKAHEAD_MS: u64 = 15;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct Coord {
+        pub(super) x: Short,
+        pub(super) y: Short,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct SmallRect {
+        left: Short,
+        top: Short,
+        right: Short,
+        bottom: Short,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct ConsoleScreenBufferInfo {
+        dw_size: Coord,
+        dw_cursor_position: Coord,
+        w_attributes: Word,
+        sr_window: SmallRect,
+        dw_maximum_window_size: Coord,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct KeyEventRecord {
+        pub(super) b_key_down: Bool,
+        pub(super) w_repeat_count: Word,
+        pub(super) w_virtual_key_code: Word,
+        pub(super) w_virtual_scan_code: Word,
+        pub(super) unicode_char: Wchar,
+        pub(super) dw_control_key_state: Dword,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct WindowBufferSizeRecord {
+        pub(super) dw_size: Coord,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(super) union InputRecordEvent {
+        pub(super) key_event: KeyEventRecord,
+        pub(super) window_buffer_size_event: WindowBufferSizeRecord,
+        _raw: [u32; 4],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(super) struct InputRecord {
+        pub(super) event_type: Word,
+        pub(super) event: InputRecordEvent,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleMode(h_console_handle: Handle, lp_mode: *mut Dword) -> Bool;
+        fn SetConsoleMode(h_console_handle: Handle, dw_mode: Dword) -> Bool;
+        fn GetConsoleScreenBufferInfo(
+            h_console_output: Handle,
+            lp_console_screen_buffer_info: *mut ConsoleScreenBufferInfo,
+        ) -> Bool;
+        fn GetNumberOfConsoleInputEvents(
+            h_console_input: Handle,
+            lpc_number_of_events: *mut Dword,
+        ) -> Bool;
+        fn ReadConsoleInputW(
+            h_console_input: Handle,
+            lp_buffer: *mut InputRecord,
+            n_length: Dword,
+            lp_number_of_events_read: *mut Dword,
+        ) -> Bool;
+        fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: Dword) -> Dword;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+    }
+
+    pub(super) fn query_terminal_cols(stdout_handle: Handle) -> Option<usize> {
+        let mut csbi = MaybeUninit::<ConsoleScreenBufferInfo>::zeroed();
+        // SAFETY: `csbi` is a valid writable `ConsoleScreenBufferInfo` buffer.
+        if unsafe { GetConsoleScreenBufferInfo(stdout_handle, csbi.as_mut_ptr()) } != 0 {
+            // SAFETY: `GetConsoleScreenBufferInfo` returned non-zero and initialized `csbi`.
+            let csbi = unsafe { csbi.assume_init() };
+            let win_cols = (csbi.sr_window.right - csbi.sr_window.left + 1) as isize;
+            if win_cols > 0 {
+                return Some(win_cols as usize);
+            }
+            if csbi.dw_size.x > 0 {
+                return Some(csbi.dw_size.x as usize);
+            }
+        }
+        None
+    }
+
+    /// RAII guard that configures Windows console input for raw `ReadConsoleInputW` key events
+    /// and enables ANSI virtual terminal processing on output, restoring original modes on drop.
+    pub(super) struct RawModeGuard {
+        stdin_handle: Handle,
+        stdout_handle: Handle,
+        orig_in_mode: Dword,
+        orig_out_mode: Dword,
+    }
+
+    impl RawModeGuard {
+        pub(super) fn enter(stdin_handle: Handle, stdout_handle: Handle) -> io::Result<Self> {
+            let mut orig_in_mode: Dword = 0;
+            // SAFETY: `orig_in_mode` is a valid writable pointer.
+            if unsafe { GetConsoleMode(stdin_handle, &mut orig_in_mode) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut orig_out_mode: Dword = 0;
+            // SAFETY: `orig_out_mode` is a valid writable pointer.
+            if unsafe { GetConsoleMode(stdout_handle, &mut orig_out_mode) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            let raw_in_mode = (orig_in_mode
+                & !(ENABLE_PROCESSED_INPUT
+                    | ENABLE_LINE_INPUT
+                    | ENABLE_ECHO_INPUT
+                    | ENABLE_MOUSE_INPUT
+                    | ENABLE_VIRTUAL_TERMINAL_INPUT))
+                | ENABLE_WINDOW_INPUT;
+
+            let raw_out_mode = (orig_out_mode
+                | ENABLE_PROCESSED_OUTPUT
+                | ENABLE_WRAP_AT_EOL_OUTPUT
+                | ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+                & !DISABLE_NEWLINE_AUTO_RETURN;
+
+            // SAFETY: setting console mode on valid console handles.
+            if unsafe { SetConsoleMode(stdin_handle, raw_in_mode) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if unsafe { SetConsoleMode(stdout_handle, raw_out_mode) } == 0 {
+                let err = io::Error::last_os_error();
+                let _ = unsafe { SetConsoleMode(stdin_handle, orig_in_mode) };
+                return Err(err);
+            }
+
+            Ok(Self {
+                stdin_handle,
+                stdout_handle,
+                orig_in_mode,
+                orig_out_mode,
+            })
+        }
+    }
+
+    impl Drop for RawModeGuard {
+        fn drop(&mut self) {
+            // SAFETY: restoring previously captured console modes.
+            let _ = unsafe { SetConsoleMode(self.stdin_handle, self.orig_in_mode) };
+            let _ = unsafe { SetConsoleMode(self.stdout_handle, self.orig_out_mode) };
+        }
+    }
+
+    pub(super) trait WinInputSource {
+        fn next_record(&mut self) -> io::Result<Option<InputRecord>>;
+        fn next_key_down_within(&mut self, timeout: Duration)
+        -> io::Result<Option<KeyEventRecord>>;
+        fn has_pending_paste_continuation(&mut self, timeout: Duration) -> io::Result<bool>;
+        fn pending_paste_burst_count(&self) -> usize;
+        fn live_modifier_state(&self) -> Dword;
+        fn current_term_cols(&self) -> Option<usize>;
+    }
+
+    pub(super) struct ConsoleInputSource {
+        stdin_handle: Handle,
+        stdout_handle: Handle,
+        pending: VecDeque<InputRecord>,
+    }
+
+    impl ConsoleInputSource {
+        pub(super) fn new(stdin_handle: Handle, stdout_handle: Handle) -> Self {
+            Self {
+                stdin_handle,
+                stdout_handle,
+                pending: VecDeque::new(),
+            }
+        }
+
+        fn read_batch(&mut self, max_count: usize) -> io::Result<usize> {
+            let mut buf = [MaybeUninit::<InputRecord>::uninit(); 128];
+            let to_read = max_count.clamp(1, buf.len()) as Dword;
+            let mut read_count: Dword = 0;
+            // SAFETY: `buf` has space for `to_read` `InputRecord`s and `read_count` is writable.
+            if unsafe {
+                ReadConsoleInputW(
+                    self.stdin_handle,
+                    buf.as_mut_ptr().cast::<InputRecord>(),
+                    to_read,
+                    &mut read_count,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let count = read_count as usize;
+            for item in &buf[..count] {
+                // SAFETY: `ReadConsoleInputW` initialized the first `read_count` entries.
+                self.pending.push_back(unsafe { item.assume_init() });
+            }
+            Ok(count)
+        }
+
+        fn available_events(&self) -> io::Result<usize> {
+            let mut count: Dword = 0;
+            // SAFETY: `count` is a valid writable pointer.
+            if unsafe { GetNumberOfConsoleInputEvents(self.stdin_handle, &mut count) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(count as usize)
+        }
+    }
+
+    impl WinInputSource for ConsoleInputSource {
+        fn next_record(&mut self) -> io::Result<Option<InputRecord>> {
+            if let Some(rec) = self.pending.pop_front() {
+                return Ok(Some(rec));
+            }
+            if self.read_batch(128)? == 0 {
+                return Ok(None);
+            }
+            Ok(self.pending.pop_front())
+        }
+
+        fn next_key_down_within(
+            &mut self,
+            timeout: Duration,
+        ) -> io::Result<Option<KeyEventRecord>> {
+            let deadline = Instant::now() + timeout;
+            loop {
+                while let Some(rec) = self.pending.pop_front() {
+                    if rec.event_type != KEY_EVENT {
+                        continue;
+                    }
+                    // SAFETY: `event_type == KEY_EVENT` selects the `key_event` union variant.
+                    let key = unsafe { rec.event.key_event };
+                    if key.b_key_down == 0 || is_modifier_only_key(&key) {
+                        continue;
+                    }
+                    return Ok(Some(key));
+                }
+
+                let available = self.available_events()?;
+                if available > 0 {
+                    self.read_batch(available)?;
+                    continue;
+                }
+
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                let wait_ms = (deadline - now).as_millis().clamp(1, u32::MAX as u128) as Dword;
+                // SAFETY: `stdin_handle` is a valid waitable console input handle.
+                let wait_res = unsafe { WaitForSingleObject(self.stdin_handle, wait_ms) };
+                if wait_res == WAIT_FAILED {
+                    return Err(io::Error::last_os_error());
+                }
+                if wait_res != WAIT_OBJECT_0 {
+                    return Ok(None);
+                }
+            }
+        }
+
+        fn has_pending_paste_continuation(&mut self, timeout: Duration) -> io::Result<bool> {
+            if let Some(found) = scan_pending_for_paste_key(&self.pending) {
+                return Ok(found);
+            }
+
+            let deadline = Instant::now() + timeout;
+            loop {
+                let available = self.available_events()?;
+                if available > 0 {
+                    let prev_len = self.pending.len();
+                    self.read_batch(available)?;
+                    if let Some(found) =
+                        scan_slice_for_paste_key(self.pending.iter().skip(prev_len))
+                    {
+                        return Ok(found);
+                    }
+                    continue;
+                }
+
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(false);
+                }
+                let wait_ms = (deadline - now).as_millis().clamp(1, u32::MAX as u128) as Dword;
+                // SAFETY: `stdin_handle` is a valid waitable console input handle.
+                let wait_res = unsafe { WaitForSingleObject(self.stdin_handle, wait_ms) };
+                if wait_res == WAIT_FAILED {
+                    return Err(io::Error::last_os_error());
+                }
+                if wait_res != WAIT_OBJECT_0 {
+                    return Ok(false);
+                }
+            }
+        }
+
+        fn pending_paste_burst_count(&self) -> usize {
+            count_pending_paste_keys(&self.pending)
+        }
+
+        fn live_modifier_state(&self) -> Dword {
+            let mut mods: Dword = 0;
+            // SAFETY: `GetAsyncKeyState` is a thread-safe Win32 query taking a virtual-key code.
+            unsafe {
+                if GetAsyncKeyState(VK_SHIFT_I32) < 0 {
+                    mods |= SHIFT_PRESSED;
+                }
+                if GetAsyncKeyState(VK_CONTROL_I32) < 0 {
+                    mods |= LEFT_CTRL_PRESSED;
+                }
+                if GetAsyncKeyState(VK_MENU_I32) < 0 {
+                    mods |= LEFT_ALT_PRESSED;
+                }
+            }
+            mods
+        }
+
+        fn current_term_cols(&self) -> Option<usize> {
+            query_terminal_cols(self.stdout_handle)
+        }
+    }
+
+    /// Scans queued records for the next meaningful key-down event.
+    /// Returns `Some(true)` if the next key-down is pasteable (char/tab/newline),
+    /// `Some(false)` if a non-pasteable key-down (e.g. Esc, Ctrl+C, arrow) comes first,
+    /// or `None` if only key-ups / non-key / modifier-only events are currently queued.
+    pub(super) fn scan_pending_for_paste_key(pending: &VecDeque<InputRecord>) -> Option<bool> {
+        scan_slice_for_paste_key(pending.iter())
+    }
+
+    fn scan_slice_for_paste_key<'a>(
+        records: impl Iterator<Item = &'a InputRecord>,
+    ) -> Option<bool> {
+        for rec in records {
+            if rec.event_type != KEY_EVENT {
+                continue;
+            }
+            // SAFETY: `event_type == KEY_EVENT` selects the `key_event` union variant.
+            let key = unsafe { rec.event.key_event };
+            if key.b_key_down == 0 {
+                continue;
+            }
+            if is_modifier_only_key(&key) {
+                continue;
+            }
+            return Some(is_pasteable_key_event(&key));
+        }
+        None
+    }
+
+    pub(super) fn count_pending_paste_keys(pending: &VecDeque<InputRecord>) -> usize {
+        let mut count = 0usize;
+        for rec in pending {
+            if rec.event_type != KEY_EVENT {
+                continue;
+            }
+            // SAFETY: `event_type == KEY_EVENT` selects the `key_event` union variant.
+            let key = unsafe { rec.event.key_event };
+            if key.b_key_down == 0 || is_modifier_only_key(&key) {
+                continue;
+            }
+            if is_pasteable_key_event(&key) {
+                count += key.w_repeat_count.max(1) as usize;
+            } else {
+                break;
+            }
+        }
+        count
+    }
+
+    fn is_modifier_only_key(key: &KeyEventRecord) -> bool {
+        // Shift (0x10), Ctrl (0x11), Alt (0x12), CapsLock (0x14), NumLock (0x90), ScrollLock (0x91)
+        key.unicode_char == 0
+            && matches!(
+                key.w_virtual_key_code,
+                0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91 | 0xA0..=0xA5
+            )
+    }
+
+    fn is_plain_return(key: &KeyEventRecord) -> bool {
+        let state = key.dw_control_key_state;
+        let has_mod = (state
+            & (SHIFT_PRESSED
+                | LEFT_ALT_PRESSED
+                | RIGHT_ALT_PRESSED
+                | LEFT_CTRL_PRESSED
+                | RIGHT_CTRL_PRESSED))
+            != 0;
+        !has_mod
+            && ((key.w_virtual_key_code == VK_RETURN && key.unicode_char != b'\n' as u16)
+                || (key.w_virtual_key_code == 0 && key.unicode_char == b'\r' as u16))
+    }
+
+    fn is_lf_key(key: &KeyEventRecord) -> bool {
+        let alt = (key.dw_control_key_state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
+        !alt && key.unicode_char == b'\n' as u16
+            && matches!(key.w_virtual_key_code, 0 | VK_RETURN | 0x4A)
+    }
+
+    fn is_pasteable_key_event(key: &KeyEventRecord) -> bool {
+        let state = key.dw_control_key_state;
+        let ctrl = (state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+        let alt = (state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
+        let is_ctrl_only = ctrl && !alt;
+        let is_alt_only = alt && !ctrl;
+
+        if is_plain_return(key) || is_lf_key(key) {
+            return true;
+        }
+        if (key.w_virtual_key_code == VK_TAB
+            || (key.w_virtual_key_code == 0 && key.unicode_char == b'\t' as u16))
+            && !ctrl
+            && !alt
+        {
+            return true;
+        }
+        if !is_ctrl_only && !is_alt_only {
+            let u = key.unicode_char;
+            if (0xD800..=0xDFFF).contains(&u) || (u >= 0x20 && u != 0x7F) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Decodes a UTF-16 code unit (handling surrogate pairs across consecutive key events).
+    fn decode_utf16_unit(u: u16, pending_high_surrogate: &mut Option<u16>) -> Option<char> {
+        if (0xD800..=0xDBFF).contains(&u) {
+            *pending_high_surrogate = Some(u);
+            return None;
+        }
+        if (0xDC00..=0xDFFF).contains(&u) {
+            if let Some(hi) = pending_high_surrogate.take() {
+                return char::decode_utf16([hi, u]).next().and_then(Result::ok);
+            }
+            return None;
+        }
+        *pending_high_surrogate = None;
+        char::from_u32(u as u32)
+    }
+
+    pub(super) fn translate_key_event(
+        key: &KeyEventRecord,
+        pending_high_surrogate: &mut Option<u16>,
+    ) -> Option<KeyEvent> {
+        // Windows delivers Alt+Numpad Unicode characters on Alt key-up (`VK_MENU`, `b_key_down == 0`).
+        if key.b_key_down == 0 {
+            if key.w_virtual_key_code == VK_MENU && key.unicode_char != 0 {
+                return decode_utf16_unit(key.unicode_char, pending_high_surrogate)
+                    .filter(|ch| !ch.is_control())
+                    .map(KeyEvent::Char);
+            }
+            return None;
+        }
+
+        let state = key.dw_control_key_state;
+        let shift = (state & SHIFT_PRESSED) != 0;
+        let ctrl = (state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+        let alt = (state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
+        // On international keyboards (e.g. Spanish/German/French), AltGr reports both
+        // LEFT_CTRL_PRESSED and RIGHT_ALT_PRESSED alongside the typed UnicodeChar.
+        let is_ctrl_only = ctrl && !alt;
+        let is_alt_only = alt && !ctrl;
+
+        let vk = key.w_virtual_key_code;
+        let u = key.unicode_char;
+
+        // Handle surrogate pairs first when not a pure Ctrl/Alt command.
+        if !is_ctrl_only && !is_alt_only && (0xD800..=0xDFFF).contains(&u) {
+            return decode_utf16_unit(u, pending_high_surrogate).map(KeyEvent::Char);
+        }
+        *pending_high_surrogate = None;
+
+        // Special virtual keys (independent of character layout).
+        match vk {
+            VK_RETURN => {
+                if shift || alt || ctrl {
+                    return Some(KeyEvent::InsertNewline);
+                }
+                return Some(KeyEvent::Submit);
+            }
+            VK_TAB if !ctrl && !alt => return Some(KeyEvent::Tab),
+            VK_BACK => {
+                if ctrl || alt {
+                    return Some(KeyEvent::DeleteWordLeft);
+                }
+                return Some(KeyEvent::Backspace);
+            }
+            VK_DELETE => return Some(KeyEvent::Delete),
+            VK_LEFT => {
+                if ctrl || alt {
+                    return Some(KeyEvent::WordLeft);
+                }
+                return Some(KeyEvent::Left);
+            }
+            VK_RIGHT => {
+                if ctrl || alt {
+                    return Some(KeyEvent::WordRight);
+                }
+                return Some(KeyEvent::Right);
+            }
+            VK_UP => return Some(KeyEvent::Up),
+            VK_DOWN => return Some(KeyEvent::Down),
+            VK_HOME => return Some(KeyEvent::Home),
+            VK_END => return Some(KeyEvent::End),
+            _ => {}
+        }
+
+        // Ctrl+<key> shortcuts (only when Alt is NOT held, preserving AltGr characters).
+        if is_ctrl_only {
+            return match vk {
+                0x41 => Some(KeyEvent::Home),            // Ctrl+A
+                0x42 => Some(KeyEvent::Left),            // Ctrl+B
+                0x43 => Some(KeyEvent::CtrlC),           // Ctrl+C
+                0x44 => Some(KeyEvent::CtrlD),           // Ctrl+D
+                0x45 => Some(KeyEvent::End),             // Ctrl+E
+                0x46 => Some(KeyEvent::Right),           // Ctrl+F
+                0x48 => Some(KeyEvent::Backspace),       // Ctrl+H
+                0x4A => Some(KeyEvent::InsertNewline),   // Ctrl+J
+                0x4B => Some(KeyEvent::KillToLineEnd),   // Ctrl+K
+                0x4C => Some(KeyEvent::ClearScreen),     // Ctrl+L
+                0x4E => Some(KeyEvent::HistoryNext),     // Ctrl+N
+                0x50 => Some(KeyEvent::HistoryPrev),     // Ctrl+P
+                0x55 => Some(KeyEvent::KillToLineStart), // Ctrl+U
+                0x57 => Some(KeyEvent::DeleteWordLeft),  // Ctrl+W
+                0x5A => Some(KeyEvent::CtrlZ),           // Ctrl+Z (Windows EOF)
+                _ => match u {
+                    0x01 => Some(KeyEvent::Home),
+                    0x02 => Some(KeyEvent::Left),
+                    0x03 => Some(KeyEvent::CtrlC),
+                    0x04 => Some(KeyEvent::CtrlD),
+                    0x05 => Some(KeyEvent::End),
+                    0x06 => Some(KeyEvent::Right),
+                    0x08 => Some(KeyEvent::Backspace),
+                    0x0A => Some(KeyEvent::InsertNewline),
+                    0x0B => Some(KeyEvent::KillToLineEnd),
+                    0x0C => Some(KeyEvent::ClearScreen),
+                    0x0E => Some(KeyEvent::HistoryNext),
+                    0x10 => Some(KeyEvent::HistoryPrev),
+                    0x15 => Some(KeyEvent::KillToLineStart),
+                    0x17 => Some(KeyEvent::DeleteWordLeft),
+                    0x1A => Some(KeyEvent::CtrlZ),
+                    _ => None,
+                },
+            };
+        }
+
+        // Alt+<key> shortcuts.
+        if is_alt_only {
+            return match vk {
+                0x42 => Some(KeyEvent::WordLeft),  // Alt+B
+                0x46 => Some(KeyEvent::WordRight), // Alt+F
+                _ => match char::from_u32(u as u32).map(|c| c.to_ascii_lowercase()) {
+                    Some('b') => Some(KeyEvent::WordLeft),
+                    Some('f') => Some(KeyEvent::WordRight),
+                    _ => None,
+                },
+            };
+        }
+
+        // Synthetic control characters (e.g. vk == 0 from ConPTY / paste injection).
+        if vk == 0 {
+            match u {
+                0x03 => return Some(KeyEvent::CtrlC),
+                0x04 => return Some(KeyEvent::CtrlD),
+                0x09 => return Some(KeyEvent::Tab),
+                0x0A => return Some(KeyEvent::InsertNewline),
+                0x0D => return Some(KeyEvent::Submit),
+                0x1A => return Some(KeyEvent::CtrlZ),
+                _ => {}
+            }
+        }
+
+        // Regular printable character (including AltGr characters where ctrl && alt).
+        if u >= 0x20 && u != 0x7F {
+            return char::from_u32(u as u32).map(KeyEvent::Char);
+        }
+
+        None
+    }
+
+    /// Parses escape sequences that ConPTY passes through as raw `KEY_EVENT` records
+    /// (e.g. `\x1b\r`, Kitty `\x1b[13;2u`, or xterm modifyOtherKeys `\x1b[27;2;13~`).
+    fn try_read_escape_sequence<S: WinInputSource>(
+        source: &mut S,
+        timeout: Duration,
+    ) -> io::Result<Option<KeyEvent>> {
+        let Some(next) = source.next_key_down_within(timeout)? else {
+            return Ok(None);
+        };
+
+        if next.w_virtual_key_code == VK_RETURN
+            || next.unicode_char == b'\r' as u16
+            || next.unicode_char == b'\n' as u16
+        {
+            return Ok(Some(KeyEvent::InsertNewline));
+        }
+
+        if next.unicode_char == b'[' as u16 {
+            let mut params = String::new();
+            let final_byte = loop {
+                let Some(k) = source.next_key_down_within(timeout)? else {
+                    return Ok(None);
+                };
+                if k.unicode_char > 0x7E {
+                    return Ok(None);
+                }
+                let b = k.unicode_char as u8;
+                if (0x40..=0x7E).contains(&b) {
+                    break b;
+                }
+                if params.len() < 32 {
+                    params.push(b as char);
+                }
+            };
+
+            if final_byte == b'u' {
+                return Ok(parse_kitty_csi_u(&params));
+            }
+            if final_byte == b'~'
+                && let Some(ev) = parse_modify_other_keys(&params)
+            {
+                return Ok(Some(ev));
+            }
+            let event = match (params.as_str(), final_byte) {
+                ("", b'D') => Some(KeyEvent::Left),
+                ("", b'C') => Some(KeyEvent::Right),
+                ("", b'A') => Some(KeyEvent::Up),
+                ("", b'B') => Some(KeyEvent::Down),
+                ("", b'H') | ("1", b'~') | ("7", b'~') => Some(KeyEvent::Home),
+                ("", b'F') | ("4", b'~') | ("8", b'~') => Some(KeyEvent::End),
+                ("3", b'~') => Some(KeyEvent::Delete),
+                ("1;5", b'D') | ("5", b'D') | ("1;3", b'D') => Some(KeyEvent::WordLeft),
+                ("1;5", b'C') | ("5", b'C') | ("1;3", b'C') => Some(KeyEvent::WordRight),
+                _ => None,
+            };
+            return Ok(event);
+        }
+
+        let event = match next.unicode_char {
+            0x62 | 0x42 => Some(KeyEvent::WordLeft),  // 'b' | 'B'
+            0x66 | 0x46 => Some(KeyEvent::WordRight), // 'f' | 'F'
+            0x7F | 0x08 => Some(KeyEvent::DeleteWordLeft),
+            _ if next.w_virtual_key_code == VK_BACK => Some(KeyEvent::DeleteWordLeft),
+            _ => None,
+        };
+        Ok(event)
+    }
+
+    pub(super) fn read_line_win32<S: WinInputSource, W: Write>(
+        history: &mut Vec<String>,
+        source: &mut S,
+        writer: &mut W,
+        prompt: &str,
+    ) -> io::Result<LineRead> {
+        let mut state = EditorState::new(prompt, source.current_term_cols());
+        state.render(writer)?;
+
+        let mut pending_high_surrogate: Option<u16> = None;
+        let mut in_paste = false;
+        let mut paste_last_was_cr = false;
+        let paste_timeout = Duration::from_millis(PASTE_LOOKAHEAD_MS);
+
+        while let Some(rec) = source.next_record()? {
+            if rec.event_type == WINDOW_BUFFER_SIZE_EVENT {
+                state.term_cols = source.current_term_cols().or_else(|| {
+                    // SAFETY: `event_type == WINDOW_BUFFER_SIZE_EVENT` selects this variant.
+                    let wbs = unsafe { rec.event.window_buffer_size_event };
+                    (wbs.dw_size.x > 0).then_some(wbs.dw_size.x as usize)
+                });
+                continue;
+            }
+
+            if rec.event_type != KEY_EVENT {
+                continue;
+            }
+
+            // SAFETY: `event_type == KEY_EVENT` selects the `key_event` union variant.
+            let key = unsafe { rec.event.key_event };
+
+            if key.b_key_down == 0 {
+                // Only Alt+Numpad delivers characters on key-up.
+                if let Some(KeyEvent::Char(ch)) =
+                    translate_key_event(&key, &mut pending_high_surrogate)
+                {
+                    if in_paste {
+                        paste_last_was_cr = false;
+                        state.insert_char_no_render(ch);
+                    } else if let Some(done) =
+                        state.handle_event(KeyEvent::Char(ch), history, writer)?
+                    {
+                        return Ok(done);
+                    }
+                }
+                continue;
+            }
+
+            if is_modifier_only_key(&key) {
+                continue;
+            }
+
+            // Detect multi-character paste bursts before checking live modifiers (user may still
+            // be holding Ctrl after pressing Ctrl+V).
+            if !in_paste && is_pasteable_key_event(&key) && source.pending_paste_burst_count() >= 2
+            {
+                in_paste = true;
+                paste_last_was_cr = false;
+            }
+
+            // Many Windows terminals (e.g. VS Code / xterm.js and ConPTY without win32-input-mode)
+            // strip Shift/Ctrl modifiers from Enter and deliver a plain VK_RETURN. Check the live
+            // keyboard modifier state immediately (before the paste-lookahead wait) so Shift+Enter,
+            // Ctrl+Enter, and Alt+Enter reliably insert a newline everywhere.
+            if !in_paste && is_plain_return(&key) {
+                if source.live_modifier_state() != 0 {
+                    if let Some(done) =
+                        state.handle_event(KeyEvent::InsertNewline, history, writer)?
+                    {
+                        return Ok(done);
+                    }
+                    continue;
+                }
+                if source.has_pending_paste_continuation(paste_timeout)? {
+                    in_paste = true;
+                    paste_last_was_cr = false;
+                }
+            }
+
+            if in_paste {
+                if is_pasteable_key_event(&key) {
+                    let repeat = key.w_repeat_count.max(1) as usize;
+                    if is_plain_return(&key) {
+                        for _ in 0..repeat {
+                            state.insert_char_no_render('\n');
+                            paste_last_was_cr = true;
+                        }
+                    } else if is_lf_key(&key) {
+                        for _ in 0..repeat {
+                            if paste_last_was_cr {
+                                paste_last_was_cr = false;
+                            } else {
+                                state.insert_char_no_render('\n');
+                            }
+                        }
+                    } else if key.w_virtual_key_code == VK_TAB
+                        || (key.w_virtual_key_code == 0 && key.unicode_char == b'\t' as u16)
+                    {
+                        paste_last_was_cr = false;
+                        for _ in 0..repeat {
+                            state.insert_tab_no_render();
+                        }
+                    } else if let Some(ch) =
+                        decode_utf16_unit(key.unicode_char, &mut pending_high_surrogate)
+                    {
+                        paste_last_was_cr = false;
+                        for _ in 0..repeat {
+                            state.insert_char_no_render(ch);
+                        }
+                    }
+
+                    if !source.has_pending_paste_continuation(paste_timeout)? {
+                        in_paste = false;
+                        paste_last_was_cr = false;
+                        state.preferred_col = None;
+                        state.render(writer)?;
+                    }
+                    continue;
+                } else {
+                    // Non-pasteable control/navigation key arrived: finish paste and render first.
+                    in_paste = false;
+                    paste_last_was_cr = false;
+                    state.preferred_col = None;
+                    state.render(writer)?;
+                }
+            }
+
+            // Handle escape sequences passed through ConPTY (e.g. \x1b\r or \x1b[13;2u).
+            if key.w_virtual_key_code == VK_ESCAPE || key.unicode_char == 0x1B {
+                if let Some(ev) = try_read_escape_sequence(source, paste_timeout)?
+                    && let Some(done) = state.handle_event(ev, history, writer)?
+                {
+                    return Ok(done);
+                }
+                continue;
+            }
+
+            // Fallback for terminals that strip Ctrl/Alt from Backspace.
+            let mut key = key;
+            if key.w_virtual_key_code == VK_BACK
+                && (key.dw_control_key_state
+                    & (LEFT_CTRL_PRESSED
+                        | RIGHT_CTRL_PRESSED
+                        | LEFT_ALT_PRESSED
+                        | RIGHT_ALT_PRESSED))
+                    == 0
+            {
+                let live_mods = source.live_modifier_state();
+                if (live_mods & (LEFT_CTRL_PRESSED | LEFT_ALT_PRESSED)) != 0 {
+                    key.dw_control_key_state |= live_mods & (LEFT_CTRL_PRESSED | LEFT_ALT_PRESSED);
+                }
+            }
+
+            let Some(event) = translate_key_event(&key, &mut pending_high_surrogate) else {
+                continue;
+            };
+
+            let repeat = key.w_repeat_count.max(1) as usize;
+            if repeat > 1
+                && let KeyEvent::Char(ch) = event
+            {
+                state.preferred_col = None;
+                for _ in 0..repeat {
+                    state.insert_char_no_render(ch);
+                }
+                state.render(writer)?;
+                continue;
+            }
+
+            for _ in 0..repeat {
+                if let Some(done) = state.handle_event(event, history, writer)? {
+                    return Ok(done);
+                }
+            }
+        }
+
+        Ok(state.finish_eof())
     }
 }
 
@@ -130,17 +1043,38 @@ impl LineEditor {
 
     /// Reads one (possibly multi-line) query interactively from stdin while temporarily
     /// placing the terminal in raw mode so arrow keys, Shift+Enter, and shortcuts work natively.
+    #[cfg(target_os = "linux")]
     pub fn read_line(&mut self, prompt: &str) -> io::Result<LineRead> {
+        use std::os::fd::AsRawFd;
+
         let stdin = io::stdin();
         let stdout = io::stdout();
-        let _guard = RawModeGuard::enter(stdin.as_raw_fd())?;
-        let term_cols = query_terminal_cols(stdout.as_raw_fd());
+        let _guard = linux::RawModeGuard::enter(stdin.as_raw_fd())?;
+        let term_cols = linux::query_terminal_cols(stdout.as_raw_fd());
         let mut reader = stdin.lock();
         let mut writer = stdout.lock();
         self.read_line_from(&mut reader, &mut writer, prompt, term_cols)
     }
 
-    /// Reads one edited input from arbitrary `Read`/`Write` streams (used directly in tests).
+    /// Reads one (possibly multi-line) query interactively from the Windows console using
+    /// `ReadConsoleInputW` for rich modifier keys and VT output processing for multi-line rendering.
+    #[cfg(windows)]
+    pub fn read_line(&mut self, prompt: &str) -> io::Result<LineRead> {
+        use std::os::windows::io::AsRawHandle;
+
+        let stdin = io::stdin();
+        let stdout = io::stdout();
+        let stdin_handle = stdin.as_raw_handle();
+        let stdout_handle = stdout.as_raw_handle();
+        let _guard = win32::RawModeGuard::enter(stdin_handle, stdout_handle)?;
+        let _stdin_lock = stdin.lock();
+        let mut writer = stdout.lock();
+        let mut source = win32::ConsoleInputSource::new(stdin_handle, stdout_handle);
+        win32::read_line_win32(&mut self.history, &mut source, &mut writer, prompt)
+    }
+
+    /// Reads one edited input from arbitrary `Read`/`Write` streams (used on Linux and in tests).
+    #[cfg(any(target_os = "linux", test))]
     pub fn read_line_from<R: Read, W: Write>(
         &mut self,
         reader: &mut R,
@@ -148,25 +1082,11 @@ impl LineEditor {
         prompt: &str,
         term_cols: Option<usize>,
     ) -> io::Result<LineRead> {
-        let cont_prompt = make_continuation_prompt(prompt);
-        let mut buf: Vec<char> = Vec::new();
-        let mut cursor: usize = 0;
-        let mut preferred_col: Option<usize> = None;
-        let mut history_idx: Option<usize> = None;
-        let mut draft: Vec<char> = Vec::new();
-        let mut prev_cursor_vrow: usize = 0;
+        let mut state = EditorState::new(prompt, term_cols);
         let mut in_paste = false;
         let mut paste_last_was_cr = false;
 
-        render(
-            writer,
-            prompt,
-            &cont_prompt,
-            &buf,
-            cursor,
-            term_cols,
-            &mut prev_cursor_vrow,
-        )?;
+        state.render(writer)?;
 
         while let Some(b) = read_byte(reader)? {
             if in_paste {
@@ -174,50 +1094,35 @@ impl LineEditor {
                     if let Some(KeyEvent::PasteEnd) = parse_escape_sequence(reader)? {
                         in_paste = false;
                         paste_last_was_cr = false;
-                        preferred_col = None;
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
+                        state.preferred_col = None;
+                        state.render(writer)?;
                     }
                     continue;
                 }
                 match b {
                     b'\r' => {
-                        buf.insert(cursor, '\n');
-                        cursor += 1;
+                        state.insert_char_no_render('\n');
                         paste_last_was_cr = true;
                     }
                     b'\n' => {
                         if paste_last_was_cr {
                             paste_last_was_cr = false;
                         } else {
-                            buf.insert(cursor, '\n');
-                            cursor += 1;
+                            state.insert_char_no_render('\n');
                         }
                     }
                     b'\t' => {
                         paste_last_was_cr = false;
-                        for _ in 0..4 {
-                            buf.insert(cursor, ' ');
-                            cursor += 1;
-                        }
+                        state.insert_tab_no_render();
                     }
                     0x20..=0x7e => {
                         paste_last_was_cr = false;
-                        buf.insert(cursor, b as char);
-                        cursor += 1;
+                        state.insert_char_no_render(b as char);
                     }
                     0x80..=0xff => {
                         paste_last_was_cr = false;
                         if let Some(ch) = read_utf8_char(reader, b)? {
-                            buf.insert(cursor, ch);
-                            cursor += 1;
+                            state.insert_char_no_render(ch);
                         }
                     }
                     _ => {
@@ -261,408 +1166,321 @@ impl LineEditor {
                     paste_last_was_cr = false;
                 }
                 KeyEvent::PasteEnd => {}
-                KeyEvent::Submit => {
-                    move_to_bottom_and_newline(
-                        writer,
-                        prompt,
-                        &cont_prompt,
-                        &buf,
-                        term_cols,
-                        prev_cursor_vrow,
-                        b"\n",
-                    )?;
-                    let line: String = buf.into_iter().collect();
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty()
-                        && self.history.last().map(String::as_str) != Some(trimmed)
-                    {
-                        self.history.push(trimmed.to_string());
+                other => {
+                    if let Some(done) = state.handle_event(other, &mut self.history, writer)? {
+                        return Ok(done);
                     }
-                    return Ok(LineRead::Line(line));
-                }
-                KeyEvent::CtrlC => {
-                    move_to_bottom_and_newline(
-                        writer,
-                        prompt,
-                        &cont_prompt,
-                        &buf,
-                        term_cols,
-                        prev_cursor_vrow,
-                        b"^C\n",
-                    )?;
-                    return Ok(LineRead::Interrupted);
-                }
-                KeyEvent::CtrlD => {
-                    if buf.is_empty() {
-                        return Ok(LineRead::Eof);
-                    }
-                    preferred_col = None;
-                    if cursor < buf.len() {
-                        buf.remove(cursor);
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::InsertNewline => {
-                    preferred_col = None;
-                    buf.insert(cursor, '\n');
-                    cursor += 1;
-                    render(
-                        writer,
-                        prompt,
-                        &cont_prompt,
-                        &buf,
-                        cursor,
-                        term_cols,
-                        &mut prev_cursor_vrow,
-                    )?;
-                }
-                KeyEvent::Tab => {
-                    preferred_col = None;
-                    for _ in 0..4 {
-                        buf.insert(cursor, ' ');
-                        cursor += 1;
-                    }
-                    render(
-                        writer,
-                        prompt,
-                        &cont_prompt,
-                        &buf,
-                        cursor,
-                        term_cols,
-                        &mut prev_cursor_vrow,
-                    )?;
-                }
-                KeyEvent::Char(ch) => {
-                    preferred_col = None;
-                    buf.insert(cursor, ch);
-                    cursor += 1;
-                    render(
-                        writer,
-                        prompt,
-                        &cont_prompt,
-                        &buf,
-                        cursor,
-                        term_cols,
-                        &mut prev_cursor_vrow,
-                    )?;
-                }
-                KeyEvent::Left => {
-                    preferred_col = None;
-                    if cursor > 0 {
-                        cursor -= 1;
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::Right => {
-                    preferred_col = None;
-                    if cursor < buf.len() {
-                        cursor += 1;
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::Up => {
-                    let changed = if let Some(new_cursor) =
-                        move_line_up(&buf, cursor, &mut preferred_col)
-                    {
-                        cursor = new_cursor;
-                        true
-                    } else {
-                        preferred_col = None;
-                        history_prev(
-                            &self.history,
-                            &mut history_idx,
-                            &mut draft,
-                            &mut buf,
-                            &mut cursor,
-                        )
-                    };
-                    if changed {
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::Down => {
-                    let changed = if let Some(new_cursor) =
-                        move_line_down(&buf, cursor, &mut preferred_col)
-                    {
-                        cursor = new_cursor;
-                        true
-                    } else {
-                        preferred_col = None;
-                        history_next(
-                            &self.history,
-                            &mut history_idx,
-                            &draft,
-                            &mut buf,
-                            &mut cursor,
-                        )
-                    };
-                    if changed {
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::HistoryPrev => {
-                    preferred_col = None;
-                    if history_prev(
-                        &self.history,
-                        &mut history_idx,
-                        &mut draft,
-                        &mut buf,
-                        &mut cursor,
-                    ) {
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::HistoryNext => {
-                    preferred_col = None;
-                    if history_next(
-                        &self.history,
-                        &mut history_idx,
-                        &draft,
-                        &mut buf,
-                        &mut cursor,
-                    ) {
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::Home => {
-                    preferred_col = None;
-                    let (line_start, _) = line_bounds(&buf, cursor);
-                    if cursor != line_start {
-                        cursor = line_start;
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::End => {
-                    preferred_col = None;
-                    let (_, line_end) = line_bounds(&buf, cursor);
-                    if cursor != line_end {
-                        cursor = line_end;
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::Backspace => {
-                    preferred_col = None;
-                    if cursor > 0 {
-                        cursor -= 1;
-                        buf.remove(cursor);
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::Delete => {
-                    preferred_col = None;
-                    if cursor < buf.len() {
-                        buf.remove(cursor);
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::KillToLineEnd => {
-                    preferred_col = None;
-                    let (_, line_end) = line_bounds(&buf, cursor);
-                    let changed = if cursor < line_end {
-                        buf.drain(cursor..line_end);
-                        true
-                    } else if cursor < buf.len() {
-                        buf.remove(cursor);
-                        true
-                    } else {
-                        false
-                    };
-                    if changed {
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::KillToLineStart => {
-                    preferred_col = None;
-                    let (line_start, _) = line_bounds(&buf, cursor);
-                    let changed = if cursor > line_start {
-                        buf.drain(line_start..cursor);
-                        cursor = line_start;
-                        true
-                    } else if cursor > 0 {
-                        cursor -= 1;
-                        buf.remove(cursor);
-                        true
-                    } else {
-                        false
-                    };
-                    if changed {
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::WordLeft => {
-                    preferred_col = None;
-                    let target = word_left(&buf, cursor);
-                    if target != cursor {
-                        cursor = target;
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::WordRight => {
-                    preferred_col = None;
-                    let target = word_right(&buf, cursor);
-                    if target != cursor {
-                        cursor = target;
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::DeleteWordLeft => {
-                    preferred_col = None;
-                    let start = word_left(&buf, cursor);
-                    if start < cursor {
-                        buf.drain(start..cursor);
-                        cursor = start;
-                        render(
-                            writer,
-                            prompt,
-                            &cont_prompt,
-                            &buf,
-                            cursor,
-                            term_cols,
-                            &mut prev_cursor_vrow,
-                        )?;
-                    }
-                }
-                KeyEvent::ClearScreen => {
-                    writer.write_all(b"\x1b[2J\x1b[H")?;
-                    prev_cursor_vrow = 0;
-                    render(
-                        writer,
-                        prompt,
-                        &cont_prompt,
-                        &buf,
-                        cursor,
-                        term_cols,
-                        &mut prev_cursor_vrow,
-                    )?;
                 }
             }
         }
 
-        if buf.is_empty() {
-            Ok(LineRead::Eof)
-        } else {
-            Ok(LineRead::Line(buf.into_iter().collect()))
+        Ok(state.finish_eof())
+    }
+}
+
+struct EditorState<'a> {
+    prompt: &'a str,
+    cont_prompt: String,
+    buf: Vec<char>,
+    cursor: usize,
+    preferred_col: Option<usize>,
+    history_idx: Option<usize>,
+    draft: Vec<char>,
+    prev_cursor_vrow: usize,
+    term_cols: Option<usize>,
+}
+
+impl<'a> EditorState<'a> {
+    fn new(prompt: &'a str, term_cols: Option<usize>) -> Self {
+        Self {
+            prompt,
+            cont_prompt: make_continuation_prompt(prompt),
+            buf: Vec::new(),
+            cursor: 0,
+            preferred_col: None,
+            history_idx: None,
+            draft: Vec::new(),
+            prev_cursor_vrow: 0,
+            term_cols,
         }
+    }
+
+    fn insert_char_no_render(&mut self, ch: char) {
+        self.buf.insert(self.cursor, ch);
+        self.cursor += 1;
+    }
+
+    fn insert_tab_no_render(&mut self) {
+        for _ in 0..4 {
+            self.buf.insert(self.cursor, ' ');
+            self.cursor += 1;
+        }
+    }
+
+    fn render<W: Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        render(
+            writer,
+            self.prompt,
+            &self.cont_prompt,
+            &self.buf,
+            self.cursor,
+            self.term_cols,
+            &mut self.prev_cursor_vrow,
+        )
+    }
+
+    fn finish_eof(self) -> LineRead {
+        if self.buf.is_empty() {
+            LineRead::Eof
+        } else {
+            LineRead::Line(self.buf.into_iter().collect())
+        }
+    }
+
+    fn handle_event<W: Write>(
+        &mut self,
+        event: KeyEvent,
+        history: &mut Vec<String>,
+        writer: &mut W,
+    ) -> io::Result<Option<LineRead>> {
+        match event {
+            #[cfg(any(target_os = "linux", test))]
+            KeyEvent::PasteStart | KeyEvent::PasteEnd => {}
+            KeyEvent::Submit => {
+                move_to_bottom_and_newline(
+                    writer,
+                    self.prompt,
+                    &self.cont_prompt,
+                    &self.buf,
+                    self.term_cols,
+                    self.prev_cursor_vrow,
+                    b"\n",
+                )?;
+                let line: String = self.buf.iter().collect();
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && history.last().map(String::as_str) != Some(trimmed) {
+                    history.push(trimmed.to_string());
+                }
+                return Ok(Some(LineRead::Line(line)));
+            }
+            KeyEvent::CtrlC => {
+                move_to_bottom_and_newline(
+                    writer,
+                    self.prompt,
+                    &self.cont_prompt,
+                    &self.buf,
+                    self.term_cols,
+                    self.prev_cursor_vrow,
+                    b"^C\n",
+                )?;
+                return Ok(Some(LineRead::Interrupted));
+            }
+            KeyEvent::CtrlD => {
+                if self.buf.is_empty() {
+                    return Ok(Some(LineRead::Eof));
+                }
+                self.preferred_col = None;
+                if self.cursor < self.buf.len() {
+                    self.buf.remove(self.cursor);
+                    self.render(writer)?;
+                }
+            }
+            #[cfg(windows)]
+            KeyEvent::CtrlZ => {
+                if self.buf.is_empty() {
+                    return Ok(Some(LineRead::Eof));
+                }
+            }
+            KeyEvent::InsertNewline => {
+                self.preferred_col = None;
+                self.insert_char_no_render('\n');
+                self.render(writer)?;
+            }
+            KeyEvent::Tab => {
+                self.preferred_col = None;
+                self.insert_tab_no_render();
+                self.render(writer)?;
+            }
+            KeyEvent::Char(ch) => {
+                self.preferred_col = None;
+                self.insert_char_no_render(ch);
+                self.render(writer)?;
+            }
+            KeyEvent::Left => {
+                self.preferred_col = None;
+                if self.cursor > 0 {
+                    self.cursor -= 1;
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::Right => {
+                self.preferred_col = None;
+                if self.cursor < self.buf.len() {
+                    self.cursor += 1;
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::Up => {
+                let changed = if let Some(new_cursor) =
+                    move_line_up(&self.buf, self.cursor, &mut self.preferred_col)
+                {
+                    self.cursor = new_cursor;
+                    true
+                } else {
+                    self.preferred_col = None;
+                    history_prev(
+                        history,
+                        &mut self.history_idx,
+                        &mut self.draft,
+                        &mut self.buf,
+                        &mut self.cursor,
+                    )
+                };
+                if changed {
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::Down => {
+                let changed = if let Some(new_cursor) =
+                    move_line_down(&self.buf, self.cursor, &mut self.preferred_col)
+                {
+                    self.cursor = new_cursor;
+                    true
+                } else {
+                    self.preferred_col = None;
+                    history_next(
+                        history,
+                        &mut self.history_idx,
+                        &self.draft,
+                        &mut self.buf,
+                        &mut self.cursor,
+                    )
+                };
+                if changed {
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::HistoryPrev => {
+                self.preferred_col = None;
+                if history_prev(
+                    history,
+                    &mut self.history_idx,
+                    &mut self.draft,
+                    &mut self.buf,
+                    &mut self.cursor,
+                ) {
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::HistoryNext => {
+                self.preferred_col = None;
+                if history_next(
+                    history,
+                    &mut self.history_idx,
+                    &self.draft,
+                    &mut self.buf,
+                    &mut self.cursor,
+                ) {
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::Home => {
+                self.preferred_col = None;
+                let (line_start, _) = line_bounds(&self.buf, self.cursor);
+                if self.cursor != line_start {
+                    self.cursor = line_start;
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::End => {
+                self.preferred_col = None;
+                let (_, line_end) = line_bounds(&self.buf, self.cursor);
+                if self.cursor != line_end {
+                    self.cursor = line_end;
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::Backspace => {
+                self.preferred_col = None;
+                if self.cursor > 0 {
+                    self.cursor -= 1;
+                    self.buf.remove(self.cursor);
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::Delete => {
+                self.preferred_col = None;
+                if self.cursor < self.buf.len() {
+                    self.buf.remove(self.cursor);
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::KillToLineEnd => {
+                self.preferred_col = None;
+                let (_, line_end) = line_bounds(&self.buf, self.cursor);
+                let changed = if self.cursor < line_end {
+                    self.buf.drain(self.cursor..line_end);
+                    true
+                } else if self.cursor < self.buf.len() {
+                    self.buf.remove(self.cursor);
+                    true
+                } else {
+                    false
+                };
+                if changed {
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::KillToLineStart => {
+                self.preferred_col = None;
+                let (line_start, _) = line_bounds(&self.buf, self.cursor);
+                let changed = if self.cursor > line_start {
+                    self.buf.drain(line_start..self.cursor);
+                    self.cursor = line_start;
+                    true
+                } else if self.cursor > 0 {
+                    self.cursor -= 1;
+                    self.buf.remove(self.cursor);
+                    true
+                } else {
+                    false
+                };
+                if changed {
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::WordLeft => {
+                self.preferred_col = None;
+                let target = word_left(&self.buf, self.cursor);
+                if target != self.cursor {
+                    self.cursor = target;
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::WordRight => {
+                self.preferred_col = None;
+                let target = word_right(&self.buf, self.cursor);
+                if target != self.cursor {
+                    self.cursor = target;
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::DeleteWordLeft => {
+                self.preferred_col = None;
+                let start = word_left(&self.buf, self.cursor);
+                if start < self.cursor {
+                    self.buf.drain(start..self.cursor);
+                    self.cursor = start;
+                    self.render(writer)?;
+                }
+            }
+            KeyEvent::ClearScreen => {
+                writer.write_all(b"\x1b[2J\x1b[H")?;
+                self.prev_cursor_vrow = 0;
+                self.render(writer)?;
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -690,7 +1508,11 @@ enum KeyEvent {
     ClearScreen,
     CtrlC,
     CtrlD,
+    #[cfg(windows)]
+    CtrlZ,
+    #[cfg(any(target_os = "linux", test))]
     PasteStart,
+    #[cfg(any(target_os = "linux", test))]
     PasteEnd,
 }
 
@@ -703,6 +1525,7 @@ fn make_continuation_prompt(prompt: &str) -> String {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn read_byte<R: Read>(reader: &mut R) -> io::Result<Option<u8>> {
     let mut byte = [0u8; 1];
     loop {
@@ -715,6 +1538,7 @@ fn read_byte<R: Read>(reader: &mut R) -> io::Result<Option<u8>> {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn read_utf8_char<R: Read>(reader: &mut R, first: u8) -> io::Result<Option<char>> {
     let expected_len = if first & 0b1110_0000 == 0b1100_0000 {
         2
@@ -740,6 +1564,7 @@ fn read_utf8_char<R: Read>(reader: &mut R, first: u8) -> io::Result<Option<char>
         .and_then(|s| s.chars().next()))
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_escape_sequence<R: Read>(reader: &mut R) -> io::Result<Option<KeyEvent>> {
     let Some(b1) = read_byte(reader)? else {
         return Ok(None);
@@ -888,7 +1713,9 @@ fn parse_kitty_csi_u(params: &str) -> Option<KeyEvent> {
             Some('f') => Some(KeyEvent::WordRight),
             _ => None,
         },
-        c if !ctrl && !alt => char::from_u32(c).filter(|ch| !ch.is_control()).map(KeyEvent::Char),
+        c if !ctrl && !alt => char::from_u32(c)
+            .filter(|ch| !ch.is_control())
+            .map(KeyEvent::Char),
         _ => None,
     }
 }
@@ -1063,7 +1890,7 @@ fn compute_layout(
             let abs_col = prefix_w + (cursor - line_start);
             match cols {
                 Some(w) => {
-                    if abs_col > 0 && abs_col == total_chars && abs_col % w == 0 {
+                    if abs_col > 0 && abs_col == total_chars && abs_col.is_multiple_of(w) {
                         cursor_vrow = total_vrows + (abs_col - 1) / w;
                         cursor_vcol = w.saturating_sub(1);
                     } else {
@@ -1102,11 +1929,15 @@ fn render<W: Write>(
     term_cols: Option<usize>,
     prev_cursor_vrow: &mut usize,
 ) -> io::Result<()> {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(prompt.len() + buf.len() + 64);
+
     // Move back to visual row 0, col 0, and erase all previously rendered lines.
     if *prev_cursor_vrow > 0 {
-        write!(writer, "\x1b[{}A", *prev_cursor_vrow)?;
+        let _ = write!(out, "\x1b[{}A", *prev_cursor_vrow);
     }
-    writer.write_all(b"\r\x1b[J")?;
+    out.push_str("\r\x1b[J");
 
     let mut line_idx = 0usize;
     let mut pos = 0usize;
@@ -1118,14 +1949,15 @@ fn render<W: Write>(
             .unwrap_or(buf.len());
 
         if line_idx == 0 {
-            writer.write_all(prompt.as_bytes())?;
+            out.push_str(prompt);
         } else {
-            writer.write_all(b"\n")?;
-            writer.write_all(cont_prompt.as_bytes())?;
+            out.push('\n');
+            out.push_str(cont_prompt);
         }
 
-        let line_str: String = buf[pos..line_end].iter().collect();
-        writer.write_all(line_str.as_bytes())?;
+        for &ch in &buf[pos..line_end] {
+            out.push(ch);
+        }
 
         if line_end == buf.len() {
             break;
@@ -1144,14 +1976,15 @@ fn render<W: Write>(
     let end_vrow = layout.total_vrows.saturating_sub(1);
     let move_up = end_vrow.saturating_sub(layout.cursor_vrow);
     if move_up > 0 {
-        write!(writer, "\x1b[{}A", move_up)?;
+        let _ = write!(out, "\x1b[{}A", move_up);
     }
-    writer.write_all(b"\r")?;
+    out.push('\r');
     if layout.cursor_vcol > 0 {
-        write!(writer, "\x1b[{}C", layout.cursor_vcol)?;
+        let _ = write!(out, "\x1b[{}C", layout.cursor_vcol);
     }
 
     *prev_cursor_vrow = layout.cursor_vrow;
+    writer.write_all(out.as_bytes())?;
     writer.flush()
 }
 
@@ -1171,16 +2004,18 @@ fn move_to_bottom_and_newline<W: Write>(
         buf.len(),
         term_cols,
     );
+    let mut out = Vec::with_capacity(32 + suffix.len());
     let end_vrow = layout.total_vrows.saturating_sub(1);
     let move_down = end_vrow.saturating_sub(prev_cursor_vrow);
     if move_down > 0 {
-        write!(writer, "\x1b[{}B", move_down)?;
+        let _ = write!(out, "\x1b[{}B", move_down);
     }
-    writer.write_all(b"\r")?;
+    out.push(b'\r');
     if layout.cursor_vcol > 0 {
-        write!(writer, "\x1b[{}C", layout.cursor_vcol)?;
+        let _ = write!(out, "\x1b[{}C", layout.cursor_vcol);
     }
-    writer.write_all(suffix)?;
+    out.extend_from_slice(suffix);
+    writer.write_all(&out)?;
     writer.flush()
 }
 
@@ -1281,10 +2116,7 @@ mod tests {
     #[test]
     fn bracketed_paste_inserts_multiline_without_submitting() {
         let mut editor = LineEditor::new();
-        let (res, _) = run_input(
-            &mut editor,
-            b"\x1b[200~MATCH (?p)\r\nRETURN ?p\x1b[201~\r",
-        );
+        let (res, _) = run_input(&mut editor, b"\x1b[200~MATCH (?p)\r\nRETURN ?p\x1b[201~\r");
         assert_eq!(res, LineRead::Line("MATCH (?p)\nRETURN ?p".to_string()));
     }
 
@@ -1324,5 +2156,401 @@ mod tests {
         let mut editor = LineEditor::new();
         let (res, _) = run_input(&mut editor, "café\x1b[D\x1b[DX\r".as_bytes());
         assert_eq!(res, LineRead::Line("caXfé".to_string()));
+    }
+
+    #[cfg(windows)]
+    mod win32_tests {
+        use super::super::win32::*;
+        use super::*;
+        use std::collections::VecDeque;
+        use std::mem::{align_of, offset_of, size_of};
+        use std::time::Duration;
+
+        /// Simulates Windows console input delivered in discrete `ReadConsoleInputW` chunks
+        /// (each chunk represents records available simultaneously; separate chunks represent
+        /// user pauses longer than `PASTE_LOOKAHEAD_MS`).
+        struct MockWinInputSource {
+            chunks: VecDeque<(Vec<InputRecord>, u32)>,
+            pending: VecDeque<InputRecord>,
+            current_live_mods: u32,
+            term_cols: Option<usize>,
+        }
+
+        impl MockWinInputSource {
+            fn from_chunks(chunks: Vec<Vec<InputRecord>>) -> Self {
+                Self::from_chunks_with_mods(chunks.into_iter().map(|c| (c, 0)).collect())
+            }
+
+            fn from_chunks_with_mods(chunks: Vec<(Vec<InputRecord>, u32)>) -> Self {
+                Self {
+                    chunks: chunks.into(),
+                    pending: VecDeque::new(),
+                    current_live_mods: 0,
+                    term_cols: Some(80),
+                }
+            }
+        }
+
+        impl WinInputSource for MockWinInputSource {
+            fn next_record(&mut self) -> io::Result<Option<InputRecord>> {
+                while self.pending.is_empty() {
+                    let Some((chunk, live_mods)) = self.chunks.pop_front() else {
+                        self.current_live_mods = 0;
+                        return Ok(None);
+                    };
+                    self.current_live_mods = live_mods;
+                    self.pending.extend(chunk);
+                }
+                Ok(self.pending.pop_front())
+            }
+
+            fn next_key_down_within(
+                &mut self,
+                _timeout: Duration,
+            ) -> io::Result<Option<KeyEventRecord>> {
+                while let Some(rec) = self.pending.pop_front() {
+                    if rec.event_type != KEY_EVENT {
+                        continue;
+                    }
+                    // SAFETY: `event_type == KEY_EVENT` selects the `key_event` union variant.
+                    let key = unsafe { rec.event.key_event };
+                    if key.b_key_down != 0 {
+                        return Ok(Some(key));
+                    }
+                }
+                Ok(None)
+            }
+
+            fn has_pending_paste_continuation(&mut self, _timeout: Duration) -> io::Result<bool> {
+                Ok(scan_pending_for_paste_key(&self.pending).unwrap_or(false))
+            }
+
+            fn pending_paste_burst_count(&self) -> usize {
+                count_pending_paste_keys(&self.pending)
+            }
+
+            fn live_modifier_state(&self) -> u32 {
+                self.current_live_mods
+            }
+
+            fn current_term_cols(&self) -> Option<usize> {
+                self.term_cols
+            }
+        }
+
+        fn key_down(vk: u16, ch: u16, mods: u32) -> InputRecord {
+            InputRecord {
+                event_type: KEY_EVENT,
+                event: InputRecordEvent {
+                    key_event: KeyEventRecord {
+                        b_key_down: 1,
+                        w_repeat_count: 1,
+                        w_virtual_key_code: vk,
+                        w_virtual_scan_code: 0,
+                        unicode_char: ch,
+                        dw_control_key_state: mods,
+                    },
+                },
+            }
+        }
+
+        fn key_up(vk: u16, ch: u16, mods: u32) -> InputRecord {
+            InputRecord {
+                event_type: KEY_EVENT,
+                event: InputRecordEvent {
+                    key_event: KeyEventRecord {
+                        b_key_down: 0,
+                        w_repeat_count: 1,
+                        w_virtual_key_code: vk,
+                        w_virtual_scan_code: 0,
+                        unicode_char: ch,
+                        dw_control_key_state: mods,
+                    },
+                },
+            }
+        }
+
+        fn typed_chars(s: &str) -> Vec<Vec<InputRecord>> {
+            s.encode_utf16()
+                .map(|u| vec![key_down(0, u, 0), key_up(0, u, 0)])
+                .collect()
+        }
+
+        fn pasted_chunk(s: &str) -> Vec<InputRecord> {
+            let mut out = Vec::new();
+            for u in s.encode_utf16() {
+                let vk = match u {
+                    0x0D => VK_RETURN,
+                    0x09 => VK_TAB,
+                    _ => 0,
+                };
+                out.push(key_down(vk, u, 0));
+                out.push(key_up(vk, u, 0));
+            }
+            out
+        }
+
+        #[test]
+        fn win32_struct_layouts_match_abi() {
+            assert_eq!(size_of::<KeyEventRecord>(), 16);
+            assert_eq!(align_of::<KeyEventRecord>(), 4);
+            assert_eq!(offset_of!(KeyEventRecord, unicode_char), 10);
+            assert_eq!(offset_of!(KeyEventRecord, dw_control_key_state), 12);
+            assert_eq!(size_of::<InputRecord>(), 20);
+            assert_eq!(align_of::<InputRecord>(), 4);
+            assert_eq!(offset_of!(InputRecord, event), 4);
+        }
+
+        #[test]
+        fn win32_shift_ctrl_alt_enter_and_ctrl_j_insert_newlines() {
+            let mut editor = LineEditor::new();
+            let mut chunks = Vec::new();
+            chunks.extend(typed_chars("MATCH (?p)"));
+            chunks.push(vec![key_down(VK_RETURN, b'\r' as u16, SHIFT_PRESSED)]);
+            chunks.extend(typed_chars("WHERE ?p.age > 20"));
+            chunks.push(vec![key_down(VK_RETURN, b'\n' as u16, LEFT_CTRL_PRESSED)]);
+            chunks.extend(typed_chars("ORDER BY ?p.age"));
+            chunks.push(vec![key_down(VK_RETURN, b'\r' as u16, LEFT_ALT_PRESSED)]);
+            chunks.extend(typed_chars("LIMIT 5"));
+            chunks.push(vec![key_down(0x4A, 0x0A, LEFT_CTRL_PRESSED)]); // Ctrl+J
+            chunks.extend(typed_chars("RETURN ?p"));
+            chunks.push(vec![key_down(VK_RETURN, b'\r' as u16, 0)]); // Submit
+
+            let mut source = MockWinInputSource::from_chunks(chunks);
+            let mut out = Vec::new();
+            let res =
+                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+
+            assert_eq!(
+                res,
+                LineRead::Line(
+                    "MATCH (?p)\nWHERE ?p.age > 20\nORDER BY ?p.age\nLIMIT 5\nRETURN ?p"
+                        .to_string()
+                )
+            );
+        }
+
+        #[test]
+        fn win32_multiline_navigation_and_history_work() {
+            let mut editor = LineEditor::new();
+            let mut out = Vec::new();
+
+            // Submit a multi-line query using Shift+Enter, edit line 1 via Up+End, then submit.
+            let mut chunks = Vec::new();
+            chunks.extend(typed_chars("MATCH (?p)"));
+            chunks.push(vec![key_down(VK_RETURN, b'\r' as u16, SHIFT_PRESSED)]);
+            chunks.extend(typed_chars("RETURN ?p"));
+            chunks.push(vec![key_down(VK_UP, 0, 0)]);
+            chunks.push(vec![key_down(VK_END, 0, 0)]);
+            chunks.extend(typed_chars(" :Person"));
+            chunks.push(vec![key_down(VK_DOWN, 0, 0)]);
+            chunks.push(vec![key_down(VK_END, 0, 0)]);
+            chunks.extend(typed_chars(".name"));
+            chunks.push(vec![key_down(VK_RETURN, b'\r' as u16, 0)]);
+
+            let mut source = MockWinInputSource::from_chunks(chunks);
+            let r1 =
+                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+            assert_eq!(
+                r1,
+                LineRead::Line("MATCH (?p) :Person\nRETURN ?p.name".to_string())
+            );
+
+            // Recall previous multi-line query with Up, move down to line 2, append, and submit.
+            let mut chunks2 = vec![
+                vec![key_down(VK_UP, 0, 0)],
+                vec![key_down(VK_DOWN, 0, 0)],
+                vec![key_down(VK_END, 0, 0)],
+            ];
+            chunks2.extend(typed_chars(", ?p.age"));
+            chunks2.push(vec![key_down(VK_RETURN, b'\r' as u16, 0)]);
+
+            let mut source2 = MockWinInputSource::from_chunks(chunks2);
+            let r2 =
+                read_line_win32(&mut editor.history, &mut source2, &mut out, "rust-db> ").unwrap();
+            assert_eq!(
+                r2,
+                LineRead::Line("MATCH (?p) :Person\nRETURN ?p.name, ?p.age".to_string())
+            );
+        }
+
+        #[test]
+        fn win32_multiline_paste_inserts_newlines_without_early_submit() {
+            let mut editor = LineEditor::new();
+            let mut out = Vec::new();
+
+            // Pasted CRLF query in one burst, followed by a separate Enter to submit.
+            let chunks = vec![
+                pasted_chunk("MATCH (?p :Person)\r\nWHERE ?p.age > 20\r\nRETURN ?p.name"),
+                vec![key_down(VK_RETURN, b'\r' as u16, 0)],
+            ];
+            let mut source = MockWinInputSource::from_chunks(chunks);
+            let res =
+                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+            assert_eq!(
+                res,
+                LineRead::Line("MATCH (?p :Person)\nWHERE ?p.age > 20\nRETURN ?p.name".to_string())
+            );
+
+            // Tiny 2-line paste ("a\r\nb") with a trailing newline should stay in editor until Enter.
+            let mut chunks2 = vec![pasted_chunk("a\r\nb\r\n")];
+            chunks2.extend(typed_chars("c"));
+            chunks2.push(vec![key_down(VK_RETURN, b'\r' as u16, 0)]);
+            let mut source2 = MockWinInputSource::from_chunks(chunks2);
+            let res2 =
+                read_line_win32(&mut editor.history, &mut source2, &mut out, "rust-db> ").unwrap();
+            assert_eq!(res2, LineRead::Line("a\nb\nc".to_string()));
+
+            // ConPTY-style paste where '\n' in CRLF carries LEFT_CTRL_PRESSED + VK_RETURN/VK_J
+            // must still collapse "\r\n" into a single '\n' without inserting blank lines.
+            let conpty_paste = vec![
+                key_down(0x41, b'A' as u16, SHIFT_PRESSED),
+                key_up(0x41, b'A' as u16, SHIFT_PRESSED),
+                key_down(VK_RETURN, b'\r' as u16, 0),
+                key_up(VK_RETURN, b'\r' as u16, 0),
+                key_down(VK_RETURN, b'\n' as u16, LEFT_CTRL_PRESSED),
+                key_up(VK_RETURN, b'\n' as u16, LEFT_CTRL_PRESSED),
+                key_down(0x42, b'B' as u16, SHIFT_PRESSED),
+                key_up(0x42, b'B' as u16, SHIFT_PRESSED),
+            ];
+            let chunks3 = vec![conpty_paste, vec![key_down(VK_RETURN, b'\r' as u16, 0)]];
+            let mut source3 = MockWinInputSource::from_chunks(chunks3);
+            let res3 =
+                read_line_win32(&mut editor.history, &mut source3, &mut out, "rust-db> ").unwrap();
+            assert_eq!(res3, LineRead::Line("A\nB".to_string()));
+        }
+
+        #[test]
+        fn win32_altgr_and_surrogate_pairs_work() {
+            let mut editor = LineEditor::new();
+            let mut out = Vec::new();
+
+            // AltGr sets LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED (e.g. '@' and '{' on Spanish layout).
+            let altgr = LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED;
+            let mut chunks = vec![
+                vec![key_down(0x51, b'@' as u16, altgr)],
+                vec![key_down(0xDE, b'{' as u16, altgr)],
+            ];
+            // UTF-16 surrogate pair for '🚀' (U+1F680 -> 0xD83D, 0xDE80).
+            chunks.push(vec![key_down(0, 0xD83D, 0), key_down(0, 0xDE80, 0)]);
+            chunks.push(vec![key_down(VK_RETURN, b'\r' as u16, 0)]);
+
+            let mut source = MockWinInputSource::from_chunks(chunks);
+            let res =
+                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+            assert_eq!(res, LineRead::Line("@{🚀".to_string()));
+        }
+
+        #[test]
+        fn win32_ctrl_c_ctrl_d_ctrl_z_and_word_shortcuts_work() {
+            let mut editor = LineEditor::new();
+            let mut out = Vec::new();
+
+            // Ctrl+C interrupts and prints ^C\n.
+            let mut chunks = typed_chars("partial");
+            chunks.push(vec![key_down(0x43, 0x03, LEFT_CTRL_PRESSED)]);
+            let mut source = MockWinInputSource::from_chunks(chunks);
+            let r1 =
+                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+            assert_eq!(r1, LineRead::Interrupted);
+            assert!(String::from_utf8_lossy(&out).contains("^C\n"));
+
+            // Ctrl+D on empty buffer -> EOF.
+            let mut s2 = MockWinInputSource::from_chunks(vec![vec![key_down(
+                0x44,
+                0x04,
+                LEFT_CTRL_PRESSED,
+            )]]);
+            assert_eq!(
+                read_line_win32(&mut editor.history, &mut s2, &mut out, "rust-db> ").unwrap(),
+                LineRead::Eof
+            );
+
+            // Ctrl+Z on empty buffer -> EOF.
+            let mut s3 = MockWinInputSource::from_chunks(vec![vec![key_down(
+                0x5A,
+                0x1A,
+                LEFT_CTRL_PRESSED,
+            )]]);
+            assert_eq!(
+                read_line_win32(&mut editor.history, &mut s3, &mut out, "rust-db> ").unwrap(),
+                LineRead::Eof
+            );
+
+            // Ctrl+Left, Ctrl+Backspace (delete word left), End, insert, Enter.
+            let mut chunks4 = typed_chars("MATCH (?x) RETURN ?x");
+            chunks4.push(vec![key_down(VK_LEFT, 0, LEFT_CTRL_PRESSED)]);
+            chunks4.push(vec![key_down(VK_BACK, 0x7F, LEFT_CTRL_PRESSED)]);
+            chunks4.push(vec![key_down(VK_END, 0, 0)]);
+            chunks4.extend(typed_chars("LIMIT 5"));
+            chunks4.push(vec![key_down(VK_RETURN, b'\r' as u16, 0)]);
+            let mut s4 = MockWinInputSource::from_chunks(chunks4);
+            assert_eq!(
+                read_line_win32(&mut editor.history, &mut s4, &mut out, "rust-db> ").unwrap(),
+                LineRead::Line("MATCH (?x) xLIMIT 5".to_string())
+            );
+        }
+
+        #[test]
+        fn win32_live_modifier_fallback_handles_stripped_shift_and_ctrl_enter() {
+            let mut editor = LineEditor::new();
+            let mut out = Vec::new();
+
+            // Simulate VS Code / ConPTY stripping Shift & Ctrl from VK_RETURN (dwControlKeyState=0)
+            // while the user is physically holding Shift or Ctrl (reported by GetAsyncKeyState).
+            let mut chunks: Vec<(Vec<InputRecord>, u32)> = Vec::new();
+            chunks.extend(typed_chars("MATCH (?p)").into_iter().map(|c| (c, 0)));
+            chunks.push((vec![key_down(VK_RETURN, b'\r' as u16, 0)], SHIFT_PRESSED));
+            chunks.extend(typed_chars("WHERE ?p.age > 20").into_iter().map(|c| (c, 0)));
+            chunks.push((
+                vec![key_down(VK_RETURN, b'\r' as u16, 0)],
+                LEFT_CTRL_PRESSED,
+            ));
+            chunks.extend(typed_chars("RETURN ?p").into_iter().map(|c| (c, 0)));
+            chunks.push((vec![key_down(VK_RETURN, b'\r' as u16, 0)], 0)); // Plain Enter submits
+
+            let mut source = MockWinInputSource::from_chunks_with_mods(chunks);
+            let res =
+                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+            assert_eq!(
+                res,
+                LineRead::Line("MATCH (?p)\nWHERE ?p.age > 20\nRETURN ?p".to_string())
+            );
+        }
+
+        #[test]
+        fn win32_escape_sequences_handle_alt_enter_kitty_and_modify_other_keys() {
+            let mut editor = LineEditor::new();
+            let mut out = Vec::new();
+
+            let esc_seq = |s: &str| -> Vec<InputRecord> {
+                let mut v = vec![key_down(VK_ESCAPE, 0x1B, 0)];
+                for b in s.bytes() {
+                    let vk = if b == b'\r' { VK_RETURN } else { 0 };
+                    v.push(key_down(vk, b as u16, 0));
+                }
+                v
+            };
+
+            let mut chunks = Vec::new();
+            chunks.extend(typed_chars("MATCH (?p)"));
+            chunks.push(esc_seq("\r")); // \x1b\r (Alt+Enter / VS Code sequence)
+            chunks.extend(typed_chars("WHERE ?p.age > 20"));
+            chunks.push(esc_seq("[13;2u")); // Kitty Shift+Enter
+            chunks.extend(typed_chars("ORDER BY ?p.age"));
+            chunks.push(esc_seq("[27;5;13~")); // modifyOtherKeys Ctrl+Enter
+            chunks.extend(typed_chars("RETURN ?p"));
+            chunks.push(vec![key_down(VK_RETURN, b'\r' as u16, 0)]);
+
+            let mut source = MockWinInputSource::from_chunks(chunks);
+            let res =
+                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+            assert_eq!(
+                res,
+                LineRead::Line(
+                    "MATCH (?p)\nWHERE ?p.age > 20\nORDER BY ?p.age\nRETURN ?p".to_string()
+                )
+            );
+        }
     }
 }
