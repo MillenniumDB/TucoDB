@@ -1,25 +1,75 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::catalog::{GraphCatalog, KeyId, ValueDiskType};
+use crate::catalog::{GraphCatalog, KeyId, LabelId, ValueDiskType};
 use crate::error::Result;
 use crate::query::executor::binding_id_iter::leapfrog::{
-    BptTrieIter, LeapfrogJoin, LeapfrogLevel, PrefixBinding, TrieColumn, TrieIter,
+    BptTrieIter, ConcreteTrieIter, LeapfrogFollower, LeapfrogJoin, LeapfrogLevel, PrefixBinding,
+    TrieColumn,
 };
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::var::{Var, VarType};
 use crate::storage::bplus_tree::Record;
+use crate::storage::page::PageId;
+
+/// Hashable key describing a `PrefixBinding` for identical-prefix trie deduplication.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum PrefixBindingKey {
+    Fixed(usize, Vec<u8>),
+    InputVar(usize, usize, usize),
+}
+
+/// Signature of a built `BptTrieIter` used to detect identical-prefix duplicate participants
+/// at any level `d` (e.g., `(a)-[:LINK]->(b)` and `(a)-[:LINK]->(c)` both scanning `(:LINK, ?a)`).
+struct TrieSig {
+    root_page_id: PageId,
+    prefix: Vec<PrefixBindingKey>,
+    cols: Vec<(usize, usize, usize)>, // (record_pos, width, var_id)
+}
+
+fn make_trie_sig(
+    root_page_id: PageId,
+    pb: &[PrefixBinding],
+    cols: &[TrieColumn],
+    vars: &[Var],
+) -> TrieSig {
+    let prefix = pb
+        .iter()
+        .map(|b| match b {
+            PrefixBinding::Fixed { record_pos, bytes } => {
+                PrefixBindingKey::Fixed(*record_pos, bytes.clone())
+            }
+            PrefixBinding::InputVar {
+                record_pos,
+                binding_id_pos,
+                width,
+            } => PrefixBindingKey::InputVar(*record_pos, *binding_id_pos, *width),
+        })
+        .collect();
+    let cols_sig = cols
+        .iter()
+        .zip(vars.iter())
+        .map(|(c, v)| (c.record_pos, c.width, v.id))
+        .collect();
+    TrieSig {
+        root_page_id,
+        prefix,
+        cols: cols_sig,
+    }
+}
 
 /// Normalized relation inside a BGP evaluated for Leapfrog Triejoin eligibility.
 enum LeapfrogRel {
     NodeLabel {
         node: VarOr<[u8; 6]>,
         label: VarOr<[u8; 4]>,
+        label_id: Option<LabelId>,
     },
     Edge {
         from: VarOr<[u8; 6]>,
         to: VarOr<[u8; 6]>,
         label: VarOr<[u8; 4]>,
+        label_id: Option<LabelId>,
         edge: VarOr<[u8; 6]>,
     },
     NodeProperty {
@@ -76,17 +126,21 @@ impl LeapfrogOptimizer {
                 VarOr::Var(v) => VarOr::Var(v.clone()),
                 VarOr::Term(nid) => VarOr::Term(nid.to_6_bytes()),
             };
-            let label = match &nl.label {
-                VarOr::Var(v) => VarOr::Var(v.clone()),
+            let (label, label_id) = match &nl.label {
+                VarOr::Var(v) => (VarOr::Var(v.clone()), None),
                 VarOr::Term(name) => {
                     let lid = catalog.get_label_id(name);
                     if !lid.is_valid() {
                         return Ok(None);
                     }
-                    VarOr::Term(lid.to_4_bytes())
+                    (VarOr::Term(lid.to_4_bytes()), Some(lid))
                 }
             };
-            rels.push(LeapfrogRel::NodeLabel { node, label });
+            rels.push(LeapfrogRel::NodeLabel {
+                node,
+                label,
+                label_id,
+            });
         }
 
         for e in &bgp.edges {
@@ -113,14 +167,14 @@ impl LeapfrogOptimizer {
                 VarOr::Var(v) => VarOr::Var(v.clone()),
                 VarOr::Term(nid) => VarOr::Term(nid.to_6_bytes()),
             };
-            let label = match &e.label {
-                VarOr::Var(v) => VarOr::Var(v.clone()),
+            let (label, label_id) = match &e.label {
+                VarOr::Var(v) => (VarOr::Var(v.clone()), None),
                 VarOr::Term(name) => {
                     let lid = catalog.get_label_id(name);
                     if !lid.is_valid() {
                         return Ok(None);
                     }
-                    VarOr::Term(lid.to_4_bytes())
+                    (VarOr::Term(lid.to_4_bytes()), Some(lid))
                 }
             };
             let edge = match &e.edge {
@@ -131,6 +185,7 @@ impl LeapfrogOptimizer {
                 from,
                 to,
                 label,
+                label_id,
                 edge,
             });
         }
@@ -192,11 +247,21 @@ impl LeapfrogOptimizer {
             });
         }
 
-        // Collect all free (unassigned) variables across relations and check disjoint vars
+        // Collect per-relation free variables and variable occurrence counts
+        let rel_vars_list: Vec<Vec<Var>> = rels
+            .iter()
+            .map(|r| rel_free_vars(r, safe_assigned_vars))
+            .collect();
+
+        // Any relation with 0 free vars (pure existence check) falls back to GreedyOptimizer
+        if rel_vars_list.iter().any(|vs| vs.is_empty()) {
+            return Ok(None);
+        }
+
         let mut var_counts: HashMap<Var, usize> = HashMap::new();
-        for rel in &rels {
-            for v in rel_free_vars(rel, safe_assigned_vars) {
-                *var_counts.entry(v).or_insert(0) += 1;
+        for vs in &rel_vars_list {
+            for v in vs {
+                *var_counts.entry(v.clone()).or_insert(0) += 1;
             }
         }
         // If any disjoint var isn't covered by relations, fall back to GreedyOptimizer
@@ -211,20 +276,19 @@ impl LeapfrogOptimizer {
             return Ok(None);
         }
 
-        // Order variables:
-        // 1. Join variables (appearing in >= 2 relations), ordered by highest occurrence count
-        //    (tie-broken by Var::id for determinism).
-        // 2. Enumeration variables (appearing in 1 relation), ordered by Var::id.
+        // Estimate base cardinality for each relation using catalog stats & B+Tree range probes
+        let total_nodes = (catalog.node_count_estimation().max(1)) as f64;
+        let rel_cards: Vec<f64> = rels
+            .iter()
+            .map(|r| estimate_rel_cardinality(catalog, r, safe_assigned_vars))
+            .collect::<Result<Vec<f64>>>()?;
+
         let mut join_vars: Vec<Var> = var_counts
             .iter()
             .filter(|(_, c)| **c >= 2)
             .map(|(v, _)| v.clone())
             .collect();
-        join_vars.sort_by(|a, b| {
-            var_counts[b]
-                .cmp(&var_counts[a])
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        join_vars.sort_by_key(|v| v.id);
 
         let mut enum_vars: Vec<Var> = var_counts
             .iter()
@@ -233,30 +297,69 @@ impl LeapfrogOptimizer {
             .collect();
         enum_vars.sort_by_key(|v| v.id);
 
-        // Try building a valid variable ordering (join vars first, then enum vars).
-        // If default order doesn't match all edge permutations, try rotating join_vars starts.
-        let mut chosen_order: Option<Vec<Var>> = None;
+        // Build candidate variable orderings:
+        // 1. Connected, cardinality-aware greedy order starting from each distinct start var
+        //    (ranked by minimum relation cardinality so selective properties/labels/rare edges go first).
+        // 2. Fallback: degree-sorted order and cyclic rotations (in case a free-label edge
+        //    requires a specific permutation not chosen by greedy).
         let mut candidate_orders: Vec<Vec<Var>> = Vec::new();
 
-        let mut base_order = join_vars.clone();
-        base_order.extend(enum_vars.clone());
-        candidate_orders.push(base_order);
+        // Rank start variables by their minimum participating relation cardinality
+        let mut start_vars = join_vars.clone();
+        start_vars.sort_by(|a, b| {
+            let ca = var_min_base_card(a, &rel_vars_list, &rel_cards);
+            let cb = var_min_base_card(b, &rel_vars_list, &rel_cards);
+            ca.total_cmp(&cb)
+                .then_with(|| var_counts[b].cmp(&var_counts[a]))
+                .then_with(|| a.id.cmp(&b.id))
+        });
 
-        if join_vars.len() > 1 && join_vars.len() <= 8 {
-            for rot in 1..join_vars.len() {
-                let mut rotated = join_vars.clone();
-                rotated.rotate_left(rot);
-                rotated.extend(enum_vars.clone());
-                candidate_orders.push(rotated);
+        let max_starts = start_vars.len().min(8);
+        for start_v in start_vars.iter().take(max_starts) {
+            let mut order = build_connected_greedy_order(
+                start_v,
+                &join_vars,
+                &rel_vars_list,
+                &rel_cards,
+                &var_counts,
+                total_nodes,
+            );
+            order.extend(enum_vars.iter().cloned());
+            if !candidate_orders.contains(&order) {
+                candidate_orders.push(order);
             }
         }
 
+        // Fallback candidates: legacy degree order + rotations
+        let mut deg_vars = join_vars.clone();
+        deg_vars.sort_by(|a, b| {
+            var_counts[b]
+                .cmp(&var_counts[a])
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let mut deg_order = deg_vars.clone();
+        deg_order.extend(enum_vars.iter().cloned());
+        if !candidate_orders.contains(&deg_order) {
+            candidate_orders.push(deg_order);
+        }
+        if deg_vars.len() > 1 && deg_vars.len() <= 8 {
+            for rot in 1..deg_vars.len() {
+                let mut rotated = deg_vars.clone();
+                rotated.rotate_left(rot);
+                rotated.extend(enum_vars.iter().cloned());
+                if !candidate_orders.contains(&rotated) {
+                    candidate_orders.push(rotated);
+                }
+            }
+        }
+
+        let mut chosen_order: Option<Vec<Var>> = None;
         for cand in candidate_orders {
             let pos_map: HashMap<Var, usize> =
                 cand.iter().enumerate().map(|(i, v)| (v.clone(), i)).collect();
             if rels
                 .iter()
-                .all(|r| can_build_trie_iter(catalog, r, safe_assigned_vars, &pos_map))
+                .all(|r| can_build_trie_iter(r, safe_assigned_vars, &pos_map))
             {
                 chosen_order = Some(cand);
                 break;
@@ -273,12 +376,13 @@ impl LeapfrogOptimizer {
             .map(|(i, v)| (v.clone(), i))
             .collect();
 
-        // Build TrieIters and record per-level participants
-        let mut trie_iters: Vec<Box<dyn TrieIter>> = Vec::with_capacity(rels.len());
+        // Build devirtualized ConcreteTrieIters and record per-level participants + signatures
+        let mut trie_iters: Vec<ConcreteTrieIter> = Vec::with_capacity(rels.len());
+        let mut trie_sigs: Vec<TrieSig> = Vec::with_capacity(rels.len());
         let mut level_participants: Vec<Vec<(usize, usize)>> = vec![Vec::new(); var_order.len()];
 
         for (iter_idx, rel) in rels.iter().enumerate() {
-            let Some((trie_iter, rel_vars)) =
+            let Some((trie_iter, rel_vars, sig)) =
                 build_trie_iter(catalog, rel, safe_assigned_vars, &pos_map)
             else {
                 return Ok(None);
@@ -288,11 +392,58 @@ impl LeapfrogOptimizer {
                 level_participants[global_lvl].push((iter_idx, rel_lvl));
             }
             trie_iters.push(trie_iter);
+            trie_sigs.push(sig);
         }
 
         // All levels must have at least one participating iterator
         if level_participants.iter().any(|p| p.is_empty()) {
             return Ok(None);
+        }
+
+        // Sort each level's participants by ascending effective cardinality, then deduplicate
+        // identical-prefix participants into leader + followers so redundant `S ∩ S` seeks are skipped.
+        let mut level_followers: Vec<Vec<LeapfrogFollower>> = vec![Vec::new(); var_order.len()];
+        for (d, parts) in level_participants.iter_mut().enumerate() {
+            parts.sort_by(|&(ia, la), &(ib, lb)| {
+                let ea = participant_est_card(rel_cards[ia], la, total_nodes);
+                let eb = participant_est_card(rel_cards[ib], lb, total_nodes);
+                ea.total_cmp(&eb).then_with(|| ia.cmp(&ib))
+            });
+
+            if parts.len() >= 2 {
+                type LevelKey = (
+                    PageId,
+                    Vec<PrefixBindingKey>,
+                    Vec<(usize, usize, usize)>,
+                    usize,
+                    usize,
+                );
+                let mut seen: HashMap<LevelKey, usize> = HashMap::with_capacity(parts.len());
+                let mut active = Vec::with_capacity(parts.len());
+
+                for &(iter_idx, iter_lvl) in parts.iter() {
+                    let sig = &trie_sigs[iter_idx];
+                    let (col_pos, col_width, _) = sig.cols[iter_lvl];
+                    let key: LevelKey = (
+                        sig.root_page_id,
+                        sig.prefix.clone(),
+                        sig.cols[..iter_lvl].to_vec(),
+                        col_pos,
+                        col_width,
+                    );
+                    if let Some(&leader_iter_idx) = seen.get(&key) {
+                        level_followers[d].push(LeapfrogFollower {
+                            follower_iter_idx: iter_idx,
+                            leader_iter_idx,
+                            iter_lvl,
+                        });
+                    } else {
+                        seen.insert(key, iter_idx);
+                        active.push((iter_idx, iter_lvl));
+                    }
+                }
+                *parts = active;
+            }
         }
 
         let levels: Vec<LeapfrogLevel> = var_order
@@ -307,11 +458,250 @@ impl LeapfrogOptimizer {
                     var: v.clone(),
                     width,
                     participants: std::mem::take(&mut level_participants[d]),
+                    followers: std::mem::take(&mut level_followers[d]),
                 }
             })
             .collect();
 
-        Ok(Some((LeapfrogJoin::new(trie_iters, levels), var_order)))
+        Ok(Some((LeapfrogJoin::new_concrete(trie_iters, levels), var_order)))
+    }
+}
+
+#[inline]
+fn participant_est_card(base_card: f64, iter_lvl: usize, total_nodes: f64) -> f64 {
+    if iter_lvl == 0 {
+        base_card
+    } else {
+        (base_card / total_nodes.powi(iter_lvl as i32)).max(1.0)
+    }
+}
+
+fn var_min_base_card(var: &Var, rel_vars_list: &[Vec<Var>], rel_cards: &[f64]) -> f64 {
+    let mut best = f64::INFINITY;
+    for (vs, &card) in rel_vars_list.iter().zip(rel_cards.iter()) {
+        if vs.contains(var) && card < best {
+            best = card;
+        }
+    }
+    best
+}
+
+/// Constructs a connected, cardinality-aware ordering of `join_vars` starting from `start_var`.
+/// Always prefers variables connected to already-placed variables to avoid spurious Cartesian products.
+fn build_connected_greedy_order(
+    start_var: &Var,
+    join_vars: &[Var],
+    rel_vars_list: &[Vec<Var>],
+    rel_cards: &[f64],
+    var_counts: &HashMap<Var, usize>,
+    total_nodes: f64,
+) -> Vec<Var> {
+    let mut order = Vec::with_capacity(join_vars.len());
+    let mut placed: HashSet<Var> = HashSet::with_capacity(join_vars.len());
+    order.push(start_var.clone());
+    placed.insert(start_var.clone());
+
+    while order.len() < join_vars.len() {
+        let mut best_var: Option<&Var> = None;
+        let mut best_key: (bool, f64, usize, usize) = (false, f64::INFINITY, 0, usize::MAX);
+        // Key: (not_connected, effective_min_card, neg_bound_rels, var_id)
+        // Lower is better -> connected (false) < disconnected (true)
+
+        for cand in join_vars {
+            if placed.contains(cand) {
+                continue;
+            }
+
+            let mut connected = false;
+            let mut bound_rels = 0usize;
+            let mut min_eff_card = f64::INFINITY;
+
+            for (vs, &base_card) in rel_vars_list.iter().zip(rel_cards.iter()) {
+                if !vs.contains(cand) {
+                    continue;
+                }
+                let bound_in_rel = vs.iter().filter(|v| placed.contains(*v)).count();
+                let eff_card = if bound_in_rel > 0 {
+                    connected = true;
+                    bound_rels += 1;
+                    (base_card / total_nodes.powi(bound_in_rel as i32)).max(1.0)
+                } else {
+                    base_card
+                };
+                if eff_card < min_eff_card {
+                    min_eff_card = eff_card;
+                }
+            }
+
+            // Tie-break: prefer variables closing more bound relations, then higher total degree, then var.id
+            let score_key = (
+                !connected,
+                min_eff_card,
+                usize::MAX - bound_rels,
+                usize::MAX - var_counts[cand],
+            );
+            let better = match best_var {
+                None => true,
+                Some(prev) => score_key
+                    .0
+                    .cmp(&best_key.0)
+                    .then_with(|| score_key.1.total_cmp(&best_key.1))
+                    .then_with(|| score_key.2.cmp(&best_key.2))
+                    .then_with(|| score_key.3.cmp(&best_key.3))
+                    .then_with(|| cand.id.cmp(&prev.id))
+                    .is_lt(),
+            };
+            if better {
+                best_var = Some(cand);
+                best_key = score_key;
+            }
+        }
+
+        let next = best_var.unwrap().clone();
+        placed.insert(next.clone());
+        order.push(next);
+    }
+
+    order
+}
+
+fn estimate_rel_cardinality(
+    catalog: &Arc<GraphCatalog>,
+    rel: &LeapfrogRel,
+    safe: &HashSet<Var>,
+) -> Result<f64> {
+    let total_nodes = (catalog.node_count_estimation().max(1)) as f64;
+    let total_edges = (catalog.edge_count_estimation().max(1)) as f64;
+
+    match rel {
+        LeapfrogRel::NodeLabel {
+            node,
+            label,
+            label_id,
+        } => {
+            if let Some(lid) = *label_id {
+                if is_bound(node, safe) {
+                    Ok(1.0)
+                } else {
+                    Ok((catalog.nodes_with_label_count(lid).max(1)) as f64)
+                }
+            } else if let VarOr::Term(nid_bytes) = node {
+                let mut min = [0u8; 10];
+                let mut max = [0xFFu8; 10];
+                min[0..6].copy_from_slice(nid_bytes);
+                max[0..6].copy_from_slice(nid_bytes);
+                Ok(catalog
+                    .node_label
+                    .estimate_records(&Record::new(min), &Record::new(max))?
+                    .max(1.0))
+            } else if is_bound(node, safe) {
+                let total_nl = (catalog.node_labels_count_estimation().max(1)) as f64;
+                Ok((total_nl / total_nodes).max(1.0))
+            } else if is_bound(label, safe) {
+                let total_nl = (catalog.node_labels_count_estimation().max(1)) as f64;
+                Ok((total_nl / 10.0).max(1.0))
+            } else {
+                Ok((catalog.node_labels_count_estimation().max(1)) as f64)
+            }
+        }
+        LeapfrogRel::NodeProperty { key, value, .. } => {
+            let mut min = [0u8; 19];
+            let mut max = [0xFFu8; 19];
+            min[0..4].copy_from_slice(&key.to_4_bytes());
+            min[4..13].copy_from_slice(value.as_bytes());
+            max[0..4].copy_from_slice(&key.to_4_bytes());
+            max[4..13].copy_from_slice(value.as_bytes());
+            Ok(catalog
+                .key_value_node
+                .estimate_records(&Record::new(min), &Record::new(max))?
+                .max(1.0))
+        }
+        LeapfrogRel::EdgeProperty { key, value, .. } => {
+            let mut min = [0u8; 19];
+            let mut max = [0xFFu8; 19];
+            min[0..4].copy_from_slice(&key.to_4_bytes());
+            min[4..13].copy_from_slice(value.as_bytes());
+            max[0..4].copy_from_slice(&key.to_4_bytes());
+            max[4..13].copy_from_slice(value.as_bytes());
+            Ok(catalog
+                .key_value_edge
+                .estimate_records(&Record::new(min), &Record::new(max))?
+                .max(1.0))
+        }
+        LeapfrogRel::Edge {
+            from,
+            to,
+            label,
+            label_id,
+            edge,
+        } => {
+            if is_bound(edge, safe) {
+                return Ok(1.0);
+            }
+            if let Some(lid) = *label_id {
+                let l_bytes = lid.to_4_bytes();
+                if let VarOr::Term(from_bytes) = from {
+                    let mut min = [0u8; 22];
+                    let mut max = [0xFFu8; 22];
+                    min[0..4].copy_from_slice(&l_bytes);
+                    min[4..10].copy_from_slice(from_bytes);
+                    max[0..4].copy_from_slice(&l_bytes);
+                    max[4..10].copy_from_slice(from_bytes);
+                    return Ok(catalog
+                        .label_from_to_edge
+                        .estimate_records(&Record::new(min), &Record::new(max))?
+                        .max(1.0));
+                }
+                if let VarOr::Term(to_bytes) = to {
+                    let mut min = [0u8; 22];
+                    let mut max = [0xFFu8; 22];
+                    min[0..4].copy_from_slice(&l_bytes);
+                    min[4..10].copy_from_slice(to_bytes);
+                    max[0..4].copy_from_slice(&l_bytes);
+                    max[4..10].copy_from_slice(to_bytes);
+                    return Ok(catalog
+                        .label_to_from_edge
+                        .estimate_records(&Record::new(min), &Record::new(max))?
+                        .max(1.0));
+                }
+                let l_count = (catalog.edges_with_label_count(lid).max(1)) as f64;
+                if is_bound(from, safe) || is_bound(to, safe) {
+                    return Ok((l_count / total_nodes).max(1.0));
+                }
+                return Ok(l_count);
+            }
+            if let VarOr::Term(from_bytes) = from {
+                let mut min = [0u8; 22];
+                let mut max = [0xFFu8; 22];
+                min[0..6].copy_from_slice(from_bytes);
+                max[0..6].copy_from_slice(from_bytes);
+                return Ok(catalog
+                    .from_to_label_edge
+                    .estimate_records(&Record::new(min), &Record::new(max))?
+                    .max(1.0));
+            }
+            if let VarOr::Term(to_bytes) = to {
+                let mut min = [0u8; 22];
+                let mut max = [0xFFu8; 22];
+                min[0..6].copy_from_slice(to_bytes);
+                max[0..6].copy_from_slice(to_bytes);
+                return Ok(catalog
+                    .to_label_from_edge
+                    .estimate_records(&Record::new(min), &Record::new(max))?
+                    .max(1.0));
+            }
+            let mut est = total_edges;
+            if is_bound(from, safe) {
+                est = (est / total_nodes).max(1.0);
+            }
+            if is_bound(to, safe) {
+                est = (est / total_nodes).max(1.0);
+            }
+            if is_bound(label, safe) {
+                est = (est / 10.0).max(1.0);
+            }
+            Ok(est)
+        }
     }
 }
 
@@ -325,7 +715,7 @@ fn rel_free_vars(rel: &LeapfrogRel, safe: &HashSet<Var>) -> Vec<Var> {
         }
     };
     match rel {
-        LeapfrogRel::NodeLabel { node, label } => {
+        LeapfrogRel::NodeLabel { node, label, .. } => {
             push_if_free(node.get_var());
             push_if_free(label.get_var());
         }
@@ -334,6 +724,7 @@ fn rel_free_vars(rel: &LeapfrogRel, safe: &HashSet<Var>) -> Vec<Var> {
             to,
             label,
             edge,
+            ..
         } => {
             push_if_free(from.get_var());
             push_if_free(to.get_var());
@@ -353,13 +744,87 @@ fn is_bound<T>(target: &VarOr<T>, safe: &HashSet<Var>) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SlotCheck<'a> {
+    Bound,
+    Free(&'a Var),
+}
+
+fn slot_check<'a, T>(v: &'a VarOr<T>, safe: &HashSet<Var>) -> SlotCheck<'a> {
+    match v {
+        VarOr::Term(_) => SlotCheck::Bound,
+        VarOr::Var(var) if safe.contains(var) => SlotCheck::Bound,
+        VarOr::Var(var) => SlotCheck::Free(var),
+    }
+}
+
+/// Pure, zero-allocation layout check matching `try_layout` semantics.
+fn layout_matches(slots: &[SlotCheck<'_>], pos_map: &HashMap<Var, usize>) -> bool {
+    let mut seen_free = false;
+    let mut prev_pos: Option<usize> = None;
+
+    for &slot in slots {
+        match slot {
+            SlotCheck::Bound => {
+                if seen_free {
+                    return false;
+                }
+            }
+            SlotCheck::Free(v) => {
+                seen_free = true;
+                let Some(&p) = pos_map.get(v) else {
+                    return false;
+                };
+                if let Some(prev) = prev_pos
+                    && p <= prev
+                {
+                    return false;
+                }
+                prev_pos = Some(p);
+            }
+        }
+    }
+    seen_free
+}
+
 fn can_build_trie_iter(
-    catalog: &Arc<GraphCatalog>,
     rel: &LeapfrogRel,
     safe: &HashSet<Var>,
     pos_map: &HashMap<Var, usize>,
 ) -> bool {
-    build_trie_iter(catalog, rel, safe, pos_map).is_some()
+    match rel {
+        LeapfrogRel::NodeLabel { node, label, .. } => {
+            let s_node = slot_check(node, safe);
+            let s_label = slot_check(label, safe);
+            layout_matches(&[s_label, s_node], pos_map)
+                || layout_matches(&[s_node, s_label], pos_map)
+        }
+        LeapfrogRel::NodeProperty { node, .. } => {
+            let s_node = slot_check(node, safe);
+            layout_matches(&[SlotCheck::Bound, SlotCheck::Bound, s_node], pos_map)
+        }
+        LeapfrogRel::EdgeProperty { edge, .. } => {
+            let s_edge = slot_check(edge, safe);
+            layout_matches(&[SlotCheck::Bound, SlotCheck::Bound, s_edge], pos_map)
+        }
+        LeapfrogRel::Edge {
+            from,
+            to,
+            label,
+            edge,
+            ..
+        } => {
+            let s_from = slot_check(from, safe);
+            let s_to = slot_check(to, safe);
+            let s_label = slot_check(label, safe);
+            let s_edge = slot_check(edge, safe);
+            layout_matches(&[s_label, s_from, s_to, s_edge], pos_map)
+                || layout_matches(&[s_label, s_to, s_from, s_edge], pos_map)
+                || layout_matches(&[s_from, s_to, s_label, s_edge], pos_map)
+                || layout_matches(&[s_to, s_label, s_from, s_edge], pos_map)
+                || layout_matches(&[s_edge, s_from, s_to, s_label], pos_map)
+        }
+    }
 }
 
 /// Checks if a given key column layout `(slot_target, record_pos, width)` has all bound slots
@@ -436,9 +901,9 @@ fn build_trie_iter(
     rel: &LeapfrogRel,
     safe: &HashSet<Var>,
     pos_map: &HashMap<Var, usize>,
-) -> Option<(Box<dyn TrieIter>, Vec<Var>)> {
+) -> Option<(ConcreteTrieIter, Vec<Var>, TrieSig)> {
     match rel {
-        LeapfrogRel::NodeLabel { node, label } => {
+        LeapfrogRel::NodeLabel { node, label, .. } => {
             let s_node = to_slot(node);
             let s_label = to_slot(label);
 
@@ -446,14 +911,16 @@ fn build_trie_iter(
             if let Some((pb, cols, vars)) =
                 try_layout::<10>(&[(&s_label, 0, 4), (&s_node, 4, 6)], safe, pos_map)
             {
+                let sig = make_trie_sig(catalog.label_node.root_page_id, &pb, &cols, &vars);
                 let it = BptTrieIter::new(catalog.label_node.clone(), "label_node", pb, cols);
-                return Some((Box::new(it), vars));
+                return Some((ConcreteTrieIter::W10(it), vars, sig));
             }
             if let Some((pb, cols, vars)) =
                 try_layout::<10>(&[(&s_node, 0, 6), (&s_label, 6, 4)], safe, pos_map)
             {
+                let sig = make_trie_sig(catalog.node_label.root_page_id, &pb, &cols, &vars);
                 let it = BptTrieIter::new(catalog.node_label.clone(), "node_label", pb, cols);
-                return Some((Box::new(it), vars));
+                return Some((ConcreteTrieIter::W10(it), vars, sig));
             }
             None
         }
@@ -469,9 +936,10 @@ fn build_trie_iter(
                     pos_map,
                 )
             {
+                let sig = make_trie_sig(catalog.key_value_node.root_page_id, &pb, &cols, &vars);
                 let it =
                     BptTrieIter::new(catalog.key_value_node.clone(), "key_value_node", pb, cols);
-                return Some((Box::new(it), vars));
+                return Some((ConcreteTrieIter::W19(it), vars, sig));
             }
             None
         }
@@ -487,9 +955,10 @@ fn build_trie_iter(
                     pos_map,
                 )
             {
+                let sig = make_trie_sig(catalog.key_value_edge.root_page_id, &pb, &cols, &vars);
                 let it =
                     BptTrieIter::new(catalog.key_value_edge.clone(), "key_value_edge", pb, cols);
-                return Some((Box::new(it), vars));
+                return Some((ConcreteTrieIter::W19(it), vars, sig));
             }
             None
         }
@@ -498,6 +967,7 @@ fn build_trie_iter(
             to,
             label,
             edge,
+            ..
         } => {
             let s_from = to_slot(from);
             let s_to = to_slot(to);
@@ -516,13 +986,19 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
+                let sig = make_trie_sig(
+                    catalog.label_from_to_edge.root_page_id,
+                    &pb,
+                    &cols,
+                    &vars,
+                );
                 let it = BptTrieIter::new(
                     catalog.label_from_to_edge.clone(),
                     "label_from_to_edge",
                     pb,
                     cols,
                 );
-                return Some((Box::new(it), vars));
+                return Some((ConcreteTrieIter::W22(it), vars, sig));
             }
             // 2. label_to_from_edge: Label(0..4), To(4..10), From(10..16), Edge(16..22)
             if let Some((pb, cols, vars)) = try_layout::<22>(
@@ -535,13 +1011,19 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
+                let sig = make_trie_sig(
+                    catalog.label_to_from_edge.root_page_id,
+                    &pb,
+                    &cols,
+                    &vars,
+                );
                 let it = BptTrieIter::new(
                     catalog.label_to_from_edge.clone(),
                     "label_to_from_edge",
                     pb,
                     cols,
                 );
-                return Some((Box::new(it), vars));
+                return Some((ConcreteTrieIter::W22(it), vars, sig));
             }
             // 3. from_to_label_edge: From(0..6), To(6..12), Label(12..16), Edge(16..22)
             if let Some((pb, cols, vars)) = try_layout::<22>(
@@ -554,13 +1036,19 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
+                let sig = make_trie_sig(
+                    catalog.from_to_label_edge.root_page_id,
+                    &pb,
+                    &cols,
+                    &vars,
+                );
                 let it = BptTrieIter::new(
                     catalog.from_to_label_edge.clone(),
                     "from_to_label_edge",
                     pb,
                     cols,
                 );
-                return Some((Box::new(it), vars));
+                return Some((ConcreteTrieIter::W22(it), vars, sig));
             }
             // 4. to_label_from_edge: To(0..6), Label(6..10), From(10..16), Edge(16..22)
             if let Some((pb, cols, vars)) = try_layout::<22>(
@@ -573,13 +1061,19 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
+                let sig = make_trie_sig(
+                    catalog.to_label_from_edge.root_page_id,
+                    &pb,
+                    &cols,
+                    &vars,
+                );
                 let it = BptTrieIter::new(
                     catalog.to_label_from_edge.clone(),
                     "to_label_from_edge",
                     pb,
                     cols,
                 );
-                return Some((Box::new(it), vars));
+                return Some((ConcreteTrieIter::W22(it), vars, sig));
             }
             // 5. edge_from_to_label: Edge(0..6), From(6..12), To(12..18), Label(18..22)
             if let Some((pb, cols, vars)) = try_layout::<22>(
@@ -592,13 +1086,19 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
+                let sig = make_trie_sig(
+                    catalog.edge_from_to_label.root_page_id,
+                    &pb,
+                    &cols,
+                    &vars,
+                );
                 let it = BptTrieIter::new(
                     catalog.edge_from_to_label.clone(),
                     "edge_from_to_label",
                     pb,
                     cols,
                 );
-                return Some((Box::new(it), vars));
+                return Some((ConcreteTrieIter::W22(it), vars, sig));
             }
             None
         }

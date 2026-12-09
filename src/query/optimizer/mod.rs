@@ -52,6 +52,9 @@ pub struct Optimizer {
     pending_entity_properties: Vec<(Var, Var)>,
     assigned_entity_properties: HashSet<Var>,
     entity_properties_var_cache: HashMap<Var, Var>,
+    /// Anonymous variables referenced outside a single BGP (in expressions, updates, or
+    /// multiple BGPs). Any anonymous var not in this set can skip `ctx.binding` materialization.
+    referenced_anon_vars: Option<HashSet<Var>>,
     profile: bool,
 }
 
@@ -70,6 +73,7 @@ impl Optimizer {
             pending_entity_properties: Vec::new(),
             assigned_entity_properties: HashSet::new(),
             entity_properties_var_cache: HashMap::new(),
+            referenced_anon_vars: None,
             profile: false,
         }
     }
@@ -104,7 +108,11 @@ impl Optimizer {
     /// Runs logical rewrites with `params` and then builds the physical iterator pipeline.
     pub fn optimize_with_params(&mut self, op: &Op, params: &Params) -> Result<Box<dyn BindingIter>> {
         let rewritten = rewrite_logical_plan(op.clone(), params);
-        self.optimize_inner(&rewritten)
+        let prev_ref = self.referenced_anon_vars.take();
+        self.referenced_anon_vars = collect_referenced_anon_vars(&rewritten);
+        let res = self.optimize_inner(&rewritten);
+        self.referenced_anon_vars = prev_ref;
+        res
     }
 
     pub fn catalog(&self) -> &Arc<GraphCatalog> {
@@ -614,7 +622,7 @@ impl Optimizer {
 
                 // Prefer Leapfrog Triejoin (WCOJ) whenever a valid variable order & B+Tree
                 // permutation covers all relations in the BGP.
-                if let Some((lf_join, lf_vars)) =
+                if let Some((mut lf_join, lf_vars)) =
                     LeapfrogOptimizer::try_build(&self.catalog, bgp, &self.safe_assigned_vars)?
                 {
                     for v in &lf_vars {
@@ -623,17 +631,31 @@ impl Optimizer {
                         self.assigned_entity_properties.retain(|epv| epv != v);
                         self.safe_assigned_vars.insert(v.clone());
                     }
+                    let materialize_vars: Vec<Var> = match &self.referenced_anon_vars {
+                        Some(ref_anon) => {
+                            lf_join.prune_unreferenced_enum_targets(ref_anon);
+                            lf_vars
+                                .iter()
+                                .filter(|v| !v.is_anonymous() || ref_anon.contains(*v))
+                                .cloned()
+                                .collect()
+                        }
+                        None => lf_vars.clone(),
+                    };
                     let binding_id_iter: Box<dyn crate::query::executor::binding_id_iter::BindingIdIter> =
                         if self.profile {
                             Box::new(ProfiledBindingIdIter::new(Box::new(lf_join)))
                         } else {
                             Box::new(lf_join)
                         };
-                    return Ok(self.wrap_iter(Box::new(BGPIter::with_input_vars(
-                        binding_id_iter,
-                        lf_vars,
-                        input_vars,
-                    ))));
+                    return Ok(self.wrap_iter(Box::new(
+                        BGPIter::with_input_and_materialized_vars(
+                            binding_id_iter,
+                            lf_vars,
+                            materialize_vars,
+                            input_vars,
+                        ),
+                    )));
                 }
 
                 // Fallback: GreedyOptimizer (left-deep IndexNestedLoopJoin)
@@ -1385,4 +1407,174 @@ impl Optimizer {
         }
         Ok((child_with_props, criteria))
     }
+}
+
+/// Collects all anonymous variables referenced outside a single `Op::BasicGraphPattern`
+/// (e.g. in expressions, multi-BGP joins/optionals, or procedures). Returns `None` if an
+/// `Op::Update` is present (conservatively keeping all variables materialized).
+fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
+    fn walk_expr(
+        expr: &LogicalExpr,
+        referenced: &mut HashSet<Var>,
+        bgp_seen: &mut HashSet<Var>,
+        has_update: &mut bool,
+    ) {
+        match expr {
+            LogicalExpr::Var(v) | LogicalExpr::Property { var: v, .. } => {
+                if v.is_anonymous() {
+                    referenced.insert(v.clone());
+                }
+            }
+            LogicalExpr::Param(_) | LogicalExpr::Literal(_) => {}
+            LogicalExpr::Exists(sub_op) => walk_op(sub_op, referenced, bgp_seen, has_update),
+            LogicalExpr::Labels(e) | LogicalExpr::Properties(e) | LogicalExpr::Not(e) => {
+                walk_expr(e, referenced, bgp_seen, has_update);
+            }
+            LogicalExpr::Aggregate { expr, .. } => {
+                if let Some(e) = expr {
+                    walk_expr(e, referenced, bgp_seen, has_update);
+                }
+            }
+            LogicalExpr::Add(l, r)
+            | LogicalExpr::Sub(l, r)
+            | LogicalExpr::Eq(l, r)
+            | LogicalExpr::Neq(l, r)
+            | LogicalExpr::Lt(l, r)
+            | LogicalExpr::Lte(l, r)
+            | LogicalExpr::Gt(l, r)
+            | LogicalExpr::Gte(l, r)
+            | LogicalExpr::And(l, r)
+            | LogicalExpr::Or(l, r)
+            | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
+                walk_expr(l, referenced, bgp_seen, has_update);
+                walk_expr(r, referenced, bgp_seen, has_update);
+            }
+        }
+    }
+
+    fn walk_op(
+        op: &Op,
+        referenced: &mut HashSet<Var>,
+        bgp_seen: &mut HashSet<Var>,
+        has_update: &mut bool,
+    ) {
+        match op {
+            Op::BasicGraphPattern(_) => {
+                for v in op.get_all_vars() {
+                    if v.is_anonymous() && !bgp_seen.insert(v.clone()) {
+                        // Shared across two distinct BGPs (e.g. OPTIONAL / HashJoin / EXISTS)
+                        referenced.insert(v);
+                    }
+                }
+            }
+            Op::Where { op, expr } | Op::Having { op, expr } => {
+                walk_op(op, referenced, bgp_seen, has_update);
+                walk_expr(expr, referenced, bgp_seen, has_update);
+            }
+            Op::Let { op, bindings } => {
+                walk_op(op, referenced, bgp_seen, has_update);
+                for (v, e) in bindings {
+                    if v.is_anonymous() {
+                        referenced.insert(v.clone());
+                    }
+                    walk_expr(e, referenced, bgp_seen, has_update);
+                }
+            }
+            Op::OrderBy { op, items, .. } | Op::TopK { op, items, .. } => {
+                walk_op(op, referenced, bgp_seen, has_update);
+                for e in items {
+                    walk_expr(e, referenced, bgp_seen, has_update);
+                }
+            }
+            Op::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                walk_op(op, referenced, bgp_seen, has_update);
+                for (e, v) in group_items {
+                    walk_expr(e, referenced, bgp_seen, has_update);
+                    if v.is_anonymous() {
+                        referenced.insert(v.clone());
+                    }
+                }
+                for agg in aggregates {
+                    if let Some(e) = &agg.expr {
+                        walk_expr(e, referenced, bgp_seen, has_update);
+                    }
+                    if agg.target_var.is_anonymous() {
+                        referenced.insert(agg.target_var.clone());
+                    }
+                }
+            }
+            Op::Return { op, projection, .. } => {
+                walk_op(op, referenced, bgp_seen, has_update);
+                for (e, v) in projection {
+                    walk_expr(e, referenced, bgp_seen, has_update);
+                    if v.is_anonymous() {
+                        referenced.insert(v.clone());
+                    }
+                }
+            }
+            Op::Sequence(ops) => {
+                for sub in ops {
+                    walk_op(sub, referenced, bgp_seen, has_update);
+                }
+            }
+            Op::Optional { left, right }
+            | Op::SemiJoin { left, right }
+            | Op::AntiJoin { left, right } => {
+                walk_op(left, referenced, bgp_seen, has_update);
+                walk_op(right, referenced, bgp_seen, has_update);
+            }
+            Op::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+            } => {
+                walk_op(left, referenced, bgp_seen, has_update);
+                walk_op(right, referenced, bgp_seen, has_update);
+                for e in left_keys.iter().chain(right_keys.iter()) {
+                    walk_expr(e, referenced, bgp_seen, has_update);
+                }
+            }
+            Op::Union {
+                branches, out_vars, ..
+            } => {
+                for (bop, bvars) in branches {
+                    walk_op(bop, referenced, bgp_seen, has_update);
+                    for v in bvars {
+                        if v.is_anonymous() {
+                            referenced.insert(v.clone());
+                        }
+                    }
+                }
+                for v in out_vars {
+                    if v.is_anonymous() {
+                        referenced.insert(v.clone());
+                    }
+                }
+            }
+            Op::Explain { op, .. } => walk_op(op, referenced, bgp_seen, has_update),
+            Op::Update { .. } => {
+                *has_update = true;
+            }
+            Op::Call { call, yield_vars } => {
+                call.visit_exprs(&mut |e| walk_expr(e, referenced, bgp_seen, has_update));
+                for (_, v) in yield_vars {
+                    if v.is_anonymous() {
+                        referenced.insert(v.clone());
+                    }
+                }
+            }
+            Op::UnitTable | Op::ShowTextIndexes { .. } | Op::ShowBm25Indexes { .. } => {}
+        }
+    }
+
+    let mut referenced = HashSet::new();
+    let mut bgp_seen = HashSet::new();
+    let mut has_update = false;
+    walk_op(op, &mut referenced, &mut bgp_seen, &mut has_update);
+    if has_update { None } else { Some(referenced) }
 }

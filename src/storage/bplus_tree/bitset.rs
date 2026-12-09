@@ -32,13 +32,15 @@ impl<const N: usize> BitSet<N> {
         }
     }
 
+    #[inline]
     pub fn get(&self, index: usize) -> bool {
-        assert!(index < N, "Bit index out of bounds");
+        debug_assert!(index < N, "Bit index out of bounds");
         (self.bits & (1u64 << index)) != 0
     }
 
+    #[inline]
     pub fn set(&mut self, index: usize, value: bool) {
-        assert!(index < N, "Bit index out of bounds");
+        debug_assert!(index < N, "Bit index out of bounds");
         if value {
             self.bits |= 1u64 << index;
         } else {
@@ -46,6 +48,7 @@ impl<const N: usize> BitSet<N> {
         }
     }
 
+    #[inline]
     pub fn count_ones(&self) -> usize {
         (self.bits & Self::MASK).count_ones() as usize
     }

@@ -13,6 +13,26 @@ pub struct SearchLeafResult<const N: usize> {
     pub result_index: usize,
 }
 
+/// Leaf header & search outcome decoded under a single `page.read()` lock.
+pub(crate) struct DecodedLeafHeader<const N: usize> {
+    pub value_count: u32,
+    pub next_leaf: u32,
+    pub redundant_bitset: BitSet<N>,
+    pub redundant_count: usize,
+    pub unique_positions: [u8; N],
+}
+
+/// Extended search result bundling the leaf's direct parent directory page and the exclusive
+/// upper-bound separator key for that parent directory's subtree (if any).
+pub struct SearchLeafWithParent<const N: usize> {
+    pub leaf: BPlusTreeLeaf<N>,
+    pub result_index: usize,
+    pub current_record: Record<N>,
+    pub last_record: Record<N>,
+    pub parent_dir: PageGuard,
+    pub parent_upper_bound: Option<Record<N>>,
+}
+
 /// Represents a B+Tree leaf node stored in a 4096-byte page.
 ///
 /// Page layout:
@@ -21,15 +41,424 @@ pub struct SearchLeafResult<const N: usize> {
 /// - [8..8+bitset_bytes]: `redundant_bitset: BitSet<N>`
 /// - [redundant_bytes]: `redundant_count = bitset.count_ones()` bytes
 /// - [records]: `value_count * (N - redundant_count)` bytes
+#[derive(Clone)]
 pub struct BPlusTreeLeaf<const N: usize> {
     pub(crate) page: PageGuard,
     pub(crate) value_count: u32,
     pub(crate) next_leaf: u32,
     pub(crate) redundant_bitset: BitSet<N>,
     pub(crate) redundant_count: usize,
+    pub(crate) unique_positions: [u8; N],
 }
 
 impl<const N: usize> BPlusTreeLeaf<N> {
+    #[inline]
+    fn compute_unique_positions(bitset: BitSet<N>) -> [u8; N] {
+        let mut pos = [0u8; N];
+        let mut idx = 0;
+        for i in 0..N {
+            if !bitset.get(i) {
+                pos[idx] = i as u8;
+                idx += 1;
+            }
+        }
+        pos
+    }
+
+    #[inline]
+    pub(crate) fn from_header(page: PageGuard, h: DecodedLeafHeader<N>) -> Self {
+        Self {
+            page,
+            value_count: h.value_count,
+            next_leaf: h.next_leaf,
+            redundant_bitset: h.redundant_bitset,
+            redundant_count: h.redundant_count,
+            unique_positions: h.unique_positions,
+        }
+    }
+
+    /// Loads `child_page`, decodes its header + redundant bytes in a single pass, computes
+    /// `(current_record, base_record, last_record)`, and binary-searches for `target` — all under one `RwLock::read`.
+    pub(crate) fn load_and_search_with_base(
+        child_page: PageGuard,
+        target: &Record<N>,
+    ) -> (Self, usize, Record<N>, Record<N>, Record<N>) {
+        let (header, result_index, current_record, base_record, last_record) = {
+            let data = child_page.read();
+            let value_count = u32::from_le_bytes(data[0..4].try_into().unwrap());
+            let next_leaf = u32::from_le_bytes(data[4..8].try_into().unwrap());
+            let redundant_bitset = BitSet::<N>::from_bytes(&data[8..8 + BitSet::<N>::BYTES]);
+            let redundant_count = redundant_bitset.count_ones();
+
+            // Single pass: build `unique_positions` and `base` (redundant bytes) simultaneously
+            let redundant_bytes =
+                &data[8 + BitSet::<N>::BYTES..8 + BitSet::<N>::BYTES + redundant_count];
+            let mut unique_positions = [0u8; N];
+            let mut base = Record::zero();
+            let mut red_idx = 0usize;
+            let mut uniq_idx = 0usize;
+            let raw_bits = redundant_bitset.raw_bits();
+            for i in 0..N {
+                if (raw_bits & (1u64 << i)) != 0 {
+                    base[i] = redundant_bytes[red_idx];
+                    red_idx += 1;
+                } else {
+                    unique_positions[uniq_idx] = i as u8;
+                    uniq_idx += 1;
+                }
+            }
+            let h = DecodedLeafHeader {
+                value_count,
+                next_leaf,
+                redundant_bitset,
+                redundant_count,
+                unique_positions,
+            };
+
+            let unique_size = N - redundant_count;
+            let records_offset = 8 + BitSet::<N>::BYTES + redundant_count;
+            let vc = value_count as usize;
+            let mut last = base;
+            let mut cur = base;
+
+            let idx = if vc == 0 {
+                0
+            } else {
+                // Decode last_record
+                let last_start = records_offset + (vc - 1) * unique_size;
+                let last_src = &data[last_start..last_start + unique_size];
+                for (u, &bp) in unique_positions[..unique_size].iter().enumerate() {
+                    last[bp as usize] = last_src[u];
+                }
+
+                Self::binary_search_with_base(
+                    &*data,
+                    vc,
+                    records_offset,
+                    raw_bits,
+                    unique_size,
+                    &unique_positions,
+                    &base,
+                    target,
+                    &mut cur,
+                )
+            };
+            (h, idx, cur, base, last)
+        };
+
+        (
+            Self::from_header(child_page, header),
+            result_index,
+            current_record,
+            base_record,
+            last_record,
+        )
+    }
+
+    /// Loads `child_page`, decodes its header + redundant bytes in a single pass, and extracts
+    /// `(first_record, base_record, last_record)` — all under one `RwLock::read`.
+    pub(crate) fn load_first_with_base(
+        child_page: PageGuard,
+    ) -> (Self, Record<N>, Record<N>, Record<N>) {
+        let (header, first_record, base_record, last_record) = {
+            let data = child_page.read();
+            let value_count = u32::from_le_bytes(data[0..4].try_into().unwrap());
+            let next_leaf = u32::from_le_bytes(data[4..8].try_into().unwrap());
+            let redundant_bitset = BitSet::<N>::from_bytes(&data[8..8 + BitSet::<N>::BYTES]);
+            let redundant_count = redundant_bitset.count_ones();
+
+            let redundant_bytes =
+                &data[8 + BitSet::<N>::BYTES..8 + BitSet::<N>::BYTES + redundant_count];
+            let mut unique_positions = [0u8; N];
+            let mut base = Record::zero();
+            let mut red_idx = 0usize;
+            let mut uniq_idx = 0usize;
+            let raw_bits = redundant_bitset.raw_bits();
+            for i in 0..N {
+                if (raw_bits & (1u64 << i)) != 0 {
+                    base[i] = redundant_bytes[red_idx];
+                    red_idx += 1;
+                } else {
+                    unique_positions[uniq_idx] = i as u8;
+                    uniq_idx += 1;
+                }
+            }
+            let h = DecodedLeafHeader {
+                value_count,
+                next_leaf,
+                redundant_bitset,
+                redundant_count,
+                unique_positions,
+            };
+
+            let unique_size = N - redundant_count;
+            let records_offset = 8 + BitSet::<N>::BYTES + redundant_count;
+            let vc = value_count as usize;
+            let mut first = base;
+            let mut last = base;
+            if vc > 0 {
+                let first_src = &data[records_offset..records_offset + unique_size];
+                for (u, &bp) in unique_positions[..unique_size].iter().enumerate() {
+                    first[bp as usize] = first_src[u];
+                }
+                let last_start = records_offset + (vc - 1) * unique_size;
+                let last_src = &data[last_start..last_start + unique_size];
+                for (u, &bp) in unique_positions[..unique_size].iter().enumerate() {
+                    last[bp as usize] = last_src[u];
+                }
+            }
+            (h, first, base, last)
+        };
+        (
+            Self::from_header(child_page, header),
+            first_record,
+            base_record,
+            last_record,
+        )
+    }
+
+    /// Loads `child_page`, decodes its header + redundant bytes in a single pass, computes
+    /// `(current_record, last_record)`, and binary-searches for `target` — all under one `RwLock::read`.
+    pub(crate) fn load_and_search(
+        child_page: PageGuard,
+        target: &Record<N>,
+    ) -> (Self, usize, Record<N>, Record<N>) {
+        let (leaf, idx, cur, _base, last) = Self::load_and_search_with_base(child_page, target);
+        (leaf, idx, cur, last)
+    }
+
+    /// Binary-searches an already-decoded leaf using its cached `base_record` (zero header decode).
+    #[inline]
+    pub(crate) fn search_decoded(
+        &self,
+        data: &[u8],
+        base_record: Record<N>,
+        target: &Record<N>,
+    ) -> (usize, Record<N>) {
+        let vc = self.value_count as usize;
+        let mut cur = base_record;
+        if vc == 0 {
+            return (0, cur);
+        }
+        let unique_size = N - self.redundant_count;
+        let records_offset = 8 + BitSet::<N>::BYTES + self.redundant_count;
+        let idx = Self::binary_search_with_base(
+            data,
+            vc,
+            records_offset,
+            self.redundant_bitset.raw_bits(),
+            unique_size,
+            &self.unique_positions,
+            &base_record,
+            target,
+            &mut cur,
+        );
+        (idx, cur)
+    }
+
+    /// Precomputes the compressed search key `(target_unique, cmp_len, tie_ord)` for comparing
+    /// `target` directly against raw packed unique-byte slices in a leaf without reconstructing
+    /// full `Record<N>`s on every binary-search or gallop probe.
+    ///
+    /// Proof: Let `r_diff` be the smallest redundant byte index where `target[i] != base[i]`
+    /// (or `N` if all redundant bytes match). Then for every record `rec` on this leaf:
+    /// `target.cmp(rec) == target_unique[..cmp_len].cmp(&src[..cmp_len]).then(tie_ord)`,
+    /// where `cmp_len` counts unique positions `< r_diff` and `tie_ord` is `Equal` if `r_diff == N`
+    /// or `target[r_diff].cmp(&base[r_diff])` otherwise.
+    #[inline]
+    fn prepare_compressed_key(
+        redundant_bits: u64,
+        unique_size: usize,
+        unique_positions: &[u8; N],
+        base: &Record<N>,
+        target: &Record<N>,
+    ) -> ([u8; N], usize, std::cmp::Ordering) {
+        let mut r_diff = N;
+        let mut tie_ord = std::cmp::Ordering::Equal;
+        let mut mask = redundant_bits;
+        let t_bytes = target.as_bytes();
+        let b_bytes = base.as_bytes();
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            if t_bytes[i] != b_bytes[i] {
+                r_diff = i;
+                tie_ord = t_bytes[i].cmp(&b_bytes[i]);
+                break;
+            }
+            mask &= mask - 1;
+        }
+
+        let mut target_unique = [0u8; N];
+        let mut cmp_len = 0usize;
+        for &bp in &unique_positions[..unique_size] {
+            let bp = bp as usize;
+            if bp >= r_diff {
+                break;
+            }
+            target_unique[cmp_len] = t_bytes[bp];
+            cmp_len += 1;
+        }
+        (target_unique, cmp_len, tie_ord)
+    }
+
+    #[inline]
+    fn pack_be_u64(bytes: &[u8], len: usize) -> u64 {
+        let mut v = 0u64;
+        for &b in &bytes[..len] {
+            v = (v << 8) | (b as u64);
+        }
+        v
+    }
+
+    #[inline]
+    fn pack_be_u128(bytes: &[u8], len: usize) -> u128 {
+        let mut v = 0u128;
+        for &b in &bytes[..len] {
+            v = (v << 8) | (b as u128);
+        }
+        v
+    }
+
+    /// Branchless lower-bound search in `start..end` (`end > start`) using `u64` register comparisons.
+    #[inline]
+    fn branchless_lb_u64(
+        data: &[u8],
+        records_offset: usize,
+        unique_size: usize,
+        start: usize,
+        end: usize,
+        shift: u32,
+        thresh: u64,
+    ) -> usize {
+        let mut base = start;
+        let mut size = end - start;
+        while size > 1 {
+            let half = size >> 1;
+            let mid = base + half;
+            let off = records_offset + mid * unique_size;
+            let v = u64::from_be_bytes(data[off..off + 8].try_into().unwrap()) >> shift;
+            base = if v < thresh { mid } else { base };
+            size -= half;
+        }
+        let off = records_offset + base * unique_size;
+        let v = u64::from_be_bytes(data[off..off + 8].try_into().unwrap()) >> shift;
+        base + usize::from(v < thresh)
+    }
+
+    /// Branchless lower-bound search in `start..end` (`end > start`) using `u128` register comparisons.
+    #[inline]
+    fn branchless_lb_u128(
+        data: &[u8],
+        records_offset: usize,
+        unique_size: usize,
+        start: usize,
+        end: usize,
+        shift: u32,
+        thresh: u128,
+    ) -> usize {
+        let mut base = start;
+        let mut size = end - start;
+        while size > 1 {
+            let half = size >> 1;
+            let mid = base + half;
+            let off = records_offset + mid * unique_size;
+            let v = u128::from_be_bytes(data[off..off + 16].try_into().unwrap()) >> shift;
+            base = if v < thresh { mid } else { base };
+            size -= half;
+        }
+        let off = records_offset + base * unique_size;
+        let v = u128::from_be_bytes(data[off..off + 16].try_into().unwrap()) >> shift;
+        base + usize::from(v < thresh)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn binary_search_with_base(
+        data: &[u8],
+        vc: usize,
+        records_offset: usize,
+        redundant_bits: u64,
+        unique_size: usize,
+        unique_positions: &[u8; N],
+        base: &Record<N>,
+        target: &Record<N>,
+        cur: &mut Record<N>,
+    ) -> usize {
+        let (target_unique, cmp_len, tie_ord) =
+            Self::prepare_compressed_key(redundant_bits, unique_size, unique_positions, base, target);
+
+        // Short-circuit if leading redundant bytes already decided order (or 0 unique bytes)
+        if cmp_len == 0 {
+            return match tie_ord {
+                std::cmp::Ordering::Less | std::cmp::Ordering::Equal => {
+                    let src = &data[records_offset..records_offset + unique_size];
+                    for (u, &bp) in unique_positions[..unique_size].iter().enumerate() {
+                        cur[bp as usize] = src[u];
+                    }
+                    0
+                }
+                std::cmp::Ordering::Greater => vc,
+            };
+        }
+
+        let last_off = records_offset + (vc - 1) * unique_size;
+        let left = if cmp_len <= 8 && last_off + 8 <= data.len() {
+            let shift = ((8 - cmp_len) * 8) as u32;
+            let target_val = Self::pack_be_u64(&target_unique, cmp_len);
+            let thresh = if tie_ord == std::cmp::Ordering::Greater {
+                if target_val == (u64::MAX >> shift) {
+                    return vc;
+                }
+                target_val + 1
+            } else {
+                target_val
+            };
+            Self::branchless_lb_u64(data, records_offset, unique_size, 0, vc, shift, thresh)
+        } else if cmp_len <= 16 && last_off + 16 <= data.len() {
+            let shift = ((16 - cmp_len) * 8) as u32;
+            let target_val = Self::pack_be_u128(&target_unique, cmp_len);
+            let thresh = if tie_ord == std::cmp::Ordering::Greater {
+                if target_val == (u128::MAX >> shift) {
+                    return vc;
+                }
+                target_val + 1
+            } else {
+                target_val
+            };
+            Self::branchless_lb_u128(data, records_offset, unique_size, 0, vc, shift, thresh)
+        } else {
+            let key_slice = &target_unique[..cmp_len];
+            let mut b = 0usize;
+            let mut size = vc;
+            while size > 1 {
+                let half = size >> 1;
+                let mid = b + half;
+                let rec_start = records_offset + mid * unique_size;
+                let is_less = key_slice
+                    .cmp(&data[rec_start..rec_start + cmp_len])
+                    .then(tie_ord)
+                    == std::cmp::Ordering::Greater;
+                b = if is_less { mid } else { b };
+                size -= half;
+            }
+            let rec_start = records_offset + b * unique_size;
+            let is_less = key_slice
+                .cmp(&data[rec_start..rec_start + cmp_len])
+                .then(tie_ord)
+                == std::cmp::Ordering::Greater;
+            b + usize::from(is_less)
+        };
+
+        if left < vc {
+            let rec_start = records_offset + left * unique_size;
+            let src = &data[rec_start..rec_start + unique_size];
+            for (u, &bp) in unique_positions[..unique_size].iter().enumerate() {
+                cur[bp as usize] = src[u];
+            }
+        }
+        left
+    }
+
     pub fn new(page: PageGuard) -> Self {
         let (value_count, next_leaf, redundant_bitset, redundant_count) = {
             let data = page.read();
@@ -39,6 +468,7 @@ impl<const N: usize> BPlusTreeLeaf<N> {
             let rc = bs.count_ones();
             (vc, nl, bs, rc)
         };
+        let unique_positions = Self::compute_unique_positions(redundant_bitset);
 
         Self {
             page,
@@ -46,6 +476,7 @@ impl<const N: usize> BPlusTreeLeaf<N> {
             next_leaf,
             redundant_bitset,
             redundant_count,
+            unique_positions,
         }
     }
 
@@ -83,16 +514,13 @@ impl<const N: usize> BPlusTreeLeaf<N> {
     }
 
     /// Updates `out` with the non-redundant (unique) bytes for the record at `pos`.
+    #[inline]
     pub fn update_record(&self, data: &[u8], pos: usize, out: &mut Record<N>) {
         let unique_size = N - self.redundant_count;
-        let records_offset = 8 + BitSet::<N>::BYTES + self.redundant_count;
-        let rec_start = records_offset + pos * unique_size;
-        let mut uniq_idx = 0;
-        for i in 0..N {
-            if !self.redundant_bitset.get(i) {
-                out[i] = data[rec_start + uniq_idx];
-                uniq_idx += 1;
-            }
+        let rec_start = 8 + BitSet::<N>::BYTES + self.redundant_count + pos * unique_size;
+        let src = &data[rec_start..rec_start + unique_size];
+        for (uniq_idx, &byte_pos) in self.unique_positions[..unique_size].iter().enumerate() {
+            out[byte_pos as usize] = src[uniq_idx];
         }
     }
 
@@ -146,23 +574,213 @@ impl<const N: usize> BPlusTreeLeaf<N> {
             let middle = (from + to) / 2;
             self.update_record(data, middle as usize, &mut search_record);
 
-            if *record < search_record {
-                to = middle - 1;
-            } else if *record > search_record {
-                from = middle + 1;
-            } else {
-                return middle as usize;
+            match record.cmp(&search_record) {
+                std::cmp::Ordering::Less => to = middle - 1,
+                std::cmp::Ordering::Greater => from = middle + 1,
+                std::cmp::Ordering::Equal => return middle as usize,
             }
         }
 
         self.update_record(data, from as usize, &mut search_record);
-        if *record < search_record {
-            from as usize
-        } else if *record > search_record {
-            (from + 1) as usize
-        } else {
-            from as usize
+        match record.cmp(&search_record) {
+            std::cmp::Ordering::Greater => (from + 1) as usize,
+            std::cmp::Ordering::Less | std::cmp::Ordering::Equal => from as usize,
         }
+    }
+
+    /// Galloping (exponential) + binary search for the first record `>= record` at index `>= start`,
+    /// comparing compressed unique-byte slices directly (zero per-probe scatter decoding!) and
+    /// decoding only the single winning record into `cur_buf` at the end.
+    /// `cur_buf` MUST already contain this leaf's redundant bytes.
+    #[inline]
+    pub fn search_index_from_buf(
+        &self,
+        data: &[u8],
+        start: usize,
+        record: &Record<N>,
+        cur_buf: &mut Record<N>,
+    ) -> usize {
+        let vc = self.value_count as usize;
+        if start >= vc {
+            return vc;
+        }
+
+        let unique_size = N - self.redundant_count;
+        let records_offset = 8 + BitSet::<N>::BYTES + self.redundant_count;
+        let (target_unique, cmp_len, tie_ord) = Self::prepare_compressed_key(
+            self.redundant_bitset.raw_bits(),
+            unique_size,
+            &self.unique_positions,
+            cur_buf,
+            record,
+        );
+
+        if cmp_len == 0 {
+            return match tie_ord {
+                std::cmp::Ordering::Less | std::cmp::Ordering::Equal => {
+                    self.update_record(data, start, cur_buf);
+                    start
+                }
+                std::cmp::Ordering::Greater => vc,
+            };
+        }
+
+        let last_off = records_offset + (vc - 1) * unique_size;
+        if cmp_len <= 8 && last_off + 8 <= data.len() {
+            let shift = ((8 - cmp_len) * 8) as u32;
+            let target_val = Self::pack_be_u64(&target_unique, cmp_len);
+            let thresh = if tie_ord == std::cmp::Ordering::Greater {
+                if target_val == (u64::MAX >> shift) {
+                    return vc;
+                }
+                target_val + 1
+            } else {
+                target_val
+            };
+
+            let start_off = records_offset + start * unique_size;
+            let start_v = u64::from_be_bytes(data[start_off..start_off + 8].try_into().unwrap()) >> shift;
+            if start_v >= thresh {
+                self.update_record(data, start, cur_buf);
+                return start;
+            }
+
+            let mut lo = start;
+            let mut step = 1usize;
+            let hi;
+            loop {
+                let probe = (lo + step).min(vc - 1);
+                let off = records_offset + probe * unique_size;
+                let v = u64::from_be_bytes(data[off..off + 8].try_into().unwrap()) >> shift;
+                if v < thresh {
+                    if probe == vc - 1 {
+                        return vc;
+                    }
+                    lo = probe;
+                    step <<= 1;
+                } else {
+                    hi = probe;
+                    break;
+                }
+            }
+
+            let left = if lo + 1 == hi {
+                hi
+            } else {
+                Self::branchless_lb_u64(data, records_offset, unique_size, lo + 1, hi, shift, thresh)
+            };
+            self.update_record(data, left, cur_buf);
+            return left;
+        }
+
+        if cmp_len <= 16 && last_off + 16 <= data.len() {
+            let shift = ((16 - cmp_len) * 8) as u32;
+            let target_val = Self::pack_be_u128(&target_unique, cmp_len);
+            let thresh = if tie_ord == std::cmp::Ordering::Greater {
+                if target_val == (u128::MAX >> shift) {
+                    return vc;
+                }
+                target_val + 1
+            } else {
+                target_val
+            };
+
+            let start_off = records_offset + start * unique_size;
+            let start_v =
+                u128::from_be_bytes(data[start_off..start_off + 16].try_into().unwrap()) >> shift;
+            if start_v >= thresh {
+                self.update_record(data, start, cur_buf);
+                return start;
+            }
+
+            let mut lo = start;
+            let mut step = 1usize;
+            let hi;
+            loop {
+                let probe = (lo + step).min(vc - 1);
+                let off = records_offset + probe * unique_size;
+                let v = u128::from_be_bytes(data[off..off + 16].try_into().unwrap()) >> shift;
+                if v < thresh {
+                    if probe == vc - 1 {
+                        return vc;
+                    }
+                    lo = probe;
+                    step <<= 1;
+                } else {
+                    hi = probe;
+                    break;
+                }
+            }
+
+            let left = if lo + 1 == hi {
+                hi
+            } else {
+                Self::branchless_lb_u128(
+                    data,
+                    records_offset,
+                    unique_size,
+                    lo + 1,
+                    hi,
+                    shift,
+                    thresh,
+                )
+            };
+            self.update_record(data, left, cur_buf);
+            return left;
+        }
+
+        let key_slice = &target_unique[..cmp_len];
+
+        // Fast check at `start`
+        let start_off = records_offset + start * unique_size;
+        if key_slice
+            .cmp(&data[start_off..start_off + cmp_len])
+            .then(tie_ord)
+            != std::cmp::Ordering::Greater
+        {
+            self.update_record(data, start, cur_buf);
+            return start;
+        }
+
+        // Gallop forward: +1, +2, +4, +8, ... using direct compressed slice comparison!
+        let mut lo = start;
+        let mut step = 1usize;
+        let hi;
+        loop {
+            let probe = (lo + step).min(vc - 1);
+            let off = records_offset + probe * unique_size;
+            match key_slice.cmp(&data[off..off + cmp_len]).then(tie_ord) {
+                std::cmp::Ordering::Equal => {
+                    self.update_record(data, probe, cur_buf);
+                    return probe;
+                }
+                std::cmp::Ordering::Less => {
+                    hi = probe;
+                    break;
+                }
+                std::cmp::Ordering::Greater => {
+                    if probe == vc - 1 {
+                        return vc;
+                    }
+                    lo = probe;
+                    step <<= 1;
+                }
+            }
+        }
+
+        // Binary search in `(lo + 1)..=hi` for lower bound
+        let mut left = lo + 1;
+        let mut right = hi;
+        while left < right {
+            let mid = left + (right - left) / 2;
+            let off = records_offset + mid * unique_size;
+            match key_slice.cmp(&data[off..off + cmp_len]).then(tie_ord) {
+                std::cmp::Ordering::Greater => left = mid + 1,
+                std::cmp::Ordering::Less | std::cmp::Ordering::Equal => right = mid,
+            }
+        }
+        self.update_record(data, left, cur_buf);
+        left
     }
 
     /// Deletes a record from the leaf. Returns true if found and deleted, false otherwise.
@@ -206,6 +824,7 @@ impl<const N: usize> BPlusTreeLeaf<N> {
         if self.value_count == 0 {
             self.redundant_bitset = BitSet::all_set();
             self.redundant_count = N;
+            self.unique_positions = [0u8; N];
             self.value_count = 1;
 
             data[0..4].copy_from_slice(&self.value_count.to_le_bytes());
@@ -266,6 +885,7 @@ impl<const N: usize> BPlusTreeLeaf<N> {
 
                 self.redundant_bitset = new_bitset;
                 self.redundant_count = new_bitset.count_ones();
+                self.unique_positions = Self::compute_unique_positions(new_bitset);
                 self.value_count = existing.len() as u32;
 
                 Self::write_leaf_data(&mut *data, &existing, self.redundant_bitset, self.next_leaf);
@@ -350,6 +970,7 @@ impl<const N: usize> BPlusTreeLeaf<N> {
             // Write this (left) leaf
             self.redundant_bitset = left_bitset;
             self.redundant_count = left_bitset.count_ones();
+            self.unique_positions = Self::compute_unique_positions(left_bitset);
             self.value_count = n_records_left as u32;
             Self::write_leaf_data(
                 &mut *data,
@@ -404,6 +1025,7 @@ impl<const N: usize> BPlusTreeLeaf<N> {
             // Write left leaf
             self.redundant_bitset = left_bitset;
             self.redundant_count = left_bitset.count_ones();
+            self.unique_positions = Self::compute_unique_positions(left_bitset);
             self.value_count = n_records_left as u32;
             Self::write_leaf_data(
                 &mut *data,
@@ -432,8 +1054,10 @@ impl<const N: usize> BPlusTreeLeaf<N> {
         let data = self.page.read();
         self.value_count = u32::from_le_bytes(data[0..4].try_into().unwrap());
         self.next_leaf = u32::from_le_bytes(data[4..8].try_into().unwrap());
-        self.redundant_bitset = BitSet::<N>::from_bytes(&data[8..8 + BitSet::<N>::BYTES]);
-        self.redundant_count = self.redundant_bitset.count_ones();
+        let bs = BitSet::<N>::from_bytes(&data[8..8 + BitSet::<N>::BYTES]);
+        self.redundant_bitset = bs;
+        self.redundant_count = bs.count_ones();
+        self.unique_positions = Self::compute_unique_positions(bs);
 
         Ok(())
     }

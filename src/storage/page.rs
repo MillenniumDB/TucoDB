@@ -65,6 +65,7 @@ impl PageGuard {
     }
 
     /// Acquires shared read access to the 4096-byte page contents.
+    #[inline]
     pub fn read(&self) -> RwLockReadGuard<'_, [u8; PAGE_SIZE]> {
         self.buffer_manager.get_frame_read(self.frame_idx)
     }
@@ -82,6 +83,18 @@ impl PageGuard {
     /// Explicitly marks the page as dirty so it will be flushed to disk on eviction or shutdown.
     pub fn make_dirty(&self) {
         self.buffer_manager.mark_dirty(self.frame_idx);
+    }
+}
+
+impl Clone for PageGuard {
+    #[inline]
+    fn clone(&self) -> Self {
+        self.buffer_manager.pin_frame(self.frame_idx);
+        Self {
+            buffer_manager: self.buffer_manager.clone(),
+            frame_idx: self.frame_idx,
+            page_id: self.page_id,
+        }
     }
 }
 

@@ -117,11 +117,11 @@ impl<const N: usize> BPlusTree<N> {
     /// Returns an iterator over records in the range `[min, max]` inclusive.
     pub fn get_range(&self, min: &Record<N>, max: &Record<N>) -> Result<BptIter<N>> {
         let root_page = self.buffer_manager.get_page(self.root_page_id)?;
-        let root_dir = BPlusTreeDir::<N>::new(root_page);
-        let search_res = root_dir.search_leaf(&self.buffer_manager, min)?;
-        Ok(BptIter::new(
+        let root_dir = BPlusTreeDir::<N>::new(root_page.clone());
+        let search_res = root_dir.search_leaf_with_parent(&self.buffer_manager, min)?;
+        Ok(BptIter::new_with_parent(
             self.buffer_manager.clone(),
-            self.root_page_id,
+            root_page,
             search_res,
             *max,
         ))

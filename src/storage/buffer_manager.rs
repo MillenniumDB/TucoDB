@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
+use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -73,9 +74,46 @@ impl Frame {
     }
 }
 
+/// Fast non-cryptographic hasher specialized for 8-byte `PageId` keys.
+#[derive(Default, Clone, Copy)]
+struct PageIdBuildHasher;
+
+struct PageIdHasher(u64);
+
+impl BuildHasher for PageIdBuildHasher {
+    type Hasher = PageIdHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        PageIdHasher(0)
+    }
+}
+
+impl Hasher for PageIdHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        let mut z = self.0.wrapping_mul(0x9e3779b97f4a7c15);
+        z ^= z >> 30;
+        z = z.wrapping_mul(0xbf58476d1ce4e5b9);
+        z ^ (z >> 31)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(5) ^ (b as u64);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0 << 32) | (i as u64);
+    }
+}
+
 struct BufferManagerState {
     clock: usize,
-    page_map: HashMap<PageId, usize>,
+    page_map: HashMap<PageId, usize, PageIdBuildHasher>,
     db_page_counts: Vec<u32>,
 }
 
@@ -126,7 +164,7 @@ impl BufferManager {
             frames: frames.into_boxed_slice(),
             state: Mutex::new(BufferManagerState {
                 clock: 0,
-                page_map: HashMap::with_capacity(num_pages),
+                page_map: HashMap::with_capacity_and_hasher(num_pages, PageIdBuildHasher),
                 db_page_counts: Vec::new(),
             }),
             files: RwLock::new(Vec::new()),
@@ -463,8 +501,10 @@ impl BufferManager {
         if let Some(&frame_idx) = state.page_map.get(&page_id) {
             self.page_hits.fetch_add(1, Ordering::Relaxed);
             let frame = &self.frames[frame_idx];
-            frame.pins.fetch_add(1, Ordering::SeqCst);
-            frame.second_chance.store(true, Ordering::SeqCst);
+            frame.pins.fetch_add(1, Ordering::Relaxed);
+            if !frame.second_chance.load(Ordering::Relaxed) {
+                frame.second_chance.store(true, Ordering::Relaxed);
+            }
             return Ok(PageGuard::new(self.clone(), frame_idx, page_id));
         }
 
@@ -522,10 +562,17 @@ impl BufferManager {
         Ok(PageGuard::new(self.clone(), victim_idx, page_id))
     }
 
+    /// Increments the pin count on an already-pinned frame (used by `PageGuard::clone`).
+    #[inline]
+    pub(crate) fn pin_frame(&self, frame_idx: usize) {
+        self.frames[frame_idx].pins.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Unpins a page frame. Called automatically by `PageGuard::drop`.
+    #[inline]
     pub(crate) fn unpin(&self, frame_idx: usize) {
         let frame = &self.frames[frame_idx];
-        let old_pins = frame.pins.fetch_sub(1, Ordering::SeqCst);
+        let old_pins = frame.pins.fetch_sub(1, Ordering::Release);
         debug_assert!(old_pins > 0, "Attempted to unpin page with 0 pins");
     }
 
@@ -533,10 +580,12 @@ impl BufferManager {
         self.frames[frame_idx].dirty.store(true, Ordering::Release);
     }
 
+    #[inline]
     pub(crate) fn get_frame_read(&self, frame_idx: usize) -> RwLockReadGuard<'_, [u8; PAGE_SIZE]> {
         self.frames[frame_idx].data.read().unwrap()
     }
 
+    #[inline]
     pub(crate) fn get_frame_write(
         &self,
         frame_idx: usize,
@@ -556,11 +605,11 @@ impl BufferManager {
 
             let frame = &self.frames[candidate_idx];
 
-            if frame.pins.load(Ordering::SeqCst) != 0 {
+            if frame.pins.load(Ordering::Acquire) != 0 {
                 continue;
             }
 
-            if frame.second_chance.swap(false, Ordering::SeqCst) {
+            if frame.second_chance.swap(false, Ordering::Relaxed) {
                 continue;
             }
 
