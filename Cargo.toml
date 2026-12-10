@@ -24,6 +24,10 @@ harness = false
 name = "leapfrog_bench"
 harness = false
 
+[[bench]]
+name = "order_by_bench"
+harness = false
+
 [dependencies]
 tempfile = "3.27.0"
 thiserror = "2.0.21"

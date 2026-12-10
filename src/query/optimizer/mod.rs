@@ -14,9 +14,9 @@ use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
     AssignProperties, BGPIter, BindingIter, Bm25SearchScan, DistinctHash, EmptyBindingIter,
     ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind, HybridSearchScan,
-    IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, PhysicalAggregate, ProfiledBindingIter,
-    SemiAntiJoin, ShowBm25IndexesIter, ShowTextIndexesIter, SingleResultBindingIter, Slice,
-    TensorTopKScan, TextSearchScan, TopK, UnionIter,
+    IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, OrderedPropertyScan, PhysicalAggregate,
+    ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowTextIndexesIter,
+    SingleResultBindingIter, Slice, TensorTopKScan, TextSearchScan, TopK, UnionIter,
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr,
@@ -721,6 +721,11 @@ impl Optimizer {
                 items,
                 ascending,
             } => {
+                if let Some(ordered_scan) =
+                    self.try_build_ordered_property_scan(op, items, ascending, u64::MAX, 0)?
+                {
+                    return Ok(self.wrap_iter(ordered_scan));
+                }
                 let child = self.optimize_inner(op)?;
                 let (child_with_props, criteria) = self.prepare_order_criteria(child, items, ascending)?;
                 Ok(self.wrap_iter(Box::new(OrderBy::new(child_with_props, criteria))))
@@ -793,17 +798,35 @@ impl Optimizer {
                 ascending,
                 limit,
                 offset,
+                distinct_exprs,
             } => {
-                if let Some(fast_scan) =
-                    self.try_build_tensor_top_k_scan(op, items, ascending, *limit, *offset)?
-                {
-                    return Ok(self.wrap_iter(fast_scan));
+                if distinct_exprs.is_empty() {
+                    if let Some(fast_scan) =
+                        self.try_build_tensor_top_k_scan(op, items, ascending, *limit, *offset)?
+                    {
+                        return Ok(self.wrap_iter(fast_scan));
+                    }
+                    if let Some(ordered_scan) =
+                        self.try_build_ordered_property_scan(op, items, ascending, *limit, *offset)?
+                    {
+                        return Ok(self.wrap_iter(ordered_scan));
+                    }
                 }
                 let child = self.optimize_inner(op)?;
-                let (child_with_props, criteria) = self.prepare_order_criteria(child, items, ascending)?;
+                let (child_with_props, criteria) =
+                    self.prepare_order_criteria(child, items, ascending)?;
                 let off = (*offset).try_into().unwrap_or(usize::MAX);
                 let lim = (*limit).try_into().unwrap_or(usize::MAX);
-                Ok(self.wrap_iter(Box::new(TopK::new(child_with_props, criteria, off, lim))))
+                if distinct_exprs.is_empty() {
+                    Ok(self.wrap_iter(Box::new(TopK::new(child_with_props, criteria, off, lim))))
+                } else {
+                    let (child_with_distinct, distinct_vars) =
+                        self.materialize_key_exprs(child_with_props, distinct_exprs)?;
+                    Ok(self.wrap_iter(Box::new(
+                        TopK::new(child_with_distinct, criteria, off, lim)
+                            .with_distinct(distinct_vars),
+                    )))
+                }
             }
             Op::Return {
                 op,
@@ -1321,6 +1344,119 @@ impl Optimizer {
             ascending[0],
             off,
             lim,
+        ))))
+    }
+
+    /// Attempts to lower a single-node `ORDER BY ?n.prop [ASC|DESC] [LIMIT K [OFFSET O]]` query
+    /// into [`OrderedPropertyScan`] over `key_value_node` (`ASC` via `BptIter`, `DESC` via
+    /// `BptRevIter`), falling back transparently to `TopK`/`OrderBy` if runtime type probing
+    /// encounters `StrExt`, mixed types, or `NaN`.
+    fn try_build_ordered_property_scan(
+        &mut self,
+        child_op: &Op,
+        items: &[LogicalExpr],
+        ascending: &[bool],
+        limit: u64,
+        offset: u64,
+    ) -> Result<Option<Box<dyn BindingIter>>> {
+        if items.len() != 1 || ascending.len() != 1 || !self.safe_assigned_vars.is_empty() {
+            return Ok(None);
+        }
+
+        let LogicalExpr::Property { var, key } = &items[0] else {
+            return Ok(None);
+        };
+        if var.var_type != VarType::Node {
+            return Ok(None);
+        }
+
+        let Op::BasicGraphPattern(bgp) = child_op else {
+            return Ok(None);
+        };
+        if !bgp.edges.is_empty()
+            || !bgp.node_properties.is_empty()
+            || !bgp.edge_properties.is_empty()
+            || !bgp.node_property_ranges.is_empty()
+            || !bgp.edge_property_ranges.is_empty()
+            || !bgp.paths.is_empty()
+        {
+            return Ok(None);
+        }
+
+        let mut required_labels = Vec::new();
+        for nl in &bgp.node_labels {
+            match (&nl.node, &nl.label) {
+                (VarOr::Var(v), VarOr::Term(label_str)) if v == var => {
+                    let lid = self.catalog.get_label_id(label_str);
+                    if !lid.is_valid() {
+                        return Ok(None);
+                    }
+                    required_labels.push(lid);
+                }
+                _ => return Ok(None),
+            }
+        }
+        for dv in &bgp.disjoint_vars {
+            if dv != var {
+                return Ok(None);
+            }
+        }
+        if required_labels.is_empty() && bgp.disjoint_vars.is_empty() {
+            return Ok(None);
+        }
+
+        let key_id = self.catalog.get_key_id(key);
+        if !key_id.is_valid() {
+            return Ok(None);
+        }
+
+        let asc = ascending[0];
+        let total_nodes = self.catalog.node_count_estimation();
+        let nodes_with_key = self.catalog.nodes_with_key_count(key_id);
+        if total_nodes == 0 || nodes_with_key == 0 {
+            return Ok(None);
+        }
+        // For ASC, Value::Null sorts before all non-null values; skip index scan if any node lacks key.
+        if asc && nodes_with_key < total_nodes {
+            return Ok(None);
+        }
+        // For unbounded ORDER BY, avoid N random node_label point probes when labels are selective.
+        if limit == u64::MAX
+            && required_labels
+                .iter()
+                .any(|&lid| self.catalog.nodes_with_label_count(lid) < total_nodes)
+        {
+            return Ok(None);
+        }
+
+        // Build fallback first so `prop_var` and `assigned_properties` are registered consistently
+        // for downstream `Op::Return` (eliminating any redundant `AssignProperties` lookup).
+        let child = self.optimize_inner(child_op)?;
+        let (child_with_props, criteria) = self.prepare_order_criteria(child, items, ascending)?;
+        let prop_var = criteria[0].0.clone();
+        let off: usize = offset.try_into().unwrap_or(usize::MAX);
+        let lim: usize = if limit == u64::MAX {
+            usize::MAX
+        } else {
+            limit.try_into().unwrap_or(usize::MAX)
+        };
+        let fallback: Box<dyn BindingIter> = if limit == u64::MAX {
+            Box::new(OrderBy::new(child_with_props, criteria))
+        } else {
+            Box::new(TopK::new(child_with_props, criteria, off, lim))
+        };
+
+        Ok(Some(Box::new(OrderedPropertyScan::new(
+            self.catalog.clone(),
+            var.clone(),
+            prop_var,
+            key_id,
+            key.clone(),
+            required_labels,
+            asc,
+            off,
+            lim,
+            fallback,
         ))))
     }
 

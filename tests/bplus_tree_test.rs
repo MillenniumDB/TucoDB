@@ -287,3 +287,63 @@ fn test_bpt_iter_gallop_seek_sibling_hop_and_reposition() {
     assert_eq!(sp.seek_and_peek(&make_rec(2, 10)).unwrap(), Some(make_rec(2, 10)));
     assert_eq!(sp.seek_and_peek(&make_rec(2, 12)).unwrap(), None);
 }
+
+#[test]
+fn test_bpt_rev_iter_matches_reversed_forward_scan() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let bm = BufferManager::with_page_count(128).unwrap();
+    let gid = bm.register_graph(temp_file.path()).unwrap();
+
+    let tree = BPlusTree::<8>::create(bm, gid).unwrap();
+    for i in 0u64..4_000 {
+        tree.insert(&Record::new((i * 3).to_be_bytes())).unwrap();
+    }
+    tree.check().unwrap();
+
+    // 1. Full reverse scan must equal exact reversed forward scan
+    let fwd: Vec<Record<8>> = tree
+        .get_range(&Record::zero(), &Record::max_value())
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    let rev: Vec<Record<8>> = tree
+        .get_range_rev(&Record::zero(), &Record::max_value())
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    let mut expected = fwd.clone();
+    expected.reverse();
+    assert_eq!(rev, expected);
+
+    // 2. Bounded reverse scan with between-key min/max (not exact hits)
+    let lo = Record::new(301u64.to_be_bytes()); // first hit >= 301 is 303
+    let hi = Record::new(2999u64.to_be_bytes()); // last hit <= 2999 is 2997
+    let mut expected_sub: Vec<Record<8>> = tree
+        .get_range(&lo, &hi)
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    expected_sub.reverse();
+    let rev_sub: Vec<Record<8>> = tree
+        .get_range_rev(&lo, &hi)
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(rev_sub, expected_sub);
+
+    // 3. Exact single-element match and empty range (min > max)
+    let exact = Record::new(900u64.to_be_bytes());
+    let single: Vec<Record<8>> = tree
+        .get_range_rev(&exact, &exact)
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(single, vec![exact]);
+
+    let empty: Vec<Record<8>> = tree
+        .get_range_rev(&hi, &lo)
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert!(empty.is_empty());
+}

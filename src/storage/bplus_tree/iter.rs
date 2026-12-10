@@ -937,3 +937,180 @@ impl<const N: usize> Iterator for BptIter<N> {
         }
     }
 }
+
+/// Reverse B+Tree range iterator over `[min, max]` inclusive (descending order).
+///
+/// Uses a lightweight directory path stack (`dir_stack`, depth 1–4) to walk leaves in reverse
+/// without requiring any on-disk `prev_leaf` pointer or format changes.
+pub struct BptRevIter<const N: usize> {
+    buffer_manager: Arc<BufferManager>,
+    graph_id: u32,
+    dir_stack: Vec<(PageGuard, usize)>,
+    current_leaf: Option<BPlusTreeLeaf<N>>,
+    current_pos: isize,
+    current_record: Record<N>,
+    min: Record<N>,
+}
+
+impl<const N: usize> std::fmt::Debug for BptRevIter<N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BptRevIter")
+            .field("graph_id", &self.graph_id)
+            .field("depth", &self.dir_stack.len())
+            .field("current_pos", &self.current_pos)
+            .field("min", &self.min)
+            .finish()
+    }
+}
+
+impl<const N: usize> BptRevIter<N> {
+    /// Initializes a reverse iterator positioned at the largest record `<= max` (bounded below by `min`).
+    pub fn new(
+        buffer_manager: Arc<BufferManager>,
+        root_page: PageGuard,
+        min: Record<N>,
+        max: &Record<N>,
+    ) -> Result<Self> {
+        let graph_id = root_page.graph_id();
+        if min > *max {
+            return Ok(Self {
+                buffer_manager,
+                graph_id,
+                dir_stack: Vec::new(),
+                current_leaf: None,
+                current_pos: -1,
+                current_record: Record::zero(),
+                min,
+            });
+        }
+
+        let mut dir_stack: Vec<(PageGuard, usize)> = Vec::with_capacity(4);
+        let mut cur_dir = root_page;
+
+        let leaf_page = loop {
+            let (child_idx, child_ptr) = {
+                let data = cur_dir.read();
+                let idx = BPlusTreeDir::<N>::search_child_index_in(&*data, max);
+                let ptr = BPlusTreeDir::<N>::node_child(&*data, idx);
+                (idx, ptr)
+            };
+            dir_stack.push((cur_dir, child_idx));
+
+            if child_ptr >= 0 {
+                break buffer_manager.get_page(PageId::new(graph_id, child_ptr as u32))?;
+            }
+            cur_dir = buffer_manager.get_page(PageId::new(graph_id, (-child_ptr) as u32))?;
+        };
+
+        let leaf = BPlusTreeLeaf::<N>::new(leaf_page);
+        let mut current_record = Record::zero();
+        let current_pos = {
+            let data = leaf.page.read();
+            leaf.set_redundant_record(&*data, &mut current_record);
+            let idx = leaf.search_index(&*data, max);
+            if idx < leaf.value_count as usize && leaf.equal_record(&*data, max, idx) {
+                idx as isize
+            } else {
+                (idx as isize) - 1
+            }
+        };
+
+        Ok(Self {
+            buffer_manager,
+            graph_id,
+            dir_stack,
+            current_leaf: Some(leaf),
+            current_pos,
+            current_record,
+            min,
+        })
+    }
+
+    /// Moves `current_leaf` to the immediately preceding leaf via `dir_stack`.
+    /// Returns `Ok(true)` if a previous leaf exists, `Ok(false)` at the beginning of the tree.
+    fn move_to_prev_leaf(&mut self) -> Result<bool> {
+        while let Some((dir_page, child_idx)) = self.dir_stack.pop() {
+            if child_idx == 0 {
+                continue;
+            }
+            let prev_idx = child_idx - 1;
+            let mut ptr = {
+                let data = dir_page.read();
+                BPlusTreeDir::<N>::node_child(&*data, prev_idx)
+            };
+            self.dir_stack.push((dir_page, prev_idx));
+
+            // Descend along rightmost child pointers down to the previous leaf
+            while ptr < 0 {
+                let child_dir = self
+                    .buffer_manager
+                    .get_page(PageId::new(self.graph_id, (-ptr) as u32))?;
+                let (right_idx, right_ptr) = {
+                    let data = child_dir.read();
+                    let kc = BPlusTreeDir::<N>::node_key_count(&*data) as usize;
+                    let p = BPlusTreeDir::<N>::node_child(&*data, kc);
+                    (kc, p)
+                };
+                self.dir_stack.push((child_dir, right_idx));
+                ptr = right_ptr;
+            }
+
+            let leaf_page = self
+                .buffer_manager
+                .get_page(PageId::new(self.graph_id, ptr as u32))?;
+            let leaf = BPlusTreeLeaf::<N>::new(leaf_page);
+            let pos = {
+                let data = leaf.page.read();
+                leaf.set_redundant_record(&*data, &mut self.current_record);
+                (leaf.value_count as isize) - 1
+            };
+            self.current_leaf = Some(leaf);
+            self.current_pos = pos;
+            return Ok(true);
+        }
+
+        self.current_leaf = None;
+        self.current_pos = -1;
+        Ok(false)
+    }
+
+    /// Returns the next record in descending order within `[min, max]`, or `Ok(None)` when exhausted.
+    pub fn next_record(&mut self) -> Result<Option<Record<N>>> {
+        loop {
+            let Some(leaf) = self.current_leaf.as_ref() else {
+                return Ok(None);
+            };
+
+            if self.current_pos >= 0 {
+                {
+                    let data = leaf.page.read();
+                    leaf.update_record(&*data, self.current_pos as usize, &mut self.current_record);
+                }
+                if self.current_record >= self.min {
+                    self.current_pos -= 1;
+                    return Ok(Some(self.current_record));
+                } else {
+                    self.current_leaf = None;
+                    self.current_pos = -1;
+                    return Ok(None);
+                }
+            }
+
+            if !self.move_to_prev_leaf()? {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+impl<const N: usize> Iterator for BptRevIter<N> {
+    type Item = Result<Record<N>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.next_record() {
+            Ok(Some(rec)) => Some(Ok(rec)),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        }
+    }
+}

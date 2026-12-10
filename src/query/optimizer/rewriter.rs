@@ -150,12 +150,14 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
             ascending,
             limit,
             offset,
+            distinct_exprs,
         } => Op::TopK {
             op: Box::new(rewrite_logical_plan(*child, params)),
             items,
             ascending,
             limit,
             offset,
+            distinct_exprs,
         },
         Op::Return {
             op: child,
@@ -165,27 +167,52 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
             offset,
         } => {
             let child = rewrite_logical_plan(*child, params);
-            if !distinct
-                && let Some(lim) = limit
+            if let Some(lim) = limit
                 && let Op::OrderBy {
                     op: inner,
                     items,
                     ascending,
                 } = child
             {
-                let top_k = Op::TopK {
-                    op: inner,
-                    items,
-                    ascending,
-                    limit: lim,
-                    offset: offset.unwrap_or(0),
-                };
-                Op::Return {
-                    op: Box::new(top_k),
-                    projection,
-                    distinct: false,
-                    limit: None,
-                    offset: None,
+                let can_fuse_distinct = distinct
+                    && !projection.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| projection.iter().any(|(pe, _)| pe == item));
+
+                if !distinct || can_fuse_distinct {
+                    let distinct_exprs = if can_fuse_distinct {
+                        projection.iter().map(|(pe, _)| pe.clone()).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let top_k = Op::TopK {
+                        op: inner,
+                        items,
+                        ascending,
+                        limit: lim,
+                        offset: offset.unwrap_or(0),
+                        distinct_exprs,
+                    };
+                    Op::Return {
+                        op: Box::new(top_k),
+                        projection,
+                        distinct: false,
+                        limit: None,
+                        offset: None,
+                    }
+                } else {
+                    Op::Return {
+                        op: Box::new(Op::OrderBy {
+                            op: inner,
+                            items,
+                            ascending,
+                        }),
+                        projection,
+                        distinct,
+                        limit: Some(lim),
+                        offset,
+                    }
                 }
             } else {
                 Op::Return {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::bulk_load::{self, BulkLoadResult, StatsProcessor};
 use crate::storage::bplus_tree::dir::BPlusTreeDir;
-use crate::storage::bplus_tree::iter::BptIter;
+use crate::storage::bplus_tree::iter::{BptIter, BptRevIter};
 use crate::storage::bplus_tree::record::Record;
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PAGE_SIZE, PageId};
@@ -125,6 +125,12 @@ impl<const N: usize> BPlusTree<N> {
             search_res,
             *max,
         ))
+    }
+
+    /// Returns a descending iterator over records in the range `[min, max]` inclusive.
+    pub fn get_range_rev(&self, min: &Record<N>, max: &Record<N>) -> Result<BptRevIter<N>> {
+        let root_page = self.buffer_manager.get_page(self.root_page_id)?;
+        BptRevIter::new(self.buffer_manager.clone(), root_page, *min, max)
     }
 
     /// Validates the structural integrity of the entire B+Tree.

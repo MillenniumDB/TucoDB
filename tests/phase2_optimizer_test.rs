@@ -88,7 +88,7 @@ fn test_top_k_fusion_and_distinct_guard() {
         .unwrap();
     assert!(res_zero.is_empty());
 
-    // 4. RETURN DISTINCT + ORDER BY + LIMIT must NOT fuse into TopK before DISTINCT
+    // 4a. RETURN DISTINCT + ORDER BY + LIMIT where ORDER BY keys are projected fuses into distinct TopK
     let dist_str = db
         .explain(
             "MATCH (?p :Person) ORDER BY ?p.age DESC RETURN DISTINCT ?p.age LIMIT 3",
@@ -97,8 +97,8 @@ fn test_top_k_fusion_and_distinct_guard() {
         .unwrap()
         .to_string();
     assert!(
-        !dist_str.contains("TopK"),
-        "DISTINCT must not fuse into TopK:\n{}",
+        dist_str.contains("TopK") && dist_str.contains("distinct"),
+        "Expected distinct TopK fusion when ORDER BY keys are projected:\n{}",
         dist_str
     );
     let res_dist = db
@@ -113,6 +113,20 @@ fn test_top_k_fusion_and_distinct_guard() {
         })
         .collect();
     assert_eq!(ages, vec![40, 35, 30]);
+
+    // 4b. RETURN DISTINCT where ORDER BY references a non-projected key must NOT fuse into TopK
+    let non_proj_dist = db
+        .explain(
+            "MATCH (?p :Person) ORDER BY ?p.age DESC RETURN DISTINCT ?p.name LIMIT 3",
+            false,
+        )
+        .unwrap()
+        .to_string();
+    assert!(
+        !non_proj_dist.contains("TopK"),
+        "DISTINCT over different projection must not fuse into TopK:\n{}",
+        non_proj_dist
+    );
 }
 
 #[test]
@@ -546,4 +560,134 @@ fn test_string_range_pushdown_inline_and_external_strings() {
         })
         .collect();
     assert_eq!(names6, vec!["Al"]);
+}
+
+#[test]
+fn test_ordered_property_scan_asc_desc_offset_sparse_nulls_and_fallback() {
+    let qm = r#"
+        N1 :Item name:"a"   rank:30  when:date("2024-03-01") mix:10    long_code:"long_code_030"
+        N2 :Item name:"b"   rank:10  when:date("2024-01-01") mix:2.5   long_code:"long_code_010"
+        N3 :Item name:"c"   rank:50  when:date("2024-05-01") mix:50    long_code:"long_code_050"
+        N4 :Item name:"d"   rank:20  when:date("2024-02-01") mix:15.5  long_code:"long_code_020"
+        N5 :Item name:"e"   rank:40  when:date("2024-04-01") mix:30    long_code:"long_code_040"
+        N6 :Other name:"z"  rank:99  when:date("2025-01-01") mix:99    long_code:"long_code_099"
+    "#;
+    let tmp = NamedTempFile::new().unwrap();
+    let (db, _) = Database::import_from_str(
+        qm,
+        tmp.path(),
+        ImportConfig::default(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+
+    // 1. Homogeneous Int DESC LIMIT K OFFSET O uses OrderedPropertyScan and respects :Item label
+    let q_desc = "MATCH (?n :Item) ORDER BY ?n.rank DESC RETURN ?n.rank, ?n.name LIMIT 2 OFFSET 1";
+    let plan_desc = db.explain(q_desc, false).unwrap().to_string();
+    assert!(
+        plan_desc.contains("OrderedPropertyScan"),
+        "Expected OrderedPropertyScan for DESC TopK:\n{}",
+        plan_desc
+    );
+    let rows_desc: Vec<i64> = db
+        .query(q_desc)
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::Int(v) => *v,
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(rows_desc, vec![40, 30]);
+
+    // 2. Homogeneous DateTime ASC LIMIT 3 uses OrderedPropertyScan
+    let q_dt = "MATCH (?n :Item) ORDER BY ?n.when ASC RETURN ?n.name LIMIT 3";
+    let plan_dt = db.explain(q_dt, false).unwrap().to_string();
+    assert!(
+        plan_dt.contains("OrderedPropertyScan"),
+        "Expected OrderedPropertyScan for DateTime ASC TopK:\n{}",
+        plan_dt
+    );
+    let rows_dt: Vec<String> = db
+        .query(q_dt)
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(rows_dt, vec!["b", "d", "a"]);
+
+    // 3. Mixed Int + Double falls back transparently and sorts numerically across types
+    let rows_mix: Vec<String> = db
+        .query("MATCH (?n :Item) ORDER BY ?n.mix ASC RETURN ?n.name LIMIT 4")
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    // 2.5 (b), 10 (a), 15.5 (d), 30 (e)
+    assert_eq!(rows_mix, vec!["b", "a", "d", "e"]);
+
+    // 4. External String (>8B) falls back transparently and returns exact lexicographic order
+    let rows_ext: Vec<String> = db
+        .query("MATCH (?n :Item) ORDER BY ?n.long_code ASC RETURN ?n.name LIMIT 3")
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(rows_ext, vec!["b", "d", "a"]);
+
+    // 5. Sparse property with Nulls: ASC puts Null first, DESC puts Null last
+    let qm_sparse = r#"
+        S1 :Doc name:"ten"   score:10
+        S2 :Doc name:"none1"
+        S3 :Doc name:"thirty" score:30
+        S4 :Doc name:"none2"
+        S5 :Doc name:"twenty" score:20
+    "#;
+    let tmp_s = NamedTempFile::new().unwrap();
+    let (db_s, _) = Database::import_from_str(
+        qm_sparse,
+        tmp_s.path(),
+        ImportConfig::default(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+
+    let asc_scores: Vec<Option<i64>> = db_s
+        .query("MATCH (?d :Doc) ORDER BY ?d.score ASC RETURN ?d.score LIMIT 4")
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::Null => None,
+            Value::Int(v) => Some(*v),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(asc_scores, vec![None, None, Some(10), Some(20)]);
+
+    let desc_scores: Vec<Option<i64>> = db_s
+        .query("MATCH (?d :Doc) ORDER BY ?d.score DESC RETURN ?d.score LIMIT 5")
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::Null => None,
+            Value::Int(v) => Some(*v),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(desc_scores, vec![Some(30), Some(20), Some(10), None, None]);
 }

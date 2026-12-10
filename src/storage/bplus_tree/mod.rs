@@ -13,7 +13,7 @@ pub use bulk_load::{
     bulk_load_fallible, bulk_load_into_buffer_manager,
 };
 pub use dir::BPlusTreeDir;
-pub use iter::BptIter;
+pub use iter::{BptIter, BptRevIter};
 pub use leaf::{BPlusTreeLeaf, SearchLeafResult};
 pub use record::Record;
 pub use split::BPlusTreeSplit;

@@ -28,7 +28,7 @@ The query engine translates declarative MQL query strings into physical B+Tree i
                │
                ▼
       [ Logical Rewriter ]
-     - OrderBy + Limit/Offset (non-DISTINCT) -> bounded Op::TopK heap
+     - OrderBy + Limit/Offset (incl. projected DISTINCT) -> bounded Op::TopK
      - Numeric, DateTime, & String WHERE range bounds (>=, >, <=, <) -> indexed PropertyRange scans
      - Top-level EXISTS / NOT EXISTS -> Op::SemiJoin / Op::AntiJoin
      - Disconnected 2-component BGP + WHERE equi-join -> Op::HashJoin
@@ -39,13 +39,14 @@ The query engine translates declarative MQL query strings into physical B+Tree i
        using BptIter::seek() whenever valid permutations cover the BGP
      - GreedyOptimizer: cost-based left-deep IndexNestedLoopJoin fallback (for range scans,
        RPQs, single-relation scans, or uncovered patterns)
+     - OrderedPropertyScan: elides OrderBy/TopK via forward/reverse key_value_node B+Tree scans
      - Lazy property binding (PropertyRequest & AssignProperties)
                │
                ▼
      [ Physical Plan: BindingIter / BindingIdIter ]
      - BGPIter (LeapfrogJoin / IndexNestedLoopJoinId / IndexScan / UnionBindingIdIter / BfsPathIter)
      - IndexLeftOuterJoin, SemiAntiJoin, HashJoin, UnionIter, HashGroupBy,
-       Filter, OrderBy, TopK, Slice, DistinctHash, ExprEvaluator
+       Filter, OrderBy, TopK, OrderedPropertyScan, Slice, DistinctHash, ExprEvaluator
                │
                ▼
    [ Terminal Runner / Embedded RowStream + Total Execution Time (ms) ]
@@ -281,7 +282,7 @@ Goodbye!
 | **Regular Path Queries (RPQs)** | `(?a)=[:Knows*]=>(?b)`, `(?b)<=[ :Knows+ / :Follows ]=(?a)`, `(?a)=[ALL SHORTEST ?p (:A \| ^:B){1,3}]=>(?b)` | MillenniumDB MQL path syntax supporting `ANY`, `ANY SHORTEST` (Bidirectional BFS when both endpoints are bound), `ALL SHORTEST`, optional path variable `?p` (`Value::List` of nodes), alternation `\|`, sequence `/`, inverse `^:Label`, and quantifiers `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` |
 | **Expressions** | `?p.age >= 20 + 30`, `NOT (?p.flag == true)` | Full Pratt operator precedence climbing (see [`docs/expressions.md`](expressions.md)) |
 | **Null Checks** | `?p.email IS NULL`, `?p.email IS NOT NULL` | Null testing |
-| **Order By & TopK** | `ORDER BY ?p.age DESC, ?p.name ASC` | Placed before `RETURN` (also accepted after `RETURN`); fused with `LIMIT`/`OFFSET` into a bounded `TopK` heap when `DISTINCT` is absent |
+| **Order By & TopK** | `ORDER BY ?p.age DESC, ?p.name ASC` | Placed before `RETURN` (also accepted after `RETURN`); full sorts use a flat `Value` arena with LSB radix sort (homogeneous `Int`/`Double`/`DateTime`) and 8-byte string prefix sort; fused with `LIMIT`/`OFFSET` (and projected `DISTINCT`) into adaptive `TopK` (linear scan for `K=1`, 4-ary max-heap for `K <= 1024`, chunked Quickselect for large `K`); single-node property orders elide sorting via `OrderedPropertyScan` (`BptIter` / `BptRevIter`) |
 | **Pagination** | `LIMIT 10 OFFSET 5` | Slicing without full materialization |
 | **Return Aliasing**| `RETURN ?p.age AS ?age, ?p.name AS ?name` | Column renaming with `?` alias |
 | **Wildcard Return**| `RETURN *` | Projects all named query variables, referenced properties (`?var.key`), `LABELS(?var)` (`?.LABELS(?var)`), and `PROPERTIES(?var)` (`?.PROPERTIES(?var)`), excluding anonymous variables |
@@ -308,4 +309,7 @@ cargo test -q --test phase2_optimizer_test --test optional_union_test --test joi
 # Run end-to-end MQL integration tests (Windows / Unix)
 scripts\run-tests.cmd --no-color --failures-only
 ./scripts/run-tests.sh --no-color --failures-only
+
+# Run ORDER BY / TopK benchmark suite (supports --save / --compare / --filter)
+cargo bench --bench order_by_bench
 ```

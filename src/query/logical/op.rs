@@ -173,6 +173,9 @@ pub enum Op {
         ascending: Vec<bool>,
         limit: u64,
         offset: u64,
+        /// When non-empty, deduplicates rows by these projected expressions inside `TopK`
+        /// (valid when `ORDER BY` depends solely on projected expressions of `RETURN DISTINCT`).
+        distinct_exprs: Vec<LogicalExpr>,
     },
     Return {
         op: Box<Op>,
@@ -376,7 +379,21 @@ impl Op {
                     expr.collect_params(out);
                 }
             }
-            Self::OrderBy { op, items, .. } | Self::TopK { op, items, .. } => {
+            Self::TopK {
+                op,
+                items,
+                distinct_exprs,
+                ..
+            } => {
+                op.collect_params(out);
+                for item in items {
+                    item.collect_params(out);
+                }
+                for expr in distinct_exprs {
+                    expr.collect_params(out);
+                }
+            }
+            Self::OrderBy { op, items, .. } => {
                 op.collect_params(out);
                 for item in items {
                     item.collect_params(out);
@@ -462,7 +479,21 @@ impl Op {
                     expr.collect_derived_exprs(out);
                 }
             }
-            Self::OrderBy { op, items, .. } | Self::TopK { op, items, .. } => {
+            Self::TopK {
+                op,
+                items,
+                distinct_exprs,
+                ..
+            } => {
+                op.collect_derived_exprs(out);
+                for item in items {
+                    item.collect_derived_exprs(out);
+                }
+                for expr in distinct_exprs {
+                    expr.collect_derived_exprs(out);
+                }
+            }
+            Self::OrderBy { op, items, .. } => {
                 op.collect_derived_exprs(out);
                 for item in items {
                     item.collect_derived_exprs(out);
@@ -542,7 +573,21 @@ impl Op {
                     expr.collect_properties(out);
                 }
             }
-            Self::OrderBy { op, items, .. } | Self::TopK { op, items, .. } => {
+            Self::TopK {
+                op,
+                items,
+                distinct_exprs,
+                ..
+            } => {
+                op.collect_properties(out);
+                for item in items {
+                    item.collect_properties(out);
+                }
+                for expr in distinct_exprs {
+                    expr.collect_properties(out);
+                }
+            }
+            Self::OrderBy { op, items, .. } => {
                 op.collect_properties(out);
                 for item in items {
                     item.collect_properties(out);
@@ -821,6 +866,7 @@ impl Op {
                 ascending,
                 limit,
                 offset,
+                distinct_exprs,
             } => {
                 write!(f, "{}OpTopK(", pad)?;
                 for (i, (expr, asc)) in items.iter().zip(ascending).enumerate() {
@@ -829,7 +875,11 @@ impl Op {
                     }
                     write!(f, "{} {}", expr, if *asc { "ASC" } else { "DESC" })?;
                 }
-                writeln!(f, "; LIMIT {}, OFFSET {})", limit, offset)?;
+                if distinct_exprs.is_empty() {
+                    writeln!(f, "; LIMIT {}, OFFSET {})", limit, offset)?;
+                } else {
+                    writeln!(f, "; DISTINCT, LIMIT {}, OFFSET {})", limit, offset)?;
+                }
                 op.print_indent(f, indent + 2)
             }
             Self::GroupBy {

@@ -52,4 +52,14 @@ impl Binding {
     pub fn clear(&mut self) {
         self.values.fill(Value::Null);
     }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[Value] {
+        &self.values
+    }
+
+    #[inline]
+    pub fn as_mut_slice(&mut self) -> &mut [Value] {
+        &mut self.values
+    }
 }
