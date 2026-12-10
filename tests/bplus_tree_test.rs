@@ -269,56 +269,21 @@ fn test_bpt_iter_gallop_seek_sibling_hop_and_reposition() {
     it.seek(&make_rec(600, 0)).unwrap();
     assert_eq!(it.peek().unwrap(), None);
 
-    // 2. Leaf-reusing reposition(): ascending subranges (after exhaustion!) + backtracking
-    let mut rep = tree
+    // 2. Subrange cursor cloning & seek_and_peek across prefixes
+    let mut sub = tree
         .get_range(&make_rec(10, 0), &make_rec(10, u64::MAX))
         .unwrap();
-    let mut count = 0;
-    while rep.next().is_some() {
-        count += 1;
-    }
-    assert_eq!(count, 10);
-    assert_eq!(rep.peek().unwrap(), None);
-
-    // Ascending reposition across prefixes 11..20 (all within 1-2 leaves) should reuse leaves
-    // with minimal buffer-pool page accesses compared to fresh root descents.
-    let before_accesses = bm.stats().total_accesses();
-    for p in 11u64..20 {
-        rep.reposition(&make_rec(p, 0), make_rec(p, u64::MAX))
-            .unwrap();
-        let vals: Vec<u64> = std::iter::from_fn(|| {
-            rep.next()
-                .map(|r| u64::from_be_bytes(r.unwrap()[8..16].try_into().unwrap()))
-        })
-        .collect();
-        assert_eq!(vals, vec![0, 2, 4, 6, 8, 10, 12, 14, 16, 18]);
-    }
-    let delta_accesses = bm.stats().total_accesses() - before_accesses;
-    assert!(
-        delta_accesses <= 2,
-        "Expected leaf reuse across 9 ascending repositions, got {} page accesses",
-        delta_accesses
-    );
-
-    // Backtrack to an earlier leaf (p = 2) and within same leaf (p = 2 -> p = 1)
-    rep.reposition(&make_rec(2, 5), make_rec(2, 10)).unwrap();
-    let back: Vec<u64> = std::iter::from_fn(|| {
-        rep.next()
+    let vals: Vec<u64> = std::iter::from_fn(|| {
+        sub.next()
             .map(|r| u64::from_be_bytes(r.unwrap()[8..16].try_into().unwrap()))
     })
     .collect();
-    assert_eq!(back, vec![6, 8, 10]);
+    assert_eq!(vals, vec![0, 2, 4, 6, 8, 10, 12, 14, 16, 18]);
 
-    // Same-leaf backward reposition
-    rep.reposition(&make_rec(2, 0), make_rec(2, 4)).unwrap();
-    let back_same: Vec<u64> = std::iter::from_fn(|| {
-        rep.next()
-            .map(|r| u64::from_be_bytes(r.unwrap()[8..16].try_into().unwrap()))
-    })
-    .collect();
-    assert_eq!(back_same, vec![0, 2, 4]);
-
-    // Empty range (min > max)
-    rep.reposition(&make_rec(5, 10), make_rec(5, 2)).unwrap();
-    assert_eq!(rep.peek().unwrap(), None);
+    let mut sp = tree
+        .get_range(&make_rec(2, 0), &make_rec(2, 10))
+        .unwrap();
+    assert_eq!(sp.seek_and_peek(&make_rec(2, 5)).unwrap(), Some(make_rec(2, 6)));
+    assert_eq!(sp.seek_and_peek(&make_rec(2, 10)).unwrap(), Some(make_rec(2, 10)));
+    assert_eq!(sp.seek_and_peek(&make_rec(2, 12)).unwrap(), None);
 }

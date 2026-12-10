@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use crate::error::{DatabaseError, Result};
-use crate::storage::bplus_tree::leaf::{BPlusTreeLeaf, SearchLeafResult};
+use crate::storage::bplus_tree::iter::BptQueryCache;
+use crate::storage::bplus_tree::leaf::{BPlusTreeLeaf, SearchLeafResult, SearchLeafWithParent};
 use crate::storage::bplus_tree::record::Record;
 use crate::storage::bplus_tree::split::BPlusTreeSplit;
 use crate::storage::buffer_manager::BufferManager;
@@ -62,28 +63,31 @@ impl<const N: usize> BPlusTreeDir<N> {
         data[start..start + N].copy_from_slice(key.as_bytes());
     }
 
-    /// Binary search for child branch corresponding to `record`.
+    /// Branchless binary search for child branch corresponding to `record` using fixed-size
+    /// `[u8; N]` comparisons (compiles to inline register/SIMD comparisons without `memcmp`).
+    #[inline]
     pub fn search_child_index_in(data: &[u8], record: &Record<N>) -> usize {
         let key_count = Self::node_key_count(data) as usize;
         if key_count == 0 {
             return 0;
         }
 
-        let mut dir_from = 0;
-        let mut dir_to = key_count;
+        let target: &[u8; N] = record.as_bytes();
+        let mut base = 0usize;
+        let mut size = key_count;
 
-        while dir_from < dir_to {
-            let middle_dir = (dir_from + dir_to).div_ceil(2);
-            let middle_record = middle_dir - 1;
-            let k = Self::node_key(data, middle_record);
-
-            if *record < k {
-                dir_to = middle_record;
-            } else {
-                dir_from = middle_record + 1;
-            }
+        while size > 1 {
+            let half = size >> 1;
+            let mid = base + half;
+            let start = Self::KEYS_OFFSET + mid * N;
+            let k: &[u8; N] = data[start..start + N].try_into().unwrap();
+            base = if k <= target { mid } else { base };
+            size -= half;
         }
-        dir_from
+
+        let start = Self::KEYS_OFFSET + base * N;
+        let k: &[u8; N] = data[start..start + N].try_into().unwrap();
+        base + usize::from(k <= target)
     }
 
     pub fn key_count(&self, data: &[u8]) -> u32 {
@@ -112,6 +116,193 @@ impl<const N: usize> BPlusTreeDir<N> {
 
     pub fn search_child_index(&self, data: &[u8], record: &Record<N>) -> usize {
         Self::search_child_index_in(data, record)
+    }
+
+    /// Iteratively descends from `root_page` without cloning it unless it is the direct parent of
+    /// the target leaf, returning the leaf, its direct parent directory, and parent upper bound.
+    pub(crate) fn search_leaf_with_parent_ref(
+        root_page: &PageGuard,
+        buffer_manager: &Arc<BufferManager>,
+        min: &Record<N>,
+    ) -> Result<SearchLeafWithParent<N>> {
+        let graph_id = root_page.graph_id();
+        let (first_ptr, first_ub) = {
+            let data = root_page.read();
+            let key_count = Self::node_key_count(&*data) as usize;
+            let dir_index = Self::search_child_index_in(&*data, min);
+            let ptr = Self::node_child(&*data, dir_index);
+            let ub = if dir_index < key_count {
+                Some(Self::node_key(&*data, dir_index))
+            } else {
+                None
+            };
+            (ptr, ub)
+        };
+
+        if first_ptr >= 0 {
+            let child_page =
+                buffer_manager.get_page(PageId::new(graph_id, first_ptr as u32))?;
+            let (leaf, result_index, current_record, last_record) =
+                BPlusTreeLeaf::<N>::load_and_search(child_page, min);
+            return Ok(SearchLeafWithParent {
+                leaf,
+                result_index,
+                current_record,
+                last_record,
+                parent_dir: root_page.clone(),
+                parent_upper_bound: None,
+            });
+        }
+
+        let mut upper_bound = first_ub;
+        let mut cur_page =
+            buffer_manager.get_page(PageId::new(graph_id, (-first_ptr) as u32))?;
+
+        loop {
+            let (child_ptr, child_ub) = {
+                let data = cur_page.read();
+                let key_count = Self::node_key_count(&*data) as usize;
+                let dir_index = Self::search_child_index_in(&*data, min);
+                let ptr = Self::node_child(&*data, dir_index);
+                let ub = if dir_index < key_count {
+                    Some(Self::node_key(&*data, dir_index))
+                } else {
+                    None
+                };
+                (ptr, ub)
+            };
+
+            if child_ptr < 0 {
+                if let Some(ub) = child_ub {
+                    upper_bound = Some(ub);
+                }
+                let child_page_num = (-child_ptr) as u32;
+                cur_page = buffer_manager.get_page(PageId::new(graph_id, child_page_num))?;
+            } else {
+                let child_page_num = child_ptr as u32;
+                let child_page = buffer_manager.get_page(PageId::new(graph_id, child_page_num))?;
+                let (leaf, result_index, current_record, last_record) =
+                    BPlusTreeLeaf::<N>::load_and_search(child_page, min);
+
+                return Ok(SearchLeafWithParent {
+                    leaf,
+                    result_index,
+                    current_record,
+                    last_record,
+                    parent_dir: cur_page,
+                    parent_upper_bound: upper_bound,
+                });
+            }
+        }
+    }
+
+    /// Iteratively descends from this directory to the leaf containing `min`, also returning the
+    /// leaf's direct parent directory page and that directory's exclusive upper-bound key.
+    /// Decodes and searches the target leaf under a single `RwLock::read` lock.
+    pub fn search_leaf_with_parent(
+        &self,
+        buffer_manager: &Arc<BufferManager>,
+        min: &Record<N>,
+    ) -> Result<SearchLeafWithParent<N>> {
+        Self::search_leaf_with_parent_ref(&self.page, buffer_manager, min)
+    }
+
+    /// Same as [`Self::search_leaf_with_parent_ref`], consulting `cache` for both internal directory
+    /// pages (including `root_page_id` when `root_page` is `None`) and pre-decoded leaves without
+    /// cloning `root_page`, intermediate dirs, unchanged `parent_dir`, or leaves exceeding `max`.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn search_leaf_with_parent_cached_ref(
+        root_page: Option<&PageGuard>,
+        root_page_id: PageId,
+        buffer_manager: &Arc<BufferManager>,
+        min: &Record<N>,
+        max: &Record<N>,
+        cur_parent_id: Option<PageId>,
+        cache: &mut BptQueryCache<N>,
+    ) -> Result<
+        Option<(
+            BPlusTreeLeaf<N>,
+            usize,
+            Record<N>,
+            Record<N>,
+            Option<PageGuard>,
+            Option<Record<N>>,
+        )>,
+    > {
+        let graph_id = root_page_id.graph_id;
+        let (first_ptr, first_ub) = if let Some(rp) = root_page {
+            let data = rp.read();
+            let key_count = Self::node_key_count(&*data) as usize;
+            let dir_index = Self::search_child_index_in(&*data, min);
+            let ptr = Self::node_child(&*data, dir_index);
+            let ub = if dir_index < key_count {
+                Some(Self::node_key(&*data, dir_index))
+            } else {
+                None
+            };
+            (ptr, ub)
+        } else {
+            cache.search_dir(buffer_manager, root_page_id, min)?
+        };
+
+        if first_ptr >= 0 {
+            let child_page_id = PageId::new(graph_id, first_ptr as u32);
+            let Some((leaf, result_index, current_record, last_record)) =
+                cache.load_and_search_leaf_bounded(buffer_manager, child_page_id, min, max)?
+            else {
+                return Ok(None);
+            };
+            let new_parent = if cur_parent_id == Some(root_page_id) {
+                None
+            } else if let Some(rp) = root_page {
+                Some(rp.clone())
+            } else {
+                Some(cache.get_or_load_dir(buffer_manager, root_page_id)?)
+            };
+            return Ok(Some((
+                leaf,
+                result_index,
+                current_record,
+                last_record,
+                new_parent,
+                None,
+            )));
+        }
+
+        let mut upper_bound = first_ub;
+        let mut cur_dir_id = PageId::new(graph_id, (-first_ptr) as u32);
+
+        loop {
+            let (child_ptr, child_ub) = cache.search_dir(buffer_manager, cur_dir_id, min)?;
+
+            if child_ptr < 0 {
+                if let Some(ub) = child_ub {
+                    upper_bound = Some(ub);
+                }
+                cur_dir_id = PageId::new(graph_id, (-child_ptr) as u32);
+            } else {
+                let child_page_id = PageId::new(graph_id, child_ptr as u32);
+                let Some((leaf, result_index, current_record, last_record)) =
+                    cache.load_and_search_leaf_bounded(buffer_manager, child_page_id, min, max)?
+                else {
+                    return Ok(None);
+                };
+                let new_parent = if cur_parent_id == Some(cur_dir_id) {
+                    None
+                } else {
+                    Some(cache.get_or_load_dir(buffer_manager, cur_dir_id)?)
+                };
+
+                return Ok(Some((
+                    leaf,
+                    result_index,
+                    current_record,
+                    last_record,
+                    new_parent,
+                    upper_bound,
+                )));
+            }
+        }
     }
 
     /// Traverses down to the leaf node that would contain `min`.

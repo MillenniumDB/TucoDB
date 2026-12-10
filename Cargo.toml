@@ -20,6 +20,10 @@ path = "scripts/run_integration_tests.rs"
 name = "engine_bench"
 harness = false
 
+[[bench]]
+name = "leapfrog_bench"
+harness = false
+
 [dependencies]
 tempfile = "3.27.0"
 thiserror = "2.0.21"

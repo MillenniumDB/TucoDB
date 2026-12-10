@@ -12,15 +12,20 @@ use crate::storage::bplus_tree::Record;
 pub struct BGPIter {
     child: Box<dyn BindingIdIter>,
     vars: Vec<Var>,
+    /// Subset of `vars` actually materialized into `ctx.binding` on each `next()` call
+    /// (excludes unreferenced anonymous variables such as unnamed edge IDs).
+    materialize_vars: Vec<Var>,
     input_vars: Vec<Var>,
     empty_due_to_null: bool,
 }
 
 impl BGPIter {
     pub fn new(child: Box<dyn BindingIdIter>, vars: Vec<Var>) -> Self {
+        let materialize_vars = vars.clone();
         Self {
             child,
             vars,
+            materialize_vars,
             input_vars: Vec::new(),
             empty_due_to_null: false,
         }
@@ -31,9 +36,26 @@ impl BGPIter {
         vars: Vec<Var>,
         input_vars: Vec<Var>,
     ) -> Self {
+        let materialize_vars = vars.clone();
         Self {
             child,
             vars,
+            materialize_vars,
+            input_vars,
+            empty_due_to_null: false,
+        }
+    }
+
+    pub fn with_input_and_materialized_vars(
+        child: Box<dyn BindingIdIter>,
+        vars: Vec<Var>,
+        materialize_vars: Vec<Var>,
+        input_vars: Vec<Var>,
+    ) -> Self {
+        Self {
+            child,
+            vars,
+            materialize_vars,
             input_vars,
             empty_due_to_null: false,
         }
@@ -81,7 +103,7 @@ impl BindingIter for BGPIter {
         }
         if self.child.next(ctx)? {
             let gid = ctx.graph_id;
-            for var in &self.vars {
+            for var in &self.materialize_vars {
                 match var.var_type {
                     VarType::Node => {
                         let id = ctx.binding_id.read6(var.binding_id_pos);
