@@ -24,7 +24,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:release": "node scripts/build.mjs --release",
-    "test": "node --test tests/mvp.test.mjs",
+    "test": "node --test tests/mvp.test.mjs tests/write_and_tx.test.mjs tests/stream_and_cancel.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

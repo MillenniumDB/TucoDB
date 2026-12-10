@@ -97,14 +97,14 @@ Type `exit` or `quit` to leave the shell.
 | Ordering & pagination | `ORDER BY ?p.age DESC LIMIT 10 OFFSET 5` |
 | Projections & aliases | `RETURN ?p, ?p.age AS ?age` or `RETURN *` |
 | Tensors & vector top-K | `ORDER BY COSINE_DISTANCE(?a.emb, $q) ASC LIMIT 10` |
-| Text, BM25 & hybrid search | `CALL BM25_SEARCH({ index: "docs_bm25", query: "graph", limit: 5 }) YIELD ?object, ?score` |
+| Text, BM25 & hybrid search | `CALL BM25_SEARCH("docs_bm25", "graph", 5) YIELD ?object, ?score` |
 | Transactional updates | `INSERT (N4 :Person {name: "Ada"})`, `MATCH (?p :Person) SET ?p.age = 31`, `DETACH DELETE ?p` |
 
 See [docs/query_execution.md](docs/query_execution.md) and [docs/search_user_guide.md](docs/search_user_guide.md) for the full query and search manuals.
 
 ## Embedded Bindings (Python & Node.js)
 
-Native embedded bindings live under `bindings/` (bulk import from file or streaming `stdin`, read queries with `$param` and `Tensor` support):
+Native embedded bindings live under `bindings/` with full read/write parity: database creation (`create` / `open_or_create`), streaming bulk import (`import_file` / `import_stdin`), parameterized MQL queries & `Tensor` bindings, lazy `RowStream` iteration with timeouts & cancellation (`timeout_ms`/`CancelToken`/`KeyboardInterrupt` in Python; `timeoutMs`/`AbortSignal`/`CancelToken` in Node), auto-committed mutations (`execute` for `INSERT`/`SET`/`REMOVE`/`DELETE` and `CREATE`/`DROP` text & BM25 indexes), explicit ACID write transactions (`write_tx()` / `transaction()` / `beginWrite()`), `flush()`, `stats()`, and `explain()`.
 
 ```bash
 # Python (PyO3 + maturin, Python >= 3.11)
@@ -116,42 +116,57 @@ cd bindings/node
 npm install && npm run build && npm run typecheck && npm test
 ```
 
-### Python import examples (`bindings/python/examples/import_example.py`)
+### Python examples ([`import_example.py`](bindings/python/examples/import_example.py), [`crud_and_tx_example.py`](bindings/python/examples/crud_and_tx_example.py), [`streaming_and_cancel_example.py`](bindings/python/examples/streaming_and_cancel_example.py))
 
 ```python
 import rust_db
 
-# Import from a .qm file
+# Create a fresh DB, mutate atomically, and query with $params + tensors
+with rust_db.create("my_graph") as db:
+    db.execute(
+        'INSERT (N1 :Person {name: $name, emb: $emb})',
+        {"name": "Ada", "emb": rust_db.tensor_f32([1.0, 0.0, 0.0, 0.0])},
+    )
+
+    with db.write_tx() as tx:
+        tx.execute('INSERT (N2 :Person {name: "Alan"}), (N1)-[:KNOWS]->(N2)')
+        print(tx.query("MATCH (?a)-[:KNOWS]->(?b) RETURN ?a.name, ?b.name"))
+
+    print(db.stats())
+    print(db.explain("MATCH (?p :Person) RETURN ?p.name", analyze=True))
+
+# Or bulk-import from a .qm file (streamed in 4 MB chunks) or stdin
 summary = rust_db.import_file("integration_tests/family/db.qm", "family")
-print(summary)
-
-# Or stream directly from stdin (e.g. `bzcat graph.qm.bz2 | python3 script.py`)
-summary = rust_db.import_stdin("my_graph")
-# (passing "-" to import_file("-", "my_graph") also reads from stdin)
-
-with rust_db.open("family", read_only=True) as db:
-    print(db.query("MATCH (?p :Person) RETURN ?p, ?p.name"))
+# summary = rust_db.import_stdin("my_graph")
 ```
 
-### Node.js / TypeScript import examples (`bindings/node/examples/import_example.mjs`)
+### Node.js / TypeScript examples ([`import_example.mjs`](bindings/node/examples/import_example.mjs), [`crud_and_tx_example.mjs`](bindings/node/examples/crud_and_tx_example.mjs), [`streaming_and_cancel_example.mjs`](bindings/node/examples/streaming_and_cancel_example.mjs))
 
 ```js
-import { importFile, importFileAsync, importStdin, importStdinAsync, open } from "rust-db";
+import { create, importFileAsync, openOrCreate, tensorF32 } from "rust-db";
 
-// Import from a .qm file (sync or async on libuv's worker pool)
-const summary = importFile("integration_tests/family/db.qm", "family");
-const asyncSummary = await importFileAsync("integration_tests/family/db.qm", "family_async");
-
-// Or stream directly from stdin (e.g. `bzcat graph.qm.bz2 | node script.mjs`)
-const stdinSummary = await importStdinAsync("my_graph");
-// (importStdin("my_graph") and importFile("-", "my_graph") are also available)
-
-const db = open("family", { readOnly: true });
+// Create a fresh DB, run ACID transactions, and inspect stats / EXPLAIN
+const db = create("my_graph");
 try {
-  console.log(db.query("MATCH (?p :Person) RETURN ?p, ?p.name").toObjects());
+  db.execute("INSERT (N1 :Person {name: $name, emb: $emb})", {
+    name: "Ada",
+    emb: tensorF32([1, 0, 0, 0]),
+  });
+
+  db.transaction((tx) => {
+    tx.execute('INSERT (N2 :Person {name: "Alan"}), (N1)-[:KNOWS]->(N2)');
+  });
+
+  console.log(db.stats());
+  console.log(db.explain("MATCH (?p :Person) RETURN ?p.name", undefined, { analyze: true }).text);
 } finally {
   db.close();
 }
+
+// Or bulk-import asynchronously from a .qm file (streamed in 4 MB chunks) or stdin
+const summary = await importFileAsync("integration_tests/family/db.qm", "family");
+const reopened = openOrCreate("family");
+reopened.close();
 ```
 
 ## Testing
@@ -166,6 +181,10 @@ cargo test
 cargo test --test parser_test
 cargo test --test optimizer_test
 cargo test --test query_test
+
+# Run the repeatable engine benchmark suite (B+Tree seek, Leapfrog, ranges, BM25, dense & hybrid)
+cargo bench --bench engine_bench
+cargo bench --bench engine_bench -- --scale 20000 --iters 20 --filter hybrid
 ```
 
 ### End-to-end MQL integration tests

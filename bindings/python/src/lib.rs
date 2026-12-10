@@ -2,18 +2,24 @@ mod errors;
 mod table;
 mod values;
 
-use std::fs;
 use std::io::{self, BufReader};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
-use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError};
+use pyo3::exceptions::{
+    PyIndexError, PyKeyError, PyTimeoutError, PyTypeError, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList};
-use rust_db::{BulkImporter, Database, DatabaseConfig, ImportConfig, ImportSummary, Params};
+use rust_db::{
+    BulkImporter, Database, DatabaseConfig, DatabaseError as RustDatabaseError, DatabaseStats,
+    ExplainReport, GraphCatalog, ImportConfig, ImportSummary, MutationSummary,
+    OwnedWriteTransaction, Params, QueryResult, RowStream as EngineRowStream,
+};
 
-use crate::errors::{DatabaseError, register_exceptions, to_py_err};
+use crate::errors::{DatabaseError, QueryCancelledError, register_exceptions, to_py_err};
 use crate::table::format_ascii_table;
 use crate::values::{PyTensor, ResolvedValue, py_dict_to_params};
 
@@ -187,6 +193,643 @@ impl PyQueryResult {
     }
 }
 
+type ResolvedQueryOutput = (Arc<[String]>, Vec<Vec<ResolvedValue>>);
+
+fn resolve_engine_row(
+    row: rust_db::Row,
+    catalog: &GraphCatalog,
+) -> rust_db::Result<Vec<ResolvedValue>> {
+    let raw_vals = row.into_values();
+    let mut resolved = Vec::with_capacity(raw_vals.len());
+    for val in raw_vals {
+        resolved.push(ResolvedValue::from_engine_value(val, catalog)?);
+    }
+    Ok(resolved)
+}
+
+fn resolve_query_result(
+    result: QueryResult,
+    catalog: &GraphCatalog,
+) -> rust_db::Result<ResolvedQueryOutput> {
+    let columns: Arc<[String]> = Arc::from(result.columns());
+    let mut rows = Vec::with_capacity(result.len());
+    for row in result.into_rows() {
+        rows.push(resolve_engine_row(row, catalog)?);
+    }
+    Ok((columns, rows))
+}
+
+/// Lightweight watchdog that flips a shared `AtomicBool` cancel token if `timeout_ms` elapses,
+/// and wakes/exits immediately when dropped before the deadline.
+struct TimeoutGuard {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    timed_out: Arc<AtomicBool>,
+}
+
+impl TimeoutGuard {
+    fn start(timeout_ms: f64, cancel_token: Arc<AtomicBool>) -> PyResult<Self> {
+        if !timeout_ms.is_finite() || timeout_ms < 0.0 {
+            return Err(PyValueError::new_err(
+                "timeout_ms must be a finite non-negative number",
+            ));
+        }
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let timed_out = Arc::new(AtomicBool::new(false));
+        if timeout_ms == 0.0 {
+            timed_out.store(true, Ordering::Relaxed);
+            cancel_token.store(true, Ordering::Relaxed);
+            return Ok(Self { done, timed_out });
+        }
+
+        let duration = Duration::from_secs_f64(timeout_ms / 1000.0);
+        let done_bg = Arc::clone(&done);
+        let timed_out_bg = Arc::clone(&timed_out);
+        std::thread::spawn(move || {
+            let (lock, cvar) = &*done_bg;
+            let guard = lock.lock().unwrap();
+            let (guard, wait_res) = cvar
+                .wait_timeout_while(guard, duration, |d| !*d)
+                .unwrap();
+            if !*guard && wait_res.timed_out() {
+                timed_out_bg.store(true, Ordering::Relaxed);
+                cancel_token.store(true, Ordering::Relaxed);
+            }
+        });
+        Ok(Self { done, timed_out })
+    }
+
+    fn did_timeout(&self) -> bool {
+        self.timed_out.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for TimeoutGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.done;
+        let mut done = lock.lock().unwrap();
+        *done = true;
+        cvar.notify_one();
+    }
+}
+
+fn map_cancel_err(py: Python<'_>, err: RustDatabaseError, timed_out: bool) -> PyErr {
+    if matches!(err, RustDatabaseError::Interrupted) {
+        if timed_out {
+            return PyTimeoutError::new_err("Query timed out");
+        }
+        if let Err(sig_err) = py.check_signals() {
+            return sig_err;
+        }
+        return QueryCancelledError::new_err("Query cancelled");
+    }
+    to_py_err(err)
+}
+
+/// Thread-safe cooperative cancellation handle for MQL queries and updates.
+#[pyclass(name = "CancelToken")]
+#[derive(Debug, Clone)]
+pub struct PyCancelToken {
+    flag: Arc<AtomicBool>,
+}
+
+impl PyCancelToken {
+    fn from_arc(flag: Arc<AtomicBool>) -> Self {
+        Self { flag }
+    }
+}
+
+#[pymethods]
+impl PyCancelToken {
+    #[new]
+    fn new() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Signals cancellation to any query or update sharing this token.
+    fn cancel(&self) {
+        self.flag.store(true, Ordering::Relaxed);
+    }
+
+    #[getter]
+    fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("CancelToken(cancelled={})", self.is_cancelled())
+    }
+}
+
+struct PyStreamInner {
+    stream: EngineRowStream,
+    catalog: Arc<GraphCatalog>,
+    timeout: Option<TimeoutGuard>,
+}
+
+/// Lazy streaming iterator over MQL query rows returned by `Database.query_stream()`.
+///
+/// Pulls rows on demand without materializing the entire result set in memory, checks Python
+/// signals (`KeyboardInterrupt`), and supports cooperative cancellation and context-manager cleanup.
+#[pyclass(name = "RowStream")]
+pub struct PyRowStream {
+    columns: Arc<[String]>,
+    cancel_flag: Arc<AtomicBool>,
+    inner: Mutex<Option<PyStreamInner>>,
+}
+
+#[pymethods]
+impl PyRowStream {
+    #[getter]
+    fn columns(&self) -> Vec<String> {
+        self.columns.to_vec()
+    }
+
+    #[getter]
+    fn is_closed(&self) -> bool {
+        self.inner.lock().unwrap().is_none()
+    }
+
+    #[getter]
+    fn cancel_token(&self) -> PyCancelToken {
+        PyCancelToken::from_arc(Arc::clone(&self.cancel_flag))
+    }
+
+    /// Signals cancellation to this stream (safe to call from another thread or via `cancel_token`).
+    fn cancel(&self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+    }
+
+    /// Closes the stream and immediately releases underlying iterator resources and any timer.
+    fn close(&self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        *self.inner.lock().unwrap() = None;
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<PyRow>> {
+        py.check_signals()?;
+        let Some(mut state) = self.inner.lock().unwrap().take() else {
+            return Ok(None);
+        };
+
+        let (state, step) = py.allow_threads(move || {
+            let res = match state.stream.next_row() {
+                Ok(Some(row)) => resolve_engine_row(row, &state.catalog).map(Some),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
+            (state, res)
+        });
+
+        let timed_out = state
+            .timeout
+            .as_ref()
+            .is_some_and(TimeoutGuard::did_timeout);
+
+        match step {
+            Ok(Some(vals)) => {
+                *self.inner.lock().unwrap() = Some(state);
+                Ok(Some(PyRow {
+                    columns: Arc::clone(&self.columns),
+                    values: Arc::from(vals),
+                }))
+            }
+            Ok(None) => Ok(None),
+            Err(err) => Err(map_cancel_err(py, err, timed_out)),
+        }
+    }
+
+    /// Pulls up to `size` rows in a single GIL release for high-throughput streaming.
+    #[pyo3(signature = (size=1024))]
+    fn fetch_many(&self, py: Python<'_>, size: usize) -> PyResult<Vec<PyRow>> {
+        if size == 0 {
+            return Err(PyValueError::new_err("size must be >= 1"));
+        }
+        py.check_signals()?;
+        let Some(mut state) = self.inner.lock().unwrap().take() else {
+            return Ok(Vec::new());
+        };
+
+        let (state, batch_res) = py.allow_threads(move || {
+            let mut batch = Vec::with_capacity(size.min(1024));
+            let mut exhausted = false;
+            for _ in 0..size {
+                match state.stream.next_row() {
+                    Ok(Some(row)) => match resolve_engine_row(row, &state.catalog) {
+                        Ok(vals) => batch.push(vals),
+                        Err(e) => return (state, Err(e)),
+                    },
+                    Ok(None) => {
+                        exhausted = true;
+                        break;
+                    }
+                    Err(e) => return (state, Err(e)),
+                }
+            }
+            (state, Ok((batch, exhausted)))
+        });
+
+        let timed_out = state
+            .timeout
+            .as_ref()
+            .is_some_and(TimeoutGuard::did_timeout);
+
+        match batch_res {
+            Ok((batch, exhausted)) => {
+                if !exhausted {
+                    *self.inner.lock().unwrap() = Some(state);
+                }
+                Ok(batch
+                    .into_iter()
+                    .map(|vals| PyRow {
+                        columns: Arc::clone(&self.columns),
+                        values: Arc::from(vals),
+                    })
+                    .collect())
+            }
+            Err(err) => Err(map_cancel_err(py, err, timed_out)),
+        }
+    }
+
+    /// Consumes all remaining rows from this stream into a materialized `QueryResult`.
+    fn to_result(&self, py: Python<'_>) -> PyResult<PyQueryResult> {
+        let mut rows = Vec::new();
+        loop {
+            py.check_signals()?;
+            let Some(mut state) = self.inner.lock().unwrap().take() else {
+                break;
+            };
+            let (state, step) = py.allow_threads(move || {
+                const BURST: usize = 2048;
+                let mut chunk = Vec::new();
+                let mut exhausted = false;
+                for _ in 0..BURST {
+                    match state.stream.next_row() {
+                        Ok(Some(row)) => match resolve_engine_row(row, &state.catalog) {
+                            Ok(vals) => chunk.push(vals),
+                            Err(e) => return (state, Err(e)),
+                        },
+                        Ok(None) => {
+                            exhausted = true;
+                            break;
+                        }
+                        Err(e) => return (state, Err(e)),
+                    }
+                }
+                (state, Ok((chunk, exhausted)))
+            });
+
+            let timed_out = state
+                .timeout
+                .as_ref()
+                .is_some_and(TimeoutGuard::did_timeout);
+
+            match step {
+                Ok((mut chunk, exhausted)) => {
+                    rows.append(&mut chunk);
+                    if !exhausted {
+                        *self.inner.lock().unwrap() = Some(state);
+                    } else {
+                        break;
+                    }
+                }
+                Err(err) => return Err(map_cancel_err(py, err, timed_out)),
+            }
+        }
+
+        Ok(PyQueryResult {
+            columns: Arc::clone(&self.columns),
+            rows,
+        })
+    }
+
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __exit__(
+        &self,
+        _exc_type: Option<&Bound<'_, PyAny>>,
+        _exc_value: Option<&Bound<'_, PyAny>>,
+        _traceback: Option<&Bound<'_, PyAny>>,
+    ) {
+        self.close();
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "RowStream(columns={:?}, closed={})",
+            self.columns.as_ref(),
+            self.is_closed()
+        )
+    }
+}
+
+/// Counters summarizing the graph mutations performed by an MQL update statement.
+#[pyclass(name = "MutationSummary", frozen)]
+#[derive(Debug, Clone)]
+pub struct PyMutationSummary {
+    #[pyo3(get)]
+    nodes_created: u64,
+    #[pyo3(get)]
+    nodes_deleted: u64,
+    #[pyo3(get)]
+    edges_created: u64,
+    #[pyo3(get)]
+    edges_deleted: u64,
+    #[pyo3(get)]
+    labels_added: u64,
+    #[pyo3(get)]
+    labels_removed: u64,
+    #[pyo3(get)]
+    properties_set: u64,
+    #[pyo3(get)]
+    properties_removed: u64,
+    #[pyo3(get)]
+    indexes_created: u64,
+    #[pyo3(get)]
+    indexes_dropped: u64,
+    #[pyo3(get)]
+    is_empty: bool,
+    display: String,
+}
+
+impl PyMutationSummary {
+    fn from_rust(summary: MutationSummary) -> Self {
+        Self {
+            nodes_created: summary.nodes_created,
+            nodes_deleted: summary.nodes_deleted,
+            edges_created: summary.edges_created,
+            edges_deleted: summary.edges_deleted,
+            labels_added: summary.labels_added,
+            labels_removed: summary.labels_removed,
+            properties_set: summary.properties_set,
+            properties_removed: summary.properties_removed,
+            indexes_created: summary.indexes_created,
+            indexes_dropped: summary.indexes_dropped,
+            is_empty: summary.is_empty(),
+            display: summary.to_string(),
+        }
+    }
+}
+
+#[pymethods]
+impl PyMutationSummary {
+    fn __str__(&self) -> String {
+        self.display.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("MutationSummary({})", self.display)
+    }
+}
+
+/// High-level catalog statistics snapshot returned by `Database.stats()`.
+#[pyclass(name = "DatabaseStats", frozen)]
+#[derive(Debug, Clone)]
+pub struct PyDatabaseStats {
+    #[pyo3(get)]
+    node_count: u64,
+    #[pyo3(get)]
+    edge_count: u64,
+    #[pyo3(get)]
+    node_label_count: u64,
+    #[pyo3(get)]
+    node_key_count: u64,
+    #[pyo3(get)]
+    edge_key_count: u64,
+    #[pyo3(get)]
+    label_count: usize,
+    #[pyo3(get)]
+    key_count: usize,
+    #[pyo3(get)]
+    secondary_index_count: usize,
+    #[pyo3(get)]
+    page_count: u32,
+}
+
+impl PyDatabaseStats {
+    fn from_rust(stats: DatabaseStats) -> Self {
+        Self {
+            node_count: stats.node_count,
+            edge_count: stats.edge_count,
+            node_label_count: stats.node_label_count,
+            node_key_count: stats.node_key_count,
+            edge_key_count: stats.edge_key_count,
+            label_count: stats.label_count,
+            key_count: stats.key_count,
+            secondary_index_count: stats.secondary_index_count,
+            page_count: stats.page_count,
+        }
+    }
+}
+
+#[pymethods]
+impl PyDatabaseStats {
+    fn __repr__(&self) -> String {
+        format!(
+            "DatabaseStats(nodes={}, edges={}, labels={}, keys={}, secondary_indexes={}, pages={})",
+            self.node_count,
+            self.edge_count,
+            self.label_count,
+            self.key_count,
+            self.secondary_index_count,
+            self.page_count,
+        )
+    }
+
+    fn __str__(&self) -> String {
+        self.__repr__()
+    }
+}
+
+/// Query plan and optional runtime profiling report returned by `Database.explain()`.
+#[pyclass(name = "ExplainReport", frozen)]
+#[derive(Debug, Clone)]
+pub struct PyExplainReport {
+    #[pyo3(get)]
+    analyze: bool,
+    #[pyo3(get)]
+    parse_time_ms: f64,
+    #[pyo3(get)]
+    optimize_time_ms: f64,
+    #[pyo3(get)]
+    execution_time_ms: Option<f64>,
+    #[pyo3(get)]
+    total_time_ms: f64,
+    #[pyo3(get)]
+    result_rows: Option<u64>,
+    #[pyo3(get)]
+    total_vars: usize,
+    #[pyo3(get)]
+    named_vars: usize,
+    #[pyo3(get)]
+    anonymous_vars: usize,
+    #[pyo3(get)]
+    text: String,
+}
+
+impl PyExplainReport {
+    fn from_rust(report: ExplainReport) -> Self {
+        let total_time_ms = report.total_time().as_secs_f64() * 1000.0;
+        let text = report.to_string();
+        Self {
+            analyze: report.analyze,
+            parse_time_ms: report.parse_time.as_secs_f64() * 1000.0,
+            optimize_time_ms: report.optimize_time.as_secs_f64() * 1000.0,
+            execution_time_ms: report.execution_time.map(|d| d.as_secs_f64() * 1000.0),
+            total_time_ms,
+            result_rows: report.result_rows,
+            total_vars: report.total_vars,
+            named_vars: report.named_vars,
+            anonymous_vars: report.anonymous_vars,
+            text,
+        }
+    }
+}
+
+#[pymethods]
+impl PyExplainReport {
+    fn __str__(&self) -> String {
+        self.text.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ExplainReport(analyze={}, total_time_ms={:.3}, result_rows={:?})",
+            self.analyze, self.total_time_ms, self.result_rows,
+        )
+    }
+}
+
+/// Exclusive ACID write transaction handle returned by `Database.write_tx()`.
+///
+/// Supports context-manager usage (`with db.write_tx() as tx:`): commits automatically on a
+/// clean exit and rolls back automatically if an exception is raised or if dropped uncommitted.
+#[pyclass(name = "WriteTransaction")]
+pub struct PyWriteTransaction {
+    inner: Option<OwnedWriteTransaction>,
+}
+
+#[pymethods]
+impl PyWriteTransaction {
+    /// Executes an MQL update statement (`INSERT`, `SET`, `REMOVE`, `DELETE`, `CREATE/DROP INDEX`)
+    /// inside this transaction without committing yet.
+    #[pyo3(signature = (mql, params=None))]
+    fn execute(
+        &mut self,
+        py: Python<'_>,
+        mql: &str,
+        params: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<PyMutationSummary> {
+        let rust_params = match params {
+            Some(dict) => py_dict_to_params(dict)?,
+            None => Params::new(),
+        };
+        let query_str = mql.to_owned();
+        let mut tx = self
+            .inner
+            .take()
+            .ok_or_else(|| DatabaseError::new_err("Transaction is no longer active"))?;
+
+        let (tx, res) = py.allow_threads(move || {
+            let res = tx.execute_with_params(&query_str, &rust_params);
+            (tx, res)
+        });
+        self.inner = Some(tx);
+
+        let summary = res.map_err(to_py_err)?;
+        Ok(PyMutationSummary::from_rust(summary))
+    }
+
+    /// Executes an MQL read query inside this open transaction (supports read-your-own-writes).
+    #[pyo3(signature = (mql, params=None))]
+    fn query(
+        &mut self,
+        py: Python<'_>,
+        mql: &str,
+        params: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<PyQueryResult> {
+        let rust_params = match params {
+            Some(dict) => py_dict_to_params(dict)?,
+            None => Params::new(),
+        };
+        let query_str = mql.to_owned();
+        let tx = self
+            .inner
+            .take()
+            .ok_or_else(|| DatabaseError::new_err("Transaction is no longer active"))?;
+
+        let (tx, res) = py.allow_threads(move || {
+            let res = (|| {
+                let result = tx.query_with_params(&query_str, &rust_params)?;
+                resolve_query_result(result, tx.catalog())
+            })();
+            (tx, res)
+        });
+        self.inner = Some(tx);
+
+        let (columns, rows) = res.map_err(to_py_err)?;
+        Ok(PyQueryResult { columns, rows })
+    }
+
+    /// Atomically commits all mutations performed in this transaction to disk.
+    fn commit(&mut self, py: Python<'_>) -> PyResult<()> {
+        let tx = self
+            .inner
+            .take()
+            .ok_or_else(|| DatabaseError::new_err("Transaction is no longer active"))?;
+        py.allow_threads(move || tx.commit()).map_err(to_py_err)
+    }
+
+    /// Explicitly rolls back all mutations performed in this transaction.
+    fn rollback(&mut self, py: Python<'_>) -> PyResult<()> {
+        let tx = self
+            .inner
+            .take()
+            .ok_or_else(|| DatabaseError::new_err("Transaction is no longer active"))?;
+        py.allow_threads(move || tx.rollback()).map_err(to_py_err)
+    }
+
+    #[getter]
+    fn is_active(&self) -> bool {
+        self.inner.is_some()
+    }
+
+    fn __enter__(slf: PyRef<'_, Self>) -> PyResult<PyRef<'_, Self>> {
+        if slf.inner.is_none() {
+            return Err(DatabaseError::new_err("Transaction is no longer active"));
+        }
+        Ok(slf)
+    }
+
+    fn __exit__(
+        &mut self,
+        py: Python<'_>,
+        exc_type: Option<&Bound<'_, PyAny>>,
+        _exc_value: Option<&Bound<'_, PyAny>>,
+        _traceback: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        if let Some(tx) = self.inner.take() {
+            if exc_type.is_none() {
+                py.allow_threads(move || tx.commit()).map_err(to_py_err)?;
+            } else {
+                let _ = py.allow_threads(move || tx.rollback());
+            }
+        }
+        Ok(false)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("WriteTransaction(active={})", self.inner.is_some())
+    }
+}
+
 /// Embedded property graph database handle.
 ///
 /// Supports context-manager usage (`with rust_db.open(path) as db:`) and explicit `db.close()`.
@@ -222,6 +865,52 @@ impl PyDatabase {
         })
     }
 
+    fn create_impl(
+        py: Python<'_>,
+        path: PathBuf,
+        buffer_pool_mb: usize,
+        lock_file: bool,
+    ) -> PyResult<Self> {
+        let config = DatabaseConfig::default()
+            .with_buffer_pool_mb(buffer_pool_mb)
+            .with_read_only(false)
+            .with_lock_file(lock_file);
+
+        let create_path = path.clone();
+        let db = py
+            .allow_threads(move || Database::create_with_config(&create_path, config))
+            .map_err(to_py_err)?;
+
+        Ok(Self {
+            path,
+            read_only: false,
+            inner: Some(Arc::new(db)),
+        })
+    }
+
+    fn open_or_create_impl(
+        py: Python<'_>,
+        path: PathBuf,
+        buffer_pool_mb: usize,
+        lock_file: bool,
+    ) -> PyResult<Self> {
+        let config = DatabaseConfig::default()
+            .with_buffer_pool_mb(buffer_pool_mb)
+            .with_read_only(false)
+            .with_lock_file(lock_file);
+
+        let target_path = path.clone();
+        let db = py
+            .allow_threads(move || Database::open_or_create_with_config(&target_path, config))
+            .map_err(to_py_err)?;
+
+        Ok(Self {
+            path,
+            read_only: false,
+            inner: Some(Arc::new(db)),
+        })
+    }
+
     fn active_db(&self) -> PyResult<Arc<Database>> {
         self.inner
             .as_ref()
@@ -246,14 +935,172 @@ impl PyDatabase {
         Self::open_impl(py, path, read_only, buffer_pool_mb, lock_file)
     }
 
-    /// Executes an MQL read query, optionally with bound `$param` values.
-    #[pyo3(signature = (mql, params=None))]
+    /// Creates and initializes a brand-new empty graph database folder or `.db` file.
+    ///
+    /// Fails if a non-empty database already exists at `path`.
+    #[classmethod]
+    #[pyo3(signature = (path, *, buffer_pool_mb=64, lock_file=true))]
+    fn create(
+        _cls: &Bound<'_, pyo3::types::PyType>,
+        py: Python<'_>,
+        path: PathBuf,
+        buffer_pool_mb: usize,
+        lock_file: bool,
+    ) -> PyResult<Self> {
+        Self::create_impl(py, path, buffer_pool_mb, lock_file)
+    }
+
+    /// Opens an existing graph database at `path`, or creates a new empty one if it does not exist.
+    #[classmethod]
+    #[pyo3(signature = (path, *, buffer_pool_mb=64, lock_file=true))]
+    fn open_or_create(
+        _cls: &Bound<'_, pyo3::types::PyType>,
+        py: Python<'_>,
+        path: PathBuf,
+        buffer_pool_mb: usize,
+        lock_file: bool,
+    ) -> PyResult<Self> {
+        Self::open_or_create_impl(py, path, buffer_pool_mb, lock_file)
+    }
+
+    /// Executes an MQL read query, optionally with bound `$param` values, a timeout (`timeout_ms`),
+    /// and/or a cooperative `cancel_token`.
+    #[pyo3(signature = (mql, params=None, *, timeout_ms=None, cancel_token=None))]
     fn query(
         &self,
         py: Python<'_>,
         mql: &str,
         params: Option<&Bound<'_, PyDict>>,
+        timeout_ms: Option<f64>,
+        cancel_token: Option<&PyCancelToken>,
     ) -> PyResult<PyQueryResult> {
+        let stream = self.query_stream(py, mql, params, timeout_ms, cancel_token)?;
+        stream.to_result(py)
+    }
+
+    /// Parses and optimizes an MQL read query and returns a lazy, cancellable `RowStream` iterator.
+    #[pyo3(signature = (mql, params=None, *, timeout_ms=None, cancel_token=None))]
+    fn query_stream(
+        &self,
+        py: Python<'_>,
+        mql: &str,
+        params: Option<&Bound<'_, PyDict>>,
+        timeout_ms: Option<f64>,
+        cancel_token: Option<&PyCancelToken>,
+    ) -> PyResult<PyRowStream> {
+        py.check_signals()?;
+        let db = self.active_db()?;
+        let rust_params = match params {
+            Some(dict) => py_dict_to_params(dict)?,
+            None => Params::new(),
+        };
+        let flag = match cancel_token {
+            Some(tok) => Arc::clone(&tok.flag),
+            None => Arc::new(AtomicBool::new(false)),
+        };
+        let timeout = match timeout_ms {
+            Some(ms) => Some(TimeoutGuard::start(ms, Arc::clone(&flag))?),
+            None => None,
+        };
+        let query_str = mql.to_owned();
+        let flag_for_engine = Arc::clone(&flag);
+        let catalog = Arc::clone(db.catalog());
+
+        let stream = py
+            .allow_threads(move || {
+                db.query_stream_with_cancel(&query_str, &rust_params, flag_for_engine)
+            })
+            .map_err(|err| {
+                let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
+                map_cancel_err(py, err, timed_out)
+            })?;
+
+        let columns: Arc<[String]> = Arc::from(stream.columns());
+        Ok(PyRowStream {
+            columns,
+            cancel_flag: flag,
+            inner: Mutex::new(Some(PyStreamInner {
+                stream,
+                catalog,
+                timeout,
+            })),
+        })
+    }
+
+    /// Executes an MQL update statement (`INSERT`, `SET`, `REMOVE`, `[DETACH] DELETE`,
+    /// `CREATE/DROP TEXT|BM25 INDEX`) inside an auto-committed atomic write transaction.
+    #[pyo3(signature = (mql, params=None, *, timeout_ms=None, cancel_token=None))]
+    fn execute(
+        &self,
+        py: Python<'_>,
+        mql: &str,
+        params: Option<&Bound<'_, PyDict>>,
+        timeout_ms: Option<f64>,
+        cancel_token: Option<&PyCancelToken>,
+    ) -> PyResult<PyMutationSummary> {
+        py.check_signals()?;
+        let db = self.active_db()?;
+        let rust_params = match params {
+            Some(dict) => py_dict_to_params(dict)?,
+            None => Params::new(),
+        };
+        let flag = match cancel_token {
+            Some(tok) => Arc::clone(&tok.flag),
+            None => Arc::new(AtomicBool::new(false)),
+        };
+        let timeout = match timeout_ms {
+            Some(ms) => Some(TimeoutGuard::start(ms, Arc::clone(&flag))?),
+            None => None,
+        };
+        let query_str = mql.to_owned();
+        let flag_for_engine = Arc::clone(&flag);
+
+        let summary = py
+            .allow_threads(move || {
+                db.execute_with_cancel(&query_str, &rust_params, flag_for_engine)
+            })
+            .map_err(|err| {
+                let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
+                map_cancel_err(py, err, timed_out)
+            })?;
+
+        Ok(PyMutationSummary::from_rust(summary))
+    }
+
+    /// Begins an explicit ACID write transaction.
+    ///
+    /// Use as a context manager (`with db.write_tx() as tx:`) for automatic commit on success
+    /// and rollback on exception, or call `tx.commit()` / `tx.rollback()` manually.
+    fn write_tx(&self, py: Python<'_>) -> PyResult<PyWriteTransaction> {
+        let db = self.active_db()?;
+        let tx = py
+            .allow_threads(move || db.begin_write_owned())
+            .map_err(to_py_err)?;
+        Ok(PyWriteTransaction { inner: Some(tx) })
+    }
+
+    /// Persists catalog statistics/metadata and flushes all dirty buffer pages to disk.
+    fn flush(&self, py: Python<'_>) -> PyResult<()> {
+        let db = self.active_db()?;
+        py.allow_threads(move || db.flush()).map_err(to_py_err)
+    }
+
+    /// Returns a snapshot of catalog statistics (node/edge/property/index/page counts).
+    fn stats(&self, py: Python<'_>) -> PyResult<PyDatabaseStats> {
+        let db = self.active_db()?;
+        let stats = py.allow_threads(move || db.stats()).map_err(to_py_err)?;
+        Ok(PyDatabaseStats::from_rust(stats))
+    }
+
+    /// Generates an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query.
+    #[pyo3(signature = (mql, params=None, *, analyze=false))]
+    fn explain(
+        &self,
+        py: Python<'_>,
+        mql: &str,
+        params: Option<&Bound<'_, PyDict>>,
+        analyze: bool,
+    ) -> PyResult<PyExplainReport> {
         let db = self.active_db()?;
         let rust_params = match params {
             Some(dict) => py_dict_to_params(dict)?,
@@ -261,28 +1108,11 @@ impl PyDatabase {
         };
         let query_str = mql.to_owned();
 
-        let (columns, resolved_rows) = py
-            .allow_threads(move || -> rust_db::Result<(Arc<[String]>, Vec<Vec<ResolvedValue>>)> {
-                let result = db.query_with_params(&query_str, &rust_params)?;
-                let columns: Arc<[String]> = Arc::from(result.columns());
-                let catalog = db.catalog();
-                let mut rows = Vec::with_capacity(result.len());
-                for row in result.into_rows() {
-                    let raw_vals = row.into_values();
-                    let mut resolved = Vec::with_capacity(raw_vals.len());
-                    for val in raw_vals {
-                        resolved.push(ResolvedValue::from_engine_value(val, catalog)?);
-                    }
-                    rows.push(resolved);
-                }
-                Ok((columns, rows))
-            })
+        let report = py
+            .allow_threads(move || db.explain_with_params(&query_str, &rust_params, analyze))
             .map_err(to_py_err)?;
 
-        Ok(PyQueryResult {
-            columns,
-            rows: resolved_rows,
-        })
+        Ok(PyExplainReport::from_rust(report))
     }
 
     /// Closes the database handle and immediately releases its OS file lock.
@@ -342,6 +1172,30 @@ fn open(
     lock_file: bool,
 ) -> PyResult<PyDatabase> {
     PyDatabase::open_impl(py, path, read_only, buffer_pool_mb, lock_file)
+}
+
+/// Creates and initializes a brand-new empty graph database folder or `.db` file.
+#[pyfunction]
+#[pyo3(signature = (path, *, buffer_pool_mb=64, lock_file=true))]
+fn create(
+    py: Python<'_>,
+    path: PathBuf,
+    buffer_pool_mb: usize,
+    lock_file: bool,
+) -> PyResult<PyDatabase> {
+    PyDatabase::create_impl(py, path, buffer_pool_mb, lock_file)
+}
+
+/// Opens an existing graph database at `path`, or creates a new empty one if it does not exist.
+#[pyfunction]
+#[pyo3(signature = (path, *, buffer_pool_mb=64, lock_file=true))]
+fn open_or_create(
+    py: Python<'_>,
+    path: PathBuf,
+    buffer_pool_mb: usize,
+    lock_file: bool,
+) -> PyResult<PyDatabase> {
+    PyDatabase::open_or_create_impl(py, path, buffer_pool_mb, lock_file)
 }
 
 /// Summary returned by `import_file()` and `import_stdin()`.
@@ -432,9 +1286,8 @@ fn import_file(
     let (summary, total_secs) = py
         .allow_threads(move || -> rust_db::Result<(ImportSummary, f64)> {
             let start = Instant::now();
-            let content = fs::read_to_string(&input_path)?;
             let mut importer = BulkImporter::new(config)?;
-            let summary = importer.import_from_str(&content, &output_path)?;
+            let summary = importer.import_from_file(&input_path, &output_path)?;
             Ok((summary, start.elapsed().as_secs_f64()))
         })
         .map_err(to_py_err)?;
@@ -483,14 +1336,22 @@ fn tensor_f64(values: Vec<f64>) -> PyResult<PyTensor> {
 #[pymodule]
 fn _rust_db(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_exceptions(py, m)?;
+    m.add_class::<PyCancelToken>()?;
     m.add_class::<PyDatabase>()?;
+    m.add_class::<PyDatabaseStats>()?;
+    m.add_class::<PyExplainReport>()?;
     m.add_class::<PyImportSummary>()?;
+    m.add_class::<PyMutationSummary>()?;
     m.add_class::<PyQueryResult>()?;
     m.add_class::<PyRow>()?;
+    m.add_class::<PyRowStream>()?;
     m.add_class::<PyTensor>()?;
-    m.add_function(wrap_pyfunction!(open, m)?)?;
+    m.add_class::<PyWriteTransaction>()?;
+    m.add_function(wrap_pyfunction!(create, m)?)?;
     m.add_function(wrap_pyfunction!(import_file, m)?)?;
     m.add_function(wrap_pyfunction!(import_stdin, m)?)?;
+    m.add_function(wrap_pyfunction!(open, m)?)?;
+    m.add_function(wrap_pyfunction!(open_or_create, m)?)?;
     m.add_function(wrap_pyfunction!(tensor_f32, m)?)?;
     m.add_function(wrap_pyfunction!(tensor_f64, m)?)?;
     Ok(())

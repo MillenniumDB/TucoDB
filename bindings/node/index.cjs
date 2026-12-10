@@ -22,23 +22,228 @@ function loadNativeBinding() {
 
 const native = loadNativeBinding();
 const {
+  CancelToken,
   Database,
   QueryResult,
   Row,
+  RowStream,
+  WriteTransaction,
+  create,
   importFile,
   importFileAsync,
   importStdin,
   importStdinAsync,
   open,
+  openOrCreate,
   tensorF32,
   tensorF64,
 } = native;
 
 const INSPECT = Symbol.for("nodejs.util.inspect.custom");
+const SIGNAL_CLEANUP = Symbol("rust_db.signalCleanup");
+
+function bindQueryOptions(options) {
+  if (!options) {
+    return { timeoutMs: undefined, cancelToken: undefined, cleanup: null };
+  }
+  const timeoutMs = options.timeoutMs;
+  const signal = options.signal;
+  let cancelToken = options.cancelToken;
+  let cleanup = null;
+
+  if (signal) {
+    if (!cancelToken) {
+      cancelToken = new CancelToken();
+    }
+    if (signal.aborted) {
+      cancelToken.cancel();
+    } else if (typeof signal.addEventListener === "function") {
+      const onAbort = () => cancelToken.cancel();
+      signal.addEventListener("abort", onAbort, { once: true });
+      cleanup = () => {
+        if (typeof signal.removeEventListener === "function") {
+          signal.removeEventListener("abort", onAbort);
+        }
+      };
+    }
+  }
+
+  return { timeoutMs, cancelToken, cleanup };
+}
+
+const nativeQuery = Database.prototype.query;
+Database.prototype.query = function query(mql, params, options) {
+  const { timeoutMs, cancelToken, cleanup } = bindQueryOptions(options);
+  try {
+    return nativeQuery.call(this, mql, params, timeoutMs, cancelToken);
+  } finally {
+    if (cleanup) cleanup();
+  }
+};
+
+const nativeQueryAsync = Database.prototype.queryAsync;
+Database.prototype.queryAsync = function queryAsync(mql, params, options) {
+  const { timeoutMs, cancelToken, cleanup } = bindQueryOptions(options);
+  let promise;
+  try {
+    promise = nativeQueryAsync.call(this, mql, params, timeoutMs, cancelToken);
+  } catch (err) {
+    if (cleanup) cleanup();
+    throw err;
+  }
+  if (!cleanup) return promise;
+  return promise.finally(cleanup);
+};
+
+const nativeQueryStream = Database.prototype.queryStream;
+Database.prototype.queryStream = function queryStream(mql, params, options) {
+  const { timeoutMs, cancelToken, cleanup } = bindQueryOptions(options);
+  try {
+    const stream = nativeQueryStream.call(this, mql, params, timeoutMs, cancelToken);
+    if (cleanup) {
+      stream[SIGNAL_CLEANUP] = cleanup;
+    }
+    return stream;
+  } catch (err) {
+    if (cleanup) cleanup();
+    throw err;
+  }
+};
+
+const nativeExecute = Database.prototype.execute;
+Database.prototype.execute = function execute(mql, params, options) {
+  const { timeoutMs, cancelToken, cleanup } = bindQueryOptions(options);
+  try {
+    return nativeExecute.call(this, mql, params, timeoutMs, cancelToken);
+  } finally {
+    if (cleanup) cleanup();
+  }
+};
+
+const nativeExecuteAsync = Database.prototype.executeAsync;
+Database.prototype.executeAsync = function executeAsync(mql, params, options) {
+  const { timeoutMs, cancelToken, cleanup } = bindQueryOptions(options);
+  let promise;
+  try {
+    promise = nativeExecuteAsync.call(this, mql, params, timeoutMs, cancelToken);
+  } catch (err) {
+    if (cleanup) cleanup();
+    throw err;
+  }
+  if (!cleanup) return promise;
+  return promise.finally(cleanup);
+};
+
+const nativeStreamClose = RowStream.prototype.close;
+RowStream.prototype.close = function close() {
+  const cleanup = this[SIGNAL_CLEANUP];
+  if (cleanup) {
+    this[SIGNAL_CLEANUP] = null;
+    cleanup();
+  }
+  return nativeStreamClose.call(this);
+};
+
+if (typeof Symbol.dispose === "symbol" && !RowStream.prototype[Symbol.dispose]) {
+  RowStream.prototype[Symbol.dispose] = function dispose() {
+    this.close();
+  };
+}
+
+if (!RowStream.prototype[Symbol.iterator]) {
+  RowStream.prototype[Symbol.iterator] = function* iterateStream() {
+    try {
+      while (true) {
+        const batch = this.nextBatch(256);
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          if (this.isCancelled) {
+            throw new Error("[ERR_RUST_DB_INTERRUPTED] Query execution interrupted");
+          }
+          yield row;
+        }
+      }
+    } finally {
+      this.close();
+    }
+  };
+}
+
+if (!RowStream.prototype[Symbol.asyncIterator]) {
+  RowStream.prototype[Symbol.asyncIterator] = async function* iterateStreamAsync() {
+    try {
+      while (true) {
+        const batch = await this.nextBatchAsync(256);
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          if (this.isCancelled) {
+            throw new Error("[ERR_RUST_DB_INTERRUPTED] Query execution interrupted");
+          }
+          yield row;
+        }
+      }
+    } finally {
+      this.close();
+    }
+  };
+}
 
 if (typeof Symbol.dispose === "symbol" && !Database.prototype[Symbol.dispose]) {
   Database.prototype[Symbol.dispose] = function dispose() {
     this.close();
+  };
+}
+
+if (typeof Symbol.dispose === "symbol" && !WriteTransaction.prototype[Symbol.dispose]) {
+  WriteTransaction.prototype[Symbol.dispose] = function dispose() {
+    if (this.isActive) {
+      this.rollback();
+    }
+  };
+}
+
+if (!Database.prototype.transaction) {
+  Database.prototype.transaction = function transaction(fn) {
+    const tx = this.beginWrite();
+    let result;
+    try {
+      result = fn(tx);
+    } catch (err) {
+      if (tx.isActive) {
+        try {
+          tx.rollback();
+        } catch (_) {
+          // Preserve original error
+        }
+      }
+      throw err;
+    }
+
+    if (result && typeof result.then === "function") {
+      return result.then(
+        (val) => {
+          if (tx.isActive) {
+            tx.commit();
+          }
+          return val;
+        },
+        (err) => {
+          if (tx.isActive) {
+            try {
+              tx.rollback();
+            } catch (_) {
+              // Preserve original rejection
+            }
+          }
+          throw err;
+        }
+      );
+    }
+
+    if (tx.isActive) {
+      tx.commit();
+    }
+    return result;
   };
 }
 
@@ -66,14 +271,19 @@ Row.prototype[INSPECT] = function inspectRow() {
 };
 
 module.exports = {
+  CancelToken,
   Database,
   QueryResult,
   Row,
+  RowStream,
+  WriteTransaction,
+  create,
   importFile,
   importFileAsync,
   importStdin,
   importStdinAsync,
   open,
+  openOrCreate,
   tensorF32,
   tensorF64,
 };

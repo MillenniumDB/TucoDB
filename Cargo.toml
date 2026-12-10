@@ -16,6 +16,10 @@ path = "src/main.rs"
 name = "run-integration-tests"
 path = "scripts/run_integration_tests.rs"
 
+[[bench]]
+name = "engine_bench"
+harness = false
+
 [dependencies]
 tempfile = "3.27.0"
 thiserror = "2.0.21"

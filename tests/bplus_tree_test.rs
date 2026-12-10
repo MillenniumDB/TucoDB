@@ -222,3 +222,103 @@ fn test_bplus_tree_4_byte_integers() {
 
     assert_eq!(retrieved, unique_numbers);
 }
+
+#[test]
+fn test_bpt_iter_gallop_seek_sibling_hop_and_reposition() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let bm = BufferManager::with_page_count(128).unwrap();
+    let gid = bm.register_graph(temp_file.path()).unwrap();
+
+    let tree = BPlusTree::<16>::create(bm.clone(), gid).unwrap();
+
+    let make_rec = |prefix: u64, suffix: u64| -> Record<16> {
+        let mut buf = [0u8; 16];
+        buf[0..8].copy_from_slice(&prefix.to_be_bytes());
+        buf[8..16].copy_from_slice(&suffix.to_be_bytes());
+        Record::new(buf)
+    };
+
+    // Populate 6,000 records across dozens of leaves: prefixes 0..600, 10 even suffixes each
+    for p in 0u64..600 {
+        for s in 0u64..10 {
+            tree.insert(&make_rec(p, s * 2)).unwrap();
+        }
+    }
+    tree.check().unwrap();
+
+    // 1. Same-leaf galloping seek + sibling-leaf hops + multi-leaf root-descent skips
+    let mut it = tree
+        .get_range(&Record::zero(), &Record::max_value())
+        .unwrap();
+    for &(p, s_target, exp_p, exp_s) in &[
+        (0, 0, 0, 0),
+        (0, 1, 0, 2),   // gap inside same leaf (+1)
+        (0, 6, 0, 6),   // exact hit (+2)
+        (0, 19, 1, 0),  // advance to next prefix
+        (1, 0, 1, 0),   // idempotent seek at current pos
+        (25, 3, 25, 4), // cross-leaf sibling hop
+        (26, 14, 26, 14),
+        (350, 7, 350, 8), // multi-leaf skip (root descent)
+        (350, 18, 350, 18),
+        (599, 17, 599, 18), // last record in tree
+    ] {
+        it.seek(&make_rec(p, s_target)).unwrap();
+        assert_eq!(it.peek().unwrap(), Some(make_rec(exp_p, exp_s)));
+    }
+    // Seeking past the last record exhausts cleanly without error
+    it.seek(&make_rec(600, 0)).unwrap();
+    assert_eq!(it.peek().unwrap(), None);
+
+    // 2. Leaf-reusing reposition(): ascending subranges (after exhaustion!) + backtracking
+    let mut rep = tree
+        .get_range(&make_rec(10, 0), &make_rec(10, u64::MAX))
+        .unwrap();
+    let mut count = 0;
+    while rep.next().is_some() {
+        count += 1;
+    }
+    assert_eq!(count, 10);
+    assert_eq!(rep.peek().unwrap(), None);
+
+    // Ascending reposition across prefixes 11..20 (all within 1-2 leaves) should reuse leaves
+    // with minimal buffer-pool page accesses compared to fresh root descents.
+    let before_accesses = bm.stats().total_accesses();
+    for p in 11u64..20 {
+        rep.reposition(&make_rec(p, 0), make_rec(p, u64::MAX))
+            .unwrap();
+        let vals: Vec<u64> = std::iter::from_fn(|| {
+            rep.next()
+                .map(|r| u64::from_be_bytes(r.unwrap()[8..16].try_into().unwrap()))
+        })
+        .collect();
+        assert_eq!(vals, vec![0, 2, 4, 6, 8, 10, 12, 14, 16, 18]);
+    }
+    let delta_accesses = bm.stats().total_accesses() - before_accesses;
+    assert!(
+        delta_accesses <= 2,
+        "Expected leaf reuse across 9 ascending repositions, got {} page accesses",
+        delta_accesses
+    );
+
+    // Backtrack to an earlier leaf (p = 2) and within same leaf (p = 2 -> p = 1)
+    rep.reposition(&make_rec(2, 5), make_rec(2, 10)).unwrap();
+    let back: Vec<u64> = std::iter::from_fn(|| {
+        rep.next()
+            .map(|r| u64::from_be_bytes(r.unwrap()[8..16].try_into().unwrap()))
+    })
+    .collect();
+    assert_eq!(back, vec![6, 8, 10]);
+
+    // Same-leaf backward reposition
+    rep.reposition(&make_rec(2, 0), make_rec(2, 4)).unwrap();
+    let back_same: Vec<u64> = std::iter::from_fn(|| {
+        rep.next()
+            .map(|r| u64::from_be_bytes(r.unwrap()[8..16].try_into().unwrap()))
+    })
+    .collect();
+    assert_eq!(back_same, vec![0, 2, 4]);
+
+    // Empty range (min > max)
+    rep.reposition(&make_rec(5, 10), make_rec(5, 2)).unwrap();
+    assert_eq!(rep.peek().unwrap(), None);
+}

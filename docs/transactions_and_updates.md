@@ -10,7 +10,7 @@ All graph mutations—whether issued via MQL (`INSERT`, `SET`, `REMOVE`, `[DETAC
 
 ```mermaid
 flowchart TD
-    Caller["Embedded Rust / CLI / Future Python & JS Bindings"]
+    Caller["Embedded Rust / CLI / Python & Node.js Bindings"]
     Caller --> DB["Database (Send + Sync)<br/>OS File Lock + RwLock + DatabaseConfig"]
     DB --> TX["WriteTransaction (RAII)<br/>commit() / rollback() / auto-rollback on Drop"]
     TX --> Exec["Eager Update Executor (src/query/executor/update.rs)<br/>1. Materialize MATCH/WHERE bindings<br/>2. Apply mutations row-by-row"]
@@ -213,3 +213,4 @@ for row in stream {
 * **Cross-process OS file locking:** Enabled by default (`lock_file: true`). Read-write handles acquire an exclusive lock (`File::try_lock`), returning `DatabaseError::DatabaseLocked` if another writer holds the file; `read_only: true` handles acquire shared locks (`File::try_lock_shared`) so multiple concurrent readers can open the same `.db` file safely.
 * **Strict read-only safety:** Inline property lookups use `Value::to_lookup_record` (probing `Ext2ID` without allocating external pages), and `flush()` / `begin_write()` / index registration enforce `read_only`.
 * **Thread-safe cancellation:** `RowStream::cancel_token()` exposes an `Arc<AtomicBool>` checked during index and node scans, cleanly returning `DatabaseError::Interrupted`.
+* **Owned FFI transactions & reentrancy guard:** `Database::begin_write_owned(self: &Arc<Self>) -> Result<OwnedWriteTransaction>` backs Python's `with db.write_tx() as tx:` and Node.js's `db.beginWrite()` / `db.transaction(tx => ...)`. Same-thread calls to `db.query()` / `db.execute()` while a write transaction is active return a `QueryExecution` error rather than deadlocking.

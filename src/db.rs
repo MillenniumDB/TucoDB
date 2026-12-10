@@ -2,7 +2,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::ThreadId;
 use std::time::Instant;
 
 use crate::catalog::{
@@ -261,6 +262,105 @@ impl Iterator for RowStream {
     }
 }
 
+struct RwGateState {
+    readers: usize,
+    writer_thread: Option<ThreadId>,
+}
+
+/// Lightweight single-writer / multi-reader coordination gate that supports both borrowed
+/// (`WriteTransaction<'_>`) and owned (`OwnedWriteTransaction`) permits without `unsafe`,
+/// and returns a clear error instead of deadlocking on same-thread reentrant access while a
+/// write transaction is active.
+struct RwGate {
+    state: Mutex<RwGateState>,
+    cvar: Condvar,
+}
+
+impl RwGate {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(RwGateState {
+                readers: 0,
+                writer_thread: None,
+            }),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn acquire_read(&self) -> Result<ReadPermit<'_>> {
+        let current = std::thread::current().id();
+        let mut guard = self.state.lock().unwrap();
+        if guard.writer_thread == Some(current) {
+            return Err(DatabaseError::QueryExecution(
+                "A write transaction is already active on this thread; use the transaction handle or commit/rollback it first".into(),
+            ));
+        }
+        while guard.writer_thread.is_some() {
+            guard = self.cvar.wait(guard).unwrap();
+        }
+        guard.readers += 1;
+        Ok(ReadPermit { gate: self })
+    }
+
+    /// Acquires a read permit for infallible metadata lookups; if the calling thread already
+    /// owns the active write transaction, it already has exclusive access so no permit is needed.
+    fn acquire_read_or_reentrant(&self) -> Option<ReadPermit<'_>> {
+        let current = std::thread::current().id();
+        let mut guard = self.state.lock().unwrap();
+        if guard.writer_thread == Some(current) {
+            return None;
+        }
+        while guard.writer_thread.is_some() {
+            guard = self.cvar.wait(guard).unwrap();
+        }
+        guard.readers += 1;
+        Some(ReadPermit { gate: self })
+    }
+
+    fn acquire_write(gate: &Arc<Self>) -> Result<WritePermit> {
+        let current = std::thread::current().id();
+        let mut guard = gate.state.lock().unwrap();
+        if guard.writer_thread == Some(current) {
+            return Err(DatabaseError::QueryExecution(
+                "A write transaction is already active on this thread; commit or rollback it before starting another write".into(),
+            ));
+        }
+        while guard.writer_thread.is_some() || guard.readers > 0 {
+            guard = gate.cvar.wait(guard).unwrap();
+        }
+        guard.writer_thread = Some(current);
+        Ok(WritePermit {
+            gate: Arc::clone(gate),
+        })
+    }
+}
+
+struct ReadPermit<'a> {
+    gate: &'a RwGate,
+}
+
+impl Drop for ReadPermit<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.gate.state.lock().unwrap();
+        guard.readers -= 1;
+        if guard.readers == 0 {
+            self.gate.cvar.notify_all();
+        }
+    }
+}
+
+struct WritePermit {
+    gate: Arc<RwGate>,
+}
+
+impl Drop for WritePermit {
+    fn drop(&mut self) {
+        let mut guard = self.gate.state.lock().unwrap();
+        guard.writer_thread = None;
+        self.gate.cvar.notify_all();
+    }
+}
+
 /// High-level embedded property graph database handle.
 ///
 /// Thread-safe (`Send + Sync`) facade over [`BufferManager`], [`GraphCatalog`], and the MQL
@@ -271,8 +371,8 @@ pub struct Database {
     config: DatabaseConfig,
     buffer_manager: Arc<BufferManager>,
     catalog: Arc<GraphCatalog>,
-    /// Coordinates single-writer / multi-reader access for upcoming transactional mutations.
-    rw_lock: RwLock<()>,
+    /// Coordinates single-writer / multi-reader access for transactional mutations.
+    rw_gate: Arc<RwGate>,
 }
 
 impl std::fmt::Debug for Database {
@@ -311,7 +411,7 @@ impl Database {
             config,
             buffer_manager,
             catalog,
-            rw_lock: RwLock::new(()),
+            rw_gate: Arc::new(RwGate::new()),
         })
     }
 
@@ -353,7 +453,7 @@ impl Database {
             config,
             buffer_manager,
             catalog,
-            rw_lock: RwLock::new(()),
+            rw_gate: Arc::new(RwGate::new()),
         })
     }
 
@@ -389,15 +489,18 @@ impl Database {
         Ok((db, summary))
     }
 
-    /// Bulk-imports a Quad Model (`.qm`) file into `db_path` and immediately opens the resulting database.
+    /// Bulk-imports a Quad Model (`.qm`) file into `db_path` by streaming it in line-aligned
+    /// 4 MB chunks and immediately opens the resulting database.
     pub fn import_from_file<P: AsRef<Path>, Q: AsRef<Path>>(
         qm_path: P,
         db_path: Q,
         import_config: ImportConfig,
         db_config: DatabaseConfig,
     ) -> Result<(Self, ImportSummary)> {
-        let qm_text = fs::read_to_string(qm_path)?;
-        Self::import_from_str(&qm_text, db_path, import_config, db_config)
+        let mut importer = BulkImporter::new(import_config)?;
+        let summary = importer.import_from_file(qm_path, &db_path)?;
+        let db = Self::open_with_config(db_path, db_config)?;
+        Ok((db, summary))
     }
 
     /// Bulk-imports a Quad Model (`.qm`) stream from any [`std::io::BufRead`] source into
@@ -441,7 +544,7 @@ impl Database {
 
     /// Returns a snapshot of catalog statistics.
     pub fn stats(&self) -> Result<DatabaseStats> {
-        let _guard = self.rw_lock.read().unwrap();
+        let _guard = self.rw_gate.acquire_read()?;
         let stats = self.catalog.stats.read().unwrap();
         let page_count = self.buffer_manager.page_count(self.catalog.graph_id)?;
         Ok(DatabaseStats {
@@ -459,7 +562,7 @@ impl Database {
 
     /// Resolves a `NodeId` to its typed [`NodeName`] (useful for displaying or exporting nodes).
     pub fn node_name(&self, node_id: NodeId) -> Result<Option<NodeName>> {
-        let _guard = self.rw_lock.read().unwrap();
+        let _guard = self.rw_gate.acquire_read()?;
         self.catalog.get_node_name_typed(node_id)
     }
 
@@ -474,20 +577,20 @@ impl Database {
                 "Cannot register a secondary index on a read-only database",
             )));
         }
-        let _guard = self.rw_lock.write().unwrap();
+        let _guard = RwGate::acquire_write(&self.rw_gate)?;
         let registered = self.catalog.register_secondary_index(meta)?;
         Ok(registered)
     }
 
     /// Looks up a registered secondary index by name.
     pub fn secondary_index(&self, name: &str) -> Option<SecondaryIndexMeta> {
-        let _guard = self.rw_lock.read().unwrap();
+        let _guard = self.rw_gate.acquire_read_or_reentrant();
         self.catalog.get_secondary_index(name)
     }
 
     /// Lists all registered secondary indexes sorted by ID.
     pub fn secondary_indexes(&self) -> Vec<SecondaryIndexMeta> {
-        let _guard = self.rw_lock.read().unwrap();
+        let _guard = self.rw_gate.acquire_read_or_reentrant();
         self.catalog.list_secondary_indexes()
     }
 
@@ -499,7 +602,7 @@ impl Database {
                 "Cannot unregister a secondary index on a read-only database",
             )));
         }
-        let _guard = self.rw_lock.write().unwrap();
+        let _guard = RwGate::acquire_write(&self.rw_gate)?;
         self.catalog.unregister_secondary_index(name)
     }
 
@@ -545,9 +648,22 @@ impl Database {
         search_type: SearchType,
         max_errors: u8,
     ) -> Result<Vec<TextSearchHit>> {
-        let _guard = self.rw_lock.read().unwrap();
+        let _guard = self.rw_gate.acquire_read()?;
         self.catalog
             .search_text_index(index_name, query, search_type, max_errors)
+    }
+
+    fn begin_write_permit(&self) -> Result<WritePermit> {
+        if self.config.read_only {
+            return Err(DatabaseError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cannot begin a write transaction on a read-only database",
+            )));
+        }
+        let write_permit = RwGate::acquire_write(&self.rw_gate)?;
+        self.buffer_manager.begin_write_tx(self.catalog.graph_id)?;
+        self.catalog.begin_tensor_tx();
+        Ok(write_permit)
     }
 
     /// Begins an explicit atomic write transaction backed by the page-level rollback journal.
@@ -556,18 +672,21 @@ impl Database {
     /// transaction is dropped without committing (or [`WriteTransaction::rollback`] is called),
     /// all modified pages, catalog statistics, and secondary index hooks are rolled back cleanly.
     pub fn begin_write(&self) -> Result<WriteTransaction<'_>> {
-        if self.config.read_only {
-            return Err(DatabaseError::Io(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Cannot begin a write transaction on a read-only database",
-            )));
-        }
-        let write_guard = self.rw_lock.write().unwrap();
-        self.buffer_manager.begin_write_tx(self.catalog.graph_id)?;
-        self.catalog.begin_tensor_tx();
+        let write_permit = self.begin_write_permit()?;
         Ok(WriteTransaction {
             db: self,
-            _write_guard: write_guard,
+            _write_permit: write_permit,
+            completed: false,
+        })
+    }
+
+    /// Begins an explicit atomic write transaction that owns an [`Arc<Database>`] handle,
+    /// allowing `'static` storage in FFI bindings (Python / Node.js) or cross-thread handoff.
+    pub fn begin_write_owned(self: &Arc<Self>) -> Result<OwnedWriteTransaction> {
+        let write_permit = self.begin_write_permit()?;
+        Ok(OwnedWriteTransaction {
+            db: Arc::clone(self),
+            _write_permit: write_permit,
             completed: false,
         })
     }
@@ -580,8 +699,19 @@ impl Database {
 
     /// Executes a parameterized MQL update statement inside an auto-committed atomic write transaction.
     pub fn execute_with_params(&self, mql: &str, params: &Params) -> Result<MutationSummary> {
+        self.execute_with_cancel(mql, params, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Executes a parameterized, cancellable MQL update statement inside an auto-committed atomic
+    /// write transaction.
+    pub fn execute_with_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<MutationSummary> {
         let mut tx = self.begin_write()?;
-        let summary = tx.execute_with_params(mql, params)?;
+        let summary = tx.execute_with_cancel(mql, params, cancel_token)?;
         tx.commit()?;
         Ok(summary)
     }
@@ -591,7 +721,7 @@ impl Database {
         if self.config.read_only {
             return Ok(());
         }
-        let _guard = self.rw_lock.write().unwrap();
+        let _guard = RwGate::acquire_write(&self.rw_gate)?;
         self.catalog.save_stats()?;
         self.buffer_manager.flush_all()
     }
@@ -606,6 +736,18 @@ impl Database {
         self.query_stream(mql, params)?.collect_all()
     }
 
+    /// Executes a parameterized MQL query with an externally controlled cancellation token and
+    /// collects all resulting rows.
+    pub fn query_with_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<QueryResult> {
+        self.query_stream_with_cancel(mql, params, cancel_token)?
+            .collect_all()
+    }
+
     /// Parses and optimizes an MQL query, returning a lazy, cancellable [`RowStream`].
     pub fn query_stream(&self, mql: &str, params: &Params) -> Result<RowStream> {
         self.query_stream_with_cancel(mql, params, Arc::new(AtomicBool::new(false)))
@@ -618,7 +760,7 @@ impl Database {
         params: &Params,
         cancel_token: Arc<AtomicBool>,
     ) -> Result<RowStream> {
-        let _guard = self.rw_lock.read().unwrap();
+        let _guard = self.rw_gate.acquire_read()?;
         self.query_stream_unlocked(mql, params, cancel_token)
     }
 
@@ -681,7 +823,7 @@ impl Database {
         params: &Params,
         default_analyze: bool,
     ) -> Result<ExplainReport> {
-        let _guard = self.rw_lock.read().unwrap();
+        let _guard = self.rw_gate.acquire_read()?;
         let mut var_mgr = VarManager::new();
         let parse_start = Instant::now();
         let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
@@ -708,6 +850,66 @@ impl Database {
             parse_time,
         )
         .map_err(DatabaseError::QueryExecution)
+    }
+    fn execute_update_unlocked(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<MutationSummary> {
+        let mut var_mgr = VarManager::new();
+        let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
+            .map_err(DatabaseError::ParseError)?;
+
+        if !matches!(op, Op::Update { .. }) {
+            return Err(DatabaseError::QueryExecution(
+                "Expected an update statement (INSERT, SET, REMOVE, DELETE); use query() for read queries".into(),
+            ));
+        }
+
+        for param_name in op.get_all_params() {
+            if !params.contains(&param_name) {
+                return Err(DatabaseError::MissingParameter(param_name));
+            }
+        }
+
+        let Op::Update { input, actions } = op else {
+            unreachable!()
+        };
+
+        execute_update(
+            self.catalog.clone(),
+            var_mgr,
+            input.as_deref(),
+            &actions,
+            Arc::new(params.clone()),
+            cancel_token,
+        )
+    }
+
+    fn commit_tx_unlocked(&self) -> Result<()> {
+        let commit_res = (|| -> Result<()> {
+            self.catalog.prepare_tensor_commit()?;
+            self.catalog.save_stats()?;
+            self.catalog.notify_hooks_commit()?;
+            self.buffer_manager.commit_write_tx(self.catalog.graph_id)?;
+            self.catalog.finish_tensor_commit();
+            Ok(())
+        })();
+
+        if let Err(err) = commit_res {
+            let _ = self.rollback_tx_unlocked();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn rollback_tx_unlocked(&self) -> Result<()> {
+        self.buffer_manager
+            .rollback_write_tx(self.catalog.graph_id)?;
+        self.catalog.reload_in_memory_state()?;
+        self.catalog.notify_hooks_rollback()?;
+        Ok(())
     }
 }
 
@@ -789,7 +991,7 @@ fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>)
 /// Automatically rolls back all changes if dropped without calling [`WriteTransaction::commit`].
 pub struct WriteTransaction<'a> {
     db: &'a Database,
-    _write_guard: RwLockWriteGuard<'a, ()>,
+    _write_permit: WritePermit,
     completed: bool,
 }
 
@@ -818,34 +1020,7 @@ impl<'a> WriteTransaction<'a> {
         params: &Params,
         cancel_token: Arc<AtomicBool>,
     ) -> Result<MutationSummary> {
-        let mut var_mgr = VarManager::new();
-        let op = parse_query_with_params(mql, &mut var_mgr, self.db.catalog.clone(), params)
-            .map_err(DatabaseError::ParseError)?;
-
-        if !matches!(op, Op::Update { .. }) {
-            return Err(DatabaseError::QueryExecution(
-                "Expected an update statement (INSERT, SET, REMOVE, DELETE); use query() for read queries".into(),
-            ));
-        }
-
-        for param_name in op.get_all_params() {
-            if !params.contains(&param_name) {
-                return Err(DatabaseError::MissingParameter(param_name));
-            }
-        }
-
-        let Op::Update { input, actions } = op else {
-            unreachable!()
-        };
-
-        execute_update(
-            self.db.catalog.clone(),
-            var_mgr,
-            input.as_deref(),
-            &actions,
-            Arc::new(params.clone()),
-            cancel_token,
-        )
+        self.db.execute_update_unlocked(mql, params, cancel_token)
     }
 
     /// Runs a read query inside this open transaction (supports read-your-own-writes).
@@ -881,44 +1056,90 @@ impl<'a> WriteTransaction<'a> {
     /// Commits all mutations performed in this transaction atomically to disk.
     pub fn commit(mut self) -> Result<()> {
         self.completed = true;
-        let commit_res = (|| -> Result<()> {
-            self.db.catalog.prepare_tensor_commit()?;
-            self.db.catalog.save_stats()?;
-            self.db.catalog.notify_hooks_commit()?;
-            self.db
-                .buffer_manager
-                .commit_write_tx(self.db.catalog.graph_id)?;
-            self.db.catalog.finish_tensor_commit();
-            Ok(())
-        })();
-
-        if let Err(err) = commit_res {
-            let _ = self.rollback_inner();
-            return Err(err);
-        }
-        Ok(())
+        self.db.commit_tx_unlocked()
     }
 
     /// Explicitly rolls back all mutations performed in this transaction.
     pub fn rollback(mut self) -> Result<()> {
         self.completed = true;
-        self.rollback_inner()
-    }
-
-    fn rollback_inner(&self) -> Result<()> {
-        self.db
-            .buffer_manager
-            .rollback_write_tx(self.db.catalog.graph_id)?;
-        self.db.catalog.reload_in_memory_state()?;
-        self.db.catalog.notify_hooks_rollback()?;
-        Ok(())
+        self.db.rollback_tx_unlocked()
     }
 }
 
 impl Drop for WriteTransaction<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            let _ = self.rollback_inner();
+            let _ = self.db.rollback_tx_unlocked();
+        }
+    }
+}
+
+/// Owned exclusive ACID write transaction backed by the page-level rollback journal.
+///
+/// Functionally identical to [`WriteTransaction`], but owns an [`Arc<Database>`] handle so it
+/// can be stored in `'static` FFI bindings (Python / Node.js) or moved across threads safely.
+/// Automatically rolls back all changes if dropped without calling [`OwnedWriteTransaction::commit`].
+pub struct OwnedWriteTransaction {
+    db: Arc<Database>,
+    _write_permit: WritePermit,
+    completed: bool,
+}
+
+impl OwnedWriteTransaction {
+    /// Returns the underlying [`GraphCatalog`] for programmatic inspection inside this transaction.
+    pub fn catalog(&self) -> &Arc<GraphCatalog> {
+        &self.db.catalog
+    }
+
+    /// Executes an MQL update statement within this transaction without committing yet.
+    pub fn execute(&mut self, mql: &str) -> Result<MutationSummary> {
+        self.execute_with_params(mql, &Params::new())
+    }
+
+    /// Executes a parameterized MQL update statement within this transaction without committing yet.
+    pub fn execute_with_params(&mut self, mql: &str, params: &Params) -> Result<MutationSummary> {
+        self.execute_with_cancel(mql, params, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Executes a parameterized, cancellable MQL update statement within this transaction.
+    pub fn execute_with_cancel(
+        &mut self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<MutationSummary> {
+        self.db.execute_update_unlocked(mql, params, cancel_token)
+    }
+
+    /// Runs a read query inside this open transaction (supports read-your-own-writes).
+    pub fn query(&self, mql: &str) -> Result<QueryResult> {
+        self.query_with_params(mql, &Params::new())
+    }
+
+    /// Runs a parameterized read query inside this open transaction (read-your-own-writes).
+    pub fn query_with_params(&self, mql: &str, params: &Params) -> Result<QueryResult> {
+        self.db
+            .query_stream_unlocked(mql, params, Arc::new(AtomicBool::new(false)))?
+            .collect_all()
+    }
+
+    /// Commits all mutations performed in this transaction atomically to disk.
+    pub fn commit(mut self) -> Result<()> {
+        self.completed = true;
+        self.db.commit_tx_unlocked()
+    }
+
+    /// Explicitly rolls back all mutations performed in this transaction.
+    pub fn rollback(mut self) -> Result<()> {
+        self.completed = true;
+        self.db.rollback_tx_unlocked()
+    }
+}
+
+impl Drop for OwnedWriteTransaction {
+    fn drop(&mut self) {
+        if !self.completed {
+            let _ = self.db.rollback_tx_unlocked();
         }
     }
 }

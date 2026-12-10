@@ -165,6 +165,67 @@ impl<const N: usize> BPlusTreeLeaf<N> {
         }
     }
 
+    /// Galloping (exponential) search starting at `start_pos` for the first record `>= record`.
+    ///
+    /// Runs in `O(log d)` where `d = result - start_pos`, making sequential and clustered
+    /// Leapfrog `seek()` calls touch only 1–2 records instead of binary-searching the entire leaf.
+    ///
+    /// Caller must ensure `scratch` already has `self.set_redundant_record(data, scratch)` applied.
+    pub fn gallop_index(
+        &self,
+        data: &[u8],
+        start_pos: usize,
+        record: &Record<N>,
+        scratch: &mut Record<N>,
+    ) -> usize {
+        let n = self.value_count as usize;
+        if start_pos >= n {
+            return n;
+        }
+
+        self.update_record(data, start_pos, scratch);
+        if *record <= *scratch {
+            return start_pos;
+        }
+
+        let last = n - 1;
+        if start_pos == last {
+            return n;
+        }
+
+        // Exponentially expand bracket [lo, hi] while rec[lo] < record
+        let mut lo = start_pos;
+        let mut step = 1usize;
+        let mut hi = (start_pos + step).min(last);
+
+        loop {
+            self.update_record(data, hi, scratch);
+            if *record <= *scratch {
+                break;
+            }
+            if hi == last {
+                return n;
+            }
+            lo = hi;
+            step <<= 1;
+            hi = start_pos.saturating_add(step).min(last);
+        }
+
+        // Binary search in (lo, hi] for the first record >= record
+        let mut left = lo + 1;
+        let mut right = hi;
+        while left < right {
+            let mid = left + (right - left) / 2;
+            self.update_record(data, mid, scratch);
+            if *scratch < *record {
+                left = mid + 1;
+            } else {
+                right = mid;
+            }
+        }
+        left
+    }
+
     /// Deletes a record from the leaf. Returns true if found and deleted, false otherwise.
     pub fn delete_record(&mut self, record: &Record<N>) -> bool {
         if self.value_count == 0 {

@@ -9,8 +9,9 @@ use crate::query::var::{Var, VarType};
 
 /// Applies semantics-preserving logical plan rewrites prior to physical planning:
 /// 1. Fuses `Return { distinct: false, limit: Some(k), offset, op: OrderBy { .. } }` into `Op::TopK`.
-/// 2. Extracts conjunctive numeric property range bounds from `WHERE` into `NodePropertyRange` /
-///    `EdgePropertyRange` on the underlying `BasicGraphPattern` while retaining the residual filter.
+/// 2. Extracts conjunctive `Numeric` (`Int`/`Double`), `DateTime` (`date`/`time`/`datetime`), and
+///    `String` property range bounds from `WHERE` into `NodePropertyRange` / `EdgePropertyRange`
+///    on the underlying `BasicGraphPattern` while retaining the residual filter.
 pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
     match op {
         Op::Where { op: child, expr } => {
@@ -40,7 +41,7 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
 
             if let Some(residual) = rebuild_and(remaining) {
                 if let Op::BasicGraphPattern(mut bgp) = cur {
-                    pushdown_numeric_ranges(&mut bgp, &residual, params);
+                    pushdown_property_ranges(&mut bgp, &residual, params);
                     if let Some((hj_op, leftover)) = try_split_into_hash_join(bgp.clone(), &residual) {
                         cur = if let Some(rem) = leftover {
                             Op::Where {
@@ -209,14 +210,43 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeFamily {
+    Numeric,
+    DateTime,
+    String,
+}
+
 #[derive(Default)]
 struct MergedBounds {
+    family: Option<RangeFamily>,
+    conflicted: bool,
     min: Option<PropertyBound>,
     max: Option<PropertyBound>,
 }
 
 impl MergedBounds {
-    fn tighten_min(&mut self, bound: PropertyBound) {
+    fn record_family(&mut self, family: RangeFamily) -> bool {
+        if self.conflicted {
+            return false;
+        }
+        match self.family {
+            None => {
+                self.family = Some(family);
+                true
+            }
+            Some(existing) if existing == family => true,
+            Some(_) => {
+                self.conflicted = true;
+                false
+            }
+        }
+    }
+
+    fn tighten_min(&mut self, family: RangeFamily, bound: PropertyBound) {
+        if !self.record_family(family) {
+            return;
+        }
         let replace = match &self.min {
             None => true,
             Some(cur) => match bound.value.partial_cmp(&cur.value) {
@@ -230,7 +260,10 @@ impl MergedBounds {
         }
     }
 
-    fn tighten_max(&mut self, bound: PropertyBound) {
+    fn tighten_max(&mut self, family: RangeFamily, bound: PropertyBound) {
+        if !self.record_family(family) {
+            return;
+        }
         let replace = match &self.max {
             None => true,
             Some(cur) => match bound.value.partial_cmp(&cur.value) {
@@ -245,7 +278,7 @@ impl MergedBounds {
     }
 }
 
-fn pushdown_numeric_ranges(
+fn pushdown_property_ranges(
     bgp: &mut crate::query::logical::pattern::OpBasicGraphPattern,
     expr: &LogicalExpr,
     params: &Params,
@@ -296,16 +329,26 @@ fn pushdown_numeric_ranges(
     let mut conjuncts = Vec::new();
     flatten_and(expr, &mut conjuncts);
 
+    // Track properties explicitly constrained to be non-null (`?x.k IS NOT NULL`), so
+    // upper-bound-only predicates (`?x.k < C`) can safely push down without dropping Null rows.
+    let mut not_null_props: std::collections::HashSet<(Var, String)> =
+        std::collections::HashSet::new();
+    for c in &conjuncts {
+        if let Some(prop) = extract_is_not_null_prop(c) {
+            not_null_props.insert(prop);
+        }
+    }
+
     let mut bounds_map: HashMap<(Var, String), MergedBounds> = HashMap::new();
     for c in conjuncts {
-        if let Some((var, key, is_min, bound)) = extract_numeric_bound(c, params)
+        if let Some((var, key, is_min, family, bound)) = extract_range_bound(c, params)
             && bgp_vars.contains(&var)
         {
             let entry = bounds_map.entry((var, key)).or_default();
             if is_min {
-                entry.tighten_min(bound);
+                entry.tighten_min(family, bound);
             } else {
-                entry.tighten_max(bound);
+                entry.tighten_max(family, bound);
             }
         }
     }
@@ -314,7 +357,13 @@ fn pushdown_numeric_ranges(
     entries.sort_by(|a, b| (a.0.0.id, &a.0.1).cmp(&(b.0.0.id, &b.0.1)));
 
     for ((var, key), bounds) in entries {
-        if bounds.min.is_none() && bounds.max.is_none() {
+        if bounds.conflicted || (bounds.min.is_none() && bounds.max.is_none()) {
+            continue;
+        }
+        // In MQL's Value::partial_cmp, `Null < everything`. An upper-bound-only predicate
+        // (`?x.k < C`) matches entities missing property `k` unless `?x.k IS NOT NULL` is also
+        // present; avoid pushing down when Null would otherwise satisfy the filter.
+        if bounds.min.is_none() && !not_null_props.contains(&(var.clone(), key.clone())) {
             continue;
         }
         match var.var_type {
@@ -616,74 +665,89 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
     out
 }
 
-fn resolve_numeric_const(expr: &LogicalExpr, params: &Params) -> Option<Value> {
+fn extract_is_not_null_prop(expr: &LogicalExpr) -> Option<(Var, String)> {
+    match expr {
+        LogicalExpr::Neq(l, r) => match (l.as_ref(), r.as_ref()) {
+            (LogicalExpr::Property { var, key }, LogicalExpr::Literal(Value::Null))
+            | (LogicalExpr::Literal(Value::Null), LogicalExpr::Property { var, key }) => {
+                Some((var.clone(), key.clone()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn resolve_range_const(expr: &LogicalExpr, params: &Params) -> Option<(RangeFamily, Value)> {
     let val = match expr {
         LogicalExpr::Literal(v) => v,
         LogicalExpr::Param(name) => params.get(name)?,
         _ => return None,
     };
     match val {
-        Value::Int(_) => Some(val.clone()),
-        Value::Double(d) if !d.is_nan() => Some(val.clone()),
+        Value::Int(_) => Some((RangeFamily::Numeric, val.clone())),
+        Value::Double(d) if !d.is_nan() => Some((RangeFamily::Numeric, val.clone())),
+        Value::DateTime(_) => Some((RangeFamily::DateTime, val.clone())),
+        Value::String(_) => Some((RangeFamily::String, val.clone())),
         _ => None,
     }
 }
 
-/// Extracts `(var, key, is_min_bound, PropertyBound)` from a comparison conjunct.
-fn extract_numeric_bound(
+/// Extracts `(var, key, is_min_bound, RangeFamily, PropertyBound)` from a comparison conjunct.
+fn extract_range_bound(
     expr: &LogicalExpr,
     params: &Params,
-) -> Option<(Var, String, bool, PropertyBound)> {
+) -> Option<(Var, String, bool, RangeFamily, PropertyBound)> {
     match expr {
         LogicalExpr::Gt(l, r) => {
             if let LogicalExpr::Property { var, key } = l.as_ref()
-                && let Some(v) = resolve_numeric_const(r, params)
+                && let Some((fam, v)) = resolve_range_const(r, params)
             {
-                return Some((var.clone(), key.clone(), true, PropertyBound::exclusive(v)));
+                return Some((var.clone(), key.clone(), true, fam, PropertyBound::exclusive(v)));
             }
             if let LogicalExpr::Property { var, key } = r.as_ref()
-                && let Some(v) = resolve_numeric_const(l, params)
+                && let Some((fam, v)) = resolve_range_const(l, params)
             {
-                return Some((var.clone(), key.clone(), false, PropertyBound::exclusive(v)));
+                return Some((var.clone(), key.clone(), false, fam, PropertyBound::exclusive(v)));
             }
             None
         }
         LogicalExpr::Gte(l, r) => {
             if let LogicalExpr::Property { var, key } = l.as_ref()
-                && let Some(v) = resolve_numeric_const(r, params)
+                && let Some((fam, v)) = resolve_range_const(r, params)
             {
-                return Some((var.clone(), key.clone(), true, PropertyBound::inclusive(v)));
+                return Some((var.clone(), key.clone(), true, fam, PropertyBound::inclusive(v)));
             }
             if let LogicalExpr::Property { var, key } = r.as_ref()
-                && let Some(v) = resolve_numeric_const(l, params)
+                && let Some((fam, v)) = resolve_range_const(l, params)
             {
-                return Some((var.clone(), key.clone(), false, PropertyBound::inclusive(v)));
+                return Some((var.clone(), key.clone(), false, fam, PropertyBound::inclusive(v)));
             }
             None
         }
         LogicalExpr::Lt(l, r) => {
             if let LogicalExpr::Property { var, key } = l.as_ref()
-                && let Some(v) = resolve_numeric_const(r, params)
+                && let Some((fam, v)) = resolve_range_const(r, params)
             {
-                return Some((var.clone(), key.clone(), false, PropertyBound::exclusive(v)));
+                return Some((var.clone(), key.clone(), false, fam, PropertyBound::exclusive(v)));
             }
             if let LogicalExpr::Property { var, key } = r.as_ref()
-                && let Some(v) = resolve_numeric_const(l, params)
+                && let Some((fam, v)) = resolve_range_const(l, params)
             {
-                return Some((var.clone(), key.clone(), true, PropertyBound::exclusive(v)));
+                return Some((var.clone(), key.clone(), true, fam, PropertyBound::exclusive(v)));
             }
             None
         }
         LogicalExpr::Lte(l, r) => {
             if let LogicalExpr::Property { var, key } = l.as_ref()
-                && let Some(v) = resolve_numeric_const(r, params)
+                && let Some((fam, v)) = resolve_range_const(r, params)
             {
-                return Some((var.clone(), key.clone(), false, PropertyBound::inclusive(v)));
+                return Some((var.clone(), key.clone(), false, fam, PropertyBound::inclusive(v)));
             }
             if let LogicalExpr::Property { var, key } = r.as_ref()
-                && let Some(v) = resolve_numeric_const(l, params)
+                && let Some((fam, v)) = resolve_range_const(l, params)
             {
-                return Some((var.clone(), key.clone(), true, PropertyBound::inclusive(v)));
+                return Some((var.clone(), key.clone(), true, fam, PropertyBound::inclusive(v)));
             }
             None
         }

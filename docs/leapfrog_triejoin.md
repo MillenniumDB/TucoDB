@@ -16,9 +16,9 @@ If you have implemented Leapfrog in MillenniumDB, almost every concept maps 1-to
 
 | Aspect | MillenniumDB | `rust-db` |
 | :--- | :--- | :--- |
-| **Trie cursor state** | `LeapfrogBptIter` maintains a stack of leaf/directory frames (`down()` / `up()`), reusing the parent leaf when descending | `BptTrieIter<N>` keeps one `Option<BptIter<N>>` per free column (`iters[0..depth]`) plus a shared `prefix_bytes: [u8; N]` buffer |
+| **Trie cursor state** | `LeapfrogBptIter` maintains a stack of leaf/directory frames (`down()` / `up()`), reusing the parent leaf when descending | `BptTrieIter<N>` keeps one reusable `Option<BptIter<N>>` per free column (`iters[0..depth]`) plus a shared `prefix_bytes: [u8; N]` buffer, reusing pinned leaves across ascending `open_level()` calls via `BptIter::reposition()` |
 | **Variable phases** | Explicit split into **fixed/assigned** → **intersection vars** → **enumeration vars** (last phase runs a nested enumeration loop) | Unified DFS over `levels[0..num_levels]`: join vars come first (`m >= 2` participants), enumeration vars come last (`m == 1` participant, which short-circuits `leapfrog_search` in $O(1)$) |
-| **Seek primitive** | `BptIter::seek` / leaf binary search + optional galloping / parent-stack ascent | `BptIter::seek(&Record<N>)`: zero-I/O same-leaf binary search fast path + $O(\log_B N)$ root descent (`BPlusTreeDir::search_leaf`) on cross-leaf jumps |
+| **Seek primitive** | `BptIter::seek` / leaf binary search + optional galloping / parent-stack ascent | `BptIter::seek(&Record<N>)`: zero-I/O same-leaf **galloping search** from `current_pos` ($O(\log d)$) → 1-hop adjacent sibling leaf fast path → $O(\log_B N)$ root descent (`BPlusTreeDir::search_leaf`) on multi-leaf skips |
 | **Edge permutations** | Up to 6–16 quad permutations | 5 sorted 22-byte edge B+Trees (`label_from_to_edge`, `label_to_from_edge`, `from_to_label_edge`, `to_label_from_edge`, `edge_from_to_label`) + 2 node-label trees + 4 property trees |
 | **Fallback policy** | Cost-based choice + mixed plans | Prefer Leapfrog whenever `LeapfrogOptimizer::try_build` finds a valid variable order covering every relation in the BGP; fall back cleanly to `GreedyOptimizer` (`IndexNestedLoopJoin`) otherwise |
 
@@ -30,38 +30,47 @@ In [`src/storage/bplus_tree/iter.rs`](../src/storage/bplus_tree/iter.rs), every 
 
 A `BptIter<N>` represents a bounded forward cursor over `[current, max]` storing:
 - `root_page_id: PageId`
-- `current_leaf: Option<BPlusTreeLeaf<N>>` (holds a pinned `PageGuard`)
+- `current_leaf: Option<BPlusTreeLeaf<N>>` (holds a pinned `PageGuard`, preserved across `exhausted` boundaries for `reposition()`)
 - `current_pos: usize` (slot index within `current_leaf`)
 - `current_record: Record<N>` (cached prefix bytes + reconstructed record)
 - `max: Record<N>` (inclusive upper bound for this trie level)
+- `exhausted: bool` (marks the current `[min, max]` slice finished without dropping the pinned leaf)
 
 ### How `peek()` works
-1. If `current_pos < leaf.value_count`, reconstruct `current_record` from `leaf` at `current_pos`.
+1. If `exhausted` is `true`, return `Ok(None)`.
+2. If `current_pos < leaf.value_count`, reconstruct `current_record` from `leaf` at `current_pos`.
    - If `current_record <= max`, return `Ok(Some(current_record))`.
-   - Else set `current_leaf = None` and return `Ok(None)` (range exhausted).
-2. If `current_pos >= leaf.value_count`:
+   - Else set `exhausted = true` (retaining `current_leaf` / `current_pos` for `reposition()`) and return `Ok(None)`.
+3. If `current_pos >= leaf.value_count`:
    - If `leaf.has_next()`, advance `current_leaf` to the sibling leaf via `update_to_next_leaf`, reset `current_pos = 0`, refresh `redundant_bytes`, and loop.
-   - Else set `current_leaf = None` and return `Ok(None)`.
+   - Else set `current_leaf = None; exhausted = true` and return `Ok(None)`.
 
 **Key invariant after any `peek()` returning `Ok(Some(rec))`:** `current_leaf` is `Some(leaf)`, `current_pos < leaf.value_count`, and `rec == leaf[current_pos] <= max`.
 
-### How `seek(target)` works
+### How `seek(target)` & `reposition(min, max)` work
 `seek(target)` positions the iterator at the **smallest record $r \ge \text{target}$** within `[current, max]` (or exhausts it if none exists):
 
 ```text
 seek(target):
-  1. If target > max or current_leaf is None:
-       current_leaf = None; return Ok(())          // out of range
-  2. Same-leaf fast path (zero buffer-pool lookups):
+  1. If exhausted or target > max or current_leaf is None:
+       exhausted = true; return Ok(())              // out of range
+  2. Same-leaf galloping fast path (zero buffer-pool lookups, O(log d)):
        Read last_rec = leaf[value_count - 1].
        If target <= last_rec:
-         idx = leaf.search_index(target)           // binary search inside current leaf
-         if idx > current_pos { current_pos = idx } // strictly monotonic forward move
+         current_pos = leaf.gallop_index(current_pos, target)
          return Ok(())
-  3. Cross-leaf fallback (O(log_B N)):
+  3. Adjacent sibling leaf fast path (avoids root descent on 1-leaf crossings):
+       If !leaf.has_next(): current_leaf = None; exhausted = true; return Ok(())
+       Advance leaf via update_to_next_leaf, reset current_pos = 0.
+       If target <= next_leaf[value_count - 1]:
+         current_pos = next_leaf.gallop_index(0, target)
+         return Ok(())
+  4. Multi-leaf fallback (O(log_B N)):
        Descend from root_page_id via BPlusTreeDir::search_leaf(target).
        Replace current_leaf, current_pos = result_index, refresh redundant_bytes.
 ```
+
+`reposition(min, max)` updates `max`, clears `exhausted`, and reuses `current_leaf` (or its immediate sibling) whenever `min >= current_leaf[0]`, falling back to `search_leaf` only on backward cross-leaf jumps or multi-leaf skips. `BptTrieIter::open_level(level)` uses `reposition()` so ascending Leapfrog prefixes reuse pinned leaves with zero root descents.
 
 > **Why `seek()` is safe even when `search_leaf` lands at `result_index == leaf.value_count`:**
 > `seek()` is always immediately followed by `peek()` inside `BptTrieIter::seek_level()`. If `search_leaf` lands at the end of a leaf (because `target` lies strictly between the last key of leaf $L$ and the first key of leaf $L+1$), `peek()` automatically hops once to `L.next_leaf` at slot `0` and checks `<= max`.
@@ -226,13 +235,9 @@ In [`src/query/optimizer/join_order/leapfrog_optimizer.rs`](../src/query/optimiz
 
 Since Phase 2 prioritized **correctness first**, here are the exact places where `rust-db`'s Leapfrog can be tuned closer to MillenniumDB's peak throughput when we revisit the optimizer:
 
-1. **Avoid fresh root descent on `open_level(level)` when descending on the same leaf:**
-   Currently `BptTrieIter::open_level(l)` calls `self.bpt.get_range(&min, &max)`, which descends from `root_page_id` even when the first record for `level l` is **literally the exact same record** already pinned by `iters[l - 1]`! Reusing `iters[l - 1]`'s leaf/slot (just like MillenniumDB's `down()`) eliminates `depth - 1` tree descents per matched prefix.
-2. **Galloping / parent-stack seek in `BptIter::seek()`:**
-   On cross-leaf seeks, `BptIter::seek()` always restarts at `root_page_id`. Checking the immediate sibling leaf (or keeping a short directory path stack like MillenniumDB) reduces buffer-pool latches when skipping 1–2 leaves.
-3. **Cardinality-aware variable elimination ordering:**
+1. **Cardinality-aware variable elimination ordering:**
    `LeapfrogOptimizer` currently orders `join_vars` by degree (`var_counts`) and tries simple rotations. Using `CatalogStats` (smallest estimated relation / most selective fixed-prefix constraints first, similar to MillenniumDB's Leapfrog planner) will significantly cut search space on skewed graphs.
-4. **Hybrid / Mixed BGP plans:**
+2. **Hybrid / Mixed BGP plans:**
    Instead of falling back to `GreedyOptimizer` for the entire BGP when a single range predicate, RPQ, self-loop, or existence check is present, run `LeapfrogJoin` on the eligible multi-way core and attach the remaining plans via `IndexNestedLoopJoinId` (or handle self-loops via an equality check on a single `BptTrieIter`!).
-5. **Dedicated enumeration-variable phase:**
+3. **Dedicated enumeration-variable phase:**
    Splitting `enum_vars` out of the DFS state machine avoids `fix_level` byte writes and `order`/`cursor`/`max_key` bookkeeping for single-participant tail variables (especially anonymous edge IDs).

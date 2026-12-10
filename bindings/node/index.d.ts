@@ -35,6 +35,79 @@ export interface OpenOptions {
   lockFile?: boolean;
 }
 
+export interface CreateOptions {
+  /** Size of the in-memory page buffer pool in megabytes (default: 64). */
+  bufferPoolMb?: number;
+  /** Acquire an OS-level file lock to prevent concurrent writers across processes (default: true). */
+  lockFile?: boolean;
+}
+
+export interface ExplainOptions {
+  /** Execute the query and include operator-level runtime profiling counters (`EXPLAIN ANALYZE`). */
+  analyze?: boolean;
+}
+
+/** Structural subset of the standard Web/Node `AbortSignal` interface. */
+export interface AbortSignalLike {
+  readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
+  removeEventListener?(type: "abort", listener: () => void): void;
+}
+
+export interface QueryOptions {
+  /** Abort execution if it exceeds this wall-clock duration in milliseconds. */
+  timeoutMs?: number;
+  /** Standard `AbortSignal` (e.g. from `AbortController` or `AbortSignal.timeout()`) to cancel execution. */
+  signal?: AbortSignalLike;
+  /** Reusable cooperative `CancelToken` to cancel execution from JS or another handler. */
+  cancelToken?: CancelToken;
+}
+
+export declare class CancelToken {
+  constructor();
+  readonly isCancelled: boolean;
+  cancel(): void;
+}
+
+export interface MutationSummary {
+  nodesCreated: number;
+  nodesDeleted: number;
+  edgesCreated: number;
+  edgesDeleted: number;
+  labelsAdded: number;
+  labelsRemoved: number;
+  propertiesSet: number;
+  propertiesRemoved: number;
+  indexesCreated: number;
+  indexesDropped: number;
+  isEmpty: boolean;
+}
+
+export interface DatabaseStats {
+  nodeCount: number;
+  edgeCount: number;
+  nodeLabelCount: number;
+  nodeKeyCount: number;
+  edgeKeyCount: number;
+  labelCount: number;
+  keyCount: number;
+  secondaryIndexCount: number;
+  pageCount: number;
+}
+
+export interface ExplainReport {
+  analyze: boolean;
+  parseTimeMs: number;
+  optimizeTimeMs: number;
+  executionTimeMs?: number;
+  totalTimeMs: number;
+  resultRows?: number;
+  totalVars: number;
+  namedVars: number;
+  anonymousVars: number;
+  text: string;
+}
+
 export interface ImportOptions {
   /** Optional directory for temporary external-sort spillover files. */
   tempDir?: string;
@@ -92,17 +165,82 @@ export declare class QueryResult implements Iterable<Row> {
   [Symbol.iterator](): IterableIterator<Row>;
 }
 
+export declare class RowStream implements Iterable<Row>, AsyncIterable<Row>, Disposable {
+  readonly columns: string[];
+  readonly isClosed: boolean;
+  readonly isCancelled: boolean;
+
+  /** Synchronously pull the next row, or `null` when exhausted. */
+  next(): Row | null;
+  /** Synchronously pull up to `size` rows (default: 1024). */
+  nextBatch(size?: number): Row[];
+  /** Asynchronously pull the next row on libuv's worker pool, or `null` when exhausted. */
+  nextAsync(): Promise<Row | null>;
+  /** Asynchronously pull up to `size` rows (default: 1024) on libuv's worker pool. */
+  nextBatchAsync(size?: number): Promise<Row[]>;
+  /** Synchronously collect all remaining rows into a materialized `QueryResult`. */
+  collect(): QueryResult;
+  /** Asynchronously collect all remaining rows into a materialized `QueryResult`. */
+  collectAsync(): Promise<QueryResult>;
+  /** Signal cooperative cancellation (safe even while an async pull is in flight). */
+  cancel(): void;
+  /** Close the stream and immediately release underlying resources and any AbortSignal listener. */
+  close(): void;
+
+  [Symbol.iterator](): IterableIterator<Row>;
+  [Symbol.asyncIterator](): AsyncIterableIterator<Row>;
+  [Symbol.dispose](): void;
+}
+
+export declare class WriteTransaction implements Disposable {
+  readonly isActive: boolean;
+
+  /** Execute an MQL update statement inside this transaction without committing yet. */
+  execute(mql: string, params?: Params): MutationSummary;
+  /** Execute an MQL read query inside this open transaction (supports read-your-own-writes). */
+  query(mql: string, params?: Params): QueryResult;
+  /** Atomically commit all mutations performed in this transaction to disk. */
+  commit(): void;
+  /** Explicitly roll back all mutations performed in this transaction. */
+  rollback(): void;
+
+  [Symbol.dispose](): void;
+}
+
 export declare class Database implements Disposable {
   static open(path: string, options?: OpenOptions): Database;
+  static create(path: string, options?: CreateOptions): Database;
+  static openOrCreate(path: string, options?: CreateOptions): Database;
 
   readonly path: string;
   readonly readOnly: boolean;
   readonly isClosed: boolean;
 
-  /** Synchronously execute an MQL read query with optional `$param` bindings. */
-  query(mql: string, params?: Params): QueryResult;
+  /** Synchronously execute an MQL read query with optional `$param` bindings and timeout/cancellation. */
+  query(mql: string, params?: Params, options?: QueryOptions): QueryResult;
   /** Asynchronously execute an MQL read query on libuv's worker thread pool. */
-  queryAsync(mql: string, params?: Params): Promise<QueryResult>;
+  queryAsync(mql: string, params?: Params, options?: QueryOptions): Promise<QueryResult>;
+  /** Open a lazy, cancellable `RowStream` iterator (supports `for..of` and `for await..of`). */
+  queryStream(mql: string, params?: Params, options?: QueryOptions): RowStream;
+  /** Synchronously execute an MQL update statement inside an auto-committed write transaction. */
+  execute(mql: string, params?: Params, options?: QueryOptions): MutationSummary;
+  /** Asynchronously execute an MQL update statement on libuv's worker thread pool. */
+  executeAsync(mql: string, params?: Params, options?: QueryOptions): Promise<MutationSummary>;
+  /** Begin an explicit ACID write transaction. */
+  beginWrite(): WriteTransaction;
+  /**
+   * Run `fn` inside an ACID write transaction that auto-commits on return/resolve and
+   * auto-rolls back if `fn` throws or rejects.
+   */
+  transaction<T>(fn: (tx: WriteTransaction) => T): T;
+  /** Persist catalog statistics/metadata and flush all dirty buffer pages to disk. */
+  flush(): void;
+  /** Return a snapshot of catalog statistics (node/edge/property/index/page counts). */
+  stats(): DatabaseStats;
+  /** Generate an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query. */
+  explain(mql: string, params?: Params, options?: ExplainOptions): ExplainReport;
+  /** Asynchronously generate an `EXPLAIN` or `EXPLAIN ANALYZE` report on libuv's worker pool. */
+  explainAsync(mql: string, params?: Params, options?: ExplainOptions): Promise<ExplainReport>;
   /** Close the database handle and immediately release its OS file lock. */
   close(): void;
 
@@ -111,6 +249,12 @@ export declare class Database implements Disposable {
 
 /** Open an existing graph database folder (containing `graph.db`) or `.db` file. */
 export declare function open(path: string, options?: OpenOptions): Database;
+
+/** Create and initialize a brand-new empty graph database folder or `.db` file. */
+export declare function create(path: string, options?: CreateOptions): Database;
+
+/** Open an existing graph database at `path`, or create a new empty one if it does not exist. */
+export declare function openOrCreate(path: string, options?: CreateOptions): Database;
 
 /** Synchronously bulk-import a Quad Model (`.qm`) file into `outputPath` (pass `"-"` to read from `stdin`). */
 export declare function importFile(

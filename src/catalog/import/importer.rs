@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
-use std::io::{BufRead, BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::ops::BitXor;
 use std::path::{Path, PathBuf};
 
@@ -384,6 +384,27 @@ impl BulkImporter {
         )
     }
 
+    /// Performs a streaming bulk import from a `.qm` file on disk into `db_path` (a graph folder
+    /// containing `graph.db` and sibling tensor files, or an explicit `.db` file path), reading
+    /// line-aligned 4 MB chunks without loading the entire file into RAM.
+    pub fn import_from_file<P: AsRef<Path>, Q: AsRef<Path>>(
+        &mut self,
+        input_path: P,
+        db_path: Q,
+    ) -> Result<ImportSummary> {
+        const CHUNK_TARGET_BYTES: usize = 4 * 1024 * 1024;
+        const MIN_BUF_BYTES: usize = 8 * 1024;
+
+        let file = File::open(input_path)?;
+        let size_hint = file.metadata().ok().map(|m| m.len());
+        let buf_cap = size_hint
+            .map(|s| usize::try_from(s).unwrap_or(CHUNK_TARGET_BYTES))
+            .unwrap_or(CHUNK_TARGET_BYTES)
+            .clamp(MIN_BUF_BYTES, CHUNK_TARGET_BYTES);
+        let mut reader = BufReader::with_capacity(buf_cap, file);
+        self.import_from_reader_inner(&mut reader, db_path, CHUNK_TARGET_BYTES, size_hint)
+    }
+
     /// Performs a streaming bulk import from any [`BufRead`] source (such as `stdin` piped from
     /// `bzcat` / `zcat` or a `BufReader<File>`), reading line-aligned chunks without buffering
     /// the entire input stream in memory.
@@ -393,7 +414,7 @@ impl BulkImporter {
         db_path: P,
     ) -> Result<ImportSummary> {
         const CHUNK_TARGET_BYTES: usize = 4 * 1024 * 1024;
-        self.import_from_reader_with_chunk_size(reader, db_path, CHUNK_TARGET_BYTES)
+        self.import_from_reader_inner(reader, db_path, CHUNK_TARGET_BYTES, None)
     }
 
     #[doc(hidden)]
@@ -403,13 +424,44 @@ impl BulkImporter {
         db_path: P,
         chunk_target_bytes: usize,
     ) -> Result<ImportSummary> {
+        self.import_from_reader_inner(reader, db_path, chunk_target_bytes, None)
+    }
+
+    fn import_from_reader_inner<R: BufRead, P: AsRef<Path>>(
+        &mut self,
+        reader: &mut R,
+        db_path: P,
+        chunk_target_bytes: usize,
+        size_hint: Option<u64>,
+    ) -> Result<ImportSummary> {
         let chunk_target_bytes = chunk_target_bytes.max(1);
         let mut db_writer = self.init_db_writer(db_path)?;
         let mut external_writer = ExternalWriter::new(PAGE_SIZE as u64);
 
-        let mut ext_store = OwnedExtStore(FastHashMap::default());
+        let mut ext_store = if let Some(hint) = size_hint
+            && hint > 64 * 1024
+        {
+            let node_cap = usize::try_from(hint / 1024)
+                .unwrap_or(4_000_000)
+                .min(4_000_000);
+            let ext_cap = usize::try_from(hint / 256)
+                .unwrap_or(4_000_000)
+                .min(4_000_000);
+            self.node_name2id.reserve(node_cap);
+            OwnedExtStore(FastHashMap::with_capacity_and_hasher(
+                ext_cap,
+                FxBuildHasher,
+            ))
+        } else {
+            OwnedExtStore(FastHashMap::default())
+        };
         let mut edge_props_buf: Vec<[u8; 19]> = Vec::with_capacity(16);
-        let mut chunk = String::with_capacity(chunk_target_bytes.min(4 * 1024 * 1024) + 4096);
+        let chunk_init_cap = size_hint
+            .and_then(|s| usize::try_from(s).ok())
+            .map_or(chunk_target_bytes, |s| s.min(chunk_target_bytes))
+            .min(4 * 1024 * 1024)
+            + 4096;
+        let mut chunk = String::with_capacity(chunk_init_cap);
         let mut current_line = 1usize;
         let mut bytes_read = 0u64;
         let mut read_secs = 0.0f64;

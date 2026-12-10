@@ -151,27 +151,37 @@ impl<const N: usize> TrieIter for BptTrieIter<N> {
         min[col.record_pos..].fill(0x00);
         max[col.record_pos..].fill(0xFF);
 
-        let mut iter = self.bpt.get_range(&Record::new(min), &Record::new(max))?;
+        let min_rec = Record::new(min);
+        let max_rec = Record::new(max);
+        let iter = match self.iters[level].as_mut() {
+            Some(existing) => {
+                existing.reposition(&min_rec, max_rec)?;
+                existing
+            }
+            None => {
+                let fresh = self.bpt.get_range(&min_rec, &max_rec)?;
+                self.iters[level].insert(fresh)
+            }
+        };
+
         if let Some(rec) = iter.peek()? {
             self.keys[level] = Self::read_key(&rec, col);
-            self.iters[level] = Some(iter);
             Ok(true)
         } else {
-            self.iters[level] = None;
             Ok(false)
         }
     }
 
     fn seek_level(&mut self, level: usize, target_key: u64) -> Result<bool> {
         let col = self.columns[level];
-        if target_key > Self::max_key_for_width(col.width) {
-            self.iters[level] = None;
-            return Ok(false);
-        }
-
         let Some(iter) = self.iters[level].as_mut() else {
             return Ok(false);
         };
+
+        if target_key > Self::max_key_for_width(col.width) {
+            iter.exhaust();
+            return Ok(false);
+        }
 
         let mut target_buf = self.prefix_bytes;
         target_buf[col.record_pos..].fill(0x00);
@@ -182,7 +192,6 @@ impl<const N: usize> TrieIter for BptTrieIter<N> {
             self.keys[level] = Self::read_key(&rec, col);
             Ok(true)
         } else {
-            self.iters[level] = None;
             Ok(false)
         }
     }
@@ -191,7 +200,9 @@ impl<const N: usize> TrieIter for BptTrieIter<N> {
         let col = self.columns[level];
         let cur = self.keys[level];
         if cur >= Self::max_key_for_width(col.width) {
-            self.iters[level] = None;
+            if let Some(iter) = self.iters[level].as_mut() {
+                iter.exhaust();
+            }
             return Ok(false);
         }
         self.seek_level(level, cur + 1)

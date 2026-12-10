@@ -13,6 +13,226 @@ use crate::query::logical::pattern::{PropertyBound, VarOr};
 use crate::query::optimizer::plan::{Plan, check_set_input_var, get_assign_range_var_or};
 use crate::query::var::Var;
 
+/// Dispatches property range construction across Numeric (`Int`/`Double`), `DateTime`
+/// (`date`/`time`/`datetime`), and `String` (`StrInl` + 2-byte prefix `StrExt`) value families.
+fn build_property_value_ranges(
+    min: Option<&PropertyBound>,
+    max: Option<&PropertyBound>,
+) -> Vec<([u8; 9], [u8; 9])> {
+    let sample = min.or(max).map(|b| &b.value);
+    match sample {
+        Some(Value::Int(_)) | Some(Value::Double(_)) => build_numeric_value_ranges(min, max),
+        Some(Value::DateTime(_)) => build_datetime_value_ranges(min, max),
+        Some(Value::String(_)) => build_string_value_ranges(min, max),
+        _ => Vec::new(),
+    }
+}
+
+/// Computes an inclusive `[min_rec, max_rec]` 9-byte range for `ValueDiskType::DateTime`.
+///
+/// The top 52 bits (`domain << 51 | utc_ms_biased`) define chronological timeline order, while
+/// the low 12 bits (`0xFFF`) encode `subkind` (`Date`/`DateTime`) and timezone offset. Masking
+/// with `!0xFFF` / `| 0xFFF` ensures all timezone and `Date`/`DateTime` representations of a
+/// boundary instant are included (for `>=`/`<=`) or excluded (for `>`/`<`) cleanly.
+fn build_datetime_value_ranges(
+    min: Option<&PropertyBound>,
+    max: Option<&PropertyBound>,
+) -> Vec<([u8; 9], [u8; 9])> {
+    const LOW_META_MASK: u64 = 0xFFF;
+
+    let lo: Option<u64> = match min {
+        None => Some(0u64),
+        Some(b) => match &b.value {
+            Value::DateTime(dt) => {
+                let raw = dt.to_u64();
+                if b.inclusive {
+                    Some(raw & !LOW_META_MASK)
+                } else {
+                    (raw | LOW_META_MASK).checked_add(1)
+                }
+            }
+            _ => None,
+        },
+    };
+
+    let hi: Option<u64> = match max {
+        None => Some(u64::MAX),
+        Some(b) => match &b.value {
+            Value::DateTime(dt) => {
+                let raw = dt.to_u64();
+                if b.inclusive {
+                    Some(raw | LOW_META_MASK)
+                } else {
+                    (raw & !LOW_META_MASK).checked_sub(1)
+                }
+            }
+            _ => None,
+        },
+    };
+
+    if let (Some(lo), Some(hi)) = (lo, hi)
+        && lo <= hi
+    {
+        let mut rmin = [0u8; 9];
+        let mut rmax = [0u8; 9];
+        rmin[0] = ValueDiskType::DateTime as u8;
+        rmax[0] = ValueDiskType::DateTime as u8;
+        rmin[1..9].copy_from_slice(&lo.to_be_bytes());
+        rmax[1..9].copy_from_slice(&hi.to_be_bytes());
+        vec![(rmin, rmax)]
+    } else {
+        Vec::new()
+    }
+}
+
+#[inline]
+fn pad_str_inl_u64(bytes: &[u8]) -> u64 {
+    let mut buf = [0u8; 8];
+    let n = bytes.len().min(8);
+    buf[..n].copy_from_slice(&bytes[..n]);
+    u64::from_be_bytes(buf)
+}
+
+/// Computes inclusive `[min_rec, max_rec]` 9-byte ranges for `Value::String` across:
+/// 1. `ValueDiskType::StrInl` (strings `<= 8` bytes, exact zero-padded big-endian lexicographic range)
+/// 2. `ValueDiskType::StrExt` (strings `> 8` bytes, tight 2-byte prefix range `[p0, p1, 0..0]`..`[p0, p1, FF..FF]`,
+///    with the residual `Filter` verifying characters beyond byte 2).
+fn build_string_value_ranges(
+    min: Option<&PropertyBound>,
+    max: Option<&PropertyBound>,
+) -> Vec<([u8; 9], [u8; 9])> {
+    let mut ranges = Vec::with_capacity(2);
+
+    // 1. StrInl (<= 8 bytes)
+    let inl_min: Option<u64> = match min {
+        None => Some(0u64),
+        Some(b) => match &b.value {
+            Value::String(s) => {
+                let bytes = s.as_bytes();
+                let p = pad_str_inl_u64(bytes);
+                if bytes.len() > 8 {
+                    // Any inline string <= bytes[..8] is strictly less than a >8-byte bound.
+                    p.checked_add(1)
+                } else if b.inclusive {
+                    Some(p)
+                } else {
+                    p.checked_add(1)
+                }
+            }
+            _ => None,
+        },
+    };
+
+    let inl_max: Option<u64> = match max {
+        None => Some(u64::MAX),
+        Some(b) => match &b.value {
+            Value::String(s) => {
+                let bytes = s.as_bytes();
+                let p = pad_str_inl_u64(bytes);
+                if bytes.len() > 8 {
+                    // Every inline string <= bytes[..8] is strictly less than a >8-byte bound.
+                    Some(p)
+                } else if b.inclusive {
+                    Some(p)
+                } else {
+                    p.checked_sub(1)
+                }
+            }
+            _ => None,
+        },
+    };
+
+    if let (Some(lo), Some(hi)) = (inl_min, inl_max)
+        && lo <= hi
+    {
+        let mut rmin = [0u8; 9];
+        let mut rmax = [0u8; 9];
+        rmin[0] = ValueDiskType::StrInl as u8;
+        rmax[0] = ValueDiskType::StrInl as u8;
+        rmin[1..9].copy_from_slice(&lo.to_be_bytes());
+        rmax[1..9].copy_from_slice(&hi.to_be_bytes());
+        ranges.push((rmin, rmax));
+    }
+
+    // 2. StrExt (> 8 bytes; bytes[1..3] store the first 2 UTF-8 bytes of the string)
+    let ext_min_prefix: Option<u16> = match min {
+        None => Some(0u16),
+        Some(b) => match &b.value {
+            Value::String(s) => {
+                let bytes = s.as_bytes();
+                let p0 = bytes.first().copied().unwrap_or(0);
+                let p1 = bytes.get(1).copied().unwrap_or(0);
+                Some(u16::from_be_bytes([p0, p1]))
+            }
+            _ => None,
+        },
+    };
+
+    let ext_max_prefix: Option<u16> = match max {
+        None => Some(u16::MAX),
+        Some(b) => match &b.value {
+            Value::String(s) => {
+                let bytes = s.as_bytes();
+                match bytes.len() {
+                    // No StrExt (len >= 9) can be <= ""
+                    0 => None,
+                    // No StrExt starting with bytes[0] (len >= 9) can be <= 1-byte string
+                    1 => bytes[0]
+                        .checked_sub(1)
+                        .map(|b0| u16::from_be_bytes([b0, 0xFF])),
+                    // No StrExt starting with bytes[..2] (len >= 9) can be <= 2-byte string
+                    2 => u16::from_be_bytes([bytes[0], bytes[1]]).checked_sub(1),
+                    _ => Some(u16::from_be_bytes([bytes[0], bytes[1]])),
+                }
+            }
+            _ => None,
+        },
+    };
+
+    if let (Some(lo_p), Some(hi_p)) = (ext_min_prefix, ext_max_prefix)
+        && lo_p <= hi_p
+    {
+        let lo_b = lo_p.to_be_bytes();
+        let hi_b = hi_p.to_be_bytes();
+        let rmin = [
+            ValueDiskType::StrExt as u8,
+            lo_b[0],
+            lo_b[1],
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+        ];
+        let rmax = [
+            ValueDiskType::StrExt as u8,
+            hi_b[0],
+            hi_b[1],
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+        ];
+        ranges.push((rmin, rmax));
+    }
+
+    ranges
+}
+
+fn value_disk_type_label(tag: u8) -> &'static str {
+    match ValueDiskType::try_from(tag) {
+        Ok(ValueDiskType::Integer) => "Int",
+        Ok(ValueDiskType::Double) => "Double",
+        Ok(ValueDiskType::DateTime) => "DateTime",
+        Ok(ValueDiskType::StrInl) => "StrInl",
+        Ok(ValueDiskType::StrExt) => "StrExt",
+        _ => "Range",
+    }
+}
+
 /// Computes inclusive `[min_rec, max_rec]` 9-byte ranges for a numeric property bound
 /// across both `ValueDiskType::Integer` and `ValueDiskType::Double` tags (so MQL's
 /// cross-type `Int`/`Double` comparison semantics are preserved accurately).
@@ -163,7 +383,8 @@ fn format_bound(min: Option<&PropertyBound>, max: Option<&PropertyBound>) -> Str
     format!("{}, {}", lo, hi)
 }
 
-/// Index range scan plan for numeric node property range predicates (`?n.key >= a AND ?n.key < b`).
+/// Index range scan plan for node property range predicates (`?n.key >= a AND ?n.key < b`)
+/// across Numeric (`Int`/`Double`), `DateTime`, and `String` (`StrInl`/`StrExt`) bounds.
 #[derive(Debug, Clone)]
 pub struct NodePropertyRangePlan {
     catalog: Arc<GraphCatalog>,
@@ -196,7 +417,7 @@ impl NodePropertyRangePlan {
 
 impl NodePropertyRangePlan {
     fn build_iter(&self, profiled: bool) -> Result<Box<dyn BindingIdIter>> {
-        let value_ranges = build_numeric_value_ranges(self.min.as_ref(), self.max.as_ref());
+        let value_ranges = build_property_value_ranges(self.min.as_ref(), self.max.as_ref());
         if value_ranges.is_empty() {
             let empty: Box<dyn BindingIdIter> = Box::new(EmptyBindingIdIter);
             return Ok(if profiled {
@@ -222,11 +443,7 @@ impl NodePropertyRangePlan {
 
         let mut scans: Vec<Box<dyn BindingIdIter>> = Vec::with_capacity(value_ranges.len());
         for (rmin, rmax) in value_ranges {
-            let tag_name = if rmin[0] == ValueDiskType::Integer as u8 {
-                "Int"
-            } else {
-                "Double"
-            };
+            let tag_name = value_disk_type_label(rmin[0]);
             let scan: Box<dyn BindingIdIter> = if self.node_assigned {
                 // node_key_value (19B): Node (6) + Key (4) + Value (9)
                 let ranges: Vec<Box<dyn AssignRange<19>>> = vec![
@@ -331,7 +548,7 @@ impl Plan for NodePropertyRangePlan {
     }
 }
 
-/// Index range scan plan for numeric edge property range predicates (`?e.weight >= a`).
+/// Index range scan plan for edge property range predicates (`?e.weight >= a`, `?e.on >= date(...)`).
 #[derive(Debug, Clone)]
 pub struct EdgePropertyRangePlan {
     catalog: Arc<GraphCatalog>,
@@ -361,7 +578,7 @@ impl EdgePropertyRangePlan {
         }
     }
     fn build_iter(&self, profiled: bool) -> Result<Box<dyn BindingIdIter>> {
-        let value_ranges = build_numeric_value_ranges(self.min.as_ref(), self.max.as_ref());
+        let value_ranges = build_property_value_ranges(self.min.as_ref(), self.max.as_ref());
         if value_ranges.is_empty() {
             let empty: Box<dyn BindingIdIter> = Box::new(EmptyBindingIdIter);
             return Ok(if profiled {
@@ -387,11 +604,7 @@ impl EdgePropertyRangePlan {
 
         let mut scans: Vec<Box<dyn BindingIdIter>> = Vec::with_capacity(value_ranges.len());
         for (rmin, rmax) in value_ranges {
-            let tag_name = if rmin[0] == ValueDiskType::Integer as u8 {
-                "Int"
-            } else {
-                "Double"
-            };
+            let tag_name = value_disk_type_label(rmin[0]);
             let scan: Box<dyn BindingIdIter> = if self.edge_assigned {
                 let ranges: Vec<Box<dyn AssignRange<19>>> = vec![
                     get_assign_range_var_or::<19, 6>(&edge_target, true, 0),

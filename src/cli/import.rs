@@ -73,43 +73,29 @@ pub fn run(prog: &str, args: &[String]) {
         }
     };
 
-    let (summary, read_secs, elapsed) = if let Some(path) = input_path {
-        let content = match fs::read_to_string(path) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("Error reading input file {}: {}", path.display(), e);
-                process::exit(1);
-            }
-        };
-        let read_secs = start_total.elapsed().as_secs_f64();
-        println!("File read in {:.3}s ({} bytes)", read_secs, content.len());
-
-        let start_import = Instant::now();
-        let summary = match importer.import_from_str(&content, output_dir) {
+    let summary = if let Some(path) = input_path {
+        match importer.import_from_file(path, output_dir) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("Error during bulk import: {}", e);
+                eprintln!("Error during bulk import from {}: {}", path.display(), e);
                 process::exit(1);
             }
-        };
-        (summary, read_secs, start_import.elapsed().as_secs_f64())
+        }
     } else {
         let stdin = io::stdin();
         let mut reader = BufReader::with_capacity(4 * 1024 * 1024, stdin.lock());
-        let summary = match importer.import_from_reader(&mut reader, output_dir) {
+        match importer.import_from_reader(&mut reader, output_dir) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("Error during bulk import from stdin: {}", e);
                 process::exit(1);
             }
-        };
-        let elapsed = start_total.elapsed().as_secs_f64();
-        let read_secs = summary.timings.read_secs;
-        (summary, read_secs, elapsed)
+        }
     };
 
     let total_elapsed = start_total.elapsed().as_secs_f64();
-    println!("Import completed successfully in {:.3}s!", elapsed);
+    let read_secs = summary.timings.read_secs;
+    println!("Import completed successfully in {:.3}s!", total_elapsed);
     println!("Summary:");
     println!("  Nodes imported:        {}", summary.node_count);
     println!("  Edges imported:        {}", summary.edge_count);
@@ -133,9 +119,10 @@ pub fn run(prog: &str, args: &[String]) {
     println!("Phase timings:");
     if input_path.is_some() {
         println!(
-            "  File read:             {:.3}s ({:5.1}%)",
+            "  File read:             {:.3}s ({:5.1}%) ({} bytes)",
             read_secs,
-            pct(read_secs)
+            pct(read_secs),
+            t.bytes_read
         );
     } else {
         println!(

@@ -1,6 +1,6 @@
 use tempfile::NamedTempFile;
 
-use rust_db::{Database, DatabaseConfig, Params, Value};
+use rust_db::{Database, DatabaseConfig, ImportConfig, Params, Value};
 
 fn create_test_db() -> (NamedTempFile, Database) {
     let tmp = NamedTempFile::new().unwrap();
@@ -206,4 +206,344 @@ fn test_edge_property_range_pushdown() {
             ("Dave".to_string(), "Eve".to_string()),
         ]
     );
+}
+
+#[test]
+fn test_datetime_range_pushdown_nodes_edges_timezones_and_null_safety() {
+    let qm = r#"
+        E1 :Event name:"Old"       on:date("1999-12-31")                          at:time("08:30:00Z")
+        E2 :Event name:"Midnight"  on:date("2026-12-04")                          at:time("09:00:00Z")
+        E3 :Event name:"SameTz"    on:datetime("2026-12-03T21:00:00-03:00")       at:time("06:00:00-03:00")
+        E4 :Event name:"Midday"    on:datetime("2026-12-04T12:00:00Z")            at:time("12:00:00Z")
+        E5 :Event name:"AfterNoon" on:datetime("2026-12-04T12:00:00.001Z")        at:time("12:00:00.001Z")
+        E6 :Event name:"NoDate"
+        E1->E2 :Next on:date("2020-01-01")
+        E2->E3 :Next on:date("2026-12-04")
+        E3->E4 :Next on:datetime("2026-12-04T06:00:00-03:00")
+        E4->E5 :Next on:date("2030-01-01")
+    "#;
+
+    let tmp = NamedTempFile::new().unwrap();
+    let (db, _) = Database::import_from_str(
+        qm,
+        tmp.path(),
+        ImportConfig::default(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+
+    // 1. Inclusive Date + DateTime range spans all timezone variants of boundary instants
+    let q1 = r#"
+        MATCH (?e :Event)
+        WHERE ?e.on >= date("2026-12-04") AND ?e.on <= datetime("2026-12-04T12:00:00Z")
+        ORDER BY ?e.name ASC
+        RETURN ?e.name
+    "#;
+    let plan1 = db.explain(q1, false).unwrap().to_string();
+    assert!(
+        plan1.contains("key_value_node [DateTime]"),
+        "Expected DateTime node range scan:\n{}",
+        plan1
+    );
+    let names1: Vec<String> = db
+        .query(q1)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    // Midnight (2026-12-04), SameTz (2026-12-04T00:00:00Z via -03:00), Midday (12:00:00Z); AfterNoon excluded
+    assert_eq!(names1, vec!["Midday", "Midnight", "SameTz"]);
+
+    // 2. Exclusive lower bound excludes ALL timezone/subkind variants of the boundary instant
+    let q2 = r#"
+        MATCH (?e :Event)
+        WHERE ?e.on > date("2026-12-04") AND ?e.on <= datetime("2026-12-04T12:00:00Z")
+        ORDER BY ?e.name ASC
+        RETURN ?e.name
+    "#;
+    let names2: Vec<String> = db
+        .query(q2)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(names2, vec!["Midday"]);
+
+    // 3. Time-of-day range pushdown with timezone equivalence
+    let q3 = r#"
+        MATCH (?e :Event)
+        WHERE ?e.at >= time("09:00:00Z") AND ?e.at <= time("12:00:00Z")
+        ORDER BY ?e.name ASC
+        RETURN ?e.name
+    "#;
+    let plan3 = db.explain(q3, false).unwrap().to_string();
+    assert!(
+        plan3.contains("key_value_node [DateTime]"),
+        "Expected DateTime range scan for xsd:time:\n{}",
+        plan3
+    );
+    let names3: Vec<String> = db
+        .query(q3)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(names3, vec!["Midday", "Midnight", "SameTz"]);
+
+    // 4. Upper-bound-only WITH `IS NOT NULL` pushes down cleanly and excludes NoDate
+    let q4 = r#"
+        MATCH (?e :Event)
+        WHERE ?e.on IS NOT NULL AND ?e.on < date("2026-12-04")
+        ORDER BY ?e.name ASC
+        RETURN ?e.name
+    "#;
+    let plan4 = db.explain(q4, false).unwrap().to_string();
+    assert!(
+        plan4.contains("key_value_node [DateTime]"),
+        "Expected DateTime range scan for IS NOT NULL + upper bound:\n{}",
+        plan4
+    );
+    let names4: Vec<String> = db
+        .query(q4)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(names4, vec!["Old"]);
+
+    // 5. Upper-bound-only WITHOUT `IS NOT NULL` preserves MQL Null < DateTime semantics (NoDate included)
+    let q5 = r#"
+        MATCH (?e :Event)
+        WHERE ?e.on < date("2026-12-04")
+        ORDER BY ?e.name ASC
+        RETURN ?e.name
+    "#;
+    let names5: Vec<String> = db
+        .query(q5)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(names5, vec!["NoDate", "Old"]);
+
+    // 6. Edge DateTime range pushdown + parameterized bounds
+    let mut params = Params::new();
+    params.insert(
+        "lo",
+        Value::DateTime(rust_db::DateTime::parse_date("2026-01-01").unwrap()),
+    );
+    params.insert(
+        "hi",
+        Value::DateTime(rust_db::DateTime::parse_date("2027-01-01").unwrap()),
+    );
+    let q6 = "MATCH (?a)-[?e :Next]->(?b) WHERE ?e.on >= $lo AND ?e.on < $hi ORDER BY ?a.name ASC RETURN ?a.name, ?b.name";
+    let plan6 = db.explain_with_params(q6, &params, false).unwrap().to_string();
+    assert!(
+        plan6.contains("key_value_edge [DateTime]"),
+        "Expected DateTime edge range scan:\n{}",
+        plan6
+    );
+    let edge_pairs: Vec<(String, String)> = db
+        .query_with_params(q6, &params)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match (r.get(0).unwrap(), r.get(1).unwrap()) {
+            (Value::String(a), Value::String(b)) => (a.to_string(), b.to_string()),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(
+        edge_pairs,
+        vec![
+            ("Midnight".to_string(), "SameTz".to_string()),
+            ("SameTz".to_string(), "Midday".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn test_string_range_pushdown_inline_and_external_strings() {
+    let qm = r#"
+        N1 :Item name:"Al"                  tag:""
+        N2 :Item name:"Alice"               tag:"a"
+        N3 :Item name:"Alice Wonderland"    tag:"ab"
+        N4 :Item name:"Algorithmic Graphs"  tag:"long_external_tag"
+        N5 :Item name:"Bob"
+        N6 :Item name:"Bob Marley"
+        N7 :Item name:"Carol"
+        N8 :Item name:"Zebra Crossing"
+        N1->N2 :Route code:"US"
+        N2->N3 :Route code:"US-NY"
+        N3->N4 :Route code:"US-CALIFORNIA"
+        N4->N5 :Route code:"UT-SLC"
+        N5->N6 :Route code:"CA-TORONTO"
+    "#;
+
+    let tmp = NamedTempFile::new().unwrap();
+    let (db, _) = Database::import_from_str(
+        qm,
+        tmp.path(),
+        ImportConfig::default(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+
+    // 1. Prefix range covering BOTH StrInl (<=8B) and StrExt (>8B)
+    let q1 = r#"
+        MATCH (?n :Item)
+        WHERE ?n.name >= "Al" AND ?n.name < "Am"
+        ORDER BY ?n.name ASC
+        RETURN ?n.name
+    "#;
+    let plan1 = db.explain(q1, false).unwrap().to_string();
+    assert!(
+        plan1.contains("StrInl") && plan1.contains("StrExt"),
+        "Expected StrInl + StrExt range scans in plan:\n{}",
+        plan1
+    );
+    let names1: Vec<String> = db
+        .query(q1)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(
+        names1,
+        vec!["Al", "Algorithmic Graphs", "Alice", "Alice Wonderland"]
+    );
+
+    // 2. Long (>8B) range bounds skip StrInl entirely and narrow StrExt to its 2-byte prefix
+    let q2 = r#"
+        MATCH (?n :Item)
+        WHERE ?n.name >= "Algorithmic" AND ?n.name < "Algorithms"
+        RETURN ?n.name
+    "#;
+    let plan2 = db.explain(q2, false).unwrap().to_string();
+    assert!(
+        plan2.contains("key_value_node [StrExt]") && !plan2.contains("StrInl"),
+        "Expected StrExt-only range scan when no <=8B string can lie in bounds:\n{}",
+        plan2
+    );
+    let names2: Vec<String> = db
+        .query(q2)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(names2, vec!["Algorithmic Graphs"]);
+
+    // 3. Exclusive bounds across inline + external strings (`> "Alice" AND < "Bob"`)
+    let q3 = r#"
+        MATCH (?n :Item)
+        WHERE ?n.name > "Alice" AND ?n.name < "Bob"
+        ORDER BY ?n.name ASC
+        RETURN ?n.name
+    "#;
+    let names3: Vec<String> = db
+        .query(q3)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(names3, vec!["Alice Wonderland"]);
+
+    // 4. Empty string upper bound with IS NOT NULL skips StrExt completely
+    let q4 = r#"
+        MATCH (?n :Item)
+        WHERE ?n.tag IS NOT NULL AND ?n.tag <= ""
+        RETURN ?n.name
+    "#;
+    let plan4 = db.explain(q4, false).unwrap().to_string();
+    assert!(
+        plan4.contains("key_value_node [StrInl]") && !plan4.contains("StrExt"),
+        "Expected StrInl-only range scan for <= \"\":\n{}",
+        plan4
+    );
+    let names4: Vec<String> = db
+        .query(q4)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(names4, vec!["Al"]);
+
+    // 5. Edge string prefix range pushdown across inline ("US", "US-NY") and external ("US-CALIFORNIA")
+    let q5 = r#"
+        MATCH (?a)-[?e :Route]->(?b)
+        WHERE ?e.code >= "US" AND ?e.code < "UT"
+        ORDER BY ?e.code ASC
+        RETURN ?e.code
+    "#;
+    let plan5 = db.explain(q5, false).unwrap().to_string();
+    assert!(
+        plan5.contains("key_value_edge [StrInl]") && plan5.contains("key_value_edge [StrExt]"),
+        "Expected StrInl + StrExt edge range scans:\n{}",
+        plan5
+    );
+    let codes: Vec<String> = db
+        .query(q5)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(codes, vec!["US", "US-CALIFORNIA", "US-NY"]);
+
+    // 6. Conflicting mixed-family bounds fall back gracefully to Filter without dropping rows
+    let q6 = r#"
+        MATCH (?n :Item)
+        WHERE ?n.name >= 0 AND ?n.name <= "Al"
+        RETURN ?n.name
+    "#;
+    let names6: Vec<String> = db
+        .query(q6)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {:?}", other),
+        })
+        .collect();
+    assert_eq!(names6, vec!["Al"]);
 }

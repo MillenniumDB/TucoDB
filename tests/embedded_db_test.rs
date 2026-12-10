@@ -430,3 +430,37 @@ fn test_file_locking_read_only_mode_and_atomic_cancellation() {
     assert_eq!(res2.len(), 1);
     assert_eq!(res2.rows()[0].get_by_name("age"), Some(&Value::Int(30)));
 }
+
+#[test]
+fn test_database_import_from_file_streams_and_queries() {
+    let qm = concat!(
+        "N1 :Person name:\"Alice Wonderland\" age:30\n",
+        "N2 :Person name:\"Bob\" age:25\n",
+        "N1 -> N2 :KNOWS since:2022\n",
+    );
+    let qm_file = NamedTempFile::new().unwrap();
+    std::fs::write(qm_file.path(), qm).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+
+    let (db, summary) = Database::import_from_file(
+        qm_file.path(),
+        db_dir.path(),
+        ImportConfig::default(),
+        DatabaseConfig::default().with_buffer_pool_mb(2),
+    )
+    .unwrap();
+
+    assert_eq!(summary.node_count, 2);
+    assert_eq!(summary.edge_count, 1);
+    assert_eq!(summary.timings.bytes_read, qm.len() as u64);
+
+    let res = db
+        .query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?a.name, ?b.name")
+        .unwrap();
+    assert_eq!(res.len(), 1);
+    assert_eq!(
+        res.rows()[0].get(0),
+        Some(&Value::from("Alice Wonderland"))
+    );
+    assert_eq!(res.rows()[0].get(1), Some(&Value::from("Bob")));
+}

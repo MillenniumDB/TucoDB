@@ -29,7 +29,7 @@ The query engine translates declarative MQL query strings into physical B+Tree i
                ▼
       [ Logical Rewriter ]
      - OrderBy + Limit/Offset (non-DISTINCT) -> bounded Op::TopK heap
-     - Numeric WHERE range bounds (>=, >, <=, <) -> indexed PropertyRange scans
+     - Numeric, DateTime, & String WHERE range bounds (>=, >, <=, <) -> indexed PropertyRange scans
      - Top-level EXISTS / NOT EXISTS -> Op::SemiJoin / Op::AntiJoin
      - Disconnected 2-component BGP + WHERE equi-join -> Op::HashJoin
                │

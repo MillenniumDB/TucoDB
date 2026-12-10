@@ -1,18 +1,32 @@
 import {
+  CancelToken,
+  Database,
+  create,
   importFile,
   importFileAsync,
   importStdin,
   importStdinAsync,
   open,
+  openOrCreate,
   tensorF32,
   tensorF64,
+  type AbortSignalLike,
+  type DatabaseStats,
+  type ExplainReport,
   type ImportSummary,
+  type MutationSummary,
   type QueryResult,
   type Row,
-} from "../index.mjs";
+  type RowStream,
+  type WriteTransaction,
+} from "../index.js";
 
 // Compile-time TypeScript API check (run with `npm run typecheck`)
-function _typecheckExample(dbPath: string, qmPath: string): void {
+async function _typecheckExample(
+  dbPath: string,
+  qmPath: string,
+  signal: AbortSignalLike,
+): Promise<void> {
   const s1: ImportSummary = importFile(qmPath, dbPath);
   const s2: ImportSummary = importStdin(dbPath, { memLimitTuples: 1_000_000 });
   const p1: Promise<ImportSummary> = importFileAsync(qmPath, dbPath);
@@ -22,6 +36,54 @@ function _typecheckExample(dbPath: string, qmPath: string): void {
   void p1;
   void p2;
 
+  const created: Database = create(dbPath, { bufferPoolMb: 32 });
+  const tok = new CancelToken();
+  const m1: MutationSummary = created.execute(
+    "INSERT (N1 :Person {name: $name})",
+    { name: "Ada" },
+    { timeoutMs: 5000, cancelToken: tok },
+  );
+  const m2: MutationSummary = await created.executeAsync(
+    "MATCH (?p :Person) SET ?p.active = true",
+    undefined,
+    { signal },
+  );
+  void m1.nodesCreated;
+  void m2.propertiesSet;
+
+  const txCount: number = created.transaction((tx: WriteTransaction) => {
+    tx.execute('INSERT (N2 :Person {name: "Alan"})');
+    return tx.query("MATCH (?p :Person) RETURN ?p").length;
+  });
+  void txCount;
+
+  using stream: RowStream = created.queryStream("MATCH (?p :Person) RETURN ?p", undefined, {
+    signal,
+    timeoutMs: 2000,
+  });
+  for (const r of stream) {
+    void r.toObject();
+    break;
+  }
+  for await (const r of created.queryStream("MATCH (?p :Person) RETURN ?p")) {
+    void r.at(0);
+    break;
+  }
+
+  const stats: DatabaseStats = created.stats();
+  const plan: ExplainReport = created.explain("MATCH (?p :Person) RETURN ?p", undefined, {
+    analyze: true,
+  });
+  const asyncPlan: ExplainReport = await created.explainAsync("MATCH (?p :Person) RETURN ?p");
+  void stats.nodeCount;
+  void plan.text;
+  void asyncPlan.totalTimeMs;
+  created.flush();
+  created.close();
+
+  using db2 = openOrCreate(dbPath);
+  void db2.stats();
+
   using db = open(dbPath, { readOnly: true, bufferPoolMb: 64 });
   const q: Float32Array = tensorF32([4, 0, 0, 0, 0, 0, 0, 0]);
   const q64: Float64Array = tensorF64([1, 2, 3, 4]);
@@ -29,6 +91,7 @@ function _typecheckExample(dbPath: string, qmPath: string): void {
   const res: QueryResult = db.query(
     "MATCH (?a :AcademicArticle) LET ?d = COSINE_DISTANCE($q, ?a.embedding) ORDER BY ?d RETURN ?a, ?a.title, ?d LIMIT $k",
     { q, k: 4 },
+    { timeoutMs: 1000 },
   );
 
   for (const row of res) {
@@ -40,8 +103,8 @@ function _typecheckExample(dbPath: string, qmPath: string): void {
     void r.toObject({ stripPrefix: true });
   }
 
-  void db.queryAsync("MATCH (?a :AcademicArticle) RETURN ?a", { q64 });
-  console.log(res.toString());
+  void db.queryAsync("MATCH (?a :AcademicArticle) RETURN ?a", { q64 }, { signal });
+  void res.toString();
 }
 
 void _typecheckExample;

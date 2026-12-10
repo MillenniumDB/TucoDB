@@ -280,7 +280,7 @@ fn parallel_scatter<const N: usize>(
     }
 
     std::thread::scope(|s| {
-        for (chunk, mut buckets) in src.chunks(chunk_size).zip(thread_buckets.into_iter()) {
+        for (chunk, mut buckets) in src.chunks(chunk_size).zip(thread_buckets) {
             s.spawn(move || {
                 let mut cursors = [0usize; 256];
                 if let Some(spans) = perm_spans {

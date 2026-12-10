@@ -345,3 +345,47 @@ fn test_corrupted_truncated_journal_is_ignored_safely() {
     assert_eq!(db.stats().unwrap().node_count, 1);
     check_all_14_trees(db.catalog());
 }
+
+#[test]
+fn test_owned_write_transaction_commit_rollback_and_reentrancy_guard() {
+    let dir = TempDir::new().unwrap();
+    let db = std::sync::Arc::new(
+        Database::create_with_config(
+            dir.path().join("owned_tx"),
+            DatabaseConfig::default().with_buffer_pool_mb(4),
+        )
+        .unwrap(),
+    );
+
+    // 1. Owned tx commit + read-your-own-writes + same-thread reentrancy guard
+    {
+        let mut tx = db.begin_write_owned().unwrap();
+        tx.execute("INSERT (N1 :Person {name: \"Alice\"})").unwrap();
+
+        // Calling db.query / db.execute / db.begin_write_owned on the same thread must fail
+        // cleanly instead of deadlocking.
+        assert!(db.query("MATCH (?n) RETURN ?n").is_err());
+        assert!(db.execute("INSERT (N_BAD :Person)").is_err());
+        assert!(db.begin_write_owned().is_err());
+
+        // Reading via the transaction handle sees uncommitted writes
+        let rows = tx.query("MATCH (?p :Person) RETURN ?p.name").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.rows()[0].get(0), Some(&Value::from("Alice")));
+
+        tx.commit().unwrap();
+    }
+
+    // 2. Dropping an uncommitted owned transaction rolls back automatically
+    {
+        let mut tx = db.begin_write_owned().unwrap();
+        tx.execute("INSERT (N2 :Person {name: \"Ghost\"})").unwrap();
+        assert_eq!(tx.query("MATCH (?p :Person) RETURN ?p").unwrap().len(), 2);
+        // drop without commit
+    }
+
+    let final_rows = db.query("MATCH (?p :Person) RETURN ?p.name").unwrap();
+    assert_eq!(final_rows.len(), 1);
+    assert_eq!(final_rows.rows()[0].get(0), Some(&Value::from("Alice")));
+    check_all_14_trees(db.catalog());
+}

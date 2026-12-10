@@ -11,9 +11,11 @@ pub use catalog::{
     SecondaryIndexMeta, StatInfo, StatType, StringManager, TensorDType, Value, ValueDiskType,
 };
 pub use db::{
-    Database, DatabaseConfig, DatabaseStats, QueryResult, Row, RowStream, WriteTransaction,
+    Database, DatabaseConfig, DatabaseStats, OwnedWriteTransaction, QueryResult, Row, RowStream,
+    WriteTransaction,
 };
 pub use error::{DatabaseError, Result};
+pub use query::explain::ExplainReport;
 pub use query::{
     DeleteTarget, ExecutionContext, InsertNodeTarget, MutationSummary, Params, PlanBuilder,
     UpdateAction, Var,

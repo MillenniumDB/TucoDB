@@ -924,3 +924,49 @@ fn test_bulk_import_from_reader_matches_str_across_chunk_boundaries() {
         std::fs::read(db_str.path()).unwrap()
     );
 }
+
+#[test]
+fn test_bulk_import_from_file_matches_str_and_handles_missing_file() {
+    let input = concat!(
+        "N1 :Person name:\"Alice Cooper\" bio:\"A long external string value\"\n",
+        "N2 :Person name:\"Bob\" bio:\"A long external string value\"\n",
+        "N_bad :Place name:UnquotedBad\n",
+        "N1 -> N2 :KNOWS since:2020 note:\"shared external edge note\"\n",
+    );
+
+    let qm_file = NamedTempFile::new().unwrap();
+    std::fs::write(qm_file.path(), input).unwrap();
+
+    let db_str = NamedTempFile::new().unwrap();
+    let db_file = NamedTempFile::new().unwrap();
+
+    let mut imp_str = BulkImporter::new(ImportConfig::default()).unwrap();
+    let sum_str = imp_str.import_from_str(input, db_str.path()).unwrap();
+
+    let mut imp_file = BulkImporter::new(ImportConfig::default()).unwrap();
+    let sum_file = imp_file
+        .import_from_file(qm_file.path(), db_file.path())
+        .unwrap();
+
+    assert_eq!(sum_file.node_count, sum_str.node_count);
+    assert_eq!(sum_file.edge_count, sum_str.edge_count);
+    assert_eq!(sum_file.node_label_count, sum_str.node_label_count);
+    assert_eq!(sum_file.node_key_count, sum_str.node_key_count);
+    assert_eq!(sum_file.edge_key_count, sum_str.edge_key_count);
+    assert_eq!(sum_file.total_pages, sum_str.total_pages);
+    assert_eq!(sum_file.parsing_errors, sum_str.parsing_errors);
+    assert_eq!(sum_file.error_messages, sum_str.error_messages);
+    assert_eq!(sum_file.timings.bytes_read, input.len() as u64);
+    assert_eq!(
+        std::fs::read(db_file.path()).unwrap(),
+        std::fs::read(db_str.path()).unwrap()
+    );
+
+    // Missing input file must fail before creating the output DB file
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let missing_in = tmp_dir.path().join("does_not_exist.qm");
+    let untouched_out = tmp_dir.path().join("should_not_be_created.db");
+    let mut imp_missing = BulkImporter::new(ImportConfig::default()).unwrap();
+    assert!(imp_missing.import_from_file(&missing_in, &untouched_out).is_err());
+    assert!(!untouched_out.exists());
+}

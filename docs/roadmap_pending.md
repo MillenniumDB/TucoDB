@@ -31,15 +31,12 @@ scripts\run-tests.cmd --no-color --failures-only
 
 ## 2. Pending Workstreams
 
-### Track A — Graduate Python & Node.js Bindings (MVP → Full Feature Parity)
-Currently [`bindings/python/`](../bindings/python/) and [`bindings/node/`](../bindings/node/) only expose `Database.open()`, read queries (`query` / `queryAsync`), and `Tensor` conversion.
-- **Database creation & mutations:** expose `Database.create()` / `import_qm()`, `execute()` (for `INSERT`/`SET`/`REMOVE`/`DELETE` and `CREATE`/`DROP` search indexes), and explicit `WriteTransaction` (`with db.write_tx() as tx:` in Python; transactional handle/callback in Node).
-- **Streaming & cancellation:** expose lazy `RowStream` iteration and wire Python `KeyboardInterrupt` / timeouts and Node `AbortSignal` into `ExecutionContext`'s `Arc<AtomicBool>`.
+### Track A — Graduate Python & Node.js Bindings (Feature Parity Complete → Distribution)
+[`bindings/python/`](../bindings/python/) and [`bindings/node/`](../bindings/node/) now expose `open`/`create`/`open_or_create`, streaming `import_file`/`import_stdin`, parameterized `query`/`queryAsync`, lazy `RowStream` iteration with timeouts & cancellation (`timeout_ms`/`CancelToken`/`KeyboardInterrupt` in Python; `timeoutMs`/`AbortSignal`/`CancelToken` + `for..of`/`for await..of` in Node), auto-committed `execute`/`executeAsync` (`INSERT`/`SET`/`REMOVE`/`DELETE` and `CREATE`/`DROP` search indexes), explicit ACID `WriteTransaction` (`with db.write_tx() as tx:` in Python; `db.beginWrite()` and `db.transaction(tx => ...)` in Node), `flush()`, `stats()`, `explain()`, and `Tensor` conversion. Remaining item:
 - **Distribution:** publish-ready wheel/sdist workflow (`maturin`) and cross-platform prebuilds (`napi-rs`).
 
-### Track B — Benchmarks & Next-Gen Search Scaling (Milestone 4.3+)
-See [`docs/search_architecture.md`](search_architecture.md#7-extension-points-for-future-work--ai-agents) for the reserved storage hooks:
-- **Scale benchmark suite (`benches/`):** repeatable Criterion / harness benchmarks across graph joins (Leapfrog vs. greedy), BM25, exact dense `TensorTopKScan`, and `HYBRID_SEARCH` at 100k–1M entities.
+### Track B — Next-Gen Search Scaling (Milestone 4.3+)
+A repeatable baseline benchmark harness is available in [`benches/engine_bench.rs`](../benches/engine_bench.rs) (`cargo bench --bench engine_bench -- --scale 20000`) covering B+Tree `seek()`, Leapfrog triangles, `DateTime`/`String` range pushdown, BM25, dense `TensorTopKScan`, and `HYBRID_SEARCH`. Remaining work (see [`docs/search_architecture.md`](search_architecture.md#7-extension-points-for-future-work--ai-agents) for the reserved storage hooks):
 - **On-disk ANN vector index:** implement HNSW or IVF-Flat/PQ (`IndexKind::VectorHnsw = 3` and `IndexKind::VectorIvf = 4` are already reserved in `src/catalog/stats.rs`) hooked into `TensorTopKScan` and `HybridSearchScan::run_dense_top_k`, keeping exact `TensorFileStore::distance_to_slot` for reranking and hybrid backfill.
 - **Block-Max WAND compressed postings (`backend_kind = 2`):** 128-doc VarInt/PForDelta blocks with per-block `max_impact` behind the existing `PostingCursor` trait.
 - **Learned sparse vectors (SPLADE / BGE-M3 / miniCOIL):** plug into `PostingCursor` + `maxscore_top_k` via `PostingPayload::Weight(f32)`.
@@ -49,9 +46,7 @@ See [`docs/search_architecture.md`](search_architecture.md#7-extension-points-fo
 - **Leapfrog Triejoin refinements** (see also [`docs/leapfrog_triejoin.md`](leapfrog_triejoin.md)):
   - Cardinality-aware / MillenniumDB-style variable elimination ordering (currently degree-based with cyclic rotations).
   - **Mixed BGP plans:** run Leapfrog on the cyclic/multi-way core while letting `GreedyOptimizer` attach property ranges, RPQs, self-loops (`(?a)-[:E]->(?a)`), or 0-free-var existence checks, instead of falling back for the whole BGP.
-  - **Leaf-reuse cursor & galloping seek** in `BptTrieIter` / `BptIter::seek()`.
 - **Relational & expression edge cases:**
   - **Hash-based `OPTIONAL` / `AntiJoin`:** automatically plan non-indexable right-hand subplans (e.g. `GROUP BY` or `UNION`) with `HashJoin(LeftOuter / Anti)` instead of correlated `IndexLeftOuterJoin`.
-  - **String & DateTime range pushdown:** extend `rewriter.rs` range extraction beyond numeric (`Int`/`Double`) properties to inline string prefixes and `DateTime` bounds.
   - **RPQ wildcard edge label** (e.g. `(?a)=[:*]=>(?b)`) and optional edge-inclusive path formatting.
   - **Declarative MQL dict literals & `BM25_SCORE(...)`:** generalize `{ ... }` map expressions beyond `CALL` options and allow declarative rewrite to `Bm25SearchScan`.

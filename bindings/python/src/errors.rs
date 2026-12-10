@@ -6,6 +6,7 @@ use rust_db::DatabaseError as RustDatabaseError;
 create_exception!(_rust_db, DatabaseError, PyException);
 create_exception!(_rust_db, ParseError, DatabaseError);
 create_exception!(_rust_db, QueryError, DatabaseError);
+create_exception!(_rust_db, QueryCancelledError, DatabaseError);
 create_exception!(_rust_db, ParameterError, DatabaseError);
 create_exception!(_rust_db, DatabaseLockedError, DatabaseError);
 create_exception!(_rust_db, CorruptedDatabaseError, DatabaseError);
@@ -14,6 +15,7 @@ pub fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<
     m.add("DatabaseError", py.get_type::<DatabaseError>())?;
     m.add("ParseError", py.get_type::<ParseError>())?;
     m.add("QueryError", py.get_type::<QueryError>())?;
+    m.add("QueryCancelledError", py.get_type::<QueryCancelledError>())?;
     m.add("ParameterError", py.get_type::<ParameterError>())?;
     m.add("DatabaseLockedError", py.get_type::<DatabaseLockedError>())?;
     m.add(
@@ -35,9 +37,7 @@ pub fn to_py_err(err: RustDatabaseError) -> PyErr {
             CorruptedDatabaseError::new_err(err.to_string())
         }
         RustDatabaseError::QueryExecution(msg) => QueryError::new_err(msg),
-        RustDatabaseError::Interrupted => {
-            pyo3::exceptions::PyKeyboardInterrupt::new_err("Query interrupted")
-        }
+        RustDatabaseError::Interrupted => QueryCancelledError::new_err("Query cancelled"),
         other => DatabaseError::new_err(other.to_string()),
     }
 }
