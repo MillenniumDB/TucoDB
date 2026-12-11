@@ -478,3 +478,126 @@ fn test_direct_delete_by_node_name_and_edge_id() {
 
     check_all_14_trees(db.catalog());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Updates must never write onto entities deleted earlier in the statement (findings E1, E2)
+// ---------------------------------------------------------------------------------------------
+
+fn fresh_db() -> (NamedTempFile, Database) {
+    let tmp = NamedTempFile::new().unwrap();
+    let db = Database::create_with_config(
+        tmp.path(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+    db.execute(
+        r#"INSERT (H :Hub), (T1 :T), (T2 :T), (T3 :T),
+           (H)-[:E {w: 1}]->(T1), (H)-[:E {w: 2}]->(T2), (T3)-[:E {w: 3}]->(H)"#,
+    )
+    .unwrap();
+    (tmp, db)
+}
+
+/// E1: DETACH DELETE removes incident edges; SET/REMOVE on those edges later in the same
+/// statement (also from other rows) must be skipped and leave no orphan index entries.
+#[test]
+fn test_set_and_remove_on_edges_removed_by_detach_delete_are_skipped() {
+    let (_tmp, db) = fresh_db();
+    let edge_keys_before = db.stats().unwrap().edge_key_count;
+    assert_eq!(edge_keys_before, 3);
+
+    let s = db
+        .execute("MATCH (?h :Hub)-[?e :E]->(?t) DETACH DELETE ?h SET ?e.w = 7, ?e.extra = 1")
+        .unwrap();
+    assert_eq!(s.nodes_deleted, 1);
+    assert_eq!(s.edges_deleted, 3);
+    assert_eq!(s.properties_set, 0);
+    // Only the deleted edges' own properties were removed.
+    assert_eq!(s.properties_removed, 3);
+
+    let stats = db.stats().unwrap();
+    assert_eq!(stats.edge_count, 0);
+    assert_eq!(stats.edge_key_count, 0, "orphan edge property entries");
+    check_all_14_trees(db.catalog());
+    assert!(
+        db.query("MATCH (?a)-[?e {w: 7}]->(?b) RETURN ?e")
+            .unwrap()
+            .is_empty()
+    );
+
+    let (_tmp, db) = fresh_db();
+    let s = db
+        .execute("MATCH (?h :Hub)-[?e :E]->(?t) DETACH DELETE ?h REMOVE ?e.w")
+        .unwrap();
+    assert_eq!(s.properties_removed, 3, "removed with the edges, not twice");
+    assert_eq!(db.stats().unwrap().edge_key_count, 0);
+}
+
+/// E2: INSERT through a variable bound to a node deleted earlier in the statement fails and
+/// the whole statement is rolled back.
+#[test]
+fn test_insert_onto_node_deleted_in_same_statement_errors_and_rolls_back() {
+    for stmt in [
+        "MATCH (?a :Hub) DETACH DELETE ?a INSERT (?a :Zombie {w: 1})",
+        "MATCH (?a :Hub) DETACH DELETE ?a INSERT (?a)-[:E]->(T1)",
+        "MATCH (?a :Hub) DETACH DELETE ?a INSERT (T1)-[:E]->(?a)",
+    ] {
+        let (_tmp, db) = fresh_db();
+        let err = db.execute(stmt).unwrap_err();
+        assert!(
+            err.to_string().contains("deleted earlier in this statement"),
+            "{stmt}: {err}"
+        );
+        // Rolled back: the hub and its edges are intact, no ghost label was written.
+        assert_eq!(db.query("MATCH (?a :Hub) RETURN ?a").unwrap().len(), 1);
+        assert!(db.query("MATCH (?a :Zombie) RETURN ?a").unwrap().is_empty());
+        let stats = db.stats().unwrap();
+        assert_eq!((stats.node_count, stats.edge_count), (4, 3), "{stmt}");
+        check_all_14_trees(db.catalog());
+    }
+
+    // Re-creating a node *by name* after deleting it is still allowed.
+    let (_tmp, db) = fresh_db();
+    db.execute("MATCH (?a :Hub) DETACH DELETE ?a INSERT (H :Reborn)")
+        .unwrap();
+    assert_eq!(db.query("MATCH (?a :Reborn) RETURN ?a").unwrap().len(), 1);
+    assert!(db.query("MATCH (?a :Hub) RETURN ?a").unwrap().is_empty());
+}
+
+/// Catalog API guard: mutations on a node or edge that no longer exists return
+/// `EntityNotFound` instead of writing orphan records (stale IDs held by API users).
+#[test]
+fn test_catalog_mutations_on_deleted_entities_return_entity_not_found() {
+    let (_tmp, db) = fresh_db();
+    let catalog = db.catalog().clone();
+    let row = db
+        .query("MATCH (?h :Hub)-[?e]->(?t) RETURN ?h, ?e LIMIT 1")
+        .unwrap();
+    let (Some(Value::Node(hub)), Some(Value::Edge(edge))) =
+        (row.rows()[0].get(0).cloned(), row.rows()[0].get(1).cloned())
+    else {
+        panic!("unexpected row");
+    };
+    db.execute("MATCH (?h :Hub) DETACH DELETE ?h").unwrap();
+
+    let mut tx = db.begin_write().unwrap();
+    let not_found = |r: Result<()>| {
+        assert!(
+            matches!(r, Err(DatabaseError::EntityNotFound(_))),
+            "expected EntityNotFound, got {r:?}"
+        )
+    };
+    not_found(catalog.add_node_label(hub, "X").map(|_| ()));
+    not_found(catalog.remove_node_label(hub, "Hub").map(|_| ()));
+    not_found(catalog.set_node_property(hub, "k", &Value::Int(1)).map(|_| ()));
+    not_found(catalog.set_node_property(hub, "k", &Value::Null).map(|_| ()));
+    not_found(catalog.remove_node_property(hub, "k").map(|_| ()));
+    not_found(catalog.set_edge_property(edge, "w", &Value::Int(1)).map(|_| ()));
+    not_found(catalog.remove_edge_property(edge, "w").map(|_| ()));
+    tx.execute("INSERT (OK :Fine)").unwrap();
+    tx.commit().unwrap();
+
+    let stats = db.stats().unwrap();
+    assert_eq!((stats.node_key_count, stats.edge_key_count), (0, 0));
+    check_all_14_trees(db.catalog());
+}

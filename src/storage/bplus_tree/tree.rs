@@ -127,6 +127,21 @@ impl<const N: usize> BPlusTree<N> {
         ))
     }
 
+    /// Returns the first record in `[min, max]`, if any. Cheaper than `get_range(..).next()`
+    /// for point probes: a plain root-to-leaf descent without parent-directory tracking.
+    pub fn first_in_range(&self, min: &Record<N>, max: &Record<N>) -> Result<Option<Record<N>>> {
+        let root_page = self.buffer_manager.get_page(self.root_page_id)?;
+        let search_res =
+            BPlusTreeDir::<N>::new(root_page).search_leaf(&self.buffer_manager, min)?;
+        BptIter::new(
+            self.buffer_manager.clone(),
+            self.root_page_id,
+            search_res,
+            *max,
+        )
+        .peek()
+    }
+
     /// Returns a descending iterator over records in the range `[min, max]` inclusive.
     pub fn get_range_rev(&self, min: &Record<N>, max: &Record<N>) -> Result<BptRevIter<N>> {
         let root_page = self.buffer_manager.get_page(self.root_page_id)?;

@@ -40,10 +40,12 @@ pub struct DeleteEdgeOutcome {
 }
 
 /// Outcome of deleting a node (optionally with cascading `DETACH DELETE`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeleteNodeOutcome {
     pub deleted: bool,
     pub edges_deleted: u64,
+    /// Raw IDs of the incident edges removed by a `detach` delete.
+    pub deleted_edge_ids: Vec<u64>,
     pub labels_removed: u64,
     pub properties_removed: u64,
 }
@@ -1817,10 +1819,56 @@ impl GraphCatalog {
         min_rec[0..6].copy_from_slice(&node_bytes);
         let mut max_rec = [0xFFu8; 15];
         max_rec[0..6].copy_from_slice(&node_bytes);
-        let mut iter = self
+        Ok(self
             .node_name
-            .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
-        Ok(iter.next().transpose()?.is_some())
+            .first_in_range(&Record::new(min_rec), &Record::new(max_rec))?
+            .is_some())
+    }
+
+    /// Like [`Self::node_exists`], with an O(1) fast path: IDs are allocated as
+    /// `node_count + deleted_nodes` and never reused, and `deleted_nodes` counts every unused ID
+    /// below that bound (deletes and skipped anonymous IDs). With no unused IDs, every ID below
+    /// `node_count` exists; otherwise fall back to a `node_name` probe.
+    fn node_exists_fast(&self, node_id: NodeId) -> Result<bool> {
+        {
+            let stats = self.stats.read().unwrap();
+            if stats.deleted_nodes == 0 && node_id.id < stats.node_count {
+                return Ok(true);
+            }
+        }
+        self.node_exists(node_id)
+    }
+
+    /// Fails with `EntityNotFound` unless `node_id` currently exists. Guards every mutation of an
+    /// existing node so stale IDs (deleted nodes) can never get orphan labels or properties.
+    fn ensure_node_exists(&self, node_id: NodeId) -> Result<()> {
+        if self.node_exists_fast(node_id)? {
+            Ok(())
+        } else {
+            Err(DatabaseError::EntityNotFound(format!(
+                "Node {} does not exist",
+                node_id
+            )))
+        }
+    }
+
+    /// Fails with `EntityNotFound` unless `edge_id` currently exists.
+    fn ensure_edge_exists(&self, edge_id: EdgeId) -> Result<()> {
+        // O(1) fast path, same invariant as `node_exists_fast` (`edge_count + deleted_edges`).
+        {
+            let stats = self.stats.read().unwrap();
+            if stats.deleted_edges == 0 && edge_id.id < stats.edge_count {
+                return Ok(());
+            }
+        }
+        if self.edge_exists(edge_id)? {
+            Ok(())
+        } else {
+            Err(DatabaseError::EntityNotFound(format!(
+                "Edge {} does not exist",
+                edge_id
+            )))
+        }
     }
 
     /// Checks whether an edge with `edge_id` currently exists in `edge_from_to_label`.
@@ -1830,10 +1878,10 @@ impl GraphCatalog {
         min_rec[0..6].copy_from_slice(&edge_bytes);
         let mut max_rec = [0xFFu8; 22];
         max_rec[0..6].copy_from_slice(&edge_bytes);
-        let mut iter = self
+        Ok(self
             .edge_from_to_label
-            .get_range(&Record::new(min_rec), &Record::new(max_rec))?;
-        Ok(iter.next().transpose()?.is_some())
+            .first_in_range(&Record::new(min_rec), &Record::new(max_rec))?
+            .is_some())
     }
 
     /// Allocates a new monotonic `NodeId` and inserts a node with the given `NodeName`.
@@ -1894,7 +1942,9 @@ impl GraphCatalog {
 
     /// Adds a label to a node, updating `node_label`, `label_node`, `CatalogStats`, and hooks.
     /// Returns `Ok(true)` if the label was newly added, or `Ok(false)` if already present.
+    /// Fails with `EntityNotFound` if the node does not exist.
     pub fn add_node_label(&self, node_id: NodeId, label: &str) -> Result<bool> {
+        self.ensure_node_exists(node_id)?;
         let label_id = self.get_or_create_label_id(label)?;
         let node_bytes = node_id.to_6_bytes();
         let label_bytes = label_id.to_4_bytes();
@@ -1930,7 +1980,9 @@ impl GraphCatalog {
 
     /// Removes a label from a node, updating `node_label`, `label_node`, `CatalogStats`, and hooks.
     /// Returns `Ok(true)` if the label existed and was removed.
+    /// Fails with `EntityNotFound` if the node does not exist.
     pub fn remove_node_label(&self, node_id: NodeId, label: &str) -> Result<bool> {
+        self.ensure_node_exists(node_id)?;
         let label_id = self.get_label_id(label);
         if !label_id.is_valid() {
             return Ok(false);
@@ -1969,14 +2021,16 @@ impl GraphCatalog {
 
     /// Sets a node property with single-valued overwrite semantics.
     /// Setting `Value::Null` removes the property if present.
+    /// Fails with `EntityNotFound` if the node does not exist.
     pub fn set_node_property(
         &self,
         node_id: NodeId,
         key: &str,
         value: &Value,
     ) -> Result<PropertyChange> {
+        self.ensure_node_exists(node_id)?;
         if value.is_null() {
-            let old = self.remove_node_property(node_id, key)?;
+            let old = self.remove_node_property_unchecked(node_id, key)?;
             let removed = old.is_some();
             return Ok(PropertyChange {
                 changed: removed,
@@ -2079,7 +2133,13 @@ impl GraphCatalog {
     }
 
     /// Removes a property from a node, returning its previous value if present.
+    /// Fails with `EntityNotFound` if the node does not exist.
     pub fn remove_node_property(&self, node_id: NodeId, key: &str) -> Result<Option<Value>> {
+        self.ensure_node_exists(node_id)?;
+        self.remove_node_property_unchecked(node_id, key)
+    }
+
+    fn remove_node_property_unchecked(&self, node_id: NodeId, key: &str) -> Result<Option<Value>> {
         let key_id = self.get_key_id(key);
         if !key_id.is_valid() {
             return Ok(None);
@@ -2126,13 +2186,13 @@ impl GraphCatalog {
     /// Creates a new directed edge between `from` and `to` with the given label,
     /// updating all 5 directional edge B+Trees, `CatalogStats`, and secondary index hooks.
     pub fn create_edge(&self, from: NodeId, to: NodeId, label: &str) -> Result<EdgeId> {
-        if !self.node_exists(from)? {
+        if !self.node_exists_fast(from)? {
             return Err(DatabaseError::EntityNotFound(format!(
                 "Source node {} does not exist",
                 from
             )));
         }
-        if !self.node_exists(to)? {
+        if !self.node_exists_fast(to)? {
             return Err(DatabaseError::EntityNotFound(format!(
                 "Target node {} does not exist",
                 to
@@ -2163,14 +2223,16 @@ impl GraphCatalog {
 
     /// Sets an edge property with single-valued overwrite semantics.
     /// Setting `Value::Null` removes the property if present.
+    /// Fails with `EntityNotFound` if the edge does not exist.
     pub fn set_edge_property(
         &self,
         edge_id: EdgeId,
         key: &str,
         value: &Value,
     ) -> Result<PropertyChange> {
+        self.ensure_edge_exists(edge_id)?;
         if value.is_null() {
-            let old = self.remove_edge_property(edge_id, key)?;
+            let old = self.remove_edge_property_unchecked(edge_id, key)?;
             let removed = old.is_some();
             return Ok(PropertyChange {
                 changed: removed,
@@ -2272,7 +2334,13 @@ impl GraphCatalog {
     }
 
     /// Removes a property from an edge, returning its previous value if present.
+    /// Fails with `EntityNotFound` if the edge does not exist.
     pub fn remove_edge_property(&self, edge_id: EdgeId, key: &str) -> Result<Option<Value>> {
+        self.ensure_edge_exists(edge_id)?;
+        self.remove_edge_property_unchecked(edge_id, key)
+    }
+
+    fn remove_edge_property_unchecked(&self, edge_id: EdgeId, key: &str) -> Result<Option<Value>> {
         let key_id = self.get_key_id(key);
         if !key_id.is_valid() {
             return Ok(None);
@@ -2506,6 +2574,7 @@ impl GraphCatalog {
             let e_out = self.delete_edge(EdgeId::new(eid_raw, self.graph_id))?;
             if e_out.deleted {
                 outcome.edges_deleted += 1;
+                outcome.deleted_edge_ids.push(eid_raw);
                 outcome.properties_removed += e_out.properties_removed;
             }
         }

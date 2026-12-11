@@ -241,11 +241,18 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Defect:** incident edges are never added to `deleted_edges_in_stmt`.
 - **Effect:** `properties_set=3`, and orphan `edge_key_value` entries and key stats point at deleted edges.
 - **Test:** `e1_set_on_edges_removed_by_detach_delete_is_skipped`.
+- **Status: ✅ FIXED.**
+  - **Executor:** `DeleteNodeOutcome::deleted_edge_ids` lists the edges a `DETACH DELETE` removed. They are added to `deleted_edges_in_stmt`, so a later `SET`/`REMOVE` on them in the same statement is skipped.
+  - **Catalog guard:** `set_*_property`, `remove_*_property`, `add_node_label` and `remove_node_label` now return `EntityNotFound` for a node or edge that does not exist, so stale IDs from any caller cannot write orphan records.
+  - **Guard cost:** O(1) while the graph has never had a deletion (`deleted_* == 0`: every ID below the count exists). Otherwise it does a `first_in_range` point probe. Measured on 300k nodes: <1% before any deletion; after one, +24% bulk SET property, +54% SET label, +25% REMOVE. Accepted for now; an in-memory deleted-ID set would make it O(1) in all cases.
+  - **Tests:** `update_test::test_set_and_remove_on_edges_removed_by_detach_delete_are_skipped` and `test_catalog_mutations_on_deleted_entities_return_entity_not_found`.
 
 **E2. `INSERT` resurrects a node deleted in the same statement** · `update.rs:600-603` · High · Reproduced
 - **Defect:** the `Var` branch skips the `deleted_nodes_in_stmt` check.
 - **Effect:** `MATCH (?a :Zombie)` returns `Node(4)`, which has no name.
 - **Test:** `e2_insert_does_not_resurrect_node_deleted_in_same_statement`.
+- **Status: ✅ FIXED.** `INSERT` through a variable bound to a node deleted earlier in the statement now fails with "INSERT target ?a refers to node … deleted earlier in this statement", and the statement rolls back. This covers node patterns and edge endpoints. Re-creating a node by name (`INSERT (H …)`) is still allowed.
+  - **Test:** `update_test::test_insert_onto_node_deleted_in_same_statement_errors_and_rolls_back`.
 
 **E3. Tensor top-k fast path drops NULL distances** · `binding_iter/tensor_top_k_scan.rs:200-218, 297` · Medium · Reproduced
 - **Effect:** results depend on whether LIMIT is present (without LIMIT, NULL sorts first). A dim/dtype mismatch or a zero-norm query returns 0 rows.

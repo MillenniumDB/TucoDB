@@ -320,6 +320,7 @@ pub fn execute_update(
                         target,
                         &mut ctx.binding,
                         &mut summary,
+                        &deleted_nodes_in_stmt,
                     )?;
                     for label in labels {
                         if catalog.add_node_label(nid, label)? {
@@ -348,12 +349,14 @@ pub fn execute_update(
                         from,
                         &mut ctx.binding,
                         &mut summary,
+                        &deleted_nodes_in_stmt,
                     )?;
                     let to_id = resolve_or_create_insert_node(
                         &catalog,
                         to,
                         &mut ctx.binding,
                         &mut summary,
+                        &deleted_nodes_in_stmt,
                     )?;
                     let eid = catalog.create_edge(from_id, to_id, label)?;
                     summary.edges_created += 1;
@@ -478,6 +481,9 @@ pub fn execute_update(
                                         continue;
                                     }
                                     let out = catalog.delete_node(nid, *detach)?;
+                                    // DETACH also removed incident edges: later actions on them
+                                    // in this statement must be skipped like explicit deletes.
+                                    deleted_edges_in_stmt.extend(&out.deleted_edge_ids);
                                     if out.deleted {
                                         summary.nodes_deleted += 1;
                                         summary.edges_deleted += out.edges_deleted;
@@ -509,6 +515,9 @@ pub fn execute_update(
                                         continue;
                                     }
                                     let out = catalog.delete_node(nid, *detach)?;
+                                    // DETACH also removed incident edges: later actions on them
+                                    // in this statement must be skipped like explicit deletes.
+                                    deleted_edges_in_stmt.extend(&out.deleted_edge_ids);
                                     if out.deleted {
                                         summary.nodes_deleted += 1;
                                         summary.edges_deleted += out.edges_deleted;
@@ -588,6 +597,7 @@ fn resolve_or_create_insert_node(
     target: &InsertNodeTarget,
     binding: &mut Binding,
     summary: &mut MutationSummary,
+    deleted_nodes_in_stmt: &HashSet<u64>,
 ) -> Result<NodeId> {
     match target {
         InsertNodeTarget::Named(name) => {
@@ -598,6 +608,12 @@ fn resolve_or_create_insert_node(
             Ok(nid)
         }
         InsertNodeTarget::Var(var) => match binding.get(var).clone() {
+            Value::Node(nid) if deleted_nodes_in_stmt.contains(&nid.id) => {
+                Err(DatabaseError::QueryExecution(format!(
+                    "INSERT target {} refers to node {} deleted earlier in this statement",
+                    var, nid
+                )))
+            }
             Value::Node(nid) => Ok(nid),
             Value::Null => {
                 let nid = catalog.create_anonymous_node()?;

@@ -121,6 +121,9 @@ sequenceDiagram
 > [!NOTE]
 > Monotonic IDs (`node_count + deleted_nodes` and `edge_count + deleted_edges`) reuse the existing Page 0 header counters with zero format changes and guarantee deleted `NodeId`/`EdgeId` values are never recycled into collisions.
 
+> [!IMPORTANT]
+> Label and property mutations (`add_node_label`, `remove_node_label`, `set_*_property`, `remove_*_property`) fail with `DatabaseError::EntityNotFound` when the node/edge does not exist, so stale IDs can never write orphan records. The check is O(1) while `deleted_nodes`/`deleted_edges` is 0 (every ID below the count exists); otherwise it is one point probe on `node_name` / `edge_from_to_label`. The low-level `insert_*` methods used by tests and import stay unchecked.
+
 ---
 
 ## 4. MQL Update Clauses & Execution Semantics
@@ -146,6 +149,11 @@ Mutating B+Trees while a `BptIter` range scan is still open on the same trees ri
 2. Lowers all expressions inside `INSERT`/`SET` actions through `Optimizer::lower_expr`, automatically attaching lazy `AssignProperties` / derived evaluations to the input pipeline even for properties never referenced in `WHERE`.
 3. **Materializes** all matched `Binding` rows into memory and drops the physical read plan (releasing every `BptIter` and `PageGuard` pin).
 4. Applies mutations sequentially inside the active write transaction, tracking deleted entity IDs within the statement and returning a structured `MutationSummary`.
+
+Deleted entities are tracked per statement, including edges removed implicitly by `DETACH DELETE`.
+- **`SET`/`REMOVE`:** an action on a node or edge deleted earlier in the same statement (in any row) is skipped silently.
+- **`INSERT`:** an `INSERT` through a variable bound to such a node (as a node pattern or an edge endpoint) fails the statement and rolls it back.
+- **Named nodes:** a named node pattern (`INSERT (X1 ...)`) still uses get-or-create and therefore creates a fresh node.
 
 ---
 
