@@ -174,7 +174,7 @@ RETURN ?object.title, ?score
 
 ### 4.1 Storing Vectors
 
-Vectors are typed as 32-bit (`tensorFloat`) or 64-bit (`tensorDouble`) arrays with dimension in `[2, 65536]`. All tensors stored under the same property key must share the same element type and dimension.
+Vectors are typed as 32-bit (`tensorFloat`) or 64-bit (`tensorDouble`) arrays with dimension in `[2, 65536]`. All tensors stored under the same property key must share the same element type and dimension, and a key holds either tensors or non-tensor values, never both. On bulk import the first value for a key sets its schema. A line that breaks the schema, or has a malformed tensor literal (bad number, NaN/Inf, dimension out of range), is skipped with a warning. At runtime, `INSERT`/`SET` reject such values with an error.
 
 **In `.qm` bulk import:**
 ```text

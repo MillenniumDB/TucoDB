@@ -180,6 +180,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 **I5. A malformed tensor literal aborts the whole import** · `importer.rs:1467-1476, 1515, 1710` · Medium · Reproduced
 - **Effect:** other bad values become per-line warnings, but a bad tensor stops everything.
 - **Test:** `i5_import_malformed_tensor_is_line_error_not_fatal`.
+- **Status: ✅ FIXED.** A malformed tensor literal is now a line warning. So are the three tensor schema conflicts: a type or dimension mismatch with the key's first tensor, a tensor on a non-tensor key, and a non-tensor value on a tensor key. In each case the rest of the line is skipped, the same as other bad values. The schema rules themselves are unchanged. `tensor_test` checks the warnings, line numbers and what is kept.
 
 **I6. Stale journal and tensor sidecars survive a re-import** · `importer.rs:327-342` · Medium · Reproduced
 - **Defect:** `init_db_writer` truncates `graph.db` but leaves `graph.db-journal` and the `tensor_k*` files.

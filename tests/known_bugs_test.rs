@@ -557,12 +557,28 @@ fn i6_import_rejects_leftover_journal_or_tensor_files() {
 
 #[test]
 fn i6_failed_import_leaves_target_reusable() {
-    // The second vector has a different dimension: a hard schema error after the first
-    // tensor sidecar files were already written.
-    let bad = format!(
-        "{}T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\nT2 :Vec v:tensorFloat(\"[1.0, 2.0]\")\n",
-        filler_graph()
-    );
+    // The input stream fails with an I/O error after the tensor line was imported, so the
+    // tensor sidecar files already exist when the import fails.
+    struct FailingReader;
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("input stream broke"))
+        }
+    }
+    let bad_import = |target: &std::path::Path| -> rust_db::DatabaseError {
+        let input = format!("T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\n{}", filler_graph());
+        let mut reader = std::io::BufReader::new(std::io::Read::chain(
+            std::io::Cursor::new(input.into_bytes()),
+            FailingReader,
+        ));
+        let res = rust_db::BulkImporter::new(ImportConfig::default())
+            .unwrap()
+            .import_from_reader_with_chunk_size(&mut reader, target, 16);
+        let Err(err) = res else {
+            panic!("import should fail")
+        };
+        err
+    };
     let good = format!("{}T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\n", filler_graph());
     let entries = |p: &std::path::Path| -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(p)
@@ -576,19 +592,13 @@ fn i6_failed_import_leaves_target_reusable() {
     // 1. Into a new graph folder: the folder is removed again.
     let parent = TempDir::new().unwrap();
     let target = parent.path().join("g");
-    let err = rust_db::BulkImporter::new(ImportConfig::default())
-        .unwrap()
-        .import_from_str(&bad, &target)
-        .unwrap_err();
-    assert!(matches!(err, rust_db::DatabaseError::SchemaError(_)), "{err}");
+    let err = bad_import(&target);
+    assert!(err.to_string().contains("input stream broke"), "{err}");
     assert!(!target.exists(), "left behind: {:?}", entries(&target));
 
     // 2. Into an existing empty folder: it is empty again, and a retry succeeds.
     let dir = TempDir::new().unwrap();
-    rust_db::BulkImporter::new(ImportConfig::default())
-        .unwrap()
-        .import_from_str(&bad, dir.path())
-        .unwrap_err();
+    bad_import(dir.path());
     assert!(entries(dir.path()).is_empty(), "left behind: {:?}", entries(dir.path()));
     rust_db::BulkImporter::new(ImportConfig::default())
         .unwrap()
@@ -602,10 +612,7 @@ fn i6_failed_import_leaves_target_reusable() {
     let dir = TempDir::new().unwrap();
     let db_file = dir.path().join("graph.db");
     std::fs::write(&db_file, b"").unwrap();
-    rust_db::BulkImporter::new(ImportConfig::default())
-        .unwrap()
-        .import_from_str(&bad, &db_file)
-        .unwrap_err();
+    bad_import(&db_file);
     assert_eq!(entries(dir.path()), vec!["graph.db".to_string()]);
     assert_eq!(std::fs::metadata(&db_file).unwrap().len(), 0);
 }

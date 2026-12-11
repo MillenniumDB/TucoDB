@@ -4,7 +4,7 @@ use tempfile::TempDir;
 
 use rust_db::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, TensorDType, parse_tensor_f32};
 use rust_db::storage::{MAIN_DB_FILENAME, tensor_meta_path, tensor_vec_path};
-use rust_db::{Database, DatabaseConfig, DatabaseError, Params, Value};
+use rust_db::{Database, DatabaseConfig, Params, Value};
 
 #[test]
 fn test_graph_folder_layout_and_bulk_import_tensors() {
@@ -164,56 +164,70 @@ RETURN
 fn test_strict_tensor_schema_enforcement_import_and_crud() {
     let tmp = TempDir::new().unwrap();
 
-    // 1. Bulk import rejects mixing f32 & f64 under same key
-    let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
-    let err = imp
-        .import_from_str(
-            "N1 :A emb:tensorFloat(\"[1.0, 2.0]\")\nN2 :A emb:tensorDouble(\"[1.0, 2.0]\")\n",
-            tmp.path().join("bad_mix_dtype"),
-        )
-        .unwrap_err();
-    assert!(matches!(err, DatabaseError::SchemaError(_)));
+    // Bulk import rejects the same values, but as line warnings: the offending line is
+    // skipped and the rest of the input is imported. The first tensor sets the key's schema.
+    let import_warn = |name: &str, qm: &str, line: usize, needle: &str| -> Database {
+        let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
+        let path = tmp.path().join(name);
+        let summary = imp.import_from_str(qm, &path).unwrap();
+        assert_eq!(summary.error_messages.len(), 1, "{name}: {:?}", summary.error_messages);
+        let msg = &summary.error_messages[0];
+        assert!(
+            msg.starts_with(&format!("Line {line}: ")) && msg.contains(needle),
+            "{name}: {msg}"
+        );
+        Database::open(&path).unwrap()
+    };
+    let emb_count = |db: &Database, q: &str| db.query(q).unwrap().rows().len();
 
-    // 2. Bulk import rejects mismatched dimension across node and edge
-    let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
-    let err = imp
-        .import_from_str(
-            "N1 :A emb:tensorFloat(\"[1.0, 2.0, 3.0]\")\nN2 :A\nN1->N2 :R emb:tensorFloat(\"[1.0, 2.0]\")\n",
-            tmp.path().join("bad_dim"),
-        )
-        .unwrap_err();
-    assert!(matches!(err, DatabaseError::SchemaError(_)));
+    // 1. Mixing f32 & f64 under the same key
+    let db = import_warn(
+        "bad_mix_dtype",
+        "N1 :A emb:tensorFloat(\"[1.0, 2.0]\")\nN2 :A emb:tensorDouble(\"[1.0, 2.0]\")\n",
+        2,
+        "expects f32[2] tensor, got f64[2]",
+    );
+    assert_eq!(emb_count(&db, "MATCH (?n :A) WHERE ?n.emb IS NOT NULL RETURN ?n"), 1);
+    assert_eq!(emb_count(&db, "MATCH (?n :A) RETURN ?n"), 2);
 
-    // 3. Bulk import rejects mixing tensor and non-tensor under same key
-    let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
-    let err = imp
-        .import_from_str(
-            "N1 :A emb:\"hello\"\nN2 :A emb:tensorFloat(\"[1.0, 2.0]\")\n",
-            tmp.path().join("bad_str_then_tensor"),
-        )
-        .unwrap_err();
-    assert!(matches!(err, DatabaseError::SchemaError(_)));
+    // 2. Mismatched dimension across node and edge: the edge line is skipped entirely
+    let db = import_warn(
+        "bad_dim",
+        "N1 :A emb:tensorFloat(\"[1.0, 2.0, 3.0]\")\nN2 :A\nN1->N2 :R emb:tensorFloat(\"[1.0, 2.0]\")\n",
+        3,
+        "expects f32[3] tensor, got f32[2]",
+    );
+    assert_eq!(emb_count(&db, "MATCH (?a)-[?e]->(?b) WHERE ?e.emb IS NOT NULL RETURN ?e"), 0);
 
-    let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
-    let err = imp
-        .import_from_str(
-            "N1 :A emb:tensorFloat(\"[1.0, 2.0]\")\nN2 :A emb:42\n",
-            tmp.path().join("bad_tensor_then_int"),
-        )
-        .unwrap_err();
-    assert!(matches!(err, DatabaseError::SchemaError(_)));
+    // 3. Mixing tensor and non-tensor under the same key, in both orders
+    let db = import_warn(
+        "bad_str_then_tensor",
+        "N1 :A emb:\"hello\"\nN2 :A emb:tensorFloat(\"[1.0, 2.0]\")\n",
+        2,
+        "already stores non-tensor values",
+    );
+    assert_eq!(emb_count(&db, "MATCH (?n :A) WHERE ?n.emb == \"hello\" RETURN ?n"), 1);
+    let db = import_warn(
+        "bad_tensor_then_int",
+        "N1 :A emb:tensorFloat(\"[1.0, 2.0]\")\nN2 :A emb:42\n",
+        2,
+        "is a f32[2] tensor property",
+    );
+    assert_eq!(emb_count(&db, "MATCH (?n :A) WHERE ?n.emb IS NOT NULL RETURN ?n"), 1);
+    drop(db);
 
-    // 4. Bulk import rejects NaN, Inf, dim < 2
-    for bad in [
+    // 4. NaN, Inf, dim < 2
+    for (i, bad) in [
         "N1 :A emb:tensorFloat(\"[1.0, NaN]\")\n",
         "N1 :A emb:tensorFloat(\"[1.0, inf]\")\n",
         "N1 :A emb:tensorDouble(\"[1.0]\")\n",
-    ] {
-        let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
-        let err = imp
-            .import_from_str(bad, tmp.path().join("bad_val"))
-            .unwrap_err();
-        assert!(matches!(err, DatabaseError::SchemaError(_)));
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let db = import_warn(&format!("bad_val{i}"), bad, 1, "literal for key 'emb'");
+        assert_eq!(emb_count(&db, "MATCH (?n :A) RETURN ?n"), 1, "{bad}");
+        assert_eq!(emb_count(&db, "MATCH (?n :A) WHERE ?n.emb IS NOT NULL RETURN ?n"), 0);
     }
 
     // 5. Runtime CRUD enforces the exact same rules

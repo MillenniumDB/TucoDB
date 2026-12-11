@@ -1211,6 +1211,12 @@ impl BulkImporter {
         Ok(())
     }
 
+    /// Records a line error and skips the rest of the line.
+    fn reject_line(&mut self, line: usize, msg: String, lexer: &mut Lexer<'_>) {
+        self.record_parse_error(line, msg);
+        lexer.skip_to_endline();
+    }
+
     fn record_parse_error(&mut self, line: usize, msg: impl Into<String>) {
         let msg = msg.into();
         eprintln!("Warning: line {}: {}", line, msg);
@@ -1724,19 +1730,31 @@ impl BulkImporter {
         } = tok
             && let Some(parsed_res) = parse_typed_tensor(datatype, value)
         {
-            let tensor_val = parsed_res.map_err(|msg| {
-                DatabaseError::SchemaError(format!(
-                    "Line {}: Invalid {} literal for key '{}': {}",
-                    line, datatype, key, msg
-                ))
-            })?;
+            // Bad literals and per-key schema conflicts are line errors, like any other bad
+            // value: the rest of the line is skipped and the import goes on.
+            let tensor_val = match parsed_res {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.reject_line(
+                        line,
+                        format!("Invalid {} literal for key '{}': {}", datatype, key, msg),
+                        lexer,
+                    );
+                    return Ok(None);
+                }
+            };
 
             let key_id = self.get_or_create_key(key);
             if self.non_tensor_keys.contains(&key_id) {
-                return Err(DatabaseError::SchemaError(format!(
-                    "Line {}: Property key '{}' already stores non-tensor values and cannot store tensors",
-                    line, key
-                )));
+                self.reject_line(
+                    line,
+                    format!(
+                        "Property key '{}' already stores non-tensor values and cannot store tensors",
+                        key
+                    ),
+                    lexer,
+                );
+                return Ok(None);
             }
 
             let (dtype, dim, raw_bytes, norm, h32) = match &tensor_val {
@@ -1773,10 +1791,12 @@ impl BulkImporter {
 
             if let Some(existing) = self.tensor_keys.get(&key_id) {
                 if existing.dtype != dtype || existing.dim != dim {
-                    return Err(DatabaseError::SchemaError(format!(
-                        "Line {}: Property key '{}' expects {}[{}] tensor, got {}[{}]",
-                        line, key, existing.dtype, existing.dim, dtype, dim
-                    )));
+                    let msg = format!(
+                        "Property key '{}' expects {}[{}] tensor, got {}[{}]",
+                        key, existing.dtype, existing.dim, dtype, dim
+                    );
+                    self.reject_line(line, msg, lexer);
+                    return Ok(None);
                 }
             } else {
                 self.tensor_keys
@@ -1989,10 +2009,12 @@ impl BulkImporter {
         // Non-tensor value: reject if this key is already registered as a tensor property
         let key_id = self.get_or_create_key(key);
         if let Some(existing) = self.tensor_keys.get(&key_id) {
-            return Err(DatabaseError::SchemaError(format!(
-                "Line {}: Property key '{}' is a {}[{}] tensor property and cannot store non-tensor values",
-                line, key, existing.dtype, existing.dim
-            )));
+            let msg = format!(
+                "Property key '{}' is a {}[{}] tensor property and cannot store non-tensor values",
+                key, existing.dtype, existing.dim
+            );
+            self.reject_line(line, msg, lexer);
+            return Ok(None);
         }
         self.non_tensor_keys.insert(key_id);
 
