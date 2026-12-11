@@ -19,7 +19,7 @@ use crate::query::executor::binding_iter::{
     SingleResultBindingIter, Slice, TensorTopKScan, TextSearchScan, TopK, UnionIter,
 };
 use crate::query::expr::{
-    AddExpr, AndExpr, BindingExpr, ConstantExpr, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr,
+    AddExpr, AndExpr, DivExpr, ModExpr, MulExpr, BindingExpr, ConstantExpr, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr,
     LtExpr, LteExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, SubExpr,
     TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg, VarExpr,
 };
@@ -371,6 +371,18 @@ impl Optimizer {
                 self.lower_expr(r)?,
             ))),
             LogicalExpr::Sub(l, r) => Ok(Box::new(SubExpr::new(
+                self.lower_expr(l)?,
+                self.lower_expr(r)?,
+            ))),
+            LogicalExpr::Mul(l, r) => Ok(Box::new(MulExpr::new(
+                self.lower_expr(l)?,
+                self.lower_expr(r)?,
+            ))),
+            LogicalExpr::Div(l, r) => Ok(Box::new(DivExpr::new(
+                self.lower_expr(l)?,
+                self.lower_expr(r)?,
+            ))),
+            LogicalExpr::Mod(l, r) => Ok(Box::new(ModExpr::new(
                 self.lower_expr(l)?,
                 self.lower_expr(r)?,
             ))),
@@ -1573,6 +1585,9 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
             }
             LogicalExpr::Add(l, r)
             | LogicalExpr::Sub(l, r)
+            | LogicalExpr::Mul(l, r)
+            | LogicalExpr::Div(l, r)
+            | LogicalExpr::Mod(l, r)
             | LogicalExpr::Eq(l, r)
             | LogicalExpr::Neq(l, r)
             | LogicalExpr::Lt(l, r)

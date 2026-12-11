@@ -59,6 +59,9 @@ pub enum LogicalExpr {
     // Arithmetic
     Add(Box<LogicalExpr>, Box<LogicalExpr>),
     Sub(Box<LogicalExpr>, Box<LogicalExpr>),
+    Mul(Box<LogicalExpr>, Box<LogicalExpr>),
+    Div(Box<LogicalExpr>, Box<LogicalExpr>),
+    Mod(Box<LogicalExpr>, Box<LogicalExpr>),
     // Comparisons
     Eq(Box<LogicalExpr>, Box<LogicalExpr>),
     Neq(Box<LogicalExpr>, Box<LogicalExpr>),
@@ -100,6 +103,9 @@ impl LogicalExpr {
             }
             Self::Add(l, r)
             | Self::Sub(l, r)
+            | Self::Mul(l, r)
+            | Self::Div(l, r)
+            | Self::Mod(l, r)
             | Self::Eq(l, r)
             | Self::Neq(l, r)
             | Self::Lt(l, r)
@@ -157,6 +163,9 @@ impl LogicalExpr {
             }
             Self::Add(l, r)
             | Self::Sub(l, r)
+            | Self::Mul(l, r)
+            | Self::Div(l, r)
+            | Self::Mod(l, r)
             | Self::Eq(l, r)
             | Self::Neq(l, r)
             | Self::Lt(l, r)
@@ -189,6 +198,9 @@ impl LogicalExpr {
             }
             Self::Add(l, r)
             | Self::Sub(l, r)
+            | Self::Mul(l, r)
+            | Self::Div(l, r)
+            | Self::Mod(l, r)
             | Self::Eq(l, r)
             | Self::Neq(l, r)
             | Self::Lt(l, r)
@@ -228,6 +240,9 @@ impl fmt::Display for LogicalExpr {
             Self::Literal(val) => write!(f, "{:?}", val),
             Self::Add(l, r) => write!(f, "({} + {})", l, r),
             Self::Sub(l, r) => write!(f, "({} - {})", l, r),
+            Self::Mul(l, r) => write!(f, "({} * {})", l, r),
+            Self::Div(l, r) => write!(f, "({} / {})", l, r),
+            Self::Mod(l, r) => write!(f, "({} % {})", l, r),
             Self::Eq(l, r) => write!(f, "({} == {})", l, r),
             Self::Neq(l, r) => write!(f, "({} != {})", l, r),
             Self::Lt(l, r) => write!(f, "({} < {})", l, r),
@@ -312,4 +327,16 @@ pub fn log_add(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
 
 pub fn log_sub(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
     LogicalExpr::Sub(Box::new(left), Box::new(right))
+}
+
+pub fn log_mul(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Mul(Box::new(left), Box::new(right))
+}
+
+pub fn log_div(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Div(Box::new(left), Box::new(right))
+}
+
+pub fn log_mod(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Mod(Box::new(left), Box::new(right))
 }

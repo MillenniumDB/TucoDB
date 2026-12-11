@@ -1,0 +1,15 @@
+// Division and modulo by zero give NULL, as do NULL and non-numeric operands.
+// Int multiplication overflow promotes to Double; i64::MIN % -1 is 0 and i64::MIN / -1 is a Double.
+RETURN
+    1 / 0 AS ?int_div_zero,
+    1.5 / 0.0 AS ?dbl_div_zero,
+    5 % 0 AS ?int_mod_zero,
+    5.5 % 0 AS ?dbl_mod_zero,
+    NULL * 2 AS ?null_mul,
+    3 / NULL AS ?null_div,
+    "a" * 2 AS ?str_mul,
+    true % 2 AS ?bool_mod,
+    4611686018427387904 * 2 AS ?overflow_mul,
+    3037000499 * 3037000499 AS ?max_square,
+    (-9223372036854775807 - 1) % -1 AS ?min_mod_neg1,
+    (-9223372036854775807 - 1) / -1 AS ?min_div_neg1

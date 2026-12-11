@@ -30,7 +30,8 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 | Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
-| 50 | `+`, `-` | Infix, left-associative | Arithmetic |
+| 55 | `*`, `/`, `%` | Infix, left-associative | Arithmetic (multiplicative) |
+| 50 | `+`, `-` | Infix, left-associative | Arithmetic (additive) |
 | 40 | `==`, `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=` | Infix, left-associative | Comparison |
 | 40 | `IS NULL`, `IS NOT NULL` | Postfix | Null check |
 | 30 | `NOT expr` | Prefix (unary) | Logical negation |
@@ -242,7 +243,7 @@ RETURN ?i, NOT ?i.count < 0 AS ?non_negative
 
 ## 7. Arithmetic Operators
 
-Currently implemented binary arithmetic operators are `+` and `-` (both infix, left-associative, precedence 50).
+Binary arithmetic operators are infix and left-associative. `*`, `/` and `%` have precedence 55 and bind tighter than `+` and `-` (precedence 50), so `2 + 3 * 4` is `14`. Unary minus binds tighter still: `-?a * 2` is `(-?a) * 2`.
 
 ### 7.1 Addition (`+`)
 
@@ -275,6 +276,41 @@ RETURN ?i, ?i.count + 5 AS ?plus_five, ?i.count + ?i.score AS ?mixed_sum
 MATCH (?i :Item)
 WHERE ?i.count IS NOT NULL
 RETURN ?i, ?i.count - 3 AS ?minus_three, ?i.score - ?i.count AS ?diff
+```
+
+### 7.3 Multiplication (`*`)
+
+- **Syntax:** `<lhs> * <rhs>`
+- **Behavior:**
+  - `Int * Int` → `Int`. If the product overflows 64 bits, the result is the `Double` product instead.
+  - `Double * Double`, `Int * Double` or `Double * Int` → `Double`
+  - Any other operand types (including `null`) return `null`.
+
+### 7.4 Division (`/`)
+
+- **Syntax:** `<lhs> / <rhs>`
+- **Behavior:**
+  - Always returns a `Double`, even for two `Int`s: `7 / 2` is `3.5` and `6 / 3` is `2.0`.
+  - Division by zero (`0` or `0.0`) returns `null`.
+  - Any non-numeric operand (including `null`) returns `null`.
+  - Left-associative: `20 / 2 / 5` evaluates as `(20 / 2) / 5 = 2.0`.
+
+### 7.5 Modulo (`%`)
+
+- **Syntax:** `<lhs> % <rhs>`
+- **Behavior:**
+  - Remainder with the sign of the dividend (truncated division): `-7 % 2` is `-1`, `7 % -2` is `1`.
+  - `Int % Int` → `Int`. Any `Double` operand gives a `Double` remainder: `7.5 % 2` is `1.5`.
+  - A zero divisor (`0` or `0.0`) returns `null`.
+  - Any non-numeric operand (including `null`) returns `null`.
+
+> **Lexer note:** `//` starts a line comment, so write division with spaces (`?a / ?b`), never as `?a//?b`.
+
+**Example:**
+```mql
+MATCH (?i :Item)
+WHERE ?i.count * 2 > 10
+RETURN ?i, ?i.count * ?i.score AS ?product, ?i.count / 4 AS ?quarter, ?i.count % 10 AS ?last_digit
 ```
 
 ---

@@ -246,6 +246,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 **Q8. Integer arithmetic overflow** · `expr/mod.rs:626` (Add), `:652` (Sub / unary minus) · Medium · Reproduced
 - **Effect:** panics in debug builds and wraps silently in release.
 - **Test:** `known_bugs_query/int_add_overflow`.
+- **Note:** the `*` operator, added later, already promotes to Double on overflow; `+`, `-` and unary minus still need the same rule.
 
 **Q9. Large integers vs a Double bound in range pushdown** · `plans/property_range_plan.rs:268` · Low · Reproduced
 - **Defect:** the index range uses `ceil(d)`, but the filter compares via `i as f64`.

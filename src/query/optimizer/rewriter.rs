@@ -674,6 +674,9 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
             }
             LogicalExpr::Add(l, r)
             | LogicalExpr::Sub(l, r)
+            | LogicalExpr::Mul(l, r)
+            | LogicalExpr::Div(l, r)
+            | LogicalExpr::Mod(l, r)
             | LogicalExpr::Eq(l, r)
             | LogicalExpr::Neq(l, r)
             | LogicalExpr::Lt(l, r)

@@ -658,6 +658,108 @@ impl BindingExpr for SubExpr {
     }
 }
 
+/// Both operands as `f64` if both are numeric (Int or Double), else `None`.
+#[inline]
+fn numeric_pair(l: &Value, r: &Value) -> Option<(f64, f64)> {
+    let as_f64 = |v: &Value| match v {
+        Value::Int(i) => Some(*i as f64),
+        Value::Double(d) => Some(*d),
+        _ => None,
+    };
+    Some((as_f64(l)?, as_f64(r)?))
+}
+
+/// `lhs * rhs`: Int * Int stays Int (promoted to Double on overflow); any Double operand gives
+/// Double; non-numeric operands give NULL.
+#[derive(Debug)]
+pub struct MulExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl MulExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for MulExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        let out = match (&*l, &*r) {
+            (Value::Int(a), Value::Int(b)) => match a.checked_mul(*b) {
+                Some(p) => Value::Int(p),
+                None => Value::Double(*a as f64 * *b as f64),
+            },
+            (a, b) => match numeric_pair(a, b) {
+                Some((a, b)) => Value::Double(a * b),
+                None => Value::Null,
+            },
+        };
+        Ok(Cow::Owned(out))
+    }
+}
+
+/// `lhs / rhs`: always a Double, even for two Ints (`7 / 2` is 3.5). Division by zero and
+/// non-numeric operands give NULL.
+#[derive(Debug)]
+pub struct DivExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl DivExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for DivExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        let out = match numeric_pair(&l, &r) {
+            Some((_, 0.0)) => Value::Null,
+            Some((a, b)) => Value::Double(a / b),
+            None => Value::Null,
+        };
+        Ok(Cow::Owned(out))
+    }
+}
+
+/// `lhs % rhs`: remainder with the sign of the dividend. Int % Int stays Int; any Double operand
+/// gives a floating-point remainder. A zero divisor and non-numeric operands give NULL.
+#[derive(Debug)]
+pub struct ModExpr {
+    pub lhs: Box<dyn BindingExpr>,
+    pub rhs: Box<dyn BindingExpr>,
+}
+
+impl ModExpr {
+    pub fn new(lhs: Box<dyn BindingExpr>, rhs: Box<dyn BindingExpr>) -> Self {
+        Self { lhs, rhs }
+    }
+}
+
+impl BindingExpr for ModExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let l = self.lhs.eval(ctx)?;
+        let r = self.rhs.eval(ctx)?;
+        let out = match (&*l, &*r) {
+            (Value::Int(_), Value::Int(0)) => Value::Null,
+            // `checked_rem` only fails for i64::MIN % -1, whose remainder is 0.
+            (Value::Int(a), Value::Int(b)) => Value::Int(a.checked_rem(*b).unwrap_or(0)),
+            (a, b) => match numeric_pair(a, b) {
+                Some((_, 0.0)) => Value::Null,
+                Some((a, b)) => Value::Double(a % b),
+                None => Value::Null,
+            },
+        };
+        Ok(Cow::Owned(out))
+    }
+}
+
 macro_rules! impl_binary_display {
     ($ty:ty, $op:expr) => {
         impl fmt::Display for $ty {
@@ -678,6 +780,9 @@ impl_binary_display!(AndExpr, "AND");
 impl_binary_display!(OrExpr, "OR");
 impl_binary_display!(AddExpr, "+");
 impl_binary_display!(SubExpr, "-");
+impl_binary_display!(MulExpr, "*");
+impl_binary_display!(DivExpr, "/");
+impl_binary_display!(ModExpr, "%");
 
 impl fmt::Display for NotExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

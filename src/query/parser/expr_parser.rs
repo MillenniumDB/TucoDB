@@ -642,6 +642,9 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             TokenKind::Gte => Ok(LogicalExpr::Gte(boxed_l, boxed_r)),
             TokenKind::Plus => Ok(LogicalExpr::Add(boxed_l, boxed_r)),
             TokenKind::Minus => Ok(LogicalExpr::Sub(boxed_l, boxed_r)),
+            TokenKind::Star => Ok(LogicalExpr::Mul(boxed_l, boxed_r)),
+            TokenKind::Slash => Ok(LogicalExpr::Div(boxed_l, boxed_r)),
+            TokenKind::Percent => Ok(LogicalExpr::Mod(boxed_l, boxed_r)),
             _ => Err(format!(
                 "Unexpected infix operator '{:?}' at line {}, col {}",
                 op_token.kind, op_token.span.line, op_token.span.col
@@ -669,6 +672,7 @@ fn infix_binding_power(kind: &TokenKind) -> Option<(u8, u8)> {
         | TokenKind::Gt
         | TokenKind::Gte => Some((40, 41)),
         TokenKind::Plus | TokenKind::Minus => Some((50, 51)),
+        TokenKind::Star | TokenKind::Slash | TokenKind::Percent => Some((55, 56)),
         _ => None,
     }
 }
@@ -745,6 +749,23 @@ mod tests {
             )),
         );
         assert_eq!(expr, expected);
+    }
+
+    #[test]
+    fn test_parse_multiplicative_precedence_and_associativity() {
+        let cases = [
+            ("2 + 3 * 4", "(Int(2) + (Int(3) * Int(4)))"),
+            ("10 - 6 / 4", "(Int(10) - (Int(6) / Int(4)))"),
+            ("2 * 3 % 4", "((Int(2) * Int(3)) % Int(4))"),
+            ("20 / 2 / 5", "((Int(20) / Int(2)) / Int(5))"),
+            ("(2 + 3) * 4", "((Int(2) + Int(3)) * Int(4))"),
+            ("?a * 2 > 5", "((?a * Int(2)) > Int(5))"),
+            ("-?a * 2", "((Int(0) - ?a) * Int(2))"),
+        ];
+        for (input, expected) in cases {
+            let (expr, _) = parse_test_expr(input);
+            assert_eq!(expr.to_string(), expected, "{input}");
+        }
     }
 
     #[test]

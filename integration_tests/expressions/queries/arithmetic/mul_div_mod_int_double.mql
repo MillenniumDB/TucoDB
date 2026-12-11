@@ -1,0 +1,14 @@
+// `*` and `%` keep Int for two Ints; `/` always returns Double; any Double operand gives Double.
+// A zero divisor (Int or Double) gives NULL.
+MATCH (?i :Item)
+WHERE ?i.count IS NOT NULL AND ?i.score IS NOT NULL
+RETURN
+    ?i,
+    ?i.count * 3 AS ?int_mul,
+    ?i.score * 2 AS ?dbl_mul,
+    ?i.count * ?i.score AS ?mixed_mul,
+    ?i.count / 4 AS ?int_div,
+    ?i.count / ?i.score AS ?mixed_div,
+    ?i.count % 4 AS ?int_mod,
+    ?i.score % 2 AS ?dbl_mod,
+    ?i.count % ?i.score AS ?mixed_mod

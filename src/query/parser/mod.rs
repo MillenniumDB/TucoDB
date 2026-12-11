@@ -3250,6 +3250,48 @@ impl<'a> QueryParser<'a> {
                     aggregates,
                 )?),
             )),
+            LogicalExpr::Mul(l, r) => Ok(LogicalExpr::Mul(
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+            )),
+            LogicalExpr::Div(l, r) => Ok(LogicalExpr::Div(
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+            )),
+            LogicalExpr::Mod(l, r) => Ok(LogicalExpr::Mod(
+                Box::new(self.rewrite_post_group_expr(
+                    *l,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                Box::new(self.rewrite_post_group_expr(
+                    *r,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+            )),
             LogicalExpr::Eq(l, r) => Ok(LogicalExpr::Eq(
                 Box::new(self.rewrite_post_group_expr(
                     *l,
@@ -3414,6 +3456,18 @@ fn substitute_return_aliases(
             Box::new(substitute_return_aliases(*l, projection)),
             Box::new(substitute_return_aliases(*r, projection)),
         ),
+        LogicalExpr::Mul(l, r) => LogicalExpr::Mul(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Div(l, r) => LogicalExpr::Div(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
+        LogicalExpr::Mod(l, r) => LogicalExpr::Mod(
+            Box::new(substitute_return_aliases(*l, projection)),
+            Box::new(substitute_return_aliases(*r, projection)),
+        ),
         LogicalExpr::Eq(l, r) => LogicalExpr::Eq(
             Box::new(substitute_return_aliases(*l, projection)),
             Box::new(substitute_return_aliases(*r, projection)),
@@ -3477,6 +3531,9 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
         }
         LogicalExpr::Add(l, r)
         | LogicalExpr::Sub(l, r)
+        | LogicalExpr::Mul(l, r)
+        | LogicalExpr::Div(l, r)
+        | LogicalExpr::Mod(l, r)
         | LogicalExpr::Eq(l, r)
         | LogicalExpr::Neq(l, r)
         | LogicalExpr::Lt(l, r)

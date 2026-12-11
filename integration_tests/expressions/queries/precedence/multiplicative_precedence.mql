@@ -1,0 +1,13 @@
+// `*`, `/`, `%` bind tighter than `+`/`-`, looser than unary minus, and associate left.
+MATCH (?i :Item)
+WHERE ?i.count * 2 > 20 - 4
+RETURN
+    ?i,
+    2 + 3 * 4 AS ?mul_over_add,
+    (2 + 3) * 4 AS ?parens,
+    10 - 6 / 4 AS ?div_over_sub,
+    -2 * 3 AS ?unary_minus,
+    2 * 3 % 4 AS ?left_assoc_mul_mod,
+    7 % 4 * 2 AS ?left_assoc_mod_mul,
+    20 / 2 / 5 AS ?left_assoc_div,
+    ?i.count - ?i.count % 10 AS ?round_down_10

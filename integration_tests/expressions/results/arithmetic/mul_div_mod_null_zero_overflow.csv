@@ -1,0 +1,2 @@
+?int_div_zero,?dbl_div_zero,?int_mod_zero,?dbl_mod_zero,?null_mul,?null_div,?str_mul,?bool_mod,?overflow_mul,?max_square,?min_mod_neg1,?min_div_neg1
+null,null,null,null,null,null,null,null,9223372036854776000,9223372030926249001,0,9223372036854776000
