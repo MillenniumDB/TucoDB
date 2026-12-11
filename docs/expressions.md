@@ -345,12 +345,12 @@ All comparison operators are infix, left-associative, precedence 40, and always 
 - **Behavior:**
   - **Numbers compare by value** across `Int`, `Double` and `Decimal`: `10 == 10.0`, `decimal(10) == 10` and `decimal("0.1") == 0.1` are all **`true`**.
     - `Int` vs `Double` and `Int` vs `Decimal` are exact: `9007199254740993 == 9007199254740992.0` is `false`, although both round to the same `f64`.
-    - `Decimal` vs `Double` converts the Decimal to the nearest `f64` (like PostgreSQL). Above about 450 billion, adjacent Decimals share one `f64`, so two different Decimals can both equal the same Double.
+    - `Decimal` vs `Double` converts the Decimal to the nearest `f64` (correctly rounded, like PostgreSQL), so an integral Decimal converts exactly like the equal `Int`. Above about 450 billion, adjacent Decimals share one `f64`, so two different Decimals can both equal the same Double.
     - `NaN` is never equal to anything, including another `NaN` and inside lists (`[NaN] == [NaN]` is `false`).
   - Other values are equal only if they have the same type and value; values of different types (e.g. `"5" == 5`) are **not** equal. `date`/`datetime` values compare as instants. Lists and dicts compare element by element **including element types**.
   - `null == null` evaluates to **`true`**; `null != null` evaluates to **`false`**; `null != 10` evaluates to **`true`**.
   - Inline property maps use the same rule: `(?x {price: 5})` matches `5`, `5.0` and `decimal(5)`.
-  - `DISTINCT`, `GROUP BY` and `UNION` deduplication stay type-strict: `5` and `5.0` are separate rows or groups. They treat all `NaN`s as one value (one row / group, like `null`), and `0.0` and `-0.0` as one value. Hash joins follow `==`: a `NaN` (or `null`) key matches nothing.
+  - `DISTINCT`, `GROUP BY` and `UNION` deduplication stay type-strict: `5` and `5.0` are separate rows or groups. They treat all `NaN`s as one value (one row / group, like `null`), and `0.0` and `-0.0` as one value. Hash joins follow `==`: `null` keys match each other (two entities both missing a property join on it, exactly as the `WHERE` filter would), and a `NaN` key matches nothing. A hash join returns exactly the pairs a row-by-row `==` would, including both Decimals that equal one large Double.
 - **Indexing:** `?x.k == <literal or $param>` in a `WHERE` conjunction is answered from the property index, like an inline `{k: v}` map. A number looks up each equal stored encoding (Int, Double, Decimal) that the key actually holds, so a key stored with one numeric type costs a single index seek.
 
 **Example:**

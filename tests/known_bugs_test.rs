@@ -244,6 +244,32 @@ fn c4_nan_grouping_equality_and_sort_order() {
     );
 }
 
+/// Q3 + C4: hash-join keys follow `==`: null keys (missing properties) match each other, NaN
+/// keys match nothing, and numbers match across types.
+#[test]
+fn q3_hash_join_keys_follow_query_equality() {
+    let (_dir, db) = import(&format!(
+        "{}A1 :JA v:1\nA2 :JA\nA3 :JA\nB1 :JB v:1.0\nB2 :JB\nB3 :JB\n",
+        filler_graph()
+    ));
+    let p = Params::new().set("nan", f64::NAN);
+    db.execute_with_params("MATCH (?n) WHERE ?n == A3 OR ?n == B3 SET ?n.v = $nan", &p)
+        .unwrap();
+    let q = "MATCH (?a :JA), (?b :JB) WHERE ?a.v == ?b.v RETURN ?a.v, ?b.v";
+    let plan = db.explain(q, false).unwrap().to_string();
+    assert!(plan.contains("HashJoin"), "expected a hash join:\n{plan}");
+    let mut rows: Vec<String> = db
+        .query(q)
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|r| format!("{:?}", r.values()))
+        .collect();
+    rows.sort();
+    // A1-B1 (1 == 1.0) and A2-B2 (null == null); not A3-B3 (NaN).
+    assert_eq!(rows, ["[Int(1), Double(1.0)]", "[Null, Null]"]);
+}
+
 /// C4 end to end: NaN from parameters groups once in DISTINCT / GROUP BY, sorts after numbers
 /// in both directions, and never satisfies `==`.
 #[test]

@@ -102,9 +102,29 @@ impl Decimal {
             .then(|| Self::parse(value))
     }
 
-    /// The nearest `f64`.
+    /// The nearest `f64` (correctly rounded, ties to even), so an integral Decimal converts
+    /// to exactly the same `f64` as the equal `i64`, and the conversion is monotonic.
     pub fn to_f64(self) -> f64 {
-        self.0 as f64 / Self::UNITS as f64
+        const EXACT: u64 = 1 << f64::MANTISSA_DIGITS;
+        let approx = self.0 as f64 / Self::UNITS as f64;
+        if self.0.unsigned_abs() <= EXACT {
+            // Both operands are exact, so the one IEEE division is correctly rounded.
+            return approx;
+        }
+        // `units` was rounded first, so `approx` may be one ulp off: pick the candidate nearest
+        // to units / UNITS exactly. Here |value| > 2^53 / 10^4 > 2^39, so every candidate is a
+        // multiple of 2^-13 and `c * 2^13` is an exact integer below 2^63.
+        let units = i128::from(self.0).abs();
+        let dist = |c: f64| (((c * 8192.0) as i128) * Self::UNITS_I128 - units * 8192).abs();
+        let mag = approx.abs();
+        let mut best = mag;
+        for c in [mag.next_down(), mag.next_up()] {
+            let (dc, db) = (dist(c), dist(best));
+            if dc < db || (dc == db && c.to_bits() & 1 == 0) {
+                best = c;
+            }
+        }
+        if self.0 < 0 { -best } else { best }
     }
 
     /// The value in units as `i128`, for exact mixed arithmetic.
@@ -192,6 +212,40 @@ impl std::str::FromStr for Decimal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn to_f64_is_correctly_rounded() {
+        // The decimal text parses to the nearest f64, which is the reference.
+        let check = |units: i64| {
+            let d = Decimal::from_units(units);
+            assert_eq!(d.to_f64(), d.to_string().parse::<f64>().unwrap(), "{d}");
+        };
+        // Integral values convert like the equal i64 (units/10^4 rounded twice did not).
+        let i = 237_446_527_811_843_i64;
+        assert_eq!(Decimal::from_units(i * Decimal::UNITS).to_f64(), i as f64);
+        for units in [
+            i * Decimal::UNITS,
+            -i * Decimal::UNITS,
+            6_000_000_000_000_002,
+            1 << 53,
+            (1 << 53) + 1,
+            i64::MAX,
+            i64::MIN,
+            i64::MIN + 1,
+            1,
+            -3,
+        ] {
+            check(units);
+        }
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            check(x as i64);
+            check((x >> 12) as i64);
+        }
+    }
 
     fn d(s: &str) -> Decimal {
         Decimal::parse(s).unwrap()

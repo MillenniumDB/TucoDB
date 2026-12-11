@@ -1,0 +1,2 @@
+// Q3: with two join keys, rows match when each key pair is == (null == null included).
+MATCH (?c :HashC), (?d :HashD) WHERE ?c.z == ?d.z AND ?c.w == ?d.w RETURN ?c, ?d

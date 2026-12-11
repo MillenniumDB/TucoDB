@@ -1,2 +1,2 @@
-// BUG: HashJoin rewrite skips null keys, but null == null is true.
+// Q3 (fixed): the HashJoin rewrite skipped null keys, but null == null is true.
 MATCH (?a :HashA), (?b :HashB) WHERE ?a.z == ?b.z RETURN ?a, ?b

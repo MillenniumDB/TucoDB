@@ -1,0 +1,3 @@
+// Q3: hash-join keys match exactly when == does, across Int, Double and Decimal. Above about
+// 4.5e11 == is not transitive: one Double equals two different Decimals (HE1, HE2 -> HF1).
+MATCH (?e :HashE), (?f :HashF) WHERE ?e.v == ?f.v RETURN ?e, ?f

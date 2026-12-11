@@ -126,28 +126,6 @@ pub fn equal_numeric_encodings(value: &Value) -> Option<Vec<([u8; 9], [u8; 9])>>
     Some(out)
 }
 
-/// A hashable stand-in for a numeric join key such that `canonical(a) == canonical(b)` exactly
-/// when `a == b` (except for non-integral values above about 4.5e11, where a Double matches no
-/// Decimal). Integral values become `Int`; other Doubles become the Decimal they equal, if any.
-pub fn canonical_numeric_key(value: &Value) -> Option<Value> {
-    Some(match *value {
-        Value::Int(_) => return None,
-        Value::Double(x) => match f64_as_exact_int(x) {
-            Some(i) => Value::Int(i),
-            None => match decimal_units_equal_to_f64(x) {
-                Some((lo, hi)) if lo == hi => Value::Decimal(Decimal::from_units(lo)),
-                // -0.0 and 0.0 are integral, so only NaN, infinities and huge values get here.
-                _ => return None,
-            },
-        },
-        Value::Decimal(d) if d.units() % Decimal::UNITS == 0 => {
-            Value::Int(d.units() / Decimal::UNITS)
-        }
-        Value::Decimal(_) => return None,
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,17 +181,5 @@ mod tests {
         // Both zeros.
         assert_eq!(tags(Value::Int(0)).iter().filter(|&&t| t == x).count(), 2);
         assert_eq!(equal_numeric_encodings(&Value::string("5")), None);
-    }
-
-    #[test]
-    fn canonical_keys_match_equality() {
-        let dec = |s: &str| Value::Decimal(Decimal::parse(s).unwrap());
-        assert_eq!(canonical_numeric_key(&Value::Double(5.0)), Some(Value::Int(5)));
-        assert_eq!(canonical_numeric_key(&dec("5")), Some(Value::Int(5)));
-        assert_eq!(canonical_numeric_key(&Value::Double(0.1)), Some(dec("0.1")));
-        assert_eq!(canonical_numeric_key(&dec("0.1")), None);
-        assert_eq!(canonical_numeric_key(&Value::Double(-0.0)), Some(Value::Int(0)));
-        assert_eq!(canonical_numeric_key(&Value::Double(0.30000000000000004)), None);
-        assert_eq!(canonical_numeric_key(&Value::Int(3)), None);
     }
 }

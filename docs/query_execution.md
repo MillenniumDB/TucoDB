@@ -44,7 +44,11 @@ The query engine translates declarative MQL query strings into physical B+Tree i
      - Disconnected 2-component BGP + WHERE equi-join -> Op::HashJoin. Each side is planned
        independently of the other, but both are correlated with variables bound outside the
        join (by an enclosing OPTIONAL / EXISTS / NOT EXISTS): the build side runs on the outer
-       row and uses them as inputs (rebuilt per outer row) instead of re-enumerating them
+       row and uses them as inputs (rebuilt per outer row) instead of re-enumerating them.
+       Rows match when every key pair is `==` (null == null; NaN matches nothing). The table
+       is keyed by a coarse hash key (every number as its nearest f64, so all `==`-equal
+       numbers share a bucket even where `==` is not transitive), and each candidate in the
+       bucket is confirmed with `==`
                │
                ▼
    [ Physical Optimizer (WCOJ + Greedy Fallback) ]

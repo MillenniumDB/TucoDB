@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use crate::catalog::Value;
-use crate::catalog::numeric::canonical_numeric_key;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding::Binding;
@@ -21,7 +20,9 @@ pub enum HashJoinKind {
 /// Build-and-probe Hash Join operating on materialized `Value` tuples.
 ///
 /// Supports arbitrary `(left_key, right_key)` equi-join pairs (including property-value joins
-/// such as `?a.city == ?b.city`), skipping `Value::Null` keys per standard join semantics.
+/// such as `?a.city == ?b.city`). Pairs match when every key pair is `==`: null matches null,
+/// NaN matches nothing, numbers match across types. The table is keyed by a coarser hash key
+/// (see [`HashJoin::extract_key`]) and each candidate in a bucket is confirmed with `==`.
 #[derive(Debug)]
 pub struct HashJoin {
     left: Box<dyn BindingIter>,
@@ -60,20 +61,32 @@ impl HashJoin {
         }
     }
 
-    /// Canonicalizes numeric join keys so values equal under `==` (`Int(10)`, `Double(10.0)`,
-    /// `Decimal(10)`) hash identically. A null or NaN key matches nothing (`NaN == NaN` is
-    /// false), so such rows are left out of the table / never probe it.
+    /// The hash key of a row: values equal under `==` always get equal hash keys, but equal
+    /// hash keys only mean "candidate" (see [`HashJoin::keys_match`]). Every number becomes
+    /// its nearest `f64`: `==` on numbers is exact or goes through `Decimal::to_f64`, so equal
+    /// numbers share it, even where `==` is not transitive (a Double equal to two different
+    /// large Decimals). Null is an ordinary key (`null == null`); a row with a NaN key matches
+    /// nothing (`NaN == NaN` is false), so it is left out of the table / never probes it.
     fn extract_key(binding: &Binding, keys: &[Var]) -> Option<Vec<Value>> {
         let mut tuple = Vec::with_capacity(keys.len());
         for k in keys {
-            let v = binding.get(k);
-            if v.is_null() || matches!(v, Value::Double(d) if d.is_nan()) {
-                return None;
-            }
-            let canon = canonical_numeric_key(v).unwrap_or_else(|| v.clone());
-            tuple.push(canon);
+            tuple.push(match binding.get(k) {
+                Value::Double(d) if d.is_nan() => return None,
+                Value::Double(d) => Value::Double(*d),
+                Value::Int(i) => Value::Double(*i as f64),
+                Value::Decimal(d) => Value::Double(d.to_f64()),
+                v => v.clone(),
+            });
         }
         Some(tuple)
+    }
+
+    /// Whether a probe row and a same-bucket build row really join: every key pair is `==`.
+    fn keys_match(&self, left: &Binding, right: &Binding) -> bool {
+        self.left_keys
+            .iter()
+            .zip(&self.right_keys)
+            .all(|(l, r)| left.get(l).query_eq(right.get(r)))
     }
 
     fn apply_right_vars(&self, dst: &mut Binding, src: &Binding) {
@@ -136,39 +149,36 @@ impl BindingIter for HashJoin {
 
             let left_binding = ctx.binding.clone();
             let probe_key = Self::extract_key(&left_binding, &self.left_keys);
-            let hits = probe_key.as_ref().and_then(|k| self.hash_table.get(k));
+            let bucket = probe_key
+                .as_ref()
+                .and_then(|k| self.hash_table.get(k))
+                .map_or(&[][..], Vec::as_slice);
 
             match self.kind {
-                HashJoinKind::Inner => {
-                    if let Some(matches) = hits
-                        && !matches.is_empty()
-                    {
+                HashJoinKind::Inner | HashJoinKind::LeftOuter => {
+                    let matches: Vec<Binding> = bucket
+                        .iter()
+                        .filter(|r| self.keys_match(&left_binding, r))
+                        .cloned()
+                        .collect();
+                    if !matches.is_empty() {
                         self.current_left = Some(left_binding);
-                        self.current_matches = matches.clone();
+                        self.current_matches = matches;
                         self.match_cursor = 0;
-                    }
-                }
-                HashJoinKind::LeftOuter => {
-                    if let Some(matches) = hits
-                        && !matches.is_empty()
-                    {
-                        self.current_left = Some(left_binding);
-                        self.current_matches = matches.clone();
-                        self.match_cursor = 0;
-                    } else {
+                    } else if self.kind == HashJoinKind::LeftOuter {
                         ctx.binding = left_binding;
                         self.null_right_vars(&mut ctx.binding);
                         return Ok(true);
                     }
                 }
                 HashJoinKind::Semi => {
-                    if hits.is_some_and(|m| !m.is_empty()) {
+                    if bucket.iter().any(|r| self.keys_match(&left_binding, r)) {
                         ctx.binding = left_binding;
                         return Ok(true);
                     }
                 }
                 HashJoinKind::Anti => {
-                    if !hits.is_some_and(|m| !m.is_empty()) {
+                    if !bucket.iter().any(|r| self.keys_match(&left_binding, r)) {
                         ctx.binding = left_binding;
                         return Ok(true);
                     }

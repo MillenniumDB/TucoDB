@@ -24,6 +24,23 @@ HA1 :HashA z:1
 HA2 :HashA
 HB1 :HashB z:1
 HB2 :HashB
+HC1 :HashC z:1 w:5
+HC2 :HashC w:5
+HC3 :HashC
+HD1 :HashD z:1 w:5
+HD2 :HashD w:5
+HD3 :HashD z:1
+HD4 :HashD
+HE1 :HashE v:decimal("600000000000.0002")
+HE2 :HashE v:decimal("600000000000.0003")
+HE3 :HashE v:decimal("237446527811843")
+HE4 :HashE v:decimal("0.1")
+HE5 :HashE v:decimal("2.5")
+HF1 :HashF v:600000000000.0002
+HF2 :HashF v:237446527811843.0
+HF3 :HashF v:237446527811843
+HF4 :HashF v:0.1
+HF5 :HashF v:3
 OX1 :OptA
 OW1 :OptC
 OW2 :OptC

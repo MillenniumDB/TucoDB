@@ -163,11 +163,16 @@ fn test_hash_join_property_equijoin_and_null_and_int_double() {
     );
 
     let res = db.query(q).unwrap();
-    // Int(10) == Double(10.0) matches (Alice, Book); Null == Null must NOT match!
-    assert_eq!(res.len(), 1);
+    // Int(10) == Double(10.0) matches (Alice, Book). Join keys follow `==`, where
+    // null == null is true, so the two entities missing `code` match too (Carol, NullItem).
+    let mut rows: Vec<Vec<Value>> = res.rows().iter().map(|r| r.values().to_vec()).collect();
+    rows.sort_by(|a, b| a[0].sort_cmp(&b[0]));
     assert_eq!(
-        res.rows()[0].values(),
-        &[Value::String("Alice".into()), Value::String("Book".into())]
+        rows,
+        vec![
+            vec![Value::String("Alice".into()), Value::String("Book".into())],
+            vec![Value::String("Carol".into()), Value::String("NullItem".into())],
+        ]
     );
 }
 
@@ -236,6 +241,10 @@ fn test_hash_join_direct_all_four_modes() {
                 (lk.clone(), Value::Null),
                 (lv.clone(), Value::String("LN".into())),
             ],
+            vec![
+                (lk.clone(), Value::Double(f64::NAN)),
+                (lv.clone(), Value::String("LNaN".into())),
+            ],
         ]));
         let right = Box::new(VecBindingIter::new(vec![
             vec![
@@ -249,6 +258,10 @@ fn test_hash_join_direct_all_four_modes() {
             vec![
                 (rk.clone(), Value::Null),
                 (rv.clone(), Value::String("RN".into())),
+            ],
+            vec![
+                (rk.clone(), Value::Double(f64::NAN)),
+                (rv.clone(), Value::String("RNaN".into())),
             ],
         ]));
         let mut join = HashJoin::new(
@@ -273,41 +286,44 @@ fn test_hash_join_direct_all_four_modes() {
         out
     };
 
-    // Inner: L1 matches R1a and R1b
+    // Keys follow `==`: 1 == 1.0, null == null; NaN matches nothing.
+    // Inner: L1 matches R1a and R1b, LN matches RN
     assert_eq!(
         run_mode(HashJoinKind::Inner),
         vec![
             (Value::String("L1".into()), Value::String("R1a".into())),
             (Value::String("L1".into()), Value::String("R1b".into())),
+            (Value::String("LN".into()), Value::String("RN".into())),
         ]
     );
 
-    // LeftOuter: L1 x {R1a, R1b}, L2 x Null, LN x Null
+    // LeftOuter: L1 x {R1a, R1b}, L2 x Null, LN x RN, LNaN x Null
     assert_eq!(
         run_mode(HashJoinKind::LeftOuter),
         vec![
             (Value::String("L1".into()), Value::String("R1a".into())),
             (Value::String("L1".into()), Value::String("R1b".into())),
             (Value::String("L2".into()), Value::Null),
-            (Value::String("LN".into()), Value::Null),
+            (Value::String("LN".into()), Value::String("RN".into())),
+            (Value::String("LNaN".into()), Value::Null),
         ]
     );
 
-    // Semi: L1 once
+    // Semi: L1 and LN once each
     let semi: Vec<Value> = run_mode(HashJoinKind::Semi)
         .into_iter()
         .map(|(l, _)| l)
         .collect();
-    assert_eq!(semi, vec![Value::String("L1".into())]);
+    assert_eq!(semi, vec![Value::String("L1".into()), Value::String("LN".into())]);
 
-    // Anti: L2 and LN
+    // Anti: L2 and LNaN
     let anti: Vec<Value> = run_mode(HashJoinKind::Anti)
         .into_iter()
         .map(|(l, _)| l)
         .collect();
     assert_eq!(
         anti,
-        vec![Value::String("L2".into()), Value::String("LN".into())]
+        vec![Value::String("L2".into()), Value::String("LNaN".into())]
     );
 }
 

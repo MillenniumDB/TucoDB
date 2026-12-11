@@ -253,6 +253,13 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **Q3. Hash join drops `null == null` matches** · `rewriter.rs:445`, `executor/binding_iter/hash_join.rs:67` · Medium · Reproduced
 - **Test:** `known_bugs_query/hash_join_null_keys`.
+- **Status: ✅ FIXED.** Decision: equality joins follow `==`. Hash-join keys now treat null as an ordinary key value, so the result no longer depends on whether the optimizer picks a hash join. NaN keys still match nothing (C4).
+  - The two `join_test` tests that asserted "Null == Null must NOT match" are updated, and the direct test also checks NaN rows in all four join modes.
+  - New tests: `known_bugs_query/hash_join_null_keys_two_keys` (two keys, partly null) and `q3_hash_join_keys_follow_query_equality` (null and cross-type numbers match, NaN doesn't; the plan is a HashJoin).
+  - **Numeric keys (same fix):** the old canonical key (one representative per `==` class) cannot work above ~4.5e11, where `==` between Decimal and Double is not transitive. One Double equals two adjacent Decimals, so the join returned neither pair. Now every number hashes as its nearest `f64`, which all `==`-equal numbers share, and each bucket candidate is confirmed with `==`. `canonical_numeric_key` is removed.
+  - **`Decimal::to_f64` is now correctly rounded.** It divided the already-rounded unit count, so above 2^53 units (~9e11) it could be one ulp off: `237446527811843.0 == decimal("237446527811843")` was false although both equal the `Int`. Integral Decimals now convert exactly like the equal `Int`, which the coarse key relies on.
+  - **Tests:** `known_bugs_query/hash_join_numeric_keys` (2 of its 5 pairs missing on the old code; matches row-by-row `==`) and the `decimal::to_f64_is_correctly_rounded` unit test, against the correctly rounded string parse.
+  - **Speed (300k × 300k, release):** numeric keys unchanged (0.37 s); string keys about 4% slower (0.41 → 0.43 s), from the `==` check per candidate.
 
 **Q4. DISTINCT + ORDER BY + huge LIMIT aborts the process (new in `dfc6fc1`)** · `rewriter.rs:177` → `top_k.rs:205` · **High** · Reproduced
 - **Defect:** `Vec::with_capacity(offset + limit)` has no cap, unlike the non-distinct path, which caps at 1024.
@@ -318,6 +325,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **E7. HashJoin key canonicalization disagrees with filter equality above 2^53** · `hash_join.rs:62-80` · Low · Possible
 - **Status: ✅ FIXED** in `8cf26b6`: keys use `canonical_numeric_key`, which matches the exact `==`. Remaining gap: non-integral Doubles above ~4.5e11 match no Decimal key.
+  - **Gap closed with Q3:** the canonical key is gone. The table hashes every number as its nearest `f64` and confirms each bucket candidate with `==`, so the join returns exactly the `==` pairs, even where `==` is not transitive.
 
 ### 2.6 Search, tensors & CLI (`src/storage/text_search/`, `sparse_search/`, `tensor_store.rs`, `cli/line_editor.rs`)
 
