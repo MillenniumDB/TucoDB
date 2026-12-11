@@ -213,8 +213,7 @@ impl GraphCatalog {
             graph_id,
             buffer_manager.clone(),
             page_allocator.clone(),
-            0,
-        )?);
+        ));
         let graph_dir = buffer_manager.graph_dir(graph_id)?;
         let read_only = buffer_manager.is_read_only(graph_id)?;
         let tensors = Arc::new(TensorStoreManager::new(graph_dir, read_only));
@@ -278,7 +277,6 @@ impl GraphCatalog {
             bpt_lfte,
             bpt_ltfe,
             bpt_ext,
-            last_str_page,
         ) = {
             let data = catalog_root.read();
             (
@@ -296,7 +294,6 @@ impl GraphCatalog {
                 read_u32(&*data, OFFSET_BPT_LABEL_FROM_TO_EDGE),
                 read_u32(&*data, OFFSET_BPT_LABEL_TO_FROM_EDGE),
                 read_u32(&*data, OFFSET_BPT_EXT2ID),
-                read_u32(&*data, OFFSET_LAST_STR_PAGE),
             )
         };
 
@@ -333,8 +330,7 @@ impl GraphCatalog {
             graph_id,
             buffer_manager.clone(),
             page_allocator.clone(),
-            last_str_page,
-        )?);
+        ));
         let stats = CatalogStats::load_from_pages(graph_id, &catalog_root, &buffer_manager)?;
         let graph_dir = buffer_manager.graph_dir(graph_id)?;
         let read_only = buffer_manager.is_read_only(graph_id)?;

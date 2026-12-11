@@ -20,7 +20,7 @@ Every test listed below **fails on `dfc6fc1`** and should pass once its bug is f
 | Rust tests | `tests/known_bugs_test.rs` | `cargo test -q --test known_bugs_test` |
 | Rust test (aborts process) | `tests/known_bugs_leaf_split_test.rs` | `cargo test -q --test known_bugs_leaf_split_test` |
 
-Current status: 18/18 integration queries FAIL, 14/14 `known_bugs_test` FAIL, and `known_bugs_leaf_split_test` aborts with SIGABRT.
+Status when the tests were written: 18/18 integration queries FAIL, 14/14 `known_bugs_test` FAIL, and `known_bugs_leaf_split_test` aborts with SIGABRT.
 
 > ⚠️ These tests make `cargo test` and the full integration suite red until the bugs are fixed. On Windows, the `Stop` hook only triggers on `src/` changes, so these files alone do not trigger it. If you need a green baseline, mark the Rust tests `#[ignore]` or move the datasets aside temporarily.
 
@@ -32,7 +32,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 | # | ID | Issue | Impact | Test |
 | :- | :- | :--- | :--- | :--- |
-| 1 | C1 | String store's append cursor lands inside live data after a reopen or rollback | **Silent data corruption** | `known_bugs_updates/multipage_blob_survives_reopen` |
+| 1 | C1 ✅ | String store's append cursor lands inside live data after a reopen or rollback (**fixed**) | **Silent data corruption** | `known_bugs_updates/multipage_blob_survives_reopen` |
 | 2 | T1 | Tensor store rollback leaves a reused free slot marked ALIVE | Phantom search hits; a later insert can overwrite another entity's vector | `t1_tensor_rollback_restores_reused_free_slot` |
 | 3 | I1 | Import keeps every value of a repeated property | Index and reads disagree; stats are double-counted | `known_bugs_import/dup_*` (4 queries) |
 | 4 | I6 | Re-import leaves a stale `graph.db-journal`, which is replayed over the fresh import | Corrupted fresh import | `i6_reimport_ignores_stale_journal` |
@@ -99,6 +99,11 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Repro:** import a 1000-int list, then insert a 300-char string in a new process. Reading the list fails with `Unknown nested value tag: 0x79` (0x79 is `'y'`).
 - **Fix:** persist the append offset, or a per-page first-record offset.
 - **Test:** `known_bugs_updates/multipage_blob_survives_reopen`.
+- **Status: ✅ FIXED.**
+  - **Change:** the last string page's next-page slot now stores `STR_CHAIN_END_TAG | append_offset`. Both the runtime writer and the importer write it.
+  - **Cursor:** the append cursor is computed lazily on the first write after open or rollback.
+  - **Older files** (slot = 0): the cursor is recovered by walking the chain from the first string page.
+  - **Tests:** `string_store_append_cursor::*` in `tests/catalog_test.rs`.
 
 **C2. `SET` with the same instant in another form is ignored** · `graph_catalog.rs:2011`, `:2204` · Medium · Reproduced
 - **Defect:** the "no change" check uses `DateTime::eq`, which compares only the instant.

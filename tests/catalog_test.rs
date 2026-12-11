@@ -384,9 +384,7 @@ fn test_node_name_encoding_and_catalog_roundtrip() {
     );
     assert_eq!(
         catalog.get_node_name_typed(n_uuid).unwrap(),
-        Some(
-            NodeName::uuid_from_str("123e4567-e89b-12d3-a456-426614174000").unwrap()
-        )
+        Some(NodeName::uuid_from_str("123e4567-e89b-12d3-a456-426614174000").unwrap())
     );
 }
 
@@ -407,7 +405,10 @@ fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
     assert_eq!(d_plain.kind(), DateTimeType::Date);
     assert_eq!(d_plain.to_string(), "date(\"2026-12-04\")");
     assert_eq!(dt_utc_ms.kind(), DateTimeType::DateTime);
-    assert_eq!(dt_utc_ms.to_string(), "datetime(\"2026-12-04T09:14:00.500Z\")");
+    assert_eq!(
+        dt_utc_ms.to_string(),
+        "datetime(\"2026-12-04T09:14:00.500Z\")"
+    );
     assert_eq!(t_plain.kind(), DateTimeType::Time);
     assert_eq!(t_plain.to_string(), "time(\"09:00:00\")");
 
@@ -417,10 +418,9 @@ fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
         let rec = v
             .to_record(|_| panic!("DateTime must be stored inline in 8 bytes"))
             .unwrap();
-        let decoded = Value::from_record(&rec, |_| {
-            panic!("DateTime must not read external storage")
-        })
-        .unwrap();
+        let decoded =
+            Value::from_record(&rec, |_| panic!("DateTime must not read external storage"))
+                .unwrap();
         let decoded_dt = decoded.get_datetime().expect("Expected DateTime");
         assert!(dt.identical(&decoded_dt));
         assert_eq!(decoded.to_string(), dt.to_string());
@@ -463,4 +463,179 @@ fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
             .to_string(),
         "datetime(\"2026-12-04T06:14:00.500-03:00\")"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// String store append cursor (finding C1 in docs/review_findings.md)
+// ---------------------------------------------------------------------------------------------
+
+mod string_store_append_cursor {
+    use rust_db::{Database, DatabaseConfig, ImportConfig, PAGE_SIZE};
+    use tempfile::TempDir;
+
+    const LAST_STR_PAGE_OFFSET: usize = 72;
+
+    fn cfg() -> DatabaseConfig {
+        DatabaseConfig::default().with_buffer_pool_mb(8)
+    }
+
+    fn qm_with_big_list() -> String {
+        let items: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
+        format!("SB1 :StrBlob big:[{}]\nOTHER :Other\n", items.join(","))
+    }
+
+    fn read_big(db: &Database) -> String {
+        let rows = db
+            .query("MATCH (?a :StrBlob) WHERE ?a.big IS NOT NULL RETURN ?a.big")
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        format!("{:?}", rows.rows()[0].get(0).unwrap())
+    }
+
+    fn read_string(db: &Database, name: &str) -> String {
+        let rows = db
+            .query(&format!("MATCH (?a :{name}) RETURN ?a.s"))
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        match rows.rows()[0].get(0).unwrap() {
+            rust_db::Value::String(s) => s.to_string(),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Imported multi-page blob ends on a continuation page; a write after reopen must not
+    /// overwrite its tail.
+    #[test]
+    fn imported_multipage_blob_survives_append_after_reopen() {
+        let dir = TempDir::new().unwrap();
+        let (db, _) = Database::import_from_str(
+            &qm_with_big_list(),
+            dir.path(),
+            ImportConfig::default(),
+            cfg(),
+        )
+        .unwrap();
+        let before = read_big(&db);
+        drop(db);
+
+        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        db.execute(&format!(
+            "INSERT (SB2 :Short {{s: \"{}\"}})",
+            "y".repeat(300)
+        ))
+        .unwrap();
+        assert_eq!(read_big(&db), before);
+        drop(db);
+
+        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        assert_eq!(read_big(&db), before);
+        assert_eq!(read_string(&db, "Short"), "y".repeat(300));
+    }
+
+    /// Same scenario with blobs written at runtime (not by the importer), across reopens.
+    #[test]
+    fn runtime_multipage_string_survives_append_after_reopen() {
+        let dir = TempDir::new().unwrap();
+        let (db, _) =
+            Database::import_from_str("OTHER :Other\n", dir.path(), ImportConfig::default(), cfg())
+                .unwrap();
+        let long = "abcdefghij".repeat(900); // 9000 bytes: spans three pages
+        db.execute(&format!("INSERT (L1 :Long {{s: \"{long}\"}})"))
+            .unwrap();
+        drop(db);
+
+        for i in 0..3 {
+            let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+            db.execute(&format!(
+                "INSERT (X{i} :Extra{i} {{s: \"{}\"}})",
+                "z".repeat(200 + i)
+            ))
+            .unwrap();
+            assert_eq!(read_string(&db, "Long"), long);
+        }
+        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        assert_eq!(read_string(&db, "Long"), long);
+        for i in 0..3 {
+            assert_eq!(read_string(&db, &format!("Extra{i}")), "z".repeat(200 + i));
+        }
+    }
+
+    /// Files written before the end-of-chain marker store 0 in the last page's next-page slot;
+    /// the cursor must be recovered by walking the chain.
+    #[test]
+    fn legacy_file_without_chain_end_marker_recovers_cursor() {
+        let dir = TempDir::new().unwrap();
+        let (db, _) = Database::import_from_str(
+            &qm_with_big_list(),
+            dir.path(),
+            ImportConfig::default(),
+            cfg(),
+        )
+        .unwrap();
+        let before = read_big(&db);
+        drop(db);
+
+        // Rewrite the last string page's slot to 0, as files written before the fix had it.
+        let db_file = dir.path().join("graph.db");
+        let mut bytes = std::fs::read(&db_file).unwrap();
+        let last = u32::from_le_bytes(
+            bytes[LAST_STR_PAGE_OFFSET..LAST_STR_PAGE_OFFSET + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        assert!(last > 1, "expected the list to span several string pages");
+        bytes[last * PAGE_SIZE..last * PAGE_SIZE + 4].copy_from_slice(&0u32.to_le_bytes());
+        std::fs::write(&db_file, bytes).unwrap();
+
+        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        assert_eq!(read_big(&db), before);
+        db.execute(&format!(
+            "INSERT (SB2 :Short {{s: \"{}\"}})",
+            "y".repeat(300)
+        ))
+        .unwrap();
+        assert_eq!(read_big(&db), before);
+        drop(db);
+
+        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        assert_eq!(read_big(&db), before);
+        assert_eq!(read_string(&db, "Short"), "y".repeat(300));
+    }
+
+    /// Rollback must reset the cursor to the restored pages, not keep the rolled-back position.
+    #[test]
+    fn rollback_restores_string_append_cursor() {
+        let dir = TempDir::new().unwrap();
+        let (db, _) = Database::import_from_str(
+            &qm_with_big_list(),
+            dir.path(),
+            ImportConfig::default(),
+            cfg(),
+        )
+        .unwrap();
+        let before = read_big(&db);
+
+        {
+            let mut tx = db.begin_write().unwrap();
+            tx.execute(&format!(
+                "INSERT (RB :Rolled {{s: \"{}\"}})",
+                "r".repeat(5000)
+            ))
+            .unwrap();
+            tx.rollback().unwrap();
+        }
+        db.execute(&format!(
+            "INSERT (SB2 :Short {{s: \"{}\"}})",
+            "y".repeat(300)
+        ))
+        .unwrap();
+        assert_eq!(read_big(&db), before);
+        assert_eq!(read_string(&db, "Short"), "y".repeat(300));
+        drop(db);
+
+        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        assert_eq!(read_big(&db), before);
+        assert_eq!(read_string(&db, "Short"), "y".repeat(300));
+        assert!(db.query("MATCH (?a :Rolled) RETURN ?a").unwrap().is_empty());
+    }
 }

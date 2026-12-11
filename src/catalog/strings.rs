@@ -48,6 +48,27 @@ pub fn read_size(bytes: &[u8]) -> (usize, usize) {
     (res, count)
 }
 
+/// Tag bit stored in the next-page slot (bytes 0..4) of the **last** string page.
+///
+/// The last page of the chain has no successor, so its slot holds
+/// `STR_CHAIN_END_TAG | append_offset` instead of a page number: the byte offset within that page
+/// where the next blob will be written. Without it the append position cannot be recovered when
+/// the last page is a continuation of a multi-page blob (it then starts with payload bytes, not a
+/// length prefix). Legacy files store `0` there and are handled by [`StringManager::scan_chain`].
+pub const STR_CHAIN_END_TAG: u32 = 0x8000_0000;
+
+/// Encodes the end-of-chain marker for the last string page.
+pub fn encode_chain_end(append_offset: usize) -> u32 {
+    debug_assert!((4..=PAGE_SIZE).contains(&append_offset));
+    STR_CHAIN_END_TAG | append_offset as u32
+}
+
+/// Decodes a next-page slot: `Some(append_offset)` if it is an end-of-chain marker.
+pub fn decode_chain_end(slot: u32) -> Option<usize> {
+    (slot & STR_CHAIN_END_TAG != 0).then_some((slot & !STR_CHAIN_END_TAG) as usize)
+}
+
+#[derive(Clone, Copy)]
 struct WriteCursor {
     current_page: u32,
     current_offset: usize,
@@ -58,71 +79,135 @@ pub struct StringManager {
     graph_id: u32,
     buffer_manager: Arc<BufferManager>,
     page_allocator: Arc<PageAllocator>,
-    write_cursor: Mutex<WriteCursor>,
+    /// Append position; `None` until the first write after open / rollback (computed lazily so
+    /// read-only opens never pay for it).
+    write_cursor: Mutex<Option<WriteCursor>>,
 }
 
 impl StringManager {
-    pub fn new(
-        graph_id: u32,
-        buffer_manager: Arc<BufferManager>,
-        last_str_page: u32,
-    ) -> Result<Self> {
+    pub fn new(graph_id: u32, buffer_manager: Arc<BufferManager>) -> Self {
         let page_allocator = Arc::new(PageAllocator::new(graph_id, buffer_manager.clone()));
-        Self::with_allocator(graph_id, buffer_manager, page_allocator, last_str_page)
+        Self::with_allocator(graph_id, buffer_manager, page_allocator)
     }
 
     pub fn with_allocator(
         graph_id: u32,
         buffer_manager: Arc<BufferManager>,
         page_allocator: Arc<PageAllocator>,
-        last_str_page: u32,
-    ) -> Result<Self> {
-        let current_offset = Self::scan_last_page_offset(graph_id, &buffer_manager, last_str_page)?;
-
-        Ok(Self {
+    ) -> Self {
+        Self {
             graph_id,
             buffer_manager,
             page_allocator,
-            write_cursor: Mutex::new(WriteCursor {
-                current_page: last_str_page,
-                current_offset,
-            }),
-        })
-    }
-
-    fn scan_last_page_offset(
-        graph_id: u32,
-        buffer_manager: &Arc<BufferManager>,
-        last_str_page: u32,
-    ) -> Result<usize> {
-        if last_str_page != 0 {
-            let page = buffer_manager.get_page(PageId::new(graph_id, last_str_page))?;
-            let data = page.read();
-            let mut offset = 4usize; // Bytes 0..4 reserved for next_page pointer
-            while offset < PAGE_SIZE {
-                let (len, bytes_for_len) = read_size(&data[offset..]);
-                if len == 0 && bytes_for_len == 1 && data[offset] == 0 {
-                    break;
-                }
-                offset += bytes_for_len + len;
-            }
-            Ok(offset.min(PAGE_SIZE))
-        } else {
-            Ok(4)
+            write_cursor: Mutex::new(None),
         }
     }
 
-    /// Re-synchronizes the in-memory append cursor from Page 0 (called after transaction rollback).
-    pub fn reload_from_catalog(&self, catalog_root: &PageGuard) -> Result<()> {
-        let last_str_page = {
+    fn corrupted(&self, page: u32, msg: String) -> DatabaseError {
+        DatabaseError::InvalidNodeFormat(PageId::new(self.graph_id, page), msg)
+    }
+
+    /// Recovers the append position from Page 0 and the last string page.
+    fn load_cursor(&self, catalog_root: &PageGuard) -> Result<WriteCursor> {
+        let (first_page, last_page) = {
             let data = catalog_root.read();
-            read_u32(&*data, OFFSET_LAST_STR_PAGE)
+            (
+                read_u32(&*data, OFFSET_FIRST_STR_PAGE),
+                read_u32(&*data, OFFSET_LAST_STR_PAGE),
+            )
         };
-        let current_offset =
-            Self::scan_last_page_offset(self.graph_id, &self.buffer_manager, last_str_page)?;
-        let mut cursor = self.write_cursor.lock().unwrap();
-        cursor.current_page = last_str_page;
-        cursor.current_offset = current_offset;
+        if last_page == 0 {
+            return Ok(WriteCursor {
+                current_page: 0,
+                current_offset: 4,
+            });
+        }
+
+        let slot = {
+            let page = self
+                .buffer_manager
+                .get_page(PageId::new(self.graph_id, last_page))?;
+            read_u32(&*page.read(), 0)
+        };
+        let current_offset = match decode_chain_end(slot) {
+            Some(off) if (4..=PAGE_SIZE).contains(&off) => off,
+            Some(off) => {
+                return Err(self.corrupted(
+                    last_page,
+                    format!("Invalid string append offset {off} in last string page"),
+                ));
+            }
+            None if slot == 0 => self.scan_chain(first_page, last_page)?,
+            None => {
+                return Err(self.corrupted(
+                    last_page,
+                    format!("Last string page links to page {slot}"),
+                ));
+            }
+        };
+        Ok(WriteCursor {
+            current_page: last_page,
+            current_offset,
+        })
+    }
+
+    /// Legacy recovery for files written before [`STR_CHAIN_END_TAG`]: walks the whole chain from
+    /// the first string page, following blob lengths across page boundaries, and returns the
+    /// append offset within `last_page`.
+    ///
+    /// Relies on the writers' invariants: pages start zeroed, a length prefix is never split
+    /// across pages, and stored blobs are never empty, so a `0x00` where a length prefix is
+    /// expected marks the unused tail of a page.
+    fn scan_chain(&self, first_page: u32, last_page: u32) -> Result<usize> {
+        let max_pages = self.buffer_manager.page_count(self.graph_id)?;
+        let mut page_num = first_page;
+        let mut carry = 0usize; // payload bytes of the current blob still to skip
+        for _ in 0..max_pages {
+            let page = self
+                .buffer_manager
+                .get_page(PageId::new(self.graph_id, page_num))?;
+            let data = page.read();
+
+            let mut pos = 4usize;
+            let take = min(carry, PAGE_SIZE - pos);
+            pos += take;
+            carry -= take;
+
+            while carry == 0 && pos < PAGE_SIZE && data[pos] != 0 {
+                let (len, len_len) = read_size(&data[pos..]);
+                if pos + len_len > PAGE_SIZE || data[pos + len_len - 1] & 0x80 != 0 {
+                    return Err(self.corrupted(page_num, "Truncated string length prefix".into()));
+                }
+                pos += len_len;
+                let in_page = min(len, PAGE_SIZE - pos);
+                pos += in_page;
+                carry = len - in_page;
+            }
+
+            if page_num == last_page {
+                if carry != 0 {
+                    return Err(self.corrupted(
+                        page_num,
+                        "String blob continues past the last string page".into(),
+                    ));
+                }
+                return Ok(pos);
+            }
+            page_num = read_u32(&*data, 0);
+            if page_num == 0 || decode_chain_end(page_num).is_some() {
+                return Err(self.corrupted(
+                    last_page,
+                    "String page chain ends before the last string page".into(),
+                ));
+            }
+        }
+        Err(self.corrupted(last_page, "String page chain does not terminate".into()))
+    }
+
+    /// Invalidates the in-memory append cursor (called after transaction rollback); it is
+    /// recomputed from the restored pages on the next write.
+    pub fn reload_from_catalog(&self, _catalog_root: &PageGuard) -> Result<()> {
+        *self.write_cursor.lock().unwrap() = None;
         Ok(())
     }
 
@@ -167,7 +252,7 @@ impl StringManager {
 
         // Traverse continuation pages
         while remaining > 0 {
-            if next_page_num == 0 {
+            if next_page_num == 0 || decode_chain_end(next_page_num).is_some() {
                 return Err(DatabaseError::InvalidNodeFormat(
                     current_page.page_id(),
                     "Unexpected end of chained string pages (next_page is 0)".into(),
@@ -267,7 +352,11 @@ impl StringManager {
         }
 
         // 2. Blob not found, append to collection
-        let mut cursor = self.write_cursor.lock().unwrap();
+        let mut cursor_slot = self.write_cursor.lock().unwrap();
+        let mut cursor = match *cursor_slot {
+            Some(c) => c,
+            None => self.load_cursor(catalog_root)?,
+        };
         let mut len_prefix = Vec::with_capacity(4);
         write_size(bytes.len(), &mut len_prefix);
 
@@ -348,6 +437,19 @@ impl StringManager {
             cursor.current_offset += can_write;
             written += can_write;
         }
+
+        // Persist the append position in the last page's next-page slot (see STR_CHAIN_END_TAG).
+        {
+            let page = self
+                .buffer_manager
+                .get_page(PageId::new(self.graph_id, cursor.current_page))?;
+            write_u32(
+                &mut *page.write(),
+                0,
+                encode_chain_end(cursor.current_offset),
+            );
+        }
+        *cursor_slot = Some(cursor);
 
         // 3. Register blob in Ext2ID index
         let mut index_entry = [0u8; 16];

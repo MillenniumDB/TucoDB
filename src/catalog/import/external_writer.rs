@@ -1,5 +1,6 @@
 use std::io::Write;
 
+use crate::catalog::strings::encode_chain_end;
 use crate::error::Result;
 use crate::storage::page::PAGE_SIZE;
 
@@ -101,8 +102,8 @@ impl ExternalWriter {
         }
 
         let first_page = (self.base_file_offset / PAGE_SIZE as u64) as u32;
-        // The last page has next_page = 0
-        self.buffer[0..4].copy_from_slice(&0u32.to_le_bytes());
+        // The last page stores the append offset instead of a next-page link.
+        self.buffer[0..4].copy_from_slice(&encode_chain_end(self.current_pos).to_le_bytes());
         writer.write_all(&self.buffer)?;
         self.pages_written += 1;
 
