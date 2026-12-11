@@ -202,7 +202,9 @@ impl TopK {
     fn run_distinct_heap(&mut self, ctx: &mut ExecutionContext, keep: usize) -> Result<()> {
         let criteria_ids = &self.criteria_ids;
         let distinct_ids = &self.distinct_var_ids;
-        let mut heap: Vec<(Vec<Value>, Vec<Value>)> = Vec::with_capacity(keep);
+        // `keep` is OFFSET + LIMIT from the query and can be huge: reserve no more than the
+        // bounded-heap size and let the heap grow with the rows actually kept.
+        let mut heap: Vec<(Vec<Value>, Vec<Value>)> = Vec::with_capacity(keep.min(HEAP_MAX_KEEP));
         let mut in_heap: HashSet<Vec<Value>> = HashSet::with_capacity(keep.min(4096));
         let mut key_buf: Vec<Value> = Vec::with_capacity(distinct_ids.len());
 

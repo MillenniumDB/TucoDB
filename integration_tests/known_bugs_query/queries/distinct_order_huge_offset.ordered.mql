@@ -1,0 +1,2 @@
+// Q4 (fixed): OFFSET + LIMIT near i64::MAX must saturate, not overflow or preallocate.
+MATCH (?x :Dist) RETURN DISTINCT ?x.v ORDER BY ?x.v DESC LIMIT 9223372036854775807 OFFSET 9223372036854775807

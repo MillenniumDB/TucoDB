@@ -1,0 +1,2 @@
+// Q4 (fixed): a huge LIMIT with a small OFFSET still skips and deduplicates correctly.
+MATCH (?x :Dist) RETURN DISTINCT ?x.v ORDER BY ?x.v LIMIT 9223372036854775807 OFFSET 1

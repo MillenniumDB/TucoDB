@@ -40,7 +40,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 | 6 | S3 | Lazy `RowStream` holds no read permit | A concurrent write mutates pages under an open stream (reachable from the Python and Node bindings) | `s3_row_stream_is_isolated_from_concurrent_writer` |
 | 7 | S1 | `BPlusTreeDir<8>` directory page overflows | Panic in BM25 `term_stats` trees | `s1_dir_page_layout_*` |
 | 8 | S2 | Leaf split after deletes panics, then the process aborts | Process abort | `known_bugs_leaf_split_test` |
-| 9 | Q4 | `RETURN DISTINCT … ORDER BY … LIMIT <huge>` aborts the process (new in `dfc6fc1`) | Kills the host process, including the bindings | `known_bugs_query/distinct_order_huge_limit` |
+| 9 | Q4 ✅ | `RETURN DISTINCT … ORDER BY … LIMIT <huge>` aborts the process (new in `dfc6fc1`) (**fixed**) | Kills the host process, including the bindings | `known_bugs_query/distinct_order_huge_limit` |
 | 10 | Q1/Q2 | Rewriter produces wrong results (correlated hash join; mixed-type range pushdown) | Wrong query results | `known_bugs_query/*` |
 
 ---
@@ -230,6 +230,8 @@ Where the correct behaviour was a judgement call, the expected output records th
 **Q4. DISTINCT + ORDER BY + huge LIMIT aborts the process (new in `dfc6fc1`)** · `rewriter.rs:177` → `top_k.rs:205` · **High** · Reproduced
 - **Defect:** `Vec::with_capacity(offset + limit)` has no cap, unlike the non-distinct path, which caps at 1024.
 - **Test:** `known_bugs_query/distinct_order_huge_limit.ordered`.
+- **Status: ✅ FIXED.** The DISTINCT heap reserves `min(keep, 1024)` like the other top-k paths and grows with the rows kept. All other allocations sized by a query value were already capped.
+  - **Tests:** also `distinct_order_huge_offset.ordered` and `distinct_order_huge_limit_offset.ordered`.
 
 **Q5. Variable first used in an expression, then bound by MATCH, panics** · `parser/expr_parser.rs`, `parser/mod.rs:1790` · High · Reproduced
 - **Defect:** the variable is created with type `Unassigned`, which has size 0.
