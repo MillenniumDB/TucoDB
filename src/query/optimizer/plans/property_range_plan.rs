@@ -185,9 +185,10 @@ fn pad_str_inl_u64(bytes: &[u8]) -> u64 {
 }
 
 /// Computes inclusive `[min_rec, max_rec]` 9-byte ranges for `Value::String` across:
-/// 1. `ValueDiskType::StrInl` (strings `<= 8` bytes, exact zero-padded big-endian lexicographic range)
-/// 2. `ValueDiskType::StrExt` (strings `> 8` bytes, tight 2-byte prefix range `[p0, p1, 0..0]`..`[p0, p1, FF..FF]`,
-///    with the residual `Filter` verifying characters beyond byte 2).
+/// 1. `ValueDiskType::StrInl` (strings `<= 8` bytes not ending in NUL, exact zero-padded
+///    big-endian lexicographic range)
+/// 2. `ValueDiskType::StrExt` (all other strings, 2-byte zero-padded prefix range
+///    `[p0, p1, 0..0]`..`[p0, p1, FF..FF]`, with the residual `Filter` verifying the rest).
 fn build_string_value_ranges(
     min: Option<&PropertyBound>,
     max: Option<&PropertyBound>,
@@ -223,7 +224,9 @@ fn build_string_value_ranges(
                 if bytes.len() > 8 {
                     // Every inline string <= bytes[..8] is strictly less than a >8-byte bound.
                     Some(p)
-                } else if b.inclusive {
+                } else if b.inclusive || bytes.last() == Some(&0) {
+                    // A bound ending in NUL pads like the shorter string, which is below it
+                    // (`"a" < "a\0"`): keep that padded value even for `<`.
                     Some(p)
                 } else {
                     p.checked_sub(1)
@@ -259,21 +262,28 @@ fn build_string_value_ranges(
         },
     };
 
+    // External strings are non-empty and either longer than 8 bytes or end in NUL. So no
+    // external string is <= "", and for a short bound not ending in NUL, an external string
+    // sharing the bound's first bytes is longer than the bound and sorts after it. A bound
+    // ending in NUL may equal or exceed such a short external string: use its zero-padded
+    // prefix (padding is monotone: s <= bound implies prefix(s) <= prefix(bound)).
     let ext_max_prefix: Option<u16> = match max {
         None => Some(u16::MAX),
         Some(b) => match &b.value {
             Value::String(s) => {
                 let bytes = s.as_bytes();
+                let padded = u16::from_be_bytes([
+                    bytes.first().copied().unwrap_or(0),
+                    bytes.get(1).copied().unwrap_or(0),
+                ]);
                 match bytes.len() {
-                    // No StrExt (len >= 9) can be <= ""
                     0 => None,
-                    // No StrExt starting with bytes[0] (len >= 9) can be <= 1-byte string
+                    _ if bytes.last() == Some(&0) => Some(padded),
                     1 => bytes[0]
                         .checked_sub(1)
                         .map(|b0| u16::from_be_bytes([b0, 0xFF])),
-                    // No StrExt starting with bytes[..2] (len >= 9) can be <= 2-byte string
-                    2 => u16::from_be_bytes([bytes[0], bytes[1]]).checked_sub(1),
-                    _ => Some(u16::from_be_bytes([bytes[0], bytes[1]])),
+                    2 => padded.checked_sub(1),
+                    _ => Some(padded),
                 }
             }
             _ => None,

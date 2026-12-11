@@ -316,6 +316,14 @@ impl Value {
     }
 
     /// Encodes an external string offset into a 9-byte STR_EXT record.
+    /// Whether a string is stored inline (`StrInl`): at most 8 bytes and not ending in U+0000.
+    /// Inline strings are NUL-padded without a length, so a trailing NUL would be lost; such
+    /// strings are stored externally instead, which keeps every string exact.
+    #[inline]
+    pub fn str_fits_inline(bytes: &[u8]) -> bool {
+        bytes.len() <= 8 && bytes.last() != Some(&0)
+    }
+
     pub fn encode_str_ext(prefix: &[u8], offset: u64) -> Record<9> {
         Self::encode_ext_with_prefix(ValueDiskType::StrExt, prefix, offset)
     }
@@ -533,7 +541,7 @@ impl Value {
             }
             Self::String(s) => {
                 let s_bytes = s.as_bytes();
-                if s_bytes.len() <= 8 {
+                if Self::str_fits_inline(s_bytes) {
                     bytes[0] = ValueDiskType::StrInl as u8;
                     bytes[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
                 } else {
@@ -583,7 +591,7 @@ impl Value {
         F: FnOnce(&[u8]) -> Result<Option<u64>>,
     {
         match self {
-            Self::String(s) if s.len() > 8 => {
+            Self::String(s) if !Self::str_fits_inline(s.as_bytes()) => {
                 let s_bytes = s.as_bytes();
                 match find_ext_fn(s_bytes)? {
                     Some(offset) => Ok(Some(Self::encode_str_ext(s_bytes, offset))),

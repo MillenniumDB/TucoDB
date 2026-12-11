@@ -1,0 +1,2 @@
+// C6 (fixed): "NUL name" (no NUL) is a different node name from "NUL name\0", so it is not found.
+MATCH ("NUL name" :Escape)-[?e]->(?t) RETURN ?t

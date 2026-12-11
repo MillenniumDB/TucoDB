@@ -68,7 +68,7 @@ impl NodeName {
         match self {
             Self::String(s) => {
                 let s_bytes = s.as_bytes();
-                if s_bytes.len() <= 8 {
+                if Value::str_fits_inline(s_bytes) {
                     let mut b = [0u8; 9];
                     b[0] = ValueDiskType::StrInl as u8;
                     b[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
@@ -104,7 +104,7 @@ impl NodeName {
         match self {
             Self::String(s) => {
                 let s_bytes = s.as_bytes();
-                if s_bytes.len() <= 8 {
+                if Value::str_fits_inline(s_bytes) {
                     let mut b = [0u8; 9];
                     b[0] = ValueDiskType::StrInl as u8;
                     b[1..1 + s_bytes.len()].copy_from_slice(s_bytes);

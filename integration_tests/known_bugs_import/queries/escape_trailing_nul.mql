@@ -1,5 +1,5 @@
-// Trailing NULs are dropped from literals in both languages: "a\0" == "a", for inline (<= 8 bytes)
-// and external strings alike.
+// C6 (fixed): trailing NULs are part of the string, in both languages and for inline (<= 8 bytes)
+// and external strings alike: "a\0" != "a". Short strings ending in NUL are stored externally.
 MATCH (?x :Escape)
-WHERE ?x.s == "a" OR ?x.s == "longer than eight\0"
-RETURN ?x, ?x.s
+WHERE ?x.s == "a\0" OR ?x.s == "longer than eight\0" OR ?x.s == "a" OR ?x.s == "longer than eight"
+RETURN ?x, ?x.s == "a\0" AS ?short_nul, ?x.s == "longer than eight\0" AS ?long_nul

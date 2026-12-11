@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::catalog::node_name::is_uuid_bytes;
-use crate::catalog::string_escape::{decode_escape, truncate_trailing_nul};
+use crate::catalog::string_escape::decode_escape;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
@@ -818,7 +818,6 @@ impl<'a> Lexer<'a> {
             if c == quote {
                 self.advance(); // consume closing quote
                 let end = self.current_byte_pos();
-                truncate_trailing_nul(&mut text);
                 return Ok(Token::new(
                     TokenKind::String(text),
                     Span::new(start_line, start_col, start_pos, end),

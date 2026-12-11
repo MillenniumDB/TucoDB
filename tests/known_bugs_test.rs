@@ -219,12 +219,73 @@ fn c3_value_hash_consistent_with_eq_for_signed_zero() {
 /// C6: inline strings lose trailing NUL bytes on decode.
 #[test]
 fn c6_inline_string_with_trailing_nul_round_trips() {
+    // A short string ending in NUL is stored externally, so it round-trips exactly.
     let original = Value::string("a\0");
+    let mut stored = Vec::new();
     let rec = original
-        .to_record(|_| unreachable!("short string is inline"))
+        .to_record(|bytes| {
+            stored = bytes.to_vec();
+            Ok(7)
+        })
         .unwrap();
-    let decoded = Value::from_record(&rec, |_| unreachable!()).unwrap();
+    assert_eq!(stored, b"a\0");
+    let decoded = Value::from_record(&rec, |off| {
+        assert_eq!(off, 7);
+        Ok(stored.clone())
+    })
+    .unwrap();
     assert_eq!(decoded, original);
+}
+
+/// C6: trailing NULs survive storage, equality lookups, range pushdown and a reopen.
+#[test]
+fn c6_trailing_nul_strings_are_distinct_values() {
+    let (dir, db) = import(&format!("{}S0 :S s:\"a\"\n", filler_graph()));
+    for (name, v) in [("S1", "a\0"), ("S2", "\0"), ("S3", "a\0\0"), ("S4", "abcdefgh\0")] {
+        db.execute_with_params(
+            &format!("INSERT ({name} :S {{s: $v}})"),
+            &Params::new().set("v", v),
+        )
+        .unwrap();
+    }
+    let check = |db: &Database| {
+        let names = |q: &str, params: &Params| -> Vec<String> {
+            let mut v: Vec<String> = db
+                .query_with_params(q, params)
+                .unwrap()
+                .rows()
+                .iter()
+                .map(|r| format!("{:?}", r.values()[0]))
+                .collect();
+            v.sort();
+            v
+        };
+        let p = Params::new();
+        let all = names("MATCH (?x :S) RETURN ?x.s", &p);
+        assert_eq!(
+            all,
+            ["String(\"\\0\")", "String(\"a\")", "String(\"a\\0\")", "String(\"a\\0\\0\")", "String(\"abcdefgh\\0\")"],
+            "values must round-trip exactly"
+        );
+        let q = |cond: &str| format!("MATCH (?x :S) WHERE {cond} RETURN ?x.s");
+        let n = |cond: &str, params: &Params| names(&q(cond), params).len();
+        // Equality, via literal and parameter, is exact.
+        assert_eq!(names(&q("?x.s == \"a\0\""), &p), ["String(\"a\\0\")"]);
+        assert_eq!(names(&q("?x.s == $v"), &Params::new().set("v", "a")), ["String(\"a\")"]);
+        assert_eq!(n("?x.s == \"abcdefgh\0\"", &p), 1);
+        assert_eq!(n("?x.s == \"abcdefgh\"", &p), 0);
+        // Range bounds ending in NUL: "\0" < "a" < "a\0" < "a\0\0" < "abcdefgh\0".
+        assert_eq!(n("?x.s IS NOT NULL AND ?x.s < \"a\0\"", &p), 2);
+        assert_eq!(n("?x.s IS NOT NULL AND ?x.s <= \"a\0\"", &p), 3);
+        assert_eq!(n("?x.s IS NOT NULL AND ?x.s <= \"\0\"", &p), 1);
+        assert_eq!(n("?x.s IS NOT NULL AND ?x.s < \"\0\"", &p), 0);
+        assert_eq!(n("?x.s > \"a\"", &p), 3);
+        assert_eq!(n("?x.s >= \"a\0\0\" AND ?x.s < \"b\"", &p), 2);
+    };
+    check(&db);
+    drop(db);
+    let db = Database::open(dir.path()).unwrap();
+    check(&db);
 }
 
 // ---------------------------------------------------------------------------------------------

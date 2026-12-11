@@ -1,2 +1,2 @@
-// Node names follow the same rule: imported as "NUL name\0", found as "NUL name\0\0".
-MATCH ("NUL name\0\0" :Escape)-[?e]->(?t) RETURN ?t
+// C6 (fixed): node names keep trailing NULs too: imported as "NUL name\0", found by that exact name.
+MATCH ("NUL name\0" :Escape)-[?e]->(?t) RETURN ?t

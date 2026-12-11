@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::str::FromStr;
 
 use crate::catalog::node_name::is_uuid_bytes;
-use crate::catalog::string_escape::{decode_escape, trim_trailing_nul, truncate_trailing_nul};
+use crate::catalog::string_escape::decode_escape;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token<'a> {
@@ -218,9 +218,9 @@ impl<'a> Lexer<'a> {
                             bad_ch
                         ));
                     }
-                    return Token::StringLiteral(Cow::Borrowed(trim_trailing_nul(
+                    return Token::StringLiteral(Cow::Borrowed(
                         &self.input[content_start..content_end],
-                    )));
+                    ));
                 }
                 b'\\' => break,
                 b'\n' => {
@@ -253,7 +253,6 @@ impl<'a> Lexer<'a> {
                         bad_ch
                     ));
                 }
-                truncate_trailing_nul(&mut s);
                 return Token::StringLiteral(Cow::Owned(s));
             }
             if b == b'\\' {

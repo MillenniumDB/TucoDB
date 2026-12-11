@@ -52,8 +52,8 @@ Each node has a single `NodeName` belonging to one of **four types**:
 1. **String** (e.g. `N1`, `"N1"`, `"MY NAME"`, `"quote: \"hi\""`):
    - Double quotes are optional when the name matches the regex `[A-Za-z][A-Za-z_0-9]*` (and is not a reserved literal such as `true`, `false`, or `null`).
    - Unquoted and quoted forms of the same text denote the **exact same node** (`N1` and `"N1"` resolve to the same `NodeID`).
-   - Any string containing characters outside `[A-Za-z][A-Za-z_0-9]*` (spaces, punctuation, leading digits or underscores, empty string, etc.) **must** be enclosed in double quotes. Inside double quotes, special characters are escaped with a backslash (`\"`, `\'`, `\\`, `\n`, `\t`, `\r`, `\0`). Any other `\x` keeps its backslash (`"C:\data"` is `C:\data`), a backslash before a line break is an error, and trailing NULs are dropped (`"a\0"` == `"a"`, matching NUL-padded inline storage). MQL string literals follow exactly the same rules ([`string_escape.rs`](../src/catalog/string_escape.rs)).
-   - Stored as `STR_INL` ($\le 8$ UTF-8 bytes) or `STR_EXT` ($> 8$ UTF-8 bytes in External Data pages).
+   - Any string containing characters outside `[A-Za-z][A-Za-z_0-9]*` (spaces, punctuation, leading digits or underscores, empty string, etc.) **must** be enclosed in double quotes. Inside double quotes, special characters are escaped with a backslash (`\"`, `\'`, `\\`, `\n`, `\t`, `\r`, `\0`). Any other `\x` keeps its backslash (`"C:\data"` is `C:\data`), a backslash before a line break is an error, and NULs are kept wherever they occur (`"a\0"` and `"a"` are different names). MQL string literals follow exactly the same rules ([`string_escape.rs`](../src/catalog/string_escape.rs)).
+   - Stored as `STR_INL` ($\le 8$ UTF-8 bytes, not ending in U+0000) or `STR_EXT` (all other strings, in External Data pages).
 2. **`uint64`** (e.g. `_n0`, `_n1`, `_n18446744073709551615`):
    - Prefixed with `_n` followed by a base-10 unsigned 64-bit integer ($0 \le v \le 2^{64} - 1$).
    - Always stored inline in the 9-byte `NodeNameID` (`UINT64` tag + 8 big-endian bytes) with zero external storage overhead.
@@ -73,7 +73,7 @@ The first byte defines the datatype (`ValueDiskType`), followed by 8 bytes encod
 
 | Type (Tag) | Format / Encoding Detail | Example Hex Representation (8B Payload) |
 | :--- | :--- | :--- |
-| **STR_INL** (`0x00`) | Inline string ($\le 8$ UTF-8 bytes, right zero-padded) | `"hello!"` $\rightarrow$ `68 65 6C 6C 6F 21 00 00` |
+| **STR_INL** (`0x00`) | Inline string ($\le 8$ UTF-8 bytes not ending in U+0000, right zero-padded; others are `STR_EXT`) | `"hello!"` $\rightarrow$ `68 65 6C 6C 6F 21 00 00` |
 | **STR_EXT** (`0x01`) | 2-byte UTF-8 prefix + 6-byte offset to external UTF-8 data | (External data stores LEB128 length + full UTF-8 bytes) |
 | **HEX_INL** (`0x02`) | Inline normalized hex ($\le 8$ bytes, right-aligned / left zero-padded) | `0xFACADE` $\rightarrow$ `00 00 00 00 00 FA CA DE` |
 | **HEX_EXT** (`0x03`) | 2-byte raw hex prefix + 6-byte offset to external raw bytes | (External data stores LEB128 length + full raw bytes) |

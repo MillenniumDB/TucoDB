@@ -136,7 +136,7 @@ To support bidirectional and type-filtered graph queries at $O(\log N)$ speed, 1
 ### The 9-Byte Value Format
 All property values and node names (`NodeName`) in the index records use a uniform **9-byte format** (`ValueDiskType` tag byte + 8-byte payload):
 - **Byte 0 (`ValueDiskType`)**: Type tag.
-  - `StrInl` (`0x00`): Short string (UTF-8 length $\le 8$). Bytes `1..8` contain raw UTF-8 characters (right zero-padded). Zero external storage required.
+  - `StrInl` (`0x00`): Short string (UTF-8 length $\le 8$, last byte not U+0000). Bytes `1..8` contain raw UTF-8 characters (right zero-padded). Zero external storage required. A short string ending in NUL would be ambiguous with the padding, so it is stored as `StrExt` instead (`Value::str_fits_inline`); `StrExt` prefixes are zero-padded for such 1-byte strings.
   - `StrExt` (`0x01`): External string (UTF-8 length $> 8$). Bytes `1..2` contain the first 2 bytes (for quick prefix checks), bytes `3..8` contain a **48-bit big-endian file offset** pointing into External Data pages.
   - `HexInl` (`0x02`): Inline hexadecimal node name ($\le 8$ normalized bytes). Bytes `1..8` store the raw bytes right-aligned (left zero-padded; e.g., `0xFACADE` $\rightarrow$ `00 00 00 00 00 FA CA DE`).
   - `HexExt` (`0x03`): External hexadecimal node name ($> 8$ normalized bytes). Bytes `1..2` store the first 2 raw bytes, bytes `3..8` store a 48-bit offset to the **raw binary bytes** in External Data pages.

@@ -154,6 +154,15 @@ struct BulkTensorWriter {
     slot_count: u32,
 }
 
+/// The 2-byte sort prefix of an external string (zero-padded: external strings may be shorter
+/// than 2 bytes when they end in U+0000, see `Value::str_fits_inline`).
+fn ext_prefix(bytes: &[u8]) -> [u8; 2] {
+    [
+        bytes.first().copied().unwrap_or(0),
+        bytes.get(1).copied().unwrap_or(0),
+    ]
+}
+
 impl BulkTensorWriter {
     fn create(graph_dir: &Path, key_id: u32, is_edge: bool) -> Result<Self> {
         let vec_file = OpenOptions::new()
@@ -1096,7 +1105,7 @@ impl BulkImporter {
                     ));
                 }
                 let s_bytes = s.as_bytes();
-                if s_bytes.len() <= 8 {
+                if Value::str_fits_inline(s_bytes) {
                     let mut b = [0u8; 9];
                     b[0] = ValueDiskType::StrInl as u8;
                     b[1..1 + s_bytes.len()].copy_from_slice(s_bytes);
@@ -1112,13 +1121,13 @@ impl BulkImporter {
                 }
             }
             Token::StringLiteral(s) => {
-                if s.len() <= 8 {
+                if Value::str_fits_inline(s.as_bytes()) {
                     let mut b = [0u8; 9];
                     b[0] = ValueDiskType::StrInl as u8;
                     b[1..1 + s.len()].copy_from_slice(s.as_bytes());
                     Ok(Record::new(b))
                 } else {
-                    let prefix = [s.as_bytes()[0], s.as_bytes()[1]];
+                    let prefix = ext_prefix(s.as_bytes());
                     let off = self.intern_ext_bytes(
                         cow_str_to_bytes(s),
                         ext_bytes2id,
@@ -1842,12 +1851,12 @@ impl BulkImporter {
                 Record::new(b)
             }
             Token::StringLiteral(s) => {
-                if s.len() <= 8 {
+                if Value::str_fits_inline(s.as_bytes()) {
                     b[0] = ValueDiskType::StrInl as u8;
                     b[1..1 + s.len()].copy_from_slice(s.as_bytes());
                     Record::new(b)
                 } else {
-                    let prefix = [s.as_bytes()[0], s.as_bytes()[1]];
+                    let prefix = ext_prefix(s.as_bytes());
                     let offset = self.intern_ext_bytes(
                         cow_str_to_bytes(s),
                         ext_bytes2id,

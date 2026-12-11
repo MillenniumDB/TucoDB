@@ -71,7 +71,7 @@ Every node has a first-class identifier (`Name` / `NodeName`) so queries can ref
 - **String** — Unquoted identifier or double-quoted string:
   - Unquoted form: matches `[A-Za-z][A-Za-z_0-9]*` (e.g. `N1`, `Alice`, `Node_1`), excluding reserved literals (`true`, `false`, `null`).
   - Quoted form: `"N1"`, `"MY NAME"`, `"Entity #42"`, `"quote: \"hi\""`, `"path\\dir"`. Double quotes are optional for valid identifiers, and `N1` and `"N1"` denote the **exact same node**. Anything outside `[A-Za-z][A-Za-z_0-9]*` (spaces, punctuation, leading digits or `_`, etc.) must be quoted, using backslash escaping (`\"`, `\\`, `\n`, `\t`, `\r`) inside quotes.
-  - Stored as `STR_INL` ($\le 8$ UTF-8 bytes) or `STR_EXT` ($> 8$ UTF-8 bytes).
+  - Stored as `STR_INL` ($\le 8$ UTF-8 bytes, not ending in U+0000) or `STR_EXT` (all others, including short names ending in NUL, so trailing NULs are kept).
 - **`uint64` Node Name** — `_n<uint64>` (e.g. `_n0`, `_n1`, `_n100`, up to `18446744073709551615`):
   - Stored inline as 8 big-endian bytes under `ValueDiskType::Uint64` (zero external storage). Distinct from the quoted string `"_n1"`.
 - **HEX** — `0x<hex-digits>` or `0X<hex-digits>` (e.g. `0xFACADE`, `0x01A3`, `0xABC`, `0x010203040506070809`):
@@ -92,7 +92,7 @@ Every node has a first-class identifier (`Name` / `NodeName`) so queries can ref
 - Label and property key names are limited to 255 UTF-8 bytes. A longer name is a line warning: the rest of the line is skipped, what came before it on the line is kept, and an edge whose label is too long is not created.
 
 ### 3.3 Property Values
-- **String**: Must be double-quoted (`"..."`); unquoted identifiers, bare hex literals, and bare UUIDs are rejected as property values (both at top level and inside lists/dicts). Inlined if $\le 8$ bytes (`STR_INL`), otherwise external file offset (`STR_EXT`).
+- **String**: Must be double-quoted (`"..."`); unquoted identifiers, bare hex literals, and bare UUIDs are rejected as property values (both at top level and inside lists/dicts). Inlined if $\le 8$ bytes and not ending in U+0000 (`STR_INL`), otherwise external file offset (`STR_EXT`).
 - **Integer**: 64-bit signed integer (`INTEGER`).
 - **Double**: 64-bit IEEE floating point (`DOUBLE`).
 - **Boolean**: `true` or `false` (`BOOL`).

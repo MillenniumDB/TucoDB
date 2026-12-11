@@ -136,6 +136,12 @@ Where the correct behaviour was a judgement call, the expected output records th
 **C6. Inline strings lose trailing NUL bytes** · `value.rs:647-660`, `node_name.rs:145-157` · Low · Reproduced
 - **Effect:** `"a\0"` decodes as `"a"`, and node names that differ only by trailing NULs collide.
 - **Test:** `c6_inline_string_with_trailing_nul_round_trips`.
+- **Status: ✅ FIXED.** Strings are now exact.
+  - A string is stored inline only if it is ≤ 8 bytes and doesn't end in U+0000 (`Value::str_fits_inline`). Other short strings go to the external store, the same as long ones. This applies to values and node names, for import, runtime writes and lookups.
+  - Both lexers stop dropping trailing NULs, so `"a\0"` != `"a"` everywhere.
+  - No format change: inline values written before were already NUL-free, and short external strings decode with the existing code.
+  - String range pushdown: a bound ending in NUL keeps its zero-padded inline value for `<`, and uses its padded 2-byte prefix as the upper end of the external-string range.
+  - Tests: `c6_trailing_nul_strings_are_distinct_values` (params, equality, NUL-ending range bounds checked with a mutation, reopen) and the `known_bugs_import/escape_trailing_nul*` fixtures, rewritten for the new rule plus an `errors/` case.
 
 **C7. `Node`/`Edge`/`Label`/`Key` encoded with the `Integer` tag** · `value.rs:553-568` · Low · Read
 - **Effect:** stored values decode as `Int`, which also causes needless rewrites in `set_*_property`.
@@ -200,9 +206,9 @@ Where the correct behaviour was a judgement call, the expected output records th
   - **Decoded:** `\n \t \r \0 \\ \" \'`.
   - **Unknown escapes:** keep the backslash in both. This was `.qm`'s existing behaviour, so already-imported data is unchanged; MQL used to drop the backslash.
   - **Backslash before a line break:** an error in both.
-  - **Trailing NULs:** dropped from every literal, so `"a\0"` == `"a"`, consistent with NUL-padded inline storage. `NodeName` display writes interior NULs as `\0`.
+  - **Trailing NULs:** were dropped from every literal to match NUL-padded inline storage; since the C6 fix they are kept (`"a\0"` != `"a"`). `NodeName` display writes NULs as `\0`.
   - **Tests:** `string_escape::tests` (the same table run through both lexers, plus a display round-trip) and `known_bugs_import/escape_{trailing_nul,trailing_nul_name,unknown_kept}`.
-  - **Not covered:** strings computed at runtime (parameters, functions) are not normalized; a trailing NUL on an external (> 8 byte) value set from a parameter is still stored.
+  - **Not covered (resolved by C6):** strings from parameters were not normalized. With C6 no normalization is needed: every string is stored exactly.
 
 **I9. A UTF-8 BOM drops the first line** · `import/lexer.rs:176-179` · Low · Reproduced
 - **Also:** the warning leaks `PageId { graph_id: 4294967295 … }`.

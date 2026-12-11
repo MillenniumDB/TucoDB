@@ -75,7 +75,7 @@ Because `null` is falsy, `NOT null` evaluates to `true`.
 | :--- | :--- | :--- | :--- |
 | **Integer** | `42`, `0`, `-7` | `Value::Int(i64)` | Signed 64-bit integer. |
 | **Double** | `3.5`, `0.0`, `-2.25` | `Value::Double(f64)` | Requires digits on both sides of `.`. |
-| **String** | `"hello"`, `'world'` | `Value::String` | Single or double quotes. Escapes `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`; any other `\x` keeps its backslash. Trailing NULs are dropped (`"a\0"` == `"a"`). Same rules as `.qm` import ([`string_escape.rs`](../src/catalog/string_escape.rs)). |
+| **String** | `"hello"`, `'world'` | `Value::String` | Single or double quotes. Escapes `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`; any other `\x` keeps its backslash. NULs are kept wherever they occur (`"a\0"` != `"a"`). Same rules as `.qm` import ([`string_escape.rs`](../src/catalog/string_escape.rs)). |
 | **Boolean** | `true`, `false`, `TRUE`, `FALSE` | `Value::Bool(bool)` | Case-insensitive keywords. |
 | **Null** | `null`, `NULL` | `Value::Null` | Case-insensitive keyword. |
 | **Date** | `date("2026-12-04")`, `date("2026-12-04-03:00")` | `Value::DateTime(DateTime)` | XSD `xsd:date` (`-?YYYY+-MM-DD[Z|[+-]HH:MM]`). Case-insensitive constructor. |
