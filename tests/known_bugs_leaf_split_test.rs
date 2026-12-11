@@ -1,4 +1,4 @@
-//! Finding S2 (see `docs/review_findings.md`): EXPECTED TO FAIL until fixed.
+//! Finding S2 (see `docs/review_findings.md`): fixed; kept as a regression test.
 //!
 //! Kept in its own test binary because the bug aborts the process: the split panics while
 //! holding a page write lock, the lock is poisoned, and `BufferManager::drop` then panics inside

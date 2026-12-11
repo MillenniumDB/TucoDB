@@ -795,13 +795,11 @@ impl<const N: usize> BPlusTreeLeaf<N> {
         if index < self.value_count as usize && self.equal_record(&*data, record, index) {
             let unique_size = N - self.redundant_count;
             let records_offset = 8 + BitSet::<N>::BYTES + self.redundant_count;
+            // Close the gap with one overlapping move of the whole tail.
+            let dest = records_offset + index * unique_size;
+            let tail_end = records_offset + self.value_count as usize * unique_size;
+            data.copy_within(dest + unique_size..tail_end, dest);
             self.value_count -= 1;
-
-            for i in index..self.value_count as usize {
-                let dest = records_offset + i * unique_size;
-                let src = records_offset + (i + 1) * unique_size;
-                data.copy_within(src..src + unique_size, dest);
-            }
 
             data[0..4].copy_from_slice(&self.value_count.to_le_bytes());
             true
@@ -858,11 +856,10 @@ impl<const N: usize> BPlusTreeLeaf<N> {
                 let unique_size = N - self.redundant_count;
                 let records_offset = 8 + BitSet::<N>::BYTES + self.redundant_count;
 
-                for i in (index..self.value_count as usize).rev() {
-                    let dest = records_offset + (i + 1) * unique_size;
-                    let src = records_offset + i * unique_size;
-                    data.copy_within(src..src + unique_size, dest);
-                }
+                // Open a slot with one overlapping move of the whole tail.
+                let src = records_offset + index * unique_size;
+                let tail_end = records_offset + self.value_count as usize * unique_size;
+                data.copy_within(src..tail_end, src + unique_size);
 
                 let slot = records_offset + index * unique_size;
                 let mut uniq_idx = 0;
@@ -902,10 +899,24 @@ impl<const N: usize> BPlusTreeLeaf<N> {
         all_records.insert(index, *record);
         let total = all_records.len();
 
+        // `delete_record` never tightens the stored bitset, so after deletes it can mark fewer
+        // bytes redundant than the records actually share and `needed_size` overestimates. If
+        // the records fit under their tight bitset, recompress in place instead of splitting.
+        let tight_bitset = Self::compute_bitset(&all_records);
+        if tight_bitset != new_bitset && Self::get_page_size(tight_bitset, total) <= PAGE_SIZE {
+            self.redundant_bitset = tight_bitset;
+            self.redundant_count = tight_bitset.count_ones();
+            self.unique_positions = Self::compute_unique_positions(tight_bitset);
+            self.value_count = total as u32;
+            Self::write_leaf_data(&mut *data, &all_records, tight_bitset, self.next_leaf);
+            return Ok(None);
+        }
+
         // Calculate left partition limit
         let left_reference = all_records[0];
         let mut left_bitset = BitSet::all_set();
-        let mut n_records_left = 0;
+        // Stays `total` if every record fits on the left (defensive; see the tight check above).
+        let mut n_records_left = total;
         let mut bitset_tmp = BitSet::all_set();
 
         for (i, curr) in all_records.iter().enumerate() {
@@ -924,7 +935,7 @@ impl<const N: usize> BPlusTreeLeaf<N> {
         // Calculate right partition limit
         let right_reference = all_records[total - 1];
         let mut right_bitset = BitSet::all_set();
-        let mut n_records_right = 0;
+        let mut n_records_right = total;
         bitset_tmp = BitSet::all_set();
 
         for i in 0..total {

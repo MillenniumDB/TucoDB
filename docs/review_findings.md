@@ -63,6 +63,12 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Defect:** `delete_record` never recomputes `redundant_bitset`. When a leaf with a stale (loose) bitset later splits and all records fit under the tight bitset, `n_records_left` and `n_records_right` stay 0 and `all_records[total]` goes out of bounds.
 - **Why the process aborts:** the panic happens under `page.write()`, which poisons the frame lock. `BufferManager::drop → flush_all` then panics inside a destructor.
 - **Test:** `known_bugs_leaf_split_test` (separate binary because it aborts).
+- **Status: ✅ FIXED.**
+  - **Change:** before splitting, `insert` recomputes the tight bitset over the records it already collected for the split. If they fit, the leaf is recompressed in place and does not split. `delete_record` stays O(shifted bytes). As a safeguard, a split loop that never breaks now takes all records instead of 0.
+  - **Cost:** O(records × N), only on the split path, which already does work of that order.
+  - **Tests:** `bplus_tree_test::randomized_insert_delete` checks random inserts and deletes against a `BTreeSet` model for N = 8 and N = 19. Without the fix it aborts at `leaf.rs:1038`.
+  - **Related speedup in the same change:** leaf insert/delete shifted records with one `copy_within` (memmove) call per record; they now use a single overlapping move. On 300k nodes, bulk SET label went from 340 to 152 ms and deleting half the nodes from 7.09 to 5.53 s.
+  - **Not covered:** any panic while a page write lock is held still poisons the frame and turns `BufferManager::drop` into an abort (`buffer_manager.rs:654`). This is separate hardening, not fixed here.
 
 **S3. `RowStream` holds no read permit** · `db.rs:651`, `db.rs:183` · High · Reproduced
 - **Defect:** the read guard in `query_stream_with_cancel` is a local that is dropped on return. The lazy stream keeps pinned leaves, cached bitsets and a `BptQueryCache` while a writer, from another thread or the same one, splits or recompresses those leaves.

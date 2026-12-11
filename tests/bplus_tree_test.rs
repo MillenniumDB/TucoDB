@@ -347,3 +347,89 @@ fn test_bpt_rev_iter_matches_reversed_forward_scan() {
         .collect();
     assert!(empty.is_empty());
 }
+
+/// Randomized inserts/deletes checked against a `BTreeSet` model. Rare "wide" records (a high
+/// byte set) widen a leaf's compression bitset; deleting them leaves that bitset loose, which
+/// used to make the next split index out of bounds (finding S2).
+mod randomized_insert_delete {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    struct XorShift(u64);
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn run<const N: usize>(seed: u64, ops: usize) {
+        let temp_file = NamedTempFile::new().unwrap();
+        let bm = BufferManager::with_page_count(512).unwrap();
+        let gid = bm.register_graph(temp_file.path()).unwrap();
+        let tree = BPlusTree::<N>::create(bm.clone(), gid).unwrap();
+        let mut model = BTreeSet::<[u8; N]>::new();
+        let mut rng = XorShift(seed);
+
+        for op in 0..ops {
+            if rng.below(100) < 30 && !model.is_empty() {
+                // Delete: prefer wide records so leaves keep loose bitsets.
+                let wide = model.iter().find(|r| r[0] != 0).copied();
+                let victim = match wide {
+                    Some(w) if rng.below(2) == 0 => w,
+                    _ => *model.iter().nth(rng.below(model.len() as u64) as usize).unwrap(),
+                };
+                assert!(tree.delete(&Record::new(victim)).unwrap(), "seed {seed} op {op}");
+                model.remove(&victim);
+            } else {
+                let mut r = [0u8; N];
+                let v = rng.below(1 << 20);
+                r[N - 3..].copy_from_slice(&v.to_be_bytes()[5..8]);
+                if rng.below(100) < 3 {
+                    r[0] = 1 + rng.below(255) as u8;
+                    r[rng.below(N as u64) as usize] = rng.next() as u8;
+                }
+                assert_eq!(
+                    tree.insert(&Record::new(r)).unwrap(),
+                    model.insert(r),
+                    "seed {seed} op {op}"
+                );
+            }
+
+            if op % 2000 == 1999 || op == ops - 1 {
+                tree.check().unwrap();
+                let got: Vec<[u8; N]> = tree
+                    .get_range(&Record::zero(), &Record::max_value())
+                    .unwrap()
+                    .map(|r| *r.unwrap().as_bytes())
+                    .collect();
+                let want: Vec<[u8; N]> = model.iter().copied().collect();
+                assert_eq!(got, want, "seed {seed} op {op}");
+                for r in model.iter().step_by(97) {
+                    let rec = Record::new(*r);
+                    assert_eq!(tree.first_in_range(&rec, &rec).unwrap(), Some(rec));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn matches_model_n8() {
+        for seed in 1..=6u64 {
+            run::<8>(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 12_000);
+        }
+    }
+
+    #[test]
+    fn matches_model_n19() {
+        for seed in 1..=4u64 {
+            run::<19>(seed.wrapping_mul(0xD1B5_4A32_D192_ED03), 12_000);
+        }
+    }
+}
