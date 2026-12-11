@@ -151,7 +151,7 @@ Directory nodes route search keys down the tree.
 ```
 
 - Capacity formula:
-  $$\text{MAX\_RECORDS} = \left\lfloor \frac{4096 - 4}{N + 4} \right\rfloor$$
+  $$\text{MAX\_RECORDS} = \left\lfloor \frac{4096 - 8}{N + 4} \right\rfloor$$
   For example:
   - $N = 10$: $MAX = 292$ records, 293 children.
   - $N = 16$: $MAX = 204$ records, 205 children.

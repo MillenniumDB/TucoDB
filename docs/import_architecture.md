@@ -144,7 +144,7 @@ Given a sorted sequence of records:
 
 ### 5.2 Directory Node Building (`BPTDirWriter`)
 1. Directory pages maintain keys and child pointers:
-   - `MAX_RECORDS = (4096 - 4) / (N + 4)`.
+   - `MAX_RECORDS = (4096 - 8) / (N + 4)` (the header, `MAX_RECORDS + 1` children and `MAX_RECORDS` keys must all fit in the page).
    - `children: [i32; MAX_RECORDS + 1]`: positive for leaf page numbers, negative for directory page numbers (`-child_idx`).
 2. Keys emitted from leaf splits are appended to the lowest directory level.
 3. When a directory node fills, it splits and emits a separator key to the level above.

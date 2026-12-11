@@ -19,7 +19,8 @@ pub struct BPlusTreeDir<const N: usize> {
 }
 
 impl<const N: usize> BPlusTreeDir<N> {
-    pub const MAX_RECORDS: usize = (PAGE_SIZE - 4) / (N + 4);
+    // PAGE_SIZE >= 4 + (max_records + 1) * 4 + max_records * N => max_records <= (PAGE_SIZE - 8) / (N + 4)
+    pub const MAX_RECORDS: usize = (PAGE_SIZE - 8) / (N + 4);
     pub const CHILDREN_OFFSET: usize = 4;
     pub const KEYS_OFFSET: usize = 4 + (Self::MAX_RECORDS + 1) * 4;
 

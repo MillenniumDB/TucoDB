@@ -55,6 +55,9 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Other widths:** all other N in use happen to fit.
 - **Fix:** `(PAGE_SIZE - 8) / (N + 4)`. This changes the on-disk layout for N = 8.
 - **Test:** `s1_dir_page_layout_fits_in_page_for_n8`, `s1_dir_page_layout_fits_in_page_for_all_used_widths`.
+- **Status: ✅ FIXED** with `MAX_RECORDS = (PAGE_SIZE - 8) / (N + 4)`.
+  - **Verified:** the old code panics at `dir.rs:63` while creating a BM25 index over 3M distinct terms; the fixed code builds and queries it.
+  - **⚠️ Format change for N = 8:** `KEYS_OFFSET` moves from 1372 to 1368, so directory keys of BM25 `term_stats` trees in databases written before this fix are misread. This happens silently: `check()` passes, but 10–84% of term-stats lookups missed in tests. **Drop and recreate BM25 indexes in existing databases.** Other widths are unchanged.
 
 **S2. Leaf split panics after deletes** · `bplus_tree/leaf.rs:908/927`, panics at `:1038` · High · Reproduced
 - **Defect:** `delete_record` never recomputes `redundant_bitset`. When a leaf with a stale (loose) bitset later splits and all records fit under the tight bitset, `n_records_left` and `n_records_right` stay 0 and `all_records[total]` goes out of bounds.
