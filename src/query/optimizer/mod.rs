@@ -936,11 +936,17 @@ impl Optimizer {
                 left_keys,
                 right_keys,
             } => {
+                // Variables bound before the join (by an enclosing OPTIONAL / EXISTS scope).
+                let outer_bound = self.safe_assigned_vars.clone();
+
                 let left_raw = self.optimize_inner(left)?;
                 let (left_iter, left_key_vars) = self.materialize_key_exprs(left_raw, left_keys)?;
 
-                // Optimize right branch independently (uncorrelated build side!)
-                let saved_safe = std::mem::take(&mut self.safe_assigned_vars);
+                // Optimize the right (build) branch independently of the left one, but correlated
+                // with the outer scope: the build phase runs on the outer row, so outer-bound
+                // variables are inputs there. Planning them as free would re-enumerate and then
+                // overwrite them (Q1). At top level `outer_bound` is empty.
+                let saved_safe = std::mem::replace(&mut self.safe_assigned_vars, outer_bound.clone());
                 let saved_pending_props = std::mem::take(&mut self.pending_properties);
                 let saved_assigned_props = std::mem::take(&mut self.assigned_properties);
                 let saved_pending_labels = std::mem::take(&mut self.pending_labels);
@@ -964,8 +970,12 @@ impl Optimizer {
                 self.pending_labels = saved_pending_labels;
                 self.pending_entity_properties = saved_pending_ent_props;
 
-                // Merge right-side outputs into outer scope
-                let mut right_out_vars: Vec<Var> = right_safe.iter().cloned().collect();
+                // Merge right-side outputs into outer scope (outer-bound inputs are not outputs)
+                let mut right_out_vars: Vec<Var> = right_safe
+                    .iter()
+                    .filter(|v| !outer_bound.contains(*v))
+                    .cloned()
+                    .collect();
                 for (v, k) in &right_assigned_props {
                     if let Some(pv) = self.get_property_var(v, k)
                         && !right_out_vars.contains(pv)

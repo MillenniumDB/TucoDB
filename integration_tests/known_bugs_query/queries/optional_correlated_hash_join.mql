@@ -1,2 +1,2 @@
-// BUG: hash-join split inside OPTIONAL ignores outer-bound ?w and rebinds it.
+// Q1 (fixed): hash-join split inside OPTIONAL ignored outer-bound ?w and rebound it.
 MATCH (?x :OptA), (?w :OptC) OPTIONAL { (?x)-[:OptE]->(?y), (?w)-[:OptE]->(?z) WHERE ?y.k == ?z.k } RETURN ?x, ?w, ?y, ?z

@@ -1,0 +1,2 @@
+// Q1: only one component uses the outer-bound ?w; the other (?a) is new inside OPTIONAL.
+MATCH (?w :OptC) OPTIONAL { (?a :OptA)-[:OptE]->(?y), (?w)-[:OptE]->(?z) WHERE ?y.k == ?z.k } RETURN ?w, ?a, ?z

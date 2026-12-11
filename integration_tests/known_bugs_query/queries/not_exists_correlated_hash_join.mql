@@ -1,0 +1,2 @@
+// Q1: NOT EXISTS over a hash-join split uses the outer-bound ?w (only OW3 has no edge).
+MATCH (?x :OptA), (?w :OptC) WHERE NOT EXISTS { (?x)-[:OptE]->(?y), (?w)-[:OptE]->(?z) WHERE ?y.k == ?z.k } RETURN ?x, ?w

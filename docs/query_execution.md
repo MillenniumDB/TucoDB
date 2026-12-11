@@ -41,7 +41,10 @@ The query engine translates declarative MQL query strings into physical B+Tree i
        time, so single-type keys keep one B+Tree seek, and mixed-type keys merge 2-3 sorted
        lookups (UnionTrieIter in Leapfrog, PropertyEqualityScan in the greedy plan)
      - Top-level EXISTS / NOT EXISTS -> Op::SemiJoin / Op::AntiJoin
-     - Disconnected 2-component BGP + WHERE equi-join -> Op::HashJoin
+     - Disconnected 2-component BGP + WHERE equi-join -> Op::HashJoin. Each side is planned
+       independently of the other, but both are correlated with variables bound outside the
+       join (by an enclosing OPTIONAL / EXISTS / NOT EXISTS): the build side runs on the outer
+       row and uses them as inputs (rebuilt per outer row) instead of re-enumerating them
                │
                ▼
    [ Physical Optimizer (WCOJ + Greedy Fallback) ]

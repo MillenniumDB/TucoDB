@@ -1,0 +1,2 @@
+// Q1: same as optional_hash_join_one_side_correlated with the components in the other order.
+MATCH (?w :OptC) OPTIONAL { (?w)-[:OptE]->(?z), (?a :OptA)-[:OptE]->(?y) WHERE ?z.k == ?y.k } RETURN ?w, ?a, ?z

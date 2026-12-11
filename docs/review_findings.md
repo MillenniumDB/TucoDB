@@ -41,7 +41,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 | 7 | S1 | `BPlusTreeDir<8>` directory page overflows | Panic in BM25 `term_stats` trees | `s1_dir_page_layout_*` |
 | 8 | S2 | Leaf split after deletes panics, then the process aborts | Process abort | `known_bugs_leaf_split_test` |
 | 9 | Q4 ✅ | `RETURN DISTINCT … ORDER BY … LIMIT <huge>` aborts the process (new in `dfc6fc1`) (**fixed**) | Kills the host process, including the bindings | `known_bugs_query/distinct_order_huge_limit` |
-| 10 | Q1/Q2 (Q2 ✅) | Rewriter produces wrong results (correlated hash join; mixed-type range pushdown (**fixed**)) | Wrong query results | `known_bugs_query/*` |
+| 10 | Q1/Q2 ✅ | Rewriter produces wrong results (correlated hash join; mixed-type range pushdown) (**both fixed**) | Wrong query results | `known_bugs_query/*` |
 
 ---
 
@@ -241,6 +241,8 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Defect:** the right side is planned with `safe_assigned_vars` taken away, so it re-enumerates `?w` and overwrites it.
 - **Effect:** OPTIONAL returns 9 rows instead of 3, and EXISTS admits a node with no edge.
 - **Tests:** `known_bugs_query/optional_correlated_hash_join`, `exists_correlated_hash_join`.
+- **Status: ✅ FIXED.** The build side is now planned with the variables bound before the join, so inside OPTIONAL, EXISTS and NOT EXISTS an outer-bound variable is an input there. Before, it was re-enumerated and overwritten. Outer-bound variables are no longer copied as right-side outputs. Top-level hash joins have nothing bound outside and plan as before.
+  - New tests: `not_exists_correlated_hash_join`, `optional_hash_join_one_side_correlated` (and `_swapped`, with the outer variable on the other side of the split), and `exists_hash_join_key_uses_outer_var`. 5 of the 6 Q1 tests fail on the old code; the swapped variant already passed there, since its outer variable lands on the left side, which was always correlated.
 
 **Q2. Range pushdown drops values of other types** · `optimizer/rewriter.rs:308`, `plans/property_range_plan.rs:19` · **High** · Reproduced
 - **Defect:** by the type-rank rules in `docs/expressions.md` §8.2, `?x.k > 5` should also match String and Bool values, but the pushed-down range scans only one type family. Decimal values are never scanned at all.

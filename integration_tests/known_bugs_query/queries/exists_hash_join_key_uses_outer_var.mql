@@ -1,0 +1,2 @@
+// Q1: the join key reads a property of the outer-bound ?x (OX1 has no k, OY1 does).
+MATCH (?x :OptA), (?w :OptC) WHERE EXISTS { (?x)-[:OptE]->(?y), (?w)-[:OptE]->(?z) WHERE ?y.k + 0 == ?z.k } RETURN ?w
