@@ -633,3 +633,38 @@ fn i9_import_skips_utf8_bom() {
     let rows = db.query("MATCH (?n :P) RETURN ?n").unwrap();
     assert_eq!(rows.len(), 2, "first line after the BOM was dropped");
 }
+
+/// I9: a BOM is skipped at the start of streamed input too (any chunking); elsewhere it is a
+/// stray character, reported readably and without internal page details.
+#[test]
+fn i9_bom_only_skipped_at_start_and_warnings_are_clean() {
+    let input = format!("\u{feff}A :P\nB :P\n\u{feff}C :P\n%bad :P\n{}", filler_graph());
+    for chunk in [1usize, 3, 4, 64, 1 << 20] {
+        let dir = TempDir::new().unwrap();
+        let summary = rust_db::BulkImporter::new(ImportConfig::default())
+            .unwrap()
+            .import_from_reader_with_chunk_size(
+                &mut std::io::Cursor::new(input.as_bytes()),
+                dir.path(),
+                chunk,
+            )
+            .unwrap();
+        assert_eq!(
+            summary.error_messages,
+            vec![
+                "Line 3: Unexpected character '\\u{feff}' where a node name was expected".to_string(),
+                "Line 4: Unexpected character '%' where a node name was expected".to_string(),
+            ],
+            "chunk {chunk}"
+        );
+        let db = Database::open(dir.path()).unwrap();
+        assert_eq!(db.query("MATCH (?n :P) RETURN ?n").unwrap().rows().len(), 2, "chunk {chunk}");
+    }
+    // A file that is only a BOM imports as empty.
+    let dir = TempDir::new().unwrap();
+    let summary = rust_db::BulkImporter::new(ImportConfig::default())
+        .unwrap()
+        .import_from_str("\u{feff}", dir.path())
+        .unwrap();
+    assert_eq!((summary.node_count, summary.parsing_errors), (0, 0));
+}

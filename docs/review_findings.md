@@ -206,6 +206,10 @@ Where the correct behaviour was a judgement call, the expected output records th
 **I9. A UTF-8 BOM drops the first line** · `import/lexer.rs:176-179` · Low · Reproduced
 - **Also:** the warning leaks `PageId { graph_id: 4294967295 … }`.
 - **Test:** `i9_import_skips_utf8_bom`.
+- **Status: ✅ FIXED.** A UTF-8 BOM at the very start of the input is skipped, for string, file and stdin imports. A BOM anywhere else is still a stray character.
+  - Bad node names are now reported as plain line warnings, such as `Line 4: Unexpected character '%' where a node name was expected`. Invisible characters are escaped (`'\u{feff}'`), and the `PageId` prefix is gone.
+  - An I/O error while encoding a node name is now fatal instead of being recorded as a line warning.
+  - Test: `i9_bom_only_skipped_at_start_and_warnings_are_clean`.
 
 **I10. Numeric literal edge cases** · `import/lexer.rs:369-377` · Low · Read
 - **Overflow:** integers past the i64 range are invalid instead of falling back to Double.

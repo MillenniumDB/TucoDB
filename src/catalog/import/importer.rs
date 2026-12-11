@@ -444,6 +444,8 @@ impl BulkImporter {
     }
 
     fn import_from_str_inner(&mut self, input_text: &str, db_path: &Path) -> Result<ImportSummary> {
+        // A UTF-8 byte order mark is not part of the first line.
+        let input_text = input_text.strip_prefix('\u{feff}').unwrap_or(input_text);
         let mut db_writer = self.init_db_writer(db_path)?;
         let mut external_writer = ExternalWriter::new(PAGE_SIZE as u64);
 
@@ -588,6 +590,10 @@ impl BulkImporter {
 
             let t_parse = std::time::Instant::now();
             let mut rest: &[u8] = &chunk;
+            if current_line == 1 && bytes_read == chunk.len() as u64 {
+                // First chunk: a UTF-8 byte order mark is not part of the first line.
+                rest = rest.strip_prefix(b"\xef\xbb\xbf").unwrap_or(rest);
+            }
             while !rest.is_empty() {
                 let (valid, bad_line) = match std::str::from_utf8(rest) {
                     Ok(text) => (text, None),
@@ -1145,10 +1151,19 @@ impl BulkImporter {
                     )
                 })
             }
-            Token::Invalid(msg) => Err(DatabaseError::InvalidNodeFormat(
-                crate::storage::page::PageId::unassigned(),
-                msg,
-            )),
+            Token::Invalid(msg) => {
+                // Single-character tokens are stray characters; escape them so invisible
+                // ones (a BOM, control characters) show up in the warning.
+                let mut chars = msg.chars();
+                let msg = match (chars.next(), chars.next()) {
+                    (Some(c), None) => format!("Unexpected character {c:?} where a node name was expected"),
+                    _ => msg,
+                };
+                Err(DatabaseError::InvalidNodeFormat(
+                    crate::storage::page::PageId::unassigned(),
+                    msg,
+                ))
+            }
             other => Err(DatabaseError::InvalidNodeFormat(
                 crate::storage::page::PageId::unassigned(),
                 format!("Invalid node identifier token: {:?}", other),
@@ -1225,11 +1240,12 @@ impl BulkImporter {
             let first_node_rec =
                 match self.encode_node_token(tok, ext_bytes2id, writer, ext_writer) {
                     Ok(r) => r,
-                    Err(e) => {
-                        self.record_parse_error(line, e.to_string());
+                    Err(DatabaseError::InvalidNodeFormat(_, msg)) => {
+                        self.record_parse_error(line, msg);
                         lexer.skip_to_endline();
                         continue;
                     }
+                    Err(e) => return Err(e),
                 };
 
             let next_tok = match lexer.next_token() {
@@ -1268,11 +1284,12 @@ impl BulkImporter {
                     ext_writer,
                 ) {
                     Ok(r) => r,
-                    Err(e) => {
-                        self.record_parse_error(line, e.to_string());
+                    Err(DatabaseError::InvalidNodeFormat(_, msg)) => {
+                        self.record_parse_error(line, msg);
                         lexer.skip_to_endline();
                         continue;
                     }
+                    Err(e) => return Err(e),
                 };
 
                 // Expect colon
