@@ -2,6 +2,7 @@ pub mod bplus_tree;
 pub mod buffer_manager;
 pub mod file;
 pub mod journal;
+pub mod lock;
 pub mod page;
 pub mod sparse_search;
 pub mod tensor_store;

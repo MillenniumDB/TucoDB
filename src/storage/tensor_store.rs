@@ -13,6 +13,7 @@ use crate::catalog::tensor::{
 use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
 use crate::storage::file::PositionedIo;
+use crate::storage::lock::{lock_recover, write_recover};
 
 /// Fixed byte size of each slot entry in a `.meta` sidecar file:
 /// `[0..6]: entity_id (BE u48)`, `[6]: flags (1=alive, 0=free)`, `[7]: reserved`,
@@ -446,7 +447,7 @@ impl TensorFileStore {
 
     /// Rolls back sidecar files to `(committed_slot_count, committed_free_head)`.
     pub fn rollback_to(&self, committed_slot_count: u32, committed_free_head: u32) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = lock_recover(&self.state);
         if !self.read_only {
             for (slot_id, old_meta) in st.meta_undo.drain(..).rev() {
                 if slot_id < committed_slot_count {
@@ -834,7 +835,7 @@ impl TensorStoreManager {
     /// Opens existing sidecar stores declared in `stats` and truncates any uncommitted tail
     /// leftover from a prior crash.
     pub fn sync_from_stats(&self, stats: &CatalogStats) -> Result<()> {
-        let mut map = self.stores.write().unwrap();
+        let mut map = write_recover(&self.stores);
         map.clear();
 
         for meta in stats.tensor_keys.values() {
@@ -970,7 +971,7 @@ impl TensorStoreManager {
     /// Rolls back all open tensor stores to the state persisted in `fresh_stats` (after `.db` rollback),
     /// removing any sidecar files created solely inside the rolled-back transaction.
     pub fn rollback_from_stats(&self, fresh_stats: &CatalogStats) -> Result<()> {
-        let mut map = self.stores.write().unwrap();
+        let mut map = write_recover(&self.stores);
         let mut to_remove_files: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut keep_keys: Vec<(u32, bool)> = Vec::new();
 
@@ -1004,7 +1005,7 @@ impl TensorStoreManager {
             }
         }
 
-        *self.tx_active.lock().unwrap() = false;
+        *lock_recover(&self.tx_active) = false;
         Ok(())
     }
 }

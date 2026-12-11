@@ -61,6 +61,11 @@ pub enum DatabaseError {
 
     #[error("Interrupted")]
     Interrupted,
+
+    #[error(
+        "Page {0} was being modified when a panic occurred; roll back the write transaction (its contents cannot be written to disk)"
+    )]
+    TornPage(u32),
 }
 
 pub type Result<T> = std::result::Result<T, DatabaseError>;

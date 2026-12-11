@@ -15,6 +15,7 @@ use crate::catalog::value::{Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
 use crate::storage::buffer_manager::BufferManager;
+use crate::storage::lock::{read_recover, write_recover};
 use crate::storage::page::{PageGuard, PageId};
 use crate::storage::sparse_search::{
     Bm25BuildSummary, Bm25Config, Bm25Index, Bm25IndexHook, Bm25SearchHit, EntityFilter,
@@ -834,12 +835,15 @@ impl GraphCatalog {
 
     /// Reloads in-memory catalog metadata (`CatalogStats`, `StringManager` write cursor,
     /// and tensor sidecar stores) from Page 0. Called automatically after rolling back a write tx.
+    ///
+    /// Runs after rollback, possibly while a panic unwinds, so locks whose state it replaces
+    /// wholesale are taken with poison recovery instead of `unwrap`.
     pub fn reload_in_memory_state(&self) -> Result<()> {
         let fresh_stats =
             CatalogStats::load_from_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
         self.tensors.rollback_from_stats(&fresh_stats)?;
         self.tensors.sync_from_stats(&fresh_stats)?;
-        *self.stats.write().unwrap() = fresh_stats;
+        *write_recover(&self.stats) = fresh_stats;
         self.strings.reload_from_catalog(&self.catalog_root)?;
         self.sync_text_indexes_from_stats()?;
         self.sync_bm25_indexes_from_stats()?;
@@ -849,7 +853,7 @@ impl GraphCatalog {
     /// Synchronizes live `TextIndex` instances and their mutation hooks from `self.stats`.
     fn sync_text_indexes_from_stats(&self) -> Result<()> {
         let metas: Vec<SecondaryIndexMeta> = {
-            let stats = self.stats.read().unwrap();
+            let stats = read_recover(&self.stats);
             stats
                 .secondary_indexes
                 .values()
@@ -872,13 +876,13 @@ impl GraphCatalog {
 
         // Preserve any non-TextTrie (or user-attached dummy) hooks, replacing live TextTrie hooks
         let old_names: Vec<String> = {
-            let mut map = self.text_indexes.write().unwrap();
+            let mut map = write_recover(&self.text_indexes);
             let names: Vec<String> = map.keys().cloned().collect();
             *map = new_map;
             names
         };
         {
-            let mut hooks = self.index_hooks.write().unwrap();
+            let mut hooks = write_recover(&self.index_hooks);
             hooks.retain(|h| !old_names.contains(&h.meta().name));
             for hook in new_hooks {
                 let name = hook.meta().name.clone();
@@ -1054,7 +1058,7 @@ impl GraphCatalog {
     /// Synchronizes live `Bm25Index` instances and their mutation hooks from `self.stats`.
     fn sync_bm25_indexes_from_stats(&self) -> Result<()> {
         let metas: Vec<SecondaryIndexMeta> = {
-            let stats = self.stats.read().unwrap();
+            let stats = read_recover(&self.stats);
             stats
                 .secondary_indexes
                 .values()
@@ -1080,13 +1084,13 @@ impl GraphCatalog {
         }
 
         let old_names: Vec<String> = {
-            let mut map = self.bm25_indexes.write().unwrap();
+            let mut map = write_recover(&self.bm25_indexes);
             let names: Vec<String> = map.keys().cloned().collect();
             *map = new_map;
             names
         };
         {
-            let mut hooks = self.index_hooks.write().unwrap();
+            let mut hooks = write_recover(&self.index_hooks);
             hooks.retain(|h| !old_names.contains(&h.meta().name));
             for hook in new_hooks {
                 let name = hook.meta().name.clone();

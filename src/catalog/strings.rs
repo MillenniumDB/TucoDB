@@ -8,6 +8,7 @@ use crate::catalog::page_allocator::PageAllocator;
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
 use crate::storage::buffer_manager::BufferManager;
+use crate::storage::lock::lock_recover;
 use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
 /// Fast 64-bit hash for string deduplication in Ext2ID.
@@ -207,7 +208,7 @@ impl StringManager {
     /// Invalidates the in-memory append cursor (called after transaction rollback); it is
     /// recomputed from the restored pages on the next write.
     pub fn reload_from_catalog(&self, _catalog_root: &PageGuard) -> Result<()> {
-        *self.write_cursor.lock().unwrap() = None;
+        *lock_recover(&self.write_cursor) = None;
         Ok(())
     }
 

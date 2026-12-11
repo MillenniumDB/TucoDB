@@ -100,6 +100,10 @@ sequenceDiagram
 * **Pinned frames (Page 0) are restored in place:** Because `GraphCatalog::catalog_root` keeps Page 0 pinned for the lifetime of the catalog, `rollback_write_tx` re-reads the restored 4 KB bytes from `.db` directly into the pinned frame buffer and clears `dirty = false`, followed by `GraphCatalog::reload_in_memory_state()` to reload `CatalogStats` and resync `StringManager`'s write cursor.
 * **Automatic crash recovery on open:** When `BufferManager::register_graph_with_options` opens a database in read-write mode and detects a leftover `<db>-journal`, it automatically runs `recover_journal_file` *before* computing `page_count` or reading Page 0. If the file is opened with `read_only: true` while an unrecovered journal is present, opening fails cleanly with `DatabaseError::CorruptedDatabase` so no write is attempted on a read-only handle.
 * **Corrupted/truncated journal headers or tails:** If a crash occurred before the 32-byte header was synced (or while appending a record prior to sync), no dirty page could have reached `.db`; recovery stops at the first invalid checksum and removes the journal safely.
+* **Panic safety (torn pages):** a panic while a page is write-locked poisons that frame, and its bytes may be half-modified ("torn").
+  * **Never persisted:** a torn page is never written to `.db`. Flushes, evictions and write-back skip it, and `commit_write_tx` fails with `DatabaseError::TornPage` before writing anything.
+  * **Repair:** inside a transaction, `get_page` refuses the page until rollback re-reads it from its journaled before-image and clears the poison. Outside a transaction, the torn in-memory change is dropped and the page is re-read on next access.
+  * **No abort:** rollback, `Drop`, the embedded API's reader/writer gate, and the catalog reload after rollback use poison-tolerant locks (`storage::lock`). A panic that unwinds through a `WriteTransaction` therefore rolls back cleanly instead of aborting the process.
 
 ---
 

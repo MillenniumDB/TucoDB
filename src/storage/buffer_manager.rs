@@ -4,12 +4,13 @@ use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::catalog::header::{OFFSET_GC_PAGE, read_u32, write_u32};
 use crate::error::{DatabaseError, Result};
 use crate::storage::file::{FileLockError, PositionedIo, try_lock_file};
 use crate::storage::journal::{ActiveJournal, journal_path_for, recover_journal_file};
+use crate::storage::lock::{lock_recover, read_recover, write_recover};
 use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
 pub const DEFAULT_PAGE_POOL_SIZE_BYTES: usize = 1024 * 1024 * 1024; // 1 GB
@@ -201,7 +202,7 @@ impl BufferManager {
 
     /// Returns the main database file path registered for `graph_id`.
     pub fn graph_path(&self, graph_id: u32) -> Result<PathBuf> {
-        let files = self.files.read().unwrap();
+        let files = read_recover(&self.files);
         let entry = files
             .get(graph_id as usize)
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
@@ -221,7 +222,7 @@ impl BufferManager {
 
     /// Returns whether `graph_id` was registered in read-only mode.
     pub fn is_read_only(&self, graph_id: u32) -> Result<bool> {
-        let files = self.files.read().unwrap();
+        let files = read_recover(&self.files);
         let entry = files
             .get(graph_id as usize)
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
@@ -294,8 +295,8 @@ impl BufferManager {
 
         let page_count = (file_size / (PAGE_SIZE as u64)) as u32;
 
-        let mut files = self.files.write().unwrap();
-        let mut state = self.state.lock().unwrap();
+        let mut files = write_recover(&self.files);
+        let mut state = lock_recover(&self.state);
 
         let graph_id = files.len() as u32;
         files.push(FileEntry {
@@ -311,19 +312,19 @@ impl BufferManager {
     /// Enables catalog `OFFSET_GC_PAGE` free-list page reuse for `graph_id`.
     /// Called by `GraphCatalog::create` and `GraphCatalog::open`.
     pub fn enable_catalog_free_list(&self, graph_id: u32) {
-        self.free_list_graphs.write().unwrap().insert(graph_id);
+        write_recover(&self.free_list_graphs).insert(graph_id);
     }
 
     /// Allocates a zeroed 4 KB page for `graph_id`.
     /// When the catalog free-list is enabled for `graph_id`, pops from Page 0's `OFFSET_GC_PAGE`
     /// free-list stack before falling back to [`BufferManager::append_page`].
     pub fn allocate_page(self: &Arc<Self>, graph_id: u32) -> Result<PageGuard> {
-        let use_gc = self.free_list_graphs.read().unwrap().contains(&graph_id);
+        let use_gc = read_recover(&self.free_list_graphs).contains(&graph_id);
         if !use_gc {
             return self.append_page(graph_id);
         }
 
-        let _gc_guard = self.gc_lock.lock().unwrap();
+        let _gc_guard = lock_recover(&self.gc_lock);
         let catalog_root = self.get_page(PageId::new(graph_id, 0))?;
         let free_head = {
             let data = catalog_root.read();
@@ -357,7 +358,7 @@ impl BufferManager {
     /// Records the unmodified 4 KB before-image of `page_id` in the active rollback journal
     /// (if a write transaction is active for `page_id.graph_id`).
     pub(crate) fn before_page_write(&self, page_id: PageId, original_bytes: &[u8; PAGE_SIZE]) {
-        let mut journals = self.journals.lock().unwrap();
+        let mut journals = lock_recover(&self.journals);
         if let Some(journal) = journals.get_mut(&page_id.graph_id) {
             let _ = journal.record_page(page_id.page_number, original_bytes);
         }
@@ -367,7 +368,7 @@ impl BufferManager {
     pub fn begin_write_tx(&self, graph_id: u32) -> Result<()> {
         // Ensure no transaction is already active for this graph
         {
-            let journals = self.journals.lock().unwrap();
+            let journals = lock_recover(&self.journals);
             if journals.contains_key(&graph_id) {
                 return Err(DatabaseError::Io(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -380,7 +381,7 @@ impl BufferManager {
         self.flush_graph(graph_id)?;
 
         let (db_path, original_page_count) = {
-            let files = self.files.read().unwrap();
+            let files = read_recover(&self.files);
             let entry = files
                 .get(graph_id as usize)
                 .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
@@ -395,7 +396,7 @@ impl BufferManager {
         };
 
         let journal = ActiveJournal::create(&db_path, original_page_count)?;
-        self.journals.lock().unwrap().insert(graph_id, journal);
+        lock_recover(&self.journals).insert(graph_id, journal);
         Ok(())
     }
 
@@ -406,7 +407,7 @@ impl BufferManager {
     pub fn commit_write_tx(&self, graph_id: u32) -> Result<()> {
         // 1. Check for latched journal errors and sync pending before-images before writing .db
         {
-            let mut journals = self.journals.lock().unwrap();
+            let mut journals = lock_recover(&self.journals);
             let journal = journals.get_mut(&graph_id).ok_or_else(|| {
                 DatabaseError::Io(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -416,11 +417,17 @@ impl BufferManager {
             journal.sync()?;
         }
 
+        // A panic left a page half-modified: committing would persist it. Fail before writing
+        // anything; the journal stays, so the caller's rollback restores every page.
+        if let Some(page) = self.find_torn_page(graph_id) {
+            return Err(DatabaseError::TornPage(page));
+        }
+
         // 2. Flush all dirty frames for this graph and sync the main DB file
         self.flush_graph(graph_id)?;
 
         // 3. Remove the journal file (atomic commit point)
-        let journal = self.journals.lock().unwrap().remove(&graph_id);
+        let journal = lock_recover(&self.journals).remove(&graph_id);
         if let Some(j) = journal {
             j.commit_and_remove()?;
         }
@@ -430,13 +437,13 @@ impl BufferManager {
     /// Rolls back the active write transaction for `graph_id`, restoring all original 4 KB pages
     /// from the rollback journal, truncating appended pages, and resyncing cached buffer frames.
     pub fn rollback_write_tx(&self, graph_id: u32) -> Result<u32> {
-        let Some(journal) = self.journals.lock().unwrap().remove(&graph_id) else {
+        let Some(journal) = lock_recover(&self.journals).remove(&graph_id) else {
             return self.page_count(graph_id);
         };
 
         let logged_pages = journal.logged_pages().clone();
         let restored_page_count = {
-            let files = self.files.read().unwrap();
+            let files = read_recover(&self.files);
             let entry = files
                 .get(graph_id as usize)
                 .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
@@ -444,30 +451,34 @@ impl BufferManager {
         };
 
         // Synchronize in-memory frames and page count with the restored `.db` file
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_recover(&self.state);
         if let Some(cnt) = state.db_page_counts.get_mut(graph_id as usize) {
             *cnt = restored_page_count;
         }
 
-        let files = self.files.read().unwrap();
+        let files = read_recover(&self.files);
         let entry = &files[graph_id as usize];
 
         for frame in self.frames.iter() {
-            let pid = *frame.page_id.read().unwrap();
+            let pid = *read_recover(&frame.page_id);
             if pid.graph_id != graph_id {
                 continue;
             }
             if pid.page_number >= restored_page_count {
                 // Page was appended during the rolled-back tx: evict from map
                 state.page_map.remove(&pid);
-                *frame.page_id.write().unwrap() = PageId::unassigned();
+                *write_recover(&frame.page_id) = PageId::unassigned();
                 frame.dirty.store(false, Ordering::SeqCst);
+                frame.data.clear_poison();
             } else if frame.dirty.load(Ordering::SeqCst) || logged_pages.contains(&pid.page_number) {
                 // Re-read restored bytes in place (safe even for pinned frames like Page 0)
+                // A torn frame (writer panicked) is always dirty, since `PageGuard::write` marks
+                // it dirty and journals its before-image first; re-reading repairs it.
                 let offset = (pid.page_number as u64) * (PAGE_SIZE as u64);
-                let mut data_guard = frame.data.write().unwrap();
+                let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
                 entry.file.read_exact_at(&mut *data_guard, offset)?;
                 frame.dirty.store(false, Ordering::SeqCst);
+                frame.data.clear_poison();
             }
         }
 
@@ -476,12 +487,12 @@ impl BufferManager {
 
     /// Returns `true` if a write transaction is currently active for `graph_id`.
     pub fn has_active_write_tx(&self, graph_id: u32) -> bool {
-        self.journals.lock().unwrap().contains_key(&graph_id)
+        lock_recover(&self.journals).contains_key(&graph_id)
     }
 
     /// Returns the total number of pages in the registered graph file.
     pub fn page_count(&self, graph_id: u32) -> Result<u32> {
-        let state = self.state.lock().unwrap();
+        let state = lock_recover(&self.state);
         state
             .db_page_counts
             .get(graph_id as usize)
@@ -492,7 +503,7 @@ impl BufferManager {
     /// Retrieves an existing page from the buffer manager, reading it from disk if not cached.
     /// The returned `PageGuard` pins the frame until dropped.
     pub fn get_page(self: &Arc<Self>, page_id: PageId) -> Result<PageGuard> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_recover(&self.state);
 
         let max_pages = state
             .db_page_counts
@@ -507,6 +518,9 @@ impl BufferManager {
         if let Some(&frame_idx) = state.page_map.get(&page_id) {
             self.page_hits.fetch_add(1, Ordering::Relaxed);
             let frame = &self.frames[frame_idx];
+            if frame.data.is_poisoned() {
+                self.repair_torn_frame_locked(frame_idx, page_id)?;
+            }
             frame.pins.fetch_add(1, Ordering::Relaxed);
             if !frame.second_chance.load(Ordering::Relaxed) {
                 frame.second_chance.store(true, Ordering::Relaxed);
@@ -519,17 +533,18 @@ impl BufferManager {
         let frame = &self.frames[victim_idx];
 
         // Read page data from disk
-        let files = self.files.read().unwrap();
+        let files = read_recover(&self.files);
         let file_entry = &files[page_id.graph_id as usize];
         let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
 
         {
-            let mut data_guard = frame.data.write().unwrap();
+            let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
             file_entry.file.read_exact_at(&mut *data_guard, offset)?;
+            frame.data.clear_poison();
         }
         self.page_misses.fetch_add(1, Ordering::Relaxed);
 
-        *frame.page_id.write().unwrap() = page_id;
+        *write_recover(&frame.page_id) = page_id;
         state.page_map.insert(page_id, victim_idx);
         frame.pins.store(1, Ordering::SeqCst);
         frame.second_chance.store(true, Ordering::SeqCst);
@@ -541,7 +556,7 @@ impl BufferManager {
     /// Appends a new, zeroed, dirty page at the end of the specified graph file.
     /// The returned `PageGuard` pins the frame until dropped.
     pub fn append_page(self: &Arc<Self>, graph_id: u32) -> Result<PageGuard> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_recover(&self.state);
 
         let page_number = *state
             .db_page_counts
@@ -555,11 +570,12 @@ impl BufferManager {
         let frame = &self.frames[victim_idx];
 
         {
-            let mut data_guard = frame.data.write().unwrap();
+            let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
             data_guard.fill(0);
+            frame.data.clear_poison();
         }
 
-        *frame.page_id.write().unwrap() = page_id;
+        *write_recover(&frame.page_id) = page_id;
         state.page_map.insert(page_id, victim_idx);
         frame.pins.store(1, Ordering::SeqCst);
         frame.second_chance.store(true, Ordering::SeqCst);
@@ -588,7 +604,12 @@ impl BufferManager {
 
     #[inline]
     pub(crate) fn get_frame_read(&self, frame_idx: usize) -> RwLockReadGuard<'_, [u8; PAGE_SIZE]> {
-        self.frames[frame_idx].data.read().unwrap()
+        // A poisoned frame is "torn" (a writer panicked mid-modification). Guards on it can only
+        // exist from before the panic; `get_page` refuses to hand out new ones.
+        self.frames[frame_idx]
+            .data
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     #[inline]
@@ -596,7 +617,10 @@ impl BufferManager {
         &self,
         frame_idx: usize,
     ) -> RwLockWriteGuard<'_, [u8; PAGE_SIZE]> {
-        self.frames[frame_idx].data.write().unwrap()
+        self.frames[frame_idx]
+            .data
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Clock eviction algorithm. Finds an unpinned frame, flushing it if dirty.
@@ -619,8 +643,20 @@ impl BufferManager {
                 continue;
             }
 
+            let old_page_id = *read_recover(&frame.page_id);
+            if frame.data.is_poisoned() {
+                // Torn frame: its bytes must never reach `.db`. Inside a write transaction,
+                // keep it for rollback to restore; outside one, drop the torn change.
+                if !old_page_id.is_unassigned()
+                    && lock_recover(&self.journals).contains_key(&old_page_id.graph_id)
+                {
+                    continue;
+                }
+                frame.dirty.store(false, Ordering::SeqCst);
+                frame.data.clear_poison();
+            }
+
             // Candidate found! If dirty, flush to disk.
-            let old_page_id = *frame.page_id.read().unwrap();
             if frame.dirty.load(Ordering::SeqCst) && !old_page_id.is_unassigned() {
                 let synced = self.sync_journal(old_page_id.graph_id)?;
                 self.write_frame_data(candidate_idx, old_page_id)?;
@@ -645,6 +681,32 @@ impl BufferManager {
         Err(DatabaseError::BufferPoolFull)
     }
 
+    /// Handles a request for a torn frame: one whose data lock is poisoned because a writer
+    /// panicked while modifying it, so its bytes may be half-updated.
+    ///
+    /// - Inside a write transaction for the page's graph, the page's before-image is in the
+    ///   journal, so rollback restores it; until then the page is refused with `TornPage`.
+    /// - Outside a transaction, if nobody holds the frame, the torn in-memory change is dropped
+    ///   and the page re-read from disk (losing only the change that panicked).
+    fn repair_torn_frame_locked(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
+        let frame = &self.frames[frame_idx];
+        if frame.pins.load(Ordering::Acquire) != 0
+            || lock_recover(&self.journals).contains_key(&page_id.graph_id)
+        {
+            return Err(DatabaseError::TornPage(page_id.page_number));
+        }
+        let files = read_recover(&self.files);
+        let entry = files
+            .get(page_id.graph_id as usize)
+            .ok_or(DatabaseError::InvalidGraphId(page_id.graph_id))?;
+        let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
+        let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
+        entry.file.read_exact_at(&mut *data_guard, offset)?;
+        frame.dirty.store(false, Ordering::SeqCst);
+        frame.data.clear_poison();
+        Ok(())
+    }
+
     /// Writes back up to `EVICTION_FLUSH_BATCH` dirty, unpinned frames of `graph_id`, scanning
     /// in clock order from `start` (the next eviction candidates). Must be called with the state
     /// lock held and the graph's journal just synced.
@@ -660,10 +722,13 @@ impl BufferManager {
         for step in 0..self.page_pool_size {
             let idx = (start + step) % self.page_pool_size;
             let frame = &self.frames[idx];
-            if frame.pins.load(Ordering::Acquire) != 0 || !frame.dirty.load(Ordering::SeqCst) {
+            if frame.pins.load(Ordering::Acquire) != 0
+                || !frame.dirty.load(Ordering::SeqCst)
+                || frame.data.is_poisoned()
+            {
                 continue;
             }
-            let page_id = *frame.page_id.read().unwrap();
+            let page_id = *read_recover(&frame.page_id);
             if page_id.is_unassigned() || page_id.graph_id != graph_id {
                 continue;
             }
@@ -681,7 +746,7 @@ impl BufferManager {
     /// Syncs the rollback journal of `graph_id`, if a write transaction is active.
     /// Returns `true` if records were pending, i.e. an actual fsync was needed.
     fn sync_journal(&self, graph_id: u32) -> Result<bool> {
-        let mut journals = self.journals.lock().unwrap();
+        let mut journals = lock_recover(&self.journals);
         match journals.get_mut(&graph_id) {
             Some(journal) => {
                 let pending = journal.has_unsynced();
@@ -700,8 +765,12 @@ impl BufferManager {
     }
 
     /// Writes a frame's bytes to its page in the `.db` file (no journal sync).
+    /// Refuses torn frames (see [`Self::repair_torn_frame_locked`]).
     fn write_frame_data(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
-        let files = self.files.read().unwrap();
+        if self.frames[frame_idx].data.is_poisoned() {
+            return Err(DatabaseError::TornPage(page_id.page_number));
+        }
+        let files = read_recover(&self.files);
         if let Some(entry) = files.get(page_id.graph_id as usize) {
             if entry.read_only {
                 return Err(DatabaseError::Io(io::Error::new(
@@ -710,63 +779,94 @@ impl BufferManager {
                 )));
             }
             let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
-            let data_guard = self.frames[frame_idx].data.read().unwrap();
+            let data_guard = self.get_frame_read(frame_idx);
             entry.file.write_all_at(&*data_guard, offset)?;
         }
         Ok(())
     }
 
     /// Flushes all dirty pages belonging to `graph_id` to disk and syncs that file.
+    ///
+    /// Torn frames (see [`Self::repair_torn_frame_locked`]) are skipped, never written; the other
+    /// pages are still flushed and synced, then `TornPage` is returned.
     pub fn flush_graph(&self, graph_id: u32) -> Result<()> {
-        let _state = self.state.lock().unwrap();
+        let _state = lock_recover(&self.state);
+        let mut torn = None;
         for (i, frame) in self.frames.iter().enumerate() {
             if frame.dirty.load(Ordering::SeqCst) {
-                let page_id = *frame.page_id.read().unwrap();
+                let page_id = *read_recover(&frame.page_id);
                 if page_id.graph_id == graph_id {
+                    if frame.data.is_poisoned() {
+                        torn.get_or_insert(page_id.page_number);
+                        continue;
+                    }
                     self.flush_frame_data(i, page_id)?;
                     frame.dirty.store(false, Ordering::SeqCst);
                 }
             }
         }
 
-        let files = self.files.read().unwrap();
+        let files = read_recover(&self.files);
         if let Some(entry) = files.get(graph_id as usize)
             && !entry.read_only
         {
             entry.file.sync_all()?;
         }
 
-        Ok(())
+        match torn {
+            Some(page) => Err(DatabaseError::TornPage(page)),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns the page number of a torn frame of `graph_id` in the pool, if any.
+    fn find_torn_page(&self, graph_id: u32) -> Option<u32> {
+        self.frames.iter().find_map(|frame| {
+            if !frame.data.is_poisoned() {
+                return None;
+            }
+            let page_id = *read_recover(&frame.page_id);
+            (!page_id.is_unassigned() && page_id.graph_id == graph_id).then_some(page_id.page_number)
+        })
     }
 
     /// Flushes all dirty pages currently in the buffer pool to disk and syncs files.
+    /// Torn frames are skipped (never written) and reported as `TornPage` after the rest.
     pub fn flush_all(&self) -> Result<()> {
-        let _state = self.state.lock().unwrap();
+        let _state = lock_recover(&self.state);
+        let mut torn = None;
         for (i, frame) in self.frames.iter().enumerate() {
             if frame.dirty.load(Ordering::SeqCst) {
-                let page_id = *frame.page_id.read().unwrap();
+                let page_id = *read_recover(&frame.page_id);
                 if !page_id.is_unassigned() {
+                    if frame.data.is_poisoned() {
+                        torn.get_or_insert(page_id.page_number);
+                        continue;
+                    }
                     self.flush_frame_data(i, page_id)?;
                     frame.dirty.store(false, Ordering::SeqCst);
                 }
             }
         }
 
-        let files = self.files.read().unwrap();
+        let files = read_recover(&self.files);
         for entry in files.iter() {
             if !entry.read_only {
                 entry.file.sync_all()?;
             }
         }
 
-        Ok(())
+        match torn {
+            Some(page) => Err(DatabaseError::TornPage(page)),
+            None => Ok(()),
+        }
     }
 }
 
 impl Drop for BufferManager {
     fn drop(&mut self) {
         // Roll back any uncommitted write transactions before flushing remaining clean graphs
-        let active_ids: Vec<u32> = self.journals.lock().unwrap().keys().copied().collect();
+        let active_ids: Vec<u32> = lock_recover(&self.journals).keys().copied().collect();
         for gid in active_ids {
             let _ = self.rollback_write_tx(gid);
         }

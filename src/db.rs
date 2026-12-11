@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::ThreadId;
 use std::time::Instant;
 
@@ -25,6 +25,7 @@ use crate::storage::buffer_manager::{
     BufferManager, BufferPoolStats, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
 };
 use crate::storage::file::resolve_graph_paths;
+use crate::storage::lock::lock_recover;
 use crate::storage::text_search::{
     SearchType, TextIndexBuildSummary, TextIndexConfig, TextSearchHit,
 };
@@ -289,14 +290,14 @@ impl RwGate {
 
     fn acquire_read(&self) -> Result<ReadPermit<'_>> {
         let current = std::thread::current().id();
-        let mut guard = self.state.lock().unwrap();
+        let mut guard = lock_recover(&self.state);
         if guard.writer_thread == Some(current) {
             return Err(DatabaseError::QueryExecution(
                 "A write transaction is already active on this thread; use the transaction handle or commit/rollback it first".into(),
             ));
         }
         while guard.writer_thread.is_some() {
-            guard = self.cvar.wait(guard).unwrap();
+            guard = self.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
         }
         guard.readers += 1;
         Ok(ReadPermit { gate: self })
@@ -306,12 +307,12 @@ impl RwGate {
     /// owns the active write transaction, it already has exclusive access so no permit is needed.
     fn acquire_read_or_reentrant(&self) -> Option<ReadPermit<'_>> {
         let current = std::thread::current().id();
-        let mut guard = self.state.lock().unwrap();
+        let mut guard = lock_recover(&self.state);
         if guard.writer_thread == Some(current) {
             return None;
         }
         while guard.writer_thread.is_some() {
-            guard = self.cvar.wait(guard).unwrap();
+            guard = self.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
         }
         guard.readers += 1;
         Some(ReadPermit { gate: self })
@@ -319,14 +320,14 @@ impl RwGate {
 
     fn acquire_write(gate: &Arc<Self>) -> Result<WritePermit> {
         let current = std::thread::current().id();
-        let mut guard = gate.state.lock().unwrap();
+        let mut guard = lock_recover(&gate.state);
         if guard.writer_thread == Some(current) {
             return Err(DatabaseError::QueryExecution(
                 "A write transaction is already active on this thread; commit or rollback it before starting another write".into(),
             ));
         }
         while guard.writer_thread.is_some() || guard.readers > 0 {
-            guard = gate.cvar.wait(guard).unwrap();
+            guard = gate.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
         }
         guard.writer_thread = Some(current);
         Ok(WritePermit {
@@ -341,7 +342,7 @@ struct ReadPermit<'a> {
 
 impl Drop for ReadPermit<'_> {
     fn drop(&mut self) {
-        let mut guard = self.gate.state.lock().unwrap();
+        let mut guard = lock_recover(&self.gate.state);
         guard.readers -= 1;
         if guard.readers == 0 {
             self.gate.cvar.notify_all();
@@ -355,7 +356,7 @@ struct WritePermit {
 
 impl Drop for WritePermit {
     fn drop(&mut self) {
-        let mut guard = self.gate.state.lock().unwrap();
+        let mut guard = lock_recover(&self.gate.state);
         guard.writer_thread = None;
         self.gate.cvar.notify_all();
     }
