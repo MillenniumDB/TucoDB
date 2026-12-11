@@ -401,6 +401,57 @@ fn i4_import_invalid_utf8_line_is_skipped_not_fatal() {
     assert!(!rows.is_empty(), "valid line B was not imported");
 }
 
+/// I4: each line with invalid UTF-8 is a warning with its line number, and only that line
+/// is skipped, whatever the chunking of the input.
+#[test]
+fn i4_invalid_utf8_lines_are_warned_and_skipped() {
+    let mut input: Vec<u8> = Vec::new();
+    input.extend_from_slice(b"\xffBAD0 :P\n"); // line 1: invalid first byte of the file
+    input.extend_from_slice(b"A :P name:\"ok\"\n"); // 2
+    input.extend_from_slice(b"B :P name:\"caf\xe9\" x:1\n"); // 3: invalid in a string
+    input.extend_from_slice("C :P name:\"café\"\n".as_bytes()); // 4: valid multibyte
+    input.extend_from_slice(b"D :P\xc3\n"); // 5: truncated sequence before the newline
+    input.extend_from_slice(b"\n"); // 6: empty
+    input.extend_from_slice(b"E :P\n"); // 7
+    input.extend_from_slice(b"A -> C :R w:\"\xed\xa0\x80\"\n"); // 8: UTF-16 surrogate
+    input.extend_from_slice(b"A -> E :R\n"); // 9
+    input.extend_from_slice(filler_graph().as_bytes()); // 10..50
+    input.extend_from_slice(b"Z :P \xe2\x82"); // 51: truncated at EOF, no newline
+    let expected_lines = [1, 3, 5, 8, 51];
+
+    let mut snapshots = Vec::new();
+    for chunk in [1usize, 7, 16, 64, 1 << 20] {
+        let dir = TempDir::new().unwrap();
+        let summary = rust_db::BulkImporter::new(ImportConfig::default())
+            .unwrap()
+            .import_from_reader_with_chunk_size(&mut std::io::Cursor::new(&input), dir.path(), chunk)
+            .unwrap_or_else(|e| panic!("chunk {chunk}: import failed: {e}"));
+        let lines: Vec<String> = summary.error_messages.clone();
+        assert_eq!(lines.len(), expected_lines.len(), "chunk {chunk}: {lines:?}");
+        for (msg, line) in lines.iter().zip(expected_lines) {
+            assert!(
+                msg.starts_with(&format!("Line {line}: Invalid UTF-8")),
+                "chunk {chunk}: {msg}"
+            );
+        }
+        let db = Database::open(dir.path()).unwrap();
+        let mut rows: Vec<String> = Vec::new();
+        for q in ["MATCH (?n :P) RETURN ?n, ?n.name", "MATCH (?a)-[?e :R]->(?b) RETURN ?a, ?b"] {
+            rows.extend(db.query(q).unwrap().rows().iter().map(|r| format!("{:?}", r.values())));
+        }
+        rows.sort();
+        snapshots.push((chunk, rows, summary.node_count, summary.edge_count));
+    }
+    let (_, rows, nodes, edges) = &snapshots[0];
+    // A, C, E (and the 21 filler nodes); only the A -> E edge of the two :R edges.
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(rows.iter().any(|r| r.contains("café")), "{rows:?}");
+    assert_eq!((*nodes, *edges), (24, 21));
+    for (chunk, other, n, e) in &snapshots[1..] {
+        assert_eq!((other, n, e), (rows, nodes, edges), "chunk {chunk} differs");
+    }
+}
+
 /// I5: a malformed tensor literal aborts the whole import instead of a per-line warning.
 #[test]
 fn i5_import_malformed_tensor_is_line_error_not_fatal() {

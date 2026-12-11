@@ -175,6 +175,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 **I4. One invalid UTF-8 byte aborts the whole import** · `importer.rs:474` · Medium · Reproduced
 - **Effect:** the error has no line number and the line is not skipped, unlike other parse errors.
 - **Test:** `i4_import_invalid_utf8_line_is_skipped_not_fatal`.
+- **Status: ✅ FIXED.** The streaming import reads raw bytes and validates each chunk once. A line with invalid UTF-8 is a warning (`Line N: Invalid UTF-8 at byte K of the line; line skipped`) and only that line is skipped. Lines are split on `\n` only, which never occurs inside a multi-byte sequence, so the result does not depend on the chunk size. Import speed is unchanged (2M nodes + 2M edges, release build). Test: `i4_invalid_utf8_lines_are_warned_and_skipped`.
 
 **I5. A malformed tensor literal aborts the whole import** · `importer.rs:1467-1476, 1515, 1710` · Medium · Reproduced
 - **Effect:** other bad values become per-line warnings, but a bad tensor stops everything.

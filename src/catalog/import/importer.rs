@@ -562,7 +562,9 @@ impl BulkImporter {
             .map_or(chunk_target_bytes, |s| s.min(chunk_target_bytes))
             .min(4 * 1024 * 1024)
             + 4096;
-        let mut chunk = String::with_capacity(chunk_init_cap);
+        // Raw bytes: lines are only split on b'\n' (never part of a multi-byte UTF-8 sequence),
+        // and each chunk is validated once, so a line with invalid UTF-8 can be skipped.
+        let mut chunk: Vec<u8> = Vec::with_capacity(chunk_init_cap);
         let mut current_line = 1usize;
         let mut bytes_read = 0u64;
         let mut read_secs = 0.0f64;
@@ -572,7 +574,7 @@ impl BulkImporter {
             chunk.clear();
             let t_read = std::time::Instant::now();
             while chunk.len() < chunk_target_bytes {
-                let n = reader.read_line(&mut chunk)?;
+                let n = reader.read_until(b'\n', &mut chunk)?;
                 if n == 0 {
                     break;
                 }
@@ -585,14 +587,49 @@ impl BulkImporter {
             }
 
             let t_parse = std::time::Instant::now();
-            current_line = self.parse_quad_model_chunk(
-                &chunk,
-                current_line,
-                &mut ext_store,
-                &mut edge_props_buf,
-                &mut db_writer,
-                &mut external_writer,
-            )?;
+            let mut rest: &[u8] = &chunk;
+            while !rest.is_empty() {
+                let (valid, bad_line) = match std::str::from_utf8(rest) {
+                    Ok(text) => (text, None),
+                    Err(e) => {
+                        // Parse the whole lines before the invalid byte, then skip its line.
+                        let bad = e.valid_up_to();
+                        let line_start = rest[..bad]
+                            .iter()
+                            .rposition(|&b| b == b'\n')
+                            .map_or(0, |i| i + 1);
+                        let line_end = rest[bad..]
+                            .iter()
+                            .position(|&b| b == b'\n')
+                            .map_or(rest.len(), |i| bad + i + 1);
+                        let valid = std::str::from_utf8(&rest[..line_start])
+                            .expect("prefix before the first invalid byte is valid UTF-8");
+                        (valid, Some((bad - line_start, line_end)))
+                    }
+                };
+                if !valid.is_empty() {
+                    current_line = self.parse_quad_model_chunk(
+                        valid,
+                        current_line,
+                        &mut ext_store,
+                        &mut edge_props_buf,
+                        &mut db_writer,
+                        &mut external_writer,
+                    )?;
+                }
+                let Some((column_byte, line_end)) = bad_line else {
+                    break;
+                };
+                self.record_parse_error(
+                    current_line,
+                    format!(
+                        "Invalid UTF-8 at byte {} of the line; line skipped",
+                        column_byte + 1
+                    ),
+                );
+                current_line += 1;
+                rest = &rest[line_end..];
+            }
             parse_secs += t_parse.elapsed().as_secs_f64();
         }
         drop(ext_store);
