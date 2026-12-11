@@ -131,6 +131,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 **C5. `partial_cmp(Int(1), Double(1.0)) == Equal` but `==` is false** · `value.rs:1093` · Low/Medium · Read
 - **Effect:** sort-based and hash-based operators disagree, so results depend on the chosen plan. The `as f64` cast also loses precision above 2^53.
 - **Test:** none (design decision).
+- **Status: ✅ FIXED** in `8cf26b6`: `==` compares numbers by value, consistent with ordering, and Int vs Double is exact (`catalog/numeric.rs`).
 
 **C6. Inline strings lose trailing NUL bytes** · `value.rs:647-660`, `node_name.rs:145-157` · Low · Reproduced
 - **Effect:** `"a\0"` decodes as `"a"`, and node names that differ only by trailing NULs collide.
@@ -287,6 +288,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Effect:** since Rust 1.81 the sort may panic. Only reachable through parameters or the API.
 
 **E7. HashJoin key canonicalization disagrees with filter equality above 2^53** · `hash_join.rs:62-80` · Low · Possible
+- **Status: ✅ FIXED** in `8cf26b6`: keys use `canonical_numeric_key`, which matches the exact `==`. Remaining gap: non-integral Doubles above ~4.5e11 match no Decimal key.
 
 ### 2.6 Search, tensors & CLI (`src/storage/text_search/`, `sparse_search/`, `tensor_store.rs`, `cli/line_editor.rs`)
 
