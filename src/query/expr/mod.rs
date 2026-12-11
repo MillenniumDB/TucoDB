@@ -623,7 +623,11 @@ impl BindingExpr for AddExpr {
         let l = self.lhs.eval(ctx)?;
         let r = self.rhs.eval(ctx)?;
         match (&*l, &*r) {
-            (Value::Int(a), Value::Int(b)) => Ok(Cow::Owned(Value::Int(a + b))),
+            // Overflow promotes to Double, like `*` and `SUM`.
+            (Value::Int(a), Value::Int(b)) => Ok(Cow::Owned(match a.checked_add(*b) {
+                Some(sum) => Value::Int(sum),
+                None => Value::Double(*a as f64 + *b as f64),
+            })),
             (Value::Double(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(a + b))),
             (Value::Int(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(*a as f64 + b))),
             (Value::Double(a), Value::Int(b)) => Ok(Cow::Owned(Value::Double(a + *b as f64))),
@@ -649,7 +653,11 @@ impl BindingExpr for SubExpr {
         let l = self.lhs.eval(ctx)?;
         let r = self.rhs.eval(ctx)?;
         match (&*l, &*r) {
-            (Value::Int(a), Value::Int(b)) => Ok(Cow::Owned(Value::Int(a - b))),
+            // Overflow promotes to Double; this also covers unary minus (`-x` is `0 - x`).
+            (Value::Int(a), Value::Int(b)) => Ok(Cow::Owned(match a.checked_sub(*b) {
+                Some(diff) => Value::Int(diff),
+                None => Value::Double(*a as f64 - *b as f64),
+            })),
             (Value::Double(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(a - b))),
             (Value::Int(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(*a as f64 - b))),
             (Value::Double(a), Value::Int(b)) => Ok(Cow::Owned(Value::Double(a - *b as f64))),

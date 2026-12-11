@@ -249,7 +249,7 @@ Binary arithmetic operators are infix and left-associative. `*`, `/` and `%` hav
 
 - **Syntax:** `<lhs> + <rhs>`
 - **Behavior:**
-  - `Int + Int` → `Int`
+  - `Int + Int` → `Int`. If the sum overflows 64 bits, the result is the `Double` sum instead.
   - `Double + Double` → `Double`
   - `Int + Double` or `Double + Int` → `Double` (promotes `Int` to `f64`)
   - Any other operand types — including `null`, `String`, `Bool`, `Node`, `Edge` — return `null`. (`+` does **not** concatenate strings.)
@@ -265,7 +265,7 @@ RETURN ?i, ?i.count + 5 AS ?plus_five, ?i.count + ?i.score AS ?mixed_sum
 
 - **Syntax:** `<lhs> - <rhs>`
 - **Behavior:**
-  - `Int - Int` → `Int`
+  - `Int - Int` → `Int`. If the difference overflows 64 bits, the result is the `Double` difference instead. This also applies to unary minus (`-x` is `0 - x`), so `-(-9223372036854775807 - 1)` is a `Double`.
   - `Double - Double` → `Double`
   - `Int - Double` or `Double - Int` → `Double` (promotes `Int` to `f64`)
   - Any other operand types (including `null`) return `null`.

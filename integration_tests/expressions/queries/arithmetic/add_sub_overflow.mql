@@ -1,0 +1,10 @@
+// Int `+`, `-` and unary minus promote to Double when the exact result leaves the i64 range
+// (like `*` and SUM); results that still fit stay Int.
+RETURN
+    9223372036854775806 + 1 AS ?add_max_fits,
+    9223372036854775807 + 1 AS ?add_overflow,
+    -9223372036854775807 - 1 AS ?sub_min_fits,
+    -9223372036854775808 - 1 AS ?sub_underflow,
+    9223372036854775807 - -1 AS ?sub_neg_overflow,
+    -(-9223372036854775807 - 1) AS ?neg_min,
+    -9223372036854775807 AS ?neg_max_fits
