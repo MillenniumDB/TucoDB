@@ -970,3 +970,153 @@ fn test_bulk_import_from_file_matches_str_and_handles_missing_file() {
     assert!(imp_missing.import_from_file(&missing_in, &untouched_out).is_err());
     assert!(!untouched_out.exists());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Repeated properties are upserts: the last value wins (findings I1, I2, I7)
+// ---------------------------------------------------------------------------------------------
+
+mod repeated_properties_last_value_wins {
+    use rust_db::catalog::import::ImportConfig;
+    use rust_db::{Database, DatabaseConfig, Value};
+    use tempfile::TempDir;
+
+    const QM: &str = r#"
+A :P k:1 name:"first name, external string"
+B :P k:5
+A k:2 other:true
+A name:"second name, external string" k:3
+C :P m:1 m:2 m:1 m:7
+B k:5
+D :P
+D -> C :E w:1 w:2 tag:"x" w:3
+D -> C :E w:9
+"#;
+
+    fn configs() -> Vec<(&'static str, ImportConfig, Option<TempDir>)> {
+        let spill = TempDir::new().unwrap();
+        let disk = ImportConfig {
+            temp_dir: Some(spill.path().to_path_buf()),
+            // Tiny runs: (Node, Key) groups span many runs and several merge passes.
+            mem_limit_tuples: 2,
+        };
+        vec![
+            ("in-memory", ImportConfig::default(), None),
+            ("disk", disk, Some(spill)),
+        ]
+    }
+
+    fn rows(db: &Database, q: &str) -> Vec<Vec<Value>> {
+        let mut out: Vec<Vec<Value>> = db
+            .query(q)
+            .unwrap()
+            .rows()
+            .iter()
+            .map(|r| r.values().to_vec())
+            .collect();
+        out.sort_by_key(|r| format!("{r:?}"));
+        out
+    }
+
+    fn s(x: &str) -> Value {
+        Value::string(x)
+    }
+
+    #[test]
+    fn node_and_edge_properties_keep_last_value() {
+        for (label, cfg, _spill) in configs() {
+            let dir = TempDir::new().unwrap();
+            let (db, _) =
+                Database::import_from_str(QM, dir.path(), cfg, DatabaseConfig::default()).unwrap();
+
+            // Reads, filters and index lookups all agree on the last value.
+            let mut expected = vec![
+                vec![Value::Null, Value::Int(5), Value::Null, Value::Null],
+                vec![Value::Null, Value::Null, Value::Null, Value::Null],
+                vec![Value::Null, Value::Null, Value::Int(7), Value::Null],
+                vec![
+                    s("second name, external string"),
+                    Value::Int(3),
+                    Value::Null,
+                    Value::Bool(true),
+                ],
+            ];
+            expected.sort_by_key(|r| format!("{r:?}"));
+            assert_eq!(
+                rows(&db, "MATCH (?a :P) RETURN ?a.name, ?a.k, ?a.m, ?a.other"),
+                expected,
+                "{label}"
+            );
+            for stale in [
+                "MATCH (?a {k: 1}) RETURN ?a",
+                "MATCH (?a {k: 2}) RETURN ?a",
+                "MATCH (?a :P) WHERE ?a.k == 2 RETURN ?a",
+                "MATCH (?a {m: 1}) RETURN ?a",
+                "MATCH (?a {name: \"first name, external string\"}) RETURN ?a",
+                "MATCH (?x)-[?e {w: 1}]->(?y) RETURN ?e",
+            ] {
+                assert!(rows(&db, stale).is_empty(), "{label}: {stale}");
+            }
+            assert_eq!(
+                rows(&db, "MATCH (?a {k: 3}) RETURN ?a.k").len(),
+                1,
+                "{label}"
+            );
+            assert_eq!(
+                rows(&db, "MATCH (?x)-[?e :E]->(?y) RETURN ?e.w, ?e.tag"),
+                vec![vec![Value::Int(3), s("x")], vec![Value::Int(9), Value::Null]],
+                "{label}"
+            );
+
+            // Header counters count distinct (entity, key) pairs: A{k,name,other} B{k} C{m}.
+            let stats = db.stats().unwrap();
+            assert_eq!(stats.node_key_count, 5, "{label}");
+            assert_eq!(stats.edge_key_count, 3, "{label}");
+            assert_eq!(stats.node_label_count, 4, "{label}");
+        }
+    }
+
+    #[test]
+    fn repeated_tensor_property_frees_overwritten_slot() {
+        let qm = r#"
+A :P v:tensorFloat("[1.0, 0.0]")
+B :P v:tensorFloat("[0.0, 1.0]")
+A v:tensorFloat("[0.6, 0.8]")
+"#;
+        for (label, cfg, _spill) in configs() {
+            let dir = TempDir::new().unwrap();
+            let (db, _) =
+                Database::import_from_str(qm, dir.path(), cfg, DatabaseConfig::default()).unwrap();
+            let top = |db: &Database| {
+                rows(
+                    db,
+                    r#"MATCH (?n :P)
+LET ?d = COSINE_DISTANCE(?n.v, tensorFloat("[1.0, 0.0]"))
+ORDER BY ?d
+RETURN ?n, ?d
+LIMIT 10"#,
+                )
+            };
+            assert_eq!(top(&db).len(), 2, "{label}: entity A must appear once");
+            let a = db
+                .query(r#"MATCH (?n :P) WHERE ?n == A RETURN ?n.v"#)
+                .unwrap();
+            assert_eq!(
+                a.rows()[0].get(0),
+                Some(&Value::TensorF32(vec![0.6f32, 0.8].into())),
+                "{label}"
+            );
+
+            // The overwritten slot is on the free list and gets reused before appending.
+            let kid = db.catalog().get_key_id("v");
+            let slots = db.catalog().get_tensor_key_meta(kid).unwrap().node_slot_count;
+            db.execute(r#"INSERT (C :P {v: tensorFloat("[1.0, 1.0]")})"#)
+                .unwrap();
+            assert_eq!(
+                db.catalog().get_tensor_key_meta(kid).unwrap().node_slot_count,
+                slots,
+                "{label}: freed slot should be reused"
+            );
+            assert_eq!(top(&db).len(), 3, "{label}");
+        }
+    }
+}

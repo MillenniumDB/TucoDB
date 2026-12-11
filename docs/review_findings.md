@@ -34,7 +34,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 | :- | :- | :--- | :--- | :--- |
 | 1 | C1 ✅ | String store's append cursor lands inside live data after a reopen or rollback (**fixed**) | **Silent data corruption** | `known_bugs_updates/multipage_blob_survives_reopen` |
 | 2 | T1 ✅ | Tensor store rollback leaves a reused free slot marked ALIVE (**fixed**) | Phantom search hits; a later insert can overwrite another entity's vector | `t1_tensor_rollback_restores_reused_free_slot` |
-| 3 | I1 | Import keeps every value of a repeated property | Index and reads disagree; stats are double-counted | `known_bugs_import/dup_*` (4 queries) |
+| 3 | I1 ✅ | Import keeps every value of a repeated property (**fixed**) | Index and reads disagree; stats are double-counted | `known_bugs_import/dup_*` (4 queries) |
 | 4 | I6 | Re-import leaves a stale `graph.db-journal`, which is replayed over the fresh import | Corrupted fresh import | `i6_reimport_ignores_stale_journal` |
 | 5 | E1/E2 | Updates write to entities deleted earlier in the same statement | Ghost nodes, orphan index entries | `e1_…`, `e2_…` |
 | 6 | S3 | Lazy `RowStream` holds no read permit | A concurrent write mutates pages under an open stream (reachable from the Python and Node bindings) | `s3_row_stream_is_isolated_from_concurrent_writer` |
@@ -146,10 +146,16 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Example:** `DP1 :DupProp k:1` followed by `DP1 k:2`. Then `MATCH (?a {k: 2}) RETURN ?a.k` returns `1`, and `WHERE ?a.k == 2` returns nothing.
 - **Also affects:** single-line repeats (`m:1 m:2`) and edges (`w:1 w:2`). It also feeds T2.
 - **Tests:** `known_bugs_import/dup_node_property_across_lines`, `dup_node_property_same_line`, `dup_node_property_filter`, `dup_edge_property`.
+- **Status: ✅ FIXED (last value wins, like runtime `SET`).**
+  - **Sort:** `node_key_value` is sorted stably on the 10-byte `(Node, Key)` prefix only. Every radix scatter pass was already stable; small buckets now use a stable prefix sort, and the external merge breaks ties by run order. A keep-last pass then drops older tuples.
+  - **Edges:** the per-line buffer keeps the last value per key.
+  - **Cost:** no extra memory or passes. On 1.5M nodes / 4.65M node properties the whole import takes the same time (≈1.01 s), and the `node_key_value` sort goes from 47 ms to 56 ms.
+  - **Tests:** `repeated_properties_last_value_wins::*` in `tests/bulk_import_test.rs`.
 
 **I2. Header counters counted before dedup** · `importer.rs:1308,1323,1409` → `:1798` · Medium · Reproduced
 - **Example:** `A :P :P` + `A :P` counts 3 label tuples, so `stats().node_label_count` is 24 instead of 22.
 - **Test:** `i2_import_header_counts_ignore_duplicate_tuples`.
+- **Status: ✅ FIXED.** Header and summary counters are taken from the vectors after dedup.
 
 **I3. Label or key name over ~4 KB panics** · `importer.rs:1818-1834` · Medium · Reproduced
 - **Defect:** slice index out of range, and the length is silently truncated by `as u16`.
@@ -171,6 +177,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **I7. Repeated tensor property leaves two ALIVE slots** · `importer.rs:1526-1533` · Low · Reproduced by the reviewer
 - **Root cause:** same as I1. Vector search probably returns the entity twice.
+- **Status: ✅ FIXED.** Overwritten tensor slots are marked FREE in `.meta` and linked into the key's free list, so later inserts reuse them.
 
 **I8. The `.qm` lexer keeps the backslash of unknown escapes** · `import/lexer.rs:287-292` · Low/Medium · Reproduced
 - **Defect:** `"it\'s"` is imported as `it\'s`, while MQL documents `\'` and decodes it to `it's`, so equality never matches.

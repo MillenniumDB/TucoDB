@@ -141,7 +141,10 @@ use crate::storage::bplus_tree::Record;
 use crate::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
 use crate::storage::file::resolve_graph_paths;
 use crate::storage::page::PAGE_SIZE;
-use crate::storage::tensor_store::{encode_alive_meta, tensor_meta_path, tensor_vec_path};
+use crate::storage::file::PositionedIo;
+use crate::storage::tensor_store::{
+    META_RECORD_SIZE, encode_alive_meta, encode_free_meta, tensor_meta_path, tensor_vec_path,
+};
 
 struct BulkTensorWriter {
     vec_writer: BufWriter<File>,
@@ -267,6 +270,9 @@ pub struct BulkImporter {
     tensor_keys: HashMap<u32, TensorKeyMeta>,
     non_tensor_keys: HashSet<u32>,
     tensor_writers: HashMap<(u32, bool), BulkTensorWriter>,
+    /// Tensor slots whose property value was overwritten by a later value for the same
+    /// (entity, key), grouped by `(key_id, is_edge)`; they are put on the free list.
+    discarded_tensor_slots: HashMap<(u32, bool), Vec<u32>>,
     graph_dir: PathBuf,
 }
 
@@ -316,6 +322,7 @@ impl BulkImporter {
             tensor_keys: HashMap::new(),
             non_tensor_keys: HashSet::new(),
             tensor_writers: HashMap::new(),
+            discarded_tensor_slots: HashMap::new(),
             graph_dir: PathBuf::new(),
         })
     }
@@ -612,6 +619,7 @@ impl BulkImporter {
             false,
             false,
         )?;
+        self.node_label_count = self.node_label.len();
         let bpt_node_label = r_nl.root_page_number;
         current_page += r_nl.total_pages;
         record_tree("node_label", s, w, r_nl.total_pages);
@@ -636,14 +644,28 @@ impl BulkImporter {
         let p_nkv: [usize; 19] = [
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
         ];
-        let (r_nkv, s, w) = self.node_key_value.create_bpt_timed_opts(
+        // A (Node, Key) repeated in the input is an upsert: the value appended last wins, as with
+        // a runtime SET. Sort stably by the 10-byte (Node, Key) prefix and keep the last record.
+        let mut discarded_nkv: Vec<[u8; 19]> = Vec::new();
+        let (r_nkv, s, w) = self.node_key_value.create_bpt_keep_last_timed(
             &mut db_writer,
             &p_nkv,
             current_page,
             NoStat,
-            false,
-            false,
+            10,
+            &mut |rec| {
+                if Value::decode_tensor_record(&Record::new(rec[10..19].try_into().unwrap()))
+                    .is_some()
+                {
+                    discarded_nkv.push(*rec);
+                }
+            },
         )?;
+        for rec in &discarded_nkv {
+            self.note_discarded_property(rec, false);
+        }
+        self.node_key_count = self.node_key_value.len();
+        self.free_discarded_tensor_slots()?;
         let bpt_node_key_value = r_nkv.root_page_number;
         current_page += r_nkv.total_pages;
         record_tree("node_key_value", s, w, r_nkv.total_pages);
@@ -987,6 +1009,46 @@ impl BulkImporter {
         }
     }
 
+    /// Records a `(Entity, Key, Value)` tuple that lost to a later value for the same
+    /// (entity, key). Only tensor values need follow-up: their sidecar slot must be freed.
+    fn note_discarded_property(&mut self, rec: &[u8; 19], is_edge: bool) {
+        let value = Record::new(rec[10..19].try_into().unwrap());
+        if let Some((_, _, slot_id)) = Value::decode_tensor_record(&value) {
+            let key_id = u32::from_be_bytes(rec[6..10].try_into().unwrap());
+            self.discarded_tensor_slots
+                .entry((key_id, is_edge))
+                .or_default()
+                .push(slot_id);
+        }
+    }
+
+    /// Marks discarded tensor slots FREE in their `.meta` sidecars and links them into each
+    /// store's free list (persisted via `TensorKeyMeta`).
+    fn free_discarded_tensor_slots(&mut self) -> Result<()> {
+        for ((key_id, is_edge), slots) in self.discarded_tensor_slots.drain() {
+            let Some(meta) = self.tensor_keys.get_mut(&key_id) else {
+                continue;
+            };
+            let meta_file = OpenOptions::new()
+                .write(true)
+                .open(tensor_meta_path(&self.graph_dir, key_id, is_edge))?;
+            let head = if is_edge {
+                &mut meta.edge_free_head
+            } else {
+                &mut meta.node_free_head
+            };
+            for slot_id in slots {
+                meta_file.write_all_at(
+                    &encode_free_meta(*head),
+                    (slot_id as u64) * (META_RECORD_SIZE as u64),
+                )?;
+                *head = slot_id;
+            }
+            meta_file.sync_all()?;
+        }
+        Ok(())
+    }
+
     fn record_parse_error(&mut self, line: usize, msg: impl Into<String>) {
         let msg = msg.into();
         eprintln!("Warning: line {}: {}", line, msg);
@@ -1275,9 +1337,25 @@ impl BulkImporter {
             }
         }
 
+        // A key repeated on the line is an upsert: the last value wins (stable sort by Key).
         if edge_props_buf.len() > 1 {
-            edge_props_buf.sort_unstable();
-            edge_props_buf.dedup();
+            edge_props_buf.sort_by(|a, b| a[6..10].cmp(&b[6..10]));
+            let mut discarded = Vec::new();
+            let mut write = 0usize;
+            for i in 0..edge_props_buf.len() {
+                if i + 1 < edge_props_buf.len()
+                    && edge_props_buf[i][6..10] == edge_props_buf[i + 1][6..10]
+                {
+                    discarded.push(edge_props_buf[i]);
+                    continue;
+                }
+                edge_props_buf[write] = edge_props_buf[i];
+                write += 1;
+            }
+            edge_props_buf.truncate(write);
+            for rec in &discarded {
+                self.note_discarded_property(rec, true);
+            }
         }
         for &ekv in edge_props_buf.iter() {
             self.edge_key_count += 1;

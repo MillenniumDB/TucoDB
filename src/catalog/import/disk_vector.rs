@@ -154,20 +154,37 @@ fn permute_slice<const N: usize>(records: &mut [[u8; N]], map_idx: &[usize; N]) 
     }
 }
 
+/// Sorts a small bucket by its first `key_len` bytes.
+///
+/// For a full-width key equal keys are identical records, so an unstable sort is fine; for a
+/// prefix key the sort must be stable to preserve input order among equal prefixes.
+#[inline]
+fn sort_small<const N: usize>(a: &mut [[u8; N]], key_len: usize) {
+    if key_len >= N {
+        a.sort_unstable();
+    } else {
+        a.sort_by(|x, y| x[..key_len].cmp(&y[..key_len]));
+    }
+}
+
 /// Single-threaded MSD radix sort on fixed-width `[u8; N]` records, placing the sorted result in `a`.
+///
+/// Records are ordered by their first `key_len` bytes. Every scatter pass is stable, so with
+/// `key_len < N` records with equal keys keep their input order.
 fn msd_radix_sort_into_a<const N: usize>(
     a: &mut [[u8; N]],
     b: &mut [[u8; N]],
     depth: usize,
     data_in_a: bool,
+    key_len: usize,
 ) {
     let len = a.len();
-    if len <= 256 || depth >= N {
+    if len <= 256 || depth >= key_len {
         if !data_in_a {
             a.copy_from_slice(b);
         }
-        if len > 1 && depth < N {
-            a.sort_unstable();
+        if len > 1 && depth < key_len {
+            sort_small(a, key_len);
         }
         return;
     }
@@ -175,7 +192,7 @@ fn msd_radix_sort_into_a<const N: usize>(
     let mut d = depth;
     let mut counts = [0usize; 256];
     loop {
-        if d >= N {
+        if d >= key_len {
             if !data_in_a {
                 a.copy_from_slice(b);
             }
@@ -223,7 +240,13 @@ fn msd_radix_sort_into_a<const N: usize>(
         }
         let start = offsets[i];
         let end = start + cnt;
-        msd_radix_sort_into_a(&mut a[start..end], &mut b[start..end], d + 1, next_in_a);
+        msd_radix_sort_into_a(
+            &mut a[start..end],
+            &mut b[start..end],
+            d + 1,
+            next_in_a,
+            key_len,
+        );
     }
 }
 
@@ -305,11 +328,13 @@ fn parallel_scatter<const N: usize>(
     ScatterOutcome::Split(Box::new(totals))
 }
 
-/// Multi-threaded fused column permutation + MSD radix sort on `[u8; N]` records.
+/// Multi-threaded fused column permutation + MSD radix sort on `[u8; N]` records, ordered by
+/// the first `key_len` bytes of the permuted record (stable when `key_len < N`).
 fn parallel_permute_and_sort<const N: usize>(
     records: &mut [[u8; N]],
     map_idx: &[usize; N],
     needs_reorder: bool,
+    key_len: usize,
 ) {
     let len = records.len();
     if len <= 1 {
@@ -328,10 +353,10 @@ fn parallel_permute_and_sort<const N: usize>(
             permute_slice(records, map_idx);
         }
         if len <= 256 {
-            records.sort_unstable();
+            sort_small(records, key_len);
         } else {
             let mut aux = vec![[0u8; N]; len];
-            msd_radix_sort_into_a(records, &mut aux, 0, true);
+            msd_radix_sort_into_a(records, &mut aux, 0, true, key_len);
         }
         return;
     }
@@ -348,7 +373,7 @@ fn parallel_permute_and_sort<const N: usize>(
     // Top-level parallel fused permute + scatter on the first non-constant byte.
     let mut top_depth = 0usize;
     let top_totals = loop {
-        if top_depth >= N {
+        if top_depth >= key_len {
             // All records are identical; apply permutation in parallel if needed and return.
             if let Some(spans) = perm_spans {
                 let chunk_size = len.div_ceil(num_threads).max(1);
@@ -391,13 +416,13 @@ fn parallel_permute_and_sort<const N: usize>(
     let mut idx = 0usize;
     while idx < work_ranges.len() {
         let (start, end, mut depth, in_aux) = work_ranges[idx];
-        if end - start <= split_threshold || depth >= N {
+        if end - start <= split_threshold || depth >= key_len {
             idx += 1;
             continue;
         }
 
         let mut split_totals = None;
-        while depth < N {
+        while depth < key_len {
             let outcome = if in_aux {
                 parallel_scatter(
                     &aux[start..end],
@@ -434,7 +459,7 @@ fn parallel_permute_and_sort<const N: usize>(
                 }
             }
         } else {
-            work_ranges[idx].2 = N;
+            work_ranges[idx].2 = key_len;
             idx += 1;
         }
     }
@@ -480,20 +505,97 @@ fn parallel_permute_and_sort<const N: usize>(
                     let Some(task) = task else {
                         break;
                     };
-                    msd_radix_sort_into_a(task.a, task.b, task.depth, !task.in_aux);
+                    msd_radix_sort_into_a(task.a, task.b, task.depth, !task.in_aux, key_len);
                 }
             });
         }
     });
 }
 
+/// How sorted records are deduplicated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DedupMode {
+    /// Remove byte-identical records.
+    Full,
+    /// Keep every record (caller guarantees uniqueness).
+    Skip,
+    /// Records are ordered (stably) by their first `k` bytes only; among records sharing that
+    /// prefix, keep only the one appended last.
+    KeepLastByPrefix(usize),
+}
+
+impl DedupMode {
+    fn key_len<const N: usize>(self) -> usize {
+        match self {
+            DedupMode::KeepLastByPrefix(k) => k,
+            DedupMode::Full | DedupMode::Skip => N,
+        }
+    }
+}
+
+/// In-place keep-last dedup of records stably sorted by their first `key_len` bytes.
+/// Every discarded record is passed to `on_discard`.
+fn keep_last_by_prefix<const N: usize>(
+    records: &mut Vec<[u8; N]>,
+    key_len: usize,
+    on_discard: &mut dyn FnMut(&[u8; N]),
+) {
+    let len = records.len();
+    let mut write = 0usize;
+    for i in 0..len {
+        if i + 1 < len && records[i][..key_len] == records[i + 1][..key_len] {
+            on_discard(&records[i]);
+            continue;
+        }
+        records[write] = records[i];
+        write += 1;
+    }
+    records.truncate(write);
+}
+
+/// Merge-heap entry ordered by `(rec[..key_len], run_idx)`. Runs are numbered in input order,
+/// so among equal keys the entry from the earliest input pops first.
+struct MergeEntry<const N: usize> {
+    rec: [u8; N],
+    run_idx: usize,
+    key_len: usize,
+}
+
+impl<const N: usize> MergeEntry<N> {
+    fn key(&self) -> (&[u8], usize) {
+        (&self.rec[..self.key_len], self.run_idx)
+    }
+}
+
+impl<const N: usize> PartialEq for MergeEntry<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl<const N: usize> Eq for MergeEntry<N> {}
+
+impl<const N: usize> PartialOrd for MergeEntry<N> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<const N: usize> Ord for MergeEntry<N> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
 /// Merges a batch of sorted, locally deduplicated runs from `runs_file` into `out_file`,
-/// removing duplicate records across runs.
+/// deduplicating across runs according to `mode` (`Skip` is treated as `Full`).
 fn merge_batch<const N: usize>(
     runs_file: &mut File,
     batch: &[RunSpan],
     out_file: &mut File,
     per_buf_tuples: usize,
+    mode: DedupMode,
+    on_discard: &mut dyn FnMut(&[u8; N]),
 ) -> Result<RunSpan> {
     let out_offset = out_file.stream_position()?;
 
@@ -525,30 +627,63 @@ fn merge_batch<const N: usize>(
         .map(|&span| RunCursor::new(span, per_buf_tuples))
         .collect();
 
-    let mut heap: BinaryHeap<Reverse<([u8; N], usize)>> = BinaryHeap::with_capacity(batch.len());
-    for (idx, cursor) in cursors.iter_mut().enumerate() {
+    let key_len = mode.key_len::<N>();
+    let mut heap: BinaryHeap<Reverse<MergeEntry<N>>> = BinaryHeap::with_capacity(batch.len());
+    for (run_idx, cursor) in cursors.iter_mut().enumerate() {
         if let Some(rec) = cursor.next_record(runs_file, per_buf_tuples)? {
-            heap.push(Reverse((rec, idx)));
+            heap.push(Reverse(MergeEntry {
+                rec,
+                run_idx,
+                key_len,
+            }));
         }
     }
 
     let mut out_buf: Vec<[u8; N]> = Vec::with_capacity(per_buf_tuples);
-    let mut last_emitted: Option<[u8; N]> = None;
     let mut emitted_tuples: u64 = 0;
+    let mut emit = |rec: [u8; N], out_buf: &mut Vec<[u8; N]>| -> Result<()> {
+        out_buf.push(rec);
+        emitted_tuples += 1;
+        if out_buf.len() >= per_buf_tuples {
+            out_file.write_all(out_buf.as_flattened())?;
+            out_buf.clear();
+        }
+        Ok(())
+    };
 
-    while let Some(Reverse((rec, run_idx))) = heap.pop() {
-        if last_emitted != Some(rec) {
-            out_buf.push(rec);
-            last_emitted = Some(rec);
-            emitted_tuples += 1;
-            if out_buf.len() >= per_buf_tuples {
-                out_file.write_all(out_buf.as_flattened())?;
-                out_buf.clear();
+    // Full: last record emitted. KeepLastByPrefix: latest record of the current key group, not
+    // yet emitted because a later run may still hold a newer record with the same key.
+    let mut held: Option<[u8; N]> = None;
+
+    while let Some(Reverse(MergeEntry { rec, run_idx, .. })) = heap.pop() {
+        match mode {
+            DedupMode::KeepLastByPrefix(k) => {
+                if let Some(prev) = held {
+                    if prev[..k] == rec[..k] {
+                        on_discard(&prev);
+                    } else {
+                        emit(prev, &mut out_buf)?;
+                    }
+                }
+                held = Some(rec);
+            }
+            DedupMode::Full | DedupMode::Skip => {
+                if held != Some(rec) {
+                    emit(rec, &mut out_buf)?;
+                    held = Some(rec);
+                }
             }
         }
         if let Some(next_rec) = cursors[run_idx].next_record(runs_file, per_buf_tuples)? {
-            heap.push(Reverse((next_rec, run_idx)));
+            heap.push(Reverse(MergeEntry {
+                rec: next_rec,
+                run_idx,
+                key_len,
+            }));
         }
+    }
+    if let (DedupMode::KeepLastByPrefix(_), Some(prev)) = (mode, held) {
+        emit(prev, &mut out_buf)?;
     }
 
     if !out_buf.is_empty() {
@@ -657,13 +792,14 @@ impl<const N: usize> DiskVector<N> {
     /// Applies a column permutation, sorts records, and deduplicates identical records.
     /// For disk-backed vectors, performs an external merge sort bounded by `mem_limit_tuples`.
     pub fn reorder_and_sort(&mut self, new_permutation: &[usize; N]) -> Result<()> {
-        self.reorder_and_sort_opts(new_permutation, false)
+        self.reorder_and_sort_mode(new_permutation, DedupMode::Full, &mut |_| {})
     }
 
-    fn reorder_and_sort_opts(
+    fn reorder_and_sort_mode(
         &mut self,
         new_permutation: &[usize; N],
-        skip_dedup: bool,
+        mode: DedupMode,
+        on_discard: &mut dyn FnMut(&[u8; N]),
     ) -> Result<()> {
         // Build mapping: map_idx[i] = where the byte that belongs at position i is currently located
         let mut map_idx = [0usize; N];
@@ -686,12 +822,21 @@ impl<const N: usize> DiskVector<N> {
         let needs_reorder = self.current_permutation != *new_permutation;
 
         if self.tmp_file.is_some() {
-            self.reorder_and_sort_disk(&map_idx, needs_reorder)?;
+            self.reorder_and_sort_disk(&map_idx, needs_reorder, mode, on_discard)?;
         } else {
             // Pure in-memory vector: fused parallel permute + MSD radix sort
-            parallel_permute_and_sort(&mut self.records, &map_idx, needs_reorder);
-            if !skip_dedup {
-                self.records.dedup();
+            parallel_permute_and_sort(
+                &mut self.records,
+                &map_idx,
+                needs_reorder,
+                mode.key_len::<N>(),
+            );
+            match mode {
+                DedupMode::Full => self.records.dedup(),
+                DedupMode::Skip => {}
+                DedupMode::KeepLastByPrefix(k) => {
+                    keep_last_by_prefix(&mut self.records, k, on_discard)
+                }
             }
             self.total_tuples = self.records.len() as u64;
         }
@@ -700,7 +845,13 @@ impl<const N: usize> DiskVector<N> {
         Ok(())
     }
 
-    fn reorder_and_sort_disk(&mut self, map_idx: &[usize; N], needs_reorder: bool) -> Result<()> {
+    fn reorder_and_sort_disk(
+        &mut self,
+        map_idx: &[usize; N],
+        needs_reorder: bool,
+        mode: DedupMode,
+        on_discard: &mut dyn FnMut(&[u8; N]),
+    ) -> Result<()> {
         if !self.records.is_empty() {
             self.flush_records_to_file()?;
         }
@@ -740,8 +891,11 @@ impl<const N: usize> DiskVector<N> {
             source_file.read_exact(chunk.as_flattened_mut())?;
             remaining -= to_read as u64;
 
-            parallel_permute_and_sort(&mut chunk, map_idx, needs_reorder);
-            chunk.dedup();
+            parallel_permute_and_sort(&mut chunk, map_idx, needs_reorder, mode.key_len::<N>());
+            match mode {
+                DedupMode::KeepLastByPrefix(k) => keep_last_by_prefix(&mut chunk, k, on_discard),
+                DedupMode::Full | DedupMode::Skip => chunk.dedup(),
+            }
 
             runs_file.write_all(chunk.as_flattened())?;
             let run_len = chunk.len() as u64;
@@ -766,8 +920,14 @@ impl<const N: usize> DiskVector<N> {
             for batch in runs.chunks(max_ways) {
                 let per_buf_tuples =
                     (self.mem_limit_tuples / (batch.len() + 1)).clamp(1, MAX_IO_BUFFER_TUPLES);
-                let merged_span =
-                    merge_batch::<N>(&mut runs_file, batch, &mut next_runs_file, per_buf_tuples)?;
+                let merged_span = merge_batch::<N>(
+                    &mut runs_file,
+                    batch,
+                    &mut next_runs_file,
+                    per_buf_tuples,
+                    mode,
+                    on_discard,
+                )?;
                 next_runs.push(merged_span);
             }
 
@@ -837,12 +997,61 @@ impl<const N: usize> DiskVector<N> {
     {
         let t_sort = std::time::Instant::now();
         if !(already_sorted && self.current_permutation == *new_permutation) {
-            self.reorder_and_sort_opts(new_permutation, skip_dedup)?;
+            let mode = if skip_dedup {
+                DedupMode::Skip
+            } else {
+                DedupMode::Full
+            };
+            self.reorder_and_sort_mode(new_permutation, mode, &mut |_| {})?;
         } else if self.tmp_file.is_some() && !self.records.is_empty() {
             self.flush_records_to_file()?;
         }
         let sort_secs = t_sort.elapsed().as_secs_f64();
+        let (res, write_secs) = self.bulk_load_sorted(writer, first_leaf_page, stat_processor)?;
+        Ok((res, sort_secs, write_secs))
+    }
 
+    /// Like [`Self::create_bpt_timed_opts`], but resolves records that share their first
+    /// `key_len` bytes (after permutation) by keeping only the one appended **last**, i.e. a
+    /// last-write-wins upsert keyed on that prefix. The sort only orders by the prefix and is
+    /// stable, so it is no slower than a full sort. Each discarded record is passed to
+    /// `on_discard` (in permuted layout).
+    pub fn create_bpt_keep_last_timed<W, S>(
+        &mut self,
+        writer: &mut W,
+        new_permutation: &[usize; N],
+        first_leaf_page: u32,
+        stat_processor: S,
+        key_len: usize,
+        on_discard: &mut dyn FnMut(&[u8; N]),
+    ) -> Result<(BulkLoadResult, f64, f64)>
+    where
+        W: Write,
+        S: StatsProcessor<N>,
+    {
+        assert!(key_len > 0 && key_len <= N, "invalid keep-last key length");
+        let t_sort = std::time::Instant::now();
+        self.reorder_and_sort_mode(
+            new_permutation,
+            DedupMode::KeepLastByPrefix(key_len),
+            on_discard,
+        )?;
+        let sort_secs = t_sort.elapsed().as_secs_f64();
+        let (res, write_secs) = self.bulk_load_sorted(writer, first_leaf_page, stat_processor)?;
+        Ok((res, sort_secs, write_secs))
+    }
+
+    /// Streams the already sorted records into `bulk_load`, returning `(result, write_secs)`.
+    fn bulk_load_sorted<W, S>(
+        &mut self,
+        writer: &mut W,
+        first_leaf_page: u32,
+        stat_processor: S,
+    ) -> Result<(BulkLoadResult, f64)>
+    where
+        W: Write,
+        S: StatsProcessor<N>,
+    {
         let t_write = std::time::Instant::now();
         let res = if let Some(file) = &mut self.tmp_file {
             file.seek(SeekFrom::Start(0))?;
@@ -858,8 +1067,7 @@ impl<const N: usize> DiskVector<N> {
             )?
         };
         let write_secs = t_write.elapsed().as_secs_f64();
-
-        Ok((res, sort_secs, write_secs))
+        Ok((res, write_secs))
     }
 }
 
@@ -1043,7 +1251,81 @@ mod tests {
         permute_slice(&mut expected, &map_idx);
         expected.sort_unstable();
 
-        parallel_permute_and_sort(&mut records, &map_idx, true);
+        parallel_permute_and_sort(&mut records, &map_idx, true, 16);
         assert_eq!(records, expected);
+    }
+
+    /// Reference model for keep-last: per 4-byte key, the value pushed last wins.
+    fn keep_last_model(input: &[[u8; 8]]) -> (Vec<[u8; 8]>, usize) {
+        let mut last: std::collections::BTreeMap<[u8; 4], [u8; 8]> = Default::default();
+        for rec in input {
+            last.insert(rec[..4].try_into().unwrap(), *rec);
+        }
+        let kept: Vec<[u8; 8]> = last.into_values().collect();
+        let discarded = input.len() - kept.len();
+        (kept, discarded)
+    }
+
+    fn keep_last_input(n: u32, distinct_keys: u32) -> Vec<[u8; 8]> {
+        let mut x: u32 = 0x9e37_79b9;
+        (0..n)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let mut rec = [0u8; 8];
+                rec[..4].copy_from_slice(&(x % distinct_keys).to_be_bytes());
+                // Value deliberately NOT monotonic in input order, so a full-record sort would
+                // pick the wrong winner.
+                rec[4..].copy_from_slice(&(n - i).to_be_bytes());
+                rec
+            })
+            .collect()
+    }
+
+    fn run_keep_last(mut vec: DiskVector<8>, input: &[[u8; 8]]) -> (Vec<[u8; 8]>, usize) {
+        for rec in input {
+            vec.push(Record::new(*rec)).unwrap();
+        }
+        vec.finish_appends().unwrap();
+        let mut discarded = 0usize;
+        let mut out = Vec::new();
+        vec.create_bpt_keep_last_timed(
+            &mut out,
+            &[0, 1, 2, 3, 4, 5, 6, 7],
+            0,
+            NoStat,
+            4,
+            &mut |_| discarded += 1,
+        )
+        .unwrap();
+        let kept = if let Some(file) = &mut vec.tmp_file {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            let mut recs = vec![[0u8; 8]; vec.total_tuples as usize];
+            file.read_exact(recs.as_flattened_mut()).unwrap();
+            recs
+        } else {
+            vec.records.clone()
+        };
+        (kept, discarded)
+    }
+
+    #[test]
+    fn test_keep_last_by_prefix_in_memory_small_and_parallel() {
+        // 300: small-bucket stable sort; 200_000: parallel scatter + bucket splitting.
+        for (n, keys) in [(300u32, 37u32), (200_000, 1_000), (200_000, 150_000)] {
+            let input = keep_last_input(n, keys);
+            let (kept, discarded) = run_keep_last(DiskVector::new_in_memory(), &input);
+            assert_eq!((kept, discarded), keep_last_model(&input), "n={n} keys={keys}");
+        }
+    }
+
+    #[test]
+    fn test_keep_last_by_prefix_external_multi_pass() {
+        let input = keep_last_input(5_000, 300);
+        let temp_dir = tempfile::tempdir().unwrap();
+        // mem_limit 8 -> hundreds of runs and several merge passes; groups span many runs.
+        let disk = DiskVector::<8>::new_with_temp_dir(temp_dir.path(), 8).unwrap();
+        assert_eq!(run_keep_last(disk, &input), keep_last_model(&input));
     }
 }
