@@ -1,0 +1,9 @@
+// `==` compares numbers by value across Int, Double and Decimal; Int vs Double is exact.
+RETURN
+    10 == 10.0 AS ?int_double,
+    DECIMAL(5) == 5 AS ?decimal_int,
+    DECIMAL("0.1") == 0.1 AS ?decimal_double,
+    DECIMAL("2.5") != 2.5 AS ?not_equal,
+    9007199254740993 == 9007199254740992.0 AS ?exact_beyond_2_53,
+    0.1 + 0.2 == DECIMAL("0.3") AS ?double_noise,
+    "5" == 5 AS ?string_vs_int

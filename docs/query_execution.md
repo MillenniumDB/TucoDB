@@ -30,6 +30,11 @@ The query engine translates declarative MQL query strings into physical B+Tree i
       [ Logical Rewriter ]
      - OrderBy + Limit/Offset (incl. projected DISTINCT) -> bounded Op::TopK
      - Numeric, DateTime, & String WHERE range bounds (>=, >, <=, <) -> indexed PropertyRange scans
+     - WHERE `?x.k == constant` (literal or $param; number, string, bool, DateTime) -> property
+       equality patterns, like inline `{k: v}`, keeping the filter. A number matches every equal
+       stored encoding (Int/Double/Decimal); encodings the key never holds are pruned at plan
+       time, so single-type keys keep one B+Tree seek, and mixed-type keys merge 2-3 sorted
+       lookups (UnionTrieIter in Leapfrog, PropertyEqualityScan in the greedy plan)
      - Top-level EXISTS / NOT EXISTS -> Op::SemiJoin / Op::AntiJoin
      - Disconnected 2-component BGP + WHERE equi-join -> Op::HashJoin
                │

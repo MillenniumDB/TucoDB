@@ -1,0 +1,4 @@
+// Inline property maps use `==`: {price: 5} matches Int 5 and Decimal 5 (index lookups over every
+// encoding the key holds, merged in node order).
+MATCH (?p :Product {price: 5})
+RETURN ?p, ?p.price

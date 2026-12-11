@@ -432,7 +432,7 @@ impl BindingExpr for EqExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         let l = self.lhs.eval(ctx)?;
         let r = self.rhs.eval(ctx)?;
-        Ok(Cow::Owned(Value::Bool(*l == *r)))
+        Ok(Cow::Owned(Value::Bool(l.query_eq(&r))))
     }
 }
 
@@ -452,7 +452,7 @@ impl BindingExpr for NotEqExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         let l = self.lhs.eval(ctx)?;
         let r = self.rhs.eval(ctx)?;
-        Ok(Cow::Owned(Value::Bool(*l != *r)))
+        Ok(Cow::Owned(Value::Bool(!l.query_eq(&r))))
     }
 }
 

@@ -1,5 +1,6 @@
 pub mod datetime;
 pub mod decimal;
+pub mod numeric;
 pub mod graph_catalog;
 pub mod header;
 pub mod ids;

@@ -1,0 +1,3 @@
+// The merged lookup for {price: 5} (Int P6, Decimal P8) intersected with order edges.
+MATCH (?o :Order)-[:Contains]->(?p :Product {price: 5})
+RETURN ?o, ?p

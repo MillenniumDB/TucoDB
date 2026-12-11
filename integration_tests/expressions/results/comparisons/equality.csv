@@ -1,10 +1,10 @@
 ?i,?eq_double_sym,?eq_single_sym,?neq_bang,?neq_angle,?str_eq,?bool_eq,?null_eq,?int_vs_dbl
 I1,true,true,false,false,true,true,false,false
-I2,false,false,true,true,false,false,true,false
+I2,false,false,true,true,false,false,true,true
 I3,false,false,true,true,false,true,false,false
-I4,true,true,false,false,false,false,true,false
+I4,true,true,false,false,false,false,true,true
 I5,false,false,true,true,false,false,true,true
-I6,false,false,true,true,false,true,false,false
+I6,false,false,true,true,false,true,false,true
 I7,false,false,true,true,false,false,false,false
 I8,false,false,true,true,false,true,true,false
 I9,false,false,true,true,false,true,false,false
@@ -12,6 +12,6 @@ I10,false,false,true,true,false,false,false,false
 I11,false,false,true,true,false,true,false,false
 I12,false,false,true,true,false,false,true,false
 I13,false,false,true,true,false,true,false,false
-I14,false,false,true,true,false,false,false,false
+I14,false,false,true,true,false,false,false,true
 I15,false,false,true,true,false,true,false,false
 I16,false,false,true,true,false,false,false,false

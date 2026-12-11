@@ -1073,6 +1073,22 @@ impl std::hash::Hash for Value {
     }
 }
 
+impl Value {
+    /// MQL `==`: numbers compare by value across `Int`, `Double` and `Decimal` (see
+    /// [`crate::catalog::numeric`]); every other pair uses exact `PartialEq`, so values of
+    /// different non-numeric types are never equal. Lists and dicts compare structurally,
+    /// element types included.
+    pub fn query_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Int(_) | Self::Double(_) | Self::Decimal(_),
+                Self::Int(_) | Self::Double(_) | Self::Decimal(_),
+            ) => self.partial_cmp(other) == Some(std::cmp::Ordering::Equal),
+            _ => self == other,
+        }
+    }
+}
+
 impl PartialOrd for Value {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         use std::cmp::Ordering;
@@ -1082,8 +1098,11 @@ impl PartialOrd for Value {
             (_, Self::Null) => Some(Ordering::Greater),
 
             (Self::Int(a), Self::Int(b)) => a.partial_cmp(b),
-            (Self::Int(a), Self::Double(b)) => (*a as f64).partial_cmp(b),
-            (Self::Double(a), Self::Int(b)) => a.partial_cmp(&(*b as f64)),
+            // Exact, not through f64 (2^53 + 1 > 2^53 as a Double).
+            (Self::Int(a), Self::Double(b)) => crate::catalog::numeric::cmp_int_f64(*a, *b),
+            (Self::Double(a), Self::Int(b)) => {
+                crate::catalog::numeric::cmp_int_f64(*b, *a).map(Ordering::reverse)
+            }
             (Self::Double(a), Self::Double(b)) => a.partial_cmp(b),
 
             (Self::Decimal(a), Self::Decimal(b)) => a.partial_cmp(b),

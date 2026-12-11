@@ -1,0 +1,5 @@
+// `==` across numeric types in a filter (OR is evaluated as a filter, not pushed down):
+// Double 4.5, Decimal vs Double 19.99, Int vs Decimal 45, and no match for 5.00001.
+MATCH (?p :Product)
+WHERE ?p.price == 4.5 OR ?p.price == 19.99 OR ?p.price == 45 OR ?p.price == 5.00001
+RETURN ?p, ?p.price

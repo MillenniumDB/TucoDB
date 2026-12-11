@@ -3,14 +3,16 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
 use crate::query::explain::{OperatorKind, PlanEstimate, PlanNode};
 
-/// Concatenates multiple `BindingIdIter` scans sequentially (used e.g. for cross-type numeric
-/// range scans spanning `ValueDiskType::Integer` and `ValueDiskType::Double` in `KeyValueNode`).
+/// Concatenates multiple `BindingIdIter` scans sequentially (used for cross-type numeric range
+/// and equality scans spanning the Int, Double and Decimal encodings in `key_value_*`).
 #[derive(Debug)]
 pub struct UnionBindingIdIter {
     children: Vec<Box<dyn BindingIdIter>>,
     current_idx: usize,
     description: Option<String>,
     estimate: Option<PlanEstimate>,
+    /// Operator name shown by `EXPLAIN`.
+    name: &'static str,
 }
 
 impl UnionBindingIdIter {
@@ -20,6 +22,7 @@ impl UnionBindingIdIter {
             current_idx: 0,
             description: None,
             estimate: None,
+            name: "PropertyRangeScan",
         }
     }
 
@@ -33,7 +36,14 @@ impl UnionBindingIdIter {
             current_idx: 0,
             description: Some(description.into()),
             estimate,
+            name: "PropertyRangeScan",
         }
+    }
+
+    /// Overrides the operator name shown by `EXPLAIN`.
+    pub fn with_name(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
     }
 }
 
@@ -66,7 +76,7 @@ impl BindingIdIter for UnionBindingIdIter {
     }
 
     fn explain(&self) -> PlanNode {
-        let mut node = PlanNode::new("PropertyRangeScan")
+        let mut node = PlanNode::new(self.name)
             .with_kind(OperatorKind::IndexScan)
             .with_estimate(self.estimate);
         if let Some(desc) = &self.description {

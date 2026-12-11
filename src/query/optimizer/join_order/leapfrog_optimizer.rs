@@ -1,11 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::catalog::{GraphCatalog, KeyId, LabelId, ValueDiskType};
+use crate::catalog::{GraphCatalog, KeyId, LabelId};
 use crate::error::Result;
 use crate::query::executor::binding_id_iter::leapfrog::{
     BptTrieIter, ConcreteTrieIter, LeapfrogFollower, LeapfrogJoin, LeapfrogLevel, PrefixBinding,
-    TrieColumn,
+    TrieColumn, UnionTrieIter,
+};
+use crate::query::optimizer::plans::property_eq::{
+    equality_value_ranges, is_point, retain_present_ranges,
 };
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::var::{Var, VarType};
@@ -72,15 +75,17 @@ enum LeapfrogRel {
         label_id: Option<LabelId>,
         edge: VarOr<[u8; 6]>,
     },
+    /// `values`: every stored encoding equal to the pattern value that this key actually holds
+    /// (usually one; Int/Double/Decimal encodings of one number otherwise).
     NodeProperty {
         node: VarOr<[u8; 6]>,
         key: KeyId,
-        value: Record<9>,
+        values: Vec<[u8; 9]>,
     },
     EdgeProperty {
         edge: VarOr<[u8; 6]>,
         key: KeyId,
-        value: Record<9>,
+        values: Vec<[u8; 9]>,
     },
 }
 
@@ -198,16 +203,9 @@ impl LeapfrogOptimizer {
             if !kid.is_valid() {
                 return Ok(None);
             }
-            let Some(val_rec) = np
-                .value
-                .to_lookup_record(|b| catalog.get_ext_bytes_offset(b))?
-            else {
+            let Some(values) = point_values(catalog, &catalog.key_value_node, kid, &np.value)? else {
                 return Ok(None);
             };
-            // DateTime uses timeline range scans handled by NodePropertyPlan
-            if val_rec[0] == ValueDiskType::DateTime as u8 {
-                return Ok(None);
-            }
             let node = match &np.node {
                 VarOr::Var(v) => VarOr::Var(v.clone()),
                 VarOr::Term(nid) => VarOr::Term(nid.to_6_bytes()),
@@ -215,7 +213,7 @@ impl LeapfrogOptimizer {
             rels.push(LeapfrogRel::NodeProperty {
                 node,
                 key: kid,
-                value: val_rec,
+                values,
             });
         }
 
@@ -227,15 +225,9 @@ impl LeapfrogOptimizer {
             if !kid.is_valid() {
                 return Ok(None);
             }
-            let Some(val_rec) = ep
-                .value
-                .to_lookup_record(|b| catalog.get_ext_bytes_offset(b))?
-            else {
+            let Some(values) = point_values(catalog, &catalog.key_value_edge, kid, &ep.value)? else {
                 return Ok(None);
             };
-            if val_rec[0] == ValueDiskType::DateTime as u8 {
-                return Ok(None);
-            }
             let edge = match &ep.edge {
                 VarOr::Var(v) => VarOr::Var(v.clone()),
                 VarOr::Term(eid) => VarOr::Term(eid.to_6_bytes()),
@@ -243,7 +235,7 @@ impl LeapfrogOptimizer {
             rels.push(LeapfrogRel::EdgeProperty {
                 edge,
                 key: kid,
-                value: val_rec,
+                values,
             });
         }
 
@@ -467,6 +459,26 @@ impl LeapfrogOptimizer {
     }
 }
 
+/// Point value records for an equality relation, keeping only encodings `key` holds in
+/// `kv_tree`. `None` when Leapfrog cannot use them: nothing matches (the greedy planner returns
+/// an empty result) or some match is a range (e.g. a DateTime instant across types).
+fn point_values(
+    catalog: &GraphCatalog,
+    kv_tree: &crate::storage::bplus_tree::BPlusTree<19>,
+    key: KeyId,
+    value: &crate::catalog::Value,
+) -> Result<Option<Vec<[u8; 9]>>> {
+    let mut ranges = equality_value_ranges(catalog, value)?;
+    if ranges.is_empty() || !ranges.iter().all(is_point) {
+        return Ok(None);
+    }
+    retain_present_ranges(kv_tree, key, &mut ranges)?;
+    if ranges.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ranges.into_iter().map(|(v, _)| v).collect()))
+}
+
 #[inline]
 fn participant_est_card(base_card: f64, iter_lvl: usize, total_nodes: f64) -> f64 {
     if iter_lvl == 0 {
@@ -604,29 +616,35 @@ fn estimate_rel_cardinality(
                 Ok((catalog.node_labels_count_estimation().max(1)) as f64)
             }
         }
-        LeapfrogRel::NodeProperty { key, value, .. } => {
-            let mut min = [0u8; 19];
-            let mut max = [0xFFu8; 19];
-            min[0..4].copy_from_slice(&key.to_4_bytes());
-            min[4..13].copy_from_slice(value.as_bytes());
-            max[0..4].copy_from_slice(&key.to_4_bytes());
-            max[4..13].copy_from_slice(value.as_bytes());
-            Ok(catalog
-                .key_value_node
-                .estimate_records(&Record::new(min), &Record::new(max))?
-                .max(1.0))
+        LeapfrogRel::NodeProperty { key, values, .. } => {
+            let mut total = 0.0;
+            for value in values {
+                let mut min = [0u8; 19];
+                let mut max = [0xFFu8; 19];
+                min[0..4].copy_from_slice(&key.to_4_bytes());
+                min[4..13].copy_from_slice(value);
+                max[0..4].copy_from_slice(&key.to_4_bytes());
+                max[4..13].copy_from_slice(value);
+                total += catalog
+                    .key_value_node
+                    .estimate_records(&Record::new(min), &Record::new(max))?;
+            }
+            Ok(total.max(1.0))
         }
-        LeapfrogRel::EdgeProperty { key, value, .. } => {
-            let mut min = [0u8; 19];
-            let mut max = [0xFFu8; 19];
-            min[0..4].copy_from_slice(&key.to_4_bytes());
-            min[4..13].copy_from_slice(value.as_bytes());
-            max[0..4].copy_from_slice(&key.to_4_bytes());
-            max[4..13].copy_from_slice(value.as_bytes());
-            Ok(catalog
-                .key_value_edge
-                .estimate_records(&Record::new(min), &Record::new(max))?
-                .max(1.0))
+        LeapfrogRel::EdgeProperty { key, values, .. } => {
+            let mut total = 0.0;
+            for value in values {
+                let mut min = [0u8; 19];
+                let mut max = [0xFFu8; 19];
+                min[0..4].copy_from_slice(&key.to_4_bytes());
+                min[4..13].copy_from_slice(value);
+                max[0..4].copy_from_slice(&key.to_4_bytes());
+                max[4..13].copy_from_slice(value);
+                total += catalog
+                    .key_value_edge
+                    .estimate_records(&Record::new(min), &Record::new(max))?;
+            }
+            Ok(total.max(1.0))
         }
         LeapfrogRel::Edge {
             from,
@@ -924,43 +942,71 @@ fn build_trie_iter(
             }
             None
         }
-        LeapfrogRel::NodeProperty { node, key, value } => {
+        LeapfrogRel::NodeProperty { node, key, values } => {
+            if is_bound(node, safe) {
+                return None;
+            }
             let s_node = to_slot(node);
             let s_key = SlotTarget::Fixed(key.to_4_bytes().to_vec());
-            let s_val = SlotTarget::Fixed(value.as_bytes().to_vec());
-
-            if !is_bound(node, safe)
-                && let Some((pb, cols, vars)) = try_layout::<19>(
+            let mut children = Vec::with_capacity(values.len());
+            let mut sig: Option<TrieSig> = None;
+            let mut out_vars = Vec::new();
+            for value in values {
+                let s_val = SlotTarget::Fixed(value.to_vec());
+                let (pb, cols, vars) = try_layout::<19>(
                     &[(&s_key, 0, 4), (&s_val, 4, 9), (&s_node, 13, 6)],
                     safe,
                     pos_map,
-                )
-            {
-                let sig = make_trie_sig(catalog.key_value_node.root_page_id, &pb, &cols, &vars);
-                let it =
-                    BptTrieIter::new(catalog.key_value_node.clone(), "key_value_node", pb, cols);
-                return Some((ConcreteTrieIter::W19(it), vars, sig));
+                )?;
+                let child_sig = make_trie_sig(catalog.key_value_node.root_page_id, &pb, &cols, &vars);
+                // A union's signature lists every child's prefix, so it only matches an
+                // identical union when deduplicating identical-prefix participants.
+                match &mut sig {
+                    None => sig = Some(child_sig),
+                    Some(s) => s.prefix.extend(child_sig.prefix),
+                }
+                children.push(BptTrieIter::new(catalog.key_value_node.clone(), "key_value_node", pb, cols));
+                out_vars = vars;
             }
-            None
+            let iter = if children.len() == 1 {
+                ConcreteTrieIter::W19(children.pop().unwrap())
+            } else {
+                ConcreteTrieIter::Dynamic(Box::new(UnionTrieIter::new(children)))
+            };
+            Some((iter, out_vars, sig?))
         }
-        LeapfrogRel::EdgeProperty { edge, key, value } => {
+        LeapfrogRel::EdgeProperty { edge, key, values } => {
+            if is_bound(edge, safe) {
+                return None;
+            }
             let s_edge = to_slot(edge);
             let s_key = SlotTarget::Fixed(key.to_4_bytes().to_vec());
-            let s_val = SlotTarget::Fixed(value.as_bytes().to_vec());
-
-            if !is_bound(edge, safe)
-                && let Some((pb, cols, vars)) = try_layout::<19>(
+            let mut children = Vec::with_capacity(values.len());
+            let mut sig: Option<TrieSig> = None;
+            let mut out_vars = Vec::new();
+            for value in values {
+                let s_val = SlotTarget::Fixed(value.to_vec());
+                let (pb, cols, vars) = try_layout::<19>(
                     &[(&s_key, 0, 4), (&s_val, 4, 9), (&s_edge, 13, 6)],
                     safe,
                     pos_map,
-                )
-            {
-                let sig = make_trie_sig(catalog.key_value_edge.root_page_id, &pb, &cols, &vars);
-                let it =
-                    BptTrieIter::new(catalog.key_value_edge.clone(), "key_value_edge", pb, cols);
-                return Some((ConcreteTrieIter::W19(it), vars, sig));
+                )?;
+                let child_sig = make_trie_sig(catalog.key_value_edge.root_page_id, &pb, &cols, &vars);
+                // A union's signature lists every child's prefix, so it only matches an
+                // identical union when deduplicating identical-prefix participants.
+                match &mut sig {
+                    None => sig = Some(child_sig),
+                    Some(s) => s.prefix.extend(child_sig.prefix),
+                }
+                children.push(BptTrieIter::new(catalog.key_value_edge.clone(), "key_value_edge", pb, cols));
+                out_vars = vars;
             }
-            None
+            let iter = if children.len() == 1 {
+                ConcreteTrieIter::W19(children.pop().unwrap())
+            } else {
+                ConcreteTrieIter::Dynamic(Box::new(UnionTrieIter::new(children)))
+            };
+            Some((iter, out_vars, sig?))
         }
         LeapfrogRel::Edge {
             from,

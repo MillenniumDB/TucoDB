@@ -50,3 +50,7 @@ O7->P5 :Contains unit_price:decimal("-12.5") qty:2
 O8->P6 :Contains unit_price:decimal("4.995") qty:6
 O8->P7 :Contains unit_price:decimal("4.5") qty:1
 O8->P3 :Contains unit_price:decimal("45") qty:1
+
+// Double-valued prices on another label, so `price == 5` spans Int, Double and Decimal encodings.
+G1 :Gadget price:5.0
+G2 :Gadget price:5.5

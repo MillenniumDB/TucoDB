@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::catalog::Value;
+use crate::catalog::numeric::canonical_numeric_key;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding::Binding;
@@ -59,7 +60,8 @@ impl HashJoin {
         }
     }
 
-    /// Canonicalizes integer/double numeric join keys so `Int(10)` and `Double(10.0)` hash identically.
+    /// Canonicalizes numeric join keys so values equal under `==` (`Int(10)`, `Double(10.0)`,
+    /// `Decimal(10)`) hash identically.
     fn extract_key(binding: &Binding, keys: &[Var]) -> Option<Vec<Value>> {
         let mut tuple = Vec::with_capacity(keys.len());
         for k in keys {
@@ -67,17 +69,7 @@ impl HashJoin {
             if v.is_null() {
                 return None;
             }
-            let canon = match v {
-                Value::Double(d)
-                    if d.is_finite()
-                        && d.fract() == 0.0
-                        && *d >= i64::MIN as f64
-                        && *d <= i64::MAX as f64 =>
-                {
-                    Value::Int(*d as i64)
-                }
-                other => other.clone(),
-            };
+            let canon = canonical_numeric_key(v).unwrap_or_else(|| v.clone());
             tuple.push(canon);
         }
         Some(tuple)

@@ -1,0 +1,4 @@
+// Single-conjunct equality (pushed into the edge index) on a Decimal edge property, by Int.
+MATCH (?o :Order)-[?e :Contains]->(?p :Product)
+WHERE ?e.unit_price == 5
+RETURN ?o, ?p, ?e.unit_price

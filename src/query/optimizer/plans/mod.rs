@@ -5,6 +5,7 @@ pub mod index_nested_loop_plan;
 pub mod node_label_plan;
 pub mod node_property_plan;
 pub mod path_plan;
+pub mod property_eq;
 pub mod property_range_plan;
 pub mod tensor_exact_plan;
 

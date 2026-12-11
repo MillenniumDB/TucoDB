@@ -905,6 +905,103 @@ impl<const N: usize> TrieIter for BptTrieIter<N> {
     }
 }
 
+/// Union of single-level tries over the same index and column, differing only in fixed prefix
+/// bytes: e.g. one property equality matching several stored encodings (`Int(5)`, `Double(5.0)`,
+/// `Decimal(5)`). Keys are the sorted union of the children's keys.
+#[derive(Debug)]
+pub struct UnionTrieIter<const N: usize> {
+    children: Vec<BptTrieIter<N>>,
+    /// Children positioned on a key at level 0 (not exhausted).
+    alive: Vec<bool>,
+    current: u64,
+}
+
+impl<const N: usize> UnionTrieIter<N> {
+    /// `children` must each expose exactly one free level.
+    pub fn new(children: Vec<BptTrieIter<N>>) -> Self {
+        assert!(
+            children.iter().all(|c| c.depth == 1),
+            "UnionTrieIter supports single-level children only"
+        );
+        let alive = vec![false; children.len()];
+        Self {
+            children,
+            alive,
+            current: 0,
+        }
+    }
+
+    /// Sets `current` to the smallest key among live children; false if none is left.
+    fn settle(&mut self) -> bool {
+        let mut min: Option<u64> = None;
+        for (c, &alive) in self.children.iter().zip(&self.alive) {
+            if alive {
+                let k = c.current_key(0);
+                min = Some(min.map_or(k, |m: u64| m.min(k)));
+            }
+        }
+        match min {
+            Some(k) => {
+                self.current = k;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl<const N: usize> TrieIter for UnionTrieIter<N> {
+    fn reset(&mut self, ctx: &ExecutionContext) -> Result<()> {
+        for c in &mut self.children {
+            c.reset(ctx)?;
+        }
+        Ok(())
+    }
+
+    fn open_level(&mut self, level: usize) -> Result<bool> {
+        debug_assert_eq!(level, 0);
+        for (c, alive) in self.children.iter_mut().zip(&mut self.alive) {
+            *alive = c.open_level(level)?;
+        }
+        Ok(self.settle())
+    }
+
+    fn seek_level(&mut self, level: usize, target_key: u64) -> Result<bool> {
+        for (c, alive) in self.children.iter_mut().zip(&mut self.alive) {
+            if *alive && c.current_key(level) < target_key {
+                *alive = c.seek_level(level, target_key)?;
+            }
+        }
+        Ok(self.settle())
+    }
+
+    fn next_level(&mut self, level: usize) -> Result<bool> {
+        let current = self.current;
+        for (c, alive) in self.children.iter_mut().zip(&mut self.alive) {
+            if *alive && c.current_key(level) == current {
+                *alive = c.next_level(level)?;
+            }
+        }
+        Ok(self.settle())
+    }
+
+    fn current_key(&self, level: usize) -> u64 {
+        debug_assert_eq!(level, 0);
+        self.current
+    }
+
+    fn fix_level(&mut self, level: usize, key: u64) {
+        for c in &mut self.children {
+            c.fix_level(level, key);
+        }
+    }
+
+    fn describe(&self) -> String {
+        let parts: Vec<String> = self.children.iter().map(|c| c.describe()).collect();
+        format!("Union({})", parts.join(" | "))
+    }
+}
+
 /// Follower participant at a [`LeapfrogLevel`] that scans the exact same `(BPlusTree, prefix, col)`
 /// as `leader_iter_idx` at `iter_lvl`, so it can copy the leader's matched cursor in O(1) without
 /// participating in `open_at_depth` / `leapfrog_search` / `leapfrog_next`.

@@ -32,6 +32,7 @@ use crate::query::optimizer::plans::{
     DisjointNodePlan, EdgePlan, EdgePropertyPlan, EdgePropertyRangePlan, NodeLabelPlan,
     NodePropertyPlan, NodePropertyRangePlan, PathPlan, TensorExactPlan,
 };
+use crate::query::optimizer::plans::property_eq::equality_value_ranges;
 pub use crate::query::optimizer::rewriter::rewrite_logical_plan;
 use crate::query::params::Params;
 use crate::query::var::{Var, VarManager, VarType};
@@ -501,17 +502,16 @@ impl Optimizer {
                         }
                         continue;
                     }
-                    let Some(val_rec) = np
-                        .value
-                        .to_lookup_record(|b| self.catalog.get_ext_bytes_offset(b))?
-                    else {
+                    // Every stored encoding equal to the value under `==` (Int/Double/Decimal).
+                    let values = equality_value_ranges(&self.catalog, &np.value)?;
+                    if values.is_empty() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                    };
+                    }
                     base_plans.push(Box::new(NodePropertyPlan::new(
                         self.catalog.clone(),
                         np.node.clone(),
                         kid,
-                        val_rec,
+                        values,
                     )));
                 }
 
@@ -546,17 +546,16 @@ impl Optimizer {
                         }
                         continue;
                     }
-                    let Some(val_rec) = ep
-                        .value
-                        .to_lookup_record(|b| self.catalog.get_ext_bytes_offset(b))?
-                    else {
+                    // Every stored encoding equal to the value under `==` (Int/Double/Decimal).
+                    let values = equality_value_ranges(&self.catalog, &ep.value)?;
+                    if values.is_empty() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                    };
+                    }
                     base_plans.push(Box::new(EdgePropertyPlan::new(
                         self.catalog.clone(),
                         ep.edge.clone(),
                         kid,
-                        val_rec,
+                        values,
                     )));
                 }
 

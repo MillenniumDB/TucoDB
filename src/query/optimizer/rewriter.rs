@@ -42,6 +42,7 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
             if let Some(residual) = rebuild_and(remaining) {
                 if let Op::BasicGraphPattern(mut bgp) = cur {
                     pushdown_property_ranges(&mut bgp, &residual, params);
+                    pushdown_property_equalities(&mut bgp, &residual, params);
                     if let Some((hj_op, leftover)) = try_split_into_hash_join(bgp.clone(), &residual) {
                         cur = if let Some(rem) = leftover {
                             Op::Where {
@@ -305,12 +306,10 @@ impl MergedBounds {
     }
 }
 
-fn pushdown_property_ranges(
-    bgp: &mut crate::query::logical::pattern::OpBasicGraphPattern,
-    expr: &LogicalExpr,
-    params: &Params,
-) {
-    // Collect node and edge vars present in this BGP
+/// Node and edge variables appearing in `bgp`.
+fn bgp_entity_vars(
+    bgp: &crate::query::logical::pattern::OpBasicGraphPattern,
+) -> std::collections::HashSet<Var> {
     let mut bgp_vars = std::collections::HashSet::new();
     for nl in &bgp.node_labels {
         if let Some(v) = nl.node.get_var() {
@@ -352,6 +351,85 @@ fn pushdown_property_ranges(
     for dv in &bgp.disjoint_vars {
         bgp_vars.insert(dv.clone());
     }
+    bgp_vars
+}
+
+/// Copies `?x.k == C` conjuncts (`C` a literal or parameter) onto the BGP as property equality
+/// patterns, so they are answered by the key/value index like `(?x {k: C})`. The residual
+/// filter is kept. Equal values of other numeric types are found too (see `property_eq`).
+fn pushdown_property_equalities(
+    bgp: &mut crate::query::logical::pattern::OpBasicGraphPattern,
+    expr: &LogicalExpr,
+    params: &Params,
+) {
+    use crate::query::logical::pattern::VarOr;
+
+    let bgp_vars = bgp_entity_vars(bgp);
+    let mut conjuncts = Vec::new();
+    flatten_and(expr, &mut conjuncts);
+    for c in conjuncts {
+        let LogicalExpr::Eq(l, r) = c else { continue };
+        let (var, key, value) = match (l.as_ref(), r.as_ref()) {
+            (LogicalExpr::Property { var, key }, other)
+            | (other, LogicalExpr::Property { var, key }) => {
+                let value = match other {
+                    LogicalExpr::Literal(v) => v,
+                    LogicalExpr::Param(name) => match params.get(name) {
+                        Some(v) => v,
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                (var, key, value)
+            }
+            _ => continue,
+        };
+        // Only types whose `==` the index answers exactly. (`null == null` is true, so NULL
+        // must not require the property to exist.)
+        let pushable = match value {
+            Value::Double(d) => !d.is_nan(),
+            Value::Int(_)
+            | Value::Decimal(_)
+            | Value::String(_)
+            | Value::Bool(_)
+            | Value::DateTime(_) => true,
+            _ => false,
+        };
+        if !pushable || !bgp_vars.contains(var) {
+            continue;
+        }
+        match var.var_type {
+            VarType::Node => {
+                let target = VarOr::Var(var.clone());
+                if !bgp
+                    .node_properties
+                    .iter()
+                    .any(|p| p.node == target && &p.key == key && &p.value == value)
+                {
+                    bgp.add_node_property(target, key.clone(), value.clone());
+                }
+            }
+            VarType::Edge => {
+                let target = VarOr::Var(var.clone());
+                if !bgp
+                    .edge_properties
+                    .iter()
+                    .any(|p| p.edge == target && &p.key == key && &p.value == value)
+                {
+                    bgp.add_edge_property(target, key.clone(), value.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn pushdown_property_ranges(
+    bgp: &mut crate::query::logical::pattern::OpBasicGraphPattern,
+    expr: &LogicalExpr,
+    params: &Params,
+) {
+    let bgp_vars = bgp_entity_vars(bgp);
 
     let mut conjuncts = Vec::new();
     flatten_and(expr, &mut conjuncts);

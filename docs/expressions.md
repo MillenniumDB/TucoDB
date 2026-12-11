@@ -342,10 +342,16 @@ All comparison operators are infix, left-associative, precedence 40, and always 
 - **Syntax:**
   - Equality: `<lhs> == <rhs>` or `<lhs> = <rhs>` (synonymous)
   - Inequality: `<lhs> != <rhs>` or `<lhs> <> <rhs>` (synonymous)
-- **Behavior:** Uses exact `Value` equality (`PartialEq`):
-  - Two values of the same variant are equal if their inner values are equal.
+- **Behavior:**
+  - **Numbers compare by value** across `Int`, `Double` and `Decimal`: `10 == 10.0`, `decimal(10) == 10` and `decimal("0.1") == 0.1` are all **`true`**.
+    - `Int` vs `Double` and `Int` vs `Decimal` are exact: `9007199254740993 == 9007199254740992.0` is `false`, although both round to the same `f64`.
+    - `Decimal` vs `Double` converts the Decimal to the nearest `f64` (like PostgreSQL). Above about 450 billion, adjacent Decimals share one `f64`, so two different Decimals can both equal the same Double.
+    - `NaN` is never equal to anything.
+  - Other values are equal only if they have the same type and value; values of different types (e.g. `"5" == 5`) are **not** equal. `date`/`datetime` values compare as instants. Lists and dicts compare element by element **including element types**.
   - `null == null` evaluates to **`true`**; `null != null` evaluates to **`false`**; `null != 10` evaluates to **`true`**.
-  - Different value types are **not** equal, including mixed numeric types (e.g. `10 == 10.0` and `decimal(10) == 10` evaluate to **`false`**). Ordering comparisons are numeric across types, so `?x >= 10 AND ?x <= 10` matches all three.
+  - Inline property maps use the same rule: `(?x {price: 5})` matches `5`, `5.0` and `decimal(5)`.
+  - `DISTINCT`, `GROUP BY` and `UNION` deduplication stay type-strict: `5` and `5.0` are separate rows or groups.
+- **Indexing:** `?x.k == <literal or $param>` in a `WHERE` conjunction is answered from the property index, like an inline `{k: v}` map. A number looks up each equal stored encoding (Int, Double, Decimal) that the key actually holds, so a key stored with one numeric type costs a single index seek.
 
 **Example:**
 ```mql
@@ -364,7 +370,7 @@ RETURN ?i, ?i.note == null AS ?no_note
     - `Bool`: `false < true`.
     - `String`: lexicographical UTF-8 byte order (e.g. `"Alpha" < "Delta"`).
     - `Node`, `Edge`, `Label`, `Key`, `List`, `Dict`: ordered by internal ID / element-wise / sorted key-value order.
-  - **Mixed numeric (`Int`, `Double`, `Decimal`):** Compares numerically (so `10 <= 10.0` and `10 >= 10.0` are both `true`, `-5 < -1.5` is `true`, and `decimal("4.5") < 5`). `Decimal` vs `Int` is exact; `Int` or `Decimal` vs `Double` converts to `f64`. `ORDER BY` uses the same order, so mixed numeric values sort on one scale.
+  - **Mixed numeric (`Int`, `Double`, `Decimal`):** Compares numerically (so `10 <= 10.0` and `10 >= 10.0` are both `true`, `-5 < -1.5` is `true`, and `decimal("4.5") < 5`), consistently with `==`. `Int` vs `Double` and `Int` vs `Decimal` are exact; `Decimal` vs `Double` converts the Decimal to `f64`. `ORDER BY` uses the same order, so mixed numeric values sort on one scale.
   - **`Null` ordering:** `Null` is strictly smaller than every non-`Null` value (`null < -100`, `null < false`, and `null <= ""` are all `true`).
   - **Other cross-type comparisons:** Ordered by variant type rank:
     `Null (0) < Int (1) < Double (2) < Decimal (3) < Bool (4) < DateTime (5) < String (6) < Node (7) < Edge (8) < Label (9) < Key (10) < List (11) < Dict (12)`.

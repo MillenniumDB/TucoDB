@@ -1,0 +1,3 @@
+// No label: {price: 5} alone scans all three encodings (Int P6, Decimal P8, Double G1).
+MATCH (?x {price: 5})
+RETURN ?x, ?x.price

@@ -1,0 +1,4 @@
+// Hash-join keys compare like `==`: Int 5, Double 4.5 and Decimal prices join Decimal edge prices.
+MATCH (?p :Product), (?o :Order)-[?e :Contains]->(?q :Product)
+WHERE ?p.price == ?e.unit_price
+RETURN ?p, ?o, ?q

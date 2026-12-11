@@ -1,2 +1,3 @@
-// BUG: range pushdown uses ceil(bound) while the filter compares via i64->f64 rounding.
+// Q9 (fixed): Int vs Double comparisons are exact, matching the ceil(bound) range pushdown.
+// 9007199254740995 < 9007199254740996.0, so nothing matches.
 MATCH (?x :BigInt) WHERE ?x.k >= 9007199254740996.0 RETURN ?x

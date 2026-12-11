@@ -252,6 +252,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 **Q9. Large integers vs a Double bound in range pushdown** · `plans/property_range_plan.rs:268` · Low · Reproduced
 - **Defect:** the index range uses `ceil(d)`, but the filter compares via `i as f64`.
 - **Test:** `known_bugs_query/bigint_vs_double_bound`.
+- **Status: ✅ FIXED.** Int vs Double comparison is now exact (`catalog/numeric.rs`), which matches the `ceil(d)` index bound. `9007199254740995 >= 9007199254740996.0` is false, so the expected result is now empty.
 
 ### 2.5 Query executor (`src/query/executor/`)
 
