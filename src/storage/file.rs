@@ -5,6 +5,39 @@ use std::path::{Path, PathBuf};
 /// Name of the primary B+Tree/catalog database file inside a graph folder.
 pub const MAIN_DB_FILENAME: &str = "graph.db";
 
+/// Why a graph folder already holds a database, if it does: a non-empty main file
+/// (`db_len` bytes), a rollback journal (replayed on open) or tensor sidecars (reused by
+/// later tensor writes). New databases and imports go only into targets where this is `None`.
+pub fn existing_database_reason(
+    graph_dir: &Path,
+    db_file_path: &Path,
+    db_len: u64,
+) -> io::Result<Option<String>> {
+    let file_name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.display().to_string())
+    };
+    if db_len > 0 {
+        return Ok(Some(format!("{} is {} bytes", file_name(db_file_path), db_len)));
+    }
+    let journal = crate::storage::journal::journal_path_for(db_file_path);
+    if journal.exists() {
+        return Ok(Some(format!("rollback journal {} exists", file_name(&journal))));
+    }
+    if graph_dir.is_dir() {
+        for entry in std::fs::read_dir(graph_dir)? {
+            let name = entry?.file_name();
+            if let Some(name) = name.to_str()
+                && crate::storage::tensor_store::is_tensor_sidecar_name(name)
+            {
+                return Ok(Some(format!("tensor file {name} exists")));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Resolves a graph folder (containing `graph.db`) or an explicit `.db` file path
 /// into `(graph_dir, main_db_file)`.
 ///

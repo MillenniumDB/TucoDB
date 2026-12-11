@@ -1,14 +1,15 @@
 use std::sync::Arc;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 
 use rust_db::{
     BPlusTree, BufferManager, Database, Params, Record, Value,
 };
 
-fn temp_db() -> (NamedTempFile, Database) {
-    let file = NamedTempFile::new().unwrap();
-    let db = Database::create(file.path()).unwrap();
-    (file, db)
+// A folder of its own: tensor sidecars are written next to `graph.db`.
+fn temp_db() -> (TempDir, Database) {
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    (dir, db)
 }
 
 fn col_strings(res: &rust_db::QueryResult, col: usize) -> Vec<String> {

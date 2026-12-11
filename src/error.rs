@@ -47,6 +47,11 @@ pub enum DatabaseError {
     #[error("Database file {0} is already locked by another writer")]
     DatabaseLocked(PathBuf),
 
+    #[error(
+        "Cannot import into {0}: it already contains a database ({1}). Delete it or import into a new folder"
+    )]
+    ImportTargetExists(PathBuf, String),
+
     #[error("Cannot delete node {0} because it still has incident edges (use DETACH DELETE)")]
     NodeHasEdges(u64),
 

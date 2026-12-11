@@ -35,7 +35,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 | 1 | C1 ✅ | String store's append cursor lands inside live data after a reopen or rollback (**fixed**) | **Silent data corruption** | `known_bugs_updates/multipage_blob_survives_reopen` |
 | 2 | T1 ✅ | Tensor store rollback leaves a reused free slot marked ALIVE (**fixed**) | Phantom search hits; a later insert can overwrite another entity's vector | `t1_tensor_rollback_restores_reused_free_slot` |
 | 3 | I1 ✅ | Import keeps every value of a repeated property (**fixed**) | Index and reads disagree; stats are double-counted | `known_bugs_import/dup_*` (4 queries) |
-| 4 | I6 | Re-import leaves a stale `graph.db-journal`, which is replayed over the fresh import | Corrupted fresh import | `i6_reimport_ignores_stale_journal` |
+| 4 | I6 ✅ | Re-import leaves a stale `graph.db-journal`, which is replayed over the fresh import (**fixed**: importing into an existing database is rejected) | Corrupted fresh import | `i6_reimport_into_existing_database_is_rejected` |
 | 5 | E1/E2 | Updates write to entities deleted earlier in the same statement | Ghost nodes, orphan index entries | `e1_…`, `e2_…` |
 | 6 | S3 | Lazy `RowStream` holds no read permit | A concurrent write mutates pages under an open stream (reachable from the Python and Node bindings) | `s3_row_stream_is_isolated_from_concurrent_writer` |
 | 7 | S1 | `BPlusTreeDir<8>` directory page overflows | Panic in BM25 `term_stats` trees | `s1_dir_page_layout_*` |
@@ -183,7 +183,8 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Defect:** `init_db_writer` truncates `graph.db` but leaves `graph.db-journal` and the `tensor_k*` files.
 - **Effect:** the first open replays the old journal over the new import (labels come back wrong).
 - **Related:** a failed import leaves a zeroed page 0 behind.
-- **Test:** `i6_reimport_ignores_stale_journal`.
+- **Original test:** `i6_reimport_ignores_stale_journal` (replaced; see status).
+- **Status: ✅ FIXED.** Importing into an existing database is now rejected (`ImportTargetExists`), whether the sign is a non-empty `graph.db`, a journal or tensor sidecars, and nothing is touched. The target is OS-locked during the import. A failed import removes what it wrote, so the zeroed page 0 is gone too. `Database::create` applies the same check. Tests: `i6_reimport_into_existing_database_is_rejected`, `i6_import_rejects_leftover_journal_or_tensor_files`, `i6_failed_import_leaves_target_reusable`, `i6_import_refuses_locked_target`.
 
 **I7. Repeated tensor property leaves two ALIVE slots** · `importer.rs:1526-1533` · Low · Reproduced by the reviewer
 - **Root cause:** same as I1. Vector search probably returns the entity twice.

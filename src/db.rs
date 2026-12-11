@@ -24,7 +24,7 @@ use crate::query::var::{Var, VarManager};
 use crate::storage::buffer_manager::{
     BufferManager, BufferPoolStats, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
 };
-use crate::storage::file::resolve_graph_paths;
+use crate::storage::file::{existing_database_reason, resolve_graph_paths};
 use crate::storage::lock::lock_recover;
 use crate::storage::text_search::{
     SearchType, TextIndexBuildSummary, TextIndexConfig, TextSearchHit,
@@ -432,12 +432,14 @@ impl Database {
         }
 
         let (graph_dir, db_file) = resolve_graph_paths(path.as_ref());
-        if let Ok(meta) = fs::metadata(&db_file)
-            && meta.len() > 0
-        {
+        let db_len = fs::metadata(&db_file).map_or(0, |m| m.len());
+        if let Some(reason) = existing_database_reason(&graph_dir, &db_file, db_len)? {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("Database file '{}' already exists and is non-empty", db_file.display()),
+                format!(
+                    "Cannot create a database at '{}': it already contains one ({reason})",
+                    db_file.display()
+                ),
             )));
         }
 

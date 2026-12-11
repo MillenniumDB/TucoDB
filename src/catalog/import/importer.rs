@@ -139,7 +139,9 @@ use crate::catalog::value::{DateTime, Decimal, Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
 use crate::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
-use crate::storage::file::resolve_graph_paths;
+use crate::storage::file::{
+    FileLockError, existing_database_reason, resolve_graph_paths, try_lock_file,
+};
 use crate::storage::page::PAGE_SIZE;
 use crate::storage::file::PositionedIo;
 use crate::storage::tensor_store::{
@@ -274,6 +276,21 @@ pub struct BulkImporter {
     /// (entity, key), grouped by `(key_id, is_edge)`; they are put on the free list.
     discarded_tensor_slots: HashMap<(u32, bool), Vec<u32>>,
     graph_dir: PathBuf,
+    /// Files and folders this import created or claimed, removed again if it fails.
+    output: ImportOutput,
+}
+
+/// What an import has written so far, so a failed import can restore the target to how it was.
+#[derive(Debug, Default)]
+struct ImportOutput {
+    /// Set once the target passed the emptiness check and `graph.db` is ours to write.
+    claimed: bool,
+    db_file_path: PathBuf,
+    /// `graph.db` existed (empty) before the import; it is emptied rather than removed.
+    db_file_preexisted: bool,
+    /// The graph folder was created by this import.
+    created_dir: bool,
+    sidecars: Vec<PathBuf>,
 }
 
 impl BulkImporter {
@@ -324,6 +341,7 @@ impl BulkImporter {
             tensor_writers: HashMap::new(),
             discarded_tensor_slots: HashMap::new(),
             graph_dir: PathBuf::new(),
+            output: ImportOutput::default(),
         })
     }
 
@@ -331,22 +349,88 @@ impl BulkImporter {
         &self.config
     }
 
+    /// Opens `graph.db` for a fresh import. Imports only go into a new or empty target: the
+    /// file is locked for the whole import (like an open database) and must be empty, with no
+    /// leftover rollback journal or tensor sidecars, so nothing from an older database survives.
     fn init_db_writer<P: AsRef<Path>>(&mut self, db_path: P) -> Result<BufWriter<File>> {
         let (graph_dir, db_file_path) = resolve_graph_paths(db_path.as_ref());
+        let created_dir = !graph_dir.exists();
         std::fs::create_dir_all(&graph_dir)?;
         self.graph_dir = graph_dir;
+        if created_dir {
+            self.output.created_dir = true;
+        }
+        let db_file_preexisted = db_file_path.exists();
         let db_file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
-            .truncate(true)
+            .truncate(false)
             .open(&db_file_path)?;
+        if !db_file_preexisted {
+            // Ours to remove if the checks below or the import fail.
+            self.output.db_file_path = db_file_path.clone();
+            self.output.claimed = true;
+        }
+        match try_lock_file(&db_file, false) {
+            Ok(()) => {}
+            Err(FileLockError::WouldBlock) => {
+                return Err(DatabaseError::DatabaseLocked(db_file_path));
+            }
+            Err(FileLockError::Io(e)) => return Err(DatabaseError::Io(e)),
+        }
+        let db_len = db_file.metadata()?.len();
+        if let Some(reason) = existing_database_reason(&self.graph_dir, &db_file_path, db_len)? {
+            return Err(DatabaseError::ImportTargetExists(db_file_path, reason));
+        }
+        self.output.claimed = true;
+        self.output.db_file_path = db_file_path;
+        self.output.db_file_preexisted = db_file_preexisted;
+
         let mut db_writer = BufWriter::with_capacity(4 * 1024 * 1024, db_file);
 
         // Reserve Page 0 (placeholder 4096 zeroed bytes)
         let page0_buf = [0u8; PAGE_SIZE];
         db_writer.write_all(&page0_buf)?;
         Ok(db_writer)
+    }
+
+    /// Runs one import; if it fails, removes what it wrote so the target is as before and a
+    /// retry is not rejected as an existing database.
+    fn run_import(
+        &mut self,
+        import: impl FnOnce(&mut Self) -> Result<ImportSummary>,
+    ) -> Result<ImportSummary> {
+        let result = import(self);
+        if result.is_err() {
+            self.discard_partial_import();
+        }
+        result
+    }
+
+    fn discard_partial_import(&mut self) {
+        // Close sidecar handles before deleting the files.
+        self.tensor_writers.clear();
+        let out = std::mem::take(&mut self.output);
+        if !out.claimed {
+            return;
+        }
+        for path in &out.sidecars {
+            let _ = std::fs::remove_file(path);
+        }
+        if out.db_file_preexisted {
+            if let Ok(f) = OpenOptions::new().write(true).open(&out.db_file_path)
+                && try_lock_file(&f, false).is_ok()
+            {
+                let _ = f.set_len(0);
+            }
+        } else {
+            let _ = std::fs::remove_file(&out.db_file_path);
+        }
+        if out.created_dir {
+            // Only succeeds if the folder is empty again.
+            let _ = std::fs::remove_dir(&self.graph_dir);
+        }
     }
 
     /// Performs the bulk import from `input_text` into `db_path` (a graph folder containing
@@ -356,6 +440,10 @@ impl BulkImporter {
         input_text: &str,
         db_path: P,
     ) -> Result<ImportSummary> {
+        self.run_import(|this| this.import_from_str_inner(input_text, db_path.as_ref()))
+    }
+
+    fn import_from_str_inner(&mut self, input_text: &str, db_path: &Path) -> Result<ImportSummary> {
         let mut db_writer = self.init_db_writer(db_path)?;
         let mut external_writer = ExternalWriter::new(PAGE_SIZE as u64);
 
@@ -409,7 +497,9 @@ impl BulkImporter {
             .unwrap_or(CHUNK_TARGET_BYTES)
             .clamp(MIN_BUF_BYTES, CHUNK_TARGET_BYTES);
         let mut reader = BufReader::with_capacity(buf_cap, file);
-        self.import_from_reader_inner(&mut reader, db_path, CHUNK_TARGET_BYTES, size_hint)
+        self.run_import(|this| {
+            this.import_from_reader_inner(&mut reader, db_path, CHUNK_TARGET_BYTES, size_hint)
+        })
     }
 
     /// Performs a streaming bulk import from any [`BufRead`] source (such as `stdin` piped from
@@ -421,7 +511,9 @@ impl BulkImporter {
         db_path: P,
     ) -> Result<ImportSummary> {
         const CHUNK_TARGET_BYTES: usize = 4 * 1024 * 1024;
-        self.import_from_reader_inner(reader, db_path, CHUNK_TARGET_BYTES, None)
+        self.run_import(|this| {
+            this.import_from_reader_inner(reader, db_path, CHUNK_TARGET_BYTES, None)
+        })
     }
 
     #[doc(hidden)]
@@ -431,7 +523,9 @@ impl BulkImporter {
         db_path: P,
         chunk_target_bytes: usize,
     ) -> Result<ImportSummary> {
-        self.import_from_reader_inner(reader, db_path, chunk_target_bytes, None)
+        self.run_import(|this| {
+            this.import_from_reader_inner(reader, db_path, chunk_target_bytes, None)
+        })
     }
 
     fn import_from_reader_inner<R: BufRead, P: AsRef<Path>>(
@@ -1604,6 +1698,12 @@ impl BulkImporter {
             let tw = match self.tensor_writers.entry((key_id, is_edge)) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
+                    self.output
+                        .sidecars
+                        .push(tensor_vec_path(&self.graph_dir, key_id, is_edge));
+                    self.output
+                        .sidecars
+                        .push(tensor_meta_path(&self.graph_dir, key_id, is_edge));
                     e.insert(BulkTensorWriter::create(&self.graph_dir, key_id, is_edge)?)
                 }
             };

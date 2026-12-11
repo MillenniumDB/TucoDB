@@ -47,6 +47,19 @@ pub fn tensor_meta_path(graph_dir: &Path, key_id: u32, is_edge: bool) -> PathBuf
     graph_dir.join(format!("tensor_k{}_{}.meta", key_id, kind))
 }
 
+/// Whether `file_name` is a tensor sidecar (`tensor_k<id>_<node|edge>.<vec|meta>`).
+pub fn is_tensor_sidecar_name(file_name: &str) -> bool {
+    let Some((id, rest)) = file_name
+        .strip_prefix("tensor_k")
+        .and_then(|r| r.split_once('_'))
+    else {
+        return false;
+    };
+    !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && matches!(rest, "node.vec" | "node.meta" | "edge.vec" | "edge.meta")
+}
+
 #[inline]
 pub fn encode_alive_meta(entity_id: u64, norm: f64) -> [u8; META_RECORD_SIZE] {
     let mut rec = [0u8; META_RECORD_SIZE];

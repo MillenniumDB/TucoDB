@@ -355,7 +355,7 @@ fn i5_import_malformed_tensor_is_line_error_not_fatal() {
 /// I6: re-importing into a folder does not remove a stale `graph.db-journal`, which is then
 /// replayed over the fresh import on first open.
 #[test]
-fn i6_reimport_ignores_stale_journal() {
+fn i6_reimport_into_existing_database_is_rejected() {
     let dir = TempDir::new().unwrap();
     let cfg = || DatabaseConfig::default().with_buffer_pool_mb(8);
     let old_qm = format!("OLD1 :Old\n{}", filler_graph());
@@ -375,44 +375,140 @@ fn i6_reimport_ignores_stale_journal() {
     }
     drop(db);
     std::fs::rename(&saved, &journal).unwrap();
+    let db_len = std::fs::metadata(dir.path().join("graph.db")).unwrap().len();
 
-    // Structurally different graph, so restored "old" pages differ from the new ones.
     let mut new_qm = String::new();
     for i in 0..300 {
         new_qm.push_str(&format!("NEW{i} :Fresh{} score:{i}\n", i % 7));
     }
     new_qm.push_str(&filler_graph());
-    let snapshot = |path: &std::path::Path| -> Vec<String> {
-        let db = Database::open_with_config(path, cfg()).unwrap();
-        let mut out = Vec::new();
-        for q in [
-            "MATCH (?n) RETURN ?n, LABELS(?n), ?n.score",
-            "MATCH (?a)-[?e]->(?b) RETURN ?a, ?e, ?b",
-        ] {
-            match db.query(q) {
-                Ok(r) => out.extend(r.rows().iter().map(|row| format!("{:?}", row.values()))),
-                Err(e) => out.push(format!("ERR {e}")),
-            }
-        }
-        out.sort();
-        out
-    };
-
-    let clean = TempDir::new().unwrap();
-    rust_db::BulkImporter::new(ImportConfig::default())
-        .unwrap()
-        .import_from_str(&new_qm, clean.path())
-        .unwrap();
-    rust_db::BulkImporter::new(ImportConfig::default())
+    let err = rust_db::BulkImporter::new(ImportConfig::default())
         .unwrap()
         .import_from_str(&new_qm, dir.path())
-        .unwrap();
-
-    assert_eq!(
-        snapshot(dir.path()),
-        snapshot(clean.path()),
-        "fresh import was altered by replaying the stale journal on first open"
+        .unwrap_err();
+    assert!(
+        matches!(err, rust_db::DatabaseError::ImportTargetExists(..)),
+        "unexpected error: {err}"
     );
+
+    // Nothing was touched: the old database (and its journal) are as they were.
+    assert!(journal.exists());
+    assert_eq!(
+        std::fs::metadata(dir.path().join("graph.db")).unwrap().len(),
+        db_len
+    );
+    let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+    let rows = db.query("MATCH (?n :Old) RETURN ?n").unwrap();
+    let names: Vec<String> = rows.rows().iter().map(|r| format!("{:?}", r.values())).collect();
+    assert_eq!(names.len(), 1, "journal rollback should leave only OLD1: {names:?}");
+    assert!(db.query("MATCH (?n :Fresh0) RETURN ?n").unwrap().rows().is_empty());
+}
+
+#[test]
+fn i6_import_rejects_leftover_journal_or_tensor_files() {
+    let qm = filler_graph();
+    for leftover in ["graph.db-journal", "tensor_k3_node.vec", "tensor_k12_edge.meta"] {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(leftover), b"stale").unwrap();
+        let err = rust_db::BulkImporter::new(ImportConfig::default())
+            .unwrap()
+            .import_from_str(&qm, dir.path())
+            .unwrap_err();
+        assert!(
+            matches!(err, rust_db::DatabaseError::ImportTargetExists(..)),
+            "{leftover}: unexpected error: {err}"
+        );
+        // The rejected import created nothing.
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![leftover.to_string()]);
+        // Creating an empty database there is refused for the same reason.
+        let Err(err) = Database::create(dir.path()) else {
+            panic!("{leftover}: create should fail");
+        };
+        assert!(err.to_string().contains("already contains one"), "{leftover}: {err}");
+    }
+    // Unrelated files do not count as a database.
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), b"hello").unwrap();
+    std::fs::write(dir.path().join("tensor_kx_node.vec"), b"not a sidecar name").unwrap();
+    rust_db::BulkImporter::new(ImportConfig::default())
+        .unwrap()
+        .import_from_str(&qm, dir.path())
+        .unwrap();
+}
+
+#[test]
+fn i6_failed_import_leaves_target_reusable() {
+    // The second vector has a different dimension: a hard schema error after the first
+    // tensor sidecar files were already written.
+    let bad = format!(
+        "{}T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\nT2 :Vec v:tensorFloat(\"[1.0, 2.0]\")\n",
+        filler_graph()
+    );
+    let good = format!("{}T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\n", filler_graph());
+    let entries = |p: &std::path::Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(p)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+
+    // 1. Into a new graph folder: the folder is removed again.
+    let parent = TempDir::new().unwrap();
+    let target = parent.path().join("g");
+    let err = rust_db::BulkImporter::new(ImportConfig::default())
+        .unwrap()
+        .import_from_str(&bad, &target)
+        .unwrap_err();
+    assert!(matches!(err, rust_db::DatabaseError::SchemaError(_)), "{err}");
+    assert!(!target.exists(), "left behind: {:?}", entries(&target));
+
+    // 2. Into an existing empty folder: it is empty again, and a retry succeeds.
+    let dir = TempDir::new().unwrap();
+    rust_db::BulkImporter::new(ImportConfig::default())
+        .unwrap()
+        .import_from_str(&bad, dir.path())
+        .unwrap_err();
+    assert!(entries(dir.path()).is_empty(), "left behind: {:?}", entries(dir.path()));
+    rust_db::BulkImporter::new(ImportConfig::default())
+        .unwrap()
+        .import_from_str(&good, dir.path())
+        .unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    assert_eq!(db.query("MATCH (?t :Vec) RETURN ?t").unwrap().rows().len(), 1);
+    drop(db);
+
+    // 3. Into an existing empty graph.db file: the file stays, emptied.
+    let dir = TempDir::new().unwrap();
+    let db_file = dir.path().join("graph.db");
+    std::fs::write(&db_file, b"").unwrap();
+    rust_db::BulkImporter::new(ImportConfig::default())
+        .unwrap()
+        .import_from_str(&bad, &db_file)
+        .unwrap_err();
+    assert_eq!(entries(dir.path()), vec!["graph.db".to_string()]);
+    assert_eq!(std::fs::metadata(&db_file).unwrap().len(), 0);
+}
+
+#[test]
+fn i6_import_refuses_locked_target() {
+    let dir = TempDir::new().unwrap();
+    let db_file = dir.path().join("graph.db");
+    let holder = std::fs::File::create(&db_file).unwrap();
+    holder.try_lock().unwrap();
+    let err = rust_db::BulkImporter::new(ImportConfig::default())
+        .unwrap()
+        .import_from_str(&filler_graph(), dir.path())
+        .unwrap_err();
+    assert!(matches!(err, rust_db::DatabaseError::DatabaseLocked(_)), "{err}");
+    drop(holder);
+    assert_eq!(std::fs::metadata(&db_file).unwrap().len(), 0);
 }
 
 /// I9: a UTF-8 BOM at the start of the file makes the first line fail to parse.
