@@ -34,7 +34,7 @@ Because durability operates at the **4 KB page layer** inside [`BufferManager`](
 
 * **At rest, the database is a single `.db` file.** The sidecar journal (`<db_path>-journal`) exists only while a write transaction is in flight and is deleted as the atomic commit point.
 * **Zero read-path overhead.** Read queries access `.db` directly through `BufferManager::get_page` without consulting any WAL index.
-* **Supports arbitrarily large transactions.** Dirty pages may be evicted by the Clock algorithm mid-transaction (STEAL policy) because the buffer manager enforces the **undo-before-write** invariant: before any dirty page of an active transaction is flushed to `.db`, the journal is synced to disk.
+* **Supports arbitrarily large transactions.** Dirty pages may be evicted by the Clock algorithm mid-transaction (STEAL policy) because the buffer manager enforces the **undo-before-write** invariant: before any dirty page of an active transaction is flushed to `.db`, the journal is synced to disk. An eviction that needs this sync also writes back a batch of other dirty frames, so one fsync covers many evictions (see `docs/architecture.md` §2.4).
 
 ### 2.1 Journal Binary Format
 

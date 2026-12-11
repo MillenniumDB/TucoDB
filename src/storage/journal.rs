@@ -144,6 +144,11 @@ impl ActiveJournal {
         Ok(())
     }
 
+    /// Returns `true` if before-image records were appended since the last sync.
+    pub fn has_unsynced(&self) -> bool {
+        self.unsynced_records > 0
+    }
+
     /// Flushes and syncs all pending before-image records to disk.
     /// Must be called before any dirty page of this transaction is written to the main `.db` file.
     pub fn sync(&mut self) -> Result<()> {

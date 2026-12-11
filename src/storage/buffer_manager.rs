@@ -15,6 +15,12 @@ use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 pub const DEFAULT_PAGE_POOL_SIZE_BYTES: usize = 1024 * 1024 * 1024; // 1 GB
 /// Default buffer pool size (64 MB) tailored for embedded Rust, Python, and JS/TS usage.
 pub const DEFAULT_EMBEDDED_BUFFER_POOL_BYTES: usize = 64 * 1024 * 1024; // 64 MB
+
+/// Maximum number of extra dirty frames written back by an eviction that had to sync the
+/// rollback journal (see `write_back_ahead_locked`); also limited to a quarter of the pool.
+/// Measured on a 1024-frame pool: 16 -> 64 -> 256 cut a bulk delete from 0.93 to 0.54 to
+/// 0.48 s (5.7 s without write-back); larger batches hold the state lock longer for little gain.
+const EVICTION_FLUSH_BATCH: usize = 256;
 pub const SCRAP_BUFFER_SIZE: usize = 1024 * 1024; // 1 MB
 
 /// Snapshot of buffer pool I/O and cache activity counters.
@@ -616,9 +622,16 @@ impl BufferManager {
             // Candidate found! If dirty, flush to disk.
             let old_page_id = *frame.page_id.read().unwrap();
             if frame.dirty.load(Ordering::SeqCst) && !old_page_id.is_unassigned() {
-                self.flush_frame_data(candidate_idx, old_page_id)?;
+                let synced = self.sync_journal(old_page_id.graph_id)?;
+                self.write_frame_data(candidate_idx, old_page_id)?;
                 frame.dirty.store(false, Ordering::SeqCst);
                 self.dirty_flushes.fetch_add(1, Ordering::Relaxed);
+                if synced {
+                    // The journal sync (an fsync) is the expensive part of a dirty eviction.
+                    // Amortize it: write back the next dirty frames too, so the following
+                    // evictions find clean frames and need no sync of their own.
+                    self.write_back_ahead_locked(state.clock, old_page_id.graph_id)?;
+                }
             }
 
             if !old_page_id.is_unassigned() {
@@ -632,16 +645,62 @@ impl BufferManager {
         Err(DatabaseError::BufferPoolFull)
     }
 
+    /// Writes back up to `EVICTION_FLUSH_BATCH` dirty, unpinned frames of `graph_id`, scanning
+    /// in clock order from `start` (the next eviction candidates). Must be called with the state
+    /// lock held and the graph's journal just synced.
+    ///
+    /// Safe without page locks: a frame unpinned under the state lock has no `PageGuard`, and a
+    /// new one can only be obtained through `get_page`, which needs that lock; so nothing can
+    /// write the frame concurrently. Its before-image was journaled before it was first
+    /// modified, and the journal was just synced, so the undo-before-write rule holds. The
+    /// frames stay cached; only their dirty flag is cleared.
+    fn write_back_ahead_locked(&self, start: usize, graph_id: u32) -> Result<()> {
+        let batch = EVICTION_FLUSH_BATCH.min(self.page_pool_size / 4).max(1);
+        let mut written = 0;
+        for step in 0..self.page_pool_size {
+            let idx = (start + step) % self.page_pool_size;
+            let frame = &self.frames[idx];
+            if frame.pins.load(Ordering::Acquire) != 0 || !frame.dirty.load(Ordering::SeqCst) {
+                continue;
+            }
+            let page_id = *frame.page_id.read().unwrap();
+            if page_id.is_unassigned() || page_id.graph_id != graph_id {
+                continue;
+            }
+            self.write_frame_data(idx, page_id)?;
+            frame.dirty.store(false, Ordering::SeqCst);
+            self.dirty_flushes.fetch_add(1, Ordering::Relaxed);
+            written += 1;
+            if written == batch {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Syncs the rollback journal of `graph_id`, if a write transaction is active.
+    /// Returns `true` if records were pending, i.e. an actual fsync was needed.
+    fn sync_journal(&self, graph_id: u32) -> Result<bool> {
+        let mut journals = self.journals.lock().unwrap();
+        match journals.get_mut(&graph_id) {
+            Some(journal) => {
+                let pending = journal.has_unsynced();
+                journal.sync()?;
+                Ok(pending)
+            }
+            None => Ok(false),
+        }
+    }
+
     fn flush_frame_data(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
         // Strict undo-before-write rule: if a rollback journal is active for this graph,
         // ensure all logged before-images are synced to disk before flushing any dirty page.
-        {
-            let mut journals = self.journals.lock().unwrap();
-            if let Some(journal) = journals.get_mut(&page_id.graph_id) {
-                journal.sync()?;
-            }
-        }
+        self.sync_journal(page_id.graph_id)?;
+        self.write_frame_data(frame_idx, page_id)
+    }
 
+    /// Writes a frame's bytes to its page in the `.db` file (no journal sync).
+    fn write_frame_data(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
         let files = self.files.read().unwrap();
         if let Some(entry) = files.get(page_id.graph_id as usize) {
             if entry.read_only {

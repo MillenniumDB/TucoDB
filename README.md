@@ -72,6 +72,8 @@ Run a query from a file with CSV output:
 cargo run --release -- query --csv --file integration_tests/family/queries/ordering/persons_by_age_desc.ordered.mql family
 ```
 
+The page cache defaults to 1.5× the database file, between 4 MB and 64 MB. Override it with `--buffer-pool-mb <MB>` for large bulk updates.
+
 Or launch the interactive MQL shell by omitting the query argument:
 
 ```bash

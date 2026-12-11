@@ -389,3 +389,61 @@ fn test_owned_write_transaction_commit_rollback_and_reentrancy_guard() {
     assert_eq!(final_rows.rows()[0].get(0), Some(&Value::from("Alice")));
     check_all_14_trees(db.catalog());
 }
+
+/// Evictions that sync the journal also write back a batch of other dirty frames mid-transaction.
+/// Rollback must still restore every one of them, and a commit must persist them.
+#[test]
+fn test_batched_write_back_rollback_and_commit() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("write_back.db");
+    let snapshot = |db: &Database| {
+        let res = db
+            .query("MATCH (?p :Person) RETURN ?p.name AS ?name, ?p.age AS ?age ORDER BY ?name")
+            .unwrap();
+        (0..res.len())
+            .map(|i| format!("{:?}", res.rows()[i]))
+            .collect::<Vec<_>>()
+    };
+
+    {
+        let cfg = DatabaseConfig::default().with_buffer_pool_bytes(32 * 4096);
+        let db = Database::create_with_config(&db_path, cfg).unwrap();
+        let mut tx = db.begin_write().unwrap();
+        for i in 0..2000 {
+            tx.execute(&format!(
+                "INSERT (N{i} :Person {{name: \"Person_{i}_payload_to_fill_pages\", age: {}}})",
+                i % 50
+            ))
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        let before = snapshot(&db);
+        let pages_before = db.stats().unwrap().page_count;
+
+        let stats_before = db.buffer_pool_stats();
+        {
+            let mut tx = db.begin_write().unwrap();
+            tx.execute("MATCH (?p :Person) WHERE ?p.age < 25 DELETE ?p").unwrap();
+            tx.execute("MATCH (?p :Person) SET ?p.age = ?p.age + 1000, ?p :Touched")
+                .unwrap();
+            // Dirty frames (evicted ones and their write-back batch) reached .db mid-transaction.
+            let s = db.buffer_pool_stats();
+            assert!(s.evictions > stats_before.evictions);
+            assert!(s.dirty_flushes > stats_before.dirty_flushes);
+            tx.rollback().unwrap();
+        }
+        assert_eq!(snapshot(&db), before);
+        assert_eq!(db.stats().unwrap().page_count, pages_before);
+        check_all_14_trees(db.catalog());
+
+        db.execute("MATCH (?p :Person) WHERE ?p.age < 25 DELETE ?p").unwrap();
+        db.execute("MATCH (?p :Person) SET ?p.age = ?p.age + 1000").unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap();
+    let after = snapshot(&db);
+    assert_eq!(after.len(), 1000);
+    assert_eq!(db.stats().unwrap().node_count, 1000);
+    assert!(db.query("MATCH (?p :Person) WHERE ?p.age < 1025 RETURN ?p").unwrap().is_empty());
+    check_all_14_trees(db.catalog());
+}

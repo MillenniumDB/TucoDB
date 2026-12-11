@@ -98,6 +98,8 @@ flowchart TD
     Load --> Return["Return PageGuard (pins = 1, second_chance = true)"]
 ```
 
+**Batched write-back:** the journal sync (an fsync) dominates the cost of a dirty eviction. Whenever an eviction actually had to sync, it also writes back the next dirty, unpinned frames of the same graph in clock order: up to 256, and at most a quarter of the pool. They stay cached but are now clean, so the following evictions need no sync. This is safe without page locks: an unpinned frame has no `PageGuard`, and new guards are handed out only under the state lock held here; the frames' before-images were journaled before their first modification and the journal was just synced. Measured on the CLI pool, a bulk delete of 150k nodes went from 5.7 s to 0.48 s, and of 1.5M nodes from 95 s to 5.2 s.
+
 If the buffer pool is completely exhausted and every single frame is pinned (`pins > 0`), the clock algorithm detects this cycle and returns `Err(DatabaseError::BufferPoolFull)` instead of looping indefinitely.
 
 ### 2.5 Embedded Configuration, OS File Locking & Crash Recovery

@@ -15,7 +15,7 @@ use rust_db::query::optimizer::Optimizer;
 use rust_db::query::params::Params;
 use rust_db::query::parse_query_with_catalog;
 use rust_db::query::var::{Var, VarManager};
-use rust_db::storage::buffer_manager::BufferManager;
+use rust_db::storage::buffer_manager::{BufferManager, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES};
 use rust_db::storage::resolve_existing_graph_folder;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,6 +349,9 @@ pub fn print_usage(prog: &str) {
     eprintln!("  --csv                  Output results in CSV format");
     eprintln!("  --format <table|csv>   Output format (default: table)");
     eprintln!("  -f, --file <path>      Read query from file");
+    eprintln!(
+        "  --buffer-pool-mb <MB>  Page cache size (default: 1.5x the database file, 4-64 MB)"
+    );
     eprintln!("  -h, --help             Show this help message");
 }
 
@@ -373,9 +376,26 @@ fn read_repl_line<R: BufRead>(reader: &mut R, is_terminal: bool) -> io::Result<R
     Ok(ReplInput::Line(line))
 }
 
+/// Smallest and largest default page cache for `query` (the upper bound matches the embedded
+/// API default).
+const MIN_DEFAULT_POOL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DEFAULT_POOL_BYTES: usize = DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
+
+/// Default page cache: 1.5x the database file (room for growth from writes), clamped to
+/// [4 MB, 64 MB]. The pool is allocated and zeroed up front, so a fixed 64 MB would cost every
+/// small query ~5 ms of startup and 64 MB of RSS; sizing it from the file keeps small databases
+/// as fast as before while medium ones avoid evicting dirty pages during bulk updates.
+fn default_pool_bytes(db_path: &Path) -> usize {
+    let file_len = fs::metadata(db_path).map(|m| m.len() as usize).unwrap_or(0);
+    file_len
+        .saturating_add(file_len / 2)
+        .clamp(MIN_DEFAULT_POOL_BYTES, MAX_DEFAULT_POOL_BYTES)
+}
+
 pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut format = OutputFormat::Table;
     let mut query_file: Option<PathBuf> = None;
+    let mut buffer_pool_mb: Option<usize> = None;
     let mut positional: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -402,6 +422,16 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
                             "Error: Unknown format '{}'. Expected 'table' or 'csv'.",
                             other
                         );
+                        process::exit(1);
+                    }
+                }
+            }
+            "--buffer-pool-mb" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(mb) if mb > 0 => buffer_pool_mb = Some(mb),
+                    _ => {
+                        eprintln!("Error: --buffer-pool-mb requires a positive number of MB.");
                         process::exit(1);
                     }
                 }
@@ -446,7 +476,11 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
         }
     };
 
-    let buffer_manager = BufferManager::with_page_count(1024)?;
+    let pool_bytes = match buffer_pool_mb {
+        Some(mb) => mb.saturating_mul(1024 * 1024),
+        None => default_pool_bytes(&db_path),
+    };
+    let buffer_manager = BufferManager::new(pool_bytes)?;
     let graph_id = buffer_manager.register_graph(&db_path)?;
     let catalog = Arc::new(GraphCatalog::open(buffer_manager, graph_id)?);
 
