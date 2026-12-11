@@ -954,9 +954,17 @@ impl<'a> Lexer<'a> {
                 Span::new(start_line, start_col, start_pos, end),
             ))
         } else {
-            let val: i64 = num_str
-                .parse()
-                .map_err(|e| format!("Invalid integer '{}': {}", num_str, e))?;
+            // Only digits (and a leading '-') reach here, so parsing fails only on overflow.
+            let val: i64 = num_str.parse().map_err(|_| {
+                format!(
+                    "Integer literal '{}' at line {}, col {} is out of range ({} to {})",
+                    num_str,
+                    start_line,
+                    start_col,
+                    i64::MIN,
+                    i64::MAX
+                )
+            })?;
             Ok(Token::new(
                 TokenKind::Integer(val),
                 Span::new(start_line, start_col, start_pos, end),

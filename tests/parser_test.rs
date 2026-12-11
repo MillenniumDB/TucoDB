@@ -1578,3 +1578,30 @@ fn test_parse_direct_delete_targets() {
         );
     }
 }
+
+#[test]
+fn test_integer_literal_out_of_range_reports_range_and_position() {
+    let (catalog, _guard) = setup_db();
+    for (query, literal, col) in [
+        ("MATCH (?p :Person) RETURN ?p LIMIT 9223372036854775808", "9223372036854775808", 36),
+        ("RETURN 99999999999999999999 AS ?x", "99999999999999999999", 8),
+    ] {
+        let mut var_mgr = VarManager::new();
+        let err = parse_query_with_catalog(query, &mut var_mgr, catalog.clone()).unwrap_err();
+        assert!(
+            err.contains(&format!(
+                "Integer literal '{literal}' at line 1, col {col} is out of range \
+                 (-9223372036854775808 to 9223372036854775807)"
+            )),
+            "{query}: {err}"
+        );
+    }
+    // The bounds themselves are accepted.
+    let mut var_mgr = VarManager::new();
+    parse_query_with_catalog(
+        "MATCH (?p :Person) RETURN ?p LIMIT 9223372036854775807 OFFSET 9223372036854775807",
+        &mut var_mgr,
+        catalog,
+    )
+    .unwrap();
+}
