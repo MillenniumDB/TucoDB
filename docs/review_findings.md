@@ -33,7 +33,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 | # | ID | Issue | Impact | Test |
 | :- | :- | :--- | :--- | :--- |
 | 1 | C1 ✅ | String store's append cursor lands inside live data after a reopen or rollback (**fixed**) | **Silent data corruption** | `known_bugs_updates/multipage_blob_survives_reopen` |
-| 2 | T1 | Tensor store rollback leaves a reused free slot marked ALIVE | Phantom search hits; a later insert can overwrite another entity's vector | `t1_tensor_rollback_restores_reused_free_slot` |
+| 2 | T1 ✅ | Tensor store rollback leaves a reused free slot marked ALIVE (**fixed**) | Phantom search hits; a later insert can overwrite another entity's vector | `t1_tensor_rollback_restores_reused_free_slot` |
 | 3 | I1 | Import keeps every value of a repeated property | Index and reads disagree; stats are double-counted | `known_bugs_import/dup_*` (4 queries) |
 | 4 | I6 | Re-import leaves a stale `graph.db-journal`, which is replayed over the fresh import | Corrupted fresh import | `i6_reimport_ignores_stale_journal` |
 | 5 | E1/E2 | Updates write to entities deleted earlier in the same statement | Ghost nodes, orphan index entries | `e1_…`, `e2_…` |
@@ -261,6 +261,11 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Defect:** the reused slot's old meta is not saved to `meta_undo`.
 - **Effect:** after a rollback, the scan returns phantom entity 99. The next `put_tensor` reads garbage as the next-free pointer, and for norm = 1.0 it overwrites live slot 0.
 - **Test:** `t1_tensor_rollback_restores_reused_free_slot`.
+- **Status: ✅ FIXED.**
+  - **Change:** inside a write transaction, a reused free slot's ALIVE `.meta` record is kept in memory (`pending_alive`). Scans and `distance_to_slot` read it from there, and it is written in `prepare_commit` with an undo snapshot.
+  - **Effect:** the committed free-list record stays on disk until commit, so rollback and crash recovery both see an intact free list.
+  - **New check:** popping a free-list slot that isn't marked FREE is now reported as corruption.
+  - **Tests:** `reused_free_slot_transactions::*` in `tests/tensor_test.rs`.
 
 **T2. Document-frequency drift on removal** · `sparse_search/bm25.rs:593-600`, `text_search/index.rs:246-252` · Medium · Read
 - **Defect:** df is decremented before checking that a posting was actually removed. `set_node_property` reports only the first old value of a multi-valued key, and multi-valued keys exist because of I1.

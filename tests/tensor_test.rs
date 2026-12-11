@@ -447,3 +447,232 @@ LIMIT 5
         .collect();
     assert_eq!(top_names, vec!["V0", "V1", "V2", "V3", "V4"]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Reused free slots inside write transactions (finding T1 in docs/review_findings.md)
+// ---------------------------------------------------------------------------------------------
+
+mod reused_free_slot_transactions {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rust_db::catalog::tensor::{DistanceMetric, QueryTensor};
+    use rust_db::storage::tensor_store::TensorFileStore;
+    use rust_db::{Database, TensorDType, Value};
+    use tempfile::TempDir;
+
+    fn t(x: &[f32]) -> Value {
+        Value::TensorF32(Arc::from(x.to_vec()))
+    }
+
+    fn open(dir: &Path, header: (u32, u32)) -> TensorFileStore {
+        TensorFileStore::open_or_create(
+            dir,
+            1,
+            false,
+            TensorDType::F32,
+            2,
+            header.0,
+            header.1,
+            false,
+        )
+        .unwrap()
+    }
+
+    fn hits(store: &TensorFileStore, q: &[f32]) -> Vec<u64> {
+        let q = QueryTensor::from_value(&t(q)).unwrap();
+        store
+            .parallel_top_k_scan(DistanceMetric::Cosine, &q, 10, true, |_| true)
+            .unwrap()
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect()
+    }
+
+    /// Commits entities 10, 11, 12 into slots 0..3, then frees slot 1 in a second commit.
+    /// Returns the committed `(slot_count, free_head)`.
+    fn seed(store: &TensorFileStore) -> (u32, u32) {
+        store.begin_tx();
+        for e in [10u64, 11, 12] {
+            store.put_tensor(e, &t(&[1.0, 0.0]), None).unwrap();
+        }
+        store.prepare_commit().unwrap();
+        store.finish_commit();
+
+        store.begin_tx();
+        store.free_slot(1).unwrap();
+        let header = store.prepare_commit().unwrap();
+        store.finish_commit();
+        assert_eq!(header, (3, 1));
+        header
+    }
+
+    #[test]
+    fn rollback_after_reusing_free_slot_restores_free_list() {
+        let dir = TempDir::new().unwrap();
+        let store = open(dir.path(), (0, u32::MAX));
+        let header = seed(&store);
+
+        store.begin_tx();
+        let (slot, _) = store.put_tensor(99, &t(&[0.6, 0.8]), None).unwrap();
+        assert_eq!(slot, 1, "free slot should be reused");
+        // Read-your-writes: the reused slot is visible inside the transaction.
+        assert_eq!(hits(&store, &[0.6, 0.8])[0], 99);
+        let q = QueryTensor::from_value(&t(&[0.6, 0.8])).unwrap();
+        let d = store
+            .distance_to_slot(1, DistanceMetric::Cosine, &q)
+            .unwrap();
+        assert!(d.is_some_and(|d| d.abs() < 1e-9), "got {d:?}");
+        store.rollback_to(header.0, header.1).unwrap();
+
+        assert_eq!(
+            hits(&store, &[0.6, 0.8])
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([10, 12])
+        );
+
+        store.begin_tx();
+        let (a, _) = store.put_tensor(200, &t(&[0.0, 1.0]), None).unwrap();
+        let (b, _) = store.put_tensor(201, &t(&[0.0, -1.0]), None).unwrap();
+        assert_eq!((a, b), (1, 3), "slot 1 reused, then append");
+        store.prepare_commit().unwrap();
+        store.finish_commit();
+        assert_eq!(
+            hits(&store, &[1.0, 0.0])
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([10, 12, 200, 201])
+        );
+    }
+
+    /// A crash before commit leaves `.db` with the old header; the reused slot's committed
+    /// free-list record must still be intact on disk.
+    #[test]
+    fn crash_after_reusing_free_slot_keeps_committed_free_list() {
+        let dir = TempDir::new().unwrap();
+        let header = {
+            let store = open(dir.path(), (0, u32::MAX));
+            let header = seed(&store);
+            store.begin_tx();
+            store.put_tensor(99, &t(&[0.6, 0.8]), None).unwrap();
+            store.put_tensor(98, &t(&[0.0, 1.0]), None).unwrap(); // appended slot 3
+            header
+            // dropped without commit or rollback: simulated crash
+        };
+
+        let store = open(dir.path(), header);
+        assert_eq!(
+            hits(&store, &[0.6, 0.8])
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([10, 12])
+        );
+        store.begin_tx();
+        let (slot, _) = store.put_tensor(300, &t(&[0.0, 1.0]), None).unwrap();
+        assert_eq!(slot, 1);
+        let (slot, _) = store.put_tensor(301, &t(&[0.0, 1.0]), None).unwrap();
+        assert_eq!(slot, 3);
+    }
+
+    /// `.db` commit failure after `prepare_commit`: the undo log must restore the free record.
+    #[test]
+    fn failed_db_commit_after_prepare_restores_reused_slot() {
+        let dir = TempDir::new().unwrap();
+        let store = open(dir.path(), (0, u32::MAX));
+        let header = seed(&store);
+
+        store.begin_tx();
+        store.put_tensor(99, &t(&[0.6, 0.8]), None).unwrap();
+        store.prepare_commit().unwrap();
+        store.rollback_to(header.0, header.1).unwrap();
+
+        assert!(!hits(&store, &[0.6, 0.8]).contains(&99));
+        store.begin_tx();
+        assert_eq!(store.put_tensor(5, &t(&[1.0, 1.0]), None).unwrap().0, 1);
+    }
+
+    /// Reusing a free slot and replacing it again in the same transaction: the slot must end up
+    /// free (with a valid link) after commit and be reusable.
+    #[test]
+    fn reuse_then_replace_in_same_transaction_commits_consistently() {
+        let dir = TempDir::new().unwrap();
+        let store = open(dir.path(), (0, u32::MAX));
+        seed(&store);
+
+        store.begin_tx();
+        let (s1, _) = store.put_tensor(99, &t(&[0.6, 0.8]), None).unwrap();
+        let (s2, _) = store.put_tensor(99, &t(&[0.0, 1.0]), Some(s1)).unwrap();
+        assert_eq!((s1, s2), (1, 3));
+        assert!(!hits(&store, &[0.6, 0.8]).is_empty());
+        let header = store.prepare_commit().unwrap();
+        store.finish_commit();
+        assert_eq!(header, (4, 1), "replaced slot 1 is back on the free list");
+
+        let ids: Vec<u64> = hits(&store, &[0.0, 1.0]);
+        assert_eq!(ids.iter().filter(|&&e| e == 99).count(), 1);
+
+        let store = open(dir.path(), header);
+        store.begin_tx();
+        assert_eq!(store.put_tensor(7, &t(&[1.0, 1.0]), None).unwrap().0, 1);
+        assert_eq!(store.put_tensor(8, &t(&[1.0, 1.0]), None).unwrap().0, 4);
+    }
+
+    /// End-to-end through MQL: a rolled-back insert that reused a freed slot must not surface
+    /// as a phantom vector-search hit, and later inserts must not clobber live vectors.
+    #[test]
+    fn mql_rollback_of_insert_into_freed_slot_leaves_no_phantom() {
+        let tmp = TempDir::new().unwrap();
+        let db_dir = tmp.path().join("g");
+        let db = Database::create(&db_dir).unwrap();
+        db.execute(
+            r#"INSERT
+                (N1 :Item {tag: "n1", emb: tensorFloat("[1.0, 0.0]")}),
+                (N2 :Item {tag: "n2", emb: tensorFloat("[0.0, 1.0]")}),
+                (N3 :Item {tag: "n3", emb: tensorFloat("[1.0, 1.0]")})"#,
+        )
+        .unwrap();
+        db.execute("MATCH (?n) WHERE ?n == N2 DETACH DELETE ?n")
+            .unwrap();
+
+        let top = |db: &Database| -> Vec<Value> {
+            db.query(
+                r#"MATCH (?n :Item)
+LET ?d = COSINE_DISTANCE(?n.emb, tensorFloat("[0.6, 0.8]"))
+ORDER BY ?d
+RETURN ?n.tag AS ?t, ?d
+LIMIT 10"#,
+            )
+            .unwrap()
+            .rows()
+            .iter()
+            .map(|r| r.get(0).unwrap().clone())
+            .collect()
+        };
+
+        {
+            let mut tx = db.begin_write().unwrap();
+            tx.execute(r#"INSERT (N9 :Item {tag: "n9", emb: tensorFloat("[0.6, 0.8]")})"#)
+                .unwrap();
+            tx.rollback().unwrap();
+        }
+        assert_eq!(top(&db), vec![Value::string("n3"), Value::string("n1")]);
+
+        db.execute(
+            r#"INSERT
+                (N4 :Item {tag: "n4", emb: tensorFloat("[0.0, 1.0]")}),
+                (N5 :Item {tag: "n5", emb: tensorFloat("[0.0, -1.0]")})"#,
+        )
+        .unwrap();
+        let expected = vec![
+            Value::string("n3"),
+            Value::string("n4"),
+            Value::string("n1"),
+            Value::string("n5"),
+        ];
+        assert_eq!(top(&db), expected);
+        drop(db);
+        assert_eq!(top(&Database::open(&db_dir).unwrap()), expected);
+    }
+}

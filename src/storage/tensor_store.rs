@@ -121,8 +121,13 @@ struct StoreRuntimeState {
     tx_active: bool,
     /// Committed slots replaced/deleted in the current write transaction (not overwritten until commit).
     deferred_frees: HashSet<u32>,
-    /// Original 16-byte `.meta` snapshots for `deferred_frees` modified during `prepare_commit`,
-    /// restored if the subsequent `.db` commit fails.
+    /// ALIVE `.meta` records for committed free slots reused in the current write transaction.
+    /// They are kept in memory (overlaying `.meta` for readers) and written in `prepare_commit`,
+    /// because overwriting a committed free-list record in place would corrupt the committed
+    /// free list on rollback or crash.
+    pending_alive: HashMap<u32, [u8; META_RECORD_SIZE]>,
+    /// Original 16-byte `.meta` snapshots of committed slots overwritten during `prepare_commit`
+    /// (reused free slots and deferred frees), restored if the subsequent `.db` commit fails.
     meta_undo: Vec<(u32, [u8; META_RECORD_SIZE])>,
     dirty: bool,
 }
@@ -239,6 +244,7 @@ impl TensorFileStore {
                 committed_free_head: free_head,
                 tx_active: false,
                 deferred_frees: HashSet::new(),
+                pending_alive: HashMap::new(),
                 meta_undo: Vec::new(),
                 dirty: false,
             }),
@@ -260,6 +266,7 @@ impl TensorFileStore {
         st.committed_slot_count = st.slot_count;
         st.committed_free_head = st.free_head;
         st.deferred_frees.clear();
+        st.pending_alive.clear();
         st.meta_undo.clear();
     }
 
@@ -306,14 +313,22 @@ impl TensorFileStore {
 
         let mut st = self.state.lock().unwrap();
 
-        // Allocate a free slot (safe to overwrite because no committed row points to it)
-        // or append a new slot at the tail.
+        // Allocate a free slot (its vector bytes are safe to overwrite because no committed row
+        // points to it) or append a new slot at the tail.
+        let mut reused_free_slot = false;
         let slot_id = if st.free_head != NO_FREE_TENSOR_SLOT {
             let reused = st.free_head;
             let mut prev_meta = [0u8; META_RECORD_SIZE];
             self.meta_file
                 .read_exact_at(&mut prev_meta, (reused as u64) * (META_RECORD_SIZE as u64))?;
+            if prev_meta[6] != FLAG_FREE {
+                return Err(DatabaseError::CorruptedDatabase(
+                    self.meta_path.clone(),
+                    format!("Tensor free-list slot {reused} is not marked free"),
+                ));
+            }
             st.free_head = decode_free_next(&prev_meta);
+            reused_free_slot = true;
             reused
         } else {
             let next = st.slot_count;
@@ -328,7 +343,12 @@ impl TensorFileStore {
         let meta_rec = encode_alive_meta(entity_id, norm);
 
         self.vec_file.write_all_at(&raw_bytes, vec_offset)?;
-        self.meta_file.write_all_at(&meta_rec, meta_offset)?;
+        if reused_free_slot && st.tx_active {
+            // Keep the committed FREE record (and its next-free link) on disk until commit.
+            st.pending_alive.insert(slot_id, meta_rec);
+        } else {
+            self.meta_file.write_all_at(&meta_rec, meta_offset)?;
+        }
         st.dirty = true;
 
         if let Some(old) = old_slot {
@@ -371,6 +391,20 @@ impl TensorFileStore {
     /// to disk, and returns `(slot_count, free_head)` to be persisted in `.db`'s catalog.
     pub fn prepare_commit(&self) -> Result<(u32, u32)> {
         let mut st = self.state.lock().unwrap();
+
+        // Materialize reused free slots first so a deferred free of the same slot (reused, then
+        // replaced/deleted in this transaction) snapshots the ALIVE record and wins.
+        let mut pending: Vec<(u32, [u8; META_RECORD_SIZE])> = st.pending_alive.drain().collect();
+        pending.sort_unstable_by_key(|(slot, _)| *slot);
+        for (slot_id, rec) in pending {
+            let meta_offset = (slot_id as u64) * (META_RECORD_SIZE as u64);
+            let mut old_meta = [0u8; META_RECORD_SIZE];
+            self.meta_file.read_exact_at(&mut old_meta, meta_offset)?;
+            st.meta_undo.push((slot_id, old_meta));
+            self.meta_file.write_all_at(&rec, meta_offset)?;
+            st.dirty = true;
+        }
+
         let deferred: Vec<u32> = st.deferred_frees.iter().copied().collect();
         for slot_id in deferred {
             let meta_offset = (slot_id as u64) * (META_RECORD_SIZE as u64);
@@ -399,6 +433,7 @@ impl TensorFileStore {
         st.committed_slot_count = st.slot_count;
         st.committed_free_head = st.free_head;
         st.deferred_frees.clear();
+        st.pending_alive.clear();
         st.meta_undo.clear();
         st.tx_active = false;
     }
@@ -434,10 +469,22 @@ impl TensorFileStore {
         st.committed_slot_count = committed_slot_count;
         st.committed_free_head = committed_free_head;
         st.deferred_frees.clear();
+        st.pending_alive.clear();
         st.meta_undo.clear();
         st.tx_active = false;
         st.dirty = false;
         Ok(())
+    }
+
+    /// Reads the effective `.meta` record of `slot_id`, including uncommitted reused slots.
+    fn read_meta(&self, slot_id: u32) -> Result<[u8; META_RECORD_SIZE]> {
+        if let Some(rec) = self.state.lock().unwrap().pending_alive.get(&slot_id) {
+            return Ok(*rec);
+        }
+        let mut meta = [0u8; META_RECORD_SIZE];
+        self.meta_file
+            .read_exact_at(&mut meta, (slot_id as u64) * (META_RECORD_SIZE as u64))?;
+        Ok(meta)
     }
 
     /// Materializes the tensor at `slot_id` as a `Value`.
@@ -517,9 +564,7 @@ impl TensorFileStore {
             if query.norm() == 0.0 {
                 return Ok(None);
             }
-            let mut meta = [0u8; META_RECORD_SIZE];
-            self.meta_file
-                .read_exact_at(&mut meta, (slot_id as u64) * (META_RECORD_SIZE as u64))?;
+            let meta = self.read_meta(slot_id)?;
             let Some((_, slot_norm)) = decode_meta_record(&meta) else {
                 return Ok(None);
             };
@@ -583,9 +628,13 @@ impl TensorFileStore {
             return Ok(Vec::new());
         }
 
-        let (slot_count, deferred_frees): (u32, HashSet<u32>) = {
+        let (slot_count, deferred_frees, pending_alive) = {
             let st = self.state.lock().unwrap();
-            (st.slot_count, st.deferred_frees.clone())
+            (
+                st.slot_count,
+                st.deferred_frees.clone(),
+                st.pending_alive.clone(),
+            )
         };
         if slot_count == 0 {
             return Ok(Vec::new());
@@ -595,6 +644,10 @@ impl TensorFileStore {
         let meta_len = (slot_count as usize) * META_RECORD_SIZE;
         let mut meta_bytes = vec![0u8; meta_len];
         self.meta_file.read_exact_at(&mut meta_bytes, 0)?;
+        for (slot, rec) in &pending_alive {
+            let off = (*slot as usize) * META_RECORD_SIZE;
+            meta_bytes[off..off + META_RECORD_SIZE].copy_from_slice(rec);
+        }
 
         let num_threads = if slot_count < PARALLEL_SCAN_THRESHOLD {
             1
