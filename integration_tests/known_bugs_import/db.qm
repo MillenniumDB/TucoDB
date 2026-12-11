@@ -5,6 +5,11 @@ DP3 :DupProp
 DP3 -> DP2 :DupE w:1 w:2
 ES1 :Escape s:"it\'s"
 ES2 :Escape s:"café"
+ES3 :Escape s:"a\0"
+ES4 :Escape s:"longer than eight\0"
+ES5 :Escape s:"C:\data\x"
+ES6 :Escape s:"tab\there"
+"NUL name\0" :Escape s:"named"
 F1 :Filler
 F2 :Filler
 F3 :Filler
@@ -46,3 +51,4 @@ F17 -> F18 :Link
 F18 -> F19 :Link
 F19 -> F20 :Link
 F20 -> F21 :Link
+"NUL name\0" -> ES1 :EscLink

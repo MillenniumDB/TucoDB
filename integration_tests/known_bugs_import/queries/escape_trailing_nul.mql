@@ -1,0 +1,5 @@
+// Trailing NULs are dropped from literals in both languages: "a\0" == "a", for inline (<= 8 bytes)
+// and external strings alike.
+MATCH (?x :Escape)
+WHERE ?x.s == "a" OR ?x.s == "longer than eight\0"
+RETURN ?x, ?x.s

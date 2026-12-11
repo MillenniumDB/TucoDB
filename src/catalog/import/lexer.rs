@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::str::FromStr;
 
 use crate::catalog::node_name::is_uuid_bytes;
+use crate::catalog::string_escape::{decode_escape, trim_trailing_nul, truncate_trailing_nul};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token<'a> {
@@ -217,9 +218,9 @@ impl<'a> Lexer<'a> {
                             bad_ch
                         ));
                     }
-                    return Token::StringLiteral(Cow::Borrowed(
+                    return Token::StringLiteral(Cow::Borrowed(trim_trailing_nul(
                         &self.input[content_start..content_end],
-                    ));
+                    )));
                 }
                 b'\\' => break,
                 b'\n' => {
@@ -252,6 +253,7 @@ impl<'a> Lexer<'a> {
                         bad_ch
                     ));
                 }
+                truncate_trailing_nul(&mut s);
                 return Token::StringLiteral(Cow::Owned(s));
             }
             if b == b'\\' {
@@ -259,38 +261,18 @@ impl<'a> Lexer<'a> {
                 if self.pos >= len {
                     return Token::Invalid("Unterminated string literal".to_string());
                 }
-                let esc = bytes[self.pos];
-                if esc == b'\n' {
+                let ch = self.input[self.pos..].chars().next().unwrap();
+                if ch == '\n' || ch == '\r' {
                     return Token::Invalid("Unterminated string escape".to_string());
                 }
-                match esc {
-                    b'n' => {
-                        s.push('\n');
-                        self.pos += 1;
-                    }
-                    b't' => {
-                        s.push('\t');
-                        self.pos += 1;
-                    }
-                    b'r' => {
-                        s.push('\r');
-                        self.pos += 1;
-                    }
-                    b'\\' => {
-                        s.push('\\');
-                        self.pos += 1;
-                    }
-                    b'"' => {
-                        s.push('"');
-                        self.pos += 1;
-                    }
-                    _ => {
-                        let ch = self.input[self.pos..].chars().next().unwrap();
+                match decode_escape(ch) {
+                    Some(decoded) => s.push(decoded),
+                    None => {
                         s.push('\\');
                         s.push(ch);
-                        self.pos += ch.len_utf8();
                     }
                 }
+                self.pos += ch.len_utf8();
             } else {
                 // Copy maximal non-special slice in one go
                 let seg_start = self.pos;

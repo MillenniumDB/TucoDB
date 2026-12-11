@@ -52,7 +52,7 @@ Each node has a single `NodeName` belonging to one of **four types**:
 1. **String** (e.g. `N1`, `"N1"`, `"MY NAME"`, `"quote: \"hi\""`):
    - Double quotes are optional when the name matches the regex `[A-Za-z][A-Za-z_0-9]*` (and is not a reserved literal such as `true`, `false`, or `null`).
    - Unquoted and quoted forms of the same text denote the **exact same node** (`N1` and `"N1"` resolve to the same `NodeID`).
-   - Any string containing characters outside `[A-Za-z][A-Za-z_0-9]*` (spaces, punctuation, leading digits or underscores, empty string, etc.) **must** be enclosed in double quotes. Inside double quotes, special characters are escaped with a backslash (`\"`, `\\`, `\n`, `\t`, `\r`).
+   - Any string containing characters outside `[A-Za-z][A-Za-z_0-9]*` (spaces, punctuation, leading digits or underscores, empty string, etc.) **must** be enclosed in double quotes. Inside double quotes, special characters are escaped with a backslash (`\"`, `\'`, `\\`, `\n`, `\t`, `\r`, `\0`). Any other `\x` keeps its backslash (`"C:\data"` is `C:\data`), a backslash before a line break is an error, and trailing NULs are dropped (`"a\0"` == `"a"`, matching NUL-padded inline storage). MQL string literals follow exactly the same rules ([`string_escape.rs`](../src/catalog/string_escape.rs)).
    - Stored as `STR_INL` ($\le 8$ UTF-8 bytes) or `STR_EXT` ($> 8$ UTF-8 bytes in External Data pages).
 2. **`uint64`** (e.g. `_n0`, `_n1`, `_n18446744073709551615`):
    - Prefixed with `_n` followed by a base-10 unsigned 64-bit integer ($0 \le v \le 2^{64} - 1$).

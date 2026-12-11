@@ -1,0 +1,4 @@
+// Unknown escapes keep their backslash in both languages; known ones (\t) are decoded.
+MATCH (?x :Escape)
+WHERE ?x.s == "C:\data\x" OR ?x.s == "tab	here"
+RETURN ?x, ?x.s

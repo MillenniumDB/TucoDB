@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::catalog::node_name::is_uuid_bytes;
+use crate::catalog::string_escape::{decode_escape, truncate_trailing_nul};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
@@ -817,6 +818,7 @@ impl<'a> Lexer<'a> {
             if c == quote {
                 self.advance(); // consume closing quote
                 let end = self.current_byte_pos();
+                truncate_trailing_nul(&mut text);
                 return Ok(Token::new(
                     TokenKind::String(text),
                     Span::new(start_line, start_col, start_pos, end),
@@ -824,14 +826,16 @@ impl<'a> Lexer<'a> {
             } else if c == '\\' {
                 self.advance();
                 match self.advance() {
-                    Some('n') => text.push('\n'),
-                    Some('t') => text.push('\t'),
-                    Some('r') => text.push('\r'),
-                    Some('\\') => text.push('\\'),
-                    Some('"') => text.push('"'),
-                    Some('\'') => text.push('\''),
-                    Some(other) => text.push(other),
-                    None => return Err("Unterminated string escape".to_string()),
+                    None | Some('\n' | '\r') => {
+                        return Err("Unterminated string escape".to_string());
+                    }
+                    Some(esc) => match decode_escape(esc) {
+                        Some(decoded) => text.push(decoded),
+                        None => {
+                            text.push('\\');
+                            text.push(esc);
+                        }
+                    },
                 }
             } else {
                 text.push(c);

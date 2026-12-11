@@ -7,6 +7,7 @@ pub mod index_hook;
 pub mod node_name;
 pub mod page_allocator;
 pub mod stats;
+pub mod string_escape;
 pub mod strings;
 pub mod tensor;
 pub mod value;

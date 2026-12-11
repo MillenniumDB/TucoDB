@@ -182,6 +182,13 @@ Where the correct behaviour was a judgement call, the expected output records th
 **I8. The `.qm` lexer keeps the backslash of unknown escapes** · `import/lexer.rs:287-292` · Low/Medium · Reproduced
 - **Defect:** `"it\'s"` is imported as `it\'s`, while MQL documents `\'` and decodes it to `it's`, so equality never matches.
 - **Test:** `known_bugs_import/escape_single_quote`.
+- **Status: ✅ FIXED.** Both lexers now share one escape table (`src/catalog/string_escape.rs`).
+  - **Decoded:** `\n \t \r \0 \\ \" \'`.
+  - **Unknown escapes:** keep the backslash in both. This was `.qm`'s existing behaviour, so already-imported data is unchanged; MQL used to drop the backslash.
+  - **Backslash before a line break:** an error in both.
+  - **Trailing NULs:** dropped from every literal, so `"a\0"` == `"a"`, consistent with NUL-padded inline storage. `NodeName` display writes interior NULs as `\0`.
+  - **Tests:** `string_escape::tests` (the same table run through both lexers, plus a display round-trip) and `known_bugs_import/escape_{trailing_nul,trailing_nul_name,unknown_kept}`.
+  - **Not covered:** strings computed at runtime (parameters, functions) are not normalized; a trailing NUL on an external (> 8 byte) value set from a parameter is still stored.
 
 **I9. A UTF-8 BOM drops the first line** · `import/lexer.rs:176-179` · Low · Reproduced
 - **Also:** the warning leaks `PageId { graph_id: 4294967295 … }`.

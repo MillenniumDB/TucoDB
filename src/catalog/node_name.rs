@@ -229,6 +229,7 @@ impl fmt::Display for NodeName {
                             '\n' => write!(f, "\\n")?,
                             '\t' => write!(f, "\\t")?,
                             '\r' => write!(f, "\\r")?,
+                            '\0' => write!(f, "\\0")?,
                             other => write!(f, "{}", other)?,
                         }
                     }
