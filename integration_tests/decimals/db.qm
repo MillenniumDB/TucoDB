@@ -1,0 +1,52 @@
+// Fixed-point decimals (4 fractional digits) mixed with Ints and Doubles.
+P1 :Product name:"Pen" price:decimal("2.75") qty:4 rate:0.5
+P2 :Product name:"Book" price:decimal("19.99") qty:3 rate:1.25
+P3 :Product name:"Lamp" price:decimal("45") qty:1 rate:2.0
+P4 :Product name:"Cable" price:decimal("0.0005") qty:7 rate:0.1
+P5 :Product name:"Desk" price:decimal("-12.5") qty:2 rate:-1.5
+P6 :Product name:"Mug" price:5 qty:6 rate:3.0
+P7 :Product name:"Pad" price:4.5 qty:10 rate:0.25
+P8 :Product name:"Clip" price:decimal("4.99995") qty:100 rate:1.0
+P9 :Product name:"Empty" qty:0
+
+// Orders: line items carry a Decimal unit price and an Int quantity on the edge.
+C1 :Customer name:"Customer 1"
+C2 :Customer name:"Customer 2"
+C3 :Customer name:"Customer 3"
+C4 :Customer name:"Customer 4"
+O1 :Order
+O2 :Order
+O3 :Order
+O4 :Order
+O5 :Order
+O6 :Order
+O7 :Order
+O8 :Order
+C1->O1 :Placed
+C2->O2 :Placed
+C3->O3 :Placed
+C4->O4 :Placed
+C1->O5 :Placed
+C2->O6 :Placed
+C3->O7 :Placed
+C4->O8 :Placed
+O1->P1 :Contains unit_price:decimal("2.75") qty:2
+O1->P2 :Contains unit_price:decimal("19.99") qty:1
+O1->P6 :Contains unit_price:decimal("5") qty:3
+O2->P3 :Contains unit_price:decimal("45") qty:1
+O2->P4 :Contains unit_price:decimal("0.0005") qty:1000
+O2->P8 :Contains unit_price:decimal("4.9999") qty:3
+O3->P2 :Contains unit_price:decimal("19.95") qty:2
+O3->P5 :Contains unit_price:decimal("-12.5") qty:1
+O3->P1 :Contains unit_price:decimal("2.7") qty:10
+O4->P7 :Contains unit_price:decimal("4.5") qty:4
+O4->P6 :Contains unit_price:decimal("5.0001") qty:1
+O5->P3 :Contains unit_price:decimal("44.99") qty:2
+O5->P4 :Contains unit_price:decimal("0.0004") qty:2500
+O6->P8 :Contains unit_price:decimal("5") qty:7
+O6->P1 :Contains unit_price:decimal("2.75") qty:1
+O7->P2 :Contains unit_price:decimal("19.99") qty:3
+O7->P5 :Contains unit_price:decimal("-12.5") qty:2
+O8->P6 :Contains unit_price:decimal("4.995") qty:6
+O8->P7 :Contains unit_price:decimal("4.5") qty:1
+O8->P3 :Contains unit_price:decimal("45") qty:1

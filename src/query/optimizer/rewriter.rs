@@ -715,7 +715,7 @@ fn resolve_range_const(expr: &LogicalExpr, params: &Params) -> Option<(RangeFami
         _ => return None,
     };
     match val {
-        Value::Int(_) => Some((RangeFamily::Numeric, val.clone())),
+        Value::Int(_) | Value::Decimal(_) => Some((RangeFamily::Numeric, val.clone())),
         Value::Double(d) if !d.is_nan() => Some((RangeFamily::Numeric, val.clone())),
         Value::DateTime(_) => Some((RangeFamily::DateTime, val.clone())),
         Value::String(_) => Some((RangeFamily::String, val.clone())),

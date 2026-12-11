@@ -345,8 +345,9 @@ impl ResolvedValue {
             Self::Int(i) => i.into_pyobject(py)?.into_any().unbind(),
             Self::Double(f) => f.into_pyobject(py)?.into_any().unbind(),
             Self::Decimal(d) => {
+                // Exact: built from the decimal string, e.g. Decimal("2.75").
                 let decimal_cls = py.import("decimal")?.getattr("Decimal")?;
-                decimal_cls.call1((d.0,))?.unbind()
+                decimal_cls.call1((d.to_string(),))?.unbind()
             }
             Self::Bool(b) => (*b).into_pyobject(py)?.to_owned().into_any().unbind(),
             Self::DateTime(dt) => datetime_to_py(py, *dt)?,
@@ -385,7 +386,7 @@ impl ResolvedValue {
             Self::Null => "NULL".to_string(),
             Self::Int(i) => i.to_string(),
             Self::Double(f) => f.to_string(),
-            Self::Decimal(d) => d.0.to_string(),
+            Self::Decimal(d) => d.to_string(),
             Self::Bool(b) => b.to_string(),
             Self::DateTime(dt) => dt.to_iso_string(),
             Self::String(s) => s.to_string(),
@@ -594,8 +595,27 @@ pub fn py_to_engine_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 
     let decimal_cls = py.import("decimal")?.getattr("Decimal")?;
     if obj.is_instance(&decimal_cls)? {
-        let as_int: i64 = obj.call_method0("__int__")?.extract()?;
-        return Ok(Value::Decimal(Decimal(as_int)));
+        // Decimals hold 4 fractional digits: scale to units and round half-to-even, exactly.
+        let decimal_mod = py.import("decimal")?;
+        if !obj.call_method0("is_finite")?.extract::<bool>()? {
+            return Err(PyValueError::new_err(format!(
+                "Decimal parameter must be finite, got {}",
+                obj.str()?
+            )));
+        }
+        let scaled = obj.call_method1("scaleb", (Decimal::SCALE,))?;
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item("rounding", decimal_mod.getattr("ROUND_HALF_EVEN")?)?;
+        let units = scaled
+            .call_method("to_integral_value", (), Some(&kwargs))?
+            .call_method0("__int__")?;
+        let units: i64 = units.extract().map_err(|_| {
+            PyValueError::new_err(format!(
+                "Decimal parameter {} is out of range (about ±922 trillion, 4 decimal places)",
+                obj.str().map(|s| s.to_string()).unwrap_or_default()
+            ))
+        })?;
+        return Ok(Value::Decimal(Decimal::from_units(units)));
     }
 
     let type_name = obj

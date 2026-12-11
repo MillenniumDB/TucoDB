@@ -1,0 +1,5 @@
+// Range filters on a Decimal edge property with Decimal, Int and Double bounds.
+MATCH (?o :Order)-[?e :Contains]->(?p :Product)
+WHERE ?e.unit_price > DECIMAL("4.9999") AND ?e.unit_price <= 5.0001
+RETURN ?o, ?p, ?e.unit_price
+ORDER BY ?o, ?p

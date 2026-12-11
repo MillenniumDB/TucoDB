@@ -171,6 +171,8 @@ const reopened = openOrCreate("family");
 reopened.close();
 ```
 
+**Decimals** (exact fixed-point, 4 fractional digits): Python returns `decimal.Decimal` and accepts it as a parameter (extra digits rounded half-to-even); Node.js returns the exact decimal string (e.g. `"19.99"`), since JavaScript has no decimal type.
+
 ## Testing
 
 ### Rust unit & crate tests

@@ -1,0 +1,13 @@
+// DECIMAL() parses strings exactly and rounds past 4 digits half-to-even; numbers use their
+// shortest decimal digits. Display drops trailing zeros.
+RETURN
+    DECIMAL("2.7500") AS ?trailing_zeros,
+    DECIMAL("0.00005") AS ?tie_to_even_down,
+    DECIMAL("0.00015") AS ?tie_to_even_up,
+    DECIMAL("-0.00015") AS ?negative_tie,
+    DECIMAL("2.71828") AS ?rounded,
+    DECIMAL(42) AS ?from_int,
+    DECIMAL(2.675) AS ?from_double,
+    -DECIMAL("1.5") AS ?negated,
+    DECIMAL("922337203685477.5807") AS ?max,
+    DECIMAL("-922337203685477.5808") AS ?min

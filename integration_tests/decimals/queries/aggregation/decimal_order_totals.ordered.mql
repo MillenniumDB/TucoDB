@@ -1,0 +1,5 @@
+// Per-order totals from Decimal edge prices times Int quantities: exact Decimal sums.
+MATCH (?o :Order)-[?e :Contains]->(?p :Product)
+GROUP BY ?o
+RETURN ?o, SUM(?e.unit_price * ?e.qty) AS ?total, COUNT(?e) AS ?lines
+ORDER BY ?total DESC, ?o

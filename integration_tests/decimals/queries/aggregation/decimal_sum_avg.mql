@@ -1,0 +1,9 @@
+// SUM of Decimals (and Ints) stays an exact Decimal; a Double makes it a Double. AVG is a Double.
+MATCH (?p :Product)
+WHERE ?p.price IS NOT NULL
+RETURN
+    SUM(?p.price * ?p.qty) AS ?revenue,
+    SUM(?p.price * ?p.rate) AS ?with_double,
+    AVG(?p.price) AS ?avg_price,
+    MIN(?p.price) AS ?min_price,
+    MAX(?p.price) AS ?max_price

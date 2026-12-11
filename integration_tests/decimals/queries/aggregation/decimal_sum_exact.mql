@@ -1,0 +1,4 @@
+// Without Doubles, SUM over Decimal and Int values is exact: no binary rounding error.
+MATCH (?p :Product)
+WHERE ?p.price IS NOT NULL AND ?p.name <> "Pad"
+RETURN SUM(?p.price * ?p.qty) AS ?revenue, SUM(?p.price) AS ?price_sum, COUNT(?p) AS ?n

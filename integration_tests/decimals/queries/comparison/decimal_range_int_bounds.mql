@@ -1,0 +1,6 @@
+// Int bounds on a mixed Int/Double/Decimal property: 2.75 and 4.99995 (stored as 5.0000)
+// are Decimals inside [2, 5]; 5 is an Int; 4.5 a Double.
+MATCH (?p :Product)
+WHERE ?p.price > 2 AND ?p.price <= 5
+RETURN ?p, ?p.price, ?p.price == 5 AS ?equals_int_5
+ORDER BY ?p

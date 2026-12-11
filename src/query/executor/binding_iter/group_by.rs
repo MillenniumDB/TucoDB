@@ -11,13 +11,14 @@ use crate::query::expr::BindingExpr;
 use crate::query::logical::expr::AggregateKind;
 use crate::query::var::Var;
 
-/// Numeric sum state supporting `Int`, `Decimal`, and `Double` with overflow/mixed promotion.
+/// Numeric sum state supporting `Int`, `Decimal`, and `Double`, with the same promotion rules as
+/// `+`: Int and Decimal mix exactly as Decimal; any Double, or an overflow, gives Float.
 #[derive(Debug, Default)]
 enum NumSum {
     #[default]
     Empty,
     Int(i64),
-    Decimal(i64),
+    Decimal(Decimal),
     Float(f64),
 }
 
@@ -29,28 +30,33 @@ impl NumSum {
                 Some(sum) => Self::Int(sum),
                 None => Self::Float((s as f64) + (i as f64)),
             },
-            Self::Decimal(d) => Self::Float((d as f64) + (i as f64)),
+            Self::Decimal(d) => Self::add_exact(d, Decimal::int_units_i128(i), i as f64),
             Self::Float(f) => Self::Float(f + (i as f64)),
         };
     }
 
-    fn add_decimal(&mut self, d: i64) {
+    fn add_decimal(&mut self, d: Decimal) {
         *self = match *self {
             Self::Empty => Self::Decimal(d),
-            Self::Decimal(s) => match s.checked_add(d) {
-                Some(sum) => Self::Decimal(sum),
-                None => Self::Float((s as f64) + (d as f64)),
-            },
-            Self::Int(i) => Self::Float((i as f64) + (d as f64)),
-            Self::Float(f) => Self::Float(f + (d as f64)),
+            Self::Decimal(s) => Self::add_exact(s, d.units_i128(), d.to_f64()),
+            Self::Int(i) => Self::add_exact(d, Decimal::int_units_i128(i), i as f64),
+            Self::Float(f) => Self::Float(f + d.to_f64()),
         };
+    }
+
+    /// `d + units`, falling back to Float when the exact sum does not fit.
+    fn add_exact(d: Decimal, units: i128, as_f64: f64) -> Self {
+        match Decimal::from_units_i128(d.units_i128() + units) {
+            Some(sum) => Self::Decimal(sum),
+            None => Self::Float(d.to_f64() + as_f64),
+        }
     }
 
     fn add_float(&mut self, x: f64) {
         *self = match *self {
             Self::Empty => Self::Float(x),
             Self::Int(i) => Self::Float((i as f64) + x),
-            Self::Decimal(d) => Self::Float((d as f64) + x),
+            Self::Decimal(d) => Self::Float(d.to_f64() + x),
             Self::Float(f) => Self::Float(f + x),
         };
     }
@@ -59,7 +65,7 @@ impl NumSum {
         match self {
             Self::Empty => Value::Null,
             Self::Int(i) => Value::Int(i),
-            Self::Decimal(d) => Value::Decimal(Decimal(d)),
+            Self::Decimal(d) => Value::Decimal(d),
             Self::Float(f) => Value::Double(f),
         }
     }
@@ -126,7 +132,7 @@ impl Accumulator {
             }
             AggregateKind::Sum => match val {
                 Value::Int(i) => self.sum.add_int(i),
-                Value::Decimal(d) => self.sum.add_decimal(d.0),
+                Value::Decimal(d) => self.sum.add_decimal(d),
                 Value::Double(d) => self.sum.add_float(d),
                 _ => {}
             },
@@ -136,7 +142,7 @@ impl Accumulator {
                     self.count += 1;
                 }
                 Value::Decimal(d) => {
-                    self.avg_sum += d.0 as f64;
+                    self.avg_sum += d.to_f64();
                     self.count += 1;
                 }
                 Value::Double(d) => {

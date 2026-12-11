@@ -81,6 +81,7 @@ Because `null` is falsy, `NOT null` evaluates to `true`.
 | **Date** | `date("2026-12-04")`, `date("2026-12-04-03:00")` | `Value::DateTime(DateTime)` | XSD `xsd:date` (`-?YYYY+-MM-DD[Z|[+-]HH:MM]`). Case-insensitive constructor. |
 | **Time** | `time("09:00:00")`, `time("09:14:00.500Z")` | `Value::DateTime(DateTime)` | XSD `xsd:time` (`hh:mm:ss[.s+][Z|[+-]HH:MM]`). Case-insensitive constructor. |
 | **DateTime** | `datetime("2026-12-04T09:14:00.500Z")`, `dateTime("2002-05-30T09:00:00")` | `Value::DateTime(DateTime)` | XSD `xsd:dateTime` (also `dateTimeStamp("...")` requiring an explicit timezone). |
+| **Decimal** | `decimal("19.99")`, `DECIMAL(42)`, `decimal(2.675)` | `Value::Decimal(Decimal)` | Exact fixed-point number with 4 fractional digits (range about ±922 trillion). A string argument (`[+-]digits[.digits]`, no exponent) is parsed exactly; a Double argument uses its shortest decimal digits, so `decimal(2.675)` is exactly `2.675`. Digits past the 4th round half-to-even (`decimal("0.00005")` is `0`, `decimal("0.00015")` is `0.0002`). Invalid or out-of-range input is a query error. Displayed without trailing zeros (`2.75`, `3`). Case-insensitive constructor; also accepted in `INSERT` property maps and `.qm` import. |
 
 **Example:**
 ```mql
@@ -243,6 +244,18 @@ RETURN ?i, NOT ?i.count < 0 AS ?non_negative
 
 ## 7. Arithmetic Operators
 
+#### Numeric types
+
+Arithmetic works on `Int`, `Decimal` and `Double`. With mixed operands:
+
+| Operands | Result |
+| :--- | :--- |
+| Any `Double` operand | `Double` |
+| `Decimal` with `Decimal` or `Int` (no `Double`) | Exact `Decimal`; `*` and `/` round half-to-even to 4 places |
+| `Int` with `Int` | `Int`, except `/`, which always gives a `Double` |
+
+An `Int` or `Decimal` result that does not fit promotes to `Double`. A zero divisor, or any non-numeric operand (including `null`), gives `null`.
+
 Binary arithmetic operators are infix and left-associative. `*`, `/` and `%` have precedence 55 and bind tighter than `+` and `-` (precedence 50), so `2 + 3 * 4` is `14`. Unary minus binds tighter still: `-?a * 2` is `(-?a) * 2`.
 
 ### 7.1 Addition (`+`)
@@ -250,6 +263,7 @@ Binary arithmetic operators are infix and left-associative. `*`, `/` and `%` hav
 - **Syntax:** `<lhs> + <rhs>`
 - **Behavior:**
   - `Int + Int` → `Int`. If the sum overflows 64 bits, the result is the `Double` sum instead.
+  - `Decimal + Decimal`, `Decimal + Int` → exact `Decimal` (`Double` if it does not fit).
   - `Double + Double` → `Double`
   - `Int + Double` or `Double + Int` → `Double` (promotes `Int` to `f64`)
   - Any other operand types — including `null`, `String`, `Bool`, `Node`, `Edge` — return `null`. (`+` does **not** concatenate strings.)
@@ -265,6 +279,7 @@ RETURN ?i, ?i.count + 5 AS ?plus_five, ?i.count + ?i.score AS ?mixed_sum
 
 - **Syntax:** `<lhs> - <rhs>`
 - **Behavior:**
+  - `Decimal - Decimal`, `Decimal - Int`, `Int - Decimal` → exact `Decimal` (`Double` if it does not fit).
   - `Int - Int` → `Int`. If the difference overflows 64 bits, the result is the `Double` difference instead. This also applies to unary minus (`-x` is `0 - x`), so `-(-9223372036854775807 - 1)` is a `Double`.
   - `Double - Double` → `Double`
   - `Int - Double` or `Double - Int` → `Double` (promotes `Int` to `f64`)
@@ -283,14 +298,17 @@ RETURN ?i, ?i.count - 3 AS ?minus_three, ?i.score - ?i.count AS ?diff
 - **Syntax:** `<lhs> * <rhs>`
 - **Behavior:**
   - `Int * Int` → `Int`. If the product overflows 64 bits, the result is the `Double` product instead.
-  - `Double * Double`, `Int * Double` or `Double * Int` → `Double`
+  - `Decimal * Decimal` → `Decimal` rounded half-to-even (`decimal("0.0003") * decimal("0.5")` is `0.0002`); `Decimal * Int` → exact `Decimal`.
+  - Any `Double` operand → `Double`
   - Any other operand types (including `null`) return `null`.
 
 ### 7.4 Division (`/`)
 
 - **Syntax:** `<lhs> / <rhs>`
 - **Behavior:**
-  - Always returns a `Double`, even for two `Int`s: `7 / 2` is `3.5` and `6 / 3` is `2.0`.
+  - Two `Int`s give a `Double`: `7 / 2` is `3.5` and `6 / 3` is `2.0`.
+  - With a `Decimal` operand (and no `Double`), the quotient is a `Decimal` rounded half-to-even: `decimal(1) / 3` is `0.3333`, `10 / decimal(4)` is `2.5`.
+  - Any `Double` operand gives a `Double`.
   - Division by zero (`0` or `0.0`) returns `null`.
   - Any non-numeric operand (including `null`) returns `null`.
   - Left-associative: `20 / 2 / 5` evaluates as `(20 / 2) / 5 = 2.0`.
@@ -300,7 +318,7 @@ RETURN ?i, ?i.count - 3 AS ?minus_three, ?i.score - ?i.count AS ?diff
 - **Syntax:** `<lhs> % <rhs>`
 - **Behavior:**
   - Remainder with the sign of the dividend (truncated division): `-7 % 2` is `-1`, `7 % -2` is `1`.
-  - `Int % Int` → `Int`. Any `Double` operand gives a `Double` remainder: `7.5 % 2` is `1.5`.
+  - `Int % Int` → `Int`; with a `Decimal` operand (and no `Double`) → exact `Decimal` (`decimal("-7.5") % 2` is `-1.5`). Any `Double` operand gives a `Double` remainder: `7.5 % 2` is `1.5`.
   - A zero divisor (`0` or `0.0`) returns `null`.
   - Any non-numeric operand (including `null`) returns `null`.
 
@@ -327,7 +345,7 @@ All comparison operators are infix, left-associative, precedence 40, and always 
 - **Behavior:** Uses exact `Value` equality (`PartialEq`):
   - Two values of the same variant are equal if their inner values are equal.
   - `null == null` evaluates to **`true`**; `null != null` evaluates to **`false`**; `null != 10` evaluates to **`true`**.
-  - Different value types are **not** equal, including `Int` vs `Double` (e.g. `10 == 10.0` evaluates to **`false`**).
+  - Different value types are **not** equal, including mixed numeric types (e.g. `10 == 10.0` and `decimal(10) == 10` evaluate to **`false`**). Ordering comparisons are numeric across types, so `?x >= 10 AND ?x <= 10` matches all three.
 
 **Example:**
 ```mql
@@ -346,7 +364,7 @@ RETURN ?i, ?i.note == null AS ?no_note
     - `Bool`: `false < true`.
     - `String`: lexicographical UTF-8 byte order (e.g. `"Alpha" < "Delta"`).
     - `Node`, `Edge`, `Label`, `Key`, `List`, `Dict`: ordered by internal ID / element-wise / sorted key-value order.
-  - **Mixed numeric (`Int` vs `Double`):** Compares numerically by converting `Int` to `f64` (so `10 <= 10.0` and `10 >= 10.0` are both `true`, and `-5 < -1.5` is `true`).
+  - **Mixed numeric (`Int`, `Double`, `Decimal`):** Compares numerically (so `10 <= 10.0` and `10 >= 10.0` are both `true`, `-5 < -1.5` is `true`, and `decimal("4.5") < 5`). `Decimal` vs `Int` is exact; `Int` or `Decimal` vs `Double` converts to `f64`. `ORDER BY` uses the same order, so mixed numeric values sort on one scale.
   - **`Null` ordering:** `Null` is strictly smaller than every non-`Null` value (`null < -100`, `null < false`, and `null <= ""` are all `true`).
   - **Other cross-type comparisons:** Ordered by variant type rank:
     `Null (0) < Int (1) < Double (2) < Decimal (3) < Bool (4) < DateTime (5) < String (6) < Node (7) < Edge (8) < Label (9) < Key (10) < List (11) < Dict (12)`.
@@ -435,7 +453,7 @@ Aggregate functions reduce multiple rows within each `GROUP BY` bucket (or acros
 | **`COUNT(*)`** | `COUNT(*)` | `0` (`Int`) | Counts all rows in the group, including rows containing `null`. |
 | **`COUNT(DISTINCT *)`** | `COUNT(DISTINCT *)` | `0` (`Int`) | Counts distinct bindings of all named variables in scope within the group (rows containing `null` are preserved as distinct tuples). |
 | **`COUNT`** | `COUNT([DISTINCT] <expr>)` | `0` (`Int`) | Counts non-`null` values of `<expr>` (deduplicated when `DISTINCT` is specified). |
-| **`SUM`** | `SUM([DISTINCT] <expr>)` | `null` | Sums numeric values (`Int`, `Decimal`, `Double`). Pure `Int` stays `Int` and pure `Decimal` stays `Decimal` (promoting to `Double` on `i64` overflow); mixed numeric types promote to `Double`. Skips `null`, `NaN`, and non-numeric values. |
+| **`SUM`** | `SUM([DISTINCT] <expr>)` | `null` | Sums numeric values (`Int`, `Decimal`, `Double`) with the same rules as `+`: pure `Int` stays `Int`, `Decimal` mixed with `Int` stays an exact `Decimal`, and any `Double` gives a `Double` (as does an overflow). Skips `null`, `NaN`, and non-numeric values. |
 | **`AVG`** | `AVG([DISTINCT] <expr>)` | `null` | Arithmetic mean of numeric values (`Int`, `Decimal`, `Double`) as `Double`. Skips `null`, `NaN`, and non-numeric values. |
 | **`MIN`** | `MIN([DISTINCT] <expr>)` | `null` | Smallest non-`null`, non-`NaN` value according to `Value::partial_cmp`. |
 | **`MAX`** | `MAX([DISTINCT] <expr>)` | `null` | Largest non-`null`, non-`NaN` value according to `Value::partial_cmp`. |

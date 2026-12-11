@@ -1,0 +1,1 @@
+RETURN DECIMAL("1e5") AS ?x

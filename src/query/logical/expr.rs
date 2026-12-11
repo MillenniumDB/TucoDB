@@ -237,6 +237,8 @@ impl fmt::Display for LogicalExpr {
                     Some(e) => write!(f, "{}({}{})", kind, d, e),
                 }
             }
+            // Decimal's Debug shows raw units; print its value like the other literals.
+            Self::Literal(Value::Decimal(d)) => write!(f, "Decimal({})", d),
             Self::Literal(val) => write!(f, "{:?}", val),
             Self::Add(l, r) => write!(f, "({} + {})", l, r),
             Self::Sub(l, r) => write!(f, "({} - {})", l, r),

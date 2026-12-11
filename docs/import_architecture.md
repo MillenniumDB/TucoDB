@@ -95,6 +95,7 @@ Every node has a first-class identifier (`Name` / `NodeName`) so queries can ref
 - **Integer**: 64-bit signed integer (`INTEGER`).
 - **Double**: 64-bit IEEE floating point (`DOUBLE`).
 - **Boolean**: `true` or `false` (`BOOL`).
+- **Decimal**: `decimal("19.99")` (case-insensitive): exact fixed-point with 4 fractional digits, extra digits rounded half-to-even; stored inline as `DECIMAL`. An invalid value is a line error.
 - **DateTime / Date / Time**: `date("YYYY-MM-DD[tz]")`, `time("hh:mm:ss[.sss][tz]")`, `datetime("YYYY-MM-DDThh:mm:ss[.sss][tz]")` (case-insensitive, also `dateTime` and `dateTimeStamp`), stored inline in 8 bytes under `DATETIME`.
 - **Lists & Dicts**: `[1, 2, "three"]` (`LIST`), `{id: 1, "name": "Alice"}` (`DICT`).
 

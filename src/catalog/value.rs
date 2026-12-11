@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use crate::catalog::datetime::{DateTime, DateTimeType};
+pub use crate::catalog::decimal::Decimal;
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
 use crate::catalog::strings::write_size;
 use crate::catalog::tensor::{TensorDType, hash32_f32, hash32_f64};
@@ -57,16 +58,6 @@ impl TryFrom<u8> for ValueDiskType {
                 format!("Unknown ValueDiskType byte: 0x{:02X}", other),
             )),
         }
-    }
-}
-
-/// Represents an 8-byte fixed-point Decimal number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Decimal(pub i64);
-
-impl fmt::Display for Decimal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
     }
 }
 
@@ -1096,6 +1087,10 @@ impl PartialOrd for Value {
             (Self::Double(a), Self::Double(b)) => a.partial_cmp(b),
 
             (Self::Decimal(a), Self::Decimal(b)) => a.partial_cmp(b),
+            (Self::Decimal(a), Self::Int(b)) => Some(a.cmp_int(*b)),
+            (Self::Int(a), Self::Decimal(b)) => Some(b.cmp_int(*a).reverse()),
+            (Self::Decimal(a), Self::Double(b)) => a.to_f64().partial_cmp(b),
+            (Self::Double(a), Self::Decimal(b)) => a.partial_cmp(&b.to_f64()),
             (Self::Bool(a), Self::Bool(b)) => a.partial_cmp(b),
             (Self::DateTime(a), Self::DateTime(b)) => a.partial_cmp(b),
             (Self::String(a), Self::String(b)) => a.partial_cmp(b),

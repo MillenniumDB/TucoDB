@@ -1,0 +1,19 @@
+// Products and quotients round half-to-even to 4 places; results that do not fit promote to
+// Double; a zero divisor gives NULL; `-x` is `0 - x`.
+RETURN
+    DECIMAL("1.5") * DECIMAL("2.5") AS ?exact_product,
+    DECIMAL("0.0001") * DECIMAL("0.5") AS ?product_tie_down,
+    DECIMAL("0.0003") * DECIMAL("0.5") AS ?product_tie_up,
+    DECIMAL(1) / 3 AS ?third,
+    DECIMAL(2) / 3 AS ?two_thirds,
+    10 / DECIMAL(4) AS ?int_over_dec,
+    7 / 2 AS ?int_div_stays_double,
+    DECIMAL("7.5") % DECIMAL("2") AS ?dec_mod,
+    DECIMAL("-7.5") % 2 AS ?mod_sign_of_dividend,
+    DECIMAL(1) / 0 AS ?div_zero,
+    DECIMAL(1) % DECIMAL(0) AS ?mod_zero,
+    DECIMAL("922337203685477.5807") + DECIMAL("0.0001") AS ?add_overflow,
+    DECIMAL("900000000000000") * 2 AS ?mul_overflow,
+    922337203685478 + DECIMAL("-1") AS ?int_out_of_range_sum_fits,
+    DECIMAL("1.5") + NULL AS ?null_operand,
+    DECIMAL("1.5") * "2" AS ?string_operand

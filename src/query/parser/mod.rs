@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{DateTime, GraphCatalog, IndexTarget, NodeName, Value, parse_typed_tensor};
+use crate::catalog::{
+    DateTime, Decimal, GraphCatalog, IndexTarget, NodeName, Value, parse_typed_tensor,
+};
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::op::{
     AggregateSpec, Bm25SearchCall, HybridSearchCall, Op, ProcedureCall, ProcedureKind,
@@ -2010,6 +2012,30 @@ impl<'a> QueryParser<'a> {
                             ));
                         }
                     }
+                }
+                TokenKind::Ident(name)
+                    if name.eq_ignore_ascii_case("decimal")
+                        && *self.peek_kind() == TokenKind::LPar =>
+                {
+                    self.advance(); // consume '('
+                    let tok = self.advance().clone();
+                    let parsed = match tok.kind {
+                        TokenKind::String(s) => Decimal::parse(&s),
+                        TokenKind::Integer(i) => Decimal::from_int(i)
+                            .ok_or_else(|| format!("'{}' is out of the decimal range", i)),
+                        TokenKind::Float(f) => Decimal::from_f64(f)
+                            .ok_or_else(|| format!("'{}' is out of the decimal range", f)),
+                        other => {
+                            return Err(format!(
+                                "Expected string or number literal inside {}(...) for property '{}', found {:?} at line {}, col {}",
+                                name, key, other, tok.span.line, tok.span.col
+                            ));
+                        }
+                    };
+                    self.expect(&TokenKind::RPar)?;
+                    Value::Decimal(parsed.map_err(|msg| {
+                        format!("Invalid {} literal for property '{}': {}", name, key, msg)
+                    })?)
                 }
                 TokenKind::Ident(name)
                     if DateTime::is_temporal_type_name(&name)

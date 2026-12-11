@@ -135,7 +135,7 @@ use crate::catalog::strings::hash64;
 use crate::catalog::tensor::{
     TensorDType, hash32_f32, hash32_f64, norm_f32, norm_f64, parse_typed_tensor,
 };
-use crate::catalog::value::{DateTime, Value, ValueDiskType};
+use crate::catalog::value::{DateTime, Decimal, Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
 use crate::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
@@ -1650,7 +1650,23 @@ impl BulkImporter {
                 }
             }
             Token::TypedString { datatype, value } => {
-                if let Some(res) = DateTime::parse_typed(datatype, &value) {
+                if let Some(res) = Decimal::parse_typed(datatype, &value) {
+                    match res {
+                        Ok(d) => {
+                            b[0] = ValueDiskType::Decimal as u8;
+                            b[1..9].copy_from_slice(&Value::encode_sortable_i64(d.units()));
+                            Record::new(b)
+                        }
+                        Err(msg) => {
+                            self.record_parse_error(
+                                line,
+                                format!("Invalid {} literal '{}': {}", datatype, value, msg),
+                            );
+                            lexer.skip_to_endline();
+                            return Ok(None);
+                        }
+                    }
+                } else if let Some(res) = DateTime::parse_typed(datatype, &value) {
                     match res {
                         Ok(dt) => {
                             b[0] = ValueDiskType::DateTime as u8;
@@ -2044,7 +2060,15 @@ fn parse_nested_value(
         Token::Null => Ok(Value::Null),
         Token::StringLiteral(s) => Ok(Value::string(&s)),
         Token::TypedString { datatype, value } => {
-            if let Some(res) = DateTime::parse_typed(datatype, &value) {
+            if let Some(res) = Decimal::parse_typed(datatype, &value) {
+                match res {
+                    Ok(d) => Ok(Value::Decimal(d)),
+                    Err(msg) => Err(ParseValueError::new(
+                        false,
+                        format!("invalid {} literal '{}': {}", datatype, value, msg),
+                    )),
+                }
+            } else if let Some(res) = DateTime::parse_typed(datatype, &value) {
                 match res {
                     Ok(dt) => Ok(Value::DateTime(dt)),
                     Err(msg) => Err(ParseValueError::new(

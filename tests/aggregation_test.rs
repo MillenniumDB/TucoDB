@@ -500,9 +500,10 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
     gb_dec.begin(&mut ctx).unwrap();
     assert!(gb_dec.next(&mut ctx).unwrap());
     assert_eq!(ctx.binding.get(&v_sum), &Value::Decimal(Decimal(350)));
-    assert_eq!(ctx.binding.get(&v_avg), &Value::Double(175.0));
+    // Decimal(250) is 0.025 (4 fractional digits): mean of 0.01 and 0.025.
+    assert_eq!(ctx.binding.get(&v_avg), &Value::Double(0.0175));
 
-    // Mixed Decimal + Int promotes SUM to Double
+    // Mixed Decimal + Int stays an exact Decimal, like `+`: 0.01 + 50 = 50.01
     let child_mix = Box::new(VecIter {
         var: v_in.clone(),
         vals: vec![Value::Decimal(Decimal(100)), Value::Int(50)],
@@ -521,7 +522,7 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
     );
     gb_mix.begin(&mut ctx).unwrap();
     assert!(gb_mix.next(&mut ctx).unwrap());
-    assert_eq!(ctx.binding.get(&v_sum), &Value::Double(150.0));
+    assert_eq!(ctx.binding.get(&v_sum), &Value::Decimal(Decimal(500_100)));
 }
 
 #[test]

@@ -1,0 +1,12 @@
+// Decimal with Int stays an exact Decimal; any Double operand gives a Double.
+MATCH (?p :Product)
+WHERE ?p.price IS NOT NULL
+RETURN
+    ?p,
+    ?p.price * ?p.qty AS ?total,
+    ?p.price + 1 AS ?plus_int,
+    ?p.price - DECIMAL("0.01") AS ?minus_dec,
+    ?p.price * ?p.rate AS ?times_double,
+    ?p.price / ?p.qty AS ?per_unit,
+    ?p.price % 2 AS ?mod_int
+ORDER BY ?p

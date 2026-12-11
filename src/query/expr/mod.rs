@@ -1,3 +1,5 @@
+pub mod arith;
+
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Mutex;
@@ -622,17 +624,7 @@ impl BindingExpr for AddExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         let l = self.lhs.eval(ctx)?;
         let r = self.rhs.eval(ctx)?;
-        match (&*l, &*r) {
-            // Overflow promotes to Double, like `*` and `SUM`.
-            (Value::Int(a), Value::Int(b)) => Ok(Cow::Owned(match a.checked_add(*b) {
-                Some(sum) => Value::Int(sum),
-                None => Value::Double(*a as f64 + *b as f64),
-            })),
-            (Value::Double(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(a + b))),
-            (Value::Int(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(*a as f64 + b))),
-            (Value::Double(a), Value::Int(b)) => Ok(Cow::Owned(Value::Double(a + *b as f64))),
-            _ => Ok(Cow::Owned(Value::Null)),
-        }
+        Ok(Cow::Owned(arith::add(&l, &r)))
     }
 }
 
@@ -652,33 +644,11 @@ impl BindingExpr for SubExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         let l = self.lhs.eval(ctx)?;
         let r = self.rhs.eval(ctx)?;
-        match (&*l, &*r) {
-            // Overflow promotes to Double; this also covers unary minus (`-x` is `0 - x`).
-            (Value::Int(a), Value::Int(b)) => Ok(Cow::Owned(match a.checked_sub(*b) {
-                Some(diff) => Value::Int(diff),
-                None => Value::Double(*a as f64 - *b as f64),
-            })),
-            (Value::Double(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(a - b))),
-            (Value::Int(a), Value::Double(b)) => Ok(Cow::Owned(Value::Double(*a as f64 - b))),
-            (Value::Double(a), Value::Int(b)) => Ok(Cow::Owned(Value::Double(a - *b as f64))),
-            _ => Ok(Cow::Owned(Value::Null)),
-        }
+        Ok(Cow::Owned(arith::sub(&l, &r)))
     }
 }
 
-/// Both operands as `f64` if both are numeric (Int or Double), else `None`.
-#[inline]
-fn numeric_pair(l: &Value, r: &Value) -> Option<(f64, f64)> {
-    let as_f64 = |v: &Value| match v {
-        Value::Int(i) => Some(*i as f64),
-        Value::Double(d) => Some(*d),
-        _ => None,
-    };
-    Some((as_f64(l)?, as_f64(r)?))
-}
-
-/// `lhs * rhs`: Int * Int stays Int (promoted to Double on overflow); any Double operand gives
-/// Double; non-numeric operands give NULL.
+/// `lhs * rhs`; see [`arith`] for the numeric rules.
 #[derive(Debug)]
 pub struct MulExpr {
     pub lhs: Box<dyn BindingExpr>,
@@ -695,22 +665,11 @@ impl BindingExpr for MulExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         let l = self.lhs.eval(ctx)?;
         let r = self.rhs.eval(ctx)?;
-        let out = match (&*l, &*r) {
-            (Value::Int(a), Value::Int(b)) => match a.checked_mul(*b) {
-                Some(p) => Value::Int(p),
-                None => Value::Double(*a as f64 * *b as f64),
-            },
-            (a, b) => match numeric_pair(a, b) {
-                Some((a, b)) => Value::Double(a * b),
-                None => Value::Null,
-            },
-        };
-        Ok(Cow::Owned(out))
+        Ok(Cow::Owned(arith::mul(&l, &r)))
     }
 }
 
-/// `lhs / rhs`: always a Double, even for two Ints (`7 / 2` is 3.5). Division by zero and
-/// non-numeric operands give NULL.
+/// `lhs / rhs`; see [`arith`] for the numeric rules.
 #[derive(Debug)]
 pub struct DivExpr {
     pub lhs: Box<dyn BindingExpr>,
@@ -727,17 +686,11 @@ impl BindingExpr for DivExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         let l = self.lhs.eval(ctx)?;
         let r = self.rhs.eval(ctx)?;
-        let out = match numeric_pair(&l, &r) {
-            Some((_, 0.0)) => Value::Null,
-            Some((a, b)) => Value::Double(a / b),
-            None => Value::Null,
-        };
-        Ok(Cow::Owned(out))
+        Ok(Cow::Owned(arith::div(&l, &r)))
     }
 }
 
-/// `lhs % rhs`: remainder with the sign of the dividend. Int % Int stays Int; any Double operand
-/// gives a floating-point remainder. A zero divisor and non-numeric operands give NULL.
+/// `lhs % rhs`; see [`arith`] for the numeric rules.
 #[derive(Debug)]
 pub struct ModExpr {
     pub lhs: Box<dyn BindingExpr>,
@@ -754,17 +707,7 @@ impl BindingExpr for ModExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         let l = self.lhs.eval(ctx)?;
         let r = self.rhs.eval(ctx)?;
-        let out = match (&*l, &*r) {
-            (Value::Int(_), Value::Int(0)) => Value::Null,
-            // `checked_rem` only fails for i64::MIN % -1, whose remainder is 0.
-            (Value::Int(a), Value::Int(b)) => Value::Int(a.checked_rem(*b).unwrap_or(0)),
-            (a, b) => match numeric_pair(a, b) {
-                Some((_, 0.0)) => Value::Null,
-                Some((a, b)) => Value::Double(a % b),
-                None => Value::Null,
-            },
-        };
-        Ok(Cow::Owned(out))
+        Ok(Cow::Owned(arith::rem(&l, &r)))
     }
 }
 

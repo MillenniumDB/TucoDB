@@ -90,7 +90,8 @@ impl ResolvedValue {
             Self::Null => Null.into_unknown(env),
             Self::Int(i) => i64_to_js(env, *i),
             Self::Double(f) => f.into_unknown(env),
-            Self::Decimal(d) => i64_to_js(env, d.0),
+            // Exact decimal string ("2.75"); JS has no decimal type and Numbers would round.
+            Self::Decimal(d) => d.to_string().into_unknown(env),
             Self::Bool(b) => b.into_unknown(env),
             Self::DateTime(dt) => datetime_to_js(env, *dt),
             Self::String(s) => s.as_ref().into_unknown(env),
@@ -122,7 +123,7 @@ impl ResolvedValue {
             Self::Null => "NULL".to_string(),
             Self::Int(i) => i.to_string(),
             Self::Double(f) => f.to_string(),
-            Self::Decimal(d) => d.0.to_string(),
+            Self::Decimal(d) => d.to_string(),
             Self::Bool(b) => b.to_string(),
             Self::DateTime(dt) => dt.to_iso_string(),
             Self::String(s) => s.to_string(),

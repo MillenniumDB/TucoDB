@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{DateTime, DistanceMetric, GraphCatalog, Value, parse_typed_tensor};
+use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, parse_typed_tensor};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
 use crate::query::parser::QueryParser;
@@ -384,6 +384,10 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let dt = self.parse_temporal_literal_args(&name, span)?;
                 Ok(LogicalExpr::Literal(Value::DateTime(dt)))
             }
+            "DECIMAL" => {
+                let d = self.parse_decimal_literal_args(span)?;
+                Ok(LogicalExpr::Literal(Value::Decimal(d)))
+            }
             "TENSORFLOAT" | "TENSORDOUBLE" => {
                 let tensor = self.parse_tensor_literal_args(&name, span)?;
                 Ok(LogicalExpr::Literal(tensor))
@@ -425,6 +429,41 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 name, span.line, span.col
             )),
         }
+    }
+
+    /// `DECIMAL("2.75")`, `DECIMAL(3)` or `DECIMAL(2.75)`: a fixed-point literal. Strings are
+    /// parsed exactly; a Double literal uses its shortest decimal digits.
+    fn parse_decimal_literal_args(&mut self, span: Span) -> Result<Decimal, String> {
+        let tok = self.peek().clone();
+        let parsed = match &tok.kind {
+            TokenKind::String(s) => Decimal::parse(s),
+            TokenKind::Integer(i) => {
+                Decimal::from_int(*i).ok_or_else(|| format!("'{}' is out of the decimal range", i))
+            }
+            TokenKind::Float(f) => {
+                Decimal::from_f64(*f).ok_or_else(|| format!("'{}' is out of the decimal range", f))
+            }
+            other => {
+                return Err(format!(
+                    "DECIMAL() expects a string or number literal argument, found '{:?}' at line {}, col {}",
+                    other, tok.span.line, tok.span.col
+                ));
+            }
+        };
+        self.advance();
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "DECIMAL() accepts exactly 1 argument at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+        parsed.map_err(|msg| {
+            format!(
+                "Invalid DECIMAL literal: {} at line {}, col {}",
+                msg, span.line, span.col
+            )
+        })
     }
 
     fn parse_tensor_literal_args(

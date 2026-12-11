@@ -1,0 +1,4 @@
+// ORDER BY sorts Int, Double and Decimal values on one numeric scale; NULL first.
+MATCH (?p :Product)
+RETURN ?p, ?p.price
+ORDER BY ?p.price DESC, ?p

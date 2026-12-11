@@ -1,0 +1,6 @@
+// Decimals compare numerically with Ints and Doubles, in WHERE and ORDER BY (index range
+// pushdown must also find Decimal-valued properties).
+MATCH (?p :Product)
+WHERE ?p.price >= 4.5 AND ?p.price < DECIMAL("45")
+RETURN ?p, ?p.price
+ORDER BY ?p.price, ?p

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, KeyId, NodeId};
-use crate::catalog::{GraphCatalog, Value, ValueDiskType};
+use crate::catalog::{Decimal, GraphCatalog, Value, ValueDiskType};
 use crate::error::Result;
 use crate::query::executor::binding_id_iter::assign_range::{AssignRange, Term, TermRange};
 use crate::query::executor::binding_id_iter::{
@@ -21,7 +21,9 @@ fn build_property_value_ranges(
 ) -> Vec<([u8; 9], [u8; 9])> {
     let sample = min.or(max).map(|b| &b.value);
     match sample {
-        Some(Value::Int(_)) | Some(Value::Double(_)) => build_numeric_value_ranges(min, max),
+        Some(Value::Int(_)) | Some(Value::Double(_)) | Some(Value::Decimal(_)) => {
+            build_numeric_value_ranges(min, max)
+        }
         Some(Value::DateTime(_)) => build_datetime_value_ranges(min, max),
         Some(Value::String(_)) => build_string_value_ranges(min, max),
         _ => Vec::new(),
@@ -226,6 +228,7 @@ fn value_disk_type_label(tag: u8) -> &'static str {
     match ValueDiskType::try_from(tag) {
         Ok(ValueDiskType::Integer) => "Int",
         Ok(ValueDiskType::Double) => "Double",
+        Ok(ValueDiskType::Decimal) => "Decimal",
         Ok(ValueDiskType::DateTime) => "DateTime",
         Ok(ValueDiskType::StrInl) => "StrInl",
         Ok(ValueDiskType::StrExt) => "StrExt",
@@ -269,6 +272,14 @@ fn build_numeric_value_ranges(
                     }
                 }
             }
+            Value::Decimal(d) => {
+                // Smallest Int above (or at, if inclusive) the decimal.
+                let u = d.units_i128();
+                let unit = i128::from(Decimal::UNITS);
+                let c = u.div_euclid(unit) + i128::from(u.rem_euclid(unit) != 0);
+                let exact = u.rem_euclid(unit) == 0;
+                i64::try_from(if !b.inclusive && exact { c + 1 } else { c }).ok()
+            }
             _ => None,
         };
     }
@@ -299,6 +310,14 @@ fn build_numeric_value_ranges(
                     }
                 }
             }
+            Value::Decimal(d) => {
+                // Largest Int below (or at, if inclusive) the decimal.
+                let u = d.units_i128();
+                let unit = i128::from(Decimal::UNITS);
+                let f = u.div_euclid(unit);
+                let exact = u.rem_euclid(unit) == 0;
+                i64::try_from(if !b.inclusive && exact { f - 1 } else { f }).ok()
+            }
             _ => None,
         };
     }
@@ -322,6 +341,8 @@ fn build_numeric_value_ranges(
             let base = match &b.value {
                 Value::Int(v) => Some(*v as f64),
                 Value::Double(d) if !d.is_nan() => Some(*d),
+                // Double vs Decimal compares through `to_f64`, so this bound is exact.
+                Value::Decimal(d) => Some(d.to_f64()),
                 _ => None,
             };
             base.and_then(|v| {
@@ -342,6 +363,7 @@ fn build_numeric_value_ranges(
             let base = match &b.value {
                 Value::Int(v) => Some(*v as f64),
                 Value::Double(d) if !d.is_nan() => Some(*d),
+                Value::Decimal(d) => Some(d.to_f64()),
                 _ => None,
             };
             base.and_then(|v| {
@@ -368,7 +390,68 @@ fn build_numeric_value_ranges(
         ranges.push((rmin, rmax));
     }
 
+    // 3. Decimal tag range (Decimals compare numerically with Ints and Doubles).
+    let dec_min = match min {
+        None => Some(i64::MIN),
+        Some(b) => decimal_units_bound(b, true),
+    };
+    let dec_max = match max {
+        None => Some(i64::MAX),
+        Some(b) => decimal_units_bound(b, false),
+    };
+    if let (Some(lo), Some(hi)) = (dec_min, dec_max)
+        && lo <= hi
+    {
+        let mut rmin = [0u8; 9];
+        let mut rmax = [0u8; 9];
+        rmin[0] = ValueDiskType::Decimal as u8;
+        rmax[0] = ValueDiskType::Decimal as u8;
+        rmin[1..9].copy_from_slice(&Value::encode_sortable_i64(lo));
+        rmax[1..9].copy_from_slice(&Value::encode_sortable_i64(hi));
+        ranges.push((rmin, rmax));
+    }
+
     ranges
+}
+
+/// The inclusive `Decimal` unit bound for a lower (`is_min`) or upper numeric bound, clamped to
+/// the `i64` range; `None` if no Decimal can satisfy it. Exact for Int and Decimal bounds; for a
+/// Double bound it is widened to the enclosing units (the residual filter stays exact).
+fn decimal_units_bound(b: &PropertyBound, is_min: bool) -> Option<i64> {
+    let units: i128 = match &b.value {
+        Value::Int(v) => Decimal::int_units_i128(*v),
+        Value::Decimal(d) => d.units_i128(),
+        Value::Double(d) if d.is_nan() => return None,
+        Value::Double(d) => {
+            // Stored Decimals compare with a Double through `to_f64`, which rounds; above ~1e11
+            // adjacent Decimals share an f64, so widen by a relative margin plus 2 units.
+            let scaled = d * Decimal::UNITS as f64;
+            let margin = scaled.abs() * 1e-12 + 2.0;
+            let edge = if is_min {
+                (scaled - margin).floor()
+            } else {
+                (scaled + margin).ceil()
+            };
+            return clamp_units(edge.clamp(-1e30, 1e30) as i128, is_min);
+        }
+        _ => return None,
+    };
+    let units = match (b.inclusive, is_min) {
+        (true, _) => units,
+        (false, true) => units + 1,
+        (false, false) => units - 1,
+    };
+    clamp_units(units, is_min)
+}
+
+/// Clamps a unit bound into `i64`: a lower bound above the range (or an upper bound below it)
+/// matches nothing.
+fn clamp_units(units: i128, is_min: bool) -> Option<i64> {
+    match i64::try_from(units) {
+        Ok(u) => Some(u),
+        Err(_) if (units > 0) == is_min => None,
+        Err(_) => Some(if is_min { i64::MIN } else { i64::MAX }),
+    }
 }
 
 fn format_bound(min: Option<&PropertyBound>, max: Option<&PropertyBound>) -> String {
