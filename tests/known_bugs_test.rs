@@ -310,12 +310,75 @@ fn i2_import_header_counts_ignore_duplicate_tuples() {
     assert_eq!(stats.node_label_count, 22, "duplicate label tuples counted");
 }
 
-/// I3: a label or key name longer than ~4 KB panics in `write_dict_entry`.
+/// I3: a label or key name longer than ~4 KB panicked in `write_dict_entry`. Names are now
+/// limited to 255 bytes: longer ones are a line error on import and an error at runtime.
 #[test]
 fn i3_import_long_label_name_does_not_panic() {
     let qm = format!("A :\"{}\"\n{}", "x".repeat(5000), filler_graph());
     let res = try_import(&qm);
     assert!(res.is_ok(), "import panicked on a 5000-byte label name");
+    assert!(res.unwrap().is_ok(), "an over-long label is a line error, not a failed import");
+}
+
+#[test]
+fn i3_label_and_key_names_are_limited_to_255_bytes() {
+    let ok = "k".repeat(255);
+    let long = "x".repeat(256);
+    // Multibyte: 128 x 'é' is 256 bytes (128 chars); 127 x 'é' + 'y' is 255 bytes.
+    let long_utf8 = "é".repeat(128);
+    let ok_utf8 = format!("{}y", "é".repeat(127));
+    let qm = format!(
+        "N1 :\"{ok}\" {ok}:1\n\
+         N2 :\"{ok_utf8}\"\n\
+         N3 :Good :\"{long}\" after:1\n\
+         N4 :Good :\"{long_utf8}\" after:1\n\
+         N5 :Good {long}:\"v\"\n\
+         N1 -> N2 :\"{long}\"\n\
+         N1 -> N2 :Edge {long}:1\n\
+         {}",
+        filler_graph()
+    );
+    let dir = TempDir::new().unwrap();
+    let (db, summary) = Database::import_from_str(
+        &qm,
+        dir.path(),
+        ImportConfig::default(),
+        DatabaseConfig::default().with_buffer_pool_mb(8),
+    )
+    .unwrap();
+    assert_eq!(summary.parsing_errors, 5, "{:?}", summary.error_messages);
+    for (msg, line) in summary.error_messages.iter().zip([3, 4, 5, 6, 7]) {
+        assert!(msg.starts_with(&format!("Line {line}: ")), "{msg}");
+        assert!(msg.contains("limited to 255 bytes"), "{msg}");
+    }
+    let count = |q: &str| db.query(q).unwrap().rows().len();
+    // 255-byte names work.
+    assert_eq!(count(&format!("MATCH (?n :{ok}) WHERE ?n.{ok} == 1 RETURN ?n")), 1);
+    assert_eq!(count(&format!("MATCH (?n :{ok_utf8}) RETURN ?n")), 1);
+    // What came before the bad name on its line is kept (N3, N4, N5 with :Good); the rest is not.
+    assert_eq!(count("MATCH (?n :Good) RETURN ?n"), 3);
+    assert_eq!(count("MATCH (?n) WHERE ?n.after == 1 RETURN ?n"), 0);
+    // The edge with the long label is not created; the one with a long key keeps its label.
+    assert_eq!(count("MATCH (?a)-[?e]->(?b) WHERE ?a == N1 RETURN ?e"), 1);
+
+    // Runtime: new over-long names are rejected and the database stays usable.
+    for stmt in [
+        format!("INSERT (X1 :{long})"),
+        format!("INSERT (X2 {{{long_utf8}: 1}})"),
+        format!("MATCH (?n :Good) SET ?n.{long} = 1"),
+        format!("MATCH (?n :Good) SET ?n :{long_utf8}"),
+    ] {
+        let err = db.execute(&stmt).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(err.contains("limited to 255 bytes"), "{stmt}: {err}");
+    }
+    db.execute(&format!("INSERT (X3 :{ok} {{{ok}: 2}})")).unwrap();
+    assert_eq!(count(&format!("MATCH (?n :{ok}) RETURN ?n")), 2);
+    // The rejected INSERT created nothing.
+    let err = db.query("MATCH (?n) WHERE ?n == X1 RETURN ?n").err().unwrap();
+    assert!(err.to_string().contains("'X1' not found"), "{err}");
+    drop(db);
+    let db = Database::open(dir.path()).unwrap();
+    assert_eq!(db.query(&format!("MATCH (?n :{ok}) RETURN ?n")).unwrap().rows().len(), 2);
 }
 
 /// I4: one invalid UTF-8 byte aborts the whole import (no line skip, no line number).

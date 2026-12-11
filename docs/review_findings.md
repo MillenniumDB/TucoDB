@@ -170,6 +170,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 **I3. Label or key name over ~4 KB panics** · `importer.rs:1818-1834` · Medium · Reproduced
 - **Defect:** slice index out of range, and the length is silently truncated by `as u16`.
 - **Test:** `i3_import_long_label_name_does_not_panic`.
+- **Status: ✅ FIXED.** Label and key names are limited to 255 UTF-8 bytes (`MAX_NAME_BYTES`). On import a longer name is a line warning, following the usual malformed-line rule. At runtime `get_or_create_label_id` / `get_or_create_key_id` return a `SchemaError` before touching the in-memory catalog. Before this, a name too big for a catalog page was added to the in-memory catalog before the save failed. Test: `i3_label_and_key_names_are_limited_to_255_bytes`.
 
 **I4. One invalid UTF-8 byte aborts the whole import** · `importer.rs:474` · Medium · Reproduced
 - **Effect:** the error has no line number and the line is not skipped, unlike other parse errors.

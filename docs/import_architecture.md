@@ -89,6 +89,7 @@ Every node has a first-class identifier (`Name` / `NodeName`) so queries can ref
 <ToNodeName>   <- <FromNodeName> :<Label> [<Key>:<Value>]*
 ```
 - Defines a directed edge between two nodes (each identified by any valid `<NodeName>`) with a mandatory label and optional properties.
+- Label and property key names are limited to 255 UTF-8 bytes. A longer name is a line warning: the rest of the line is skipped, what came before it on the line is kept, and an edge whose label is too long is not created.
 
 ### 3.3 Property Values
 - **String**: Must be double-quoted (`"..."`); unquoted identifiers, bare hex literals, and bare UUIDs are rejected as property values (both at top level and inside lists/dicts). Inlined if $\le 8$ bytes (`STR_INL`), otherwise external file offset (`STR_EXT`).

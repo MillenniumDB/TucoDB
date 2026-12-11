@@ -210,6 +210,7 @@ At Page 0 (starting at `OFFSET_START_STATS = 136` and continuing across `next_ca
 | TYPE (1B) | LEN (2B)   | NAME (LEN B)    | ID (4B)  | NODE_COUNT (8B)  | EDGE_COUNT (8B)  |
 +-----------+------------+-----------------+----------+------------------+------------------+
 ```
+Label and key names are limited to `MAX_NAME_BYTES = 255` UTF-8 bytes (`stats::check_name_len`), so every entry fits in one catalog page. New longer names are rejected: as a line warning on import, and as a `SchemaError` by `get_or_create_label_id` / `get_or_create_key_id` at runtime. The check runs before the in-memory catalog is changed.
 - `TYPE`:
   - `0x00` (`PAGE_END`): End of entries on this page. If `page.bytes[4092..4096] != 0`, jump to that continuation page.
   - `0x01` (`LABEL`): Label definition (`id: u32`, name, occurrence counts).

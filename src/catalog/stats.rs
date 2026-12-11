@@ -43,6 +43,27 @@ impl TryFrom<u8> for StatType {
 /// Sentinel indicating no free slots remain in a tensor sidecar store.
 pub const NO_FREE_TENSOR_SLOT: u32 = u32::MAX;
 
+/// Longest label or property key name, in UTF-8 bytes. Names are stored in catalog pages,
+/// where one entry must fit in a single page.
+pub const MAX_NAME_BYTES: usize = 255;
+
+/// Checks a new label (`kind = "Label"`) or property key (`kind = "Property key"`) name
+/// against [`MAX_NAME_BYTES`], returning the error message if it is too long.
+pub fn check_name_len(kind: &str, name: &str) -> std::result::Result<(), String> {
+    if name.len() <= MAX_NAME_BYTES {
+        return Ok(());
+    }
+    let mut end = 32;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    Err(format!(
+        "{kind} '{}...' is {} bytes long; labels and property keys are limited to {MAX_NAME_BYTES} bytes",
+        &name[..end],
+        name.len()
+    ))
+}
+
 /// Persistent schema & slot metadata for a tensor-typed property key.
 /// Both nodes and edges using `key_id` share the same `(dtype, dim)` schema,
 /// while maintaining separate sibling sidecar stores (`node` vs `edge`).

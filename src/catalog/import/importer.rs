@@ -130,7 +130,7 @@ use crate::catalog::import::disk_vector::DiskVector;
 use crate::catalog::import::external_writer::ExternalWriter;
 use crate::catalog::import::lexer::{Lexer, Token};
 use crate::catalog::node_name::NodeName;
-use crate::catalog::stats::{StatType, TensorKeyMeta};
+use crate::catalog::stats::{StatType, TensorKeyMeta, check_name_len};
 use crate::catalog::strings::hash64;
 use crate::catalog::tensor::{
     TensorDType, hash32_f32, hash32_f64, norm_f32, norm_f64, parse_typed_tensor,
@@ -944,6 +944,22 @@ impl BulkImporter {
         })
     }
 
+    /// Whether a label name may be used; if it is new and too long, records a line error and
+    /// skips the rest of the line.
+    fn label_name_ok(&mut self, line: usize, label: &str, lexer: &mut Lexer<'_>) -> bool {
+        if self.label2id.contains_key(label) {
+            return true;
+        }
+        match check_name_len("Label", label) {
+            Ok(()) => true,
+            Err(msg) => {
+                self.record_parse_error(line, msg);
+                lexer.skip_to_endline();
+                false
+            }
+        }
+    }
+
     fn get_or_create_label(&mut self, label: &str) -> u32 {
         if let Some(&id) = self.label2id.get(label) {
             id
@@ -1265,6 +1281,10 @@ impl BulkImporter {
                     }
                 };
 
+                if !self.label_name_ok(line, &label_name, &mut lexer) {
+                    continue;
+                }
+
                 let (from_id, to_id) = if is_right_arrow {
                     (
                         self.get_or_create_node_id(first_node_rec)?,
@@ -1476,6 +1496,9 @@ impl BulkImporter {
                     // Expect label
                     match lexer.next_token() {
                         Some(Token::Identifier(lbl)) => {
+                            if !self.label_name_ok(line, lbl, lexer) {
+                                break;
+                            }
                             let label_id = self.get_or_create_label(lbl);
                             self.node_label_count += 1;
 
@@ -1491,6 +1514,9 @@ impl BulkImporter {
                             self.node_label.push(Record::new(nl))?;
                         }
                         Some(Token::StringLiteral(lbl)) => {
+                            if !self.label_name_ok(line, &lbl, lexer) {
+                                break;
+                            }
                             let label_id = self.get_or_create_label(&lbl);
                             self.node_label_count += 1;
 
@@ -1629,6 +1655,14 @@ impl BulkImporter {
         writer: &mut W,
         ext_writer: &mut ExternalWriter,
     ) -> Result<Option<(u32, Record<9>)>> {
+        if !self.key2id.contains_key(key)
+            && let Err(msg) = check_name_len("Property key", key)
+        {
+            self.record_parse_error(line, msg);
+            lexer.skip_to_endline();
+            return Ok(None);
+        }
+
         // Intercept tensor typed literals first so strict per-key schema is enforced
         if let Token::TypedString {
             datatype,

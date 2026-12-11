@@ -8,6 +8,7 @@ use crate::catalog::node_name::NodeName;
 use crate::catalog::page_allocator::PageAllocator;
 use crate::catalog::stats::{
     CatalogStats, IndexKind, IndexTarget, SecondaryIndexMeta, StatInfo, TensorKeyMeta,
+    check_name_len,
 };
 use crate::catalog::strings::StringManager;
 use crate::catalog::tensor::{TensorDType, validate_tensor_f32, validate_tensor_f64};
@@ -404,6 +405,7 @@ impl GraphCatalog {
             }
         }
 
+        check_name_len("Label", label).map_err(DatabaseError::SchemaError)?;
         let mut stats = self.stats.write().unwrap();
         if let Some(info) = stats.labels.get(label) {
             return Ok(LabelId::new(info.id, self.graph_id));
@@ -463,6 +465,7 @@ impl GraphCatalog {
             }
         }
 
+        check_name_len("Property key", key).map_err(DatabaseError::SchemaError)?;
         let mut stats = self.stats.write().unwrap();
         if let Some(info) = stats.keys.get(key) {
             return Ok(KeyId::new(info.id, self.graph_id));
