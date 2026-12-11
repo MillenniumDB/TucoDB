@@ -1,0 +1,2 @@
+// BUG: importer keeps both k:1 and k:2 for DP1; runtime SET semantics are last-write-wins.
+MATCH (?a {k: 2}) RETURN ?a, ?a.k

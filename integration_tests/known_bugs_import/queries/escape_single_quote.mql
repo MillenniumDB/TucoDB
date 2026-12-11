@@ -1,0 +1,2 @@
+// BUG: the .qm lexer keeps the backslash of \' ("it\'s"), while MQL decodes it to "it's".
+MATCH (?x :Escape) WHERE ?x.s == "it\'s" RETURN ?x

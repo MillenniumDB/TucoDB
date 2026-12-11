@@ -1,0 +1,2 @@
+// BUG: hash-join split inside EXISTS ignores outer-bound ?w (OW3 has no edge).
+MATCH (?x :OptA), (?w :OptC) WHERE EXISTS { (?x)-[:OptE]->(?y), (?w)-[:OptE]->(?z) WHERE ?y.k == ?z.k } RETURN ?x, ?w

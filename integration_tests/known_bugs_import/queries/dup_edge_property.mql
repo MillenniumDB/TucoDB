@@ -1,0 +1,2 @@
+// BUG: importer keeps both w:1 and w:2 for the same edge.
+MATCH (?a)-[?e {w: 2}]->(?b) RETURN ?a, ?b, ?e.w

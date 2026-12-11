@@ -1,0 +1,3 @@
+// BUG: ?b is created untyped (size 0) by the WHERE expression, then bound as a Node -> panic.
+// Expected assumes the later MATCH binds ?b normally (docs allow unbound vars in IS NULL).
+MATCH (?a :Dist) WHERE ?b IS NULL MATCH (?b :Dist) RETURN ?a, ?b

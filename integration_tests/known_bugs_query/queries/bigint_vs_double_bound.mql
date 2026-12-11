@@ -1,0 +1,2 @@
+// BUG: range pushdown uses ceil(bound) while the filter compares via i64->f64 rounding.
+MATCH (?x :BigInt) WHERE ?x.k >= 9007199254740996.0 RETURN ?x

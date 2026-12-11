@@ -1,0 +1,387 @@
+# Code Review Findings: Logic Errors & Optimization Opportunities
+
+_Review date: 2026-12-11 · Baseline commit: `dfc6fc1` (master)_
+
+This report covers the whole engine, split into six areas: storage & transactions, catalog & values, bulk import, parser & optimizer, query executor, and search & tensors. Each finding has an ID (e.g. `Q4`), a severity, and a confidence level:
+
+- **Reproduced:** confirmed by running the binary or a test.
+- **Read:** confirmed by reading the code and its callers.
+- **Possible:** plausible, but not demonstrated.
+
+Each finding also lists its failing regression test, where one exists.
+
+## Regression tests
+
+Every test listed below **fails on `dfc6fc1`** and should pass once its bug is fixed. No fixes are included.
+
+| Kind | Location | How to run |
+| :--- | :--- | :--- |
+| E2E MQL datasets | `integration_tests/known_bugs_query/`, `known_bugs_import/`, `known_bugs_updates/` | `./scripts/run-tests.sh --no-color --failures-only known_bugs` (Windows: `scripts\run-tests.cmd --no-color --failures-only known_bugs`) |
+| Rust tests | `tests/known_bugs_test.rs` | `cargo test -q --test known_bugs_test` |
+| Rust test (aborts process) | `tests/known_bugs_leaf_split_test.rs` | `cargo test -q --test known_bugs_leaf_split_test` |
+
+Current status: 18/18 integration queries FAIL, 14/14 `known_bugs_test` FAIL, and `known_bugs_leaf_split_test` aborts with SIGABRT.
+
+> ⚠️ These tests make `cargo test` and the full integration suite red until the bugs are fixed. On Windows, the `Stop` hook only triggers on `src/` changes, so these files alone do not trigger it. If you need a green baseline, mark the Rust tests `#[ignore]` or move the datasets aside temporarily.
+
+Where the correct behaviour was a judgement call, the expected output records the assumption in a `//` comment in the query file (see [Assumptions in the tests](#assumptions-in-the-tests)).
+
+---
+
+## 1. Highest-priority issues
+
+| # | ID | Issue | Impact | Test |
+| :- | :- | :--- | :--- | :--- |
+| 1 | C1 | String store's append cursor lands inside live data after a reopen or rollback | **Silent data corruption** | `known_bugs_updates/multipage_blob_survives_reopen` |
+| 2 | T1 | Tensor store rollback leaves a reused free slot marked ALIVE | Phantom search hits; a later insert can overwrite another entity's vector | `t1_tensor_rollback_restores_reused_free_slot` |
+| 3 | I1 | Import keeps every value of a repeated property | Index and reads disagree; stats are double-counted | `known_bugs_import/dup_*` (4 queries) |
+| 4 | I6 | Re-import leaves a stale `graph.db-journal`, which is replayed over the fresh import | Corrupted fresh import | `i6_reimport_ignores_stale_journal` |
+| 5 | E1/E2 | Updates write to entities deleted earlier in the same statement | Ghost nodes, orphan index entries | `e1_…`, `e2_…` |
+| 6 | S3 | Lazy `RowStream` holds no read permit | A concurrent write mutates pages under an open stream (reachable from the Python and Node bindings) | `s3_row_stream_is_isolated_from_concurrent_writer` |
+| 7 | S1 | `BPlusTreeDir<8>` directory page overflows | Panic in BM25 `term_stats` trees | `s1_dir_page_layout_*` |
+| 8 | S2 | Leaf split after deletes panics, then the process aborts | Process abort | `known_bugs_leaf_split_test` |
+| 9 | Q4 | `RETURN DISTINCT … ORDER BY … LIMIT <huge>` aborts the process (new in `dfc6fc1`) | Kills the host process, including the bindings | `known_bugs_query/distinct_order_huge_limit` |
+| 10 | Q1/Q2 | Rewriter produces wrong results (correlated hash join; mixed-type range pushdown) | Wrong query results | `known_bugs_query/*` |
+
+---
+
+## 2. Logic errors by area
+
+### 2.1 Storage & transactions (`src/storage/`, `src/db.rs`)
+
+**S1. Directory page layout overflows for N = 8** · `bplus_tree/dir.rs:22` · High · Reproduced (arithmetic)
+- **Defect:** `MAX_RECORDS = (PAGE_SIZE - 4) / (N + 4)` ignores child slot `MAX_RECORDS + 1`. The layout actually needs `8 + MAX*(N+4) <= 4096`.
+- **Effect for N = 8:** MAX = 341 and `KEYS_OFFSET` = 1372, so the last key ends at byte 4100. A BM25 `term_stats` tree (`BPlusTree<8>`) with about 341 leaves under one directory panics at `dir.rs:63`, on both the bulk-load path and the incremental insert path.
+- **Other widths:** all other N in use happen to fit.
+- **Fix:** `(PAGE_SIZE - 8) / (N + 4)`. This changes the on-disk layout for N = 8.
+- **Test:** `s1_dir_page_layout_fits_in_page_for_n8`, `s1_dir_page_layout_fits_in_page_for_all_used_widths`.
+
+**S2. Leaf split panics after deletes** · `bplus_tree/leaf.rs:908/927`, panics at `:1038` · High · Reproduced
+- **Defect:** `delete_record` never recomputes `redundant_bitset`. When a leaf with a stale (loose) bitset later splits and all records fit under the tight bitset, `n_records_left` and `n_records_right` stay 0 and `all_records[total]` goes out of bounds.
+- **Why the process aborts:** the panic happens under `page.write()`, which poisons the frame lock. `BufferManager::drop → flush_all` then panics inside a destructor.
+- **Test:** `known_bugs_leaf_split_test` (separate binary because it aborts).
+
+**S3. `RowStream` holds no read permit** · `db.rs:651`, `db.rs:183` · High · Reproduced
+- **Defect:** the read guard in `query_stream_with_cancel` is a local that is dropped on return. The lazy stream keeps pinned leaves, cached bitsets and a `BptQueryCache` while a writer, from another thread or the same one, splits or recompresses those leaves.
+- **Test:** `s3_row_stream_is_isolated_from_concurrent_writer` shows a write committing while the stream is open.
+
+**S4. Journal directory entry never fsynced** · `journal.rs:64-83`, `:162-168` · Medium · Read
+- **Effect:** depending on the filesystem, a crash can lose the hot journal, so a torn transaction can't be rolled back. Or the unlink is not durable, so a committed transaction is rolled back on reopen.
+- **Test:** none (needs power-loss simulation).
+
+**S5. `Database::flush` writes outside any journal** · `db.rs:722-726` · Medium · Read
+- **Defect:** `save_stats()` can reallocate catalog and stats continuation pages and the free list with no rollback journal.
+- **Effect:** a crash mid-flush tears them.
+- **Test:** none (needs fault injection).
+
+**S6. Flush race and deadlock risk** · `buffer_manager.rs:661-671`, `:597` · Medium · Possible
+- **Lost dirty bit:** a page written between the pwrite and `dirty.store(false)` loses its dirty bit.
+- **Deadlock risk:** `flush_*` and `rollback_write_tx` hold the global `state` mutex while waiting on frame locks.
+
+**S7. `append_page` page-count drift** · `buffer_manager.rs:546` · Low · Read
+- **Defect:** the page count is incremented before `find_available_frame_locked`.
+- **Effect:** on `BufferPoolFull` the count stays bumped with no page behind it.
+
+**S8. Recovery and rollback read the whole journal into memory** · `journal.rs:195-198` · Medium · Read
+- **Effect:** a large transaction can run out of memory during rollback or recovery.
+
+**S9. Two free-list pop paths under different mutexes** · `page_allocator.rs:39-69` vs `buffer_manager.rs:314-349` · Low · Possible
+- **Effect:** the same page could be popped twice. This is only reachable if writes ever run concurrently.
+
+**S10. Commit error after the data is durable** · `db.rs:888-900` · Low · Possible
+- **Defect:** if `commit_and_remove` fails after the data is durable, the caller sees a failure, but the leftover journal rolls the commit back on the next open.
+
+### 2.2 Catalog & values (`src/catalog/`)
+
+**C1. String store append cursor corrupts data after reopen or rollback** · `strings.rs:93-113` · **High** · Reproduced
+- **Defect:** when the last string page is a continuation of a multi-page blob, `scan_last_page_offset` reads payload bytes as LEB128 lengths and stops at the first `0x00`. The next `put_ext_*` then overwrites live data.
+- **When it runs:** on every `GraphCatalog::open` and every rollback (`reload_from_catalog`).
+- **Repro:** import a 1000-int list, then insert a 300-char string in a new process. Reading the list fails with `Unknown nested value tag: 0x79` (0x79 is `'y'`).
+- **Fix:** persist the append offset, or a per-page first-record offset.
+- **Test:** `known_bugs_updates/multipage_blob_survives_reopen`.
+
+**C2. `SET` with the same instant in another form is ignored** · `graph_catalog.rs:2011`, `:2204` · Medium · Reproduced
+- **Defect:** the "no change" check uses `DateTime::eq`, which compares only the instant.
+- **Example:** `date("2000-01-01")` → `datetime("2000-01-01T00:00:00Z")` reports `properties_set=0` and keeps the old form. Timezone-only changes are also lost.
+- **Fix:** compare the encoded records.
+- **Test:** `known_bugs_updates/datetime_set_same_instant`.
+
+**C3. `Hash` and `Eq` disagree for `Double(-0.0)`** · `value.rs:1056` · Medium · Reproduced
+- **Effect:** `0.0 == -0.0`, but the two hash differently, which breaks DISTINCT, GROUP BY and HashJoin.
+- **Test:** `c3_value_hash_consistent_with_eq_for_signed_zero`.
+
+**C4. `impl Eq for Value` despite NaN** · `value.rs:1048` · Medium · Read
+- **Effect:** every NaN becomes its own group or key. NaN only comes from parameters or the embedded API.
+- **Test:** none (design decision needed).
+
+**C5. `partial_cmp(Int(1), Double(1.0)) == Equal` but `==` is false** · `value.rs:1093` · Low/Medium · Read
+- **Effect:** sort-based and hash-based operators disagree, so results depend on the chosen plan. The `as f64` cast also loses precision above 2^53.
+- **Test:** none (design decision).
+
+**C6. Inline strings lose trailing NUL bytes** · `value.rs:647-660`, `node_name.rs:145-157` · Low · Reproduced
+- **Effect:** `"a\0"` decodes as `"a"`, and node names that differ only by trailing NULs collide.
+- **Test:** `c6_inline_string_with_trailing_nul_round_trips`.
+
+**C7. `Node`/`Edge`/`Label`/`Key` encoded with the `Integer` tag** · `value.rs:553-568` · Low · Read
+- **Effect:** stored values decode as `Int`, which also causes needless rewrites in `set_*_property`.
+
+**C8. Nested `-0.0` not canonicalized** · `value.rs:754-757` · Low · Read
+- **Effect:** `[0.0]` and `[-0.0]` produce different blobs, so lookups miss.
+
+**C9. `BinaryDecoder::read_string` `pos + len` overflow** · `value.rs:886/892` · Low · Possible
+- **Reach:** corrupted data only. Fix with `checked_add`.
+
+**C10. An empty blob is indistinguishable from end-of-data** · `strings.rs:104` · Low · Possible
+- **Reach:** only via public `put_ext_bytes(&[])`.
+
+### 2.3 Bulk import (`src/catalog/import/`)
+
+**I1. Repeated properties on one entity are all stored** · `importer.rs:1409-1422`, `:1278-1285` · **High** · Reproduced
+- **Defect:** dedup only removes byte-identical tuples, while the runtime `set_property` replaces the old value.
+- **Example:** `DP1 :DupProp k:1` followed by `DP1 k:2`. Then `MATCH (?a {k: 2}) RETURN ?a.k` returns `1`, and `WHERE ?a.k == 2` returns nothing.
+- **Also affects:** single-line repeats (`m:1 m:2`) and edges (`w:1 w:2`). It also feeds T2.
+- **Tests:** `known_bugs_import/dup_node_property_across_lines`, `dup_node_property_same_line`, `dup_node_property_filter`, `dup_edge_property`.
+
+**I2. Header counters counted before dedup** · `importer.rs:1308,1323,1409` → `:1798` · Medium · Reproduced
+- **Example:** `A :P :P` + `A :P` counts 3 label tuples, so `stats().node_label_count` is 24 instead of 22.
+- **Test:** `i2_import_header_counts_ignore_duplicate_tuples`.
+
+**I3. Label or key name over ~4 KB panics** · `importer.rs:1818-1834` · Medium · Reproduced
+- **Defect:** slice index out of range, and the length is silently truncated by `as u16`.
+- **Test:** `i3_import_long_label_name_does_not_panic`.
+
+**I4. One invalid UTF-8 byte aborts the whole import** · `importer.rs:474` · Medium · Reproduced
+- **Effect:** the error has no line number and the line is not skipped, unlike other parse errors.
+- **Test:** `i4_import_invalid_utf8_line_is_skipped_not_fatal`.
+
+**I5. A malformed tensor literal aborts the whole import** · `importer.rs:1467-1476, 1515, 1710` · Medium · Reproduced
+- **Effect:** other bad values become per-line warnings, but a bad tensor stops everything.
+- **Test:** `i5_import_malformed_tensor_is_line_error_not_fatal`.
+
+**I6. Stale journal and tensor sidecars survive a re-import** · `importer.rs:327-342` · Medium · Reproduced
+- **Defect:** `init_db_writer` truncates `graph.db` but leaves `graph.db-journal` and the `tensor_k*` files.
+- **Effect:** the first open replays the old journal over the new import (labels come back wrong).
+- **Related:** a failed import leaves a zeroed page 0 behind.
+- **Test:** `i6_reimport_ignores_stale_journal`.
+
+**I7. Repeated tensor property leaves two ALIVE slots** · `importer.rs:1526-1533` · Low · Reproduced by the reviewer
+- **Root cause:** same as I1. Vector search probably returns the entity twice.
+
+**I8. The `.qm` lexer keeps the backslash of unknown escapes** · `import/lexer.rs:287-292` · Low/Medium · Reproduced
+- **Defect:** `"it\'s"` is imported as `it\'s`, while MQL documents `\'` and decodes it to `it's`, so equality never matches.
+- **Test:** `known_bugs_import/escape_single_quote`.
+
+**I9. A UTF-8 BOM drops the first line** · `import/lexer.rs:176-179` · Low · Reproduced
+- **Also:** the warning leaks `PageId { graph_id: 4294967295 … }`.
+- **Test:** `i9_import_skips_utf8_bom`.
+
+**I10. Numeric literal edge cases** · `import/lexer.rs:369-377` · Low · Read
+- **Overflow:** integers past the i64 range are invalid instead of falling back to Double.
+- **`1E400`:** becomes `inf`.
+- **Leading `+`:** `+5` is rejected.
+- **UUID-like tokens:** can lex as `Double(inf)`.
+
+**I11. Strings of 8 bytes or less are zero-padded with no length** · `importer.rs:939-944` · Low · Possible
+- **Shared:** same on-disk format as C6.
+
+### 2.4 Query parser & optimizer (`src/query/parser/`, `src/query/optimizer/`, `src/query/expr/`)
+
+**Q1. Hash-join split inside OPTIONAL and EXISTS ignores outer bindings** · `optimizer/rewriter.rs:45, 445`, `optimizer/mod.rs:932` · **High** · Reproduced
+- **Defect:** the right side is planned with `safe_assigned_vars` taken away, so it re-enumerates `?w` and overwrites it.
+- **Effect:** OPTIONAL returns 9 rows instead of 3, and EXISTS admits a node with no edge.
+- **Tests:** `known_bugs_query/optional_correlated_hash_join`, `exists_correlated_hash_join`.
+
+**Q2. Range pushdown drops values of other types** · `optimizer/rewriter.rs:308`, `plans/property_range_plan.rs:19` · **High** · Reproduced
+- **Defect:** by the type-rank rules in `docs/expressions.md` §8.2, `?x.k > 5` should also match String and Bool values, but the pushed-down range scans only one type family. Decimal values are never scanned at all.
+- **Test:** `known_bugs_query/range_pushdown_mixed_types`.
+
+**Q3. Hash join drops `null == null` matches** · `rewriter.rs:445`, `executor/binding_iter/hash_join.rs:67` · Medium · Reproduced
+- **Test:** `known_bugs_query/hash_join_null_keys`.
+
+**Q4. DISTINCT + ORDER BY + huge LIMIT aborts the process (new in `dfc6fc1`)** · `rewriter.rs:177` → `top_k.rs:205` · **High** · Reproduced
+- **Defect:** `Vec::with_capacity(offset + limit)` has no cap, unlike the non-distinct path, which caps at 1024.
+- **Test:** `known_bugs_query/distinct_order_huge_limit.ordered`.
+
+**Q5. Variable first used in an expression, then bound by MATCH, panics** · `parser/expr_parser.rs`, `parser/mod.rs:1790` · High · Reproduced
+- **Defect:** the variable is created with type `Unassigned`, which has size 0.
+- **Effect:** `range end index 12 out of range` at `binding_id.rs:79`.
+- **Test:** `known_bugs_query/var_used_before_match`.
+
+**Q6. RETURN aliases overwrite pattern variables** · `parser/mod.rs` `parse_return_items` (~2457) · Medium · Reproduced
+- **Example:** `RETURN ?y AS ?x, ?x AS ?y` returns `AY1,AY1`.
+- **Test:** `known_bugs_query/return_alias_swap`.
+
+**Q7. `-<digit>` is always lexed as a negative literal** · `parser/lexer.rs:383` · Medium · Reproduced
+- **Example:** `?x.v-1` fails with `Unexpected trailing token Integer(-1)`.
+- **Test:** `known_bugs_query/subtraction_without_spaces`.
+
+**Q8. Integer arithmetic overflow** · `expr/mod.rs:626` (Add), `:652` (Sub / unary minus) · Medium · Reproduced
+- **Effect:** panics in debug builds and wraps silently in release.
+- **Test:** `known_bugs_query/int_add_overflow`.
+
+**Q9. Large integers vs a Double bound in range pushdown** · `plans/property_range_plan.rs:268` · Low · Reproduced
+- **Defect:** the index range uses `ceil(d)`, but the filter compares via `i as f64`.
+- **Test:** `known_bugs_query/bigint_vs_double_bound`.
+
+### 2.5 Query executor (`src/query/executor/`)
+
+**E1. `SET` on edges removed by `DETACH DELETE` in the same statement** · `update.rs:373-397` · High · Reproduced
+- **Defect:** incident edges are never added to `deleted_edges_in_stmt`.
+- **Effect:** `properties_set=3`, and orphan `edge_key_value` entries and key stats point at deleted edges.
+- **Test:** `e1_set_on_edges_removed_by_detach_delete_is_skipped`.
+
+**E2. `INSERT` resurrects a node deleted in the same statement** · `update.rs:600-603` · High · Reproduced
+- **Defect:** the `Var` branch skips the `deleted_nodes_in_stmt` check.
+- **Effect:** `MATCH (?a :Zombie)` returns `Node(4)`, which has no name.
+- **Test:** `e2_insert_does_not_resurrect_node_deleted_in_same_statement`.
+
+**E3. Tensor top-k fast path drops NULL distances** · `binding_iter/tensor_top_k_scan.rs:200-218, 297` · Medium · Reproduced
+- **Effect:** results depend on whether LIMIT is present (without LIMIT, NULL sorts first). A dim/dtype mismatch or a zero-norm query returns 0 rows.
+- **Test:** `known_bugs_query/tensor_topk_null_distance.ordered`.
+
+**E4. `OrderedPropertyScan::explain()` hides its runtime fallback** · `ordered_property_scan.rs:360-373` · Low/Medium · Reproduced by the reviewer
+- **Effect:** EXPLAIN ANALYZE shows the wrong plan shape and timings.
+
+**E5. Operators don't check for cancellation in `next()`** · `filter.rs:37`, `binding_id_iter/index_scan.rs:67`, DistinctHash, Slice, BGPIter · Low/Medium · Read
+- **Effect:** a selective scan can't be cancelled until it finishes.
+
+**E6. `partial_cmp(...).unwrap_or(Equal)` with NaN is not a total order** · `order_by.rs:74, 250`, `top_k.rs` · Low · Possible
+- **Effect:** since Rust 1.81 the sort may panic. Only reachable through parameters or the API.
+
+**E7. HashJoin key canonicalization disagrees with filter equality above 2^53** · `hash_join.rs:62-80` · Low · Possible
+
+### 2.6 Search, tensors & CLI (`src/storage/text_search/`, `sparse_search/`, `tensor_store.rs`, `cli/line_editor.rs`)
+
+**T1. Tensor rollback corrupts the free list** · `tensor_store.rs:311-331` (reuse), `:413-438` (rollback) · **High** · Reproduced
+- **Defect:** the reused slot's old meta is not saved to `meta_undo`.
+- **Effect:** after a rollback, the scan returns phantom entity 99. The next `put_tensor` reads garbage as the next-free pointer, and for norm = 1.0 it overwrites live slot 0.
+- **Test:** `t1_tensor_rollback_restores_reused_free_slot`.
+
+**T2. Document-frequency drift on removal** · `sparse_search/bm25.rs:593-600`, `text_search/index.rs:246-252` · Medium · Read
+- **Defect:** df is decremented before checking that a posting was actually removed. `set_node_property` reports only the first old value of a multi-valued key, and multi-valued keys exist because of I1.
+- **Effect:** stale postings and wrong IDF.
+
+**T3. NFD and NFC forms normalize differently** · `text_search/normalize.rs:208-218` · Low/Medium · Read
+- **Examples:** precomposed `ǹ`, `ẃ`, `ḱ` and polytonic Greek keep their accents, while the decomposed forms lose them.
+
+**T4. Stopwords not removed with `normalize: identity`** · `bm25.rs:504`, `stopwords.rs:45-49` · Low · Read
+
+**T5. NaN or +inf scores pin the dot-product top-k** · `hybrid_search_scan.rs:45-53`, `tensor_store.rs:169-177` · Low · Possible
+- **When:** huge f64 vectors overflow.
+
+**T6. Linear fusion is asymmetric** · `hybrid_search_scan.rs:384-392`, `sparse_search/hybrid.rs:83-108` · Low · Read (design)
+- **Effect:** the lowest BM25 hit scores 0, and dense-only hits never get a BM25 score.
+
+**T7. BM25 without LIMIT is not cancellable** · `sparse_search/cursor.rs:364-428`, `bm25_search_scan.rs:281` · Low · Read
+
+**T8. Line editor uses char count instead of display width** · `cli/line_editor.rs:1854-1905, 1970` · Low · Read
+- **Effect:** CJK, emoji, combining marks and ANSI prompts lay out wrongly.
+- **Also:** macOS has no interactive editor at all (`cli/query.rs:492` is Linux/Windows only).
+
+---
+
+## 3. Verified correct (no action needed)
+
+Each of these was checked against a brute-force implementation or by targeted tests:
+
+- **Leapfrog triejoin (`15c999b`):** 14 patterns (triangles, 4-cycles, self-loops, labels, correlated input, OPTIONAL) on a random 300-node / 5000-edge graph matched brute-force counts.
+- **ORDER BY / TopK / OrderedPropertyScan (`dfc6fc1`):** Int, Double and String keys, ASC and DESC, many LIMIT/OFFSET combinations, multi-key ordering, and DISTINCT all matched. Q4 is the exception.
+- **BM25:** the IDF, avgdl and k1/b handling are correct. The MaxScore upper bound is valid, and 20,000 random cases matched brute force, including the label-filter path.
+- **Search plumbing:** posting cursor seek at range end, RRF ranks, min-max and DBSF normalization guards, zero-vector cosine handling, trie UTF-8 handling, and heap tie-breaks are all correct.
+- **Import pipeline:** the external sort (run boundaries, last partial run, cross-run dedup, multi-pass merge), the parallel radix sort, chunking, and the ext2id key format are correct.
+- **Parser and executor basics:** Pratt precedence, DateTime and String range bounds, inclusive/exclusive bound merging, aggregates (empty groups, `COUNT(*)` vs `COUNT(expr)`), and BFS shortest paths are correct.
+
+---
+
+## 4. Optimization opportunities
+
+### 4.1 High impact
+
+| Area | Location | Opportunity |
+| :--- | :--- | :--- |
+| Optimizer | `join_order/leapfrog_optimizer.rs:106` | `try_build` returns `None` whenever a range is pushed down, so `MATCH (?a)-[:E]->(?b) WHERE ?a.k > 5` falls back to greedy nested loops. Plan the range as a leapfrog participant, or as a post-filter. |
+| Optimizer | `plans/node_property_plan.rs:58` vs `property_range_plan.rs:513`; `plans/edge_plan.rs:57-86` | Equality is costed at `count/3`, less selective than a range (`0.25`/`0.4`). An edge from a bound endpoint is estimated at `E/2` instead of `E/N`. Both lead to poor join orders. |
+| Buffer pool | `buffer_manager.rs:488-533` | `get_page` takes the global mutex even on hits and does the 4 KB `pread` while holding it, which serializes readers. Use a sharded table, an atomic pin on hit, and I/O outside the lock. |
+| Executor | `binding_iter/assign_properties.rs:50-56` | Every row resolves `get_key_id(&name)` (lock + String hash), clones the Value, and walks the B+Tree from the root. Resolve `KeyId`s in `begin()` and reuse cursors. |
+| Executor | `hash_join.rs:131-163`; `group_by.rs:246,305`; `distinct_hash.rs` | HashJoin clones whole match lists and rows per probe; GROUP BY and DISTINCT allocate a key Vec per row. Use an arena with index lists, borrowed-key lookups, and a faster hasher (Fx/ahash). Expect ~2x. |
+| Commit path | `buffer_manager.rs:661-704`, `:449` | Each commit scans every frame twice. Keep a per-graph dirty list, sort it, and coalesce writes with `pwritev`. |
+| Import | `importer.rs:620, 753, 771` | Three of the 14 sorts are full re-sorts that could be one counting pass on label id from the previous order. |
+| Import | `cli/import.rs:71`; `disk_vector.rs:333,346` | The CLI never sets `temp_dir`, so everything stays in RAM. Each sort also allocates a full-size `aux` buffer. Expose `--temp-dir`/`--mem-limit` and reuse `aux`. |
+| Search | `sparse_search/bm25.rs:279-281` | `bulk_build` inserts into the trie once per (doc, term). Count df in memory, then insert each term once. Several times faster builds. |
+
+### 4.2 Medium impact
+
+- **Page writes** (`page.rs:76-80`): every `PageGuard::write()` locks the `journals` mutex and does a HashMap + HashSet lookup. A per-frame "journaled in this tx" epoch flag would make only the first write per transaction slow.
+- **Leaf insert/delete** (`leaf.rs:792/821`):
+  - They take the write lock before checking for no-ops, so idempotent inserts dirty and journal the page.
+  - `:861-865` and `:800-804` shift records one at a time instead of with one `copy_within`.
+  - `search_index` decodes a full record per probe.
+- **Journal** (`journal.rs:134-137`, `:195`):
+  - Each before-image costs two unbuffered syscalls.
+  - Recovery loads the whole journal into memory (also fixes S8).
+- **Mutation events** (`graph_catalog.rs:1377`): each mutation builds an event (String + 2 Value clones) even when no index hooks are attached. Check `is_empty()` first.
+- **Stats persistence** (`graph_catalog.rs:400-433`, `:459-492`): every new label or key name re-serializes all stats pages, O(n²) for wide schemas. Persist once at commit.
+- **Ext value cache** (`value.rs:661-671`, `strings.rs:140`): external blobs are immutable and deduplicated. An offset → `Arc<str>`/`Value` LRU would make repeated decodes nearly free.
+- **Ext value lookup** (`strings.rs:149/158`, `:207-247`):
+  - `get_bytes` takes the first page's lock twice.
+  - `find_bytes_offset` copies each whole candidate before comparing.
+- **Property reads** (`graph_catalog.rs:1604-1642`): reading properties and labels takes a stats lock and clones a String per record.
+- **No-change check** (`graph_catalog.rs:2001-2022`): comparing the raw 9-byte records would skip the decode entirely, and also fixes C2.
+- **Path queries** (`binding_id_iter/path_iter.rs:318, 633`):
+  - There is one Vec and a new range per (node, NFA transition).
+  - Visited sets use SipHash.
+  - Path dedup runs even when no path variable is requested.
+  - Everything is materialized in `begin()`.
+- **OPTIONAL / EXISTS** (`left_outer_join.rs:81`, `semi_anti_join.rs:43-44`): each outer row is deep-cloned.
+- **Selective labels** (`ordered_property_scan.rs:108-140`): there is one point probe per row. Use a bitset for small labels and a merge anti-join for the DESC null tail.
+- **Text pipeline:**
+  - `trie.rs:404-410` allocates two Vecs per node visit.
+  - `bm25.rs:498-511` and `tokenize.rs:100-119` allocate a `Vec<String>` plus a `HashMap` per document.
+  - `index.rs:380-400` has no top-k pushdown in text search.
+- **Dense scan** (`tensor_store.rs:98-105, 690-701`, `catalog/tensor.rs:304-333`):
+  - Each vector is copied, and the f32 → f64 widening halves SIMD lanes. Expect ~1.5–2x from fixing both.
+  - `:586-597` reads all of `.meta` on every query.
+- **BM25 bounds** (`bm25.rs:525-540`, `:664`): bounds only ever loosen, so pruning decays on frequently updated indexes.
+- **Import read loop** (`importer.rs:473-479`): per-line `read_line` means UTF-8 validation and a copy per line. Read large blocks and validate once per block (also helps I4).
+- **Import sort/write overlap** (`importer.rs:563-784`): the next tree could be sorted on a worker thread while the current one is written.
+- **Parameterized updates** (`update.rs:162`): updates are optimized without params, so `$param` range pushdown never fires.
+- **Multiple MATCH clauses** (`rewriter.rs:41`): there is no pushdown across them, so filters run after the full join.
+
+### 4.3 Low impact
+
+- **Planning:**
+  - Greedy join ordering deep-clones the plan per candidate (`greedy_optimizer.rs:40-70`).
+  - `Var` hashes, compares and clones a `String` (`var.rs:25,90`).
+  - The whole plan is cloned before rewriting (`optimizer/mod.rs:110`).
+- **Directory insert** (`dir.rs:400-441`): case A rewrites the whole node through Vecs.
+- **Import:**
+  - Strings are hashed twice (`importer.rs:875-903`).
+  - The error list is unbounded (`:990-995`).
+  - The disk path ignores `skip_dedup` and copies single runs (`disk_vector.rs:688-690,744`).
+  - `DictCountStat` uses SipHash with an `assert!` per tuple (`bulk_load.rs:55-72`).
+- **BM25 scoring** (`cursor.rs:143-152,254-258`): precompute `k1*(1-b)` and `k1*b/avgdl`.
+- **CLI output** (`cli/query.rs:284-305`): CSV is fully materialized, with one node-name lookup per cell.
+- **UNION** (`union.rs:41`): one scratch Vec per row.
+
+---
+
+## Assumptions in the tests
+
+Where the correct behaviour was a choice, the tests assume the following. Adjust the expected files if you choose otherwise.
+
+| Test | Assumption |
+| :--- | :--- |
+| `known_bugs_import/dup_*` | Import is last-write-wins, matching the runtime `SET`. |
+| `known_bugs_query/int_add_overflow` | Int overflow promotes to Double, consistent with `SUM` in `docs/expressions.md`. Returning null or an error would need a different expected file. |
+| `known_bugs_query/var_used_before_match` | The later `MATCH` binds `?b` normally, giving a 16-row cross product. If you choose to reject the query, move it to `errors/`. |
+| `known_bugs_query/tensor_topk_null_distance` | The LIMIT result must equal the prefix of the no-LIMIT result (NULL first in ASC). |
+| `e1_…` | SET on an edge deleted in the same statement is skipped silently, as SET on a deleted node already is. |
+| `e2_…` | Either rejecting the statement or creating a fresh node is accepted; writing onto the deleted ID is not. |
+| `s3_…` | A writer must block while a `RowStream` is open (reader/writer gate, no MVCC). |
+| `i4_…`, `i5_…` | Bad lines become per-line errors and the rest of the file is imported, as for other parse errors. |
+
+## Findings without tests
+
+These have no regression test because they need crash or power-loss simulation, fault injection, concurrency timing, a design decision, or they are unreachable from the public API:
+
+S4–S10, C4, C5, C7–C10, I7, I10, I11, E4–E7, T2–T8.

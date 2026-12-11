@@ -1,0 +1,2 @@
+// BUG: range pushdown scans only one type family; by type-rank rules String/Bool are > 5.
+MATCH (?x :RangeP) WHERE ?x.k > 5 RETURN ?x

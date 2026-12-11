@@ -1,0 +1,2 @@
+// BUG: AS ?x overwrites the pattern variable ?x before the next item reads it.
+MATCH (?x)-[:AliasE]->(?y) RETURN ?y AS ?x, ?x AS ?y

@@ -1,0 +1,2 @@
+// BUG (dfc6fc1): DISTINCT top-k heap preallocates OFFSET+LIMIT entries and aborts the process.
+MATCH (?x :Dist) RETURN DISTINCT ?x.v ORDER BY ?x.v DESC LIMIT 100000000000000

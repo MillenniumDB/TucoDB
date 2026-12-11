@@ -1,0 +1,74 @@
+RP1 :RangeP k:10
+RP2 :RangeP k:"abc"
+RP3 :RangeP k:true
+RP4 :RangeP k:3
+RP5 :RangeP k:7.5
+HA1 :HashA z:1
+HA2 :HashA
+HB1 :HashB z:1
+HB2 :HashB
+OX1 :OptA
+OW1 :OptC
+OW2 :OptC
+OW3 :OptC
+OY1 k:1
+OZ1 k:1
+OZ2 k:1
+OX1 -> OY1 :OptE
+OW1 -> OZ1 :OptE
+OW2 -> OZ2 :OptE
+DL1 :Dist v:3
+DL2 :Dist v:1
+DL3 :Dist v:2
+DL4 :Dist
+AX1 :Alias
+AY1 :Alias
+AX1 -> AY1 :AliasE
+BI1 :BigInt k:9007199254740995
+NZ1 :NegZero v:0.0 s:1.0
+NZ2 :NegZero v:0.0 s:-1.0
+TQ :Art e:tensorFloat("[1.0, 0.0]")
+TA :Art e:tensorFloat("[0.9, 0.1]")
+TB :Art e:tensorFloat("[0.0, 1.0]")
+TC :Art title:"no embedding"
+F1 :Filler
+F2 :Filler
+F3 :Filler
+F4 :Filler
+F5 :Filler
+F6 :Filler
+F7 :Filler
+F8 :Filler
+F9 :Filler
+F10 :Filler
+F11 :Filler
+F12 :Filler
+F13 :Filler
+F14 :Filler
+F15 :Filler
+F16 :Filler
+F17 :Filler
+F18 :Filler
+F19 :Filler
+F20 :Filler
+F21 :Filler
+F1 -> F2 :Link
+F2 -> F3 :Link
+F3 -> F4 :Link
+F4 -> F5 :Link
+F5 -> F6 :Link
+F6 -> F7 :Link
+F7 -> F8 :Link
+F8 -> F9 :Link
+F9 -> F10 :Link
+F10 -> F11 :Link
+F11 -> F12 :Link
+F12 -> F13 :Link
+F13 -> F14 :Link
+F14 -> F15 :Link
+F15 -> F16 :Link
+F16 -> F17 :Link
+F17 -> F18 :Link
+F18 -> F19 :Link
+F19 -> F20 :Link
+F20 -> F21 :Link
