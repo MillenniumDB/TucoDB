@@ -62,7 +62,12 @@ impl TryFrom<u8> for ValueDiskType {
 }
 
 /// High-level property graph value modeling the C++ Value class.
-#[derive(Debug, Clone, PartialEq, Default)]
+///
+/// `PartialEq`/`Eq`/`Hash` are the *grouping* equality used by DISTINCT, GROUP BY and hash
+/// sets: values must have the same type, all NaNs are equal, and `-0.0 == 0.0`. MQL's `==` is
+/// [`Value::query_eq`] (numbers by value across types, IEEE NaN), and MQL's `<`/`>` are
+/// `PartialOrd` (IEEE: NaN is unordered). `ORDER BY` uses the total order [`Value::sort_cmp`].
+#[derive(Debug, Clone, Default)]
 pub enum Value {
     #[default]
     Null,
@@ -1052,7 +1057,17 @@ impl std::hash::Hash for Value {
         match self {
             Self::Null => {}
             Self::Int(i) => i.hash(state),
-            Self::Double(d) => d.to_bits().hash(state),
+            // Consistent with `eq`: one hash for all NaNs and for both zeros.
+            Self::Double(d) => {
+                let canonical = if d.is_nan() {
+                    f64::NAN
+                } else if *d == 0.0 {
+                    0.0
+                } else {
+                    *d
+                };
+                canonical.to_bits().hash(state)
+            }
             Self::Decimal(d) => d.hash(state),
             Self::Bool(b) => b.hash(state),
             Self::DateTime(dt) => dt.hash(state),
@@ -1092,7 +1107,86 @@ impl Value {
                 Self::Int(_) | Self::Double(_) | Self::Decimal(_),
                 Self::Int(_) | Self::Double(_) | Self::Decimal(_),
             ) => self.partial_cmp(other) == Some(std::cmp::Ordering::Equal),
+            (Self::List(a), Self::List(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.strict_ieee_eq(y))
+            }
+            (Self::Dict(a), Self::Dict(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b)
+                        .all(|((ka, va), (kb, vb))| ka == kb && va.strict_ieee_eq(vb))
+            }
             _ => self == other,
+        }
+    }
+
+    /// Element equality inside lists and dicts for `==`: same type required (`[1] != [1.0]`),
+    /// but NaN is never equal, as at top level.
+    fn strict_ieee_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Double(a), Self::Double(b)) => a == b,
+            (Self::List(_), Self::List(_)) | (Self::Dict(_), Self::Dict(_)) => self.query_eq(other),
+            _ => self == other,
+        }
+    }
+
+    fn is_nan(&self) -> bool {
+        matches!(self, Self::Double(d) if d.is_nan())
+    }
+
+    /// Total order for sorting (`ORDER BY`, top-k): `partial_cmp`, except that NaN, which
+    /// `partial_cmp` leaves unordered, sorts after every other number and before `Bool`, and
+    /// all NaNs are equal. Lists and dicts compare element-wise with the same rule.
+    pub fn sort_cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self, other) {
+            (Self::List(a), Self::List(b)) => {
+                for (x, y) in a.iter().zip(b) {
+                    let ord = x.sort_cmp(y);
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                a.len().cmp(&b.len())
+            }
+            (Self::Dict(a), Self::Dict(b)) => {
+                for ((ka, va), (kb, vb)) in a.iter().zip(b) {
+                    let ord = ka.cmp(kb).then_with(|| va.sort_cmp(vb));
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                a.len().cmp(&b.len())
+            }
+            _ => self.partial_cmp(other).unwrap_or_else(|| {
+                // Only NaN against a number is unordered.
+                self.is_nan().cmp(&other.is_nan())
+            }),
+        }
+    }
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Int(a), Self::Int(b)) => a == b,
+            // Grouping equality: all NaNs are one value (and -0.0 == 0.0, as in IEEE).
+            (Self::Double(a), Self::Double(b)) => a == b || (a.is_nan() && b.is_nan()),
+            (Self::Decimal(a), Self::Decimal(b)) => a == b,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::DateTime(a), Self::DateTime(b)) => a == b,
+            (Self::String(a), Self::String(b)) => a == b,
+            (Self::Node(a), Self::Node(b)) => a == b,
+            (Self::Edge(a), Self::Edge(b)) => a == b,
+            (Self::Label(a), Self::Label(b)) => a == b,
+            (Self::Key(a), Self::Key(b)) => a == b,
+            (Self::List(a), Self::List(b)) => a == b,
+            (Self::Dict(a), Self::Dict(b)) => a == b,
+            // Tensor elements are finite (NaN/Inf are rejected), so IEEE `==` is reflexive here.
+            (Self::TensorF32(a), Self::TensorF32(b)) => a == b,
+            (Self::TensorF64(a), Self::TensorF64(b)) => a == b,
+            _ => false,
         }
     }
 }

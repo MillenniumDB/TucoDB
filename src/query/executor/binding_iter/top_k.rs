@@ -119,9 +119,7 @@ impl TopK {
                 None => true,
                 Some(cur_best) => match single_key {
                     Some((k, asc)) => {
-                        let ord = incoming[k]
-                            .partial_cmp(&cur_best[k])
-                            .unwrap_or(Ordering::Equal);
+                        let ord = incoming[k].sort_cmp(&cur_best[k]);
                         if asc {
                             ord == Ordering::Less
                         } else {
@@ -170,9 +168,7 @@ impl TopK {
             // Compare incoming directly against worst root BEFORE any allocation or clone!
             let is_better = match single_key {
                 Some((k, asc)) => {
-                    let ord = incoming[k]
-                        .partial_cmp(&heap[0][k])
-                        .unwrap_or(Ordering::Equal);
+                    let ord = incoming[k].sort_cmp(&heap[0][k]);
                     if asc {
                         ord == Ordering::Less
                     } else {

@@ -61,12 +61,13 @@ impl HashJoin {
     }
 
     /// Canonicalizes numeric join keys so values equal under `==` (`Int(10)`, `Double(10.0)`,
-    /// `Decimal(10)`) hash identically.
+    /// `Decimal(10)`) hash identically. A null or NaN key matches nothing (`NaN == NaN` is
+    /// false), so such rows are left out of the table / never probe it.
     fn extract_key(binding: &Binding, keys: &[Var]) -> Option<Vec<Value>> {
         let mut tuple = Vec::with_capacity(keys.len());
         for k in keys {
             let v = binding.get(k);
-            if v.is_null() {
+            if v.is_null() || matches!(v, Value::Double(d) if d.is_nan()) {
                 return None;
             }
             let canon = canonical_numeric_key(v).unwrap_or_else(|| v.clone());

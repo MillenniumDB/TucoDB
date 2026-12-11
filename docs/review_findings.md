@@ -123,10 +123,18 @@ Where the correct behaviour was a judgement call, the expected output records th
 **C3. `Hash` and `Eq` disagree for `Double(-0.0)`** · `value.rs:1056` · Medium · Reproduced
 - **Effect:** `0.0 == -0.0`, but the two hash differently, which breaks DISTINCT, GROUP BY and HashJoin.
 - **Test:** `c3_value_hash_consistent_with_eq_for_signed_zero`.
+- **Status: ✅ FIXED** together with C4: `Hash` canonicalizes `-0.0` to `0.0` (and every NaN to one NaN).
 
 **C4. `impl Eq for Value` despite NaN** · `value.rs:1048` · Medium · Read
 - **Effect:** every NaN becomes its own group or key. NaN only comes from parameters or the embedded API.
 - **Test:** none (design decision needed).
+- **Status: ✅ FIXED.** Decision: IEEE in expressions, grouped in deduplication.
+  - `PartialEq`/`Hash` are now hand-written and serve as the grouping equality: same type, all NaNs equal, `-0.0 == 0.0`. So `Eq` holds, and DISTINCT, GROUP BY and UNION give one NaN row or group (DISTINCT over 4 NaN rows used to return 4).
+  - MQL `==` (`query_eq`) and `<`/`>` stay IEEE, now also inside lists and dicts.
+  - `ORDER BY` and top-k use a new total order, `Value::sort_cmp`, which sorts NaN after all numbers and before Bool. Before, NaN compared "equal to everything", which is not a valid sort order.
+  - Hash-join keys follow `==`, so a NaN key matches nothing, like null.
+  - No measurable cost: DISTINCT and GROUP BY over 2M Doubles run at the same speed (release build).
+  - Tests: `c4_nan_grouping_equality_and_sort_order` and `c4_nan_in_queries` (NaN stored via `$param`; DISTINCT, GROUP BY, ORDER BY ASC/DESC, top-k, `==`).
 
 **C5. `partial_cmp(Int(1), Double(1.0)) == Equal` but `==` is false** · `value.rs:1093` · Low/Medium · Read
 - **Effect:** sort-based and hash-based operators disagree, so results depend on the chosen plan. The `as f64` cast also loses precision above 2^53.

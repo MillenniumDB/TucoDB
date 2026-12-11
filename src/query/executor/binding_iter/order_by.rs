@@ -69,9 +69,7 @@ pub(crate) fn string_prefix_u64(bytes: &[u8]) -> u64 {
 #[inline]
 pub(crate) fn cmp_rows(a: &[Value], b: &[Value], criteria: &[(usize, bool)]) -> Ordering {
     for &(var_id, asc) in criteria {
-        let ord = a[var_id]
-            .partial_cmp(&b[var_id])
-            .unwrap_or(Ordering::Equal);
+        let ord = a[var_id].sort_cmp(&b[var_id]);
         if ord != Ordering::Equal {
             return if asc { ord } else { ord.reverse() };
         }
@@ -247,7 +245,7 @@ impl BindingIter for OrderBy {
                     }
                     let va = &arena[ia as usize * width + key_id];
                     let vb = &arena[ib as usize * width + key_id];
-                    let ord = va.partial_cmp(vb).unwrap_or(Ordering::Equal);
+                    let ord = va.sort_cmp(vb);
                     if asc { ord } else { ord.reverse() }
                 });
                 self.order = keyed.into_iter().map(|(_, idx)| idx).collect();

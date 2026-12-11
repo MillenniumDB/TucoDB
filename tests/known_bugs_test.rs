@@ -216,6 +216,78 @@ fn c3_value_hash_consistent_with_eq_for_signed_zero() {
     assert_eq!(hash_of(&a), hash_of(&b), "equal values must hash equally");
 }
 
+/// C4: grouping equality (`PartialEq`/`Hash`) treats all NaNs as one value; MQL `==` stays
+/// IEEE; sorting puts NaN after every number and before booleans.
+#[test]
+fn c4_nan_grouping_equality_and_sort_order() {
+    use std::cmp::Ordering;
+    let nan = Value::Double(f64::NAN);
+    let other_nan = Value::Double(-f64::NAN);
+    assert_eq!(nan, other_nan, "Eq must be reflexive for NaN");
+    assert_eq!(hash_of(&nan), hash_of(&other_nan));
+    assert_ne!(nan, Value::Double(0.0));
+    assert_ne!(Value::Int(1), Value::Double(1.0), "grouping equality stays type-strict");
+    // MQL `==` is IEEE, also inside lists.
+    assert!(!nan.query_eq(&nan));
+    assert!(!Value::List(vec![nan.clone()]).query_eq(&Value::List(vec![nan.clone()])));
+    assert!(Value::List(vec![Value::Double(-0.0)]).query_eq(&Value::List(vec![Value::Double(0.0)])));
+    assert!(!Value::List(vec![Value::Int(1)]).query_eq(&Value::List(vec![Value::Double(1.0)])));
+    assert_eq!(nan.partial_cmp(&Value::Int(1)), None);
+    // Sorting: numbers < NaN == NaN < Bool.
+    assert_eq!(nan.sort_cmp(&Value::Double(f64::INFINITY)), Ordering::Greater);
+    assert_eq!(Value::Int(i64::MAX).sort_cmp(&nan), Ordering::Less);
+    assert_eq!(nan.sort_cmp(&other_nan), Ordering::Equal);
+    assert_eq!(nan.sort_cmp(&Value::Bool(false)), Ordering::Less);
+    assert_eq!(
+        Value::List(vec![Value::Int(1), nan.clone()]).sort_cmp(&Value::List(vec![Value::Int(1), Value::Int(5)])),
+        Ordering::Greater
+    );
+}
+
+/// C4 end to end: NaN from parameters groups once in DISTINCT / GROUP BY, sorts after numbers
+/// in both directions, and never satisfies `==`.
+#[test]
+fn c4_nan_in_queries() {
+    let (_dir, db) = import(&format!(
+        "{}V1 :V x:1\nV2 :V x:2\nV3 :V x:3\nV4 :V x:4\n",
+        filler_graph()
+    ));
+    let p = Params::new().set("nan", f64::NAN);
+    let rows = |q: &str| -> Vec<String> {
+        db.query_with_params(q, &p)
+            .unwrap()
+            .rows()
+            .iter()
+            .map(|r| format!("{:?}", r.values()))
+            .collect()
+    };
+    // y is NaN for odd x and x itself for even x (NaN round-trips through storage).
+    db.execute_with_params("MATCH (?v :V) WHERE ?v.x % 2 == 1 SET ?v.y = $nan", &p)
+        .unwrap();
+    db.execute("MATCH (?v :V) WHERE ?v.x % 2 == 0 SET ?v.y = ?v.x").unwrap();
+    let base = "MATCH (?v :V) LET ?y = ?v.y";
+    let mut distinct = rows(&format!("{base} RETURN DISTINCT ?y"));
+    distinct.sort();
+    assert_eq!(distinct, ["[Double(NaN)]", "[Int(2)]", "[Int(4)]"]);
+    let mut grouped = rows(&format!("{base} GROUP BY ?y RETURN ?y, COUNT(*) AS ?c"));
+    grouped.sort();
+    assert_eq!(grouped, ["[Double(NaN), Int(2)]", "[Int(2), Int(1)]", "[Int(4), Int(1)]"]);
+    assert_eq!(
+        rows(&format!("{base} RETURN ?y ORDER BY ?y")),
+        ["[Int(2)]", "[Int(4)]", "[Double(NaN)]", "[Double(NaN)]"]
+    );
+    assert_eq!(
+        rows(&format!("{base} RETURN ?y ORDER BY ?y DESC")),
+        ["[Double(NaN)]", "[Double(NaN)]", "[Int(4)]", "[Int(2)]"]
+    );
+    // Top-k (ORDER BY + LIMIT) uses the same order.
+    assert_eq!(rows(&format!("{base} RETURN ?y ORDER BY ?y DESC LIMIT 1")), ["[Double(NaN)]"]);
+    assert_eq!(rows(&format!("{base} RETURN ?y ORDER BY ?y LIMIT 1")), ["[Int(2)]"]);
+    // `==` stays IEEE.
+    assert!(rows(&format!("{base} WHERE ?y == ?y AND ?v.x % 2 == 1 RETURN ?v")).is_empty());
+    assert!(rows(&format!("{base} WHERE ?y == $nan RETURN ?v")).is_empty());
+}
+
 /// C6: inline strings lose trailing NUL bytes on decode.
 #[test]
 fn c6_inline_string_with_trailing_nul_round_trips() {
