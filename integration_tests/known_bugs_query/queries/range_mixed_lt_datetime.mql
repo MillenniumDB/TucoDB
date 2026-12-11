@@ -1,0 +1,2 @@
+// Q2: an upper datetime bound also matches numbers and booleans.
+MATCH (?x :RangeQ) WHERE ?x.r < datetime("2019-01-01T00:00:00") AND ?x.r IS NOT NULL RETURN ?x

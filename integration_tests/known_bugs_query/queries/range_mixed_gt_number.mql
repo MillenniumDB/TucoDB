@@ -1,0 +1,2 @@
+// Q2: a lower numeric bound also matches every higher-ranked type (Bool, DateTime, String, List, Dict).
+MATCH (?x :RangeQ) WHERE ?x.r > 5 RETURN ?x

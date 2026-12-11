@@ -3,6 +3,23 @@ RP2 :RangeP k:"abc"
 RP3 :RangeP k:true
 RP4 :RangeP k:3
 RP5 :RangeP k:7.5
+RQ1 :RangeQ r:10
+RQ2 :RangeQ r:decimal("5.5")
+RQ3 :RangeQ r:7.5
+RQ4 :RangeQ r:3
+RQ5 :RangeQ r:true
+RQ6 :RangeQ r:false
+RQ7 :RangeQ r:datetime("2020-01-01T00:00:00")
+RQ8 :RangeQ r:"short"
+RQ9 :RangeQ r:"a long string value"
+RQ10 :RangeQ r:"apple"
+RQ11 :RangeQ r:[1, 2]
+RQ12 :RangeQ r:{a: 1}
+RQ13 :RangeQ
+RQ1 -> RQ2 :RangeE w:10
+RQ2 -> RQ3 :RangeE w:"text"
+RQ3 -> RQ4 :RangeE w:1
+RQ4 -> RQ5 :RangeE w:false
 HA1 :HashA z:1
 HA2 :HashA
 HB1 :HashB z:1

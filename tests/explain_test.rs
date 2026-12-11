@@ -357,3 +357,38 @@ fn test_query_cli_explain_and_explain_analyze() {
     assert!(stdout2.contains("next="));
     assert!(stdout2.contains("results="));
 }
+
+/// Range pushdown (Q2): an unbound scan also covers the types ranked above a lower bound; a
+/// bound node is checked with a single scan over all of them.
+#[test]
+fn test_explain_range_pushdown_covers_other_types() {
+    let (catalog, _guard) = setup_db();
+    let rendered = explain_query(
+        catalog.clone(),
+        "EXPLAIN MATCH (?p :Person) WHERE ?p.age >= 50 RETURN ?p",
+    )
+    .unwrap()
+    .to_string();
+    for tag in ["[Int]", "[Double]", "[Decimal]", "[StrInl..Uuid]", "[Bool..Dict]", "[Uint64..TensorF64]"] {
+        assert!(rendered.contains(&format!("key_value_node {tag}: key=age")), "{tag}:\n{rendered}");
+    }
+
+    // Two-sided numeric ranges scan only numbers.
+    let rendered = explain_query(
+        catalog.clone(),
+        "EXPLAIN MATCH (?p :Person) WHERE ?p.age >= 50 AND ?p.age < 70 RETURN ?p",
+    )
+    .unwrap()
+    .to_string();
+    assert!(!rendered.contains(".."), "{rendered}");
+
+    // With ?c bound by the edge, one node_key_value scan spans every candidate type.
+    let rendered = explain_query(
+        catalog,
+        "EXPLAIN MATCH (?p :Person)-[:Father]->(?c) WHERE ?c.age >= 1 RETURN ?c",
+    )
+    .unwrap()
+    .to_string();
+    assert!(rendered.contains("node_key_value [StrInl..TensorF64]"), "{rendered}");
+    assert_eq!(rendered.matches("node_key_value [").count(), 1, "{rendered}");
+}

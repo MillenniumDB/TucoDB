@@ -1,0 +1,2 @@
+// Q2: nothing but numbers ranks below a number (missing properties are excluded by IS NOT NULL).
+MATCH (?x :RangeQ) WHERE ?x.r < 5 AND ?x.r IS NOT NULL RETURN ?x

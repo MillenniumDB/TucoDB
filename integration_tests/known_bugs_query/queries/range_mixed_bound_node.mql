@@ -1,0 +1,2 @@
+// Q2: with ?b already bound, one node_key_value scan covers every type; the filter keeps 5.5, 7.5 and true.
+MATCH (?a)-[:RangeE]->(?b) WHERE ?b.r > 5 RETURN ?a, ?b

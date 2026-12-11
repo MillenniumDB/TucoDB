@@ -1,0 +1,2 @@
+// Q2: a two-sided string range matches only strings.
+MATCH (?x :RangeQ) WHERE ?x.r >= "apple" AND ?x.r <= "short" RETURN ?x

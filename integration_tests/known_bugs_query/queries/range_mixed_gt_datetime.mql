@@ -1,0 +1,2 @@
+// Q2: a lower datetime bound also matches String, List and Dict values.
+MATCH (?x :RangeQ) WHERE ?x.r > datetime("2019-01-01T00:00:00") RETURN ?x

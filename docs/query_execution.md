@@ -29,7 +29,12 @@ The query engine translates declarative MQL query strings into physical B+Tree i
                ▼
       [ Logical Rewriter ]
      - OrderBy + Limit/Offset (incl. projected DISTINCT) -> bounded Op::TopK
-     - Numeric, DateTime, & String WHERE range bounds (>=, >, <=, <) -> indexed PropertyRange scans
+     - Numeric, DateTime, & String WHERE range bounds (>=, >, <=, <) -> indexed PropertyRange
+       scans, keeping the filter. Besides the bound's own family, values of other types compare
+       by type rank, so a lower-only bound also scans every higher-ranked type and an upper-only
+       bound every lower-ranked one, as whole-type ranges (EXPLAIN shows them as e.g.
+       `[Bool..Dict]`). For an already-bound node/edge, one scan covers all ranges (one seek
+       per row, since an entity has one value per key).
      - WHERE `?x.k == constant` (literal or $param; number, string, bool, DateTime) -> property
        equality patterns, like inline `{k: v}`, keeping the filter. A number matches every equal
        stored encoding (Int/Double/Decimal); encodings the key never holds are pruned at plan

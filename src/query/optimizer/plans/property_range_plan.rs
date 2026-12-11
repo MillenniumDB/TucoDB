@@ -13,21 +13,110 @@ use crate::query::logical::pattern::{PropertyBound, VarOr};
 use crate::query::optimizer::plan::{Plan, check_set_input_var, get_assign_range_var_or};
 use crate::query::var::Var;
 
-/// Dispatches property range construction across Numeric (`Int`/`Double`), `DateTime`
-/// (`date`/`time`/`datetime`), and `String` (`StrInl` + 2-byte prefix `StrExt`) value families.
+/// Builds the index ranges for a property range predicate: a superset of the values that
+/// satisfy it (the residual `WHERE` filter stays and is exact).
+///
+/// The bound's own family (Numeric `Int`/`Double`/`Decimal`, `DateTime`, or `String` as
+/// `StrInl` + 2-byte prefix `StrExt`) is scanned by value. Values of other types compare by
+/// type rank (`Value::partial_cmp`), so a lower bound also matches every higher-ranked type and
+/// an upper bound every lower-ranked one; those are scanned whole (see [`other_type_ranges`]).
 fn build_property_value_ranges(
     min: Option<&PropertyBound>,
     max: Option<&PropertyBound>,
 ) -> Vec<([u8; 9], [u8; 9])> {
     let sample = min.or(max).map(|b| &b.value);
-    match sample {
+    let Some(family_rank) = sample.map(Value::type_order) else {
+        return Vec::new();
+    };
+    let mut ranges = match sample {
         Some(Value::Int(_)) | Some(Value::Double(_)) | Some(Value::Decimal(_)) => {
             build_numeric_value_ranges(min, max)
         }
         Some(Value::DateTime(_)) => build_datetime_value_ranges(min, max),
         Some(Value::String(_)) => build_string_value_ranges(min, max),
-        _ => Vec::new(),
+        _ => return Vec::new(),
+    };
+    ranges.extend(other_type_ranges(family_rank, min.is_some(), max.is_some()));
+    ranges
+}
+
+// `Value::type_order` ranks used by range pushdown (checked by `rank_constants_match_value`).
+// Int, Double and Decimal (ranks 1..=3) compare by value, so they count as one rank here.
+const NUMERIC_RANK: u8 = 1;
+const DECIMAL_RANK: u8 = 3;
+const BOOL_RANK: u8 = 4;
+const DATETIME_RANK: u8 = 5;
+const STRING_RANK: u8 = 6;
+const LIST_RANK: u8 = 11;
+const DICT_RANK: u8 = 12;
+const TENSOR_F32_RANK: u8 = 13;
+const TENSOR_F64_RANK: u8 = 14;
+
+/// The rank of values stored with disk tag `tag` (`None` for tags never stored as property
+/// values), with all numerics at [`NUMERIC_RANK`].
+fn disk_tag_rank(tag: u8) -> Option<u8> {
+    Some(match ValueDiskType::try_from(tag).ok()? {
+        ValueDiskType::Integer | ValueDiskType::Double | ValueDiskType::Decimal => NUMERIC_RANK,
+        ValueDiskType::Bool => BOOL_RANK,
+        ValueDiskType::DateTime => DATETIME_RANK,
+        // All of these read back as `Value::String`.
+        ValueDiskType::StrInl
+        | ValueDiskType::StrExt
+        | ValueDiskType::HexInl
+        | ValueDiskType::HexExt
+        | ValueDiskType::Uuid
+        | ValueDiskType::Uint64 => STRING_RANK,
+        ValueDiskType::List => LIST_RANK,
+        ValueDiskType::Dict => DICT_RANK,
+        ValueDiskType::TensorF32 => TENSOR_F32_RANK,
+        ValueDiskType::TensorF64 => TENSOR_F64_RANK,
+        ValueDiskType::Invalid => return None,
+    })
+}
+
+/// Whole-tag ranges, besides the family's own value ranges, that may satisfy a range predicate
+/// whose bound has rank `family_rank` (numerics normalized to one rank): higher-ranked types for
+/// a lower bound, lower-ranked types for an upper bound, and same-rank tags that cannot be
+/// scanned by value (hex/UUID/uint64 strings). Adjacent tags are merged into one range.
+fn other_type_ranges(family_rank: u8, has_min: bool, has_max: bool) -> Vec<([u8; 9], [u8; 9])> {
+    let family_rank = if family_rank <= DECIMAL_RANK {
+        NUMERIC_RANK
+    } else {
+        family_rank
+    };
+    let own_tags: &[ValueDiskType] = match family_rank {
+        NUMERIC_RANK => &[ValueDiskType::Integer, ValueDiskType::Double, ValueDiskType::Decimal],
+        DATETIME_RANK => &[ValueDiskType::DateTime],
+        _ => &[ValueDiskType::StrInl, ValueDiskType::StrExt],
+    };
+    let mut ranges: Vec<([u8; 9], [u8; 9])> = Vec::new();
+    let mut prev_tag: Option<u8> = None;
+    for tag in 0..=u8::MAX {
+        let Some(rank) = disk_tag_rank(tag) else {
+            continue;
+        };
+        if own_tags.iter().any(|t| *t as u8 == tag) {
+            continue;
+        }
+        let include = (rank == family_rank)
+            || (has_min && !has_max && rank > family_rank)
+            || (has_max && !has_min && rank < family_rank);
+        if !include {
+            continue;
+        }
+        match ranges.last_mut() {
+            Some(last) if prev_tag == Some(tag.wrapping_sub(1)) => last.1[0] = tag,
+            _ => {
+                let mut lo = [0u8; 9];
+                let mut hi = [0xFFu8; 9];
+                lo[0] = tag;
+                hi[0] = tag;
+                ranges.push((lo, hi));
+            }
+        }
+        prev_tag = Some(tag);
     }
+    ranges
 }
 
 /// Computes an inclusive `[min_rec, max_rec]` 9-byte range for `ValueDiskType::DateTime`.
@@ -224,7 +313,31 @@ fn build_string_value_ranges(
     ranges
 }
 
-fn value_disk_type_label(tag: u8) -> &'static str {
+/// For a bound node or edge: one range from the lowest to the highest of `ranges`. An entity has
+/// at most one value per key, so this returns the same entities as scanning each range (plus
+/// values in the gaps, which the residual filter rejects) with one seek per input row instead of
+/// one per range.
+fn covering_range(ranges: Vec<([u8; 9], [u8; 9])>) -> Vec<([u8; 9], [u8; 9])> {
+    let lo = ranges.iter().map(|r| r.0).min();
+    let hi = ranges.iter().map(|r| r.1).max();
+    match (lo, hi) {
+        (Some(lo), Some(hi)) => vec![(lo, hi)],
+        _ => Vec::new(),
+    }
+}
+
+/// `EXPLAIN` name of a value range: its disk type, or `First..Last` for a range spanning
+/// several whole types (see [`other_type_ranges`]).
+fn value_disk_type_label(range: &([u8; 9], [u8; 9])) -> String {
+    let (lo, hi) = (range.0[0], range.1[0]);
+    if lo == hi {
+        disk_tag_name(lo).to_string()
+    } else {
+        format!("{}..{}", disk_tag_name(lo), disk_tag_name(hi))
+    }
+}
+
+fn disk_tag_name(tag: u8) -> &'static str {
     match ValueDiskType::try_from(tag) {
         Ok(ValueDiskType::Integer) => "Int",
         Ok(ValueDiskType::Double) => "Double",
@@ -232,7 +345,16 @@ fn value_disk_type_label(tag: u8) -> &'static str {
         Ok(ValueDiskType::DateTime) => "DateTime",
         Ok(ValueDiskType::StrInl) => "StrInl",
         Ok(ValueDiskType::StrExt) => "StrExt",
-        _ => "Range",
+        Ok(ValueDiskType::HexInl) => "HexInl",
+        Ok(ValueDiskType::HexExt) => "HexExt",
+        Ok(ValueDiskType::Uuid) => "Uuid",
+        Ok(ValueDiskType::Uint64) => "Uint64",
+        Ok(ValueDiskType::Bool) => "Bool",
+        Ok(ValueDiskType::List) => "List",
+        Ok(ValueDiskType::Dict) => "Dict",
+        Ok(ValueDiskType::TensorF32) => "TensorF32",
+        Ok(ValueDiskType::TensorF64) => "TensorF64",
+        Ok(ValueDiskType::Invalid) | Err(_) => "Range",
     }
 }
 
@@ -500,7 +622,10 @@ impl NodePropertyRangePlan {
 
 impl NodePropertyRangePlan {
     fn build_iter(&self, profiled: bool) -> Result<Box<dyn BindingIdIter>> {
-        let value_ranges = build_property_value_ranges(self.min.as_ref(), self.max.as_ref());
+        let mut value_ranges = build_property_value_ranges(self.min.as_ref(), self.max.as_ref());
+        if self.node_assigned {
+            value_ranges = covering_range(value_ranges);
+        }
         if value_ranges.is_empty() {
             let empty: Box<dyn BindingIdIter> = Box::new(EmptyBindingIdIter);
             return Ok(if profiled {
@@ -526,7 +651,7 @@ impl NodePropertyRangePlan {
 
         let mut scans: Vec<Box<dyn BindingIdIter>> = Vec::with_capacity(value_ranges.len());
         for (rmin, rmax) in value_ranges {
-            let tag_name = value_disk_type_label(rmin[0]);
+            let tag_name = value_disk_type_label(&(rmin, rmax));
             let scan: Box<dyn BindingIdIter> = if self.node_assigned {
                 // node_key_value (19B): Node (6) + Key (4) + Value (9)
                 let ranges: Vec<Box<dyn AssignRange<19>>> = vec![
@@ -661,7 +786,10 @@ impl EdgePropertyRangePlan {
         }
     }
     fn build_iter(&self, profiled: bool) -> Result<Box<dyn BindingIdIter>> {
-        let value_ranges = build_property_value_ranges(self.min.as_ref(), self.max.as_ref());
+        let mut value_ranges = build_property_value_ranges(self.min.as_ref(), self.max.as_ref());
+        if self.edge_assigned {
+            value_ranges = covering_range(value_ranges);
+        }
         if value_ranges.is_empty() {
             let empty: Box<dyn BindingIdIter> = Box::new(EmptyBindingIdIter);
             return Ok(if profiled {
@@ -687,7 +815,7 @@ impl EdgePropertyRangePlan {
 
         let mut scans: Vec<Box<dyn BindingIdIter>> = Vec::with_capacity(value_ranges.len());
         for (rmin, rmax) in value_ranges {
-            let tag_name = value_disk_type_label(rmin[0]);
+            let tag_name = value_disk_type_label(&(rmin, rmax));
             let scan: Box<dyn BindingIdIter> = if self.edge_assigned {
                 let ranges: Vec<Box<dyn AssignRange<19>>> = vec![
                     get_assign_range_var_or::<19, 6>(&edge_target, true, 0),
@@ -787,5 +915,75 @@ impl Plan for EdgePropertyRangePlan {
 
     fn get_profiled_iter(&self) -> Result<Box<dyn BindingIdIter>> {
         self.build_iter(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::DateTime;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn rank_constants_match_value() {
+        assert_eq!(Value::Int(0).type_order(), NUMERIC_RANK);
+        assert_eq!(Value::Decimal(Decimal::from_units(0)).type_order(), DECIMAL_RANK);
+        assert_eq!(Value::Bool(true).type_order(), BOOL_RANK);
+        let dt = DateTime::parse_datetime("2000-01-01T00:00:00Z").unwrap();
+        assert_eq!(Value::DateTime(dt).type_order(), DATETIME_RANK);
+        assert_eq!(Value::string("s").type_order(), STRING_RANK);
+        assert_eq!(Value::List(Vec::new()).type_order(), LIST_RANK);
+        assert_eq!(Value::Dict(BTreeMap::new()).type_order(), DICT_RANK);
+        assert_eq!(Value::TensorF32(Arc::from([1.0f32, 2.0])).type_order(), TENSOR_F32_RANK);
+        assert_eq!(Value::TensorF64(Arc::from([1.0f64, 2.0])).type_order(), TENSOR_F64_RANK);
+    }
+
+    fn tags(ranges: &[([u8; 9], [u8; 9])]) -> Vec<(u8, u8)> {
+        ranges.iter().map(|(lo, hi)| (lo[0], hi[0])).collect()
+    }
+
+    #[test]
+    fn other_type_ranges_cover_types_beyond_the_bound() {
+        use ValueDiskType as T;
+        let strings_and_ids = (T::StrInl as u8, T::Uuid as u8);
+        // `> number`: strings & ids, Bool..Dict, Uint64..TensorF64 (Invalid is skipped).
+        assert_eq!(
+            tags(&other_type_ranges(NUMERIC_RANK, true, false)),
+            vec![
+                strings_and_ids,
+                (T::Bool as u8, T::Dict as u8),
+                (T::Uint64 as u8, T::TensorF64 as u8)
+            ]
+        );
+        // Decimal / Double bounds count as numeric.
+        assert_eq!(
+            other_type_ranges(DECIMAL_RANK, true, false),
+            other_type_ranges(NUMERIC_RANK, true, false)
+        );
+        // `< number` and a two-sided numeric range: nothing else.
+        assert!(other_type_ranges(NUMERIC_RANK, false, true).is_empty());
+        assert!(other_type_ranges(NUMERIC_RANK, true, true).is_empty());
+        // `< datetime`: numerics and Bool.
+        assert_eq!(
+            tags(&other_type_ranges(DATETIME_RANK, false, true)),
+            vec![(T::Integer as u8, T::Bool as u8)]
+        );
+        // Strings: hex/UUID/uint64 strings always; `> string` adds List..TensorF64.
+        assert_eq!(
+            tags(&other_type_ranges(STRING_RANK, true, true)),
+            vec![(T::HexInl as u8, T::Uuid as u8), (T::Uint64 as u8, T::Uint64 as u8)]
+        );
+        assert_eq!(
+            tags(&other_type_ranges(STRING_RANK, true, false)),
+            vec![
+                (T::HexInl as u8, T::Uuid as u8),
+                (T::List as u8, T::Dict as u8),
+                (T::Uint64 as u8, T::TensorF64 as u8)
+            ]
+        );
+        // Every range spans whole tags.
+        for (lo, hi) in other_type_ranges(NUMERIC_RANK, true, false) {
+            assert_eq!((&lo[1..], &hi[1..]), (&[0u8; 8][..], &[0xFFu8; 8][..]));
+        }
     }
 }

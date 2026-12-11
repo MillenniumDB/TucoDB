@@ -1,0 +1,2 @@
+// Q2: edge property ranges include higher-ranked types too.
+MATCH (?a)-[?e :RangeE]->(?b) WHERE ?e.w > 5 RETURN ?a, ?b

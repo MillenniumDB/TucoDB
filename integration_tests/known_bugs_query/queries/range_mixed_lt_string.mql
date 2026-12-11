@@ -1,0 +1,2 @@
+// Q2: an upper string bound also matches numbers, booleans and datetimes (and inline + external strings).
+MATCH (?x :RangeQ) WHERE ?x.r < "b" AND ?x.r IS NOT NULL RETURN ?x

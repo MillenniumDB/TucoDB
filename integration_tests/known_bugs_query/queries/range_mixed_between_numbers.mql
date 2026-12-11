@@ -1,0 +1,2 @@
+// Q2: a two-sided numeric range matches only numbers (Int, Double and Decimal).
+MATCH (?x :RangeQ) WHERE ?x.r >= 5.5 AND ?x.r < 10 RETURN ?x

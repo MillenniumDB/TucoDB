@@ -41,7 +41,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 | 7 | S1 | `BPlusTreeDir<8>` directory page overflows | Panic in BM25 `term_stats` trees | `s1_dir_page_layout_*` |
 | 8 | S2 | Leaf split after deletes panics, then the process aborts | Process abort | `known_bugs_leaf_split_test` |
 | 9 | Q4 ✅ | `RETURN DISTINCT … ORDER BY … LIMIT <huge>` aborts the process (new in `dfc6fc1`) (**fixed**) | Kills the host process, including the bindings | `known_bugs_query/distinct_order_huge_limit` |
-| 10 | Q1/Q2 | Rewriter produces wrong results (correlated hash join; mixed-type range pushdown) | Wrong query results | `known_bugs_query/*` |
+| 10 | Q1/Q2 (Q2 ✅) | Rewriter produces wrong results (correlated hash join; mixed-type range pushdown (**fixed**)) | Wrong query results | `known_bugs_query/*` |
 
 ---
 
@@ -231,6 +231,9 @@ Where the correct behaviour was a judgement call, the expected output records th
 **Q2. Range pushdown drops values of other types** · `optimizer/rewriter.rs:308`, `plans/property_range_plan.rs:19` · **High** · Reproduced
 - **Defect:** by the type-rank rules in `docs/expressions.md` §8.2, `?x.k > 5` should also match String and Bool values, but the pushed-down range scans only one type family. Decimal values are never scanned at all.
 - **Test:** `known_bugs_query/range_pushdown_mixed_types`.
+- **Status: ✅ FIXED.** Besides the bound's own family, the range plan now scans whole-type ranges for every type the bound ranks against: higher-ranked types for a lower-only bound, lower-ranked ones for an upper-only bound, and always the hex/UUID/uint64 tags for string bounds. The residual filter stays exact. (Decimal was already covered since `eeec777`.)
+  - For a bound node or edge, a single scan spans all the ranges: one seek per row instead of one per range. On 1M edges with a range on the target node, this went from 0.78 s to 0.57 s. Unbound scans run at the same speed.
+  - Tests: 10 `known_bugs_query/range_mixed_*` queries (nodes, edges, bound node; numeric, datetime and string bounds), checked against the same comparisons evaluated in `RETURN`. Also `test_explain_range_pushdown_covers_other_types` and unit tests for the type-rank mapping.
 
 **Q3. Hash join drops `null == null` matches** · `rewriter.rs:445`, `executor/binding_iter/hash_join.rs:67` · Medium · Reproduced
 - **Test:** `known_bugs_query/hash_join_null_keys`.
