@@ -108,6 +108,9 @@ Where the correct behaviour was a judgement call, the expected output records th
 **S7. `append_page` page-count drift** · `buffer_manager.rs:546` · Low · Read
 - **Defect:** the page count is incremented before `find_available_frame_locked`.
 - **Effect:** on `BufferPoolFull` the count stays bumped with no page behind it.
+- **Also:** the same happened when the evicted frame's write-back failed. The next append then skipped a page number, leaving a page in the file that nothing owns (`check_integrity` reports it as leaked).
+- **Status: ✅ FIXED.** `append_page` claims the page number only after `find_available_frame_locked` succeeds; the state lock is held throughout, so no other append can take the same number.
+  - **Test:** `failed_append_does_not_consume_a_page_number` in `tests/buffer_manager_test.rs` pins both frames of a 2-frame pool, fails three appends, then checks the count is still 2, the next page is number 2 and the file is 3 pages long. Before the fix the count was 5.
 
 **S8. Recovery and rollback read the whole journal into memory** · `journal.rs:195-198` · Medium · Read
 - **Effect:** a large transaction can run out of memory during rollback or recovery.

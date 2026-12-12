@@ -751,9 +751,13 @@ impl BufferManager {
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
 
         let page_id = PageId::new(graph_id, page_number);
-        state.db_page_counts[graph_id as usize] += 1;
 
+        // Claim the page number only once a frame is found: if every frame is pinned
+        // (`BufferPoolFull`) or the eviction's write-back fails, the count must not move, or
+        // the next append would skip a page and leave a hole nothing owns (S7). The state lock
+        // is held throughout, so no other append can take the same number meanwhile.
         let victim_idx = self.find_available_frame_locked(&mut state)?;
+        state.db_page_counts[graph_id as usize] += 1;
         let frame = &self.frames[victim_idx];
 
         {

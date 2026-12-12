@@ -162,3 +162,31 @@ fn test_rollback_does_not_deadlock_with_page_reader() {
         assert_eq!(std::fs::read(temp_file.path()).unwrap()[0], 0);
     });
 }
+
+/// S7: a failed `append_page` (every frame pinned) must not consume a page number. Before
+/// the fix the count stayed bumped, so the next append skipped a page and left a hole in the
+/// file that nothing owns.
+#[test]
+fn failed_append_does_not_consume_a_page_number() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let path = temp_file.path();
+    let bm = BufferManager::with_page_count(2).unwrap();
+    let graph_id = bm.register_graph(path).unwrap();
+
+    let p0 = bm.append_page(graph_id).unwrap();
+    let p1 = bm.append_page(graph_id).unwrap();
+    for _ in 0..3 {
+        assert!(matches!(
+            bm.append_page(graph_id),
+            Err(rust_db::error::DatabaseError::BufferPoolFull)
+        ));
+    }
+    assert_eq!(bm.page_count(graph_id).unwrap(), 2);
+    drop((p0, p1));
+
+    let p2 = bm.append_page(graph_id).unwrap();
+    assert_eq!(p2.page_number(), 2);
+    drop(p2);
+    bm.flush_graph(graph_id).unwrap();
+    assert_eq!(std::fs::metadata(path).unwrap().len(), 3 * 4096);
+}
