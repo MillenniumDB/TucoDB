@@ -93,6 +93,8 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Defect:** `save_stats()` can reallocate catalog and stats continuation pages and the free list with no rollback journal.
 - **Effect:** a crash mid-flush tears them.
 - **Test:** none (needs fault injection).
+- **Status: ✅ FIXED.** `Database::flush` now acquires the write gate, begins a write transaction, and commits it through the normal commit path (`save_stats` included), so its page writes are journaled like any commit.
+  - **Test:** `db::commit_point_tests::flush_is_a_journaled_transaction` checks that flush goes through the journal's commit point (an injected commit failure makes it fail) and leaves no journal behind. The crash itself is not simulated yet; see `docs/crash_simulator_plan.md`.
 
 **S6. Flush race and deadlock risk** · `buffer_manager.rs:661-671`, `:597` · Medium · Possible
 - **Lost dirty bit:** a page written between the pwrite and `dirty.store(false)` loses its dirty bit.
@@ -115,6 +117,12 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **S10. Commit error after the data is durable** · `db.rs:888-900` · Low · Possible
 - **Defect:** if `commit_and_remove` fails after the data is durable, the caller sees a failure, but the leftover journal rolls the commit back on the next open.
+- **Status: ✅ FIXED.** Decision: an error always means "not committed".
+  - **Before:** the journal was taken out of the active set before it was deleted. If the delete failed, the follow-up rollback found nothing to roll back: memory and `.db` stayed committed, the caller got an error, and the reopen undid the commit.
+  - **Now:** `ActiveJournal::commit` zeroes the header (unsynced), closes the file, deletes it and syncs the directory. If the delete fails, syncing the zeroed header is the commit point. If that fails too, the original header is restored and the journal stays active, so the rollback works.
+  - **Remaining gap:** a directory-sync failure after a successful delete is reported as committed, since there is nothing left to roll back with.
+  - **Tests:** test-only fault flags (`FAIL_COMMIT`, `FAIL_REMOVE`) drive `db::commit_point_tests::failed_commit_point_rolls_back`, `journal_left_after_commit_keeps_commit`, and the journal unit tests `failed_commit_keeps_journal_valid` and `committed_journal_left_behind_is_ignored`. With the old ordering restored, `failed_commit_point_rolls_back` fails: the error is returned but the new value stays.
+  - **Speed:** unchanged (500 small commits: 6.5–6.9 s against 6.1–7.0 s). A first version that kept the journal open while deleting it was 25% slower on macOS.
 
 ### 2.2 Catalog & values (`src/catalog/`)
 

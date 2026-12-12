@@ -32,7 +32,15 @@ Because durability operates at the **4 KB page layer** inside [`BufferManager`](
 
 `rust-db` uses a **Page-Level Rollback Journal** ([`src/storage/journal.rs`](../src/storage/journal.rs)) modeled on SQLite's classic rollback journal:
 
-* **At rest, the database is a single `.db` file.** The sidecar journal (`<db_path>-journal`) exists only while a write transaction is in flight and is deleted as the atomic commit point.
+* **At rest, the database is a single `.db` file.** The sidecar journal (`<db_path>-journal`) exists only while a write transaction is in flight.
+* **Commit point (`ActiveJournal::commit`).** Once every page of the transaction is synced to `.db`:
+  1. The journal's header is overwritten with zeros, without a sync.
+  2. The file is closed and deleted, and the directory synced. That delete is the commit point.
+  3. If the delete fails, the reopened file's zeroed header is synced instead and becomes the commit point. Recovery discards a journal with an invalid header.
+  4. If that fails too, the original header is written back, the journal stays active, and the caller's rollback restores the pre-transaction state.
+
+  So **a commit error always means "not committed"**, in memory and after reopening. The one weak spot is a failing directory sync after a successful delete. The transaction then stands, since there is nothing left to roll back with, but a crash before the OS flushes the directory could bring the journal back. It would roll the transaction back only if the unsynced zeroed header was lost too.
+* **`Database::flush()` is a journaled transaction.** It saves catalog statistics, which can reallocate catalog and stats continuation pages and the free list, inside an otherwise empty write transaction. A crash mid-flush therefore rolls back cleanly instead of tearing those pages.
 * **Zero read-path overhead.** Read queries access `.db` directly through `BufferManager::get_page` without consulting any WAL index.
 * **Supports arbitrarily large transactions.** Dirty pages may be evicted by the Clock algorithm mid-transaction (STEAL policy) because the buffer manager enforces the **undo-before-write** invariant: before any dirty page of an active transaction is flushed to `.db`, the journal is synced to disk. An eviction that needs this sync also writes back a batch of other dirty frames, so one fsync covers many evictions (see `docs/architecture.md` §2.4).
 * **The journal's existence is durable, not just its bytes.** The first journal sync of a transaction, which comes before any `.db` write, also syncs the header and the journal's directory entry. The header is not synced at creation: a crash before that point leaves `.db` untouched, and recovery discards a journal with an incomplete header. Deleting the journal at commit, and after a rollback or recovery, is followed by a directory sync, so a deleted journal cannot reappear after a crash and undo a committed transaction (or replay old before-images over later writes). Directory syncs are Unix-only; on Windows, NTFS journals its metadata. This costs no extra fsync per transaction: merging the header sync into the first sync saves one.
@@ -84,7 +92,7 @@ sequenceDiagram
         App->>BM: commit_write_tx(graph_id)
         BM->>J: sync()
         BM->>DB: flush_graph() + sync_all()
-        BM->>J: delete <db>-journal (atomic commit point)
+        BM->>J: zero header, close, delete <db>-journal + sync dir (atomic commit point)
     else Rollback / Drop / Error
         App->>BM: rollback_write_tx(graph_id)
         BM->>DB: replay valid 4 KB before-images from journal

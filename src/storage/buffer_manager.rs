@@ -426,10 +426,18 @@ impl BufferManager {
         // 2. Flush all dirty frames for this graph and sync the main DB file
         self.flush_graph(graph_id)?;
 
-        // 3. Remove the journal file (atomic commit point)
-        let journal = lock_recover(&self.journals).remove(&graph_id);
-        if let Some(j) = journal {
-            j.commit_and_remove()?;
+        // 3. Atomic commit point: invalidate the journal. The journal stays active until this
+        //    succeeds, so on error the caller's rollback can still restore every page (S10).
+        {
+            let mut journals = lock_recover(&self.journals);
+            if let Some(j) = journals.get_mut(&graph_id) {
+                j.commit()?;
+            }
+        }
+
+        // 4. Delete the invalidated journal (cleanup only; failures are harmless).
+        if let Some(j) = lock_recover(&self.journals).remove(&graph_id) {
+            j.remove_committed();
         }
         Ok(())
     }

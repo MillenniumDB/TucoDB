@@ -798,13 +798,16 @@ impl Database {
     }
 
     /// Persists catalog statistics/metadata and flushes all dirty buffer pages to disk.
+    ///
+    /// Runs as an (otherwise empty) write transaction: `save_stats` can reallocate catalog and
+    /// stats continuation pages and the free list, so its writes go through the rollback
+    /// journal like any commit, and a crash mid-flush cannot tear them (S5).
     pub fn flush(&self) -> Result<()> {
         if self.config.read_only {
             return Ok(());
         }
-        let _guard = RwGate::acquire_write(&self.rw_gate)?;
-        self.catalog.save_stats()?;
-        self.buffer_manager.flush_all()
+        let _permit = self.begin_write_permit()?;
+        self.commit_tx_unlocked()
     }
 
     /// Executes an MQL query without parameters and collects all resulting rows.
@@ -1224,5 +1227,70 @@ impl Drop for OwnedWriteTransaction {
         if !self.completed {
             let _ = self.db.rollback_tx_unlocked();
         }
+    }
+}
+
+#[cfg(test)]
+mod commit_point_tests {
+    use super::*;
+    use crate::storage::journal::tests::{FAIL_COMMIT, FAIL_REMOVE};
+
+    fn value_of_v(db: &Database) -> Value {
+        db.query("MATCH (?n :N) RETURN ?n.v").unwrap().rows()[0].values()[0].clone()
+    }
+
+    /// S10: if the commit point fails, the transaction is rolled back everywhere: the caller
+    /// gets an error, memory shows the old value, and so does the database after reopening.
+    #[test]
+    fn failed_commit_point_rolls_back() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Database::create(dir.path()).unwrap();
+        db.execute("INSERT (N1 :N {v: 1})").unwrap();
+
+        FAIL_COMMIT.with(|f| f.set(true));
+        let res = db.execute("MATCH (?n :N) SET ?n.v = 2");
+        FAIL_COMMIT.with(|f| f.set(false));
+        assert!(res.is_err());
+        assert_eq!(value_of_v(&db), Value::Int(1));
+        drop(db);
+        let db = Database::open(dir.path()).unwrap();
+        assert_eq!(value_of_v(&db), Value::Int(1));
+    }
+
+    /// S10: once the commit point succeeded, failing to delete the journal does not matter:
+    /// the caller gets `Ok`, and reopening keeps the new value (the stale journal is ignored).
+    #[test]
+    fn journal_left_after_commit_keeps_commit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Database::create(dir.path()).unwrap();
+        db.execute("INSERT (N1 :N {v: 1})").unwrap();
+
+        FAIL_REMOVE.with(|f| f.set(true));
+        let res = db.execute("MATCH (?n :N) SET ?n.v = 2");
+        FAIL_REMOVE.with(|f| f.set(false));
+        res.unwrap();
+        let journal = crate::storage::journal::journal_path_for(&dir.path().join("graph.db"));
+        assert!(journal.exists(), "the test needs the journal to be left behind");
+        drop(db);
+        let db = Database::open(dir.path()).unwrap();
+        assert_eq!(value_of_v(&db), Value::Int(2));
+        assert!(!journal.exists());
+    }
+
+    /// S5: `flush` runs as a journaled transaction and leaves no journal behind.
+    #[test]
+    fn flush_is_a_journaled_transaction() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Database::create(dir.path()).unwrap();
+        db.execute("INSERT (N1 :N {v: 1})").unwrap();
+        FAIL_COMMIT.with(|f| f.set(true));
+        assert!(db.flush().is_err(), "flush must go through the journal's commit point");
+        FAIL_COMMIT.with(|f| f.set(false));
+        db.flush().unwrap();
+        let journal = crate::storage::journal::journal_path_for(&dir.path().join("graph.db"));
+        assert!(!journal.exists());
+        drop(db);
+        let db = Database::open(dir.path()).unwrap();
+        assert_eq!(value_of_v(&db), Value::Int(1));
     }
 }

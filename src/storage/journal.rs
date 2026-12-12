@@ -69,9 +69,12 @@ fn next_nonce() -> u64 {
 /// atomically to its pre-transaction state.
 pub struct ActiveJournal {
     journal_path: PathBuf,
-    file: File,
+    /// Open until the commit point, which closes it before deleting the journal.
+    file: Option<File>,
     original_page_count: u32,
     nonce: u64,
+    /// The header as written, to restore it if invalidating it at commit fails.
+    header: [u8; JOURNAL_HEADER_SIZE],
     logged_pages: HashSet<u32>,
     unsynced_records: usize,
     /// Whether the header and the journal's directory entry have been synced. Done by the
@@ -106,9 +109,10 @@ impl ActiveJournal {
 
         Ok(Self {
             journal_path,
-            file,
+            file: Some(file),
             original_page_count,
             nonce,
+            header,
             logged_pages: HashSet::new(),
             unsynced_records: 0,
             durable: false,
@@ -154,10 +158,10 @@ impl ActiveJournal {
         rec_header[0..4].copy_from_slice(&page_bytes_le);
         rec_header[4..12].copy_from_slice(&checksum.to_le_bytes());
 
-        let write_res = self
-            .file
+        let file = self.file_mut();
+        let write_res = file
             .write_all(&rec_header)
-            .and_then(|_| self.file.write_all(original_bytes));
+            .and_then(|_| file.write_all(original_bytes));
         if let Err(e) = write_res {
             self.sticky_error = Some(format!("Rollback journal write failed: {}", e));
             return Err(DatabaseError::Io(e));
@@ -181,7 +185,7 @@ impl ActiveJournal {
     pub fn sync(&mut self) -> Result<()> {
         self.check_error()?;
         if self.unsynced_records > 0 || !self.durable {
-            let res = self.file.sync_data().and_then(|()| {
+            let res = self.file_mut().sync_data().and_then(|()| {
                 if self.durable {
                     Ok(())
                 } else {
@@ -198,23 +202,99 @@ impl ActiveJournal {
         Ok(())
     }
 
-    /// Closes and deletes the journal file (the atomic commit point after `.db` has been synced),
-    /// then syncs the directory so the deletion is durable (S4): a journal that reappeared after
-    /// a crash would roll the committed transaction back on the next open.
-    pub fn commit_and_remove(self) -> Result<()> {
-        let path = self.journal_path;
-        drop(self.file);
-        if path.exists() {
-            fs::remove_file(&path)?;
-            sync_parent_dir(&path)?;
+    /// The atomic commit point, once every page of the transaction is synced to `.db`. After
+    /// it, recovery no longer replays the journal; on error it still does, so an error always
+    /// means "not committed" and the caller must roll back (S10).
+    ///
+    /// 1. The header is overwritten with zeros (not yet synced), so a journal that survives a
+    ///    crash from here on is either still valid (the commit was not acknowledged: rolling
+    ///    back is correct) or invalid (the data is already synced: committed).
+    /// 2. Normal path: the journal is deleted and the directory synced. That makes the commit
+    ///    durable without a sync of the journal file itself.
+    /// 3. If deleting or syncing the directory fails, syncing the zeroed header (through the
+    ///    open handle, which works even once the file is deleted) is the commit point instead.
+    ///    If that fails too, the original header is restored where possible and the error
+    ///    returned.
+    pub fn commit(&mut self) -> Result<()> {
+        self.check_error()?;
+        #[cfg(test)]
+        if tests::FAIL_COMMIT.with(std::cell::Cell::get) {
+            return Err(DatabaseError::Io(io::Error::other("injected commit failure")));
+        }
+        let zeros = [0u8; JOURNAL_HEADER_SIZE];
+        if let Err(e) = self.file_mut().write_all_at(&zeros, 0) {
+            self.restore_header();
+            return Err(DatabaseError::Io(e));
+        }
+        // Close before deleting: deleting the journal while it was still open made every
+        // commit about 25% slower (macOS, APFS).
+        drop(self.file.take());
+
+        #[cfg(test)]
+        let skip_remove = tests::FAIL_REMOVE.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let skip_remove = false;
+        if !skip_remove && fs::remove_file(&self.journal_path).is_ok() {
+            // The journal is gone, so the commit stands. If this directory sync fails, a crash
+            // could still bring the file back, and with a valid header only if the unsynced
+            // zeroed header was lost as well. There is nothing left to roll back with, so the
+            // transaction is reported as committed (its pages are synced in `.db`).
+            let _ = sync_parent_dir(&self.journal_path);
+            return Ok(());
+        }
+
+        // The delete failed, so the file is still there: its synced zeroed header is the
+        // commit point.
+        let synced = OpenOptions::new()
+            .write(true)
+            .open(&self.journal_path)
+            .and_then(|f| f.sync_data());
+        if let Err(e) = synced {
+            self.restore_header();
+            return Err(DatabaseError::Io(e));
         }
         Ok(())
+    }
+
+    fn file_mut(&mut self) -> &mut File {
+        self.file
+            .as_mut()
+            .expect("the journal file is open until the commit")
+    }
+
+    /// Best-effort: writes the original header back and syncs it, so the journal is valid
+    /// again for the rollback that follows a failed commit.
+    fn restore_header(&mut self) {
+        let _ = OpenOptions::new()
+            .write(true)
+            .open(&self.journal_path)
+            .and_then(|f| {
+                f.write_all_at(&self.header, 0)?;
+                f.sync_data()
+            });
+    }
+
+    /// Closes a journal after [`Self::commit`], deleting the file if the commit left it behind.
+    /// Only cleanup: the commit is already durable, so failures are ignored (an invalidated
+    /// journal left behind is discarded on open).
+    pub fn remove_committed(self) {
+        let path = self.journal_path;
+        drop(self.file);
+        #[cfg(test)]
+        if tests::FAIL_REMOVE.with(std::cell::Cell::get) {
+            return;
+        }
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
     }
 
     /// Syncs any buffered journal writes, closes the journal handle, replays all before-images
     /// into `db_file`, truncates `db_file` back to `original_page_count`, and removes the journal.
     pub fn rollback_into(mut self, db_file: &File) -> Result<u32> {
-        let _ = self.file.flush();
+        if let Some(file) = self.file.as_mut() {
+            let _ = file.flush();
+        }
         let path = self.journal_path;
         let orig = self.original_page_count;
         drop(self.file);
@@ -303,13 +383,17 @@ pub fn recover_journal_file(journal_path: &Path, db_file: &File) -> Result<Optio
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::Cell;
 
     thread_local! {
         /// Directory syncs made by this thread (tests run on separate threads).
         pub(super) static DIR_SYNCS: Cell<u32> = const { Cell::new(0) };
+        /// Makes `ActiveJournal::commit` fail on this thread (fault injection).
+        pub(crate) static FAIL_COMMIT: Cell<bool> = const { Cell::new(false) };
+        /// Makes `ActiveJournal::remove_committed` leave the file behind on this thread.
+        pub(crate) static FAIL_REMOVE: Cell<bool> = const { Cell::new(false) };
     }
 
     fn dir_syncs() -> u32 {
@@ -317,7 +401,7 @@ mod tests {
     }
 
     /// S4: the journal's directory entry is synced before the first `.db` write (the first
-    /// `sync`) and after the journal is deleted at commit; later syncs need no directory sync.
+    /// `sync`), and after the journal is deleted at commit; later syncs need no directory sync.
     #[test]
     fn journal_creation_and_removal_are_durable() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -332,8 +416,9 @@ mod tests {
         assert_eq!(dir_syncs(), start + 1, "the first sync must also sync the directory");
         journal.sync().unwrap();
         assert_eq!(dir_syncs(), start + 1);
-        journal.commit_and_remove().unwrap();
+        journal.commit().unwrap();
         assert_eq!(dir_syncs(), start + 2, "the journal deletion must be synced");
+        journal.remove_committed();
         assert!(!journal_path_for(&db_path).exists());
     }
 
@@ -355,5 +440,51 @@ mod tests {
         drop(journal);
         assert_eq!(recover_journal_file(&journal_path_for(&db_path), &db).unwrap(), Some(0));
         assert_eq!(db.metadata().unwrap().len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::tests::{FAIL_COMMIT, FAIL_REMOVE};
+    use super::*;
+
+    /// S10: if the journal cannot be deleted, `commit` syncs its zeroed header instead, so
+    /// recovery ignores the file left behind and the transaction stays committed.
+    #[test]
+    fn committed_journal_left_behind_is_ignored() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("graph.db");
+        std::fs::write(&db_path, [7u8; PAGE_SIZE]).unwrap();
+        let mut journal = ActiveJournal::create(&db_path, 1).unwrap();
+        journal.record_page(0, &[1u8; PAGE_SIZE]).unwrap();
+        journal.sync().unwrap();
+        // The delete fails, so the synced zeroed header is the commit point.
+        FAIL_REMOVE.with(|f| f.set(true));
+        journal.commit().unwrap();
+        journal.remove_committed();
+        FAIL_REMOVE.with(|f| f.set(false));
+        let jpath = journal_path_for(&db_path);
+        assert!(jpath.exists());
+        let db = File::options().read(true).write(true).open(&db_path).unwrap();
+        assert_eq!(recover_journal_file(&jpath, &db).unwrap(), None);
+        assert!(!jpath.exists());
+        assert_eq!(std::fs::read(&db_path).unwrap()[0], 7, "the commit was rolled back");
+    }
+
+    /// S10: if `commit` fails, the journal is still valid, so rolling back restores the page.
+    #[test]
+    fn failed_commit_keeps_journal_valid() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("graph.db");
+        std::fs::write(&db_path, [7u8; PAGE_SIZE]).unwrap();
+        let mut journal = ActiveJournal::create(&db_path, 1).unwrap();
+        journal.record_page(0, &[1u8; PAGE_SIZE]).unwrap();
+        journal.sync().unwrap();
+        FAIL_COMMIT.with(|f| f.set(true));
+        assert!(journal.commit().is_err());
+        FAIL_COMMIT.with(|f| f.set(false));
+        let db = File::options().read(true).write(true).open(&db_path).unwrap();
+        assert_eq!(journal.rollback_into(&db).unwrap(), 1);
+        assert_eq!(std::fs::read(&db_path).unwrap()[0], 1);
     }
 }
