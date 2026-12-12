@@ -1,4 +1,3 @@
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -26,6 +25,7 @@ use crate::storage::buffer_manager::{
 };
 use crate::storage::file::{existing_database_reason, resolve_graph_paths};
 use crate::storage::lock::lock_recover;
+use crate::storage::vfs::Vfs;
 use crate::storage::text_search::{
     SearchType, TextIndexBuildSummary, TextIndexConfig, TextSearchHit,
 };
@@ -41,6 +41,10 @@ pub struct DatabaseConfig {
     /// Acquire an OS-level file lock (`try_lock` / `try_lock_shared`) to prevent concurrent writers
     /// across processes from corrupting the single `.db` file. Defaults to `true`.
     pub lock_file: bool,
+    /// The file system the database lives on. Always [`Vfs::Os`] outside the crash-simulation
+    /// tests (see `docs/crash_simulator_plan.md`).
+    #[doc(hidden)]
+    pub vfs: Vfs,
 }
 
 impl Default for DatabaseConfig {
@@ -49,6 +53,7 @@ impl Default for DatabaseConfig {
             buffer_pool_bytes: DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
             read_only: false,
             lock_file: true,
+            vfs: Vfs::Os,
         }
     }
 }
@@ -473,14 +478,14 @@ impl Database {
     /// Opens an existing graph folder (containing `graph.db`) or `.db` file with explicit [`DatabaseConfig`].
     pub fn open_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
         let (_graph_dir, db_file) = resolve_graph_paths(path.as_ref());
-        if !db_file.exists() {
+        if !config.vfs.exists(&db_file) {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("Database file '{}' does not exist", db_file.display()),
             )));
         }
 
-        let buffer_manager = BufferManager::new(config.buffer_pool_bytes)?;
+        let buffer_manager = BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
         let graph_id =
             buffer_manager.register_graph_with_options(&db_file, config.read_only, config.lock_file)?;
         let catalog = Arc::new(GraphCatalog::open(buffer_manager.clone(), graph_id)?);
@@ -510,8 +515,8 @@ impl Database {
         }
 
         let (graph_dir, db_file) = resolve_graph_paths(path.as_ref());
-        let db_len = fs::metadata(&db_file).map_or(0, |m| m.len());
-        if let Some(reason) = existing_database_reason(&graph_dir, &db_file, db_len)? {
+        let db_len = config.vfs.file_len(&db_file).unwrap_or(0);
+        if let Some(reason) = existing_database_reason(&config.vfs, &graph_dir, &db_file, db_len)? {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
@@ -521,9 +526,9 @@ impl Database {
             )));
         }
 
-        fs::create_dir_all(&graph_dir)?;
+        config.vfs.create_dir_all(&graph_dir)?;
 
-        let buffer_manager = BufferManager::new(config.buffer_pool_bytes)?;
+        let buffer_manager = BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
         let graph_id =
             buffer_manager.register_graph_with_options(&db_file, false, config.lock_file)?;
         let catalog = Arc::new(GraphCatalog::create(buffer_manager.clone(), graph_id)?);
@@ -549,7 +554,7 @@ impl Database {
         config: DatabaseConfig,
     ) -> Result<Self> {
         let (_graph_dir, db_file) = resolve_graph_paths(path.as_ref());
-        let exists_and_non_empty = fs::metadata(&db_file).is_ok_and(|m| m.len() > 0);
+        let exists_and_non_empty = config.vfs.file_len(&db_file).is_ok_and(|len| len > 0);
         if exists_and_non_empty {
             Self::open_with_config(path, config)
         } else {

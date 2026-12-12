@@ -1,13 +1,12 @@
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{DatabaseError, Result};
-use crate::storage::file::PositionedIo;
 use crate::storage::page::PAGE_SIZE;
+use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 
 const JOURNAL_MAGIC: [u8; 8] = *b"RDBJRNL1";
 const JOURNAL_HEADER_SIZE: usize = 32;
@@ -23,25 +22,15 @@ pub fn journal_path_for(db_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-#[inline]
-/// Makes the creation or removal of `path` durable by syncing its directory (Unix). Windows
-/// has no directory handles to sync; NTFS journals its metadata itself.
-fn sync_parent_dir(path: &Path) -> io::Result<()> {
+/// Makes the creation or removal of `path` durable by syncing its directory
+/// ([`Vfs::sync_parent_dir`]).
+fn sync_parent_dir(vfs: &Vfs, path: &Path) -> io::Result<()> {
     #[cfg(test)]
     tests::DIR_SYNCS.with(|n| n.set(n.get() + 1));
-    #[cfg(unix)]
-    {
-        let dir = match path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
-        File::open(dir)?.sync_all()?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+    vfs.sync_parent_dir(path)
 }
 
+#[inline]
 fn fnv1a64(parts: &[&[u8]]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for part in parts {
@@ -70,7 +59,8 @@ fn next_nonce() -> u64 {
 pub struct ActiveJournal {
     journal_path: PathBuf,
     /// Open until the commit point, which closes it before deleting the journal.
-    file: Option<File>,
+    file: Option<DbFile>,
+    vfs: Vfs,
     original_page_count: u32,
     nonce: u64,
     /// The header as written, to restore it if invalidating it at commit fails.
@@ -85,14 +75,9 @@ pub struct ActiveJournal {
 
 impl ActiveJournal {
     /// Creates and syncs a fresh rollback journal header for a new write transaction.
-    pub fn create(db_path: &Path, original_page_count: u32) -> Result<Self> {
+    pub fn create(vfs: &Vfs, db_path: &Path, original_page_count: u32) -> Result<Self> {
         let journal_path = journal_path_for(db_path);
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&journal_path)?;
+        let file = vfs.open(&journal_path, OpenMode::CreateTruncate)?;
 
         let nonce = next_nonce();
         let mut header = [0u8; JOURNAL_HEADER_SIZE];
@@ -110,6 +95,7 @@ impl ActiveJournal {
         Ok(Self {
             journal_path,
             file: Some(file),
+            vfs: vfs.clone(),
             original_page_count,
             nonce,
             header,
@@ -189,7 +175,7 @@ impl ActiveJournal {
                 if self.durable {
                     Ok(())
                 } else {
-                    sync_parent_dir(&self.journal_path)
+                    sync_parent_dir(&self.vfs, &self.journal_path)
                 }
             });
             if let Err(e) = res {
@@ -234,20 +220,20 @@ impl ActiveJournal {
         let skip_remove = tests::FAIL_REMOVE.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let skip_remove = false;
-        if !skip_remove && fs::remove_file(&self.journal_path).is_ok() {
+        if !skip_remove && self.vfs.remove_file(&self.journal_path).is_ok() {
             // The journal is gone, so the commit stands. If this directory sync fails, a crash
             // could still bring the file back, and with a valid header only if the unsynced
             // zeroed header was lost as well. There is nothing left to roll back with, so the
             // transaction is reported as committed (its pages are synced in `.db`).
-            let _ = sync_parent_dir(&self.journal_path);
+            let _ = sync_parent_dir(&self.vfs, &self.journal_path);
             return Ok(());
         }
 
         // The delete failed, so the file is still there: its synced zeroed header is the
         // commit point.
-        let synced = OpenOptions::new()
-            .write(true)
-            .open(&self.journal_path)
+        let synced = self
+            .vfs
+            .open(&self.journal_path, OpenMode::ReadWrite)
             .and_then(|f| f.sync_data());
         if let Err(e) = synced {
             self.restore_header();
@@ -256,7 +242,7 @@ impl ActiveJournal {
         Ok(())
     }
 
-    fn file_mut(&mut self) -> &mut File {
+    fn file_mut(&mut self) -> &mut DbFile {
         self.file
             .as_mut()
             .expect("the journal file is open until the commit")
@@ -265,9 +251,9 @@ impl ActiveJournal {
     /// Best-effort: writes the original header back and syncs it, so the journal is valid
     /// again for the rollback that follows a failed commit.
     fn restore_header(&mut self) {
-        let _ = OpenOptions::new()
-            .write(true)
-            .open(&self.journal_path)
+        let _ = self
+            .vfs
+            .open(&self.journal_path, OpenMode::ReadWrite)
             .and_then(|f| {
                 f.write_all_at(&self.header, 0)?;
                 f.sync_data()
@@ -284,22 +270,19 @@ impl ActiveJournal {
         if tests::FAIL_REMOVE.with(std::cell::Cell::get) {
             return;
         }
-        if path.exists() {
-            let _ = fs::remove_file(&path);
+        if self.vfs.exists(&path) {
+            let _ = self.vfs.remove_file(&path);
         }
     }
 
     /// Syncs any buffered journal writes, closes the journal handle, replays all before-images
     /// into `db_file`, truncates `db_file` back to `original_page_count`, and removes the journal.
-    pub fn rollback_into(mut self, db_file: &File) -> Result<u32> {
-        if let Some(file) = self.file.as_mut() {
-            let _ = file.flush();
-        }
+    pub fn rollback_into(self, db_file: &DbFile) -> Result<u32> {
         let path = self.journal_path;
         let orig = self.original_page_count;
         drop(self.file);
 
-        let restored = recover_journal_file(&path, db_file)?;
+        let restored = recover_journal_file(&self.vfs, &path, db_file)?;
         Ok(restored.unwrap_or(orig))
     }
 }
@@ -310,32 +293,32 @@ impl ActiveJournal {
 ///
 /// Returns `Ok(Some(restored_page_count))` if recovery was performed, or `Ok(None)` if no valid
 /// journal existed.
-pub fn recover_journal_file(journal_path: &Path, db_file: &File) -> Result<Option<u32>> {
-    if !journal_path.exists() {
+pub fn recover_journal_file(
+    vfs: &Vfs,
+    journal_path: &Path,
+    db_file: &DbFile,
+) -> Result<Option<u32>> {
+    if !vfs.exists(journal_path) {
         return Ok(None);
     }
 
-    let mut raw = Vec::new();
-    {
-        let mut jf = File::open(journal_path)?;
-        jf.read_to_end(&mut raw)?;
-    }
+    let raw = vfs.read(journal_path)?;
 
     if raw.len() < JOURNAL_HEADER_SIZE {
         // Journal crashed before header was completely written; main DB was never modified.
-        fs::remove_file(journal_path)?;
+        vfs.remove_file(journal_path)?;
         return Ok(None);
     }
 
     if raw[0..8] != JOURNAL_MAGIC {
-        fs::remove_file(journal_path)?;
+        vfs.remove_file(journal_path)?;
         return Ok(None);
     }
 
     let expected_hdr_cksum = fnv1a64(&[&raw[0..24]]);
     let stored_hdr_cksum = u64::from_le_bytes(raw[24..32].try_into().unwrap());
     if expected_hdr_cksum != stored_hdr_cksum {
-        fs::remove_file(journal_path)?;
+        vfs.remove_file(journal_path)?;
         return Ok(None);
     }
 
@@ -377,8 +360,8 @@ pub fn recover_journal_file(journal_path: &Path, db_file: &File) -> Result<Optio
 
     // Durable removal: a stale journal reappearing after later unjournaled writes (such as
     // `Database::flush`) would replay old before-images over them.
-    fs::remove_file(journal_path)?;
-    sync_parent_dir(journal_path)?;
+    vfs.remove_file(journal_path)?;
+    sync_parent_dir(vfs, journal_path)?;
     Ok(Some(original_page_count))
 }
 
@@ -409,7 +392,7 @@ pub(crate) mod tests {
         std::fs::write(&db_path, [0u8; PAGE_SIZE]).unwrap();
 
         let start = dir_syncs();
-        let mut journal = ActiveJournal::create(&db_path, 1).unwrap();
+        let mut journal = ActiveJournal::create(&Vfs::Os, &db_path, 1).unwrap();
         assert_eq!(dir_syncs(), start, "creation alone writes nothing to .db, so no sync yet");
         journal.record_page(0, &[1u8; PAGE_SIZE]).unwrap();
         journal.sync().unwrap();
@@ -431,15 +414,15 @@ pub(crate) mod tests {
         let db_path = dir.path().join("graph.db");
         std::fs::write(&db_path, []).unwrap();
         let start = dir_syncs();
-        let mut journal = ActiveJournal::create(&db_path, 0).unwrap();
+        let mut journal = ActiveJournal::create(&Vfs::Os, &db_path, 0).unwrap();
         journal.sync().unwrap();
         assert_eq!(dir_syncs(), start + 1);
-        let db = File::options().read(true).write(true).open(&db_path).unwrap();
+        let db = Vfs::Os.open(&db_path, OpenMode::ReadWrite).unwrap();
         db.set_len(PAGE_SIZE as u64).unwrap();
         // Recovery from this journal truncates the appended page.
         drop(journal);
-        assert_eq!(recover_journal_file(&journal_path_for(&db_path), &db).unwrap(), Some(0));
-        assert_eq!(db.metadata().unwrap().len(), 0);
+        assert_eq!(recover_journal_file(&Vfs::Os, &journal_path_for(&db_path), &db).unwrap(), Some(0));
+        assert_eq!(db.len().unwrap(), 0);
     }
 }
 
@@ -455,7 +438,7 @@ mod commit_tests {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().join("graph.db");
         std::fs::write(&db_path, [7u8; PAGE_SIZE]).unwrap();
-        let mut journal = ActiveJournal::create(&db_path, 1).unwrap();
+        let mut journal = ActiveJournal::create(&Vfs::Os, &db_path, 1).unwrap();
         journal.record_page(0, &[1u8; PAGE_SIZE]).unwrap();
         journal.sync().unwrap();
         // The delete fails, so the synced zeroed header is the commit point.
@@ -465,8 +448,8 @@ mod commit_tests {
         FAIL_REMOVE.with(|f| f.set(false));
         let jpath = journal_path_for(&db_path);
         assert!(jpath.exists());
-        let db = File::options().read(true).write(true).open(&db_path).unwrap();
-        assert_eq!(recover_journal_file(&jpath, &db).unwrap(), None);
+        let db = Vfs::Os.open(&db_path, OpenMode::ReadWrite).unwrap();
+        assert_eq!(recover_journal_file(&Vfs::Os, &jpath, &db).unwrap(), None);
         assert!(!jpath.exists());
         assert_eq!(std::fs::read(&db_path).unwrap()[0], 7, "the commit was rolled back");
     }
@@ -477,13 +460,13 @@ mod commit_tests {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().join("graph.db");
         std::fs::write(&db_path, [7u8; PAGE_SIZE]).unwrap();
-        let mut journal = ActiveJournal::create(&db_path, 1).unwrap();
+        let mut journal = ActiveJournal::create(&Vfs::Os, &db_path, 1).unwrap();
         journal.record_page(0, &[1u8; PAGE_SIZE]).unwrap();
         journal.sync().unwrap();
         FAIL_COMMIT.with(|f| f.set(true));
         assert!(journal.commit().is_err());
         FAIL_COMMIT.with(|f| f.set(false));
-        let db = File::options().read(true).write(true).open(&db_path).unwrap();
+        let db = Vfs::Os.open(&db_path, OpenMode::ReadWrite).unwrap();
         assert_eq!(journal.rollback_into(&db).unwrap(), 1);
         assert_eq!(std::fs::read(&db_path).unwrap()[0], 1);
     }

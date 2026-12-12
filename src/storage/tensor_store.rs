@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -12,7 +11,7 @@ use crate::catalog::tensor::{
 };
 use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
-use crate::storage::file::PositionedIo;
+use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 use crate::storage::lock::{lock_recover, write_recover};
 
 /// Fixed byte size of each slot entry in a `.meta` sidecar file:
@@ -155,8 +154,8 @@ pub struct TensorFileStore {
     pub dim: u32,
     pub vec_path: PathBuf,
     pub meta_path: PathBuf,
-    vec_file: File,
-    meta_file: File,
+    vec_file: DbFile,
+    meta_file: DbFile,
     read_only: bool,
     state: Mutex<StoreRuntimeState>,
 }
@@ -196,8 +195,28 @@ impl Ord for HeapItem {
 }
 
 impl TensorFileStore {
+    /// [`Self::open_or_create_on`] the operating system's file system.
     #[allow(clippy::too_many_arguments)]
     pub fn open_or_create(
+        graph_dir: &Path,
+        key_id: u32,
+        is_edge: bool,
+        dtype: TensorDType,
+        dim: u32,
+        slot_count: u32,
+        free_head: u32,
+        read_only: bool,
+    ) -> Result<Self> {
+        Self::open_or_create_on(
+            &Vfs::Os, graph_dir, key_id, is_edge, dtype, dim, slot_count, free_head, read_only,
+        )
+    }
+
+    /// Opens (creating if missing, unless `read_only`) the `.vec` and `.meta` sidecars of
+    /// `(key_id, is_edge)` in `graph_dir` on `vfs`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_or_create_on(
+        vfs: &Vfs,
         graph_dir: &Path,
         key_id: u32,
         is_edge: bool,
@@ -210,19 +229,12 @@ impl TensorFileStore {
         let vec_path = tensor_vec_path(graph_dir, key_id, is_edge);
         let meta_path = tensor_meta_path(graph_dir, key_id, is_edge);
 
-        let open_file = |p: &Path| -> Result<File> {
-            let f = if read_only {
-                OpenOptions::new().read(true).open(p)?
-            } else {
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(p)?
-            };
-            Ok(f)
+        let mode = if read_only {
+            OpenMode::Read
+        } else {
+            OpenMode::ReadWriteCreate
         };
+        let open_file = |p: &Path| -> Result<DbFile> { Ok(vfs.open(p, mode)?) };
 
         let vec_file = open_file(&vec_path)?;
         let meta_file = open_file(&meta_path)?;
@@ -233,10 +245,10 @@ impl TensorFileStore {
         let expected_meta_bytes = (slot_count as u64) * (META_RECORD_SIZE as u64);
 
         if !read_only {
-            if vec_file.metadata()?.len() > expected_vec_bytes {
+            if vec_file.len()? > expected_vec_bytes {
                 vec_file.set_len(expected_vec_bytes)?;
             }
-            if meta_file.metadata()?.len() > expected_meta_bytes {
+            if meta_file.len()? > expected_meta_bytes {
                 meta_file.set_len(expected_meta_bytes)?;
             }
         }
@@ -471,10 +483,10 @@ impl TensorFileStore {
             let expected_vec =
                 (committed_slot_count as u64) * (self.vector_byte_len() as u64);
             let expected_meta = (committed_slot_count as u64) * (META_RECORD_SIZE as u64);
-            if self.vec_file.metadata()?.len() != expected_vec {
+            if self.vec_file.len()? != expected_vec {
                 self.vec_file.set_len(expected_vec)?;
             }
-            if self.meta_file.metadata()?.len() != expected_meta {
+            if self.meta_file.len()? != expected_meta {
                 self.meta_file.set_len(expected_meta)?;
             }
         }
@@ -864,6 +876,7 @@ impl TensorFileStore {
 /// Manages all open sidecar `TensorFileStore`s for a single `GraphCatalog`.
 #[derive(Debug)]
 pub struct TensorStoreManager {
+    vfs: Vfs,
     graph_dir: PathBuf,
     read_only: bool,
     stores: RwLock<HashMap<(u32, bool), Arc<TensorFileStore>>>,
@@ -871,8 +884,9 @@ pub struct TensorStoreManager {
 }
 
 impl TensorStoreManager {
-    pub fn new(graph_dir: PathBuf, read_only: bool) -> Self {
+    pub fn new(vfs: Vfs, graph_dir: PathBuf, read_only: bool) -> Self {
         Self {
+            vfs,
             graph_dir,
             read_only,
             stores: RwLock::new(HashMap::new()),
@@ -892,8 +906,9 @@ impl TensorStoreManager {
 
         for meta in stats.tensor_keys.values() {
             let node_vec = tensor_vec_path(&self.graph_dir, meta.key_id, false);
-            if meta.node_slot_count > 0 || node_vec.exists() {
-                let store = TensorFileStore::open_or_create(
+            if meta.node_slot_count > 0 || self.vfs.exists(&node_vec) {
+                let store = TensorFileStore::open_or_create_on(
+                    &self.vfs,
                     &self.graph_dir,
                     meta.key_id,
                     false,
@@ -906,8 +921,9 @@ impl TensorStoreManager {
                 map.insert((meta.key_id, false), Arc::new(store));
             }
             let edge_vec = tensor_vec_path(&self.graph_dir, meta.key_id, true);
-            if meta.edge_slot_count > 0 || edge_vec.exists() {
-                let store = TensorFileStore::open_or_create(
+            if meta.edge_slot_count > 0 || self.vfs.exists(&edge_vec) {
+                let store = TensorFileStore::open_or_create_on(
+                    &self.vfs,
                     &self.graph_dir,
                     meta.key_id,
                     true,
@@ -949,7 +965,8 @@ impl TensorStoreManager {
             (meta.node_slot_count, meta.node_free_head)
         };
 
-        let store = Arc::new(TensorFileStore::open_or_create(
+        let store = Arc::new(TensorFileStore::open_or_create_on(
+            &self.vfs,
             &self.graph_dir,
             meta.key_id,
             is_edge,
@@ -1052,8 +1069,8 @@ impl TensorStoreManager {
 
         if !self.read_only {
             for (vp, mp) in to_remove_files {
-                let _ = std::fs::remove_file(vp);
-                let _ = std::fs::remove_file(mp);
+                let _ = self.vfs.remove_file(&vp);
+                let _ = self.vfs.remove_file(&mp);
             }
         }
 

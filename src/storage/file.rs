@@ -9,6 +9,7 @@ pub const MAIN_DB_FILENAME: &str = "graph.db";
 /// (`db_len` bytes), a rollback journal (replayed on open) or tensor sidecars (reused by
 /// later tensor writes). New databases and imports go only into targets where this is `None`.
 pub fn existing_database_reason(
+    vfs: &crate::storage::vfs::Vfs,
     graph_dir: &Path,
     db_file_path: &Path,
     db_len: u64,
@@ -22,12 +23,11 @@ pub fn existing_database_reason(
         return Ok(Some(format!("{} is {} bytes", file_name(db_file_path), db_len)));
     }
     let journal = crate::storage::journal::journal_path_for(db_file_path);
-    if journal.exists() {
+    if vfs.exists(&journal) {
         return Ok(Some(format!("rollback journal {} exists", file_name(&journal))));
     }
-    if graph_dir.is_dir() {
-        for entry in std::fs::read_dir(graph_dir)? {
-            let name = entry?.file_name();
+    if vfs.is_dir(graph_dir) {
+        for name in vfs.read_dir_names(graph_dir)? {
             if let Some(name) = name.to_str()
                 && crate::storage::tensor_store::is_tensor_sidecar_name(name)
             {
@@ -45,6 +45,10 @@ pub fn existing_database_reason(
 /// - Existing regular file -> `(path.parent(), path)`
 /// - Non-existent path with `.db` extension -> `(path.parent(), path)`
 /// - Non-existent path without `.db` extension -> `(path, path.join("graph.db"))`
+///
+/// Paths are resolved on the operating system's file system. A database on another
+/// [`Vfs`](crate::storage::vfs::Vfs) uses a path that does not exist on disk, so only the
+/// naming rules apply: a `.db` path names the file, anything else the folder.
 pub fn resolve_graph_paths(path: &Path) -> (PathBuf, PathBuf) {
     if path.is_dir() {
         return (path.to_path_buf(), path.join(MAIN_DB_FILENAME));

@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,8 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 
 use crate::catalog::header::{OFFSET_GC_PAGE, read_u32, write_u32};
 use crate::error::{DatabaseError, Result};
-use crate::storage::file::{FileLockError, PositionedIo, try_lock_file};
+use crate::storage::file::FileLockError;
 use crate::storage::journal::{ActiveJournal, journal_path_for, recover_journal_file};
+use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 use crate::storage::lock::{lock_recover, read_recover, write_recover};
 use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
@@ -125,12 +125,14 @@ struct BufferManagerState {
 }
 
 struct FileEntry {
-    file: File,
+    file: DbFile,
     path: PathBuf,
     read_only: bool,
 }
 
 pub struct BufferManager {
+    /// The file system every graph file, journal and tensor sidecar is opened on.
+    vfs: Vfs,
     page_pool_size: usize,
     frames: Box<[Frame]>,
     state: Mutex<BufferManagerState>,
@@ -155,18 +157,29 @@ impl std::fmt::Debug for BufferManager {
 impl BufferManager {
     /// Creates a new BufferManager with the specified buffer pool size in bytes.
     pub fn new(pool_size_bytes: usize) -> Result<Arc<Self>> {
+        Self::new_with_vfs(pool_size_bytes, Vfs::Os)
+    }
+
+    /// Creates a new BufferManager of `pool_size_bytes` whose files live on `vfs`.
+    pub fn new_with_vfs(pool_size_bytes: usize, vfs: Vfs) -> Result<Arc<Self>> {
         let num_pages = pool_size_bytes / PAGE_SIZE;
-        Self::with_page_count(num_pages.max(1))
+        Self::with_page_count_and_vfs(num_pages.max(1), vfs)
     }
 
     /// Creates a new BufferManager with a specific number of page frames.
     pub fn with_page_count(num_pages: usize) -> Result<Arc<Self>> {
+        Self::with_page_count_and_vfs(num_pages, Vfs::Os)
+    }
+
+    /// Creates a new BufferManager with a specific number of page frames on `vfs`.
+    pub fn with_page_count_and_vfs(num_pages: usize, vfs: Vfs) -> Result<Arc<Self>> {
         let mut frames = Vec::with_capacity(num_pages);
         for _ in 0..num_pages {
             frames.push(Frame::new());
         }
 
         Ok(Arc::new(Self {
+            vfs,
             page_pool_size: num_pages,
             frames: frames.into_boxed_slice(),
             state: Mutex::new(BufferManagerState {
@@ -196,6 +209,11 @@ impl BufferManager {
     }
 
     /// Returns the number of frames in the pool.
+    /// The file system this buffer manager's files live on.
+    pub fn vfs(&self) -> &Vfs {
+        &self.vfs
+    }
+
     pub fn page_pool_size(&self) -> usize {
         self.page_pool_size
     }
@@ -247,19 +265,15 @@ impl BufferManager {
         lock_file: bool,
     ) -> Result<u32> {
         let path_buf = path.as_ref().to_path_buf();
-        let file = if read_only {
-            OpenOptions::new().read(true).open(&path_buf)?
+        let mode = if read_only {
+            OpenMode::Read
         } else {
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&path_buf)?
+            OpenMode::ReadWriteCreate
         };
+        let file = self.vfs.open(&path_buf, mode)?;
 
         if lock_file {
-            match try_lock_file(&file, read_only) {
+            match file.try_lock(read_only) {
                 Ok(()) => {}
                 Err(FileLockError::WouldBlock) => {
                     return Err(DatabaseError::DatabaseLocked(path_buf));
@@ -272,17 +286,17 @@ impl BufferManager {
 
         // Check for an unrecovered rollback journal from a prior crash.
         let j_path = journal_path_for(&path_buf);
-        if j_path.exists() {
+        if self.vfs.exists(&j_path) {
             if read_only {
                 return Err(DatabaseError::CorruptedDatabase(
                     path_buf,
                     "Unrecovered rollback journal found; open the database in read-write mode to recover".into(),
                 ));
             }
-            recover_journal_file(&j_path, &file)?;
+            recover_journal_file(&self.vfs, &j_path, &file)?;
         }
 
-        let file_size = file.metadata()?.len();
+        let file_size = file.len()?;
         if file_size % (PAGE_SIZE as u64) != 0 {
             return Err(DatabaseError::CorruptedDatabase(
                 path_buf,
@@ -395,7 +409,7 @@ impl BufferManager {
             (entry.path.clone(), page_count)
         };
 
-        let journal = ActiveJournal::create(&db_path, original_page_count)?;
+        let journal = ActiveJournal::create(&self.vfs, &db_path, original_page_count)?;
         lock_recover(&self.journals).insert(graph_id, journal);
         Ok(())
     }

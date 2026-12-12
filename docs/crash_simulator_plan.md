@@ -1,6 +1,6 @@
 # Crash Simulator: Plan
 
-Status: **plan, not implemented**. The decision so far is to intercept I/O with an in-memory file layer.
+Status: **P1 done** (the `storage::vfs` file layer, with the OS backend only). P2–P4 are not started. I/O is intercepted with an in-memory file layer.
 
 ## 1. Goal
 
@@ -103,12 +103,20 @@ This check is also useful outside crash tests, for example after each test in `k
 
 | Phase | Work | Done when |
 | :--- | :--- | :--- |
-| **P1** | `storage::vfs` with the `Os` backend; mechanical refactor of the storage call sites | All suites green; release benchmarks (import, 400k `SET`, 500 small commits) unchanged |
+| **P1** ✅ | `storage::vfs` with the `Os` backend; mechanical refactor of the storage call sites | All suites green; release benchmarks (import, 400k `SET`, 500 small commits) unchanged |
 | **P2** | `SimFs` with the durability model, crash points, the five crash images and error injection, plus unit tests of the model itself | Model tests: unsynced data lost under `DropAll`, an entry lost without a directory sync, torn writes at sector granularity |
 | **P3** | Harness, oracle, crash-free graph dump, `check_integrity`; scenarios S4, S5 (wide schema forcing stats continuation pages), S10 (error injection), commit/rollback, STEAL with a 16-frame pool, recovery crash | Each scenario fails on the pre-fix code (checked by reverting the fix) and passes now |
 | **P4** | Tensor sidecar scenarios (two-phase commit), DDL (index create/drop), long randomized runs behind `CRASH_SIM_ITERS`; optionally the import path | The tensor suspicion confirmed or ruled out; findings added to `review_findings.md` |
 
 Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about 500 lines plus tests. P3 is about 600 lines. P4 depends on what it finds.
+
+### P1 as built
+
+- **`storage::vfs`:** `Vfs` (`open`, `exists`, `is_dir`, `file_len`, `read`, `remove_file`, `create_dir_all`, `read_dir_names`, `sync_dir`, `sync_parent_dir`) and `DbFile` (`read_exact_at`, `write_all_at`, `write_all`, `sync_data`, `sync_all`, `set_len`, `len`, `try_lock`). Both are enums with a single `Os` arm. `OpenMode` is one of `Read`, `ReadWrite`, `ReadWriteCreate`, `CreateTruncate`.
+- **Threading:** `BufferManager` owns the `Vfs` (`new_with_vfs`, `with_page_count_and_vfs`, `vfs()`) and stores `DbFile`s. `ActiveJournal::create`, `recover_journal_file` and `rollback_into` take the `Vfs` or a `DbFile`. `TensorStoreManager::new` takes the `Vfs`, and `TensorFileStore::open_or_create_on` is the `Vfs`-aware constructor (`open_or_create` stays as the OS wrapper). `existing_database_reason` takes a `Vfs`.
+- **`DatabaseConfig::vfs`** is a hidden field, always `Vfs::Os` for now; `Database::open`/`create`/`open_or_create` use it for every file check.
+- **Still on `std::fs`:** the importer, as planned, plus `resolve_graph_paths` (path naming only; a simulated database uses a path that does not exist on disk) and the CLI's folder check.
+- **Speed (release, against the previous commit):** import of 400k nodes and edges 0.22 s, 400k-node `SET` 0.59 s, cold-cache scan with a 4 MB pool 0.25 s, 500 small commits 5.5–5.9 s against 5.9–6.3 s. All within noise.
 
 ## 7. Open questions
 

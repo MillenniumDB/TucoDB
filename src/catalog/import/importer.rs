@@ -389,7 +389,12 @@ impl BulkImporter {
             Err(FileLockError::Io(e)) => return Err(DatabaseError::Io(e)),
         }
         let db_len = db_file.metadata()?.len();
-        if let Some(reason) = existing_database_reason(&self.graph_dir, &db_file_path, db_len)? {
+        if let Some(reason) = existing_database_reason(
+            &crate::storage::vfs::Vfs::Os,
+            &self.graph_dir,
+            &db_file_path,
+            db_len,
+        )? {
             return Err(DatabaseError::ImportTargetExists(db_file_path, reason));
         }
         self.output.claimed = true;

@@ -220,7 +220,7 @@ impl GraphCatalog {
         ));
         let graph_dir = buffer_manager.graph_dir(graph_id)?;
         let read_only = buffer_manager.is_read_only(graph_id)?;
-        let tensors = Arc::new(TensorStoreManager::new(graph_dir, read_only));
+        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.vfs().clone(), graph_dir, read_only));
         buffer_manager.enable_catalog_free_list(graph_id);
 
         Ok(Self {
@@ -338,7 +338,7 @@ impl GraphCatalog {
         let stats = CatalogStats::load_from_pages(graph_id, &catalog_root, &buffer_manager)?;
         let graph_dir = buffer_manager.graph_dir(graph_id)?;
         let read_only = buffer_manager.is_read_only(graph_id)?;
-        let tensors = Arc::new(TensorStoreManager::new(graph_dir, read_only));
+        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.vfs().clone(), graph_dir, read_only));
         tensors.sync_from_stats(&stats)?;
         buffer_manager.enable_catalog_free_list(graph_id);
 
