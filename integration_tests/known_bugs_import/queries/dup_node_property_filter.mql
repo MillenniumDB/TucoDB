@@ -1,2 +1,2 @@
-// BUG: reading ?a.k returns the smallest stored value (1) instead of the last one (2).
+// I1 (fixed): reading ?a.k returned the smallest stored value (1) instead of the last one (2).
 MATCH (?a :DupProp) WHERE ?a.k == 2 RETURN ?a, ?a.k

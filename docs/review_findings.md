@@ -163,6 +163,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **C8. Nested `-0.0` not canonicalized** · `value.rs:754-757` · Low · Read
 - **Effect:** `[0.0]` and `[-0.0]` produce different blobs, so lookups miss.
+- **Status: open, reach limited.** Queries already treat them as one value (`Hash`/`Eq` canonicalize nested zeros; `DISTINCT` over `[0.0]` and `[-0.0]` gives one row). Only the stored blobs differ, and no query reaches a lookup by list value today: inline property maps reject lists, and `WHERE` equality pushdown skips them.
 
 **C9. `BinaryDecoder::read_string` `pos + len` overflow** · `value.rs:886/892` · Low · Possible
 - **Reach:** corrupted data only. Fix with `checked_add`.
@@ -241,6 +242,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **I11. Strings of 8 bytes or less are zero-padded with no length** · `importer.rs:939-944` · Low · Possible
 - **Shared:** same on-disk format as C6.
+- **Status: ✅ RESOLVED** by the C6 fix: a string is stored inline only if it is at most 8 bytes and does not end in NUL (`Value::str_fits_inline`), so the zero padding is unambiguous. Strings that end in NUL are stored externally with their length.
 
 ### 2.4 Query parser & optimizer (`src/query/parser/`, `src/query/optimizer/`, `src/query/expr/`)
 
@@ -341,6 +343,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **E6. `partial_cmp(...).unwrap_or(Equal)` with NaN is not a total order** · `order_by.rs:74, 250`, `top_k.rs` · Low · Possible
 - **Effect:** since Rust 1.81 the sort may panic. Only reachable through parameters or the API.
+- **Status: ✅ RESOLVED** by the C3/C4 fix: ORDER BY and top-k sort with `Value::sort_cmp`, a total order (NaN after numbers), so no `partial_cmp(...).unwrap_or(Equal)` sort is left.
 
 **E7. HashJoin key canonicalization disagrees with filter equality above 2^53** · `hash_join.rs:62-80` · Low · Possible
 - **Status: ✅ FIXED** in `8cf26b6`: keys use `canonical_numeric_key`, which matches the exact `==`. Remaining gap: non-integral Doubles above ~4.5e11 match no Decimal key.

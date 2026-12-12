@@ -1,2 +1,2 @@
-// BUG: importer keeps both m:1 and m:2 for DP2.
+// I1 (fixed): the importer kept both m:1 and m:2 for DP2.
 MATCH (?a {m: 2}) RETURN ?a, ?a.m

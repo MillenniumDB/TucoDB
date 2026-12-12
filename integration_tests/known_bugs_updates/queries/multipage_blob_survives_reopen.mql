@@ -1,2 +1,2 @@
-// BUG: imported multi-page list is overwritten by the string appended after reopen (strings.rs scan_last_page_offset).
+// C1 (fixed): an imported multi-page list was overwritten by the string appended after reopen (strings.rs scan_last_page_offset).
 MATCH (?a :StrBlob) WHERE ?a.big IS NOT NULL RETURN ?a, ?a.big

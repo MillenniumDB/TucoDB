@@ -1,2 +1,2 @@
-// BUG: tensor top-k fast path drops null distances; without LIMIT, null sorts first (TC).
+// E3 (fixed): the tensor top-k fast path dropped null distances; without LIMIT, null sorts first (TC).
 LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 2

@@ -1,2 +1,2 @@
-// BUG: lexer reads "-1" as a negative literal, so "?x.v-1" fails to parse.
+// Q7 (fixed): the lexer read "-1" as a negative literal, so "?x.v-1" failed to parse.
 MATCH (?x :Dist) WHERE ?x.v-1 == 1 RETURN ?x
