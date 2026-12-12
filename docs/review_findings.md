@@ -117,6 +117,10 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **S9. Two free-list pop paths under different mutexes** · `page_allocator.rs:39-69` vs `buffer_manager.rs:314-349` · Low · Possible
 - **Effect:** the same page could be popped twice. This is only reachable if writes ever run concurrently.
+- **Also:** `PageAllocator`'s lock was per instance, and `StringManager::new` and `CatalogStats::save_to_pages` each build their own instance, so even two `PageAllocator` callers did not exclude each other.
+- **Status: ✅ FIXED.** The free list has one owner: `BufferManager::pop_free_page`, `push_free_page` and `free_page_count` run under `gc_lock`. `BufferManager::allocate_page` and every `PageAllocator` method delegate to them; `PageAllocator` no longer has a lock of its own. Its public API is unchanged.
+  - **Test:** `catalog::page_allocator::tests::concurrent_pops_never_share_a_page` pops 800 free pages from four threads (two through `BufferManager::allocate_page`, one through the catalog's `PageAllocator`, one through a separate instance), 20 rounds. Before the fix, every run handed out 1 to 4 pages twice in the first round; it now passes every time.
+  - **Speed:** unchanged (release import, bulk `SET`, `DETACH DELETE` of 200k nodes, updates reusing freed pages).
 
 **S10. Commit error after the data is durable** · `db.rs:888-900` · Low · Possible
 - **Defect:** if `commit_and_remove` fails after the data is durable, the caller sees a failure, but the leftover journal rolls the commit back on the next open.

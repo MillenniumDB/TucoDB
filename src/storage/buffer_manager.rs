@@ -351,35 +351,82 @@ impl BufferManager {
             return self.append_page(graph_id);
         }
 
-        let _gc_guard = lock_recover(&self.gc_lock);
         let catalog_root = self.get_page(PageId::new(graph_id, 0))?;
+        self.pop_free_page(graph_id, &catalog_root)
+    }
+
+    /// Pops a page from the catalog free list rooted in `catalog_root` (Page 0's
+    /// `OFFSET_GC_PAGE`) and zeroes it, or appends a page if the list is empty.
+    ///
+    /// Every free-list operation ([`Self::allocate_page`], `PageAllocator`) goes through this
+    /// method, [`Self::push_free_page`] or [`Self::free_page_count`], under one lock (S9): two
+    /// paths under separate locks could pop the same page twice.
+    pub fn pop_free_page(self: &Arc<Self>, graph_id: u32, catalog_root: &PageGuard) -> Result<PageGuard> {
+        let _gc_guard = lock_recover(&self.gc_lock);
         let free_head = {
             let data = catalog_root.read();
             read_u32(&*data, OFFSET_GC_PAGE)
         };
-
-        if free_head != 0 {
-            let page = self.get_page(PageId::new(graph_id, free_head))?;
-            let next_free = {
-                let data = page.read();
-                read_u32(&*data, 0)
-            };
-
-            {
-                let mut root_data = catalog_root.write();
-                write_u32(&mut *root_data, OFFSET_GC_PAGE, next_free);
-            }
-
-            {
-                let mut data = page.write();
-                data.fill(0);
-            }
-
-            Ok(page)
-        } else {
-            drop(catalog_root);
-            self.append_page(graph_id)
+        if free_head == 0 {
+            return self.append_page(graph_id);
         }
+        let page = self.get_page(PageId::new(graph_id, free_head))?;
+        let next_free = {
+            let data = page.read();
+            read_u32(&*data, 0)
+        };
+        {
+            let mut root_data = catalog_root.write();
+            write_u32(&mut *root_data, OFFSET_GC_PAGE, next_free);
+        }
+        {
+            let mut data = page.write();
+            data.fill(0);
+        }
+        Ok(page)
+    }
+
+    /// Pushes `page_number` onto the catalog free list rooted in `catalog_root`, zeroing it
+    /// except for the link. The caller ensures it is not Page 0.
+    pub fn push_free_page(self: &Arc<Self>, graph_id: u32, page_number: u32, catalog_root: &PageGuard) -> Result<()> {
+        let _gc_guard = lock_recover(&self.gc_lock);
+        let current_head = {
+            let root_data = catalog_root.read();
+            read_u32(&*root_data, OFFSET_GC_PAGE)
+        };
+        let page = self.get_page(PageId::new(graph_id, page_number))?;
+        {
+            let mut data = page.write();
+            data.fill(0);
+            write_u32(&mut *data, 0, current_head);
+        }
+        {
+            let mut root_data = catalog_root.write();
+            write_u32(&mut *root_data, OFFSET_GC_PAGE, page_number);
+        }
+        Ok(())
+    }
+
+    /// Counts the pages on the catalog free list rooted in `catalog_root`; fails on a cycle.
+    pub fn free_page_count(self: &Arc<Self>, graph_id: u32, catalog_root: &PageGuard) -> Result<u32> {
+        let _gc_guard = lock_recover(&self.gc_lock);
+        let mut head = {
+            let data = catalog_root.read();
+            read_u32(&*data, OFFSET_GC_PAGE)
+        };
+        let mut seen = std::collections::HashSet::new();
+        while head != 0 {
+            if !seen.insert(head) {
+                return Err(DatabaseError::InvalidNodeFormat(
+                    PageId::new(graph_id, head),
+                    "Cycle detected in catalog free-page list".into(),
+                ));
+            }
+            let page = self.get_page(PageId::new(graph_id, head))?;
+            let data = page.read();
+            head = read_u32(&*data, 0);
+        }
+        Ok(seen.len() as u32)
     }
 
     /// Records the unmodified 4 KB before-image of `page_id` in the active rollback journal

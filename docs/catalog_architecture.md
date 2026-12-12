@@ -234,6 +234,7 @@ Stores extensible descriptors (`SecondaryIndexMeta` in [`src/catalog/stats.rs`](
 ### 5.3 Unified Free-Page Reclamation (`PageAllocator`)
 [`PageAllocator`](../src/catalog/page_allocator.rs) manages the intrusive singly-linked free-list stack headed by `OFFSET_GC_PAGE` in Page 0 (bytes `76..79`):
 * `StringManager`, `CatalogStats::save_to_pages_with_allocator` (which reuses existing catalog continuation pages and returns excess continuation pages to the free list), and `BPlusTree` splits (via `BufferManager::allocate_page`) all share the same free-page pool so repeated updates and catalog saves do not leak pages.
+* **One owner, one lock:** the list operations live in `BufferManager` (`pop_free_page`, `push_free_page`, `free_page_count`) under its `gc_lock`. `PageAllocator` and `BufferManager::allocate_page` only delegate to them, so every instance (including the ones `StringManager::new` and `CatalogStats::save_to_pages` construct) and every B+Tree split serialize on the same lock. Separate locks once let two paths pop the same page (S9).
 
 See [docs/transactions_and_updates.md](transactions_and_updates.md) for transactional CRUD, rollback journal mechanics, and `GraphCatalog::reload_in_memory_state()`.
 

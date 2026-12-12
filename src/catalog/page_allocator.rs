@@ -1,7 +1,5 @@
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use crate::catalog::header::{OFFSET_GC_PAGE, read_u32, write_u32};
 use crate::error::{DatabaseError, Result};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
@@ -9,12 +7,13 @@ use crate::storage::page::{PageGuard, PageId};
 /// Unified page allocator backed by the catalog's intrusive free-list stack (`OFFSET_GC_PAGE`).
 ///
 /// Shared across `StringManager`, `CatalogStats` continuation pages, `BPlusTree` splits,
-/// and future secondary indexes (TextTrie, BM25, Vector ANN) so freed 4 KB pages are
-/// recycled within the single `.db` file rather than leaked.
+/// and secondary indexes (TextTrie, BM25) so freed 4 KB pages are recycled within the single
+/// `.db` file rather than leaked. The list itself is owned by the [`BufferManager`], which
+/// serializes every operation on it under one lock, whichever `PageAllocator` instance or
+/// `BufferManager::allocate_page` caller asks (S9).
 pub struct PageAllocator {
     graph_id: u32,
     buffer_manager: Arc<BufferManager>,
-    lock: Mutex<()>,
 }
 
 impl std::fmt::Debug for PageAllocator {
@@ -30,42 +29,13 @@ impl PageAllocator {
         Self {
             graph_id,
             buffer_manager,
-            lock: Mutex::new(()),
         }
     }
 
     /// Allocates a zeroed 4 KB page, popping from the `OFFSET_GC_PAGE` free-list if non-empty
     /// or appending a new page at the end of the file.
     pub fn allocate_page(&self, catalog_root: &PageGuard) -> Result<PageGuard> {
-        let _guard = self.lock.lock().unwrap();
-        let free_head = {
-            let data = catalog_root.read();
-            read_u32(&*data, OFFSET_GC_PAGE)
-        };
-
-        if free_head != 0 {
-            let page = self
-                .buffer_manager
-                .get_page(PageId::new(self.graph_id, free_head))?;
-            let next_free = {
-                let data = page.read();
-                read_u32(&*data, 0)
-            };
-
-            {
-                let mut root_data = catalog_root.write();
-                write_u32(&mut *root_data, OFFSET_GC_PAGE, next_free);
-            }
-
-            {
-                let mut data = page.write();
-                data.fill(0);
-            }
-
-            Ok(page)
-        } else {
-            self.buffer_manager.append_page(self.graph_id)
-        }
+        self.buffer_manager.pop_free_page(self.graph_id, catalog_root)
     }
 
     /// Pushes `page_number` onto the `OFFSET_GC_PAGE` free-list stack so it can be reused.
@@ -77,55 +47,64 @@ impl PageAllocator {
                 "Cannot free catalog root page 0".into(),
             ));
         }
-
-        let _guard = self.lock.lock().unwrap();
-        let current_head = {
-            let root_data = catalog_root.read();
-            read_u32(&*root_data, OFFSET_GC_PAGE)
-        };
-
-        let page = self
-            .buffer_manager
-            .get_page(PageId::new(self.graph_id, page_number))?;
-        {
-            let mut data = page.write();
-            data.fill(0);
-            write_u32(&mut *data, 0, current_head);
-        }
-
-        {
-            let mut root_data = catalog_root.write();
-            write_u32(&mut *root_data, OFFSET_GC_PAGE, page_number);
-        }
-
-        Ok(())
+        self.buffer_manager
+            .push_free_page(self.graph_id, page_number, catalog_root)
     }
 
     /// Counts the number of pages currently linked in the `OFFSET_GC_PAGE` free list.
     pub fn free_page_count(&self, catalog_root: &PageGuard) -> Result<u32> {
-        let _guard = self.lock.lock().unwrap();
-        let mut head = {
-            let data = catalog_root.read();
-            read_u32(&*data, OFFSET_GC_PAGE)
-        };
-        let mut seen = HashSet::new();
-        let mut count = 0u32;
+        self.buffer_manager.free_page_count(self.graph_id, catalog_root)
+    }
+}
 
-        while head != 0 {
-            if !seen.insert(head) {
-                return Err(DatabaseError::InvalidNodeFormat(
-                    PageId::new(self.graph_id, head),
-                    "Cycle detected in catalog free-page list".into(),
-                ));
+#[cfg(test)]
+mod tests {
+    use crate::db::{Database, DatabaseConfig};
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    /// S9: the free list is popped from two paths, `BufferManager::allocate_page` (B+Tree
+    /// splits, index headers) and `PageAllocator` (strings, stats, separately constructed
+    /// instances included). Run concurrently, no page may be handed out twice.
+    #[test]
+    fn concurrent_pops_never_share_a_page() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Database::create_with_config(dir.path().join("g.db"), DatabaseConfig::default())
+            .unwrap();
+        let c = db.catalog();
+        let bm = c.buffer_manager.clone();
+        let gid = c.graph_id;
+        for round in 0..20 {
+            let per_thread = 200;
+            let pages: Vec<u32> = (0..4 * per_thread)
+                .map(|_| bm.append_page(gid).unwrap().page_id().page_number)
+                .collect();
+            for &p in &pages {
+                c.page_allocator.free_page(p, &c.catalog_root).unwrap();
             }
-            count += 1;
-            let page = self
-                .buffer_manager
-                .get_page(PageId::new(self.graph_id, head))?;
-            let data = page.read();
-            head = read_u32(&*data, 0);
+            let other = Arc::new(super::PageAllocator::new(gid, bm.clone()));
+            let got: Vec<u32> = std::thread::scope(|s| {
+                let mut handles = Vec::new();
+                for t in 0..4 {
+                    let (bm, other) = (bm.clone(), other.clone());
+                    let root = &c.catalog_root;
+                    let shared = &c.page_allocator;
+                    handles.push(s.spawn(move || {
+                        (0..per_thread)
+                            .map(|_| match t {
+                                0 | 1 => bm.allocate_page(gid).unwrap(),
+                                2 => shared.allocate_page(root).unwrap(),
+                                _ => other.allocate_page(root).unwrap(),
+                            })
+                            .map(|g| g.page_id().page_number)
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+            });
+            let unique: HashSet<u32> = got.iter().copied().collect();
+            assert_eq!(unique.len(), got.len(), "round {round}: a page was handed out twice");
+            assert_eq!(c.page_allocator.free_page_count(&c.catalog_root).unwrap(), 0, "round {round}");
         }
-
-        Ok(count)
     }
 }
