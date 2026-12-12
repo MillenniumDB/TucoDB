@@ -526,6 +526,14 @@ impl Database {
             )));
         }
 
+        // The folders this call creates, outermost first.
+        let mut new_dirs: Vec<PathBuf> = graph_dir
+            .ancestors()
+            .filter(|d| !d.as_os_str().is_empty())
+            .take_while(|d| !config.vfs.exists(d))
+            .map(Path::to_path_buf)
+            .collect();
+        new_dirs.reverse();
         config.vfs.create_dir_all(&graph_dir)?;
 
         let buffer_manager = BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
@@ -533,6 +541,14 @@ impl Database {
             buffer_manager.register_graph_with_options(&db_file, false, config.lock_file)?;
         let catalog = Arc::new(GraphCatalog::create(buffer_manager.clone(), graph_id)?);
         buffer_manager.flush_all()?;
+        // `flush_all` synced the file's contents; make its directory entry, and those of the
+        // folders created above, durable too. Without this a power loss can take the whole new
+        // database away, including transactions it committed (each commit syncs only the
+        // database's own folder).
+        config.vfs.sync_parent_dir(&db_file)?;
+        for dir in &new_dirs {
+            config.vfs.sync_parent_dir(dir)?;
+        }
 
         Ok(Self {
             path: path.as_ref().to_path_buf(),
@@ -1297,5 +1313,41 @@ mod commit_point_tests {
         drop(db);
         let db = Database::open(dir.path()).unwrap();
         assert_eq!(value_of_v(&db), Value::Int(1));
+    }
+}
+
+#[cfg(test)]
+mod sim_fs_tests {
+    use super::*;
+    use crate::storage::vfs::sim::{CrashPolicy, SimFs};
+
+    fn config(fs: &Arc<SimFs>) -> DatabaseConfig {
+        DatabaseConfig {
+            vfs: Vfs::Sim(fs.clone()),
+            ..DatabaseConfig::default()
+        }
+    }
+
+    fn value_of_v(db: &Database) -> Value {
+        db.query("MATCH (?n :N) RETURN ?n.v").unwrap().rows()[0].values()[0].clone()
+    }
+
+    /// The whole engine runs on the simulated file system, and a committed transaction
+    /// survives a power loss that flushed nothing it did not sync (the `DropAll` image).
+    #[test]
+    fn committed_data_survives_power_loss_on_sim_fs() {
+        let fs = SimFs::new();
+        let path = Path::new("/g/graph.db");
+        let db = Database::create_with_config(path, config(&fs)).unwrap();
+        db.execute("INSERT (N1 :N {v: 1})").unwrap();
+        db.execute("MATCH (?n :N) SET ?n.v = 2").unwrap();
+        assert!(fs.file_paths().contains(&path.to_path_buf()));
+
+        for policy in CrashPolicy::all(1) {
+            let image = fs.crash_image(policy);
+            let db = Database::open_with_config(path, config(&image)).unwrap();
+            assert_eq!(value_of_v(&db), Value::Int(2), "{policy:?}");
+        }
+        drop(db);
     }
 }

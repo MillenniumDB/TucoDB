@@ -124,6 +124,14 @@ Where the correct behaviour was a judgement call, the expected output records th
   - **Tests:** test-only fault flags (`FAIL_COMMIT`, `FAIL_REMOVE`) drive `db::commit_point_tests::failed_commit_point_rolls_back`, `journal_left_after_commit_keeps_commit`, and the journal unit tests `failed_commit_keeps_journal_valid` and `committed_journal_left_behind_is_ignored`. With the old ordering restored, `failed_commit_point_rolls_back` fails: the error is returned but the new value stays.
   - **Speed:** unchanged (500 small commits: 6.5–6.9 s against 6.1–7.0 s). A first version that kept the journal open while deleting it was 25% slower on macOS.
 
+**S11. A new database's directory entries are never synced** · `db.rs` `create_with_config`, `catalog/import/importer.rs:367` · Medium · Reproduced (crash simulator)
+- **Defect:** `Database::create` makes the folder with `create_dir_all` and the `.db` file inside it, and syncs the file's contents, but never syncs the directory that holds the folder. Each commit syncs only the database's own folder (S4).
+- **Effect:** on a filesystem with strict POSIX semantics, a power loss can take away the whole new database, including transactions it had already committed.
+- **Found by:** the crash simulator's first end-to-end test (`docs/crash_simulator_plan.md`). It passed until the simulated file system modeled that an entry in a lost directory is lost too.
+- **Status: ✅ FIXED for `Database::create`.** It records the folders it creates. After the initial flush, it syncs the `.db` file's folder and the parent of each folder it created.
+  - **Test:** `db::sim_fs_tests::committed_data_survives_power_loss_on_sim_fs` reopens every crash image (`KeepAll`, `DropAll`, `Prefix`, `Subset`, `Torn`) after two commits. It fails without the fix (`DropAll`: the database file does not exist).
+  - **Open:** the bulk importer has the same gap. It also builds the database with `std::fs` outside the file layer, so the simulator cannot test it yet.
+
 ### 2.2 Catalog & values (`src/catalog/`)
 
 **C1. String store append cursor corrupts data after reopen or rollback** · `strings.rs:93-113` · **High** · Reproduced

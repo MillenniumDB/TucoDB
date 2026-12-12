@@ -1,6 +1,6 @@
 # Crash Simulator: Plan
 
-Status: **P1 done** (the `storage::vfs` file layer, with the OS backend only). P2–P4 are not started. I/O is intercepted with an in-memory file layer.
+Status: **P1 and P2 done** (the `storage::vfs` file layer and the simulated file system `SimFs`). P3–P4 are not started. I/O is intercepted with an in-memory file layer.
 
 ## 1. Goal
 
@@ -104,7 +104,7 @@ This check is also useful outside crash tests, for example after each test in `k
 | Phase | Work | Done when |
 | :--- | :--- | :--- |
 | **P1** ✅ | `storage::vfs` with the `Os` backend; mechanical refactor of the storage call sites | All suites green; release benchmarks (import, 400k `SET`, 500 small commits) unchanged |
-| **P2** | `SimFs` with the durability model, crash points, the five crash images and error injection, plus unit tests of the model itself | Model tests: unsynced data lost under `DropAll`, an entry lost without a directory sync, torn writes at sector granularity |
+| **P2** ✅ | `SimFs` with the durability model, crash points, the five crash images and error injection, plus unit tests of the model itself | Model tests: unsynced data lost under `DropAll`, an entry lost without a directory sync, torn writes at sector granularity |
 | **P3** | Harness, oracle, crash-free graph dump, `check_integrity`; scenarios S4, S5 (wide schema forcing stats continuation pages), S10 (error injection), commit/rollback, STEAL with a 16-frame pool, recovery crash | Each scenario fails on the pre-fix code (checked by reverting the fix) and passes now |
 | **P4** | Tensor sidecar scenarios (two-phase commit), DDL (index create/drop), long randomized runs behind `CRASH_SIM_ITERS`; optionally the import path | The tensor suspicion confirmed or ruled out; findings added to `review_findings.md` |
 
@@ -117,6 +117,15 @@ Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about
 - **`DatabaseConfig::vfs`** is a hidden field, always `Vfs::Os` for now; `Database::open`/`create`/`open_or_create` use it for every file check.
 - **Still on `std::fs`:** the importer, as planned, plus `resolve_graph_paths` (path naming only; a simulated database uses a path that does not exist on disk) and the CLI's folder check.
 - **Speed (release, against the previous commit):** import of 400k nodes and edges 0.22 s, 400k-node `SET` 0.59 s, cold-cache scan with a 4 MB pool 0.25 s, 500 small commits 5.5–5.9 s against 5.9–6.3 s. All within noise.
+
+### P2 as built
+
+- **Where:** `src/storage/vfs/sim.rs`, compiled in test builds and with the `crash-sim` Cargo feature (for long randomized runs outside `cargo test`). `Vfs::Sim(Arc<SimFs>)` and `DbFile::Sim(SimFile)` are the second arms; release builds without the feature contain neither.
+- **Model:** inodes with `durable` bytes, `current` bytes and pending file operations (writes and `set_len`); a current and a durable namespace plus pending entry operations (create, remove), made durable per directory by `sync_dir`. An entry inside a directory whose own entry was lost is lost too. Open handles outlive removal, as on POSIX. `sync_data` and `sync_all` are the same.
+- **Control:** `set_crash_at(n)` (operation `n` and all later ones fail; `is_crashed`), `set_fail_at(n)` (one `EIO`-style failure), `ops()` to count operations, `make_durable()` for setup, `crash_image(policy)` returning an independent `SimFs`, and `contents`/`file_paths` for inspection. Seeds feed SplitMix64, so images are reproducible. `Torn` tears one dropped write at 512-byte sector granularity.
+- **Simplifications:** locks always succeed (one process); there is no rename (the engine does not use it); reads do not count as operations, so crash points fall only on mutations.
+- **Tests:** 10 model tests in `storage::vfs::sim::tests`, plus `db::sim_fs_tests::committed_data_survives_power_loss_on_sim_fs`, which runs the whole engine on `SimFs` and reopens every crash image.
+- **First bug found:** S11 in `docs/review_findings.md`. `Database::create` never synced the directory holding a new database folder, so a power loss could remove the database with its committed data. The end-to-end test exposed it as soon as the model handled lost directories.
 
 ## 7. Open questions
 

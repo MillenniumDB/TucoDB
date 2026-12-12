@@ -2,10 +2,11 @@
 //!
 //! Every file the engine opens after creation (the main `.db` file, the rollback journal and the
 //! tensor sidecars) goes through a [`Vfs`] and the [`DbFile`] handles it returns, never through
-//! `std::fs` directly. Today the only backend is [`Vfs::Os`], a direct pass-through to
-//! `std::fs`; a simulated in-memory file system for crash testing is planned as a second arm
-//! (see `docs/crash_simulator_plan.md`). Both types are enums so the `Os` path is a plain,
-//! inlinable call. The bulk importer builds new databases with `std::fs` and is not covered.
+//! `std::fs` directly. [`Vfs::Os`] is a direct pass-through to `std::fs`. In test builds (and
+//! with the `crash-sim` feature) [`Vfs::Sim`] runs on [`sim::SimFs`], an in-memory file system
+//! that models what survives a crash (see `docs/crash_simulator_plan.md`). Both types are enums
+//! so the `Os` path is a plain, inlinable call. The bulk importer builds new databases with
+//! `std::fs` and is not covered.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -14,13 +15,33 @@ use std::path::Path;
 
 use crate::storage::file::{FileLockError, PositionedIo, try_lock_file};
 
+#[cfg(any(test, feature = "crash-sim"))]
+pub mod sim;
+
 /// A file system the storage engine runs on.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub enum Vfs {
     /// The operating system's file system.
     #[default]
     Os,
+    /// A simulated in-memory file system for crash tests.
+    #[cfg(any(test, feature = "crash-sim"))]
+    Sim(std::sync::Arc<sim::SimFs>),
 }
+
+impl PartialEq for Vfs {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Vfs::Os, Vfs::Os) => true,
+            #[cfg(any(test, feature = "crash-sim"))]
+            (Vfs::Sim(a), Vfs::Sim(b)) => std::sync::Arc::ptr_eq(a, b),
+            #[cfg(any(test, feature = "crash-sim"))]
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Vfs {}
 
 /// How [`Vfs::open`] opens a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +77,16 @@ impl Vfs {
                 }
                 opts.open(path).map(DbFile::Os)
             }
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => {
+                let (create, truncate, writable) = match mode {
+                    OpenMode::Read => (false, false, false),
+                    OpenMode::ReadWrite => (false, false, true),
+                    OpenMode::ReadWriteCreate => (true, false, true),
+                    OpenMode::CreateTruncate => (true, true, true),
+                };
+                fs.open(path, create, truncate, writable).map(DbFile::Sim)
+            }
         }
     }
 
@@ -63,6 +94,8 @@ impl Vfs {
     pub fn exists(&self, path: &Path) -> bool {
         match self {
             Vfs::Os => path.exists(),
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.exists(path),
         }
     }
 
@@ -70,6 +103,8 @@ impl Vfs {
     pub fn is_dir(&self, path: &Path) -> bool {
         match self {
             Vfs::Os => path.is_dir(),
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.is_dir(path),
         }
     }
 
@@ -77,6 +112,8 @@ impl Vfs {
     pub fn file_len(&self, path: &Path) -> io::Result<u64> {
         match self {
             Vfs::Os => fs::metadata(path).map(|m| m.len()),
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.file_len(path),
         }
     }
 
@@ -84,6 +121,8 @@ impl Vfs {
     pub fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         match self {
             Vfs::Os => fs::read(path),
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.read(path),
         }
     }
 
@@ -91,6 +130,8 @@ impl Vfs {
     pub fn remove_file(&self, path: &Path) -> io::Result<()> {
         match self {
             Vfs::Os => fs::remove_file(path),
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.remove_file(path),
         }
     }
 
@@ -98,6 +139,8 @@ impl Vfs {
     pub fn create_dir_all(&self, dir: &Path) -> io::Result<()> {
         match self {
             Vfs::Os => fs::create_dir_all(dir),
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.create_dir_all(dir),
         }
     }
 
@@ -107,6 +150,8 @@ impl Vfs {
             Vfs::Os => fs::read_dir(dir)?
                 .map(|e| e.map(|e| e.file_name()))
                 .collect(),
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.read_dir_names(dir),
         }
     }
 
@@ -121,6 +166,8 @@ impl Vfs {
                 let _ = dir;
                 Ok(())
             }
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.sync_dir(dir),
         }
     }
 
@@ -138,6 +185,8 @@ impl Vfs {
 #[derive(Debug)]
 pub enum DbFile {
     Os(File),
+    #[cfg(any(test, feature = "crash-sim"))]
+    Sim(sim::SimFile),
 }
 
 impl DbFile {
@@ -146,6 +195,8 @@ impl DbFile {
     pub fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         match self {
             DbFile::Os(f) => PositionedIo::read_exact_at(f, buf, offset),
+            #[cfg(any(test, feature = "crash-sim"))]
+            DbFile::Sim(f) => f.read_exact_at(buf, offset),
         }
     }
 
@@ -154,6 +205,8 @@ impl DbFile {
     pub fn write_all_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
         match self {
             DbFile::Os(f) => PositionedIo::write_all_at(f, buf, offset),
+            #[cfg(any(test, feature = "crash-sim"))]
+            DbFile::Sim(f) => f.write_all_at(buf, offset),
         }
     }
 
@@ -164,6 +217,8 @@ impl DbFile {
                 let mut f: &File = f;
                 f.write_all(buf)
             }
+            #[cfg(any(test, feature = "crash-sim"))]
+            DbFile::Sim(f) => f.write_all(buf),
         }
     }
 
@@ -171,6 +226,8 @@ impl DbFile {
     pub fn sync_data(&self) -> io::Result<()> {
         match self {
             DbFile::Os(f) => f.sync_data(),
+            #[cfg(any(test, feature = "crash-sim"))]
+            DbFile::Sim(f) => f.sync(),
         }
     }
 
@@ -178,6 +235,8 @@ impl DbFile {
     pub fn sync_all(&self) -> io::Result<()> {
         match self {
             DbFile::Os(f) => f.sync_all(),
+            #[cfg(any(test, feature = "crash-sim"))]
+            DbFile::Sim(f) => f.sync(),
         }
     }
 
@@ -185,6 +244,8 @@ impl DbFile {
     pub fn set_len(&self, len: u64) -> io::Result<()> {
         match self {
             DbFile::Os(f) => f.set_len(len),
+            #[cfg(any(test, feature = "crash-sim"))]
+            DbFile::Sim(f) => f.set_len(len),
         }
     }
 
@@ -192,6 +253,8 @@ impl DbFile {
     pub fn len(&self) -> io::Result<u64> {
         match self {
             DbFile::Os(f) => f.metadata().map(|m| m.len()),
+            #[cfg(any(test, feature = "crash-sim"))]
+            DbFile::Sim(f) => f.len(),
         }
     }
 
@@ -205,6 +268,12 @@ impl DbFile {
     pub fn try_lock(&self, shared: bool) -> Result<(), FileLockError> {
         match self {
             DbFile::Os(f) => try_lock_file(f, shared),
+            #[cfg(any(test, feature = "crash-sim"))]
+            DbFile::Sim(_) => {
+                // Locks only matter between processes; a simulated file system has one.
+                let _ = shared;
+                Ok(())
+            }
         }
     }
 }
