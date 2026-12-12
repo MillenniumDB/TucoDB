@@ -18,6 +18,9 @@ use crate::storage::file::{FileLockError, PositionedIo, try_lock_file};
 #[cfg(any(test, feature = "crash-sim"))]
 pub mod sim;
 
+#[cfg(test)]
+mod crash_tests;
+
 /// A file system the storage engine runs on.
 #[derive(Debug, Clone, Default)]
 pub enum Vfs {

@@ -122,6 +122,16 @@ struct BufferManagerState {
     clock: usize,
     page_map: HashMap<PageId, usize, PageIdBuildHasher>,
     db_page_counts: Vec<u32>,
+    /// Per graph: why it is poisoned (a rollback failed), if it is. See [`BufferManager::poison`].
+    poisoned: Vec<Option<String>>,
+}
+
+#[inline]
+fn check_poison(state: &BufferManagerState, graph_id: u32) -> Result<()> {
+    match state.poisoned.get(graph_id as usize) {
+        Some(Some(cause)) => Err(DatabaseError::NeedsRecovery(cause.clone())),
+        _ => Ok(()),
+    }
 }
 
 struct FileEntry {
@@ -186,6 +196,7 @@ impl BufferManager {
                 clock: 0,
                 page_map: HashMap::with_capacity_and_hasher(num_pages, PageIdBuildHasher),
                 db_page_counts: Vec::new(),
+                poisoned: Vec::new(),
             }),
             files: RwLock::new(Vec::new()),
             journals: Mutex::new(HashMap::new()),
@@ -319,6 +330,7 @@ impl BufferManager {
             read_only,
         });
         state.db_page_counts.push(page_count);
+        state.poisoned.push(None);
 
         Ok(graph_id)
     }
@@ -380,6 +392,9 @@ impl BufferManager {
 
     /// Begins an atomic page-level write transaction for `graph_id` backed by a rollback journal.
     pub fn begin_write_tx(&self, graph_id: u32) -> Result<()> {
+        // A poisoned graph's hot journal must survive until a reopen: creating a new journal
+        // would truncate it.
+        self.check_usable(graph_id)?;
         // Ensure no transaction is already active for this graph
         {
             let journals = lock_recover(&self.journals);
@@ -458,7 +473,46 @@ impl BufferManager {
 
     /// Rolls back the active write transaction for `graph_id`, restoring all original 4 KB pages
     /// from the rollback journal, truncating appended pages, and resyncing cached buffer frames.
+    ///
+    /// If the rollback fails, the graph is poisoned (see [`Self::check_usable`]): its cached
+    /// pages may hold rolled-back bytes, and the journal still on disk is the only correct
+    /// record of how to undo them, so nothing may run on this handle until a reopen recovers.
     pub fn rollback_write_tx(&self, graph_id: u32) -> Result<u32> {
+        let res = self.rollback_write_tx_inner(graph_id);
+        if let Err(e) = &res {
+            self.poison(graph_id, e);
+        }
+        res
+    }
+
+    /// Fails with [`DatabaseError::NeedsRecovery`] if a rollback of `graph_id` failed.
+    pub fn check_usable(&self, graph_id: u32) -> Result<()> {
+        let state = lock_recover(&self.state);
+        check_poison(&state, graph_id)
+    }
+
+    /// Marks `graph_id` unusable after a failed rollback. Its unpinned frames are dropped and
+    /// pinned ones marked clean, so no rolled-back byte is ever served again or written back:
+    /// the hot journal left on disk restores the file when the database is reopened.
+    fn poison(&self, graph_id: u32, cause: &DatabaseError) {
+        let mut state = lock_recover(&self.state);
+        if let Some(p) = state.poisoned.get_mut(graph_id as usize) {
+            p.get_or_insert_with(|| cause.to_string());
+        }
+        for (i, frame) in self.frames.iter().enumerate() {
+            let pid = *read_recover(&frame.page_id);
+            if pid.graph_id != graph_id || pid == PageId::unassigned() {
+                continue;
+            }
+            frame.dirty.store(false, Ordering::SeqCst);
+            if frame.pins.load(Ordering::SeqCst) == 0 && state.page_map.get(&pid) == Some(&i) {
+                state.page_map.remove(&pid);
+                *write_recover(&frame.page_id) = PageId::unassigned();
+            }
+        }
+    }
+
+    fn rollback_write_tx_inner(&self, graph_id: u32) -> Result<u32> {
         let Some(journal) = lock_recover(&self.journals).remove(&graph_id) else {
             return self.page_count(graph_id);
         };
@@ -560,6 +614,7 @@ impl BufferManager {
     /// The returned `PageGuard` pins the frame until dropped.
     pub fn get_page(self: &Arc<Self>, page_id: PageId) -> Result<PageGuard> {
         let mut state = lock_recover(&self.state);
+        check_poison(&state, page_id.graph_id)?;
 
         let max_pages = state
             .db_page_counts
@@ -613,6 +668,7 @@ impl BufferManager {
     /// The returned `PageGuard` pins the frame until dropped.
     pub fn append_page(self: &Arc<Self>, graph_id: u32) -> Result<PageGuard> {
         let mut state = lock_recover(&self.state);
+        check_poison(&state, graph_id)?;
 
         let page_number = *state
             .db_page_counts

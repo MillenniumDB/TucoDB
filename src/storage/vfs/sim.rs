@@ -118,6 +118,17 @@ struct State {
     crash_at: Option<u64>,
     crashed: bool,
     fail_at: Option<u64>,
+    /// Descriptions of the mutating operations, when tracing.
+    trace: Option<Vec<String>>,
+}
+
+impl State {
+    fn path_of(&self, ino: Ino) -> String {
+        self.entries
+            .iter()
+            .find(|(_, e)| **e == Entry::File(ino))
+            .map_or_else(|| format!("<removed inode {ino}>"), |(p, _)| p.display().to_string())
+    }
 }
 
 /// The simulated file system. Shared through `Arc` by [`crate::storage::vfs::Vfs::Sim`] and
@@ -215,6 +226,16 @@ impl SimFs {
     /// Fail mutating operation `n` (1-based) with an I/O error; later operations proceed.
     pub fn set_fail_at(&self, n: Option<u64>) {
         self.lock().fail_at = n;
+    }
+
+    /// Starts (or stops) recording a description of each mutating operation.
+    pub fn set_trace(&self, on: bool) {
+        self.lock().trace = on.then(Vec::new);
+    }
+
+    /// The recorded operations, numbered as [`Self::ops`] counts them from the start of tracing.
+    pub fn trace(&self) -> Vec<String> {
+        self.lock().trace.clone().unwrap_or_default()
     }
 
     /// Whether the simulated process has crashed.
@@ -329,11 +350,15 @@ impl SimFs {
     // ---- operations behind `Vfs::Sim` ----
 
     /// Counts a mutating operation, failing it if it is the crash or failure point.
-    fn mutate(st: &mut State) -> io::Result<()> {
+    fn mutate(st: &mut State, what: impl FnOnce(&State) -> String) -> io::Result<()> {
         if st.crashed {
             return Err(crashed_error());
         }
         st.ops += 1;
+        if let Some(mut trace) = st.trace.take() {
+            trace.push(format!("{}: {}", st.ops, what(st)));
+            st.trace = Some(trace);
+        }
         if st.crash_at == Some(st.ops) {
             st.crashed = true;
             return Err(crashed_error());
@@ -372,7 +397,7 @@ impl SimFs {
         let ino = match st.entries.get(path).copied() {
             Some(Entry::File(ino)) => {
                 if truncate && !st.inodes[ino].current.is_empty() {
-                    Self::mutate(&mut st)?;
+                    Self::mutate(&mut st, |_| format!("truncate {}", path.display()))?;
                     let inode = &mut st.inodes[ino];
                     inode.current.clear();
                     inode.pending.push(FileOp::SetLen(0));
@@ -387,7 +412,7 @@ impl SimFs {
             }
             None if create => {
                 Self::check_parent(&st, path)?;
-                Self::mutate(&mut st)?;
+                Self::mutate(&mut st, |_| format!("create {}", path.display()))?;
                 let ino = st.inodes.len();
                 st.inodes.push(Inode::default());
                 st.entries.insert(path.to_path_buf(), Entry::File(ino));
@@ -442,7 +467,7 @@ impl SimFs {
         Self::alive(&st)?;
         match st.entries.get(path) {
             Some(Entry::File(_)) => {
-                Self::mutate(&mut st)?;
+                Self::mutate(&mut st, |_| format!("remove {}", path.display()))?;
                 st.entries.remove(path);
                 st.pending_dir.push(DirOp::Remove(path.to_path_buf()));
                 Ok(())
@@ -461,7 +486,7 @@ impl SimFs {
             .collect();
         missing.reverse();
         for a in missing {
-            Self::mutate(&mut st)?;
+            Self::mutate(&mut st, |_| format!("mkdir {}", a.display()))?;
             st.entries.insert(a.to_path_buf(), Entry::Dir);
             st.pending_dir.push(DirOp::Create(a.to_path_buf(), Entry::Dir));
         }
@@ -487,7 +512,7 @@ impl SimFs {
 
     pub(crate) fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         let mut st = self.lock();
-        Self::mutate(&mut st)?;
+        Self::mutate(&mut st, |_| format!("sync_dir {}", dir.display()))?;
         let State {
             pending_dir,
             durable_entries,
@@ -546,7 +571,10 @@ impl SimFile {
     pub(crate) fn write_all_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
         self.check_writable()?;
         let mut st = self.fs.lock();
-        SimFs::mutate(&mut st)?;
+        let ino = self.ino;
+        SimFs::mutate(&mut st, |st| {
+            format!("write {} @{offset} +{}", st.path_of(ino), buf.len())
+        })?;
         let inode = &mut st.inodes[self.ino];
         write_into(&mut inode.current, offset, buf);
         inode.pending.push(FileOp::Write {
@@ -565,7 +593,8 @@ impl SimFile {
 
     pub(crate) fn sync(&self) -> io::Result<()> {
         let mut st = self.fs.lock();
-        SimFs::mutate(&mut st)?;
+        let ino = self.ino;
+        SimFs::mutate(&mut st, |st| format!("sync {}", st.path_of(ino)))?;
         let inode = &mut st.inodes[self.ino];
         inode.durable = inode.current.clone();
         inode.pending.clear();
@@ -575,7 +604,8 @@ impl SimFile {
     pub(crate) fn set_len(&self, len: u64) -> io::Result<()> {
         self.check_writable()?;
         let mut st = self.fs.lock();
-        SimFs::mutate(&mut st)?;
+        let ino = self.ino;
+        SimFs::mutate(&mut st, |st| format!("set_len {} {len}", st.path_of(ino)))?;
         let inode = &mut st.inodes[self.ino];
         inode.current.resize(len as usize, 0);
         inode.pending.push(FileOp::SetLen(len));

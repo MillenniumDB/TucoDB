@@ -120,7 +120,8 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Status: ✅ FIXED.** Decision: an error always means "not committed".
   - **Before:** the journal was taken out of the active set before it was deleted. If the delete failed, the follow-up rollback found nothing to roll back: memory and `.db` stayed committed, the caller got an error, and the reopen undid the commit.
   - **Now:** `ActiveJournal::commit` zeroes the header (unsynced), closes the file, deletes it and syncs the directory. If the delete fails, syncing the zeroed header is the commit point. If that fails too, the original header is restored and the journal stays active, so the rollback works.
-  - **Remaining gap:** a directory-sync failure after a successful delete is reported as committed, since there is nothing left to roll back with.
+  - **Remaining gap:** a directory-sync failure after a successful delete is reported as committed, since there is nothing left to roll back with. The crash simulator reproduces it: an `EIO` on that sync, then a power loss before the next commit syncs the directory again, rolls the acknowledged commit back.
+  - **Decision: accepted.** Syncing the zeroed header before the delete closes the gap, but made 500 small commits about 33% slower (8.56 s against 6.45 s, macOS release). The crash tests tolerate exactly this case (`known_commit_gap`: the failed operation is the directory sync right after the journal's delete, and nothing synced that directory later).
   - **Tests:** test-only fault flags (`FAIL_COMMIT`, `FAIL_REMOVE`) drive `db::commit_point_tests::failed_commit_point_rolls_back`, `journal_left_after_commit_keeps_commit`, and the journal unit tests `failed_commit_keeps_journal_valid` and `committed_journal_left_behind_is_ignored`. With the old ordering restored, `failed_commit_point_rolls_back` fails: the error is returned but the new value stays.
   - **Speed:** unchanged (500 small commits: 6.5–6.9 s against 6.1–7.0 s). A first version that kept the journal open while deleting it was 25% slower on macOS.
 
@@ -131,6 +132,21 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Status: ✅ FIXED for `Database::create`.** It records the folders it creates. After the initial flush, it syncs the `.db` file's folder and the parent of each folder it created.
   - **Test:** `db::sim_fs_tests::committed_data_survives_power_loss_on_sim_fs` reopens every crash image (`KeepAll`, `DropAll`, `Prefix`, `Subset`, `Torn`) after two commits. It fails without the fix (`DropAll`: the database file does not exist).
   - **Open:** the bulk importer has the same gap. It also builds the database with `std::fs` outside the file layer, so the simulator cannot test it yet.
+
+**S12. A failed rollback leaves the rolled-back changes live** · `buffer_manager.rs` `rollback_write_tx` · High · Reproduced (crash simulator)
+- **Defect:** `rollback_write_tx` took the journal out of the active set, then returned early if `rollback_into` failed. The transaction's dirty frames stayed in the cache, still dirty, and the journal on disk was left without an owner.
+- **Effect:** after an I/O error during a rollback, queries saw the rolled-back changes. The next transaction's `ActiveJournal::create` truncated the hot journal, and its commit wrote the rolled-back pages to `.db`. A transaction the caller rolled back became committed. A failure while re-reading pages also skipped the catalog reload, so stale in-memory stats could be saved by the next commit.
+- **Found by:** `errors_commit_and_rollback` (error injection on the explicit rollback step).
+- **Status: ✅ FIXED.** Decision: poison the handle until reopen.
+  - Any error from `rollback_write_tx` poisons the graph. Unpinned frames are dropped, pinned ones marked clean, and `get_page`, `append_page`, `begin_write_tx` and the `Database` read entry points fail with the new `DatabaseError::NeedsRecovery`. The hot journal stays on disk, and reopening recovers from it.
+  - **Tests:** `db::sim_fs_tests::failed_rollback_poisons_until_reopen` fails without the poisoning (the query after the failed rollback succeeds and shows the rolled-back changes). `crash_tests::errors_commit_and_rollback` covers every sampled failure point.
+  - **Speed:** unchanged (the check is one indexed load under the lock `get_page` already takes).
+
+**S13. Index registration is neither journaled nor durable** · `db.rs` `register_secondary_index`, `unregister_secondary_index` · Medium · Reproduced (crash simulator)
+- **Defect:** both took only the write gate, with no transaction, and rewrote the stats pages (which can reallocate continuation pages and the free list) in the buffer pool. The doc comment said "flushes metadata", but nothing was synced.
+- **Effect:** an acknowledged registration lived only in the buffer pool. The next transaction's `begin_write_tx` wrote those pages back unjournaled, so a crash there could tear the stats, and any crash before that lost the registration. With 12 registrations followed by an insert, a process crash (`KeepAll`) at the insert's first I/O lost all 12.
+- **Status: ✅ FIXED.** Both now run in their own write transaction (`begin_write` … `commit`), as `flush` does since S5. On error the transaction rolls back and reloads the in-memory stats.
+  - **Test:** `crash_tests::crash_index_registry` fails without the fix (state 0 after 12 acknowledged registrations).
 
 ### 2.2 Catalog & values (`src/catalog/`)
 

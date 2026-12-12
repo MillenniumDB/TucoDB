@@ -1,6 +1,6 @@
 # Crash Simulator: Plan
 
-Status: **P1 and P2 done** (the `storage::vfs` file layer and the simulated file system `SimFs`). P3–P4 are not started. I/O is intercepted with an in-memory file layer.
+Status: **P1 and P2 done; P3 mostly done** (harness, oracle, scenarios; structural checks are a first subset). P4 is not started. I/O is intercepted with an in-memory file layer.
 
 ## 1. Goal
 
@@ -105,7 +105,7 @@ This check is also useful outside crash tests, for example after each test in `k
 | :--- | :--- | :--- |
 | **P1** ✅ | `storage::vfs` with the `Os` backend; mechanical refactor of the storage call sites | All suites green; release benchmarks (import, 400k `SET`, 500 small commits) unchanged |
 | **P2** ✅ | `SimFs` with the durability model, crash points, the five crash images and error injection, plus unit tests of the model itself | Model tests: unsynced data lost under `DropAll`, an entry lost without a directory sync, torn writes at sector granularity |
-| **P3** | Harness, oracle, crash-free graph dump, `check_integrity`; scenarios S4, S5 (wide schema forcing stats continuation pages), S10 (error injection), commit/rollback, STEAL with a 16-frame pool, recovery crash | Each scenario fails on the pre-fix code (checked by reverting the fix) and passes now |
+| **P3** (mostly) | Harness, oracle, crash-free graph dump, `check_integrity`; scenarios S4, S5 (wide schema forcing stats continuation pages), S10 (error injection), commit/rollback, STEAL with a 16-frame pool, recovery crash | Each scenario fails on the pre-fix code (checked by reverting the fix) and passes now |
 | **P4** | Tensor sidecar scenarios (two-phase commit), DDL (index create/drop), long randomized runs behind `CRASH_SIM_ITERS`; optionally the import path | The tensor suspicion confirmed or ruled out; findings added to `review_findings.md` |
 
 Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about 500 lines plus tests. P3 is about 600 lines. P4 depends on what it finds.
@@ -126,6 +126,21 @@ Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about
 - **Simplifications:** locks always succeed (one process); there is no rename (the engine does not use it); reads do not count as operations, so crash points fall only on mutations.
 - **Tests:** 10 model tests in `storage::vfs::sim::tests`, plus `db::sim_fs_tests::committed_data_survives_power_loss_on_sim_fs`, which runs the whole engine on `SimFs` and reopens every crash image.
 - **First bug found:** S11 in `docs/review_findings.md`. `Database::create` never synced the directory holding a new database folder, so a power loss could remove the database with its committed data. The end-to-end test exposed it as soon as the model handled lost directories.
+
+### P3 as built
+
+- **Where:** `src/storage/vfs/crash_tests.rs` (`cfg(test)`). The dump is ID-free: nodes (name, sorted labels, properties), edges (endpoints' names, label, properties) and registered secondary indexes, as sorted lines.
+- **Harness:** `crash_test` runs the oracle (dump after each step), counts the steps' operations on a separate run (dump queries evict pages with a tiny pool, which changes the count), then for each sampled crash point and each policy reopens, checks, and crashes again inside recovery (`DropAll`, `KeepAll`, `Torn`), requiring the same graph. `error_injection_test` fails one operation at a time and checks memory (or, after a failed rollback, that the handle refuses everything), then the reopen under `KeepAll` and `DropAll`.
+- **Acknowledgement:** a step that returns `Ok` after the crash point was never acknowledged (the process is dead); only steps finished before it count.
+- **Structural checks (first subset):** the stored node, edge, node-label, node-key and edge-key counts must match full scans; no journal may remain after reopening. The rest of §5 (B+tree order and links, paired trees, free list, text df, tensors) is still to do.
+- **Scenarios:** `commit_and_rollback` (auto-commit, explicit commit, explicit rollback, deletes, an out-of-row string), `flush_wide_schema` (S5: 300-key nodes and `flush`), `steal_small_pool` (16 frames, 300 nodes rewritten and deleted), `index_registry` (S13: 12 long-named registrations, unregistrations); crash and error-injection variants. 40 crash points and 2 nested recovery crashes per scenario by default (8 s in a debug build); `CRASH_SIM_ITERS=8` passes in 26 s (release).
+- **Debugging:** `SimFs::set_trace` records each mutating operation (`write /g/graph.db @4096 +4096`, `sync_dir /g`, …), which is how failures are explained.
+- **Against the pre-fix code:**
+  - Reverting S4 (no directory sync on the journal's first sync) fails all three crash scenarios: stats that disagree with scans, and a reopen that reads past the end of the file.
+  - Reverting S11, S12 or S13 fails their tests (see `docs/review_findings.md`).
+  - Reverting S5 alone fails nothing: in these scenarios every stats change is saved inside a transaction, so the unjournaled flush has nothing new to write. Index registration was one path that left stats pages dirty outside a transaction (S13); no scenario yet reaches another.
+  - S10's ordering is covered by the earlier fault-flag tests in `db::commit_point_tests`, not re-checked here.
+- **Bugs found:** S11 (P2), S12 (failed rollback left rolled-back changes live), S13 (index registration unjournaled and not durable), and a reproduction of S10's documented gap, accepted for speed.
 
 ## 7. Open questions
 

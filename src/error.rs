@@ -14,6 +14,12 @@ pub enum DatabaseError {
     #[error("All buffer frames are currently pinned, no frame available for eviction")]
     BufferPoolFull,
 
+    /// A rollback failed part-way, so the in-memory state of the database can no longer be
+    /// trusted. The rollback journal is still on disk; reopening the database recovers from
+    /// it. Every operation on this handle fails until then.
+    #[error("A rollback failed ({0}); reopen the database to recover")]
+    NeedsRecovery(String),
+
     #[error("Invalid graph ID: {0}")]
     InvalidGraphId(u32),
 

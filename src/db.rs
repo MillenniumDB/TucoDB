@@ -647,6 +647,7 @@ impl Database {
     /// Returns a snapshot of catalog statistics.
     pub fn stats(&self) -> Result<DatabaseStats> {
         let _guard = self.rw_gate.acquire_read()?;
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
         let stats = self.catalog.stats.read().unwrap();
         let page_count = self.buffer_manager.page_count(self.catalog.graph_id)?;
         Ok(DatabaseStats {
@@ -665,10 +666,12 @@ impl Database {
     /// Resolves a `NodeId` to its typed [`NodeName`] (useful for displaying or exporting nodes).
     pub fn node_name(&self, node_id: NodeId) -> Result<Option<NodeName>> {
         let _guard = self.rw_gate.acquire_read()?;
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
         self.catalog.get_node_name_typed(node_id)
     }
 
-    /// Registers a named secondary index in the catalog and flushes metadata.
+    /// Registers a named secondary index in the catalog, durably: the metadata is written in
+    /// its own write transaction, so it is committed when this returns `Ok` (S13).
     pub fn register_secondary_index(
         &self,
         meta: SecondaryIndexMeta,
@@ -679,8 +682,9 @@ impl Database {
                 "Cannot register a secondary index on a read-only database",
             )));
         }
-        let _guard = RwGate::acquire_write(&self.rw_gate)?;
+        let tx = self.begin_write()?;
         let registered = self.catalog.register_secondary_index(meta)?;
+        tx.commit()?;
         Ok(registered)
     }
 
@@ -696,7 +700,7 @@ impl Database {
         self.catalog.list_secondary_indexes()
     }
 
-    /// Unregisters a secondary index by name.
+    /// Unregisters a secondary index by name, durably (in its own write transaction, S13).
     pub fn unregister_secondary_index(&self, name: &str) -> Result<Option<SecondaryIndexMeta>> {
         if self.config.read_only {
             return Err(DatabaseError::Io(io::Error::new(
@@ -704,8 +708,10 @@ impl Database {
                 "Cannot unregister a secondary index on a read-only database",
             )));
         }
-        let _guard = RwGate::acquire_write(&self.rw_gate)?;
-        self.catalog.unregister_secondary_index(name)
+        let tx = self.begin_write()?;
+        let removed = self.catalog.unregister_secondary_index(name)?;
+        tx.commit()?;
+        Ok(removed)
     }
 
     /// Attaches a live secondary index hook to receive incremental `MutationEvent` notifications.
@@ -751,6 +757,7 @@ impl Database {
         max_errors: u8,
     ) -> Result<Vec<TextSearchHit>> {
         let _guard = self.rw_gate.acquire_read()?;
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
         self.catalog
             .search_text_index(index_name, query, search_type, max_errors)
     }
@@ -876,6 +883,7 @@ impl Database {
         cancel_token: Arc<AtomicBool>,
         read_permit: Option<OwnedReadPermit>,
     ) -> Result<RowStream> {
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
         let mut var_mgr = VarManager::new();
         let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
             .map_err(DatabaseError::ParseError)?;
@@ -931,6 +939,7 @@ impl Database {
         default_analyze: bool,
     ) -> Result<ExplainReport> {
         let _guard = self.rw_gate.acquire_read()?;
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
         let mut var_mgr = VarManager::new();
         let parse_start = Instant::now();
         let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
@@ -1349,5 +1358,34 @@ mod sim_fs_tests {
             assert_eq!(value_of_v(&db), Value::Int(2), "{policy:?}");
         }
         drop(db);
+    }
+
+    /// S12: an I/O error during a rollback poisons the handle instead of leaving the
+    /// rolled-back changes in memory (and letting the next transaction truncate the journal
+    /// that undoes them). Reopening recovers from the journal.
+    #[test]
+    fn failed_rollback_poisons_until_reopen() {
+        let fs = SimFs::new();
+        let path = Path::new("/g/graph.db");
+        let db = Database::create_with_config(path, config(&fs)).unwrap();
+        db.execute("INSERT (N1 :N {v: 1})").unwrap();
+
+        let mut tx = db.begin_write().unwrap();
+        tx.execute("MATCH (?n :N) SET ?n.v = 2").unwrap();
+        tx.execute("INSERT (Z :Z)").unwrap();
+        fs.set_fail_at(Some(fs.ops() + 1));
+        assert!(tx.rollback().is_err());
+
+        let needs_recovery = |r: Result<()>| matches!(r, Err(DatabaseError::NeedsRecovery(_)));
+        assert!(needs_recovery(db.query("MATCH (?n) RETURN ?n").map(|_| ())));
+        assert!(needs_recovery(db.execute("INSERT (Y :Y)").map(|_| ())));
+        assert!(needs_recovery(db.begin_write().map(|_| ())));
+        assert!(needs_recovery(db.flush()));
+        drop(db);
+
+        let db = Database::open_with_config(path, config(&fs)).unwrap();
+        assert_eq!(value_of_v(&db), Value::Int(1));
+        assert!(db.query("MATCH (?n :Z) RETURN ?n").unwrap().is_empty());
+        db.execute("INSERT (Y :Y)").unwrap();
     }
 }
