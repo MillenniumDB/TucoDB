@@ -369,6 +369,14 @@ Where the correct behaviour was a judgement call, the expected output records th
 **T2. Document-frequency drift on removal** · `sparse_search/bm25.rs:593-600`, `text_search/index.rs:246-252` · Medium · Read
 - **Defect:** df is decremented before checking that a posting was actually removed. `set_node_property` reports only the first old value of a multi-valued key, and multi-valued keys exist because of I1.
 - **Effect:** stale postings and wrong IDF.
+- **Status: ✅ FIXED.** Invariant: df (the trie `doc_count`) equals the number of postings for the term, in both the BM25 and the text index.
+  - **Removal:** the posting is deleted first, and df is decremented only if it was really there. `PagedTrie::remove_posting_with` does this in one trie walk; the first version used two walks, which made indexed `SET` 27% slower.
+  - **Insert:** if the posting already exists, the increment is undone. This happens when two values of one entity give the same posting.
+  - **Bulk build:** duplicate postings are dropped together with their df counts. Before, they were loaded into the B+tree twice and counted twice.
+  - **Repeated values:** `SET` and `REMOVE` now send one `*PropertyRemoved` event per stored value past the first, so indexes drop all of them. Repeated values exist only in databases imported before I1 was fixed.
+  - New `doc_frequency` accessor on `Bm25Index` and `TextIndex`.
+  - **Test:** `known_bugs_test::t2_text_index_doc_counts_stay_exact`. On the old code, df for "apple" is 4 instead of 3 right after the build.
+  - **Speed (release):** BM25 build of 200k documents unchanged (1.14 s). 50k `SET`s on a key with both indexes unchanged (about 1.3 s).
 
 **T3. NFD and NFC forms normalize differently** · `text_search/normalize.rs:208-218` · Low/Medium · Read
 - **Examples:** precomposed `ǹ`, `ẃ`, `ḱ` and polytonic Greek keep their accents, while the decomposed forms lose them.

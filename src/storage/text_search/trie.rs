@@ -760,6 +760,27 @@ impl PagedTrie {
         Ok(Some(node.trie_id))
     }
 
+    /// Looks `token` up once; if found, calls `remove(trie_id)`, and decrements the token's
+    /// `doc_count` only if that returns `true` (the caller really removed a posting). Returns
+    /// what `remove` returned, or `false` if the token is not in the trie.
+    pub fn remove_posting_with(
+        &self,
+        token: &str,
+        remove: impl FnOnce(u32) -> Result<bool>,
+    ) -> Result<bool> {
+        let _guard = self.write_lock.lock().unwrap();
+        let Some(ptr) = self.find_exact_ptr(token.as_bytes())? else {
+            return Ok(false);
+        };
+        let mut node = self.read_node(ptr)?;
+        if !remove(node.trie_id)? {
+            return Ok(false);
+        }
+        node.doc_count = node.doc_count.saturating_sub(1);
+        self.write_node_in_place(ptr, &node)?;
+        Ok(true)
+    }
+
     /// Searches the trie for normalized `query` using `search_type` (`Match` or `Prefix`) and
     /// allowing at most `max_errors` character-level Levenshtein edits.
     ///

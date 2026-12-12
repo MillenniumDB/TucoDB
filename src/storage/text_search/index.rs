@@ -220,11 +220,20 @@ impl TextIndex {
             let trie_id = self.trie.insert_string(&token)?;
             let score = compute_token_score(count, total_tokens);
             let rec = encode_bpt_record(trie_id, score, entity_id);
-            self.bpt.insert(&rec)?;
+            if !self.bpt.insert(&rec)? {
+                // The entity already has this exact entry (another value of a repeated key):
+                // the doc count counts entries, so undo the increment (T2).
+                self.trie.decrement_doc_count(&token)?;
+            }
         }
 
         self.trie.adjust_stats(1, unique_tokens as i64)?;
         Ok(unique_tokens)
+    }
+
+    /// Number of indexed entities whose value contains `token` (a normalized token), or 0.
+    pub fn doc_frequency(&self, token: &str) -> Result<u32> {
+        Ok(self.trie.find_exact(token)?.map_or(0, |(_, df)| df))
     }
 
     /// Removes a previously indexed property `value` belonging to `entity_id`.
@@ -244,12 +253,12 @@ impl TextIndex {
 
         let mut removed = 0usize;
         for (token, count) in counts {
-            if let Some(trie_id) = self.trie.decrement_doc_count(&token)? {
-                let score = compute_token_score(count, total_tokens);
-                let rec = encode_bpt_record(trie_id, score, entity_id);
-                if self.bpt.delete(&rec)? {
-                    removed += 1;
-                }
+            // Only an entry that was really there counts toward the doc count (T2).
+            let score = compute_token_score(count, total_tokens);
+            if self.trie.remove_posting_with(&token, |trie_id| {
+                self.bpt.delete(&encode_bpt_record(trie_id, score, entity_id))
+            })? {
+                removed += 1;
             }
         }
 

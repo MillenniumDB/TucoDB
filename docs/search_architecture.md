@@ -113,7 +113,7 @@ Files: [`src/storage/sparse_search/bm25.rs`](../src/storage/sparse_search/bm25.r
 ```
 
 **Three Sub-Structures:**
-1. **Vocabulary (`PagedTrie`)**: Unmodified `PagedTrie` v1 mapping normalized non-stopword token → `(term_id: u32, df: u32)`.
+1. **Vocabulary (`PagedTrie`)**: Unmodified `PagedTrie` v1 mapping normalized non-stopword token → `(term_id: u32, df: u32)`. Invariant: `df` equals the number of postings stored for the term, in both the BM25 and the text index. An insert that finds its posting already present (two values of a repeated key, possible only in databases imported before I1 was fixed) gives its increment back, and the bulk build drops duplicate postings and their counts. A removal decrements `df` only if it actually deleted a posting (`PagedTrie::remove_posting_with`, one trie walk). `SET`/`REMOVE` report every stored value of a repeated key (one `*PropertyRemoved` event per extra value), so all of them leave the index.
 2. **Postings (`BPlusTree<14>`, doc-ID ordered)**:
    ```text
    [0..4]   term_id   (u32 BE)

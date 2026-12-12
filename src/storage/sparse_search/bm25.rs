@@ -12,7 +12,8 @@ use crate::storage::bplus_tree::{BPlusTree, Record};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
 use crate::storage::sparse_search::cursor::{
-    BptBm25Cursor, EntityFilter, MAX_ENTITY_ID, bm25_idf, bm25_tf_norm, encode_bm25_posting,
+    BptBm25Cursor, EntityFilter, MAX_ENTITY_ID, bm25_idf, bm25_tf_norm, decode_bm25_posting,
+    encode_bm25_posting,
     maxscore_top_k_with_cancel,
 };
 use crate::storage::sparse_search::stopwords::StopwordList;
@@ -302,6 +303,23 @@ impl Bm25Index {
 
         // Bottom-up bulk load postings sorted by (term_id, entity_id, ...)
         posting_records.sort_unstable();
+        // Two values of one entity (a repeated key, possible in databases imported before I1)
+        // can give the same posting: keep it once, and count it once in df (T2).
+        let mut duplicate_terms: HashMap<u32, u32> = HashMap::new();
+        posting_records.dedup_by(|a, b| {
+            let dup = a == b;
+            if dup {
+                *duplicate_terms.entry(decode_bm25_posting(a).0).or_default() += 1;
+            }
+            dup
+        });
+        if !duplicate_terms.is_empty() {
+            for (token, term_id, _) in trie.list_entries()? {
+                for _ in 0..duplicate_terms.get(&term_id).copied().unwrap_or(0) {
+                    trie.decrement_doc_count(&token)?;
+                }
+            }
+        }
         let (postings, _) = BPlusTree::<14>::bulk_load_into_buffer_manager(
             buffer_manager.clone(),
             graph_id,
@@ -563,13 +581,22 @@ impl Bm25Index {
             let tf = count.min(u16::MAX as usize) as u16;
             let term_id = self.trie.insert_string(&token)?;
             let rec = encode_bm25_posting(term_id, entity_id, tf, doc_len);
-            self.postings.insert(&rec)?;
+            if !self.postings.insert(&rec)? {
+                // The entity already has this exact posting (another value of a repeated key):
+                // df counts postings, so undo the increment (T2).
+                self.trie.decrement_doc_count(&token)?;
+            }
             self.upsert_term_stats(term_id, tf, doc_len)?;
         }
 
         self.adjust_corpus_stats(1, doc_len as i64)?;
         self.trie.adjust_stats(1, doc_len as i64)?;
         Ok(unique_terms)
+    }
+
+    /// Number of indexed documents containing `term` (an analyzed token), or 0 if none.
+    pub fn doc_frequency(&self, term: &str) -> Result<u32> {
+        Ok(self.trie.find_exact(term)?.map_or(0, |(_, df)| df))
     }
 
     /// Removes a previously indexed property `value` for `entity_id`.
@@ -593,11 +620,12 @@ impl Bm25Index {
 
         for (token, count) in counts {
             let tf = count.min(u16::MAX as usize) as u16;
-            if let Some(term_id) = self.trie.decrement_doc_count(&token)? {
-                let rec = encode_bm25_posting(term_id, entity_id, tf, doc_len);
-                if self.postings.delete(&rec)? {
-                    removed += 1;
-                }
+            // Only a posting that was really there counts toward df (T2).
+            if self.trie.remove_posting_with(&token, |term_id| {
+                self.postings
+                    .delete(&encode_bm25_posting(term_id, entity_id, tf, doc_len))
+            })? {
+                removed += 1;
             }
         }
 

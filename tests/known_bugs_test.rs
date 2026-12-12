@@ -337,6 +337,61 @@ fn c4_nan_grouping_equality_and_sort_order() {
     );
 }
 
+/// T2: text-index document counts stay exact when values are replaced or removed. A key can
+/// hold repeated values in databases imported before the I1 fix; SET and REMOVE delete them
+/// all, so the indexes must drop them all. And removing a value the index never held (here
+/// added behind its back) must not decrement anything.
+#[test]
+fn t2_text_index_doc_counts_stay_exact() {
+    let (_dir, db) = import(&format!(
+        "{}D1 :Doc body:\"apple pie\"\nD2 :Doc body:\"apple tart\"\nD3 :Doc body:\"apple jam\"\n",
+        filler_graph()
+    ));
+    let node = |name: &str| {
+        let res = db
+            .query(&format!("MATCH (?n :Doc) WHERE ?n == {name} RETURN ?n"))
+            .unwrap();
+        match res.rows()[0].values()[0] {
+            Value::Node(id) => id,
+            ref v => panic!("expected a node, got {v:?}"),
+        }
+    };
+    let body = db.catalog().get_key_id("body");
+    // A repeated value, as a database imported before the I1 fix can hold; both are indexed.
+    db.catalog()
+        .insert_node_property(node("D1"), body, &Value::string("apple crumble"))
+        .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#).unwrap();
+    db.execute(r#"CREATE TEXT INDEX "t" WITH { property: "body" }"#).unwrap();
+    let bm25 = db.catalog().get_bm25_index("b").unwrap().1;
+    let text = db.catalog().get_text_index("t").unwrap().1;
+    let df = |term: &str| {
+        (
+            bm25.doc_frequency(term).unwrap(),
+            text.doc_frequency(term).unwrap(),
+        )
+    };
+    assert_eq!(df("crumble"), (1, 1));
+    // D1's two values give one identical "apple" posting: df counts entities D1, D2, D3.
+    assert_eq!(df("apple"), (3, 3));
+
+    // SET replaces both stored values of D1.
+    db.execute(r#"MATCH (?n :Doc) WHERE ?n == D1 SET ?n.body = "banana""#)
+        .unwrap();
+    assert_eq!(df("crumble"), (0, 0), "the second old value stayed indexed");
+    assert_eq!(df("pie"), (0, 0));
+    assert_eq!(df("apple"), (2, 2), "D2 and D3 still contain apple");
+
+    // A value the indexes never saw (inserted without an index event), then REMOVE: only the
+    // indexed value's postings are removed, so df counts only D3 afterwards.
+    db.catalog()
+        .insert_node_property(node("D2"), body, &Value::string("apple fritter"))
+        .unwrap();
+    db.execute("MATCH (?n :Doc) WHERE ?n == D2 REMOVE ?n.body").unwrap();
+    assert_eq!(df("apple"), (1, 1), "removing an unindexed value decremented df");
+    assert_eq!(df("tart"), (0, 0));
+}
+
 /// Q3 + C4: hash-join keys follow `==`: null keys (missing properties) match each other, NaN
 /// keys match nothing, and numbers match across types.
 #[test]

@@ -2077,6 +2077,7 @@ impl GraphCatalog {
             let existing_val_rec = Record::<9>::from_slice(&first[10..19]);
             old_value = Some(self.decode_property_value(key_id, false, &existing_val_rec)?);
         }
+        let extra_old_values = self.decode_extra_values(key_id, false, &existing_recs)?;
 
         // Validate schema and encode the new value BEFORE mutating existing B+Tree entries
         let first_old_slot = old_tensor_slots.first().copied();
@@ -2124,6 +2125,14 @@ impl GraphCatalog {
             }
         }
 
+        for extra in extra_old_values {
+            self.emit_mutation_event(&MutationEvent::NodePropertyRemoved {
+                node_id,
+                key_id,
+                key: key.to_string(),
+                old_value: extra,
+            })?;
+        }
         self.emit_mutation_event(&MutationEvent::NodePropertySet {
             node_id,
             key_id,
@@ -2159,6 +2168,7 @@ impl GraphCatalog {
 
         let first_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
         let old_value = self.decode_property_value(key_id, false, &first_val_rec)?;
+        let extra_old_values = self.decode_extra_values(key_id, false, &existing_recs)?;
 
         let removed_count = existing_recs.len() as u64;
         for rec in &existing_recs {
@@ -2180,6 +2190,14 @@ impl GraphCatalog {
             }
         }
 
+        for extra in extra_old_values {
+            self.emit_mutation_event(&MutationEvent::NodePropertyRemoved {
+                node_id,
+                key_id,
+                key: key.to_string(),
+                old_value: extra,
+            })?;
+        }
         self.emit_mutation_event(&MutationEvent::NodePropertyRemoved {
             node_id,
             key_id,
@@ -2278,6 +2296,7 @@ impl GraphCatalog {
             let existing_val_rec = Record::<9>::from_slice(&first[10..19]);
             old_value = Some(self.decode_property_value(key_id, true, &existing_val_rec)?);
         }
+        let extra_old_values = self.decode_extra_values(key_id, true, &existing_recs)?;
 
         // Validate schema and encode the new value BEFORE mutating existing B+Tree entries
         let first_old_slot = old_tensor_slots.first().copied();
@@ -2325,6 +2344,14 @@ impl GraphCatalog {
             }
         }
 
+        for extra in extra_old_values {
+            self.emit_mutation_event(&MutationEvent::EdgePropertyRemoved {
+                edge_id,
+                key_id,
+                key: key.to_string(),
+                old_value: extra,
+            })?;
+        }
         self.emit_mutation_event(&MutationEvent::EdgePropertySet {
             edge_id,
             key_id,
@@ -2360,6 +2387,7 @@ impl GraphCatalog {
 
         let first_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
         let old_value = self.decode_property_value(key_id, true, &first_val_rec)?;
+        let extra_old_values = self.decode_extra_values(key_id, true, &existing_recs)?;
 
         let removed_count = existing_recs.len() as u64;
         for rec in &existing_recs {
@@ -2381,6 +2409,14 @@ impl GraphCatalog {
             }
         }
 
+        for extra in extra_old_values {
+            self.emit_mutation_event(&MutationEvent::EdgePropertyRemoved {
+                edge_id,
+                key_id,
+                key: key.to_string(),
+                old_value: extra,
+            })?;
+        }
         self.emit_mutation_event(&MutationEvent::EdgePropertyRemoved {
             edge_id,
             key_id,
@@ -2679,6 +2715,21 @@ impl GraphCatalog {
 
         self.emit_mutation_event(&MutationEvent::NodeDeleted { node_id })?;
         Ok(outcome)
+    }
+
+    /// Decodes the values of `recs` past the first. A key holds more than one value only in
+    /// databases imported before I1 was fixed; `SET` and `REMOVE` delete them all, and report
+    /// each extra one in its own `*PropertyRemoved` event so secondary indexes drop it too (T2).
+    fn decode_extra_values(
+        &self,
+        key_id: KeyId,
+        is_edge: bool,
+        recs: &[Record<19>],
+    ) -> Result<Vec<Value>> {
+        recs.iter()
+            .skip(1)
+            .map(|r| self.decode_property_value(key_id, is_edge, &Record::<9>::from_slice(&r[10..19])))
+            .collect()
     }
 
     fn collect_node_key_records(&self, node_id: NodeId, key_id: KeyId) -> Result<Vec<Record<19>>> {
