@@ -82,6 +82,12 @@ Where the correct behaviour was a judgement call, the expected output records th
 **S4. Journal directory entry never fsynced** · `journal.rs:64-83`, `:162-168` · Medium · Read
 - **Effect:** depending on the filesystem, a crash can lose the hot journal, so a torn transaction can't be rolled back. Or the unlink is not durable, so a committed transaction is rolled back on reopen.
 - **Test:** none (needs power-loss simulation).
+- **Status: ✅ FIXED.**
+  - **Creation:** the first `ActiveJournal::sync` also syncs the header and the parent directory. That sync precedes every `.db` write (undo-before-write), so the journal is durable before anything it protects is written. The header is no longer synced at creation, since recovery already discards a journal with an incomplete header.
+  - **Removal:** `commit_and_remove` and `recover_journal_file` (rollback and recovery) sync the directory after deleting the journal.
+  - Directory syncs are Unix-only; on Windows, NTFS journals its metadata.
+  - **Tests:** `storage::journal::tests::journal_creation_and_removal_are_durable` and `first_sync_without_records_makes_header_durable` count directory syncs through a test-only counter. Real power-loss behaviour is still untested.
+  - **Speed:** 500 small auto-commit transactions take 6.0–6.6 s, against 7.2–7.8 s before (release, macOS): the saved header fsync outweighs the directory syncs.
 
 **S5. `Database::flush` writes outside any journal** · `db.rs:722-726` · Medium · Read
 - **Defect:** `save_stats()` can reallocate catalog and stats continuation pages and the free list with no rollback journal.

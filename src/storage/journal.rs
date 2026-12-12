@@ -24,6 +24,24 @@ pub fn journal_path_for(db_path: &Path) -> PathBuf {
 }
 
 #[inline]
+/// Makes the creation or removal of `path` durable by syncing its directory (Unix). Windows
+/// has no directory handles to sync; NTFS journals its metadata itself.
+fn sync_parent_dir(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    tests::DIR_SYNCS.with(|n| n.set(n.get() + 1));
+    #[cfg(unix)]
+    {
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 fn fnv1a64(parts: &[&[u8]]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for part in parts {
@@ -56,6 +74,9 @@ pub struct ActiveJournal {
     nonce: u64,
     logged_pages: HashSet<u32>,
     unsynced_records: usize,
+    /// Whether the header and the journal's directory entry have been synced. Done by the
+    /// first `sync`, which precedes every write to the `.db` file (undo-before-write).
+    durable: bool,
     sticky_error: Option<String>,
 }
 
@@ -79,8 +100,9 @@ impl ActiveJournal {
         let checksum = fnv1a64(&[&header[0..24]]);
         header[24..32].copy_from_slice(&checksum.to_le_bytes());
 
+        // Synced by the first `sync`, before any `.db` write: until then a crash leaves the
+        // `.db` file untouched, and recovery discards a journal with an incomplete header.
         file.write_all(&header)?;
-        file.sync_data()?;
 
         Ok(Self {
             journal_path,
@@ -89,6 +111,7 @@ impl ActiveJournal {
             nonce,
             logged_pages: HashSet::new(),
             unsynced_records: 0,
+            durable: false,
             sticky_error: None,
         })
     }
@@ -151,24 +174,39 @@ impl ActiveJournal {
 
     /// Flushes and syncs all pending before-image records to disk.
     /// Must be called before any dirty page of this transaction is written to the main `.db` file.
+    ///
+    /// The first call also syncs the header and the journal's directory entry (S4): without
+    /// the latter, a crash could lose the whole journal file after `.db` pages were written,
+    /// leaving a torn transaction nothing can roll back.
     pub fn sync(&mut self) -> Result<()> {
         self.check_error()?;
-        if self.unsynced_records > 0 {
-            if let Err(e) = self.file.sync_data() {
+        if self.unsynced_records > 0 || !self.durable {
+            let res = self.file.sync_data().and_then(|()| {
+                if self.durable {
+                    Ok(())
+                } else {
+                    sync_parent_dir(&self.journal_path)
+                }
+            });
+            if let Err(e) = res {
                 self.sticky_error = Some(format!("Rollback journal sync failed: {}", e));
                 return Err(DatabaseError::Io(e));
             }
             self.unsynced_records = 0;
+            self.durable = true;
         }
         Ok(())
     }
 
-    /// Closes and deletes the journal file (the atomic commit point after `.db` has been synced).
+    /// Closes and deletes the journal file (the atomic commit point after `.db` has been synced),
+    /// then syncs the directory so the deletion is durable (S4): a journal that reappeared after
+    /// a crash would roll the committed transaction back on the next open.
     pub fn commit_and_remove(self) -> Result<()> {
         let path = self.journal_path;
         drop(self.file);
         if path.exists() {
             fs::remove_file(&path)?;
+            sync_parent_dir(&path)?;
         }
         Ok(())
     }
@@ -257,6 +295,65 @@ pub fn recover_journal_file(journal_path: &Path, db_file: &File) -> Result<Optio
     db_file.set_len(target_len)?;
     db_file.sync_all()?;
 
+    // Durable removal: a stale journal reappearing after later unjournaled writes (such as
+    // `Database::flush`) would replay old before-images over them.
     fs::remove_file(journal_path)?;
+    sync_parent_dir(journal_path)?;
     Ok(Some(original_page_count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Directory syncs made by this thread (tests run on separate threads).
+        pub(super) static DIR_SYNCS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    fn dir_syncs() -> u32 {
+        DIR_SYNCS.with(Cell::get)
+    }
+
+    /// S4: the journal's directory entry is synced before the first `.db` write (the first
+    /// `sync`) and after the journal is deleted at commit; later syncs need no directory sync.
+    #[test]
+    fn journal_creation_and_removal_are_durable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("graph.db");
+        std::fs::write(&db_path, [0u8; PAGE_SIZE]).unwrap();
+
+        let start = dir_syncs();
+        let mut journal = ActiveJournal::create(&db_path, 1).unwrap();
+        assert_eq!(dir_syncs(), start, "creation alone writes nothing to .db, so no sync yet");
+        journal.record_page(0, &[1u8; PAGE_SIZE]).unwrap();
+        journal.sync().unwrap();
+        assert_eq!(dir_syncs(), start + 1, "the first sync must also sync the directory");
+        journal.sync().unwrap();
+        assert_eq!(dir_syncs(), start + 1);
+        journal.commit_and_remove().unwrap();
+        assert_eq!(dir_syncs(), start + 2, "the journal deletion must be synced");
+        assert!(!journal_path_for(&db_path).exists());
+    }
+
+    /// A transaction that wrote nothing still syncs before its first `.db` write: `sync` with
+    /// no records must make the header and directory entry durable (appended pages need the
+    /// journal's original page count to be truncated on rollback).
+    #[test]
+    fn first_sync_without_records_makes_header_durable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("graph.db");
+        std::fs::write(&db_path, []).unwrap();
+        let start = dir_syncs();
+        let mut journal = ActiveJournal::create(&db_path, 0).unwrap();
+        journal.sync().unwrap();
+        assert_eq!(dir_syncs(), start + 1);
+        let db = File::options().read(true).write(true).open(&db_path).unwrap();
+        db.set_len(PAGE_SIZE as u64).unwrap();
+        // Recovery from this journal truncates the appended page.
+        drop(journal);
+        assert_eq!(recover_journal_file(&journal_path_for(&db_path), &db).unwrap(), Some(0));
+        assert_eq!(db.metadata().unwrap().len(), 0);
+    }
 }
