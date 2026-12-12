@@ -580,6 +580,47 @@ fn errors_search_indexes() {
     error_injection_test(&search_indexes(), &CrashOptions::default());
 }
 
+/// Tensor sidecars: new keys (new files), replacements (slots freed at commit), reuse of
+/// committed free slots, a rolled-back transaction, edge tensors.
+fn tensors() -> Scenario {
+    let t = |x: usize| format!(r#"tensorFloat("[{x}.0, 1.0, 2.0]")"#);
+    let nodes: Vec<String> = (0..12).map(|i| format!("(T{i} :T {{e: {}}})", t(i))).collect();
+    Scenario {
+        name: "tensors",
+        pool_bytes: POOL_DEFAULT,
+        setup: vec![exec(format!("INSERT {}", nodes.join(", ")))],
+        steps: vec![
+            // Free slots (committed free list), then reuse them.
+            exec("MATCH (?n :T) WHERE ?n.e == tensorFloat(\"[3.0, 1.0, 2.0]\") DETACH DELETE ?n"),
+            exec(format!("MATCH (?n :T) WHERE ?n == T4 SET ?n.e = {}", t(40))),
+            exec(format!("INSERT (U1 :T {{e: {}}}), (U2 :T {{e: {}}})", t(50), t(51))),
+            // A new key: new sidecar files; and an edge tensor.
+            exec(r#"INSERT (V1 :V {d: tensorDouble("[1.0, 2.0]")}), (V1)-[:R {w: tensorDouble("[3.0, 4.0]")}]->(T0)"#),
+            Step::RolledBack(vec![
+                format!("MATCH (?n :T) WHERE ?n == T5 SET ?n.e = {}", t(55)),
+                "MATCH (?n :T) WHERE ?n == T6 DETACH DELETE ?n".into(),
+                format!("INSERT (U3 :T {{e: {}}})", t(53)),
+            ]),
+            Step::Tx(vec![
+                format!("MATCH (?n :T) WHERE ?n == T7 SET ?n.e = {}", t(70)),
+                format!("MATCH (?n :T) WHERE ?n == T7 SET ?n.e = {}", t(71)),
+                "MATCH (?n :T) WHERE ?n == T8 DETACH DELETE ?n".into(),
+                format!("INSERT (U4 :T {{e: {}}})", t(54)),
+            ]),
+        ],
+    }
+}
+
+#[test]
+fn crash_tensors() {
+    crash_test(&tensors(), &CrashOptions::default());
+}
+
+#[test]
+fn errors_tensors() {
+    error_injection_test(&tensors(), &CrashOptions::default());
+}
+
 #[test]
 fn crash_index_registry() {
     crash_test(&index_registry(), &CrashOptions::default());
@@ -611,4 +652,133 @@ fn errors_flush_wide_schema() {
 }
 
 
+
+
+
+// ---- randomized scenarios ----
+
+/// SplitMix64, for reproducible random scenarios.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+}
+
+/// A random but valid statement: every one succeeds on any state the others leave.
+fn random_statement(rng: &mut Rng, next_name: &mut usize) -> String {
+    let label = ["A", "B", "C"][rng.below(3)];
+    match rng.below(7) {
+        0 | 1 => {
+            let n = 1 + rng.below(30);
+            let mut parts = Vec::new();
+            for _ in 0..n {
+                let id = *next_name;
+                *next_name += 1;
+                let mut props = vec![format!("v: {}", rng.below(10))];
+                if rng.chance(50) {
+                    let len = if rng.chance(15) { 3000 } else { 1 + rng.below(20) };
+                    props.push(format!("s: \"{}\"", "w".repeat(len)));
+                }
+                if rng.chance(40) {
+                    props.push(format!("e: tensorFloat(\"[{}.0, 1.0, 2.0]\")", rng.below(9)));
+                }
+                parts.push(format!("(R{id} :{label} {{{}}})", props.join(", ")));
+            }
+            if n >= 2 && rng.chance(70) {
+                let a = *next_name - n;
+                let w = rng.below(5);
+                parts.push(format!("(R{a})-[:L {{w: {w}}}]->(R{})", a + 1));
+            }
+            format!("INSERT {}", parts.join(", "))
+        }
+        2 => format!(
+            "MATCH (?n :{label}) WHERE ?n.v == {} SET ?n.v = {}, ?n.k = {}",
+            rng.below(10),
+            rng.below(10),
+            rng.below(4)
+        ),
+        3 => format!(
+            "MATCH (?n :{label}) WHERE ?n.v == {} SET ?n.e = tensorFloat(\"[{}.0, 9.0, 9.0]\")",
+            rng.below(10),
+            rng.below(9)
+        ),
+        4 => format!("MATCH (?n :{label}) WHERE ?n.v == {} REMOVE ?n.s", rng.below(10)),
+        5 => format!("MATCH (?n :{label}) WHERE ?n.v == {} DETACH DELETE ?n", rng.below(10)),
+        _ => format!("MATCH (?a :{label})-[?e :L]->(?b) WHERE ?e.w == {} DELETE ?e", rng.below(5)),
+    }
+}
+
+fn random_scenario(seed: u64) -> Scenario {
+    let mut rng = Rng(seed);
+    let mut next_name = 0;
+    let setup: Vec<Step> = (0..4)
+        .map(|_| exec(random_statement(&mut rng, &mut next_name)))
+        .collect();
+    let mut steps = Vec::new();
+    let mut text_index = false;
+    for _ in 0..14 {
+        let step = match rng.below(10) {
+            0 => Step::Tx((0..2 + rng.below(3)).map(|_| random_statement(&mut rng, &mut next_name)).collect()),
+            1 => Step::RolledBack((0..1 + rng.below(3)).map(|_| random_statement(&mut rng, &mut next_name)).collect()),
+            2 if rng.chance(30) => Step::Flush,
+            3 if rng.chance(40) => {
+                text_index = !text_index;
+                exec(if text_index {
+                    r#"CREATE TEXT INDEX "ts" WITH { property: "s" }"#
+                } else {
+                    r#"DROP TEXT INDEX "ts""#
+                })
+            }
+            _ => exec(random_statement(&mut rng, &mut next_name)),
+        };
+        steps.push(step);
+    }
+    Scenario {
+        name: "random",
+        pool_bytes: if seed % 3 == 2 { POOL_TINY } else { POOL_DEFAULT },
+        setup,
+        steps,
+    }
+}
+
+/// Seeds to run: `CRASH_SIM_SEEDS=<n>` runs seeds `0..n` (default 2), and
+/// `CRASH_SIM_SEED=<s>` runs only seed `s` (to reproduce a failure).
+fn seeds() -> Vec<u64> {
+    if let Some(s) = std::env::var("CRASH_SIM_SEED").ok().and_then(|v| v.parse().ok()) {
+        return vec![s];
+    }
+    let n = std::env::var("CRASH_SIM_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2u64);
+    (0..n).collect()
+}
+
+#[test]
+fn crash_random_scenarios() {
+    let opts = CrashOptions {
+        max_points: CrashOptions::default().max_points / 2,
+        max_nested: 1,
+    };
+    for seed in seeds() {
+        let sc = random_scenario(seed);
+        eprintln!("crash_random_scenarios: seed {seed}");
+        crash_test(&sc, &opts);
+        error_injection_test(&sc, &opts);
+    }
+}
 

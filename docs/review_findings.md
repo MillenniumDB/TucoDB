@@ -404,6 +404,16 @@ Where the correct behaviour was a judgement call, the expected output records th
   - **New check:** popping a free-list slot that isn't marked FREE is now reported as corruption.
   - **Tests:** `reused_free_slot_transactions::*` in `tests/tensor_test.rs`.
 
+**T9. Tensor `.meta` changes are made durable before the `.db` commit** · `tensor_store.rs` `prepare_commit` · **High** · Reproduced (crash simulator)
+- **Defect:** at commit, `prepare_commit` wrote the `.meta` records of freed and reused slots and synced them, before the `.db` journal was even synced, and kept their undo only in memory. An in-memory rollback (`rollback_to`) wrote the undo back without syncing it.
+- **Effect:** a crash between that sync and the `.db` commit point left `.meta` ahead of the database: a slot the rolled-back database still references marked FREE (vector scans skip the entity, and the slot can be handed out again), and a committed free chain passing through records now ALIVE. Even a process crash (`KeepAll`) was enough. After an I/O error and an in-memory rollback, a power loss brought the FREE records back.
+- **Found by:** `crash_tests::crash_tensors`, at the first crash point after the `.meta` sync, once `check_integrity` checked tensor slots.
+- **Status: ✅ FIXED.** Decision: undo in the `.db` journal.
+  - **Journal:** a new sidecar record kind (version 2 format; version 1 journals are still recovered) holds a sidecar byte range's before-image or a sidecar's committed length. Recovery restores and truncates the sidecars, and syncs them, before deleting the journal.
+  - **Commit:** `prepare_commit` only plans the `.meta` writes and logs their undo. `apply_commit` writes and syncs them through the new `BufferManager::commit_write_tx_with` hook, after the journal and `.db` are synced and before the commit point. `Database` and the CLI's update path both use it.
+  - **Tests:** `crash_tensors` and `errors_tensors` (new keys, replacements, reuse of committed free slots, a rolled-back transaction, edge tensors) fail before the fix and pass now. `storage::journal::tests::recovery_restores_sidecars` and `version_1_journal_is_recovered` cover the journal.
+  - **Speed:** plain commits unchanged; 500 commits that each replace a tensor take 9.4–9.6 s against 9.2–9.3 s (release, macOS), from the extra journal records.
+
 **T2. Document-frequency drift on removal** · `sparse_search/bm25.rs:593-600`, `text_search/index.rs:246-252` · Medium · Read
 - **Defect:** df is decremented before checking that a posting was actually removed. `set_node_property` reports only the first old value of a multi-valued key, and multi-valued keys exist because of I1.
 - **Effect:** stale postings and wrong IDF.

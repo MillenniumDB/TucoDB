@@ -550,9 +550,19 @@ impl GraphCatalog {
 
     /// Prepares tensor sidecar stores for commit: applies deferred frees, fsyncs `.vec`/`.meta`,
     /// and copies updated slot counts & free heads into `self.stats` prior to `save_stats()`.
+    ///
+    /// The before-images of committed `.meta` records about to change are logged in the
+    /// `.db` journal; the records themselves are written by [`Self::apply_tensor_commit`].
     pub fn prepare_tensor_commit(&self) -> Result<()> {
         let mut stats = self.stats.write().unwrap();
-        self.tensors.prepare_commit(&mut stats)
+        let mut log = |undo| self.buffer_manager.journal_sidecar(self.graph_id, &undo);
+        self.tensors.prepare_commit(&mut stats, &mut log)
+    }
+
+    /// Writes the planned `.meta` changes and syncs the sidecars; called by the commit between
+    /// the journal sync and the commit point.
+    pub fn apply_tensor_commit(&self) -> Result<()> {
+        self.tensors.apply_commit()
     }
 
     /// Finalizes tensor sidecar state after `.db` has atomically committed.

@@ -1,6 +1,6 @@
 # Crash Simulator: Plan
 
-Status: **P1–P3 done.** P4 (tensor sidecars, long randomized runs) is not started. I/O is intercepted with an in-memory file layer.
+Status: **P1–P4 done.** I/O is intercepted with an in-memory file layer.
 
 ## 1. Goal
 
@@ -106,7 +106,7 @@ This check is also useful outside crash tests, for example after each test in `k
 | **P1** ✅ | `storage::vfs` with the `Os` backend; mechanical refactor of the storage call sites | All suites green; release benchmarks (import, 400k `SET`, 500 small commits) unchanged |
 | **P2** ✅ | `SimFs` with the durability model, crash points, the five crash images and error injection, plus unit tests of the model itself | Model tests: unsynced data lost under `DropAll`, an entry lost without a directory sync, torn writes at sector granularity |
 | **P3** ✅ | Harness, oracle, crash-free graph dump, `check_integrity`; scenarios S4, S5 (wide schema forcing stats continuation pages), S10 (error injection), commit/rollback, STEAL with a 16-frame pool, recovery crash | Each scenario fails on the pre-fix code (checked by reverting the fix) and passes now |
-| **P4** | Tensor sidecar scenarios (two-phase commit), DDL (index create/drop), long randomized runs behind `CRASH_SIM_ITERS`; optionally the import path | The tensor suspicion confirmed or ruled out; findings added to `review_findings.md` |
+| **P4** ✅ | Tensor sidecar scenarios (two-phase commit), DDL (index create/drop), long randomized runs behind `CRASH_SIM_ITERS`; optionally the import path | The tensor suspicion confirmed or ruled out; findings added to `review_findings.md` |
 
 Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about 500 lines plus tests. P3 is about 600 lines. P4 depends on what it finds.
 
@@ -139,7 +139,7 @@ Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about
   - **Pages:** page 0, the stats chain, the string chain (ending at the header's last string page), every tree page and every text or BM25 index page (`owned_pages`) has exactly one owner, or is on the free list. The free list has no cycle, no page past the end and no page in use. A page that is neither is reported as leaked.
   - **Text and BM25 indexes:** each term's df equals its posting count, and no posting has a term the trie does not know (`check_doc_frequencies`).
   - If a tree is broken, record-level checks are skipped (they would only add noise), but its reachable pages are still claimed and the page checks still run.
-  - **Not yet:** tensor sidecars (P4).
+  - **Tensor sidecars:** every slot a property references is in range and ALIVE for that entity, the free chain from the stored head holds only FREE slots (no cycle, no referenced slot), and every slot is referenced or free.
   - **Tested:** `catalog::integrity::tests` breaks one thing each (a record in one tree of a pair, a stored count, a used page on the free list, a leaked page, a leaf link, a df) and requires the check to report it. Healthy databases (a varied workload, every integration dataset after import) report nothing.
 - **Scenarios:** `search_indexes` (create text and BM25 indexes, update and delete indexed documents, a 9 KB string, drop an index), `commit_and_rollback` (auto-commit, explicit commit, explicit rollback, deletes, an out-of-row string), `flush_wide_schema` (S5: 300-key nodes and `flush`), `steal_small_pool` (16 frames, 300 nodes rewritten and deleted), `index_registry` (S13: 12 long-named registrations, unregistrations); crash and error-injection variants. 40 crash points and 2 nested recovery crashes per scenario by default (about 13 s in a debug build, with the full integrity check after every reopen); `CRASH_SIM_ITERS=8` passes in 37 s (release).
 - **Debugging:** `SimFs::set_trace` records each mutating operation (`write /g/graph.db @4096 +4096`, `sync_dir /g`, …), which is how failures are explained.
@@ -149,6 +149,12 @@ Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about
   - Reverting S5 alone fails nothing: in these scenarios every stats change is saved inside a transaction, so the unjournaled flush has nothing new to write. Index registration was one path that left stats pages dirty outside a transaction (S13); no scenario yet reaches another.
   - S10's ordering is covered by the earlier fault-flag tests in `db::commit_point_tests`, not re-checked here.
 - **Bugs found:** S11 (P2), S12 (failed rollback left rolled-back changes live), S13 (index registration unjournaled and not durable), and a reproduction of S10's documented gap, accepted for speed.
+
+### P4 as built
+
+- **Tensors:** the `tensors` scenario (new keys and files, replacements, reuse of committed free slots, a rolled-back transaction, edge tensors) found T9 at once. The fix moved the `.meta` undo into the `.db` journal (sidecar records) and the `.meta` writes between the journal sync and the commit point (`commit_write_tx_with`). See `docs/review_findings.md` T9.
+- **Randomized runs:** `crash_random_scenarios` generates seeded scenarios: inserts of up to 30 nodes with integers, short and 3000-byte strings, tensors and edges; sets, tensor updates, removes, deletes, edge deletes; committed and rolled-back transactions; `flush`; text index creation and drops; a 16-frame pool for every third seed. Each runs the crash loop and error injection. `CRASH_SIM_SEEDS=<n>` runs seeds `0..n` (default 2), `CRASH_SIM_SEED=<s>` reproduces one.
+- **Long run:** `CRASH_SIM_SEEDS=200 CRASH_SIM_ITERS=4` passes in 153 s (release); all fixed scenarios at `CRASH_SIM_ITERS=8` pass in 38 s. No failures beyond T9.
 
 ## 7. Open questions
 

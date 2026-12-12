@@ -159,7 +159,11 @@ fn execute_query(
                     .prepare_tensor_commit()
                     .and_then(|_| catalog.save_stats())
                     .and_then(|_| catalog.notify_hooks_commit())
-                    .and_then(|_| catalog.buffer_manager.commit_write_tx(catalog.graph_id))
+                    .and_then(|_| {
+                        catalog
+                            .buffer_manager
+                            .commit_write_tx_with(catalog.graph_id, || catalog.apply_tensor_commit())
+                    })
                 {
                     let _ = catalog.buffer_manager.rollback_write_tx(catalog.graph_id);
                     let _ = catalog.reload_in_memory_state();

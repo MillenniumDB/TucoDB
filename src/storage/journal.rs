@@ -8,10 +8,67 @@ use crate::error::{DatabaseError, Result};
 use crate::storage::page::PAGE_SIZE;
 use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 
-const JOURNAL_MAGIC: [u8; 8] = *b"RDBJRNL1";
+/// Version 2 adds sidecar records. Recovery also accepts version 1 journals (page records
+/// only), so a hot journal left by an older build is still rolled back after an upgrade.
+const JOURNAL_MAGIC: [u8; 8] = *b"RDBJRNL2";
+const JOURNAL_MAGIC_V1: [u8; 8] = *b"RDBJRNL1";
 const JOURNAL_HEADER_SIZE: usize = 32;
 const JOURNAL_RECORD_HEADER_SIZE: usize = 12;
 const JOURNAL_RECORD_SIZE: usize = JOURNAL_RECORD_HEADER_SIZE + PAGE_SIZE;
+
+/// Page number that marks a sidecar record instead of a page record. Layout after it:
+/// `checksum: u64`, `body_len: u32`, then the body: `kind: u8`, `name_len: u16`, the sidecar's
+/// file name (relative to the journal's directory), `value: u64`, then for
+/// [`SidecarUndo::Bytes`] the before-image bytes. The checksum covers the nonce, `body_len` and
+/// the body.
+const SIDECAR_MARKER: u32 = u32::MAX;
+const SIDECAR_BYTES: u8 = 1;
+const SIDECAR_LENGTH: u8 = 2;
+
+/// Undo information for a sidecar file next to the `.db` file (the tensor `.vec` and `.meta`
+/// files), logged in the rollback journal so that recovery restores sidecars together with
+/// the pages: one commit point for both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidecarUndo {
+    /// The bytes at `offset` before the transaction overwrote them.
+    Bytes { file: String, offset: u64, bytes: Vec<u8> },
+    /// The file's length before the transaction; recovery truncates it back (and removes the
+    /// file if it did not exist, length 0).
+    Length { file: String, len: u64 },
+}
+
+impl SidecarUndo {
+    fn encode(&self) -> Vec<u8> {
+        let (kind, file, value, payload): (u8, &str, u64, &[u8]) = match self {
+            SidecarUndo::Bytes { file, offset, bytes } => (SIDECAR_BYTES, file, *offset, bytes),
+            SidecarUndo::Length { file, len } => (SIDECAR_LENGTH, file, *len, &[]),
+        };
+        let mut body = Vec::with_capacity(1 + 2 + file.len() + 8 + payload.len());
+        body.push(kind);
+        body.extend_from_slice(&(file.len() as u16).to_le_bytes());
+        body.extend_from_slice(file.as_bytes());
+        body.extend_from_slice(&value.to_le_bytes());
+        body.extend_from_slice(payload);
+        body
+    }
+
+    fn decode(body: &[u8]) -> Option<Self> {
+        let kind = *body.first()?;
+        let name_len = u16::from_le_bytes(body.get(1..3)?.try_into().ok()?) as usize;
+        let file = std::str::from_utf8(body.get(3..3 + name_len)?).ok()?.to_string();
+        // A name is a plain file name: never a path that could leave the directory.
+        if file.is_empty() || file.contains(['/', '\\']) || file == "." || file == ".." {
+            return None;
+        }
+        let rest = body.get(3 + name_len..)?;
+        let value = u64::from_le_bytes(rest.get(0..8)?.try_into().ok()?);
+        match kind {
+            SIDECAR_BYTES => Some(SidecarUndo::Bytes { file, offset: value, bytes: rest[8..].to_vec() }),
+            SIDECAR_LENGTH if rest.len() == 8 => Some(SidecarUndo::Length { file, len: value }),
+            _ => None,
+        }
+    }
+}
 
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -153,6 +210,26 @@ impl ActiveJournal {
             return Err(DatabaseError::Io(e));
         }
 
+        self.unsynced_records += 1;
+        Ok(())
+    }
+
+    /// Appends sidecar undo information (see [`SidecarUndo`]). Like page before-images, it is
+    /// durable after the next [`Self::sync`], which must precede the sidecar write it undoes.
+    pub fn record_sidecar(&mut self, undo: &SidecarUndo) -> Result<()> {
+        self.check_error()?;
+        let body = undo.encode();
+        let body_len = (body.len() as u32).to_le_bytes();
+        let checksum = fnv1a64(&[&self.nonce.to_le_bytes(), &body_len, &body]);
+        let mut rec = Vec::with_capacity(16 + body.len());
+        rec.extend_from_slice(&SIDECAR_MARKER.to_le_bytes());
+        rec.extend_from_slice(&checksum.to_le_bytes());
+        rec.extend_from_slice(&body_len);
+        rec.extend_from_slice(&body);
+        if let Err(e) = self.file_mut().write_all(&rec) {
+            self.sticky_error = Some(format!("Rollback journal write failed: {}", e));
+            return Err(DatabaseError::Io(e));
+        }
         self.unsynced_records += 1;
         Ok(())
     }
@@ -310,7 +387,7 @@ pub fn recover_journal_file(
         return Ok(None);
     }
 
-    if raw[0..8] != JOURNAL_MAGIC {
+    if raw[0..8] != JOURNAL_MAGIC && raw[0..8] != JOURNAL_MAGIC_V1 {
         vfs.remove_file(journal_path)?;
         return Ok(None);
     }
@@ -334,10 +411,28 @@ pub fn recover_journal_file(
 
     let nonce_le = nonce.to_le_bytes();
     let mut pos = JOURNAL_HEADER_SIZE;
-    while pos + JOURNAL_RECORD_SIZE <= raw.len() {
+    let mut sidecars: Vec<SidecarUndo> = Vec::new();
+    while pos + JOURNAL_RECORD_HEADER_SIZE <= raw.len() {
         let page_num_bytes = &raw[pos..pos + 4];
         let page_number = u32::from_le_bytes(page_num_bytes.try_into().unwrap());
         let stored_cksum = u64::from_le_bytes(raw[pos + 4..pos + 12].try_into().unwrap());
+        if page_number == SIDECAR_MARKER {
+            let Some(len_bytes) = raw.get(pos + 12..pos + 16) else { break };
+            let body_len = u32::from_le_bytes(len_bytes.try_into().unwrap()) as usize;
+            let Some(body) = raw.get(pos + 16..pos + 16 + body_len) else { break };
+            if fnv1a64(&[&nonce_le, len_bytes, body]) != stored_cksum {
+                break;
+            }
+            match SidecarUndo::decode(body) {
+                Some(undo) => sidecars.push(undo),
+                None => break,
+            }
+            pos += 16 + body_len;
+            continue;
+        }
+        if pos + JOURNAL_RECORD_SIZE > raw.len() {
+            break;
+        }
         let page_bytes = &raw[pos + 12..pos + JOURNAL_RECORD_SIZE];
 
         let expected_cksum = fnv1a64(&[&nonce_le, page_num_bytes, page_bytes]);
@@ -357,12 +452,72 @@ pub fn recover_journal_file(
     let target_len = (original_page_count as u64) * (PAGE_SIZE as u64);
     db_file.set_len(target_len)?;
     db_file.sync_all()?;
+    restore_sidecars(vfs, journal_path, &sidecars)?;
 
     // Durable removal: a stale journal reappearing after later unjournaled writes (such as
     // `Database::flush`) would replay old before-images over them.
     vfs.remove_file(journal_path)?;
     sync_parent_dir(vfs, journal_path)?;
     Ok(Some(original_page_count))
+}
+
+/// Applies sidecar undo records, in order, to the files next to the journal, then truncates
+/// each file to its logged length (removing it if it did not exist) and syncs it. Idempotent,
+/// so a crash during recovery is repaired by the next recovery: the journal is deleted only
+/// after this.
+fn restore_sidecars(vfs: &Vfs, journal_path: &Path, undo: &[SidecarUndo]) -> Result<()> {
+    if undo.is_empty() {
+        return Ok(());
+    }
+    let dir = journal_path.parent().unwrap_or(Path::new(""));
+    let mut lengths: Vec<(String, u64)> = Vec::new();
+    let mut touched: Vec<String> = Vec::new();
+    for u in undo {
+        match u {
+            SidecarUndo::Bytes { file, offset, bytes } => {
+                let path = dir.join(file);
+                if vfs.exists(&path) {
+                    vfs.open(&path, OpenMode::ReadWrite)?.write_all_at(bytes, *offset)?;
+                    if !touched.contains(file) {
+                        touched.push(file.clone());
+                    }
+                }
+            }
+            SidecarUndo::Length { file, len } => {
+                // The first length logged for a file is its length before the transaction.
+                if !lengths.iter().any(|(f, _)| f == file) {
+                    lengths.push((file.clone(), *len));
+                }
+            }
+        }
+    }
+    let mut removed = false;
+    for (file, len) in &lengths {
+        let path = dir.join(file);
+        if !vfs.exists(&path) {
+            continue;
+        }
+        if *len == 0 {
+            vfs.remove_file(&path)?;
+            touched.retain(|f| f != file);
+            removed = true;
+        } else {
+            let f = vfs.open(&path, OpenMode::ReadWrite)?;
+            if f.len()? != *len {
+                f.set_len(*len)?;
+            }
+            if !touched.contains(file) {
+                touched.push(file.clone());
+            }
+        }
+    }
+    for file in &touched {
+        vfs.open(&dir.join(file), OpenMode::ReadWrite)?.sync_all()?;
+    }
+    if removed {
+        sync_parent_dir(vfs, journal_path)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -381,6 +536,68 @@ pub(crate) mod tests {
 
     fn dir_syncs() -> u32 {
         DIR_SYNCS.with(Cell::get)
+    }
+
+    /// Sidecar undo records restore bytes, truncate a grown file, and remove a file that did
+    /// not exist before the transaction; a torn record at the tail stops replay cleanly.
+    #[test]
+    fn recovery_restores_sidecars() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("graph.db");
+        std::fs::write(&db_path, [0u8; PAGE_SIZE]).unwrap();
+        let side = dir.path().join("t.meta");
+        let new = dir.path().join("n.meta");
+        std::fs::write(&side, [1u8; 32]).unwrap();
+
+        let mut journal = ActiveJournal::create(&Vfs::Os, &db_path, 1).unwrap();
+        for undo in [
+            SidecarUndo::Length { file: "t.meta".into(), len: 32 },
+            SidecarUndo::Bytes { file: "t.meta".into(), offset: 16, bytes: vec![1u8; 16] },
+            SidecarUndo::Length { file: "n.meta".into(), len: 0 },
+        ] {
+            journal.record_sidecar(&undo).unwrap();
+        }
+        journal.sync().unwrap();
+        // The transaction overwrites a committed record, grows the file, creates another.
+        let mut grown = vec![1u8; 16];
+        grown.extend([9u8; 32]);
+        std::fs::write(&side, &grown).unwrap();
+        std::fs::write(&new, [5u8; 16]).unwrap();
+        // A torn trailing record must be ignored.
+        let jpath = journal_path_for(&db_path);
+        drop(journal);
+        let mut raw = std::fs::read(&jpath).unwrap();
+        raw.extend_from_slice(&SIDECAR_MARKER.to_le_bytes());
+        raw.extend_from_slice(&[0xAB; 12]);
+        std::fs::write(&jpath, raw).unwrap();
+
+        let db = Vfs::Os.open(&db_path, OpenMode::ReadWrite).unwrap();
+        assert_eq!(recover_journal_file(&Vfs::Os, &jpath, &db).unwrap(), Some(1));
+        assert_eq!(std::fs::read(&side).unwrap(), vec![1u8; 32]);
+        assert!(!new.exists(), "a sidecar created by the transaction is removed");
+        assert!(!jpath.exists());
+    }
+
+    /// A hot journal written by an older build (version 1 magic) is still rolled back.
+    #[test]
+    fn version_1_journal_is_recovered() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("graph.db");
+        std::fs::write(&db_path, [7u8; PAGE_SIZE]).unwrap();
+        let mut journal = ActiveJournal::create(&Vfs::Os, &db_path, 1).unwrap();
+        journal.record_page(0, &[3u8; PAGE_SIZE]).unwrap();
+        journal.sync().unwrap();
+        drop(journal);
+        let jpath = journal_path_for(&db_path);
+        let mut raw = std::fs::read(&jpath).unwrap();
+        raw[0..8].copy_from_slice(&JOURNAL_MAGIC_V1);
+        let checksum = fnv1a64(&[&raw[0..24]]);
+        raw[24..32].copy_from_slice(&checksum.to_le_bytes());
+        std::fs::write(&jpath, raw).unwrap();
+
+        let db = Vfs::Os.open(&db_path, OpenMode::ReadWrite).unwrap();
+        assert_eq!(recover_journal_file(&Vfs::Os, &jpath, &db).unwrap(), Some(1));
+        assert_eq!(std::fs::read(&db_path).unwrap()[0], 3);
     }
 
     /// S4: the journal's directory entry is synced before the first `.db` write (the first

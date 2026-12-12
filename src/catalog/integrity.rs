@@ -13,6 +13,9 @@
 //!   string page, a tree page, a secondary index page) or is on the free list; the free list
 //!   has no cycle, no out-of-range page and no page that is also in use.
 //! - **Text and BM25 indexes:** each term's document frequency equals its posting count (T2).
+//! - **Tensor sidecars:** every tensor a property references is in range and ALIVE in `.meta`
+//!   for that entity; the free chain from the stored head holds only FREE records, no cycle
+//!   and no referenced slot; every slot below the stored count is referenced or free.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -240,7 +243,108 @@ impl GraphCatalog {
         for (id, n) in label_nodes.iter().chain(label_edges.iter()) {
             problems.push(format!("{n} records use label ID {} that the stats do not name", u32::from_be_bytes(*id)));
         }
-        Ok(stats.secondary_indexes.values().cloned().collect())
+        let tensor_keys: Vec<_> = stats.tensor_keys.values().cloned().collect();
+        let indexes = stats.secondary_indexes.values().cloned().collect();
+        drop(stats);
+        self.check_tensors(&tensor_keys, &node_keys, &edge_keys, problems)?;
+        Ok(indexes)
+    }
+
+    /// Tensor slots against the property records that reference them.
+    fn check_tensors(
+        &self,
+        tensor_keys: &[crate::catalog::stats::TensorKeyMeta],
+        node_keys: &BTreeSet<Vec<u8>>,
+        edge_keys: &BTreeSet<Vec<u8>>,
+        problems: &mut Vec<String>,
+    ) -> Result<()> {
+        use crate::catalog::ids::KeyId;
+        use crate::catalog::value::Value;
+        use crate::storage::bplus_tree::Record;
+        use crate::storage::tensor_store::SlotState;
+
+        for meta in tensor_keys {
+            for is_edge in [false, true] {
+                let (count, head) = if is_edge {
+                    (meta.edge_slot_count, meta.edge_free_head)
+                } else {
+                    (meta.node_slot_count, meta.node_free_head)
+                };
+                let what = format!(
+                    "tensor key {} ({})",
+                    meta.key_id,
+                    if is_edge { "edges" } else { "nodes" }
+                );
+                // Slot -> referencing entity, from the property records of this key.
+                let key = meta.key_id.to_be_bytes();
+                let mut referenced: BTreeMap<u32, u64> = BTreeMap::new();
+                for r in if is_edge { edge_keys } else { node_keys } {
+                    if r[6..10] != key {
+                        continue;
+                    }
+                    let Some((_, _, slot)) = Value::decode_tensor_record(&Record::<9>::from_slice(&r[10..19])) else {
+                        continue;
+                    };
+                    let entity = r[0..6].iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
+                    if let Some(other) = referenced.insert(slot, entity) {
+                        problems.push(format!("{what}: slot {slot} is referenced by entities {other} and {entity}"));
+                    }
+                }
+                if count == 0 && referenced.is_empty() {
+                    continue;
+                }
+                let Some(store) = self.get_tensor_store(KeyId::new(meta.key_id, self.graph_id), is_edge)? else {
+                    problems.push(format!("{what}: {count} slots, but no sidecar files"));
+                    continue;
+                };
+                for (&slot, &entity) in &referenced {
+                    if slot >= count {
+                        problems.push(format!("{what}: slot {slot} is referenced but the store has {count} slots"));
+                        continue;
+                    }
+                    match store.slot_state(slot) {
+                        Ok(SlotState::Alive(e)) if e == entity => {}
+                        Ok(state) => problems.push(format!(
+                            "{what}: slot {slot} is referenced by entity {entity} but is {state:?}"
+                        )),
+                        Err(e) => problems.push(format!("{what}: slot {slot}: {e}")),
+                    }
+                }
+                let mut free = BTreeSet::new();
+                let mut p = head;
+                while p != crate::catalog::stats::NO_FREE_TENSOR_SLOT {
+                    if p >= count {
+                        problems.push(format!("{what}: the free chain reaches slot {p}, past {count} slots"));
+                        break;
+                    }
+                    if !free.insert(p) {
+                        problems.push(format!("{what}: the free chain has a cycle at slot {p}"));
+                        break;
+                    }
+                    if referenced.contains_key(&p) {
+                        problems.push(format!("{what}: slot {p} is on the free chain but referenced"));
+                    }
+                    match store.slot_state(p) {
+                        Ok(SlotState::Free(next)) => p = next,
+                        Ok(state) => {
+                            problems.push(format!("{what}: slot {p} is on the free chain but is {state:?}"));
+                            break;
+                        }
+                        Err(e) => {
+                            problems.push(format!("{what}: slot {p}: {e}"));
+                            break;
+                        }
+                    }
+                }
+                let leaked = (0..count)
+                    .filter(|s| !referenced.contains_key(s) && !free.contains(s))
+                    .count();
+                if leaked > 0 {
+                    problems.push(format!("{what}: {leaked} slots are neither referenced nor free"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Stats chain, string chain, index pages, free list, and leaked pages.
@@ -426,6 +530,37 @@ mod tests {
         let g = c.buffer_manager.get_page(PageId::new(c.graph_id, leaves[0])).unwrap();
         g.write()[4..8].copy_from_slice(&leaves[2].to_le_bytes());
         assert_reports(&db, "but the next leaf in key order is");
+    }
+
+    fn tensor_db() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Database::create(dir.path()).unwrap();
+        for i in 0..6 {
+            db.execute(&format!(r#"INSERT (T{i} :T {{e: tensorFloat("[{i}.0, 1.0]")}})"#))
+                .unwrap();
+        }
+        db.execute(r#"INSERT (T0)-[:R {w: tensorDouble("[1.0, 2.0]")}]->(T1)"#).unwrap();
+        db.execute(r#"MATCH (?n :T) WHERE ?n == T2 SET ?n.e = tensorFloat("[9.0, 9.0]")"#)
+            .unwrap();
+        db.execute("MATCH (?n :T) WHERE ?n == T3 DETACH DELETE ?n").unwrap();
+        db.execute(r#"INSERT (T9 :T {e: tensorFloat("[7.0, 7.0]")})"#).unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn healthy_tensors_pass() {
+        let (_d, db) = tensor_db();
+        assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn detects_a_referenced_tensor_slot_marked_free() {
+        let (_d, db) = tensor_db();
+        let c = db.catalog();
+        let key = c.get_key_id("e");
+        let store = c.get_tensor_store(key, false).unwrap().unwrap();
+        store.free_slot(0).unwrap(); // Outside a transaction: written straight to `.meta`.
+        assert_reports(&db, "is referenced by entity");
     }
 
     #[test]

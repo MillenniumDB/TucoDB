@@ -513,12 +513,12 @@ mod reused_free_slot_transactions {
         for e in [10u64, 11, 12] {
             store.put_tensor(e, &t(&[1.0, 0.0]), None).unwrap();
         }
-        store.prepare_commit().unwrap();
+        store.prepare_and_apply_without_journal().unwrap();
         store.finish_commit();
 
         store.begin_tx();
         store.free_slot(1).unwrap();
-        let header = store.prepare_commit().unwrap();
+        let header = store.prepare_and_apply_without_journal().unwrap();
         store.finish_commit();
         assert_eq!(header, (3, 1));
         header
@@ -553,7 +553,7 @@ mod reused_free_slot_transactions {
         let (a, _) = store.put_tensor(200, &t(&[0.0, 1.0]), None).unwrap();
         let (b, _) = store.put_tensor(201, &t(&[0.0, -1.0]), None).unwrap();
         assert_eq!((a, b), (1, 3), "slot 1 reused, then append");
-        store.prepare_commit().unwrap();
+        store.prepare_and_apply_without_journal().unwrap();
         store.finish_commit();
         assert_eq!(
             hits(&store, &[1.0, 0.0])
@@ -601,7 +601,7 @@ mod reused_free_slot_transactions {
 
         store.begin_tx();
         store.put_tensor(99, &t(&[0.6, 0.8]), None).unwrap();
-        store.prepare_commit().unwrap();
+        store.prepare_and_apply_without_journal().unwrap();
         store.rollback_to(header.0, header.1).unwrap();
 
         assert!(!hits(&store, &[0.6, 0.8]).contains(&99));
@@ -622,7 +622,7 @@ mod reused_free_slot_transactions {
         let (s2, _) = store.put_tensor(99, &t(&[0.0, 1.0]), Some(s1)).unwrap();
         assert_eq!((s1, s2), (1, 3));
         assert!(!hits(&store, &[0.6, 0.8]).is_empty());
-        let header = store.prepare_commit().unwrap();
+        let header = store.prepare_and_apply_without_journal().unwrap();
         store.finish_commit();
         assert_eq!(header, (4, 1), "replaced slot 1 is back on the free list");
 

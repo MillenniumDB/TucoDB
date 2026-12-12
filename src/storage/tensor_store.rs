@@ -11,6 +11,7 @@ use crate::catalog::tensor::{
 };
 use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
+use crate::storage::journal::SidecarUndo;
 use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 use crate::storage::lock::{lock_recover, write_recover};
 
@@ -139,10 +140,27 @@ struct StoreRuntimeState {
     /// because overwriting a committed free-list record in place would corrupt the committed
     /// free list on rollback or crash.
     pending_alive: HashMap<u32, [u8; META_RECORD_SIZE]>,
-    /// Original 16-byte `.meta` snapshots of committed slots overwritten during `prepare_commit`
-    /// (reused free slots and deferred frees), restored if the subsequent `.db` commit fails.
+    /// Original 16-byte `.meta` snapshots of committed slots overwritten at commit (reused free
+    /// slots and deferred frees), restored by an in-memory rollback. Crash recovery uses the
+    /// copies logged in the `.db` journal instead.
     meta_undo: Vec<(u32, [u8; META_RECORD_SIZE])>,
+    /// `.meta` writes planned by `prepare_commit`, in order, for `apply_commit`.
+    planned_meta: Vec<(u32, [u8; META_RECORD_SIZE])>,
     dirty: bool,
+    /// The sidecar files were created by this handle and their directory entries are not yet
+    /// known to be durable.
+    created_files: bool,
+}
+
+/// A slot's `.meta` record, as [`TensorFileStore::slot_state`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotState {
+    /// Holds the tensor of this entity (`NodeId.id` or `EdgeId.id`).
+    Alive(u64),
+    /// On the free list; the next free slot.
+    Free(u32),
+    /// Unreadable as either.
+    Corrupt(String),
 }
 
 /// Sidecar `.vec` + `.meta` storage for one `(key_id, is_edge)` tensor collection.
@@ -236,6 +254,7 @@ impl TensorFileStore {
         };
         let open_file = |p: &Path| -> Result<DbFile> { Ok(vfs.open(p, mode)?) };
 
+        let created_files = !read_only && !(vfs.exists(&vec_path) && vfs.exists(&meta_path));
         let vec_file = open_file(&vec_path)?;
         let meta_file = open_file(&meta_path)?;
 
@@ -272,7 +291,9 @@ impl TensorFileStore {
                 deferred_frees: HashSet::new(),
                 pending_alive: HashMap::new(),
                 meta_undo: Vec::new(),
+                planned_meta: Vec::new(),
                 dirty: false,
+                created_files,
             }),
         })
     }
@@ -294,6 +315,7 @@ impl TensorFileStore {
         st.deferred_frees.clear();
         st.pending_alive.clear();
         st.meta_undo.clear();
+        st.planned_meta.clear();
     }
 
     /// Writes a validated tensor value into an available (or appended) slot and returns
@@ -413,44 +435,91 @@ impl TensorFileStore {
         Ok(())
     }
 
-    /// Applies deferred frees (saving 16-byte undo records in memory), syncs `.vec` and `.meta`
-    /// to disk, and returns `(slot_count, free_head)` to be persisted in `.db`'s catalog.
-    pub fn prepare_commit(&self) -> Result<(u32, u32)> {
+    /// First half of a commit. Plans the `.meta` writes that touch committed slots (reused free
+    /// slots become ALIVE, deferred frees join the free list) without writing them, and passes
+    /// `log` their before-images and the files' committed lengths, for the `.db` journal.
+    /// Returns `(slot_count, free_head)` to be persisted in `.db`'s catalog. The writes happen
+    /// in [`Self::apply_commit`], after the journal is synced: a committed record is never
+    /// overwritten before its undo is durable.
+    pub fn prepare_commit(
+        &self,
+        log: &mut dyn FnMut(SidecarUndo) -> Result<()>,
+    ) -> Result<(u32, u32)> {
         let mut st = self.state.lock().unwrap();
+        let committed = st.committed_slot_count;
+        let touches_files =
+            st.dirty || !st.pending_alive.is_empty() || !st.deferred_frees.is_empty();
+        if !touches_files {
+            return Ok((st.slot_count, st.free_head));
+        }
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (vec_name, meta_name) = (name(&self.vec_path), name(&self.meta_path));
+        log(SidecarUndo::Length {
+            file: vec_name,
+            len: (committed as u64) * (self.vector_byte_len() as u64),
+        })?;
+        log(SidecarUndo::Length {
+            file: meta_name.clone(),
+            len: (committed as u64) * (META_RECORD_SIZE as u64),
+        })?;
 
-        // Materialize reused free slots first so a deferred free of the same slot (reused, then
-        // replaced/deleted in this transaction) snapshots the ALIVE record and wins.
+        // Reused free slots first, so a deferred free of the same slot (reused, then replaced
+        // or deleted in this transaction) comes later and wins.
         let mut pending: Vec<(u32, [u8; META_RECORD_SIZE])> = st.pending_alive.drain().collect();
         pending.sort_unstable_by_key(|(slot, _)| *slot);
-        for (slot_id, rec) in pending {
-            let meta_offset = (slot_id as u64) * (META_RECORD_SIZE as u64);
-            let mut old_meta = [0u8; META_RECORD_SIZE];
-            self.meta_file.read_exact_at(&mut old_meta, meta_offset)?;
-            st.meta_undo.push((slot_id, old_meta));
-            self.meta_file.write_all_at(&rec, meta_offset)?;
-            st.dirty = true;
-        }
-
-        let deferred: Vec<u32> = st.deferred_frees.iter().copied().collect();
+        let mut deferred: Vec<u32> = st.deferred_frees.iter().copied().collect();
+        deferred.sort_unstable();
+        let mut planned = Vec::with_capacity(pending.len() + deferred.len());
+        planned.extend(pending);
         for slot_id in deferred {
+            planned.push((slot_id, encode_free_meta(st.free_head)));
+            st.free_head = slot_id;
+        }
+
+        let mut logged = HashSet::new();
+        for &(slot_id, _) in &planned {
+            if slot_id >= committed || !logged.insert(slot_id) {
+                continue; // Appended in this transaction (undone by truncation), or logged.
+            }
             let meta_offset = (slot_id as u64) * (META_RECORD_SIZE as u64);
             let mut old_meta = [0u8; META_RECORD_SIZE];
             self.meta_file.read_exact_at(&mut old_meta, meta_offset)?;
+            log(SidecarUndo::Bytes {
+                file: meta_name.clone(),
+                offset: meta_offset,
+                bytes: old_meta.to_vec(),
+            })?;
             st.meta_undo.push((slot_id, old_meta));
-
-            let free_rec = encode_free_meta(st.free_head);
-            self.meta_file.write_all_at(&free_rec, meta_offset)?;
-            st.free_head = slot_id;
-            st.dirty = true;
         }
+        st.dirty |= !planned.is_empty();
+        st.planned_meta = planned;
+        Ok((st.slot_count, st.free_head))
+    }
 
+    /// [`Self::prepare_commit`] and [`Self::apply_commit`] at once, with no journal: the
+    /// `.meta` changes are not crash safe. For tests and tools that run outside a `.db`
+    /// transaction.
+    pub fn prepare_and_apply_without_journal(&self) -> Result<(u32, u32)> {
+        let header = self.prepare_commit(&mut |_| Ok(()))?;
+        self.apply_commit()?;
+        Ok(header)
+    }
+
+    /// Second half of a commit, once the journal holding the undo is synced: writes the planned
+    /// `.meta` records and syncs `.vec` and `.meta`. Returns whether the files were created by
+    /// this handle (their directory entries then need a sync before the commit point).
+    pub fn apply_commit(&self) -> Result<bool> {
+        let mut st = self.state.lock().unwrap();
+        for (slot_id, rec) in std::mem::take(&mut st.planned_meta) {
+            self.meta_file
+                .write_all_at(&rec, (slot_id as u64) * (META_RECORD_SIZE as u64))?;
+        }
         if st.dirty {
             self.vec_file.sync_all()?;
             self.meta_file.sync_all()?;
             st.dirty = false;
         }
-
-        Ok((st.slot_count, st.free_head))
+        Ok(std::mem::take(&mut st.created_files))
     }
 
     /// Finalizes commit after `.db` has atomically committed.
@@ -461,6 +530,7 @@ impl TensorFileStore {
         st.deferred_frees.clear();
         st.pending_alive.clear();
         st.meta_undo.clear();
+        st.planned_meta.clear();
         st.tx_active = false;
     }
 
@@ -497,9 +567,27 @@ impl TensorFileStore {
         st.deferred_frees.clear();
         st.pending_alive.clear();
         st.meta_undo.clear();
+        st.planned_meta.clear();
         st.tx_active = false;
         st.dirty = false;
         Ok(())
+    }
+
+    /// The on-disk state of `slot_id` in `.meta` (for integrity checks), and whether `.vec`
+    /// is long enough to hold it.
+    pub fn slot_state(&self, slot_id: u32) -> Result<SlotState> {
+        let mut meta = [0u8; META_RECORD_SIZE];
+        self.meta_file
+            .read_exact_at(&mut meta, (slot_id as u64) * (META_RECORD_SIZE as u64))?;
+        let vec_end = (slot_id as u64 + 1) * (self.vector_byte_len() as u64);
+        if self.vec_file.len()? < vec_end {
+            return Ok(SlotState::Corrupt(format!("`.vec` ends before slot {slot_id}")));
+        }
+        Ok(match meta[6] {
+            FLAG_ALIVE => SlotState::Alive(decode_entity_id_6(&meta[0..6])),
+            FLAG_FREE => SlotState::Free(decode_free_next(&meta)),
+            f => SlotState::Corrupt(format!("slot {slot_id} has flag {f}")),
+        })
     }
 
     /// Reads the effective `.meta` record of `slot_id`, including uncommitted reused slots.
@@ -994,10 +1082,14 @@ impl TensorStoreManager {
 
     /// Prepares all open tensor stores for atomic commit: applies deferred frees, syncs `.vec`/`.meta`
     /// to disk, and updates `stats.tensor_keys` with the new slot counts and free heads.
-    pub fn prepare_commit(&self, stats: &mut CatalogStats) -> Result<()> {
+    pub fn prepare_commit(
+        &self,
+        stats: &mut CatalogStats,
+        log: &mut dyn FnMut(SidecarUndo) -> Result<()>,
+    ) -> Result<()> {
         let map = self.stores.read().unwrap();
         for (&(key_id, is_edge), store) in map.iter() {
-            let (slot_count, free_head) = store.prepare_commit()?;
+            let (slot_count, free_head) = store.prepare_commit(log)?;
             if let Some(meta) = stats.tensor_keys.get_mut(&key_id) {
                 if is_edge {
                     meta.edge_slot_count = slot_count;
@@ -1026,6 +1118,25 @@ impl TensorStoreManager {
                 }
             }
         }
+    }
+
+    /// Writes and syncs every store's planned `.meta` changes ([`TensorFileStore::apply_commit`])
+    /// and makes newly created sidecar files' directory entries durable. Runs after the `.db`
+    /// journal is synced and before the commit point.
+    pub fn apply_commit(&self) -> Result<()> {
+        let map = self.stores.read().unwrap();
+        let mut created = false;
+        for store in map.values() {
+            created |= store.apply_commit()?;
+        }
+        if created {
+            // Defensive: the commit point's own directory sync (after deleting the journal,
+            // which lives in the same directory) also makes these entries durable. This keeps
+            // that true if sidecars ever move. It costs one sync, only on commits that create
+            // a tensor key.
+            self.vfs.sync_dir(&self.graph_dir)?;
+        }
+        Ok(())
     }
 
     /// Finalizes commit after `.db` has atomically committed.

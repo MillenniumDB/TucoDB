@@ -261,13 +261,13 @@ fn t1_tensor_rollback_restores_reused_free_slot() {
     for e in [10u64, 11, 12] {
         s.put_tensor(e, &tensor(&[1.0, 0.0]), None).unwrap();
     }
-    s.prepare_commit().unwrap();
+    s.prepare_and_apply_without_journal().unwrap();
     s.finish_commit();
 
     // tx2: free slot 1
     s.begin_tx();
     s.free_slot(1).unwrap();
-    let (slot_count, free_head) = s.prepare_commit().unwrap();
+    let (slot_count, free_head) = s.prepare_and_apply_without_journal().unwrap();
     s.finish_commit();
 
     // tx3: entity 99 reuses slot 1, then roll back

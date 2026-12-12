@@ -1018,7 +1018,8 @@ impl Database {
             self.catalog.prepare_tensor_commit()?;
             self.catalog.save_stats()?;
             self.catalog.notify_hooks_commit()?;
-            self.buffer_manager.commit_write_tx(self.catalog.graph_id)?;
+            self.buffer_manager
+                .commit_write_tx_with(self.catalog.graph_id, || self.catalog.apply_tensor_commit())?;
             self.catalog.finish_tensor_commit();
             Ok(())
         })();

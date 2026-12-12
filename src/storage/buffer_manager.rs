@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use crate::catalog::header::{OFFSET_GC_PAGE, read_u32, write_u32};
 use crate::error::{DatabaseError, Result};
 use crate::storage::file::FileLockError;
+use crate::storage::journal::SidecarUndo;
 use crate::storage::journal::{ActiveJournal, journal_path_for, recover_journal_file};
 use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 use crate::storage::lock::{lock_recover, read_recover, write_recover};
@@ -434,6 +435,32 @@ impl BufferManager {
     /// 2. Flushes all dirty pages for `graph_id` to `.db` and calls `sync_all()`.
     /// 3. Deletes the rollback journal (atomic commit point).
     pub fn commit_write_tx(&self, graph_id: u32) -> Result<()> {
+        self.commit_write_tx_with(graph_id, || Ok(()))
+    }
+
+    /// Logs sidecar undo information in the active journal of `graph_id` (see
+    /// [`SidecarUndo`]). It becomes durable at the journal sync that starts the commit, before
+    /// `before_commit_point` of [`Self::commit_write_tx_with`] writes the sidecars.
+    pub fn journal_sidecar(&self, graph_id: u32, undo: &SidecarUndo) -> Result<()> {
+        let mut journals = lock_recover(&self.journals);
+        let journal = journals.get_mut(&graph_id).ok_or_else(|| {
+            DatabaseError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("No active write transaction for graph {}", graph_id),
+            ))
+        })?;
+        journal.record_sidecar(undo)
+    }
+
+    /// [`Self::commit_write_tx`], running `before_commit_point` once the journal (with its
+    /// sidecar undo records) and the `.db` pages are synced, just before the commit point.
+    /// Sidecar files written there are restored from the journal if the commit does not
+    /// happen. An error from it fails the commit, which the caller must roll back.
+    pub fn commit_write_tx_with(
+        &self,
+        graph_id: u32,
+        before_commit_point: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         // 1. Check for latched journal errors and sync pending before-images before writing .db
         {
             let mut journals = lock_recover(&self.journals);
@@ -454,6 +481,7 @@ impl BufferManager {
 
         // 2. Flush all dirty frames for this graph and sync the main DB file
         self.flush_graph(graph_id)?;
+        before_commit_point()?;
 
         // 3. Atomic commit point: invalidate the journal. The journal stays active until this
         //    succeeds, so on error the caller's rollback can still restore every page (S10).

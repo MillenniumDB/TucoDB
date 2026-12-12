@@ -52,7 +52,7 @@ Because durability operates at the **4 KB page layer** inside [`BufferManager`](
 ```text
 +-------------------------------------------------------------------+
 | HEADER (32 Bytes)                                                 |
-|   [0..8]   magic               = b"RDBJRNL1"                      |
+|   [0..8]   magic               = b"RDBJRNL2" (v1 still recovered) |
 |   [8..12]  original_page_count = u32 (LE)                         |
 |   [12..16] page_size           = u32 (LE, 4096)                   |
 |   [16..24] nonce               = u64 (LE, unique per tx)          |
@@ -65,7 +65,16 @@ Because durability operates at the **4 KB page layer** inside [`BufferManager`](
 +-------------------------------------------------------------------+
 | PAGE RECORD 1 (4108 Bytes) ...                                    |
 +-------------------------------------------------------------------+
+| SIDECAR RECORD (variable, interleaved with page records)          |
+|   [0..4]   marker              = u32::MAX (LE)                    |
+|   [4..12]  record_checksum     = u64 (LE, FNV-1a(nonce||len||body))|
+|   [12..16] body_len            = u32 (LE)                         |
+|   body: kind u8 (1 = bytes, 2 = length), name_len u16, file name, |
+|         value u64 (offset or length), [before-image bytes]        |
++-------------------------------------------------------------------+
 ```
+
+**Sidecar records** carry the undo for the tensor `.vec`/`.meta` files next to the `.db` file, so the `.db` commit point covers them too. A `bytes` record holds the before-image of a committed `.meta` record about to be overwritten; a `length` record holds a sidecar's length before the transaction. Recovery (and rollback) applies them after restoring the pages: it writes the before-images back, truncates each file to its logged length (removing it if the length is 0, a file the transaction created), and syncs them, all before deleting the journal. Version 1 journals (page records only) are still recovered, so a hot journal left by an older build survives an upgrade.
 
 Mixing a per-transaction `nonce` into every record checksum guarantees that stale tail bytes or partially written records from a power loss are never mistaken for valid before-images.
 
@@ -109,7 +118,7 @@ sequenceDiagram
 
 * **Appended pages need no before-image:** Any page with `page_number >= original_page_count` did not exist before the transaction. On rollback, truncating `.db` to `original_page_count * 4096` and removing those frames from `BufferManager::page_map` cleanly discards them.
 * **Pinned frames (Page 0) are restored in place:** Because `GraphCatalog::catalog_root` keeps Page 0 pinned for the lifetime of the catalog, `rollback_write_tx` re-reads the restored 4 KB bytes from `.db` directly into the pinned frame buffer and clears `dirty = false`, followed by `GraphCatalog::reload_in_memory_state()` to reload `CatalogStats` and resync `StringManager`'s write cursor.
-* **Crash-tested:** `storage::vfs::crash_tests` runs scenarios on the simulated file system (`docs/crash_simulator_plan.md`), crashing at sampled I/O operations under five crash-image policies, crashing again during recovery, and injecting single I/O errors. `CRASH_SIM_ITERS=<n>` multiplies the sampling for longer runs.
+* **Crash-tested:** `storage::vfs::crash_tests` runs scenarios on the simulated file system (`docs/crash_simulator_plan.md`), crashing at sampled I/O operations under five crash-image policies, crashing again during recovery, and injecting single I/O errors. `CRASH_SIM_ITERS=<n>` multiplies the sampling for longer runs, and `CRASH_SIM_SEEDS=<n>` runs more randomized scenarios (`CRASH_SIM_SEED=<s>` reproduces one).
 * **Automatic crash recovery on open:** When `BufferManager::register_graph_with_options` opens a database in read-write mode and detects a leftover `<db>-journal`, it automatically runs `recover_journal_file` *before* computing `page_count` or reading Page 0. If the file is opened with `read_only: true` while an unrecovered journal is present, opening fails cleanly with `DatabaseError::CorruptedDatabase` so no write is attempted on a read-only handle.
 * **Corrupted/truncated journal headers or tails:** If a crash occurred before the 32-byte header was synced (or while appending a record prior to sync), no dirty page could have reached `.db`; recovery stops at the first invalid checksum and removes the journal safely.
 * **Panic safety (torn pages):** a panic while a page is write-locked poisons that frame, and its bytes may be half-modified ("torn").
