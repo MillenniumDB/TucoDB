@@ -512,6 +512,8 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     println!(" Type your query and press Enter.");
     #[cfg(target_os = "linux")]
     println!(" Use Shift+Enter (or Alt+Enter / Ctrl+J) for multi-line queries.");
+    #[cfg(target_os = "macos")]
+    println!(" Use Ctrl+J (or Option+Enter) for multi-line queries.");
     #[cfg(windows)]
     println!(" Use Shift+Enter (or Ctrl+Enter / Ctrl+J) for multi-line queries.");
     #[cfg(windows)]
@@ -523,7 +525,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let stdin = io::stdin();
     let is_terminal = stdin.is_terminal();
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let mut line_editor = if is_terminal {
         Some(crate::cli::line_editor::LineEditor::new())
     } else {
@@ -532,7 +534,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 
     loop {
         let repl_input = {
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             {
                 if let Some(editor) = line_editor.as_mut() {
                     match editor.read_line("rust-db> ") {
@@ -556,7 +558,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
                     read_repl_line(&mut reader, is_terminal)?
                 }
             }
-            #[cfg(not(any(target_os = "linux", windows)))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             {
                 print!("rust-db> ");
                 io::stdout().flush()?;

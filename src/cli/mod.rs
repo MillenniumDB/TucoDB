@@ -1,5 +1,5 @@
 pub mod import;
 pub mod inspect;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod line_editor;
 pub mod query;

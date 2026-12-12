@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 use std::io::Read;
 use std::io::{self, Write};
 
@@ -10,24 +10,77 @@ pub enum LineRead {
     Eof,
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix {
     use std::ffi::{c_int, c_ulong, c_ushort};
     use std::io::{self, Write};
     use std::mem::MaybeUninit;
 
     // Linux termios & ioctl constants (from <bits/termios*.h> and <asm-generic/ioctls.h>).
-    const TCSANOW: c_int = 0;
-    const ICRNL: u32 = 0o000_400;
-    const IXON: u32 = 0o002_000;
-    const ISIG: u32 = 0o000_001;
-    const ICANON: u32 = 0o000_002;
-    const ECHO: u32 = 0o000_010;
-    const IEXTEN: u32 = 0o100_000;
-    const VTIME: usize = 5;
-    const VMIN: usize = 6;
-    const NCCS: usize = 32;
-    const TIOCGWINSZ: c_ulong = 0x5413;
+    #[cfg(target_os = "linux")]
+    mod sys {
+        use std::ffi::{c_int, c_ulong};
+        pub type TcFlag = u32;
+        pub type Speed = u32;
+        pub const TCSANOW: c_int = 0;
+        pub const ICRNL: TcFlag = 0o000_400;
+        pub const IXON: TcFlag = 0o002_000;
+        pub const ISIG: TcFlag = 0o000_001;
+        pub const ICANON: TcFlag = 0o000_002;
+        pub const ECHO: TcFlag = 0o000_010;
+        pub const IEXTEN: TcFlag = 0o100_000;
+        pub const VTIME: usize = 5;
+        pub const VMIN: usize = 6;
+        pub const NCCS: usize = 32;
+        pub const TIOCGWINSZ: c_ulong = 0x5413;
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        pub struct Termios {
+            pub c_iflag: TcFlag,
+            pub c_oflag: TcFlag,
+            pub c_cflag: TcFlag,
+            pub c_lflag: TcFlag,
+            pub c_line: u8,
+            pub c_cc: [u8; NCCS],
+            pub c_ispeed: Speed,
+            pub c_ospeed: Speed,
+        }
+    }
+
+    // macOS termios & ioctl constants (from <sys/termios.h> and <sys/ttycom.h>).
+    // Darwin uses `unsigned long` flags/speeds, a 20-entry `c_cc`, and no `c_line`.
+    #[cfg(target_os = "macos")]
+    mod sys {
+        use std::ffi::{c_int, c_ulong};
+        pub type TcFlag = c_ulong;
+        pub type Speed = c_ulong;
+        pub const TCSANOW: c_int = 0;
+        pub const ICRNL: TcFlag = 0x0000_0100;
+        pub const IXON: TcFlag = 0x0000_0200;
+        pub const ISIG: TcFlag = 0x0000_0080;
+        pub const ICANON: TcFlag = 0x0000_0100;
+        pub const ECHO: TcFlag = 0x0000_0008;
+        pub const IEXTEN: TcFlag = 0x0000_0400;
+        pub const VMIN: usize = 16;
+        pub const VTIME: usize = 17;
+        pub const NCCS: usize = 20;
+        pub const TIOCGWINSZ: c_ulong = 0x4008_7468;
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        pub struct Termios {
+            pub c_iflag: TcFlag,
+            pub c_oflag: TcFlag,
+            pub c_cflag: TcFlag,
+            pub c_lflag: TcFlag,
+            pub c_cc: [u8; NCCS],
+            pub c_ispeed: Speed,
+            pub c_ospeed: Speed,
+        }
+    }
+
+    use sys::{ECHO, ICANON, ICRNL, IEXTEN, ISIG, IXON, TCSANOW, TIOCGWINSZ, Termios, VMIN, VTIME};
 
     // Terminal mode escape sequences:
     // - Bracketed paste (?2004h/?2004l) so multi-line pastes insert newlines instead of executing.
@@ -35,19 +88,6 @@ mod linux {
     // - Kitty keyboard protocol disambiguate mode (>1u / <u) for Shift+Enter in modern terminals.
     const ENABLE_ENHANCED_MODES: &[u8] = b"\x1b[?2004h\x1b[>4;1m\x1b[>1u";
     const DISABLE_ENHANCED_MODES: &[u8] = b"\x1b[<u\x1b[>4;0m\x1b[?2004l";
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Termios {
-        c_iflag: u32,
-        c_oflag: u32,
-        c_cflag: u32,
-        c_lflag: u32,
-        c_line: u8,
-        c_cc: [u8; NCCS],
-        c_ispeed: u32,
-        c_ospeed: u32,
-    }
 
     #[repr(C)]
     struct Winsize {
@@ -1043,14 +1083,14 @@ impl LineEditor {
 
     /// Reads one (possibly multi-line) query interactively from stdin while temporarily
     /// placing the terminal in raw mode so arrow keys, Shift+Enter, and shortcuts work natively.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn read_line(&mut self, prompt: &str) -> io::Result<LineRead> {
         use std::os::fd::AsRawFd;
 
         let stdin = io::stdin();
         let stdout = io::stdout();
-        let _guard = linux::RawModeGuard::enter(stdin.as_raw_fd())?;
-        let term_cols = linux::query_terminal_cols(stdout.as_raw_fd());
+        let _guard = unix::RawModeGuard::enter(stdin.as_raw_fd())?;
+        let term_cols = unix::query_terminal_cols(stdout.as_raw_fd());
         let mut reader = stdin.lock();
         let mut writer = stdout.lock();
         self.read_line_from(&mut reader, &mut writer, prompt, term_cols)
@@ -1073,8 +1113,8 @@ impl LineEditor {
         win32::read_line_win32(&mut self.history, &mut source, &mut writer, prompt)
     }
 
-    /// Reads one edited input from arbitrary `Read`/`Write` streams (used on Linux and in tests).
-    #[cfg(any(target_os = "linux", test))]
+    /// Reads one edited input from arbitrary `Read`/`Write` streams (used on Linux/macOS and in tests).
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     pub fn read_line_from<R: Read, W: Write>(
         &mut self,
         reader: &mut R,
@@ -1244,7 +1284,7 @@ impl<'a> EditorState<'a> {
         writer: &mut W,
     ) -> io::Result<Option<LineRead>> {
         match event {
-            #[cfg(any(target_os = "linux", test))]
+            #[cfg(any(target_os = "linux", target_os = "macos", test))]
             KeyEvent::PasteStart | KeyEvent::PasteEnd => {}
             KeyEvent::Submit => {
                 move_to_bottom_and_newline(
@@ -1510,9 +1550,9 @@ enum KeyEvent {
     CtrlD,
     #[cfg(windows)]
     CtrlZ,
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     PasteStart,
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     PasteEnd,
 }
 
@@ -1525,7 +1565,7 @@ fn make_continuation_prompt(prompt: &str) -> String {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn read_byte<R: Read>(reader: &mut R) -> io::Result<Option<u8>> {
     let mut byte = [0u8; 1];
     loop {
@@ -1538,7 +1578,7 @@ fn read_byte<R: Read>(reader: &mut R) -> io::Result<Option<u8>> {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn read_utf8_char<R: Read>(reader: &mut R, first: u8) -> io::Result<Option<char>> {
     let expected_len = if first & 0b1110_0000 == 0b1100_0000 {
         2
@@ -1564,7 +1604,7 @@ fn read_utf8_char<R: Read>(reader: &mut R, first: u8) -> io::Result<Option<char>
         .and_then(|s| s.chars().next()))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn parse_escape_sequence<R: Read>(reader: &mut R) -> io::Result<Option<KeyEvent>> {
     let Some(b1) = read_byte(reader)? else {
         return Ok(None);
