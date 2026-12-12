@@ -72,6 +72,69 @@ impl SidecarUndo {
     }
 }
 
+/// Size of the commit record that may follow the last page of `.db` (see [`CommitOutcome`]).
+pub const COMMIT_RECORD_SIZE: usize = 32;
+const COMMIT_RECORD_MAGIC: [u8; 8] = *b"RDBCMIT1";
+
+/// How a journal commit ended. The commit stands in both cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitOutcome {
+    /// The journal's deletion is durable.
+    Settled,
+    /// The journal was deleted but syncing its directory failed, so a power loss could bring
+    /// it back (S10). The caller writes a commit record with `nonce` after the last page of
+    /// `.db` and syncs it ([`write_commit_record`]): recovery then knows the journal is
+    /// committed and discards it. The record is removed by [`settle_commit_record`] once the
+    /// directory sync succeeds.
+    Unsettled { nonce: u64 },
+}
+
+fn encode_commit_record(nonce: u64) -> [u8; COMMIT_RECORD_SIZE] {
+    let mut rec = [0u8; COMMIT_RECORD_SIZE];
+    rec[0..8].copy_from_slice(&COMMIT_RECORD_MAGIC);
+    rec[8..16].copy_from_slice(&nonce.to_le_bytes());
+    let checksum = fnv1a64(&[&rec[0..24]]);
+    rec[24..32].copy_from_slice(&checksum.to_le_bytes());
+    rec
+}
+
+/// Writes the commit record of the transaction `nonce` after `.db`'s last committed page
+/// (`page_count`) and syncs `.db`. See [`CommitOutcome::Unsettled`].
+pub fn write_commit_record(db_file: &DbFile, page_count: u32, nonce: u64) -> Result<()> {
+    let offset = (page_count as u64) * (PAGE_SIZE as u64);
+    db_file.set_len(offset)?;
+    db_file.write_all_at(&encode_commit_record(nonce), offset)?;
+    db_file.sync_all()?;
+    Ok(())
+}
+
+/// The nonce in `.db`'s commit record, if the file ends with a valid one.
+pub fn read_commit_record(db_file: &DbFile) -> Result<Option<u64>> {
+    let len = db_file.len()?;
+    if len % (PAGE_SIZE as u64) != COMMIT_RECORD_SIZE as u64 {
+        return Ok(None);
+    }
+    let mut rec = [0u8; COMMIT_RECORD_SIZE];
+    db_file.read_exact_at(&mut rec, len - COMMIT_RECORD_SIZE as u64)?;
+    let valid = rec[0..8] == COMMIT_RECORD_MAGIC
+        && fnv1a64(&[&rec[0..24]]).to_le_bytes() == rec[24..32];
+    Ok(valid.then(|| u64::from_le_bytes(rec[8..16].try_into().unwrap())))
+}
+
+/// Removes `.db`'s commit record once the journal's deletion is known to be durable: syncs
+/// the journal's directory first, and fails (keeping the record) if that fails. Returns
+/// whether there was a record. The truncation needs no sync: a record that reappears after
+/// a crash matches no journal and is removed at the next open.
+pub fn settle_commit_record(vfs: &Vfs, journal_path: &Path, db_file: &DbFile) -> Result<bool> {
+    if read_commit_record(db_file)?.is_none() {
+        return Ok(false);
+    }
+    sync_parent_dir(vfs, journal_path)?;
+    let len = db_file.len()?;
+    db_file.set_len(len - len % (PAGE_SIZE as u64))?;
+    Ok(true)
+}
+
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Returns the sidecar rollback journal path for a given `.db` file path (`<path>-journal`).
@@ -286,7 +349,7 @@ impl ActiveJournal {
     ///    open handle, which works even once the file is deleted) is the commit point instead.
     ///    If that fails too, the original header is restored where possible and the error
     ///    returned.
-    pub fn commit(&mut self) -> Result<()> {
+    pub fn commit(&mut self) -> Result<CommitOutcome> {
         self.check_error()?;
         #[cfg(test)]
         if tests::FAIL_COMMIT.with(std::cell::Cell::get) {
@@ -307,11 +370,18 @@ impl ActiveJournal {
         let skip_remove = false;
         if !skip_remove && self.vfs.remove_file(&self.journal_path).is_ok() {
             // The journal is gone, so the commit stands. If this directory sync fails, a crash
-            // could still bring the file back, and with a valid header only if the unsynced
-            // zeroed header was lost as well. There is nothing left to roll back with, so the
-            // transaction is reported as committed (its pages are synced in `.db`).
-            let _ = sync_parent_dir(&self.vfs, &self.journal_path);
-            return Ok(());
+            // could still bring the file back, with a valid header if the unsynced zeroed
+            // header was lost as well: the caller must record the commit in `.db` (S10).
+            #[cfg(test)]
+            let dir_synced = !tests::FAIL_DIR_SYNC.with(std::cell::Cell::get)
+                && sync_parent_dir(&self.vfs, &self.journal_path).is_ok();
+            #[cfg(not(test))]
+            let dir_synced = sync_parent_dir(&self.vfs, &self.journal_path).is_ok();
+            return Ok(if dir_synced {
+                CommitOutcome::Settled
+            } else {
+                CommitOutcome::Unsettled { nonce: self.nonce }
+            });
         }
 
         // The delete failed, so the file is still there: its synced zeroed header is the
@@ -324,7 +394,7 @@ impl ActiveJournal {
             self.restore_header();
             return Err(DatabaseError::Io(e));
         }
-        Ok(())
+        Ok(CommitOutcome::Settled)
     }
 
     fn file_mut(&mut self) -> &mut DbFile {
@@ -417,6 +487,17 @@ pub fn recover_journal_file(
             journal_path.to_path_buf(),
             format!("Journal page size {} does not match {}", page_size, PAGE_SIZE),
         ));
+    }
+
+    // The journal of a committed transaction, back after a crash because its deletion was
+    // never made durable (S10): `.db` holds the commit, so the journal must not undo it.
+    if read_commit_record(db_file)? == Some(nonce) {
+        drop(reader);
+        vfs.remove_file(journal_path)?;
+        sync_parent_dir(vfs, journal_path)?;
+        let len = db_file.len()?;
+        db_file.set_len(len - len % (PAGE_SIZE as u64))?;
+        return Ok(None);
     }
 
     let nonce_le = nonce.to_le_bytes();
@@ -601,6 +682,8 @@ pub(crate) mod tests {
     }
 
     thread_local! {
+        /// Makes the directory sync after the journal's deletion fail.
+        pub(crate) static FAIL_DIR_SYNC: Cell<bool> = const { Cell::new(false) };
         pub(crate) static MAX_READ: Cell<usize> = const { Cell::new(0) };
     }
 

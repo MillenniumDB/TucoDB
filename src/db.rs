@@ -1361,6 +1361,42 @@ mod sim_fs_tests {
         drop(db);
     }
 
+    /// S10: the directory sync after a commit deletes its journal fails. The commit is
+    /// reported, so it must survive a power loss that brings the journal back: the commit
+    /// record written after `.db`'s last page tells recovery the journal is committed. The
+    /// record is removed by the next transaction, and by recovery.
+    #[test]
+    fn commit_survives_journal_reappearing() {
+        use crate::storage::journal::{COMMIT_RECORD_SIZE, journal_path_for};
+        use crate::storage::page::PAGE_SIZE;
+        use crate::storage::journal::tests::FAIL_DIR_SYNC;
+        let fs = SimFs::new();
+        let path = Path::new("/g/graph.db");
+        let db = Database::create_with_config(path, config(&fs)).unwrap();
+        db.execute("INSERT (N1 :N {v: 1})").unwrap();
+
+        FAIL_DIR_SYNC.with(|f| f.set(true));
+        let res = db.execute("MATCH (?n :N) SET ?n.v = 2");
+        FAIL_DIR_SYNC.with(|f| f.set(false));
+        res.unwrap();
+
+        // Power loss now: the journal's deletion was never synced, so it comes back.
+        let image = fs.crash_image(CrashPolicy::DropAll);
+        assert!(image.file_paths().contains(&journal_path_for(path)), "the journal is back");
+        let reopened = Database::open_with_config(path, config(&image)).unwrap();
+        assert_eq!(value_of_v(&reopened), Value::Int(2), "the reported commit was rolled back");
+        let len = fs.contents(path).unwrap().len();
+        assert_eq!(len % PAGE_SIZE, COMMIT_RECORD_SIZE, "a commit record follows the pages");
+        assert_eq!(image.contents(path).unwrap().len() % PAGE_SIZE, 0, "recovery removed the record");
+        assert!(!image.file_paths().contains(&journal_path_for(path)));
+        drop(reopened);
+
+        // Without a crash, the next transaction syncs the directory and removes the record.
+        db.execute("MATCH (?n :N) SET ?n.v = 3").unwrap();
+        assert_eq!(fs.contents(path).unwrap().len() % PAGE_SIZE, 0);
+        assert_eq!(value_of_v(&db), Value::Int(3));
+    }
+
     /// S12: an I/O error during a rollback poisons the handle instead of leaving the
     /// rolled-back changes in memory (and letting the next transaction truncate the journal
     /// that undoes them). Reopening recovers from the journal.

@@ -148,7 +148,7 @@ Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about
   - Reverting S11, S12 or S13 fails their tests (see `docs/review_findings.md`).
   - Reverting S5 alone fails nothing: in these scenarios every stats change is saved inside a transaction, so the unjournaled flush has nothing new to write. Index registration was one path that left stats pages dirty outside a transaction (S13); no scenario yet reaches another.
   - S10's ordering is covered by the earlier fault-flag tests in `db::commit_point_tests`, not re-checked here.
-- **Bugs found:** S11 (P2), S12 (failed rollback left rolled-back changes live), S13 (index registration unjournaled and not durable), and a reproduction of S10's documented gap, accepted for speed.
+- **Bugs found:** S11 (P2), S12 (failed rollback left rolled-back changes live), S13 (index registration unjournaled and not durable), and a reproduction of S10's remaining gap, at first accepted for speed and later closed with a commit record written only on the failing path (the harness's `known_commit_gap` tolerance is gone).
 
 ### P4 as built
 

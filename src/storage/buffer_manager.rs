@@ -9,7 +9,10 @@ use crate::catalog::header::{OFFSET_GC_PAGE, read_u32, write_u32};
 use crate::error::{DatabaseError, Result};
 use crate::storage::file::FileLockError;
 use crate::storage::journal::SidecarUndo;
-use crate::storage::journal::{ActiveJournal, journal_path_for, recover_journal_file};
+use crate::storage::journal::{
+    ActiveJournal, CommitOutcome, journal_path_for, read_commit_record, recover_journal_file,
+    settle_commit_record, write_commit_record,
+};
 use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 use crate::storage::lock::{lock_recover, read_recover, write_recover};
 use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
@@ -151,6 +154,9 @@ pub struct BufferManager {
     journals: Mutex<HashMap<u32, ActiveJournal>>,
     free_list_graphs: RwLock<HashSet<u32>>,
     gc_lock: Mutex<()>,
+    /// Graphs whose `.db` ends with a commit record (S10, [`CommitOutcome::Unsettled`]). It
+    /// must be removed, after a successful directory sync, before anything else is written.
+    unsettled: Mutex<HashSet<u32>>,
     page_hits: AtomicU64,
     page_misses: AtomicU64,
     evictions: AtomicU64,
@@ -203,6 +209,7 @@ impl BufferManager {
             journals: Mutex::new(HashMap::new()),
             free_list_graphs: RwLock::new(HashSet::new()),
             gc_lock: Mutex::new(()),
+            unsettled: Mutex::new(HashSet::new()),
             page_hits: AtomicU64::new(0),
             page_misses: AtomicU64::new(0),
             evictions: AtomicU64::new(0),
@@ -308,7 +315,17 @@ impl BufferManager {
             recover_journal_file(&self.vfs, &j_path, &file)?;
         }
 
-        let file_size = file.len()?;
+        // A commit record left by a commit whose journal deletion was not known durable (S10).
+        // Removed once the directory sync succeeds; until then it stays and the graph is
+        // unsettled (or, read-only, it is simply not a page).
+        let mut unsettled = false;
+        if read_commit_record(&file)?.is_some() && !read_only {
+            unsettled = settle_commit_record(&self.vfs, &j_path, &file).is_err();
+        }
+        let mut file_size = file.len()?;
+        if read_commit_record(&file)?.is_some() {
+            file_size -= file_size % (PAGE_SIZE as u64);
+        }
         if file_size % (PAGE_SIZE as u64) != 0 {
             return Err(DatabaseError::CorruptedDatabase(
                 path_buf,
@@ -332,6 +349,9 @@ impl BufferManager {
         });
         state.db_page_counts.push(page_count);
         state.poisoned.push(None);
+        if unsettled {
+            lock_recover(&self.unsettled).insert(graph_id);
+        }
 
         Ok(graph_id)
     }
@@ -438,6 +458,23 @@ impl BufferManager {
         }
     }
 
+    /// Removes the commit record of `graph_id` if it has one (see [`CommitOutcome::Unsettled`]):
+    /// syncs the journal's directory, then truncates the record. Fails, keeping the record,
+    /// if the sync fails. Runs before anything else is written to the graph's file.
+    fn settle(&self, graph_id: u32) -> Result<()> {
+        let mut unsettled = lock_recover(&self.unsettled);
+        if !unsettled.contains(&graph_id) {
+            return Ok(());
+        }
+        let files = read_recover(&self.files);
+        let entry = files
+            .get(graph_id as usize)
+            .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+        settle_commit_record(&self.vfs, &journal_path_for(&entry.path), &entry.file)?;
+        unsettled.remove(&graph_id);
+        Ok(())
+    }
+
     /// Begins an atomic page-level write transaction for `graph_id` backed by a rollback journal.
     pub fn begin_write_tx(&self, graph_id: u32) -> Result<()> {
         // A poisoned graph's hot journal must survive until a reopen: creating a new journal
@@ -453,6 +490,9 @@ impl BufferManager {
                 )));
             }
         }
+
+        // A pending commit record must go before the new transaction can append pages over it.
+        self.settle(graph_id)?;
 
         // Flush any pre-existing dirty frames for this graph so the on-disk file is clean
         self.flush_graph(graph_id)?;
@@ -532,11 +572,21 @@ impl BufferManager {
 
         // 3. Atomic commit point: invalidate the journal. The journal stays active until this
         //    succeeds, so on error the caller's rollback can still restore every page (S10).
-        {
-            let mut journals = lock_recover(&self.journals);
-            if let Some(j) = journals.get_mut(&graph_id) {
-                j.commit()?;
+        let outcome = match lock_recover(&self.journals).get_mut(&graph_id) {
+            Some(j) => j.commit()?,
+            None => CommitOutcome::Settled,
+        };
+        if let CommitOutcome::Unsettled { nonce } = outcome {
+            // The commit stands either way; the record keeps a journal that comes back after
+            // a crash from undoing it. If even this fails, nothing is left to roll back with:
+            // the commit is reported, and only a power loss before the directory is synced
+            // again could lose it. (Outside the `journals` lock: eviction takes the state
+            // lock before it.)
+            let page_count = self.page_count(graph_id)?;
+            if let Some(entry) = read_recover(&self.files).get(graph_id as usize) {
+                let _ = write_commit_record(&entry.file, page_count, nonce);
             }
+            lock_recover(&self.unsettled).insert(graph_id);
         }
 
         // 4. Delete the invalidated journal (cleanup only; failures are harmless).
@@ -1036,6 +1086,12 @@ impl BufferManager {
             }
         }
         let _unpin = UnpinOnDrop(self, targets.iter().map(|&(i, _)| i).collect());
+
+        let mut graphs: Vec<u32> = targets.iter().map(|&(_, p)| p.graph_id).collect();
+        graphs.dedup();
+        for g in graphs {
+            self.settle(g)?;
+        }
 
         for &(i, page_id) in &targets {
             // Strict undo-before-write rule: if a rollback journal is active for this graph,

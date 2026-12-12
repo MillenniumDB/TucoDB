@@ -400,23 +400,6 @@ pub(crate) fn crash_test(sc: &Scenario, opts: &CrashOptions) {
     }
 }
 
-/// The documented S10 gap: the directory sync right after a commit deletes its journal fails
-/// with an I/O error. The commit is reported, but a power loss before the directory is synced
-/// again brings the journal back and rolls the commit back. Applies only when no later
-/// operation synced that directory (`trace` starts where the scenario's steps start).
-fn known_commit_gap(trace: &[String], n: u64) -> bool {
-    let n = n as usize;
-    let op = |i: usize| trace.get(i - 1).map(|l| l.split_once(": ").map_or("", |(_, d)| d));
-    let (Some(failed), Some(prev)) = (op(n), (n > 1).then(|| op(n - 1)).flatten()) else {
-        return false;
-    };
-    let journal = journal_path_for(Path::new(DB_PATH));
-    let dir = journal.parent().unwrap().display().to_string();
-    failed == format!("sync_dir {dir}")
-        && prev == format!("remove {}", journal.display())
-        && !trace[n..].iter().any(|l| l.ends_with(&format!("sync_dir {dir}")))
-}
-
 /// Fails one mutating operation at a time (the process keeps going) and checks that each
 /// step's result tells the truth, in memory and after reopening.
 pub(crate) fn error_injection_test(sc: &Scenario, opts: &CrashOptions) {
@@ -442,13 +425,8 @@ pub(crate) fn error_injection_test(sc: &Scenario, opts: &CrashOptions) {
         drop(db);
         // A crash right after: the process (the OS keeps everything written) or the power
         // (nothing unsynced survives). Either way the acknowledged steps must be there.
-        let trace = fs.trace();
-        let known_gap = known_commit_gap(&trace, n);
         for policy in [CrashPolicy::KeepAll, CrashPolicy::DropAll] {
             let got = reopen_and_check(sc, &fs.crash_image(policy), &format!("{ctx}, {policy:?}"));
-            if known_gap && policy == CrashPolicy::DropAll && run.acked > 0 && got == states[run.acked - 1] {
-                continue;
-            }
             assert_eq!(&got, expected, "{}: {ctx}, {policy:?}: reopen differs from the results", sc.name);
         }
     }
