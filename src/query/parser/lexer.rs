@@ -73,6 +73,8 @@ pub enum TokenKind {
 
     // Literals
     Integer(i64),
+    /// Unsigned literal `9223372036854775808` (`|i64::MIN|`), valid only when immediately negated.
+    IntMinMagnitude,
     Float(f64),
     String(String),
     Hex(String),
@@ -167,6 +169,7 @@ impl fmt::Display for TokenKind {
             Self::Label(l) => write!(f, ":{}", l),
             Self::PropertyKey(k) => write!(f, ".{}", k),
             Self::Integer(i) => write!(f, "{}", i),
+            Self::IntMinMagnitude => write!(f, "9223372036854775808"),
             Self::Float(fl) => write!(f, "{}", fl),
             Self::String(s) => write!(f, "\"{}\"", s),
             Self::Hex(h) => write!(f, "{}", h),
@@ -380,9 +383,6 @@ impl<'a> Lexer<'a> {
                     TokenKind::ArrowRight,
                     Span::new(start_line, start_col, start_pos, end),
                 ));
-            } else if self.peek_next().is_some_and(|next| next.is_ascii_digit()) {
-                // Negative number
-                return self.scan_number();
             } else {
                 self.advance();
                 let end = self.current_byte_pos();
@@ -921,11 +921,6 @@ impl<'a> Lexer<'a> {
         let start_col = self.col;
 
         let mut num_str = String::new();
-        if self.peek() == Some('-') {
-            num_str.push('-');
-            self.advance();
-        }
-
         let mut is_float = false;
 
         while let Some(c) = self.peek() {
@@ -952,8 +947,13 @@ impl<'a> Lexer<'a> {
                 TokenKind::Float(val),
                 Span::new(start_line, start_col, start_pos, end),
             ))
+        } else if num_str == "9223372036854775808" {
+            Ok(Token::new(
+                TokenKind::IntMinMagnitude,
+                Span::new(start_line, start_col, start_pos, end),
+            ))
         } else {
-            // Only digits (and a leading '-') reach here, so parsing fails only on overflow.
+            // Only digits reach here, so parsing fails only on overflow.
             let val: i64 = num_str.parse().map_err(|_| {
                 format!(
                     "Integer literal '{}' at line {}, col {} is out of range ({} to {})",
@@ -983,4 +983,14 @@ impl<'a> Lexer<'a> {
         }
         Ok(tokens)
     }
+}
+
+pub(crate) fn int_min_magnitude_out_of_range(span: Span) -> String {
+    format!(
+        "Integer literal '9223372036854775808' at line {}, col {} is out of range ({} to {})",
+        span.line,
+        span.col,
+        i64::MIN,
+        i64::MAX
+    )
 }

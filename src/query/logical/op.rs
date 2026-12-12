@@ -4,7 +4,7 @@ use std::fmt;
 use crate::query::logical::expr::{AggregateKind, DerivedExpr, LogicalExpr};
 use crate::query::logical::pattern::OpBasicGraphPattern;
 use crate::query::logical::update::UpdateAction;
-use crate::query::var::Var;
+use crate::query::var::{Var, VarManager};
 
 /// Logical aggregate specification attached to `Op::GroupBy`.
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +134,65 @@ impl ProcedureCall {
                     f(e);
                 }
                 for e in &args.labels {
+                    f(e);
+                }
+            }
+        }
+    }
+
+    pub fn visit_exprs_mut(&mut self, f: &mut impl FnMut(&mut LogicalExpr)) {
+        match self {
+            Self::TextSearch { args } => {
+                for arg in args {
+                    f(arg);
+                }
+            }
+            Self::Bm25Search(args) => {
+                f(&mut args.index_name);
+                f(&mut args.query);
+                if let Some(e) = &mut args.limit {
+                    f(e);
+                }
+                if let Some(e) = &mut args.k1 {
+                    f(e);
+                }
+                if let Some(e) = &mut args.b {
+                    f(e);
+                }
+                for e in &mut args.labels {
+                    f(e);
+                }
+            }
+            Self::HybridSearch(args) => {
+                f(&mut args.sparse_index);
+                f(&mut args.sparse_query);
+                if let Some(e) = &mut args.sparse_k1 {
+                    f(e);
+                }
+                if let Some(e) = &mut args.sparse_b {
+                    f(e);
+                }
+                f(&mut args.dense_property);
+                f(&mut args.dense_query);
+                if let Some(e) = &mut args.dense_metric {
+                    f(e);
+                }
+                if let Some(e) = &mut args.fusion {
+                    f(e);
+                }
+                if let Some(e) = &mut args.alpha {
+                    f(e);
+                }
+                if let Some(e) = &mut args.rrf_k {
+                    f(e);
+                }
+                if let Some(e) = &mut args.oversample {
+                    f(e);
+                }
+                if let Some(e) = &mut args.limit {
+                    f(e);
+                }
+                for e in &mut args.labels {
                     f(e);
                 }
             }
@@ -338,11 +397,139 @@ impl Op {
         }
     }
 
-    /// Recursively collects all variables mentioned in this logical plan.
+    /// Recursively collects all variables bound by this logical plan.
     pub fn get_all_vars(&self) -> HashSet<Var> {
         let mut vars = HashSet::new();
         self.collect_vars(&mut vars);
         vars
+    }
+
+    /// Recursively collects all variables bound OR referenced in expressions in this logical plan.
+    pub fn get_referenced_vars(&self) -> HashSet<Var> {
+        let mut vars = HashSet::new();
+        self.collect_referenced_vars(&mut vars);
+        vars
+    }
+
+    /// Synchronizes every embedded `Var` copy in this logical plan with its final canonical
+    /// definition in `var_mgr` (needed when an expression creates a variable as `Unassigned`
+    /// before a later `MATCH` upgrades its `VarType` and `binding_id_pos`).
+    pub fn refresh_vars(&mut self, var_mgr: &VarManager) {
+        match self {
+            Self::BasicGraphPattern(bgp) => bgp.refresh_vars(var_mgr),
+            Self::Where { op, expr } | Self::Having { op, expr } => {
+                op.refresh_vars(var_mgr);
+                expr.refresh_vars(var_mgr);
+            }
+            Self::Let { op, bindings } => {
+                op.refresh_vars(var_mgr);
+                for (v, expr) in bindings {
+                    var_mgr.refresh_var(v);
+                    expr.refresh_vars(var_mgr);
+                }
+            }
+            Self::OrderBy { op, items, .. } => {
+                op.refresh_vars(var_mgr);
+                for item in items {
+                    item.refresh_vars(var_mgr);
+                }
+            }
+            Self::TopK {
+                op,
+                items,
+                distinct_exprs,
+                ..
+            } => {
+                op.refresh_vars(var_mgr);
+                for item in items {
+                    item.refresh_vars(var_mgr);
+                }
+                for expr in distinct_exprs {
+                    expr.refresh_vars(var_mgr);
+                }
+            }
+            Self::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                op.refresh_vars(var_mgr);
+                for (expr, v) in group_items {
+                    expr.refresh_vars(var_mgr);
+                    var_mgr.refresh_var(v);
+                }
+                for agg in aggregates {
+                    if let Some(expr) = &mut agg.expr {
+                        expr.refresh_vars(var_mgr);
+                    }
+                    var_mgr.refresh_var(&mut agg.target_var);
+                }
+            }
+            Self::Return { op, projection, .. } => {
+                op.refresh_vars(var_mgr);
+                for (expr, v) in projection {
+                    expr.refresh_vars(var_mgr);
+                    var_mgr.refresh_var(v);
+                }
+            }
+            Self::Sequence(ops) => {
+                for op in ops {
+                    op.refresh_vars(var_mgr);
+                }
+            }
+            Self::Optional { left, right }
+            | Self::SemiJoin { left, right }
+            | Self::AntiJoin { left, right } => {
+                left.refresh_vars(var_mgr);
+                right.refresh_vars(var_mgr);
+            }
+            Self::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+            } => {
+                left.refresh_vars(var_mgr);
+                right.refresh_vars(var_mgr);
+                for k in left_keys.iter_mut().chain(right_keys.iter_mut()) {
+                    k.refresh_vars(var_mgr);
+                }
+            }
+            Self::Union {
+                branches, out_vars, ..
+            } => {
+                for (op, vars) in branches {
+                    op.refresh_vars(var_mgr);
+                    for v in vars {
+                        var_mgr.refresh_var(v);
+                    }
+                }
+                for v in out_vars {
+                    var_mgr.refresh_var(v);
+                }
+            }
+            Self::Explain { op, .. } => op.refresh_vars(var_mgr),
+            Self::Update { input, actions } => {
+                if let Some(op) = input {
+                    op.refresh_vars(var_mgr);
+                }
+                for action in actions {
+                    action.refresh_vars(var_mgr);
+                }
+            }
+            Self::Call { call, yield_vars } => {
+                call.visit_exprs_mut(&mut |arg| arg.refresh_vars(var_mgr));
+                for (_, v) in yield_vars {
+                    var_mgr.refresh_var(v);
+                }
+            }
+            Self::ShowTextIndexes { out_vars, .. } | Self::ShowBm25Indexes { out_vars, .. } => {
+                for v in out_vars {
+                    var_mgr.refresh_var(v);
+                }
+            }
+            Self::UnitTable => {}
+        }
     }
 
     /// Recursively collects all unique `(var, key)` property accesses in traversal order.
@@ -695,6 +882,16 @@ impl Op {
                         out.insert(v.clone());
                     }
                 }
+                for npr in &bgp.node_property_ranges {
+                    if let Some(v) = npr.node.get_var() {
+                        out.insert(v.clone());
+                    }
+                }
+                for epr in &bgp.edge_property_ranges {
+                    if let Some(v) = epr.edge.get_var() {
+                        out.insert(v.clone());
+                    }
+                }
                 for path in &bgp.paths {
                     if let Some(v) = path.from.get_var() {
                         out.insert(v.clone());
@@ -768,6 +965,118 @@ impl Op {
                 }
             }
             Self::Call { yield_vars, .. } => {
+                for (_, v) in yield_vars {
+                    out.insert(v.clone());
+                }
+            }
+            Self::ShowTextIndexes { out_vars, .. } | Self::ShowBm25Indexes { out_vars, .. } => {
+                for v in out_vars {
+                    out.insert(v.clone());
+                }
+            }
+            Self::UnitTable => {}
+        }
+    }
+
+    pub(crate) fn collect_referenced_vars(&self, out: &mut HashSet<Var>) {
+        match self {
+            Self::BasicGraphPattern(_) => self.collect_vars(out),
+            Self::Where { op, expr } | Self::Having { op, expr } => {
+                op.collect_referenced_vars(out);
+                expr.collect_vars(out);
+            }
+            Self::Let { op, bindings } => {
+                op.collect_referenced_vars(out);
+                for (v, expr) in bindings {
+                    out.insert(v.clone());
+                    expr.collect_vars(out);
+                }
+            }
+            Self::OrderBy { op, items, .. } => {
+                op.collect_referenced_vars(out);
+                for item in items {
+                    item.collect_vars(out);
+                }
+            }
+            Self::TopK {
+                op,
+                items,
+                distinct_exprs,
+                ..
+            } => {
+                op.collect_referenced_vars(out);
+                for item in items {
+                    item.collect_vars(out);
+                }
+                for expr in distinct_exprs {
+                    expr.collect_vars(out);
+                }
+            }
+            Self::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                op.collect_referenced_vars(out);
+                for (expr, v) in group_items {
+                    expr.collect_vars(out);
+                    out.insert(v.clone());
+                }
+                for agg in aggregates {
+                    if let Some(expr) = &agg.expr {
+                        expr.collect_vars(out);
+                    }
+                    out.insert(agg.target_var.clone());
+                }
+            }
+            Self::Return { op, projection, .. } => {
+                op.collect_referenced_vars(out);
+                for (expr, v) in projection {
+                    expr.collect_vars(out);
+                    out.insert(v.clone());
+                }
+            }
+            Self::Sequence(ops) => {
+                for op in ops {
+                    op.collect_referenced_vars(out);
+                }
+            }
+            Self::Optional { left, right }
+            | Self::SemiJoin { left, right }
+            | Self::AntiJoin { left, right } => {
+                left.collect_referenced_vars(out);
+                right.collect_referenced_vars(out);
+            }
+            Self::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+            } => {
+                left.collect_referenced_vars(out);
+                right.collect_referenced_vars(out);
+                for k in left_keys.iter().chain(right_keys.iter()) {
+                    k.collect_vars(out);
+                }
+            }
+            Self::Union {
+                branches, out_vars, ..
+            } => {
+                for (op, _) in branches {
+                    op.collect_referenced_vars(out);
+                }
+                for v in out_vars {
+                    out.insert(v.clone());
+                }
+            }
+            Self::Explain { op, .. } => op.collect_referenced_vars(out),
+            Self::Update { input, .. } => {
+                if let Some(op) = input {
+                    op.collect_referenced_vars(out);
+                }
+            }
+            Self::Call { call, yield_vars } => {
+                call.visit_exprs(&mut |arg| arg.collect_vars(out));
                 for (_, v) in yield_vars {
                     out.insert(v.clone());
                 }

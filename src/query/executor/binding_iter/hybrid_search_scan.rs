@@ -175,6 +175,7 @@ fn run_dense_top_k(
 
 impl BindingIter for HybridSearchScan {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
+        ctx.check_interrupted()?;
         self.results.clear();
         self.cursor = 0;
 
@@ -329,14 +330,16 @@ impl BindingIter for HybridSearchScan {
         };
 
         // Run sparse BM25 branch and dense tensor branch in parallel
+        let cancel = ctx.interruption_requested.as_ref();
         let (sparse_hits_res, dense_hits_res) = std::thread::scope(|scope| {
             let sparse_handle = scope.spawn(|| {
-                let hits = bm25_idx.search_top_k(
+                let hits = bm25_idx.search_top_k_with_cancel(
                     &sparse_query,
                     candidate_k,
                     sparse_k1,
                     sparse_b,
                     &filter,
+                    Some(cancel),
                 )?;
                 Ok::<Vec<(f64, u64)>, DatabaseError>(
                     hits.into_iter().map(|h| (h.score, h.entity_id)).collect(),

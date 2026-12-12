@@ -87,11 +87,37 @@ impl VarManager {
     }
 
     /// Looks up an existing variable by name or allocates a new one.
+    ///
+    /// If the variable was first referenced in an expression (`Unassigned`) or dynamic binding
+    /// (`Variant`) and is later used in a pattern requiring a `BindingId` slot (e.g. `Node`,
+    /// `Edge`, `Label`), its type and `binding_id_pos` are upgraded in place so `BindingId`
+    /// has space for it.
     pub fn get_or_create_var(&mut self, name: &str, var_type: VarType) -> Var {
-        if let Some(v) = self.vars.iter().find(|v| v.name == name) {
+        if let Some(v) = self.vars.iter_mut().find(|v| v.name == name) {
+            if v.var_type.size() == 0 && var_type.size() > 0 {
+                v.var_type = var_type;
+                v.binding_id_pos = self.next_binding_id_pos;
+                self.next_binding_id_pos += var_type.size();
+            } else if v.var_type.size() < var_type.size() {
+                // Keep the original concrete type, but reserve a wide enough BindingId slot
+                // so a wider pattern position cannot write out of bounds.
+                v.binding_id_pos = self.next_binding_id_pos;
+                self.next_binding_id_pos += var_type.size();
+            } else if v.var_type == VarType::Unassigned && var_type == VarType::Variant {
+                v.var_type = VarType::Variant;
+            }
             return v.clone();
         }
         self.create_var(name, var_type)
+    }
+
+    /// Updates `var` in place with the canonical `Var` stored for `var.id`, if present.
+    pub fn refresh_var(&self, var: &mut Var) {
+        if let Some(canonical) = self.vars.get(var.id)
+            && canonical.id == var.id
+        {
+            *var = canonical.clone();
+        }
     }
 
     /// Creates and allocates a new named variable.

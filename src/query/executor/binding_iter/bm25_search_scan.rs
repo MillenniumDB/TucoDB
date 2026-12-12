@@ -31,6 +31,7 @@ pub(crate) fn collect_label_node_ids(
         .label_node
         .get_range(&Record::new(min_rec), &Record::new(max_rec))?
     {
+        ctx.check_interrupted()?;
         let rec = rec_res?;
         let nid = NodeId::from_6_bytes(rec[4..10].try_into().unwrap(), ctx.graph_id);
         ids.push(nid.id);
@@ -55,6 +56,7 @@ pub(crate) fn collect_label_edge_ids(
         .label_from_to_edge
         .get_range(&Record::new(min_rec), &Record::new(max_rec))?
     {
+        ctx.check_interrupted()?;
         let rec = rec_res?;
         let eid = EdgeId::from_6_bytes(rec[16..22].try_into().unwrap(), ctx.graph_id);
         ids.push(eid.id);
@@ -253,6 +255,7 @@ pub(crate) fn eval_optional_usize(
 
 impl BindingIter for Bm25SearchScan {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
+        ctx.check_interrupted()?;
         self.results.clear();
         self.cursor = 0;
 
@@ -297,7 +300,14 @@ impl BindingIter for Bm25SearchScan {
             return Ok(());
         };
 
-        let hits = idx.search_top_k(&query, top_k, k1, b, &filter)?;
+        let hits = idx.search_top_k_with_cancel(
+            &query,
+            top_k,
+            k1,
+            b,
+            &filter,
+            Some(ctx.interruption_requested.as_ref()),
+        )?;
         self.results = hits
             .into_iter()
             .map(|hit| ResolvedBm25Hit {

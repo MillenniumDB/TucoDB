@@ -17,7 +17,7 @@ use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::logical::update::{DeleteTarget, InsertNodeTarget, UpdateAction};
 use crate::query::params::Params;
 use crate::query::parser::expr_parser::ExprParser;
-use crate::query::parser::lexer::{Lexer, Token, TokenKind};
+use crate::query::parser::lexer::{Lexer, Token, TokenKind, int_min_magnitude_out_of_range};
 use crate::query::var::{Var, VarManager, VarType};
 use crate::storage::sparse_search::{DEFAULT_BM25_B, DEFAULT_BM25_K1, StopwordList};
 use crate::storage::text_search::{NormalizeType, TokenizeType};
@@ -184,11 +184,14 @@ impl<'a> QueryParser<'a> {
                 return Err("Nested EXPLAIN is not supported".to_string());
             }
 
-            let inner = self.parse_union_or_query()?;
+            let mut inner = self.parse_union_or_query()?;
+            inner.refresh_vars(self.var_mgr);
             return Ok(Op::explain(inner, analyze));
         }
 
-        self.parse_union_or_query()
+        let mut op = self.parse_union_or_query()?;
+        op.refresh_vars(self.var_mgr);
+        Ok(op)
     }
 
     fn parse_union_or_query(&mut self) -> Result<Op, String> {
@@ -597,9 +600,20 @@ impl<'a> QueryParser<'a> {
     }
 
     fn expect_number_option(&mut self, opt_key: &str) -> Result<f64, String> {
-        match self.advance().kind {
+        let tok = self.advance().clone();
+        match tok.kind {
             TokenKind::Float(v) => Ok(v),
             TokenKind::Integer(v) => Ok(v as f64),
+            TokenKind::IntMinMagnitude => Err(int_min_magnitude_out_of_range(tok.span)),
+            TokenKind::Minus => match self.advance().kind {
+                TokenKind::Float(v) => Ok(-v),
+                TokenKind::Integer(v) => Ok(-(v as f64)),
+                TokenKind::IntMinMagnitude => Ok(i64::MIN as f64),
+                other => Err(format!(
+                    "Option \"{}\" expects a numeric value after '-', found {:?}",
+                    opt_key, other
+                )),
+            },
             other => Err(format!(
                 "Option \"{}\" expects a numeric value, found {:?}",
                 opt_key, other
@@ -1428,6 +1442,7 @@ impl<'a> QueryParser<'a> {
                         .collect()
                 }
                 None => {
+                    current_op.refresh_vars(self.var_mgr);
                     let extra_exprs: Vec<LogicalExpr> = order_by_items
                         .as_ref()
                         .map(|items| items.iter().map(|(e, _)| e.clone()).collect())
@@ -1480,6 +1495,7 @@ impl<'a> QueryParser<'a> {
 
             let (limit, offset) = self.parse_limit_offset()?;
             if limit.is_some() || offset.is_some() {
+                current_op.refresh_vars(self.var_mgr);
                 let proj = self.build_star_projection(&current_op, &[]);
                 current_op = current_op.r#return(proj, false, limit, offset);
             }
@@ -1978,8 +1994,10 @@ impl<'a> QueryParser<'a> {
 
             self.expect(&TokenKind::Colon)?;
 
-            let val = match self.advance().kind.clone() {
+            let val_tok = self.advance().clone();
+            let val = match val_tok.kind {
                 TokenKind::Integer(i) => Value::Int(i),
+                TokenKind::IntMinMagnitude => return Err(int_min_magnitude_out_of_range(val_tok.span)),
                 TokenKind::Float(f) => Value::Double(f),
                 TokenKind::String(s) => Value::string(s),
                 TokenKind::True => Value::Bool(true),
@@ -2004,6 +2022,7 @@ impl<'a> QueryParser<'a> {
                     let next = self.advance().clone();
                     match next.kind {
                         TokenKind::Integer(i) => Value::Int(-i),
+                        TokenKind::IntMinMagnitude => Value::Int(i64::MIN),
                         TokenKind::Float(f) => Value::Double(-f),
                         other => {
                             return Err(format!(
@@ -2023,8 +2042,30 @@ impl<'a> QueryParser<'a> {
                         TokenKind::String(s) => Decimal::parse(&s),
                         TokenKind::Integer(i) => Decimal::from_int(i)
                             .ok_or_else(|| format!("'{}' is out of the decimal range", i)),
+                        TokenKind::IntMinMagnitude => {
+                            return Err(int_min_magnitude_out_of_range(tok.span));
+                        }
                         TokenKind::Float(f) => Decimal::from_f64(f)
                             .ok_or_else(|| format!("'{}' is out of the decimal range", f)),
+                        TokenKind::Minus => {
+                            let next = self.advance().clone();
+                            match next.kind {
+                                TokenKind::Integer(i) => Decimal::from_int(-i)
+                                    .ok_or_else(|| format!("'{}' is out of the decimal range", -i)),
+                                TokenKind::IntMinMagnitude => Decimal::from_int(i64::MIN)
+                                    .ok_or_else(|| {
+                                        format!("'{}' is out of the decimal range", i64::MIN)
+                                    }),
+                                TokenKind::Float(f) => Decimal::from_f64(-f)
+                                    .ok_or_else(|| format!("'{}' is out of the decimal range", -f)),
+                                other => {
+                                    return Err(format!(
+                                        "Expected number after '-' inside {}(...) for property '{}', found {:?} at line {}, col {}",
+                                        name, key, other, next.span.line, next.span.col
+                                    ));
+                                }
+                            }
+                        }
                         other => {
                             return Err(format!(
                                 "Expected string or number literal inside {}(...) for property '{}', found {:?} at line {}, col {}",
@@ -2483,7 +2524,7 @@ impl<'a> QueryParser<'a> {
                 self.advance();
                 match self.advance().kind {
                     TokenKind::Variable(name) => {
-                        self.var_mgr.get_or_create_var(&name, VarType::Unassigned)
+                        self.var_mgr.create_var(name, VarType::Variant)
                     }
                     TokenKind::Ident(name) => {
                         return Err(format!(
@@ -2531,6 +2572,9 @@ impl<'a> QueryParser<'a> {
                 let tok = self.advance().clone();
                 match tok.kind {
                     TokenKind::Integer(i) if i >= 0 => limit = Some(i as u64),
+                    TokenKind::IntMinMagnitude => {
+                        return Err(int_min_magnitude_out_of_range(tok.span));
+                    }
                     TokenKind::Parameter(param_name) => {
                         let val = self
                             .params
@@ -2565,6 +2609,9 @@ impl<'a> QueryParser<'a> {
                 let tok = self.advance().clone();
                 match tok.kind {
                     TokenKind::Integer(i) if i >= 0 => offset = Some(i as u64),
+                    TokenKind::IntMinMagnitude => {
+                        return Err(int_min_magnitude_out_of_range(tok.span));
+                    }
                     TokenKind::Parameter(param_name) => {
                         let val = self
                             .params
@@ -3465,10 +3512,11 @@ fn substitute_return_aliases(
 ) -> LogicalExpr {
     match expr {
         LogicalExpr::Var(ref v) => {
-            if let Some((p_expr, _)) = projection
-                .iter()
-                .find(|(pe, pv)| !pv.is_anonymous() && pv == v && !matches!(pe, LogicalExpr::Var(ev) if ev == v))
-            {
+            if let Some((p_expr, _)) = projection.iter().find(|(pe, pv)| {
+                !pv.is_anonymous()
+                    && pv.name == v.name
+                    && !matches!(pe, LogicalExpr::Var(ev) if ev.name == v.name)
+            }) {
                 p_expr.clone()
             } else {
                 expr

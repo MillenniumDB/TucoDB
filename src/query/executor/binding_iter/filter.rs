@@ -35,7 +35,11 @@ impl BindingIter for Filter {
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
-        while self.child.next(ctx)? {
+        loop {
+            ctx.check_interrupted()?;
+            if !self.child.next(ctx)? {
+                return Ok(false);
+            }
             let mut pass = true;
             for f in &self.filters {
                 if !f.eval_bool(ctx)? {
@@ -47,7 +51,6 @@ impl BindingIter for Filter {
                 return Ok(true);
             }
         }
-        Ok(false)
     }
 
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {

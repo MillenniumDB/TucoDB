@@ -101,6 +101,7 @@ impl BindingIter for BGPIter {
         if self.empty_due_to_null {
             return Ok(false);
         }
+        ctx.check_interrupted()?;
         if self.child.next(ctx)? {
             let gid = ctx.graph_id;
             for var in &self.materialize_vars {

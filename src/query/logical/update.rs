@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::catalog::{IndexTarget, NodeName};
 use crate::query::logical::expr::LogicalExpr;
-use crate::query::var::Var;
+use crate::query::var::{Var, VarManager};
 use crate::storage::sparse_search::StopwordList;
 use crate::storage::text_search::{NormalizeType, TokenizeType};
 
@@ -142,6 +142,62 @@ impl UpdateAction {
             | Self::RemoveLabel { .. }
             | Self::Delete { .. }
             | Self::CreateTextIndex { .. }
+            | Self::DropTextIndex { .. }
+            | Self::CreateBm25Index { .. }
+            | Self::DropBm25Index { .. } => {}
+        }
+    }
+
+    /// Synchronizes all embedded `Var` copies with their final canonical definitions in `var_mgr`.
+    pub fn refresh_vars(&mut self, var_mgr: &VarManager) {
+        match self {
+            Self::InsertNode {
+                target, properties, ..
+            } => {
+                if let InsertNodeTarget::Var(v) = target {
+                    var_mgr.refresh_var(v);
+                }
+                for (_, expr) in properties {
+                    expr.refresh_vars(var_mgr);
+                }
+            }
+            Self::InsertEdge {
+                from,
+                to,
+                edge_var,
+                properties,
+                ..
+            } => {
+                if let InsertNodeTarget::Var(v) = from {
+                    var_mgr.refresh_var(v);
+                }
+                if let InsertNodeTarget::Var(v) = to {
+                    var_mgr.refresh_var(v);
+                }
+                if let Some(ev) = edge_var {
+                    var_mgr.refresh_var(ev);
+                }
+                for (_, expr) in properties {
+                    expr.refresh_vars(var_mgr);
+                }
+            }
+            Self::SetProperty { target, value, .. } => {
+                var_mgr.refresh_var(target);
+                value.refresh_vars(var_mgr);
+            }
+            Self::SetLabel { target, .. }
+            | Self::RemoveProperty { target, .. }
+            | Self::RemoveLabel { target, .. } => {
+                var_mgr.refresh_var(target);
+            }
+            Self::Delete { targets, .. } => {
+                for t in targets {
+                    if let DeleteTarget::Var(v) = t {
+                        var_mgr.refresh_var(v);
+                    }
+                }
+            }
+            Self::CreateTextIndex { .. }
             | Self::DropTextIndex { .. }
             | Self::CreateBm25Index { .. }
             | Self::DropBm25Index { .. } => {}

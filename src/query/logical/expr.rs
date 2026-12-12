@@ -1,8 +1,9 @@
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::catalog::{DistanceMetric, Value};
 use crate::query::logical::op::Op;
-use crate::query::var::Var;
+use crate::query::var::{Var, VarManager};
 
 /// Derived expression referenced in a query clause (e.g. `WHERE`, `ORDER BY`)
 /// that should be projected by `RETURN *`.
@@ -212,6 +213,72 @@ impl LogicalExpr {
             | Self::TensorDistance { lhs: l, rhs: r, .. } => {
                 l.collect_params(out);
                 r.collect_params(out);
+            }
+        }
+    }
+
+    /// Collects all variables referenced anywhere inside this expression.
+    pub fn collect_vars(&self, out: &mut HashSet<Var>) {
+        match self {
+            Self::Var(v) | Self::Property { var: v, .. } => {
+                out.insert(v.clone());
+            }
+            Self::Param(_) | Self::Literal(_) => {}
+            Self::Exists(op) => op.collect_referenced_vars(out),
+            Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.collect_vars(out),
+            Self::Aggregate { expr, .. } => {
+                if let Some(e) = expr {
+                    e.collect_vars(out);
+                }
+            }
+            Self::Add(l, r)
+            | Self::Sub(l, r)
+            | Self::Mul(l, r)
+            | Self::Div(l, r)
+            | Self::Mod(l, r)
+            | Self::Eq(l, r)
+            | Self::Neq(l, r)
+            | Self::Lt(l, r)
+            | Self::Lte(l, r)
+            | Self::Gt(l, r)
+            | Self::Gte(l, r)
+            | Self::And(l, r)
+            | Self::Or(l, r)
+            | Self::TensorDistance { lhs: l, rhs: r, .. } => {
+                l.collect_vars(out);
+                r.collect_vars(out);
+            }
+        }
+    }
+
+    /// Synchronizes all embedded `Var` copies with their final canonical definitions in `var_mgr`.
+    pub fn refresh_vars(&mut self, var_mgr: &VarManager) {
+        match self {
+            Self::Var(v) | Self::Property { var: v, .. } => var_mgr.refresh_var(v),
+            Self::Param(_) | Self::Literal(_) => {}
+            Self::Exists(op) => op.refresh_vars(var_mgr),
+            Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.refresh_vars(var_mgr),
+            Self::Aggregate { expr, .. } => {
+                if let Some(e) = expr {
+                    e.refresh_vars(var_mgr);
+                }
+            }
+            Self::Add(l, r)
+            | Self::Sub(l, r)
+            | Self::Mul(l, r)
+            | Self::Div(l, r)
+            | Self::Mod(l, r)
+            | Self::Eq(l, r)
+            | Self::Neq(l, r)
+            | Self::Lt(l, r)
+            | Self::Lte(l, r)
+            | Self::Gt(l, r)
+            | Self::Gte(l, r)
+            | Self::And(l, r)
+            | Self::Or(l, r)
+            | Self::TensorDistance { lhs: l, rhs: r, .. } => {
+                l.refresh_vars(var_mgr);
+                r.refresh_vars(var_mgr);
             }
         }
     }

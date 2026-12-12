@@ -138,6 +138,99 @@ fn s3_row_stream_is_isolated_from_concurrent_writer() {
     );
 }
 
+/// S3 follow-up: verify same-thread write rejection (no deadlock), concurrent reads while a
+/// stream is open, permit release on exhaustion/cancellation/early drop, and write-tx isolation.
+#[test]
+fn s3_row_stream_permit_lifecycle_and_same_thread_guard() {
+    let qm = format!("A :Item\nB :Item\nC :Item\n{}", filler_graph());
+    let (_dir, db) = import(&qm);
+    let db = Arc::new(db);
+
+    // 1. Open stream: same-thread writes error cleanly (no deadlock), same-thread reads succeed.
+    let mut stream = db
+        .query_stream("MATCH (?n :Item) RETURN ?n", &Params::new())
+        .unwrap();
+    assert!(stream.next_row().unwrap().is_some());
+
+    let err = db.execute("INSERT (X1 :Item)").unwrap_err();
+    assert!(
+        err.to_string().contains("query stream is still open"),
+        "expected same-thread stream error, got: {err}"
+    );
+    assert!(db.begin_write().is_err());
+    assert!(db.flush().is_err());
+
+    // Concurrent reads on the same thread still succeed while the stream is open.
+    assert_eq!(db.query("MATCH (?n :Item) RETURN ?n").unwrap().len(), 3);
+    assert!(db.explain("MATCH (?n :Item) RETURN ?n", false).is_ok());
+
+    // 2. Exhausting the stream releases the read permit even while `stream` remains in scope.
+    while stream.next_row().unwrap().is_some() {}
+    db.execute("INSERT (X1 :Item)").unwrap();
+    drop(stream);
+
+    // 3. Cancelling a stream releases the permit on the Interrupted error, even before drop.
+    let mut cancelled = db
+        .query_stream("MATCH (?n :Item) RETURN ?n", &Params::new())
+        .unwrap();
+    cancelled.cancel();
+    assert!(matches!(
+        cancelled.next_row(),
+        Err(rust_db::DatabaseError::Interrupted)
+    ));
+    db.execute("INSERT (X2 :Item)").unwrap();
+    drop(cancelled);
+
+    // 4. Early drop unblocks a writer waiting on another thread.
+    let mut partial = db
+        .query_stream("MATCH (?n :Item) RETURN ?n", &Params::new())
+        .unwrap();
+    assert!(partial.next_row().unwrap().is_some());
+    let (tx, rx) = mpsc::channel();
+    let writer_db = Arc::clone(&db);
+    let writer = std::thread::spawn(move || {
+        let res = writer_db.execute("INSERT (X3 :Item)").map(|_| ());
+        let _ = tx.send(());
+        res
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_millis(150)).is_err(),
+        "writer committed before partially consumed stream was dropped"
+    );
+    drop(partial);
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("writer stayed blocked after stream drop");
+    writer.join().unwrap().unwrap();
+
+    // 5. An active WriteTransaction blocks a cross-thread query_stream until commit.
+    let mut wtx = db.begin_write().unwrap();
+    wtx.execute("INSERT (X4 :Item)").unwrap();
+    assert!(
+        db.query_stream("MATCH (?n :Item) RETURN ?n", &Params::new())
+            .is_err(),
+        "same-thread query_stream during WriteTransaction should error"
+    );
+    let (rtx, rrx) = mpsc::channel();
+    let reader_db = Arc::clone(&db);
+    let reader = std::thread::spawn(move || {
+        let s = reader_db
+            .query_stream("MATCH (?n :Item) RETURN ?n", &Params::new())
+            .unwrap();
+        let count = s.collect_all().unwrap().len();
+        let _ = rtx.send(count);
+    });
+    assert!(
+        rrx.recv_timeout(Duration::from_millis(150)).is_err(),
+        "reader opened stream while write transaction was active"
+    );
+    wtx.commit().unwrap();
+    let count = rrx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("reader stayed blocked after commit");
+    reader.join().unwrap();
+    assert_eq!(count, 7);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tensor store
 // ---------------------------------------------------------------------------------------------
@@ -268,6 +361,536 @@ fn q3_hash_join_keys_follow_query_equality() {
     rows.sort();
     // A1-B1 (1 == 1.0) and A2-B2 (null == null); not A3-B3 (NaN).
     assert_eq!(rows, ["[Int(1), Double(1.0)]", "[Null, Null]"]);
+}
+
+/// Q5: variable first referenced in an expression (`Unassigned`) or `LET` (`Variant`), then bound
+/// by a later `MATCH` (as Node, Edge, or Label), must upgrade its slot cleanly and never leak
+/// values across outer nested-loop iterations.
+#[test]
+fn q5_var_used_before_match_variants() {
+    let qm = format!(
+        "DL1 :Dist k:10\nDL2 :Dist k:20\nDL3 :Dist k:30\nDL4 :Dist k:40\n\
+         DL1 -> DL2 :Hop\nDL2 -> DL3 :Hop\n{}",
+        filler_graph()
+    );
+    let (_dir, db) = import(&qm);
+
+    // 1. WHERE ?b IS NULL before MATCH (?b :Dist) -> full 4x4 = 16 rows (not just 4).
+    let res = db
+        .query("MATCH (?a :Dist) WHERE ?b IS NULL MATCH (?b :Dist) RETURN ?a, ?b")
+        .unwrap();
+    assert_eq!(res.len(), 16);
+
+    // 2. Another node ?c allocated between WHERE ?b and MATCH (?b) shifts binding_id_pos.
+    let res = db
+        .query("MATCH (?a :Dist) WHERE ?b IS NULL MATCH (?c :Dist) MATCH (?b :Dist) RETURN ?a, ?b, ?c")
+        .unwrap();
+    assert_eq!(res.len(), 64);
+
+    // 3. RETURN * must not duplicate ?b due to stale pre-upgrade Var copies.
+    let res = db
+        .query("MATCH (?a :Dist) WHERE ?b IS NULL MATCH (?b :Dist) RETURN *")
+        .unwrap();
+    assert_eq!(res.columns(), &["?a", "?b"]);
+    assert_eq!(res.len(), 16);
+
+    // 4. OPTIONAL binding ?b after WHERE ?b IS NULL must not leak ?b into left's next row.
+    let res = db
+        .query("MATCH (?a :Dist) WHERE ?b IS NULL MATCH (?a) OPTIONAL { (?b :Dist) } RETURN ?a, ?b")
+        .unwrap();
+    assert_eq!(res.len(), 16);
+
+    // 5. Property read on ?b before MATCH (?b) must re-read ?b.k after ?b is bound.
+    let res = db
+        .query("MATCH (?a :Dist) WHERE ?b.k IS NULL MATCH (?b :Dist) RETURN ?a, ?b.k")
+        .unwrap();
+    assert_eq!(res.len(), 16);
+    assert!(
+        res.rows().iter().all(|r| !matches!(r.get(1), Some(Value::Null) | None)),
+        "expected ?b.k to be fetched from bound ?b after MATCH"
+    );
+
+    // 6. LET ?b = ?a (creates ?b as Variant size 0) followed by MATCH (?b :Dist).
+    let res = db
+        .query("MATCH (?a :Dist) LET ?b = ?a MATCH (?b :Dist) RETURN ?a, ?b")
+        .unwrap();
+    assert_eq!(res.len(), 4);
+
+    // 7. Edge and label variables used in WHERE before being bound by MATCH.
+    let res = db
+        .query("MATCH (?a :Dist) WHERE ?e IS NULL MATCH (?a)-[?e :Hop]->(?b) RETURN ?a, ?e, ?b")
+        .unwrap();
+    assert_eq!(res.len(), 2);
+
+    let res = db
+        .query("MATCH (?a :Dist) WHERE ?l IS NULL MATCH (?a)-[:?l]->(?b) RETURN ?a, ?l, ?b")
+        .unwrap();
+    assert_eq!(res.len(), 2);
+}
+
+/// C2: `SET` changing temporal form or timezone at the same UTC instant (on nodes, edges, and
+/// nested lists) must count as a change and persist the new form.
+#[test]
+fn c2_datetime_set_same_instant_other_form_or_tz() {
+    let qm = format!("N1 :DT\nN2 :DT\nN1 -> N2 :Rel\n{}", filler_graph());
+    let (_dir, db) = import(&qm);
+
+    let s1 = db
+        .execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.t = DATE("2000-01-01")"#)
+        .unwrap();
+    assert_eq!(s1.properties_set, 1);
+    let s2 = db
+        .execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.t = DATETIME("2000-01-01T00:00:00Z")"#)
+        .unwrap();
+    assert_eq!(s2.properties_set, 1, "date -> datetime at same instant must update");
+    let s3 = db
+        .execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.t = DATETIME("2000-01-01T01:00:00+01:00")"#)
+        .unwrap();
+    assert_eq!(s3.properties_set, 1, "timezone-only change at same instant must update");
+    let s4 = db
+        .execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.t = DATETIME("2000-01-01T01:00:00+01:00")"#)
+        .unwrap();
+    assert_eq!(s4.properties_set, 0, "identical stored datetime must still be a no-op");
+
+    let val = db
+        .query("MATCH (?n) WHERE ?n == N1 RETURN ?n.t")
+        .unwrap()
+        .rows()[0]
+        .get(0)
+        .unwrap()
+        .to_string();
+    assert_eq!(val, r#"datetime("2000-01-01T01:00:00+01:00")"#);
+
+    // Same for edge properties
+    db.execute(r#"MATCH (N1)-[?e :Rel]->(N2) SET ?e.t = DATE("2025-05-01")"#)
+        .unwrap();
+    let se = db
+        .execute(r#"MATCH (N1)-[?e :Rel]->(N2) SET ?e.t = DATETIME("2025-05-01T00:00:00Z")"#)
+        .unwrap();
+    assert_eq!(se.properties_set, 1);
+}
+
+/// Q6: `RETURN` aliases must not clobber pattern variables or duplicate alias columns, while
+/// `ORDER BY` / `HAVING` alias substitution keeps working.
+#[test]
+fn q6_return_alias_swap_and_duplicate_aliases() {
+    let qm = format!(
+        "AX1 :A v:10\nAY1 :B v:20\nAX1 -> AY1 :AliasE\n{}",
+        filler_graph()
+    );
+    let (_dir, db) = import(&qm);
+
+    let res = db
+        .query("MATCH (?x)-[:AliasE]->(?y) RETURN ?y AS ?x, ?x AS ?y")
+        .unwrap();
+    assert_eq!(res.columns(), &["?x", "?y"]);
+    assert_eq!(res.len(), 1);
+    let name_of = |v: &Value| match v {
+        Value::Node(nid) => db.node_name(*nid).unwrap().unwrap().to_string(),
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(name_of(res.rows()[0].get(0).unwrap()), "AY1");
+    assert_eq!(name_of(res.rows()[0].get(1).unwrap()), "AX1");
+
+    // Duplicate alias name in RETURN must keep distinct columns.
+    let dup = db
+        .query("MATCH (?x)-[:AliasE]->(?y) RETURN ?x.v AS ?c, ?y.v AS ?c")
+        .unwrap();
+    assert_eq!(dup.rows()[0].values(), &[Value::Int(10), Value::Int(20)]);
+}
+
+/// Q7: `-<digit>` after a value expression is binary subtraction, while unary `-` still handles
+/// negative literals (including `i64::MIN`), inline properties, and `DECIMAL(-...)`.
+#[test]
+fn q7_subtraction_without_spaces_and_negative_literals() {
+    let qm = format!("D1 :D v:2\nD2 :D v:-5\n{}", filler_graph());
+    let (_dir, db) = import(&qm);
+
+    let res = db
+        .query("MATCH (?x :D) WHERE ?x.v-1 == 1 RETURN ?x.v-1 AS ?a, 10-3 AS ?b, 1--1 AS ?c")
+        .unwrap();
+    assert_eq!(res.len(), 1);
+    assert_eq!(
+        res.rows()[0].values(),
+        &[Value::Int(1), Value::Int(7), Value::Int(2)]
+    );
+
+    // Inline negative property, range pushdown on negative bound, i64::MIN, and DECIMAL(-...).
+    assert_eq!(
+        db.query("MATCH (?x :D {v: -5}) RETURN ?x").unwrap().len(),
+        1
+    );
+    assert_eq!(
+        db.query("MATCH (?x :D) WHERE ?x.v >= -5 RETURN ?x")
+            .unwrap()
+            .len(),
+        2
+    );
+    let neg_min = db
+        .query("RETURN -9223372036854775808 AS ?m, DECIMAL(-1.5) AS ?d")
+        .unwrap();
+    assert_eq!(neg_min.rows()[0].get(0), Some(&Value::Int(i64::MIN)));
+    assert!(matches!(neg_min.rows()[0].get(1), Some(Value::Decimal(_))));
+    assert_eq!(neg_min.rows()[0].get(1).unwrap().to_string(), "-1.5");
+}
+
+/// E3: `TensorTopKScan` matches the exact prefix of no-LIMIT `ORDER BY` for ASC (NULLs first),
+/// DESC (NULLs last), missing embeddings, zero-norm vectors, dim/dtype mismatches, and OFFSET.
+#[test]
+fn e3_tensor_top_k_preserves_null_distances() {
+    let qm = format!(
+        "TQ :Art e:tensorFloat(\"[1.0, 0.0]\")\n\
+         TA :Art e:tensorFloat(\"[0.9, 0.1]\")\n\
+         TB :Art e:tensorFloat(\"[0.0, 1.0]\")\n\
+         TZ :Art e:tensorFloat(\"[0.0, 0.0]\")\n\
+         TC :Art title:\"no emb\"\n{}",
+        filler_graph()
+    );
+    let (_dir, db) = import(&qm);
+
+    // Helper comparing LIMIT/OFFSET query against no-LIMIT prefix on distance values.
+    let dists = |q: &str| -> Vec<Option<i64>> {
+        db.query(q)
+            .unwrap()
+            .rows()
+            .iter()
+            .map(|r| match r.get(1).unwrap() {
+                Value::Null => None,
+                Value::Double(d) => Some((*d * 1000.0).round() as i64),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    };
+
+    let full_asc = dists(
+        "LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d RETURN ?s, ?d",
+    );
+    // 2 nulls (TZ, TC) first, then TQ(0), TA, TB
+    assert_eq!(full_asc.len(), 5);
+    assert_eq!(full_asc[0], None);
+    assert_eq!(full_asc[1], None);
+    for lim in 1..=5 {
+        let got = dists(&format!(
+            "LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT {lim}"
+        ));
+        assert_eq!(got, &full_asc[..lim], "ASC LIMIT {lim}");
+    }
+    let off = dists(
+        "LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 2 OFFSET 1",
+    );
+    assert_eq!(off, &full_asc[1..3], "ASC OFFSET 1 LIMIT 2");
+
+    let full_desc = dists(
+        "LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d DESC RETURN ?s, ?d",
+    );
+    assert_eq!(full_desc[3], None);
+    assert_eq!(full_desc[4], None);
+    for lim in 1..=5 {
+        let got = dists(&format!(
+            "LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d DESC RETURN ?s, ?d LIMIT {lim}"
+        ));
+        assert_eq!(got, &full_desc[..lim], "DESC LIMIT {lim}");
+    }
+
+    // Zero-norm query tensor and dim-mismatch query tensor still return NULL rows up to LIMIT.
+    let zero_q = dists(
+        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensorFloat("[0.0, 0.0]"), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 3"#,
+    );
+    assert_eq!(zero_q, vec![None, None, None]);
+
+    let mismatch_q = dists(
+        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensorFloat("[1.0, 0.0, 0.0]"), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 2"#,
+    );
+    assert_eq!(mismatch_q, vec![None, None]);
+}
+
+/// E5: selective `Filter`, `DistinctHash`, `Slice`, `IndexNestedLoopJoin`, `IndexScan`,
+/// `NodeScan`, and `BGPIter` must check cancellation inside `next()` instead of running to
+/// completion before noticing an interruption.
+#[test]
+fn e5_operators_cancel_mid_scan() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use rust_db::error::DatabaseError;
+    use rust_db::query::{
+        BGPIter, BindingIdIter, BindingIter, DistinctHash, EmptyBindingIter, ExecutionContext,
+        Filter, IndexNestedLoopJoin, IndexScan, NodeScan, OutputVar, Slice, Var, VarManager,
+        VarType, val,
+    };
+
+    #[derive(Debug)]
+    struct CancelAfterIter {
+        var: Var,
+        total: usize,
+        cancel_at: usize,
+        seen: Arc<AtomicUsize>,
+    }
+
+    impl BindingIter for CancelAfterIter {
+        fn begin(&mut self, _ctx: &mut ExecutionContext) -> rust_db::Result<()> {
+            Ok(())
+        }
+        fn next(&mut self, ctx: &mut ExecutionContext) -> rust_db::Result<bool> {
+            let n = self.seen.fetch_add(1, Ordering::Relaxed) + 1;
+            if n > self.total {
+                return Ok(false);
+            }
+            ctx.binding.set(&self.var, Value::Int(1));
+            if n == self.cancel_at {
+                ctx.request_interruption();
+            }
+            Ok(true)
+        }
+        fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
+            ctx.binding.set(&self.var, Value::Null);
+        }
+        fn explain(&self) -> rust_db::query::explain::PlanNode {
+            rust_db::query::explain::PlanNode::new("CancelAfterIter")
+        }
+    }
+
+    let qm = format!(
+        "N0 :Item\nN1 :Item\nN2 :Item\nN3 :Item\nN4 :Item\n{}",
+        filler_graph()
+    );
+    let (_dir, db) = import(&qm);
+
+    // 1. Filter with an always-false predicate stops immediately at cancel_at instead of scanning 10k rows.
+    {
+        let mut vm = VarManager::new();
+        let v = vm.create_var("x", VarType::Variant);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let mut op = Filter::new(
+            Box::new(CancelAfterIter {
+                var: v,
+                total: 10_000,
+                cancel_at: 5,
+                seen: Arc::clone(&seen),
+            }),
+            vec![val(false)],
+        );
+        let mut ctx = vm.create_context(db.catalog().clone());
+        op.begin(&mut ctx).unwrap();
+        assert!(matches!(op.next(&mut ctx), Err(DatabaseError::Interrupted)));
+        assert_eq!(seen.load(Ordering::Relaxed), 5);
+    }
+
+    // 2. DistinctHash seeing duplicate rows stops at cancel_at instead of scanning 10k rows.
+    {
+        let mut vm = VarManager::new();
+        let v = vm.create_var("x", VarType::Variant);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let mut op = DistinctHash::new(
+            Box::new(CancelAfterIter {
+                var: v.clone(),
+                total: 10_000,
+                cancel_at: 5,
+                seen: Arc::clone(&seen),
+            }),
+            vec![v],
+        );
+        let mut ctx = vm.create_context(db.catalog().clone());
+        op.begin(&mut ctx).unwrap();
+        assert!(op.next(&mut ctx).unwrap());
+        assert!(matches!(op.next(&mut ctx), Err(DatabaseError::Interrupted)));
+        assert_eq!(seen.load(Ordering::Relaxed), 5);
+    }
+
+    // 3. Slice skipping a large OFFSET stops at cancel_at instead of skipping 5,000 rows.
+    {
+        let mut vm = VarManager::new();
+        let v = vm.create_var("x", VarType::Variant);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let mut op = Slice::new(
+            Box::new(CancelAfterIter {
+                var: v,
+                total: 10_000,
+                cancel_at: 5,
+                seen: Arc::clone(&seen),
+            }),
+            5_000,
+            10,
+        );
+        let mut ctx = vm.create_context(db.catalog().clone());
+        op.begin(&mut ctx).unwrap();
+        assert!(matches!(op.next(&mut ctx), Err(DatabaseError::Interrupted)));
+        assert_eq!(seen.load(Ordering::Relaxed), 5);
+    }
+
+    // 4. IndexNestedLoopJoin with an empty RHS stops at cancel_at instead of scanning all LHS rows.
+    {
+        let mut vm = VarManager::new();
+        let v = vm.create_var("x", VarType::Variant);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let mut op = IndexNestedLoopJoin::new(
+            Box::new(CancelAfterIter {
+                var: v,
+                total: 10_000,
+                cancel_at: 5,
+                seen: Arc::clone(&seen),
+            }),
+            Box::new(EmptyBindingIter::new()),
+        );
+        let mut ctx = vm.create_context(db.catalog().clone());
+        op.begin(&mut ctx).unwrap();
+        assert!(matches!(op.next(&mut ctx), Err(DatabaseError::Interrupted)));
+        assert_eq!(seen.load(Ordering::Relaxed), 5);
+    }
+
+    // 5. IndexScan, NodeScan, and BGPIter honor cancellation in `next()`.
+    {
+        let mut vm = VarManager::new();
+        let n = vm.create_var("n", VarType::Node);
+        let mut ctx = vm.create_context(db.catalog().clone());
+        let mut scan = IndexScan::<10>::new(
+            db.catalog().label_node.clone(),
+            vec![Box::new(OutputVar::<10, 6>::new(n.binding_id_pos, 4))],
+        );
+        scan.begin(&mut ctx).unwrap();
+        assert!(scan.next(&mut ctx).unwrap());
+        ctx.request_interruption();
+        assert!(matches!(scan.next(&mut ctx), Err(DatabaseError::Interrupted)));
+
+        let mut node_ctx = vm.create_context(db.catalog().clone());
+        let mut node_scan = NodeScan::new(db.catalog().node_name.clone(), n.clone(), false);
+        node_scan.begin(&mut node_ctx).unwrap();
+        assert!(node_scan.next(&mut node_ctx).unwrap());
+        node_ctx.request_interruption();
+        assert!(matches!(
+            node_scan.next(&mut node_ctx),
+            Err(DatabaseError::Interrupted)
+        ));
+
+        let mut bgp_ctx = vm.create_context(db.catalog().clone());
+        let mut bgp = BGPIter::new(
+            Box::new(NodeScan::new(db.catalog().node_name.clone(), n.clone(), false)),
+            vec![n],
+        );
+        bgp.begin(&mut bgp_ctx).unwrap();
+        assert!(bgp.next(&mut bgp_ctx).unwrap());
+        bgp_ctx.request_interruption();
+        assert!(matches!(bgp.next(&mut bgp_ctx), Err(DatabaseError::Interrupted)));
+    }
+
+    // 6. End-to-end: pre-cancelled selective query via Database::query_with_cancel fails cleanly.
+    let cancel = Arc::new(AtomicBool::new(true));
+    let res = db.query_with_cancel(
+        "MATCH (?n :Item) WHERE ?n.missing == 1 RETURN DISTINCT ?n OFFSET 10",
+        &Params::new(),
+        cancel,
+    );
+    assert!(matches!(res, Err(DatabaseError::Interrupted)));
+}
+
+/// T7: BM25 retrieval (both unbounded MaxScore and selective-seek paths, and `CALL BM25_SEARCH`)
+/// must honor cancellation tokens mid-scan.
+#[test]
+fn t7_bm25_search_cancels_mid_scan() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use rust_db::error::DatabaseError;
+    use rust_db::storage::sparse_search::{
+        EntityFilter, PostingCursor, PostingPayload, maxscore_top_k_with_cancel,
+    };
+
+    struct CancelCursor {
+        cur: u64,
+        total: u64,
+        cancel_at: usize,
+        steps: Arc<AtomicUsize>,
+        cancel: Arc<AtomicBool>,
+    }
+
+    impl PostingCursor for CancelCursor {
+        fn doc_id(&self) -> Option<u64> {
+            (self.cur < self.total).then_some(self.cur)
+        }
+        fn payload(&self) -> PostingPayload {
+            PostingPayload::Bm25 { tf: 1, doc_len: 10 }
+        }
+        fn score_current(&self) -> f64 {
+            1.0
+        }
+        fn upper_bound(&self) -> f64 {
+            2.0
+        }
+        fn next(&mut self) -> rust_db::Result<()> {
+            self.cur += 1;
+            let n = self.steps.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == self.cancel_at {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+        fn seek(&mut self, target: u64) -> rust_db::Result<()> {
+            if self.cur < target {
+                self.cur = target;
+            }
+            let n = self.steps.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == self.cancel_at {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+    }
+
+    // 1. Unbounded MaxScore (top_k = usize::MAX, i.e. BM25 without LIMIT) cancels mid-scan.
+    {
+        let steps = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cursor = CancelCursor {
+            cur: 0,
+            total: 10_000,
+            cancel_at: 5,
+            steps: Arc::clone(&steps),
+            cancel: Arc::clone(&cancel),
+        };
+        let res = maxscore_top_k_with_cancel(
+            vec![cursor],
+            usize::MAX,
+            &EntityFilter::All,
+            Some(&cancel),
+        );
+        assert!(matches!(res, Err(DatabaseError::Interrupted)));
+        assert_eq!(steps.load(Ordering::Relaxed), 5);
+    }
+
+    // 2. Selective-seek fast path also cancels mid-scan.
+    {
+        let steps = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cursor = CancelCursor {
+            cur: 0,
+            total: 10_000,
+            cancel_at: 5,
+            steps: Arc::clone(&steps),
+            cancel: Arc::clone(&cancel),
+        };
+        let filter = EntityFilter::from_sorted_ids((0..500).collect());
+        let res = maxscore_top_k_with_cancel(vec![cursor], 10, &filter, Some(&cancel));
+        assert!(matches!(res, Err(DatabaseError::Interrupted)));
+        assert_eq!(steps.load(Ordering::Relaxed), 5);
+    }
+
+    // 3. End-to-end `CALL BM25_SEARCH` without LIMIT respects cancellation token.
+    let mut qm = String::new();
+    for i in 0..50 {
+        qm.push_str(&format!(
+            "D{i} :Doc body:\"rust graph database bm25 doc{i}\"\n"
+        ));
+    }
+    qm.push_str(&filler_graph());
+    let (_dir, db) = import(&qm);
+    db.execute(r#"CREATE BM25 INDEX "doc_bm25" WITH { property: "body" }"#)
+        .unwrap();
+
+    let cancel = Arc::new(AtomicBool::new(true));
+    let res = db.query_with_cancel(
+        r#"CALL BM25_SEARCH("doc_bm25", "rust graph") YIELD ?object, ?score RETURN ?object, ?score"#,
+        &Params::new(),
+        cancel,
+    );
+    assert!(matches!(res, Err(DatabaseError::Interrupted)));
 }
 
 /// C4 end to end: NaN from parameters groups once in DISTINCT / GROUP BY, sorts after numbers

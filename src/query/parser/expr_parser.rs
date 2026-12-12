@@ -5,7 +5,7 @@ use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, par
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
 use crate::query::parser::QueryParser;
-use crate::query::parser::lexer::{Span, Token, TokenKind};
+use crate::query::parser::lexer::{Span, Token, TokenKind, int_min_magnitude_out_of_range};
 use crate::query::var::{VarManager, VarType};
 
 /// Pratt parser for MQL expressions.
@@ -145,6 +145,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 self.advance();
                 Ok(LogicalExpr::Literal(Value::Int(val)))
             }
+            TokenKind::IntMinMagnitude => Err(int_min_magnitude_out_of_range(tok.span)),
             TokenKind::Float(f) => {
                 let val = *f;
                 self.advance();
@@ -349,11 +350,27 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             }
             TokenKind::Minus => {
                 self.advance();
-                let inner = self.parse(60)?;
-                Ok(LogicalExpr::Sub(
-                    Box::new(LogicalExpr::Literal(Value::Int(0))),
-                    Box::new(inner),
-                ))
+                match self.peek().kind {
+                    TokenKind::Integer(i) => {
+                        self.advance();
+                        Ok(LogicalExpr::Literal(Value::Int(-i)))
+                    }
+                    TokenKind::IntMinMagnitude => {
+                        self.advance();
+                        Ok(LogicalExpr::Literal(Value::Int(i64::MIN)))
+                    }
+                    TokenKind::Float(f) => {
+                        self.advance();
+                        Ok(LogicalExpr::Literal(Value::Double(-f)))
+                    }
+                    _ => {
+                        let inner = self.parse(60)?;
+                        Ok(LogicalExpr::Sub(
+                            Box::new(LogicalExpr::Literal(Value::Int(0))),
+                            Box::new(inner),
+                        ))
+                    }
+                }
             }
             TokenKind::Plus => {
                 self.advance();
@@ -436,12 +453,47 @@ impl<'a, 'b> ExprParser<'a, 'b> {
     fn parse_decimal_literal_args(&mut self, span: Span) -> Result<Decimal, String> {
         let tok = self.peek().clone();
         let parsed = match &tok.kind {
-            TokenKind::String(s) => Decimal::parse(s),
-            TokenKind::Integer(i) => {
-                Decimal::from_int(*i).ok_or_else(|| format!("'{}' is out of the decimal range", i))
+            TokenKind::String(s) => {
+                self.advance();
+                Decimal::parse(s)
             }
+            TokenKind::Integer(i) => {
+                let v = *i;
+                self.advance();
+                Decimal::from_int(v).ok_or_else(|| format!("'{}' is out of the decimal range", v))
+            }
+            TokenKind::IntMinMagnitude => return Err(int_min_magnitude_out_of_range(tok.span)),
             TokenKind::Float(f) => {
-                Decimal::from_f64(*f).ok_or_else(|| format!("'{}' is out of the decimal range", f))
+                let v = *f;
+                self.advance();
+                Decimal::from_f64(v).ok_or_else(|| format!("'{}' is out of the decimal range", v))
+            }
+            TokenKind::Minus => {
+                self.advance();
+                let next = self.peek().clone();
+                match next.kind {
+                    TokenKind::Integer(i) => {
+                        self.advance();
+                        Decimal::from_int(-i)
+                            .ok_or_else(|| format!("'{}' is out of the decimal range", -i))
+                    }
+                    TokenKind::IntMinMagnitude => {
+                        self.advance();
+                        Decimal::from_int(i64::MIN)
+                            .ok_or_else(|| format!("'{}' is out of the decimal range", i64::MIN))
+                    }
+                    TokenKind::Float(f) => {
+                        self.advance();
+                        Decimal::from_f64(-f)
+                            .ok_or_else(|| format!("'{}' is out of the decimal range", -f))
+                    }
+                    other => {
+                        return Err(format!(
+                            "DECIMAL() expects a number after '-', found '{:?}' at line {}, col {}",
+                            other, next.span.line, next.span.col
+                        ));
+                    }
+                }
             }
             other => {
                 return Err(format!(
@@ -450,7 +502,6 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 ));
             }
         };
-        self.advance();
         if self.peek().kind == TokenKind::Comma {
             return Err(format!(
                 "DECIMAL() accepts exactly 1 argument at line {}, col {}",

@@ -58,6 +58,7 @@ impl BindingIdIter for UnionBindingIdIter {
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
         while self.current_idx < self.children.len() {
+            ctx.check_interrupted()?;
             if self.children[self.current_idx].next(ctx)? {
                 return Ok(true);
             }

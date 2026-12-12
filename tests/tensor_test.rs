@@ -49,14 +49,15 @@ art101811->art101813 :CITES embedding:tensorFloat("[0.0, 1.0, 0.0, 0.0]")
     assert_eq!(meta.node_slot_count, 5);
     assert_eq!(meta.edge_slot_count, 2);
 
-    // Run the exact user similarity query
+    // Run the exact user similarity query (art101815 has a zero vector -> NULL cosine distance,
+    // which sorts first in ASC, matching the no-LIMIT ORDER BY prefix).
     let mql = r#"
 LET ?fixedArticle = art101811
 MATCH (?similarArticle :AcademicArticle)
 LET ?distance = COSINE_DISTANCE(?fixedArticle.embedding, ?similarArticle.embedding)
 ORDER BY ?distance
 RETURN ?similarArticle, ?distance
-LIMIT 3
+LIMIT 4
 "#;
 
     // Confirm optimizer uses TensorTopKScan
@@ -69,7 +70,7 @@ LIMIT 3
     );
 
     let res = db.query(mql).unwrap();
-    assert_eq!(res.len(), 3);
+    assert_eq!(res.len(), 4);
     let names: Vec<String> = res
         .rows()
         .iter()
@@ -78,18 +79,19 @@ LIMIT 3
             other => panic!("Expected node, got {:?}", other),
         })
         .collect();
-    assert_eq!(names, vec!["art101811", "art101812", "art101813"]);
+    assert_eq!(names, vec!["art101815", "art101811", "art101812", "art101813"]);
 
-    // Distances: 0.0, ~0.02, 1.0
-    let d0 = match res.rows()[0].get(1).unwrap() {
+    // Distances: null (zero vector), 0.0, ~0.02, 1.0
+    assert_eq!(res.rows()[0].get(1), Some(&Value::Null));
+    let d0 = match res.rows()[1].get(1).unwrap() {
         Value::Double(v) => *v,
         other => panic!("Expected double, got {:?}", other),
     };
-    let d1 = match res.rows()[1].get(1).unwrap() {
+    let d1 = match res.rows()[2].get(1).unwrap() {
         Value::Double(v) => *v,
         other => panic!("Expected double, got {:?}", other),
     };
-    let d2 = match res.rows()[2].get(1).unwrap() {
+    let d2 = match res.rows()[3].get(1).unwrap() {
         Value::Double(v) => *v,
         other => panic!("Expected double, got {:?}", other),
     };

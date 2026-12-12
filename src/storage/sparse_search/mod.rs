@@ -10,6 +10,7 @@ pub use bm25::{
 pub use cursor::{
     BptBm25Cursor, EntityFilter, MAX_ENTITY_ID, PostingCursor, PostingPayload, bm25_idf,
     bm25_tf_norm, decode_bm25_posting, encode_bm25_posting, maxscore_top_k,
+    maxscore_top_k_with_cancel,
 };
 pub use hybrid::{
     DEFAULT_HYBRID_ALPHA, DEFAULT_HYBRID_LIMIT, DEFAULT_HYBRID_OVERSAMPLE, DEFAULT_HYBRID_RRF_K,

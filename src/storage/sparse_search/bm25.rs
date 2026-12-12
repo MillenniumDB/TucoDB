@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use crate::catalog::graph_catalog::GraphCatalog;
@@ -12,7 +13,7 @@ use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
 use crate::storage::sparse_search::cursor::{
     BptBm25Cursor, EntityFilter, MAX_ENTITY_ID, bm25_idf, bm25_tf_norm, encode_bm25_posting,
-    maxscore_top_k,
+    maxscore_top_k_with_cancel,
 };
 use crate::storage::sparse_search::stopwords::StopwordList;
 use crate::storage::text_search::normalize::NormalizeType;
@@ -618,6 +619,22 @@ impl Bm25Index {
         b_override: Option<f64>,
         filter: &EntityFilter,
     ) -> Result<Vec<Bm25SearchHit>> {
+        self.search_top_k_with_cancel(query, top_k, k1_override, b_override, filter, None)
+    }
+
+    /// Cancellable variant of [`Bm25Index::search_top_k`].
+    pub fn search_top_k_with_cancel(
+        &self,
+        query: &str,
+        top_k: usize,
+        k1_override: Option<f64>,
+        b_override: Option<f64>,
+        filter: &EntityFilter,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Bm25SearchHit>> {
+        if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+            return Err(DatabaseError::Interrupted);
+        }
         if top_k == 0 {
             return Ok(Vec::new());
         }
@@ -650,6 +667,9 @@ impl Bm25Index {
 
         let mut cursors = Vec::with_capacity(query_terms.len());
         for (term, qtf) in query_terms {
+            if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+                return Err(DatabaseError::Interrupted);
+            }
             let Some((term_id, df)) = self.trie.find_exact(&term)? else {
                 continue;
             };
@@ -672,7 +692,7 @@ impl Bm25Index {
             )?);
         }
 
-        let raw = maxscore_top_k(cursors, top_k, filter)?;
+        let raw = maxscore_top_k_with_cancel(cursors, top_k, filter, cancel)?;
         Ok(raw
             .into_iter()
             .map(|(score, entity_id)| Bm25SearchHit { entity_id, score })

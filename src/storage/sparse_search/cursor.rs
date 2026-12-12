@@ -1,8 +1,9 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-use crate::error::Result;
+use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BptIter, Record};
 
 /// Maximum 48-bit entity ID (`NodeId` or `EdgeId`).
@@ -328,10 +329,33 @@ fn finish_heap(heap: BinaryHeap<TopKEntry>) -> Vec<(f64, u64)> {
 /// Returns up to `top_k` `(score, entity_id)` pairs ordered by `(score DESC, entity_id ASC)`.
 /// Automatically takes a direct-seek fast path when `filter` is a small sorted candidate list.
 pub fn maxscore_top_k<C: PostingCursor>(
-    mut cursors: Vec<C>,
+    cursors: Vec<C>,
     top_k: usize,
     filter: &EntityFilter,
 ) -> Result<Vec<(f64, u64)>> {
+    maxscore_top_k_with_cancel(cursors, top_k, filter, None)
+}
+
+#[inline]
+fn check_cancel(cancel: Option<&AtomicBool>) -> Result<()> {
+    if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+        Err(DatabaseError::Interrupted)
+    } else {
+        Ok(())
+    }
+}
+
+/// Cancellable variant of [`maxscore_top_k`].
+///
+/// Checks `cancel` at entry and on every candidate document in both the MaxScore loop and
+/// the selective-seek fast path, returning `Err(DatabaseError::Interrupted)` promptly.
+pub fn maxscore_top_k_with_cancel<C: PostingCursor>(
+    mut cursors: Vec<C>,
+    top_k: usize,
+    filter: &EntityFilter,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<(f64, u64)>> {
+    check_cancel(cancel)?;
     if top_k == 0 || cursors.is_empty() {
         return Ok(Vec::new());
     }
@@ -355,13 +379,14 @@ pub fn maxscore_top_k<C: PostingCursor>(
 
     // Fast path for highly selective sorted candidate lists: seek cursors directly to each target ID.
     if let Some(target_ids) = filter.selective_ids() {
-        return selective_seek_top_k(&mut cursors, &prefix_ub, top_k, target_ids);
+        return selective_seek_top_k(&mut cursors, &prefix_ub, top_k, target_ids, cancel);
     }
 
     let mut heap: BinaryHeap<TopKEntry> = BinaryHeap::with_capacity(top_k.min(1024) + 1);
     let mut first_essential: usize = 0;
 
     while first_essential < m {
+        check_cancel(cancel)?;
         // Find minimum doc_id across all essential cursors.
         let mut min_doc = u64::MAX;
         for c in &cursors[first_essential..m] {
@@ -435,11 +460,13 @@ fn selective_seek_top_k<C: PostingCursor>(
     prefix_ub: &[f64],
     top_k: usize,
     sorted_ids: &[u64],
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<(f64, u64)>> {
     let mut heap: BinaryHeap<TopKEntry> = BinaryHeap::with_capacity(top_k.min(1024) + 1);
     let m = cursors.len();
 
     for &doc_id in sorted_ids {
+        check_cancel(cancel)?;
         let theta = if heap.len() >= top_k {
             heap.peek().map_or(0.0, |w| w.score)
         } else {

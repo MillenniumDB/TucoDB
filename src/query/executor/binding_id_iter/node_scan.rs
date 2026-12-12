@@ -61,6 +61,7 @@ impl BindingIdIter for NodeScan {
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
+        ctx.check_interrupted()?;
         if let Some(it) = &mut self.iter
             && let Some(rec_res) = it.next()
         {

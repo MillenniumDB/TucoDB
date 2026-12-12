@@ -37,7 +37,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 | 3 | I1 ✅ | Import keeps every value of a repeated property (**fixed**) | Index and reads disagree; stats are double-counted | `known_bugs_import/dup_*` (4 queries) |
 | 4 | I6 ✅ | Re-import leaves a stale `graph.db-journal`, which is replayed over the fresh import (**fixed**: importing into an existing database is rejected) | Corrupted fresh import | `i6_reimport_into_existing_database_is_rejected` |
 | 5 | E1/E2 | Updates write to entities deleted earlier in the same statement | Ghost nodes, orphan index entries | `e1_…`, `e2_…` |
-| 6 | S3 | Lazy `RowStream` holds no read permit | A concurrent write mutates pages under an open stream (reachable from the Python and Node bindings) | `s3_row_stream_is_isolated_from_concurrent_writer` |
+| 6 | S3 ✅ | Lazy `RowStream` holds no read permit (**fixed**) | A concurrent write mutates pages under an open stream (reachable from the Python and Node bindings) | `s3_row_stream_is_isolated_from_concurrent_writer` |
 | 7 | S1 | `BPlusTreeDir<8>` directory page overflows | Panic in BM25 `term_stats` trees | `s1_dir_page_layout_*` |
 | 8 | S2 | Leaf split after deletes panics, then the process aborts | Process abort | `known_bugs_leaf_split_test` |
 | 9 | Q4 ✅ | `RETURN DISTINCT … ORDER BY … LIMIT <huge>` aborts the process (new in `dfc6fc1`) (**fixed**) | Kills the host process, including the bindings | `known_bugs_query/distinct_order_huge_limit` |
@@ -73,6 +73,11 @@ Where the correct behaviour was a judgement call, the expected output records th
 **S3. `RowStream` holds no read permit** · `db.rs:651`, `db.rs:183` · High · Reproduced
 - **Defect:** the read guard in `query_stream_with_cancel` is a local that is dropped on return. The lazy stream keeps pinned leaves, cached bitsets and a `BptQueryCache` while a writer, from another thread or the same one, splits or recompresses those leaves.
 - **Test:** `s3_row_stream_is_isolated_from_concurrent_writer` shows a write committing while the stream is open.
+- **Status: ✅ FIXED.**
+  - **Change:** `RwGate` now issues an owned `OwnedReadPermit` (`Arc<RwGate>`) held as the last field of `RowStream`, keeping `RowStream: Send` while guaranteeing the iterator pipeline (`plan`, pinned pages, caches) is dropped before the read permit is released.
+  - **Lifecycle:** `RowStream::finish()` drops `plan` and releases the permit as soon as the stream reaches exhaustion, cancellation, or error (so a caller that keeps an exhausted stream in scope does not block writes). Early drop releases them via `Drop`. Queries executed inside an active `WriteTransaction` / `OwnedWriteTransaction` continue to pass `None` because the transaction already holds the exclusive write permit.
+  - **Same-thread safety:** `RwGate` tracks active reader threads and returns a `QueryExecution` error if the same thread starts a write while holding an open stream, instead of deadlocking.
+  - **Tests:** `s3_row_stream_is_isolated_from_concurrent_writer` and `s3_row_stream_permit_lifecycle_and_same_thread_guard` in `tests/known_bugs_test.rs`.
 
 **S4. Journal directory entry never fsynced** · `journal.rs:64-83`, `:162-168` · Medium · Read
 - **Effect:** depending on the filesystem, a crash can lose the hot journal, so a torn transaction can't be rolled back. Or the unlink is not durable, so a committed transaction is rolled back on reopen.
@@ -119,6 +124,8 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Example:** `date("2000-01-01")` → `datetime("2000-01-01T00:00:00Z")` reports `properties_set=0` and keeps the old form. Timezone-only changes are also lost.
 - **Fix:** compare the encoded records.
 - **Test:** `known_bugs_updates/datetime_set_same_instant`.
+- **Status: ✅ FIXED.** `set_node_property` and `set_edge_property` now use `Value::storage_eq`, which compares `DateTime::to_u64()` (distinguishing `date`/`datetime`/`time` subkinds and timezone offsets, including inside nested `List` and `Dict` values).
+  - **Tests:** `known_bugs_updates/datetime_set_same_instant` and `c2_datetime_set_same_instant_other_form_or_tz` in `tests/known_bugs_test.rs`.
 
 **C3. `Hash` and `Eq` disagree for `Double(-0.0)`** · `value.rs:1056` · Medium · Reproduced
 - **Effect:** `0.0 == -0.0`, but the two hash differently, which breaks DISTINCT, GROUP BY and HashJoin.
@@ -271,14 +278,22 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Defect:** the variable is created with type `Unassigned`, which has size 0.
 - **Effect:** `range end index 12 out of range` at `binding_id.rs:79`.
 - **Test:** `known_bugs_query/var_used_before_match`.
+- **Status: ✅ FIXED.**
+  - **Var upgrade & AST sync:** `VarManager::get_or_create_var` now upgrades `Unassigned`/`Variant` (size 0) variables in place when a later pattern requires a `BindingId` slot (`Node`, `Edge`, `Label`, etc.), allocating a fresh `binding_id_pos` (and reserves a wide enough slot if an existing concrete slot is narrower). `Op::refresh_vars` then updates every embedded `Var` copy across the AST before `RETURN *` star-projection and at the end of `QueryParser::parse()`.
+  - **Nested-loop value isolation:** `IndexNestedLoopJoin` now clears `rhs`-only variables that `lhs` referenced before `rhs` ran back to `Value::Null` before advancing `lhs` (empty list / zero overhead for normal queries), and `IndexLeftOuterJoin` restores its already-cloned `saved_left` binding before advancing `left`. Without this, `WHERE ?b IS NULL MATCH (?b :Dist)` would leak row 1's `?b` into row 2 and return 4 rows instead of 16.
+  - **Tests:** `known_bugs_query/var_used_before_match` and `q5_var_used_before_match_variants` in `tests/known_bugs_test.rs` (covering `WHERE`/`LET` before `MATCH`, shifted `binding_id_pos`, `RETURN *`, `OPTIONAL`, pre-`MATCH` property reads, and edge/label vars).
 
 **Q6. RETURN aliases overwrite pattern variables** · `parser/mod.rs` `parse_return_items` (~2457) · Medium · Reproduced
 - **Example:** `RETURN ?y AS ?x, ?x AS ?y` returns `AY1,AY1`.
 - **Test:** `known_bugs_query/return_alias_swap`.
+- **Status: ✅ FIXED.** `RETURN … AS ?name` now allocates a fresh output `Var` (`create_var`), so aliases never overwrite pattern variables or collide on duplicate alias names; `substitute_return_aliases` matches by variable name so `HAVING`/`ORDER BY` references to `RETURN` aliases still resolve.
+  - **Tests:** `known_bugs_query/return_alias_swap` and `q6_return_alias_swap_and_duplicate_aliases` in `tests/known_bugs_test.rs`.
 
 **Q7. `-<digit>` is always lexed as a negative literal** · `parser/lexer.rs:383` · Medium · Reproduced
 - **Example:** `?x.v-1` fails with `Unexpected trailing token Integer(-1)`.
 - **Test:** `known_bugs_query/subtraction_without_spaces`.
+- **Status: ✅ FIXED.** `-` (when not `-[` or `->`) always lexes as `TokenKind::Minus`, and unary `-` folds directly into negative `Int`/`Double` literals in `ExprParser` (preserving range/equality pushdown) while `TokenKind::IntMinMagnitude` keeps `-9223372036854775808` (`i64::MIN`) valid and bare `9223372036854775808` an out-of-range error. Inline properties, `DECIMAL(-...)`, and numeric options also accept unary `-`.
+  - **Tests:** `known_bugs_query/subtraction_without_spaces` and `q7_subtraction_without_spaces_and_negative_literals` in `tests/known_bugs_test.rs`.
 
 **Q8. Integer arithmetic overflow** · `expr/mod.rs:626` (Add), `:652` (Sub / unary minus) · Medium · Reproduced
 - **Effect:** panics in debug builds and wraps silently in release.
@@ -313,12 +328,16 @@ Where the correct behaviour was a judgement call, the expected output records th
 **E3. Tensor top-k fast path drops NULL distances** · `binding_iter/tensor_top_k_scan.rs:200-218, 297` · Medium · Reproduced
 - **Effect:** results depend on whether LIMIT is present (without LIMIT, NULL sorts first). A dim/dtype mismatch or a zero-norm query returns 0 rows.
 - **Test:** `known_bugs_query/tensor_topk_null_distance.ordered`.
+- **Status: ✅ FIXED.** `TensorTopKScan` now preserves NULL-distance candidates (missing tensor property, zero-norm vector under cosine, or invalid/mismatched/zero-norm query tensor), ordering NULLs first in `ASC` and last in `DESC` to match the exact prefix of no-`LIMIT` `ORDER BY`. `integration_tests/tensors/results/cosine_top_k.ordered.csv` and `tests/tensor_test.rs` (which previously asserted the old fast-path omission of the zero-norm article) were updated to match `ORDER BY` semantics.
+  - **Tests:** `known_bugs_query/tensor_topk_null_distance.ordered` and `e3_tensor_top_k_preserves_null_distances` in `tests/known_bugs_test.rs`.
 
 **E4. `OrderedPropertyScan::explain()` hides its runtime fallback** · `ordered_property_scan.rs:360-373` · Low/Medium · Reproduced by the reviewer
 - **Effect:** EXPLAIN ANALYZE shows the wrong plan shape and timings.
 
 **E5. Operators don't check for cancellation in `next()`** · `filter.rs:37`, `binding_id_iter/index_scan.rs:67`, DistinctHash, Slice, BGPIter · Low/Medium · Read
 - **Effect:** a selective scan can't be cancelled until it finishes.
+- **Status: ✅ FIXED.** Added `ctx.check_interrupted()?` inside `next()` loops of `Filter`, `DistinctHash`, `Slice`, `BGPIter`, `IndexNestedLoopJoin`, `IndexScan`, `NodeScan`, `IndexNestedLoopJoinId`, and `UnionBindingIdIter`.
+  - **Test:** `e5_operators_cancel_mid_scan` in `tests/known_bugs_test.rs`.
 
 **E6. `partial_cmp(...).unwrap_or(Equal)` with NaN is not a total order** · `order_by.rs:74, 250`, `top_k.rs` · Low · Possible
 - **Effect:** since Rust 1.81 the sort may panic. Only reachable through parameters or the API.
@@ -355,6 +374,8 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Effect:** the lowest BM25 hit scores 0, and dense-only hits never get a BM25 score.
 
 **T7. BM25 without LIMIT is not cancellable** · `sparse_search/cursor.rs:364-428`, `bm25_search_scan.rs:281` · Low · Read
+- **Status: ✅ FIXED.** Added `maxscore_top_k_with_cancel` (checking cancellation on every candidate in both the MaxScore loop and `selective_seek_top_k`) and `Bm25Index::search_top_k_with_cancel`, wired `ctx.interruption_requested` from `Bm25SearchScan` (including label filter collection) and `HybridSearchScan`, while keeping the existing `maxscore_top_k` / `search_top_k` APIs intact.
+  - **Test:** `t7_bm25_search_cancels_mid_scan` in `tests/known_bugs_test.rs`.
 
 **T8. Line editor uses char count instead of display width** · `cli/line_editor.rs:1854-1905, 1970` · Low · Read
 - **Effect:** CJK, emoji, combining marks and ANSI prompts lay out wrongly.

@@ -184,13 +184,24 @@ impl QueryResult {
 pub struct RowStream {
     columns: Arc<[String]>,
     proj_vars: Vec<Var>,
-    plan: Box<dyn BindingIter>,
+    plan: Option<Box<dyn BindingIter>>,
     ctx: ExecutionContext,
     started: bool,
     finished: bool,
+    // Must remain the last field so `plan` (which may hold pinned pages and query caches)
+    // and `ctx` are dropped before the read permit is released.
+    _read_permit: Option<OwnedReadPermit>,
 }
 
 impl RowStream {
+    fn finish(&mut self) {
+        self.finished = true;
+        // Drop the iterator pipeline before releasing the read permit so no pinned pages
+        // outlive the permit while a writer can proceed.
+        self.plan = None;
+        self._read_permit = None;
+    }
+
     /// Returns the projected column names (in order).
     pub fn columns(&self) -> &[String] {
         &self.columns
@@ -213,16 +224,30 @@ impl RowStream {
         }
 
         if !self.started {
-            self.ctx.check_interrupted()?;
+            if let Err(e) = self.ctx.check_interrupted() {
+                self.finish();
+                return Err(e);
+            }
             self.started = true;
-            if let Err(e) = self.plan.begin(&mut self.ctx) {
-                self.finished = true;
+            let Some(plan) = self.plan.as_mut() else {
+                self.finish();
+                return Ok(None);
+            };
+            if let Err(e) = plan.begin(&mut self.ctx) {
+                self.finish();
                 return Err(e);
             }
         }
 
-        self.ctx.check_interrupted()?;
-        match self.plan.next(&mut self.ctx) {
+        if let Err(e) = self.ctx.check_interrupted() {
+            self.finish();
+            return Err(e);
+        }
+        let Some(plan) = self.plan.as_mut() else {
+            self.finish();
+            return Ok(None);
+        };
+        match plan.next(&mut self.ctx) {
             Ok(true) => {
                 let mut values = Vec::with_capacity(self.proj_vars.len());
                 for var in &self.proj_vars {
@@ -231,11 +256,11 @@ impl RowStream {
                 Ok(Some(Row::new(self.columns.clone(), values)))
             }
             Ok(false) => {
-                self.finished = true;
+                self.finish();
                 Ok(None)
             }
             Err(e) => {
-                self.finished = true;
+                self.finish();
                 Err(e)
             }
         }
@@ -265,13 +290,14 @@ impl Iterator for RowStream {
 
 struct RwGateState {
     readers: usize,
+    reader_threads: Vec<ThreadId>,
     writer_thread: Option<ThreadId>,
 }
 
 /// Lightweight single-writer / multi-reader coordination gate that supports both borrowed
-/// (`WriteTransaction<'_>`) and owned (`OwnedWriteTransaction`) permits without `unsafe`,
-/// and returns a clear error instead of deadlocking on same-thread reentrant access while a
-/// write transaction is active.
+/// (`WriteTransaction<'_>`) and owned (`OwnedWriteTransaction`, `RowStream`) permits without
+/// `unsafe`, and returns a clear error instead of deadlocking on same-thread reentrant access
+/// while a write transaction or read stream is active.
 struct RwGate {
     state: Mutex<RwGateState>,
     cvar: Condvar,
@@ -282,9 +308,21 @@ impl RwGate {
         Self {
             state: Mutex::new(RwGateState {
                 readers: 0,
+                reader_threads: Vec::new(),
                 writer_thread: None,
             }),
             cvar: Condvar::new(),
+        }
+    }
+
+    fn release_read(&self, owner: ThreadId) {
+        let mut guard = lock_recover(&self.state);
+        guard.readers -= 1;
+        if let Some(pos) = guard.reader_threads.iter().position(|&t| t == owner) {
+            guard.reader_threads.swap_remove(pos);
+        }
+        if guard.readers == 0 {
+            self.cvar.notify_all();
         }
     }
 
@@ -300,7 +338,30 @@ impl RwGate {
             guard = self.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
         }
         guard.readers += 1;
-        Ok(ReadPermit { gate: self })
+        guard.reader_threads.push(current);
+        Ok(ReadPermit {
+            gate: self,
+            owner_thread: current,
+        })
+    }
+
+    fn acquire_read_owned(gate: &Arc<Self>) -> Result<OwnedReadPermit> {
+        let current = std::thread::current().id();
+        let mut guard = lock_recover(&gate.state);
+        if guard.writer_thread == Some(current) {
+            return Err(DatabaseError::QueryExecution(
+                "A write transaction is already active on this thread; use the transaction handle or commit/rollback it first".into(),
+            ));
+        }
+        while guard.writer_thread.is_some() {
+            guard = gate.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        }
+        guard.readers += 1;
+        guard.reader_threads.push(current);
+        Ok(OwnedReadPermit {
+            gate: Arc::clone(gate),
+            owner_thread: current,
+        })
     }
 
     /// Acquires a read permit for infallible metadata lookups; if the calling thread already
@@ -315,7 +376,11 @@ impl RwGate {
             guard = self.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
         }
         guard.readers += 1;
-        Some(ReadPermit { gate: self })
+        guard.reader_threads.push(current);
+        Some(ReadPermit {
+            gate: self,
+            owner_thread: current,
+        })
     }
 
     fn acquire_write(gate: &Arc<Self>) -> Result<WritePermit> {
@@ -324,6 +389,11 @@ impl RwGate {
         if guard.writer_thread == Some(current) {
             return Err(DatabaseError::QueryExecution(
                 "A write transaction is already active on this thread; commit or rollback it before starting another write".into(),
+            ));
+        }
+        if guard.reader_threads.contains(&current) {
+            return Err(DatabaseError::QueryExecution(
+                "A query stream is still open on this thread; exhaust or drop it before starting a write".into(),
             ));
         }
         while guard.writer_thread.is_some() || guard.readers > 0 {
@@ -338,15 +408,23 @@ impl RwGate {
 
 struct ReadPermit<'a> {
     gate: &'a RwGate,
+    owner_thread: ThreadId,
 }
 
 impl Drop for ReadPermit<'_> {
     fn drop(&mut self) {
-        let mut guard = lock_recover(&self.gate.state);
-        guard.readers -= 1;
-        if guard.readers == 0 {
-            self.gate.cvar.notify_all();
-        }
+        self.gate.release_read(self.owner_thread);
+    }
+}
+
+struct OwnedReadPermit {
+    gate: Arc<RwGate>,
+    owner_thread: ThreadId,
+}
+
+impl Drop for OwnedReadPermit {
+    fn drop(&mut self) {
+        self.gate.release_read(self.owner_thread);
     }
 }
 
@@ -763,8 +841,8 @@ impl Database {
         params: &Params,
         cancel_token: Arc<AtomicBool>,
     ) -> Result<RowStream> {
-        let _guard = self.rw_gate.acquire_read()?;
-        self.query_stream_unlocked(mql, params, cancel_token)
+        let permit = RwGate::acquire_read_owned(&self.rw_gate)?;
+        self.query_stream_unlocked(mql, params, cancel_token, Some(permit))
     }
 
     fn query_stream_unlocked(
@@ -772,6 +850,7 @@ impl Database {
         mql: &str,
         params: &Params,
         cancel_token: Arc<AtomicBool>,
+        read_permit: Option<OwnedReadPermit>,
     ) -> Result<RowStream> {
         let mut var_mgr = VarManager::new();
         let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
@@ -807,10 +886,11 @@ impl Database {
         Ok(RowStream {
             columns: Arc::from(col_names),
             proj_vars,
-            plan,
+            plan: Some(plan),
             ctx,
             started: false,
             finished: false,
+            _read_permit: read_permit,
         })
     }
 
@@ -1034,7 +1114,7 @@ impl<'a> WriteTransaction<'a> {
     /// Runs a parameterized read query inside this open transaction (read-your-own-writes).
     pub fn query_with_params(&self, mql: &str, params: &Params) -> Result<QueryResult> {
         self.db
-            .query_stream_unlocked(mql, params, Arc::new(AtomicBool::new(false)))?
+            .query_stream_unlocked(mql, params, Arc::new(AtomicBool::new(false)), None)?
             .collect_all()
     }
 
@@ -1122,7 +1202,7 @@ impl OwnedWriteTransaction {
     /// Runs a parameterized read query inside this open transaction (read-your-own-writes).
     pub fn query_with_params(&self, mql: &str, params: &Params) -> Result<QueryResult> {
         self.db
-            .query_stream_unlocked(mql, params, Arc::new(AtomicBool::new(false)))?
+            .query_stream_unlocked(mql, params, Arc::new(AtomicBool::new(false)), None)?
             .collect_all()
     }
 

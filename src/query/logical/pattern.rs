@@ -3,7 +3,7 @@ use std::fmt;
 use crate::catalog::Value;
 use crate::catalog::ids::{EdgeId, LabelId, NodeId};
 use crate::query::logical::path::PathPattern;
-use crate::query::var::Var;
+use crate::query::var::{Var, VarManager};
 
 /// Represents either an unbound/bound query variable or a concrete term/constant ID.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -32,6 +32,12 @@ impl<T> VarOr<T> {
         match self {
             Self::Var(_) => None,
             Self::Term(t) => Some(t),
+        }
+    }
+
+    pub fn refresh_var(&mut self, var_mgr: &VarManager) {
+        if let Self::Var(v) = self {
+            var_mgr.refresh_var(v);
         }
     }
 }
@@ -317,5 +323,41 @@ impl OpBasicGraphPattern {
     pub fn add_disjoint_var(&mut self, var: Var) -> &mut Self {
         self.disjoint_vars.push(var);
         self
+    }
+
+    /// Synchronizes all embedded `Var` copies with their final canonical definitions in `var_mgr`.
+    pub fn refresh_vars(&mut self, var_mgr: &VarManager) {
+        for nl in &mut self.node_labels {
+            nl.node.refresh_var(var_mgr);
+            nl.label.refresh_var(var_mgr);
+        }
+        for edge in &mut self.edges {
+            edge.from.refresh_var(var_mgr);
+            edge.to.refresh_var(var_mgr);
+            edge.label.refresh_var(var_mgr);
+            edge.edge.refresh_var(var_mgr);
+        }
+        for np in &mut self.node_properties {
+            np.node.refresh_var(var_mgr);
+        }
+        for ep in &mut self.edge_properties {
+            ep.edge.refresh_var(var_mgr);
+        }
+        for npr in &mut self.node_property_ranges {
+            npr.node.refresh_var(var_mgr);
+        }
+        for epr in &mut self.edge_property_ranges {
+            epr.edge.refresh_var(var_mgr);
+        }
+        for path in &mut self.paths {
+            path.from.refresh_var(var_mgr);
+            path.to.refresh_var(var_mgr);
+            if let Some(v) = &mut path.path_var {
+                var_mgr.refresh_var(v);
+            }
+        }
+        for dv in &mut self.disjoint_vars {
+            var_mgr.refresh_var(dv);
+        }
     }
 }

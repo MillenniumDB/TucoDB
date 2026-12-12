@@ -70,8 +70,10 @@ impl BindingIter for IndexLeftOuterJoin {
                     return Ok(true);
                 }
 
+                if let Some(saved) = self.saved_left.take() {
+                    ctx.binding = saved;
+                }
                 self.has_left = false;
-                self.saved_left = None;
             }
 
             if !self.left.next(ctx)? {

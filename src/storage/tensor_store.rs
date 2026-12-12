@@ -622,6 +622,45 @@ impl TensorFileStore {
     /// Performs a fast, contiguous, multi-threaded TopK scan directly over `.vec` and `.meta`,
     /// bypassing `BufferManager` and avoiding per-vector heap allocations.
     ///
+    /// Collects entity IDs that currently have an ALIVE slot producing a non-NULL distance
+    /// for `metric` (all ALIVE slots, excluding zero-norm vectors for `DistanceMetric::Cosine`).
+    pub fn collect_valid_entity_ids(&self, metric: DistanceMetric) -> Result<Vec<u64>> {
+        let (slot_count, deferred_frees, pending_alive) = {
+            let st = self.state.lock().unwrap();
+            (
+                st.slot_count,
+                st.deferred_frees.clone(),
+                st.pending_alive.clone(),
+            )
+        };
+        if slot_count == 0 {
+            return Ok(Vec::new());
+        }
+
+        let meta_len = (slot_count as usize) * META_RECORD_SIZE;
+        let mut meta_bytes = vec![0u8; meta_len];
+        self.meta_file.read_exact_at(&mut meta_bytes, 0)?;
+        for (slot, rec) in &pending_alive {
+            let off = (*slot as usize) * META_RECORD_SIZE;
+            meta_bytes[off..off + META_RECORD_SIZE].copy_from_slice(rec);
+        }
+
+        let mut ids = Vec::with_capacity(slot_count as usize);
+        for s in 0..slot_count {
+            if !deferred_frees.is_empty() && deferred_frees.contains(&s) {
+                continue;
+            }
+            let off = (s as usize) * META_RECORD_SIZE;
+            if let Some((eid, norm)) =
+                decode_meta_record(&meta_bytes[off..off + META_RECORD_SIZE])
+                && !(metric == DistanceMetric::Cosine && norm == 0.0)
+            {
+                ids.push(eid);
+            }
+        }
+        Ok(ids)
+    }
+
     /// Returns up to `top_n` `(score, entity_id)` pairs sorted in the requested order
     /// (`ascending == true` for smallest scores first, `false` for largest scores first).
     pub fn parallel_top_k_scan<F>(

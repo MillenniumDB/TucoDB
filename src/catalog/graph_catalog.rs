@@ -2065,7 +2065,7 @@ impl GraphCatalog {
         if existing_recs.len() == 1 {
             let existing_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
             let decoded = self.decode_property_value(key_id, false, &existing_val_rec)?;
-            if &decoded == value {
+            if decoded.storage_eq(value) {
                 return Ok(PropertyChange {
                     changed: false,
                     old_value: Some(decoded),
@@ -2266,7 +2266,7 @@ impl GraphCatalog {
         if existing_recs.len() == 1 {
             let existing_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
             let decoded = self.decode_property_value(key_id, true, &existing_val_rec)?;
-            if &decoded == value {
+            if decoded.storage_eq(value) {
                 return Ok(PropertyChange {
                     changed: false,
                     old_value: Some(decoded),

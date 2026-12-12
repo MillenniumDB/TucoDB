@@ -1164,6 +1164,27 @@ impl Value {
             }),
         }
     }
+
+    /// Exact stored-form equality used by property mutation no-change checks (`SET`).
+    ///
+    /// Unlike `PartialEq` (where `DateTime::eq` compares only the UTC instant), this also
+    /// distinguishes `DateTime` subkinds (`date` vs `datetime` vs `time`) and timezone offsets,
+    /// including inside nested `List` and `Dict` values.
+    pub fn storage_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::DateTime(a), Self::DateTime(b)) => a.to_u64() == b.to_u64(),
+            (Self::List(a), Self::List(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.storage_eq(y))
+            }
+            (Self::Dict(a), Self::Dict(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b)
+                        .all(|((k1, v1), (k2, v2))| k1 == k2 && v1.storage_eq(v2))
+            }
+            _ => self == other,
+        }
+    }
 }
 
 impl PartialEq for Value {

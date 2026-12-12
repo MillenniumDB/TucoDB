@@ -47,6 +47,7 @@ impl BindingIdIter for IndexNestedLoopJoinId {
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
         loop {
+            ctx.check_interrupted()?;
             if !self.lhs_has_next {
                 return Ok(false);
             }

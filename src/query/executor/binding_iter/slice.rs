@@ -34,6 +34,7 @@ impl BindingIter for Slice {
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
         while self.current_offset < self.offset {
+            ctx.check_interrupted()?;
             if !self.child.next(ctx)? {
                 return Ok(false);
             }
@@ -44,6 +45,7 @@ impl BindingIter for Slice {
             return Ok(false);
         }
 
+        ctx.check_interrupted()?;
         if self.child.next(ctx)? {
             self.yielded_count += 1;
             Ok(true)

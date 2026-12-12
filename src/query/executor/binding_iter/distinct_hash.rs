@@ -31,7 +31,11 @@ impl BindingIter for DistinctHash {
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
-        while self.child.next(ctx)? {
+        loop {
+            ctx.check_interrupted()?;
+            if !self.child.next(ctx)? {
+                return Ok(false);
+            }
             let key: Vec<Value> = self
                 .projected_vars
                 .iter()
@@ -42,7 +46,6 @@ impl BindingIter for DistinctHash {
                 return Ok(true);
             }
         }
-        Ok(false)
     }
 
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {

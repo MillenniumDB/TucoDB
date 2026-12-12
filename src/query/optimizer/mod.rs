@@ -892,19 +892,33 @@ impl Optimizer {
                 if sequence.is_empty() {
                     return Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new())));
                 }
+                let mut lhs_bound_vars = self.safe_assigned_vars.clone();
+                lhs_bound_vars.extend(sequence[0].get_all_vars());
+                let mut lhs_referenced_vars = sequence[0].get_referenced_vars();
                 let mut current = self.optimize_inner(&sequence[0])?;
                 for next_op in &sequence[1..] {
                     let next_iter = self.optimize_inner(next_op)?;
                     current = self.apply_pending_properties(current);
-                    current = self.wrap_iter(Box::new(IndexNestedLoopJoin::new(current, next_iter)));
+                    let rhs_bound = next_op.get_all_vars();
+                    let reset_vars: Vec<Var> = rhs_bound
+                        .iter()
+                        .filter(|v| !lhs_bound_vars.contains(v) && lhs_referenced_vars.contains(v))
+                        .cloned()
+                        .collect();
+                    current = self.wrap_iter(Box::new(IndexNestedLoopJoin::with_reset_vars(
+                        current, next_iter, reset_vars,
+                    )));
+                    lhs_bound_vars.extend(rhs_bound);
+                    lhs_referenced_vars.extend(next_op.get_referenced_vars());
                 }
                 Ok(current)
             }
             Op::Optional { left, right } => {
+                let mut left_vars = self.safe_assigned_vars.clone();
                 let left_iter = self.optimize_inner(left)?;
                 let left_iter = self.apply_pending_properties(left_iter);
 
-                let left_vars = left.get_all_vars();
+                left_vars.extend(left.get_all_vars());
                 let right_vars = right.get_all_vars();
                 let right_only_vars: Vec<Var> = right_vars
                     .into_iter()
