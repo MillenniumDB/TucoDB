@@ -109,6 +109,14 @@ You can verify the imported database file, its dictionary tables, and raw B+Tree
 cargo run -- inspect test_graph
 ```
 
+To check the file's structure instead (every B+tree, paired trees, statistics, page ownership and the free list, text and BM25 document frequencies), pass `--check`. It prints `OK` or one `PROBLEM:` line per finding, and exits with status 1 if there is any:
+
+```bash
+cargo run -- inspect --check test_graph
+```
+
+The same check is available from Rust as `Database::check_integrity()`, which returns the list of problems.
+
 ---
 
 ### Step 3: Run Queries from the Terminal

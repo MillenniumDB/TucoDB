@@ -475,6 +475,19 @@ impl TextIndex {
             .collect())
     }
 
+    /// Every page the index owns (trie and postings tree), as [`Self::free_all_pages`] frees.
+    pub fn owned_pages(&self) -> Result<Vec<u32>> {
+        let mut pages = self.trie.collect_all_pages()?;
+        pages.extend(self.bpt.collect_all_pages()?);
+        Ok(pages)
+    }
+
+    /// Checks that every term's document frequency equals its number of postings (T2), and
+    /// that no posting belongs to a term the trie does not know.
+    pub fn check_doc_frequencies(&self) -> Result<()> {
+        check_df(self.trie.list_entries()?, &self.bpt.all_records()?, "text")
+    }
+
     /// Reclaims all pages belonging to both the [`PagedTrie`] and the helper [`BPlusTree<14>`]
     /// back to `page_allocator`.
     pub fn free_all_pages(
@@ -573,4 +586,30 @@ impl SecondaryIndex for TextIndexHook {
         }
         Ok(())
     }
+}
+
+/// Shared by the text and BM25 checks: postings are keyed by a big-endian `u32` term ID.
+pub(crate) fn check_df(
+    entries: Vec<(String, u32, u32)>,
+    postings: &[crate::storage::bplus_tree::Record<14>],
+    what: &str,
+) -> Result<()> {
+    let mut counts: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for r in postings {
+        *counts.entry(u32::from_be_bytes(r[0..4].try_into().unwrap())).or_default() += 1;
+    }
+    for (term, id, df) in entries {
+        let n = counts.remove(&id).unwrap_or(0);
+        if n != df {
+            return Err(crate::error::DatabaseError::TreeIntegrity(format!(
+                "{what} index: term {term:?} has df {df} but {n} postings"
+            )));
+        }
+    }
+    if let Some((id, n)) = counts.into_iter().next() {
+        return Err(crate::error::DatabaseError::TreeIntegrity(format!(
+            "{what} index: {n} postings for term ID {id}, which the trie does not hold"
+        )));
+    }
+    Ok(())
 }

@@ -9,12 +9,14 @@ use rust_db::storage::resolve_existing_graph_folder;
 
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
-    eprintln!("  {} inspect <graph_folder>", prog);
+    eprintln!("  {} inspect [--check] <graph_folder>", prog);
     eprintln!();
     eprintln!("Example:");
     eprintln!("  {} inspect my_graph", prog);
     eprintln!();
     eprintln!("Options:");
+    eprintln!("  --check       Only check the file's structure (B+trees, paired trees, stats,");
+    eprintln!("                pages, free list, search indexes); exit 1 if a problem is found");
     eprintln!("  -h, --help    Show this help message");
 }
 
@@ -24,6 +26,8 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
         return Ok(());
     }
 
+    let check_only = args.iter().any(|a| a == "--check");
+    let args: Vec<&String> = args.iter().filter(|a| *a != "--check").collect();
     if args.len() != 1 {
         if args.len() > 1 {
             eprintln!("Error: Too many arguments.");
@@ -32,7 +36,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
         process::exit(1);
     }
 
-    let graph_folder = Path::new(&args[0]);
+    let graph_folder = Path::new(args[0]);
     let db_path = match resolve_existing_graph_folder(graph_folder) {
         Ok(p) => p,
         Err(e) => {
@@ -48,6 +52,19 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let buffer_manager = BufferManager::with_page_count(1024)?;
     let graph_id = buffer_manager.register_graph(&db_path)?;
     let catalog = GraphCatalog::open(buffer_manager, graph_id)?;
+
+    if check_only {
+        let problems = catalog.check_integrity()?;
+        if problems.is_empty() {
+            println!("OK: {} ({} pages) passed every structural check", db_path.display(), total_pages);
+            return Ok(());
+        }
+        for p in &problems {
+            println!("PROBLEM: {p}");
+        }
+        eprintln!("{} problem(s) found", problems.len());
+        process::exit(1);
+    }
 
     println!("========================================================");
     println!(" GRAPH FOLDER:  {}", graph_folder.display());

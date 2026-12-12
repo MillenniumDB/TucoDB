@@ -252,3 +252,16 @@ fn test_cli_import_from_stdin_dash_and_piped() {
         assert_eq!(csv, "?a,?b\nAlice,Bob\n");
     }
 }
+
+#[test]
+fn test_cli_inspect_check() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let qm = dir.path().join("g.qm");
+    std::fs::write(&qm, "A :P v:1\nB :P v:2\nA -> B :E\n").unwrap();
+    let graph = dir.path().join("g");
+    let st = Command::new(CLI_BIN).args(["import"]).arg(&qm).arg(&graph).status().unwrap();
+    assert!(st.success());
+    let out = Command::new(CLI_BIN).args(["inspect", "--check"]).arg(&graph).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("OK: "));
+}

@@ -663,6 +663,16 @@ impl Database {
         })
     }
 
+    /// Checks the structure of the whole database file: every B+tree, the agreement of
+    /// paired trees, the stored statistics, the ownership of every page and the free list, and
+    /// the text and BM25 indexes' document frequencies. Returns the problems found, empty when
+    /// the database is intact. It reads every page, so it costs a full scan.
+    pub fn check_integrity(&self) -> Result<Vec<String>> {
+        let _guard = self.rw_gate.acquire_read()?;
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
+        self.catalog.check_integrity()
+    }
+
     /// Resolves a `NodeId` to its typed [`NodeName`] (useful for displaying or exporting nodes).
     pub fn node_name(&self, node_id: NodeId) -> Result<Option<NodeName>> {
         let _guard = self.rw_gate.acquire_read()?;

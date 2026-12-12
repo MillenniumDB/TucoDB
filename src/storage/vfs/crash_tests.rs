@@ -159,9 +159,13 @@ pub(crate) fn dump(db: &Database) -> String {
     out
 }
 
-/// Structural checks a reopened database must pass (a first subset of plan §5: the stored
-/// counts against full scans).
+/// Structural checks a reopened database must pass: [`Database::check_integrity`] (plan §5),
+/// plus the stored counts against what queries see.
 pub(crate) fn check_integrity(db: &Database) -> std::result::Result<(), String> {
+    let problems = db.check_integrity().map_err(|e| e.to_string())?;
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
     let stats = db.stats().map_err(|e| e.to_string())?;
     let catalog = db.catalog();
     let nodes = db.query("MATCH (?n) RETURN ?n").map_err(|e| e.to_string())?;
@@ -543,6 +547,37 @@ fn index_registry() -> Scenario {
         setup: small_graph(),
         steps,
     }
+}
+
+/// Text and BM25 indexes kept in sync by updates, a string spanning pages, an index dropped.
+fn search_indexes() -> Scenario {
+    let docs: Vec<String> = (0..40)
+        .map(|i| format!("(D{i} :Doc {{k: {}, body: \"doc {i} apple {} words\"}})", i % 3, ["pie", "tart", "jam"][i % 3]))
+        .collect();
+    Scenario {
+        name: "search_indexes",
+        pool_bytes: POOL_DEFAULT,
+        setup: vec![exec(format!("INSERT {}", docs.join(", ")))],
+        steps: vec![
+            exec(r#"CREATE TEXT INDEX "t" WITH { property: "body" }"#),
+            exec(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#),
+            exec(r#"MATCH (?n :Doc) WHERE ?n.k == 0 SET ?n.body = "banana bread""#),
+            exec(format!(r#"INSERT (Big :Doc {{body: "{}"}})"#, "long text ".repeat(900))),
+            exec(r#"MATCH (?n :Doc) WHERE ?n.k == 2 DETACH DELETE ?n"#),
+            exec(r#"DROP TEXT INDEX "t""#),
+            exec(r#"INSERT (D99 :Doc {body: "apple pie again"})"#),
+        ],
+    }
+}
+
+#[test]
+fn crash_search_indexes() {
+    crash_test(&search_indexes(), &CrashOptions::default());
+}
+
+#[test]
+fn errors_search_indexes() {
+    error_injection_test(&search_indexes(), &CrashOptions::default());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # Crash Simulator: Plan
 
-Status: **P1 and P2 done; P3 mostly done** (harness, oracle, scenarios; structural checks are a first subset). P4 is not started. I/O is intercepted with an in-memory file layer.
+Status: **P1–P3 done.** P4 (tensor sidecars, long randomized runs) is not started. I/O is intercepted with an in-memory file layer.
 
 ## 1. Goal
 
@@ -88,7 +88,7 @@ crash_test(scenario, oracle, Policies::all(), seeds)
    4. **Nested crash:** repeat the reopen with crash points inside recovery itself, then reopen again.
 3. **Oracle:** scenarios are lists of transactions with known effects. The oracle tracks the dump after each one, so "before or after the in-flight commit" is a set of two dumps.
 
-## 5. Structural checks (new `Database::check_integrity`, crate-private at first)
+## 5. Structural checks (`Database::check_integrity`, public; CLI `inspect --check`)
 
 - **B+trees:** every tree's keys are sorted, leaf links are consistent, and parent separators bound their children.
 - **Paired trees agree:** `node_key_value` ↔ `key_value_node` and the 5 edge trees hold the same facts.
@@ -105,7 +105,7 @@ This check is also useful outside crash tests, for example after each test in `k
 | :--- | :--- | :--- |
 | **P1** ✅ | `storage::vfs` with the `Os` backend; mechanical refactor of the storage call sites | All suites green; release benchmarks (import, 400k `SET`, 500 small commits) unchanged |
 | **P2** ✅ | `SimFs` with the durability model, crash points, the five crash images and error injection, plus unit tests of the model itself | Model tests: unsynced data lost under `DropAll`, an entry lost without a directory sync, torn writes at sector granularity |
-| **P3** (mostly) | Harness, oracle, crash-free graph dump, `check_integrity`; scenarios S4, S5 (wide schema forcing stats continuation pages), S10 (error injection), commit/rollback, STEAL with a 16-frame pool, recovery crash | Each scenario fails on the pre-fix code (checked by reverting the fix) and passes now |
+| **P3** ✅ | Harness, oracle, crash-free graph dump, `check_integrity`; scenarios S4, S5 (wide schema forcing stats continuation pages), S10 (error injection), commit/rollback, STEAL with a 16-frame pool, recovery crash | Each scenario fails on the pre-fix code (checked by reverting the fix) and passes now |
 | **P4** | Tensor sidecar scenarios (two-phase commit), DDL (index create/drop), long randomized runs behind `CRASH_SIM_ITERS`; optionally the import path | The tensor suspicion confirmed or ruled out; findings added to `review_findings.md` |
 
 Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about 500 lines plus tests. P3 is about 600 lines. P4 depends on what it finds.
@@ -132,8 +132,16 @@ Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about
 - **Where:** `src/storage/vfs/crash_tests.rs` (`cfg(test)`). The dump is ID-free: nodes (name, sorted labels, properties), edges (endpoints' names, label, properties) and registered secondary indexes, as sorted lines.
 - **Harness:** `crash_test` runs the oracle (dump after each step), counts the steps' operations on a separate run (dump queries evict pages with a tiny pool, which changes the count), then for each sampled crash point and each policy reopens, checks, and crashes again inside recovery (`DropAll`, `KeepAll`, `Torn`), requiring the same graph. `error_injection_test` fails one operation at a time and checks memory (or, after a failed rollback, that the handle refuses everything), then the reopen under `KeepAll` and `DropAll`.
 - **Acknowledgement:** a step that returns `Ok` after the crash point was never acknowledged (the process is dead); only steps finished before it count.
-- **Structural checks (first subset):** the stored node, edge, node-label, node-key and edge-key counts must match full scans; no journal may remain after reopening. The rest of §5 (B+tree order and links, paired trees, free list, text df, tensors) is still to do.
-- **Scenarios:** `commit_and_rollback` (auto-commit, explicit commit, explicit rollback, deletes, an out-of-row string), `flush_wide_schema` (S5: 300-key nodes and `flush`), `steal_small_pool` (16 frames, 300 nodes rewritten and deleted), `index_registry` (S13: 12 long-named registrations, unregistrations); crash and error-injection variants. 40 crash points and 2 nested recovery crashes per scenario by default (8 s in a debug build); `CRASH_SIM_ITERS=8` passes in 26 s (release).
+- **Structural checks:** `Database::check_integrity` (`src/catalog/integrity.rs`), plus the stored counts against what queries see; no journal may remain after reopening. It collects every problem instead of stopping at the first:
+  - **B+trees:** `BPlusTree::verify` walks each of the 14 trees: keys strictly ascending and fitting the page, every key within its ancestors' separator bounds (child `i` holds `key[i-1] <= r < key[i]`), all leaves at one depth, no page reached twice, `next_leaf` links in key order ending in 0. `BPlusTree::all_records` reads records through the directories, not the links.
+  - **Paired trees:** each tree's facts, rebuilt in a canonical byte order, equal its mirror's (`node_name`/`name_node`, `node_label`/`label_node`, both key-value pairs, all five edge trees against `edge_from_to_label`).
+  - **Stats:** node, edge, node-label, node-key and edge-key counts, and each label's and key's node and edge counts, match the trees; no label ID without a name.
+  - **Pages:** page 0, the stats chain, the string chain (ending at the header's last string page), every tree page and every text or BM25 index page (`owned_pages`) has exactly one owner, or is on the free list. The free list has no cycle, no page past the end and no page in use. A page that is neither is reported as leaked.
+  - **Text and BM25 indexes:** each term's df equals its posting count, and no posting has a term the trie does not know (`check_doc_frequencies`).
+  - If a tree is broken, record-level checks are skipped (they would only add noise), but its reachable pages are still claimed and the page checks still run.
+  - **Not yet:** tensor sidecars (P4).
+  - **Tested:** `catalog::integrity::tests` breaks one thing each (a record in one tree of a pair, a stored count, a used page on the free list, a leaked page, a leaf link, a df) and requires the check to report it. Healthy databases (a varied workload, every integration dataset after import) report nothing.
+- **Scenarios:** `search_indexes` (create text and BM25 indexes, update and delete indexed documents, a 9 KB string, drop an index), `commit_and_rollback` (auto-commit, explicit commit, explicit rollback, deletes, an out-of-row string), `flush_wide_schema` (S5: 300-key nodes and `flush`), `steal_small_pool` (16 frames, 300 nodes rewritten and deleted), `index_registry` (S13: 12 long-named registrations, unregistrations); crash and error-injection variants. 40 crash points and 2 nested recovery crashes per scenario by default (about 13 s in a debug build, with the full integrity check after every reopen); `CRASH_SIM_ITERS=8` passes in 37 s (release).
 - **Debugging:** `SimFs::set_trace` records each mutating operation (`write /g/graph.db @4096 +4096`, `sync_dir /g`, …), which is how failures are explained.
 - **Against the pre-fix code:**
   - Reverting S4 (no directory sync on the journal's first sync) fails all three crash scenarios: stats that disagree with scans, and a reopen that reads past the end of the file.
@@ -145,5 +153,5 @@ Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about
 ## 7. Open questions
 
 1. Should strict directory semantics stay the only mode, or should a lenient ext4-like mode also run, to tell real bugs from theoretical ones?
-2. Should `check_integrity` stay crate-private, or become public (`Database::check_integrity`, a CLI `inspect --check`)?
+2. ~~Should `check_integrity` stay crate-private?~~ Public: `Database::check_integrity`, and `rust-db inspect --check`.
 3. What runtime budget should the default `cargo test` have? Exhaustive crash points on small scenarios take seconds; long randomized runs would sit behind an environment variable.

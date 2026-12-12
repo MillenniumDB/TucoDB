@@ -727,6 +727,24 @@ impl Bm25Index {
             .collect())
     }
 
+    /// Every page the index owns, as [`Self::free_all_pages`] frees.
+    pub fn owned_pages(&self) -> Result<Vec<u32>> {
+        let mut pages = self.trie.collect_all_pages()?;
+        pages.extend(self.postings.collect_all_pages()?);
+        pages.extend(self.term_stats.collect_all_pages()?);
+        pages.push(self.header_page_num);
+        Ok(pages)
+    }
+
+    /// Checks that every term's document frequency equals its number of postings (T2).
+    pub fn check_doc_frequencies(&self) -> Result<()> {
+        crate::storage::text_search::index::check_df(
+            self.trie.list_entries()?,
+            &self.postings.all_records()?,
+            "BM25",
+        )
+    }
+
     /// Reclaims all pages belonging to the BM25 header, trie dictionary, postings tree,
     /// and term-stats tree back to `page_allocator`.
     pub fn free_all_pages(

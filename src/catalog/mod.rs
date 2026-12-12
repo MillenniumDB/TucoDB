@@ -6,6 +6,7 @@ pub mod header;
 pub mod ids;
 pub mod import;
 pub mod index_hook;
+pub mod integrity;
 pub mod node_name;
 pub mod page_allocator;
 pub mod stats;
