@@ -21,6 +21,15 @@ enum OrderedCursor {
     Done,
 }
 
+/// Which path the last `begin()` took, for `EXPLAIN ANALYZE` (E4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanPath {
+    NotStarted,
+    Index,
+    /// The index order could not be used; the reason, for the plan.
+    Fallback(&'static str),
+}
+
 /// Index-ordered scan over `key_value_node` (`KeyId + Value + NodeId`) that eliminates
 /// full-table materialization and sorting for single-node `ORDER BY ?n.prop [ASC|DESC] [LIMIT K]`.
 ///
@@ -48,6 +57,7 @@ pub struct OrderedPropertyScan {
     skipped: usize,
     emitted: usize,
     sparse_desc: bool,
+    path: ScanPath,
 }
 
 impl std::fmt::Debug for OrderedPropertyScan {
@@ -93,7 +103,15 @@ impl OrderedPropertyScan {
             skipped: 0,
             emitted: 0,
             sparse_desc: false,
+            path: ScanPath::NotStarted,
         }
+    }
+
+    /// Switches to the fallback child for `reason`.
+    fn fall_back(&mut self, ctx: &mut ExecutionContext, reason: &'static str) -> Result<()> {
+        self.cursor = OrderedCursor::Fallback;
+        self.path = ScanPath::Fallback(reason);
+        self.fallback.begin(ctx)
     }
 
     fn key_bounds(&self) -> (Record<19>, Record<19>) {
@@ -170,6 +188,7 @@ impl BindingIter for OrderedPropertyScan {
 
         if self.limit == 0 {
             self.cursor = OrderedCursor::Done;
+            self.path = ScanPath::Index;
             return Ok(());
         }
 
@@ -179,8 +198,7 @@ impl BindingIter for OrderedPropertyScan {
         // In MQL's Value::partial_cmp, `Null < everything`. For ASC, Null sorts first, so
         // only use the index scan when every node in the database has `key_id`.
         if self.ascending && nodes_with_key < total_nodes {
-            self.cursor = OrderedCursor::Fallback;
-            return self.fallback.begin(ctx);
+            return self.fall_back(ctx, "ASC with nodes missing the key");
         }
 
         // Skip checking any label that covers every node in the database
@@ -194,8 +212,7 @@ impl BindingIter for OrderedPropertyScan {
         // For unbounded ORDER BY (`limit == usize::MAX`), avoid N random `node_label` point
         // probes when selective labels must be checked per row.
         if self.limit == usize::MAX && !self.check_labels.is_empty() {
-            self.cursor = OrderedCursor::Fallback;
-            return self.fallback.begin(ctx);
+            return self.fall_back(ctx, "no LIMIT with selective labels");
         }
 
         // Probe first and last record in `key_value_node` for `key_id` (2 O(log N) probes)
@@ -209,8 +226,7 @@ impl BindingIter for OrderedPropertyScan {
             .next_record()?;
 
         let (Some(first), Some(last)) = (first_rec, last_rec) else {
-            self.cursor = OrderedCursor::Fallback;
-            return self.fallback.begin(ctx);
+            return self.fall_back(ctx, "no values for the key");
         };
 
         let tag0 = first[4];
@@ -225,8 +241,7 @@ impl BindingIter for OrderedPropertyScan {
             );
 
         if !supported_tag {
-            self.cursor = OrderedCursor::Fallback;
-            return self.fallback.begin(ctx);
+            return self.fall_back(ctx, "values of mixed or unordered types");
         }
 
         // Reject NaN doubles (would sort at end in raw bytes, whereas partial_cmp treats NaN specially)
@@ -236,12 +251,12 @@ impl BindingIter for OrderedPropertyScan {
             v0.copy_from_slice(&first[5..13]);
             v1.copy_from_slice(&last[5..13]);
             if Value::decode_sortable_f64(v0).is_nan() || Value::decode_sortable_f64(v1).is_nan() {
-                self.cursor = OrderedCursor::Fallback;
-                return self.fallback.begin(ctx);
+                return self.fall_back(ctx, "NaN values");
             }
         }
 
         self.sparse_desc = !self.ascending && nodes_with_key < total_nodes;
+        self.path = ScanPath::Index;
         self.cursor = if self.ascending {
             OrderedCursor::Asc(self.catalog.key_value_node.get_range(&kmin, &kmax)?)
         } else {
@@ -364,11 +379,20 @@ impl BindingIter for OrderedPropertyScan {
         } else {
             format!("limit={}, offset={}", self.limit, self.offset)
         };
+        // The fallback is always part of the plan: whether it runs is only known at `begin()`
+        // (E4). After execution the scan says which path ran; the fallback child carries its
+        // own statistics, so its time is not counted as the scan's.
+        let path = match self.path {
+            ScanPath::NotStarted => " | fallback if the index order cannot be used".to_string(),
+            ScanPath::Index => " | used: index order".to_string(),
+            ScanPath::Fallback(reason) => format!(" | used: fallback ({reason})"),
+        };
         PlanNode::new("OrderedPropertyScan")
             .with_details(format!(
-                "key_value_node: {}.{} {} | {}",
-                self.node_var, self.key_name, dir, limit_str
+                "key_value_node: {}.{} {} | {}{}",
+                self.node_var, self.key_name, dir, limit_str, path
             ))
             .with_kind(OperatorKind::IndexScan)
+            .with_child(self.fallback.explain())
     }
 }

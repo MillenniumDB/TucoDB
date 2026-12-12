@@ -406,6 +406,9 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **E4. `OrderedPropertyScan::explain()` hides its runtime fallback** · `ordered_property_scan.rs:360-373` · Low/Medium · Reproduced by the reviewer
 - **Effect:** EXPLAIN ANALYZE shows the wrong plan shape and timings.
+- **Reproduced:** with `Int` and `Double` values on one key, `EXPLAIN ANALYZE ... ORDER BY ?p.age LIMIT 3` over 2000 nodes showed a lone `OrderedPropertyScan` with 5 ms of self time; a full `TopK` over all 2000 rows had actually run inside it.
+- **Status: ✅ FIXED.** The fallback is wrapped for profiling like every other operator and always shown as the scan's child. The scan records which path `begin()` took: plain `EXPLAIN` says `fallback if the index order cannot be used`; `EXPLAIN ANALYZE` says `used: index order` (the fallback then shows `begin=0`) or `used: fallback (<reason>)`, with reasons `ASC with nodes missing the key`, `no LIMIT with selective labels`, `no values for the key`, `values of mixed or unordered types` and `NaN values`. The fallback's time is now its own, not the scan's.
+  - **Test:** `test_explain_analyze_shows_ordered_scan_fallback` in `tests/explain_test.rs` (mixed types fall back, homogeneous ints use the index, plain EXPLAIN shows the shape without stats). It fails on the old code (no `TopK` child).
 
 **E5. Operators don't check for cancellation in `next()`** · `filter.rs:37`, `binding_id_iter/index_scan.rs:67`, DistinctHash, Slice, BGPIter · Low/Medium · Read
 - **Effect:** a selective scan can't be cancelled until it finishes.
@@ -579,4 +582,4 @@ Where the correct behaviour was a choice, the tests assume the following. Adjust
 
 These have no regression test because they need crash or power-loss simulation, fault injection, concurrency timing, a design decision, or they are unreachable from the public API:
 
-S4–S9, C4, C5, I7, I11, E4–E7, T2–T8. (S10 and S11 are now covered by the crash simulator.)
+S4–S9, C4, C5, I7, I11, E5–E7, T2–T8. (S10 and S11 are now covered by the crash simulator.)

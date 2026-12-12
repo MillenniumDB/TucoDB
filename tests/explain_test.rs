@@ -392,3 +392,48 @@ fn test_explain_range_pushdown_covers_other_types() {
     assert!(rendered.contains("node_key_value [StrInl..Key]"), "{rendered}");
     assert_eq!(rendered.matches("node_key_value [").count(), 1, "{rendered}");
 }
+
+/// E4: `OrderedPropertyScan` decides at `begin()` whether the index order can be used. The
+/// plan always shows its fallback (`TopK`) as a child with its own statistics, and the
+/// analyzed scan says which path ran and why, so the fallback's work is not hidden in it.
+#[test]
+fn test_explain_analyze_shows_ordered_scan_fallback() {
+    use rust_db::{Database, DatabaseConfig};
+    let dir = TempDir::new().unwrap();
+    let qm = "N1 :Item rank:30 mix:10\nN2 :Item rank:10 mix:2.5\nN3 :Item rank:50 mix:50\nN4 :Item rank:20 mix:15.5\n";
+    let (db, _) = Database::import_from_str(
+        qm,
+        dir.path().join("g"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    let scan_and_topk = |q: &str, analyze: bool| {
+        let plan = db.explain(q, analyze).unwrap().physical_plan;
+        let scan = find_node(&plan, "OrderedPropertyScan")
+            .unwrap_or_else(|| panic!("no OrderedPropertyScan for {q}:\n{}", plan.format_tree(None)))
+            .clone();
+        let topk = scan.children.first().filter(|c| c.name == "TopK").cloned();
+        let topk = topk.unwrap_or_else(|| panic!("no TopK child:\n{}", scan.format_tree(None)));
+        (plan, scan, topk)
+    };
+
+    // `mix` holds Ints and Doubles: the index order cannot be used.
+    let mixed = "MATCH (?n :Item) RETURN ?n ORDER BY ?n.mix DESC LIMIT 2";
+    let (plan, scan, topk) = scan_and_topk(mixed, true);
+    let details = scan.details.clone().unwrap();
+    assert!(details.contains("used: fallback (values of mixed or unordered types)"), "{details}");
+    assert_all_have_stats(&plan);
+    let stats = topk.stats.unwrap();
+    assert_eq!((stats.begin_calls, stats.results), (1, 2), "the fallback did the work");
+
+    // `rank` is all Ints: the index order is used and the fallback never runs.
+    let (_, scan, topk) = scan_and_topk("MATCH (?n :Item) RETURN ?n ORDER BY ?n.rank DESC LIMIT 2", true);
+    assert!(scan.details.clone().unwrap().contains("used: index order"));
+    assert_eq!(topk.stats.unwrap().begin_calls, 0);
+
+    // Plain EXPLAIN: the fallback is part of the plan shape, and nothing ran.
+    let (plan, scan, _) = scan_and_topk(mixed, false);
+    assert!(scan.details.clone().unwrap().contains("fallback if the index order cannot be used"));
+    assert_no_stats(&plan);
+}

@@ -1480,6 +1480,8 @@ impl Optimizer {
         } else {
             Box::new(TopK::new(child_with_props, criteria, off, lim))
         };
+        // Profiled on its own so EXPLAIN ANALYZE shows the fallback's work as its own (E4).
+        let fallback = self.wrap_iter(fallback);
 
         Ok(Some(Box::new(OrderedPropertyScan::new(
             self.catalog.clone(),
