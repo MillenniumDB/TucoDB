@@ -386,9 +386,25 @@ impl BindingIter for HybridSearchScan {
             }
         }
 
+        // And the other way (T6): dense-only hits get their exact BM25 score, so a hit that
+        // also matches the text is not scored as if it did not.
+        let mut sparse_backfill: HashMap<u64, f64> = HashMap::new();
+        if matches!(fusion_method, FusionMethod::Linear | FusionMethod::Dbsf) {
+            let sparse_present: HashSet<u64> = sparse_hits.iter().map(|&(_, eid)| eid).collect();
+            let dense_only: Vec<u64> = dense_hits
+                .iter()
+                .map(|&(_, eid)| eid)
+                .filter(|eid| !sparse_present.contains(eid))
+                .collect();
+            ctx.check_interrupted()?;
+            sparse_backfill =
+                bm25_idx.score_entities(&sparse_query, &dense_only, sparse_k1, sparse_b)?;
+        }
+
         let fused = fuse_hybrid_results(
             &sparse_hits,
             &dense_hits,
+            &sparse_backfill,
             &dense_backfill,
             metric,
             fusion_method,

@@ -454,3 +454,59 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
         .is_err()
     );
 }
+
+/// T4: with `normalization: "identity"`, stopwords are still removed whatever their case
+/// (`The`, `AND`), while other tokens keep their exact form.
+#[test]
+fn t4_identity_index_removes_stopwords() {
+    let (_dir, db) = temp_db();
+    db.execute(
+        r#"INSERT (D1 :Doc {title: "D1", body: "The Graph AND the Rust"}),
+                  (D2 :Doc {title: "D2", body: "graph rust"})"#,
+    )
+    .unwrap();
+    db.execute(
+        r#"CREATE BM25 INDEX "ident" WITH {
+            property: "body", normalization: "identity", tokenization: "wsSplitPunc", stopwords: "en"
+        }"#,
+    )
+    .unwrap();
+    let search = |q: &str| {
+        let res = db
+            .query(&format!(
+                r#"CALL BM25_SEARCH("ident", "{q}", 10) YIELD ?object, ?score RETURN ?object.title"#
+            ))
+            .unwrap();
+        col_strings(&res, 0)
+    };
+    for stop in ["The", "the", "AND"] {
+        assert!(search(stop).is_empty(), "{stop} is a stopword");
+    }
+    assert_eq!(search("Graph"), vec!["D1"], "identity keeps case");
+    assert_eq!(search("graph"), vec!["D2"]);
+}
+
+/// T6: `score_entities`, which fills in BM25 scores for dense-only hybrid hits, gives exactly
+/// the scores `search_top_k` gives, and nothing for documents that match no query term.
+#[test]
+fn t6_score_entities_matches_search() {
+    use rust_db::storage::sparse_search::EntityFilter;
+    let (_dir, db) = temp_db();
+    db.execute(
+        r#"INSERT (D1 :Doc {body: "rust graph engine"}), (D2 :Doc {body: "graph graph theory"}),
+                  (D3 :Doc {body: "cooking pasta"}), (D4 :Doc {body: "rust rust rust and a much longer body of text"})"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body", stopwords: "en" }"#).unwrap();
+    let (_, idx) = db.catalog().get_bm25_index("b").unwrap();
+    let hits = idx.search_top_k("rust graph", 10, None, None, &EntityFilter::All).unwrap();
+    assert_eq!(hits.len(), 3);
+    let mut ids: Vec<u64> = hits.iter().map(|h| h.entity_id).collect();
+    let non_match = (0..4u64).find(|id| !ids.contains(id)).unwrap();
+    ids.push(non_match);
+    let scores = idx.score_entities("rust graph", &ids, None, None).unwrap();
+    for h in &hits {
+        assert!((scores[&h.entity_id] - h.score).abs() < 1e-12, "{h:?} vs {:?}", scores.get(&h.entity_id));
+    }
+    assert!(!scores.contains_key(&non_match));
+}

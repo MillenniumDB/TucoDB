@@ -113,7 +113,7 @@ CREATE BM25 INDEX "abstract_bm25" WITH {
 | :--- | :---: | :--- | :--- |
 | `property` | Yes | — | Single string property key to index |
 | `target` | No | `"node"` | `"node"` or `"edge"` |
-| `normalization` | No | `"nfkdCasefold"` | `"nfkdCasefold"` (preserves `ñ`) or `"identity"` |
+| `normalization` | No | `"nfkdCasefold"` | `"nfkdCasefold"` (preserves `ñ`) or `"identity"` (exact terms; stopwords still match in any case) |
 | `tokenization` | No | `"wsSplitPunc"` | `"wsSplitPunc"`, `"wsRmPunc"`, `"wsKeepPunc"`, `"identity"` |
 | `stopwords` | No | `"none"` | `"none"`, `"en"` (English), `"es"` (Spanish) |
 | `k1` | No | `1.2` | Finite number `>= 0.0` (controls TF saturation) |
@@ -197,7 +197,7 @@ INSERT (P3 :AcademicArticle {
 | `COSINE_DISTANCE(a, b)` | $1 - \frac{a \cdot b}{\|a\|\|b\|}$ (range `[0, 2]`) | `ORDER BY ?d ASC` (default) |
 | `EUCLIDEAN_DISTANCE(a, b)` | L2 distance $\sqrt{\sum (a_i - b_i)^2}$ | `ORDER BY ?d ASC` |
 | `MANHATTAN_DISTANCE(a, b)` | L1 distance $\sum \|a_i - b_i\|$ | `ORDER BY ?d ASC` |
-| `DOT_PRODUCT(a, b)` | Inner product $\sum a_i b_i$ | `ORDER BY ?d DESC` |
+| `DOT_PRODUCT(a, b)` | Inner product $\sum a_i b_i$ (`NULL` if it overflows to NaN) | `ORDER BY ?d DESC` |
 
 ### 4.3 Fast Nearest-Neighbor Queries
 
@@ -298,7 +298,7 @@ CALL HYBRID_SEARCH({
   $$\text{RRF}(d) = \frac{1 - \alpha}{k + \text{rank}_{\text{sparse}}(d)} + \frac{\alpha}{k + \text{rank}_{\text{dense}}(d)}$$
   Scale-invariant and requires no score calibration across BM25 and any dense distance metric. Strongly rewards documents ranked well by *both* retrievers.
 - **`"linear"` (Min-Max Normalized Weighted Sum):**
-  Normalizes sparse and dense similarity scores to `[0, 1]` over the candidate union and combines $(1 - \alpha)\hat{s}_{\text{sparse}} + \alpha\hat{s}_{\text{dense}}$. Unlike RRF, it preserves large score gaps (e.g., an exact multi-term lexical match). BM25-only candidates automatically have their exact dense score backfilled before normalization.
+  Normalizes sparse and dense similarity scores to `[0, 1]` over the candidate union and combines $(1 - \alpha)\hat{s}_{\text{sparse}} + \alpha\hat{s}_{\text{dense}}$. BM25 scores are divided by the best BM25 score (a non-match is 0), dense similarities are min-max scaled. Unlike RRF, it preserves large score gaps (e.g., an exact multi-term lexical match). Candidates found by only one branch get their exact score from the other branch filled in before normalization.
 - **`"dbsf"` (Distribution-Based Score Fusion):**
   Normalizes each branch using $\mu \pm 3\sigma$ clamped to `[0, 1]` (also with exact dense backfill). Similar to `"linear"` but much more resilient to single extreme outlier scores.
 

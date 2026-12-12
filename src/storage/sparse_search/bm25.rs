@@ -63,6 +63,18 @@ impl Default for Bm25Config {
 }
 
 impl Bm25Config {
+    /// Whether the normalized token `norm` is a stopword. The lists hold `nfkdCasefold` forms,
+    /// so with `normalize: identity` membership is decided on the folded token (`The` is a
+    /// stopword like `the`), while kept tokens stay unchanged (T4).
+    pub fn is_stopword(&self, norm: &str) -> bool {
+        match self.normalize {
+            NormalizeType::Identity if !matches!(self.stopwords, StopwordList::None) => self
+                .stopwords
+                .is_stopword(&NormalizeType::NfkdCasefold.normalize(norm)),
+            _ => self.stopwords.is_stopword(norm),
+        }
+    }
+
     pub fn new(
         normalize: NormalizeType,
         tokenize: TokenizeType,
@@ -520,7 +532,7 @@ impl Bm25Index {
         let mut total = 0usize;
         for raw in raw_tokens {
             let norm = config.normalize.normalize(&raw);
-            if norm.is_empty() || config.stopwords.is_stopword(&norm) {
+            if norm.is_empty() || config.is_stopword(&norm) {
                 continue;
             }
             total += 1;
@@ -725,6 +737,53 @@ impl Bm25Index {
             .into_iter()
             .map(|(score, entity_id)| Bm25SearchHit { entity_id, score })
             .collect())
+    }
+
+    /// The exact BM25 score of `query` for each of `entity_ids`, as [`Self::search_top_k`]
+    /// would compute it; entities that match no query term are left out (score 0). Each
+    /// (term, entity) pair is one B+Tree probe, for filling in the scores of hybrid hits the
+    /// sparse branch did not return (T6).
+    pub fn score_entities(
+        &self,
+        query: &str,
+        entity_ids: &[u64],
+        k1_override: Option<f64>,
+        b_override: Option<f64>,
+    ) -> Result<HashMap<u64, f64>> {
+        let mut scores = HashMap::new();
+        if entity_ids.is_empty() {
+            return Ok(scores);
+        }
+        let k1 = k1_override.unwrap_or(self.config.k1);
+        let b = b_override.unwrap_or(self.config.b);
+        let (doc_count, total_tokens) = self.corpus_stats()?;
+        if doc_count == 0 || total_tokens == 0 {
+            return Ok(scores);
+        }
+        let avgdl = (total_tokens as f64) / (doc_count as f64);
+        let (_, query_terms) = Self::analyze_text(&self.config, query);
+        for (term, qtf) in query_terms {
+            let Some((term_id, df)) = self.trie.find_exact(&term)? else {
+                continue;
+            };
+            if df == 0 {
+                continue;
+            }
+            let idf_weight = bm25_idf(doc_count, df) * (qtf as f64);
+            if idf_weight <= 0.0 {
+                continue;
+            }
+            for &eid in entity_ids {
+                let min_rec = encode_bm25_posting(term_id, eid, 0, 0);
+                let max_rec = encode_bm25_posting(term_id, eid, u16::MAX, u16::MAX);
+                if let Some(rec) = self.postings.get_range(&min_rec, &max_rec)?.next() {
+                    let (_, _, tf, doc_len) = decode_bm25_posting(&rec?);
+                    *scores.entry(eid).or_insert(0.0) +=
+                        idf_weight * bm25_tf_norm(tf, doc_len, avgdl, k1, b);
+                }
+            }
+        }
+        Ok(scores)
     }
 
     /// Every page the index owns, as [`Self::free_all_pages`] frees.

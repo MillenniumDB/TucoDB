@@ -473,6 +473,16 @@ pub fn manhattan_f64(a: &[f64], b: &[f64]) -> f64 {
     total
 }
 
+/// A dot product as a score: `None` (a null score) if it is NaN. Tensor values are finite, so
+/// NaN only comes from overflow (`inf - inf`), and as a number it would rank above every
+/// other score in a descending top-k (T5). An overflow to `±inf` keeps its place: it is an
+/// honest extreme. Distances cannot be NaN: Euclidean and Manhattan add non-negative terms,
+/// and cosine refuses a non-finite norm product, which bounds the dot product.
+#[inline]
+fn rankable(dot: f64) -> Option<f64> {
+    (!dot.is_nan()).then_some(dot)
+}
+
 /// Computes cosine distance `1.0 - (dot / (norm_a * norm_b))`.
 /// Returns `None` if either vector has zero norm.
 #[inline]
@@ -504,7 +514,7 @@ pub fn compute_metric_f32(
         }
         DistanceMetric::Euclidean => Some(euclidean_f32(a, b)),
         DistanceMetric::Manhattan => Some(manhattan_f32(a, b)),
-        DistanceMetric::DotProduct => Some(dot_f32(a, b)),
+        DistanceMetric::DotProduct => rankable(dot_f32(a, b)),
     }
 }
 
@@ -526,7 +536,7 @@ pub fn compute_metric_f64(
         }
         DistanceMetric::Euclidean => Some(euclidean_f64(a, b)),
         DistanceMetric::Manhattan => Some(manhattan_f64(a, b)),
-        DistanceMetric::DotProduct => Some(dot_f64(a, b)),
+        DistanceMetric::DotProduct => rankable(dot_f64(a, b)),
     }
 }
 
@@ -544,7 +554,7 @@ pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) ->
                 }
                 DistanceMetric::Euclidean => Some(euclidean_f32(a, b)),
                 DistanceMetric::Manhattan => Some(manhattan_f32(a, b)),
-                DistanceMetric::DotProduct => Some(dot_f32(a, b)),
+                DistanceMetric::DotProduct => rankable(dot_f32(a, b)),
             };
             res.map(Value::Double).unwrap_or(Value::Null)
         }
@@ -557,7 +567,7 @@ pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) ->
                 }
                 DistanceMetric::Euclidean => Some(euclidean_f64(a, b)),
                 DistanceMetric::Manhattan => Some(manhattan_f64(a, b)),
-                DistanceMetric::DotProduct => Some(dot_f64(a, b)),
+                DistanceMetric::DotProduct => rankable(dot_f64(a, b)),
             };
             res.map(Value::Double).unwrap_or(Value::Null)
         }

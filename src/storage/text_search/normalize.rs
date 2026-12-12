@@ -1,5 +1,8 @@
 use std::fmt;
 
+#[path = "normalize_table.rs"]
+mod table;
+
 /// Text normalization strategy applied to every token before indexing and searching.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -210,6 +213,12 @@ pub fn nfkd_casefold(input: &str) -> String {
             continue;
         }
 
+        // Every other precomposed letter: its decomposed form's normalization (T3).
+        if let Ok(i) = table::DECOMPOSED_BASE.binary_search_by_key(&c, |&(k, _)| k) {
+            out.push_str(table::DECOMPOSED_BASE[i].1);
+            continue;
+        }
+
         // Default: standard Unicode lowercase, filtering any generated combining marks
         for lc in c.to_lowercase() {
             if !is_combining_mark(lc) {
@@ -238,6 +247,35 @@ mod tests {
         assert_eq!(nfkd_casefold("áéíóúü"), "aeiouu");
         assert_eq!(nfkd_casefold("San José"), "san jose");
         assert_eq!(nfkd_casefold("Pingüino"), "pinguino");
+    }
+
+    /// T3: precomposed letters missing from the hand-written table (and polytonic Greek) used
+    /// to keep their accents while their decomposed forms lost them.
+    #[test]
+    fn t3_precomposed_and_decomposed_forms_match() {
+        for (nfc, nfd, want) in [
+            ("\u{1F9}", "n\u{300}", "n"),          // ǹ
+            ("\u{1E83}", "w\u{301}", "w"),         // ẃ
+            ("\u{1E31}", "k\u{301}", "k"),         // ḱ
+            ("\u{1F04}", "\u{3B1}\u{313}\u{301}", "\u{3B1}"), // ἄ
+            ("\u{1FB3}", "\u{3B1}\u{345}", "\u{3B1}"), // ᾳ
+            ("\u{1F6C}", "\u{3A9}\u{313}\u{300}", "\u{3C9}"), // Ὤ
+            ("\u{4E7}", "\u{43E}\u{308}", "\u{43E}"), // ӧ
+        ] {
+            assert_eq!(nfkd_casefold(nfc), want, "{nfc}");
+            assert_eq!(nfkd_casefold(nfd), want, "{nfd}");
+        }
+        // Spanish ñ is still kept, in both forms.
+        assert_eq!(nfkd_casefold("\u{D1}"), nfkd_casefold("N\u{303}"));
+    }
+
+    /// The generated table is sorted (for the binary search) and maps to mark-free text.
+    #[test]
+    fn t3_table_is_sorted_and_mark_free() {
+        assert!(table::DECOMPOSED_BASE.windows(2).all(|w| w[0].0 < w[1].0));
+        for (c, s) in table::DECOMPOSED_BASE {
+            assert!(!s.chars().any(is_combining_mark), "{c}: {s}");
+        }
     }
 
     #[test]

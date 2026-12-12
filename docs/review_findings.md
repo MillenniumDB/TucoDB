@@ -459,14 +459,26 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **T3. NFD and NFC forms normalize differently** · `text_search/normalize.rs:208-218` · Low/Medium · Read
 - **Examples:** precomposed `ǹ`, `ẃ`, `ḱ` and polytonic Greek keep their accents, while the decomposed forms lose them.
+- **Status: ✅ FIXED.** `nfkdCasefold` now looks precomposed letters up in a generated table, `src/storage/text_search/normalize_table.rs` (818 entries, from `scripts/gen_normalize_table.py` with Python's `unicodedata`). It covers Latin (`U+00C0`–`U+024F`, `U+1E00`–`U+1EFF`), Greek (`U+0370`–`U+03FF`, `U+1F00`–`U+1FFF`) and Cyrillic (`U+0400`–`U+04FF`). Ligatures fold by hand (`æ`→`ae`, `ß`→`ss`, `œ`→`oe`, `ø`→`o`), and `ñ` is kept.
+  - **Checked:** all 790 NFC/NFD letter pairs in those ranges normalize the same (a one-off exhaustive check).
+  - **Tests:** `t3_precomposed_and_decomposed_forms_match` and `t3_table_is_sorted_and_mark_free` in `normalize.rs`.
+  - **Existing indexes:** terms indexed with the old folding are not rewritten; drop and recreate the index to pick up the change.
 
 **T4. Stopwords not removed with `normalize: identity`** · `bm25.rs:504`, `stopwords.rs:45-49` · Low · Read
+- **Status: ✅ FIXED.** The stopword lists are folded, so an `identity` token (`The`) never matched them. `Bm25Config::is_stopword` folds the token with `nfkdCasefold` for the check only; indexed terms keep their exact form.
+  - **Test:** `t4_identity_index_removes_stopwords` in `tests/bm25_hybrid_test.rs`.
 
 **T5. NaN or +inf scores pin the dot-product top-k** · `hybrid_search_scan.rs:45-53`, `tensor_store.rs:169-177` · Low · Possible
 - **When:** huge f64 vectors overflow.
+- **Status: ✅ FIXED.** Tensor values are finite, so NaN only comes from overflow (`inf - inf`), and `total_cmp` ranked it above +inf. A NaN dot product is now a null score (`compute_metric_*`, `eval_tensor_distance`): the top-k scans skip it like a zero-vector cosine, and the expression returns `NULL`. `±inf` keeps its place, since it is a real extreme. The distances cannot be NaN (sums of non-negative terms; cosine refuses a non-finite norm product).
+  - **Test:** `t5_nan_dot_product_does_not_pin_the_top_k` in `tests/tensor_test.rs` (top-k scan and plain `ORDER BY`).
 
 **T6. Linear fusion is asymmetric** · `hybrid_search_scan.rs:384-392`, `sparse_search/hybrid.rs:83-108` · Low · Read (design)
 - **Effect:** the lowest BM25 hit scores 0, and dense-only hits never get a BM25 score.
+- **Status: ✅ FIXED.**
+  - **Scaling:** linear fusion divides BM25 scores by their maximum instead of min-max. BM25 has a natural zero (no match), so the lowest hit keeps a positive weight. Dense similarities stay min-max.
+  - **Backfill:** dense-only hits get their exact BM25 score from the new `Bm25Index::score_entities` (one postings probe per query term and entity), mirroring the dense backfill. It is used by Linear and DBSF; RRF is rank-based and unchanged.
+  - **Tests:** `t6_linear_fusion_is_symmetric` in `sparse_search/hybrid.rs`; `t6_score_entities_matches_search` in `tests/bm25_hybrid_test.rs` (backfilled scores equal `search_top_k` scores).
 
 **T7. BM25 without LIMIT is not cancellable** · `sparse_search/cursor.rs:364-428`, `bm25_search_scan.rs:281` · Low · Read
 - **Status: ✅ FIXED.** Added `maxscore_top_k_with_cancel` (checking cancellation on every candidate in both the MaxScore loop and `selective_seek_top_k`) and `Bm25Index::search_top_k_with_cancel`, wired `ctx.interruption_requested` from `Bm25SearchScan` (including label filter collection) and `HybridSearchScan`, while keeping the existing `maxscore_top_k` / `search_top_k` APIs intact.
@@ -475,6 +487,10 @@ Where the correct behaviour was a judgement call, the expected output records th
 **T8. Line editor uses char count instead of display width** · `cli/line_editor.rs:1854-1905, 1970` · Low · Read
 - **Effect:** CJK, emoji, combining marks and ANSI prompts lay out wrongly.
 - **Also:** macOS has no interactive editor at all (`cli/query.rs:492` is Linux/Windows only).
+- **Status: ✅ FIXED.** The layout now works in display columns. `char_width` gives 0 for combining marks, zero-width and control characters, 2 for CJK, fullwidth and emoji, else 1 (range tables, no new dependency). `display_width` also skips ANSI CSI and OSC sequences, for colored prompts. `compute_layout` walks each line as the terminal does, so a wide character that does not fit in the last column moves to the next row. The continuation prompt is sized by display width too.
+  - **macOS:** already fixed by `c949f53` (interactive editor on macOS).
+  - **Limit:** the cursor still moves one `char` at a time, so it can stop between a letter and its combining mark (it shows on the same column).
+  - **Tests:** `t8_display_width` and `t8_layout_uses_display_columns` in `cli/line_editor.rs`.
 
 ---
 
@@ -582,4 +598,4 @@ Where the correct behaviour was a choice, the tests assume the following. Adjust
 
 These have no regression test because they need crash or power-loss simulation, fault injection, concurrency timing, a design decision, or they are unreachable from the public API:
 
-S4–S9, C4, C5, I7, I11, E5–E7, T2–T8. (S10 and S11 are now covered by the crash simulator.)
+S4–S9, C4, C5, I7, I11, E5–E7, T2–T8. (S10 and S11 are now covered by the crash simulator; T3–T6 and T8 now have unit or integration tests.)

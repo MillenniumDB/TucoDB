@@ -108,6 +108,18 @@ fn minmax_normalize(scores: &HashMap<u64, f64>) -> HashMap<u64, f64> {
         .collect()
 }
 
+/// Scales non-negative scores into `[0, 1]` by their maximum (`0` stays `0`).
+fn max_normalize(scores: &HashMap<u64, f64>) -> HashMap<u64, f64> {
+    let max_v = scores.values().copied().fold(0.0f64, f64::max);
+    scores
+        .iter()
+        .map(|(&id, &v)| {
+            let norm = if max_v <= 1e-12 { 1.0 } else { (v / max_v).clamp(0.0, 1.0) };
+            (id, norm)
+        })
+        .collect()
+}
+
 fn dbsf_normalize(scores: &HashMap<u64, f64>) -> HashMap<u64, f64> {
     if scores.is_empty() {
         return HashMap::new();
@@ -135,13 +147,16 @@ fn dbsf_normalize(scores: &HashMap<u64, f64>) -> HashMap<u64, f64> {
 }
 
 /// Fuses pre-ranked sparse hits (`(bm25_score, entity_id)`, DESC) and dense hits
-/// (`(raw_metric_score, entity_id)`, sorted best-first), plus optional exact backfilled dense
-/// scores (`dense_backfill`: `entity_id -> raw_metric_score`), returning up to `limit` hits
-/// ordered by `(fused_score DESC, entity_id ASC)`.
+/// (`(raw_metric_score, entity_id)`, sorted best-first), plus optional exact backfilled scores
+/// for the hits only the other branch returned (`sparse_backfill`: `entity_id -> bm25_score`,
+/// `dense_backfill`: `entity_id -> raw_metric_score`), returning up to `limit` hits ordered by
+/// `(fused_score DESC, entity_id ASC)`. Backfills only feed score-based fusion (Linear, DBSF);
+/// RRF uses the ranks of the branches' own hits.
 #[allow(clippy::too_many_arguments)]
 pub fn fuse_hybrid_results(
     sparse_hits: &[(f64, u64)],
     dense_hits: &[(f64, u64)],
+    sparse_backfill: &HashMap<u64, f64>,
     dense_backfill: &HashMap<u64, f64>,
     metric: DistanceMetric,
     method: FusionMethod,
@@ -161,6 +176,11 @@ pub fn fuse_hybrid_results(
     for (idx, &(score, eid)) in sparse_hits.iter().enumerate() {
         sparse_raw.insert(eid, score);
         sparse_rank.insert(eid, idx + 1);
+    }
+    for (&eid, &score) in sparse_backfill {
+        if score > 0.0 {
+            sparse_raw.entry(eid).or_insert(score);
+        }
     }
 
     let mut dense_raw: HashMap<u64, f64> =
@@ -204,7 +224,9 @@ pub fn fuse_hybrid_results(
                 .collect();
 
             let (norm_s, norm_d) = match method {
-                FusionMethod::Linear => (minmax_normalize(&sparse_raw), minmax_normalize(&dense_sim)),
+                // BM25 has a natural zero (no match), so it is scaled by its maximum: the
+                // lowest hit keeps a positive weight instead of scoring like a non-match (T6).
+                FusionMethod::Linear => (max_normalize(&sparse_raw), minmax_normalize(&dense_sim)),
                 FusionMethod::Dbsf => (dbsf_normalize(&sparse_raw), dbsf_normalize(&dense_sim)),
                 FusionMethod::Rrf => unreachable!(),
             };
@@ -243,6 +265,7 @@ mod tests {
             &sparse,
             &dense,
             &HashMap::new(),
+            &HashMap::new(),
             DistanceMetric::Cosine,
             FusionMethod::Rrf,
             0.5,
@@ -266,6 +289,7 @@ mod tests {
         let fused = fuse_hybrid_results(
             &sparse,
             &dense,
+            &HashMap::new(),
             &backfill,
             DistanceMetric::Cosine,
             FusionMethod::Linear,
@@ -278,6 +302,35 @@ mod tests {
         assert_eq!(fused[0].dense_score, Some(0.02));
     }
 
+    /// T6: in linear fusion the lowest BM25 hit keeps a positive sparse weight (BM25 is
+    /// scaled by its maximum, not min-max), and a dense-only hit that also matches the text
+    /// gets its backfilled BM25 score.
+    #[test]
+    fn t6_linear_fusion_is_symmetric() {
+        let sparse = vec![(10.0, 1), (5.0, 2)];
+        let dense = vec![(0.1, 3), (0.1, 2), (0.1, 1)];
+        let mut sparse_backfill = HashMap::new();
+        sparse_backfill.insert(3, 2.5);
+        let fused = fuse_hybrid_results(
+            &sparse,
+            &dense,
+            &sparse_backfill,
+            &HashMap::new(),
+            DistanceMetric::Cosine,
+            FusionMethod::Linear,
+            0.5,
+            60.0,
+            10,
+        );
+        let by_id = |id| fused.iter().find(|h| h.entity_id == id).unwrap();
+        // Equal dense scores: the order is the BM25 order, and every hit has a sparse part.
+        assert_eq!(fused.iter().map(|h| h.entity_id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert!((by_id(1).score - 1.0).abs() < 1e-9);
+        assert!((by_id(2).score - 0.75).abs() < 1e-9, "lowest BM25 hit: {}", by_id(2).score);
+        assert!((by_id(3).score - 0.625).abs() < 1e-9, "backfilled: {}", by_id(3).score);
+        assert_eq!(by_id(3).sparse_score, Some(2.5));
+    }
+
     #[test]
     fn test_dbsf_fusion_orders_monotonically() {
         let sparse = vec![(20.0, 1), (5.0, 2), (4.0, 3), (3.0, 4)];
@@ -285,6 +338,7 @@ mod tests {
         let fused = fuse_hybrid_results(
             &sparse,
             &dense,
+            &HashMap::new(),
             &HashMap::new(),
             DistanceMetric::Cosine,
             FusionMethod::Dbsf,

@@ -692,3 +692,43 @@ LIMIT 10"#,
         assert_eq!(top(&Database::open(&db_dir).unwrap()), expected);
     }
 }
+
+/// T5: a dot product that overflows to NaN (`inf - inf`) is a null score, not a number that
+/// ranks above every other in a descending top-k. Same answer from the fast top-k scan (with
+/// and without a selective label) and from the plain expression.
+#[test]
+fn t5_nan_dot_product_does_not_pin_the_top_k() {
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    db.execute(
+        r#"INSERT (Q :Q {e: tensorDouble("[1e308, -1e308]")}),
+                  (Over :T {e: tensorDouble("[1e308, 1e308]")}),
+                  (Big :T {e: tensorDouble("[1.0, 0.0]")}),
+                  (Small :T {e: tensorDouble("[0.5, 0.0]")})"#,
+    )
+    .unwrap();
+    for _ in 0..40 {
+        db.execute(r#"INSERT (:Other {e: tensorDouble("[0.0, 1.0]")})"#).unwrap();
+    }
+    let names = |q: &str| -> Vec<String> {
+        db.query(q)
+            .unwrap()
+            .rows()
+            .iter()
+            .map(|r| format!("{:?}", r.get(0).unwrap()))
+            .collect()
+    };
+    let top = names(
+        "LET ?q = Q MATCH (?d :T) LET ?s = DOT_PRODUCT(?q.e, ?d.e) ORDER BY ?s DESC RETURN ?d.e, ?s LIMIT 2",
+    );
+    assert_eq!(top.len(), 2);
+    assert!(top.iter().all(|t| !t.contains("1e308")), "the overflowing vector ranked first: {top:?}");
+
+    let r = db
+        .query("MATCH (?a :Q), (?b :T) WHERE ?b.e == ?b.e RETURN DOT_PRODUCT(?a.e, ?b.e) AS ?s ORDER BY ?s DESC")
+        .unwrap();
+    let scores: Vec<Value> = r.rows().iter().map(|row| row.get(0).unwrap().clone()).collect();
+    assert_eq!(scores.len(), 3);
+    assert_eq!(scores[2], Value::Null, "NaN is a null score, sorted last: {scores:?}");
+    assert!(matches!(scores[0], Value::Double(v) if v == 1e308), "{scores:?}");
+}
