@@ -109,6 +109,7 @@ Every node has a first-class identifier (`Name` / `NodeName`) so queries can ref
 - **Byte order mark:** A UTF-8 BOM (`EF BB BF`) at the very start of the input is ignored. Anywhere else it is an unexpected character.
 - **Invalid UTF-8:** The input must be UTF-8. A line containing invalid UTF-8 is skipped with `Warning: line <N>: Invalid UTF-8 at byte <K> of the line; line skipped`; the rest of the input is imported. Streaming imports read raw bytes and validate each chunk once, so this costs nothing on valid input.
 - **New targets only:** An import never overwrites a database. The target must be a new or empty folder, or a new or empty `.db` file. If `graph.db` is non-empty, or a `graph.db-journal` or any `tensor_k*_{node,edge}.{vec,meta}` sidecar is present, the import fails with `ImportTargetExists` and touches nothing; delete the old database first. `graph.db` stays OS-locked for the whole import, so importing into a database that is open elsewhere fails with `DatabaseLocked`. If an import fails partway, it removes the files it wrote (and the folder, if it created it), so the target can be retried. `Database::create` applies the same rule.
+- **Durable on success:** before an import reports success it syncs `graph.db` and every tensor sidecar, then the graph folder, then the parent of each folder the import created (`Vfs::make_new_files_durable`, shared with `Database::create`). A power loss after the import returns cannot take the database away (S11).
 
 ---
 

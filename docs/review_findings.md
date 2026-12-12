@@ -139,9 +139,12 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **Defect:** `Database::create` makes the folder with `create_dir_all` and the `.db` file inside it, and syncs the file's contents, but never syncs the directory that holds the folder. Each commit syncs only the database's own folder (S4).
 - **Effect:** on a filesystem with strict POSIX semantics, a power loss can take away the whole new database, including transactions it had already committed.
 - **Found by:** the crash simulator's first end-to-end test (`docs/crash_simulator_plan.md`). It passed until the simulated file system modeled that an entry in a lost directory is lost too.
-- **Status: ✅ FIXED for `Database::create`.** It records the folders it creates. After the initial flush, it syncs the `.db` file's folder and the parent of each folder it created.
+- **Status: ✅ FIXED** (`Database::create`, then the importer).
+- **`Database::create`:** it records the folders it creates. After the initial flush, it syncs the `.db` file's folder and the parent of each folder it created.
   - **Test:** `db::sim_fs_tests::committed_data_survives_power_loss_on_sim_fs` reopens every crash image (`KeepAll`, `DropAll`, `Prefix`, `Subset`, `Torn`) after two commits. It fails without the fix (`DropAll`: the database file does not exist).
-  - **Open:** the bulk importer has the same gap. It also builds the database with `std::fs` outside the file layer, so the simulator cannot test it yet.
+- **Importer: ✅ FIXED.** The bulk importer had the same gap, and worse: it never synced anything, not even `graph.db`'s contents or the tensor `.vec` files. Before reporting success it now calls `Vfs::make_new_files_durable`, shared with `Database::create`: it syncs `graph.db` and every sidecar, then their folder, then the parent of each folder the import created (`Vfs::missing_dirs`, recorded before `create_dir_all`).
+  - **Tests:** `storage::vfs::tests::new_files_in_new_folders_survive_power_loss` checks the helper on the simulated file system (nothing survives `DropAll` before it runs; every file does after). The importer still writes with `std::fs`, so `catalog::import::importer::durability_tests::import_syncs_new_folders` checks, through a test-only record of `Vfs::Os` directory syncs, that an import into `a/b` syncs `a/b`, `a` and their parent. It fails without the call (no directory synced).
+  - **Speed:** unchanged: importing 400k nodes with tensors and 400k edges (49 MB) takes 0.31 s with or without the syncs (release, macOS).
 
 **S12. A failed rollback leaves the rolled-back changes live** · `buffer_manager.rs` `rollback_write_tx` · High · Reproduced (crash simulator)
 - **Defect:** `rollback_write_tx` took the journal out of the active set, then returned early if `rollback_into` failed. The transaction's dirty frames stayed in the cache, still dirty, and the journal on disk was left without an owner.

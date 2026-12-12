@@ -526,14 +526,7 @@ impl Database {
             )));
         }
 
-        // The folders this call creates, outermost first.
-        let mut new_dirs: Vec<PathBuf> = graph_dir
-            .ancestors()
-            .filter(|d| !d.as_os_str().is_empty())
-            .take_while(|d| !config.vfs.exists(d))
-            .map(Path::to_path_buf)
-            .collect();
-        new_dirs.reverse();
+        let new_dirs = config.vfs.missing_dirs(&graph_dir);
         config.vfs.create_dir_all(&graph_dir)?;
 
         let buffer_manager = BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
@@ -545,10 +538,7 @@ impl Database {
         // folders created above, durable too. Without this a power loss can take the whole new
         // database away, including transactions it committed (each commit syncs only the
         // database's own folder).
-        config.vfs.sync_parent_dir(&db_file)?;
-        for dir in &new_dirs {
-            config.vfs.sync_parent_dir(dir)?;
-        }
+        config.vfs.make_new_files_durable(std::slice::from_ref(&db_file), &new_dirs)?;
 
         Ok(Self {
             path: path.as_ref().to_path_buf(),

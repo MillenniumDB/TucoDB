@@ -299,6 +299,8 @@ struct ImportOutput {
     db_file_preexisted: bool,
     /// The graph folder was created by this import.
     created_dir: bool,
+    /// The folders this import created, outermost first (synced at the end, S11).
+    new_dirs: Vec<PathBuf>,
     sidecars: Vec<PathBuf>,
 }
 
@@ -364,7 +366,9 @@ impl BulkImporter {
     fn init_db_writer<P: AsRef<Path>>(&mut self, db_path: P) -> Result<BufWriter<File>> {
         let (graph_dir, db_file_path) = resolve_graph_paths(db_path.as_ref());
         let created_dir = !graph_dir.exists();
+        let new_dirs = crate::storage::vfs::Vfs::Os.missing_dirs(&graph_dir);
         std::fs::create_dir_all(&graph_dir)?;
+        self.output.new_dirs = new_dirs;
         self.graph_dir = graph_dir;
         if created_dir {
             self.output.created_dir = true;
@@ -983,6 +987,12 @@ impl BulkImporter {
             edge_key_stat.counts,
             current_page,
         )?;
+
+        // Durable before it is reported (S11): the contents of `graph.db` and the tensor
+        // sidecars, their directory entries, and the folders the import created.
+        let mut files = vec![self.output.db_file_path.clone()];
+        files.extend(self.output.sidecars.iter().cloned());
+        crate::storage::vfs::Vfs::Os.make_new_files_durable(&files, &self.output.new_dirs)?;
         timings.finalize_secs = t_finalize.elapsed().as_secs_f64();
 
         let final_file_size = db_file.metadata()?.len();
@@ -2460,6 +2470,30 @@ fn parse_dict_value(
                     format!("expected ',' or '}}' in dict, found {:?}", other),
                 ));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod durability_tests {
+    use super::*;
+    use crate::storage::vfs::tests::OS_DIR_SYNCS;
+
+    /// S11: an import syncs its files and directories before reporting success: the graph
+    /// folder (new entries `graph.db` and the sidecars) and the parent of every folder it
+    /// created. Before, nothing was synced, not even `graph.db`'s contents.
+    #[test]
+    fn import_syncs_new_folders() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let graph_dir = tmp.path().join("a").join("b");
+        OS_DIR_SYNCS.with(|d| d.borrow_mut().clear());
+        let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
+        importer
+            .import_from_str("N1 :N v:1 e:tensorFloat(\"[1.0, 2.0]\")\nN1 -> N1 :E\n", &graph_dir)
+            .unwrap();
+        let synced = OS_DIR_SYNCS.with(|d| d.borrow().clone());
+        for dir in [graph_dir.clone(), tmp.path().join("a"), tmp.path().to_path_buf()] {
+            assert!(synced.contains(&dir), "{} not synced: {synced:?}", dir.display());
         }
     }
 }

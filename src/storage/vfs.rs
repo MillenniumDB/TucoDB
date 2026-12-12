@@ -11,7 +11,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::storage::file::{FileLockError, PositionedIo, try_lock_file};
 
@@ -163,6 +163,8 @@ impl Vfs {
     pub fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         match self {
             Vfs::Os => {
+                #[cfg(test)]
+                tests::OS_DIR_SYNCS.with(|d| d.borrow_mut().push(dir.to_path_buf()));
                 #[cfg(unix)]
                 File::open(dir)?.sync_all()?;
                 #[cfg(not(unix))]
@@ -181,6 +183,44 @@ impl Vfs {
             _ => Path::new("."),
         };
         self.sync_dir(dir)
+    }
+
+    /// The folders that creating `dir` would create (it and its missing ancestors),
+    /// outermost first. Pass them to [`Self::make_new_files_durable`] afterwards.
+    pub fn missing_dirs(&self, dir: &Path) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = dir
+            .ancestors()
+            .filter(|d| !d.as_os_str().is_empty())
+            .take_while(|d| !self.exists(d))
+            .map(Path::to_path_buf)
+            .collect();
+        dirs.reverse();
+        dirs
+    }
+
+    /// Makes newly written files durable, entries included: syncs each file's contents, then
+    /// the directories holding them, then the parent of each folder in `new_dirs` (as
+    /// returned by [`Self::missing_dirs`] before they were created). Without the directory
+    /// syncs a power loss can take new files away, and with a new folder everything in it.
+    pub fn make_new_files_durable(&self, files: &[PathBuf], new_dirs: &[PathBuf]) -> io::Result<()> {
+        let mut dirs: Vec<&Path> = Vec::new();
+        for file in files {
+            self.open(file, OpenMode::ReadWrite)?.sync_all()?;
+            let dir = match file.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        for dir in dirs {
+            self.sync_dir(dir)?;
+        }
+        for dir in new_dirs {
+            self.sync_parent_dir(dir)?;
+        }
+        Ok(())
     }
 }
 
@@ -277,6 +317,45 @@ impl DbFile {
                 let _ = shared;
                 Ok(())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::storage::vfs::sim::{CrashPolicy, SimFs};
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// Directories `Vfs::Os` synced on this thread, in order.
+        pub(crate) static OS_DIR_SYNCS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// S11: new files in new folders survive a power loss once `make_new_files_durable` ran,
+    /// and not before.
+    #[test]
+    fn new_files_in_new_folders_survive_power_loss() {
+        let fs = SimFs::new();
+        let vfs = Vfs::Sim(fs.clone());
+        vfs.create_dir_all(Path::new("/data")).unwrap();
+        vfs.sync_dir(Path::new("/")).unwrap();
+        let dir = Path::new("/data/a/b");
+        let new_dirs = vfs.missing_dirs(dir);
+        assert_eq!(new_dirs, [PathBuf::from("/data/a"), PathBuf::from("/data/a/b")]);
+        vfs.create_dir_all(dir).unwrap();
+        let files = [dir.join("graph.db"), dir.join("tensor_k0_node.vec")];
+        for (i, f) in files.iter().enumerate() {
+            vfs.open(f, OpenMode::ReadWriteCreate).unwrap().write_all_at(&[i as u8 + 1; 64], 0).unwrap();
+        }
+
+        let before = fs.crash_image(CrashPolicy::DropAll);
+        assert!(!before.file_paths().contains(&files[0]), "nothing is durable yet");
+
+        vfs.make_new_files_durable(&files, &new_dirs).unwrap();
+        let after = fs.crash_image(CrashPolicy::DropAll);
+        for (i, f) in files.iter().enumerate() {
+            assert_eq!(after.contents(f).unwrap(), vec![i as u8 + 1; 64], "{}", f.display());
         }
     }
 }
