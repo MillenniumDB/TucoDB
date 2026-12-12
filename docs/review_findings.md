@@ -91,6 +91,11 @@ Where the correct behaviour was a judgement call, the expected output records th
 **S6. Flush race and deadlock risk** · `buffer_manager.rs:661-671`, `:597` · Medium · Possible
 - **Lost dirty bit:** a page written between the pwrite and `dirty.store(false)` loses its dirty bit.
 - **Deadlock risk:** `flush_*` and `rollback_write_tx` hold the global `state` mutex while waiting on frame locks.
+- **Status: ✅ FIXED.** Not reachable through `Database`, whose gate keeps writes exclusive with reads and other writes; reachable through the public `BufferManager`/`PageGuard` API.
+  - **Lost dirty bit:** every write-back (flush, eviction, write-back-ahead) now goes through `write_back_frame`. It clears the bit under the frame's read lock, before writing, and restores it on error.
+  - **Deadlocks:** `flush_graph`/`flush_all` (now one `flush_frames`) pin the dirty frames under `state`, release it, then write them. `rollback_write_tx` does its bookkeeping under `state`: it pins the frames to re-read and marks them clean, so no flush writes rolled-back bytes. It then re-reads them without the state lock. A frame whose re-read fails is dropped from the cache instead of left dirty with rolled-back bytes, which a later flush would have written to disk.
+  - **Tests:** `storage::buffer_manager::tests::write_during_flush_keeps_dirty_bit` uses a test-only hook after the write-back. `buffer_manager_test::test_flush_does_not_deadlock_with_page_writer` and `test_rollback_does_not_deadlock_with_page_reader` each have a 10 s limit. All three fail on the old code.
+  - **Speed:** unchanged (400k-node `SET`, release: 0.52 s before and after).
 
 **S7. `append_page` page-count drift** · `buffer_manager.rs:546` · Low · Read
 - **Defect:** the page count is incremented before `find_available_frame_locked`.

@@ -74,7 +74,8 @@ pub(crate) struct Frame {
 - **Thread-Safe Reading and Writing**: `data` is wrapped in a `RwLock`. Multiple threads can concurrently read a page (`read()`), while modifications require an exclusive write lock (`write()`), automatically marking the page dirty.
 - **Pin Count (`pins`)**: Represents how many active objects or threads are referencing the frame. A frame with `pins > 0` is strictly protected from eviction.
 - **Second-Chance Bit (`second_chance`)**: Used by the Clock replacement algorithm. Set to `true` on page access.
-- **Dirty Bit (`dirty`)**: Tracks whether in-memory modifications have been flushed to disk.
+- **Dirty Bit (`dirty`)**: Tracks whether in-memory modifications have been flushed to disk. A write-back clears it while holding the frame's read lock, *before* writing the bytes: a writer needs the write lock and sets the bit under it, so a change made during a flush keeps the frame dirty (it is written by the next flush) instead of being lost.
+- **Lock order:** nothing waits for a frame's data lock while holding the pool's `state` mutex, except on unpinned frames (which have no `PageGuard`, so nobody holds their lock). `flush_graph`/`flush_all` and `rollback_write_tx` pin the frames they need under `state`, release it, then take the frame locks. A thread holding a page write guard can therefore ask for another page while a flush or rollback waits for its page.
 
 ### 2.3 RAII Pinning & Write Hook (`PageGuard`)
 In the original C++ code, callers had to manually invoke `buffer_manager.unpin(*page)`, creating risk of pin leaks in error paths. The Rust implementation uses [`PageGuard`](../src/storage/page.rs):

@@ -450,36 +450,70 @@ impl BufferManager {
             journal.rollback_into(&entry.file)?
         };
 
-        // Synchronize in-memory frames and page count with the restored `.db` file
-        let mut state = lock_recover(&self.state);
-        if let Some(cnt) = state.db_page_counts.get_mut(graph_id as usize) {
-            *cnt = restored_page_count;
+        // Synchronize in-memory frames and page count with the restored `.db` file. Under the
+        // state lock, only bookkeeping: frames to re-read are pinned (so they are not evicted)
+        // and marked clean (so no flush writes their rolled-back bytes). The re-reads wait for
+        // frame locks, so they run after the state lock is released (S6).
+        let mut reread = Vec::new();
+        {
+            let mut state = lock_recover(&self.state);
+            if let Some(cnt) = state.db_page_counts.get_mut(graph_id as usize) {
+                *cnt = restored_page_count;
+            }
+            for (i, frame) in self.frames.iter().enumerate() {
+                let pid = *read_recover(&frame.page_id);
+                if pid.graph_id != graph_id {
+                    continue;
+                }
+                if pid.page_number >= restored_page_count {
+                    // Page was appended during the rolled-back tx: evict from map
+                    state.page_map.remove(&pid);
+                    *write_recover(&frame.page_id) = PageId::unassigned();
+                    frame.dirty.store(false, Ordering::SeqCst);
+                    frame.data.clear_poison();
+                } else if frame.dirty.load(Ordering::SeqCst)
+                    || logged_pages.contains(&pid.page_number)
+                {
+                    // A torn frame (writer panicked) is always dirty, since `PageGuard::write`
+                    // marks it dirty and journals its before-image first; re-reading repairs it.
+                    frame.pins.fetch_add(1, Ordering::Acquire);
+                    frame.dirty.store(false, Ordering::SeqCst);
+                    reread.push((i, pid));
+                }
+            }
         }
 
-        let files = read_recover(&self.files);
-        let entry = &files[graph_id as usize];
-
-        for frame in self.frames.iter() {
-            let pid = *read_recover(&frame.page_id);
-            if pid.graph_id != graph_id {
-                continue;
-            }
-            if pid.page_number >= restored_page_count {
-                // Page was appended during the rolled-back tx: evict from map
-                state.page_map.remove(&pid);
-                *write_recover(&frame.page_id) = PageId::unassigned();
-                frame.dirty.store(false, Ordering::SeqCst);
-                frame.data.clear_poison();
-            } else if frame.dirty.load(Ordering::SeqCst) || logged_pages.contains(&pid.page_number) {
-                // Re-read restored bytes in place (safe even for pinned frames like Page 0)
-                // A torn frame (writer panicked) is always dirty, since `PageGuard::write` marks
-                // it dirty and journals its before-image first; re-reading repairs it.
+        // Re-read restored bytes in place (safe even for pinned frames like Page 0).
+        let _unpin = UnpinOnDrop(self, reread.iter().map(|&(i, _)| i).collect());
+        let mut failed = Vec::new();
+        let mut first_err = None;
+        {
+            let files = read_recover(&self.files);
+            let entry = &files[graph_id as usize];
+            for &(i, pid) in &reread {
+                let frame = &self.frames[i];
                 let offset = (pid.page_number as u64) * (PAGE_SIZE as u64);
                 let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
-                entry.file.read_exact_at(&mut *data_guard, offset)?;
-                frame.dirty.store(false, Ordering::SeqCst);
-                frame.data.clear_poison();
+                match entry.file.read_exact_at(&mut *data_guard, offset) {
+                    Ok(()) => frame.data.clear_poison(),
+                    Err(e) => {
+                        failed.push((i, pid));
+                        first_err.get_or_insert(e);
+                    }
+                }
             }
+        }
+        if let Some(e) = first_err {
+            // These frames still hold rolled-back bytes: drop them from the cache so the next
+            // access re-reads the page instead of serving them.
+            let mut state = lock_recover(&self.state);
+            for (i, pid) in failed {
+                if state.page_map.get(&pid) == Some(&i) {
+                    state.page_map.remove(&pid);
+                    *write_recover(&self.frames[i].page_id) = PageId::unassigned();
+                }
+            }
+            return Err(e.into());
         }
 
         Ok(restored_page_count)
@@ -659,8 +693,7 @@ impl BufferManager {
             // Candidate found! If dirty, flush to disk.
             if frame.dirty.load(Ordering::SeqCst) && !old_page_id.is_unassigned() {
                 let synced = self.sync_journal(old_page_id.graph_id)?;
-                self.write_frame_data(candidate_idx, old_page_id)?;
-                frame.dirty.store(false, Ordering::SeqCst);
+                self.write_back_frame(candidate_idx, old_page_id)?;
                 self.dirty_flushes.fetch_add(1, Ordering::Relaxed);
                 if synced {
                     // The journal sync (an fsync) is the expensive part of a dirty eviction.
@@ -732,8 +765,7 @@ impl BufferManager {
             if page_id.is_unassigned() || page_id.graph_id != graph_id {
                 continue;
             }
-            self.write_frame_data(idx, page_id)?;
-            frame.dirty.store(false, Ordering::SeqCst);
+            self.write_back_frame(idx, page_id)?;
             self.dirty_flushes.fetch_add(1, Ordering::Relaxed);
             written += 1;
             if written == batch {
@@ -757,31 +789,40 @@ impl BufferManager {
         }
     }
 
-    fn flush_frame_data(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
-        // Strict undo-before-write rule: if a rollback journal is active for this graph,
-        // ensure all logged before-images are synced to disk before flushing any dirty page.
-        self.sync_journal(page_id.graph_id)?;
-        self.write_frame_data(frame_idx, page_id)
-    }
-
-    /// Writes a frame's bytes to its page in the `.db` file (no journal sync).
-    /// Refuses torn frames (see [`Self::repair_torn_frame_locked`]).
-    fn write_frame_data(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
-        if self.frames[frame_idx].data.is_poisoned() {
+    /// Writes a dirty frame's bytes to its page in the `.db` file and clears its dirty bit.
+    /// The caller must have synced the graph's journal (undo-before-write) and must keep the
+    /// frame from being evicted (state lock held with the frame unpinned, or a pin).
+    ///
+    /// The bit is cleared while the frame's read lock is held, before the write: a writer needs
+    /// the write lock to change the frame and sets the bit under it, so a change made after
+    /// these bytes were read marks the frame dirty again instead of being lost (S6). On a
+    /// write error the bit is restored. Refuses torn frames (see
+    /// [`Self::repair_torn_frame_locked`]).
+    fn write_back_frame(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
+        let frame = &self.frames[frame_idx];
+        let data_guard = self.get_frame_read(frame_idx);
+        if frame.data.is_poisoned() {
             return Err(DatabaseError::TornPage(page_id.page_number));
         }
         let files = read_recover(&self.files);
-        if let Some(entry) = files.get(page_id.graph_id as usize) {
-            if entry.read_only {
-                return Err(DatabaseError::Io(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Attempted to flush dirty page on a read-only database",
-                )));
-            }
-            let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
-            let data_guard = self.get_frame_read(frame_idx);
-            entry.file.write_all_at(&*data_guard, offset)?;
+        let Some(entry) = files.get(page_id.graph_id as usize) else {
+            frame.dirty.store(false, Ordering::SeqCst);
+            return Ok(());
+        };
+        if entry.read_only {
+            return Err(DatabaseError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Attempted to flush dirty page on a read-only database",
+            )));
         }
+        frame.dirty.store(false, Ordering::SeqCst);
+        let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
+        if let Err(e) = entry.file.write_all_at(&*data_guard, offset) {
+            frame.dirty.store(true, Ordering::SeqCst);
+            return Err(e.into());
+        }
+        #[cfg(test)]
+        tests::after_write_back(self, page_id);
         Ok(())
     }
 
@@ -790,33 +831,7 @@ impl BufferManager {
     /// Torn frames (see [`Self::repair_torn_frame_locked`]) are skipped, never written; the other
     /// pages are still flushed and synced, then `TornPage` is returned.
     pub fn flush_graph(&self, graph_id: u32) -> Result<()> {
-        let _state = lock_recover(&self.state);
-        let mut torn = None;
-        for (i, frame) in self.frames.iter().enumerate() {
-            if frame.dirty.load(Ordering::SeqCst) {
-                let page_id = *read_recover(&frame.page_id);
-                if page_id.graph_id == graph_id {
-                    if frame.data.is_poisoned() {
-                        torn.get_or_insert(page_id.page_number);
-                        continue;
-                    }
-                    self.flush_frame_data(i, page_id)?;
-                    frame.dirty.store(false, Ordering::SeqCst);
-                }
-            }
-        }
-
-        let files = read_recover(&self.files);
-        if let Some(entry) = files.get(graph_id as usize)
-            && !entry.read_only
-        {
-            entry.file.sync_all()?;
-        }
-
-        match torn {
-            Some(page) => Err(DatabaseError::TornPage(page)),
-            None => Ok(()),
-        }
+        self.flush_frames(Some(graph_id))
     }
 
     /// Returns the page number of a torn frame of `graph_id` in the pool, if any.
@@ -833,25 +848,55 @@ impl BufferManager {
     /// Flushes all dirty pages currently in the buffer pool to disk and syncs files.
     /// Torn frames are skipped (never written) and reported as `TornPage` after the rest.
     pub fn flush_all(&self) -> Result<()> {
-        let _state = lock_recover(&self.state);
+        self.flush_frames(None)
+    }
+
+    /// Flushes the dirty frames of `graph_id` (or of every graph), then syncs the file(s).
+    ///
+    /// The dirty frames are pinned under the state lock, so none is evicted or reassigned,
+    /// and written back after it is released: waiting for a frame's lock while holding the
+    /// state lock deadlocks with a thread that holds a page write guard and asks for another
+    /// page (S6).
+    fn flush_frames(&self, graph_id: Option<u32>) -> Result<()> {
         let mut torn = None;
-        for (i, frame) in self.frames.iter().enumerate() {
-            if frame.dirty.load(Ordering::SeqCst) {
-                let page_id = *read_recover(&frame.page_id);
-                if !page_id.is_unassigned() {
-                    if frame.data.is_poisoned() {
-                        torn.get_or_insert(page_id.page_number);
-                        continue;
-                    }
-                    self.flush_frame_data(i, page_id)?;
-                    frame.dirty.store(false, Ordering::SeqCst);
+        let mut targets = Vec::new();
+        {
+            let _state = lock_recover(&self.state);
+            for (i, frame) in self.frames.iter().enumerate() {
+                if !frame.dirty.load(Ordering::SeqCst) {
+                    continue;
                 }
+                let page_id = *read_recover(&frame.page_id);
+                if page_id.is_unassigned() || graph_id.is_some_and(|g| g != page_id.graph_id) {
+                    continue;
+                }
+                if frame.data.is_poisoned() {
+                    torn.get_or_insert(page_id.page_number);
+                    continue;
+                }
+                frame.pins.fetch_add(1, Ordering::Acquire);
+                targets.push((i, page_id));
+            }
+        }
+        let _unpin = UnpinOnDrop(self, targets.iter().map(|&(i, _)| i).collect());
+
+        for &(i, page_id) in &targets {
+            // Strict undo-before-write rule: if a rollback journal is active for this graph,
+            // all logged before-images are synced before any dirty page is written.
+            self.sync_journal(page_id.graph_id)?;
+            match self.write_back_frame(i, page_id) {
+                Ok(()) => {}
+                // Torn while we waited for its lock (a writer panicked).
+                Err(DatabaseError::TornPage(p)) => {
+                    torn.get_or_insert(p);
+                }
+                Err(e) => return Err(e),
             }
         }
 
         let files = read_recover(&self.files);
-        for entry in files.iter() {
-            if !entry.read_only {
+        for (gid, entry) in files.iter().enumerate() {
+            if !entry.read_only && graph_id.is_none_or(|g| g as usize == gid) {
                 entry.file.sync_all()?;
             }
         }
@@ -859,6 +904,17 @@ impl BufferManager {
         match torn {
             Some(page) => Err(DatabaseError::TornPage(page)),
             None => Ok(()),
+        }
+    }
+}
+
+/// Unpins the listed frames when dropped (also on early error returns).
+struct UnpinOnDrop<'a>(&'a BufferManager, Vec<usize>);
+
+impl Drop for UnpinOnDrop<'_> {
+    fn drop(&mut self) {
+        for &i in &self.1 {
+            self.0.unpin(i);
         }
     }
 }
@@ -871,5 +927,64 @@ impl Drop for BufferManager {
             let _ = self.rollback_write_tx(gid);
         }
         let _ = self.flush_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    type Hook = Box<dyn Fn(PageId) + Send>;
+
+    /// A hook run right after a frame's bytes are written back, for the buffer manager at the
+    /// given address only (other tests' managers are unaffected).
+    static AFTER_WRITE_BACK: Mutex<Option<(usize, Hook)>> = Mutex::new(None);
+
+    pub(super) fn after_write_back(bm: &BufferManager, page_id: PageId) {
+        let hook = lock_recover(&AFTER_WRITE_BACK);
+        if let Some((addr, f)) = hook.as_ref()
+            && *addr == bm as *const BufferManager as usize
+        {
+            f(page_id);
+        }
+    }
+
+    /// S6: a page written while it is being flushed must stay dirty, so the next flush writes
+    /// the change. The hook lets a writer change the page right after its bytes reach the file.
+    #[test]
+    fn write_during_flush_keeps_dirty_bit() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let bm = BufferManager::with_page_count(4).unwrap();
+        let g = bm.register_graph(tmp.path()).unwrap();
+        let page = bm.append_page(g).unwrap();
+        page.write()[0] = 1;
+
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let writer_page = page.clone();
+        let writer = std::thread::spawn(move || {
+            go_rx.recv().unwrap();
+            writer_page.write()[0] = 2;
+        });
+        let go_tx = Mutex::new(Some(go_tx));
+        *lock_recover(&AFTER_WRITE_BACK) = Some((
+            Arc::as_ptr(&bm) as usize,
+            Box::new(move |_| {
+                if let Some(tx) = lock_recover(&go_tx).take() {
+                    tx.send(()).unwrap();
+                    // Give the writer time to change the page (it may block on the frame lock).
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }),
+        ));
+
+        bm.flush_all().unwrap();
+        writer.join().unwrap();
+        *lock_recover(&AFTER_WRITE_BACK) = None;
+        bm.flush_all().unwrap();
+
+        let on_disk = std::fs::read(tmp.path()).unwrap();
+        assert_eq!(on_disk[0], 2, "the change made during the first flush was lost");
     }
 }

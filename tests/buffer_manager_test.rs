@@ -1,3 +1,6 @@
+use std::sync::mpsc;
+use std::time::Duration;
+
 use tempfile::NamedTempFile;
 
 use rust_db::storage::buffer_manager::BufferManager;
@@ -80,4 +83,82 @@ fn test_buffer_manager_clock_eviction() {
         let val = u32::from_le_bytes(data[0..4].try_into().unwrap());
         assert_eq!(val, i as u32 * 100);
     }
+}
+
+/// Runs `f` on a new thread and fails if it does not finish within 10 seconds (a deadlock).
+fn finishes_in_time<F: FnOnce() + Send + 'static>(what: &str, f: F) {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        f();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("deadlock: {what} did not finish"));
+}
+
+/// S6: a flush must not hold the pool's state lock while it waits for a page another thread
+/// is writing; that thread asking for another page would then wait for the flush forever.
+#[test]
+fn test_flush_does_not_deadlock_with_page_writer() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let bm = BufferManager::with_page_count(8).unwrap();
+    let g = bm.register_graph(temp_file.path()).unwrap();
+    drop(bm.append_page(g).unwrap());
+    drop(bm.append_page(g).unwrap());
+    bm.flush_all().unwrap();
+
+    finishes_in_time("flush with a concurrent page writer", move || {
+        let page0 = bm.get_page(PageId::new(g, 0)).unwrap();
+        let mut data = page0.write();
+        data[0] = 7;
+        // The flush waits for page 0, which this thread is writing.
+        let flusher = {
+            let bm = bm.clone();
+            std::thread::spawn(move || bm.flush_all().unwrap())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        // Asking for another page while still writing page 0.
+        let page1 = bm.get_page(PageId::new(g, 1)).unwrap();
+        page1.write()[0] = 8;
+        drop(data);
+        flusher.join().unwrap();
+        drop((page0, page1));
+        bm.flush_all().unwrap();
+        let on_disk = std::fs::read(temp_file.path()).unwrap();
+        assert_eq!((on_disk[0], on_disk[4096]), (7, 8));
+    });
+}
+
+/// S6: rollback must not hold the pool's state lock while it waits for a page another thread
+/// holds; that thread asking for another page would then wait for the rollback forever.
+#[test]
+fn test_rollback_does_not_deadlock_with_page_reader() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let bm = BufferManager::with_page_count(8).unwrap();
+    let g = bm.register_graph(temp_file.path()).unwrap();
+    for _ in 0..2 {
+        drop(bm.append_page(g).unwrap());
+    }
+    bm.flush_all().unwrap();
+    bm.begin_write_tx(g).unwrap();
+    bm.get_page(PageId::new(g, 0)).unwrap().write()[0] = 9;
+
+    finishes_in_time("rollback with a concurrent page reader", move || {
+        let page0 = bm.get_page(PageId::new(g, 0)).unwrap();
+        let data = page0.read();
+        // Rollback re-reads page 0, so it waits for this read guard.
+        let roller = {
+            let bm = bm.clone();
+            std::thread::spawn(move || bm.rollback_write_tx(g).unwrap())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        drop(bm.get_page(PageId::new(g, 1)).unwrap());
+        drop(data);
+        roller.join().unwrap();
+        // The rolled-back change is gone, in memory and on disk.
+        assert_eq!(page0.read()[0], 0);
+        drop(page0);
+        bm.flush_all().unwrap();
+        assert_eq!(std::fs::read(temp_file.path()).unwrap()[0], 0);
+    });
 }
