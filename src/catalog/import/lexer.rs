@@ -151,6 +151,12 @@ impl<'a> Lexer<'a> {
                     self.pos += 1;
                     return Some(Token::Invalid("-".to_string()));
                 }
+                // A leading `+` on a number, as MQL queries accept (I10).
+                b'+' if bytes.get(self.pos + 1).is_some_and(|d| d.is_ascii_digit()) => {
+                    let start = self.pos;
+                    self.pos += 1;
+                    return Some(self.read_number(start));
+                }
                 b'"' => {
                     return Some(self.read_string_literal());
                 }
@@ -348,11 +354,28 @@ impl<'a> Lexer<'a> {
         let num_str = &self.input[start_idx..self.pos];
 
         if has_dot || has_exp {
-            if let Ok(val) = f64::from_str(num_str) {
-                return Token::Double(val);
+            match f64::from_str(num_str) {
+                Ok(val) if val.is_finite() => return Token::Double(val),
+                // `1E400` parses as infinity: refuse it rather than store `inf` (I10).
+                Ok(_) => {
+                    return Token::Invalid(format!(
+                        "Number literal '{}' is out of range for a Double",
+                        num_str
+                    ));
+                }
+                Err(_) => {}
             }
         } else if let Ok(val) = i64::from_str(num_str) {
             return Token::Integer(val);
+        } else if num_str.bytes().skip(1).all(|b| b.is_ascii_digit()) {
+            // Like MQL queries, an integer past the i64 range is an error, not a Double that
+            // would silently lose digits (I10).
+            return Token::Invalid(format!(
+                "Integer literal '{}' is out of range ({} to {})",
+                num_str,
+                i64::MIN,
+                i64::MAX
+            ));
         }
 
         Token::Invalid(format!("Invalid number literal '{}'", num_str))
@@ -490,5 +513,37 @@ date_node :Event at:dateTime("2023-10-29T18:00:00Z")
             datatype: "dateTime",
             value: Cow::Borrowed("2023-10-29T18:00:00Z"),
         }));
+    }
+
+    fn one(input: &str) -> Token<'_> {
+        let mut lexer = Lexer::new(input);
+        let tok = lexer.next_token().unwrap();
+        assert_eq!(lexer.next_token(), None, "{input}: more than one token");
+        tok
+    }
+
+    fn is_invalid(tok: &Token<'_>, needle: &str) -> bool {
+        matches!(tok, Token::Invalid(msg) if msg.contains(needle))
+    }
+
+    /// I10: numeric literals follow MQL queries. A leading `+` is accepted, an integer past
+    /// the i64 range and a Double that overflows to infinity are refused with a clear error.
+    #[test]
+    fn i10_numeric_literal_edge_cases() {
+        assert_eq!(one("+5"), Token::Integer(5));
+        assert_eq!(one("+5.5"), Token::Double(5.5));
+        assert_eq!(one("+3e2"), Token::Double(300.0));
+        assert_eq!(one("9223372036854775807"), Token::Integer(i64::MAX));
+        assert_eq!(one("-9223372036854775808"), Token::Integer(i64::MIN));
+        for big in ["9223372036854775808", "-9223372036854775809", "+99999999999999999999"] {
+            assert!(is_invalid(&one(big), "out of range ("), "{big}: {:?}", one(big));
+        }
+        for inf in ["1E400", "-1e400", "1e999999"] {
+            assert!(is_invalid(&one(inf), "out of range for a Double"), "{inf}: {:?}", one(inf));
+        }
+        assert_eq!(one("1e-400"), Token::Double(0.0), "underflow rounds to zero");
+        assert_eq!(one("1E308"), Token::Double(1e308));
+        // A lone `+` is still not a value.
+        assert!(matches!(one("+"), Token::Invalid(_)));
     }
 }

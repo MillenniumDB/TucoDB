@@ -305,6 +305,11 @@ Where the correct behaviour was a judgement call, the expected output records th
 - **`1E400`:** becomes `inf`.
 - **Leading `+`:** `+5` is rejected.
 - **UUID-like tokens:** can lex as `Double(inf)`.
+- **Status: ✅ FIXED,** following MQL queries (checked: they reject an out-of-range integer, accept `+5`, and have no exponent syntax).
+  - **Overflow:** kept as an error rather than the suggested Double fallback, matching queries and never losing digits silently. The message now says why: `Integer literal '9223372036854775808' is out of range (-9223372036854775808 to 9223372036854775807)` instead of `Invalid number literal`.
+  - **`1E400`:** refused (`out of range for a Double`) instead of stored as `inf`. This also covers UUID-like tokens such as `1e999999-...`, whose number part overflowed. Underflow (`1e-400`) still rounds to `0`.
+  - **Leading `+`:** accepted before a digit, in property values and lists. Numeric node names stay invalid, with or without a sign.
+  - **Test:** `catalog::import::lexer::tests::i10_numeric_literal_edge_cases`; it fails on the old lexer (`+5` lexed as two tokens).
 
 **I11. Strings of 8 bytes or less are zero-padded with no length** · `importer.rs:939-944` · Low · Possible
 - **Shared:** same on-disk format as C6.
@@ -574,4 +579,4 @@ Where the correct behaviour was a choice, the tests assume the following. Adjust
 
 These have no regression test because they need crash or power-loss simulation, fault injection, concurrency timing, a design decision, or they are unreachable from the public API:
 
-S4–S9, C4, C5, I7, I10, I11, E4–E7, T2–T8. (S10 and S11 are now covered by the crash simulator.)
+S4–S9, C4, C5, I7, I11, E4–E7, T2–T8. (S10 and S11 are now covered by the crash simulator.)

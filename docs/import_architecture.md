@@ -93,8 +93,8 @@ Every node has a first-class identifier (`Name` / `NodeName`) so queries can ref
 
 ### 3.3 Property Values
 - **String**: Must be double-quoted (`"..."`); unquoted identifiers, bare hex literals, and bare UUIDs are rejected as property values (both at top level and inside lists/dicts). Inlined if $\le 8$ bytes and not ending in U+0000 (`STR_INL`), otherwise external file offset (`STR_EXT`).
-- **Integer**: 64-bit signed integer (`INTEGER`).
-- **Double**: 64-bit IEEE floating point (`DOUBLE`).
+- **Integer**: 64-bit signed integer (`INTEGER`). An optional leading `+` or `-`. A value outside the i64 range is a line error (`Integer literal '...' is out of range`), as in MQL queries: it is never stored as a Double that would silently lose digits.
+- **Double**: 64-bit IEEE floating point (`DOUBLE`), with a `.` or an exponent (`2.5`, `+3e2`, `1E-5`). A literal that overflows to infinity (`1E400`) is a line error; one that underflows (`1e-400`) becomes `0`.
 - **Boolean**: `true` or `false` (`BOOL`).
 - **Decimal**: `decimal("19.99")` (case-insensitive): exact fixed-point with 4 fractional digits, extra digits rounded half-to-even; stored inline as `DECIMAL`. An invalid value is a line error.
 - **DateTime / Date / Time**: `date("YYYY-MM-DD[tz]")`, `time("hh:mm:ss[.sss][tz]")`, `datetime("YYYY-MM-DDThh:mm:ss[.sss][tz]")` (case-insensitive, also `dateTime` and `dateTimeStamp`), stored inline in 8 bytes under `DATETIME`.
