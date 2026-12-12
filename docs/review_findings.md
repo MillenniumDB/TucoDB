@@ -219,16 +219,23 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **C7. `Node`/`Edge`/`Label`/`Key` encoded with the `Integer` tag** · `value.rs:553-568` · Low · Read
 - **Effect:** stored values decode as `Int`, which also causes needless rewrites in `set_*_property`.
+- **Reproduced:** `SET ?a.ref = ?b` stores the node, `RETURN ?a.ref` gives `1`, and `WHERE ?a.ref == ?b` matches nothing. References nested in a list already kept their type.
+- **Status: ✅ FIXED.** New disk tags `Node`, `Edge`, `Label` and `Key` (16–19) store the id big-endian, so records sort by id, and decode to the same variant (graph 0, as nested references already did). Range plans rank them between strings and lists, like `Value::type_order`, so `>= number` and `> string` scans also cover them. Values stored earlier with the `Integer` tag cannot be told apart from integers and still read back as `Int`. A database holding a new reference cannot be read by an older build (unknown tag).
+  - **Tests:** `c7_graph_references_round_trip_as_themselves` (before and after reopening) and `c7_reference_records` in `tests/catalog_test.rs`; `rank_constants_match_value`; the range-tag expectations in `other_type_ranges_cover_types_beyond_the_bound` and `test_explain_range_pushdown_covers_other_types` now end at `Key`.
 
 **C8. Nested `-0.0` not canonicalized** · `value.rs:754-757` · Low · Read
 - **Effect:** `[0.0]` and `[-0.0]` produce different blobs, so lookups miss.
-- **Status: open, reach limited.** Queries already treat them as one value (`Hash`/`Eq` canonicalize nested zeros; `DISTINCT` over `[0.0]` and `[-0.0]` gives one row). Only the stored blobs differ, and no query reaches a lookup by list value today: inline property maps reject lists, and `WHERE` equality pushdown skips them.
+- **Status: ✅ FIXED.** `encode_nested_value` writes a `Double` canonically: `-0.0` as `+0.0` and any NaN as the one quiet NaN, matching `Eq`/`Hash` (nested tensors already canonicalized zeros). Blobs stored earlier keep their bytes. Test: `c8_equal_lists_encode_identically` (flat and nested lists).
+- **Reach before the fix:** limited. Queries already treat them as one value (`Hash`/`Eq` canonicalize nested zeros; `DISTINCT` over `[0.0]` and `[-0.0]` gives one row). Only the stored blobs differ, and no query reaches a lookup by list value today: inline property maps reject lists, and `WHERE` equality pushdown skips them.
 
 **C9. `BinaryDecoder::read_string` `pos + len` overflow** · `value.rs:886/892` · Low · Possible
 - **Reach:** corrupted data only. Fix with `checked_add`.
+- **Status: ✅ FIXED.** `read_string` and `read_exact` compare against the bytes left (`len > bytes.len() - pos`), which cannot overflow. Before, a length near `usize::MAX` panicked with an overflow in debug builds and wrapped past the check in release, where the slice then panicked. Test: `c9_huge_nested_string_length_is_an_error`.
 
 **C10. An empty blob is indistinguishable from end-of-data** · `strings.rs:104` · Low · Possible
 - **Reach:** only via public `put_ext_bytes(&[])`.
+- **Effect, more precisely:** an empty blob's length prefix is a single `0x00`. The chain scan that recovers the append position (`scan_chain`, used for databases from builds before the chain-end tag) takes it for the end of the data, so the next append would overwrite it and everything after it on that page.
+- **Status: ✅ FIXED.** `StringManager::put_bytes` refuses an empty blob with an error; no value encodes to zero external bytes. Test: `c10_empty_blob_is_refused`.
 
 ### 2.3 Bulk import (`src/catalog/import/`)
 
@@ -567,4 +574,4 @@ Where the correct behaviour was a choice, the tests assume the following. Adjust
 
 These have no regression test because they need crash or power-loss simulation, fault injection, concurrency timing, a design decision, or they are unreachable from the public API:
 
-S4–S9, C4, C5, C7–C10, I7, I10, I11, E4–E7, T2–T8. (S10 and S11 are now covered by the crash simulator.)
+S4–S9, C4, C5, I7, I10, I11, E4–E7, T2–T8. (S10 and S11 are now covered by the crash simulator.)

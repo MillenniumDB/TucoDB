@@ -344,6 +344,15 @@ impl StringManager {
         ext2id_bpt: &BPlusTree<16>,
         catalog_root: &PageGuard,
     ) -> Result<u64> {
+        // An empty blob's length prefix is a single 0 byte, which readers take for the end of
+        // the string data: the append position would then land on it, and the next blob would
+        // overwrite it (C10). No value encodes to zero external bytes; only direct callers can
+        // ask for it.
+        if bytes.is_empty() {
+            return Err(DatabaseError::QueryExecution(
+                "Cannot store an empty external blob".into(),
+            ));
+        }
         let len16 = min(bytes.len(), u16::MAX as usize) as u16;
         let h = hash64(bytes);
 

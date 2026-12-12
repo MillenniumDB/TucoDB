@@ -639,3 +639,86 @@ mod string_store_append_cursor {
         assert!(db.query("MATCH (?a :Rolled) RETURN ?a").unwrap().is_empty());
     }
 }
+
+/// C7: a node, edge, label or key stored as a property reads back as itself, not as `Int`, and
+/// compares equal to the object it references.
+#[test]
+fn c7_graph_references_round_trip_as_themselves() {
+    use rust_db::Database;
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    db.execute("INSERT (A :N {v: 1}), (B :N {v: 2}), (A)-[:E {w: 1}]->(B)").unwrap();
+    db.execute("MATCH (?a :N), (?b :N) WHERE ?a.v == 1 AND ?b.v == 2 SET ?a.ref = ?b").unwrap();
+    db.execute("MATCH (?a)-[?e :E]->(?b) SET ?a.eref = ?e").unwrap();
+
+    let check = |db: &Database| {
+        let r = db.query("MATCH (?a :N) WHERE ?a.v == 1 RETURN ?a.ref, ?a.eref").unwrap();
+        let row = r.rows()[0].values();
+        assert!(matches!(row[0], Value::Node(_)), "node reference read back as {:?}", row[0]);
+        assert!(matches!(row[1], Value::Edge(_)), "edge reference read back as {:?}", row[1]);
+        let r = db.query("MATCH (?a :N), (?b :N) WHERE ?a.ref == ?b RETURN ?b.v").unwrap();
+        assert_eq!(r.rows().len(), 1);
+        assert_eq!(r.rows()[0].values()[0], Value::Int(2));
+    };
+    check(&db);
+    drop(db);
+    check(&Database::open(dir.path()).unwrap());
+}
+
+/// C7: the 9-byte records of graph references keep their type and sort by id.
+#[test]
+fn c7_reference_records() {
+    use rust_db::catalog::{KeyId, LabelId};
+    let none = |_: &[u8]| -> rust_db::error::Result<u64> { unreachable!() };
+    let get = |_: u64| -> rust_db::error::Result<Vec<u8>> { unreachable!() };
+    let values = [
+        Value::Node(NodeId::new(7, 0)),
+        Value::Node(NodeId::new(300, 0)),
+        Value::Edge(EdgeId::new(5, 0)),
+        Value::Label(LabelId::new(3, 0)),
+        Value::Key(KeyId::new(9, 0)),
+    ];
+    let records: Vec<_> = values.iter().map(|v| v.to_record(none).unwrap()).collect();
+    for (v, r) in values.iter().zip(&records) {
+        assert_eq!(&Value::from_record(r, get).unwrap(), v);
+    }
+    assert!(records[0].as_bytes() < records[1].as_bytes(), "records sort by id");
+    assert_ne!(Value::Int(7).to_record(none).unwrap().as_bytes(), records[0].as_bytes());
+}
+
+/// C8: lists that are equal under `==` (`-0.0 == 0.0`, all NaNs equal) encode to the same
+/// blob, so they deduplicate and a lookup by either finds the other.
+#[test]
+fn c8_equal_lists_encode_identically() {
+    let enc = |v: f64| Value::encode_list_bytes(&[Value::Double(v)]);
+    assert_eq!(enc(-0.0), enc(0.0));
+    assert_eq!(enc(f64::from_bits(0x7FF8_0000_0000_0001)), enc(f64::NAN));
+    let nested = |v: f64| Value::encode_list_bytes(&[Value::List(vec![Value::Double(v)])]);
+    assert_eq!(nested(-0.0), nested(0.0));
+    assert_ne!(enc(1.0), enc(0.0));
+}
+
+/// C9: a corrupt string length near `usize::MAX` is an error, not an overflow panic.
+#[test]
+fn c9_huge_nested_string_length_is_an_error() {
+    // count = 1, TAG_STRING (6), LEB128 length = usize::MAX (10 bytes), then one byte.
+    let mut bytes = vec![1u8, 6];
+    bytes.extend_from_slice(&[0xFF; 9]);
+    bytes.push(0x01);
+    bytes.push(b'x');
+    let res = std::panic::catch_unwind(|| Value::decode_list_bytes(&bytes));
+    assert!(matches!(res, Ok(Err(_))), "expected an error, got {res:?}");
+}
+
+/// C10: an empty external blob is refused. Its length prefix is a 0 byte, which readers take
+/// for the end of the string data, so the next blob would land on top of it.
+#[test]
+fn c10_empty_blob_is_refused() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let buffer_manager = BufferManager::with_page_count(50).unwrap();
+    let graph_id = buffer_manager.register_graph(temp_file.path()).unwrap();
+    let catalog = GraphCatalog::create(buffer_manager.clone(), graph_id).unwrap();
+    assert!(catalog.put_ext_bytes(&[]).is_err());
+    let off = catalog.put_ext_bytes(b"a blob after the refused one").unwrap();
+    assert_eq!(catalog.get_ext_bytes(off).unwrap(), b"a blob after the refused one");
+}

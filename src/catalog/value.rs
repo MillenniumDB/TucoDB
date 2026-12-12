@@ -30,6 +30,12 @@ pub enum ValueDiskType {
     Uint64 = 13,
     TensorF32 = 14,
     TensorF64 = 15,
+    /// References to graph objects (C7). The 8 bytes are the id, big-endian, so records sort
+    /// by id. Before these tags existed, such values were stored with the `Integer` tag.
+    Node = 16,
+    Edge = 17,
+    Label = 18,
+    Key = 19,
 }
 
 impl TryFrom<u8> for ValueDiskType {
@@ -53,6 +59,10 @@ impl TryFrom<u8> for ValueDiskType {
             13 => Ok(Self::Uint64),
             14 => Ok(Self::TensorF32),
             15 => Ok(Self::TensorF64),
+            16 => Ok(Self::Node),
+            17 => Ok(Self::Edge),
+            18 => Ok(Self::Label),
+            19 => Ok(Self::Key),
             other => Err(DatabaseError::InvalidNodeFormat(
                 crate::storage::page::PageId::unassigned(),
                 format!("Unknown ValueDiskType byte: 0x{:02X}", other),
@@ -554,21 +564,22 @@ impl Value {
                     return Ok(Self::encode_str_ext(s_bytes, offset));
                 }
             }
+            // Their own tags, so they read back as what was stored (C7).
             Self::Node(n) => {
-                bytes[0] = ValueDiskType::Integer as u8;
-                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(n.id as i64));
+                bytes[0] = ValueDiskType::Node as u8;
+                bytes[1..9].copy_from_slice(&n.id.to_be_bytes());
             }
             Self::Edge(e) => {
-                bytes[0] = ValueDiskType::Integer as u8;
-                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(e.id as i64));
+                bytes[0] = ValueDiskType::Edge as u8;
+                bytes[1..9].copy_from_slice(&e.id.to_be_bytes());
             }
             Self::Label(l) => {
-                bytes[0] = ValueDiskType::Integer as u8;
-                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(l.id as i64));
+                bytes[0] = ValueDiskType::Label as u8;
+                bytes[1..9].copy_from_slice(&(l.id as u64).to_be_bytes());
             }
             Self::Key(k) => {
-                bytes[0] = ValueDiskType::Integer as u8;
-                bytes[1..9].copy_from_slice(&Self::encode_sortable_i64(k.id as i64));
+                bytes[0] = ValueDiskType::Key as u8;
+                bytes[1..9].copy_from_slice(&(k.id as u64).to_be_bytes());
             }
             Self::List(elems) => {
                 let encoded = Self::encode_list_bytes(elems);
@@ -632,6 +643,35 @@ impl Value {
             ValueDiskType::Integer => {
                 let val = Self::decode_sortable_i64(record[1..9].try_into().unwrap());
                 Ok(Self::Int(val))
+            }
+            // Graph 0, like references nested in lists: a record does not know its graph.
+            ValueDiskType::Node | ValueDiskType::Edge => {
+                let id = u64::from_be_bytes(record[1..9].try_into().unwrap());
+                if id > NodeId::MAX_ID {
+                    return Err(DatabaseError::InvalidNodeFormat(
+                        crate::storage::page::PageId::unassigned(),
+                        format!("Node or edge reference {id} out of range"),
+                    ));
+                }
+                Ok(if disk_type == ValueDiskType::Node {
+                    Self::Node(NodeId::new(id, 0))
+                } else {
+                    Self::Edge(EdgeId::new(id, 0))
+                })
+            }
+            ValueDiskType::Label | ValueDiskType::Key => {
+                let id = u64::from_be_bytes(record[1..9].try_into().unwrap());
+                let id = u32::try_from(id).map_err(|_| {
+                    DatabaseError::InvalidNodeFormat(
+                        crate::storage::page::PageId::unassigned(),
+                        format!("Label or key reference {id} out of range"),
+                    )
+                })?;
+                Ok(if disk_type == ValueDiskType::Label {
+                    Self::Label(LabelId::new(id, 0))
+                } else {
+                    Self::Key(KeyId::new(id, 0))
+                })
             }
             ValueDiskType::Double => {
                 let val = Self::decode_sortable_f64(record[1..9].try_into().unwrap());
@@ -756,8 +796,17 @@ fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
             out.extend_from_slice(&v.to_be_bytes());
         }
         Value::Double(v) => {
+            // Canonical like `Eq`/`Hash` (`-0.0 == 0.0`, all NaNs equal), so equal lists and
+            // dicts get the same blob and deduplicate to one external value (C8).
+            let c = if *v == 0.0 {
+                0.0
+            } else if v.is_nan() {
+                f64::NAN
+            } else {
+                *v
+            };
             out.push(TAG_DOUBLE);
-            out.extend_from_slice(&v.to_be_bytes());
+            out.extend_from_slice(&c.to_be_bytes());
         }
         Value::Decimal(v) => {
             out.push(TAG_DECIMAL);
@@ -856,7 +905,7 @@ impl<'a> BinaryDecoder<'a> {
     }
 
     fn read_exact<const N: usize>(&mut self) -> Result<[u8; N]> {
-        if self.pos + N > self.bytes.len() {
+        if N > self.bytes.len() - self.pos {
             return Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 "Unexpected EOF while decoding external value".into(),
@@ -887,7 +936,8 @@ impl<'a> BinaryDecoder<'a> {
 
     fn read_string(&mut self) -> Result<String> {
         let len = self.read_leb128()?;
-        if self.pos + len > self.bytes.len() {
+        // `pos <= bytes.len()` always holds; `pos + len` could overflow on corrupt data (C9).
+        if len > self.bytes.len() - self.pos {
             return Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 "Unexpected EOF while decoding string in external value".into(),

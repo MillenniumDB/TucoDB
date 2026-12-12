@@ -47,6 +47,10 @@ const DECIMAL_RANK: u8 = 3;
 const BOOL_RANK: u8 = 4;
 const DATETIME_RANK: u8 = 5;
 const STRING_RANK: u8 = 6;
+const NODE_RANK: u8 = 7;
+const EDGE_RANK: u8 = 8;
+const LABEL_RANK: u8 = 9;
+const KEY_RANK: u8 = 10;
 const LIST_RANK: u8 = 11;
 const DICT_RANK: u8 = 12;
 const TENSOR_F32_RANK: u8 = 13;
@@ -66,6 +70,10 @@ fn disk_tag_rank(tag: u8) -> Option<u8> {
         | ValueDiskType::HexExt
         | ValueDiskType::Uuid
         | ValueDiskType::Uint64 => STRING_RANK,
+        ValueDiskType::Node => NODE_RANK,
+        ValueDiskType::Edge => EDGE_RANK,
+        ValueDiskType::Label => LABEL_RANK,
+        ValueDiskType::Key => KEY_RANK,
         ValueDiskType::List => LIST_RANK,
         ValueDiskType::Dict => DICT_RANK,
         ValueDiskType::TensorF32 => TENSOR_F32_RANK,
@@ -363,6 +371,10 @@ fn disk_tag_name(tag: u8) -> &'static str {
         Ok(ValueDiskType::List) => "List",
         Ok(ValueDiskType::Dict) => "Dict",
         Ok(ValueDiskType::TensorF32) => "TensorF32",
+        Ok(ValueDiskType::Node) => "Node",
+        Ok(ValueDiskType::Edge) => "Edge",
+        Ok(ValueDiskType::Label) => "Label",
+        Ok(ValueDiskType::Key) => "Key",
         Ok(ValueDiskType::TensorF64) => "TensorF64",
         Ok(ValueDiskType::Invalid) | Err(_) => "Range",
     }
@@ -942,6 +954,11 @@ mod tests {
         let dt = DateTime::parse_datetime("2000-01-01T00:00:00Z").unwrap();
         assert_eq!(Value::DateTime(dt).type_order(), DATETIME_RANK);
         assert_eq!(Value::string("s").type_order(), STRING_RANK);
+        use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
+        assert_eq!(Value::Node(NodeId::new(1, 0)).type_order(), NODE_RANK);
+        assert_eq!(Value::Edge(EdgeId::new(1, 0)).type_order(), EDGE_RANK);
+        assert_eq!(Value::Label(LabelId::new(1, 0)).type_order(), LABEL_RANK);
+        assert_eq!(Value::Key(KeyId::new(1, 0)).type_order(), KEY_RANK);
         assert_eq!(Value::List(Vec::new()).type_order(), LIST_RANK);
         assert_eq!(Value::Dict(BTreeMap::new()).type_order(), DICT_RANK);
         assert_eq!(Value::TensorF32(Arc::from([1.0f32, 2.0])).type_order(), TENSOR_F32_RANK);
@@ -956,13 +973,14 @@ mod tests {
     fn other_type_ranges_cover_types_beyond_the_bound() {
         use ValueDiskType as T;
         let strings_and_ids = (T::StrInl as u8, T::Uuid as u8);
-        // `> number`: strings & ids, Bool..Dict, Uint64..TensorF64 (Invalid is skipped).
+        // `> number`: strings & ids, Bool..Dict, Uint64..Key (Invalid is skipped; the graph
+        // reference tags 16..19 follow the tensors).
         assert_eq!(
             tags(&other_type_ranges(NUMERIC_RANK, true, false)),
             vec![
                 strings_and_ids,
                 (T::Bool as u8, T::Dict as u8),
-                (T::Uint64 as u8, T::TensorF64 as u8)
+                (T::Uint64 as u8, T::Key as u8)
             ]
         );
         // Decimal / Double bounds count as numeric.
@@ -978,7 +996,8 @@ mod tests {
             tags(&other_type_ranges(DATETIME_RANK, false, true)),
             vec![(T::Integer as u8, T::Bool as u8)]
         );
-        // Strings: hex/UUID/uint64 strings always; `> string` adds List..TensorF64.
+        // Strings: hex/UUID/uint64 strings always; `> string` adds List..TensorF64 and the
+        // graph references (ranked between strings and lists).
         assert_eq!(
             tags(&other_type_ranges(STRING_RANK, true, true)),
             vec![(T::HexInl as u8, T::Uuid as u8), (T::Uint64 as u8, T::Uint64 as u8)]
@@ -988,7 +1007,7 @@ mod tests {
             vec![
                 (T::HexInl as u8, T::Uuid as u8),
                 (T::List as u8, T::Dict as u8),
-                (T::Uint64 as u8, T::TensorF64 as u8)
+                (T::Uint64 as u8, T::Key as u8)
             ]
         );
         // Every range spans whole tags.
