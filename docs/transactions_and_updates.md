@@ -74,7 +74,9 @@ Because durability operates at the **4 KB page layer** inside [`BufferManager`](
 +-------------------------------------------------------------------+
 ```
 
-**Sidecar records** carry the undo for the tensor `.vec`/`.meta` files next to the `.db` file, so the `.db` commit point covers them too. A `bytes` record holds the before-image of a committed `.meta` record about to be overwritten; a `length` record holds a sidecar's length before the transaction. Recovery (and rollback) applies them after restoring the pages: it writes the before-images back, truncates each file to its logged length (removing it if the length is 0, a file the transaction created), and syncs them, all before deleting the journal. Version 1 journals (page records only) are still recovered, so a hot journal left by an older build survives an upgrade.
+**Sidecar records** carry the undo for the tensor `.vec`/`.meta` files next to the `.db` file, so the `.db` commit point covers them too. A `bytes` record holds the before-image of a committed `.meta` record about to be overwritten; a `length` record holds a sidecar's length before the transaction. Recovery (and rollback) applies them in journal order as it reads them, then truncates each file to its logged length (removing it if the length is 0, a file the transaction created) and syncs it, all before deleting the journal. Version 1 journals (page records only) are still recovered, so a hot journal left by an older build survives an upgrade.
+
+**Recovery streams the journal.** `recover_journal_file` reads it in 64-record windows (about 263 KB) and applies each record as it goes, so its memory does not grow with the transaction (S8). Only one entry per sidecar file is kept until the end. A sidecar record longer than 64 KB is treated as a torn tail.
 
 Mixing a per-transaction `nonce` into every record checksum guarantees that stale tail bytes or partially written records from a power loss are never mistaken for valid before-images.
 

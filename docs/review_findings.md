@@ -111,6 +111,9 @@ Where the correct behaviour was a judgement call, the expected output records th
 
 **S8. Recovery and rollback read the whole journal into memory** · `journal.rs:195-198` · Medium · Read
 - **Effect:** a large transaction can run out of memory during rollback or recovery.
+- **Status: ✅ FIXED.** `recover_journal_file` reads the journal through a `JournalReader` with a bounded window (64 records, about 263 KB) and applies each page and sidecar record as it reads it. A `SidecarRestorer` keeps one open handle and one logged length per sidecar file and truncates and syncs them at the end, still before the journal is deleted. A sidecar record body over 64 KB is refused when written and treated as a torn tail when read.
+  - **Test:** `storage::journal::tests::large_journal_is_streamed` recovers a 4 MB journal of 1000 pages and 1000 interleaved sidecar records, followed by a torn tail. It checks every page and record and that no read exceeds one window; with whole-file reads it fails (4.16 MB read).
+  - **Memory:** rolling back a 400k-node `SET` with a 4 MB pool (12 MB journal) peaks at 44.8 MB RSS against 57.6 MB before; rollback time is unchanged (0.03 s, release, macOS).
 
 **S9. Two free-list pop paths under different mutexes** · `page_allocator.rs:39-69` vs `buffer_manager.rs:314-349` · Low · Possible
 - **Effect:** the same page could be popped twice. This is only reachable if writes ever run concurrently.
