@@ -30,14 +30,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rust_db::query::context::ExecutionContext;
-use rust_db::query::executor::binding::Binding;
-use rust_db::query::executor::binding_iter::{BindingIter, OrderBy, TopK};
-use rust_db::query::explain::PlanNode;
-use rust_db::query::optimizer::Optimizer;
-use rust_db::query::parser::parse_query_with_params;
-use rust_db::query::var::{Var, VarManager, VarType};
-use rust_db::{
+use hupaludb::query::context::ExecutionContext;
+use hupaludb::query::executor::binding::Binding;
+use hupaludb::query::executor::binding_iter::{BindingIter, OrderBy, TopK};
+use hupaludb::query::explain::PlanNode;
+use hupaludb::query::optimizer::Optimizer;
+use hupaludb::query::parser::parse_query_with_params;
+use hupaludb::query::var::{Var, VarManager, VarType};
+use hupaludb::{
     BufferPoolStats, BulkImporter, Database, DatabaseConfig, DateTime, GraphCatalog, ImportConfig,
     Params, Result, Value,
 };
@@ -776,7 +776,7 @@ fn run_e2e_case(db: &Database, case: &E2eCase, cfg: &CliConfig) -> Result<CaseRe
     let params = Params::new();
     let mut var_mgr = VarManager::new();
     let op = parse_query_with_params(case.query, &mut var_mgr, db.catalog().clone(), &params)
-        .map_err(rust_db::DatabaseError::ParseError)?;
+        .map_err(hupaludb::DatabaseError::ParseError)?;
     let mut optimizer = Optimizer::new(db.catalog().clone(), var_mgr);
     let plan = optimizer.optimize_with_params(&op, &params)?;
     let plan_tree = plan.explain();

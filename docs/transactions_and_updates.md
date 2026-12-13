@@ -1,6 +1,6 @@
 # Transactions, Updates & Embedded Engine Guide
 
-This document describes the ACID transaction subsystem, page-level rollback journal, MQL update execution model, secondary index mutation hooks, and the high-level embedded `Database` API in `rust-db`.
+This document describes the ACID transaction subsystem, page-level rollback journal, MQL update execution model, secondary index mutation hooks, and the high-level embedded `Database` API in `hupaludb`.
 
 ---
 
@@ -30,7 +30,7 @@ Because durability operates at the **4 KB page layer** inside [`BufferManager`](
 
 ## 2. Page-Level Rollback Journal & Crash Recovery
 
-`rust-db` uses a **Page-Level Rollback Journal** ([`src/storage/journal.rs`](../src/storage/journal.rs)) modeled on SQLite's classic rollback journal:
+`hupaludb` uses a **Page-Level Rollback Journal** ([`src/storage/journal.rs`](../src/storage/journal.rs)) modeled on SQLite's classic rollback journal:
 
 * **At rest, the database is a single `.db` file.** The sidecar journal (`<db_path>-journal`) exists only while a write transaction is in flight.
 * **Commit point (`ActiveJournal::commit`).** Once every page of the transaction is synced to `.db`:
@@ -208,7 +208,7 @@ Indexes are registered persistently in Page 0's extensible metadata stream (`Sta
 [`src/db.rs`](../src/db.rs) exposes a `Send + Sync` high-level Rust facade designed for both direct Rust embedding and thin Python (`PyO3`) / JS/TS (`napi-rs`) wrappers:
 
 ```rust
-use rust_db::{Database, DatabaseConfig, Params};
+use hupaludb::{Database, DatabaseConfig, Params};
 
 let db = Database::open_or_create_with_config(
     "app.db",

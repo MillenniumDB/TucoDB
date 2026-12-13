@@ -1,6 +1,6 @@
 use tempfile::NamedTempFile;
 
-use rust_db::{Database, DatabaseConfig, DatabaseError, Value};
+use hupaludb::{Database, DatabaseConfig, DatabaseError, Value};
 
 fn create_social_db() -> (NamedTempFile, Database) {
     let tmp = NamedTempFile::new().unwrap();

@@ -75,7 +75,7 @@ pub fn resolve_graph_paths(path: &Path) -> (PathBuf, PathBuf) {
     (path.to_path_buf(), path.join(MAIN_DB_FILENAME))
 }
 
-/// Resolves a graph folder path strictly for CLI tools (`rust-db query`, `rust-db inspect`).
+/// Resolves a graph folder path strictly for CLI tools (`hupaludb query`, `hupaludb inspect`).
 /// Requires `folder` to be an existing directory containing `graph.db`.
 pub fn resolve_existing_graph_folder(folder: &Path) -> io::Result<PathBuf> {
     if !folder.exists() {

@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::process;
 
-use rust_db::catalog::ids::{EdgeId, KeyId, NodeId};
-use rust_db::catalog::{GraphCatalog, NodeName};
-use rust_db::storage::bplus_tree::Record;
-use rust_db::storage::buffer_manager::BufferManager;
-use rust_db::storage::resolve_existing_graph_folder;
+use hupaludb::catalog::ids::{EdgeId, KeyId, NodeId};
+use hupaludb::catalog::{GraphCatalog, NodeName};
+use hupaludb::storage::bplus_tree::Record;
+use hupaludb::storage::buffer_manager::BufferManager;
+use hupaludb::storage::resolve_existing_graph_folder;
 
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");

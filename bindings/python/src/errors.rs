@@ -1,15 +1,15 @@
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use rust_db::DatabaseError as RustDatabaseError;
+use hupaludb::DatabaseError as RustDatabaseError;
 
-create_exception!(_rust_db, DatabaseError, PyException);
-create_exception!(_rust_db, ParseError, DatabaseError);
-create_exception!(_rust_db, QueryError, DatabaseError);
-create_exception!(_rust_db, QueryCancelledError, DatabaseError);
-create_exception!(_rust_db, ParameterError, DatabaseError);
-create_exception!(_rust_db, DatabaseLockedError, DatabaseError);
-create_exception!(_rust_db, CorruptedDatabaseError, DatabaseError);
+create_exception!(_hupaludb, DatabaseError, PyException);
+create_exception!(_hupaludb, ParseError, DatabaseError);
+create_exception!(_hupaludb, QueryError, DatabaseError);
+create_exception!(_hupaludb, QueryCancelledError, DatabaseError);
+create_exception!(_hupaludb, ParameterError, DatabaseError);
+create_exception!(_hupaludb, DatabaseLockedError, DatabaseError);
+create_exception!(_hupaludb, CorruptedDatabaseError, DatabaseError);
 
 pub fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DatabaseError", py.get_type::<DatabaseError>())?;

@@ -10,8 +10,8 @@
 
 use tempfile::NamedTempFile;
 
-use rust_db::storage::bplus_tree::{BPlusTree, Record};
-use rust_db::storage::buffer_manager::BufferManager;
+use hupaludb::storage::bplus_tree::{BPlusTree, Record};
+use hupaludb::storage::buffer_manager::BufferManager;
 
 #[test]
 fn s2_leaf_split_after_delete_does_not_panic() {

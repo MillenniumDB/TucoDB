@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use tempfile::NamedTempFile;
 
-use rust_db::{Database, DatabaseConfig, Value};
+use hupaludb::{Database, DatabaseConfig, Value};
 
 fn create_graph_db() -> (NamedTempFile, Database) {
     let tmp = NamedTempFile::new().unwrap();

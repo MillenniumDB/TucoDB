@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process;
 use std::time::Instant;
 
-use rust_db::catalog::import::{BulkImporter, ImportConfig};
+use hupaludb::catalog::import::{BulkImporter, ImportConfig};
 
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");

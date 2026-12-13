@@ -1,6 +1,6 @@
-# Leapfrog Triejoin in `rust-db`: Architecture, Algorithms & Implementation Guide
+# Leapfrog Triejoin in `hupaludb`: Architecture, Algorithms & Implementation Guide
 
-This document is an engineering deep dive into the **Leapfrog Triejoin** (Worst-Case Optimal Join, Veldhuizen 2014) implementation in `rust-db`. It is written for database developers working on storage, query planning, or execution internals and covers:
+This document is an engineering deep dive into the **Leapfrog Triejoin** (Worst-Case Optimal Join, Veldhuizen 2014) implementation in `hupaludb`. It is written for database developers working on storage, query planning, or execution internals and covers:
 
 1. End-to-end architecture and source map
 2. Storage & B+Tree seeking primitives (compressed branchless search, per-query caching, 3-tier seek)
@@ -103,7 +103,7 @@ Page layout (4096 bytes):
 [records_offset..]             value_count * unique_size    (packed unique bytes per record, unique_size = N - redundant_count)
 ```
 
-When a leaf header is decoded (in a single pass inside `load_and_search_with_base`), `rust-db` extracts:
+When a leaf header is decoded (in a single pass inside `load_and_search_with_base`), `hupaludb` extracts:
 - `base: Record<N>` containing all redundant bytes in their proper positions,
 - `unique_positions: [u8; N]` listing the `unique_size` non-redundant byte indices in strictly ascending order.
 
@@ -148,7 +148,7 @@ For lower-bound search (smallest slot with `rec >= target`, i.e., advance while 
       size -= half;
   }
   ```
-- For **intra-leaf forward seeks** (`search_index_from_buf`), `rust-db` first checks `start`, then **gallops exponentially** (`+1, +2, +4, +8, ...`) using the exact same `v < thresh` register test to bracket the target in $O(\log \Delta)$ probes when skipping $\Delta$ keys, and finishes with `branchless_lb_u64`/`u128` over `(lo + 1)..hi`.
+- For **intra-leaf forward seeks** (`search_index_from_buf`), `hupaludb` first checks `start`, then **gallops exponentially** (`+1, +2, +4, +8, ...`) using the exact same `v < thresh` register test to bracket the target in $O(\log \Delta)$ probes when skipping $\Delta$ keys, and finishes with `branchless_lb_u64`/`u128` over `(lo + 1)..hi`.
 
 ### 2.2 Directory Search & Zero-Clone Descent (`dir.rs`)
 
@@ -483,7 +483,7 @@ RETURN ?a, ?b, ?c, ?d
 
 ### 7.1 Design Comparison vs. MillenniumDB
 
-| Aspect | MillenniumDB | `rust-db` |
+| Aspect | MillenniumDB | `hupaludb` |
 | :--- | :--- | :--- |
 | **Trie cursor descent** | `LeapfrogBptIter` maintains a stack of page/slot frames (`down()` / `up()`) reusing the parent leaf | `BptTrieIter<N>` uses `LevelCursor::Borrowed` to borrow the nearest `Owned` ancestor's pinned leaf with zero `PageGuard` clones, lazily upgrading to `Owned` only on cross-leaf seeks |
 | **Variable phases** | Fixed/assigned $\to$ intersection vars $\to$ dedicated enumeration loop | Join DFS (`levels`) $\to$ dedicated `enum_groups` odometer with `probe_prefix_in_leaf`, unreferenced anon pruning, and outer-depth `known_singleton` caching |

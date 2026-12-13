@@ -45,7 +45,7 @@ The B+ tree classes are templated with an $N$**-byte size**, representing the ex
 
 ### Node Identifiers (`Name` / `NodeName`)
 
-Unlike Cypher—where referencing a specific node typically requires matching an explicit property such as `MATCH (n:Person {id: "N1"})`—every node in `rust-db`'s graph model carries a first-class identifier called **`Name`** (or **`NodeName`**). This allows queries to reference fixed nodes directly and succinctly (e.g. `MATCH (N1)-[:KNOWS]->(?friend) RETURN ?friend`).
+Unlike Cypher—where referencing a specific node typically requires matching an explicit property such as `MATCH (n:Person {id: "N1"})`—every node in `hupaludb`'s graph model carries a first-class identifier called **`Name`** (or **`NodeName`**). This allows queries to reference fixed nodes directly and succinctly (e.g. `MATCH (N1)-[:KNOWS]->(?friend) RETURN ?friend`).
 
 Each node has a single `NodeName` belonging to one of **four types**:
 

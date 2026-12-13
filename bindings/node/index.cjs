@@ -5,8 +5,8 @@ const { existsSync } = require("node:fs");
 
 function loadNativeBinding() {
   const candidates = [
-    path.join(__dirname, "rust_db.node"),
-    path.join(__dirname, `rust_db.${process.platform}-${process.arch}.node`),
+    path.join(__dirname, "hupaludb.node"),
+    path.join(__dirname, `hupaludb.${process.platform}-${process.arch}.node`),
   ];
 
   for (const candidate of candidates) {
@@ -16,7 +16,7 @@ function loadNativeBinding() {
   }
 
   throw new Error(
-    "Could not find native rust-db addon (rust_db.node). Run `npm run build` inside bindings/node first."
+    "Could not find native hupaludb addon (hupaludb.node). Run `npm run build` inside bindings/node first."
   );
 }
 
@@ -40,7 +40,7 @@ const {
 } = native;
 
 const INSPECT = Symbol.for("nodejs.util.inspect.custom");
-const SIGNAL_CLEANUP = Symbol("rust_db.signalCleanup");
+const SIGNAL_CLEANUP = Symbol("hupaludb.signalCleanup");
 
 function bindQueryOptions(options) {
   if (!options) {
@@ -158,7 +158,7 @@ if (!RowStream.prototype[Symbol.iterator]) {
         if (batch.length === 0) break;
         for (const row of batch) {
           if (this.isCancelled) {
-            throw new Error("[ERR_RUST_DB_INTERRUPTED] Query execution interrupted");
+            throw new Error("[ERR_HUPALUDB_INTERRUPTED] Query execution interrupted");
           }
           yield row;
         }
@@ -177,7 +177,7 @@ if (!RowStream.prototype[Symbol.asyncIterator]) {
         if (batch.length === 0) break;
         for (const row of batch) {
           if (this.isCancelled) {
-            throw new Error("[ERR_RUST_DB_INTERRUPTED] Query execution interrupted");
+            throw new Error("[ERR_HUPALUDB_INTERRUPTED] Query execution interrupted");
           }
           yield row;
         }

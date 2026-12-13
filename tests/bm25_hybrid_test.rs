@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use tempfile::{NamedTempFile, TempDir};
 
-use rust_db::{
+use hupaludb::{
     BPlusTree, BufferManager, Database, Params, Record, Value,
 };
 
@@ -12,7 +12,7 @@ fn temp_db() -> (TempDir, Database) {
     (dir, db)
 }
 
-fn col_strings(res: &rust_db::QueryResult, col: usize) -> Vec<String> {
+fn col_strings(res: &hupaludb::QueryResult, col: usize) -> Vec<String> {
     res.rows()
         .iter()
         .map(|r| match r.get(col).unwrap() {
@@ -22,7 +22,7 @@ fn col_strings(res: &rust_db::QueryResult, col: usize) -> Vec<String> {
         .collect()
 }
 
-fn col_doubles(res: &rust_db::QueryResult, col: usize) -> Vec<f64> {
+fn col_doubles(res: &hupaludb::QueryResult, col: usize) -> Vec<f64> {
     res.rows()
         .iter()
         .map(|r| match r.get(col).unwrap() {
@@ -490,7 +490,7 @@ fn t4_identity_index_removes_stopwords() {
 /// the scores `search_top_k` gives, and nothing for documents that match no query term.
 #[test]
 fn t6_score_entities_matches_search() {
-    use rust_db::storage::sparse_search::EntityFilter;
+    use hupaludb::storage::sparse_search::EntityFilter;
     let (_dir, db) = temp_db();
     db.execute(
         r#"INSERT (D1 :Doc {body: "rust graph engine"}), (D2 :Doc {body: "graph graph theory"}),

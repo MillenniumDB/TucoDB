@@ -2253,7 +2253,7 @@ mod tests {
         let mut reader = Cursor::new(input);
         let mut out = Vec::new();
         let res = editor
-            .read_line_from(&mut reader, &mut out, "rust-db> ", None)
+            .read_line_from(&mut reader, &mut out, "hupaludb> ", None)
             .unwrap();
         (res, out)
     }
@@ -2544,7 +2544,7 @@ mod tests {
             let mut source = MockWinInputSource::from_chunks(chunks);
             let mut out = Vec::new();
             let res =
-                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source, &mut out, "hupaludb> ").unwrap();
 
             assert_eq!(
                 res,
@@ -2575,7 +2575,7 @@ mod tests {
 
             let mut source = MockWinInputSource::from_chunks(chunks);
             let r1 =
-                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source, &mut out, "hupaludb> ").unwrap();
             assert_eq!(
                 r1,
                 LineRead::Line("MATCH (?p) :Person\nRETURN ?p.name".to_string())
@@ -2592,7 +2592,7 @@ mod tests {
 
             let mut source2 = MockWinInputSource::from_chunks(chunks2);
             let r2 =
-                read_line_win32(&mut editor.history, &mut source2, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source2, &mut out, "hupaludb> ").unwrap();
             assert_eq!(
                 r2,
                 LineRead::Line("MATCH (?p) :Person\nRETURN ?p.name, ?p.age".to_string())
@@ -2611,7 +2611,7 @@ mod tests {
             ];
             let mut source = MockWinInputSource::from_chunks(chunks);
             let res =
-                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source, &mut out, "hupaludb> ").unwrap();
             assert_eq!(
                 res,
                 LineRead::Line("MATCH (?p :Person)\nWHERE ?p.age > 20\nRETURN ?p.name".to_string())
@@ -2623,7 +2623,7 @@ mod tests {
             chunks2.push(vec![key_down(VK_RETURN, b'\r' as u16, 0)]);
             let mut source2 = MockWinInputSource::from_chunks(chunks2);
             let res2 =
-                read_line_win32(&mut editor.history, &mut source2, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source2, &mut out, "hupaludb> ").unwrap();
             assert_eq!(res2, LineRead::Line("a\nb\nc".to_string()));
 
             // ConPTY-style paste where '\n' in CRLF carries LEFT_CTRL_PRESSED + VK_RETURN/VK_J
@@ -2641,7 +2641,7 @@ mod tests {
             let chunks3 = vec![conpty_paste, vec![key_down(VK_RETURN, b'\r' as u16, 0)]];
             let mut source3 = MockWinInputSource::from_chunks(chunks3);
             let res3 =
-                read_line_win32(&mut editor.history, &mut source3, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source3, &mut out, "hupaludb> ").unwrap();
             assert_eq!(res3, LineRead::Line("A\nB".to_string()));
         }
 
@@ -2662,7 +2662,7 @@ mod tests {
 
             let mut source = MockWinInputSource::from_chunks(chunks);
             let res =
-                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source, &mut out, "hupaludb> ").unwrap();
             assert_eq!(res, LineRead::Line("@{🚀".to_string()));
         }
 
@@ -2676,7 +2676,7 @@ mod tests {
             chunks.push(vec![key_down(0x43, 0x03, LEFT_CTRL_PRESSED)]);
             let mut source = MockWinInputSource::from_chunks(chunks);
             let r1 =
-                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source, &mut out, "hupaludb> ").unwrap();
             assert_eq!(r1, LineRead::Interrupted);
             assert!(String::from_utf8_lossy(&out).contains("^C\n"));
 
@@ -2687,7 +2687,7 @@ mod tests {
                 LEFT_CTRL_PRESSED,
             )]]);
             assert_eq!(
-                read_line_win32(&mut editor.history, &mut s2, &mut out, "rust-db> ").unwrap(),
+                read_line_win32(&mut editor.history, &mut s2, &mut out, "hupaludb> ").unwrap(),
                 LineRead::Eof
             );
 
@@ -2698,7 +2698,7 @@ mod tests {
                 LEFT_CTRL_PRESSED,
             )]]);
             assert_eq!(
-                read_line_win32(&mut editor.history, &mut s3, &mut out, "rust-db> ").unwrap(),
+                read_line_win32(&mut editor.history, &mut s3, &mut out, "hupaludb> ").unwrap(),
                 LineRead::Eof
             );
 
@@ -2711,7 +2711,7 @@ mod tests {
             chunks4.push(vec![key_down(VK_RETURN, b'\r' as u16, 0)]);
             let mut s4 = MockWinInputSource::from_chunks(chunks4);
             assert_eq!(
-                read_line_win32(&mut editor.history, &mut s4, &mut out, "rust-db> ").unwrap(),
+                read_line_win32(&mut editor.history, &mut s4, &mut out, "hupaludb> ").unwrap(),
                 LineRead::Line("MATCH (?x) xLIMIT 5".to_string())
             );
         }
@@ -2736,7 +2736,7 @@ mod tests {
 
             let mut source = MockWinInputSource::from_chunks_with_mods(chunks);
             let res =
-                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source, &mut out, "hupaludb> ").unwrap();
             assert_eq!(
                 res,
                 LineRead::Line("MATCH (?p)\nWHERE ?p.age > 20\nRETURN ?p".to_string())
@@ -2769,7 +2769,7 @@ mod tests {
 
             let mut source = MockWinInputSource::from_chunks(chunks);
             let res =
-                read_line_win32(&mut editor.history, &mut source, &mut out, "rust-db> ").unwrap();
+                read_line_win32(&mut editor.history, &mut source, &mut out, "hupaludb> ").unwrap();
             assert_eq!(
                 res,
                 LineRead::Line(

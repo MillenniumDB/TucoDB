@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import sys
 
-import rust_db
+import hupaludb
 
 
 def main() -> None:
@@ -22,12 +22,12 @@ def main() -> None:
     if len(args) == 2:
         input_path, output_dir = args
         if input_path == "-":
-            summary = rust_db.import_stdin(output_dir)
+            summary = hupaludb.import_stdin(output_dir)
         else:
-            summary = rust_db.import_file(input_path, output_dir)
+            summary = hupaludb.import_file(input_path, output_dir)
     elif len(args) == 1 and not sys.stdin.isatty():
         output_dir = args[0]
-        summary = rust_db.import_stdin(output_dir)
+        summary = hupaludb.import_stdin(output_dir)
     else:
         print(
             "Usage:\n"
@@ -43,7 +43,7 @@ def main() -> None:
         f"in {summary.total_secs:.3f}s"
     )
 
-    with rust_db.open(output_dir, read_only=True) as db:
+    with hupaludb.open(output_dir, read_only=True) as db:
         res = db.query("MATCH (?n) RETURN ?n LIMIT 5")
         print(res)
 

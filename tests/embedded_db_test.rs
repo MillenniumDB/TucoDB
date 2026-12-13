@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use tempfile::NamedTempFile;
 
-use rust_db::{
+use hupaludb::{
     DEFAULT_EMBEDDED_BUFFER_POOL_BYTES, Database, DatabaseConfig, DatabaseError, Decimal,
     ImportConfig, IndexKind, IndexTarget, Params, RowStream, SecondaryIndexMeta, Value,
 };
@@ -125,13 +125,13 @@ fn test_sortable_numeric_value_encoding_and_btree_order() {
     let temps: Vec<i64> = catalog
         .key_value_node
         .get_range(
-            &rust_db::Record::new(min_kvn),
-            &rust_db::Record::new(max_kvn),
+            &hupaludb::Record::new(min_kvn),
+            &hupaludb::Record::new(max_kvn),
         )
         .unwrap()
         .map(|r| {
             let rec = r.unwrap();
-            let val_rec = rust_db::Record::<9>::from_slice(&rec[4..13]);
+            let val_rec = hupaludb::Record::<9>::from_slice(&rec[4..13]);
             match Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off)).unwrap() {
                 Value::Int(i) => i,
                 other => panic!("Expected Int, got {:?}", other),
@@ -149,13 +149,13 @@ fn test_sortable_numeric_value_encoding_and_btree_order() {
     let scores: Vec<f64> = catalog
         .key_value_node
         .get_range(
-            &rust_db::Record::new(min_score),
-            &rust_db::Record::new(max_score),
+            &hupaludb::Record::new(min_score),
+            &hupaludb::Record::new(max_score),
         )
         .unwrap()
         .map(|r| {
             let rec = r.unwrap();
-            let val_rec = rust_db::Record::<9>::from_slice(&rec[4..13]);
+            let val_rec = hupaludb::Record::<9>::from_slice(&rec[4..13]);
             match Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off)).unwrap() {
                 Value::Double(d) => d,
                 other => panic!("Expected Double, got {:?}", other),

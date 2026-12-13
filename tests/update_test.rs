@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use tempfile::NamedTempFile;
 
-use rust_db::error::Result;
-use rust_db::{
+use hupaludb::error::Result;
+use hupaludb::{
     Database, DatabaseConfig, DatabaseError, GraphCatalog, IndexKind, IndexTarget, MutationEvent,
     Params, SecondaryIndex, SecondaryIndexMeta, Value,
 };

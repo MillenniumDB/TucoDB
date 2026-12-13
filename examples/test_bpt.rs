@@ -4,8 +4,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process;
 
-use rust_db::storage::bplus_tree::{BPlusTree, Record};
-use rust_db::storage::buffer_manager::BufferManager;
+use hupaludb::storage::bplus_tree::{BPlusTree, Record};
+use hupaludb::storage::buffer_manager::BufferManager;
 
 struct TempDbFile(PathBuf);
 

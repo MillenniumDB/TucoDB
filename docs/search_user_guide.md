@@ -1,6 +1,6 @@
 # Search User Guide: Text Index, BM25, Nearest Neighbor & Hybrid Search
 
-This guide explains how to use `rust-db`'s search features in MQL—when to choose each index or search mode, how to create and manage indexes, and how to write fast lexical, vector, and hybrid queries.
+This guide explains how to use `hupaludb`'s search features in MQL—when to choose each index or search mode, how to create and manage indexes, and how to write fast lexical, vector, and hybrid queries.
 
 ---
 
@@ -170,7 +170,7 @@ RETURN ?object.title, ?score
 
 ## 4. Dense Nearest Neighbor (Vector / Tensor Search)
 
-`rust-db` natively stores dense numeric vectors as property values and executes exact nearest-neighbor Top-K searches without requiring a separate vector index DDL.
+`hupaludb` natively stores dense numeric vectors as property values and executes exact nearest-neighbor Top-K searches without requiring a separate vector index DDL.
 
 ### 4.1 Storing Vectors
 

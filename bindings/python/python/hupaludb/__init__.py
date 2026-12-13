@@ -1,4 +1,4 @@
-from ._rust_db import (
+from ._hupaludb import (
     CancelToken,
     CorruptedDatabaseError,
     Database,
@@ -26,7 +26,10 @@ from ._rust_db import (
     tensor_f64,
 )
 
+__version__ = "0.1.0"
+
 __all__ = [
+    "__version__",
     "CancelToken",
     "CorruptedDatabaseError",
     "Database",

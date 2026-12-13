@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import rust_db
+import hupaludb
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -16,24 +16,24 @@ def _import_dataset(dataset_name: str, out_dir: Path) -> Path:
     qm_path = REPO_ROOT / "integration_tests" / dataset_name / "db.qm"
     assert qm_path.exists(), f"Missing dataset fixture: {qm_path}"
 
-    rust_db_bin = REPO_ROOT / "target" / "debug" / "rust-db.exe"
-    if not rust_db_bin.exists():
-        rust_db_bin = REPO_ROOT / "target" / "debug" / "rust-db"
-    if not rust_db_bin.exists():
+    hupaludb_bin = REPO_ROOT / "target" / "debug" / "hupaludb.exe"
+    if not hupaludb_bin.exists():
+        hupaludb_bin = REPO_ROOT / "target" / "debug" / "hupaludb"
+    if not hupaludb_bin.exists():
         subprocess.run(
-            ["cargo", "build", "--bin", "rust-db"],
+            ["cargo", "build", "--bin", "hupaludb"],
             cwd=REPO_ROOT,
             check=True,
         )
-        rust_db_bin = REPO_ROOT / "target" / "debug" / (
-            "rust-db.exe"
-            if (REPO_ROOT / "target" / "debug" / "rust-db.exe").exists()
-            else "rust-db"
+        hupaludb_bin = REPO_ROOT / "target" / "debug" / (
+            "hupaludb.exe"
+            if (REPO_ROOT / "target" / "debug" / "hupaludb.exe").exists()
+            else "hupaludb"
         )
 
     db_dir = out_dir / dataset_name
     subprocess.run(
-        [str(rust_db_bin), "import", str(qm_path), str(db_dir)],
+        [str(hupaludb_bin), "import", str(qm_path), str(db_dir)],
         cwd=REPO_ROOT,
         check=True,
     )
@@ -51,7 +51,7 @@ def node_names_db_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def test_open_query_and_print(tensors_db_path: Path) -> None:
-    with rust_db.open(tensors_db_path, read_only=True) as db:
+    with hupaludb.open(tensors_db_path, read_only=True) as db:
         assert not db.is_closed
         assert db.read_only is True
 
@@ -85,12 +85,12 @@ def test_open_query_and_print(tensors_db_path: Path) -> None:
         assert "(1 row)" in table
 
     assert db.is_closed
-    with pytest.raises(rust_db.DatabaseError):
+    with pytest.raises(hupaludb.DatabaseError):
         db.query("MATCH (?a :AcademicArticle) RETURN ?a")
 
 
 def test_resolved_node_name_types(node_names_db_path: Path) -> None:
-    with rust_db.open(node_names_db_path, read_only=True) as db:
+    with hupaludb.open(node_names_db_path, read_only=True) as db:
         res = db.query("MATCH (?n) RETURN ?n")
         values = [row[0] for row in res]
 
@@ -112,13 +112,13 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
         "LIMIT $k"
     )
 
-    # 1. Using rust_db.tensor_f32
-    q_tensor = rust_db.tensor_f32([4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    # 1. Using hupaludb.tensor_f32
+    q_tensor = hupaludb.tensor_f32([4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     assert q_tensor.dtype == "f32"
     assert q_tensor.dim == 8
     assert len(q_tensor) == 8
 
-    with rust_db.open(tensors_db_path, read_only=True) as db:
+    with hupaludb.open(tensors_db_path, read_only=True) as db:
         res = db.query(query, {"q": q_tensor, "k": 3})
         assert len(res) == 3
         assert res[0]["a"] == "art101811"
@@ -127,7 +127,7 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
 
         # Returned embedding is a Tensor implementing Python's buffer protocol
         emb = res[0]["a.embedding"]
-        assert isinstance(emb, rust_db.Tensor)
+        assert isinstance(emb, hupaludb.Tensor)
         assert emb.dtype == "f32"
         assert emb.to_list() == [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
@@ -161,19 +161,19 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
 
 def test_errors_and_validation(tensors_db_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        rust_db.open(tensors_db_path / "does_not_exist.db")
+        hupaludb.open(tensors_db_path / "does_not_exist.db")
 
     with pytest.raises(ValueError):
-        rust_db.tensor_f32([1.0])  # dim < 2
+        hupaludb.tensor_f32([1.0])  # dim < 2
 
     with pytest.raises(ValueError):
-        rust_db.tensor_f32([1.0, float("nan")])
+        hupaludb.tensor_f32([1.0, float("nan")])
 
-    with rust_db.open(tensors_db_path, read_only=True) as db:
-        with pytest.raises(rust_db.ParseError):
+    with hupaludb.open(tensors_db_path, read_only=True) as db:
+        with pytest.raises(hupaludb.ParseError):
             db.query("MATCH ??? INVALID")
 
-        with pytest.raises(rust_db.ParameterError):
+        with pytest.raises(hupaludb.ParameterError):
             db.query("MATCH (?a :AcademicArticle) WHERE ?a.title == $missing RETURN ?a")
 
 
@@ -191,14 +191,14 @@ def test_import_file_and_stdin(tmp_path: Path) -> None:
 
     # 1. Direct file import
     file_db = tmp_path / "from_file"
-    summary = rust_db.import_file(qm_path, file_db)
+    summary = hupaludb.import_file(qm_path, file_db)
     assert summary.node_count == 3
     assert summary.edge_count == 1
     assert summary.parsing_errors == 1
     assert summary.error_messages[0].startswith("Line 3: ")
     assert summary.total_secs >= 0.0
 
-    with rust_db.open(file_db, read_only=True) as db:
+    with hupaludb.open(file_db, read_only=True) as db:
         res = db.query(
             "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name AS ?a, ?b.name AS ?b"
         )
@@ -208,12 +208,12 @@ def test_import_file_and_stdin(tmp_path: Path) -> None:
     for mode, script in [
         (
             "stdin",
-            "import sys, rust_db; s = rust_db.import_stdin(sys.argv[1]); "
+            "import sys, hupaludb; s = hupaludb.import_stdin(sys.argv[1]); "
             "assert (s.node_count, s.edge_count, s.parsing_errors) == (3, 1, 1)",
         ),
         (
             "dash",
-            "import sys, rust_db; s = rust_db.import_file('-', sys.argv[1]); "
+            "import sys, hupaludb; s = hupaludb.import_file('-', sys.argv[1]); "
             "assert (s.node_count, s.edge_count, s.parsing_errors) == (3, 1, 1)",
         ),
     ]:
@@ -225,7 +225,7 @@ def test_import_file_and_stdin(tmp_path: Path) -> None:
             check=True,
         )
         assert b"Warning: line 3:" in proc.stderr
-        with rust_db.open(out_dir, read_only=True) as db:
+        with hupaludb.open(out_dir, read_only=True) as db:
             res = db.query(
                 "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name AS ?a, ?b.name AS ?b"
             )

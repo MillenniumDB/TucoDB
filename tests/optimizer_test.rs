@@ -1,12 +1,12 @@
 use std::sync::Arc;
 use tempfile::NamedTempFile;
 
-use rust_db::catalog::import::{BulkImporter, ImportConfig};
-use rust_db::catalog::{GraphCatalog, Value};
-use rust_db::query::logical::{Op, OpBasicGraphPattern, log_gte, log_prop, log_val, log_var};
-use rust_db::query::optimizer::Optimizer;
-use rust_db::query::var::{VarManager, VarType};
-use rust_db::storage::buffer_manager::BufferManager;
+use hupaludb::catalog::import::{BulkImporter, ImportConfig};
+use hupaludb::catalog::{GraphCatalog, Value};
+use hupaludb::query::logical::{Op, OpBasicGraphPattern, log_gte, log_prop, log_val, log_var};
+use hupaludb::query::optimizer::Optimizer;
+use hupaludb::query::var::{VarManager, VarType};
+use hupaludb::storage::buffer_manager::BufferManager;
 
 const SAMPLE_GRAPH: &str = r#"
 N1 :Person age:10 name:"John Doe"

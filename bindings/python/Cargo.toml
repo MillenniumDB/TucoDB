@@ -1,16 +1,19 @@
 [package]
-name = "rust_db_py"
-version = "0.1.0"
-edition = "2024"
+name = "hupaludb_py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [lib]
-name = "_rust_db"
+name = "_hupaludb"
 crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = { version = "0.24", features = ["abi3-py311"] }
-rust_db = { path = "../.." }
+hupaludb = { path = "../.." }
 
 [features]
 default = []

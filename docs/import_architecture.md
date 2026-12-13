@@ -1,6 +1,6 @@
 # Bulk Import Architecture — Quad Model Ingestion & Bottom-Up B+Tree Builder
 
-This document outlines the architecture, data formats, and step-by-step implementation design for the high-performance **Bulk Import** subsystem in `rust-db`.
+This document outlines the architecture, data formats, and step-by-step implementation design for the high-performance **Bulk Import** subsystem in `hupaludb`.
 
 ---
 
@@ -101,9 +101,9 @@ Every node has a first-class identifier (`Name` / `NodeName`) so queries can ref
 - **Lists & Dicts**: `[1, 2, "three"]` (`LIST`), `{id: 1, "name": "Alice"}` (`DICT`).
 
 ### 3.4 Input Modes, Streaming `stdin`, & Error Handling
-- **File import:** `rust-db import <input.qm> <output_folder>` (Rust API: `BulkImporter::import_from_file`, `Database::import_from_file`). Streams `.qm` files from a `BufReader<File>` in 4 MB line-aligned chunks (using the file size to pre-reserve interning maps) without loading the entire file into RAM.
+- **File import:** `hupaludb import <input.qm> <output_folder>` (Rust API: `BulkImporter::import_from_file`, `Database::import_from_file`). Streams `.qm` files from a `BufReader<File>` in 4 MB line-aligned chunks (using the file size to pre-reserve interning maps) without loading the entire file into RAM.
 - **In-memory string import:** `BulkImporter::import_from_str` and `Database::import_from_str` borrow external-string slices directly from `&str` with zero extra copies.
-- **Streaming `stdin` / `BufRead` import:** `bzcat graph.qm.bz2 | rust-db import - <output_folder>` or `bzcat graph.qm.bz2 | rust-db import <output_folder>` (Rust API: `BulkImporter::import_from_reader`, `Database::import_from_reader`). Reads 4 MB line-aligned chunks so upstream decompression overlaps with lexing/parsing without buffering the full uncompressed stream in RAM, while preserving exact 1-based line numbers across chunk boundaries and producing byte-for-byte identical `.db` output.
+- **Streaming `stdin` / `BufRead` import:** `bzcat graph.qm.bz2 | hupaludb import - <output_folder>` or `bzcat graph.qm.bz2 | hupaludb import <output_folder>` (Rust API: `BulkImporter::import_from_reader`, `Database::import_from_reader`). Reads 4 MB line-aligned chunks so upstream decompression overlaps with lexing/parsing without buffering the full uncompressed stream in RAM, while preserving exact 1-based line numbers across chunk boundaries and producing byte-for-byte identical `.db` output.
 - **Malformed lines:** When a syntax or value error occurs on a line, the importer prints `Warning: line <N>: <reason>` to `stderr` (and records it in `ImportSummary`), preserves any valid node/labels/properties parsed earlier on that line, and ignores the remainder of the line up to `\n`.
 - **Tensor values:** A malformed `tensorFloat`/`tensorDouble` literal, or a tensor schema conflict on a key, is a line error like any other bad value: `Warning: line <N>: ...`, the rest of the line is skipped, and the import goes on. Schema conflicts are a tensor of another type or dimension than the key's first tensor, or a mix of tensor and non-tensor values on one key.
 - **Byte order mark:** A UTF-8 BOM (`EF BB BF`) at the very start of the input is ignored. Anywhere else it is an unexpected character.

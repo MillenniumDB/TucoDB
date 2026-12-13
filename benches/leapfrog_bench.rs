@@ -21,10 +21,10 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rust_db::query::optimizer::Optimizer;
-use rust_db::query::parser::parse_query_with_params;
-use rust_db::query::var::VarManager;
-use rust_db::{
+use hupaludb::query::optimizer::Optimizer;
+use hupaludb::query::parser::parse_query_with_params;
+use hupaludb::query::var::VarManager;
+use hupaludb::{
     BufferPoolStats, BulkImporter, Database, DatabaseConfig, ImportConfig, Params, Result,
 };
 
@@ -578,7 +578,7 @@ fn run_case(db: &Database, case: &BenchCase, cfg: &CliConfig) -> Result<CaseResu
     let t_opt = Instant::now();
     let mut var_mgr = VarManager::new();
     let op = parse_query_with_params(case.query, &mut var_mgr, catalog.clone(), &params)
-        .map_err(rust_db::DatabaseError::ParseError)?;
+        .map_err(hupaludb::DatabaseError::ParseError)?;
     let mut optimizer = Optimizer::new(catalog, var_mgr);
     let mut plan = optimizer.optimize_with_params(&op, &params)?;
     let mut ctx = optimizer.create_context();

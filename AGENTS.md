@@ -1,7 +1,7 @@
-# rust-db Agent Guide
+# HupaluDB Agent Guide
 
 Single-file property graph database engine in Rust (edition 2024) with MQL query execution.
-Binary: `rust-db` (subcommands: `import`, `query`, `inspect`).
+Binary: `hupaludb` (subcommands: `import`, `query`, `inspect`).
 
 ## Subsystem Map
 

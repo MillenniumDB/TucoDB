@@ -61,7 +61,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Build CLI binary for test fixtures
-        run: cargo build --locked --bin rust-db
+        run: cargo build --locked --bin hupaludb
       - name: Build and test Python bindings
         shell: bash
         run: |
@@ -91,7 +91,7 @@ jobs:
         with:
           node-version: "20"
       - name: Build CLI binary for test fixtures
-        run: cargo build --locked --bin rust-db
+        run: cargo build --locked --bin hupaludb
       - name: Install Node devDependencies
         working-directory: bindings/node
         run: npm install

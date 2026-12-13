@@ -6,7 +6,7 @@ use std::process;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn print_usage(prog: &str) {
-    eprintln!("rust-db {} — Property graph database CLI", VERSION);
+    eprintln!("hupaludb {} — HupaluDB property graph database CLI", VERSION);
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  {} <command> [OPTIONS] [ARGS]", prog);
@@ -29,7 +29,7 @@ fn print_usage(prog: &str) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
-    let prog = args.first().map(String::as_str).unwrap_or("rust-db");
+    let prog = args.first().map(String::as_str).unwrap_or("hupaludb");
 
     let Some(cmd) = args.get(1).map(String::as_str) else {
         print_usage(prog);
@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         "-V" | "--version" => {
-            println!("rust-db {}", VERSION);
+            println!("hupaludb {}", VERSION);
             Ok(())
         }
         other => {

@@ -6,17 +6,17 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use rust_db::catalog::{GraphCatalog, Value};
-use rust_db::query::executor::execute_update;
-use rust_db::query::explain::run_explain;
-use rust_db::query::logical::expr::DerivedExpr;
-use rust_db::query::logical::op::Op;
-use rust_db::query::optimizer::Optimizer;
-use rust_db::query::params::Params;
-use rust_db::query::parse_query_with_catalog;
-use rust_db::query::var::{Var, VarManager};
-use rust_db::storage::buffer_manager::{BufferManager, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES};
-use rust_db::storage::resolve_existing_graph_folder;
+use hupaludb::catalog::{GraphCatalog, Value};
+use hupaludb::query::executor::execute_update;
+use hupaludb::query::explain::run_explain;
+use hupaludb::query::logical::expr::DerivedExpr;
+use hupaludb::query::logical::op::Op;
+use hupaludb::query::optimizer::Optimizer;
+use hupaludb::query::params::Params;
+use hupaludb::query::parse_query_with_catalog;
+use hupaludb::query::var::{Var, VarManager};
+use hupaludb::storage::buffer_manager::{BufferManager, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES};
+use hupaludb::storage::resolve_existing_graph_folder;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputFormat {
@@ -511,7 +511,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 
     // Otherwise, start interactive REPL
     println!("========================================================");
-    println!(" rust-db MQL Shell");
+    println!(" HupaluDB MQL Shell");
     println!(" Connected to database: {}", db_path.display());
     println!(" Type your query and press Enter.");
     #[cfg(target_os = "linux")]
@@ -541,7 +541,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             {
                 if let Some(editor) = line_editor.as_mut() {
-                    match editor.read_line("rust-db> ") {
+                    match editor.read_line("hupaludb> ") {
                         Ok(crate::cli::line_editor::LineRead::Line(line)) => ReplInput::Line(line),
                         Ok(crate::cli::line_editor::LineRead::Interrupted) => continue,
                         Ok(crate::cli::line_editor::LineRead::Eof) => ReplInput::Eof {
@@ -549,14 +549,14 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
                         },
                         Err(_) => {
                             line_editor = None;
-                            print!("rust-db> ");
+                            print!("hupaludb> ");
                             io::stdout().flush()?;
                             let mut reader = stdin.lock();
                             read_repl_line(&mut reader, is_terminal)?
                         }
                     }
                 } else {
-                    print!("rust-db> ");
+                    print!("hupaludb> ");
                     io::stdout().flush()?;
                     let mut reader = stdin.lock();
                     read_repl_line(&mut reader, is_terminal)?
@@ -564,7 +564,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             }
             #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             {
-                print!("rust-db> ");
+                print!("hupaludb> ");
                 io::stdout().flush()?;
                 let mut reader = stdin.lock();
                 read_repl_line(&mut reader, is_terminal)?

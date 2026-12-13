@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-use rust_db::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, TensorDType, parse_tensor_f32};
-use rust_db::storage::{MAIN_DB_FILENAME, tensor_meta_path, tensor_vec_path};
-use rust_db::{Database, DatabaseConfig, Params, Value};
+use hupaludb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, TensorDType, parse_tensor_f32};
+use hupaludb::storage::{MAIN_DB_FILENAME, tensor_meta_path, tensor_vec_path};
+use hupaludb::{Database, DatabaseConfig, Params, Value};
 
 #[test]
 fn test_graph_folder_layout_and_bulk_import_tensors() {
@@ -473,9 +473,9 @@ mod reused_free_slot_transactions {
     use std::path::Path;
     use std::sync::Arc;
 
-    use rust_db::catalog::tensor::{DistanceMetric, QueryTensor};
-    use rust_db::storage::tensor_store::TensorFileStore;
-    use rust_db::{Database, TensorDType, Value};
+    use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor};
+    use hupaludb::storage::tensor_store::TensorFileStore;
+    use hupaludb::{Database, TensorDType, Value};
     use tempfile::TempDir;
 
     fn t(x: &[f32]) -> Value {

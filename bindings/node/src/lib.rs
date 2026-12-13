@@ -15,8 +15,8 @@ use napi::bindgen_prelude::{
 };
 use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
-use rust_db::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
-use rust_db::{
+use hupaludb::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
+use hupaludb::{
     BulkImporter, Database, DatabaseConfig, DatabaseError as RustDatabaseError, DatabaseStats,
     ExplainReport, GraphCatalog, ImportConfig, ImportSummary, MutationSummary,
     OwnedWriteTransaction, Params, QueryResult as EngineQueryResult, RowStream as EngineRowStream,
@@ -214,7 +214,7 @@ fn run_import_file(
     input_path: &PathBuf,
     output_path: &PathBuf,
     config: ImportConfig,
-) -> rust_db::Result<(ImportSummary, f64)> {
+) -> hupaludb::Result<(ImportSummary, f64)> {
     if input_path.as_os_str() == "-" {
         return run_import_stdin(output_path, config);
     }
@@ -227,7 +227,7 @@ fn run_import_file(
 fn run_import_stdin(
     output_path: &PathBuf,
     config: ImportConfig,
-) -> rust_db::Result<(ImportSummary, f64)> {
+) -> hupaludb::Result<(ImportSummary, f64)> {
     let start = Instant::now();
     let stdin = io::stdin();
     let mut reader = BufReader::with_capacity(4 * 1024 * 1024, stdin.lock());
@@ -494,7 +494,7 @@ impl Drop for TimeoutGuard {
 
 fn map_cancel_napi_err(err: RustDatabaseError, timed_out: bool) -> Error {
     if matches!(err, RustDatabaseError::Interrupted) && timed_out {
-        return Error::new(Status::Cancelled, "[ERR_RUST_DB_TIMEOUT] Query timed out");
+        return Error::new(Status::Cancelled, "[ERR_HUPALUDB_TIMEOUT] Query timed out");
     }
     to_napi_err(err)
 }
@@ -534,9 +534,9 @@ impl Default for JsCancelToken {
 }
 
 fn resolve_engine_row(
-    row: rust_db::Row,
+    row: hupaludb::Row,
     catalog: &GraphCatalog,
-) -> rust_db::Result<Vec<ResolvedValue>> {
+) -> hupaludb::Result<Vec<ResolvedValue>> {
     let raw_vals = row.into_values();
     let mut resolved = Vec::with_capacity(raw_vals.len());
     for val in raw_vals {
@@ -548,7 +548,7 @@ fn resolve_engine_row(
 fn resolve_engine_result(
     result: EngineQueryResult,
     catalog: &GraphCatalog,
-) -> rust_db::Result<ResolvedQueryOutput> {
+) -> hupaludb::Result<ResolvedQueryOutput> {
     let columns: Arc<[String]> = Arc::from(result.columns());
     let mut rows = Vec::with_capacity(result.len());
     for row in result.into_rows() {
@@ -562,7 +562,7 @@ fn run_resolved_query(
     mql: &str,
     params: &Params,
     cancel_token: Arc<AtomicBool>,
-) -> rust_db::Result<ResolvedQueryOutput> {
+) -> hupaludb::Result<ResolvedQueryOutput> {
     let result = db.query_with_cancel(mql, params, cancel_token)?;
     resolve_engine_result(result, db.catalog())
 }
@@ -922,7 +922,7 @@ impl JsWriteTransaction {
         let tx = self.inner.as_mut().ok_or_else(|| {
             Error::new(
                 Status::GenericFailure,
-                "[ERR_RUST_DB_TX_CLOSED] Transaction is no longer active",
+                "[ERR_HUPALUDB_TX_CLOSED] Transaction is no longer active",
             )
         })?;
         let summary = tx
@@ -941,7 +941,7 @@ impl JsWriteTransaction {
         let tx = self.inner.as_ref().ok_or_else(|| {
             Error::new(
                 Status::GenericFailure,
-                "[ERR_RUST_DB_TX_CLOSED] Transaction is no longer active",
+                "[ERR_HUPALUDB_TX_CLOSED] Transaction is no longer active",
             )
         })?;
         let result = tx
@@ -957,7 +957,7 @@ impl JsWriteTransaction {
         let tx = self.inner.take().ok_or_else(|| {
             Error::new(
                 Status::GenericFailure,
-                "[ERR_RUST_DB_TX_CLOSED] Transaction is no longer active",
+                "[ERR_HUPALUDB_TX_CLOSED] Transaction is no longer active",
             )
         })?;
         tx.commit().map_err(to_napi_err)
@@ -969,7 +969,7 @@ impl JsWriteTransaction {
         let tx = self.inner.take().ok_or_else(|| {
             Error::new(
                 Status::GenericFailure,
-                "[ERR_RUST_DB_TX_CLOSED] Transaction is no longer active",
+                "[ERR_HUPALUDB_TX_CLOSED] Transaction is no longer active",
             )
         })?;
         tx.rollback().map_err(to_napi_err)
@@ -1055,7 +1055,7 @@ impl JsDatabase {
         self.inner
             .as_ref()
             .map(Arc::clone)
-            .ok_or_else(|| Error::new(Status::GenericFailure, "[ERR_RUST_DB_CLOSED] Database is closed"))
+            .ok_or_else(|| Error::new(Status::GenericFailure, "[ERR_HUPALUDB_CLOSED] Database is closed"))
     }
 }
 

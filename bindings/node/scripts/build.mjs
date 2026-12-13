@@ -12,7 +12,7 @@ const profile = release ? "release" : "debug";
 const cargoArgs = [
   "build",
   "-p",
-  "rust_db_node",
+  "hupaludb_node",
   "--target-dir",
   path.join("target", "node-build"),
 ];
@@ -24,12 +24,12 @@ execFileSync("cargo", cargoArgs, { cwd: repoRoot, stdio: "inherit" });
 
 const libName =
   process.platform === "win32"
-    ? "rust_db_node.dll"
+    ? "hupaludb_node.dll"
     : process.platform === "darwin"
-      ? "librust_db_node.dylib"
-      : "librust_db_node.so";
+      ? "libhupaludb_node.dylib"
+      : "libhupaludb_node.so";
 
 const builtPath = path.join(repoRoot, "target", "node-build", profile, libName);
-const outPath = path.join(nodeDir, "rust_db.node");
+const outPath = path.join(nodeDir, "hupaludb.node");
 copyFileSync(builtPath, outPath);
 console.log(`Built native addon: ${outPath}`);

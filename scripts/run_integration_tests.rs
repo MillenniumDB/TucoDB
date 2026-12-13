@@ -84,7 +84,7 @@ struct Config {
 }
 
 struct RunContext {
-    rust_db_bin: PathBuf,
+    hupaludb_bin: PathBuf,
     db_out_dir: PathBuf,
     failures_only: bool,
     filter: Option<String>,
@@ -113,7 +113,7 @@ impl TempDirGuard {
             .unwrap_or(0);
 
         for attempt in 0u32..1000 {
-            let candidate = base.join(format!("rust-db-itests-{pid}-{nanos}-{attempt}"));
+            let candidate = base.join(format!("hupaludb-itests-{pid}-{nanos}-{attempt}"));
             match fs::create_dir(&candidate) {
                 Ok(()) => return Ok(Self { path: candidate }),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -231,6 +231,12 @@ fn resolve_root_dir() -> PathBuf {
     }
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if let Some(parent) = manifest_dir.parent()
+        && parent.join("Cargo.toml").is_file()
+        && parent.join("integration_tests").is_dir()
+    {
+        return parent.to_path_buf();
+    }
     if manifest_dir.join("Cargo.toml").is_file() {
         return manifest_dir;
     }
@@ -575,7 +581,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
         let _ = fs::remove_dir_all(&db_dir);
     }
 
-    let import_res = Command::new(&ctx.rust_db_bin)
+    let import_res = Command::new(&ctx.hupaludb_bin)
         .arg("import")
         .arg(&db_qm)
         .arg(&db_dir)
@@ -587,7 +593,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
             let _ = writeln!(
                 out,
-                "  {}FAIL{}  Failed to invoke rust-db import for {ds_name}/db.qm: {e}",
+                "  {}FAIL{}  Failed to invoke hupaludb import for {ds_name}/db.qm: {e}",
                 c.bold_red, c.reset
             );
             return Some(DatasetResult {
@@ -657,7 +663,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             );
             let _ = writeln!(
                 out,
-                "        {}Could not determine imported node/edge counts from rust-db import output{}",
+                "        {}Could not determine imported node/edge counts from hupaludb import output{}",
                 c.red, c.reset
             );
         }
@@ -668,7 +674,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
         let pre_files = collect_files_recursive(&pre_dir).unwrap_or_default();
         for rel in pre_files {
             let pre_path = pre_dir.join(&rel);
-            let output = Command::new(&ctx.rust_db_bin)
+            let output = Command::new(&ctx.hupaludb_bin)
                 .args(["query", "--csv", "--file"])
                 .arg(&pre_path)
                 .arg(&db_dir)
@@ -721,7 +727,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                         "  {}FAIL{}  pre/{rel} {}[pre]{}",
                         c.bold_red, c.reset, c.dim, c.reset
                     );
-                    let _ = writeln!(out, "        {}Failed to invoke rust-db: {e}{}", c.red, c.reset);
+                    let _ = writeln!(out, "        {}Failed to invoke hupaludb: {e}{}", c.red, c.reset);
                     return Some(DatasetResult {
                         name: ds_name,
                         total: ds_total,
@@ -772,7 +778,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
 
         matched_results.insert(matched_rel);
 
-        let query_res = Command::new(&ctx.rust_db_bin)
+        let query_res = Command::new(&ctx.hupaludb_bin)
             .args(["query", "--csv", "--file"])
             .arg(&query_path)
             .arg(&db_dir)
@@ -784,7 +790,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                 ds_failed += 1;
                 ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
                 let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
-                let _ = writeln!(out, "        {}Failed to invoke rust-db: {e}{}", c.red, c.reset);
+                let _ = writeln!(out, "        {}Failed to invoke hupaludb: {e}{}", c.red, c.reset);
                 continue;
             }
         };
@@ -899,7 +905,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
     for rel in &error_files {
         ds_total += 1;
         let err_query_path = errors_dir.join(rel);
-        let err_res = Command::new(&ctx.rust_db_bin)
+        let err_res = Command::new(&ctx.hupaludb_bin)
             .args(["query", "--csv", "--file"])
             .arg(&err_query_path)
             .arg(&db_dir)
@@ -915,7 +921,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                     "  {}FAIL{}  errors/{rel} {}[error]{}",
                     c.bold_red, c.reset, c.dim, c.reset
                 );
-                let _ = writeln!(out, "        {}Failed to invoke rust-db: {e}{}", c.red, c.reset);
+                let _ = writeln!(out, "        {}Failed to invoke hupaludb: {e}{}", c.red, c.reset);
                 continue;
             }
         };
@@ -984,9 +990,9 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
     })
 }
 
-fn find_rust_db_binary(target_dir: &Path, profile: Profile) -> Option<PathBuf> {
+fn find_hupaludb_binary(target_dir: &Path, profile: Profile) -> Option<PathBuf> {
     let bin_dir = target_dir.join(profile.as_str());
-    for name in ["rust-db.exe", "rust-db"] {
+    for name in ["hupaludb.exe", "hupaludb"] {
         let p = bin_dir.join(name);
         if p.is_file() {
             return Some(p);
@@ -1021,10 +1027,10 @@ fn run() -> i32 {
         _ => root_dir.join("integration_tests"),
     };
 
-    let prebuilt = env::var_os("RUST_DB_RUNNER_PREBUILT").is_some_and(|v| v == "1");
+    let prebuilt = env::var_os("HUPALUDB_RUNNER_PREBUILT").is_some_and(|v| v == "1");
     if cfg.do_build && !prebuilt {
         let mut build_cmd = Command::new("cargo");
-        build_cmd.current_dir(&root_dir).args(["build", "--bin", "rust-db"]);
+        build_cmd.current_dir(&root_dir).args(["build", "--bin", "hupaludb"]);
         if cfg.profile == Profile::Release {
             build_cmd.arg("--release");
         }
@@ -1032,7 +1038,7 @@ fn run() -> i32 {
             build_cmd.arg("--quiet");
         } else {
             println!(
-                "{}Building rust-db ({})...{}",
+                "{}Building hupaludb ({})...{}",
                 colors.dim,
                 cfg.profile.as_str(),
                 colors.reset
@@ -1056,9 +1062,9 @@ fn run() -> i32 {
         }
     }
 
-    let Some(rust_db_bin) = find_rust_db_binary(&target_dir, cfg.profile) else {
+    let Some(hupaludb_bin) = find_hupaludb_binary(&target_dir, cfg.profile) else {
         eprintln!(
-            "{}Error: rust-db binary not found in {}{}",
+            "{}Error: hupaludb binary not found in {}{}",
             colors.bold_red,
             target_dir.join(cfg.profile.as_str()).display(),
             colors.reset
@@ -1132,13 +1138,13 @@ fn run() -> i32 {
 
     if !cfg.failures_only {
         println!(
-            "\n{}=== rust-db Integration Test Suite ==={}",
+            "\n{}=== HupaluDB Integration Test Suite ==={}",
             colors.bold, colors.reset
         );
     }
 
     let ctx = RunContext {
-        rust_db_bin,
+        hupaludb_bin,
         db_out_dir: db_out_dir.clone(),
         failures_only: cfg.failures_only,
         filter: cfg.filter.clone(),

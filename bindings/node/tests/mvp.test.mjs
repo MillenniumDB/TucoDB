@@ -26,10 +26,10 @@ let tensorsDbPath;
 let nodeNamesDbPath;
 
 function resolveRustDbBin() {
-  const exe = process.platform === "win32" ? "rust-db.exe" : "rust-db";
+  const exe = process.platform === "win32" ? "hupaludb.exe" : "hupaludb";
   const binPath = path.join(REPO_ROOT, "target", "debug", exe);
   if (!existsSync(binPath)) {
-    execFileSync("cargo", ["build", "--bin", "rust-db"], {
+    execFileSync("cargo", ["build", "--bin", "hupaludb"], {
       cwd: REPO_ROOT,
       stdio: "inherit",
     });
@@ -48,7 +48,7 @@ function importDataset(datasetName, outRoot) {
 }
 
 before(() => {
-  tempRoot = mkdtempSync(path.join(tmpdir(), "rust-db-node-"));
+  tempRoot = mkdtempSync(path.join(tmpdir(), "hupaludb-node-"));
   tensorsDbPath = importDataset("tensors", tempRoot);
   nodeNamesDbPath = importDataset("node_names", tempRoot);
 });
@@ -161,16 +161,16 @@ test("tensor params with Float32Array/Float64Array, roundtrip, and queryAsync", 
 });
 
 test("errors and tensor validation", () => {
-  assert.throws(() => open(path.join(tensorsDbPath, "does_not_exist.db")), /ERR_RUST_DB_IO/);
+  assert.throws(() => open(path.join(tensorsDbPath, "does_not_exist.db")), /ERR_HUPALUDB_IO/);
   assert.throws(() => tensorF32([1.0]), /dimension/i);
   assert.throws(() => tensorF32([1.0, Number.NaN]), /non-finite/i);
 
   const db = open(tensorsDbPath, { readOnly: true });
   try {
-    assert.throws(() => db.query("MATCH ??? INVALID"), /ERR_RUST_DB_PARSE/);
+    assert.throws(() => db.query("MATCH ??? INVALID"), /ERR_HUPALUDB_PARSE/);
     assert.throws(
       () => db.query("MATCH (?a :AcademicArticle) WHERE ?a.title == $missing RETURN ?a"),
-      /ERR_RUST_DB_PARAMETER/
+      /ERR_HUPALUDB_PARAMETER/
     );
     assert.throws(
       () =>

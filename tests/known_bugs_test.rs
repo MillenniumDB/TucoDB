@@ -15,11 +15,11 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
-use rust_db::catalog::tensor::{DistanceMetric, QueryTensor, TensorDType};
-use rust_db::storage::PAGE_SIZE;
-use rust_db::storage::bplus_tree::BPlusTreeDir;
-use rust_db::storage::tensor_store::TensorFileStore;
-use rust_db::{Database, DatabaseConfig, ImportConfig, Params, Value};
+use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, TensorDType};
+use hupaludb::storage::PAGE_SIZE;
+use hupaludb::storage::bplus_tree::BPlusTreeDir;
+use hupaludb::storage::tensor_store::TensorFileStore;
+use hupaludb::{Database, DatabaseConfig, ImportConfig, Params, Value};
 
 fn import(qm: &str) -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();
@@ -176,7 +176,7 @@ fn s3_row_stream_permit_lifecycle_and_same_thread_guard() {
     cancelled.cancel();
     assert!(matches!(
         cancelled.next_row(),
-        Err(rust_db::DatabaseError::Interrupted)
+        Err(hupaludb::DatabaseError::Interrupted)
     ));
     db.execute("INSERT (X2 :Item)").unwrap();
     drop(cancelled);
@@ -666,8 +666,8 @@ fn e3_tensor_top_k_preserves_null_distances() {
 fn e5_operators_cancel_mid_scan() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use rust_db::error::DatabaseError;
-    use rust_db::query::{
+    use hupaludb::error::DatabaseError;
+    use hupaludb::query::{
         BGPIter, BindingIdIter, BindingIter, DistinctHash, EmptyBindingIter, ExecutionContext,
         Filter, IndexNestedLoopJoin, IndexScan, NodeScan, OutputVar, Slice, Var, VarManager,
         VarType, val,
@@ -682,10 +682,10 @@ fn e5_operators_cancel_mid_scan() {
     }
 
     impl BindingIter for CancelAfterIter {
-        fn begin(&mut self, _ctx: &mut ExecutionContext) -> rust_db::Result<()> {
+        fn begin(&mut self, _ctx: &mut ExecutionContext) -> hupaludb::Result<()> {
             Ok(())
         }
-        fn next(&mut self, ctx: &mut ExecutionContext) -> rust_db::Result<bool> {
+        fn next(&mut self, ctx: &mut ExecutionContext) -> hupaludb::Result<bool> {
             let n = self.seen.fetch_add(1, Ordering::Relaxed) + 1;
             if n > self.total {
                 return Ok(false);
@@ -699,8 +699,8 @@ fn e5_operators_cancel_mid_scan() {
         fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
             ctx.binding.set(&self.var, Value::Null);
         }
-        fn explain(&self) -> rust_db::query::explain::PlanNode {
-            rust_db::query::explain::PlanNode::new("CancelAfterIter")
+        fn explain(&self) -> hupaludb::query::explain::PlanNode {
+            hupaludb::query::explain::PlanNode::new("CancelAfterIter")
         }
     }
 
@@ -843,8 +843,8 @@ fn e5_operators_cancel_mid_scan() {
 fn t7_bm25_search_cancels_mid_scan() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use rust_db::error::DatabaseError;
-    use rust_db::storage::sparse_search::{
+    use hupaludb::error::DatabaseError;
+    use hupaludb::storage::sparse_search::{
         EntityFilter, PostingCursor, PostingPayload, maxscore_top_k_with_cancel,
     };
 
@@ -869,7 +869,7 @@ fn t7_bm25_search_cancels_mid_scan() {
         fn upper_bound(&self) -> f64 {
             2.0
         }
-        fn next(&mut self) -> rust_db::Result<()> {
+        fn next(&mut self) -> hupaludb::Result<()> {
             self.cur += 1;
             let n = self.steps.fetch_add(1, Ordering::Relaxed) + 1;
             if n == self.cancel_at {
@@ -877,7 +877,7 @@ fn t7_bm25_search_cancels_mid_scan() {
             }
             Ok(())
         }
-        fn seek(&mut self, target: u64) -> rust_db::Result<()> {
+        fn seek(&mut self, target: u64) -> hupaludb::Result<()> {
             if self.cur < target {
                 self.cur = target;
             }
@@ -1123,7 +1123,7 @@ fn e2_insert_does_not_resurrect_node_deleted_in_same_statement() {
 // Bulk import
 // ---------------------------------------------------------------------------------------------
 
-fn try_import(qm: &str) -> std::thread::Result<rust_db::Result<(TempDir, Database)>> {
+fn try_import(qm: &str) -> std::thread::Result<hupaludb::Result<(TempDir, Database)>> {
     let qm = qm.to_string();
     catch_unwind(AssertUnwindSafe(move || {
         let dir = TempDir::new().unwrap();
@@ -1259,7 +1259,7 @@ fn i4_invalid_utf8_lines_are_warned_and_skipped() {
     let mut snapshots = Vec::new();
     for chunk in [1usize, 7, 16, 64, 1 << 20] {
         let dir = TempDir::new().unwrap();
-        let summary = rust_db::BulkImporter::new(ImportConfig::default())
+        let summary = hupaludb::BulkImporter::new(ImportConfig::default())
             .unwrap()
             .import_from_reader_with_chunk_size(&mut std::io::Cursor::new(&input), dir.path(), chunk)
             .unwrap_or_else(|e| panic!("chunk {chunk}: import failed: {e}"));
@@ -1333,12 +1333,12 @@ fn i6_reimport_into_existing_database_is_rejected() {
         new_qm.push_str(&format!("NEW{i} :Fresh{} score:{i}\n", i % 7));
     }
     new_qm.push_str(&filler_graph());
-    let err = rust_db::BulkImporter::new(ImportConfig::default())
+    let err = hupaludb::BulkImporter::new(ImportConfig::default())
         .unwrap()
         .import_from_str(&new_qm, dir.path())
         .unwrap_err();
     assert!(
-        matches!(err, rust_db::DatabaseError::ImportTargetExists(..)),
+        matches!(err, hupaludb::DatabaseError::ImportTargetExists(..)),
         "unexpected error: {err}"
     );
 
@@ -1361,12 +1361,12 @@ fn i6_import_rejects_leftover_journal_or_tensor_files() {
     for leftover in ["graph.db-journal", "tensor_k3_node.vec", "tensor_k12_edge.meta"] {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join(leftover), b"stale").unwrap();
-        let err = rust_db::BulkImporter::new(ImportConfig::default())
+        let err = hupaludb::BulkImporter::new(ImportConfig::default())
             .unwrap()
             .import_from_str(&qm, dir.path())
             .unwrap_err();
         assert!(
-            matches!(err, rust_db::DatabaseError::ImportTargetExists(..)),
+            matches!(err, hupaludb::DatabaseError::ImportTargetExists(..)),
             "{leftover}: unexpected error: {err}"
         );
         // The rejected import created nothing.
@@ -1386,7 +1386,7 @@ fn i6_import_rejects_leftover_journal_or_tensor_files() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("notes.txt"), b"hello").unwrap();
     std::fs::write(dir.path().join("tensor_kx_node.vec"), b"not a sidecar name").unwrap();
-    rust_db::BulkImporter::new(ImportConfig::default())
+    hupaludb::BulkImporter::new(ImportConfig::default())
         .unwrap()
         .import_from_str(&qm, dir.path())
         .unwrap();
@@ -1402,13 +1402,13 @@ fn i6_failed_import_leaves_target_reusable() {
             Err(std::io::Error::other("input stream broke"))
         }
     }
-    let bad_import = |target: &std::path::Path| -> rust_db::DatabaseError {
+    let bad_import = |target: &std::path::Path| -> hupaludb::DatabaseError {
         let input = format!("T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\n{}", filler_graph());
         let mut reader = std::io::BufReader::new(std::io::Read::chain(
             std::io::Cursor::new(input.into_bytes()),
             FailingReader,
         ));
-        let res = rust_db::BulkImporter::new(ImportConfig::default())
+        let res = hupaludb::BulkImporter::new(ImportConfig::default())
             .unwrap()
             .import_from_reader_with_chunk_size(&mut reader, target, 16);
         let Err(err) = res else {
@@ -1437,7 +1437,7 @@ fn i6_failed_import_leaves_target_reusable() {
     let dir = TempDir::new().unwrap();
     bad_import(dir.path());
     assert!(entries(dir.path()).is_empty(), "left behind: {:?}", entries(dir.path()));
-    rust_db::BulkImporter::new(ImportConfig::default())
+    hupaludb::BulkImporter::new(ImportConfig::default())
         .unwrap()
         .import_from_str(&good, dir.path())
         .unwrap();
@@ -1460,11 +1460,11 @@ fn i6_import_refuses_locked_target() {
     let db_file = dir.path().join("graph.db");
     let holder = std::fs::File::create(&db_file).unwrap();
     holder.try_lock().unwrap();
-    let err = rust_db::BulkImporter::new(ImportConfig::default())
+    let err = hupaludb::BulkImporter::new(ImportConfig::default())
         .unwrap()
         .import_from_str(&filler_graph(), dir.path())
         .unwrap_err();
-    assert!(matches!(err, rust_db::DatabaseError::DatabaseLocked(_)), "{err}");
+    assert!(matches!(err, hupaludb::DatabaseError::DatabaseLocked(_)), "{err}");
     drop(holder);
     assert_eq!(std::fs::metadata(&db_file).unwrap().len(), 0);
 }
@@ -1485,7 +1485,7 @@ fn i9_bom_only_skipped_at_start_and_warnings_are_clean() {
     let input = format!("\u{feff}A :P\nB :P\n\u{feff}C :P\n%bad :P\n{}", filler_graph());
     for chunk in [1usize, 3, 4, 64, 1 << 20] {
         let dir = TempDir::new().unwrap();
-        let summary = rust_db::BulkImporter::new(ImportConfig::default())
+        let summary = hupaludb::BulkImporter::new(ImportConfig::default())
             .unwrap()
             .import_from_reader_with_chunk_size(
                 &mut std::io::Cursor::new(input.as_bytes()),
@@ -1506,7 +1506,7 @@ fn i9_bom_only_skipped_at_start_and_warnings_are_clean() {
     }
     // A file that is only a BOM imports as empty.
     let dir = TempDir::new().unwrap();
-    let summary = rust_db::BulkImporter::new(ImportConfig::default())
+    let summary = hupaludb::BulkImporter::new(ImportConfig::default())
         .unwrap()
         .import_from_str("\u{feff}", dir.path())
         .unwrap();

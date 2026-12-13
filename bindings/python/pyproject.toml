@@ -3,16 +3,35 @@ requires = ["maturin>=1.7,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "rust-db"
+name = "hupaludb"
 version = "0.1.0"
-description = "Embedded property graph database with MQL and vector/tensor support"
+description = "Embedded property graph database with MQL, full-text/BM25, and vector/tensor search"
+readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
+keywords = ["graph-database", "database", "embedded", "mql", "vector-search", "bm25"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Database :: Database Engines/Servers",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/MillenniumDB/HupaluDB"
+Repository = "https://github.com/MillenniumDB/HupaluDB"
+Issues = "https://github.com/MillenniumDB/HupaluDB/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
 [tool.maturin]
 python-source = "python"
-module-name = "rust_db._rust_db"
+module-name = "hupaludb._hupaludb"
 features = ["extension-module"]

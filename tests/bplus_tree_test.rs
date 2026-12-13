@@ -1,8 +1,8 @@
 use tempfile::NamedTempFile;
 
-use rust_db::storage::bplus_tree::BPlusTree;
-use rust_db::storage::bplus_tree::Record;
-use rust_db::storage::buffer_manager::BufferManager;
+use hupaludb::storage::bplus_tree::BPlusTree;
+use hupaludb::storage::bplus_tree::Record;
+use hupaludb::storage::buffer_manager::BufferManager;
 
 #[test]
 fn test_bplus_tree_basic_insert_and_duplicate() {

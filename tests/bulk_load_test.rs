@@ -2,10 +2,10 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use tempfile::NamedTempFile;
 
-use rust_db::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
-use rust_db::storage::bplus_tree::{BPlusTree, Record};
-use rust_db::storage::buffer_manager::BufferManager;
-use rust_db::storage::page::{PAGE_SIZE, PageId};
+use hupaludb::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
+use hupaludb::storage::bplus_tree::{BPlusTree, Record};
+use hupaludb::storage::buffer_manager::BufferManager;
+use hupaludb::storage::page::{PAGE_SIZE, PageId};
 
 #[test]
 fn test_bulk_load_empty() {

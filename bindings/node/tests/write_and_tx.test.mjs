@@ -15,7 +15,7 @@ import {
 let tempRoot;
 
 before(() => {
-  tempRoot = mkdtempSync(path.join(tmpdir(), "rust-db-node-rw-"));
+  tempRoot = mkdtempSync(path.join(tmpdir(), "hupaludb-node-rw-"));
 });
 
 after(() => {
@@ -70,7 +70,7 @@ test("create, openOrCreate, execute, executeAsync, flush, and stats", async () =
   }
 
   // Creating over an existing non-empty database must fail
-  assert.throws(() => Database.create(dbDir), /ERR_RUST_DB_IO|exists/i);
+  assert.throws(() => Database.create(dbDir), /ERR_HUPALUDB_IO|exists/i);
 
   // openOrCreate reopens cleanly
   const reopened = openOrCreate(dbDir, { bufferPoolMb: 8 });
@@ -146,7 +146,7 @@ test("beginWrite, transaction (sync & async), rollback, and reentrancy guard", a
     tx.execute('INSERT (N_TEMP :Item {name: "Temp"})');
     tx.rollback();
     assert.equal(tx.isActive, false);
-    assert.throws(() => tx.commit(), /ERR_RUST_DB_TX_CLOSED/);
+    assert.throws(() => tx.commit(), /ERR_HUPALUDB_TX_CLOSED/);
     assert.equal(db.query("MATCH (?i :Item) RETURN ?i").length, 3);
   } finally {
     db.close();

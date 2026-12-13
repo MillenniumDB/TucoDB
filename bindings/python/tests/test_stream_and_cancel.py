@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import rust_db
+import hupaludb
 
 
 @pytest.fixture(scope="module")
@@ -16,12 +16,12 @@ def items_db_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
         encoding="utf-8",
     )
     db_dir = root / "db"
-    rust_db.import_file(qm, db_dir)
+    hupaludb.import_file(qm, db_dir)
     return db_dir
 
 
 def test_row_stream_lazy_iteration_fetch_many_and_to_result(items_db_path: Path) -> None:
-    with rust_db.open(items_db_path, read_only=True, buffer_pool_mb=8) as db:
+    with hupaludb.open(items_db_path, read_only=True, buffer_pool_mb=8) as db:
         # 1. Lazy single-row iteration with early stop & context manager cleanup
         with db.query_stream(
             "MATCH (?i :Item) WHERE ?i.idx >= $min RETURN ?i.idx AS ?idx, ?i.name AS ?name",
@@ -58,24 +58,24 @@ def test_row_stream_lazy_iteration_fetch_many_and_to_result(items_db_path: Path)
 
 
 def test_cancel_token_and_stream_cancel(items_db_path: Path) -> None:
-    with rust_db.open(items_db_path, read_only=True, buffer_pool_mb=8) as db:
+    with hupaludb.open(items_db_path, read_only=True, buffer_pool_mb=8) as db:
         # 1. Pre-cancelled token immediately cancels query() and query_stream()
-        tok = rust_db.CancelToken()
+        tok = hupaludb.CancelToken()
         assert not tok.is_cancelled
         tok.cancel()
         assert tok.is_cancelled
 
-        with pytest.raises(rust_db.QueryCancelledError):
+        with pytest.raises(hupaludb.QueryCancelledError):
             db.query("MATCH (?i :Item) RETURN ?i", cancel_token=tok)
 
-        with pytest.raises(rust_db.QueryCancelledError):
+        with pytest.raises(hupaludb.QueryCancelledError):
             with db.query_stream("MATCH (?i :Item) RETURN ?i", cancel_token=tok) as stream:
                 next(stream)
 
         # 2. Mid-stream cancellation via stream.cancel_token / stream.cancel()
         with db.query_stream("MATCH (?i :Item) RETURN ?i.idx") as stream:
             seen = 0
-            with pytest.raises(rust_db.QueryCancelledError):
+            with pytest.raises(hupaludb.QueryCancelledError):
                 for _ in stream:
                     seen += 1
                     if seen == 15:
@@ -86,7 +86,7 @@ def test_cancel_token_and_stream_cancel(items_db_path: Path) -> None:
 
 def test_timeout_ms_on_query_stream_and_execute(tmp_path: Path) -> None:
     db_dir = tmp_path / "timeout_db"
-    with rust_db.create(db_dir, buffer_pool_mb=8) as db:
+    with hupaludb.create(db_dir, buffer_pool_mb=8) as db:
         db.execute('INSERT (N1 :Item {name: "One"}), (N2 :Item {name: "Two"})')
 
         # Invalid timeout_ms rejected cleanly

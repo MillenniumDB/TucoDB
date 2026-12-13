@@ -160,6 +160,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hupaludb"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "hupaludb_node"
+version = "0.1.0"
+dependencies = [
+ "hupaludb",
+ "napi",
+ "napi-build",
+ "napi-derive",
+]
+
+[[package]]
+name = "hupaludb_py"
+version = "0.1.0"
+dependencies = [
+ "hupaludb",
+ "pyo3",
+]
+
+[[package]]
 name = "indoc"
 version = "2.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -381,30 +407,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "rust_db"
+name = "run-integration-tests"
 version = "0.1.0"
-dependencies = [
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "rust_db_node"
-version = "0.1.0"
-dependencies = [
- "napi",
- "napi-build",
- "napi-derive",
- "rust_db",
-]
-
-[[package]]
-name = "rust_db_py"
-version = "0.1.0"
-dependencies = [
- "pyo3",
- "rust_db",
-]
 
 [[package]]
 name = "rustc-hash"

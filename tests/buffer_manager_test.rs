@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use tempfile::NamedTempFile;
 
-use rust_db::storage::buffer_manager::BufferManager;
-use rust_db::storage::page::PageId;
+use hupaludb::storage::buffer_manager::BufferManager;
+use hupaludb::storage::page::PageId;
 
 #[test]
 fn test_buffer_manager_basic_io() {
@@ -178,7 +178,7 @@ fn failed_append_does_not_consume_a_page_number() {
     for _ in 0..3 {
         assert!(matches!(
             bm.append_page(graph_id),
-            Err(rust_db::error::DatabaseError::BufferPoolFull)
+            Err(hupaludb::error::DatabaseError::BufferPoolFull)
         ));
     }
     assert_eq!(bm.page_count(graph_id).unwrap(), 2);

@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use tempfile::NamedTempFile;
 
-use rust_db::query::executor::binding_iter::{HashJoin, HashJoinKind};
-use rust_db::query::{Binding, BindingIter, ExecutionContext, Var, VarManager, VarType};
-use rust_db::storage::bplus_tree::{BPlusTree, Record};
-use rust_db::storage::buffer_manager::BufferManager;
-use rust_db::{Database, DatabaseConfig, Value};
+use hupaludb::query::executor::binding_iter::{HashJoin, HashJoinKind};
+use hupaludb::query::{Binding, BindingIter, ExecutionContext, Var, VarManager, VarType};
+use hupaludb::storage::bplus_tree::{BPlusTree, Record};
+use hupaludb::storage::buffer_manager::BufferManager;
+use hupaludb::{Database, DatabaseConfig, Value};
 
 #[test]
 fn test_bpt_iter_seek_same_leaf_and_cross_leaf() {
@@ -189,12 +189,12 @@ impl VecBindingIter {
 }
 
 impl BindingIter for VecBindingIter {
-    fn begin(&mut self, _ctx: &mut ExecutionContext) -> rust_db::error::Result<()> {
+    fn begin(&mut self, _ctx: &mut ExecutionContext) -> hupaludb::error::Result<()> {
         self.idx = 0;
         Ok(())
     }
 
-    fn next(&mut self, ctx: &mut ExecutionContext) -> rust_db::error::Result<bool> {
+    fn next(&mut self, ctx: &mut ExecutionContext) -> hupaludb::error::Result<bool> {
         if self.idx >= self.rows.len() {
             return Ok(false);
         }
@@ -207,8 +207,8 @@ impl BindingIter for VecBindingIter {
 
     fn assign_nulls(&mut self, _ctx: &mut ExecutionContext) {}
 
-    fn explain(&self) -> rust_db::query::PlanNode {
-        rust_db::query::PlanNode::new("VecIter")
+    fn explain(&self) -> hupaludb::query::PlanNode {
+        hupaludb::query::PlanNode::new("VecIter")
     }
 }
 

@@ -1,6 +1,6 @@
 # Search Subsystem Architecture (Developer & AI Agent Reference)
 
-This document is the technical reference for `rust-db`'s search stack: **TextTrie** (`TEXT_SEARCH`), **BM25 Sparse Search** (`BM25_SEARCH`), **Dense Tensor Nearest Neighbor** (`TensorTopKScan`), and **Hybrid Search** (`HYBRID_SEARCH`). It covers storage formats, execution algorithms, invariants, parser/optimizer hooks, and planned extension points.
+This document is the technical reference for `hupaludb`'s search stack: **TextTrie** (`TEXT_SEARCH`), **BM25 Sparse Search** (`BM25_SEARCH`), **Dense Tensor Nearest Neighbor** (`TensorTopKScan`), and **Hybrid Search** (`HYBRID_SEARCH`). It covers storage formats, execution algorithms, invariants, parser/optimizer hooks, and planned extension points.
 
 ---
 

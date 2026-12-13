@@ -1,6 +1,6 @@
 use tempfile::NamedTempFile;
 
-use rust_db::{Database, DatabaseConfig, Value};
+use hupaludb::{Database, DatabaseConfig, Value};
 
 fn create_agg_db() -> (NamedTempFile, Database) {
     let tmp = NamedTempFile::new().unwrap();
@@ -338,12 +338,12 @@ fn test_group_by_return_star() {
 
 #[test]
 fn test_distinct_sum_avg_and_nan_decimal_semantics() {
-    use rust_db::catalog::Decimal;
-    use rust_db::query::executor::binding::Binding;
-    use rust_db::query::executor::binding_iter::{BindingIter, HashGroupBy, PhysicalAggregate};
-    use rust_db::query::expr::VarExpr;
-    use rust_db::query::logical::AggregateKind;
-    use rust_db::query::var::{Var, VarManager, VarType};
+    use hupaludb::catalog::Decimal;
+    use hupaludb::query::executor::binding::Binding;
+    use hupaludb::query::executor::binding_iter::{BindingIter, HashGroupBy, PhysicalAggregate};
+    use hupaludb::query::expr::VarExpr;
+    use hupaludb::query::logical::AggregateKind;
+    use hupaludb::query::var::{Var, VarManager, VarType};
 
     // 1. End-to-end SUM(DISTINCT) and AVG(DISTINCT) + non-numeric skip
     let tmp = NamedTempFile::new().unwrap();
@@ -389,11 +389,11 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
         idx: usize,
     }
     impl BindingIter for VecIter {
-        fn begin(&mut self, _ctx: &mut rust_db::query::context::ExecutionContext) -> rust_db::error::Result<()> {
+        fn begin(&mut self, _ctx: &mut hupaludb::query::context::ExecutionContext) -> hupaludb::error::Result<()> {
             self.idx = 0;
             Ok(())
         }
-        fn next(&mut self, ctx: &mut rust_db::query::context::ExecutionContext) -> rust_db::error::Result<bool> {
+        fn next(&mut self, ctx: &mut hupaludb::query::context::ExecutionContext) -> hupaludb::error::Result<bool> {
             if self.idx < self.vals.len() {
                 ctx.binding.set(&self.var, self.vals[self.idx].clone());
                 self.idx += 1;
@@ -402,11 +402,11 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
                 Ok(false)
             }
         }
-        fn assign_nulls(&mut self, ctx: &mut rust_db::query::context::ExecutionContext) {
+        fn assign_nulls(&mut self, ctx: &mut hupaludb::query::context::ExecutionContext) {
             ctx.binding.set(&self.var, Value::Null);
         }
-        fn explain(&self) -> rust_db::query::explain::PlanNode {
-            rust_db::query::explain::PlanNode::new("VecIter")
+        fn explain(&self) -> hupaludb::query::explain::PlanNode {
+            hupaludb::query::explain::PlanNode::new("VecIter")
         }
     }
 

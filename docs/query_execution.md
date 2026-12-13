@@ -1,6 +1,6 @@
 # Query Execution Guide & Terminal Manual
 
-This document provides instructions on how to import graph data, inspect it, and execute MQL queries in the terminal using the `rust-db` query engine and interactive shell.
+This document provides instructions on how to import graph data, inspect it, and execute MQL queries in the terminal using the `hupaludb` query engine and interactive shell.
 
 ---
 
@@ -121,7 +121,7 @@ The same check is available from Rust as `Database::check_integrity()`, which re
 
 ### Step 3: Run Queries from the Terminal
 
-The `rust-db query` subcommand ([`src/cli/query.rs`](../src/cli/query.rs)) measures the **complete end-to-end execution time** in milliseconds (from parsing through finishing printing and flushing the output table), with 3 decimal places (e.g. `0.241 ms`).
+The `hupaludb query` subcommand ([`src/cli/query.rs`](../src/cli/query.rs)) measures the **complete end-to-end execution time** in milliseconds (from parsing through finishing printing and flushing the output table), with 3 decimal places (e.g. `0.241 ms`).
 
 #### Option A: Single Query Execution
 
@@ -259,23 +259,23 @@ cargo run -- query test_graph "EXPLAIN ANALYZE MATCH (?p :Person) WHERE ?p.age >
 
 #### Option B: Interactive Query Shell (REPL)
 
-To launch an interactive query shell session, run `rust-db query` with only the graph folder path:
+To launch an interactive query shell session, run `hupaludb query` with only the graph folder path:
 
 ```bash
 cargo run -- query test_graph
 ```
 
-You can now type queries interactively at the `rust-db>` prompt (for release-level timings, run with `cargo run --release -- query test_graph`):
+You can now type queries interactively at the `hupaludb>` prompt (for release-level timings, run with `cargo run --release -- query test_graph`):
 
 ```text
 ========================================================
- rust-db MQL Shell
+ hupaludb MQL Shell
  Connected to database: test_graph/graph.db
  Type your query and press Enter.
  Type 'exit' or 'quit' to leave.
 ========================================================
 
-rust-db> MATCH (?p :Person) WHERE ?p.age < 50 RETURN ?p, ?p.name, ?p.age
+hupaludb> MATCH (?p :Person) WHERE ?p.age < 50 RETURN ?p, ?p.name, ?p.age
 +--------+------------+--------+
 | ?p     | ?p.name    | ?p.age |
 +========+============+========+
@@ -283,7 +283,7 @@ rust-db> MATCH (?p :Person) WHERE ?p.age < 50 RETURN ?p, ?p.name, ?p.age
 +--------+------------+--------+
 (1 row in 0.210 ms)
 
-rust-db> exit
+hupaludb> exit
 Goodbye!
 ```
 

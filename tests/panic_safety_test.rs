@@ -10,9 +10,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use tempfile::{NamedTempFile, TempDir};
 
-use rust_db::storage::buffer_manager::BufferManager;
-use rust_db::storage::page::{PAGE_SIZE, PageId};
-use rust_db::{Database, DatabaseConfig, DatabaseError, Value};
+use hupaludb::storage::buffer_manager::BufferManager;
+use hupaludb::storage::page::{PAGE_SIZE, PageId};
+use hupaludb::{Database, DatabaseConfig, DatabaseError, Value};
 
 const GOOD: u8 = 0x11;
 const TORN: u8 = 0x77;

@@ -22,18 +22,18 @@ if "%SHOW_HELP%"=="1" (
         call :build_runner_only
         if errorlevel 1 exit /b !ERRORLEVEL!
     )
-    set "RUST_DB_RUNNER_PREBUILT=1"
+    set "HUPALUDB_RUNNER_PREBUILT=1"
     "%RUNNER_BIN%" %*
     exit /b !ERRORLEVEL!
 )
 
 if "%DO_BUILD%"=="1" (
-    set "BUILD_ARGS=build --bin rust-db --bin run-integration-tests"
+    set "BUILD_ARGS=build -p hupaludb -p run-integration-tests --bin hupaludb --bin run-integration-tests"
     if "%PROFILE%"=="release" set "BUILD_ARGS=!BUILD_ARGS! --release"
     if "%FAILURES_ONLY%"=="1" (
         set "BUILD_ARGS=!BUILD_ARGS! --quiet"
     ) else (
-        echo Building rust-db (%PROFILE%^)...
+        echo Building hupaludb (%PROFILE%^)...
     )
     pushd "%ROOT_DIR%"
     cargo !BUILD_ARGS!
@@ -50,7 +50,7 @@ if not exist "%RUNNER_BIN%" (
     exit /b 1
 )
 
-set "RUST_DB_RUNNER_PREBUILT=1"
+set "HUPALUDB_RUNNER_PREBUILT=1"
 "%RUNNER_BIN%" %*
 exit /b !ERRORLEVEL!
 
@@ -66,7 +66,7 @@ shift
 goto :scan_args
 
 :build_runner_only
-set "RUNNER_BUILD_ARGS=build --quiet --bin run-integration-tests"
+set "RUNNER_BUILD_ARGS=build --quiet -p run-integration-tests --bin run-integration-tests"
 if "%PROFILE%"=="release" set "RUNNER_BUILD_ARGS=!RUNNER_BUILD_ARGS! --release"
 pushd "%ROOT_DIR%"
 cargo !RUNNER_BUILD_ARGS!

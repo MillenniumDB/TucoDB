@@ -13,7 +13,7 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList};
-use rust_db::{
+use hupaludb::{
     BulkImporter, Database, DatabaseConfig, DatabaseError as RustDatabaseError, DatabaseStats,
     ExplainReport, GraphCatalog, ImportConfig, ImportSummary, MutationSummary,
     OwnedWriteTransaction, Params, QueryResult, RowStream as EngineRowStream,
@@ -196,9 +196,9 @@ impl PyQueryResult {
 type ResolvedQueryOutput = (Arc<[String]>, Vec<Vec<ResolvedValue>>);
 
 fn resolve_engine_row(
-    row: rust_db::Row,
+    row: hupaludb::Row,
     catalog: &GraphCatalog,
-) -> rust_db::Result<Vec<ResolvedValue>> {
+) -> hupaludb::Result<Vec<ResolvedValue>> {
     let raw_vals = row.into_values();
     let mut resolved = Vec::with_capacity(raw_vals.len());
     for val in raw_vals {
@@ -210,7 +210,7 @@ fn resolve_engine_row(
 fn resolve_query_result(
     result: QueryResult,
     catalog: &GraphCatalog,
-) -> rust_db::Result<ResolvedQueryOutput> {
+) -> hupaludb::Result<ResolvedQueryOutput> {
     let columns: Arc<[String]> = Arc::from(result.columns());
     let mut rows = Vec::with_capacity(result.len());
     for row in result.into_rows() {
@@ -832,7 +832,7 @@ impl PyWriteTransaction {
 
 /// Embedded property graph database handle.
 ///
-/// Supports context-manager usage (`with rust_db.open(path) as db:`) and explicit `db.close()`.
+/// Supports context-manager usage (`with hupaludb.open(path) as db:`) and explicit `db.close()`.
 #[pyclass(name = "Database")]
 pub struct PyDatabase {
     path: PathBuf,
@@ -1284,7 +1284,7 @@ fn import_file(
 
     let config = make_import_config(temp_dir, mem_limit_tuples);
     let (summary, total_secs) = py
-        .allow_threads(move || -> rust_db::Result<(ImportSummary, f64)> {
+        .allow_threads(move || -> hupaludb::Result<(ImportSummary, f64)> {
             let start = Instant::now();
             let mut importer = BulkImporter::new(config)?;
             let summary = importer.import_from_file(&input_path, &output_path)?;
@@ -1307,7 +1307,7 @@ fn import_stdin(
 ) -> PyResult<PyImportSummary> {
     let config = make_import_config(temp_dir, mem_limit_tuples);
     let (summary, total_secs) = py
-        .allow_threads(move || -> rust_db::Result<(ImportSummary, f64)> {
+        .allow_threads(move || -> hupaludb::Result<(ImportSummary, f64)> {
             let start = Instant::now();
             let stdin = io::stdin();
             let mut reader = BufReader::with_capacity(4 * 1024 * 1024, stdin.lock());
@@ -1334,7 +1334,7 @@ fn tensor_f64(values: Vec<f64>) -> PyResult<PyTensor> {
 
 /// Validates a non-empty query string? Not needed; exposed for testing only if wanted.
 #[pymodule]
-fn _rust_db(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _hupaludb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_exceptions(py, m)?;
     m.add_class::<PyCancelToken>()?;
     m.add_class::<PyDatabase>()?;

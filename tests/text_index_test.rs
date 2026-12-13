@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use tempfile::NamedTempFile;
 
-use rust_db::{
+use hupaludb::{
     BufferManager, Database, IndexTarget, NormalizeType, PagedTrie, Params, SearchType,
     TextIndexConfig, TokenizeType, Value,
 };

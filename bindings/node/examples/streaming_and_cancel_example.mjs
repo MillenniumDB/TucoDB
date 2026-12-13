@@ -12,7 +12,7 @@ import path from "node:path";
 
 import { importFile, open } from "../index.mjs";
 
-const tmpRoot = mkdtempSync(path.join(tmpdir(), "rust-db-node-stream-"));
+const tmpRoot = mkdtempSync(path.join(tmpdir(), "hupaludb-node-stream-"));
 try {
   // Build a 1,000-node graph via streaming import
   const qmFile = path.join(tmpRoot, "items.qm");

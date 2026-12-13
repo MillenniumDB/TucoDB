@@ -1,20 +1,44 @@
 [workspace]
-members = [".", "bindings/python", "bindings/node"]
+members = [".", "bindings/python", "bindings/node", "scripts"]
 default-members = ["."]
 
-[package]
-name = "rust_db"
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-default-run = "rust-db"
+rust-version = "1.88"
+license = "GPL-2.0-only"
+repository = "https://github.com/MillenniumDB/HupaluDB"
+homepage = "https://github.com/MillenniumDB/HupaluDB"
+
+[package]
+name = "hupaludb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Embedded property graph database engine with MQL, full-text/BM25, and vector/tensor search"
+readme = "README.md"
+keywords = ["graph-database", "database", "embedded", "mql", "vector-search"]
+categories = ["database-implementations"]
+default-run = "hupaludb"
+exclude = [
+    "integration_tests/",
+    "bindings/",
+    "docs/",
+    "scripts/",
+    ".agents/",
+    ".github/",
+    ".vscode/",
+    ".editorconfig",
+    ".gitattributes",
+    "AGENTS.md",
+]
 
 [[bin]]
-name = "rust-db"
+name = "hupaludb"
 path = "src/main.rs"
-
-[[bin]]
-name = "run-integration-tests"
-path = "scripts/run_integration_tests.rs"
 
 [[bench]]
 name = "engine_bench"

@@ -1,7 +1,25 @@
 {
-  "name": "rust-db",
+  "name": "hupaludb",
   "version": "0.1.0",
-  "description": "Embedded property graph database with MQL and vector/tensor support for Node.js and TypeScript",
+  "description": "Embedded property graph database with MQL, full-text/BM25, and vector/tensor search for Node.js and TypeScript",
+  "license": "GPL-2.0-only",
+  "homepage": "https://github.com/MillenniumDB/HupaluDB#readme",
+  "bugs": {
+    "url": "https://github.com/MillenniumDB/HupaluDB/issues"
+  },
+  "keywords": [
+    "graph-database",
+    "database",
+    "embedded",
+    "mql",
+    "vector-search",
+    "bm25"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MillenniumDB/HupaluDB.git",
+    "directory": "bindings/node"
+  },
   "main": "./index.cjs",
   "module": "./index.mjs",
   "types": "./index.d.ts",
@@ -16,6 +34,8 @@
     "index.cjs",
     "index.mjs",
     "index.d.ts",
+    "LICENSE",
+    "README.md",
     "*.node"
   ],
   "engines": {

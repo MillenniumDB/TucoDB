@@ -11,11 +11,11 @@ import shutil
 import tempfile
 from pathlib import Path
 
-import rust_db
+import hupaludb
 
 
 def main() -> None:
-    tmp_dir = Path(tempfile.mkdtemp(prefix="rust_db_py_stream_"))
+    tmp_dir = Path(tempfile.mkdtemp(prefix="hupaludb_py_stream_"))
     try:
         # Build a 1,000-node graph via streaming import
         qm_file = tmp_dir / "items.qm"
@@ -24,9 +24,9 @@ def main() -> None:
             encoding="utf-8",
         )
         db_dir = tmp_dir / "items_db"
-        rust_db.import_file(qm_file, db_dir)
+        hupaludb.import_file(qm_file, db_dir)
 
-        with rust_db.open(db_dir, read_only=True) as db:
+        with hupaludb.open(db_dir, read_only=True) as db:
             # 1. Lazy streaming with early stop (never materializes all 1,000 rows)
             first_five = []
             with db.query_stream(
@@ -48,7 +48,7 @@ def main() -> None:
             print(f"Streamed {total} rows across {batches} batches")
 
             # 3. Cooperative cancellation with CancelToken
-            tok = rust_db.CancelToken()
+            tok = hupaludb.CancelToken()
             try:
                 with db.query_stream("MATCH (?i :Item) RETURN ?i", cancel_token=tok) as stream:
                     seen = 0
@@ -56,7 +56,7 @@ def main() -> None:
                         seen += 1
                         if seen == 10:
                             tok.cancel()
-            except rust_db.QueryCancelledError:
+            except hupaludb.QueryCancelledError:
                 print(f"Cancelled cleanly via CancelToken after {seen} rows")
 
             # 4. Deadline enforcement with timeout_ms

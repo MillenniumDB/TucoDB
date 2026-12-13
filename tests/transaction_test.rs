@@ -3,8 +3,8 @@ use std::path::Path;
 
 use tempfile::{NamedTempFile, TempDir};
 
-use rust_db::storage::journal::journal_path_for;
-use rust_db::{
+use hupaludb::storage::journal::journal_path_for;
+use hupaludb::{
     Database, DatabaseConfig, DatabaseError, GraphCatalog, IndexKind, IndexTarget,
     SecondaryIndexMeta, Value,
 };

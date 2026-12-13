@@ -1,17 +1,20 @@
 [package]
-name = "rust_db_node"
-version = "0.1.0"
-edition = "2024"
+name = "hupaludb_node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [lib]
-name = "rust_db_node"
+name = "hupaludb_node"
 crate-type = ["cdylib"]
 
 [dependencies]
 napi = { version = "3", default-features = false, features = ["napi8"] }
 napi-derive = "3"
-rust_db = { path = "../.." }
+hupaludb = { path = "../.." }
 
 [build-dependencies]
 napi-build = "2"

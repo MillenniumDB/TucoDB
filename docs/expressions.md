@@ -1,6 +1,6 @@
 # MQL Expressions Reference
 
-This document describes every expression currently implemented in `rust-db`'s MQL query engine, including syntax, operator precedence, type behavior, `null` semantics, and examples.
+This document describes every expression currently implemented in `hupaludb`'s MQL query engine, including syntax, operator precedence, type behavior, `null` semantics, and examples.
 
 All behaviors documented here are verified end-to-end by the integration test suite under [`integration_tests/expressions/`](../integration_tests/expressions/).
 
@@ -49,7 +49,7 @@ Keyword operators (`AND`, `OR`, `NOT`, `IS`, `NULL`, `true`, `false`) are **case
 
 ## 3. Truthiness Rules
 
-`rust-db` uses **two-valued truthiness** (not SQL three-valued logic) in boolean contexts (`WHERE`, `AND`, `OR`, `NOT`). Any `Value` can be evaluated as a boolean according to `is_truthy`:
+`hupaludb` uses **two-valued truthiness** (not SQL three-valued logic) in boolean contexts (`WHERE`, `AND`, `OR`, `NOT`). Any `Value` can be evaluated as a boolean according to `is_truthy`:
 
 | Value Type | Truthy (`true`) | Falsy (`false`) |
 | :--- | :--- | :--- |

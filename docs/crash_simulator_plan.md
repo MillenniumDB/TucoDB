@@ -159,5 +159,5 @@ Rough size: P1 is mechanical but touches about 100 lines in 6 files. P2 is about
 ## 7. Open questions
 
 1. Should strict directory semantics stay the only mode, or should a lenient ext4-like mode also run, to tell real bugs from theoretical ones?
-2. ~~Should `check_integrity` stay crate-private?~~ Public: `Database::check_integrity`, and `rust-db inspect --check`.
+2. ~~Should `check_integrity` stay crate-private?~~ Public: `Database::check_integrity`, and `hupaludb inspect --check`.
 3. What runtime budget should the default `cargo test` have? Exhaustive crash points on small scenarios take seconds; long randomized runs would sit behind an environment variable.

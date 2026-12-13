@@ -1,4 +1,4 @@
-# rust-db
+# HupaluDB
 
 A single-file property graph database engine written in Rust (edition 2024) with bottom-up B+Tree bulk importing and an MQL query engine.
 
@@ -10,7 +10,7 @@ A single-file property graph database engine written in Rust (edition 2024) with
 - **MQL query & update engine** — Lexer & Pratt expression parser, logical rewriter (`TopK` fusion, numeric range pushdown, `SemiJoin`/`AntiJoin`, `HashJoin`), worst-case optimal Leapfrog Triejoin (`BptIter::seek()`) with greedy join-order fallback, and pull-based physical iterators supporting `MATCH`, `OPTIONAL { ... }`, `EXISTS` / `NOT EXISTS`, `UNION [ALL]`, `GROUP BY` / `HAVING` / aggregates, MillenniumDB MQL regular path queries (`=[...]=>(?b)` with Bidirectional BFS & `ALL SHORTEST`), `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
 - **Tensors & exact vector search** — Compact `TensorF32` / `TensorF64` properties stored in transaction-safe `.vec` / `.meta` sidecar files with zero-materialization distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
 - **Full-text, BM25 & hybrid search** — ACID-journaled paged Trie text search (`CREATE TEXT INDEX` / `CALL TEXT_SEARCH`), Okapi BM25 inverted index (`CREATE BM25 INDEX` / `CALL BM25_SEARCH`), and concurrent sparse + dense `CALL HYBRID_SEARCH` with `rrf`, `linear`, and `dbsf` fusion.
-- **Embedded Rust API, Python & Node.js bindings, and unified CLI** — `Database` / `WriteTransaction` / `RowStream` Rust facade with thread-safe cancellation, native Python (`PyO3` / `maturin`) and Node.js/TypeScript (`napi-rs`) bindings, plus the `rust-db` CLI (`import`, `query`, `inspect`).
+- **Embedded Rust API, Python & Node.js bindings, and unified CLI** — `Database` / `WriteTransaction` / `RowStream` Rust facade with thread-safe cancellation, native Python (`PyO3` / `maturin`) and Node.js/TypeScript (`napi-rs`) bindings, plus the `hupaludb` CLI (`import`, `query`, `inspect`).
 
 ## Prerequisites
 
@@ -121,13 +121,13 @@ npm install && npm run build && npm run typecheck && npm test
 ### Python examples ([`import_example.py`](bindings/python/examples/import_example.py), [`crud_and_tx_example.py`](bindings/python/examples/crud_and_tx_example.py), [`streaming_and_cancel_example.py`](bindings/python/examples/streaming_and_cancel_example.py))
 
 ```python
-import rust_db
+import hupaludb
 
 # Create a fresh DB, mutate atomically, and query with $params + tensors
-with rust_db.create("my_graph") as db:
+with hupaludb.create("my_graph") as db:
     db.execute(
         'INSERT (N1 :Person {name: $name, emb: $emb})',
-        {"name": "Ada", "emb": rust_db.tensor_f32([1.0, 0.0, 0.0, 0.0])},
+        {"name": "Ada", "emb": hupaludb.tensor_f32([1.0, 0.0, 0.0, 0.0])},
     )
 
     with db.write_tx() as tx:
@@ -138,14 +138,14 @@ with rust_db.create("my_graph") as db:
     print(db.explain("MATCH (?p :Person) RETURN ?p.name", analyze=True))
 
 # Or bulk-import from a .qm file (streamed in 4 MB chunks) or stdin
-summary = rust_db.import_file("integration_tests/family/db.qm", "family")
-# summary = rust_db.import_stdin("my_graph")
+summary = hupaludb.import_file("integration_tests/family/db.qm", "family")
+# summary = hupaludb.import_stdin("my_graph")
 ```
 
 ### Node.js / TypeScript examples ([`import_example.mjs`](bindings/node/examples/import_example.mjs), [`crud_and_tx_example.mjs`](bindings/node/examples/crud_and_tx_example.mjs), [`streaming_and_cancel_example.mjs`](bindings/node/examples/streaming_and_cancel_example.mjs))
 
 ```js
-import { create, importFileAsync, openOrCreate, tensorF32 } from "rust-db";
+import { create, importFileAsync, openOrCreate, tensorF32 } from "hupaludb";
 
 // Create a fresh DB, run ACID transactions, and inspect stats / EXPLAIN
 const db = create("my_graph");
@@ -216,14 +216,14 @@ Useful runner flags:
 ## Repository Structure
 
 ```text
-rust-db/
+hupaludb/
 ├── .github/workflows/    # GitHub Actions CI (Clippy, Rust & E2E tests, Python/Node bindings)
 ├── src/
 │   ├── storage/          # File I/O, BufferManager, PageGuard, B+Trees, Trie, BM25, Tensor store
 │   ├── catalog/          # GraphCatalog, IDs, values, strings, stats, bulk importer
 │   ├── query/            # MQL lexer/parser, logical AST, join optimizer, physical iterators
-│   ├── cli/              # Unified `rust-db` CLI subcommands (import, query, inspect)
-│   └── main.rs           # `rust-db` CLI entrypoint
+│   ├── cli/              # Unified `hupaludb` CLI subcommands (import, query, inspect)
+│   └── main.rs           # `hupaludb` CLI entrypoint
 ├── bindings/
 │   ├── python/           # Python embedded bindings (PyO3 / maturin)
 │   └── node/             # Node.js / TypeScript embedded bindings (napi-rs)
@@ -249,3 +249,7 @@ rust-db/
 | [docs/search_architecture.md](docs/search_architecture.md) | Paged Trie text index, BM25 sparse index, Tensor sidecar store, and Hybrid Search internals |
 | [docs/search_user_guide.md](docs/search_user_guide.md) | End-to-end guide for `CREATE TEXT/BM25 INDEX`, `CALL TEXT_SEARCH` / `BM25_SEARCH` / `HYBRID_SEARCH`, and vector top-K |
 | [docs/roadmap_pending.md](docs/roadmap_pending.md) | Completed milestones, pending roadmap, and deferred optimizer/engine refinements |
+
+## License
+
+This project is licensed under the GNU General Public License v2.0 (`GPL-2.0-only`). See [LICENSE](LICENSE) for details.
