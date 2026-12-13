@@ -1,14 +1,34 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const nodeDir = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(nodeDir, "..", "..");
-const release = process.argv.includes("--release");
-const profile = release ? "release" : "debug";
 
+const args = process.argv.slice(2);
+let release = false;
+let target = null;
+let outPath = path.join(nodeDir, "hupaludb.node");
+
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i];
+  if (arg === "--release") {
+    release = true;
+  } else if (arg === "--target") {
+    target = args[++i];
+    if (!target) throw new Error("--target requires a Rust target triple");
+  } else if (arg === "--out") {
+    const raw = args[++i];
+    if (!raw) throw new Error("--out requires a file path");
+    outPath = path.resolve(process.cwd(), raw);
+  } else {
+    throw new Error(`Unknown option: ${arg}`);
+  }
+}
+
+const profile = release ? "release" : "debug";
 const cargoArgs = [
   "build",
   "-p",
@@ -19,17 +39,31 @@ const cargoArgs = [
 if (release) {
   cargoArgs.push("--release");
 }
+if (target) {
+  cargoArgs.push("--target", target);
+}
 
 execFileSync("cargo", cargoArgs, { cwd: repoRoot, stdio: "inherit" });
 
+const targetPlatform = target
+  ? target.includes("windows")
+    ? "win32"
+    : target.includes("apple-darwin")
+      ? "darwin"
+      : "linux"
+  : process.platform;
+
 const libName =
-  process.platform === "win32"
+  targetPlatform === "win32"
     ? "hupaludb_node.dll"
-    : process.platform === "darwin"
+    : targetPlatform === "darwin"
       ? "libhupaludb_node.dylib"
       : "libhupaludb_node.so";
 
-const builtPath = path.join(repoRoot, "target", "node-build", profile, libName);
-const outPath = path.join(nodeDir, "hupaludb.node");
+const builtPath = target
+  ? path.join(repoRoot, "target", "node-build", target, profile, libName)
+  : path.join(repoRoot, "target", "node-build", profile, libName);
+
+mkdirSync(path.dirname(outPath), { recursive: true });
 copyFileSync(builtPath, outPath);
 console.log(`Built native addon: ${outPath}`);

@@ -1,0 +1,411 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-version:
+    name: Verify Versions
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      is_prerelease: ${{ steps.check.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check version consistency across Rust, Python, Node, and tag
+        id: check
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, re, sys, tomllib
+          from pathlib import Path
+
+          cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          rust_ver = cargo["workspace"]["package"]["version"]
+
+          pyproj = tomllib.loads(Path("bindings/python/pyproject.toml").read_text(encoding="utf-8"))
+          py_ver = pyproj["project"]["version"]
+
+          init_text = Path("bindings/python/python/hupaludb/__init__.py").read_text(encoding="utf-8")
+          m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
+          assert m, "__version__ missing in bindings/python/python/hupaludb/__init__.py"
+          py_init_ver = m.group(1)
+
+          node_pkg = json.loads(Path("bindings/node/package.json").read_text(encoding="utf-8"))
+          node_ver = node_pkg["version"]
+
+          # Normalize semver prerelease (e.g. 0.1.0-beta.1) to PEP 440 (0.1.0b1) for Python check
+          def to_pep440(v: str) -> str:
+              v = re.sub(r"-alpha\.(\d+)$", r"a\1", v)
+              v = re.sub(r"-beta\.(\d+)$", r"b\1", v)
+              v = re.sub(r"-rc\.(\d+)$", r"rc\1", v)
+              return v
+
+          expected_py = to_pep440(rust_ver)
+          errors = []
+          if node_ver != rust_ver:
+              errors.append(f"Node version ({node_ver}) != Cargo.toml ({rust_ver})")
+          if py_ver != expected_py:
+              errors.append(f"pyproject.toml version ({py_ver}) != expected ({expected_py})")
+          if py_init_ver != expected_py:
+              errors.append(f"__init__.py __version__ ({py_init_ver}) != expected ({expected_py})")
+
+          ref = os.environ.get("GITHUB_REF", "")
+          if ref.startswith("refs/tags/v"):
+              tag_ver = ref.removeprefix("refs/tags/v")
+              if tag_ver != rust_ver:
+                  errors.append(f"Git tag (v{tag_ver}) != Cargo.toml ({rust_ver})")
+
+          if errors:
+              for e in errors:
+                  print(f"ERROR: {e}", file=sys.stderr)
+              sys.exit(1)
+
+          is_pre = "true" if "-" in rust_ver else "false"
+          print(f"Verified version: {rust_ver} (prerelease={is_pre})")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={rust_ver}\n")
+              out.write(f"is_prerelease={is_pre}\n")
+          PY
+
+  build-cli:
+    name: Build CLI (${{ matrix.target }})
+    needs: verify-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-${{ matrix.target }}
+      - name: Build release CLI binary
+        run: cargo build --release --locked --bin hupaludb --target ${{ matrix.target }}
+      - name: Package CLI archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          VER="${{ needs.verify-version.outputs.version }}"
+          STAGE="hupaludb-${VER}-${{ matrix.target }}"
+          mkdir -p "dist-cli/${STAGE}"
+          cp "target/${{ matrix.target }}/release/hupaludb" "dist-cli/${STAGE}/hupaludb"
+          cp LICENSE README.md "dist-cli/${STAGE}/"
+          (cd dist-cli && tar -czf "${STAGE}.tar.gz" "${STAGE}")
+          rm -rf "dist-cli/${STAGE}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist-cli && sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
+          else
+            (cd dist-cli && shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
+          fi
+      - name: Package CLI archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.verify-version.outputs.version }}"
+          $stage = "hupaludb-$ver-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist-cli\$stage" | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\hupaludb.exe" "dist-cli\$stage\hupaludb.exe"
+          Copy-Item LICENSE, README.md "dist-cli\$stage\"
+          Compress-Archive -Path "dist-cli\$stage" -DestinationPath "dist-cli\$stage.zip"
+          Remove-Item -Recurse -Force "dist-cli\$stage"
+          $hash = (Get-FileHash "dist-cli\$stage.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $stage.zip`n" | Set-Content -NoNewline -Encoding utf8NoBOM "dist-cli\$stage.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist-cli/*
+
+  build-python-wheels:
+    name: Build Python Wheel (${{ matrix.target }})
+    needs: verify-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64
+            manylinux: auto
+          - os: ubuntu-24.04-arm
+            target: aarch64
+            manylinux: auto
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            manylinux: ""
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            manylinux: ""
+          - os: windows-latest
+            target: x64
+            manylinux: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build abi3 wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist-wheels --manifest-path bindings/python/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}-${{ matrix.target }}
+          path: dist-wheels/*.whl
+
+  build-python-sdist:
+    name: Build Python sdist
+    needs: verify-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist-sdist --manifest-path bindings/python/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-sdist
+          path: dist-sdist/*.tar.gz
+
+  build-node-addons:
+    name: Build Node Addon (${{ matrix.triple }})
+    needs: verify-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            triple: linux-x64-gnu
+          - os: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            triple: linux-arm64-gnu
+          - os: macos-latest
+            rust_target: aarch64-apple-darwin
+            triple: darwin-arm64
+          - os: macos-latest
+            rust_target: x86_64-apple-darwin
+            triple: darwin-x64
+          - os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            triple: win32-x64-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: node-${{ matrix.rust_target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build release native addon
+        run: >-
+          node bindings/node/scripts/build.mjs
+          --release
+          --target ${{ matrix.rust_target }}
+          --out dist-node/hupaludb.${{ matrix.triple }}.node
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ matrix.triple }}
+          path: dist-node/hupaludb.${{ matrix.triple }}.node
+
+  stage-npm:
+    name: Stage & Validate npm Packages
+    needs:
+      - verify-version
+      - build-node-addons
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          path: node-artifacts
+          merge-multiple: true
+      - name: Stage platform and main npm packages
+        run: >-
+          node bindings/node/scripts/stage-npm-release.mjs
+          --artifacts node-artifacts
+          --out npm-release
+      - name: Dry-run npm pack on all staged packages
+        shell: bash
+        run: |
+          for dir in npm-release/platforms/* npm-release/main; do
+            echo "=== npm pack --dry-run ($dir) ==="
+            (cd "$dir" && npm pack --dry-run)
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-release-staged
+          path: npm-release
+
+  github-release:
+    name: Create GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - verify-version
+      - build-cli
+      - build-python-wheels
+      - build-python-sdist
+      - build-node-addons
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Collect release assets and checksums
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find release-artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.whl' -o -name '*.node' \) -exec cp {} release-assets/ \;
+          find release-artifacts -type f -name '*.sha256' -exec cat {} + | sort -k2 > release-assets/SHA256SUMS.txt
+          ls -lh release-assets/
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ needs.verify-version.outputs.is_prerelease == 'true' }}
+          files: release-assets/*
+
+  publish-crates:
+    name: Publish to crates.io
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - verify-version
+      - github-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify crate tarball
+        run: cargo package --locked
+      - name: Publish crate to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "${CARGO_REGISTRY_TOKEN}" ]]; then
+            echo "CARGO_REGISTRY_TOKEN secret not set; skipping crates.io publish."
+            exit 0
+          fi
+          cargo publish --locked
+
+  publish-pypi:
+    name: Publish to PyPI
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - verify-version
+      - build-python-wheels
+      - build-python-sdist
+      - github-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist-pypi
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-sdist
+          path: dist-pypi
+      - name: Check PyPI token availability
+        id: check-token
+        env:
+          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "${PYPI_API_TOKEN}" ]]; then
+            echo "PYPI_API_TOKEN secret not set; skipping PyPI publish."
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload wheels and sdist to PyPI
+        if: steps.check-token.outputs.has_token == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          packages-dir: dist-pypi
+
+  publish-npm:
+    name: Publish to npm
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - verify-version
+      - stage-npm
+      - github-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-release-staged
+          path: npm-release
+      - name: Publish platform packages and main package to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          IS_PRERELEASE: ${{ needs.verify-version.outputs.is_prerelease }}
+        shell: bash
+        run: |
+          if [[ -z "${NODE_AUTH_TOKEN}" ]]; then
+            echo "NPM_TOKEN secret not set; skipping npm publish."
+            exit 0
+          fi
+          TAG_ARGS=()
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            TAG_ARGS=(--tag beta)
+          fi
+          for dir in npm-release/platforms/*; do
+            echo "Publishing $(basename "$dir")..."
+            (cd "$dir" && npm publish --access public "${TAG_ARGS[@]}")
+          done
+          echo "Publishing main hupaludb package..."
+          (cd npm-release/main && npm publish --access public "${TAG_ARGS[@]}")

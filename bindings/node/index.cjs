@@ -3,20 +3,42 @@
 const path = require("node:path");
 const { existsSync } = require("node:fs");
 
+function platformTriple() {
+  const { platform, arch } = process;
+  if (platform === "win32" && arch === "x64") return "win32-x64-msvc";
+  if (platform === "darwin" && arch === "arm64") return "darwin-arm64";
+  if (platform === "darwin" && arch === "x64") return "darwin-x64";
+  if (platform === "linux" && arch === "x64") return "linux-x64-gnu";
+  if (platform === "linux" && arch === "arm64") return "linux-arm64-gnu";
+  return `${platform}-${arch}`;
+}
+
 function loadNativeBinding() {
-  const candidates = [
+  const triple = platformTriple();
+  const localCandidates = [
     path.join(__dirname, "hupaludb.node"),
+    path.join(__dirname, `hupaludb.${triple}.node`),
     path.join(__dirname, `hupaludb.${process.platform}-${process.arch}.node`),
   ];
 
-  for (const candidate of candidates) {
+  for (const candidate of localCandidates) {
     if (existsSync(candidate)) {
       return require(candidate);
     }
   }
 
+  const pkgName = `hupaludb-${triple}`;
+  try {
+    return require(pkgName);
+  } catch (err) {
+    if (err && err.code !== "MODULE_NOT_FOUND") {
+      throw err;
+    }
+  }
+
   throw new Error(
-    "Could not find native hupaludb addon (hupaludb.node). Run `npm run build` inside bindings/node first."
+    `Could not find native HupaluDB addon for ${triple} (checked local hupaludb.node and optional package "${pkgName}"). ` +
+      "If building from source, run `npm run build` inside bindings/node first."
   );
 }
 
