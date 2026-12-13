@@ -722,3 +722,129 @@ fn c10_empty_blob_is_refused() {
     let off = catalog.put_ext_bytes(b"a blob after the refused one").unwrap();
     assert_eq!(catalog.get_ext_bytes(off).unwrap(), b"a blob after the refused one");
 }
+
+#[test]
+fn format_version_compatibility_rules() {
+    use hupaludb::FormatVersion;
+
+    let supported = FormatVersion::new(1, 2, 0);
+    assert_eq!(supported.to_string(), "1.2.0");
+
+    // Same major and minor <= supported (any patch) are compatible
+    assert!(FormatVersion::new(1, 0, 0).is_compatible_with(supported));
+    assert!(FormatVersion::new(1, 2, 0).is_compatible_with(supported));
+    assert!(FormatVersion::new(1, 2, 99).is_compatible_with(supported));
+    assert!(FormatVersion::new(1, 1, 7).is_compatible_with(supported));
+
+    // Newer minor or any major mismatch are incompatible
+    assert!(!FormatVersion::new(1, 3, 0).is_compatible_with(supported));
+    assert!(!FormatVersion::new(0, 9, 0).is_compatible_with(supported));
+    assert!(!FormatVersion::new(2, 0, 0).is_compatible_with(supported));
+}
+
+#[test]
+fn open_validates_on_disk_format_version_and_magic() {
+    use std::fs::OpenOptions;
+    use std::io::{Seek, SeekFrom, Write};
+    use hupaludb::{
+        CURRENT_FORMAT_VERSION, Database, DatabaseConfig, DatabaseError, FormatVersion,
+        ImportConfig,
+    };
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let db_dir = dir.path().join("ver_db");
+    let db_file = db_dir.join("graph.db");
+
+    // 1. Freshly created database records CURRENT_FORMAT_VERSION.
+    {
+        let db = Database::create(&db_dir).unwrap();
+        assert_eq!(db.format_version(), CURRENT_FORMAT_VERSION);
+    }
+
+    let patch_version = |ver: FormatVersion| {
+        let mut f = OpenOptions::new().write(true).open(&db_file).unwrap();
+        f.seek(SeekFrom::Start(8)).unwrap();
+        f.write_all(&[ver.major, ver.minor, ver.patch]).unwrap();
+        f.sync_all().unwrap();
+    };
+
+    // 2. Same major/minor with a newer patch version opens cleanly.
+    let newer_patch = FormatVersion::new(
+        CURRENT_FORMAT_VERSION.major,
+        CURRENT_FORMAT_VERSION.minor,
+        CURRENT_FORMAT_VERSION.patch.saturating_add(5),
+    );
+    patch_version(newer_patch);
+    {
+        let db = Database::open(&db_dir).unwrap();
+        assert_eq!(db.format_version(), newer_patch);
+    }
+
+    // 3. Newer minor version is rejected with IncompatibleFormatVersion.
+    let newer_minor = FormatVersion::new(
+        CURRENT_FORMAT_VERSION.major,
+        CURRENT_FORMAT_VERSION.minor.saturating_add(1),
+        0,
+    );
+    patch_version(newer_minor);
+    match Database::open(&db_dir) {
+        Err(DatabaseError::IncompatibleFormatVersion {
+            path,
+            found,
+            supported,
+        }) => {
+            assert_eq!(found, newer_minor);
+            assert_eq!(supported, CURRENT_FORMAT_VERSION);
+            assert!(
+                path.ends_with("graph.db"),
+                "expected real db path, got {}",
+                path.display()
+            );
+        }
+        other => panic!("expected IncompatibleFormatVersion for newer minor, got {other:?}"),
+    }
+
+    // 4. Higher and lower major versions are rejected.
+    for bad_major in [
+        FormatVersion::new(CURRENT_FORMAT_VERSION.major.saturating_add(1), 0, 0),
+        FormatVersion::new(CURRENT_FORMAT_VERSION.major.saturating_sub(1), 9, 0),
+    ] {
+        patch_version(bad_major);
+        match Database::open(&db_dir) {
+            Err(DatabaseError::IncompatibleFormatVersion { found, .. }) => {
+                assert_eq!(found, bad_major);
+            }
+            other => panic!("expected IncompatibleFormatVersion for {bad_major}, got {other:?}"),
+        }
+    }
+
+    // 5. Corrupted magic number returns CorruptedDatabase with the real file path.
+    {
+        let mut f = OpenOptions::new().write(true).open(&db_file).unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(b"BADMAGIC").unwrap();
+        f.sync_all().unwrap();
+    }
+    match Database::open(&db_dir) {
+        Err(DatabaseError::CorruptedDatabase(path, msg)) => {
+            assert!(
+                path.ends_with("graph.db"),
+                "expected real db path, got {}",
+                path.display()
+            );
+            assert!(msg.contains("magic"), "unexpected error message: {msg}");
+        }
+        other => panic!("expected CorruptedDatabase for bad magic, got {other:?}"),
+    }
+
+    // 6. Bulk-imported databases also record CURRENT_FORMAT_VERSION.
+    let imported_dir = dir.path().join("imported_db");
+    let (imported, _) = Database::import_from_str(
+        "N1 :Person name:\"Ada\"\n",
+        &imported_dir,
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(imported.format_version(), CURRENT_FORMAT_VERSION);
+}

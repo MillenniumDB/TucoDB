@@ -2075,9 +2075,7 @@ impl BulkImporter {
 
         // Magic number & versions
         page0[0..8].copy_from_slice(&MAGIC_NUMBER);
-        page0[8] = MAJOR_VERSION;
-        page0[9] = MINOR_VERSION;
-        page0[10] = PATCH_VERSION;
+        CURRENT_FORMAT_VERSION.write_page0(&mut page0);
 
         // B+Trees root page IDs
         write_u32(&mut page0, OFFSET_BPT_NODE_NAME, bpt_node_name);

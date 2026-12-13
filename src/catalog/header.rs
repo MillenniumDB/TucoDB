@@ -1,9 +1,74 @@
 //! Catalog header constants and binary offsets for Page 0 of a graph file.
 
+use std::fmt;
+
 pub const MAGIC_NUMBER: [u8; 8] = [0x10, 0x0D, 0xEC, 0xAD, 0xE5, 0xDB, 0xEB, 0xDD];
 pub const MAJOR_VERSION: u8 = 1;
 pub const MINOR_VERSION: u8 = 0;
 pub const PATCH_VERSION: u8 = 0;
+
+pub const OFFSET_MAJOR_VERSION: usize = 8;
+pub const OFFSET_MINOR_VERSION: usize = 9;
+pub const OFFSET_PATCH_VERSION: usize = 10;
+pub const OFFSET_HEADER_RESERVED: usize = 11;
+
+/// On-disk storage format version recorded in bytes `8..11` of Page 0.
+///
+/// Compatibility rules when opening a database file:
+/// - `major` must match [`CURRENT_FORMAT_VERSION`]`::major` (breaking layout changes).
+/// - `minor` must be `<=` [`CURRENT_FORMAT_VERSION`]`::minor` (backward-compatible additions that
+///   older binaries cannot safely interpret).
+/// - `patch` is always compatible within matching `(major, minor)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FormatVersion {
+    pub major: u8,
+    pub minor: u8,
+    pub patch: u8,
+}
+
+pub const CURRENT_FORMAT_VERSION: FormatVersion = FormatVersion {
+    major: MAJOR_VERSION,
+    minor: MINOR_VERSION,
+    patch: PATCH_VERSION,
+};
+
+impl FormatVersion {
+    pub const fn new(major: u8, minor: u8, patch: u8) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+        }
+    }
+
+    /// Reads the format version from Page 0 header bytes.
+    pub fn from_page0(data: &[u8]) -> Self {
+        Self {
+            major: data[OFFSET_MAJOR_VERSION],
+            minor: data[OFFSET_MINOR_VERSION],
+            patch: data[OFFSET_PATCH_VERSION],
+        }
+    }
+
+    /// Writes this format version (and zeroed reserved byte) into Page 0 header bytes.
+    pub fn write_page0(self, data: &mut [u8]) {
+        data[OFFSET_MAJOR_VERSION] = self.major;
+        data[OFFSET_MINOR_VERSION] = self.minor;
+        data[OFFSET_PATCH_VERSION] = self.patch;
+        data[OFFSET_HEADER_RESERVED] = 0;
+    }
+
+    /// Returns `true` if a file written with `self` can be opened by an engine at `supported`.
+    pub const fn is_compatible_with(self, supported: FormatVersion) -> bool {
+        self.major == supported.major && self.minor <= supported.minor
+    }
+}
+
+impl fmt::Display for FormatVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
 
 // B+Trees Root Page Number Offsets (each is a 4-byte u32 little-endian)
 pub const OFFSET_BPT_NODE_NAME: usize = 12;

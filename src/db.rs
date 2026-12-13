@@ -6,8 +6,8 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use crate::catalog::{
-    BulkImporter, GraphCatalog, ImportConfig, ImportSummary, IndexTarget, NodeId, NodeName,
-    SecondaryIndex, SecondaryIndexMeta, Value,
+    BulkImporter, FormatVersion, GraphCatalog, ImportConfig, ImportSummary, IndexTarget, NodeId,
+    NodeName, SecondaryIndex, SecondaryIndexMeta, Value,
 };
 use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
@@ -627,6 +627,11 @@ impl Database {
     /// Returns a reference to the underlying [`BufferManager`].
     pub fn buffer_manager(&self) -> &Arc<BufferManager> {
         &self.buffer_manager
+    }
+
+    /// Returns the on-disk storage format version recorded in Page 0 of the database file.
+    pub fn format_version(&self) -> FormatVersion {
+        self.catalog.format_version()
     }
 
     /// Returns cumulative buffer pool I/O counters.

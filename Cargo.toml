@@ -5,10 +5,9 @@ default-members = ["."]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "GPL-2.0-only"
 repository = "https://github.com/MillenniumDB/HupaluDB"
-homepage = "https://github.com/MillenniumDB/HupaluDB"
 
 [package]
 name = "hupaludb"
@@ -17,7 +16,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Embedded property graph database engine with MQL, full-text/BM25, and vector/tensor search"
 readme = "README.md"
 keywords = ["graph-database", "database", "embedded", "mql", "vector-search"]

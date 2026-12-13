@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
+use crate::catalog::header::FormatVersion;
 use crate::storage::page::PageId;
 
 #[derive(Error, Debug)]
@@ -10,6 +11,18 @@ pub enum DatabaseError {
 
     #[error("Database file {0} is corrupted: {1}")]
     CorruptedDatabase(PathBuf, String),
+
+    #[error(
+        "Incompatible database format version {found} in {}: engine supports format {supported} (requires major {} and minor <= {})",
+        path.display(),
+        supported.major,
+        supported.minor
+    )]
+    IncompatibleFormatVersion {
+        path: PathBuf,
+        found: FormatVersion,
+        supported: FormatVersion,
+    },
 
     #[error("All buffer frames are currently pinned, no frame available for eviction")]
     BufferPoolFull,

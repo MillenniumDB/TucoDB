@@ -110,6 +110,14 @@ Page 0 is partitioned into fixed-offset control areas followed by variable-lengt
 | **136 – 4091**| `OFFSET_START_STATS` | `[u8]` | Serialized label & property key metadata entries |
 | **4092 – 4095**| `OFFSET_NEXT_CATALOG_PAGE`| `u32` | Next catalog page (`0` = end of catalog) |
 
+### Format Version Compatibility (`GraphCatalog::open`)
+
+When opening an existing database, `GraphCatalog::open` validates `MAGIC_NUMBER` first and then enforces the Page 0 `FormatVersion` (`major.minor.patch`) against `CURRENT_FORMAT_VERSION`:
+
+- **`major` must match** (`file.major == engine.major`): breaking on-disk layout changes require a major bump; both older and newer major versions fail with `DatabaseError::IncompatibleFormatVersion`.
+- **`minor <= engine.minor`**: backward-compatible additions (such as new value tags or stat entry types) increment `minor`; an older engine refuses to open a newer-minor database to avoid silently misreading unknown tags.
+- **`patch` is always compatible** within a matching `(major, minor)`.
+
 ---
 
 ## 3. Predefined Property Graph B+Trees

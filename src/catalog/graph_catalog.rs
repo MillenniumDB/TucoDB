@@ -56,6 +56,7 @@ pub struct DeleteNodeOutcome {
 /// string collection, free-page allocator, label/key dictionaries, and secondary index hooks.
 pub struct GraphCatalog {
     pub graph_id: u32,
+    format_version: FormatVersion,
     pub buffer_manager: Arc<BufferManager>,
     pub catalog_root: PageGuard,
 
@@ -100,10 +101,7 @@ impl GraphCatalog {
         {
             let mut data = catalog_root.write();
             data[0..8].copy_from_slice(&MAGIC_NUMBER);
-            data[8] = MAJOR_VERSION;
-            data[9] = MINOR_VERSION;
-            data[10] = PATCH_VERSION;
-            data[11] = 0; // Unused padding
+            CURRENT_FORMAT_VERSION.write_page0(&mut *data);
         }
 
         // Initialize 14 B+Trees
@@ -225,6 +223,7 @@ impl GraphCatalog {
 
         Ok(Self {
             graph_id,
+            format_version: CURRENT_FORMAT_VERSION,
             buffer_manager,
             catalog_root,
             node_name,
@@ -254,17 +253,29 @@ impl GraphCatalog {
     /// Opens an existing graph catalog by reading Page 0 and restoring all structures.
     pub fn open(buffer_manager: Arc<BufferManager>, graph_id: u32) -> Result<Self> {
         let catalog_root = buffer_manager.get_page(PageId::new(graph_id, 0))?;
+        let db_path = buffer_manager
+            .graph_path(graph_id)
+            .unwrap_or_else(|_| std::path::PathBuf::from(format!("graph_{}", graph_id)));
 
-        // Validate magic number
-        {
+        // Validate magic number and on-disk format version
+        let format_version = {
             let data = catalog_root.read();
             if data[0..8] != MAGIC_NUMBER {
                 return Err(DatabaseError::CorruptedDatabase(
-                    std::path::PathBuf::from(format!("graph_{}", graph_id)),
+                    db_path,
                     "Invalid magic number in Page 0".into(),
                 ));
             }
-        }
+            let version = FormatVersion::from_page0(&*data);
+            if !version.is_compatible_with(CURRENT_FORMAT_VERSION) {
+                return Err(DatabaseError::IncompatibleFormatVersion {
+                    path: db_path,
+                    found: version,
+                    supported: CURRENT_FORMAT_VERSION,
+                });
+            }
+            version
+        };
 
         let (
             bpt_nn,
@@ -344,6 +355,7 @@ impl GraphCatalog {
 
         let catalog = Self {
             graph_id,
+            format_version,
             buffer_manager,
             catalog_root,
             node_name,
@@ -371,6 +383,11 @@ impl GraphCatalog {
         catalog.sync_text_indexes_from_stats()?;
         catalog.sync_bm25_indexes_from_stats()?;
         Ok(catalog)
+    }
+
+    /// Returns the on-disk format version stored in Page 0 of this graph file.
+    pub fn format_version(&self) -> FormatVersion {
+        self.format_version
     }
 
     /// Looks up a LabelId by name. Returns an invalid LabelId if not found.

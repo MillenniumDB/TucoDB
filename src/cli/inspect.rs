@@ -69,6 +69,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     println!("========================================================");
     println!(" GRAPH FOLDER:  {}", graph_folder.display());
     println!(" DATABASE FILE: {}", db_path.display());
+    println!(" Format version: {}", catalog.format_version());
     println!(" File size: {} bytes ({} pages)", file_size, total_pages);
     println!("========================================================");
 

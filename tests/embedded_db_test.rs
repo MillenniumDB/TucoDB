@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 
 use hupaludb::{
     DEFAULT_EMBEDDED_BUFFER_POOL_BYTES, Database, DatabaseConfig, DatabaseError, Decimal,
@@ -106,10 +106,10 @@ fn test_sortable_numeric_value_encoding_and_btree_order() {
         N4 :Item temp:-1 score:-0.25
         N5 :Item temp:100 score:99.5
     "#;
-    let tmp = NamedTempFile::new().unwrap();
+    let dir = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
-        tmp.path(),
+        dir.path(),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -167,8 +167,8 @@ fn test_sortable_numeric_value_encoding_and_btree_order() {
 
 #[test]
 fn test_secondary_index_registry_persistence_and_continuation_pages() {
-    let tmp = NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().to_path_buf();
 
     {
         let db = Database::create_with_config(
@@ -292,10 +292,10 @@ fn test_embedded_database_queries_params_streaming_and_explain() {
         N1->N2 :Knows since:2020
         N3->N4 :Knows since:2018
     "#;
-    let tmp = NamedTempFile::new().unwrap();
+    let dir = TempDir::new().unwrap();
     let (db, summary) = Database::import_from_str(
         qm,
-        tmp.path(),
+        dir.path(),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -371,8 +371,8 @@ fn test_file_locking_read_only_mode_and_atomic_cancellation() {
         N1 :Person name:"Alice Wonderland" age:30
         N2 :Person name:"Bob" age:20
     "#;
-    let tmp = NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().to_path_buf();
 
     // Import and hold exclusive RW lock
     {
