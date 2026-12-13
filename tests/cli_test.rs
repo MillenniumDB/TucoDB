@@ -487,3 +487,60 @@ fn test_cli_import_spill_options_and_failed_import_cleanup() {
         failed_graph.display()
     );
 }
+
+#[test]
+fn test_cli_formats_nodes_and_edges_with_grammar_names() {
+    let dir = tempdir().unwrap();
+    let qm = dir.path().join("names.qm");
+    let graph = dir.path().join("names_graph");
+    fs::write(
+        &qm,
+        concat!(
+            "N1 :Person name:\"Alice\"\n",
+            "N2 :Person name:\"Bob\"\n",
+            "\"My Node\" :Special\n",
+            "N1 -> N2 :Knows since:2020\n",
+            "N1 -> \"My Node\" :Links\n",
+        ),
+    )
+    .unwrap();
+
+    assert!(
+        Command::new(CLI_BIN)
+            .args(["import"])
+            .arg(&qm)
+            .arg(&graph)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Table output for MATCH uses grammar names (`N1`, `N2`, `_e0`), never `Edge(0)` or `N1 (0)`.
+    let match_table = Command::new(CLI_BIN)
+        .args(["query"])
+        .arg(&graph)
+        .arg("MATCH (?a :Person)-[?e :Knows]->(?b :Person) RETURN ?a, ?e, ?b")
+        .output()
+        .unwrap();
+    assert!(match_table.status.success());
+    let table_out = String::from_utf8_lossy(&match_table.stdout);
+    assert!(table_out.contains("| N1 | _e0 | N2 |"), "table:\n{table_out}");
+    assert!(!table_out.contains("Edge("), "table:\n{table_out}");
+    assert!(!table_out.contains("Node("), "table:\n{table_out}");
+
+    // Table and CSV output for DESCRIBE resolve nested nodes & edges recursively.
+    let desc_table = Command::new(CLI_BIN)
+        .args(["query"])
+        .arg(&graph)
+        .arg("DESCRIBE OUTGOING N1")
+        .output()
+        .unwrap();
+    assert!(desc_table.status.success());
+    let desc_out = String::from_utf8_lossy(&desc_table.stdout);
+    assert!(
+        desc_out.contains(r#"[{"edge": _e0, "label": "Knows", "to": N2}, {"edge": _e1, "label": "Links", "to": "My Node"}]"#),
+        "describe table:\n{desc_out}"
+    );
+    assert!(!desc_out.contains("Edge("), "describe table:\n{desc_out}");
+    assert!(!desc_out.contains("Node("), "describe table:\n{desc_out}");
+}

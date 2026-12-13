@@ -1,0 +1,5 @@
+MATCH (?p :Person)
+WHERE ?p.city == "NYC"
+ORDER BY ?p.age DESC
+DESCRIBE LABELS PROPERTIES LIMIT 2 ?p
+LIMIT 2

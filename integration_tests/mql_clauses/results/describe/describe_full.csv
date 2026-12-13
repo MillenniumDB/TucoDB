@@ -1,0 +1,2 @@
+?labels,?properties,?outgoing,?incoming
+"[""Person""]","{""age"": 30, ""city"": ""NYC"", ""name"": ""Alice"", ""tag"": ""dev""}","[{""edge"": _e0, ""label"": ""Knows"", ""to"": P2}, {""edge"": _e1, ""label"": ""Knows"", ""to"": P3}, {""edge"": _e14, ""label"": ""WorksAt"", ""to"": C1}, {""edge"": _e22, ""label"": ""ContributesTo"", ""to"": PR1}]","[{""edge"": _e5, ""from"": P2, ""label"": ""Knows""}]"

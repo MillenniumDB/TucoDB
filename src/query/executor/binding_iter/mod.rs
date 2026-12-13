@@ -1,6 +1,7 @@
 pub mod assign_properties;
 pub mod bgp_iter;
 pub mod bm25_search_scan;
+pub mod describe;
 pub mod distinct_hash;
 pub mod empty;
 pub mod expr_evaluator;
@@ -28,6 +29,7 @@ use crate::query::explain::PlanNode;
 pub use assign_properties::AssignProperties;
 pub use bgp_iter::BGPIter;
 pub use bm25_search_scan::{Bm25SearchScan, ShowBm25IndexesIter};
+pub use describe::DescribeIter;
 pub use distinct_hash::DistinctHash;
 pub use empty::EmptyBindingIter;
 pub use expr_evaluator::ExprEvaluator;

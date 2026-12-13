@@ -1,0 +1,4 @@
+MATCH (?p :Person)
+OPTIONAL { (?p)-[:WorksAt]->(?c) }
+WHERE ?p.city == "NYC"
+DESCRIBE LABELS PROPERTIES ?c

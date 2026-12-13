@@ -12,10 +12,10 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::ProfiledBindingIdIter;
 use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
-    AssignProperties, BGPIter, BindingIter, Bm25SearchScan, DistinctHash, EmptyBindingIter,
-    ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind, HybridSearchScan,
-    IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, OrderedPropertyScan, PhysicalAggregate,
-    ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowTextIndexesIter,
+    AssignProperties, BGPIter, BindingIter, Bm25SearchScan, DescribeIter, DistinctHash,
+    EmptyBindingIter, ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind,
+    HybridSearchScan, IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, OrderedPropertyScan,
+    PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowTextIndexesIter,
     SingleResultBindingIter, Slice, TensorTopKScan, TextSearchScan, TopK, UnionIter,
 };
 use crate::query::expr::{
@@ -1230,6 +1230,34 @@ impl Optimizer {
                 }
                 Ok(self.wrap_iter(Box::new(ShowBm25IndexesIter::new(out_vars.clone()))))
             }
+            Op::Describe {
+                input,
+                target,
+                flags,
+                out_vars,
+                limit,
+                offset,
+                ..
+            } => {
+                let child = if let Some(child_op) = input {
+                    let c = self.optimize_inner(child_op)?;
+                    let c = self.apply_pending_properties(c);
+                    Some(c)
+                } else {
+                    None
+                };
+                for v in out_vars {
+                    self.safe_assigned_vars.insert(v.clone());
+                }
+                Ok(self.wrap_iter(Box::new(DescribeIter::new(
+                    child,
+                    target.clone(),
+                    flags.clone(),
+                    out_vars.clone(),
+                    *limit,
+                    *offset,
+                ))))
+            }
         }
     }
 
@@ -1794,6 +1822,16 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
                     if v.is_anonymous() {
                         referenced.insert(v.clone());
                     }
+                }
+            }
+            Op::Describe { input, target, .. } => {
+                if let Some(child) = input {
+                    walk_op(child, referenced, bgp_seen, has_update);
+                }
+                if let crate::query::logical::op::DescribeTarget::Var(v) = target
+                    && v.is_anonymous()
+                {
+                    referenced.insert(v.clone());
                 }
             }
             Op::UnitTable | Op::ShowTextIndexes { .. } | Op::ShowBm25Indexes { .. } => {}

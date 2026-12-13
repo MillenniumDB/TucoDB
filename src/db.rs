@@ -1120,7 +1120,10 @@ fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>)
             headers, out_vars, ..
         }
         | Op::ShowTextIndexes { headers, out_vars }
-        | Op::ShowBm25Indexes { headers, out_vars } => (headers.clone(), out_vars.clone()),
+        | Op::ShowBm25Indexes { headers, out_vars }
+        | Op::Describe {
+            headers, out_vars, ..
+        } => (headers.clone(), out_vars.clone()),
         Op::Return { projection, .. } => {
             let mut headers = Vec::with_capacity(projection.len());
             let mut vars = Vec::with_capacity(projection.len());

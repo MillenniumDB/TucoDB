@@ -234,6 +234,23 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
             op: Box::new(rewrite_logical_plan(*child, params)),
             analyze,
         },
+        Op::Describe {
+            input,
+            target,
+            flags,
+            out_vars,
+            headers,
+            limit,
+            offset,
+        } => Op::Describe {
+            input: input.map(|child| Box::new(rewrite_logical_plan(*child, params))),
+            target,
+            flags,
+            out_vars,
+            headers,
+            limit,
+            offset,
+        },
         other => other,
     }
 }

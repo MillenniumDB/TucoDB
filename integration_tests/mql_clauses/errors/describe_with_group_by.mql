@@ -1,0 +1,1 @@
+MATCH (?p :Person) GROUP BY ?p.city DESCRIBE ?p

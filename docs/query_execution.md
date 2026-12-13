@@ -136,13 +136,13 @@ cargo run -- query test_graph "MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age"
 
 **Output:**
 ```text
-+--------+---------------+--------+
-| ?p     | ?p.name       | ?p.age |
-+========+===============+========+
-| N1 (0) | "John Doe"    | 10     |
-| N2 (1) | "John Senior" | 60     |
-| N3 (2) | "Jane Doe"    | 50     |
-+--------+---------------+--------+
++----+---------------+--------+
+| ?p | ?p.name       | ?p.age |
++====+===============+========+
+| N1 | "John Doe"    | 10     |
+| N2 | "John Senior" | 60     |
+| N3 | "Jane Doe"    | 50     |
++----+---------------+--------+
 (3 rows in 0.312 ms)
 ```
 
@@ -155,11 +155,11 @@ cargo run -- query test_graph "MATCH (?husband :Person)-[?e :Married]->(?wife :P
 
 **Output:**
 ```text
-+----------+--------+---------+
-| ?husband | ?wife  | ?e      |
-+==========+========+=========+
-| N2 (1)   | N3 (2) | Edge(0) |
-+----------+--------+---------+
++----------+-------+-----+
+| ?husband | ?wife | ?e  |
++==========+=======+=====+
+| N2       | N3    | _e0 |
++----------+-------+-----+
 (1 row in 0.285 ms)
 ```
 
@@ -172,11 +172,11 @@ cargo run -- query test_graph "MATCH (N2)-[?e :Married]->(?w :Person) RETURN ?w,
 
 **Output:**
 ```text
-+--------+------------+---------+
-| ?w     | ?w.name    | ?e      |
-+========+============+=========+
-| N3 (2) | "Jane Doe" | Edge(0) |
-+--------+------------+---------+
++----+------------+-----+
+| ?w | ?w.name    | ?e  |
++====+============+=====+
+| N3 | "Jane Doe" | _e0 |
++----+------------+-----+
 (1 row in 0.194 ms)
 ```
 
@@ -189,12 +189,12 @@ cargo run -- query test_graph "MATCH (?p :Person) WHERE ?p.age >= 20 + 30 RETURN
 
 **Output:**
 ```text
-+--------+---------------+--------+
-| ?p     | ?p.name       | ?p.age |
-+========+===============+========+
-| N2 (1) | "John Senior" | 60     |
-| N3 (2) | "Jane Doe"    | 50     |
-+--------+---------------+--------+
++----+---------------+--------+
+| ?p | ?p.name       | ?p.age |
++====+===============+========+
+| N2 | "John Senior" | 60     |
+| N3 | "Jane Doe"    | 50     |
++----+---------------+--------+
 (2 rows in 0.365 ms)
 ```
 
@@ -207,12 +207,12 @@ cargo run -- query test_graph "MATCH (?p :Person) ORDER BY ?p.age DESC RETURN ?p
 
 **Output:**
 ```text
-+--------+---------------+------+
-| ?p     | ?name         | ?age |
-+========+===============+======+
-| N2 (1) | "John Senior" | 60   |
-| N3 (2) | "Jane Doe"    | 50   |
-+--------+---------------+------+
++----+---------------+------+
+| ?p | ?name         | ?age |
++====+===============+======+
+| N2 | "John Senior" | 60   |
+| N3 | "Jane Doe"    | 50   |
++----+---------------+------+
 (2 rows in 0.390 ms)
 ```
 
@@ -225,11 +225,11 @@ cargo run -- query test_graph "MATCH (?h :Person)-[:Married]->(?w :Person), (?h)
 
 **Output:**
 ```text
-+--------+--------+--------+
-| ?h     | ?w     | ?c     |
-+========+========+========+
-| N2 (1) | N3 (2) | N1 (0) |
-+--------+--------+--------+
++----+----+----+
+| ?h | ?w | ?c |
++====+====+====+
+| N2 | N3 | N1 |
++----+----+----+
 (1 row in 0.431 ms)
 ```
 
@@ -276,11 +276,11 @@ You can now type queries interactively at the `hupaludb>` prompt (for release-le
 ========================================================
 
 hupaludb> MATCH (?p :Person) WHERE ?p.age < 50 RETURN ?p, ?p.name, ?p.age
-+--------+------------+--------+
-| ?p     | ?p.name    | ?p.age |
-+========+============+========+
-| N1 (0) | "John Doe" | 10     |
-+--------+------------+--------+
++----+------------+--------+
+| ?p | ?p.name    | ?p.age |
++====+============+========+
+| N1 | "John Doe" | 10     |
++----+------------+--------+
 (1 row in 0.210 ms)
 
 hupaludb> exit
@@ -313,6 +313,7 @@ Goodbye!
 | **Wildcard Return**| `RETURN *` | Projects all named query variables, referenced properties (`?var.key`), `LABELS(?var)` (`?.LABELS(?var)`), and `PROPERTIES(?var)` (`?.PROPERTIES(?var)`), excluding anonymous variables |
 | **Explain Plan** | `EXPLAIN MATCH ...` | Prints logical & physical plans with optimizer estimates without executing the query |
 | **Explain Analyze** | `EXPLAIN ANALYZE MATCH ...` | Executes the query and prints logical & physical plans with phase timings, per-operator stats, and buffer pool I/O |
+| **Describe** | `DESCRIBE N1`, `DESCRIBE LABELS PROPERTIES LIMIT 5 OUTGOING LIMIT 10 _n42`, `MATCH (?p :Person) ORDER BY ?p.age DESC DESCRIBE LABELS PROPERTIES ?p LIMIT 5` | Inspects a fixed node (`N1`, `"..."`, `_n<id>`, `0x...`, UUID), fixed edge (`_e<id>`), or a bound variable `?var` at the end of a `MATCH`/`OPTIONAL`/`CALL`/`LET`/`WHERE`/`ORDER BY` pipeline. Optional section flags (`LABELS`, `PROPERTIES`, `OUTGOING`, `INCOMING`, each with optional `LIMIT <n>` / `LIMIT $param`) select which structured columns (`?labels`, `?properties`, `?outgoing`, `?incoming`) to return; omitting all flags returns all four sections unlimited. Standalone `DESCRIBE` returns 0 rows if the target does not exist; pipeline `DESCRIBE ?var [LIMIT n] [OFFSET m]` prepends the `?var` column, deduplicates entities, skips `NULL`/non-entity values, and prohibits `GROUP BY`, `HAVING`, `RETURN`, and `UNION` |
 | **Query Parameters** | `WHERE ?p.age >= $min_age LIMIT $lim` | Bound via `Params` in the embedded `Database` API (`$param` works in expressions, inline properties, `LIMIT`/`OFFSET`, `INSERT`, and `SET`) |
 | **Insert** | `INSERT (N1 :Person {name: "Alice"}), (N1)-[:Knows]->(:Person)` | Get-or-create for named nodes; auto-generated `_n<id>` for anonymous nodes. Also works after `MATCH` |
 | **Set / Remove** | `MATCH (?p :Person) SET ?p.age = ?p.age + 1, ?p :Verified REMOVE ?p.tmp` | Single-valued overwrite (`SET ?p.k = NULL` removes property); Halloween-safe eager execution |

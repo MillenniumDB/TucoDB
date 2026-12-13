@@ -1051,8 +1051,8 @@ impl fmt::Display for Value {
             Self::Bool(v) => write!(f, "{}", v),
             Self::DateTime(v) => write!(f, "{}", v),
             Self::String(v) => write!(f, "\"{}\"", v),
-            Self::Node(v) => write!(f, "Node({})", v),
-            Self::Edge(v) => write!(f, "Edge({})", v),
+            Self::Node(v) => write!(f, "_n{}", v),
+            Self::Edge(v) => write!(f, "_e{}", v),
             Self::Label(v) => write!(f, "Label({})", v),
             Self::Key(v) => write!(f, "Key({})", v),
             Self::List(l) => {

@@ -1,0 +1,2 @@
+?properties,?labels,?outgoing,?incoming
+"{""age"": 30, ""city"": ""NYC""}","[""Person""]","[{""edge"": _e0, ""label"": ""Knows"", ""to"": P2}]","[{""edge"": _e5, ""from"": P2, ""label"": ""Knows""}]"

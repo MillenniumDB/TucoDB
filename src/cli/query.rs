@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
-use hupaludb::catalog::Value;
+use hupaludb::catalog::{GraphCatalog, Value};
 use hupaludb::query::params::Params;
 use hupaludb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
 use hupaludb::storage::resolve_existing_graph_folder;
@@ -248,6 +248,60 @@ fn print_table<W: Write>(out: &mut W, headers: &[&str], rows: &[Vec<String>]) ->
     Ok(())
 }
 
+fn format_result_value(val: &Value, catalog: &GraphCatalog, format: OutputFormat) -> String {
+    match (format, val) {
+        (OutputFormat::Table, Value::Node(nid)) => match catalog.get_node_name_typed(*nid) {
+            Ok(Some(name)) => name.to_string(),
+            _ => format!("_n{}", nid.id),
+        },
+        (OutputFormat::Csv, Value::Node(nid)) => match catalog.get_node_name(*nid) {
+            Ok(Some(Value::String(name))) => name.to_string(),
+            _ => format!("_n{}", nid.id),
+        },
+        (_, Value::Edge(eid)) => format!("_e{}", eid.id),
+        (OutputFormat::Table, Value::String(s)) => format!("\"{}\"", s),
+        (OutputFormat::Csv, Value::String(s)) => s.to_string(),
+        (_, Value::List(_)) | (_, Value::Dict(_)) => format_nested_value(val, catalog),
+        (_, other) => format!("{}", other),
+    }
+}
+
+fn format_nested_value(val: &Value, catalog: &GraphCatalog) -> String {
+    match val {
+        Value::Node(nid) => match catalog.get_node_name_typed(*nid) {
+            Ok(Some(name)) => name.to_string(),
+            _ => format!("_n{}", nid.id),
+        },
+        Value::Edge(eid) => format!("_e{}", eid.id),
+        Value::List(items) => {
+            let mut out = String::from("[");
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&format_nested_value(item, catalog));
+            }
+            out.push(']');
+            out
+        }
+        Value::Dict(map) => {
+            let mut out = String::from("{");
+            for (i, (k, v)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push('"');
+                out.push_str(k);
+                out.push_str("\": ");
+                out.push_str(&format_nested_value(v, catalog));
+            }
+            out.push('}');
+            out
+        }
+        other => format!("{}", other),
+    }
+}
+
 fn execute_query(
     db: &Database,
     query_str: &str,
@@ -284,28 +338,7 @@ fn execute_query(
             while let Some(row) = stream.next_row()? {
                 let mut formatted = Vec::with_capacity(row.len());
                 for val in row.values() {
-                    let val_str = match (format, val) {
-                        (OutputFormat::Table, Value::Node(nid)) => {
-                            if let Ok(Some(Value::String(name))) = catalog.get_node_name(*nid) {
-                                format!("{} ({})", name, nid.id)
-                            } else {
-                                format!("Node({})", nid.id)
-                            }
-                        }
-                        (OutputFormat::Csv, Value::Node(nid)) => {
-                            if let Ok(Some(Value::String(name))) = catalog.get_node_name(*nid) {
-                                name.to_string()
-                            } else {
-                                format!("Node({})", nid.id)
-                            }
-                        }
-                        (OutputFormat::Table, Value::Edge(eid)) => format!("Edge({})", eid.id),
-                        (OutputFormat::Csv, Value::Edge(eid)) => format!("_e{}", eid.id),
-                        (OutputFormat::Table, Value::String(s)) => format!("\"{}\"", s),
-                        (OutputFormat::Csv, Value::String(s)) => s.to_string(),
-                        (_, other) => format!("{}", other),
-                    };
-                    formatted.push(val_str);
+                    formatted.push(format_result_value(val, catalog, format));
                 }
                 rows.push(formatted);
             }

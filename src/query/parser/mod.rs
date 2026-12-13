@@ -10,7 +10,8 @@ use crate::catalog::{
 };
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::op::{
-    AggregateSpec, Bm25SearchCall, HybridSearchCall, Op, ProcedureCall, ProcedureKind,
+    AggregateSpec, Bm25SearchCall, DescribeFlag, DescribeFlagKind, DescribeTarget,
+    HybridSearchCall, Op, ProcedureCall, ProcedureKind,
 };
 use crate::query::logical::path::{PathExpr, PathMode, PathPattern};
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
@@ -767,6 +768,244 @@ impl<'a> QueryParser<'a> {
         Ok(Op::ShowTextIndexes { out_vars, headers })
     }
 
+    fn parse_describe_flags(&mut self) -> Result<Vec<DescribeFlag>, String> {
+        let mut flags = Vec::new();
+        let mut seen = HashSet::new();
+        loop {
+            let kind = match self.peek_kind() {
+                TokenKind::Ident(s) if s.eq_ignore_ascii_case("LABELS") => DescribeFlagKind::Labels,
+                TokenKind::Ident(s) if s.eq_ignore_ascii_case("PROPERTIES") => {
+                    DescribeFlagKind::Properties
+                }
+                TokenKind::Ident(s) if s.eq_ignore_ascii_case("OUTGOING") => {
+                    DescribeFlagKind::Outgoing
+                }
+                TokenKind::Ident(s) if s.eq_ignore_ascii_case("INCOMING") => {
+                    DescribeFlagKind::Incoming
+                }
+                _ => break,
+            };
+            let flag_span = self.peek().span;
+            if !seen.insert(kind) {
+                return Err(format!(
+                    "Duplicate DESCRIBE flag '{}' at line {}, col {}",
+                    kind, flag_span.line, flag_span.col
+                ));
+            }
+            self.advance();
+
+            let limit = if *self.peek_kind() == TokenKind::Limit {
+                self.advance();
+                let tok = self.advance().clone();
+                match tok.kind {
+                    TokenKind::Integer(i) if i >= 0 => Some(i as u64),
+                    TokenKind::IntMinMagnitude => {
+                        return Err(int_min_magnitude_out_of_range(tok.span));
+                    }
+                    TokenKind::Parameter(param_name) => {
+                        let val = self
+                            .params
+                            .and_then(|p| p.get(&param_name))
+                            .ok_or_else(|| {
+                                format!(
+                                    "Missing query parameter '${}' after LIMIT at line {}, col {}",
+                                    param_name, tok.span.line, tok.span.col
+                                )
+                            })?;
+                        match val {
+                            Value::Int(i) if *i >= 0 => Some(*i as u64),
+                            other => {
+                                return Err(format!(
+                                    "Expected non-negative integer for parameter '${}' after LIMIT, found {:?}",
+                                    param_name, other
+                                ));
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "Expected non-negative integer after LIMIT at line {}, col {}, found {:?}",
+                            tok.span.line, tok.span.col, other
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+
+            flags.push(DescribeFlag { kind, limit });
+        }
+
+        if flags.is_empty() {
+            flags = vec![
+                DescribeFlag {
+                    kind: DescribeFlagKind::Labels,
+                    limit: None,
+                },
+                DescribeFlag {
+                    kind: DescribeFlagKind::Properties,
+                    limit: None,
+                },
+                DescribeFlag {
+                    kind: DescribeFlagKind::Outgoing,
+                    limit: None,
+                },
+                DescribeFlag {
+                    kind: DescribeFlagKind::Incoming,
+                    limit: None,
+                },
+            ];
+        }
+
+        Ok(flags)
+    }
+
+    fn parse_describe(&mut self) -> Result<Op, String> {
+        self.expect_ident_ci("DESCRIBE")?;
+        let flags = self.parse_describe_flags()?;
+
+        let tok = self.peek().clone();
+        let target = match tok.kind {
+            TokenKind::Ident(name) => {
+                self.advance();
+                if let Some(id_str) = name.strip_prefix("_n")
+                    && !id_str.is_empty()
+                    && id_str.bytes().all(|b| b.is_ascii_digit())
+                {
+                    let id = id_str.parse::<u64>().map_err(|_| {
+                        format!(
+                            "Invalid uint64 node name '{}': value exceeds u64::MAX ({}) at line {}, col {}",
+                            name, u64::MAX, tok.span.line, tok.span.col
+                        )
+                    })?;
+                    DescribeTarget::UintNode(id)
+                } else if let Some(id_str) = name.strip_prefix("_e")
+                    && !id_str.is_empty()
+                    && id_str.bytes().all(|b| b.is_ascii_digit())
+                {
+                    let id = id_str.parse::<u64>().map_err(|_| {
+                        format!(
+                            "Invalid edge id '{}': value exceeds u64::MAX ({}) at line {}, col {}",
+                            name, u64::MAX, tok.span.line, tok.span.col
+                        )
+                    })?;
+                    DescribeTarget::Edge(id)
+                } else {
+                    DescribeTarget::NamedNode(name)
+                }
+            }
+            TokenKind::String(name) => {
+                self.advance();
+                DescribeTarget::NamedNode(name)
+            }
+            TokenKind::Hex(hex_str) => {
+                self.advance();
+                DescribeTarget::HexNode(hex_str)
+            }
+            TokenKind::Uuid(uuid_str) => {
+                self.advance();
+                DescribeTarget::UuidNode(uuid_str)
+            }
+            TokenKind::Eof | TokenKind::Semicolon => {
+                return Err(format!(
+                    "Expected fixed node or edge identifier in DESCRIBE query at line {}, col {}",
+                    tok.span.line, tok.span.col
+                ));
+            }
+            other => {
+                return Err(format!(
+                    "Expected fixed node or edge identifier in DESCRIBE query, found '{:?}' at line {}, col {}",
+                    other, tok.span.line, tok.span.col
+                ));
+            }
+        };
+
+        let headers: Vec<String> = flags
+            .iter()
+            .map(|f| format!("?{}", f.kind.col_name()))
+            .collect();
+        let out_vars: Vec<Var> = flags
+            .iter()
+            .map(|f| {
+                self.var_mgr
+                    .get_or_create_var(f.kind.col_name(), VarType::Variant)
+            })
+            .collect();
+
+        Ok(Op::Describe {
+            input: None,
+            target,
+            flags,
+            out_vars,
+            headers,
+            limit: None,
+            offset: None,
+        })
+    }
+
+    fn parse_describe_over(&mut self, mut input: Op) -> Result<Op, String> {
+        self.expect_ident_ci("DESCRIBE")?;
+        let flags = self.parse_describe_flags()?;
+
+        let tok = self.peek().clone();
+        let var_name = match tok.kind {
+            TokenKind::Variable(name) => {
+                self.advance();
+                name
+            }
+            TokenKind::Eof | TokenKind::Semicolon => {
+                return Err(format!(
+                    "Expected variable (e.g. '?x') after DESCRIBE at line {}, col {}",
+                    tok.span.line, tok.span.col
+                ));
+            }
+            other => {
+                return Err(format!(
+                    "Expected variable (e.g. '?x') after DESCRIBE in query pipeline, found '{:?}' at line {}, col {}",
+                    other, tok.span.line, tok.span.col
+                ));
+            }
+        };
+
+        input.refresh_vars(self.var_mgr);
+        let bound_vars = input.get_all_vars();
+        let target_var = bound_vars
+            .into_iter()
+            .find(|v| !v.is_anonymous() && v.name == var_name)
+            .ok_or_else(|| {
+                format!(
+                    "Variable '?{}' in DESCRIBE is not bound in the query at line {}, col {}",
+                    var_name, tok.span.line, tok.span.col
+                )
+            })?;
+
+        let (limit, offset) = self.parse_limit_offset()?;
+
+        let mut headers = Vec::with_capacity(1 + flags.len());
+        let mut out_vars = Vec::with_capacity(1 + flags.len());
+        headers.push(format!("?{}", target_var.name));
+        out_vars.push(target_var.clone());
+        for flag in &flags {
+            headers.push(format!("?{}", flag.kind.col_name()));
+            // Use fresh internal vars so section columns never collide with user variables
+            // (e.g. `MATCH (?labels) DESCRIBE ?labels`).
+            out_vars.push(
+                self.var_mgr
+                    .create_var(format!(".describe_{}", flag.kind.col_name()), VarType::Variant),
+            );
+        }
+
+        Ok(Op::Describe {
+            input: Some(Box::new(input)),
+            target: DescribeTarget::Var(target_var),
+            flags,
+            out_vars,
+            headers,
+            limit,
+            offset,
+        })
+    }
+
     fn parse_option_key(&mut self) -> Result<String, String> {
         match self.advance().kind {
             TokenKind::String(s) | TokenKind::Ident(s) => Ok(s),
@@ -1241,6 +1480,9 @@ impl<'a> QueryParser<'a> {
         if self.is_ident_ci("SHOW") {
             return self.parse_show_index();
         }
+        if self.is_ident_ci("DESCRIBE") {
+            return self.parse_describe();
+        }
 
         // Parse sequence of primitive statements: MATCH ... [OPTIONAL ...], CALL ... [YIELD ...], WHERE ...
         let mut sequence: Vec<Op> = Vec::new();
@@ -1500,6 +1742,22 @@ impl<'a> QueryParser<'a> {
             }
 
             current_op = current_op.r#return(projection, distinct, limit, offset);
+        } else if self.is_ident_ci("DESCRIBE") {
+            if group_by_exprs.is_some() || having_expr.is_some() {
+                return Err("DESCRIBE cannot be used with GROUP BY or HAVING".to_string());
+            }
+            if order_by_items
+                .as_ref()
+                .is_some_and(|items| items.iter().any(|(e, _)| expr_has_aggregate(e)))
+            {
+                return Err(
+                    "Aggregate functions are not allowed in ORDER BY with DESCRIBE".to_string(),
+                );
+            }
+            if let Some(items) = order_by_items {
+                current_op = current_op.order_by(items);
+            }
+            current_op = self.parse_describe_over(current_op)?;
         } else {
             if group_by_exprs.is_some() || having_expr.is_some() {
                 let mut empty_proj = Vec::new();

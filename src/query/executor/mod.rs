@@ -12,9 +12,9 @@ pub use binding_id_iter::{
     ProfiledBindingIdIter, RpqNfa, Term, TrieIter, UnionBindingIdIter,
 };
 pub use binding_iter::{
-    AssignProperties, BGPIter, BindingIter, DistinctHash, EmptyBindingIter, ExprEvaluator, Filter,
-    HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy,
-    PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, SingleResultBindingIter, Slice, TopK,
-    UnionIter,
+    AssignProperties, BGPIter, BindingIter, DescribeIter, DistinctHash, EmptyBindingIter,
+    ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin,
+    IndexNestedLoopJoin, OrderBy, PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin,
+    SingleResultBindingIter, Slice, TopK, UnionIter,
 };
 pub use update::{MutationSummary, execute_update};

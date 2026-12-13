@@ -1842,3 +1842,483 @@ fn test_regex_and_raw_strings_execution() {
         ]
     );
 }
+
+#[test]
+fn test_parse_describe_ast_and_errors() {
+    use hupaludb::query::{DescribeFlag, DescribeFlagKind, DescribeTarget, Op};
+
+    // No flags -> defaults to all 4 sections unlimited
+    let mut vm = VarManager::new();
+    let op = parse_query("DESCRIBE N1", &mut vm).unwrap();
+    match op {
+        Op::Describe {
+            target,
+            flags,
+            headers,
+            ..
+        } => {
+            assert_eq!(target, DescribeTarget::NamedNode("N1".to_string()));
+            assert_eq!(
+                flags,
+                vec![
+                    DescribeFlag {
+                        kind: DescribeFlagKind::Labels,
+                        limit: None,
+                    },
+                    DescribeFlag {
+                        kind: DescribeFlagKind::Properties,
+                        limit: None,
+                    },
+                    DescribeFlag {
+                        kind: DescribeFlagKind::Outgoing,
+                        limit: None,
+                    },
+                    DescribeFlag {
+                        kind: DescribeFlagKind::Incoming,
+                        limit: None,
+                    },
+                ]
+            );
+            assert_eq!(
+                headers,
+                vec!["?labels", "?properties", "?outgoing", "?incoming"]
+            );
+        }
+        other => panic!("Expected Op::Describe, got {other:?}"),
+    }
+
+    // Specific flags in custom order with optional LIMITs, case-insensitive, trailing semicolon
+    let mut vm = VarManager::new();
+    let op = parse_query(
+        "describe incoming limit 3 properties labels limit 0 _n42;",
+        &mut vm,
+    )
+    .unwrap();
+    match op {
+        Op::Describe {
+            target,
+            flags,
+            headers,
+            ..
+        } => {
+            assert_eq!(target, DescribeTarget::UintNode(42));
+            assert_eq!(
+                flags,
+                vec![
+                    DescribeFlag {
+                        kind: DescribeFlagKind::Incoming,
+                        limit: Some(3),
+                    },
+                    DescribeFlag {
+                        kind: DescribeFlagKind::Properties,
+                        limit: None,
+                    },
+                    DescribeFlag {
+                        kind: DescribeFlagKind::Labels,
+                        limit: Some(0),
+                    },
+                ]
+            );
+            assert_eq!(headers, vec!["?incoming", "?properties", "?labels"]);
+        }
+        other => panic!("Expected Op::Describe, got {other:?}"),
+    }
+
+    // Other fixedObj forms: quoted string, raw string, hex, uuid, edge
+    for (q, expected) in [
+        (
+            r#"DESCRIBE "LABELS""#,
+            DescribeTarget::NamedNode("LABELS".to_string()),
+        ),
+        (
+            r#"DESCRIBE LABELS r"a\b""#,
+            DescribeTarget::NamedNode(r"a\b".to_string()),
+        ),
+        (
+            "DESCRIBE 0xFACADE",
+            DescribeTarget::HexNode("0xFACADE".to_string()),
+        ),
+        (
+            "DESCRIBE f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            DescribeTarget::UuidNode("f47ac10b-58cc-4372-a567-0e02b2c3d479".to_string()),
+        ),
+        ("DESCRIBE _e7", DescribeTarget::Edge(7)),
+    ] {
+        let mut vm = VarManager::new();
+        let Op::Describe { target, .. } = parse_query(q, &mut vm).unwrap() else {
+            panic!("Expected Op::Describe for {q}");
+        };
+        assert_eq!(target, expected, "query: {q}");
+    }
+
+    // Parse errors
+    for (bad, expected_err) in [
+        ("DESCRIBE", "Expected fixed node or edge identifier"),
+        ("DESCRIBE LABELS", "Expected fixed node or edge identifier"),
+        (
+            "DESCRIBE LABELS LIMIT 5",
+            "Expected fixed node or edge identifier",
+        ),
+        ("DESCRIBE LABELS LABELS N1", "Duplicate DESCRIBE flag"),
+        (
+            "DESCRIBE LABELS LIMIT -1 N1",
+            "Expected non-negative integer after LIMIT",
+        ),
+        (
+            "DESCRIBE LABELS LIMIT N1",
+            "Expected non-negative integer after LIMIT",
+        ),
+        ("DESCRIBE LABELS LIMIT 9223372036854775808 N1", "out of range"),
+        ("DESCRIBE ?x", "Expected fixed node or edge identifier"),
+        ("DESCRIBE N1 N2", "Unexpected trailing token"),
+        ("DESCRIBE _n99999999999999999999999", "exceeds u64::MAX"),
+        ("DESCRIBE _e99999999999999999999999", "exceeds u64::MAX"),
+    ] {
+        let mut vm = VarManager::new();
+        let err = parse_query(bad, &mut vm).expect_err(&format!("expected error for '{bad}'"));
+        assert!(
+            err.contains(expected_err),
+            "unexpected error for '{bad}': got '{err}'"
+        );
+    }
+}
+
+#[test]
+fn test_describe_execution() {
+    use std::collections::BTreeMap;
+    use hupaludb::{Database, Params};
+
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    db.execute(
+        r#"INSERT
+            (N1 :Zeta :Alpha :Mid {z: 3, a: 1, m: 2}),
+            (N2 :Other {name: "Bob"}),
+            (N3 :Other),
+            (Iso),
+            ("LABELS" :Quoted {k: "v"}),
+            (_n42 :Uint {n: 42}),
+            (0xFACADE :Hex {h: 1}),
+            (f47ac10b-58cc-4372-a567-0e02b2c3d479 :Uuid {u: 1}),
+            (N1)-[:Knows {since: 2020, strong: true}]->(N2),
+            (N1)-[:Likes]->(N3),
+            (N1)-[:SelfLoop]->(N1),
+            (N2)-[:Follows]->(N1)
+        "#,
+    )
+    .unwrap();
+
+    // Full DESCRIBE with no flags -> 1 row with all 4 sections
+    let full = db.query("DESCRIBE N1").unwrap();
+    assert_eq!(
+        full.columns(),
+        &["?labels", "?properties", "?outgoing", "?incoming"]
+    );
+    assert_eq!(full.rows().len(), 1);
+    let row = &full.rows()[0];
+    assert_eq!(
+        row.get_by_name("labels"),
+        Some(&Value::List(vec![
+            Value::string("Alpha"),
+            Value::string("Mid"),
+            Value::string("Zeta"),
+        ]))
+    );
+    assert_eq!(
+        row.get_by_name("properties"),
+        Some(&Value::Dict(BTreeMap::from([
+            ("a".to_string(), Value::Int(1)),
+            ("m".to_string(), Value::Int(2)),
+            ("z".to_string(), Value::Int(3)),
+        ])))
+    );
+    let Value::List(outgoing) = row.get_by_name("outgoing").unwrap() else {
+        panic!("expected list for outgoing");
+    };
+    assert_eq!(outgoing.len(), 3); // N1->N2, N1->N3, N1->N1
+    let Value::List(incoming) = row.get_by_name("incoming").unwrap() else {
+        panic!("expected list for incoming");
+    };
+    assert_eq!(incoming.len(), 2); // N1->N1, N2->N1
+
+    // Flag selection, custom column order, and per-section LIMITs
+    let limited = db
+        .query("DESCRIBE PROPERTIES LIMIT 2 LABELS LIMIT 1 OUTGOING LIMIT 1 INCOMING LIMIT 1 N1")
+        .unwrap();
+    assert_eq!(
+        limited.columns(),
+        &["?properties", "?labels", "?outgoing", "?incoming"]
+    );
+    assert_eq!(limited.rows().len(), 1);
+    let lrow = &limited.rows()[0];
+    assert_eq!(
+        lrow.get_by_name("properties"),
+        Some(&Value::Dict(BTreeMap::from([
+            ("a".to_string(), Value::Int(1)),
+            ("m".to_string(), Value::Int(2)),
+        ])))
+    );
+    assert_eq!(
+        lrow.get_by_name("labels"),
+        Some(&Value::List(vec![Value::string("Alpha")]))
+    );
+    assert!(matches!(lrow.get_by_name("outgoing"), Some(Value::List(v)) if v.len() == 1));
+    assert!(matches!(lrow.get_by_name("incoming"), Some(Value::List(v)) if v.len() == 1));
+
+    // LIMIT 0 returns empty collections
+    let zero = db
+        .query("DESCRIBE LABELS LIMIT 0 PROPERTIES LIMIT 0 OUTGOING LIMIT 0 INCOMING LIMIT 0 N1")
+        .unwrap();
+    assert_eq!(zero.rows().len(), 1);
+    assert_eq!(
+        zero.rows()[0].values(),
+        &[
+            Value::List(vec![]),
+            Value::Dict(BTreeMap::new()),
+            Value::List(vec![]),
+            Value::List(vec![]),
+        ]
+    );
+
+    // Parameterized LIMIT
+    let p_res = db
+        .query_with_params(
+            "DESCRIBE OUTGOING LIMIT $lim N1",
+            &Params::new().set("lim", 2i64),
+        )
+        .unwrap();
+    assert_eq!(p_res.columns(), &["?outgoing"]);
+    assert!(matches!(p_res.rows()[0].get(0), Some(Value::List(v)) if v.len() == 2));
+
+    // Isolated node with no labels/properties/edges still produces 1 empty row
+    let iso = db.query("DESCRIBE Iso").unwrap();
+    assert_eq!(iso.rows().len(), 1);
+    assert_eq!(
+        iso.rows()[0].values(),
+        &[
+            Value::List(vec![]),
+            Value::Dict(BTreeMap::new()),
+            Value::List(vec![]),
+            Value::List(vec![]),
+        ]
+    );
+
+    // Typed fixedObj targets: quoted "LABELS", _n42, 0xFACADE, UUID, and fixed edge _e0
+    let q_res = db.query(r#"DESCRIBE LABELS PROPERTIES "LABELS""#).unwrap();
+    assert_eq!(q_res.rows().len(), 1);
+    assert_eq!(
+        q_res.rows()[0].get_by_name("labels"),
+        Some(&Value::List(vec![Value::string("Quoted")]))
+    );
+
+    for (q, expected_label) in [
+        ("DESCRIBE LABELS _n42", "Uint"),
+        ("DESCRIBE LABELS 0xfacade", "Hex"),
+        (
+            "DESCRIBE LABELS f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            "Uuid",
+        ),
+    ] {
+        let res = db.query(q).unwrap();
+        assert_eq!(res.rows().len(), 1, "query: {q}");
+        assert_eq!(
+            res.rows()[0].get(0),
+            Some(&Value::List(vec![Value::string(expected_label)])),
+            "query: {q}"
+        );
+    }
+
+    // Fixed edge _e0
+    let edge_res = db.query("DESCRIBE _e0").unwrap();
+    assert_eq!(edge_res.rows().len(), 1);
+    assert_eq!(
+        edge_res.rows()[0].get_by_name("labels"),
+        Some(&Value::List(vec![Value::string("Knows")]))
+    );
+    assert_eq!(
+        edge_res.rows()[0].get_by_name("properties"),
+        Some(&Value::Dict(BTreeMap::from([
+            ("since".to_string(), Value::Int(2020)),
+            ("strong".to_string(), Value::Bool(true)),
+        ])))
+    );
+    assert_eq!(
+        edge_res.rows()[0].get_by_name("outgoing"),
+        Some(&Value::List(vec![]))
+    );
+    assert_eq!(
+        edge_res.rows()[0].get_by_name("incoming"),
+        Some(&Value::List(vec![]))
+    );
+
+    // Unknown node and unknown edge return 0 rows with expected columns
+    for q in [
+        "DESCRIBE DoesNotExist",
+        "DESCRIBE LABELS _n99999",
+        "DESCRIBE 0xDEAD",
+        "DESCRIBE 00000000-0000-0000-0000-000000000099",
+        "DESCRIBE _e99999",
+    ] {
+        let res = db.query(q).unwrap();
+        assert!(res.rows().is_empty(), "expected 0 rows for '{q}'");
+    }
+
+    // Deleted node returns 0 rows
+    db.execute("MATCH (Iso) DELETE Iso").unwrap();
+    assert!(db.query("DESCRIBE Iso").unwrap().rows().is_empty());
+
+    // EXPLAIN and EXPLAIN ANALYZE work with DESCRIBE
+    let explain = db.explain("DESCRIBE LABELS LIMIT 2 N1", false).unwrap();
+    let explain_str = explain.to_string();
+    assert!(explain_str.contains("OpDescribe(LABELS LIMIT 2 N1)"));
+    assert!(explain_str.contains("Describe"));
+
+    let analyze = db.explain("DESCRIBE LABELS N1", true).unwrap();
+    assert_eq!(analyze.result_rows, Some(1));
+}
+
+#[test]
+fn test_match_describe_pipeline() {
+    use std::collections::BTreeMap;
+    use hupaludb::{Database, Params};
+
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    db.execute(
+        r#"INSERT
+            (A :Person {name: "Alice", age: 30}),
+            (B :Person {name: "Bob",   age: 40}),
+            (C :Person {name: "Carol", age: 20}),
+            (C1 :Company {name: "Acme"}),
+            (C2 :Company {name: "Globex"}),
+            (A)-[:WorksAt]->(C1),
+            (B)-[:WorksAt]->(C1),
+            (A)-[:Knows {since: 2020}]->(B),
+            (A)-[:Knows {since: 2021}]->(C)
+        "#,
+    )
+    .unwrap();
+
+    // 1. MATCH ... DESCRIBE ?x includes ?x column + all 4 sections, deduplicates repeated matches
+    let dedup = db
+        .query("MATCH (?p :Person)-[:Knows]->(?other) DESCRIBE LABELS PROPERTIES ?p")
+        .unwrap();
+    assert_eq!(dedup.columns(), &["?p", "?labels", "?properties"]);
+    assert_eq!(dedup.rows().len(), 1); // A matched twice (B and C), deduplicated to 1 row
+    assert_eq!(
+        dedup.rows()[0].get_by_name("labels"),
+        Some(&Value::List(vec![Value::string("Person")]))
+    );
+    assert_eq!(
+        dedup.rows()[0].get_by_name("properties"),
+        Some(&Value::Dict(BTreeMap::from([
+            ("age".to_string(), Value::Int(30)),
+            ("name".to_string(), Value::string("Alice")),
+        ])))
+    );
+
+    // 2. OPTIONAL nulls skipped + duplicates removed
+    let opt = db
+        .query("MATCH (?p :Person) OPTIONAL { (?p)-[:WorksAt]->(?c) } DESCRIBE LABELS ?c")
+        .unwrap();
+    assert_eq!(opt.columns(), &["?c", "?labels"]);
+    assert_eq!(opt.rows().len(), 1); // A->C1, B->C1 (dedup), C->NULL (skipped)
+    assert_eq!(
+        opt.rows()[0].get_by_name("labels"),
+        Some(&Value::List(vec![Value::string("Company")]))
+    );
+
+    // 3. ORDER BY + query LIMIT/OFFSET after dedup (and flag LIMIT before ?x)
+    let ordered = db
+        .query("MATCH (?p :Person) ORDER BY ?p.age DESC DESCRIBE PROPERTIES LIMIT 1 ?p LIMIT 1 OFFSET 1")
+        .unwrap();
+    assert_eq!(ordered.columns(), &["?p", "?properties"]);
+    assert_eq!(ordered.rows().len(), 1); // Skips Bob (40), returns Alice (30)
+    assert_eq!(
+        ordered.rows()[0].get_by_name("properties"),
+        Some(&Value::Dict(BTreeMap::from([(
+            "age".to_string(),
+            Value::Int(30),
+        )])))
+    );
+
+    // 4. Variable named `?labels` does not collide with `?labels` section column
+    let alias_safe = db
+        .query("MATCH (?labels :Company {name: \"Acme\"}) DESCRIBE LABELS ?labels")
+        .unwrap();
+    assert_eq!(alias_safe.rows().len(), 1);
+    assert!(matches!(alias_safe.rows()[0].get(0), Some(Value::Node(_))));
+    assert_eq!(
+        alias_safe.rows()[0].get(1),
+        Some(&Value::List(vec![Value::string("Company")]))
+    );
+
+    // 5. Describing edge variables from MATCH
+    let edges = db
+        .query("MATCH (A)-[?e :Knows]->(?f) ORDER BY ?e.since ASC DESCRIBE LABELS PROPERTIES ?e")
+        .unwrap();
+    assert_eq!(edges.columns(), &["?e", "?labels", "?properties"]);
+    assert_eq!(edges.rows().len(), 2);
+    assert!(matches!(edges.rows()[0].get(0), Some(Value::Edge(_))));
+    assert_eq!(
+        edges.rows()[0].get_by_name("properties"),
+        Some(&Value::Dict(BTreeMap::from([(
+            "since".to_string(),
+            Value::Int(2020),
+        )])))
+    );
+
+    // 6. Non-entity values (e.g. from LET) are skipped cleanly
+    let non_ent = db
+        .query("MATCH (?p :Person) LET ?s = ?p.name DESCRIBE ?s")
+        .unwrap();
+    assert!(non_ent.rows().is_empty());
+
+    // 7. Parameterized flag LIMIT and query LIMIT
+    let param_res = db
+        .query_with_params(
+            "MATCH (?p :Person) ORDER BY ?p.age ASC DESCRIBE PROPERTIES LIMIT $plim ?p LIMIT $qlim",
+            &Params::new().set("plim", 1i64).set("qlim", 2i64),
+        )
+        .unwrap();
+    assert_eq!(param_res.rows().len(), 2);
+
+    // 8. EXPLAIN / EXPLAIN ANALYZE on pipeline DESCRIBE
+    let exp = db
+        .explain("MATCH (?p :Person) DESCRIBE LABELS ?p LIMIT 2", true)
+        .unwrap();
+    assert_eq!(exp.result_rows, Some(2));
+    assert!(exp.to_string().contains("OpDescribe(LABELS ?p LIMIT 2)"));
+
+    // 9. Prohibited combinations fail cleanly
+    for (bad, expected_err) in [
+        (
+            "MATCH (?p :Person) GROUP BY ?p.age DESCRIBE ?p",
+            "cannot be used with GROUP BY or HAVING",
+        ),
+        (
+            "MATCH (?p :Person) HAVING COUNT(*) > 0 DESCRIBE ?p",
+            "cannot be used with GROUP BY or HAVING",
+        ),
+        (
+            "MATCH (?p :Person) DESCRIBE ?missing",
+            "is not bound in the query",
+        ),
+        (
+            "MATCH (?p :Person) DESCRIBE A",
+            "Expected variable",
+        ),
+        (
+            "MATCH (?p :Person) DESCRIBE ?p UNION MATCH (?q :Company) DESCRIBE ?q",
+            "must end with a RETURN clause",
+        ),
+    ] {
+        let err = db
+            .query(bad)
+            .expect_err(&format!("expected error for '{bad}'"));
+        assert!(
+            err.to_string().contains(expected_err),
+            "unexpected error for '{bad}': got '{err}'"
+        );
+    }
+}

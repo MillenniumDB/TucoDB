@@ -9,7 +9,7 @@ pub use expr::{
     log_lt, log_lte, log_neq, log_not, log_or, log_param, log_prop, log_properties, log_regex,
     log_sub, log_val, log_var,
 };
-pub use op::{AggregateSpec, Op};
+pub use op::{AggregateSpec, DescribeFlag, DescribeFlagKind, DescribeTarget, Op};
 pub use path::{PathExpr, PathMode, PathPattern};
 pub use pattern::{
     EdgePattern, EdgeProperty, EdgePropertyRange, NodeLabel, NodeProperty, NodePropertyRange,

@@ -6,6 +6,83 @@ use crate::query::logical::pattern::OpBasicGraphPattern;
 use crate::query::logical::update::UpdateAction;
 use crate::query::var::{Var, VarManager};
 
+/// Section selector in a `DESCRIBE` query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DescribeFlagKind {
+    Labels,
+    Properties,
+    Outgoing,
+    Incoming,
+}
+
+impl DescribeFlagKind {
+    pub fn col_name(self) -> &'static str {
+        match self {
+            Self::Labels => "labels",
+            Self::Properties => "properties",
+            Self::Outgoing => "outgoing",
+            Self::Incoming => "incoming",
+        }
+    }
+}
+
+impl fmt::Display for DescribeFlagKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Labels => write!(f, "LABELS"),
+            Self::Properties => write!(f, "PROPERTIES"),
+            Self::Outgoing => write!(f, "OUTGOING"),
+            Self::Incoming => write!(f, "INCOMING"),
+        }
+    }
+}
+
+/// Single `describeFlag` clause: `(LABELS | PROPERTIES | OUTGOING | INCOMING) [LIMIT n]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DescribeFlag {
+    pub kind: DescribeFlagKind,
+    pub limit: Option<u64>,
+}
+
+impl fmt::Display for DescribeFlag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.limit {
+            Some(lim) => write!(f, "{} LIMIT {}", self.kind, lim),
+            None => write!(f, "{}", self.kind),
+        }
+    }
+}
+
+/// Target entity referenced by `DESCRIBE ... <target>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DescribeTarget {
+    /// String node name (bare identifier `N1` or quoted `"My Node"`).
+    NamedNode(String),
+    /// `uint64` node name (`_n<u64>`).
+    UintNode(u64),
+    /// Hex node name (`0x...`).
+    HexNode(String),
+    /// UUID node name (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
+    UuidNode(String),
+    /// Fixed edge identifier (`_e<u64>`).
+    Edge(u64),
+    /// Variable bound by a preceding query pipeline (e.g. `MATCH (?x) DESCRIBE ?x`).
+    Var(Var),
+}
+
+impl fmt::Display for DescribeTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NamedNode(name) => write!(f, "{}", name),
+            Self::UintNode(id) => write!(f, "_n{}", id),
+            Self::HexNode(hex) => write!(f, "{}", hex),
+            Self::UuidNode(uuid) => write!(f, "{}", uuid),
+            Self::Edge(id) => write!(f, "_e{}", id),
+            Self::Var(v) => write!(f, "{}", v),
+        }
+    }
+}
+
 /// Logical aggregate specification attached to `Op::GroupBy`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AggregateSpec {
@@ -290,6 +367,15 @@ pub enum Op {
         out_vars: Vec<Var>,
         headers: Vec<String>,
     },
+    Describe {
+        input: Option<Box<Op>>,
+        target: DescribeTarget,
+        flags: Vec<DescribeFlag>,
+        out_vars: Vec<Var>,
+        headers: Vec<String>,
+        limit: Option<u64>,
+        offset: Option<u64>,
+    },
 }
 
 impl Op {
@@ -528,6 +614,22 @@ impl Op {
                     var_mgr.refresh_var(v);
                 }
             }
+            Self::Describe {
+                input,
+                target,
+                out_vars,
+                ..
+            } => {
+                if let Some(child) = input {
+                    child.refresh_vars(var_mgr);
+                }
+                if let DescribeTarget::Var(v) = target {
+                    var_mgr.refresh_var(v);
+                }
+                for v in out_vars {
+                    var_mgr.refresh_var(v);
+                }
+            }
             Self::UnitTable => {}
         }
     }
@@ -650,6 +752,11 @@ impl Op {
                 call.visit_exprs(&mut |arg| arg.collect_params(out));
             }
             Self::ShowTextIndexes { .. } | Self::ShowBm25Indexes { .. } => {}
+            Self::Describe { input, .. } => {
+                if let Some(child) = input {
+                    child.collect_params(out);
+                }
+            }
         }
     }
 
@@ -744,6 +851,11 @@ impl Op {
                 call.visit_exprs(&mut |arg| arg.collect_derived_exprs(out));
             }
             Self::ShowTextIndexes { .. } | Self::ShowBm25Indexes { .. } => {}
+            Self::Describe { input, .. } => {
+                if let Some(child) = input {
+                    child.collect_derived_exprs(out);
+                }
+            }
         }
     }
 
@@ -844,6 +956,11 @@ impl Op {
                 call.visit_exprs(&mut |arg| arg.collect_properties(out));
             }
             Self::ShowTextIndexes { .. } | Self::ShowBm25Indexes { .. } => {}
+            Self::Describe { input, .. } => {
+                if let Some(child) = input {
+                    child.collect_properties(out);
+                }
+            }
         }
     }
 
@@ -974,6 +1091,22 @@ impl Op {
                     out.insert(v.clone());
                 }
             }
+            Self::Describe {
+                input,
+                target,
+                out_vars,
+                ..
+            } => {
+                if let Some(child) = input {
+                    child.collect_vars(out);
+                }
+                if let DescribeTarget::Var(v) = target {
+                    out.insert(v.clone());
+                }
+                for v in out_vars {
+                    out.insert(v.clone());
+                }
+            }
             Self::UnitTable => {}
         }
     }
@@ -1082,6 +1215,22 @@ impl Op {
                 }
             }
             Self::ShowTextIndexes { out_vars, .. } | Self::ShowBm25Indexes { out_vars, .. } => {
+                for v in out_vars {
+                    out.insert(v.clone());
+                }
+            }
+            Self::Describe {
+                input,
+                target,
+                out_vars,
+                ..
+            } => {
+                if let Some(child) = input {
+                    child.collect_referenced_vars(out);
+                }
+                if let DescribeTarget::Var(v) = target {
+                    out.insert(v.clone());
+                }
                 for v in out_vars {
                     out.insert(v.clone());
                 }
@@ -1356,6 +1505,31 @@ impl Op {
             }
             Self::ShowBm25Indexes { .. } => {
                 writeln!(f, "{}OpShowBm25Indexes", pad)
+            }
+            Self::Describe {
+                input,
+                target,
+                flags,
+                limit,
+                offset,
+                ..
+            } => {
+                write!(f, "{}OpDescribe(", pad)?;
+                for flag in flags {
+                    write!(f, "{} ", flag)?;
+                }
+                write!(f, "{}", target)?;
+                if let Some(lim) = limit {
+                    write!(f, " LIMIT {}", lim)?;
+                }
+                if let Some(off) = offset {
+                    write!(f, " OFFSET {}", off)?;
+                }
+                writeln!(f, ")")?;
+                if let Some(child) = input {
+                    child.print_indent(f, indent + 2)?;
+                }
+                Ok(())
             }
         }
     }

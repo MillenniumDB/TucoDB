@@ -1,0 +1,5 @@
+MATCH (?p :Person)
+WHERE ?p.city == "NYC"
+ORDER BY ?p.age DESC
+DESCRIBE LABELS ?p
+LIMIT 2 OFFSET 1
