@@ -1,9 +1,9 @@
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 
 use hupaludb::{Database, DatabaseConfig, ImportConfig, Params, Value};
 
-fn create_test_db() -> (NamedTempFile, Database) {
-    let tmp = NamedTempFile::new().unwrap();
+fn create_test_db() -> (TempDir, Database) {
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -237,7 +237,7 @@ fn test_datetime_range_pushdown_nodes_edges_timezones_and_null_safety() {
         E4->E5 :Next on:date("2030-01-01")
     "#;
 
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
         tmp.path(),
@@ -414,7 +414,7 @@ fn test_string_range_pushdown_inline_and_external_strings() {
         N5->N6 :Route code:"CA-TORONTO"
     "#;
 
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
         tmp.path(),
@@ -572,7 +572,7 @@ fn test_ordered_property_scan_asc_desc_offset_sparse_nulls_and_fallback() {
         N5 :Item name:"e"   rank:40  when:date("2024-04-01") mix:30    long_code:"long_code_040"
         N6 :Other name:"z"  rank:99  when:date("2025-01-01") mix:99    long_code:"long_code_099"
     "#;
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
         tmp.path(),
@@ -656,7 +656,7 @@ fn test_ordered_property_scan_asc_desc_offset_sparse_nulls_and_fallback() {
         S4 :Doc name:"none2"
         S5 :Doc name:"twenty" score:20
     "#;
-    let tmp_s = NamedTempFile::new().unwrap();
+    let tmp_s = TempDir::new().unwrap();
     let (db_s, _) = Database::import_from_str(
         qm_sparse,
         tmp_s.path(),

@@ -1273,6 +1273,15 @@ impl JsDatabase {
         Ok(JsDatabaseStats::from_rust(stats))
     }
 
+    /// Checks the on-disk structure of the database (B+Trees, paired trees, stats, page
+    /// ownership, free list, search indexes, and tensor sidecars). Returns an array of problems
+    /// found (empty when intact).
+    #[napi]
+    pub fn check_integrity(&self) -> Result<Vec<String>> {
+        let db = self.active_db()?;
+        db.check_integrity().map_err(to_napi_err)
+    }
+
     /// Generates an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query.
     #[napi]
     pub fn explain(

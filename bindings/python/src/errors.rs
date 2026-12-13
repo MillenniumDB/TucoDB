@@ -11,6 +11,7 @@ create_exception!(_hupaludb, ParameterError, DatabaseError);
 create_exception!(_hupaludb, DatabaseLockedError, DatabaseError);
 create_exception!(_hupaludb, CorruptedDatabaseError, DatabaseError);
 create_exception!(_hupaludb, IncompatibleFormatError, DatabaseError);
+create_exception!(_hupaludb, NeedsRecoveryError, DatabaseError);
 
 pub fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DatabaseError", py.get_type::<DatabaseError>())?;
@@ -27,6 +28,7 @@ pub fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<
         "IncompatibleFormatError",
         py.get_type::<IncompatibleFormatError>(),
     )?;
+    m.add("NeedsRecoveryError", py.get_type::<NeedsRecoveryError>())?;
     Ok(())
 }
 
@@ -44,6 +46,7 @@ pub fn to_py_err(err: RustDatabaseError) -> PyErr {
         RustDatabaseError::IncompatibleFormatVersion { .. } => {
             IncompatibleFormatError::new_err(err.to_string())
         }
+        RustDatabaseError::NeedsRecovery(_) => NeedsRecoveryError::new_err(err.to_string()),
         RustDatabaseError::QueryExecution(msg) => QueryError::new_err(msg),
         RustDatabaseError::Interrupted => QueryCancelledError::new_err("Query cancelled"),
         other => DatabaseError::new_err(other.to_string()),

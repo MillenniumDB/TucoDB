@@ -5,6 +5,7 @@ use crate::catalog::header::FormatVersion;
 use crate::storage::page::PageId;
 
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum DatabaseError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

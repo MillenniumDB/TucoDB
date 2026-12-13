@@ -22,6 +22,10 @@ use crate::query::var::{Var, VarManager, VarType};
 use crate::storage::sparse_search::{DEFAULT_BM25_B, DEFAULT_BM25_K1, StopwordList};
 use crate::storage::text_search::{NormalizeType, TokenizeType};
 
+/// Maximum allowed recursion depth across nested MQL expressions, `OPTIONAL`/`EXISTS` blocks,
+/// and parenthesized regular path queries. Prevents stack overflow on deeply nested inputs.
+pub const MAX_PARSE_DEPTH: usize = 128;
+
 /// Top-level convenience function to parse an MQL query string into a Logical Plan `Op`.
 pub fn parse_query(input: &str, var_mgr: &mut VarManager) -> Result<Op, String> {
     let mut lexer = Lexer::new(input);
@@ -62,6 +66,7 @@ pub struct QueryParser<'a> {
     var_mgr: &'a mut VarManager,
     catalog: Option<Arc<GraphCatalog>>,
     params: Option<&'a Params>,
+    depth: usize,
 }
 
 impl<'a> QueryParser<'a> {
@@ -72,6 +77,7 @@ impl<'a> QueryParser<'a> {
             var_mgr,
             catalog: None,
             params: None,
+            depth: 0,
         }
     }
 
@@ -86,6 +92,7 @@ impl<'a> QueryParser<'a> {
             var_mgr,
             catalog: Some(catalog),
             params: None,
+            depth: 0,
         }
     }
 
@@ -101,6 +108,7 @@ impl<'a> QueryParser<'a> {
             var_mgr,
             catalog: Some(catalog),
             params: Some(params),
+            depth: 0,
         }
     }
 
@@ -308,6 +316,7 @@ impl<'a> QueryParser<'a> {
         var_mgr: &mut VarManager,
         catalog: Option<Arc<GraphCatalog>>,
         params: Option<&Params>,
+        depth: usize,
     ) -> Result<Op, String> {
         let mut sub_parser = QueryParser {
             tokens: tokens.to_vec(),
@@ -315,6 +324,7 @@ impl<'a> QueryParser<'a> {
             var_mgr,
             catalog,
             params,
+            depth,
         };
         let op = sub_parser.parse_pattern_block()?;
         *pos = sub_parser.pos;
@@ -322,6 +332,18 @@ impl<'a> QueryParser<'a> {
     }
 
     fn parse_pattern_block(&mut self) -> Result<Op, String> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(format!(
+                "Maximum query nesting depth ({MAX_PARSE_DEPTH}) exceeded"
+            ));
+        }
+        self.depth += 1;
+        let res = self.parse_pattern_block_inner();
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_pattern_block_inner(&mut self) -> Result<Op, String> {
         let bgp = self.parse_match()?;
         let mut op = Op::bgp(bgp);
 
@@ -342,6 +364,7 @@ impl<'a> QueryParser<'a> {
                 self.catalog.clone(),
                 self.params,
             )
+            .with_depth(self.depth)
             .parse(0)?;
             if expr_has_aggregate(&expr) {
                 return Err(
@@ -1654,16 +1677,26 @@ impl<'a> QueryParser<'a> {
     }
 
     fn parse_rpq_alt(&mut self) -> Result<PathExpr, String> {
-        let mut branches = vec![self.parse_rpq_seq()?];
-        while *self.peek_kind() == TokenKind::Pipe {
-            self.advance();
-            branches.push(self.parse_rpq_seq()?);
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(format!(
+                "Maximum query nesting depth ({MAX_PARSE_DEPTH}) exceeded"
+            ));
         }
-        if branches.len() == 1 {
-            Ok(branches.pop().unwrap())
-        } else {
-            Ok(PathExpr::Alt(branches))
-        }
+        self.depth += 1;
+        let res = (|| {
+            let mut branches = vec![self.parse_rpq_seq()?];
+            while *self.peek_kind() == TokenKind::Pipe {
+                self.advance();
+                branches.push(self.parse_rpq_seq()?);
+            }
+            if branches.len() == 1 {
+                Ok(branches.pop().unwrap())
+            } else {
+                Ok(PathExpr::Alt(branches))
+            }
+        })();
+        self.depth -= 1;
+        res
     }
 
     fn parse_rpq_seq(&mut self) -> Result<PathExpr, String> {

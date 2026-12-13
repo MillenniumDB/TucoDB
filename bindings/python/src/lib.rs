@@ -1092,6 +1092,15 @@ impl PyDatabase {
         Ok(PyDatabaseStats::from_rust(stats))
     }
 
+    /// Checks the on-disk structure of the database (B+Trees, paired trees, stats, page
+    /// ownership, free list, search indexes, and tensor sidecars). Returns a list of problems
+    /// found (empty when intact).
+    fn check_integrity(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        let db = self.active_db()?;
+        py.allow_threads(move || db.check_integrity())
+            .map_err(to_py_err)
+    }
+
     /// Generates an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query.
     #[pyo3(signature = (mql, params=None, *, analyze=false))]
     fn explain(

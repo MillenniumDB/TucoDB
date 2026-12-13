@@ -237,6 +237,11 @@ export declare class Database implements Disposable {
   flush(): void;
   /** Return a snapshot of catalog statistics (node/edge/property/index/page counts). */
   stats(): DatabaseStats;
+  /**
+   * Check the on-disk structure of the database (B+Trees, paired trees, stats, page ownership,
+   * free list, search indexes, and tensor sidecars). Returns an array of problems (empty when intact).
+   */
+  checkIntegrity(): string[];
   /** Generate an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query. */
   explain(mql: string, params?: Params, options?: ExplainOptions): ExplainReport;
   /** Asynchronously generate an `EXPLAIN` or `EXPLAIN ANALYZE` report on libuv's worker pool. */

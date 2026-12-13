@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 
 use hupaludb::{Database, DatabaseConfig, Value};
 
-fn create_graph_db() -> (NamedTempFile, Database) {
-    let tmp = NamedTempFile::new().unwrap();
+fn create_graph_db() -> (TempDir, Database) {
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),

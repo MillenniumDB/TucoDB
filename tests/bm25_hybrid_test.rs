@@ -109,8 +109,8 @@ fn test_bulk_load_into_buffer_manager_multilevel_and_seek() {
 
 #[test]
 fn test_bm25_ddl_persistence_and_ranking_accuracy() {
-    let file = NamedTempFile::new().unwrap();
-    let path = file.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().to_path_buf();
 
     {
         let db = Database::create(&path).unwrap();

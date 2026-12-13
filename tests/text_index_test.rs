@@ -1,15 +1,15 @@
 use std::sync::Arc;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 
 use hupaludb::{
     BufferManager, Database, IndexTarget, NormalizeType, PagedTrie, Params, SearchType,
     TextIndexConfig, TokenizeType, Value,
 };
 
-fn temp_db() -> (NamedTempFile, Database) {
-    let file = NamedTempFile::new().unwrap();
-    let db = Database::create(file.path()).unwrap();
-    (file, db)
+fn temp_db() -> (TempDir, Database) {
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    (dir, db)
 }
 
 #[test]
@@ -364,8 +364,8 @@ fn test_edge_property_text_index_and_live_mutations() {
 
 #[test]
 fn test_live_node_sync_persistence_rollback_and_drop_reclamation() {
-    let file = NamedTempFile::new().unwrap();
-    let path = file.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().to_path_buf();
 
     // 1. Create DB, create index, insert/update/delete nodes
     {

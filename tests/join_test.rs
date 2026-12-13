@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 
 use hupaludb::query::executor::binding_iter::{HashJoin, HashJoinKind};
 use hupaludb::query::{Binding, BindingIter, ExecutionContext, Var, VarManager, VarType};
@@ -54,7 +54,7 @@ fn test_bpt_iter_seek_same_leaf_and_cross_leaf() {
 
 #[test]
 fn test_leapfrog_triejoin_triangles_cliques_and_explain_analyze() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -135,7 +135,7 @@ fn test_leapfrog_triejoin_triangles_cliques_and_explain_analyze() {
 
 #[test]
 fn test_hash_join_property_equijoin_and_null_and_int_double() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -214,7 +214,7 @@ impl BindingIter for VecBindingIter {
 
 #[test]
 fn test_hash_join_direct_all_four_modes() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -329,7 +329,7 @@ fn test_hash_join_direct_all_four_modes() {
 
 #[test]
 fn test_edge_self_loop_same_source_and_target_var() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),

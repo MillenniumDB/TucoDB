@@ -15,6 +15,9 @@ pub fn to_napi_err(err: DatabaseError) -> Error {
         DatabaseError::IncompatibleFormatVersion { .. } => {
             (Status::GenericFailure, "ERR_HUPALUDB_INCOMPATIBLE_FORMAT")
         }
+        DatabaseError::NeedsRecovery(_) => {
+            (Status::GenericFailure, "ERR_HUPALUDB_NEEDS_RECOVERY")
+        }
         DatabaseError::QueryExecution(_) => (Status::GenericFailure, "ERR_HUPALUDB_QUERY"),
         DatabaseError::Interrupted => (Status::Cancelled, "ERR_HUPALUDB_INTERRUPTED"),
         _ => (Status::GenericFailure, "ERR_HUPALUDB"),

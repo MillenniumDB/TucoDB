@@ -1,4 +1,4 @@
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 
 use hupaludb::catalog::import::{BulkImporter, ImportConfig};
 use hupaludb::catalog::{GraphCatalog, NodeName, Value, ValueDiskType};
@@ -23,8 +23,8 @@ Charlie <- Alice :MANAGES since:2019 active:true
 0x01A3 -> Alice :ASSIGNED_TO
 "#;
 
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let _db_temp = TempDir::new().unwrap();
+    let db_path = _db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     let summary = importer.import_from_str(input, &db_path).unwrap();
@@ -159,7 +159,8 @@ Charlie <- Alice :MANAGES since:2019 active:true
 #[test]
 fn test_bulk_import_disk_spillover() {
     let temp_dir = tempfile::tempdir().unwrap();
-    let db_temp = NamedTempFile::new().unwrap();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
 
     // Configure small mem limit (10 tuples) to force frequent flushes to temporary files
     let config = ImportConfig {
@@ -182,12 +183,12 @@ fn test_bulk_import_disk_spillover() {
         ));
     }
 
-    let summary = importer.import_from_str(&input, db_temp.path()).unwrap();
+    let summary = importer.import_from_str(&input, &db_path).unwrap();
     assert_eq!(summary.node_count, 50);
     assert_eq!(summary.edge_count, 49);
 
     let bm = BufferManager::with_page_count(50).unwrap();
-    let gid = bm.register_graph(db_temp.path()).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
     let catalog = GraphCatalog::open(bm, gid).unwrap();
 
     assert_eq!(catalog.node_count_estimation(), 50);
@@ -221,8 +222,10 @@ fn test_bulk_import_multi_pass_external_sort_matches_in_memory() {
     }
 
     let temp_dir = tempfile::tempdir().unwrap();
-    let db_disk = NamedTempFile::new().unwrap();
-    let db_mem = NamedTempFile::new().unwrap();
+    let db_disk_dir = TempDir::new().unwrap();
+    let db_disk_path = db_disk_dir.path().join("graph.db");
+    let db_mem_dir = TempDir::new().unwrap();
+    let db_mem_path = db_mem_dir.path().join("graph.db");
 
     // Very small mem_limit_tuples (3) forces multi-pass external merge sort on all streams.
     let mut disk_importer = BulkImporter::new(ImportConfig {
@@ -232,8 +235,8 @@ fn test_bulk_import_multi_pass_external_sort_matches_in_memory() {
     .unwrap();
     let mut mem_importer = BulkImporter::new(ImportConfig::default()).unwrap();
 
-    let disk_summary = disk_importer.import_from_str(&input, db_disk.path()).unwrap();
-    let mem_summary = mem_importer.import_from_str(&input, db_mem.path()).unwrap();
+    let disk_summary = disk_importer.import_from_str(&input, &db_disk_path).unwrap();
+    let mem_summary = mem_importer.import_from_str(&input, &db_mem_path).unwrap();
 
     assert_eq!(disk_summary.node_count, mem_summary.node_count);
     assert_eq!(disk_summary.edge_count, mem_summary.edge_count);
@@ -243,8 +246,8 @@ fn test_bulk_import_multi_pass_external_sort_matches_in_memory() {
     assert_eq!(disk_summary.total_pages, mem_summary.total_pages);
 
     // The entire produced .db files should be byte-for-byte identical.
-    let disk_bytes = std::fs::read(db_disk.path()).unwrap();
-    let mem_bytes = std::fs::read(db_mem.path()).unwrap();
+    let disk_bytes = std::fs::read(&db_disk_path).unwrap();
+    let mem_bytes = std::fs::read(&db_mem_path).unwrap();
     assert_eq!(disk_bytes, mem_bytes);
 }
 
@@ -258,8 +261,8 @@ N2->N3 :Married date:"2020-01-01" valid:true
 N2->N1 :Father
 N3->N1 :Mother
 "#;
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let _db_temp = TempDir::new().unwrap();
+    let db_path = _db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     let summary = importer.import_from_str(input, &db_path).unwrap();
@@ -406,8 +409,8 @@ _n18446744073709551615 :UintNode val:2
 0x010203040506070809 <- "MY NAME" :FROM_QUOTED
 "#;
 
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let _db_temp = TempDir::new().unwrap();
+    let db_path = _db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     let summary = importer.import_from_str(input, &db_path).unwrap();
@@ -688,9 +691,10 @@ _n99999999999999999999999999 :Uint64HugeOverflow
 AnotherValid :Ok
 "#;
 
-    let db_temp = NamedTempFile::new().unwrap();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+    let summary = importer.import_from_str(input, &db_path).unwrap();
 
     assert_eq!(summary.node_count, 2);
     assert_eq!(summary.parsing_errors, 9);
@@ -723,16 +727,17 @@ E3 :Event key3: datetime("2026-12-04T06:14:00.500-03:00") list_prop: [date("1999
 E1 -> E2 :BEFORE at: datetime("2026-12-04T09:14:00.500Z") on: date("2026-12-04")
 "#;
 
-    let db_temp = NamedTempFile::new().unwrap();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+    let summary = importer.import_from_str(input, &db_path).unwrap();
 
     assert_eq!(summary.parsing_errors, 0, "{:?}", summary.error_messages);
     assert_eq!(summary.node_count, 3);
     assert_eq!(summary.edge_count, 1);
 
     let bm = BufferManager::with_page_count(100).unwrap();
-    let gid = bm.register_graph(db_temp.path()).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
     let catalog = GraphCatalog::open(bm, gid).unwrap();
 
     let e1 = catalog.get_node("E1").unwrap().unwrap();
@@ -789,9 +794,10 @@ BadDt :Event dt: datetime("2026-12-04")
 BadStamp :Event dt: dateTimeStamp("2026-12-04T09:00:00")
 "#;
 
-    let db_temp = NamedTempFile::new().unwrap();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+    let summary = importer.import_from_str(input, &db_path).unwrap();
 
     assert_eq!(summary.parsing_errors, 4, "{:?}", summary.error_messages);
     assert_eq!(summary.node_key_count, 1);
@@ -815,9 +821,10 @@ fn test_bulk_import_warns_and_ignores_from_error_to_eol() {
         "N_clean :Place name:\"Clean Place\" count:7\n",
     );
 
-    let db_temp = NamedTempFile::new().unwrap();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+    let summary = importer.import_from_str(input, &db_path).unwrap();
 
     // Lines 1..=12 all have errors; line 13 is completely valid.
     assert_eq!(summary.parsing_errors, 12, "{:?}", summary.error_messages);
@@ -843,7 +850,7 @@ fn test_bulk_import_warns_and_ignores_from_error_to_eol() {
     assert_eq!(summary.node_label_count, 11); // Only :Place on each of the 11 nodes (no :IgnoredLabel!)
 
     let bm = BufferManager::with_page_count(100).unwrap();
-    let gid = bm.register_graph(db_temp.path()).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
     let catalog = GraphCatalog::open(bm, gid).unwrap();
 
     // Line 1 & 2 kept :Place and dropped broken name / trailing properties
@@ -892,17 +899,19 @@ fn test_bulk_import_from_reader_matches_str_across_chunk_boundaries() {
         "N_final :Person name:\"Final\"\n",
     );
 
-    let db_str = NamedTempFile::new().unwrap();
-    let db_stream = NamedTempFile::new().unwrap();
+    let db_str_dir = TempDir::new().unwrap();
+    let db_str_path = db_str_dir.path().join("graph.db");
+    let db_stream_dir = TempDir::new().unwrap();
+    let db_stream_path = db_stream_dir.path().join("graph.db");
 
     let mut imp_str = BulkImporter::new(ImportConfig::default()).unwrap();
-    let sum_str = imp_str.import_from_str(input, db_str.path()).unwrap();
+    let sum_str = imp_str.import_from_str(input, &db_str_path).unwrap();
 
     // Force many chunk boundaries with a tiny 64-byte target chunk size
     let mut cursor = std::io::Cursor::new(input.as_bytes());
     let mut imp_stream = BulkImporter::new(ImportConfig::default()).unwrap();
     let sum_stream = imp_stream
-        .import_from_reader_with_chunk_size(&mut cursor, db_stream.path(), 64)
+        .import_from_reader_with_chunk_size(&mut cursor, &db_stream_path, 64)
         .unwrap();
 
     assert_eq!(sum_stream.node_count, sum_str.node_count);
@@ -920,8 +929,8 @@ fn test_bulk_import_from_reader_matches_str_across_chunk_boundaries() {
 
     // Output .db files must be byte-for-byte identical
     assert_eq!(
-        std::fs::read(db_stream.path()).unwrap(),
-        std::fs::read(db_str.path()).unwrap()
+        std::fs::read(&db_stream_path).unwrap(),
+        std::fs::read(&db_str_path).unwrap()
     );
 }
 
@@ -937,15 +946,17 @@ fn test_bulk_import_from_file_matches_str_and_handles_missing_file() {
     let qm_file = NamedTempFile::new().unwrap();
     std::fs::write(qm_file.path(), input).unwrap();
 
-    let db_str = NamedTempFile::new().unwrap();
-    let db_file = NamedTempFile::new().unwrap();
+    let db_str_dir = TempDir::new().unwrap();
+    let db_str_path = db_str_dir.path().join("graph.db");
+    let db_file_dir = TempDir::new().unwrap();
+    let db_file_path = db_file_dir.path().join("graph.db");
 
     let mut imp_str = BulkImporter::new(ImportConfig::default()).unwrap();
-    let sum_str = imp_str.import_from_str(input, db_str.path()).unwrap();
+    let sum_str = imp_str.import_from_str(input, &db_str_path).unwrap();
 
     let mut imp_file = BulkImporter::new(ImportConfig::default()).unwrap();
     let sum_file = imp_file
-        .import_from_file(qm_file.path(), db_file.path())
+        .import_from_file(qm_file.path(), &db_file_path)
         .unwrap();
 
     assert_eq!(sum_file.node_count, sum_str.node_count);
@@ -958,8 +969,8 @@ fn test_bulk_import_from_file_matches_str_and_handles_missing_file() {
     assert_eq!(sum_file.error_messages, sum_str.error_messages);
     assert_eq!(sum_file.timings.bytes_read, input.len() as u64);
     assert_eq!(
-        std::fs::read(db_file.path()).unwrap(),
-        std::fs::read(db_str.path()).unwrap()
+        std::fs::read(&db_file_path).unwrap(),
+        std::fs::read(&db_str_path).unwrap()
     );
 
     // Missing input file must fail before creating the output DB file

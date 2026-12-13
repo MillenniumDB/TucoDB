@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 
 use hupaludb::catalog::import::{BulkImporter, ImportConfig};
 use hupaludb::catalog::{GraphCatalog, Value};
@@ -22,9 +22,9 @@ N2->N1 :Father
 N3->N1 :Mother
 "#;
 
-fn setup_db() -> (Arc<GraphCatalog>, NamedTempFile) {
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+fn setup_db() -> (Arc<GraphCatalog>, TempDir) {
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(SAMPLE_GRAPH, &db_path).unwrap();
@@ -422,9 +422,9 @@ fn test_multi_var_index_scan_inside_bgp_iter() {
     assert_eq!(count, 1);
 }
 
-fn setup_inline_db(input: &str) -> (Arc<GraphCatalog>, NamedTempFile) {
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+fn setup_inline_db(input: &str) -> (Arc<GraphCatalog>, TempDir) {
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(input, &db_path).unwrap();

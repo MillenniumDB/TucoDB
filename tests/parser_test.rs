@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 
 use hupaludb::catalog::import::{BulkImporter, ImportConfig};
 use hupaludb::catalog::{GraphCatalog, Value};
@@ -17,9 +17,9 @@ N2->N1 :Father
 N3->N1 :Mother
 "#;
 
-fn setup_db() -> (Arc<GraphCatalog>, NamedTempFile) {
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+fn setup_db() -> (Arc<GraphCatalog>, TempDir) {
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(SAMPLE_GRAPH, &db_path).unwrap();
@@ -526,8 +526,8 @@ N3 :Person name:"Ana" age:40
 N1->N2 :Knows
 N2->N3 :Knows
 "#;
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(graph, &db_path).unwrap();
@@ -624,8 +624,8 @@ N1->N2 :LivesIn
 N1->N3 :Knows
 N2->N1 :HasResident
 "#;
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(graph, &db_path).unwrap();
@@ -722,8 +722,8 @@ N1->N2 :Knows
 N1->C1 :LivesIn
 N1->N3 :Mentions
 "#;
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(graph, &db_path).unwrap();
@@ -839,8 +839,8 @@ C1 :City name:"Paris"
 N1->N2 :Knows
 N1->C1 :LivesIn
 "#;
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(graph, &db_path).unwrap();
@@ -975,8 +975,8 @@ N3 :Thing
 N1->N2 :Knows since:2020 active:true
 N1->N3 :Owns
 "#;
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(graph, &db_path).unwrap();
@@ -1126,8 +1126,8 @@ _n42 :Node name:"FortyTwo"
 _n100 :Node name:"Hundred"
 _n42 -> _n100 :LINKS
 "#;
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(graph, &db_path).unwrap();
     let bm = BufferManager::with_page_count(100).unwrap();
@@ -1240,8 +1240,8 @@ f47ac10b-58cc-4372-a567-0e02b2c3d479 :UuidNode name:"UuidA"
 0xFACADE -> 0x010203040506070809 :LINKS
 f47ac10b-58cc-4372-a567-0e02b2c3d479 -> 00000000-0000-0000-0000-000000000001 :LINKS
 "#;
-    let db_temp = NamedTempFile::new().unwrap();
-    let db_path = db_temp.path().to_path_buf();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(graph, &db_path).unwrap();
     let bm = BufferManager::with_page_count(100).unwrap();
@@ -1348,13 +1348,14 @@ E5 :Event date: datetime("2026-12-04T09:14:00.500-03:00") at: time("15:45:00")
 E1 -> E5 :FOLLOWED_BY on: date("2000-01-01")
 "#;
 
-    let db_temp = NamedTempFile::new().unwrap();
+    let db_temp = TempDir::new().unwrap();
+    let db_path = db_temp.path().join("graph.db");
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    let summary = importer.import_from_str(input, db_temp.path()).unwrap();
+    let summary = importer.import_from_str(input, &db_path).unwrap();
     assert_eq!(summary.parsing_errors, 0);
 
     let bm = BufferManager::with_page_count(100).unwrap();
-    let gid = bm.register_graph(db_temp.path()).unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
     let catalog = Arc::new(GraphCatalog::open(bm, gid).unwrap());
 
     // 1. Compare Date and DateTime properties with date("2000-01-01")
@@ -1604,4 +1605,58 @@ fn test_integer_literal_out_of_range_reports_range_and_position() {
         catalog,
     )
     .unwrap();
+}
+
+#[test]
+fn test_parser_rejects_excessive_nesting_depth() {
+    let deep_parens = format!(
+        "MATCH (?a) WHERE {}1 == 1{} RETURN ?a",
+        "(".repeat(200),
+        ")".repeat(200)
+    );
+    let deep_not = format!("MATCH (?a) WHERE {}true RETURN ?a", "NOT ".repeat(200));
+    let deep_rpq = format!(
+        "MATCH (?a)=[{}:Knows{}]=>(?b) RETURN ?a, ?b",
+        "(".repeat(200),
+        ")".repeat(200)
+    );
+    let deep_optional = format!(
+        "MATCH (?a) {}(?a)-[:E]->(?b){} RETURN ?a",
+        "OPTIONAL { (?a)-[:E]->(?b) ".repeat(150),
+        " }".repeat(150)
+    );
+    let mut deep_exists = String::from("MATCH (?a) WHERE ");
+    for _ in 0..80 {
+        deep_exists.push_str("EXISTS { (?a)-[:E]->(?b) WHERE ");
+    }
+    deep_exists.push_str("true");
+    for _ in 0..80 {
+        deep_exists.push_str(" }");
+    }
+    deep_exists.push_str(" RETURN ?a");
+
+    for (label, query) in [
+        ("parens", deep_parens),
+        ("unary NOT", deep_not),
+        ("RPQ", deep_rpq),
+        ("OPTIONAL", deep_optional),
+        ("EXISTS", deep_exists),
+    ] {
+        let mut vm = VarManager::new();
+        let err = parse_query(&query, &mut vm)
+            .expect_err(&format!("{label}: expected nesting depth error"));
+        assert!(
+            err.contains("Maximum query nesting depth"),
+            "{label}: unexpected error: {err}"
+        );
+    }
+
+    // Reasonable nesting depth still succeeds.
+    let ok_parens = format!(
+        "MATCH (?a) WHERE {}1 == 1{} RETURN ?a",
+        "(".repeat(16),
+        ")".repeat(16)
+    );
+    let mut vm = VarManager::new();
+    parse_query(&ok_parens, &mut vm).unwrap();
 }

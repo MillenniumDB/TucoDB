@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 
 use hupaludb::error::Result;
 use hupaludb::{
@@ -73,7 +73,7 @@ impl SecondaryIndex for MockSecondaryIndex {
 
 #[test]
 fn test_insert_get_or_create_anonymous_and_typed_node_names() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -159,7 +159,7 @@ fn test_insert_get_or_create_anonymous_and_typed_node_names() {
 
 #[test]
 fn test_set_remove_params_and_halloween_safety() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -258,7 +258,7 @@ fn test_set_remove_params_and_halloween_safety() {
 
 #[test]
 fn test_delete_edge_constraint_detach_delete_and_self_loops() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -331,7 +331,7 @@ fn test_delete_edge_constraint_detach_delete_and_self_loops() {
 
 #[test]
 fn test_secondary_index_mutation_hooks_on_commit_and_rollback() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -384,7 +384,7 @@ fn test_secondary_index_mutation_hooks_on_commit_and_rollback() {
 
 #[test]
 fn test_direct_delete_by_node_name_and_edge_id() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -483,8 +483,8 @@ fn test_direct_delete_by_node_name_and_edge_id() {
 // Updates must never write onto entities deleted earlier in the statement (findings E1, E2)
 // ---------------------------------------------------------------------------------------------
 
-fn fresh_db() -> (NamedTempFile, Database) {
-    let tmp = NamedTempFile::new().unwrap();
+fn fresh_db() -> (TempDir, Database) {
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),

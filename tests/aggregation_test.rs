@@ -1,9 +1,9 @@
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 
 use hupaludb::{Database, DatabaseConfig, Value};
 
-fn create_agg_db() -> (NamedTempFile, Database) {
-    let tmp = NamedTempFile::new().unwrap();
+fn create_agg_db() -> (TempDir, Database) {
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -227,7 +227,7 @@ fn test_having_global_without_group_by() {
 
 #[test]
 fn test_count_distinct_star() {
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
@@ -346,7 +346,7 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
     use hupaludb::query::var::{Var, VarManager, VarType};
 
     // 1. End-to-end SUM(DISTINCT) and AVG(DISTINCT) + non-numeric skip
-    let tmp = NamedTempFile::new().unwrap();
+    let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
         tmp.path(),
         DatabaseConfig::default().with_buffer_pool_mb(4),

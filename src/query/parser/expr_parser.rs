@@ -4,7 +4,7 @@ use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, parse_typed_tensor};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
-use crate::query::parser::QueryParser;
+use crate::query::parser::{MAX_PARSE_DEPTH, QueryParser};
 use crate::query::parser::lexer::{Span, Token, TokenKind, int_min_magnitude_out_of_range};
 use crate::query::var::{VarManager, VarType};
 
@@ -16,6 +16,7 @@ pub struct ExprParser<'a, 'b> {
     catalog: Option<&'b GraphCatalog>,
     catalog_arc: Option<Arc<GraphCatalog>>,
     params: Option<&'b Params>,
+    depth: usize,
 }
 
 impl<'a, 'b> ExprParser<'a, 'b> {
@@ -27,6 +28,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             catalog: None,
             catalog_arc: None,
             params: None,
+            depth: 0,
         }
     }
 
@@ -43,6 +45,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             catalog,
             catalog_arc: None,
             params: None,
+            depth: 0,
         }
     }
 
@@ -60,7 +63,13 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             catalog: None,
             catalog_arc,
             params,
+            depth: 0,
         }
+    }
+
+    pub(crate) fn with_depth(mut self, depth: usize) -> Self {
+        self.depth = depth;
+        self
     }
 
     fn catalog_ref(&self) -> Option<&GraphCatalog> {
@@ -106,6 +115,18 @@ impl<'a, 'b> ExprParser<'a, 'b> {
 
     /// Parses an expression using Pratt parsing with the given minimum binding power.
     pub fn parse(&mut self, min_bp: u8) -> Result<LogicalExpr, String> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(format!(
+                "Maximum query nesting depth ({MAX_PARSE_DEPTH}) exceeded"
+            ));
+        }
+        self.depth += 1;
+        let res = self.parse_inner(min_bp);
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_inner(&mut self, min_bp: u8) -> Result<LogicalExpr, String> {
         let mut lhs = self.parse_prefix()?;
 
         loop {
@@ -230,6 +251,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     self.var_mgr,
                     self.catalog_arc.clone(),
                     self.params,
+                    self.depth,
                 )?;
                 self.expect(&TokenKind::RBrace)?;
                 Ok(LogicalExpr::Exists(Box::new(sub_op)))
