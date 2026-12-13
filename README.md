@@ -1,10 +1,10 @@
 # HupaluDB
 
-A single-file property graph database engine written in Rust (edition 2024) with bottom-up B+Tree bulk importing and an MQL query engine.
+An embedded property graph database engine written in Rust (edition 2024) with ACID transactions, bottom-up B+Tree bulk importing, full-text/BM25 search, vector/tensor hybrid search, and **MQL** — a custom Cypher-inspired graph query language with SPARQL influences (from [MillenniumDB](https://github.com/MillenniumDB/MillenniumDB)).
 
 ## Features
 
-- **Single-file paged storage & ACID transactions** — 4 KB pages managed by a thread-safe `BufferManager` with Clock page replacement, RAII `PageGuard` pinning, OS file locking, unified free-page reclamation (`OFFSET_GC_PAGE`), and a page-level rollback journal (`<db>-journal`) with automatic crash recovery.
+- **Paged storage & ACID transactions** — 4 KB pages in `graph.db` managed by a thread-safe `BufferManager` with Clock page replacement, RAII `PageGuard` pinning, OS file locking, format version enforcement, unified free-page reclamation (`OFFSET_GC_PAGE`), and a page-level rollback journal (`graph.db-journal`) with automatic crash recovery and `check_integrity()` verification.
 - **Compressed B+Trees & extensible catalog** — Fixed-width `Record<N>` B+Trees with byte-level prefix compression, order-preserving numeric key encoding, linked leaf range iterators across 14 property-graph indexes, and a persistent secondary-index registry + `SecondaryIndex` mutation hooks.
 - **Fast bottom-up bulk importer** — Ingests Quad Model (`.qm`) graph files into a compact `.db` file without random page splits.
 - **MQL query & update engine** — Lexer & Pratt expression parser, logical rewriter (`TopK` fusion, numeric range pushdown, `SemiJoin`/`AntiJoin`, `HashJoin`), worst-case optimal Leapfrog Triejoin (`BptIter::seek()`) with greedy join-order fallback, and pull-based physical iterators supporting `MATCH`, `OPTIONAL { ... }`, `EXISTS` / `NOT EXISTS`, `UNION [ALL]`, `GROUP BY` / `HAVING` / aggregates, MillenniumDB MQL regular path queries (`=[...]=>(?b)` with Bidirectional BFS & `ALL SHORTEST`), `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
@@ -14,7 +14,7 @@ A single-file property graph database engine written in Rust (edition 2024) with
 
 ## Prerequisites
 
-- Rust toolchain supporting **edition 2024** (`rustc` / `cargo`)
+- Rust toolchain **>= 1.89** (edition 2024) (`rustc` / `cargo`)
 
 ## Quick Start
 
@@ -50,12 +50,24 @@ bzcat data/graph.qm.bz2 | cargo run --release -- import - my_graph
 bzcat data/graph.qm.bz2 | cargo run --release -- import my_graph
 ```
 
-### 2. Inspect the database
+For large graphs that exceed RAM during sorting, enable disk spilling with `--temp-dir` and `--mem-limit`:
 
-View catalog statistics, label/property dictionaries, and index contents:
+```bash
+cargo run --release -- import --temp-dir /tmp/hupalu-sort --mem-limit 1000000 data/large.qm my_graph
+```
+
+### 2. Inspect & verify the database
+
+View format version, catalog statistics, label/property dictionaries, and index contents (opens read-only with a shared OS lock):
 
 ```bash
 cargo run --release -- inspect family
+```
+
+Run a full structural integrity check across all B+Trees, paired indexes, statistics, page ownership, free list, search indexes, and tensor sidecars:
+
+```bash
+cargo run --release -- inspect --check family
 ```
 
 ### 3. Run MQL queries
@@ -66,10 +78,10 @@ Run a single query from the command line:
 cargo run --release -- query family "MATCH (?p :Person) WHERE ?p.age >= 50 ORDER BY ?p.age DESC RETURN ?p, ?p.name AS ?name, ?p.age AS ?age"
 ```
 
-Run a query from a file with CSV output:
+Run a read-only query from a file with CSV output (acquires a shared OS lock so multiple readers and `inspect` can run concurrently):
 
 ```bash
-cargo run --release -- query --csv --file integration_tests/family/queries/ordering/persons_by_age_desc.ordered.mql family
+cargo run --release -- query --read-only --csv --file integration_tests/family/queries/ordering/persons_by_age_desc.ordered.mql family
 ```
 
 The page cache defaults to 1.5× the database file, between 4 MB and 64 MB. Override it with `--buffer-pool-mb <MB>` for large bulk updates.
@@ -80,9 +92,11 @@ Or launch the interactive MQL shell by omitting the query argument:
 cargo run --release -- query family
 ```
 
-Type `exit` or `quit` to leave the shell.
+Press `Ctrl+C` to cancel a long-running query, or type `exit` / `quit` to leave the shell.
 
 ## MQL Syntax Overview
+
+**MQL** (*Millennium Query Language*) is a custom property-graph query language inspired by **Cypher** (ASCII-art node/edge patterns, `MATCH`/`WHERE`/`RETURN`, `INSERT`/`SET`/`DELETE`) with **SPARQL** influences (`?var` variables, `OPTIONAL { ... }`, regular path expressions, and `UNION`).
 
 | Feature | Example |
 | :--- | :--- |
@@ -106,7 +120,7 @@ See [docs/query_execution.md](docs/query_execution.md) and [docs/search_user_gui
 
 ## Embedded Bindings (Python & Node.js)
 
-Native embedded bindings live under `bindings/` with full read/write parity: database creation (`create` / `open_or_create`), streaming bulk import (`import_file` / `import_stdin`), parameterized MQL queries & `Tensor` bindings, lazy `RowStream` iteration with timeouts & cancellation (`timeout_ms`/`CancelToken`/`KeyboardInterrupt` in Python; `timeoutMs`/`AbortSignal`/`CancelToken` in Node), auto-committed mutations (`execute` for `INSERT`/`SET`/`REMOVE`/`DELETE` and `CREATE`/`DROP` text & BM25 indexes), explicit ACID write transactions (`write_tx()` / `transaction()` / `beginWrite()`), `flush()`, `stats()`, and `explain()`.
+Native embedded bindings live under `bindings/` with full read/write parity: database creation (`create` / `open_or_create`), streaming bulk import (`import_file` / `import_stdin`), parameterized MQL queries & `Tensor` bindings, lazy `RowStream` iteration with timeouts & cancellation (`timeout_ms`/`CancelToken`/`KeyboardInterrupt` in Python; `timeoutMs`/`AbortSignal`/`CancelToken` in Node), auto-committed mutations (`execute` for `INSERT`/`SET`/`REMOVE`/`DELETE` and `CREATE`/`DROP` text & BM25 indexes), explicit ACID write transactions (`write_tx()` / `transaction()` / `beginWrite()`), `flush()`, `stats()`, `check_integrity()` / `checkIntegrity()`, and `explain()`.
 
 ```bash
 # Python (PyO3 + maturin, Python >= 3.11)
@@ -173,6 +187,24 @@ reopened.close();
 
 **Decimals** (exact fixed-point, 4 fractional digits): Python returns `decimal.Decimal` and accepts it as a parameter (extra digits rounded half-to-even); Node.js returns the exact decimal string (e.g. `"19.99"`), since JavaScript has no decimal type.
 
+## Storage Layout, Backups & Beta Status
+
+### On-disk folder layout & safe backups
+
+A HupaluDB database is stored as a self-contained folder containing:
+
+- `graph.db` — primary paged storage file (catalog header, 14 graph B+Trees, external string store, free list, text & BM25 indexes).
+- `graph.db-journal` — transient rollback journal present only during active write transactions or before crash recovery.
+- `tensor_k<id>_{node,edge}.{vec,meta}` — sidecar files created automatically when tensor properties are stored.
+
+To back up or move a database safely, close any open write handles (ensuring no `graph.db-journal` remains) and copy the **entire graph folder** together so `graph.db` and any tensor sidecars stay consistent. You can verify a copy at any time with `hupaludb inspect --check <folder>`.
+
+### Beta status & known limitations (`0.1.0`)
+
+- **Concurrency model:** Single-writer / multi-reader coordinated via OS file locks (exclusive lock for read-write, shared lock for read-only). Cross-process MVCC snapshot isolation is not implemented.
+- **Vector search:** `0.1.0` uses exact multi-threaded vector scans (`TensorTopKScan`); on-disk ANN indexes (HNSW / IVF) are planned post-beta.
+- **On-disk format:** Page 0 stores format version `1.0.0` and refuses to open incompatible versions silently. Format changes may still occur before `1.0`, in which case databases will need to be re-imported.
+
 ## Testing
 
 ### Rust unit & crate tests
@@ -217,7 +249,7 @@ Useful runner flags:
 
 ```text
 hupaludb/
-├── .github/workflows/    # GitHub Actions CI (Clippy, Rust & E2E tests, Python/Node bindings)
+├── .github/workflows/    # GitHub Actions CI and Release workflows (CLI, crates.io, PyPI, npm)
 ├── src/
 │   ├── storage/          # File I/O, BufferManager, PageGuard, B+Trees, Trie, BM25, Tensor store
 │   ├── catalog/          # GraphCatalog, IDs, values, strings, stats, bulk importer

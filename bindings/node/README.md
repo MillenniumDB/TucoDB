@@ -1,6 +1,6 @@
 # HupaluDB for Node.js & TypeScript
 
-Native embedded Node.js / TypeScript bindings (`napi-rs`, Node >= 18) for [HupaluDB](https://github.com/MillenniumDB/HupaluDB) — a local property graph database engine written in Rust with MQL queries, ACID transactions, full-text/BM25 search, and dense vector/tensor hybrid search.
+Native embedded Node.js / TypeScript bindings (`napi-rs`, Node >= 18) for [HupaluDB](https://github.com/MillenniumDB/HupaluDB) — a local property graph database engine written in Rust with **MQL** (a custom Cypher-inspired graph query language with SPARQL influences), ACID transactions, full-text/BM25 search, and dense vector/tensor hybrid search.
 
 ## Quick Start
 
