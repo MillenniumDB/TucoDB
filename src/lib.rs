@@ -13,7 +13,7 @@ pub use catalog::{
 };
 pub use db::{
     Database, DatabaseConfig, DatabaseStats, OwnedWriteTransaction, QueryResult, Row, RowStream,
-    WriteTransaction,
+    StatementOutput, WriteTransaction,
 };
 pub use error::{DatabaseError, Result};
 pub use query::explain::ExplainReport;

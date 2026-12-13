@@ -2,21 +2,152 @@ use std::fs;
 use std::io::{self, BufRead, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use hupaludb::catalog::{GraphCatalog, Value};
-use hupaludb::query::executor::execute_update;
-use hupaludb::query::explain::run_explain;
-use hupaludb::query::logical::expr::DerivedExpr;
-use hupaludb::query::logical::op::Op;
-use hupaludb::query::optimizer::Optimizer;
+use hupaludb::catalog::Value;
 use hupaludb::query::params::Params;
-use hupaludb::query::parse_query_with_catalog;
-use hupaludb::query::var::{Var, VarManager};
-use hupaludb::storage::buffer_manager::{BufferManager, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES};
+use hupaludb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
 use hupaludb::storage::resolve_existing_graph_folder;
+use hupaludb::{Database, DatabaseConfig, DatabaseError, StatementOutput};
+
+mod ctrl_c {
+    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+    use std::sync::{Arc, OnceLock};
+
+    static CANCEL_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    static CANCEL_PTR: AtomicPtr<AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
+
+    fn shared_flag() -> Arc<AtomicBool> {
+        let flag = CANCEL_FLAG.get_or_init(|| {
+            let arc = Arc::new(AtomicBool::new(false));
+            CANCEL_PTR.store(Arc::as_ptr(&arc) as *mut AtomicBool, Ordering::Release);
+            arc
+        });
+        Arc::clone(flag)
+    }
+
+    #[cfg(unix)]
+    mod platform {
+        use std::ffi::c_int;
+        use std::sync::atomic::Ordering;
+
+        use super::CANCEL_PTR;
+
+        const SIGINT: c_int = 2;
+        type SigHandler = usize;
+
+        unsafe extern "C" {
+            fn signal(sig: c_int, handler: SigHandler) -> SigHandler;
+        }
+
+        extern "C" fn handle_sigint(_sig: c_int) {
+            let ptr = CANCEL_PTR.load(Ordering::Acquire);
+            if !ptr.is_null() {
+                // SAFETY: `ptr` comes from `CANCEL_FLAG`'s `OnceLock<Arc<AtomicBool>>` and lives
+                // for the process lifetime; `AtomicBool::store` is async-signal-safe.
+                unsafe { (*ptr).store(true, Ordering::SeqCst) };
+            }
+        }
+
+        pub struct HandlerGuard {
+            prev: SigHandler,
+        }
+
+        impl HandlerGuard {
+            pub fn install() -> Self {
+                // SAFETY: `handle_sigint` is async-signal-safe with C ABI.
+                let prev = unsafe { signal(SIGINT, handle_sigint as *const () as SigHandler) };
+                Self { prev }
+            }
+        }
+
+        impl Drop for HandlerGuard {
+            fn drop(&mut self) {
+                // SAFETY: Restores the previous handler returned by `signal(SIGINT, ...)`.
+                unsafe {
+                    let _ = signal(SIGINT, self.prev);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    mod platform {
+        use std::sync::atomic::Ordering;
+
+        use super::CANCEL_PTR;
+
+        const CTRL_C_EVENT: u32 = 0;
+        type HandlerRoutine = unsafe extern "system" fn(u32) -> i32;
+
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(handler: Option<HandlerRoutine>, add: i32) -> i32;
+        }
+
+        unsafe extern "system" fn handle_ctrl_c(ctrl_type: u32) -> i32 {
+            if ctrl_type == CTRL_C_EVENT {
+                let ptr = CANCEL_PTR.load(Ordering::Acquire);
+                if !ptr.is_null() {
+                    // SAFETY: `ptr` points to the process-lifetime `AtomicBool` in `CANCEL_FLAG`.
+                    unsafe { (*ptr).store(true, Ordering::SeqCst) };
+                }
+                return 1;
+            }
+            0
+        }
+
+        pub struct HandlerGuard;
+
+        impl HandlerGuard {
+            pub fn install() -> Self {
+                // SAFETY: `handle_ctrl_c` matches the Win32 `PHANDLER_ROUTINE` signature.
+                unsafe {
+                    let _ = SetConsoleCtrlHandler(Some(handle_ctrl_c), 1);
+                }
+                Self
+            }
+        }
+
+        impl Drop for HandlerGuard {
+            fn drop(&mut self) {
+                // SAFETY: Unregisters the handler registered in `install`.
+                unsafe {
+                    let _ = SetConsoleCtrlHandler(Some(handle_ctrl_c), 0);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    mod platform {
+        pub struct HandlerGuard;
+        impl HandlerGuard {
+            pub fn install() -> Self {
+                Self
+            }
+        }
+    }
+
+    /// RAII guard that routes Ctrl+C (`SIGINT` / `CTRL_C_EVENT`) into a cooperative cancellation
+    /// token for the duration of a query and restores the previous OS handler on drop.
+    pub struct ActiveQueryCancel {
+        token: Arc<AtomicBool>,
+        _guard: platform::HandlerGuard,
+    }
+
+    impl ActiveQueryCancel {
+        pub fn begin() -> Self {
+            let token = shared_flag();
+            token.store(false, Ordering::SeqCst);
+            let _guard = platform::HandlerGuard::install();
+            Self { token, _guard }
+        }
+
+        pub fn token(&self) -> Arc<AtomicBool> {
+            Arc::clone(&self.token)
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputFormat {
@@ -118,219 +249,91 @@ fn print_table<W: Write>(out: &mut W, headers: &[&str], rows: &[Vec<String>]) ->
 }
 
 fn execute_query(
-    catalog: Arc<GraphCatalog>,
+    db: &Database,
     query_str: &str,
     format: OutputFormat,
-) -> Result<(), String> {
+) -> Result<(), DatabaseError> {
     let start = Instant::now();
-    let mut var_mgr = VarManager::new();
+    let cancel_guard = ctrl_c::ActiveQueryCancel::begin();
+    let output = db.execute_statement_with_cancel(query_str, &Params::new(), cancel_guard.token())?;
 
-    let parse_start = Instant::now();
-    let op = parse_query_with_catalog(query_str, &mut var_mgr, catalog.clone())?;
-    let parse_time = parse_start.elapsed();
+    match output {
+        StatementOutput::Explain(report) => {
+            let mut out = BufWriter::new(io::stdout().lock());
+            writeln!(out, "{}", report)?;
+            out.flush()?;
+            Ok(())
+        }
+        StatementOutput::Update(summary) => {
+            let elapsed = start.elapsed();
+            let mut out = BufWriter::new(io::stdout().lock());
+            writeln!(
+                out,
+                "OK ({} in {:.3} ms)",
+                summary,
+                elapsed.as_secs_f64() * 1000.0
+            )?;
+            out.flush()?;
+            Ok(())
+        }
+        StatementOutput::Query(mut stream) => {
+            let catalog = db.catalog();
+            let headers: Vec<String> = stream.columns().to_vec();
+            let mut rows: Vec<Vec<String>> = Vec::new();
 
-    if let Op::Explain { op: inner_op, analyze } = op {
-        let report = run_explain(catalog, var_mgr, *inner_op, analyze, parse_time)?;
-        let mut out = BufWriter::new(io::stdout().lock());
-        writeln!(out, "{}", report).map_err(|e| format!("Output error: {}", e))?;
-        out.flush().map_err(|e| format!("Output error: {}", e))?;
-        return Ok(());
-    }
-
-    if let Op::Update { input, actions } = op {
-        catalog
-            .buffer_manager
-            .begin_write_tx(catalog.graph_id)
-            .map_err(|e| format!("Transaction start error: {}", e))?;
-        catalog.begin_tensor_tx();
-
-        let update_res = execute_update(
-            catalog.clone(),
-            var_mgr,
-            input.as_deref(),
-            &actions,
-            Arc::new(Params::new()),
-            Arc::new(AtomicBool::new(false)),
-        );
-
-        let summary = match update_res {
-            Ok(summary) => {
-                if let Err(e) = catalog
-                    .prepare_tensor_commit()
-                    .and_then(|_| catalog.save_stats())
-                    .and_then(|_| catalog.notify_hooks_commit())
-                    .and_then(|_| {
-                        catalog
-                            .buffer_manager
-                            .commit_write_tx_with(catalog.graph_id, || catalog.apply_tensor_commit())
-                    })
-                {
-                    let _ = catalog.buffer_manager.rollback_write_tx(catalog.graph_id);
-                    let _ = catalog.reload_in_memory_state();
-                    let _ = catalog.notify_hooks_rollback();
-                    return Err(format!("Commit error: {}", e));
+            while let Some(row) = stream.next_row()? {
+                let mut formatted = Vec::with_capacity(row.len());
+                for val in row.values() {
+                    let val_str = match (format, val) {
+                        (OutputFormat::Table, Value::Node(nid)) => {
+                            if let Ok(Some(Value::String(name))) = catalog.get_node_name(*nid) {
+                                format!("{} ({})", name, nid.id)
+                            } else {
+                                format!("Node({})", nid.id)
+                            }
+                        }
+                        (OutputFormat::Csv, Value::Node(nid)) => {
+                            if let Ok(Some(Value::String(name))) = catalog.get_node_name(*nid) {
+                                name.to_string()
+                            } else {
+                                format!("Node({})", nid.id)
+                            }
+                        }
+                        (OutputFormat::Table, Value::Edge(eid)) => format!("Edge({})", eid.id),
+                        (OutputFormat::Csv, Value::Edge(eid)) => format!("_e{}", eid.id),
+                        (OutputFormat::Table, Value::String(s)) => format!("\"{}\"", s),
+                        (OutputFormat::Csv, Value::String(s)) => s.to_string(),
+                        (_, other) => format!("{}", other),
+                    };
+                    formatted.push(val_str);
                 }
-                catalog.finish_tensor_commit();
-                summary
+                rows.push(formatted);
             }
-            Err(e) => {
-                let _ = catalog.buffer_manager.rollback_write_tx(catalog.graph_id);
-                let _ = catalog.reload_in_memory_state();
-                let _ = catalog.notify_hooks_rollback();
-                return Err(format!("Update error: {}", e));
+            drop(stream);
+
+            let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
+            {
+                let mut out = BufWriter::new(io::stdout().lock());
+                match format {
+                    OutputFormat::Table => print_table(&mut out, &header_refs, &rows)?,
+                    OutputFormat::Csv => print_csv(&mut out, &header_refs, &rows)?,
+                }
+                out.flush()?;
             }
-        };
 
-        let elapsed = start.elapsed();
-        let mut out = BufWriter::new(io::stdout().lock());
-        writeln!(
-            out,
-            "OK ({} in {:.3} ms)",
-            summary,
-            elapsed.as_secs_f64() * 1000.0
-        )
-        .map_err(|e| format!("Output error: {}", e))?;
-        out.flush().map_err(|e| format!("Output error: {}", e))?;
-        return Ok(());
-    }
-
-    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
-    let mut physical_plan = optimizer
-        .optimize(&op)
-        .map_err(|e| format!("Optimizer error: {}", e))?;
-
-    // Determine projected columns and their display headers (prefixed with '?')
-    let columns: Vec<(String, Var)> = match &op {
-        Op::Union {
-            headers, out_vars, ..
-        }
-        | Op::ShowTextIndexes { headers, out_vars }
-        | Op::ShowBm25Indexes { headers, out_vars } => headers
-            .iter()
-            .cloned()
-            .zip(out_vars.iter().cloned())
-            .collect(),
-        Op::Return { projection, .. } => projection
-            .iter()
-            .map(|(expr, var)| {
-                let header = if !var.is_anonymous() {
-                    format!("?{}", var.name)
-                } else {
-                    format!("{}", expr)
-                };
-                (header, var.clone())
-            })
-            .collect(),
-        _ => {
-            let mut vars: Vec<Var> = op
-                .get_all_vars()
-                .into_iter()
-                .filter(|v| !v.is_anonymous())
-                .collect();
-            vars.sort_by_key(|v| v.id);
-            let mut cols: Vec<(String, Var)> = vars
-                .into_iter()
-                .map(|v| (format!("?{}", v.name), v))
-                .collect();
-            for derived in op.get_all_derived_exprs() {
-                match derived {
-                    DerivedExpr::Property { var, key } => {
-                        if var.is_anonymous() {
-                            continue;
-                        }
-                        if let Some(prop_var) = optimizer.get_property_var(&var, &key)
-                            && !cols.iter().any(|(_, v)| v == prop_var)
-                        {
-                            cols.push((format!("?{}.{}", var.name, key), prop_var.clone()));
-                        }
-                    }
-                    DerivedExpr::Labels(var) => {
-                        if var.is_anonymous() {
-                            continue;
-                        }
-                        if let Some(labels_var) = optimizer.get_labels_var(&var)
-                            && !cols.iter().any(|(_, v)| v == labels_var)
-                        {
-                            cols.push((format!("?.LABELS({})", var), labels_var.clone()));
-                        }
-                    }
-                    DerivedExpr::Properties(var) => {
-                        if var.is_anonymous() {
-                            continue;
-                        }
-                        if let Some(props_var) = optimizer.get_entity_properties_var(&var)
-                            && !cols.iter().any(|(_, v)| v == props_var)
-                        {
-                            cols.push((format!("?.PROPERTIES({})", var), props_var.clone()));
-                        }
-                    }
-                }
+            if format == OutputFormat::Table {
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                println!(
+                    "({} row{} in {:.3} ms)\n",
+                    rows.len(),
+                    if rows.len() == 1 { "" } else { "s" },
+                    elapsed_ms
+                );
             }
-            cols
+
+            Ok(())
         }
-    };
-
-    let mut ctx = optimizer.create_context();
-    physical_plan
-        .begin(&mut ctx)
-        .map_err(|e| format!("Execution error: {}", e))?;
-
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    while physical_plan
-        .next(&mut ctx)
-        .map_err(|e| format!("Execution error: {}", e))?
-    {
-        let mut row = Vec::with_capacity(columns.len());
-        for (_header, var) in &columns {
-            let val = ctx.binding.get(var);
-            let val_str = match (format, val) {
-                (OutputFormat::Table, Value::Node(nid)) => {
-                    if let Ok(Some(Value::String(name))) = catalog.get_node_name(*nid) {
-                        format!("{} ({})", name, nid.id)
-                    } else {
-                        format!("Node({})", nid.id)
-                    }
-                }
-                (OutputFormat::Csv, Value::Node(nid)) => {
-                    if let Ok(Some(Value::String(name))) = catalog.get_node_name(*nid) {
-                        name.to_string()
-                    } else {
-                        format!("Node({})", nid.id)
-                    }
-                }
-                (OutputFormat::Table, Value::Edge(eid)) => format!("Edge({})", eid.id),
-                (OutputFormat::Csv, Value::Edge(eid)) => format!("_e{}", eid.id),
-                (OutputFormat::Table, Value::String(s)) => format!("\"{}\"", s),
-                (OutputFormat::Csv, Value::String(s)) => s.to_string(),
-                (_, other) => format!("{}", other),
-            };
-            row.push(val_str);
-        }
-        rows.push(row);
     }
-
-    let header_refs: Vec<&str> = columns.iter().map(|(h, _)| h.as_str()).collect();
-    {
-        let mut out = BufWriter::new(io::stdout().lock());
-        match format {
-            OutputFormat::Table => print_table(&mut out, &header_refs, &rows),
-            OutputFormat::Csv => print_csv(&mut out, &header_refs, &rows),
-        }
-        .map_err(|e| format!("Output error: {}", e))?;
-        out.flush().map_err(|e| format!("Output error: {}", e))?;
-    }
-
-    if format == OutputFormat::Table {
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        println!(
-            "({} row{} in {:.3} ms)\n",
-            rows.len(),
-            if rows.len() == 1 { "" } else { "s" },
-            elapsed_ms
-        );
-    }
-
-    Ok(())
 }
 
 pub fn print_usage(prog: &str) {
@@ -353,6 +356,7 @@ pub fn print_usage(prog: &str) {
     eprintln!("  --csv                  Output results in CSV format");
     eprintln!("  --format <table|csv>   Output format (default: table)");
     eprintln!("  -f, --file <path>      Read query from file");
+    eprintln!("  --read-only            Open database in read-only mode (shared OS lock)");
     eprintln!(
         "  --buffer-pool-mb <MB>  Page cache size (default: 1.5x the database file, 4-64 MB)"
     );
@@ -400,6 +404,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut format = OutputFormat::Table;
     let mut query_file: Option<PathBuf> = None;
     let mut buffer_pool_mb: Option<usize> = None;
+    let mut read_only = false;
     let mut positional: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -429,6 +434,9 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
                         process::exit(1);
                     }
                 }
+            }
+            "--read-only" => {
+                read_only = true;
             }
             "--buffer-pool-mb" => {
                 i += 1;
@@ -484,29 +492,44 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
         Some(mb) => mb.saturating_mul(1024 * 1024),
         None => default_pool_bytes(&db_path),
     };
-    let buffer_manager = BufferManager::new(pool_bytes)?;
-    let graph_id = buffer_manager.register_graph(&db_path)?;
-    let catalog = Arc::new(GraphCatalog::open(buffer_manager, graph_id)?);
+    let db = Database::open_with_config(
+        &db_path,
+        DatabaseConfig::default()
+            .with_buffer_pool_bytes(pool_bytes)
+            .with_read_only(read_only),
+    )?;
 
     // Execute query from --file if provided
     if let Some(qfile) = query_file {
         let query = fs::read_to_string(&qfile)
             .map_err(|e| format!("Failed to read query file '{}': {}", qfile.display(), e))?;
-        if let Err(e) = execute_query(catalog, &query, format) {
-            eprintln!("Error executing query: {}", e);
-            process::exit(1);
+        match execute_query(&db, &query, format) {
+            Ok(()) => return Ok(()),
+            Err(DatabaseError::Interrupted) => {
+                eprintln!("Error: Query cancelled.");
+                process::exit(130);
+            }
+            Err(e) => {
+                eprintln!("Error executing query: {}", e);
+                process::exit(1);
+            }
         }
-        return Ok(());
     }
 
     // If query string is passed directly as positional argument
     if positional.len() == 2 {
         let query = &positional[1];
-        if let Err(e) = execute_query(catalog, query, format) {
-            eprintln!("Error executing query: {}", e);
-            process::exit(1);
+        match execute_query(&db, query, format) {
+            Ok(()) => return Ok(()),
+            Err(DatabaseError::Interrupted) => {
+                eprintln!("Error: Query cancelled.");
+                process::exit(130);
+            }
+            Err(e) => {
+                eprintln!("Error executing query: {}", e);
+                process::exit(1);
+            }
         }
-        return Ok(());
     }
 
     // Otherwise, start interactive REPL
@@ -594,8 +617,18 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             break;
         }
 
-        if let Err(e) = execute_query(catalog.clone(), trimmed, format) {
-            eprintln!("Error: {}\n", e);
+        match execute_query(&db, trimmed, format) {
+            Ok(()) => {}
+            Err(DatabaseError::Interrupted) => {
+                eprintln!("Query cancelled.\n");
+            }
+            Err(e @ DatabaseError::NeedsRecovery(_)) => {
+                eprintln!("Fatal: {}", e);
+                process::exit(1);
+            }
+            Err(e) => {
+                eprintln!("Error: {}\n", e);
+            }
         }
     }
 

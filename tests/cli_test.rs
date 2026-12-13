@@ -103,6 +103,7 @@ fn test_cli_import_inspect_and_query_roundtrip() {
         String::from_utf8_lossy(&inspect_out.stderr)
     );
     let inspect_stdout = String::from_utf8_lossy(&inspect_out.stdout);
+    assert!(inspect_stdout.contains("Format version: 1.0.0"));
     assert!(inspect_stdout.contains("Total Nodes:           2"));
     assert!(inspect_stdout.contains("Total Edges:           1"));
     assert!(inspect_stdout.contains("Person"));
@@ -264,4 +265,225 @@ fn test_cli_inspect_check() {
     let out = Command::new(CLI_BIN).args(["inspect", "--check"]).arg(&graph).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("OK: "));
+}
+
+#[test]
+fn test_cli_query_and_inspect_respect_os_file_locks() {
+    use hupaludb::{Database, DatabaseConfig};
+
+    let dir = tempdir().unwrap();
+    let qm = dir.path().join("g.qm");
+    let graph = dir.path().join("g");
+    fs::write(&qm, "A :P v:1\nB :P v:2\nA -> B :E\n").unwrap();
+
+    let st = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&qm)
+        .arg(&graph)
+        .status()
+        .unwrap();
+    assert!(st.success());
+
+    // 1. While an exclusive RW handle is open, CLI query (RW or RO) and inspect must fail cleanly.
+    {
+        let _rw = Database::open(&graph).unwrap();
+
+        let q_rw = Command::new(CLI_BIN)
+            .args(["query", "--csv"])
+            .arg(&graph)
+            .arg("MATCH (?n :P) RETURN ?n")
+            .output()
+            .unwrap();
+        assert!(!q_rw.status.success(), "RW query should fail when DB is locked");
+        assert!(
+            String::from_utf8_lossy(&q_rw.stderr).to_lowercase().contains("locked"),
+            "stderr: {}",
+            String::from_utf8_lossy(&q_rw.stderr)
+        );
+
+        let q_ro = Command::new(CLI_BIN)
+            .args(["query", "--read-only", "--csv"])
+            .arg(&graph)
+            .arg("MATCH (?n :P) RETURN ?n")
+            .output()
+            .unwrap();
+        assert!(!q_ro.status.success(), "RO query should fail when RW lock is held");
+
+        let insp = Command::new(CLI_BIN)
+            .args(["inspect", "--check"])
+            .arg(&graph)
+            .output()
+            .unwrap();
+        assert!(!insp.status.success(), "inspect should fail when RW lock is held");
+        assert!(
+            String::from_utf8_lossy(&insp.stderr).to_lowercase().contains("locked"),
+            "stderr: {}",
+            String::from_utf8_lossy(&insp.stderr)
+        );
+    }
+
+    // 2. While a shared RO handle is open, inspect and --read-only query succeed concurrently,
+    //    while RW query is rejected.
+    {
+        let _ro = Database::open_with_config(
+            &graph,
+            DatabaseConfig::default().with_read_only(true),
+        )
+        .unwrap();
+
+        let insp = Command::new(CLI_BIN)
+            .args(["inspect", "--check"])
+            .arg(&graph)
+            .output()
+            .unwrap();
+        assert!(
+            insp.status.success(),
+            "inspect should share lock with RO handle: {}",
+            String::from_utf8_lossy(&insp.stderr)
+        );
+
+        let q_ro = Command::new(CLI_BIN)
+            .args(["query", "--read-only", "--csv"])
+            .arg(&graph)
+            .arg("MATCH (?n :P) ORDER BY ?n.v ASC RETURN ?n")
+            .output()
+            .unwrap();
+        assert!(
+            q_ro.status.success(),
+            "RO query should share lock with RO handle: {}",
+            String::from_utf8_lossy(&q_ro.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&q_ro.stdout).replace("\r\n", "\n"),
+            "?n\nA\nB\n"
+        );
+
+        let q_rw = Command::new(CLI_BIN)
+            .args(["query", "--csv"])
+            .arg(&graph)
+            .arg("MATCH (?n :P) RETURN ?n")
+            .output()
+            .unwrap();
+        assert!(
+            !q_rw.status.success(),
+            "RW query must fail when another handle holds a shared lock"
+        );
+    }
+}
+
+#[test]
+fn test_cli_query_read_only_rejects_updates_and_rw_commits() {
+    let dir = tempdir().unwrap();
+    let qm = dir.path().join("g.qm");
+    let graph = dir.path().join("g");
+    fs::write(&qm, "A :P v:1\n").unwrap();
+
+    assert!(
+        Command::new(CLI_BIN)
+            .args(["import"])
+            .arg(&qm)
+            .arg(&graph)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Read-only mode refuses mutations.
+    let ro_mut = Command::new(CLI_BIN)
+        .args(["query", "--read-only"])
+        .arg(&graph)
+        .arg("INSERT (B :P {v: 2})")
+        .output()
+        .unwrap();
+    assert!(!ro_mut.status.success());
+    let stderr = String::from_utf8_lossy(&ro_mut.stderr).to_lowercase();
+    assert!(
+        stderr.contains("read-only"),
+        "expected read-only error, got: {stderr}"
+    );
+
+    // Read-write mode commits cleanly through Database.
+    let rw_mut = Command::new(CLI_BIN)
+        .args(["query"])
+        .arg(&graph)
+        .arg("INSERT (B :P {v: 2})")
+        .output()
+        .unwrap();
+    assert!(
+        rw_mut.status.success(),
+        "RW update failed: {}",
+        String::from_utf8_lossy(&rw_mut.stderr)
+    );
+
+    let check = Command::new(CLI_BIN)
+        .args(["query", "--read-only", "--csv"])
+        .arg(&graph)
+        .arg("MATCH (?n :P) ORDER BY ?n.v ASC RETURN ?n")
+        .output()
+        .unwrap();
+    assert!(check.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&check.stdout).replace("\r\n", "\n"),
+        "?n\nA\nB\n"
+    );
+}
+
+#[test]
+fn test_cli_import_spill_options_and_failed_import_cleanup() {
+    let dir = tempdir().unwrap();
+    let qm = dir.path().join("spill.qm");
+    let spill_dir = dir.path().join("spill_tmp");
+    let graph = dir.path().join("spill_graph");
+    fs::write(
+        &qm,
+        concat!(
+            "N1 :Item v:10\n",
+            "N2 :Item v:20\n",
+            "N3 :Item v:30\n",
+            "N4 :Item v:40\n",
+            "N1 -> N2 :Link\n",
+            "N2 -> N3 :Link\n",
+            "N3 -> N4 :Link\n",
+        ),
+    )
+    .unwrap();
+
+    // Import with explicit --temp-dir and low --mem-limit to exercise disk spilling.
+    let out = Command::new(CLI_BIN)
+        .args(["import", "--temp-dir"])
+        .arg(&spill_dir)
+        .args(["--mem-limit", "2"])
+        .arg(&qm)
+        .arg(&graph)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "import with spill options failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(spill_dir.is_dir());
+
+    let check = Command::new(CLI_BIN)
+        .args(["inspect", "--check"])
+        .arg(&graph)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+
+    // A failed import (missing input file) must not leave an empty output folder behind.
+    let missing_qm = dir.path().join("does_not_exist.qm");
+    let failed_graph = dir.path().join("should_not_exist");
+    let failed = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&missing_qm)
+        .arg(&failed_graph)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(
+        !failed_graph.exists(),
+        "failed import should not leave behind {}",
+        failed_graph.display()
+    );
 }

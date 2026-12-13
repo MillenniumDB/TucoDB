@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::process;
 
+use hupaludb::catalog::NodeName;
 use hupaludb::catalog::ids::{EdgeId, KeyId, NodeId};
-use hupaludb::catalog::{GraphCatalog, NodeName};
 use hupaludb::storage::bplus_tree::Record;
-use hupaludb::storage::buffer_manager::BufferManager;
 use hupaludb::storage::resolve_existing_graph_folder;
+use hupaludb::{Database, DatabaseConfig, PAGE_SIZE};
 
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
@@ -49,12 +49,17 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let file_size = file_metadata.len();
     let total_pages = file_size / 4096;
 
-    let buffer_manager = BufferManager::with_page_count(1024)?;
-    let graph_id = buffer_manager.register_graph(&db_path)?;
-    let catalog = GraphCatalog::open(buffer_manager, graph_id)?;
+    let db = Database::open_with_config(
+        &db_path,
+        DatabaseConfig::default()
+            .with_buffer_pool_bytes(1024 * PAGE_SIZE)
+            .with_read_only(true),
+    )?;
+    let catalog = db.catalog();
+    let graph_id = catalog.graph_id;
 
     if check_only {
-        let problems = catalog.check_integrity()?;
+        let problems = db.check_integrity()?;
         if problems.is_empty() {
             println!("OK: {} ({} pages) passed every structural check", db_path.display(), total_pages);
             return Ok(());

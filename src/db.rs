@@ -445,6 +445,17 @@ impl Drop for WritePermit {
     }
 }
 
+/// Outcome of executing an arbitrary MQL statement (read query, update, or `EXPLAIN`) via
+/// [`Database::execute_statement_with_cancel`].
+pub enum StatementOutput {
+    /// A read query returning a lazy, cancellable [`RowStream`].
+    Query(RowStream),
+    /// An auto-committed transactional update (`INSERT`, `SET`, `REMOVE`, `[DETACH] DELETE`, or DDL).
+    Update(MutationSummary),
+    /// An `EXPLAIN` or `EXPLAIN ANALYZE` report.
+    Explain(Box<ExplainReport>),
+}
+
 /// High-level embedded property graph database handle.
 ///
 /// Thread-safe (`Send + Sync`) facade over [`BufferManager`], [`GraphCatalog`], and the MQL
@@ -929,6 +940,74 @@ impl Database {
             finished: false,
             _read_permit: read_permit,
         })
+    }
+
+    /// Executes an arbitrary MQL statement — a read query, an auto-committed transactional
+    /// update, or an `EXPLAIN [ANALYZE]` statement — with cooperative cancellation support.
+    pub fn execute_statement_with_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<StatementOutput> {
+        let permit = RwGate::acquire_read_owned(&self.rw_gate)?;
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
+
+        let mut var_mgr = VarManager::new();
+        let parse_start = Instant::now();
+        let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
+            .map_err(DatabaseError::ParseError)?;
+        let parse_time = parse_start.elapsed();
+
+        if let Op::Explain { op: inner_op, analyze } = op {
+            for param_name in inner_op.get_all_params() {
+                if !params.contains(&param_name) {
+                    return Err(DatabaseError::MissingParameter(param_name));
+                }
+            }
+            let report = run_explain_with_params(
+                self.catalog.clone(),
+                var_mgr,
+                *inner_op,
+                Arc::new(params.clone()),
+                analyze,
+                parse_time,
+            )
+            .map_err(DatabaseError::QueryExecution)?;
+            return Ok(StatementOutput::Explain(Box::new(report)));
+        }
+
+        if matches!(op, Op::Update { .. }) {
+            // Release the read permit before acquiring the exclusive write permit.
+            drop(permit);
+            let summary = self.execute_with_cancel(mql, params, cancel_token)?;
+            return Ok(StatementOutput::Update(summary));
+        }
+
+        for param_name in op.get_all_params() {
+            if !params.contains(&param_name) {
+                return Err(DatabaseError::MissingParameter(param_name));
+            }
+        }
+
+        let mut optimizer = Optimizer::new(self.catalog.clone(), var_mgr);
+        let plan = optimizer.optimize_with_params(&op, params)?;
+
+        let (col_names, proj_vars) = compute_projection(&op, &optimizer);
+        let ctx = optimizer
+            .create_context()
+            .with_params(Arc::new(params.clone()))
+            .with_cancel_token(cancel_token);
+
+        Ok(StatementOutput::Query(RowStream {
+            columns: Arc::from(col_names),
+            proj_vars,
+            plan: Some(plan),
+            ctx,
+            started: false,
+            finished: false,
+            _read_permit: Some(permit),
+        }))
     }
 
     /// Generates an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query without parameters.

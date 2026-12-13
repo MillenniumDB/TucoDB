@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, BufReader, IsTerminal};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
@@ -8,31 +8,71 @@ use hupaludb::catalog::import::{BulkImporter, ImportConfig};
 
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
-    eprintln!("  {} import <input_graph_file> <output_graph_folder>", prog);
-    eprintln!("  {} import - <output_graph_folder>", prog);
-    eprintln!("  <stream> | {} import <output_graph_folder>", prog);
+    eprintln!(
+        "  {} import [OPTIONS] <input_graph_file> <output_graph_folder>",
+        prog
+    );
+    eprintln!("  {} import [OPTIONS] - <output_graph_folder>", prog);
+    eprintln!("  <stream> | {} import [OPTIONS] <output_graph_folder>", prog);
     eprintln!();
     eprintln!("Examples:");
     eprintln!("  {} import data/graph.qm data/my_graph", prog);
+    eprintln!("  {} import --temp-dir /tmp/sort --mem-limit 1000000 data/graph.qm data/my_graph", prog);
     eprintln!("  bzcat data/graph.qm.bz2 | {} import - data/my_graph", prog);
     eprintln!("  bzcat data/graph.qm.bz2 | {} import data/my_graph", prog);
     eprintln!();
     eprintln!("Options:");
-    eprintln!("  -h, --help    Show this help message");
+    eprintln!("  --temp-dir <dir>       Directory for external-sort spill files");
+    eprintln!("  --mem-limit <tuples>   In-memory tuple limit before spilling to disk (default: 2000000)");
+    eprintln!("  -h, --help             Show this help message");
 }
 
 pub fn run(prog: &str, args: &[String]) {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        print_usage(prog);
-        return;
+    let mut temp_dir: Option<PathBuf> = None;
+    let mut mem_limit: Option<usize> = None;
+    let mut positional: Vec<&str> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                print_usage(prog);
+                return;
+            }
+            "--temp-dir" => {
+                i += 1;
+                let Some(dir) = args.get(i) else {
+                    eprintln!("Error: --temp-dir requires a directory path.");
+                    process::exit(1);
+                };
+                temp_dir = Some(PathBuf::from(dir));
+            }
+            "--mem-limit" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => mem_limit = Some(n),
+                    _ => {
+                        eprintln!("Error: --mem-limit requires a positive integer tuple count.");
+                        process::exit(1);
+                    }
+                }
+            }
+            arg if arg.starts_with('-') && arg != "-" => {
+                eprintln!("Error: Unknown option '{}'.", arg);
+                print_usage(prog);
+                process::exit(1);
+            }
+            arg => positional.push(arg),
+        }
+        i += 1;
     }
 
-    let (input_path, output_dir): (Option<&Path>, &Path) = match args {
-        [input, out] if input == "-" => (None, Path::new(out)),
+    let (input_path, output_dir): (Option<&Path>, &Path) = match positional.as_slice() {
+        ["-", out] => (None, Path::new(out)),
         [input, out] => (Some(Path::new(input)), Path::new(out)),
         [out] if !io::stdin().is_terminal() => (None, Path::new(out)),
         _ => {
-            if args.len() > 2 {
+            if positional.len() > 2 {
                 eprintln!("Error: Too many arguments.");
             }
             print_usage(prog);
@@ -47,13 +87,31 @@ pub fn run(prog: &str, args: &[String]) {
         );
         process::exit(1);
     }
-    if let Err(e) = fs::create_dir_all(output_dir) {
-        eprintln!(
-            "Error creating graph folder {}: {}",
-            output_dir.display(),
-            e
-        );
-        process::exit(1);
+
+    let mut config = ImportConfig::default();
+    if let Some(limit) = mem_limit {
+        config.mem_limit_tuples = limit;
+        if temp_dir.is_none() {
+            temp_dir = Some(std::env::temp_dir());
+        }
+    }
+    if let Some(dir) = temp_dir {
+        if dir.is_file() {
+            eprintln!(
+                "Error: --temp-dir path '{}' is an existing file; expected a directory.",
+                dir.display()
+            );
+            process::exit(1);
+        }
+        if let Err(e) = fs::create_dir_all(&dir) {
+            eprintln!(
+                "Error creating temporary directory {}: {}",
+                dir.display(),
+                e
+            );
+            process::exit(1);
+        }
+        config.temp_dir = Some(dir);
     }
 
     println!("Starting bulk import...");
@@ -65,7 +123,7 @@ pub fn run(prog: &str, args: &[String]) {
     println!("  Output: {}", output_dir.display());
 
     let start_total = Instant::now();
-    let mut importer = match BulkImporter::new(ImportConfig::default()) {
+    let mut importer = match BulkImporter::new(config) {
         Ok(imp) => imp,
         Err(e) => {
             eprintln!("Error initializing BulkImporter: {}", e);
