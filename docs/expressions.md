@@ -27,7 +27,7 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 
 | Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
 | :---: | :--- | :--- | :--- |
-| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `(expr)` | Atomic / Call / Grouping | Primary |
+| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `REGEX(<text>, <pattern>[, <flags>])`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
 | 55 | `*`, `/`, `%` | Infix, left-associative | Arithmetic (multiplicative) |
@@ -76,6 +76,7 @@ Because `null` is falsy, `NOT null` evaluates to `true`.
 | **Integer** | `42`, `0`, `-7` | `Value::Int(i64)` | Signed 64-bit integer. |
 | **Double** | `3.5`, `0.0`, `-2.25` | `Value::Double(f64)` | Requires digits on both sides of `.`. |
 | **String** | `"hello"`, `'world'` | `Value::String` | Single or double quotes. Escapes `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`; any other `\x` keeps its backslash. NULs are kept wherever they occur (`"a\0"` != `"a"`). Same rules as `.qm` import ([`string_escape.rs`](../src/catalog/string_escape.rs)). |
+| **Raw String** | `r"^\d{4}-\d{2}-\d{2}$"`, `r'a\nb'`, `r#"say "hi""#`, `R##"a"#b"##` | `Value::String` | Prefixed with `r` or `R` and zero or more `#` delimiters around `"..."` or `'...'`. Backslashes are preserved verbatim with no escape processing (useful for regex patterns and file paths); use `#` delimiters to embed quotes. Accepted everywhere string literals are valid in MQL. |
 | **Boolean** | `true`, `false`, `TRUE`, `FALSE` | `Value::Bool(bool)` | Case-insensitive keywords. |
 | **Null** | `null`, `NULL` | `Value::Null` | Case-insensitive keyword. |
 | **Date** | `date("2026-12-04")`, `date("2026-12-04-03:00")` | `Value::DateTime(DateTime)` | XSD `xsd:date` (`-?YYYY+-MM-DD[Z|[+-]HH:MM]`). Case-insensitive constructor. |
@@ -161,6 +162,31 @@ RETURN PROPERTIES(?e) AS ?props
 MATCH (?x)->(?y)
 WHERE PROPERTIES(?x) != PROPERTIES(?y)
 RETURN *
+```
+
+#### `REGEX(<text>, <pattern>[, <flags>])`
+
+- **Syntax:** `REGEX(<text>, <pattern>)` or `REGEX(<text>, <pattern>, <flags>)` (case-insensitive function name, 2 or 3 arguments)
+- **Behavior:**
+  - Tests whether `<text>` matches the regular expression `<pattern>` using substring (unanchored) matching; use `^` and `$` anchors for full-string matches.
+  - Returns `Value::Bool(true)` on a match and `Value::Bool(false)` otherwise when all provided arguments evaluate to `Value::String`.
+  - Returns `null` if `<text>`, `<pattern>`, or `<flags>` evaluates to `null` or a non-string value (e.g. missing property or integer). Because `null` is falsy, `WHERE REGEX(?x.key, ...)` excludes non-string and missing values.
+  - Supported optional `<flags>` characters (combinable, e.g. `"is"`):
+    - `i` — case-insensitive matching (Unicode-aware)
+    - `m` — multi-line mode (`^` and `$` match line boundaries)
+    - `s` — dot-all mode (`.` matches `\n`)
+    - `x` — ignore whitespace and `#` comments in `<pattern>`
+  - Invalid regex syntax or unknown flag characters raise a query error (validated at parse time for string literals, and at execution time for `$param` or dynamic expressions).
+  - Constant literal patterns are compiled once at plan time; dynamic patterns/flags (`$param` or expressions) are cached across rows.
+
+**Examples:**
+```mql
+MATCH (?x)
+WHERE REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i")
+
+MATCH (?i :Item)
+WHERE REGEX(?i.name, r"^(alpha|beta)$", "i")
+RETURN ?i, ?i.name
 ```
 
 ### 4.5 Parenthesized Grouping

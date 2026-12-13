@@ -1,0 +1,1 @@
+MATCH (?i :Item) WHERE REGEX(?i.name, r"a", "z") RETURN ?i

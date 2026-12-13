@@ -56,6 +56,7 @@ harness = false
 crash-sim = []
 
 [dependencies]
+regex = "1"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 

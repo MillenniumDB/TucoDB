@@ -1,0 +1,2 @@
+?iso_date,?iso_date_i,?bad_date,?cs_miss,?ci_hit,?m_off,?m_on,?s_off,?s_on,?x_on,?is_on,?empty_flags,?null_text,?null_pat,?null_flags,?int_text
+true,true,false,false,true,false,true,false,true,true,true,true,null,null,null,null

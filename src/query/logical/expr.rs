@@ -51,6 +51,11 @@ pub enum LogicalExpr {
         lhs: Box<LogicalExpr>,
         rhs: Box<LogicalExpr>,
     },
+    Regex {
+        text: Box<LogicalExpr>,
+        pattern: Box<LogicalExpr>,
+        flags: Option<Box<LogicalExpr>>,
+    },
     Aggregate {
         kind: AggregateKind,
         expr: Option<Box<LogicalExpr>>,
@@ -119,6 +124,17 @@ impl LogicalExpr {
                 l.collect_properties(out);
                 r.collect_properties(out);
             }
+            Self::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                text.collect_properties(out);
+                pattern.collect_properties(out);
+                if let Some(fl) = flags {
+                    fl.collect_properties(out);
+                }
+            }
         }
     }
 
@@ -179,6 +195,17 @@ impl LogicalExpr {
                 l.collect_derived_exprs(out);
                 r.collect_derived_exprs(out);
             }
+            Self::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                text.collect_derived_exprs(out);
+                pattern.collect_derived_exprs(out);
+                if let Some(fl) = flags {
+                    fl.collect_derived_exprs(out);
+                }
+            }
         }
     }
     /// Appends all unique parameter names referenced in this expression in traversal order.
@@ -214,6 +241,17 @@ impl LogicalExpr {
                 l.collect_params(out);
                 r.collect_params(out);
             }
+            Self::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                text.collect_params(out);
+                pattern.collect_params(out);
+                if let Some(fl) = flags {
+                    fl.collect_params(out);
+                }
+            }
         }
     }
 
@@ -248,6 +286,17 @@ impl LogicalExpr {
                 l.collect_vars(out);
                 r.collect_vars(out);
             }
+            Self::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                text.collect_vars(out);
+                pattern.collect_vars(out);
+                if let Some(fl) = flags {
+                    fl.collect_vars(out);
+                }
+            }
         }
     }
 
@@ -280,6 +329,17 @@ impl LogicalExpr {
                 l.refresh_vars(var_mgr);
                 r.refresh_vars(var_mgr);
             }
+            Self::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                text.refresh_vars(var_mgr);
+                pattern.refresh_vars(var_mgr);
+                if let Some(fl) = flags {
+                    fl.refresh_vars(var_mgr);
+                }
+            }
         }
     }
 }
@@ -293,6 +353,16 @@ impl fmt::Display for LogicalExpr {
             Self::Labels(e) => write!(f, "LABELS({})", e),
             Self::Properties(e) => write!(f, "PROPERTIES({})", e),
             Self::TensorDistance { metric, lhs, rhs } => write!(f, "{}({}, {})", metric, lhs, rhs),
+            Self::Regex {
+                text,
+                pattern,
+                flags: Some(fl),
+            } => write!(f, "REGEX({}, {}, {})", text, pattern, fl),
+            Self::Regex {
+                text,
+                pattern,
+                flags: None,
+            } => write!(f, "REGEX({}, {})", text, pattern),
             Self::Aggregate {
                 kind,
                 expr,
@@ -348,6 +418,18 @@ pub fn log_labels(expr: LogicalExpr) -> LogicalExpr {
 
 pub fn log_properties(expr: LogicalExpr) -> LogicalExpr {
     LogicalExpr::Properties(Box::new(expr))
+}
+
+pub fn log_regex(
+    text: LogicalExpr,
+    pattern: LogicalExpr,
+    flags: Option<LogicalExpr>,
+) -> LogicalExpr {
+    LogicalExpr::Regex {
+        text: Box::new(text),
+        pattern: Box::new(pattern),
+        flags: flags.map(Box::new),
+    }
 }
 
 pub fn log_val(val: impl Into<Value>) -> LogicalExpr {

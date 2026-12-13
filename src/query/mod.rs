@@ -26,15 +26,16 @@ pub use explain::{
     explain_query_with_params, run_explain, run_explain_with_params,
 };
 pub use expr::{
-    BindingExpr, ExistsExpr, LabelsExpr, ParamExpr, PropertiesExpr, and, eq, gt, gte, labels, lt,
-    lte, neq, not, or, param, properties, val, var as expr_var,
+    BindingExpr, ExistsExpr, LabelsExpr, ParamExpr, PropertiesExpr, RegexExpr, and, eq, gt, gte,
+    labels, lt, lte, neq, not, or, param, properties, val, var as expr_var,
 };
 pub use logical::{
     AggregateKind, AggregateSpec, DeleteTarget, DerivedExpr, EdgePattern, EdgeProperty,
     InsertNodeTarget,
     LogicalExpr, NodeLabel, NodeProperty, Op, OpBasicGraphPattern, PathExpr, PathMode, PathPattern,
     UpdateAction, VarOr, log_add, log_and, log_eq, log_gt, log_gte, log_labels, log_lt, log_lte,
-    log_neq, log_not, log_or, log_param, log_prop, log_properties, log_sub, log_val, log_var,
+    log_neq, log_not, log_or, log_param, log_prop, log_properties, log_regex, log_sub, log_val,
+    log_var,
 };
 pub use optimizer::{GreedyOptimizer, LeapfrogOptimizer, Optimizer, Plan, rewrite_logical_plan};
 pub use params::Params;

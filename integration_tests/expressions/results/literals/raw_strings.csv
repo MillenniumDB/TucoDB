@@ -1,0 +1,2 @@
+?date_re,?escapes,?trail,?sq,?upper,?quoted,?nested_hash,?sq_hash,?eq_normal
+^\d{4}-\d{2}-\d{2}$,a\nb\t\\c,trailing\,single \d+,UPPER \w+,"say ""hi""","a""#b",it's raw,true

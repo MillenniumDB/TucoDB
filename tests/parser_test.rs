@@ -1660,3 +1660,185 @@ fn test_parser_rejects_excessive_nesting_depth() {
     let mut vm = VarManager::new();
     parse_query(&ok_parens, &mut vm).unwrap();
 }
+
+#[test]
+fn test_regex_and_raw_strings_execution() {
+    use hupaludb::{Database, Params, QueryResult};
+
+    let rows_of = |res: QueryResult| -> Vec<Vec<Value>> {
+        res.rows().iter().map(|r| r.values().to_vec()).collect()
+    };
+
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    db.execute(
+        r##"INSERT
+            (D1 :Doc {key: "2026-12-13", note: "Hello\nWorld", path: r"C:\data\2026\report.txt", pat: r"^\d{4}"}),
+            (D2 :Doc {key: "2026-1-5",   note: "hello world",  path: r#"He said "hi""#,          pat: r"^[a-z]+$"}),
+            (D3 :Doc {key: "ABCD-01-02", note: "line1\nBeta",  path: "plain",                    pat: r"^[A-Z]+"}),
+            (D4 :Doc {key: 12345,        note: "numeric key"}),
+            (D5 :Doc {                   note: "missing key"})
+        "##,
+    )
+    .unwrap();
+
+    // User's exact query shape (with and without explicit RETURN)
+    let no_return_rows = db
+        .query(r#"MATCH (?x) WHERE REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i")"#)
+        .unwrap();
+    assert_eq!(no_return_rows.rows().len(), 1);
+
+    let date_rows = rows_of(
+        db.query(r#"MATCH (?x :Doc) WHERE REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i") RETURN ?x.key"#)
+            .unwrap(),
+    );
+    assert_eq!(date_rows, vec![vec![Value::string("2026-12-13")]]);
+
+    // Case-insensitive vs case-sensitive
+    let ci_rows = rows_of(
+        db.query(
+            r#"MATCH (?x :Doc) WHERE REGEX(?x.key, r"^[a-z]{4}-\d{2}-\d{2}$", "i") RETURN ?x.key"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(ci_rows, vec![vec![Value::string("ABCD-01-02")]]);
+
+    let cs_rows = rows_of(
+        db.query(r#"MATCH (?x :Doc) WHERE REGEX(?x.key, r"^[a-z]{4}-\d{2}-\d{2}$") RETURN ?x.key"#)
+            .unwrap(),
+    );
+    assert!(cs_rows.is_empty());
+
+    // Flags: `m` (multiline), `s` (dotall), `x` (ignore whitespace & comments)
+    let flags_row = rows_of(
+        db.query(
+            r#"
+            RETURN
+                REGEX("line1\nBeta", r"^Beta$") AS ?no_m,
+                REGEX("line1\nBeta", r"^Beta$", "m") AS ?with_m,
+                REGEX("a\nb", r"a.b") AS ?no_s,
+                REGEX("a\nb", r"a.b", "s") AS ?with_s,
+                REGEX("2026-12-13", r"
+                    ^ \d{4}  # year
+                    - \d{2}  # month
+                    - \d{2} $ # day
+                ", "x") AS ?with_x,
+                REGEX("a\nB", r"a.b", "is") AS ?with_is
+            "#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        flags_row,
+        vec![vec![
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(true),
+        ]]
+    );
+
+    // Non-string and NULL inputs evaluate to Value::Null (falsy in WHERE, truthy under NOT)
+    let null_rows = rows_of(
+        db.query(
+            r#"
+            MATCH (?x :Doc)
+            WHERE ?x.note == "numeric key" OR ?x.note == "missing key"
+            ORDER BY ?x.note ASC
+            RETURN ?x.note, REGEX(?x.key, r"\d+") AS ?m, NOT REGEX(?x.key, r"\d+") AS ?nm
+            "#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        null_rows,
+        vec![
+            vec![Value::string("missing key"), Value::Null, Value::Bool(true)],
+            vec![Value::string("numeric key"), Value::Null, Value::Bool(true)],
+        ]
+    );
+
+    // Raw strings stored via INSERT match literal raw strings in WHERE & REGEX
+    let path_rows = rows_of(
+        db.query(r#"MATCH (?x :Doc) WHERE ?x.path == r"C:\data\2026\report.txt" AND REGEX(?x.path, r"\\2026\\") RETURN ?x.key"#)
+            .unwrap(),
+    );
+    assert_eq!(path_rows, vec![vec![Value::string("2026-12-13")]]);
+
+    let quoted_rows = rows_of(
+        db.query(r##"MATCH (?x :Doc) WHERE REGEX(?x.path, r#""hi""#) RETURN ?x.key"##)
+            .unwrap(),
+    );
+    assert_eq!(quoted_rows, vec![vec![Value::string("2026-1-5")]]);
+
+    // Dynamic $param for pattern and flags
+    let params = Params::new()
+        .set("pat", r"^abcd-\d{2}")
+        .set("flags", "i");
+    let param_rows = rows_of(
+        db.query_with_params(
+            "MATCH (?x :Doc) WHERE REGEX(?x.key, $pat, $flags) RETURN ?x.key",
+            &params,
+        )
+        .unwrap(),
+    );
+    assert_eq!(param_rows, vec![vec![Value::string("ABCD-01-02")]]);
+
+    // Dynamic invalid regex via $param errors cleanly at execution time
+    let bad_params = Params::new().set("pat", "[unclosed");
+    let err = db
+        .query_with_params(
+            "MATCH (?x :Doc) WHERE REGEX(?x.key, $pat) RETURN ?x.key",
+            &bad_params,
+        )
+        .expect_err("expected runtime error for invalid dynamic regex");
+    assert!(err.to_string().contains("Invalid regular expression"));
+
+    // Dynamic invalid flag via $param errors cleanly at execution time
+    let bad_flags = Params::new().set("pat", "abc").set("flags", "z");
+    let err = db
+        .query_with_params(
+            "MATCH (?x :Doc) WHERE REGEX(?x.key, $pat, $flags) RETURN ?x.key",
+            &bad_flags,
+        )
+        .expect_err("expected runtime error for invalid dynamic regex flags");
+    assert!(err.to_string().contains("Invalid REGEX flag"));
+
+    // Dynamic pattern from entity property
+    let dyn_prop_rows = rows_of(
+        db.query("MATCH (?x :Doc) WHERE REGEX(?x.key, ?x.pat) ORDER BY ?x.key ASC RETURN ?x.key")
+            .unwrap(),
+    );
+    assert_eq!(
+        dyn_prop_rows,
+        vec![
+            vec![Value::string("2026-12-13")],
+            vec![Value::string("ABCD-01-02")],
+        ]
+    );
+
+    // GROUP BY + HAVING + ORDER BY with REGEX
+    let agg_rows = rows_of(
+        db.query(
+            r#"
+            MATCH (?x :Doc)
+            WHERE ?x.key IS NOT NULL
+            GROUP BY REGEX(?x.key, r"^\d{4}-")
+            HAVING COUNT(*) >= 1
+            ORDER BY ?is_year DESC
+            RETURN REGEX(?x.key, r"^\d{4}-") AS ?is_year, COUNT(*) AS ?cnt
+            "#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        agg_rows,
+        vec![
+            vec![Value::Bool(true), Value::Int(2)],
+            vec![Value::Bool(false), Value::Int(1)],
+            vec![Value::Null, Value::Int(1)],
+        ]
+    );
+}

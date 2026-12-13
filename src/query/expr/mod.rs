@@ -1,4 +1,7 @@
 pub mod arith;
+pub mod regex;
+
+pub use self::regex::{RegexExpr, compile_regex, validate_regex_flags};
 
 use std::borrow::Cow;
 use std::fmt;

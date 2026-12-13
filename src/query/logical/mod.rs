@@ -6,8 +6,8 @@ pub mod update;
 
 pub use expr::{
     AggregateKind, DerivedExpr, LogicalExpr, log_add, log_and, log_eq, log_gt, log_gte, log_labels,
-    log_lt, log_lte, log_neq, log_not, log_or, log_param, log_prop, log_properties, log_sub,
-    log_val, log_var,
+    log_lt, log_lte, log_neq, log_not, log_or, log_param, log_prop, log_properties, log_regex,
+    log_sub, log_val, log_var,
 };
 pub use op::{AggregateSpec, Op};
 pub use path::{PathExpr, PathMode, PathPattern};

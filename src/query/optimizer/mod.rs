@@ -6,7 +6,7 @@ pub mod rewriter;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::catalog::GraphCatalog;
+use crate::catalog::{GraphCatalog, Value};
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::ProfiledBindingIdIter;
@@ -19,9 +19,10 @@ use crate::query::executor::binding_iter::{
     SingleResultBindingIter, Slice, TensorTopKScan, TextSearchScan, TopK, UnionIter,
 };
 use crate::query::expr::{
-    AddExpr, AndExpr, DivExpr, ModExpr, MulExpr, BindingExpr, ConstantExpr, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr,
-    LtExpr, LteExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, SubExpr,
-    TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg, VarExpr,
+    AddExpr, AndExpr, BindingExpr, ConstantExpr, DivExpr, EqExpr, ExistsExpr, GtExpr, GteExpr,
+    LabelsExpr, LtExpr, LteExpr, ModExpr, MulExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr,
+    PropertiesExpr, RegexExpr, SubExpr, TensorDistanceExpr, TensorPropDistanceExpr,
+    TensorQueryArg, VarExpr, compile_regex,
 };
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::logical::op::{Op, ProcedureCall};
@@ -331,6 +332,46 @@ impl Optimizer {
                         self.lower_expr(lhs)?,
                         self.lower_expr(rhs)?,
                     ))),
+                }
+            }
+            LogicalExpr::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                let text_expr = self.lower_expr(text)?;
+                match (pattern.as_ref(), flags.as_deref()) {
+                    (LogicalExpr::Literal(Value::String(pat)), None) => {
+                        let compiled = compile_regex(pat, "")
+                            .map_err(crate::error::DatabaseError::QueryExecution)?;
+                        Ok(Box::new(RegexExpr::compiled(
+                            text_expr,
+                            pat.to_string(),
+                            None,
+                            compiled,
+                        )))
+                    }
+                    (
+                        LogicalExpr::Literal(Value::String(pat)),
+                        Some(LogicalExpr::Literal(Value::String(fl))),
+                    ) => {
+                        let compiled = compile_regex(pat, fl)
+                            .map_err(crate::error::DatabaseError::QueryExecution)?;
+                        Ok(Box::new(RegexExpr::compiled(
+                            text_expr,
+                            pat.to_string(),
+                            Some(fl.to_string()),
+                            compiled,
+                        )))
+                    }
+                    _ => {
+                        let pat_expr = self.lower_expr(pattern)?;
+                        let fl_expr = flags
+                            .as_deref()
+                            .map(|f| self.lower_expr(f))
+                            .transpose()?;
+                        Ok(Box::new(RegexExpr::dynamic(text_expr, pat_expr, fl_expr)))
+                    }
                 }
             }
             LogicalExpr::Literal(val) => Ok(Box::new(ConstantExpr::new(val.clone()))),
@@ -1624,6 +1665,17 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
             | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
                 walk_expr(l, referenced, bgp_seen, has_update);
                 walk_expr(r, referenced, bgp_seen, has_update);
+            }
+            LogicalExpr::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                walk_expr(text, referenced, bgp_seen, has_update);
+                walk_expr(pattern, referenced, bgp_seen, has_update);
+                if let Some(fl) = flags {
+                    walk_expr(fl, referenced, bgp_seen, has_update);
+                }
             }
         }
     }

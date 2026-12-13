@@ -1,0 +1,8 @@
+MATCH (?i :Item)
+WHERE REGEX(?i.name, r"^[aeio]", "i")
+RETURN
+    ?i,
+    ?i.name,
+    REGEX(?i.name, r"a$") AS ?ends_a,
+    REGEX(?i.tag, r"^[a-z]+$") AS ?alpha_tag,
+    REGEX(?i.count, r"\d+") AS ?num_is_null

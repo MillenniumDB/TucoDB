@@ -3534,6 +3534,30 @@ impl<'a> QueryParser<'a> {
                     aggregates,
                 )?),
             }),
+            LogicalExpr::Regex {
+                text,
+                pattern,
+                flags,
+            } => Ok(LogicalExpr::Regex {
+                text: Box::new(self.rewrite_post_group_expr(
+                    *text,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                pattern: Box::new(self.rewrite_post_group_expr(
+                    *pattern,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                flags: flags
+                    .map(|fl| {
+                        self.rewrite_post_group_expr(*fl, group_items, grouped_vars, aggregates)
+                            .map(Box::new)
+                    })
+                    .transpose()?,
+            }),
             other => Ok(other),
         }
     }
@@ -3621,6 +3645,15 @@ fn substitute_return_aliases(
             lhs: Box::new(substitute_return_aliases(*lhs, projection)),
             rhs: Box::new(substitute_return_aliases(*rhs, projection)),
         },
+        LogicalExpr::Regex {
+            text,
+            pattern,
+            flags,
+        } => LogicalExpr::Regex {
+            text: Box::new(substitute_return_aliases(*text, projection)),
+            pattern: Box::new(substitute_return_aliases(*pattern, projection)),
+            flags: flags.map(|fl| Box::new(substitute_return_aliases(*fl, projection))),
+        },
         other => other,
     }
 }
@@ -3651,6 +3684,15 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
         | LogicalExpr::Or(l, r)
         | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
             expr_has_aggregate(l) || expr_has_aggregate(r)
+        }
+        LogicalExpr::Regex {
+            text,
+            pattern,
+            flags,
+        } => {
+            expr_has_aggregate(text)
+                || expr_has_aggregate(pattern)
+                || flags.as_deref().is_some_and(expr_has_aggregate)
         }
     }
 }

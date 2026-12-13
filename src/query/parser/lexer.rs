@@ -615,6 +615,13 @@ impl<'a> Lexer<'a> {
             return self.scan_string(c);
         }
 
+        // Raw string literals `r"..."`, `r'...'`, `r#"..."#`, `r#'...'#` (and uppercase `R`)
+        if (c == 'r' || c == 'R')
+            && let Some(raw_res) = self.try_scan_raw_string()
+        {
+            return raw_res;
+        }
+
         // UUID literals `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (can start with 0-9 or a-f/A-F)
         if c.is_ascii_hexdigit()
             && let Some(uuid_tok) = self.try_scan_uuid()
@@ -845,6 +852,57 @@ impl<'a> Lexer<'a> {
         Err("Unterminated string literal".to_string())
     }
 
+    fn try_scan_raw_string(&mut self) -> Option<Result<Token, String>> {
+        let mut offset = 1usize; // skip leading 'r' / 'R'
+        let mut hash_count = 0usize;
+        while self.peek_n(offset) == Some('#') {
+            hash_count += 1;
+            offset += 1;
+        }
+        let quote = match self.peek_n(offset) {
+            Some(q @ ('"' | '\'')) => q,
+            _ => return None,
+        };
+
+        let start_pos = self.current_byte_pos();
+        let start_line = self.line;
+        let start_col = self.col;
+
+        for _ in 0..=offset {
+            self.advance();
+        }
+
+        let mut text = String::new();
+        while let Some(c) = self.peek() {
+            if c == quote {
+                let mut hashes_match = true;
+                for i in 1..=hash_count {
+                    if self.peek_n(i) != Some('#') {
+                        hashes_match = false;
+                        break;
+                    }
+                }
+                if hashes_match {
+                    for _ in 0..=hash_count {
+                        self.advance();
+                    }
+                    let end = self.current_byte_pos();
+                    return Some(Ok(Token::new(
+                        TokenKind::String(text),
+                        Span::new(start_line, start_col, start_pos, end),
+                    )));
+                }
+            }
+            text.push(c);
+            self.advance();
+        }
+
+        Some(Err(format!(
+            "Unterminated raw string literal at line {}, col {}",
+            start_line, start_col
+        )))
+    }
+
     fn try_scan_uuid(&mut self) -> Option<Token> {
         let start_pos = self.current_byte_pos();
         let start_line = self.line;
@@ -993,4 +1051,67 @@ pub(crate) fn int_min_magnitude_out_of_range(span: Span) -> String {
         i64::MIN,
         i64::MAX
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lex_single_string(input: &str) -> String {
+        let mut lexer = Lexer::new(input);
+        let tokens = lexer.tokenize().expect("lexing failed");
+        assert_eq!(tokens.len(), 2, "expected 1 token + EOF for {input}");
+        assert_eq!(tokens[1].kind, TokenKind::Eof);
+        match &tokens[0].kind {
+            TokenKind::String(s) => s.clone(),
+            other => panic!("expected TokenKind::String, got {other:?} for {input}"),
+        }
+    }
+
+    #[test]
+    fn test_raw_strings() {
+        assert_eq!(lex_single_string(r#"r"""#), "");
+        assert_eq!(lex_single_string(r#"r''"#), "");
+        assert_eq!(
+            lex_single_string(r#"r"^\d{4}-\d{2}-\d{2}$""#),
+            r"^\d{4}-\d{2}-\d{2}$"
+        );
+        assert_eq!(lex_single_string(r#"r"a\nb\t\r\0\\""#), r"a\nb\t\r\0\\");
+        assert_eq!(lex_single_string(r#"r"trailing\""#), r"trailing\");
+        assert_eq!(lex_single_string(r#"r'single \d+ \n quote'"#), r"single \d+ \n quote");
+        assert_eq!(lex_single_string(r##"r#'single \d+ \' quote'#"##), r"single \d+ \' quote");
+        assert_eq!(lex_single_string(r#"R"UPPER \w+""#), r"UPPER \w+");
+        assert_eq!(lex_single_string(r#"R'upper \s+'"#), r"upper \s+");
+        assert_eq!(lex_single_string(r##"r#""#"##), "");
+        assert_eq!(lex_single_string(r##"r#"""#"##), "\"");
+        assert_eq!(lex_single_string(r##"r#"say "hi" \d+"#"##), r#"say "hi" \d+"#);
+        assert_eq!(lex_single_string(r##"r#"a""#"##), "a\"");
+        assert_eq!(lex_single_string(r###"r##"a"#b"##"###), "a\"#b");
+        assert_eq!(lex_single_string(r##"r#'it's "ok"'#"##), "it's \"ok\"");
+        assert_eq!(lex_single_string(r##"R#"café \d+ 日本語"#"##), r"café \d+ 日本語");
+        assert_eq!(lex_single_string("r\"line1\nline2\""), "line1\nline2");
+    }
+
+    #[test]
+    fn test_raw_string_does_not_conflict_with_identifiers_or_keywords() {
+        let mut lexer = Lexer::new("MATCH (r) WHERE REGEX(?r.k, r\"\\d+\") RETURN r");
+        let tokens = lexer.tokenize().expect("lexing failed");
+        assert_eq!(tokens[0].kind, TokenKind::Match);
+        assert_eq!(tokens[2].kind, TokenKind::Ident("r".to_string()));
+        assert_eq!(tokens[5].kind, TokenKind::Ident("REGEX".to_string()));
+        assert!(tokens.iter().any(|t| t.kind == TokenKind::String(r"\d+".to_string())));
+        assert!(tokens.iter().any(|t| t.kind == TokenKind::Return));
+    }
+
+    #[test]
+    fn test_unterminated_raw_strings() {
+        for bad in [r#"r"abc"#, r#"r'abc"#, r##"r#"abc""##, r###"r##"abc"#"###] {
+            let mut lexer = Lexer::new(bad);
+            let err = lexer.tokenize().expect_err(&format!("expected error for {bad}"));
+            assert!(
+                err.contains("Unterminated raw string literal"),
+                "unexpected error for {bad}: {err}"
+            );
+        }
+    }
 }

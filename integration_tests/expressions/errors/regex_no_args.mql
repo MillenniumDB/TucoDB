@@ -1,0 +1,1 @@
+MATCH (?i :Item) WHERE REGEX() RETURN ?i

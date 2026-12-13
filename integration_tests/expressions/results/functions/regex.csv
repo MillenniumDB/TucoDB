@@ -1,0 +1,6 @@
+?i,?i.name,?ends_a,?alpha_tag,?num_is_null
+I1,Alpha,true,true,null
+I5,Epsilon,false,null,null
+I7,Eta,true,true,null
+I9,Iota,true,false,null
+I15,Omicron,false,true,null

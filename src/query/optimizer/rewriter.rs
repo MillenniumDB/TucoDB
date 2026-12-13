@@ -767,6 +767,17 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
                 rec(l, out);
                 rec(r, out);
             }
+            LogicalExpr::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                rec(text, out);
+                rec(pattern, out);
+                if let Some(fl) = flags {
+                    rec(fl, out);
+                }
+            }
         }
     }
     rec(expr, &mut out);

@@ -1,0 +1,17 @@
+RETURN
+    REGEX("2026-12-13", r"^\d{4}-\d{2}-\d{2}$") AS ?iso_date,
+    REGEX("2026-12-13", r"^\d{4}-\d{2}-\d{2}$", "i") AS ?iso_date_i,
+    REGEX("not-a-date", r"^\d{4}-\d{2}-\d{2}$") AS ?bad_date,
+    REGEX("Hello", r"^hello$") AS ?cs_miss,
+    REGEX("Hello", r"^hello$", "i") AS ?ci_hit,
+    REGEX("line1\nline2", r"^line2$") AS ?m_off,
+    REGEX("line1\nline2", r"^line2$", "m") AS ?m_on,
+    REGEX("a\nb", r"a.b") AS ?s_off,
+    REGEX("a\nb", r"a.b", "s") AS ?s_on,
+    REGEX("2026-12-13", r"^ \d{4} - \d{2} - \d{2} $", "x") AS ?x_on,
+    REGEX("a\nB", r"a.b", "is") AS ?is_on,
+    REGEX("abc", r"b", "") AS ?empty_flags,
+    REGEX(NULL, r".*") AS ?null_text,
+    REGEX("abc", NULL) AS ?null_pat,
+    REGEX("abc", r"a", NULL) AS ?null_flags,
+    REGEX(42, r"\d+") AS ?int_text

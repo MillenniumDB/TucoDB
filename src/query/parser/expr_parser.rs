@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, parse_typed_tensor};
+use crate::query::expr::{compile_regex, validate_regex_flags};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
 use crate::query::parser::{MAX_PARSE_DEPTH, QueryParser};
@@ -419,6 +420,14 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let arg = self.parse_single_fn_arg("PROPERTIES", span)?;
                 Ok(LogicalExpr::Properties(Box::new(arg)))
             }
+            "REGEX" => {
+                let (text, pattern, flags) = self.parse_regex_fn_args(span)?;
+                Ok(LogicalExpr::Regex {
+                    text: Box::new(text),
+                    pattern: Box::new(pattern),
+                    flags: flags.map(Box::new),
+                })
+            }
             "DATE" | "TIME" | "DATETIME" | "DATETIMESTAMP" => {
                 let dt = self.parse_temporal_literal_args(&name, span)?;
                 Ok(LogicalExpr::Literal(Value::DateTime(dt)))
@@ -667,6 +676,62 @@ impl<'a, 'b> ExprParser<'a, 'b> {
         }
         self.expect(&TokenKind::RPar)?;
         Ok(arg)
+    }
+
+    fn parse_regex_fn_args(
+        &mut self,
+        span: Span,
+    ) -> Result<(LogicalExpr, LogicalExpr, Option<LogicalExpr>), String> {
+        if self.peek().kind == TokenKind::RPar {
+            return Err(format!(
+                "REGEX() requires 2 or 3 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        let text = self.parse(0)?;
+        if self.peek().kind != TokenKind::Comma {
+            return Err(format!(
+                "REGEX() requires 2 or 3 arguments separated by ',' at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.advance(); // consume ','
+        let pattern = self.parse(0)?;
+        let flags = if self.peek().kind == TokenKind::Comma {
+            self.advance(); // consume ','
+            Some(self.parse(0)?)
+        } else {
+            None
+        };
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "REGEX() accepts at most 3 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+
+        // Validate constant pattern/flags at parse time for immediate error reporting.
+        match (&pattern, &flags) {
+            (LogicalExpr::Literal(Value::String(pat)), None) => {
+                compile_regex(pat, "")
+                    .map_err(|msg| format!("{} at line {}, col {}", msg, span.line, span.col))?;
+            }
+            (
+                LogicalExpr::Literal(Value::String(pat)),
+                Some(LogicalExpr::Literal(Value::String(fl))),
+            ) => {
+                compile_regex(pat, fl)
+                    .map_err(|msg| format!("{} at line {}, col {}", msg, span.line, span.col))?;
+            }
+            (_, Some(LogicalExpr::Literal(Value::String(fl)))) => {
+                validate_regex_flags(fl)
+                    .map_err(|msg| format!("{} at line {}, col {}", msg, span.line, span.col))?;
+            }
+            _ => {}
+        }
+
+        Ok((text, pattern, flags))
     }
 
     fn apply_postfix(&mut self, lhs: LogicalExpr, op_token: Token) -> Result<LogicalExpr, String> {
@@ -1004,5 +1069,79 @@ mod tests {
                 Box::new(LogicalExpr::Properties(Box::new(LogicalExpr::Var(y2)))),
             )
         );
+    }
+
+    #[test]
+    fn test_parse_regex_function() {
+        let (expr, var_mgr) =
+            parse_test_expr(r#"REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i")"#);
+        let x = var_mgr.vars()[0].clone();
+        assert_eq!(
+            expr,
+            LogicalExpr::Regex {
+                text: Box::new(LogicalExpr::Property {
+                    var: x,
+                    key: "key".to_string(),
+                }),
+                pattern: Box::new(LogicalExpr::Literal(Value::string(r"^\d{4}-\d{2}-\d{2}$"))),
+                flags: Some(Box::new(LogicalExpr::Literal(Value::string("i")))),
+            }
+        );
+
+        // 2-arg form and case-insensitive function name
+        let (expr2, var_mgr2) = parse_test_expr(r#"regex(?x.name, r"^A")"#);
+        let x2 = var_mgr2.vars()[0].clone();
+        assert_eq!(
+            expr2,
+            LogicalExpr::Regex {
+                text: Box::new(LogicalExpr::Property {
+                    var: x2,
+                    key: "name".to_string(),
+                }),
+                pattern: Box::new(LogicalExpr::Literal(Value::string("^A"))),
+                flags: None,
+            }
+        );
+
+        // Dynamic $param pattern and flags
+        let (expr3, var_mgr3) = parse_test_expr(r#"Regex(?x.name, $pat, $flags)"#);
+        let x3 = var_mgr3.vars()[0].clone();
+        assert_eq!(
+            expr3,
+            LogicalExpr::Regex {
+                text: Box::new(LogicalExpr::Property {
+                    var: x3,
+                    key: "name".to_string(),
+                }),
+                pattern: Box::new(LogicalExpr::Param("pat".to_string())),
+                flags: Some(Box::new(LogicalExpr::Param("flags".to_string()))),
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_regex_errors() {
+        for (input, expected_err) in [
+            ("REGEX()", "requires 2 or 3 arguments"),
+            ("REGEX(?x)", "requires 2 or 3 arguments"),
+            (r#"REGEX(?x, "a", "i", "m")"#, "accepts at most 3 arguments"),
+            (r#"REGEX(?x, "[unclosed")"#, "Invalid regular expression"),
+            (r#"REGEX(?x, "abc", "z")"#, "Invalid REGEX flag 'z'"),
+            (r#"REGEX(?x, $pat, "g")"#, "Invalid REGEX flag 'g'"),
+        ] {
+            let mut lexer = Lexer::new(input);
+            let tokens = lexer.tokenize().expect("lexing failed");
+            let mut pos = 0;
+            let mut var_mgr = VarManager::new();
+            let res = ExprParser::new(&tokens, &mut pos, &mut var_mgr).parse(0);
+            assert!(res.is_err(), "Expected error for '{}'", input);
+            let err = res.unwrap_err();
+            assert!(
+                err.contains(expected_err),
+                "Unexpected error for '{}': got '{}'",
+                input,
+                err
+            );
+        }
     }
 }

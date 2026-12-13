@@ -1,0 +1,10 @@
+RETURN
+    r"^\d{4}-\d{2}-\d{2}$" AS ?date_re,
+    r"a\nb\t\\c" AS ?escapes,
+    r"trailing\" AS ?trail,
+    r'single \d+' AS ?sq,
+    R"UPPER \w+" AS ?upper,
+    r#"say "hi""# AS ?quoted,
+    r##"a"#b"## AS ?nested_hash,
+    r#'it's raw'# AS ?sq_hash,
+    r"C:\data\file" == "C:\\data\\file" AS ?eq_normal
