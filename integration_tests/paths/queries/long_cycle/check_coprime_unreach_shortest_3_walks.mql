@@ -1,0 +1,2 @@
+MATCH (R1)=[SHORTEST 3 WALKS ?p (:Ring / :Ring / :Ring / :Ring / :Ring)+]=>(R_ISO)
+RETURN COUNT(?p) AS ?cnt

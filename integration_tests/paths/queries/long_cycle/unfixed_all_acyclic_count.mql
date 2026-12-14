@@ -1,0 +1,2 @@
+MATCH (?s)=[ALL ACYCLIC ?p :Ring+]=>(?t)
+RETURN COUNT(?p) AS ?cnt

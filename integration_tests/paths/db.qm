@@ -67,3 +67,32 @@ S1->S1 :P
 S1->S2 :P
 S2->S1 :Q
 S1->S3 :P
+
+// Subgraph 5: Long 12-Node Cycle + Exit Sink + Unreachable Isolated Node (14 nodes, 13 edges)
+R1 :RingNode
+R2 :RingNode
+R3 :RingNode
+R4 :RingNode
+R5 :RingNode
+R6 :RingNode
+R7 :RingNode
+R8 :RingNode
+R9 :RingNode
+R10 :RingNode
+R11 :RingNode
+R12 :RingNode
+R_OUT :RingNode
+R_ISO :RingNode
+R1->R2 :Ring
+R2->R3 :Ring
+R3->R4 :Ring
+R4->R5 :Ring
+R5->R6 :Ring
+R6->R7 :Ring
+R7->R8 :Ring
+R8->R9 :Ring
+R9->R10 :Ring
+R10->R11 :Ring
+R11->R12 :Ring
+R12->R1 :Ring
+R6->R_OUT :Ring

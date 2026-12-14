@@ -1,0 +1,2 @@
+MATCH (?s)=[SHORTEST 2 WALKS ?p :Ring+]=>(?t)
+RETURN COUNT(?p) AS ?cnt

@@ -1,0 +1,2 @@
+MATCH (R1)=[SHORTEST 3 GROUPS WALKS ?p :Ring+]=>(R_ISO)
+RETURN ?p

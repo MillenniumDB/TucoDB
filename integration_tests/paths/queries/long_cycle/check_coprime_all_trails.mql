@@ -1,0 +1,2 @@
+MATCH (R1)=[ALL TRAILS ?p (:Ring / :Ring / :Ring / :Ring / :Ring)+]=>(R1)
+RETURN COUNT(?p) AS ?cnt

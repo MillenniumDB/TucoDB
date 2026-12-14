@@ -1,0 +1,2 @@
+MATCH (R1)=[ALL ACYCLIC ?p :Ring+]=>(R_ISO)
+RETURN ?p

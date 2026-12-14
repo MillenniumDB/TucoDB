@@ -1,0 +1,2 @@
+MATCH (R_ISO)<=[SHORTEST 2 GROUPS WALKS ?p :Ring+]=(?s)
+RETURN COUNT(?p) AS ?cnt

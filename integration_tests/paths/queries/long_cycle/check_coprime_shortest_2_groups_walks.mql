@@ -1,0 +1,2 @@
+MATCH (R1)=[SHORTEST 2 GROUPS WALKS ?p (:Ring / :Ring / :Ring / :Ring / :Ring)+]=>(R_OUT)
+RETURN COUNT(?p) AS ?cnt

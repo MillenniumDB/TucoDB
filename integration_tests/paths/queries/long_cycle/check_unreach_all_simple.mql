@@ -1,0 +1,2 @@
+MATCH (R1)=[ALL SIMPLE ?p :Ring+]=>(R_ISO)
+RETURN ?p
