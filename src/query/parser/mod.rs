@@ -3796,6 +3796,9 @@ impl<'a> QueryParser<'a> {
             LogicalExpr::Properties(e) => Ok(LogicalExpr::Properties(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
+            LogicalExpr::Str(e) => Ok(LogicalExpr::Str(Box::new(
+                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
+            ))),
             LogicalExpr::EditDistance { lhs, rhs, metric } => Ok(LogicalExpr::EditDistance {
                 lhs: Box::new(self.rewrite_post_group_expr(
                     *lhs,
@@ -3937,6 +3940,7 @@ fn substitute_return_aliases(
         LogicalExpr::Properties(e) => {
             LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
         }
+        LogicalExpr::Str(e) => LogicalExpr::Str(Box::new(substitute_return_aliases(*e, projection))),
         LogicalExpr::EditDistance { lhs, rhs, metric } => LogicalExpr::EditDistance {
             lhs: Box::new(substitute_return_aliases(*lhs, projection)),
             rhs: Box::new(substitute_return_aliases(*rhs, projection)),
@@ -3968,9 +3972,10 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
         | LogicalExpr::Property { .. }
         | LogicalExpr::Literal(_)
         | LogicalExpr::Exists(_) => false,
-        LogicalExpr::Labels(e) | LogicalExpr::Properties(e) | LogicalExpr::Not(e) => {
-            expr_has_aggregate(e)
-        }
+        LogicalExpr::Labels(e)
+        | LogicalExpr::Properties(e)
+        | LogicalExpr::Str(e)
+        | LogicalExpr::Not(e) => expr_has_aggregate(e),
         LogicalExpr::Add(l, r)
         | LogicalExpr::Sub(l, r)
         | LogicalExpr::Mul(l, r)

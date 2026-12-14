@@ -1,0 +1,4 @@
+?node_str,?name_str,?count_str,?score_str,?active_str,?labels_str,?count_starts_1
+I1,Alpha,10,2.5,true,"[""Item""]",true
+I2,Beta,0,0,false,"[""Item""]",false
+I5,Epsilon,null,null,null,"[""Item""]",null

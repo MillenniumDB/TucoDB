@@ -27,7 +27,7 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 
 | Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
 | :---: | :--- | :--- | :--- |
-| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `REGEX(<text>, <pattern>[, <flags>])`, `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`, `(expr)` | Atomic / Call / Grouping | Primary |
+| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `STR(<expr>)`, `REGEX(<text>, <pattern>[, <flags>])`, `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
 | 55 | `*`, `/`, `%` | Infix, left-associative | Arithmetic (multiplicative) |
@@ -162,6 +162,26 @@ RETURN PROPERTIES(?e) AS ?props
 MATCH (?x)->(?y)
 WHERE PROPERTIES(?x) != PROPERTIES(?y)
 RETURN *
+```
+
+#### `STR(<expr>)`
+
+- **Syntax:** `STR(<expr>)` (case-insensitive function name, single argument)
+- **Behavior:**
+  - Converts any non-null value into a `Value::String`:
+    - `String` — returned unchanged (no extra quotes).
+    - `Int`, `Double`, `Decimal`, `Bool` — standard textual representation (e.g. `"42"`, `"2.5"`, `"2.75"`, `"true"`; `-0.0` formats as `"0"`).
+    - `DateTime` / `Date` / `Time` — ISO-8601 lexical string without wrapper (e.g. `"2026-01-15"`, `"12:30:00"`).
+    - `Node` — plain node name (`"I1"`, `"_n42"`, `"0xDEADBEEF"`, or UUID string).
+    - `Edge` — `"_e<id>"`.
+    - `List`, `Dict`, `TensorF32`, `TensorF64` — formatted collection/array string (e.g. `["Item"]`, `{"a": 1}`, `[1, 2]`).
+  - Returns `null` when `<expr>` evaluates to `null`.
+
+**Examples:**
+```mql
+MATCH (?i :Item)
+WHERE REGEX(STR(?i.count), r"^1")
+RETURN STR(?i) AS ?id, STR(?i.count) AS ?count_str
 ```
 
 #### `REGEX(<text>, <pattern>[, <flags>])`

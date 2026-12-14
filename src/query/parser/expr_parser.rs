@@ -420,6 +420,10 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let arg = self.parse_single_fn_arg("PROPERTIES", span)?;
                 Ok(LogicalExpr::Properties(Box::new(arg)))
             }
+            "STR" => {
+                let arg = self.parse_single_fn_arg("STR", span)?;
+                Ok(LogicalExpr::Str(Box::new(arg)))
+            }
             "REGEX" => {
                 let (text, pattern, flags) = self.parse_regex_fn_args(span)?;
                 Ok(LogicalExpr::Regex {
@@ -1252,6 +1256,40 @@ mod tests {
             ("EDIT_DISTANCE(?x)", "requires 2 or 3 arguments"),
             (r#"EDIT_DISTANCE(?x, "a", "LCS", "extra")"#, "accepts at most 3 arguments"),
             (r#"EDIT_DISTANCE(?x, "a", "BOGUS")"#, "Invalid EDIT_DISTANCE metric 'BOGUS'"),
+        ] {
+            let mut lexer = Lexer::new(input);
+            let tokens = lexer.tokenize().expect("lexing failed");
+            let mut pos = 0;
+            let mut vm = VarManager::new();
+            let res = ExprParser::new(&tokens, &mut pos, &mut vm).parse(0);
+            assert!(res.is_err(), "Expected error for '{}'", input);
+            assert!(
+                res.unwrap_err().contains(expected_err),
+                "Unexpected error for '{}'",
+                input
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_str_function() {
+        let (expr, var_mgr) = parse_test_expr("STR(?x.count)");
+        let x = var_mgr.vars()[0].clone();
+        assert_eq!(
+            expr,
+            LogicalExpr::Str(Box::new(LogicalExpr::Property {
+                var: x,
+                key: "count".to_string(),
+            }))
+        );
+
+        let (expr2, var_mgr2) = parse_test_expr("str(?n)");
+        let n = var_mgr2.vars()[0].clone();
+        assert_eq!(expr2, LogicalExpr::Str(Box::new(LogicalExpr::Var(n))));
+
+        for (input, expected_err) in [
+            ("STR()", "requires 1 argument"),
+            ("STR(?x, ?y)", "accepts exactly 1 argument"),
         ] {
             let mut lexer = Lexer::new(input);
             let tokens = lexer.tokenize().expect("lexing failed");

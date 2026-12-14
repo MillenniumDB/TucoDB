@@ -1,0 +1,11 @@
+MATCH (?i :Item)
+WHERE ?i == I1 OR ?i == I2 OR ?i == I5
+ORDER BY STR(?i)
+RETURN
+    STR(?i) AS ?node_str,
+    STR(?i.name) AS ?name_str,
+    STR(?i.count) AS ?count_str,
+    STR(?i.score) AS ?score_str,
+    STR(?i.active) AS ?active_str,
+    str(LABELS(?i)) AS ?labels_str,
+    REGEX(STR(?i.count), r"^1") AS ?count_starts_1

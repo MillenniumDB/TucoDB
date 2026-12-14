@@ -46,6 +46,7 @@ pub enum LogicalExpr {
     Property { var: Var, key: String },
     Labels(Box<LogicalExpr>),
     Properties(Box<LogicalExpr>),
+    Str(Box<LogicalExpr>),
     TensorDistance {
         metric: DistanceMetric,
         lhs: Box<LogicalExpr>,
@@ -106,7 +107,9 @@ impl LogicalExpr {
             }
             Self::Var(_) | Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_properties(out),
-            Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.collect_properties(out),
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Not(e) => {
+                e.collect_properties(out)
+            }
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
                     e.collect_properties(out);
@@ -184,7 +187,7 @@ impl LogicalExpr {
                 }
             }
             Self::Var(_) | Self::Param(_) | Self::Literal(_) | Self::Exists(_) => {}
-            Self::Not(e) => e.collect_derived_exprs(out),
+            Self::Str(e) | Self::Not(e) => e.collect_derived_exprs(out),
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
                     e.collect_derived_exprs(out);
@@ -237,7 +240,9 @@ impl LogicalExpr {
             }
             Self::Var(_) | Self::Property { .. } | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_params(out),
-            Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.collect_params(out),
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Not(e) => {
+                e.collect_params(out)
+            }
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
                     e.collect_params(out);
@@ -289,7 +294,9 @@ impl LogicalExpr {
             }
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_referenced_vars(out),
-            Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.collect_vars(out),
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Not(e) => {
+                e.collect_vars(out)
+            }
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
                     e.collect_vars(out);
@@ -339,7 +346,9 @@ impl LogicalExpr {
             Self::Var(v) | Self::Property { var: v, .. } => var_mgr.refresh_var(v),
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.refresh_vars(var_mgr),
-            Self::Labels(e) | Self::Properties(e) | Self::Not(e) => e.refresh_vars(var_mgr),
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Not(e) => {
+                e.refresh_vars(var_mgr)
+            }
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
                     e.refresh_vars(var_mgr);
@@ -392,6 +401,7 @@ impl fmt::Display for LogicalExpr {
             Self::Property { var, key } => write!(f, "{}.{}", var, key),
             Self::Labels(e) => write!(f, "LABELS({})", e),
             Self::Properties(e) => write!(f, "PROPERTIES({})", e),
+            Self::Str(e) => write!(f, "STR({})", e),
             Self::TensorDistance { metric, lhs, rhs } => write!(f, "{}({}, {})", metric, lhs, rhs),
             Self::Regex {
                 text,
@@ -468,6 +478,10 @@ pub fn log_labels(expr: LogicalExpr) -> LogicalExpr {
 
 pub fn log_properties(expr: LogicalExpr) -> LogicalExpr {
     LogicalExpr::Properties(Box::new(expr))
+}
+
+pub fn log_str(expr: LogicalExpr) -> LogicalExpr {
+    LogicalExpr::Str(Box::new(expr))
 }
 
 pub fn log_regex(

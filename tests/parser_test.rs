@@ -1951,6 +1951,134 @@ fn test_edit_distance_metrics_params_and_group_by() {
 }
 
 #[test]
+fn test_str_function_all_value_types_and_composition() {
+    use hupaludb::{Database, Params, QueryResult};
+
+    let rows_of = |res: QueryResult| -> Vec<Vec<Value>> {
+        res.rows().iter().map(|r| r.values().to_vec()).collect()
+    };
+
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    db.execute(
+        r#"INSERT
+            (N1 :Doc {
+                i: 42,
+                d: 2.5,
+                neg0: -0.0,
+                dec: DECIMAL("3.14"),
+                b: true,
+                dt: date("2026-04-15"),
+                ts: datetime("2026-04-15T12:30:00Z"),
+                tm: time("08:05:00"),
+                s: "hello",
+                emb: tensorFloat("[1.0, 2.5]")
+            }),
+            (_n99 :Doc),
+            (0xdeadbeef :Doc),
+            (550e8400-e29b-41d4-a716-446655440000 :Doc),
+            (N1)-[:LINK]->(_n99)"#,
+    )
+    .unwrap();
+
+    // All scalar, temporal, tensor, list, dict, null values
+    let rows = rows_of(
+        db.query(
+            r#"MATCH (?n :Doc)
+               WHERE ?n == N1
+               RETURN
+                   STR(?n) AS ?node_str,
+                   STR(?n.i) AS ?int_str,
+                   STR(?n.d) AS ?dbl_str,
+                   STR(?n.neg0) AS ?neg0_str,
+                   STR(?n.dec) AS ?dec_str,
+                   STR(?n.b) AS ?bool_str,
+                   STR(?n.dt) AS ?date_str,
+                   STR(?n.ts) AS ?ts_str,
+                   STR(?n.tm) AS ?tm_str,
+                   STR(?n.s) AS ?str_id,
+                   STR(?n.emb) AS ?tensor_str,
+                   STR(LABELS(?n)) AS ?labels_str,
+                   STR(?n.missing) AS ?null_str,
+                   STR(null) AS ?lit_null"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        rows,
+        vec![vec![
+            Value::string("N1"),
+            Value::string("42"),
+            Value::string("2.5"),
+            Value::string("0"),
+            Value::string("3.14"),
+            Value::string("true"),
+            Value::string("2026-04-15"),
+            Value::string("2026-04-15T12:30:00Z"),
+            Value::string("08:05:00"),
+            Value::string("hello"),
+            Value::string("[1, 2.5]"),
+            Value::string("[\"Doc\"]"),
+            Value::Null,
+            Value::Null,
+        ]]
+    );
+
+    // Uint64, Hex, UUID node names and Edge IDs
+    let node_strs = rows_of(
+        db.query("MATCH (?n :Doc) RETURN STR(?n) AS ?s ORDER BY ?s ASC")
+            .unwrap(),
+    );
+    assert_eq!(
+        node_strs,
+        vec![
+            vec![Value::string("0xDEADBEEF")],
+            vec![Value::string("550e8400-e29b-41d4-a716-446655440000")],
+            vec![Value::string("N1")],
+            vec![Value::string("_n99")],
+        ]
+    );
+
+    let edge_strs = rows_of(
+        db.query("MATCH (N1)-[?e :LINK]->(_n99) RETURN STR(?e) AS ?es")
+            .unwrap(),
+    );
+    assert!(matches!(&edge_strs[0][0], Value::String(s) if s.starts_with("_e")));
+
+    // Composition with REGEX, EDIT_DISTANCE, $param, and GROUP BY
+    let params = Params::new().set("v", Value::Int(123));
+    let comp = rows_of(
+        db.query_with_params(
+            r#"MATCH (?n :Doc)
+               WHERE REGEX(STR(?n.dt), r"^2026-04")
+               RETURN
+                   STR($v) AS ?param_str,
+                   EDIT_DISTANCE(STR(?n.i), "40") AS ?ed"#,
+            &params,
+        )
+        .unwrap(),
+    );
+    assert_eq!(comp, vec![vec![Value::string("123"), Value::Int(1)]]);
+
+    let grp = rows_of(
+        db.query(
+            r#"MATCH (?n :Doc)
+               GROUP BY STR(?n.b)
+               ORDER BY ?bs
+               RETURN STR(?n.b) AS ?bs, COUNT(*) AS ?c"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        grp,
+        vec![
+            vec![Value::Null, Value::Int(3)],
+            vec![Value::string("true"), Value::Int(1)],
+        ]
+    );
+}
+
+#[test]
 fn test_parse_describe_ast_and_errors() {
     use hupaludb::query::{DescribeFlag, DescribeFlagKind, DescribeTarget, Op};
 

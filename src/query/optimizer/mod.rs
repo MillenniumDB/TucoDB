@@ -22,7 +22,7 @@ use crate::query::executor::binding_iter::{
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, DivExpr, EditDistanceExpr, EditDistanceMetric,
     EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LtExpr, LteExpr, ModExpr, MulExpr, NotEqExpr,
-    NotExpr, OrExpr, ParamExpr, PropertiesExpr, RegexExpr, SubExpr, TensorDistanceExpr,
+    NotExpr, OrExpr, ParamExpr, PropertiesExpr, RegexExpr, StrExpr, SubExpr, TensorDistanceExpr,
     TensorPropDistanceExpr, TensorQueryArg, VarExpr, compile_regex,
 };
 use crate::query::logical::expr::LogicalExpr;
@@ -277,6 +277,7 @@ impl Optimizer {
                     Ok(Box::new(PropertiesExpr::new(self.lower_expr(inner)?)))
                 }
             }
+            LogicalExpr::Str(inner) => Ok(Box::new(StrExpr::new(self.lower_expr(inner)?))),
             LogicalExpr::EditDistance { lhs, rhs, metric } => {
                 let l_expr = self.lower_expr(lhs)?;
                 let r_expr = self.lower_expr(rhs)?;
@@ -1695,7 +1696,10 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
             }
             LogicalExpr::Param(_) | LogicalExpr::Literal(_) => {}
             LogicalExpr::Exists(sub_op) => walk_op(sub_op, referenced, bgp_seen, has_update),
-            LogicalExpr::Labels(e) | LogicalExpr::Properties(e) | LogicalExpr::Not(e) => {
+            LogicalExpr::Labels(e)
+            | LogicalExpr::Properties(e)
+            | LogicalExpr::Str(e)
+            | LogicalExpr::Not(e) => {
                 walk_expr(e, referenced, bgp_seen, has_update);
             }
             LogicalExpr::Aggregate { expr, .. } => {
