@@ -27,7 +27,7 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 
 | Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
 | :---: | :--- | :--- | :--- |
-| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `STR(<expr>)`, `REGEX(<text>, <pattern>[, <flags>])`, `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`, `(expr)` | Atomic / Call / Grouping | Primary |
+| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `STR(<expr>)`, `NORMALIZE(<expr>[, <form>])`, `REGEX(<text>, <pattern>[, <flags>])`, `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
 | 55 | `*`, `/`, `%` | Infix, left-associative | Arithmetic (multiplicative) |
@@ -182,6 +182,37 @@ RETURN *
 MATCH (?i :Item)
 WHERE REGEX(STR(?i.count), r"^1")
 RETURN STR(?i) AS ?id, STR(?i.count) AS ?count_str
+```
+
+#### `NORMALIZE(<expr>[, <form>])`
+
+- **Syntax:** `NORMALIZE(<expr>)` or `NORMALIZE(<expr>, <form>)` (case-insensitive function name and form name, 1 or 2 arguments)
+- **Behavior:**
+  - Applies Unicode normalization (and optional case-folding / accent-folding) to a `Value::String`, returning `Value::String`.
+  - When `<form>` is omitted, defaults to `"NFKD_CASEFOLD"`.
+  - Supported `<form>` values (case-insensitive):
+    - `"NFC"` — Unicode Canonical Decomposition followed by Canonical Composition.
+    - `"NFD"` — Unicode Canonical Decomposition.
+    - `"NFKC"` — Unicode Compatibility Decomposition followed by Canonical Composition.
+    - `"NFKD"` — Unicode Compatibility Decomposition.
+    - `"NFC_CASEFOLD"` — Full Unicode case-folding + `NFC` (preserves accents in precomposed form).
+    - `"NFD_CASEFOLD"` — Full Unicode case-folding + `NFD` (preserves accents in decomposed form).
+    - `"NFKC_CASEFOLD"` — Full Unicode case-folding + `NFKC` (folds compatibility forms like `"ﬁ"` → `"fi"`, preserves accents in precomposed form).
+    - `"NFKD_CASEFOLD"` *(default)* — Full Unicode case-folding + `NFKD` (folds compatibility forms, preserves accents in decomposed form).
+    - `"SEARCH"` — Diacritic removal + case-folding matching HupaluDB's `TEXT`/`BM25` index normalizer (preserves Spanish `ñ`: `"San José"` → `"san jose"`, `"ESPAÑA"` → `"españa"`).
+    - `"ASCII_FOLD"` — NFKD + combining-mark stripping + case-folding and common Latin folds (folds all diacritics including `ñ` → `n`: `"ESPAÑA"` → `"espana"`, `"Łódź"` → `"lodz"`).
+  - Returns `null` if `<expr>` or `<form>` evaluates to `null` or a non-string value.
+  - Unknown form names raise a query error (validated at parse time for string literals, and at execution time for `$param` or dynamic expressions).
+
+**Examples:**
+```mql
+MATCH (?i :Item)
+WHERE NORMALIZE(?i.name) == NORMALIZE("alpha")
+RETURN ?i, NORMALIZE(?i.name, "NFC_CASEFOLD") AS ?norm
+
+MATCH (?n :Place)
+WHERE NORMALIZE(?n.city, "ASCII_FOLD") == "san jose"
+RETURN ?n.city
 ```
 
 #### `REGEX(<text>, <pattern>[, <flags>])`

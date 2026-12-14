@@ -1,0 +1,4 @@
+?i,?def_norm,?compat_cf,?nfc_cf,?search_es,?ascii_es,?num_is_null,?tag_nfc
+I1,alpha,file2,café,españa,espana,null,short
+I2,beta,file2,café,españa,espana,null,
+I5,epsilon,file2,café,españa,espana,null,null

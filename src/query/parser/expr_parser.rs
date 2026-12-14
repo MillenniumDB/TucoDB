@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, parse_typed_tensor};
-use crate::query::expr::{EditDistanceMetric, compile_regex, validate_regex_flags};
+use crate::query::expr::{EditDistanceMetric, NormalizeForm, compile_regex, validate_regex_flags};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
 use crate::query::parser::{MAX_PARSE_DEPTH, QueryParser};
@@ -424,6 +424,13 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let arg = self.parse_single_fn_arg("STR", span)?;
                 Ok(LogicalExpr::Str(Box::new(arg)))
             }
+            "NORMALIZE" => {
+                let (expr, form) = self.parse_normalize_fn_args(span)?;
+                Ok(LogicalExpr::Normalize {
+                    expr: Box::new(expr),
+                    form: form.map(Box::new),
+                })
+            }
             "REGEX" => {
                 let (text, pattern, flags) = self.parse_regex_fn_args(span)?;
                 Ok(LogicalExpr::Regex {
@@ -794,6 +801,40 @@ impl<'a, 'b> ExprParser<'a, 'b> {
         }
 
         Ok((lhs, rhs, metric))
+    }
+
+    fn parse_normalize_fn_args(
+        &mut self,
+        span: Span,
+    ) -> Result<(LogicalExpr, Option<LogicalExpr>), String> {
+        if self.peek().kind == TokenKind::RPar {
+            return Err(format!(
+                "NORMALIZE() requires 1 or 2 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        let expr = self.parse(0)?;
+        let form = if self.peek().kind == TokenKind::Comma {
+            self.advance(); // consume ','
+            Some(self.parse(0)?)
+        } else {
+            None
+        };
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "NORMALIZE() accepts at most 2 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+
+        // Validate constant string form at parse time for immediate error reporting.
+        if let Some(LogicalExpr::Literal(Value::String(f))) = &form {
+            NormalizeForm::parse(f)
+                .map_err(|msg| format!("{} at line {}, col {}", msg, span.line, span.col))?;
+        }
+
+        Ok((expr, form))
     }
 
     fn apply_postfix(&mut self, lhs: LogicalExpr, op_token: Token) -> Result<LogicalExpr, String> {
@@ -1290,6 +1331,66 @@ mod tests {
         for (input, expected_err) in [
             ("STR()", "requires 1 argument"),
             ("STR(?x, ?y)", "accepts exactly 1 argument"),
+        ] {
+            let mut lexer = Lexer::new(input);
+            let tokens = lexer.tokenize().expect("lexing failed");
+            let mut pos = 0;
+            let mut vm = VarManager::new();
+            let res = ExprParser::new(&tokens, &mut pos, &mut vm).parse(0);
+            assert!(res.is_err(), "Expected error for '{}'", input);
+            assert!(
+                res.unwrap_err().contains(expected_err),
+                "Unexpected error for '{}'",
+                input
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_normalize_function() {
+        let (expr, var_mgr) = parse_test_expr("NORMALIZE(?x.name)");
+        let x = var_mgr.vars()[0].clone();
+        assert_eq!(
+            expr,
+            LogicalExpr::Normalize {
+                expr: Box::new(LogicalExpr::Property {
+                    var: x,
+                    key: "name".to_string(),
+                }),
+                form: None,
+            }
+        );
+
+        let (expr2, var_mgr2) = parse_test_expr(r#"normalize(?x.name, "nfc_casefold")"#);
+        let x2 = var_mgr2.vars()[0].clone();
+        assert_eq!(
+            expr2,
+            LogicalExpr::Normalize {
+                expr: Box::new(LogicalExpr::Property {
+                    var: x2,
+                    key: "name".to_string(),
+                }),
+                form: Some(Box::new(LogicalExpr::Literal(Value::string("nfc_casefold")))),
+            }
+        );
+
+        let (expr3, var_mgr3) = parse_test_expr("NORMALIZE(?x.name, $form)");
+        let x3 = var_mgr3.vars()[0].clone();
+        assert_eq!(
+            expr3,
+            LogicalExpr::Normalize {
+                expr: Box::new(LogicalExpr::Property {
+                    var: x3,
+                    key: "name".to_string(),
+                }),
+                form: Some(Box::new(LogicalExpr::Param("form".to_string()))),
+            }
+        );
+
+        for (input, expected_err) in [
+            ("NORMALIZE()", "requires 1 or 2 arguments"),
+            (r#"NORMALIZE(?x, "NFC", "extra")"#, "accepts at most 2 arguments"),
+            (r#"NORMALIZE(?x, "BOGUS")"#, "Invalid NORMALIZE form 'BOGUS'"),
         ] {
             let mut lexer = Lexer::new(input);
             let tokens = lexer.tokenize().expect("lexing failed");

@@ -1,0 +1,12 @@
+MATCH (?i :Item)
+WHERE ?i == I1 OR ?i == I2 OR ?i == I5
+ORDER BY ?i.name
+RETURN
+    ?i,
+    NORMALIZE(?i.name) AS ?def_norm,
+    normalize("ﬁLE²") AS ?compat_cf,
+    NORMALIZE("Café", "NFC_CASEFOLD") AS ?nfc_cf,
+    NORMALIZE("ESPAÑA", "SEARCH") AS ?search_es,
+    NORMALIZE("ESPAÑA", "ASCII_FOLD") AS ?ascii_es,
+    NORMALIZE(?i.count) AS ?num_is_null,
+    NORMALIZE(?i.tag, "NFC") AS ?tag_nfc

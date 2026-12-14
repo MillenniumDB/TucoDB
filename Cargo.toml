@@ -59,5 +59,6 @@ crash-sim = []
 regex = "1"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+unicode-normalization = "0.1"
 
 [dev-dependencies]

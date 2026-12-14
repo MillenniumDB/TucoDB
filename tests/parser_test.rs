@@ -2079,6 +2079,138 @@ fn test_str_function_all_value_types_and_composition() {
 }
 
 #[test]
+fn test_normalize_function_all_forms_and_params() {
+    use hupaludb::{Database, Params, QueryResult};
+
+    let rows_of = |res: QueryResult| -> Vec<Vec<Value>> {
+        res.rows().iter().map(|r| r.values().to_vec()).collect()
+    };
+
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    db.execute(
+        r#"INSERT
+            (P1 :Place {name: "Café", alt: "Café", form: "NFC_CASEFOLD", num: 7}),
+            (P2 :Place {name: "ESPAÑA", alt: "ﬁLE²", form: "SEARCH"}),
+            (P3 :Place {name: "Straße", alt: "STRASSE", form: "ASCII_FOLD"})"#,
+    )
+    .unwrap();
+
+    // Default (NFKD_CASEFOLD) makes precomposed "Café" and decomposed "Cafe\u{0301}" equal
+    let eq_default = rows_of(
+        db.query(
+            r#"MATCH (?p :Place)
+               WHERE ?p == P1
+               RETURN
+                   NORMALIZE(?p.name) == NORMALIZE(?p.alt) AS ?eq_def,
+                   NORMALIZE(?p.name) == NORMALIZE(?p.name, "NFKD_CASEFOLD") AS ?is_nfkd_cf,
+                   NORMALIZE(?p.alt, "NFC") AS ?nfc,
+                   NORMALIZE(?p.name, "NFD") AS ?nfd,
+                   NORMALIZE(?p.name, "NFC_CASEFOLD") AS ?nfc_cf,
+                   NORMALIZE(?p.name, "NFD_CASEFOLD") AS ?nfd_cf,
+                   NORMALIZE(?p.num) AS ?non_str_null,
+                   NORMALIZE(?p.missing) AS ?missing_null"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        eq_default,
+        vec![vec![
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::string("Café"),
+            Value::string("Cafe\u{0301}"),
+            Value::string("café"),
+            Value::string("cafe\u{0301}"),
+            Value::Null,
+            Value::Null,
+        ]]
+    );
+
+    // NFKC / NFKD / NFKC_CASEFOLD / SEARCH / ASCII_FOLD
+    let forms_rows = rows_of(
+        db.query(
+            r#"MATCH (?p :Place)
+               WHERE ?p == P2
+               RETURN
+                   NORMALIZE(?p.alt, "NFKC") AS ?nfkc,
+                   NORMALIZE(?p.alt, "NFKD") AS ?nfkd,
+                   NORMALIZE(?p.alt, "NFKC_CASEFOLD") AS ?nfkc_cf,
+                   NORMALIZE(?p.alt) AS ?def_alt,
+                   NORMALIZE(?p.name, "SEARCH") AS ?search_es,
+                   NORMALIZE(?p.name, "ASCII_FOLD") AS ?ascii_es"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        forms_rows,
+        vec![vec![
+            Value::string("fiLE2"),
+            Value::string("fiLE2"),
+            Value::string("file2"),
+            Value::string("file2"),
+            Value::string("españa"),
+            Value::string("espana"),
+        ]]
+    );
+
+    // Dynamic $form param + entity property form + invalid dynamic form error + GROUP BY
+    let p_ok = Params::new().set("form", "NFKC_CASEFOLD");
+    let dyn_rows = rows_of(
+        db.query_with_params(
+            r#"MATCH (?p :Place)
+               WHERE ?p == P3
+               RETURN
+                   NORMALIZE(?p.name, $form) == NORMALIZE(?p.alt, $form) AS ?ss_eq,
+                   NORMALIZE(?p.name, ?p.form) AS ?prop_form"#,
+            &p_ok,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        dyn_rows,
+        vec![vec![Value::Bool(true), Value::string("strasse")]]
+    );
+
+    let p_bad = Params::new().set("form", "INVALID_FORM");
+    let err = db
+        .query_with_params(
+            r#"MATCH (?p :Place) WHERE ?p == P1 RETURN NORMALIZE(?p.name, $form)"#,
+            &p_bad,
+        )
+        .expect_err("expected runtime error for invalid dynamic normalize form");
+    assert!(err.to_string().contains("Invalid NORMALIZE form"));
+
+    let p_null = Params::new().set("form", Value::Null);
+    let null_rows = rows_of(
+        db.query_with_params(
+            r#"MATCH (?p :Place) WHERE ?p == P1 RETURN NORMALIZE(?p.name, $form)"#,
+            &p_null,
+        )
+        .unwrap(),
+    );
+    assert_eq!(null_rows, vec![vec![Value::Null]]);
+
+    let grp_rows = rows_of(
+        db.query(
+            r#"MATCH (?p :Place)
+               GROUP BY NORMALIZE(?p.name, "ASCII_FOLD")
+               ORDER BY ?k
+               RETURN NORMALIZE(?p.name, "ASCII_FOLD") AS ?k, COUNT(*) AS ?c"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        grp_rows,
+        vec![
+            vec![Value::string("cafe"), Value::Int(1)],
+            vec![Value::string("espana"), Value::Int(1)],
+            vec![Value::string("strasse"), Value::Int(1)],
+        ]
+    );
+}
+
+#[test]
 fn test_parse_describe_ast_and_errors() {
     use hupaludb::query::{DescribeFlag, DescribeFlagKind, DescribeTarget, Op};
 

@@ -792,6 +792,12 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
                     rec(m, out);
                 }
             }
+            LogicalExpr::Normalize { expr, form } => {
+                rec(expr, out);
+                if let Some(f) = form {
+                    rec(f, out);
+                }
+            }
             LogicalExpr::Regex {
                 text,
                 pattern,

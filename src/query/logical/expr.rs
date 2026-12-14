@@ -47,6 +47,10 @@ pub enum LogicalExpr {
     Labels(Box<LogicalExpr>),
     Properties(Box<LogicalExpr>),
     Str(Box<LogicalExpr>),
+    Normalize {
+        expr: Box<LogicalExpr>,
+        form: Option<Box<LogicalExpr>>,
+    },
     TensorDistance {
         metric: DistanceMetric,
         lhs: Box<LogicalExpr>,
@@ -150,6 +154,12 @@ impl LogicalExpr {
                     m.collect_properties(out);
                 }
             }
+            Self::Normalize { expr, form } => {
+                expr.collect_properties(out);
+                if let Some(f) = form {
+                    f.collect_properties(out);
+                }
+            }
         }
     }
 
@@ -228,6 +238,12 @@ impl LogicalExpr {
                     m.collect_derived_exprs(out);
                 }
             }
+            Self::Normalize { expr, form } => {
+                expr.collect_derived_exprs(out);
+                if let Some(f) = form {
+                    f.collect_derived_exprs(out);
+                }
+            }
         }
     }
     /// Appends all unique parameter names referenced in this expression in traversal order.
@@ -281,6 +297,12 @@ impl LogicalExpr {
                 rhs.collect_params(out);
                 if let Some(m) = metric {
                     m.collect_params(out);
+                }
+            }
+            Self::Normalize { expr, form } => {
+                expr.collect_params(out);
+                if let Some(f) = form {
+                    f.collect_params(out);
                 }
             }
         }
@@ -337,6 +359,12 @@ impl LogicalExpr {
                     m.collect_vars(out);
                 }
             }
+            Self::Normalize { expr, form } => {
+                expr.collect_vars(out);
+                if let Some(f) = form {
+                    f.collect_vars(out);
+                }
+            }
         }
     }
 
@@ -389,6 +417,12 @@ impl LogicalExpr {
                     m.refresh_vars(var_mgr);
                 }
             }
+            Self::Normalize { expr, form } => {
+                expr.refresh_vars(var_mgr);
+                if let Some(f) = form {
+                    f.refresh_vars(var_mgr);
+                }
+            }
         }
     }
 }
@@ -402,6 +436,11 @@ impl fmt::Display for LogicalExpr {
             Self::Labels(e) => write!(f, "LABELS({})", e),
             Self::Properties(e) => write!(f, "PROPERTIES({})", e),
             Self::Str(e) => write!(f, "STR({})", e),
+            Self::Normalize {
+                expr,
+                form: Some(fm),
+            } => write!(f, "NORMALIZE({}, {})", expr, fm),
+            Self::Normalize { expr, form: None } => write!(f, "NORMALIZE({})", expr),
             Self::TensorDistance { metric, lhs, rhs } => write!(f, "{}({}, {})", metric, lhs, rhs),
             Self::Regex {
                 text,
@@ -482,6 +521,13 @@ pub fn log_properties(expr: LogicalExpr) -> LogicalExpr {
 
 pub fn log_str(expr: LogicalExpr) -> LogicalExpr {
     LogicalExpr::Str(Box::new(expr))
+}
+
+pub fn log_normalize(expr: LogicalExpr, form: Option<LogicalExpr>) -> LogicalExpr {
+    LogicalExpr::Normalize {
+        expr: Box::new(expr),
+        form: form.map(Box::new),
+    }
 }
 
 pub fn log_regex(

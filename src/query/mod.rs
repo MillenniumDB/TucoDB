@@ -26,8 +26,8 @@ pub use explain::{
     explain_query_with_params, run_explain, run_explain_with_params,
 };
 pub use expr::{
-    BindingExpr, EditDistanceExpr, EditDistanceMetric, ExistsExpr, LabelsExpr, ParamExpr,
-    PropertiesExpr, RegexExpr, StrExpr, and, eq, gt, gte,
+    BindingExpr, EditDistanceExpr, EditDistanceMetric, ExistsExpr, LabelsExpr, NormalizeExpr,
+    NormalizeForm, ParamExpr, PropertiesExpr, RegexExpr, StrExpr, and, eq, gt, gte,
     labels, lt, lte, neq, not, or, param, properties, val, var as expr_var,
 };
 pub use logical::{

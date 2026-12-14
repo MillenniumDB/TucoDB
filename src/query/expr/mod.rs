@@ -1,5 +1,6 @@
 pub mod arith;
 pub mod edit_distance;
+pub mod normalize_fn;
 pub mod regex;
 pub mod str_fn;
 
@@ -7,6 +8,7 @@ pub use self::edit_distance::{
     EditDistanceExpr, EditDistanceMetric, damerau_levenshtein_distance, hamming_distance,
     jaro_distance, jaro_winkler_distance, lcs_distance, levenshtein_distance,
 };
+pub use self::normalize_fn::{NormalizeExpr, NormalizeForm};
 pub use self::regex::{RegexExpr, compile_regex, validate_regex_flags};
 pub use self::str_fn::{StrExpr, value_to_str};
 

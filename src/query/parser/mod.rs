@@ -3799,6 +3799,20 @@ impl<'a> QueryParser<'a> {
             LogicalExpr::Str(e) => Ok(LogicalExpr::Str(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
+            LogicalExpr::Normalize { expr, form } => Ok(LogicalExpr::Normalize {
+                expr: Box::new(self.rewrite_post_group_expr(
+                    *expr,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                form: form
+                    .map(|f| {
+                        self.rewrite_post_group_expr(*f, group_items, grouped_vars, aggregates)
+                            .map(Box::new)
+                    })
+                    .transpose()?,
+            }),
             LogicalExpr::EditDistance { lhs, rhs, metric } => Ok(LogicalExpr::EditDistance {
                 lhs: Box::new(self.rewrite_post_group_expr(
                     *lhs,
@@ -3941,6 +3955,10 @@ fn substitute_return_aliases(
             LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
         }
         LogicalExpr::Str(e) => LogicalExpr::Str(Box::new(substitute_return_aliases(*e, projection))),
+        LogicalExpr::Normalize { expr, form } => LogicalExpr::Normalize {
+            expr: Box::new(substitute_return_aliases(*expr, projection)),
+            form: form.map(|f| Box::new(substitute_return_aliases(*f, projection))),
+        },
         LogicalExpr::EditDistance { lhs, rhs, metric } => LogicalExpr::EditDistance {
             lhs: Box::new(substitute_return_aliases(*lhs, projection)),
             rhs: Box::new(substitute_return_aliases(*rhs, projection)),
@@ -3996,6 +4014,9 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
             expr_has_aggregate(lhs)
                 || expr_has_aggregate(rhs)
                 || metric.as_deref().is_some_and(expr_has_aggregate)
+        }
+        LogicalExpr::Normalize { expr, form } => {
+            expr_has_aggregate(expr) || form.as_deref().is_some_and(expr_has_aggregate)
         }
         LogicalExpr::Regex {
             text,

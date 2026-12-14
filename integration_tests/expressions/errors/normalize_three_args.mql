@@ -1,0 +1,2 @@
+MATCH (?i :Item)
+RETURN NORMALIZE(?i.name, "NFC", "extra")

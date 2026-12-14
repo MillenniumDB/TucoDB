@@ -21,9 +21,10 @@ use crate::query::executor::binding_iter::{
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, DivExpr, EditDistanceExpr, EditDistanceMetric,
-    EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LtExpr, LteExpr, ModExpr, MulExpr, NotEqExpr,
-    NotExpr, OrExpr, ParamExpr, PropertiesExpr, RegexExpr, StrExpr, SubExpr, TensorDistanceExpr,
-    TensorPropDistanceExpr, TensorQueryArg, VarExpr, compile_regex,
+    EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LtExpr, LteExpr, ModExpr, MulExpr,
+    NormalizeExpr, NormalizeForm, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr,
+    RegexExpr, StrExpr, SubExpr, TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg,
+    VarExpr, compile_regex,
 };
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::logical::op::{Op, ProcedureCall};
@@ -278,6 +279,21 @@ impl Optimizer {
                 }
             }
             LogicalExpr::Str(inner) => Ok(Box::new(StrExpr::new(self.lower_expr(inner)?))),
+            LogicalExpr::Normalize { expr, form } => {
+                let inner = self.lower_expr(expr)?;
+                match form.as_deref() {
+                    None => Ok(Box::new(NormalizeExpr::new(inner))),
+                    Some(LogicalExpr::Literal(Value::String(f))) => {
+                        let parsed = NormalizeForm::parse(f)
+                            .map_err(crate::error::DatabaseError::QueryExecution)?;
+                        Ok(Box::new(NormalizeExpr::fixed(inner, parsed, true)))
+                    }
+                    Some(f_expr) => Ok(Box::new(NormalizeExpr::dynamic(
+                        inner,
+                        self.lower_expr(f_expr)?,
+                    ))),
+                }
+            }
             LogicalExpr::EditDistance { lhs, rhs, metric } => {
                 let l_expr = self.lower_expr(lhs)?;
                 let r_expr = self.lower_expr(rhs)?;
@@ -1729,6 +1745,12 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
                 walk_expr(rhs, referenced, bgp_seen, has_update);
                 if let Some(m) = metric {
                     walk_expr(m, referenced, bgp_seen, has_update);
+                }
+            }
+            LogicalExpr::Normalize { expr, form } => {
+                walk_expr(expr, referenced, bgp_seen, has_update);
+                if let Some(f) = form {
+                    walk_expr(f, referenced, bgp_seen, has_update);
                 }
             }
             LogicalExpr::Regex {
