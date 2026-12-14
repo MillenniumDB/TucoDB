@@ -1,0 +1,7 @@
+?i,?i.name,?dist,?tag_dist,?num_is_null,?unicode_dist
+I2,Beta,0,5,null,1
+I6,Zeta,1,5,null,1
+I4,Delta,2,null,null,1
+I7,Eta,2,5,null,1
+I9,Iota,2,5,null,1
+I8,Theta,2,4,null,1

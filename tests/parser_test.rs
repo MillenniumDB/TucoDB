@@ -1844,6 +1844,113 @@ fn test_regex_and_raw_strings_execution() {
 }
 
 #[test]
+fn test_edit_distance_metrics_params_and_group_by() {
+    use hupaludb::{Database, Params, QueryResult};
+
+    let rows_of = |res: QueryResult| -> Vec<Vec<Value>> {
+        res.rows().iter().map(|r| r.values().to_vec()).collect()
+    };
+
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    db.execute(
+        r#"INSERT
+            (D1 :Word {w: "MARTHA", m: "DAMERAU"}),
+            (D2 :Word {w: "MARHTA", m: "HAMMING"}),
+            (D3 :Word {w: "ca", m: "LCS"}),
+            (D4 :Word {w: "abc", m: "LEVENSHTEIN"})"#,
+    )
+    .unwrap();
+
+    // Dynamic metric via $param (JARO & JARO_WINKLER exact float checks)
+    let jaro_params = Params::new().set("target", "MARHTA").set("metric", "jaro");
+    let jaro_rows = rows_of(
+        db.query_with_params(
+            r#"MATCH (?x :Word) WHERE ?x == D1 RETURN EDIT_DISTANCE(?x.w, $target, $metric) AS ?d"#,
+            &jaro_params,
+        )
+        .unwrap(),
+    );
+    let Value::Double(jd) = jaro_rows[0][0] else {
+        panic!("expected Double for JARO, got {:?}", jaro_rows[0][0]);
+    };
+    assert!((jd - (1.0 - 17.0 / 18.0)).abs() < 1e-12);
+
+    let jw_params = Params::new()
+        .set("target", "MARHTA")
+        .set("metric", "JARO_WINKLER");
+    let jw_rows = rows_of(
+        db.query_with_params(
+            r#"MATCH (?x :Word) WHERE ?x == D1 RETURN EDIT_DISTANCE(?x.w, $target, $metric) AS ?d"#,
+            &jw_params,
+        )
+        .unwrap(),
+    );
+    let Value::Double(jwd) = jw_rows[0][0] else {
+        panic!("expected Double for JARO_WINKLER, got {:?}", jw_rows[0][0]);
+    };
+    assert!(jwd < jd && jwd > 0.0);
+
+    // Dynamic metric from entity property (each row chooses its own metric)
+    let prop_metric_rows = rows_of(
+        db.query(
+            r#"MATCH (?x :Word)
+               WHERE ?x == D1 OR ?x == D3
+               ORDER BY ?x.w
+               RETURN ?x.w, EDIT_DISTANCE(?x.w, "MARHTA", ?x.m) AS ?d"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        prop_metric_rows,
+        vec![
+            vec![Value::string("MARTHA"), Value::Int(1)], // DAMERAU("MARTHA", "MARHTA") = 1
+            vec![Value::string("ca"), Value::Int(8)],     // LCS("ca", "MARHTA") = 2 + 6 - 0 = 8
+        ]
+    );
+
+    // Dynamic invalid metric via $param errors cleanly at execution time
+    let bad = Params::new().set("metric", "NOPE");
+    let err = db
+        .query_with_params(
+            r#"MATCH (?x :Word) WHERE ?x == D1 RETURN EDIT_DISTANCE(?x.w, "MARHTA", $metric)"#,
+            &bad,
+        )
+        .expect_err("expected runtime error for invalid dynamic metric");
+    assert!(err.to_string().contains("Invalid EDIT_DISTANCE metric"));
+
+    // Dynamic NULL metric returns NULL
+    let null_p = Params::new().set("metric", Value::Null);
+    let null_rows = rows_of(
+        db.query_with_params(
+            r#"MATCH (?x :Word) WHERE ?x == D1 RETURN EDIT_DISTANCE(?x.w, "MARHTA", $metric)"#,
+            &null_p,
+        )
+        .unwrap(),
+    );
+    assert_eq!(null_rows, vec![vec![Value::Null]]);
+
+    // GROUP BY + ORDER BY with 3-arg EDIT_DISTANCE
+    let grp_rows = rows_of(
+        db.query(
+            r#"MATCH (?x :Word)
+               GROUP BY EDIT_DISTANCE(?x.w, "MARHTA", "HAMMING")
+               ORDER BY ?hd
+               RETURN EDIT_DISTANCE(?x.w, "MARHTA", "HAMMING") AS ?hd, COUNT(*) AS ?c"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        grp_rows,
+        vec![
+            vec![Value::Null, Value::Int(2)],   // "ca" and "abc" (length != 6)
+            vec![Value::Int(0), Value::Int(1)], // "MARHTA"
+            vec![Value::Int(2), Value::Int(1)], // "MARTHA"
+        ]
+    );
+}
+
+#[test]
 fn test_parse_describe_ast_and_errors() {
     use hupaludb::query::{DescribeFlag, DescribeFlagKind, DescribeTarget, Op};
 

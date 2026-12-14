@@ -1,0 +1,2 @@
+MATCH (?i :Item)
+RETURN EDIT_DISTANCE(?i.name)

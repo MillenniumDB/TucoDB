@@ -56,6 +56,11 @@ pub enum LogicalExpr {
         pattern: Box<LogicalExpr>,
         flags: Option<Box<LogicalExpr>>,
     },
+    EditDistance {
+        lhs: Box<LogicalExpr>,
+        rhs: Box<LogicalExpr>,
+        metric: Option<Box<LogicalExpr>>,
+    },
     Aggregate {
         kind: AggregateKind,
         expr: Option<Box<LogicalExpr>>,
@@ -135,6 +140,13 @@ impl LogicalExpr {
                     fl.collect_properties(out);
                 }
             }
+            Self::EditDistance { lhs, rhs, metric } => {
+                lhs.collect_properties(out);
+                rhs.collect_properties(out);
+                if let Some(m) = metric {
+                    m.collect_properties(out);
+                }
+            }
         }
     }
 
@@ -206,6 +218,13 @@ impl LogicalExpr {
                     fl.collect_derived_exprs(out);
                 }
             }
+            Self::EditDistance { lhs, rhs, metric } => {
+                lhs.collect_derived_exprs(out);
+                rhs.collect_derived_exprs(out);
+                if let Some(m) = metric {
+                    m.collect_derived_exprs(out);
+                }
+            }
         }
     }
     /// Appends all unique parameter names referenced in this expression in traversal order.
@@ -250,6 +269,13 @@ impl LogicalExpr {
                 pattern.collect_params(out);
                 if let Some(fl) = flags {
                     fl.collect_params(out);
+                }
+            }
+            Self::EditDistance { lhs, rhs, metric } => {
+                lhs.collect_params(out);
+                rhs.collect_params(out);
+                if let Some(m) = metric {
+                    m.collect_params(out);
                 }
             }
         }
@@ -297,6 +323,13 @@ impl LogicalExpr {
                     fl.collect_vars(out);
                 }
             }
+            Self::EditDistance { lhs, rhs, metric } => {
+                lhs.collect_vars(out);
+                rhs.collect_vars(out);
+                if let Some(m) = metric {
+                    m.collect_vars(out);
+                }
+            }
         }
     }
 
@@ -340,6 +373,13 @@ impl LogicalExpr {
                     fl.refresh_vars(var_mgr);
                 }
             }
+            Self::EditDistance { lhs, rhs, metric } => {
+                lhs.refresh_vars(var_mgr);
+                rhs.refresh_vars(var_mgr);
+                if let Some(m) = metric {
+                    m.refresh_vars(var_mgr);
+                }
+            }
         }
     }
 }
@@ -363,6 +403,16 @@ impl fmt::Display for LogicalExpr {
                 pattern,
                 flags: None,
             } => write!(f, "REGEX({}, {})", text, pattern),
+            Self::EditDistance {
+                lhs,
+                rhs,
+                metric: Some(m),
+            } => write!(f, "EDIT_DISTANCE({}, {}, {})", lhs, rhs, m),
+            Self::EditDistance {
+                lhs,
+                rhs,
+                metric: None,
+            } => write!(f, "EDIT_DISTANCE({}, {})", lhs, rhs),
             Self::Aggregate {
                 kind,
                 expr,
@@ -429,6 +479,18 @@ pub fn log_regex(
         text: Box::new(text),
         pattern: Box::new(pattern),
         flags: flags.map(Box::new),
+    }
+}
+
+pub fn log_edit_distance(
+    lhs: LogicalExpr,
+    rhs: LogicalExpr,
+    metric: Option<LogicalExpr>,
+) -> LogicalExpr {
+    LogicalExpr::EditDistance {
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        metric: metric.map(Box::new),
     }
 }
 

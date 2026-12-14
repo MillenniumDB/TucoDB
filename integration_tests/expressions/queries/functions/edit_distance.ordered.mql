@@ -1,0 +1,10 @@
+MATCH (?i :Item)
+WHERE EDIT_DISTANCE(?i.name, "Beta") <= 2
+ORDER BY EDIT_DISTANCE(?i.name, "Beta"), ?i.name
+RETURN
+    ?i,
+    ?i.name,
+    EDIT_DISTANCE(?i.name, "Beta") AS ?dist,
+    edit_distance(?i.tag, "short") AS ?tag_dist,
+    EDIT_DISTANCE(?i.count, "Beta") AS ?num_is_null,
+    EDIT_DISTANCE("café", "cafe") AS ?unicode_dist

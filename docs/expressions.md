@@ -27,7 +27,7 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 
 | Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
 | :---: | :--- | :--- | :--- |
-| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `REGEX(<text>, <pattern>[, <flags>])`, `(expr)` | Atomic / Call / Grouping | Primary |
+| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `REGEX(<text>, <pattern>[, <flags>])`, `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
 | 55 | `*`, `/`, `%` | Infix, left-associative | Arithmetic (multiplicative) |
@@ -187,6 +187,38 @@ WHERE REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i")
 MATCH (?i :Item)
 WHERE REGEX(?i.name, r"^(alpha|beta)$", "i")
 RETURN ?i, ?i.name
+```
+
+#### `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`
+
+- **Syntax:** `EDIT_DISTANCE(<expr1>, <expr2>)` or `EDIT_DISTANCE(<expr1>, <expr2>, <metric>)` (case-insensitive function name and metric name, 2 or 3 arguments)
+- **Behavior:**
+  - Computes string edit distance over Unicode scalar values (`char`) between `<expr1>` and `<expr2>`.
+  - When `<metric>` is omitted, defaults to `"LEVENSHTEIN"`.
+  - Supported `<metric>` values (case-insensitive):
+    - `"LEVENSHTEIN"` (default) — minimum single-character insertions, deletions, and substitutions (`Value::Int`).
+    - `"DAMERAU"` (alias `"DAMERAU_LEVENSHTEIN"`) — unrestricted Damerau-Levenshtein distance adding adjacent character transpositions (`Value::Int`).
+    - `"LCS"` — Longest Common Subsequence (indel) distance, $|a| + |b| - 2 \cdot \text{LCS}(a, b)$ (`Value::Int`).
+    - `"HAMMING"` — strict Hamming distance (number of differing positions); returns `null` if the two strings have different character lengths (`Value::Int` or `null`).
+    - `"JARO"` — Jaro distance, $1 - \text{jaro\_similarity}(a, b)$, in `[0.0, 1.0]` (`Value::Double`, `0.0` = identical).
+    - `"JARO_WINKLER"` — Jaro-Winkler distance ($p = 0.1$, max prefix length $4$), in `[0.0, 1.0]` (`Value::Double`, `0.0` = identical).
+  - Returns `null` if `<expr1>`, `<expr2>`, or `<metric>` evaluates to `null` or a non-string value.
+  - Unknown metric names raise a query error (validated at parse time for string literals, and at execution time for `$param` or dynamic expressions).
+
+**Examples:**
+```mql
+MATCH (?i :Item)
+WHERE EDIT_DISTANCE(?i.name, "Beta") <= 2
+ORDER BY EDIT_DISTANCE(?i.name, "Beta")
+RETURN ?i, ?i.name, EDIT_DISTANCE(?i.name, "Beta") AS ?dist
+
+MATCH (?i :Item)
+RETURN
+    ?i.name,
+    EDIT_DISTANCE(?i.name, "Beta", "DAMERAU") AS ?damerau,
+    EDIT_DISTANCE(?i.name, "Beta", "LCS") AS ?lcs,
+    EDIT_DISTANCE(?i.name, "Beta", "HAMMING") AS ?hamming,
+    EDIT_DISTANCE(?i.name, "Beta", "JARO_WINKLER") AS ?jw
 ```
 
 ### 4.5 Parenthesized Grouping

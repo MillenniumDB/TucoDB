@@ -3796,6 +3796,26 @@ impl<'a> QueryParser<'a> {
             LogicalExpr::Properties(e) => Ok(LogicalExpr::Properties(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
+            LogicalExpr::EditDistance { lhs, rhs, metric } => Ok(LogicalExpr::EditDistance {
+                lhs: Box::new(self.rewrite_post_group_expr(
+                    *lhs,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                rhs: Box::new(self.rewrite_post_group_expr(
+                    *rhs,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                metric: metric
+                    .map(|m| {
+                        self.rewrite_post_group_expr(*m, group_items, grouped_vars, aggregates)
+                            .map(Box::new)
+                    })
+                    .transpose()?,
+            }),
             LogicalExpr::TensorDistance { metric, lhs, rhs } => Ok(LogicalExpr::TensorDistance {
                 metric,
                 lhs: Box::new(self.rewrite_post_group_expr(
@@ -3917,6 +3937,11 @@ fn substitute_return_aliases(
         LogicalExpr::Properties(e) => {
             LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
         }
+        LogicalExpr::EditDistance { lhs, rhs, metric } => LogicalExpr::EditDistance {
+            lhs: Box::new(substitute_return_aliases(*lhs, projection)),
+            rhs: Box::new(substitute_return_aliases(*rhs, projection)),
+            metric: metric.map(|m| Box::new(substitute_return_aliases(*m, projection))),
+        },
         LogicalExpr::TensorDistance { metric, lhs, rhs } => LogicalExpr::TensorDistance {
             metric,
             lhs: Box::new(substitute_return_aliases(*lhs, projection)),
@@ -3961,6 +3986,11 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
         | LogicalExpr::Or(l, r)
         | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
             expr_has_aggregate(l) || expr_has_aggregate(r)
+        }
+        LogicalExpr::EditDistance { lhs, rhs, metric } => {
+            expr_has_aggregate(lhs)
+                || expr_has_aggregate(rhs)
+                || metric.as_deref().is_some_and(expr_has_aggregate)
         }
         LogicalExpr::Regex {
             text,

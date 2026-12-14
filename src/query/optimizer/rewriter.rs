@@ -784,6 +784,13 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
                 rec(l, out);
                 rec(r, out);
             }
+            LogicalExpr::EditDistance { lhs, rhs, metric } => {
+                rec(lhs, out);
+                rec(rhs, out);
+                if let Some(m) = metric {
+                    rec(m, out);
+                }
+            }
             LogicalExpr::Regex {
                 text,
                 pattern,

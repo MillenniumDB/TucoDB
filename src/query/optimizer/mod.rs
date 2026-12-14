@@ -20,10 +20,10 @@ use crate::query::executor::binding_iter::{
     SingleResultBindingIter, Slice, TensorTopKScan, TextSearchScan, TopK, UnionIter,
 };
 use crate::query::expr::{
-    AddExpr, AndExpr, BindingExpr, ConstantExpr, DivExpr, EqExpr, ExistsExpr, GtExpr, GteExpr,
-    LabelsExpr, LtExpr, LteExpr, ModExpr, MulExpr, NotEqExpr, NotExpr, OrExpr, ParamExpr,
-    PropertiesExpr, RegexExpr, SubExpr, TensorDistanceExpr, TensorPropDistanceExpr,
-    TensorQueryArg, VarExpr, compile_regex,
+    AddExpr, AndExpr, BindingExpr, ConstantExpr, DivExpr, EditDistanceExpr, EditDistanceMetric,
+    EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LtExpr, LteExpr, ModExpr, MulExpr, NotEqExpr,
+    NotExpr, OrExpr, ParamExpr, PropertiesExpr, RegexExpr, SubExpr, TensorDistanceExpr,
+    TensorPropDistanceExpr, TensorQueryArg, VarExpr, compile_regex,
 };
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::logical::op::{Op, ProcedureCall};
@@ -275,6 +275,25 @@ impl Optimizer {
                     Ok(Box::new(VarExpr::new(props_var)))
                 } else {
                     Ok(Box::new(PropertiesExpr::new(self.lower_expr(inner)?)))
+                }
+            }
+            LogicalExpr::EditDistance { lhs, rhs, metric } => {
+                let l_expr = self.lower_expr(lhs)?;
+                let r_expr = self.lower_expr(rhs)?;
+                match metric.as_deref() {
+                    None => Ok(Box::new(EditDistanceExpr::new(l_expr, r_expr))),
+                    Some(LogicalExpr::Literal(Value::String(m))) => {
+                        let parsed = EditDistanceMetric::parse(m)
+                            .map_err(crate::error::DatabaseError::QueryExecution)?;
+                        Ok(Box::new(EditDistanceExpr::fixed(
+                            l_expr, r_expr, parsed, true,
+                        )))
+                    }
+                    Some(m_expr) => Ok(Box::new(EditDistanceExpr::dynamic(
+                        l_expr,
+                        r_expr,
+                        self.lower_expr(m_expr)?,
+                    ))),
                 }
             }
             LogicalExpr::TensorDistance { metric, lhs, rhs } => {
@@ -1700,6 +1719,13 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
             | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
                 walk_expr(l, referenced, bgp_seen, has_update);
                 walk_expr(r, referenced, bgp_seen, has_update);
+            }
+            LogicalExpr::EditDistance { lhs, rhs, metric } => {
+                walk_expr(lhs, referenced, bgp_seen, has_update);
+                walk_expr(rhs, referenced, bgp_seen, has_update);
+                if let Some(m) = metric {
+                    walk_expr(m, referenced, bgp_seen, has_update);
+                }
             }
             LogicalExpr::Regex {
                 text,

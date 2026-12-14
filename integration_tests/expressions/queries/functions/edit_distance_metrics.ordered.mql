@@ -1,0 +1,14 @@
+MATCH (?i :Item)
+WHERE ?i == I1 OR ?i == I2 OR ?i == I6 OR ?i == I8
+ORDER BY ?i.name
+RETURN
+    ?i,
+    ?i.name,
+    EDIT_DISTANCE(?i.name, "Beta", "LEVENSHTEIN") AS ?lev,
+    EDIT_DISTANCE(?i.name, "Beta", "LCS") AS ?lcs,
+    EDIT_DISTANCE(?i.name, "Beta", "HAMMING") AS ?ham,
+    EDIT_DISTANCE(?i.name, "Beta", "DAMERAU") AS ?dam,
+    EDIT_DISTANCE("ca", "abc", "damerau") AS ?dam_unrestricted,
+    EDIT_DISTANCE("abxx", "bayy", "jaro") AS ?jaro_half,
+    EDIT_DISTANCE("MARTHA", "MARHTA", "JARO_WINKLER") < EDIT_DISTANCE("MARTHA", "MARHTA", "JARO") AS ?jw_boosts_prefix,
+    EDIT_DISTANCE(?i.name, "Beta", ?i.count) AS ?non_str_metric_null

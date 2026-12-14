@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, parse_typed_tensor};
-use crate::query::expr::{compile_regex, validate_regex_flags};
+use crate::query::expr::{EditDistanceMetric, compile_regex, validate_regex_flags};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
 use crate::query::parser::{MAX_PARSE_DEPTH, QueryParser};
@@ -428,6 +428,14 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     flags: flags.map(Box::new),
                 })
             }
+            "EDIT_DISTANCE" => {
+                let (lhs, rhs, metric) = self.parse_edit_distance_fn_args(span)?;
+                Ok(LogicalExpr::EditDistance {
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                    metric: metric.map(Box::new),
+                })
+            }
             "DATE" | "TIME" | "DATETIME" | "DATETIMESTAMP" => {
                 let dt = self.parse_temporal_literal_args(&name, span)?;
                 Ok(LogicalExpr::Literal(Value::DateTime(dt)))
@@ -740,6 +748,48 @@ impl<'a, 'b> ExprParser<'a, 'b> {
         }
 
         Ok((text, pattern, flags))
+    }
+
+    fn parse_edit_distance_fn_args(
+        &mut self,
+        span: Span,
+    ) -> Result<(LogicalExpr, LogicalExpr, Option<LogicalExpr>), String> {
+        if self.peek().kind == TokenKind::RPar {
+            return Err(format!(
+                "EDIT_DISTANCE() requires 2 or 3 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        let lhs = self.parse(0)?;
+        if self.peek().kind != TokenKind::Comma {
+            return Err(format!(
+                "EDIT_DISTANCE() requires 2 or 3 arguments separated by ',' at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.advance(); // consume ','
+        let rhs = self.parse(0)?;
+        let metric = if self.peek().kind == TokenKind::Comma {
+            self.advance(); // consume ','
+            Some(self.parse(0)?)
+        } else {
+            None
+        };
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "EDIT_DISTANCE() accepts at most 3 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+
+        // Validate constant string metric at parse time for immediate error reporting.
+        if let Some(LogicalExpr::Literal(Value::String(m))) = &metric {
+            EditDistanceMetric::parse(m)
+                .map_err(|msg| format!("{} at line {}, col {}", msg, span.line, span.col))?;
+        }
+
+        Ok((lhs, rhs, metric))
     }
 
     fn apply_postfix(&mut self, lhs: LogicalExpr, op_token: Token) -> Result<LogicalExpr, String> {
@@ -1149,6 +1199,70 @@ mod tests {
                 "Unexpected error for '{}': got '{}'",
                 input,
                 err
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_edit_distance_function() {
+        let (expr, var_mgr) = parse_test_expr(r#"EDIT_DISTANCE(?x.name, "Beta")"#);
+        let x = var_mgr.vars()[0].clone();
+        assert_eq!(
+            expr,
+            LogicalExpr::EditDistance {
+                lhs: Box::new(LogicalExpr::Property {
+                    var: x,
+                    key: "name".to_string(),
+                }),
+                rhs: Box::new(LogicalExpr::Literal(Value::string("Beta"))),
+                metric: None,
+            }
+        );
+
+        let (expr2, var_mgr2) = parse_test_expr(r#"edit_distance(?x.a, $target, "damerau")"#);
+        let x2 = var_mgr2.vars()[0].clone();
+        assert_eq!(
+            expr2,
+            LogicalExpr::EditDistance {
+                lhs: Box::new(LogicalExpr::Property {
+                    var: x2,
+                    key: "a".to_string(),
+                }),
+                rhs: Box::new(LogicalExpr::Param("target".to_string())),
+                metric: Some(Box::new(LogicalExpr::Literal(Value::string("damerau")))),
+            }
+        );
+
+        let (expr3, var_mgr3) = parse_test_expr(r#"EDIT_DISTANCE(?x.a, "b", $metric)"#);
+        let x3 = var_mgr3.vars()[0].clone();
+        assert_eq!(
+            expr3,
+            LogicalExpr::EditDistance {
+                lhs: Box::new(LogicalExpr::Property {
+                    var: x3,
+                    key: "a".to_string(),
+                }),
+                rhs: Box::new(LogicalExpr::Literal(Value::string("b"))),
+                metric: Some(Box::new(LogicalExpr::Param("metric".to_string()))),
+            }
+        );
+
+        for (input, expected_err) in [
+            ("EDIT_DISTANCE()", "requires 2 or 3 arguments"),
+            ("EDIT_DISTANCE(?x)", "requires 2 or 3 arguments"),
+            (r#"EDIT_DISTANCE(?x, "a", "LCS", "extra")"#, "accepts at most 3 arguments"),
+            (r#"EDIT_DISTANCE(?x, "a", "BOGUS")"#, "Invalid EDIT_DISTANCE metric 'BOGUS'"),
+        ] {
+            let mut lexer = Lexer::new(input);
+            let tokens = lexer.tokenize().expect("lexing failed");
+            let mut pos = 0;
+            let mut vm = VarManager::new();
+            let res = ExprParser::new(&tokens, &mut pos, &mut vm).parse(0);
+            assert!(res.is_err(), "Expected error for '{}'", input);
+            assert!(
+                res.unwrap_err().contains(expected_err),
+                "Unexpected error for '{}'",
+                input
             );
         }
     }

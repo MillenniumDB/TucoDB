@@ -1,0 +1,5 @@
+?i,?i.name,?lev,?lcs,?ham,?dam,?dam_unrestricted,?jaro_half,?jw_boosts_prefix,?non_str_metric_null
+I1,Alpha,4,7,null,4,2,0.5,true,null
+I2,Beta,0,0,0,0,2,0.5,true,null
+I8,Theta,2,3,null,2,2,0.5,true,null
+I6,Zeta,1,2,1,1,2,0.5,true,null
