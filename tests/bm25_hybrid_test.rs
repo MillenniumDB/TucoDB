@@ -702,3 +702,50 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
         );
     }
 }
+
+#[test]
+fn test_hybrid_search_cosine_similarity_metric() {
+    let (_dir, db) = temp_db();
+    db.execute(
+        r#"INSERT
+            (D1 :Doc {body: "graph database engine", emb: tensorFloat("[1.0, 0.0, 0.0]")}),
+            (D2 :Doc {body: "graph storage btree", emb: tensorFloat("[0.0, 1.0, 0.0]")}),
+            (D3 :Doc {body: "unrelated topic", emb: tensorFloat("[0.8, 0.6, 0.0]")}),
+            (D4 :Doc {body: "zero vector", emb: tensorFloat("[0.0, 0.0, 0.0]")})"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "body_bm25" WITH { property: "body" }"#)
+        .unwrap();
+
+    let run = |metric: &str| {
+        db.query(&format!(
+            r#"CALL HYBRID_SEARCH({{
+                sparse: {{ index: "body_bm25", query: "graph" }},
+                dense: {{ property: "emb", query: tensorFloat("[1.0, 0.0, 0.0]"), metric: "{metric}" }},
+                fusion: "linear",
+                alpha: 0.5,
+                limit: 4
+            }}) YIELD ?object, ?score, ?dense_score
+            RETURN ?object, ?score, ?dense_score"#
+        ))
+        .unwrap()
+    };
+
+    let by_dist = run("cosine");
+    let by_sim = run("cosine_similarity");
+    assert_eq!(by_dist.len(), by_sim.len());
+    assert_eq!(by_sim.len(), 3);
+
+    for (rd, rs) in by_dist.rows().iter().zip(by_sim.rows().iter()) {
+        assert_eq!(rd.get(0), rs.get(0));
+        let (Value::Double(sd), Value::Double(ss)) = (rd.get(1).unwrap(), rs.get(1).unwrap()) else {
+            panic!("expected Double scores");
+        };
+        assert!((sd - ss).abs() < 1e-12, "fused score mismatch: {sd} vs {ss}");
+
+        let (Value::Double(dd), Value::Double(ds)) = (rd.get(2).unwrap(), rs.get(2).unwrap()) else {
+            panic!("expected Double dense_scores");
+        };
+        assert!(((1.0 - dd) - ds).abs() < 1e-12, "dense_score mismatch: dist={dd}, sim={ds}");
+    }
+}

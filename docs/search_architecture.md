@@ -181,7 +181,7 @@ Files: [`src/catalog/tensor.rs`](../src/catalog/tensor.rs), [`src/storage/tensor
 - **Integrity:** `Database::check_integrity` checks that every referenced slot is ALIVE for the referencing entity, that the free chain holds only FREE slots, and that every slot is referenced or free.
 
 ### 5.2 Fast-Path Execution & Optimizer Rewrite
-1. **Zero-materialization expressions (`TensorPropDistanceExpr`)**: When `COSINE_DISTANCE` / `EUCLIDEAN_DISTANCE` / `MANHATTAN_DISTANCE` / `DOT_PRODUCT` references a tensor property, `Optimizer::lower_expr` lowers it to `TensorPropDistanceExpr`, which calls `TensorFileStore::distance_to_slot` using thread-local scratch buffers (`SCRATCH_BYTES`, `SCRATCH_F32`, `SCRATCH_F64`) with zero per-row heap allocations.
+1. **Zero-materialization expressions (`TensorPropDistanceExpr`)**: When `COSINE_DISTANCE` / `COSINE_SIMILARITY` / `EUCLIDEAN_DISTANCE` / `MANHATTAN_DISTANCE` / `DOT_PRODUCT` references a tensor property, `Optimizer::lower_expr` lowers it to `TensorPropDistanceExpr`, which calls `TensorFileStore::distance_to_slot` using thread-local scratch buffers (`SCRATCH_BYTES`, `SCRATCH_F32`, `SCRATCH_F64`) with zero per-row heap allocations.
 2. **Top-K Scan Rewrite (`try_build_tensor_top_k_scan` in [`src/query/optimizer/mod.rs`](../src/query/optimizer/mod.rs))**:
    - Rewrites `Op::TopK` (fused from `ORDER BY ... LIMIT` by `rewriter.rs`) into `TensorTopKScan` when:
      - Top-level scope (`safe_assigned_vars.is_empty()`), single sort item,
@@ -206,7 +206,7 @@ Files: [`src/storage/sparse_search/hybrid.rs`](../src/storage/sparse_search/hybr
 4. Computes `candidate_k = max(limit * oversample, MIN_HYBRID_CANDIDATES (100))` and executes the sparse branch (`Bm25Index::search_top_k`) and dense branch (`run_dense_top_k`) concurrently inside `std::thread::scope`.
 5. **Exact Score Backfill (both ways):** When `fusion` is `Linear` or `Dbsf`, any entity present in `sparse_hits` but absent from `dense_hits` is probed via `get_tensor_slot` + `store.distance_to_slot` so its true dense similarity enters normalization instead of `0.0`; and any entity present only in `dense_hits` gets its exact BM25 score from `Bm25Index::score_entities` (one postings probe per query term and entity), so a dense hit that also matches the text is not scored as a non-match.
 6. Calls `fuse_hybrid_results`:
-   - `dense_to_similarity`: `Cosine -> 1 - d/2`, `Euclidean | Manhattan -> 1 / (1 + d)`, `DotProduct -> d`.
+   - `dense_to_similarity`: `Cosine -> 1 - d/2`, `CosineSimilarity -> (s + 1)/2`, `Euclidean | Manhattan -> 1 / (1 + d)`, `DotProduct -> d`.
    - `Rrf`: `(1 - alpha) / (rrf_k + r_sparse) + alpha / (rrf_k + r_dense)`.
    - `Linear`: dense similarities are min-max normalized to `[0, 1]` (span ≤ `1e-12` → `1.0`); BM25 scores, which have a natural zero, are divided by their maximum, so the lowest BM25 hit keeps a positive weight. Absent → `0.0`.
    - `Dbsf`: Normalize via `[mean - 3*std, mean + 3*std]` clamped to `[0, 1]` (`std <= 1e-12` → `1.0`), absent → `0.0`.

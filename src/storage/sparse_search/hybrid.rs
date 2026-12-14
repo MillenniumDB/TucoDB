@@ -50,6 +50,7 @@ impl fmt::Display for FusionMethod {
 pub fn parse_distance_metric(s: &str) -> Option<DistanceMetric> {
     match s.to_ascii_lowercase().as_str() {
         "cosine" | "cosine_distance" => Some(DistanceMetric::Cosine),
+        "cosine_similarity" => Some(DistanceMetric::CosineSimilarity),
         "euclidean" | "euclidean_distance" | "l2" => Some(DistanceMetric::Euclidean),
         "manhattan" | "manhattan_distance" | "l1" => Some(DistanceMetric::Manhattan),
         "dot" | "dot_product" | "ip" | "inner_product" => Some(DistanceMetric::DotProduct),
@@ -63,6 +64,7 @@ pub fn parse_distance_metric(s: &str) -> Option<DistanceMetric> {
 pub fn dense_to_similarity(metric: DistanceMetric, raw_score: f64) -> f64 {
     match metric {
         DistanceMetric::Cosine => 1.0 - (raw_score * 0.5),
+        DistanceMetric::CosineSimilarity => (raw_score + 1.0) * 0.5,
         DistanceMetric::Euclidean | DistanceMetric::Manhattan => 1.0 / (1.0 + raw_score.max(0.0)),
         DistanceMetric::DotProduct => raw_score,
     }
@@ -350,5 +352,57 @@ mod tests {
             fused.iter().map(|h| h.entity_id).collect::<Vec<_>>(),
             vec![1, 2, 3, 4]
         );
+    }
+
+    #[test]
+    fn test_cosine_similarity_hybrid_metric_matches_cosine_distance() {
+        assert_eq!(
+            parse_distance_metric("cosine_similarity"),
+            Some(DistanceMetric::CosineSimilarity)
+        );
+        for sim in [-1.0_f64, -0.5, 0.0, 0.25, 1.0] {
+            let d = 1.0 - sim;
+            let from_dist = dense_to_similarity(DistanceMetric::Cosine, d);
+            let from_sim = dense_to_similarity(DistanceMetric::CosineSimilarity, sim);
+            assert!((from_dist - from_sim).abs() < 1e-12);
+        }
+
+        let sparse = vec![(10.0, 1), (4.0, 2)];
+        let dense_dist = vec![(0.05, 3), (0.4, 2)];
+        let dense_sim = vec![(0.95, 3), (0.6, 2)];
+        let mut backfill_dist = HashMap::new();
+        backfill_dist.insert(1, 0.02);
+        let mut backfill_sim = HashMap::new();
+        backfill_sim.insert(1, 0.98);
+
+        for method in [FusionMethod::Rrf, FusionMethod::Linear, FusionMethod::Dbsf] {
+            let a = fuse_hybrid_results(
+                &sparse,
+                &dense_dist,
+                &HashMap::new(),
+                &backfill_dist,
+                DistanceMetric::Cosine,
+                method,
+                0.5,
+                60.0,
+                10,
+            );
+            let b = fuse_hybrid_results(
+                &sparse,
+                &dense_sim,
+                &HashMap::new(),
+                &backfill_sim,
+                DistanceMetric::CosineSimilarity,
+                method,
+                0.5,
+                60.0,
+                10,
+            );
+            assert_eq!(a.len(), b.len());
+            for (ha, hb) in a.iter().zip(b.iter()) {
+                assert_eq!(ha.entity_id, hb.entity_id);
+                assert!((ha.score - hb.score).abs() < 1e-12);
+            }
+        }
     }
 }

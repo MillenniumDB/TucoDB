@@ -199,6 +199,7 @@ INSERT (P3 :AcademicArticle {
 | Function | Meaning | Best Matches First |
 | :--- | :--- | :--- |
 | `COSINE_DISTANCE(a, b)` | $1 - \frac{a \cdot b}{\|a\|\|b\|}$ (range `[0, 2]`) | `ORDER BY ?d ASC` (default) |
+| `COSINE_SIMILARITY(a, b)` | $\frac{a \cdot b}{\|a\|\|b\|}$ (range `[-1, 1]`) | `ORDER BY ?s DESC` |
 | `EUCLIDEAN_DISTANCE(a, b)` | L2 distance $\sqrt{\sum (a_i - b_i)^2}$ | `ORDER BY ?d ASC` |
 | `MANHATTAN_DISTANCE(a, b)` | L1 distance $\sum \|a_i - b_i\|$ | `ORDER BY ?d ASC` |
 | `DOT_PRODUCT(a, b)` | Inner product $\sum a_i b_i$ (`NULL` if it overflows to NaN) | `ORDER BY ?d DESC` |
@@ -260,7 +261,7 @@ CALL HYBRID_SEARCH({
     dense: {
         property: "embedding",
         query: $query_vec,                -- tensor literal, $param, or ?node.embedding
-        metric: "cosine"                  -- optional: "cosine" | "euclidean" | "manhattan" | "dot_product"
+        metric: "cosine"                  -- optional: "cosine" | "cosine_similarity" | "euclidean" | "manhattan" | "dot_product"
     },
     fusion: "rrf",                        -- optional: "rrf" | "linear" | "dbsf"
     alpha: 0.5,                           -- optional: dense weight in [0.0, 1.0] (sparse = 1 - alpha)
@@ -280,7 +281,7 @@ CALL HYBRID_SEARCH({
 | `sparse.k1` / `sparse.b` | No | Index defaults | Query-time BM25 parameter overrides |
 | `dense.property` | Yes | — | Name of the dense tensor property (on the same node/edge side as `sparse.index`) |
 | `dense.query` | Yes | — | Query vector (`tensorFloat`/`tensorDouble` literal, `$param`, or variable property) |
-| `dense.metric` | No | `"cosine"` | `"cosine"`, `"euclidean"` (`"l2"`), `"manhattan"` (`"l1"`), or `"dot_product"` (`"dot"`, `"ip"`) |
+| `dense.metric` | No | `"cosine"` | `"cosine"`, `"cosine_similarity"`, `"euclidean"` (`"l2"`), `"manhattan"` (`"l1"`), or `"dot_product"` (`"dot"`, `"ip"`) |
 | `fusion` | No | `"rrf"` | `"rrf"`, `"linear"` (`"minmax"`), or `"dbsf"` |
 | `alpha` | No | `0.5` | Dense weight in `[0.0, 1.0]`; sparse weight is `1.0 - alpha` (`0.0` = sparse only, `1.0` = dense only) |
 | `rrf_k` | No | `60` | Smoothing constant $k$ for RRF (higher reduces sensitivity to top ranks) |
@@ -292,7 +293,7 @@ CALL HYBRID_SEARCH({
 - `?object`: Matched node or edge.
 - `?score`: Final fused score (higher is better).
 - `?sparse_score`: Raw BM25 score (`NULL` if the entity did not match the lexical query).
-- `?dense_score`: Raw dense metric value (distance for cosine/L2/L1, inner product for dot product; `NULL` if unavailable).
+- `?dense_score`: Raw dense metric value (distance for cosine/L2/L1, similarity for cosine_similarity, inner product for dot product; `NULL` if unavailable).
 - `?match`: The BM25-indexed string property value.
 - Defaults if `YIELD` is omitted or `YIELD *`: `?object, ?score`.
 

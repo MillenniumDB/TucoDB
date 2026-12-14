@@ -320,7 +320,7 @@ impl BindingIter for TensorTopKScan {
                 Some(query_tensor)
                     if query_tensor.dtype() == store.dtype
                         && query_tensor.dim() == store.dim as usize
-                        && !(self.metric == DistanceMetric::Cosine
+                        && !(self.metric.requires_norm()
                             && query_tensor.norm() == 0.0) =>
                 {
                     Some((store, query_tensor))

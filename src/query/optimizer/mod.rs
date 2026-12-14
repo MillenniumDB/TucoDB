@@ -319,7 +319,7 @@ impl Optimizer {
                         )))
                     }
                     (Some((l_var, l_key)), None) => {
-                        // All four metrics are symmetric: d(a, b) == d(b, a)
+                        // All tensor metrics are symmetric: d(a, b) == d(b, a)
                         let q_expr = self.lower_expr(rhs)?;
                         Ok(Box::new(TensorPropDistanceExpr::new(
                             *metric,

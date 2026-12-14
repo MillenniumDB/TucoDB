@@ -227,7 +227,7 @@ impl BindingIter for HybridSearchScan {
             match m_expr.eval(ctx)?.as_ref() {
                 Value::String(s) => parse_distance_metric(s).ok_or_else(|| {
                     DatabaseError::QueryExecution(format!(
-                        "Invalid HYBRID_SEARCH dense.metric \"{}\". Expected one of: cosine, euclidean, manhattan, dot_product",
+                        "Invalid HYBRID_SEARCH dense.metric \"{}\". Expected one of: cosine, cosine_similarity, euclidean, manhattan, dot_product",
                         s
                     ))
                 })?,

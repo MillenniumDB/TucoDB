@@ -732,3 +732,137 @@ fn t5_nan_dot_product_does_not_pin_the_top_k() {
     assert_eq!(scores[2], Value::Null, "NaN is a null score, sorted last: {scores:?}");
     assert!(matches!(scores[0], Value::Double(v) if v == 1e308), "{scores:?}");
 }
+
+#[test]
+fn test_cosine_similarity_topk_expressions_and_null_handling() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create(tmp.path()).unwrap();
+    db.execute(
+        r#"INSERT
+            (A1 :Article {emb: tensorFloat("[4.0, 0.0, 0.0, 0.0]"), d: tensorDouble("[3.0, 4.0]")}),
+            (A2 :Article {emb: tensorFloat("[3.0, 0.0, 0.0, 0.0]"), d: tensorDouble("[4.0, -3.0]")}),
+            (A3 :Article {emb: tensorFloat("[0.0, 4.0, 0.0, 0.0]"), d: tensorDouble("[-3.0, -4.0]")}),
+            (A4 :Article {emb: tensorFloat("[-4.0, 0.0, 0.0, 0.0]"), d: tensorDouble("[0.0, 0.0]")}),
+            (A5 :Article {emb: tensorFloat("[0.0, 0.0, 0.0, 0.0]")}),
+            (A6 :Article),
+            (A1)-[:REL {emb: tensorFloat("[0.0, 4.0, 0.0, 0.0]")}]->(A3),
+            (A1)-[:REL {emb: tensorFloat("[4.0, 0.0, 0.0, 0.0]")}]->(A2)"#,
+    )
+    .unwrap();
+
+    // 1. Top-K fast path with DESC ordering (highest similarity first, NULLs last)
+    let topk_desc = r#"
+LET ?q = A1
+MATCH (?a :Article)
+LET ?sim = COSINE_SIMILARITY(?q.emb, ?a.emb)
+ORDER BY ?sim DESC
+RETURN ?a, ?sim
+LIMIT 6
+"#;
+    let explain = db.explain(topk_desc, false).unwrap();
+    let tree = explain.physical_plan.format_tree(None);
+    assert!(
+        tree.contains("TensorTopKScan") && tree.contains("COSINE_SIMILARITY"),
+        "Expected TensorTopKScan for COSINE_SIMILARITY, got:\n{tree}"
+    );
+    let res = db.query(topk_desc).unwrap();
+    assert_eq!(res.len(), 6);
+    let scores: Vec<Value> = res.rows().iter().map(|r| r.get(1).unwrap().clone()).collect();
+    assert_eq!(
+        scores,
+        vec![
+            Value::Double(1.0),
+            Value::Double(1.0),
+            Value::Double(0.0),
+            Value::Double(-1.0),
+            Value::Null,
+            Value::Null,
+        ]
+    );
+
+    // 2. Top-K fast path with ASC ordering (NULLs first, then -1.0) + OFFSET
+    let topk_asc = r#"
+MATCH (?a :Article)
+LET ?sim = cosine_similarity(?a.emb, tensorFloat("[1.0, 0.0, 0.0, 0.0]"))
+ORDER BY ?sim ASC
+RETURN ?a, ?sim
+LIMIT 3 OFFSET 1
+"#;
+    let res_asc = db.query(topk_asc).unwrap();
+    let scores_asc: Vec<Value> = res_asc.rows().iter().map(|r| r.get(1).unwrap().clone()).collect();
+    assert_eq!(
+        scores_asc,
+        vec![Value::Null, Value::Double(-1.0), Value::Double(0.0)]
+    );
+
+    // 3. Zero-norm query vector yields NULL for every row
+    let zero_q = db
+        .query(
+            r#"MATCH (?a :Article)
+               LET ?sim = COSINE_SIMILARITY(tensorFloat("[0.0, 0.0, 0.0, 0.0]"), ?a.emb)
+               ORDER BY ?sim DESC
+               RETURN ?a, ?sim
+               LIMIT 3"#,
+        )
+        .unwrap();
+    assert_eq!(zero_q.len(), 3);
+    assert!(zero_q.rows().iter().all(|r| r.get(1) == Some(&Value::Null)));
+
+    // 4. tensorDouble + WHERE filter + literal-literal evaluation + mismatched dtype/dim
+    let dbl = db
+        .query(
+            r#"MATCH (?a :Article)
+               WHERE COSINE_SIMILARITY(?a.d, tensorDouble("[3.0, 4.0]")) >= 0.0
+               RETURN ?a,
+                      COSINE_SIMILARITY(?a.d, tensorDouble("[3.0, 4.0]")) AS ?s,
+                      COSINE_SIMILARITY(tensorFloat("[1.0, 0.0]"), tensorFloat("[0.0, 1.0]")) AS ?lit,
+                      COSINE_SIMILARITY(?a.d, tensorFloat("[3.0, 4.0]")) AS ?mismatch
+               ORDER BY ?s DESC"#,
+        )
+        .unwrap();
+    assert_eq!(dbl.len(), 2);
+    assert_eq!(dbl.rows()[0].get(1), Some(&Value::Double(1.0)));
+    assert_eq!(dbl.rows()[1].get(1), Some(&Value::Double(0.0)));
+    assert_eq!(dbl.rows()[0].get(2), Some(&Value::Double(0.0)));
+    assert_eq!(dbl.rows()[0].get(3), Some(&Value::Null));
+
+    // 5. Edge property evaluation
+    let edge_res = db
+        .query(
+            r#"MATCH (A1)-[?e :REL]->(?to)
+               LET ?sim = COSINE_SIMILARITY(?e.emb, tensorFloat("[1.0, 0.0, 0.0, 0.0]"))
+               ORDER BY ?sim DESC
+               RETURN ?to, ?sim"#,
+        )
+        .unwrap();
+    assert_eq!(edge_res.len(), 2);
+    assert_eq!(edge_res.rows()[0].get(1), Some(&Value::Double(1.0)));
+    assert_eq!(edge_res.rows()[1].get(1), Some(&Value::Double(0.0)));
+
+    // 6. Unlabeled Top-K scan (exercises parallel_top_k_scan + collect_valid_entity_ids)
+    let unlabeled_desc = db
+        .query(
+            r#"MATCH (?a)
+               LET ?sim = COSINE_SIMILARITY(tensorFloat("[1.0, 0.0, 0.0, 0.0]"), ?a.emb)
+               ORDER BY ?sim DESC
+               RETURN ?a, ?sim
+               LIMIT 6"#,
+        )
+        .unwrap();
+    let unlabeled_scores: Vec<Value> = unlabeled_desc
+        .rows()
+        .iter()
+        .map(|r| r.get(1).unwrap().clone())
+        .collect();
+    assert_eq!(
+        unlabeled_scores,
+        vec![
+            Value::Double(1.0),
+            Value::Double(1.0),
+            Value::Double(0.0),
+            Value::Double(-1.0),
+            Value::Null,
+            Value::Null,
+        ]
+    );
+}

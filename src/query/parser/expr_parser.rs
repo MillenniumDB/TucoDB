@@ -448,6 +448,14 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     rhs: Box::new(rhs),
                 })
             }
+            "COSINE_SIMILARITY" => {
+                let (lhs, rhs) = self.parse_two_fn_args("COSINE_SIMILARITY", span)?;
+                Ok(LogicalExpr::TensorDistance {
+                    metric: DistanceMetric::CosineSimilarity,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                })
+            }
             "EUCLIDEAN_DISTANCE" => {
                 let (lhs, rhs) = self.parse_two_fn_args("EUCLIDEAN_DISTANCE", span)?;
                 Ok(LogicalExpr::TensorDistance {

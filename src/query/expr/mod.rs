@@ -230,8 +230,8 @@ impl BindingExpr for PropertiesExpr {
     }
 }
 
-/// Evaluates a tensor distance / similarity function (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`,
-/// `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) on two arbitrary sub-expressions.
+/// Evaluates a tensor distance / similarity function (`COSINE_DISTANCE`, `COSINE_SIMILARITY`,
+/// `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) on two arbitrary sub-expressions.
 #[derive(Debug)]
 pub struct TensorDistanceExpr {
     pub metric: DistanceMetric,

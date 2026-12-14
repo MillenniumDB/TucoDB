@@ -70,6 +70,7 @@ impl fmt::Display for TensorDType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DistanceMetric {
     Cosine,
+    CosineSimilarity,
     Euclidean,
     Manhattan,
     DotProduct,
@@ -79,6 +80,7 @@ impl DistanceMetric {
     pub const fn fn_name(self) -> &'static str {
         match self {
             Self::Cosine => "COSINE_DISTANCE",
+            Self::CosineSimilarity => "COSINE_SIMILARITY",
             Self::Euclidean => "EUCLIDEAN_DISTANCE",
             Self::Manhattan => "MANHATTAN_DISTANCE",
             Self::DotProduct => "DOT_PRODUCT",
@@ -86,10 +88,17 @@ impl DistanceMetric {
     }
 
     /// Returns `true` if smaller scores mean more similar (distance), or `false` if larger scores
-    /// mean more similar (`DOT_PRODUCT`).
+    /// mean more similar (`COSINE_SIMILARITY`, `DOT_PRODUCT`).
     #[inline]
     pub const fn is_distance(self) -> bool {
-        !matches!(self, Self::DotProduct)
+        !matches!(self, Self::CosineSimilarity | Self::DotProduct)
+    }
+
+    /// Returns `true` if the metric divides by vector L2 norms (and thus yields `None` / `NULL`
+    /// when either operand has zero norm).
+    #[inline]
+    pub const fn requires_norm(self) -> bool {
+        matches!(self, Self::Cosine | Self::CosineSimilarity)
     }
 }
 
@@ -483,15 +492,23 @@ fn rankable(dot: f64) -> Option<f64> {
     (!dot.is_nan()).then_some(dot)
 }
 
+/// Computes cosine similarity `dot / (norm_a * norm_b)`, clamped to `[-1.0, 1.0]`.
+/// Returns `None` if either vector has zero norm or a non-finite norm product.
+#[inline]
+pub fn cosine_similarity_from_dot(dot: f64, norm_a: f64, norm_b: f64) -> Option<f64> {
+    let denom = norm_a * norm_b;
+    if denom == 0.0 || !denom.is_finite() || dot.is_nan() {
+        return None;
+    }
+    let sim = (dot / denom).clamp(-1.0, 1.0);
+    Some(if sim == 0.0 { 0.0 } else { sim })
+}
+
 /// Computes cosine distance `1.0 - (dot / (norm_a * norm_b))`.
 /// Returns `None` if either vector has zero norm.
 #[inline]
 pub fn cosine_distance_from_dot(dot: f64, norm_a: f64, norm_b: f64) -> Option<f64> {
-    let denom = norm_a * norm_b;
-    if denom == 0.0 || !denom.is_finite() {
-        return None;
-    }
-    let sim = (dot / denom).clamp(-1.0, 1.0);
+    let sim = cosine_similarity_from_dot(dot, norm_a, norm_b)?;
     let dist = 1.0 - sim;
     Some(if dist == 0.0 { 0.0 } else { dist })
 }
@@ -511,6 +528,12 @@ pub fn compute_metric_f32(
                 return None;
             }
             cosine_distance_from_dot(dot_f32(a, b), norm_a, norm_b)
+        }
+        DistanceMetric::CosineSimilarity => {
+            if norm_a == 0.0 || norm_b == 0.0 {
+                return None;
+            }
+            cosine_similarity_from_dot(dot_f32(a, b), norm_a, norm_b)
         }
         DistanceMetric::Euclidean => Some(euclidean_f32(a, b)),
         DistanceMetric::Manhattan => Some(manhattan_f32(a, b)),
@@ -534,6 +557,12 @@ pub fn compute_metric_f64(
             }
             cosine_distance_from_dot(dot_f64(a, b), norm_a, norm_b)
         }
+        DistanceMetric::CosineSimilarity => {
+            if norm_a == 0.0 || norm_b == 0.0 {
+                return None;
+            }
+            cosine_similarity_from_dot(dot_f64(a, b), norm_a, norm_b)
+        }
         DistanceMetric::Euclidean => Some(euclidean_f64(a, b)),
         DistanceMetric::Manhattan => Some(manhattan_f64(a, b)),
         DistanceMetric::DotProduct => rankable(dot_f64(a, b)),
@@ -542,7 +571,7 @@ pub fn compute_metric_f64(
 
 /// Evaluates a distance / similarity metric on two `Value` operands.
 /// Returns `Value::Null` when either operand is `Null`, non-tensor, mismatched dtype/dim,
-/// or when computing cosine distance with a zero vector.
+/// or when computing a cosine metric with a zero vector.
 pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) -> Value {
     match (lhs, rhs) {
         (Value::TensorF32(a), Value::TensorF32(b)) if a.len() == b.len() => {
@@ -551,6 +580,11 @@ pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) ->
                     let na = norm_f32(a);
                     let nb = norm_f32(b);
                     cosine_distance_from_dot(dot_f32(a, b), na, nb)
+                }
+                DistanceMetric::CosineSimilarity => {
+                    let na = norm_f32(a);
+                    let nb = norm_f32(b);
+                    cosine_similarity_from_dot(dot_f32(a, b), na, nb)
                 }
                 DistanceMetric::Euclidean => Some(euclidean_f32(a, b)),
                 DistanceMetric::Manhattan => Some(manhattan_f32(a, b)),
@@ -564,6 +598,11 @@ pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) ->
                     let na = norm_f64(a);
                     let nb = norm_f64(b);
                     cosine_distance_from_dot(dot_f64(a, b), na, nb)
+                }
+                DistanceMetric::CosineSimilarity => {
+                    let na = norm_f64(a);
+                    let nb = norm_f64(b);
+                    cosine_similarity_from_dot(dot_f64(a, b), na, nb)
                 }
                 DistanceMetric::Euclidean => Some(euclidean_f64(a, b)),
                 DistanceMetric::Manhattan => Some(manhattan_f64(a, b)),
@@ -646,11 +685,27 @@ mod tests {
         let a = Value::TensorF32(parse_tensor_f32("[1.0, 0.0, 0.0]").unwrap());
         let b = Value::TensorF32(parse_tensor_f32("[0.0, 1.0, 0.0]").unwrap());
         let c = Value::TensorF32(parse_tensor_f32("[2.0, 0.0, 0.0]").unwrap());
+        let opp = Value::TensorF32(parse_tensor_f32("[-2.0, 0.0, 0.0]").unwrap());
         let z = Value::TensorF32(parse_tensor_f32("[0.0, 0.0, 0.0]").unwrap());
 
         assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &c), Value::Double(0.0));
         assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &b), Value::Double(1.0));
         assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &z), Value::Null);
+        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &c), Value::Double(1.0));
+        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &b), Value::Double(0.0));
+        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &opp), Value::Double(-1.0));
+        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &z), Value::Null);
+        assert!(!DistanceMetric::CosineSimilarity.is_distance());
+        assert!(DistanceMetric::CosineSimilarity.requires_norm());
+
+        let da = Value::TensorF64(parse_tensor_f64("[3.0, 4.0]").unwrap());
+        let db = Value::TensorF64(parse_tensor_f64("[4.0, -3.0]").unwrap());
+        let dc = Value::TensorF64(parse_tensor_f64("[-6.0, -8.0]").unwrap());
+        let dz = Value::TensorF64(parse_tensor_f64("[0.0, 0.0]").unwrap());
+        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &da), Value::Double(1.0));
+        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &db), Value::Double(0.0));
+        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &dc), Value::Double(-1.0));
+        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &dz), Value::Null);
         assert_eq!(eval_tensor_distance(DistanceMetric::DotProduct, &a, &c), Value::Double(2.0));
         assert_eq!(eval_tensor_distance(DistanceMetric::Manhattan, &a, &b), Value::Double(2.0));
         let euc = eval_tensor_distance(DistanceMetric::Euclidean, &a, &b);

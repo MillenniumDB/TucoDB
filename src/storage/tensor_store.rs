@@ -674,7 +674,7 @@ impl TensorFileStore {
             return Ok(None);
         }
 
-        let norm = if metric == DistanceMetric::Cosine {
+        let norm = if metric.requires_norm() {
             if query.norm() == 0.0 {
                 return Ok(None);
             }
@@ -723,7 +723,7 @@ impl TensorFileStore {
     /// bypassing `BufferManager` and avoiding per-vector heap allocations.
     ///
     /// Collects entity IDs that currently have an ALIVE slot producing a non-NULL distance
-    /// for `metric` (all ALIVE slots, excluding zero-norm vectors for `DistanceMetric::Cosine`).
+    /// for `metric` (all ALIVE slots, excluding zero-norm vectors for cosine metrics).
     pub fn collect_valid_entity_ids(&self, metric: DistanceMetric) -> Result<Vec<u64>> {
         let (slot_count, deferred_frees, pending_alive) = {
             let st = self.state.lock().unwrap();
@@ -753,7 +753,7 @@ impl TensorFileStore {
             let off = (s as usize) * META_RECORD_SIZE;
             if let Some((eid, norm)) =
                 decode_meta_record(&meta_bytes[off..off + META_RECORD_SIZE])
-                && !(metric == DistanceMetric::Cosine && norm == 0.0)
+                && !(metric.requires_norm() && norm == 0.0)
             {
                 ids.push(eid);
             }
@@ -777,7 +777,7 @@ impl TensorFileStore {
         if top_n == 0 || query.dtype() != self.dtype || query.dim() != self.dim as usize {
             return Ok(Vec::new());
         }
-        if metric == DistanceMetric::Cosine && query.norm() == 0.0 {
+        if metric.requires_norm() && query.norm() == 0.0 {
             return Ok(Vec::new());
         }
 
@@ -835,7 +835,7 @@ impl TensorFileStore {
                     if let Some((eid, norm)) =
                         decode_meta_record(&meta_bytes[m_off..m_off + META_RECORD_SIZE])
                     {
-                        if metric == DistanceMetric::Cosine && norm == 0.0 {
+                        if metric.requires_norm() && norm == 0.0 {
                             continue;
                         }
                         if entity_filter(eid) {
@@ -866,7 +866,7 @@ impl TensorFileStore {
                     else {
                         continue;
                     };
-                    if metric == DistanceMetric::Cosine && norm == 0.0 {
+                    if metric.requires_norm() && norm == 0.0 {
                         continue;
                     }
                     if !entity_filter(eid) {

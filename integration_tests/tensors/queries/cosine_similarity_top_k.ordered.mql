@@ -1,0 +1,6 @@
+LET ?fixedArticle = art101811
+MATCH (?similarArticle :AcademicArticle)
+LET ?similarity = COSINE_SIMILARITY(?fixedArticle.embedding, ?similarArticle.embedding)
+ORDER BY ?similarity DESC
+RETURN ?similarArticle, ?similarity
+LIMIT 4
