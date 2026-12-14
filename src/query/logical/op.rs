@@ -359,6 +359,10 @@ pub enum Op {
         /// Pairs of `(canonical_output_name, target_var)`, e.g. `("object", ?object)`.
         yield_vars: Vec<(String, Var)>,
     },
+    ShowIndexes {
+        out_vars: Vec<Var>,
+        headers: Vec<String>,
+    },
     ShowTextIndexes {
         out_vars: Vec<Var>,
         headers: Vec<String>,
@@ -609,7 +613,9 @@ impl Op {
                     var_mgr.refresh_var(v);
                 }
             }
-            Self::ShowTextIndexes { out_vars, .. } | Self::ShowBm25Indexes { out_vars, .. } => {
+            Self::ShowIndexes { out_vars, .. }
+            | Self::ShowTextIndexes { out_vars, .. }
+            | Self::ShowBm25Indexes { out_vars, .. } => {
                 for v in out_vars {
                     var_mgr.refresh_var(v);
                 }
@@ -751,7 +757,9 @@ impl Op {
             Self::Call { call, .. } => {
                 call.visit_exprs(&mut |arg| arg.collect_params(out));
             }
-            Self::ShowTextIndexes { .. } | Self::ShowBm25Indexes { .. } => {}
+            Self::ShowIndexes { .. }
+            | Self::ShowTextIndexes { .. }
+            | Self::ShowBm25Indexes { .. } => {}
             Self::Describe { input, .. } => {
                 if let Some(child) = input {
                     child.collect_params(out);
@@ -850,7 +858,9 @@ impl Op {
             Self::Call { call, .. } => {
                 call.visit_exprs(&mut |arg| arg.collect_derived_exprs(out));
             }
-            Self::ShowTextIndexes { .. } | Self::ShowBm25Indexes { .. } => {}
+            Self::ShowIndexes { .. }
+            | Self::ShowTextIndexes { .. }
+            | Self::ShowBm25Indexes { .. } => {}
             Self::Describe { input, .. } => {
                 if let Some(child) = input {
                     child.collect_derived_exprs(out);
@@ -955,7 +965,9 @@ impl Op {
             Self::Call { call, .. } => {
                 call.visit_exprs(&mut |arg| arg.collect_properties(out));
             }
-            Self::ShowTextIndexes { .. } | Self::ShowBm25Indexes { .. } => {}
+            Self::ShowIndexes { .. }
+            | Self::ShowTextIndexes { .. }
+            | Self::ShowBm25Indexes { .. } => {}
             Self::Describe { input, .. } => {
                 if let Some(child) = input {
                     child.collect_properties(out);
@@ -1086,7 +1098,9 @@ impl Op {
                     out.insert(v.clone());
                 }
             }
-            Self::ShowTextIndexes { out_vars, .. } | Self::ShowBm25Indexes { out_vars, .. } => {
+            Self::ShowIndexes { out_vars, .. }
+            | Self::ShowTextIndexes { out_vars, .. }
+            | Self::ShowBm25Indexes { out_vars, .. } => {
                 for v in out_vars {
                     out.insert(v.clone());
                 }
@@ -1214,7 +1228,9 @@ impl Op {
                     out.insert(v.clone());
                 }
             }
-            Self::ShowTextIndexes { out_vars, .. } | Self::ShowBm25Indexes { out_vars, .. } => {
+            Self::ShowIndexes { out_vars, .. }
+            | Self::ShowTextIndexes { out_vars, .. }
+            | Self::ShowBm25Indexes { out_vars, .. } => {
                 for v in out_vars {
                     out.insert(v.clone());
                 }
@@ -1499,6 +1515,9 @@ impl Op {
                     write!(f, "{} AS {}", slot, var)?;
                 }
                 writeln!(f, "])")
+            }
+            Self::ShowIndexes { .. } => {
+                writeln!(f, "{}OpShowIndexes", pad)
             }
             Self::ShowTextIndexes { .. } => {
                 writeln!(f, "{}OpShowTextIndexes", pad)

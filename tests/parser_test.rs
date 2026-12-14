@@ -2322,3 +2322,55 @@ fn test_match_describe_pipeline() {
         );
     }
 }
+
+#[test]
+fn test_parse_show_indexes() {
+    for q in [
+        "SHOW INDEX",
+        "Show Index;",
+        // Plural alias still accepted by the parser
+        "SHOW INDEXES",
+        "show indexes",
+    ] {
+        let mut var_mgr = VarManager::new();
+        let op = parse_query(q, &mut var_mgr).unwrap_or_else(|e| panic!("failed to parse '{q}': {e}"));
+        match op {
+            hupaludb::query::logical::op::Op::ShowIndexes { headers, out_vars } => {
+                assert_eq!(
+                    headers,
+                    vec!["?name", "?type", "?target", "?property", "?options", "?stats"]
+                );
+                assert_eq!(out_vars.len(), 6);
+            }
+            other => panic!("Expected Op::ShowIndexes for '{q}', got {:?}", other),
+        }
+    }
+
+    // EXPLAIN and EXPLAIN ANALYZE wrap Op::ShowIndexes
+    for (q, expected_analyze) in [
+        ("EXPLAIN SHOW INDEX", false),
+        ("EXPLAIN ANALYZE SHOW INDEX", true),
+    ] {
+        let mut var_mgr = VarManager::new();
+        let op = parse_query(q, &mut var_mgr).unwrap();
+        match op {
+            hupaludb::query::logical::op::Op::Explain { op: inner, analyze } => {
+                assert_eq!(analyze, expected_analyze);
+                assert!(matches!(
+                    *inner,
+                    hupaludb::query::logical::op::Op::ShowIndexes { .. }
+                ));
+            }
+            other => panic!("Expected Op::Explain for '{q}', got {:?}", other),
+        }
+    }
+
+    // Invalid SHOW statements fail cleanly
+    for bad in ["SHOW", "SHOW FOOBAR", "SHOW INDEX EXTRA", "SHOW 123"] {
+        let mut var_mgr = VarManager::new();
+        assert!(
+            parse_query(bad, &mut var_mgr).is_err(),
+            "expected parse error for '{bad}'"
+        );
+    }
+}

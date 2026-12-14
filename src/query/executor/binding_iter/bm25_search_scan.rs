@@ -379,7 +379,7 @@ impl BindingIter for Bm25SearchScan {
     }
 }
 
-/// Physical Volcano iterator for `SHOW BM25 INDEX` / `SHOW BM25 INDEXES`.
+/// Physical Volcano iterator for `SHOW BM25 INDEX` (alias `SHOW BM25 INDEXES`).
 #[derive(Debug)]
 pub struct ShowBm25IndexesIter {
     out_vars: Vec<Var>,

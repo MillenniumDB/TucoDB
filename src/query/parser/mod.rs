@@ -693,18 +693,37 @@ impl<'a> QueryParser<'a> {
             TokenKind::Ident(s) => s,
             other => {
                 return Err(format!(
-                    "Expected index type (e.g. 'TEXT', 'BM25') after SHOW, found {:?}",
+                    "Expected 'INDEX' or index type (e.g. 'TEXT', 'BM25') after SHOW, found {:?}",
                     other
                 ));
             }
         };
+        if index_kind.eq_ignore_ascii_case("INDEX") || index_kind.eq_ignore_ascii_case("INDEXES") {
+            let headers = vec![
+                "?name".to_string(),
+                "?type".to_string(),
+                "?target".to_string(),
+                "?property".to_string(),
+                "?options".to_string(),
+                "?stats".to_string(),
+            ];
+            let out_vars = vec![
+                self.var_mgr.get_or_create_var("name", VarType::Variant),
+                self.var_mgr.get_or_create_var("type", VarType::Variant),
+                self.var_mgr.get_or_create_var("target", VarType::Variant),
+                self.var_mgr.get_or_create_var("property", VarType::Variant),
+                self.var_mgr.get_or_create_var("options", VarType::Variant),
+                self.var_mgr.get_or_create_var("stats", VarType::Variant),
+            ];
+            return Ok(Op::ShowIndexes { out_vars, headers });
+        }
         let is_bm25 = if index_kind.eq_ignore_ascii_case("TEXT") {
             false
         } else if index_kind.eq_ignore_ascii_case("BM25") {
             true
         } else {
             return Err(format!(
-                "Unknown index type \"{}\". Supported index types: TEXT, BM25",
+                "Unknown SHOW target \"{}\". Expected INDEX, TEXT INDEX, or BM25 INDEX",
                 index_kind
             ));
         };
@@ -713,7 +732,7 @@ impl<'a> QueryParser<'a> {
         } else {
             let tok = self.peek();
             return Err(format!(
-                "Expected 'INDEX' or 'INDEXES' after SHOW {}, found '{:?}' at line {}, col {}",
+                "Expected 'INDEX' after SHOW {}, found '{:?}' at line {}, col {}",
                 if is_bm25 { "BM25" } else { "TEXT" },
                 tok.kind,
                 tok.span.line,

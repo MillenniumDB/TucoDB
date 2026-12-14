@@ -1119,6 +1119,7 @@ fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>)
         Op::Union {
             headers, out_vars, ..
         }
+        | Op::ShowIndexes { headers, out_vars }
         | Op::ShowTextIndexes { headers, out_vars }
         | Op::ShowBm25Indexes { headers, out_vars }
         | Op::Describe {

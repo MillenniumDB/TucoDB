@@ -136,7 +136,7 @@ fn test_bm25_ddl_persistence_and_ranking_accuracy() {
         )
         .unwrap();
 
-        let show = db.query("SHOW BM25 INDEXES").unwrap();
+        let show = db.query("SHOW BM25 INDEX").unwrap();
         assert_eq!(show.len(), 1);
         assert_eq!(col_strings(&show, 0), vec!["body_bm25"]);
         assert_eq!(col_strings(&show, 1), vec!["node"]);
@@ -182,7 +182,7 @@ fn test_bm25_ddl_persistence_and_ranking_accuracy() {
 
         // Drop BM25 index and confirm it's gone
         db.execute(r#"DROP BM25 INDEX "body_bm25""#).unwrap();
-        assert_eq!(db.query("SHOW BM25 INDEXES").unwrap().len(), 0);
+        assert_eq!(db.query("SHOW BM25 INDEX").unwrap().len(), 0);
         assert!(
             db.query(r#"CALL BM25_SEARCH("body_bm25", "rust") YIELD ?object RETURN ?object"#)
                 .is_err()
@@ -509,4 +509,196 @@ fn t6_score_entities_matches_search() {
         assert!((scores[&h.entity_id] - h.score).abs() < 1e-12, "{h:?} vs {:?}", scores.get(&h.entity_id));
     }
     assert!(!scores.contains_key(&non_match));
+}
+
+#[test]
+fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
+    use hupaludb::catalog::{IndexKind, IndexTarget, SecondaryIndexMeta};
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("show_indexes.db");
+
+    {
+        let db = Database::create(&path).unwrap();
+
+        // 1. Empty database returns 0 rows with the 6 expected headers
+        let empty = db.query("SHOW INDEX").unwrap();
+        assert_eq!(
+            empty.columns(),
+            &["?name", "?type", "?target", "?property", "?options", "?stats"]
+        );
+        assert_eq!(empty.len(), 0);
+
+        // 2. Populate nodes and edges, create mixed TEXT and BM25 indexes
+        db.execute(
+            r#"INSERT
+                (P1 :Article {title: "Rust Graph Engine", body: "rust graph database engine"}),
+                (P2 :Article {title: "Search Systems", body: "the sparse search and ranking"}),
+                (P1)-[:Cites {note: "primary citation"}]->(P2)"#,
+        )
+        .unwrap();
+
+        db.execute(
+            r#"CREATE TEXT INDEX "title_text" WITH {
+                property: "title",
+                normalization: "nfkdCasefold",
+                tokenization: "wsSplitPunc"
+            }"#,
+        )
+        .unwrap();
+        db.execute(
+            r#"CREATE BM25 INDEX "body_bm25" WITH {
+                property: "body",
+                normalization: "nfkdCasefold",
+                tokenization: "wsSplitPunc",
+                stopwords: "en",
+                k1: 1.5,
+                b: 0.6
+            }"#,
+        )
+        .unwrap();
+        db.execute(
+            r#"CREATE TEXT INDEX "note_edge_text" WITH {
+                property: "note",
+                target: "edge",
+                normalization: "identity",
+                tokenization: "wsKeepPunc"
+            }"#,
+        )
+        .unwrap();
+
+        // Register a placeholder secondary index of another kind to verify generic handling
+        db.register_secondary_index(SecondaryIndexMeta::new(
+            "custom_hnsw",
+            IndexKind::VectorHnsw,
+            IndexTarget::NodeProperty,
+            "embedding",
+        ))
+        .unwrap();
+
+        let res = db.query("SHOW INDEX").unwrap();
+        assert_eq!(res.len(), 4);
+
+        // Row 0: title_text (TEXT on node)
+        let r0 = &res.rows()[0];
+        assert_eq!(r0.get_by_name("name"), Some(&Value::string("title_text")));
+        assert_eq!(r0.get_by_name("type"), Some(&Value::string("TEXT")));
+        assert_eq!(r0.get_by_name("target"), Some(&Value::string("node")));
+        assert_eq!(r0.get_by_name("property"), Some(&Value::string("title")));
+        assert_eq!(
+            r0.get_by_name("options"),
+            Some(&Value::Dict(BTreeMap::from([
+                ("normalization".to_string(), Value::string("nfkdCasefold")),
+                ("tokenization".to_string(), Value::string("wsSplitPunc")),
+            ])))
+        );
+        assert_eq!(
+            r0.get_by_name("stats"),
+            Some(&Value::Dict(BTreeMap::from([
+                ("indexed_elements".to_string(), Value::Int(2)),
+                ("indexed_tokens".to_string(), Value::Int(5)),
+            ])))
+        );
+
+        // Row 1: body_bm25 (BM25 on node)
+        let r1 = &res.rows()[1];
+        assert_eq!(r1.get_by_name("name"), Some(&Value::string("body_bm25")));
+        assert_eq!(r1.get_by_name("type"), Some(&Value::string("BM25")));
+        assert_eq!(r1.get_by_name("target"), Some(&Value::string("node")));
+        assert_eq!(r1.get_by_name("property"), Some(&Value::string("body")));
+        assert_eq!(
+            r1.get_by_name("options"),
+            Some(&Value::Dict(BTreeMap::from([
+                ("b".to_string(), Value::Double(0.6)),
+                ("k1".to_string(), Value::Double(1.5)),
+                ("normalization".to_string(), Value::string("nfkdCasefold")),
+                ("stopwords".to_string(), Value::string("en")),
+                ("tokenization".to_string(), Value::string("wsSplitPunc")),
+            ])))
+        );
+        // P1: 4 tokens ("rust", "graph", "database", "engine"); P2: 3 non-stopword tokens ("sparse", "search", "ranking")
+        assert_eq!(
+            r1.get_by_name("stats"),
+            Some(&Value::Dict(BTreeMap::from([
+                ("indexed_elements".to_string(), Value::Int(2)),
+                ("total_tokens".to_string(), Value::Int(7)),
+            ])))
+        );
+
+        // Row 2: note_edge_text (TEXT on edge)
+        let r2 = &res.rows()[2];
+        assert_eq!(r2.get_by_name("name"), Some(&Value::string("note_edge_text")));
+        assert_eq!(r2.get_by_name("type"), Some(&Value::string("TEXT")));
+        assert_eq!(r2.get_by_name("target"), Some(&Value::string("edge")));
+        assert_eq!(r2.get_by_name("property"), Some(&Value::string("note")));
+        assert_eq!(
+            r2.get_by_name("options"),
+            Some(&Value::Dict(BTreeMap::from([
+                ("normalization".to_string(), Value::string("identity")),
+                ("tokenization".to_string(), Value::string("wsKeepPunc")),
+            ])))
+        );
+        assert_eq!(
+            r2.get_by_name("stats"),
+            Some(&Value::Dict(BTreeMap::from([
+                ("indexed_elements".to_string(), Value::Int(1)),
+                ("indexed_tokens".to_string(), Value::Int(2)),
+            ])))
+        );
+
+        // Row 3: custom_hnsw (generic placeholder)
+        let r3 = &res.rows()[3];
+        assert_eq!(r3.get_by_name("name"), Some(&Value::string("custom_hnsw")));
+        assert_eq!(r3.get_by_name("type"), Some(&Value::string("VECTOR_HNSW")));
+        assert_eq!(r3.get_by_name("target"), Some(&Value::string("node")));
+        assert_eq!(r3.get_by_name("property"), Some(&Value::string("embedding")));
+        assert_eq!(r3.get_by_name("options"), Some(&Value::Dict(BTreeMap::new())));
+        assert_eq!(r3.get_by_name("stats"), Some(&Value::Dict(BTreeMap::new())));
+
+        // 3. Live stats reflect subsequent mutations
+        db.execute(r#"INSERT (P3 :Article {title: "New Paper", body: "graph index"})"#)
+            .unwrap();
+        let after_insert = db.query("SHOW INDEX").unwrap();
+        assert_eq!(
+            after_insert.rows()[0].get_by_name("stats"),
+            Some(&Value::Dict(BTreeMap::from([
+                ("indexed_elements".to_string(), Value::Int(3)),
+                ("indexed_tokens".to_string(), Value::Int(7)),
+            ])))
+        );
+        assert_eq!(
+            after_insert.rows()[1].get_by_name("stats"),
+            Some(&Value::Dict(BTreeMap::from([
+                ("indexed_elements".to_string(), Value::Int(3)),
+                ("total_tokens".to_string(), Value::Int(9)),
+            ])))
+        );
+
+        // 4. EXPLAIN ANALYZE SHOW INDEX
+        let explain = db.explain("SHOW INDEX", true).unwrap();
+        let explain_str = explain.to_string();
+        assert!(explain_str.contains("OpShowIndexes"));
+        assert!(explain_str.contains("ShowIndexes"));
+        assert_eq!(explain.result_rows, Some(4));
+    }
+
+    // 5. Persistence across reopen + DROP removes entry
+    {
+        let db = Database::open(&path).unwrap();
+        let reopened = db.query("SHOW INDEX").unwrap();
+        assert_eq!(reopened.len(), 4);
+        assert_eq!(
+            col_strings(&reopened, 0),
+            vec!["title_text", "body_bm25", "note_edge_text", "custom_hnsw"]
+        );
+
+        db.execute(r#"DROP TEXT INDEX "title_text""#).unwrap();
+        db.execute(r#"DROP BM25 INDEX "body_bm25""#).unwrap();
+        let remaining = db.query("SHOW INDEX").unwrap();
+        assert_eq!(
+            col_strings(&remaining, 0),
+            vec!["note_edge_text", "custom_hnsw"]
+        );
+    }
 }

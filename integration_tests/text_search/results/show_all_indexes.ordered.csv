@@ -1,0 +1,3 @@
+?name,?type,?target,?property,?options,?stats
+name_idx,TEXT,node,name,"{""normalization"": ""nfkdCasefold"", ""tokenization"": ""wsSplitPunc""}","{""indexed_elements"": 23, ""indexed_tokens"": 44}"
+note_idx,TEXT,edge,note,"{""normalization"": ""nfkdCasefold"", ""tokenization"": ""wsSplitPunc""}","{""indexed_elements"": 22, ""indexed_tokens"": 77}"

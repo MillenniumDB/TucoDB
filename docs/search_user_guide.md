@@ -46,9 +46,12 @@ CREATE TEXT INDEX "place_name_idx" WITH {
 Inspect and drop indexes:
 
 ```mql
-SHOW TEXT INDEXES
+SHOW INDEX
+SHOW TEXT INDEX
 DROP TEXT INDEX "place_name_idx"
 ```
+
+`SHOW INDEX` lists every created secondary index across all index types with columns `?name, ?type, ?target, ?property, ?options, ?stats` (where `?options` holds index-specific configuration and `?stats` holds live index counters such as `indexed_elements` and token counts). `SHOW TEXT INDEX` lists only text indexes with flat columns `?name, ?target, ?property, ?normalization, ?tokenization`.
 
 ### 2.2 Querying with `CALL TEXT_SEARCH`
 
@@ -122,11 +125,12 @@ CREATE BM25 INDEX "abstract_bm25" WITH {
 Inspect and drop indexes:
 
 ```mql
-SHOW BM25 INDEXES
+SHOW INDEX
+SHOW BM25 INDEX
 DROP BM25 INDEX "abstract_bm25"
 ```
 
-`SHOW BM25 INDEXES` returns columns: `?name, ?target, ?property, ?normalization, ?tokenization, ?stopwords, ?k1, ?b`.
+`SHOW BM25 INDEX` returns columns: `?name, ?target, ?property, ?normalization, ?tokenization, ?stopwords, ?k1, ?b`. Use `SHOW INDEX` to list all created indexes (BM25, Text, and any other secondary indexes) together with their `?options` and live `?stats`.
 
 ### 3.2 Querying with `CALL BM25_SEARCH`
 

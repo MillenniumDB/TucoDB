@@ -1,0 +1,4 @@
+?name,?type,?target,?property,?options,?stats
+paper_bm25,BM25,node,body,"{""b"": 0.75, ""k1"": 1.2, ""normalization"": ""nfkdCasefold"", ""stopwords"": ""en"", ""tokenization"": ""wsSplitPunc""}","{""indexed_elements"": 16, ""total_tokens"": 124}"
+nota_es_bm25,BM25,node,texto,"{""b"": 0.75, ""k1"": 1.2, ""normalization"": ""nfkdCasefold"", ""stopwords"": ""es"", ""tokenization"": ""wsSplitPunc""}","{""indexed_elements"": 3, ""total_tokens"": 17}"
+cite_note_bm25,BM25,edge,note,"{""b"": 0.75, ""k1"": 1.2, ""normalization"": ""nfkdCasefold"", ""stopwords"": ""en"", ""tokenization"": ""wsSplitPunc""}","{""indexed_elements"": 22, ""total_tokens"": 81}"

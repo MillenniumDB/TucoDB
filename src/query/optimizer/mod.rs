@@ -15,7 +15,8 @@ use crate::query::executor::binding_iter::{
     AssignProperties, BGPIter, BindingIter, Bm25SearchScan, DescribeIter, DistinctHash,
     EmptyBindingIter, ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind,
     HybridSearchScan, IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, OrderedPropertyScan,
-    PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowTextIndexesIter,
+    PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowIndexesIter,
+    ShowTextIndexesIter,
     SingleResultBindingIter, Slice, TensorTopKScan, TextSearchScan, TopK, UnionIter,
 };
 use crate::query::expr::{
@@ -1218,6 +1219,12 @@ impl Optimizer {
                 }
                 Ok(self.wrap_iter(iter))
             }
+            Op::ShowIndexes { out_vars, .. } => {
+                for v in out_vars {
+                    self.safe_assigned_vars.insert(v.clone());
+                }
+                Ok(self.wrap_iter(Box::new(ShowIndexesIter::new(out_vars.clone()))))
+            }
             Op::ShowTextIndexes { out_vars, .. } => {
                 for v in out_vars {
                     self.safe_assigned_vars.insert(v.clone());
@@ -1834,7 +1841,10 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
                     referenced.insert(v.clone());
                 }
             }
-            Op::UnitTable | Op::ShowTextIndexes { .. } | Op::ShowBm25Indexes { .. } => {}
+            Op::UnitTable
+            | Op::ShowIndexes { .. }
+            | Op::ShowTextIndexes { .. }
+            | Op::ShowBm25Indexes { .. } => {}
         }
     }
 
