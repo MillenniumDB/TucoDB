@@ -1,10 +1,12 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
 
 use crate::catalog::Value;
 use crate::catalog::ids::NodeId;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
+use crate::query::executor::binding_id_iter::paths::FxHashMap;
 use crate::query::executor::binding_id_iter::paths::all_shortest_walks::advance_dag_stack;
 use crate::query::executor::binding_id_iter::paths::automaton::RpqDfa;
 use crate::query::executor::binding_id_iter::paths::index_provider::PathIndexProvider;
@@ -32,12 +34,12 @@ enum LevelDagPrune {
         /// Saturating walk count for each state index in `states`.
         state_path_counts: Vec<u64>,
         /// Total walks that have entered `(node_id, dfa_state)` across all distances so far.
-        total_paths: HashMap<(u64, u32), u64>,
+        total_paths: FxHashMap<(u64, u32), u64>,
     },
     Groups {
         k: u64,
         /// `(num_distinct_distances, last_distance)` seen for each `(node_id, dfa_state)`.
-        state_groups: HashMap<(u64, u32), (u64, u32)>,
+        state_groups: FxHashMap<(u64, u32), (u64, u32)>,
     },
 }
 
@@ -46,14 +48,14 @@ impl LevelDagPrune {
         Self::Paths {
             k,
             state_path_counts: Vec::new(),
-            total_paths: HashMap::new(),
+            total_paths: FxHashMap::default(),
         }
     }
 
     fn groups(k: u64) -> Self {
         Self::Groups {
             k,
-            state_groups: HashMap::new(),
+            state_groups: FxHashMap::default(),
         }
     }
 
@@ -89,7 +91,7 @@ struct LevelDagCore {
     path_slot: Option<usize>,
     reversed: bool,
     local_arena: PathArena,
-    visited: HashMap<(u64, u32, u32), u32>,
+    visited: FxHashMap<(u64, u32, u32), u32>,
     open: VecDeque<u32>,
     prune: LevelDagPrune,
     enum_started: bool,
@@ -118,7 +120,7 @@ impl LevelDagCore {
                 active_stack: Vec::new(),
                 reversed,
             },
-            visited: HashMap::new(),
+            visited: FxHashMap::default(),
             open: VecDeque::new(),
             prune,
             enum_started: false,
@@ -159,7 +161,9 @@ impl LevelDagCore {
             *reversed = self.reversed;
         }
 
-        if !self.provider.node_exists(start_node_id)? {
+        if self.dfa.is_final_state[self.dfa.start_state as usize]
+            && !self.provider.node_exists(start_node_id)?
+        {
             return Ok(false);
         }
 
@@ -236,6 +240,14 @@ impl LevelDagCore {
         let cur = self.get_state(cur_idx, ctx);
         let next_dist = cur.dist + 1;
         let transitions = &self.dfa.from_to_connections[cur.dfa_state as usize];
+        let arena = if let Some(slot) = self.path_slot {
+            ctx.path_store.slot_mut(slot)
+        } else {
+            &mut self.local_arena
+        };
+        let PathArena::Dag { states, edges, .. } = arena else {
+            unreachable!()
+        };
 
         for t in transitions {
             let mut iter = self.provider.neighbors(cur.node_id, t.label_id, t.inverse)?;
@@ -250,22 +262,27 @@ impl LevelDagCore {
                         state_path_counts,
                         total_paths,
                     } => {
-                        let existing_total = total_paths.get(&ns_key).copied().unwrap_or(0);
-                        if existing_total >= *k {
-                            continue;
-                        }
                         let cur_cnt = state_path_counts[cur_idx as usize];
-                        let updated = existing_total.saturating_add(cur_cnt).min(*k);
-                        total_paths.insert(ns_key, updated);
+                        match total_paths.entry(ns_key) {
+                            Entry::Occupied(mut occ) => {
+                                if *occ.get() >= *k {
+                                    continue;
+                                }
+                                *occ.get_mut() = occ.get().saturating_add(cur_cnt).min(*k);
+                            }
+                            Entry::Vacant(vac) => {
+                                vac.insert(cur_cnt.min(*k));
+                            }
+                        }
                         cur_cnt
                     }
-                    LevelDagPrune::Groups { k, state_groups } => match state_groups.get_mut(&ns_key)
-                    {
-                        None => {
-                            state_groups.insert(ns_key, (1, next_dist));
+                    LevelDagPrune::Groups { k, state_groups } => match state_groups.entry(ns_key) {
+                        Entry::Vacant(vac) => {
+                            vac.insert((1, next_dist));
                             0
                         }
-                        Some((num_groups, last_dist)) => {
+                        Entry::Occupied(mut occ) => {
+                            let (num_groups, last_dist) = occ.get_mut();
                             if *last_dist == next_dist {
                                 0
                             } else if *num_groups < *k {
@@ -279,68 +296,51 @@ impl LevelDagCore {
                     },
                 };
 
-                let arena = if let Some(slot) = self.path_slot {
-                    ctx.path_store.slot_mut(slot)
-                } else {
-                    &mut self.local_arena
-                };
-                let PathArena::Dag { states, edges, .. } = arena else {
-                    unreachable!()
-                };
-
-                if let Some(&existing_idx) = self.visited.get(&level_key) {
-                    let e_idx = edges.len() as u32;
-                    edges.push(PredEdge {
-                        prev_state: cur_idx,
-                        edge_id,
-                        label_id: t.label_id,
-                        inverse: t.inverse,
-                        next_edge: NO_EDGE,
-                    });
-                    let st = &mut states[existing_idx as usize];
-                    if st.last_edge == NO_EDGE {
-                        st.first_edge = e_idx;
-                        st.last_edge = e_idx;
-                    } else {
-                        edges[st.last_edge as usize].next_edge = e_idx;
-                        st.last_edge = e_idx;
+                match self.visited.entry(level_key) {
+                    Entry::Occupied(occ) => {
+                        let existing_idx = *occ.get();
+                        let e_idx = edges.len() as u32;
+                        edges.push(PredEdge::new(cur_idx, edge_id, t.label_id, t.inverse));
+                        let st = &mut states[existing_idx as usize];
+                        if st.last_edge == NO_EDGE {
+                            st.first_edge = e_idx;
+                            st.last_edge = e_idx;
+                        } else {
+                            edges[st.last_edge as usize].next_edge = e_idx;
+                            st.last_edge = e_idx;
+                        }
+                        if let LevelDagPrune::Paths {
+                            k,
+                            state_path_counts,
+                            ..
+                        } = &mut self.prune
+                        {
+                            let slot = &mut state_path_counts[existing_idx as usize];
+                            *slot = slot.saturating_add(cur_count_to_add).min(*k);
+                        }
                     }
-                    if let LevelDagPrune::Paths {
-                        k,
-                        state_path_counts,
-                        ..
-                    } = &mut self.prune
-                    {
-                        let slot = &mut state_path_counts[existing_idx as usize];
-                        *slot = slot.saturating_add(cur_count_to_add).min(*k);
+                    Entry::Vacant(vac) => {
+                        let e_idx = edges.len() as u32;
+                        edges.push(PredEdge::new(cur_idx, edge_id, t.label_id, t.inverse));
+                        let new_idx = states.len() as u32;
+                        states.push(DagState {
+                            node_id: v,
+                            dfa_state: t.to,
+                            dist: next_dist,
+                            first_edge: e_idx,
+                            last_edge: e_idx,
+                        });
+                        if let LevelDagPrune::Paths {
+                            k,
+                            state_path_counts,
+                            ..
+                        } = &mut self.prune
+                        {
+                            state_path_counts.push(cur_count_to_add.min(*k));
+                        }
+                        vac.insert(new_idx);
+                        self.open.push_back(new_idx);
                     }
-                } else {
-                    let e_idx = edges.len() as u32;
-                    edges.push(PredEdge {
-                        prev_state: cur_idx,
-                        edge_id,
-                        label_id: t.label_id,
-                        inverse: t.inverse,
-                        next_edge: NO_EDGE,
-                    });
-                    let new_idx = states.len() as u32;
-                    states.push(DagState {
-                        node_id: v,
-                        dfa_state: t.to,
-                        dist: next_dist,
-                        first_edge: e_idx,
-                        last_edge: e_idx,
-                    });
-                    if let LevelDagPrune::Paths {
-                        k,
-                        state_path_counts,
-                        ..
-                    } = &mut self.prune
-                    {
-                        state_path_counts.push(cur_count_to_add.min(*k));
-                    }
-                    self.visited.insert(level_key, new_idx);
-                    self.open.push_back(new_idx);
                 }
             }
         }
@@ -358,7 +358,7 @@ pub struct ShortestKWalksEnum {
     path_var: Option<Var>,
     reversed: bool,
     k: u64,
-    emitted_per_target: HashMap<u64, u64>,
+    emitted_per_target: FxHashMap<u64, u64>,
     description: String,
     estimate: Option<PlanEstimate>,
 }
@@ -384,7 +384,7 @@ impl ShortestKWalksEnum {
             path_var,
             reversed,
             k,
-            emitted_per_target: HashMap::new(),
+            emitted_per_target: FxHashMap::default(),
             description,
             estimate,
         }
@@ -515,7 +515,9 @@ impl BindingIdIter for ShortestKWalksCheck {
         self.emitted = 0;
         let start_id = resolve_endpoint(&self.start, ctx);
         self.end_id = resolve_endpoint(&self.end, ctx);
-        if !self.core.provider.node_exists(self.end_id)? {
+        if self.core.dfa.is_final_state[self.core.dfa.start_state as usize]
+            && !self.core.provider.node_exists(self.end_id)?
+        {
             self.core.open.clear();
             self.core.enum_exhausted = true;
             return Ok(());
@@ -588,7 +590,7 @@ pub struct ShortestKGroupsWalksEnum {
     path_var: Option<Var>,
     reversed: bool,
     k: u64,
-    target_groups: HashMap<u64, (u64, u32)>,
+    target_groups: FxHashMap<u64, (u64, u32)>,
     description: String,
     estimate: Option<PlanEstimate>,
 }
@@ -614,7 +616,7 @@ impl ShortestKGroupsWalksEnum {
             path_var,
             reversed,
             k,
-            target_groups: HashMap::new(),
+            target_groups: FxHashMap::default(),
             description,
             estimate,
         }
@@ -752,7 +754,9 @@ impl BindingIdIter for ShortestKGroupsWalksCheck {
         self.groups = None;
         let start_id = resolve_endpoint(&self.start, ctx);
         self.end_id = resolve_endpoint(&self.end, ctx);
-        if !self.core.provider.node_exists(self.end_id)? {
+        if self.core.dfa.is_final_state[self.core.dfa.start_state as usize]
+            && !self.core.provider.node_exists(self.end_id)?
+        {
             self.core.open.clear();
             self.core.enum_exhausted = true;
             return Ok(());

@@ -1841,3 +1841,128 @@ fn test_matrix_self_loop_and_asymmetric_cycle_all_semantics() {
     assert_eq!(query_check_paths(&db, "S1", "ALL SIMPLE", ":P+", "S3").len(), 1);
     assert_eq!(query_check_paths(&db, "S1", "ALL TRAILS", ":P+", "S3").len(), 2);
 }
+
+#[test]
+fn test_dense_bitset_sorted_cursor_single_label_and_hub_skew() {
+    // 360+ node skewed hub graph that crosses PROMOTE_THRESHOLD (256) to exercise:
+    // - Adaptive DenseBitSet promotion & sparse dirty-word reset
+    // - SortedLabelCursor monotonic B+Tree leaf seeking across sorted frontiers
+    // - Work-balanced bidirectional BFS (high-degree hub H0 vs low-degree target T)
+    // - SingleLabelAnyWalksEnum & SingleLabel AnyWalksBfsCheck fast paths
+    // - Parallel-edge deduplication (duplicate H0 -[:E]-> M0)
+    // - Reusable scratch buffers across multi-probe joins
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create_with_config(
+        tmp.path(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+
+    let mut stmts = vec![
+        "(H0 :Hub)".to_string(),
+        "(B1 :Bridge)".to_string(),
+        "(B2 :Bridge)".to_string(),
+        "(B3 :Bridge)".to_string(),
+        "(T :Target :Probe)".to_string(),
+        "(ISO :Isolated :Probe)".to_string(),
+    ];
+    for i in 0..300 {
+        let probe = if i % 30 == 0 { " :Probe" } else { "" };
+        stmts.push(format!("(M{i} :Mid{probe})"));
+        stmts.push(format!("(H0)-[:E]->(M{i})"));
+    }
+    // Duplicate parallel edge on H0 -> M0 (must not cause duplicate results in ANY SHORTEST WALKS)
+    stmts.push("(H0)-[:E]->(M0)".to_string());
+    // Second fanout layer on M0..M49 to ensure multi-level sorted frontiers
+    for i in 0..50 {
+        stmts.push(format!("(K{i} :Leaf)"));
+        stmts.push(format!("(M{i})-[:E]->(K{i})"));
+    }
+    // Single shortest path H0 -> M150 -> B1 -> B2 -> B3 -> T (length 5)
+    stmts.push("(M150)-[:E]->(B1)".to_string());
+    stmts.push("(B1)-[:E]->(B2)".to_string());
+    stmts.push("(B2)-[:E]->(B3)".to_string());
+    stmts.push("(B3)-[:E]->(T)".to_string());
+    // Multi-label alternating path H0 -[:E]-> M200 -[:F]-> B2 -[:E]-> B3 -[:F]-> T (length 4)
+    stmts.push("(M200)-[:F]->(B2)".to_string());
+    stmts.push("(B3)-[:F]->(T)".to_string());
+
+    db.execute(&format!("INSERT {}", stmts.join(", "))).unwrap();
+
+    // 1. Single-label Enum (with path & endpoint-only) crossing DenseBitSet promotion (>350 nodes)
+    let explain_enum = db
+        .explain("MATCH (H0)=[ANY SHORTEST ?p :E+]=>(?t) RETURN ?t, ?p", false)
+        .unwrap()
+        .to_string();
+    assert!(
+        explain_enum.contains("PathBfsEnum") && explain_enum.contains("single-label"),
+        "Expected single-label PathBfsEnum:\n{explain_enum}"
+    );
+    let enum_with_path = db
+        .query("MATCH (H0)=[ANY SHORTEST ?p :E+]=>(?t) RETURN ?t, ?p")
+        .unwrap();
+    // 300 M + 50 K + B1, B2, B3, T = 354 reachable nodes
+    assert_eq!(enum_with_path.len(), 354);
+
+    let enum_endpoint = db
+        .query("MATCH (H0)=[ANY SHORTEST :E*]=>(?t) RETURN ?t")
+        .unwrap();
+    // 354 + H0 (0-hop) = 355
+    assert_eq!(enum_endpoint.len(), 355);
+
+    // 2. Single-label Bidirectional Check (with path & reachability-only) on skewed hub H0 -> T
+    let q_check = "MATCH (H0)=[ANY SHORTEST ?p :E+]=>(T) RETURN STR(?p)";
+    let explain_check = db.explain(q_check, false).unwrap().to_string();
+    assert!(
+        explain_check.contains("PathBfsCheck")
+            && explain_check.contains("bidirectional")
+            && explain_check.contains("single-label"),
+        "Expected bidirectional single-label PathBfsCheck:\n{explain_check}"
+    );
+    let check_res = db.query(q_check).unwrap();
+    assert_eq!(check_res.len(), 1);
+    assert_eq!(
+        check_res.rows()[0].get(0),
+        Some(&Value::string(
+            "(H0)-[:E]->(M150)-[:E]->(B1)-[:E]->(B2)-[:E]->(B3)-[:E]->(T)"
+        ))
+    );
+
+    let check_reach_only = db
+        .query("MATCH (H0)=[ANY SHORTEST :E+]=>(T) RETURN 1")
+        .unwrap();
+    assert_eq!(check_reach_only.len(), 1);
+
+    // Unreachable target forces full sorted-frontier expansion + dense bitset
+    assert_eq!(
+        db.query("MATCH (H0)=[ANY SHORTEST ?p :E+]=>(ISO) RETURN ?p")
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        db.query("MATCH (H0)=[ANY SHORTEST :E+]=>(ISO) RETURN 1")
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 3. Multi-state DFA Bidirectional Check exercising ProductVisitedSet + SortedLabelCursor
+    let multi_res = db
+        .query("MATCH (H0)=[ANY SHORTEST ?p (:E / :F)+]=>(T) RETURN STR(?p)")
+        .unwrap();
+    assert_eq!(multi_res.len(), 1);
+    assert_eq!(
+        multi_res.rows()[0].get(0),
+        Some(&Value::string(
+            "(H0)-[:E]->(M200)-[:F]->(B2)-[:E]->(B3)-[:F]->(T)"
+        ))
+    );
+
+    // 4. Multi-probe join reusing AnyWalksBfsCheck scratch buffers and dirty-word bitset reset
+    let join_probes = db
+        .query("MATCH (?t :Probe), (H0)=[ANY SHORTEST ?p :E+]=>(?t) RETURN STR(?t), STR(?p)")
+        .unwrap();
+    // 10 M probes (M0, M30, ..., M270) + T = 11 matches; ISO is excluded cleanly
+    assert_eq!(join_probes.len(), 11);
+}

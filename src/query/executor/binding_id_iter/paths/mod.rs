@@ -6,6 +6,10 @@ pub mod path_store;
 pub mod restricted_bfs;
 pub mod shortest_k_walks;
 pub mod unfixed_composite;
+pub mod visited_set;
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::catalog::Value;
 use crate::error::Result;
@@ -14,10 +18,70 @@ use crate::query::executor::binding_id_iter::BindingIdIter;
 use crate::query::explain::{OperatorKind, PlanEstimate, PlanNode};
 use crate::query::var::Var;
 
+/// Fast non-cryptographic hasher (FxHash) for internal integer/tuple keys (`u64`, `(u64, u32)`,
+/// `(u64, u32, u32)`) in BFS hot loops, avoiding `std`'s SipHash overhead with zero extra crates.
+#[derive(Default)]
+pub(crate) struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    const K: u64 = 0x517cc1b727220a95;
+
+    #[inline]
+    fn add_word(&mut self, word: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            self.add_word(word);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64;
+            self.add_word(word);
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            self.add_word(b as u64);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add_word(i as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add_word(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add_word(i as u64);
+    }
+}
+
+pub(crate) type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub(crate) type FxHashSet<K> = HashSet<K, BuildHasherDefault<FxHasher>>;
+
 pub use all_shortest_walks::{AllShortestWalksCheck, AllShortestWalksEnum};
-pub use any_walks::{AnyWalksBfsCheck, AnyWalksBfsEnum};
-pub use automaton::{RpqDfa, RpqTransition};
-pub use index_provider::{AllNodesIter, PathIndexProvider, PathNeighborIter, StartNodeIter};
+pub use any_walks::{AnyWalksBfsCheck, AnyWalksBfsEnum, SingleLabelAnyWalksEnum};
+pub use automaton::{RpqDfa, RpqTransition, SingleLabelClosure};
+pub use index_provider::{
+    AllNodesIter, PathIndexProvider, PathNeighborIter, SortedLabelCursor, StartNodeIter,
+};
 pub use path_store::{
     BidirBridge, ChainNode, DagState, NO_EDGE, NO_NODE, NO_PATH_ID, PathArena, PathStore, PredEdge,
 };

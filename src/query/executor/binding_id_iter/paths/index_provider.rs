@@ -19,6 +19,7 @@ fn decode_u48(bytes: &[u8]) -> u64 {
 /// Yields `(reached_node_id, edge_id)` directly from B+Tree leaf pages.
 pub struct PathNeighborIter {
     inner: BptIter<22>,
+    last_node: u64,
     exhausted: bool,
 }
 
@@ -55,9 +56,145 @@ impl PathNeighborIter {
         }
     }
 
+    /// Returns the next `(reached_node_id, edge_id)` skipping consecutive parallel edges to the
+    /// same `reached_node_id`. Because `Record<22>` is ordered `[Label | Start | Reached | Edge]`,
+    /// parallel edges with identical `(Label, Start, Reached)` are always contiguous; skipping them
+    /// in a single register compare avoids redundant hash lookups in `ANY` / `ANY SHORTEST WALKS`.
+    #[inline]
+    pub fn next_distinct_node(&mut self) -> Result<Option<(u64, u64)>> {
+        if self.exhausted {
+            return Ok(None);
+        }
+        loop {
+            match self.inner.next() {
+                Some(Ok(rec)) => {
+                    let reached_node = decode_u48(&rec[10..16]);
+                    if reached_node == self.last_node {
+                        continue;
+                    }
+                    self.last_node = reached_node;
+                    let edge_id = decode_u48(&rec[16..22]);
+                    return Ok(Some((reached_node, edge_id)));
+                }
+                Some(Err(e)) => {
+                    self.exhausted = true;
+                    return Err(e);
+                }
+                None => {
+                    self.exhausted = true;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
     #[inline]
     pub fn is_exhausted(&self) -> bool {
         self.exhausted
+    }
+}
+
+/// Monotonic leapfrog B+Tree cursor over a single `(label_id, inverse)` range spanning
+/// `[first_node_id ..= last_node_id]`.
+///
+/// Designed for sorted BFS frontiers (`u_0 < u_1 < u_2 < ...`): uses `BptIter::seek_and_peek`
+/// so consecutive nodes stay on the pinned leaf page (0 buffer-pool lookups) or cached parent
+/// directory (1 lookup), and reuses the lookahead record when adjacent nodes are back-to-back.
+pub struct SortedLabelCursor {
+    inner: BptIter<22>,
+    label_b: [u8; 4],
+    graph_id: u32,
+    current_node: u64,
+    last_reached: u64,
+    buffered: Option<Record<22>>,
+    exhausted: bool,
+}
+
+impl std::fmt::Debug for SortedLabelCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SortedLabelCursor")
+            .field("current_node", &self.current_node)
+            .field("exhausted", &self.exhausted)
+            .finish()
+    }
+}
+
+impl SortedLabelCursor {
+    /// Positions the cursor at `node_id` (must be called in strictly increasing `node_id` order).
+    #[inline]
+    pub fn seek_node(&mut self, node_id: u64) -> Result<()> {
+        self.current_node = node_id;
+        self.last_reached = u64::MAX;
+
+        if let Some(rec) = self.buffered {
+            let rec_node = decode_u48(&rec[4..10]);
+            if rec_node >= node_id {
+                // Either already positioned on `node_id`'s first edge (`==`), or `node_id` has
+                // no edges (`>`) and `rec` remains lookahead for a future node. Zero B+Tree calls!
+                return Ok(());
+            }
+            self.buffered = None;
+        }
+
+        if self.exhausted {
+            return Ok(());
+        }
+
+        let node_b = NodeId::new(node_id, self.graph_id).to_6_bytes();
+        let mut target = [0u8; 22];
+        target[0..4].copy_from_slice(&self.label_b);
+        target[4..10].copy_from_slice(&node_b);
+
+        match self.inner.seek_and_peek(&Record::new(target))? {
+            Some(rec) => {
+                // Consume the peeked slot so subsequent `inner.next()` yields strictly after `rec`.
+                let _ = self.inner.next();
+                self.buffered = Some(rec);
+            }
+            None => {
+                self.exhausted = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the next `(reached_node_id, edge_id)` for the currently sought `current_node`,
+    /// skipping consecutive duplicate parallel edges to the same `reached_node_id`.
+    #[inline]
+    pub fn next_distinct_node(&mut self) -> Result<Option<(u64, u64)>> {
+        loop {
+            let rec = if let Some(r) = self.buffered.take() {
+                r
+            } else if self.exhausted {
+                return Ok(None);
+            } else {
+                match self.inner.next() {
+                    Some(Ok(r)) => r,
+                    Some(Err(e)) => {
+                        self.exhausted = true;
+                        return Err(e);
+                    }
+                    None => {
+                        self.exhausted = true;
+                        return Ok(None);
+                    }
+                }
+            };
+
+            let start_node = decode_u48(&rec[4..10]);
+            if start_node != self.current_node {
+                self.buffered = Some(rec);
+                return Ok(None);
+            }
+
+            let reached = decode_u48(&rec[10..16]);
+            if reached == self.last_reached {
+                continue;
+            }
+            self.last_reached = reached;
+            let edge_id = decode_u48(&rec[16..22]);
+            return Ok(Some((reached, edge_id)));
+        }
     }
 }
 
@@ -157,6 +294,49 @@ impl PathIndexProvider {
             .node_exists(NodeId::new(node_id, self.catalog.graph_id))
     }
 
+    #[inline]
+    pub fn node_id_upper_bound(&self) -> u64 {
+        self.catalog.node_id_upper_bound()
+    }
+
+    /// Opens a leapfrog [`SortedLabelCursor`] for a sorted frontier spanning `[first_node..=last_node]`.
+    pub fn sorted_label_cursor(
+        &self,
+        label_id: LabelId,
+        inverse: bool,
+        first_node: u64,
+        last_node: u64,
+    ) -> Result<SortedLabelCursor> {
+        let label_b = label_id.to_4_bytes();
+        let first_b = NodeId::new(first_node, self.catalog.graph_id).to_6_bytes();
+        let last_b = NodeId::new(last_node, self.catalog.graph_id).to_6_bytes();
+
+        let mut min = [0u8; 22];
+        min[0..4].copy_from_slice(&label_b);
+        min[4..10].copy_from_slice(&first_b);
+
+        let mut max = [0xFFu8; 22];
+        max[0..4].copy_from_slice(&label_b);
+        max[4..10].copy_from_slice(&last_b);
+
+        let tree = if !inverse {
+            &self.catalog.label_from_to_edge
+        } else {
+            &self.catalog.label_to_from_edge
+        };
+
+        let inner = tree.get_range(&Record::new(min), &Record::new(max))?;
+        Ok(SortedLabelCursor {
+            inner,
+            label_b,
+            graph_id: self.catalog.graph_id,
+            current_node: u64::MAX,
+            last_reached: u64::MAX,
+            buffered: None,
+            exhausted: false,
+        })
+    }
+
     /// Opens a streaming cursor over all edges incident to `node_id` with `label_id` in the
     /// requested direction (`inverse == false`: outgoing `node -> reached`; `true`: incoming `node <- reached`).
     pub fn neighbors(
@@ -185,6 +365,7 @@ impl PathIndexProvider {
         let inner = tree.get_range(&Record::new(min), &Record::new(max))?;
         Ok(PathNeighborIter {
             inner,
+            last_node: u64::MAX,
             exhausted: false,
         })
     }

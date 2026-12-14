@@ -9,7 +9,7 @@ use crate::query::executor::binding_id_iter::paths::{
     AllShortestWalksCheck, AllShortestWalksEnum, AnyWalksBfsCheck, AnyWalksBfsEnum, EmptyPathIter,
     PathIndexProvider, RESTRICT_ACYCLIC, RESTRICT_SIMPLE, RESTRICT_TRAILS, RestrictedBfsCheck,
     RestrictedBfsEnum, RpqDfa, ShortestKGroupsWalksCheck, ShortestKGroupsWalksEnum,
-    ShortestKWalksCheck, ShortestKWalksEnum, UnfixedComposite,
+    ShortestKWalksCheck, ShortestKWalksEnum, SingleLabelAnyWalksEnum, UnfixedComposite,
 };
 use crate::query::explain::PlanEstimate;
 use crate::query::logical::path::{PathExpr, PathMode, PathRestrictor, PathSelector};
@@ -196,6 +196,24 @@ impl PathPlan {
         match self.mode.restrictor {
             PathRestrictor::Walks => match self.mode.selector {
                 PathSelector::Any | PathSelector::AnyShortest => {
+                    if let Some(slc) = dfa.single_label_closure() {
+                        return Ok(if want_path {
+                            Box::new(SingleLabelAnyWalksEnum::<true>::new(
+                                provider,
+                                slc,
+                                start,
+                                end,
+                                self.path_var.clone(),
+                                reversed,
+                                desc,
+                                estimate,
+                            ))
+                        } else {
+                            Box::new(SingleLabelAnyWalksEnum::<false>::new(
+                                provider, slc, start, end, None, reversed, desc, estimate,
+                            ))
+                        });
+                    }
                     Ok(match (multiple_final, want_path) {
                         (true, true) => Box::new(AnyWalksBfsEnum::<true, true>::new(
                             provider,

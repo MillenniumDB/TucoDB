@@ -1,10 +1,11 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use crate::catalog::Value;
-use crate::catalog::ids::{LabelId, NodeId};
+use crate::catalog::ids::NodeId;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
+use crate::query::executor::binding_id_iter::paths::{FxHashMap, FxHashSet};
 use crate::query::executor::binding_id_iter::paths::automaton::RpqDfa;
 use crate::query::executor::binding_id_iter::paths::index_provider::{
     PathIndexProvider, PathNeighborIter,
@@ -36,7 +37,7 @@ fn is_trail(nodes: &[ChainNode], mut cur_idx: u32, new_edge_id: u64) -> bool {
         if entry.parent == NO_NODE {
             return true;
         }
-        if entry.edge_id == new_edge_id {
+        if entry.edge_id() == new_edge_id {
             return false;
         }
         cur_idx = entry.parent;
@@ -47,7 +48,7 @@ fn is_trail(nodes: &[ChainNode], mut cur_idx: u32, new_edge_id: u64) -> bool {
 fn repeats_node(nodes: &[ChainNode], mut cur_idx: u32, new_node_id: u64) -> bool {
     loop {
         let entry = nodes[cur_idx as usize];
-        if entry.node_id == new_node_id {
+        if entry.node_id() == new_node_id {
             return true;
         }
         if entry.parent == NO_NODE {
@@ -97,30 +98,30 @@ fn restrictor_label<const RESTRICTOR: u8>() -> &'static str {
 
 #[derive(Debug)]
 enum EnumSelectorState {
-    Any { reached: HashSet<u64> },
+    Any { reached: FxHashSet<u64> },
     All,
-    AllShortest { optimal_dist: HashMap<u64, u32> },
-    ShortestK { k: u64, counts: HashMap<u64, u64> },
-    ShortestKGroups { k: u64, groups: HashMap<u64, (u64, u32)> },
+    AllShortest { optimal_dist: FxHashMap<u64, u32> },
+    ShortestK { k: u64, counts: FxHashMap<u64, u64> },
+    ShortestKGroups { k: u64, groups: FxHashMap<u64, (u64, u32)> },
 }
 
 impl EnumSelectorState {
     fn from_selector(selector: PathSelector) -> Self {
         match selector {
             PathSelector::Any | PathSelector::AnyShortest => Self::Any {
-                reached: HashSet::new(),
+                reached: FxHashSet::default(),
             },
             PathSelector::All => Self::All,
             PathSelector::AllShortest => Self::AllShortest {
-                optimal_dist: HashMap::new(),
+                optimal_dist: FxHashMap::default(),
             },
             PathSelector::ShortestK(k) => Self::ShortestK {
                 k,
-                counts: HashMap::new(),
+                counts: FxHashMap::default(),
             },
             PathSelector::ShortestKGroups(k) => Self::ShortestKGroups {
                 k,
-                groups: HashMap::new(),
+                groups: FxHashMap::default(),
             },
         }
     }
@@ -222,6 +223,22 @@ impl CheckSelectorState {
         }
     }
 
+    /// Returns `true` if a newly discovered state at `next_dist` could still be extended to
+    /// distance >= `next_dist + 1` and yield a valid solution. Once `ALL SHORTEST` finds its
+    /// optimal distance `d` or `SHORTEST k GROUPS` reaches its `k`-th group at distance `d`, no
+    /// depth-`d` state ever needs to be pushed into `open`.
+    #[inline]
+    fn should_enqueue(&self, next_dist: u32) -> bool {
+        match self {
+            Self::Any | Self::All => true,
+            Self::AllShortest { optimal_dist } => optimal_dist.is_none(),
+            Self::ShortestK { k, returned } => *returned < *k,
+            Self::ShortestKGroups { k, groups } => {
+                groups.is_none_or(|(num_groups, last_dist)| num_groups < *k || next_dist < last_dist)
+            }
+        }
+    }
+
     /// Evaluates a match reaching `end_id` at `dist`. Returns `(emit, stop_search_after)`.
     #[inline]
     fn accept(&mut self, dist: u32) -> (bool, bool) {
@@ -231,7 +248,7 @@ impl CheckSelectorState {
             Self::AllShortest { optimal_dist } => match *optimal_dist {
                 None => {
                     *optimal_dist = Some(dist);
-                    (true, false)
+                    (true, dist == 0)
                 }
                 Some(best) if dist == best => (true, false),
                 Some(_) => (false, true),
@@ -344,14 +361,7 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsEnum<RESTRICTOR> {
         self.first_next = true;
 
         self.start_node_id = resolve_endpoint(&self.start, ctx);
-        let root = ChainNode {
-            node_id: self.start_node_id,
-            edge_id: 0,
-            label_id: LabelId::new(0, ctx.graph_id),
-            inverse: false,
-            dfa_state: self.dfa.start_state,
-            parent: NO_NODE,
-        };
+        let root = ChainNode::root(self.start_node_id, self.dfa.start_state);
 
         if let Some(pv) = &self.path_var {
             ctx.path_store.reset_chain(pv.id, self.reversed);
@@ -373,15 +383,15 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsEnum<RESTRICTOR> {
             if self.open.is_empty() {
                 return Ok(false);
             }
-            if !self.provider.node_exists(self.start_node_id)? {
-                self.open.clear();
-                return Ok(false);
-            }
-            if self.dfa.is_final_state[self.dfa.start_state as usize]
-                && self.selector.accept(self.start_node_id, 0)
-            {
-                self.write_end_and_path(self.start_node_id, 0, ctx);
-                return Ok(true);
+            if self.dfa.is_final_state[self.dfa.start_state as usize] {
+                if !self.provider.node_exists(self.start_node_id)? {
+                    self.open.clear();
+                    return Ok(false);
+                }
+                if self.selector.accept(self.start_node_id, 0) {
+                    self.write_end_and_path(self.start_node_id, 0, ctx);
+                    return Ok(true);
+                }
             }
         }
 
@@ -397,7 +407,7 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsEnum<RESTRICTOR> {
                 self.local_nodes[cur_idx as usize]
             };
 
-            let transitions = &self.dfa.from_to_connections[cur.dfa_state as usize];
+            let transitions = &self.dfa.from_to_connections[cur.dfa_state() as usize];
             let next_dist = cur_dist + 1;
 
             loop {
@@ -409,7 +419,7 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsEnum<RESTRICTOR> {
                     }
                     let t = transitions[self.current_transition];
                     self.neighbor_iter =
-                        Some(self.provider.neighbors(cur.node_id, t.label_id, t.inverse)?);
+                        Some(self.provider.neighbors(cur.node_id(), t.label_id, t.inverse)?);
                 }
 
                 let t = transitions[self.current_transition];
@@ -417,56 +427,31 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsEnum<RESTRICTOR> {
                 let mut found: Option<(u64, u32)> = None;
 
                 if let Some(iter) = self.neighbor_iter.as_mut() {
-                    while let Some((v, edge_id)) = iter.next_edge()? {
-                        let allowed = if let Some(pv) = &self.path_var {
-                            match ctx.path_store.slot_mut(pv.id) {
-                                PathArena::Chain { nodes, .. } => check_restrictor::<RESTRICTOR>(
-                                    nodes,
-                                    cur_idx,
-                                    self.start_node_id,
-                                    v,
-                                    edge_id,
-                                    target_is_final,
-                                ),
-                                _ => unreachable!(),
-                            }
-                        } else {
-                            check_restrictor::<RESTRICTOR>(
-                                &self.local_nodes,
-                                cur_idx,
-                                self.start_node_id,
-                                v,
-                                edge_id,
-                                target_is_final,
-                            )
-                        };
+                    let nodes: &mut Vec<ChainNode> = if let Some(pv) = &self.path_var {
+                        match ctx.path_store.slot_mut(pv.id) {
+                            PathArena::Chain { nodes, .. } => nodes,
+                            _ => unreachable!(),
+                        }
+                    } else {
+                        &mut self.local_nodes
+                    };
 
-                        let Some(add_to_open) = allowed else {
+                    while let Some((v, edge_id)) = iter.next_edge()? {
+                        let Some(add_to_open) = check_restrictor::<RESTRICTOR>(
+                            nodes,
+                            cur_idx,
+                            self.start_node_id,
+                            v,
+                            edge_id,
+                            target_is_final,
+                        ) else {
                             continue;
                         };
 
-                        let child = ChainNode {
-                            node_id: v,
-                            edge_id,
-                            label_id: t.label_id,
-                            inverse: t.inverse,
-                            dfa_state: t.to,
-                            parent: cur_idx,
-                        };
-                        let new_idx = if let Some(pv) = &self.path_var {
-                            match ctx.path_store.slot_mut(pv.id) {
-                                PathArena::Chain { nodes, .. } => {
-                                    let id = nodes.len() as u32;
-                                    nodes.push(child);
-                                    id
-                                }
-                                _ => unreachable!(),
-                            }
-                        } else {
-                            let id = self.local_nodes.len() as u32;
-                            self.local_nodes.push(child);
-                            id
-                        };
+                        let new_idx = nodes.len() as u32;
+                        nodes.push(ChainNode::new(
+                            v, edge_id, t.label_id, t.inverse, t.to, cur_idx,
+                        ));
 
                         if add_to_open {
                             self.open.push_back((new_idx, next_dist));
@@ -591,14 +576,7 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsCheck<RESTRICTOR> {
         self.start_node_id = resolve_endpoint(&self.start, ctx);
         self.end_node_id = resolve_endpoint(&self.end, ctx);
 
-        let root = ChainNode {
-            node_id: self.start_node_id,
-            edge_id: 0,
-            label_id: LabelId::new(0, ctx.graph_id),
-            inverse: false,
-            dfa_state: self.dfa.start_state,
-            parent: NO_NODE,
-        };
+        let root = ChainNode::root(self.start_node_id, self.dfa.start_state);
 
         if let Some(pv) = &self.path_var {
             ctx.path_store.reset_chain(pv.id, self.reversed);
@@ -620,22 +598,24 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsCheck<RESTRICTOR> {
             if self.open.is_empty() {
                 return Ok(false);
             }
-            if !self.provider.node_exists(self.start_node_id)?
-                || !self.provider.node_exists(self.end_node_id)?
-            {
-                self.open.clear();
-                return Ok(false);
-            }
-            if self.start_node_id == self.end_node_id
-                && self.dfa.is_final_state[self.dfa.start_state as usize]
-            {
-                let (emit, stop) = self.selector.accept(0);
-                if stop {
+            if self.start_node_id == self.end_node_id {
+                if self.dfa.is_final_state[self.dfa.start_state as usize] {
+                    if !self.provider.node_exists(self.start_node_id)? {
+                        self.open.clear();
+                        return Ok(false);
+                    }
+                    let (emit, stop) = self.selector.accept(0);
+                    // An ACYCLIC path can never revisit start, so no length >= 1 path can exist.
+                    if stop || RESTRICTOR == RESTRICT_ACYCLIC {
+                        self.open.clear();
+                    }
+                    if emit {
+                        self.write_path(0, ctx);
+                        return Ok(true);
+                    }
+                } else if RESTRICTOR == RESTRICT_ACYCLIC {
                     self.open.clear();
-                }
-                if emit {
-                    self.write_path(0, ctx);
-                    return Ok(true);
+                    return Ok(false);
                 }
             }
         }
@@ -658,7 +638,7 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsCheck<RESTRICTOR> {
                 self.local_nodes[cur_idx as usize]
             };
 
-            let transitions = &self.dfa.from_to_connections[cur.dfa_state as usize];
+            let transitions = &self.dfa.from_to_connections[cur.dfa_state() as usize];
             let next_dist = cur_dist + 1;
 
             loop {
@@ -670,7 +650,7 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsCheck<RESTRICTOR> {
                     }
                     let t = transitions[self.current_transition];
                     self.neighbor_iter =
-                        Some(self.provider.neighbors(cur.node_id, t.label_id, t.inverse)?);
+                        Some(self.provider.neighbors(cur.node_id(), t.label_id, t.inverse)?);
                 }
 
                 let t = transitions[self.current_transition];
@@ -679,63 +659,67 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsCheck<RESTRICTOR> {
                 let mut stop_now = false;
 
                 if let Some(iter) = self.neighbor_iter.as_mut() {
-                    while let Some((v, edge_id)) = iter.next_edge()? {
-                        let allowed = if let Some(pv) = &self.path_var {
-                            match ctx.path_store.slot_mut(pv.id) {
-                                PathArena::Chain { nodes, .. } => check_restrictor::<RESTRICTOR>(
-                                    nodes,
-                                    cur_idx,
-                                    self.start_node_id,
-                                    v,
-                                    edge_id,
-                                    target_is_final,
-                                ),
-                                _ => unreachable!(),
-                            }
-                        } else {
-                            check_restrictor::<RESTRICTOR>(
-                                &self.local_nodes,
-                                cur_idx,
-                                self.start_node_id,
-                                v,
-                                edge_id,
-                                target_is_final,
-                            )
-                        };
+                    let nodes: &mut Vec<ChainNode> = if let Some(pv) = &self.path_var {
+                        match ctx.path_store.slot_mut(pv.id) {
+                            PathArena::Chain { nodes, .. } => nodes,
+                            _ => unreachable!(),
+                        }
+                    } else {
+                        &mut self.local_nodes
+                    };
 
-                        let Some(add_to_open) = allowed else {
+                    while let Some((v, edge_id)) = iter.next_edge()? {
+                        let is_solution = v == self.end_node_id && target_is_final;
+
+                        // For SIMPLE and ACYCLIC, a path can never pass through `end_node_id` as an
+                        // interior node and later return to it, so prune immediately when hitting
+                        // `end_node_id` in a non-final state (and never expand past it if final).
+                        if (RESTRICTOR == RESTRICT_SIMPLE || RESTRICTOR == RESTRICT_ACYCLIC)
+                            && v == self.end_node_id
+                            && !target_is_final
+                        {
+                            continue;
+                        }
+
+                        let can_enqueue_level = self.selector.should_enqueue(next_dist);
+                        if !can_enqueue_level && !is_solution {
+                            continue;
+                        }
+
+                        let Some(mut add_to_open) = check_restrictor::<RESTRICTOR>(
+                            nodes,
+                            cur_idx,
+                            self.start_node_id,
+                            v,
+                            edge_id,
+                            target_is_final,
+                        ) else {
                             continue;
                         };
 
-                        let child = ChainNode {
-                            node_id: v,
-                            edge_id,
-                            label_id: t.label_id,
-                            inverse: t.inverse,
-                            dfa_state: t.to,
-                            parent: cur_idx,
-                        };
-                        let new_idx = if let Some(pv) = &self.path_var {
-                            match ctx.path_store.slot_mut(pv.id) {
-                                PathArena::Chain { nodes, .. } => {
-                                    let id = nodes.len() as u32;
-                                    nodes.push(child);
-                                    id
-                                }
-                                _ => unreachable!(),
-                            }
-                        } else {
-                            let id = self.local_nodes.len() as u32;
-                            self.local_nodes.push(child);
-                            id
-                        };
-
-                        if add_to_open {
-                            self.open.push_back((new_idx, next_dist));
+                        if !can_enqueue_level
+                            || ((RESTRICTOR == RESTRICT_SIMPLE || RESTRICTOR == RESTRICT_ACYCLIC)
+                                && v == self.end_node_id)
+                        {
+                            add_to_open = false;
                         }
 
-                        if v == self.end_node_id && target_is_final {
+                        if is_solution {
                             let (emit, stop) = self.selector.accept(next_dist);
+                            if !emit && !add_to_open {
+                                if stop {
+                                    stop_now = true;
+                                    break;
+                                }
+                                continue;
+                            }
+                            let new_idx = nodes.len() as u32;
+                            nodes.push(ChainNode::new(
+                                v, edge_id, t.label_id, t.inverse, t.to, cur_idx,
+                            ));
+                            if add_to_open && !stop && self.selector.should_enqueue(next_dist) {
+                                self.open.push_back((new_idx, next_dist));
+                            }
                             if emit {
                                 found = Some((new_idx, stop));
                                 break;
@@ -743,6 +727,12 @@ impl<const RESTRICTOR: u8> BindingIdIter for RestrictedBfsCheck<RESTRICTOR> {
                                 stop_now = true;
                                 break;
                             }
+                        } else if add_to_open {
+                            let new_idx = nodes.len() as u32;
+                            nodes.push(ChainNode::new(
+                                v, edge_id, t.label_id, t.inverse, t.to, cur_idx,
+                            ));
+                            self.open.push_back((new_idx, next_dist));
                         }
                     }
                 }

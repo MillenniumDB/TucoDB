@@ -1,9 +1,8 @@
-use std::collections::HashSet;
-
 use crate::catalog::ids::{LabelId, NodeId};
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
+use crate::query::executor::binding_id_iter::paths::FxHashSet;
 use crate::query::executor::binding_id_iter::paths::automaton::RpqDfa;
 use crate::query::executor::binding_id_iter::paths::index_provider::{
     AllNodesIter, PathIndexProvider, StartNodeIter,
@@ -18,7 +17,7 @@ enum SeedSource {
         transitions: Vec<(LabelId, bool)>,
         idx: usize,
         iter: Option<StartNodeIter>,
-        visited: HashSet<u64>,
+        visited: FxHashSet<u64>,
     },
     /// Nullable DFA (`dfa.is_final_state[start]`): every node in the graph matches at length 0.
     AllNodes { iter: Option<AllNodesIter> },
@@ -62,7 +61,7 @@ impl UnfixedComposite {
         let seed = if dfa.is_final_state[dfa.start_state as usize] {
             SeedSource::AllNodes { iter: None }
         } else {
-            let mut seen = HashSet::new();
+            let mut seen = FxHashSet::default();
             let mut transitions = Vec::new();
             for t in &dfa.from_to_connections[dfa.start_state as usize] {
                 let key = (t.label_id, t.inverse);
@@ -74,7 +73,7 @@ impl UnfixedComposite {
                 transitions,
                 idx: 0,
                 iter: None,
-                visited: HashSet::new(),
+                visited: FxHashSet::default(),
             }
         };
 

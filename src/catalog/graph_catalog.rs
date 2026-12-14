@@ -514,6 +514,13 @@ impl GraphCatalog {
         self.stats.read().unwrap().node_count
     }
 
+    /// Strict exclusive upper bound on currently allocated `NodeId` values (`node_count + deleted_nodes`).
+    /// Used by graph traversal operators (e.g. RPQ BFS) to size dense bitsets safely.
+    pub fn node_id_upper_bound(&self) -> u64 {
+        let stats = self.stats.read().unwrap();
+        stats.node_count.saturating_add(stats.deleted_nodes)
+    }
+
     pub fn edge_count_estimation(&self) -> u64 {
         self.stats.read().unwrap().edge_count
     }

@@ -12,37 +12,159 @@ pub const NO_NODE: u32 = u32::MAX;
 /// Sentinel edge index in [`DagState`] / [`PredEdge`] linked lists.
 pub const NO_EDGE: u32 = u32::MAX;
 
-/// Single search node in a parent-pointer path arena (used by `AnyWalksBfsEnum`,
-/// `AnyWalksBfsCheck`, and future `Simple` / `Acyclic` / `Trails` iterators).
+const U48_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+const INV_BIT_U64: u64 = 1u64 << 63;
+const INV_BIT_U32: u32 = 1u32 << 31;
+
+/// Compact 24-byte search node in a parent-pointer path arena (down from 40 bytes).
+///
+/// Packs 48-bit `node_id` + 16-bit `dfa_state` into `node_and_state`, 48-bit `edge_id` + 1-bit
+/// `inverse` into `edge_and_inv`, and raw `label_id: u32` (graph_id is supplied lazily at
+/// materialization time) alongside `parent: u32`.
 #[derive(Debug, Clone, Copy)]
 pub struct ChainNode {
-    pub node_id: u64,
-    pub edge_id: u64,
-    pub label_id: LabelId,
-    /// Direction of the transition that reached `node_id` from `parent`.
-    pub inverse: bool,
-    pub dfa_state: u32,
+    node_and_state: u64,
+    edge_and_inv: u64,
+    label_id: u32,
     pub parent: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<ChainNode>() == 24);
+
+impl ChainNode {
+    #[inline]
+    pub fn new(
+        node_id: u64,
+        edge_id: u64,
+        label_id: LabelId,
+        inverse: bool,
+        dfa_state: u32,
+        parent: u32,
+    ) -> Self {
+        debug_assert!(node_id <= U48_MASK);
+        debug_assert!(edge_id <= U48_MASK);
+        debug_assert!(dfa_state <= u16::MAX as u32);
+        Self {
+            node_and_state: (node_id & U48_MASK) | ((dfa_state as u64) << 48),
+            edge_and_inv: (edge_id & U48_MASK) | if inverse { INV_BIT_U64 } else { 0 },
+            label_id: label_id.id,
+            parent,
+        }
+    }
+
+    #[inline]
+    pub fn root(node_id: u64, dfa_state: u32) -> Self {
+        debug_assert!(node_id <= U48_MASK);
+        debug_assert!(dfa_state <= u16::MAX as u32);
+        Self {
+            node_and_state: (node_id & U48_MASK) | ((dfa_state as u64) << 48),
+            edge_and_inv: 0,
+            label_id: 0,
+            parent: NO_NODE,
+        }
+    }
+
+    #[inline]
+    pub const fn node_id(self) -> u64 {
+        self.node_and_state & U48_MASK
+    }
+
+    #[inline]
+    pub const fn dfa_state(self) -> u32 {
+        (self.node_and_state >> 48) as u32
+    }
+
+    #[inline]
+    pub const fn edge_id(self) -> u64 {
+        self.edge_and_inv & U48_MASK
+    }
+
+    #[inline]
+    pub const fn inverse(self) -> bool {
+        (self.edge_and_inv & INV_BIT_U64) != 0
+    }
+
+    #[inline]
+    pub const fn label_id(self, graph_id: u32) -> LabelId {
+        LabelId::new(self.label_id, graph_id)
+    }
 }
 
 /// Crossing edge connecting the forward and backward frontiers in bidirectional BFS.
 #[derive(Debug, Clone, Copy)]
 pub struct BidirBridge {
-    pub edge_id: u64,
-    pub label_id: LabelId,
-    /// Forward direction from `fwd[meet_fwd]` to `bwd[meet_bwd]`.
-    pub inverse: bool,
+    edge_and_inv: u64,
+    label_id: u32,
 }
 
-/// Predecessor linked-list edge in a shortest-path DAG arena.
+impl BidirBridge {
+    #[inline]
+    pub const fn new(edge_id: u64, label_id: LabelId, inverse: bool) -> Self {
+        Self {
+            edge_and_inv: (edge_id & U48_MASK) | if inverse { INV_BIT_U64 } else { 0 },
+            label_id: label_id.id,
+        }
+    }
+
+    #[inline]
+    pub const fn edge_id(self) -> u64 {
+        self.edge_and_inv & U48_MASK
+    }
+
+    #[inline]
+    pub const fn inverse(self) -> bool {
+        (self.edge_and_inv & INV_BIT_U64) != 0
+    }
+
+    #[inline]
+    pub const fn label_id(self, graph_id: u32) -> LabelId {
+        LabelId::new(self.label_id, graph_id)
+    }
+}
+
+/// Compact 20-byte predecessor linked-list edge in a shortest-path DAG arena (down from 32 bytes).
+///
+/// Packs 48-bit `edge_id` across `(edge_lo, edge_hi_and_inv)` with `inverse` in bit 31, alongside
+/// raw `label_id: u32`, `prev_state: u32`, and `next_edge: u32` (4-byte aligned, zero padding).
 #[derive(Debug, Clone, Copy)]
 pub struct PredEdge {
     pub prev_state: u32,
-    pub edge_id: u64,
-    pub label_id: LabelId,
-    /// Direction of the transition from `prev_state` to the state owning this predecessor list.
-    pub inverse: bool,
+    edge_lo: u32,
+    edge_hi_and_inv: u32,
+    label_id: u32,
     pub next_edge: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<PredEdge>() == 20);
+
+impl PredEdge {
+    #[inline]
+    pub fn new(prev_state: u32, edge_id: u64, label_id: LabelId, inverse: bool) -> Self {
+        debug_assert!(edge_id <= U48_MASK);
+        Self {
+            prev_state,
+            edge_lo: edge_id as u32,
+            edge_hi_and_inv: ((edge_id >> 32) as u32 & 0xFFFF)
+                | if inverse { INV_BIT_U32 } else { 0 },
+            label_id: label_id.id,
+            next_edge: NO_EDGE,
+        }
+    }
+
+    #[inline]
+    pub const fn edge_id(self) -> u64 {
+        (self.edge_lo as u64) | (((self.edge_hi_and_inv & 0xFFFF) as u64) << 32)
+    }
+
+    #[inline]
+    pub const fn inverse(self) -> bool {
+        (self.edge_hi_and_inv & INV_BIT_U32) != 0
+    }
+
+    #[inline]
+    pub const fn label_id(self, graph_id: u32) -> LabelId {
+        LabelId::new(self.label_id, graph_id)
+    }
 }
 
 /// Single `(node_id, dfa_state)` vertex in a shortest-path DAG arena.
@@ -103,14 +225,14 @@ impl PathArena {
                     loop {
                         let entry = nodes[cur as usize];
                         if entry.parent == NO_NODE {
-                            start_id = entry.node_id;
+                            start_id = entry.node_id();
                             break;
                         }
                         steps.push(PathStep {
-                            edge_id: EdgeId::new(entry.edge_id, graph_id),
-                            label_id: entry.label_id,
-                            inverse: entry.inverse,
-                            node_id: NodeId::new(entry.node_id, graph_id),
+                            edge_id: EdgeId::new(entry.edge_id(), graph_id),
+                            label_id: entry.label_id(graph_id),
+                            inverse: entry.inverse(),
+                            node_id: NodeId::new(entry.node_id(), graph_id),
                         });
                         cur = entry.parent;
                     }
@@ -119,14 +241,14 @@ impl PathArena {
                 } else {
                     let mut steps = Vec::new();
                     let mut cur = *active_idx;
-                    let start_id = nodes[cur as usize].node_id;
+                    let start_id = nodes[cur as usize].node_id();
                     while nodes[cur as usize].parent != NO_NODE {
                         let entry = nodes[cur as usize];
-                        let next_node = nodes[entry.parent as usize].node_id;
+                        let next_node = nodes[entry.parent as usize].node_id();
                         steps.push(PathStep {
-                            edge_id: EdgeId::new(entry.edge_id, graph_id),
-                            label_id: entry.label_id,
-                            inverse: !entry.inverse,
+                            edge_id: EdgeId::new(entry.edge_id(), graph_id),
+                            label_id: entry.label_id(graph_id),
+                            inverse: !entry.inverse(),
                             node_id: NodeId::new(next_node, graph_id),
                         });
                         cur = entry.parent;
@@ -148,7 +270,7 @@ impl PathArena {
 
                 // 0-length path
                 let Some(br) = *bridge else {
-                    let start = NodeId::new(fwd[*meet_fwd as usize].node_id, graph_id);
+                    let start = NodeId::new(fwd[*meet_fwd as usize].node_id(), graph_id);
                     return Some(GraphPath::new(start, Vec::new()));
                 };
 
@@ -159,14 +281,14 @@ impl PathArena {
                 loop {
                     let entry = fwd[cur as usize];
                     if entry.parent == NO_NODE {
-                        start_id = entry.node_id;
+                        start_id = entry.node_id();
                         break;
                     }
                     steps.push(PathStep {
-                        edge_id: EdgeId::new(entry.edge_id, graph_id),
-                        label_id: entry.label_id,
-                        inverse: entry.inverse,
-                        node_id: NodeId::new(entry.node_id, graph_id),
+                        edge_id: EdgeId::new(entry.edge_id(), graph_id),
+                        label_id: entry.label_id(graph_id),
+                        inverse: entry.inverse(),
+                        node_id: NodeId::new(entry.node_id(), graph_id),
                     });
                     cur = entry.parent;
                 }
@@ -177,21 +299,21 @@ impl PathArena {
                     return None;
                 }
                 steps.push(PathStep {
-                    edge_id: EdgeId::new(br.edge_id, graph_id),
-                    label_id: br.label_id,
-                    inverse: br.inverse,
-                    node_id: NodeId::new(bwd[*meet_bwd as usize].node_id, graph_id),
+                    edge_id: EdgeId::new(br.edge_id(), graph_id),
+                    label_id: br.label_id(graph_id),
+                    inverse: br.inverse(),
+                    node_id: NodeId::new(bwd[*meet_bwd as usize].node_id(), graph_id),
                 });
 
                 // 3. Backward suffix: bwd[meet_bwd] -> ... -> end
                 let mut cur_b = *meet_bwd;
                 while bwd[cur_b as usize].parent != NO_NODE {
                     let entry = bwd[cur_b as usize];
-                    let next_node = bwd[entry.parent as usize].node_id;
+                    let next_node = bwd[entry.parent as usize].node_id();
                     steps.push(PathStep {
-                        edge_id: EdgeId::new(entry.edge_id, graph_id),
-                        label_id: entry.label_id,
-                        inverse: !entry.inverse,
+                        edge_id: EdgeId::new(entry.edge_id(), graph_id),
+                        label_id: entry.label_id(graph_id),
+                        inverse: !entry.inverse(),
                         node_id: NodeId::new(next_node, graph_id),
                     });
                     cur_b = entry.parent;
@@ -216,9 +338,9 @@ impl PathArena {
                     for &(st_idx, edge_idx) in active_stack[..active_stack.len() - 1].iter().rev() {
                         let e = edges[edge_idx as usize];
                         steps.push(PathStep {
-                            edge_id: EdgeId::new(e.edge_id, graph_id),
-                            label_id: e.label_id,
-                            inverse: e.inverse,
+                            edge_id: EdgeId::new(e.edge_id(), graph_id),
+                            label_id: e.label_id(graph_id),
+                            inverse: e.inverse(),
                             node_id: NodeId::new(states[st_idx as usize].node_id, graph_id),
                         });
                     }
@@ -231,9 +353,9 @@ impl PathArena {
                         let (next_st_idx, _) = win[1];
                         let e = edges[edge_idx as usize];
                         steps.push(PathStep {
-                            edge_id: EdgeId::new(e.edge_id, graph_id),
-                            label_id: e.label_id,
-                            inverse: !e.inverse,
+                            edge_id: EdgeId::new(e.edge_id(), graph_id),
+                            label_id: e.label_id(graph_id),
+                            inverse: !e.inverse(),
                             node_id: NodeId::new(states[next_st_idx as usize].node_id, graph_id),
                         });
                     }

@@ -14,6 +14,19 @@ pub struct RpqTransition {
     pub inverse: bool,
 }
 
+/// Single-label transitive closure shape recognized on a minimized [`RpqDfa`]:
+/// - `nullable == true`: `:L*` or `^:L*` (1 state, 1 self-loop transition).
+/// - `nullable == false`: `:L+` or `^:L+` (2 states: `0 -> 1`, `1 -> 1` on the same label/direction).
+///
+/// Enables the specialized state-free single-label BFS fast paths (zero DFA indirection, 1-bit per
+/// node visited bitset, direct register `(label_id, inverse)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SingleLabelClosure {
+    pub label_id: LabelId,
+    pub inverse: bool,
+    pub nullable: bool,
+}
+
 /// Deterministic, co-reachable, minimized finite automaton for a Regular Path Query.
 ///
 /// Built via:
@@ -424,6 +437,47 @@ impl RpqDfa {
             from_to_connections,
             reverse_connections,
         })
+    }
+
+    /// Detects if this minimized DFA is a pure single-label transitive closure (`:L+`, `:L*`,
+    /// `^:L+`, or `^:L*`), enabling state-free single-label BFS specialization.
+    pub fn single_label_closure(&self) -> Option<SingleLabelClosure> {
+        if self.total_states == 1
+            && self.start_state == 0
+            && self.is_final_state[0]
+            && self.from_to_connections[0].len() == 1
+        {
+            let t = self.from_to_connections[0][0];
+            if t.to == 0 {
+                return Some(SingleLabelClosure {
+                    label_id: t.label_id,
+                    inverse: t.inverse,
+                    nullable: true,
+                });
+            }
+        }
+        if self.total_states == 2
+            && self.start_state == 0
+            && !self.is_final_state[0]
+            && self.is_final_state[1]
+            && self.from_to_connections[0].len() == 1
+            && self.from_to_connections[1].len() == 1
+        {
+            let t0 = self.from_to_connections[0][0];
+            let t1 = self.from_to_connections[1][0];
+            if t0.to == 1
+                && t1.to == 1
+                && t0.label_id == t1.label_id
+                && t0.inverse == t1.inverse
+            {
+                return Some(SingleLabelClosure {
+                    label_id: t0.label_id,
+                    inverse: t0.inverse,
+                    nullable: false,
+                });
+            }
+        }
+        None
     }
 
     fn compute_dist_to_final(
