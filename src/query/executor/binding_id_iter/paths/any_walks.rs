@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use crate::catalog::Value;
 use crate::catalog::ids::NodeId;
 use crate::error::Result;
@@ -7,7 +5,7 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
 use crate::query::executor::binding_id_iter::paths::automaton::{RpqDfa, SingleLabelClosure};
 use crate::query::executor::binding_id_iter::paths::index_provider::{
-    PathIndexProvider, PathNeighborIter,
+    PathIndexProvider, SortedLabelCursor,
 };
 use crate::query::executor::binding_id_iter::paths::path_store::{
     BidirBridge, ChainNode, NO_NODE, PathArena, PathStore,
@@ -32,9 +30,11 @@ fn resolve_endpoint(target: &VarOr<NodeId>, ctx: &ExecutionContext) -> u64 {
 ///
 /// Compared to the general DFA enumerator:
 /// - No `RpqDfa` transition table indirection (holds `(label_id, inverse)` directly).
-/// - No `dfa_state` in `open` or `visited` — uses an adaptive 1-bit-per-node [`NodeVisitedSet`].
+/// - No `dfa_state` in frontier or `visited` — uses an adaptive 1-bit-per-node [`NodeVisitedSet`].
 /// - Every newly discovered node is immediately a shortest-path solution (no `is_final_state`
 ///   or `reached_final` checks).
+/// - Sorts each BFS level by `node_id` and streams lazily through a single [`SortedLabelCursor`]
+///   so consecutive nodes share pinned leaf pages without root-to-leaf B+Tree descents.
 #[derive(Debug)]
 pub struct SingleLabelAnyWalksEnum<const MATERIALIZE_PATH: bool> {
     provider: PathIndexProvider,
@@ -46,11 +46,18 @@ pub struct SingleLabelAnyWalksEnum<const MATERIALIZE_PATH: bool> {
     description: String,
     estimate: Option<PlanEstimate>,
 
-    open_idx: VecDeque<u32>,
-    open_nodes: VecDeque<u64>,
+    cur_idx: Vec<(u64, u32)>,
+    next_idx: Vec<(u64, u32)>,
+    pending_idx: Vec<(u64, u32)>,
+    cur_nodes: Vec<u64>,
+    next_nodes: Vec<u64>,
+    pending_nodes: Vec<u64>,
+    cur_pos: usize,
+    pending_pos: usize,
+
     visited: NodeVisitedSet,
     first_next: bool,
-    neighbor_iter: Option<PathNeighborIter>,
+    cursor: Option<SortedLabelCursor>,
 }
 
 impl<const MATERIALIZE_PATH: bool> SingleLabelAnyWalksEnum<MATERIALIZE_PATH> {
@@ -75,11 +82,17 @@ impl<const MATERIALIZE_PATH: bool> SingleLabelAnyWalksEnum<MATERIALIZE_PATH> {
             reversed,
             description,
             estimate,
-            open_idx: VecDeque::new(),
-            open_nodes: VecDeque::new(),
+            cur_idx: Vec::new(),
+            next_idx: Vec::new(),
+            pending_idx: Vec::new(),
+            cur_nodes: Vec::new(),
+            next_nodes: Vec::new(),
+            pending_nodes: Vec::new(),
+            cur_pos: 0,
+            pending_pos: 0,
             visited: NodeVisitedSet::new(upper),
             first_next: false,
-            neighbor_iter: None,
+            cursor: None,
         }
     }
 
@@ -102,10 +115,16 @@ impl<const MATERIALIZE_PATH: bool> SingleLabelAnyWalksEnum<MATERIALIZE_PATH> {
 impl<const MATERIALIZE_PATH: bool> BindingIdIter for SingleLabelAnyWalksEnum<MATERIALIZE_PATH> {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         ctx.check_interrupted()?;
-        self.open_idx.clear();
-        self.open_nodes.clear();
+        self.cur_idx.clear();
+        self.next_idx.clear();
+        self.pending_idx.clear();
+        self.cur_nodes.clear();
+        self.next_nodes.clear();
+        self.pending_nodes.clear();
+        self.cur_pos = 0;
+        self.pending_pos = 0;
         self.visited.reset(self.provider.node_id_upper_bound());
-        self.neighbor_iter = None;
+        self.cursor = None;
         self.first_next = true;
 
         let start_node_id = resolve_endpoint(&self.start, ctx);
@@ -121,37 +140,47 @@ impl<const MATERIALIZE_PATH: bool> BindingIdIter for SingleLabelAnyWalksEnum<MAT
             if let PathArena::Chain { nodes, .. } = ctx.path_store.slot_mut(slot) {
                 nodes.push(ChainNode::root(start_node_id, 0));
             }
-            self.open_idx.push_back(0);
+            self.cur_idx.push((start_node_id, 0));
         } else {
-            self.open_nodes.push_back(start_node_id);
+            self.cur_nodes.push(start_node_id);
         }
 
         Ok(())
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
+        if MATERIALIZE_PATH {
+            if self.pending_pos < self.pending_idx.len() {
+                let (reached_id, idx) = self.pending_idx[self.pending_pos];
+                self.pending_pos += 1;
+                self.write_end_and_path_id(reached_id, idx, ctx);
+                return Ok(true);
+            }
+        } else if self.pending_pos < self.pending_nodes.len() {
+            let reached_id = self.pending_nodes[self.pending_pos];
+            self.pending_pos += 1;
+            self.write_end_and_path_id(reached_id, NO_NODE, ctx);
+            return Ok(true);
+        }
+
         if self.first_next {
             self.first_next = false;
             if self.slc.nullable {
                 let start_node_id = if MATERIALIZE_PATH {
-                    let Some(&root_idx) = self.open_idx.front() else {
+                    let Some(&(nid, _)) = self.cur_idx.first() else {
                         return Ok(false);
                     };
-                    let slot = self.path_var.as_ref().unwrap().id;
-                    match ctx.path_store.slot_mut(slot) {
-                        PathArena::Chain { nodes, .. } => nodes[root_idx as usize].node_id(),
-                        _ => unreachable!(),
-                    }
+                    nid
                 } else {
-                    let Some(&nid) = self.open_nodes.front() else {
+                    let Some(&nid) = self.cur_nodes.first() else {
                         return Ok(false);
                     };
                     nid
                 };
 
                 if !self.provider.node_exists(start_node_id)? {
-                    self.open_idx.clear();
-                    self.open_nodes.clear();
+                    self.cur_idx.clear();
+                    self.cur_nodes.clear();
                     return Ok(false);
                 }
                 self.write_end_and_path_id(start_node_id, 0, ctx);
@@ -162,75 +191,114 @@ impl<const MATERIALIZE_PATH: bool> BindingIdIter for SingleLabelAnyWalksEnum<MAT
         loop {
             ctx.check_interrupted()?;
 
-            let (cur_idx, cur_node_id) = if MATERIALIZE_PATH {
-                let Some(&idx) = self.open_idx.front() else {
-                    return Ok(false);
-                };
-                let slot = self.path_var.as_ref().unwrap().id;
-                let nid = match ctx.path_store.slot_mut(slot) {
-                    PathArena::Chain { nodes, .. } => nodes[idx as usize].node_id(),
-                    _ => unreachable!(),
-                };
-                (idx, nid)
+            let cur_len = if MATERIALIZE_PATH {
+                self.cur_idx.len()
             } else {
-                let Some(&nid) = self.open_nodes.front() else {
-                    return Ok(false);
-                };
-                (NO_NODE, nid)
+                self.cur_nodes.len()
             };
 
-            if self.neighbor_iter.is_none() {
-                self.neighbor_iter = Some(self.provider.neighbors(
-                    cur_node_id,
+            if self.cur_pos >= cur_len {
+                self.cursor = None;
+                if MATERIALIZE_PATH {
+                    self.cur_idx.clear();
+                    std::mem::swap(&mut self.cur_idx, &mut self.next_idx);
+                    if self.cur_idx.is_empty() {
+                        return Ok(false);
+                    }
+                    if self.cur_idx.len() >= 2 {
+                        self.cur_idx.sort_unstable_by_key(|&(nid, _)| nid);
+                    }
+                } else {
+                    self.cur_nodes.clear();
+                    std::mem::swap(&mut self.cur_nodes, &mut self.next_nodes);
+                    if self.cur_nodes.is_empty() {
+                        return Ok(false);
+                    }
+                    if self.cur_nodes.len() >= 2 {
+                        self.cur_nodes.sort_unstable();
+                    }
+                }
+                self.cur_pos = 0;
+            }
+
+            if self.cursor.is_none() {
+                let (first_u, last_u) = if MATERIALIZE_PATH {
+                    (self.cur_idx[0].0, self.cur_idx[self.cur_idx.len() - 1].0)
+                } else {
+                    (self.cur_nodes[0], self.cur_nodes[self.cur_nodes.len() - 1])
+                };
+                self.cursor = Some(self.provider.sorted_label_cursor(
                     self.slc.label_id,
                     self.slc.inverse,
+                    first_u,
+                    last_u,
                 )?);
             }
 
-            let mut found: Option<(u64, u32)> = None;
-            if let Some(iter) = self.neighbor_iter.as_mut() {
-                if MATERIALIZE_PATH {
-                    let slot = self.path_var.as_ref().unwrap().id;
-                    let PathArena::Chain { nodes, .. } = ctx.path_store.slot_mut(slot) else {
-                        unreachable!()
-                    };
-                    while let Some((v, edge_id)) = iter.next_distinct_node()? {
-                        if self.visited.insert(v) {
+            let cursor = self.cursor.as_mut().unwrap();
+            self.pending_pos = 0;
+
+            if MATERIALIZE_PATH {
+                self.pending_idx.clear();
+                let slot = self.path_var.as_ref().unwrap().id;
+                let PathArena::Chain { nodes, .. } = ctx.path_store.slot_mut(slot) else {
+                    unreachable!()
+                };
+                let label_id = self.slc.label_id;
+                let inverse = self.slc.inverse;
+                let visited = &mut self.visited;
+                let next_idx_buf = &mut self.next_idx;
+                let pending = &mut self.pending_idx;
+                cursor.scan_one_leaf::<true, _, _, _>(
+                    &self.cur_idx,
+                    &mut self.cur_pos,
+                    |&(u, _)| u,
+                    |&(_, cur_chain_idx), v, edge_id| {
+                        if visited.insert(v) {
                             let next_idx = nodes.len() as u32;
                             nodes.push(ChainNode::new(
                                 v,
                                 edge_id,
-                                self.slc.label_id,
-                                self.slc.inverse,
+                                label_id,
+                                inverse,
                                 0,
-                                cur_idx,
+                                cur_chain_idx,
                             ));
-                            self.open_idx.push_back(next_idx);
-                            found = Some((v, next_idx));
-                            break;
+                            next_idx_buf.push((v, next_idx));
+                            pending.push((v, next_idx));
                         }
-                    }
-                } else {
-                    while let Some((v, _)) = iter.next_distinct_node()? {
-                        if self.visited.insert(v) {
-                            self.open_nodes.push_back(v);
-                            found = Some((v, NO_NODE));
-                            break;
-                        }
-                    }
+                        true
+                    },
+                )?;
+                if !self.pending_idx.is_empty() {
+                    let (reached_id, idx) = self.pending_idx[0];
+                    self.pending_pos = 1;
+                    self.write_end_and_path_id(reached_id, idx, ctx);
+                    return Ok(true);
                 }
-            }
-
-            if let Some((reached_id, idx)) = found {
-                self.write_end_and_path_id(reached_id, idx, ctx);
-                return Ok(true);
-            }
-
-            self.neighbor_iter = None;
-            if MATERIALIZE_PATH {
-                self.open_idx.pop_front();
             } else {
-                self.open_nodes.pop_front();
+                self.pending_nodes.clear();
+                let visited = &mut self.visited;
+                let next_nodes_buf = &mut self.next_nodes;
+                let pending = &mut self.pending_nodes;
+                cursor.scan_one_leaf::<true, _, _, _>(
+                    &self.cur_nodes,
+                    &mut self.cur_pos,
+                    |&u| u,
+                    |_, v, _| {
+                        if visited.insert(v) {
+                            next_nodes_buf.push(v);
+                            pending.push(v);
+                        }
+                        true
+                    },
+                )?;
+                if !self.pending_nodes.is_empty() {
+                    let reached_id = self.pending_nodes[0];
+                    self.pending_pos = 1;
+                    self.write_end_and_path_id(reached_id, NO_NODE, ctx);
+                    return Ok(true);
+                }
             }
         }
     }
@@ -257,10 +325,19 @@ impl<const MATERIALIZE_PATH: bool> BindingIdIter for SingleLabelAnyWalksEnum<MAT
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct BfsLevelEntry {
+    dfa_state: u32,
+    idx: u32,
+    node_id: u64,
+}
+
 /// Lazy Volcano BFS enumerator for `ANY` / `ANY SHORTEST` walks with one bound endpoint (`start`)
 /// and one unbound endpoint (`end`).
 ///
-/// - Pauses mid-B+Tree scan and resumes on the next `next()` call (`LIMIT k` short-circuits immediately).
+/// - Sorts each BFS level by `(dfa_state, node_id)` and sweeps each `(dfa_state, transition)` run
+///   through a single [`SortedLabelCursor`] for leaf-page locality without root-to-leaf descents.
+/// - Pauses mid-cursor and resumes on the next `next()` call (`LIMIT k` short-circuits immediately).
 /// - Uses adaptive dense-bitset [`ProductVisitedSet`] / [`NodeVisitedSet`] for cache-resident BFS.
 /// - Compile-time `MULTIPLE_FINAL == false` skips `reached_final` because the DFA has a single
 ///   accepting state and `visited` already guarantees each `(node, final_state)` is hit once.
@@ -276,13 +353,19 @@ pub struct AnyWalksBfsEnum<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: b
     description: String,
     estimate: Option<PlanEstimate>,
 
-    open_idx: VecDeque<u32>,
-    open_nodes: VecDeque<(u64, u32)>,
+    cur_level: Vec<BfsLevelEntry>,
+    next_level: Vec<BfsLevelEntry>,
+    pending: Vec<(u64, u32)>,
+    pending_pos: usize,
+    run_start: usize,
+    run_end: usize,
+    run_offset: usize,
+    current_transition: usize,
+    cursor: Option<SortedLabelCursor>,
+
     visited: ProductVisitedSet,
     reached_final: NodeVisitedSet,
     first_next: bool,
-    current_transition: usize,
-    neighbor_iter: Option<PathNeighborIter>,
 }
 
 impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool>
@@ -310,14 +393,31 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool>
             reversed,
             description,
             estimate,
-            open_idx: VecDeque::new(),
-            open_nodes: VecDeque::new(),
+            cur_level: Vec::new(),
+            next_level: Vec::new(),
+            pending: Vec::new(),
+            pending_pos: 0,
+            run_start: 0,
+            run_end: 0,
+            run_offset: 0,
+            current_transition: 0,
+            cursor: None,
             visited: ProductVisitedSet::new(upper, num_states),
             reached_final: NodeVisitedSet::new(upper),
             first_next: false,
-            current_transition: 0,
-            neighbor_iter: None,
         }
+    }
+
+    #[inline]
+    fn setup_run_end(&mut self) {
+        let s = self.cur_level[self.run_start].dfa_state;
+        let mut end = self.run_start + 1;
+        while end < self.cur_level.len() && self.cur_level[end].dfa_state == s {
+            end += 1;
+        }
+        self.run_end = end;
+        self.run_offset = 0;
+        self.current_transition = 0;
     }
 
     #[inline]
@@ -342,13 +442,15 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool> BindingIdIter
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         ctx.check_interrupted()?;
         let upper = self.provider.node_id_upper_bound();
-        self.open_idx.clear();
-        self.open_nodes.clear();
+        self.cur_level.clear();
+        self.next_level.clear();
+        self.pending.clear();
+        self.pending_pos = 0;
         self.visited.reset(upper);
         if MULTIPLE_FINAL {
             self.reached_final.reset(upper);
         }
-        self.neighbor_iter = None;
+        self.cursor = None;
         self.current_transition = 0;
         self.first_next = true;
 
@@ -361,39 +463,47 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool> BindingIdIter
             if let PathArena::Chain { nodes, .. } = ctx.path_store.slot_mut(slot) {
                 nodes.push(ChainNode::root(start_node_id, self.dfa.start_state));
             }
-            self.open_idx.push_back(0);
+            self.cur_level.push(BfsLevelEntry {
+                dfa_state: self.dfa.start_state,
+                idx: 0,
+                node_id: start_node_id,
+            });
         } else {
-            self.open_nodes.push_back((start_node_id, self.dfa.start_state));
+            self.cur_level.push(BfsLevelEntry {
+                dfa_state: self.dfa.start_state,
+                idx: NO_NODE,
+                node_id: start_node_id,
+            });
         }
+        self.run_start = 0;
+        self.run_end = 1;
+        self.run_offset = 0;
 
         Ok(())
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
+        if self.pending_pos < self.pending.len() {
+            let (reached_id, idx) = self.pending[self.pending_pos];
+            self.pending_pos += 1;
+            self.write_end_and_path_id(reached_id, idx, ctx);
+            return Ok(true);
+        }
+
         if self.first_next {
             self.first_next = false;
-            let start_node_id = if MATERIALIZE_PATH {
-                let Some(&root_idx) = self.open_idx.front() else {
-                    return Ok(false);
-                };
-                let slot = self.path_var.as_ref().unwrap().id;
-                match ctx.path_store.slot_mut(slot) {
-                    PathArena::Chain { nodes, .. } => nodes[root_idx as usize].node_id(),
-                    _ => unreachable!(),
-                }
-            } else {
-                let Some(&(nid, _)) = self.open_nodes.front() else {
-                    return Ok(false);
-                };
-                nid
+            let Some(&root) = self.cur_level.first() else {
+                return Ok(false);
             };
+            let start_node_id = root.node_id;
 
             // Only nullable DFAs need a `node_name` existence check (non-nullable DFAs naturally
             // produce 0 neighbors for a nonexistent node without an extra B+Tree lookup).
             if self.dfa.is_final_state[self.dfa.start_state as usize] {
                 if !self.provider.node_exists(start_node_id)? {
-                    self.open_idx.clear();
-                    self.open_nodes.clear();
+                    self.cur_level.clear();
+                    self.run_start = 0;
+                    self.run_end = 0;
                     return Ok(false);
                 }
                 if MULTIPLE_FINAL {
@@ -407,88 +517,117 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool> BindingIdIter
         loop {
             ctx.check_interrupted()?;
 
-            let (cur_idx, cur_node_id, cur_dfa_state) = if MATERIALIZE_PATH {
-                let Some(&idx) = self.open_idx.front() else {
+            if self.run_start >= self.cur_level.len() {
+                self.cursor = None;
+                self.cur_level.clear();
+                std::mem::swap(&mut self.cur_level, &mut self.next_level);
+                if self.cur_level.is_empty() {
                     return Ok(false);
-                };
-                let slot = self.path_var.as_ref().unwrap().id;
-                let entry = match ctx.path_store.slot_mut(slot) {
-                    PathArena::Chain { nodes, .. } => nodes[idx as usize],
-                    _ => unreachable!(),
-                };
-                (idx, entry.node_id(), entry.dfa_state())
-            } else {
-                let Some(&(nid, st)) = self.open_nodes.front() else {
-                    return Ok(false);
-                };
-                (NO_NODE, nid, st)
-            };
-
-            let transitions = &self.dfa.from_to_connections[cur_dfa_state as usize];
-
-            loop {
-                if self.neighbor_iter.is_none() {
-                    if self.current_transition >= transitions.len() {
-                        if MATERIALIZE_PATH {
-                            self.open_idx.pop_front();
-                        } else {
-                            self.open_nodes.pop_front();
-                        }
-                        self.current_transition = 0;
-                        break;
-                    }
-                    let t = transitions[self.current_transition];
-                    self.neighbor_iter =
-                        Some(self.provider.neighbors(cur_node_id, t.label_id, t.inverse)?);
                 }
-
-                let t = transitions[self.current_transition];
-                let mut found: Option<(u64, u32)> = None;
-
-                if let Some(iter) = self.neighbor_iter.as_mut() {
-                    if MATERIALIZE_PATH {
-                        let slot = self.path_var.as_ref().unwrap().id;
-                        let PathArena::Chain { nodes, .. } = ctx.path_store.slot_mut(slot) else {
-                            unreachable!()
-                        };
-                        let target_is_final = self.dfa.is_final_state[t.to as usize];
-                        while let Some((v, edge_id)) = iter.next_distinct_node()? {
-                            if self.visited.insert((v, t.to)) {
-                                let next_idx = nodes.len() as u32;
-                                nodes.push(ChainNode::new(
-                                    v, edge_id, t.label_id, t.inverse, t.to, cur_idx,
-                                ));
-                                self.open_idx.push_back(next_idx);
-
-                                if target_is_final && (!MULTIPLE_FINAL || self.reached_final.insert(v))
-                                {
-                                    found = Some((v, next_idx));
-                                    break;
-                                }
-                            }
-                        }
-                    } else {
-                        let target_is_final = self.dfa.is_final_state[t.to as usize];
-                        while let Some((v, _)) = iter.next_distinct_node()? {
-                            if self.visited.insert((v, t.to)) {
-                                self.open_nodes.push_back((v, t.to));
-                                if target_is_final && (!MULTIPLE_FINAL || self.reached_final.insert(v))
-                                {
-                                    found = Some((v, NO_NODE));
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                if self.cur_level.len() >= 2 {
+                    self.cur_level
+                        .sort_unstable_by_key(|e| (e.dfa_state, e.node_id));
                 }
+                self.run_start = 0;
+                self.setup_run_end();
+            }
 
-                if let Some((reached_id, idx)) = found {
-                    self.write_end_and_path_id(reached_id, idx, ctx);
-                    return Ok(true);
+            let run_state = self.cur_level[self.run_start].dfa_state;
+            let transitions = &self.dfa.from_to_connections[run_state as usize];
+
+            if self.current_transition >= transitions.len() {
+                self.cursor = None;
+                self.run_start = self.run_end;
+                if self.run_start < self.cur_level.len() {
+                    self.setup_run_end();
                 }
+                continue;
+            }
 
-                self.neighbor_iter = None;
+            let run_len = self.run_end - self.run_start;
+            if self.run_offset >= run_len {
+                self.cursor = None;
                 self.current_transition += 1;
+                self.run_offset = 0;
+                continue;
+            }
+
+            let t = transitions[self.current_transition];
+            if self.cursor.is_none() {
+                let first_u = self.cur_level[self.run_start].node_id;
+                let last_u = self.cur_level[self.run_end - 1].node_id;
+                self.cursor = Some(self.provider.sorted_label_cursor(
+                    t.label_id,
+                    t.inverse,
+                    first_u,
+                    last_u,
+                )?);
+            }
+
+            let cursor = self.cursor.as_mut().unwrap();
+            let target_is_final = self.dfa.is_final_state[t.to as usize];
+            self.pending.clear();
+            self.pending_pos = 0;
+
+            let run = &self.cur_level[self.run_start..self.run_end];
+            let visited = &mut self.visited;
+            let reached_final = &mut self.reached_final;
+            let next_level = &mut self.next_level;
+            let pending = &mut self.pending;
+
+            if MATERIALIZE_PATH {
+                let slot = self.path_var.as_ref().unwrap().id;
+                let PathArena::Chain { nodes, .. } = ctx.path_store.slot_mut(slot) else {
+                    unreachable!()
+                };
+                cursor.scan_one_leaf::<true, _, _, _>(
+                    run,
+                    &mut self.run_offset,
+                    |e| e.node_id,
+                    |entry, v, edge_id| {
+                        if visited.insert((v, t.to)) {
+                            let next_idx = nodes.len() as u32;
+                            nodes.push(ChainNode::new(
+                                v, edge_id, t.label_id, t.inverse, t.to, entry.idx,
+                            ));
+                            next_level.push(BfsLevelEntry {
+                                dfa_state: t.to,
+                                idx: next_idx,
+                                node_id: v,
+                            });
+                            if target_is_final && (!MULTIPLE_FINAL || reached_final.insert(v)) {
+                                pending.push((v, next_idx));
+                            }
+                        }
+                        true
+                    },
+                )?;
+            } else {
+                cursor.scan_one_leaf::<true, _, _, _>(
+                    run,
+                    &mut self.run_offset,
+                    |e| e.node_id,
+                    |_, v, _| {
+                        if visited.insert((v, t.to)) {
+                            next_level.push(BfsLevelEntry {
+                                dfa_state: t.to,
+                                idx: NO_NODE,
+                                node_id: v,
+                            });
+                            if target_is_final && (!MULTIPLE_FINAL || reached_final.insert(v)) {
+                                pending.push((v, NO_NODE));
+                            }
+                        }
+                        true
+                    },
+                )?;
+            }
+
+            if !self.pending.is_empty() {
+                let (reached_id, idx) = self.pending[0];
+                self.pending_pos = 1;
+                self.write_end_and_path_id(reached_id, idx, ctx);
+                return Ok(true);
             }
         }
     }
@@ -542,9 +681,9 @@ pub struct AnyWalksBfsCheck {
     bwd_visited: ProductVisitedSet,
     fwd_nodes: NodeVisitedSet,
     bwd_nodes: NodeVisitedSet,
-    fwd_frontier_idx: Vec<u32>,
-    bwd_frontier_idx: Vec<u32>,
-    next_frontier_idx: Vec<u32>,
+    fwd_frontier_entry: Vec<BfsLevelEntry>,
+    bwd_frontier_entry: Vec<BfsLevelEntry>,
+    next_frontier_entry: Vec<BfsLevelEntry>,
     fwd_frontier_st: Vec<(u64, u32)>,
     bwd_frontier_st: Vec<(u64, u32)>,
     next_frontier_st: Vec<(u64, u32)>,
@@ -583,9 +722,9 @@ impl AnyWalksBfsCheck {
             bwd_visited: ProductVisitedSet::new(upper, num_states),
             fwd_nodes: NodeVisitedSet::new(upper),
             bwd_nodes: NodeVisitedSet::new(upper),
-            fwd_frontier_idx: Vec::new(),
-            bwd_frontier_idx: Vec::new(),
-            next_frontier_idx: Vec::new(),
+            fwd_frontier_entry: Vec::new(),
+            bwd_frontier_entry: Vec::new(),
+            next_frontier_entry: Vec::new(),
             fwd_frontier_st: Vec::new(),
             bwd_frontier_st: Vec::new(),
             next_frontier_st: Vec::new(),
@@ -632,8 +771,8 @@ impl AnyWalksBfsCheck {
         ctx.path_store.reset_bidirectional(slot, self.reversed);
         self.fwd_nodes.reset(upper);
         self.bwd_nodes.reset(upper);
-        self.fwd_frontier_idx.clear();
-        self.bwd_frontier_idx.clear();
+        self.fwd_frontier_entry.clear();
+        self.bwd_frontier_entry.clear();
 
         {
             let PathArena::Bidirectional { fwd, bwd, .. } = ctx.path_store.slot_mut(slot) else {
@@ -641,17 +780,25 @@ impl AnyWalksBfsCheck {
             };
             fwd.push(ChainNode::root(start_id, 0));
             self.fwd_nodes.insert(start_id);
-            self.fwd_frontier_idx.push(0);
+            self.fwd_frontier_entry.push(BfsLevelEntry {
+                dfa_state: 0,
+                idx: 0,
+                node_id: start_id,
+            });
 
             bwd.push(ChainNode::root(end_id, 0));
             self.bwd_nodes.insert(end_id);
-            self.bwd_frontier_idx.push(0);
+            self.bwd_frontier_entry.push(BfsLevelEntry {
+                dfa_state: 0,
+                idx: 0,
+                node_id: end_id,
+            });
         }
 
         let mut fwd_work: u64 = 0;
         let mut bwd_work: u64 = 0;
 
-        while !self.fwd_frontier_idx.is_empty() && !self.bwd_frontier_idx.is_empty() {
+        while !self.fwd_frontier_entry.is_empty() && !self.bwd_frontier_entry.is_empty() {
             ctx.check_interrupted()?;
 
             let PathArena::Bidirectional {
@@ -666,29 +813,43 @@ impl AnyWalksBfsCheck {
                 unreachable!()
             };
 
-            let expand_fwd = fwd_work.saturating_add(self.fwd_frontier_idx.len() as u64)
-                <= bwd_work.saturating_add(self.bwd_frontier_idx.len() as u64);
+            let expand_fwd = fwd_work.saturating_add(self.fwd_frontier_entry.len() as u64)
+                <= bwd_work.saturating_add(self.bwd_frontier_entry.len() as u64);
 
             if expand_fwd {
-                self.next_frontier_idx.clear();
-                if self.fwd_frontier_idx.len() == 1 {
-                    let u_idx = self.fwd_frontier_idx[0];
-                    let u = fwd[u_idx as usize].node_id();
-                    let mut iter = self.provider.neighbors(u, slc.label_id, slc.inverse)?;
-                    while let Some((v, edge_id)) = iter.next_distinct_node()? {
+                self.next_frontier_entry.clear();
+                if self.fwd_frontier_entry.len() >= 2 {
+                    self.fwd_frontier_entry
+                        .sort_unstable_by_key(|e| e.node_id);
+                }
+                let first_u = self.fwd_frontier_entry[0].node_id;
+                let last_u = self.fwd_frontier_entry[self.fwd_frontier_entry.len() - 1].node_id;
+                let mut cursor = self.provider.sorted_label_cursor(
+                    slc.label_id,
+                    slc.inverse,
+                    first_u,
+                    last_u,
+                )?;
+                let fwd_nodes = &mut self.fwd_nodes;
+                let bwd_nodes = &self.bwd_nodes;
+                let next_frontier = &mut self.next_frontier_entry;
+                let found = cursor.scan_all_sorted::<true, _, _, _>(
+                    &self.fwd_frontier_entry,
+                    |e| e.node_id,
+                    |entry, v, edge_id| {
                         fwd_work += 1;
-                        if self.bwd_nodes.contains(v) {
+                        if bwd_nodes.contains(v) {
                             let bwd_idx = bwd
                                 .iter()
                                 .rposition(|e| e.node_id() == v)
                                 .expect("bwd_nodes state must exist in bwd arena")
                                 as u32;
-                            *meet_fwd = u_idx;
+                            *meet_fwd = entry.idx;
                             *meet_bwd = bwd_idx;
                             *bridge = Some(BidirBridge::new(edge_id, slc.label_id, slc.inverse));
-                            return Ok(true);
+                            return false;
                         }
-                        if self.fwd_nodes.insert(v) {
+                        if fwd_nodes.insert(v) {
                             let new_idx = fwd.len() as u32;
                             fwd.push(ChainNode::new(
                                 v,
@@ -696,76 +857,56 @@ impl AnyWalksBfsCheck {
                                 slc.label_id,
                                 slc.inverse,
                                 0,
-                                u_idx,
+                                entry.idx,
                             ));
-                            self.next_frontier_idx.push(new_idx);
+                            next_frontier.push(BfsLevelEntry {
+                                dfa_state: 0,
+                                idx: new_idx,
+                                node_id: v,
+                            });
                         }
-                    }
-                } else {
-                    self.fwd_frontier_idx
-                        .sort_unstable_by_key(|&idx| fwd[idx as usize].node_id());
-                    let first_u = fwd[*self.fwd_frontier_idx.first().unwrap() as usize].node_id();
-                    let last_u = fwd[*self.fwd_frontier_idx.last().unwrap() as usize].node_id();
-                    let mut cursor = self.provider.sorted_label_cursor(
-                        slc.label_id,
-                        slc.inverse,
-                        first_u,
-                        last_u,
-                    )?;
-                    for &u_idx in &self.fwd_frontier_idx {
-                        let u = fwd[u_idx as usize].node_id();
-                        cursor.seek_node(u)?;
-                        while let Some((v, edge_id)) = cursor.next_distinct_node()? {
-                            fwd_work += 1;
-                            if self.bwd_nodes.contains(v) {
-                                let bwd_idx = bwd
-                                    .iter()
-                                    .rposition(|e| e.node_id() == v)
-                                    .expect("bwd_nodes state must exist in bwd arena")
-                                    as u32;
-                                *meet_fwd = u_idx;
-                                *meet_bwd = bwd_idx;
-                                *bridge =
-                                    Some(BidirBridge::new(edge_id, slc.label_id, slc.inverse));
-                                return Ok(true);
-                            }
-                            if self.fwd_nodes.insert(v) {
-                                let new_idx = fwd.len() as u32;
-                                fwd.push(ChainNode::new(
-                                    v,
-                                    edge_id,
-                                    slc.label_id,
-                                    slc.inverse,
-                                    0,
-                                    u_idx,
-                                ));
-                                self.next_frontier_idx.push(new_idx);
-                            }
-                        }
-                    }
+                        true
+                    },
+                )?;
+                if found {
+                    return Ok(true);
                 }
-                std::mem::swap(&mut self.fwd_frontier_idx, &mut self.next_frontier_idx);
+                std::mem::swap(&mut self.fwd_frontier_entry, &mut self.next_frontier_entry);
             } else {
-                self.next_frontier_idx.clear();
+                self.next_frontier_entry.clear();
                 let bwd_inv = !slc.inverse;
-                if self.bwd_frontier_idx.len() == 1 {
-                    let u_idx = self.bwd_frontier_idx[0];
-                    let u = bwd[u_idx as usize].node_id();
-                    let mut iter = self.provider.neighbors(u, slc.label_id, bwd_inv)?;
-                    while let Some((v, edge_id)) = iter.next_distinct_node()? {
+                if self.bwd_frontier_entry.len() >= 2 {
+                    self.bwd_frontier_entry
+                        .sort_unstable_by_key(|e| e.node_id);
+                }
+                let first_u = self.bwd_frontier_entry[0].node_id;
+                let last_u = self.bwd_frontier_entry[self.bwd_frontier_entry.len() - 1].node_id;
+                let mut cursor = self.provider.sorted_label_cursor(
+                    slc.label_id,
+                    bwd_inv,
+                    first_u,
+                    last_u,
+                )?;
+                let fwd_nodes = &self.fwd_nodes;
+                let bwd_nodes = &mut self.bwd_nodes;
+                let next_frontier = &mut self.next_frontier_entry;
+                let found = cursor.scan_all_sorted::<true, _, _, _>(
+                    &self.bwd_frontier_entry,
+                    |e| e.node_id,
+                    |entry, v, edge_id| {
                         bwd_work += 1;
-                        if self.fwd_nodes.contains(v) {
+                        if fwd_nodes.contains(v) {
                             let fwd_idx = fwd
                                 .iter()
                                 .rposition(|e| e.node_id() == v)
                                 .expect("fwd_nodes state must exist in fwd arena")
                                 as u32;
                             *meet_fwd = fwd_idx;
-                            *meet_bwd = u_idx;
+                            *meet_bwd = entry.idx;
                             *bridge = Some(BidirBridge::new(edge_id, slc.label_id, slc.inverse));
-                            return Ok(true);
+                            return false;
                         }
-                        if self.bwd_nodes.insert(v) {
+                        if bwd_nodes.insert(v) {
                             let new_idx = bwd.len() as u32;
                             bwd.push(ChainNode::new(
                                 v,
@@ -773,55 +914,21 @@ impl AnyWalksBfsCheck {
                                 slc.label_id,
                                 bwd_inv,
                                 0,
-                                u_idx,
+                                entry.idx,
                             ));
-                            self.next_frontier_idx.push(new_idx);
+                            next_frontier.push(BfsLevelEntry {
+                                dfa_state: 0,
+                                idx: new_idx,
+                                node_id: v,
+                            });
                         }
-                    }
-                } else {
-                    self.bwd_frontier_idx
-                        .sort_unstable_by_key(|&idx| bwd[idx as usize].node_id());
-                    let first_u = bwd[*self.bwd_frontier_idx.first().unwrap() as usize].node_id();
-                    let last_u = bwd[*self.bwd_frontier_idx.last().unwrap() as usize].node_id();
-                    let mut cursor = self.provider.sorted_label_cursor(
-                        slc.label_id,
-                        bwd_inv,
-                        first_u,
-                        last_u,
-                    )?;
-                    for &u_idx in &self.bwd_frontier_idx {
-                        let u = bwd[u_idx as usize].node_id();
-                        cursor.seek_node(u)?;
-                        while let Some((v, edge_id)) = cursor.next_distinct_node()? {
-                            bwd_work += 1;
-                            if self.fwd_nodes.contains(v) {
-                                let fwd_idx = fwd
-                                    .iter()
-                                    .rposition(|e| e.node_id() == v)
-                                    .expect("fwd_nodes state must exist in fwd arena")
-                                    as u32;
-                                *meet_fwd = fwd_idx;
-                                *meet_bwd = u_idx;
-                                *bridge =
-                                    Some(BidirBridge::new(edge_id, slc.label_id, slc.inverse));
-                                return Ok(true);
-                            }
-                            if self.bwd_nodes.insert(v) {
-                                let new_idx = bwd.len() as u32;
-                                bwd.push(ChainNode::new(
-                                    v,
-                                    edge_id,
-                                    slc.label_id,
-                                    bwd_inv,
-                                    0,
-                                    u_idx,
-                                ));
-                                self.next_frontier_idx.push(new_idx);
-                            }
-                        }
-                    }
+                        true
+                    },
+                )?;
+                if found {
+                    return Ok(true);
                 }
-                std::mem::swap(&mut self.bwd_frontier_idx, &mut self.next_frontier_idx);
+                std::mem::swap(&mut self.bwd_frontier_entry, &mut self.next_frontier_entry);
             }
         }
 
@@ -861,79 +968,69 @@ impl AnyWalksBfsCheck {
 
             if expand_fwd {
                 self.next_frontier_u64.clear();
-                if self.fwd_frontier_u64.len() == 1 {
-                    let u = self.fwd_frontier_u64[0];
-                    let mut iter = self.provider.neighbors(u, slc.label_id, slc.inverse)?;
-                    while let Some((v, _)) = iter.next_distinct_node()? {
-                        fwd_work += 1;
-                        if self.bwd_nodes.contains(v) {
-                            return Ok(true);
-                        }
-                        if self.fwd_nodes.insert(v) {
-                            self.next_frontier_u64.push(v);
-                        }
-                    }
-                } else {
+                if self.fwd_frontier_u64.len() >= 2 {
                     self.fwd_frontier_u64.sort_unstable();
-                    let first_u = *self.fwd_frontier_u64.first().unwrap();
-                    let last_u = *self.fwd_frontier_u64.last().unwrap();
-                    let mut cursor = self.provider.sorted_label_cursor(
-                        slc.label_id,
-                        slc.inverse,
-                        first_u,
-                        last_u,
-                    )?;
-                    for &u in &self.fwd_frontier_u64 {
-                        cursor.seek_node(u)?;
-                        while let Some((v, _)) = cursor.next_distinct_node()? {
-                            fwd_work += 1;
-                            if self.bwd_nodes.contains(v) {
-                                return Ok(true);
-                            }
-                            if self.fwd_nodes.insert(v) {
-                                self.next_frontier_u64.push(v);
-                            }
+                }
+                let first_u = self.fwd_frontier_u64[0];
+                let last_u = self.fwd_frontier_u64[self.fwd_frontier_u64.len() - 1];
+                let mut cursor = self.provider.sorted_label_cursor(
+                    slc.label_id,
+                    slc.inverse,
+                    first_u,
+                    last_u,
+                )?;
+                let fwd_nodes = &mut self.fwd_nodes;
+                let bwd_nodes = &self.bwd_nodes;
+                let next_frontier = &mut self.next_frontier_u64;
+                if cursor.scan_all_sorted::<true, _, _, _>(
+                    &self.fwd_frontier_u64,
+                    |&u| u,
+                    |_, v, _| {
+                        fwd_work += 1;
+                        if bwd_nodes.contains(v) {
+                            return false;
                         }
-                    }
+                        if fwd_nodes.insert(v) {
+                            next_frontier.push(v);
+                        }
+                        true
+                    },
+                )? {
+                    return Ok(true);
                 }
                 std::mem::swap(&mut self.fwd_frontier_u64, &mut self.next_frontier_u64);
             } else {
                 self.next_frontier_u64.clear();
                 let bwd_inv = !slc.inverse;
-                if self.bwd_frontier_u64.len() == 1 {
-                    let u = self.bwd_frontier_u64[0];
-                    let mut iter = self.provider.neighbors(u, slc.label_id, bwd_inv)?;
-                    while let Some((v, _)) = iter.next_distinct_node()? {
-                        bwd_work += 1;
-                        if self.fwd_nodes.contains(v) {
-                            return Ok(true);
-                        }
-                        if self.bwd_nodes.insert(v) {
-                            self.next_frontier_u64.push(v);
-                        }
-                    }
-                } else {
+                if self.bwd_frontier_u64.len() >= 2 {
                     self.bwd_frontier_u64.sort_unstable();
-                    let first_u = *self.bwd_frontier_u64.first().unwrap();
-                    let last_u = *self.bwd_frontier_u64.last().unwrap();
-                    let mut cursor = self.provider.sorted_label_cursor(
-                        slc.label_id,
-                        bwd_inv,
-                        first_u,
-                        last_u,
-                    )?;
-                    for &u in &self.bwd_frontier_u64 {
-                        cursor.seek_node(u)?;
-                        while let Some((v, _)) = cursor.next_distinct_node()? {
-                            bwd_work += 1;
-                            if self.fwd_nodes.contains(v) {
-                                return Ok(true);
-                            }
-                            if self.bwd_nodes.insert(v) {
-                                self.next_frontier_u64.push(v);
-                            }
+                }
+                let first_u = self.bwd_frontier_u64[0];
+                let last_u = self.bwd_frontier_u64[self.bwd_frontier_u64.len() - 1];
+                let mut cursor = self.provider.sorted_label_cursor(
+                    slc.label_id,
+                    bwd_inv,
+                    first_u,
+                    last_u,
+                )?;
+                let fwd_nodes = &self.fwd_nodes;
+                let bwd_nodes = &mut self.bwd_nodes;
+                let next_frontier = &mut self.next_frontier_u64;
+                if cursor.scan_all_sorted::<true, _, _, _>(
+                    &self.bwd_frontier_u64,
+                    |&u| u,
+                    |_, v, _| {
+                        bwd_work += 1;
+                        if fwd_nodes.contains(v) {
+                            return false;
                         }
-                    }
+                        if bwd_nodes.insert(v) {
+                            next_frontier.push(v);
+                        }
+                        true
+                    },
+                )? {
+                    return Ok(true);
                 }
                 std::mem::swap(&mut self.bwd_frontier_u64, &mut self.next_frontier_u64);
             }
@@ -979,8 +1076,8 @@ impl AnyWalksBfsCheck {
         ctx.path_store.reset_bidirectional(slot, self.reversed);
         self.fwd_visited.reset(upper);
         self.bwd_visited.reset(upper);
-        self.fwd_frontier_idx.clear();
-        self.bwd_frontier_idx.clear();
+        self.fwd_frontier_entry.clear();
+        self.bwd_frontier_entry.clear();
 
         {
             let PathArena::Bidirectional { fwd, bwd, .. } = ctx.path_store.slot_mut(slot) else {
@@ -989,7 +1086,11 @@ impl AnyWalksBfsCheck {
 
             fwd.push(ChainNode::root(start_id, self.dfa.start_state));
             self.fwd_visited.insert((start_id, self.dfa.start_state));
-            self.fwd_frontier_idx.push(0);
+            self.fwd_frontier_entry.push(BfsLevelEntry {
+                dfa_state: self.dfa.start_state,
+                idx: 0,
+                node_id: start_id,
+            });
 
             for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
                 if is_acc {
@@ -997,7 +1098,11 @@ impl AnyWalksBfsCheck {
                     let idx = bwd.len() as u32;
                     bwd.push(ChainNode::root(end_id, s));
                     self.bwd_visited.insert((end_id, s));
-                    self.bwd_frontier_idx.push(idx);
+                    self.bwd_frontier_entry.push(BfsLevelEntry {
+                        dfa_state: s,
+                        idx,
+                        node_id: end_id,
+                    });
                 }
             }
         }
@@ -1005,7 +1110,7 @@ impl AnyWalksBfsCheck {
         let mut fwd_work: u64 = 0;
         let mut bwd_work: u64 = 0;
 
-        while !self.fwd_frontier_idx.is_empty() && !self.bwd_frontier_idx.is_empty() {
+        while !self.fwd_frontier_entry.is_empty() && !self.bwd_frontier_entry.is_empty() {
             ctx.check_interrupted()?;
 
             let PathArena::Bidirectional {
@@ -1020,193 +1125,149 @@ impl AnyWalksBfsCheck {
                 unreachable!()
             };
 
-            let expand_fwd = fwd_work.saturating_add(self.fwd_frontier_idx.len() as u64)
-                <= bwd_work.saturating_add(self.bwd_frontier_idx.len() as u64);
+            let expand_fwd = fwd_work.saturating_add(self.fwd_frontier_entry.len() as u64)
+                <= bwd_work.saturating_add(self.bwd_frontier_entry.len() as u64);
 
             if expand_fwd {
-                self.next_frontier_idx.clear();
-                if self.fwd_frontier_idx.len() >= 2 {
-                    self.fwd_frontier_idx.sort_unstable_by_key(|&idx| {
-                        let e = fwd[idx as usize];
-                        (e.dfa_state(), e.node_id())
-                    });
+                self.next_frontier_entry.clear();
+                if self.fwd_frontier_entry.len() >= 2 {
+                    self.fwd_frontier_entry
+                        .sort_unstable_by_key(|e| (e.dfa_state, e.node_id));
                 }
 
                 let mut pos = 0;
-                while pos < self.fwd_frontier_idx.len() {
-                    let s = fwd[self.fwd_frontier_idx[pos] as usize].dfa_state();
+                while pos < self.fwd_frontier_entry.len() {
+                    let s = self.fwd_frontier_entry[pos].dfa_state;
                     let run_start = pos;
                     pos += 1;
-                    while pos < self.fwd_frontier_idx.len()
-                        && fwd[self.fwd_frontier_idx[pos] as usize].dfa_state() == s
+                    while pos < self.fwd_frontier_entry.len()
+                        && self.fwd_frontier_entry[pos].dfa_state == s
                     {
                         pos += 1;
                     }
-                    let run = &self.fwd_frontier_idx[run_start..pos];
+                    let run = &self.fwd_frontier_entry[run_start..pos];
+                    let first_u = run[0].node_id;
+                    let last_u = run[run.len() - 1].node_id;
 
                     for t in &self.dfa.from_to_connections[s as usize] {
-                        if run.len() == 1 {
-                            let u_idx = run[0];
-                            let u = fwd[u_idx as usize].node_id();
-                            let mut iter = self.provider.neighbors(u, t.label_id, t.inverse)?;
-                            while let Some((v, edge_id)) = iter.next_distinct_node()? {
+                        let mut cursor = self.provider.sorted_label_cursor(
+                            t.label_id,
+                            t.inverse,
+                            first_u,
+                            last_u,
+                        )?;
+                        let fwd_visited = &mut self.fwd_visited;
+                        let bwd_visited = &self.bwd_visited;
+                        let next_frontier = &mut self.next_frontier_entry;
+                        let found = cursor.scan_all_sorted::<true, _, _, _>(
+                            run,
+                            |e| e.node_id,
+                            |entry, v, edge_id| {
                                 fwd_work += 1;
                                 let next_st = (v, t.to);
-                                if self.bwd_visited.contains(next_st) {
+                                if bwd_visited.contains(next_st) {
                                     let bwd_idx = bwd
                                         .iter()
                                         .rposition(|e| e.node_id() == v && e.dfa_state() == t.to)
                                         .expect("bwd_visited state must exist in bwd arena")
                                         as u32;
-                                    *meet_fwd = u_idx;
+                                    *meet_fwd = entry.idx;
                                     *meet_bwd = bwd_idx;
                                     *bridge =
                                         Some(BidirBridge::new(edge_id, t.label_id, t.inverse));
-                                    return Ok(true);
+                                    return false;
                                 }
-                                if self.fwd_visited.insert(next_st) {
+                                if fwd_visited.insert(next_st) {
                                     let new_idx = fwd.len() as u32;
                                     fwd.push(ChainNode::new(
-                                        v, edge_id, t.label_id, t.inverse, t.to, u_idx,
+                                        v, edge_id, t.label_id, t.inverse, t.to, entry.idx,
                                     ));
-                                    self.next_frontier_idx.push(new_idx);
+                                    next_frontier.push(BfsLevelEntry {
+                                        dfa_state: t.to,
+                                        idx: new_idx,
+                                        node_id: v,
+                                    });
                                 }
-                            }
-                        } else {
-                            let first_u = fwd[run[0] as usize].node_id();
-                            let last_u = fwd[run[run.len() - 1] as usize].node_id();
-                            let mut cursor = self.provider.sorted_label_cursor(
-                                t.label_id,
-                                t.inverse,
-                                first_u,
-                                last_u,
-                            )?;
-                            for &u_idx in run {
-                                let u = fwd[u_idx as usize].node_id();
-                                cursor.seek_node(u)?;
-                                while let Some((v, edge_id)) = cursor.next_distinct_node()? {
-                                    fwd_work += 1;
-                                    let next_st = (v, t.to);
-                                    if self.bwd_visited.contains(next_st) {
-                                        let bwd_idx = bwd
-                                            .iter()
-                                            .rposition(|e| {
-                                                e.node_id() == v && e.dfa_state() == t.to
-                                            })
-                                            .expect("bwd_visited state must exist in bwd arena")
-                                            as u32;
-                                        *meet_fwd = u_idx;
-                                        *meet_bwd = bwd_idx;
-                                        *bridge =
-                                            Some(BidirBridge::new(edge_id, t.label_id, t.inverse));
-                                        return Ok(true);
-                                    }
-                                    if self.fwd_visited.insert(next_st) {
-                                        let new_idx = fwd.len() as u32;
-                                        fwd.push(ChainNode::new(
-                                            v, edge_id, t.label_id, t.inverse, t.to, u_idx,
-                                        ));
-                                        self.next_frontier_idx.push(new_idx);
-                                    }
-                                }
-                            }
+                                true
+                            },
+                        )?;
+                        if found {
+                            return Ok(true);
                         }
                     }
                 }
-                std::mem::swap(&mut self.fwd_frontier_idx, &mut self.next_frontier_idx);
+                std::mem::swap(&mut self.fwd_frontier_entry, &mut self.next_frontier_entry);
             } else {
-                self.next_frontier_idx.clear();
-                if self.bwd_frontier_idx.len() >= 2 {
-                    self.bwd_frontier_idx.sort_unstable_by_key(|&idx| {
-                        let e = bwd[idx as usize];
-                        (e.dfa_state(), e.node_id())
-                    });
+                self.next_frontier_entry.clear();
+                if self.bwd_frontier_entry.len() >= 2 {
+                    self.bwd_frontier_entry
+                        .sort_unstable_by_key(|e| (e.dfa_state, e.node_id));
                 }
 
                 let mut pos = 0;
-                while pos < self.bwd_frontier_idx.len() {
-                    let s = bwd[self.bwd_frontier_idx[pos] as usize].dfa_state();
+                while pos < self.bwd_frontier_entry.len() {
+                    let s = self.bwd_frontier_entry[pos].dfa_state;
                     let run_start = pos;
                     pos += 1;
-                    while pos < self.bwd_frontier_idx.len()
-                        && bwd[self.bwd_frontier_idx[pos] as usize].dfa_state() == s
+                    while pos < self.bwd_frontier_entry.len()
+                        && self.bwd_frontier_entry[pos].dfa_state == s
                     {
                         pos += 1;
                     }
-                    let run = &self.bwd_frontier_idx[run_start..pos];
+                    let run = &self.bwd_frontier_entry[run_start..pos];
+                    let first_u = run[0].node_id;
+                    let last_u = run[run.len() - 1].node_id;
 
                     for t in &self.dfa.reverse_connections[s as usize] {
-                        if run.len() == 1 {
-                            let u_idx = run[0];
-                            let u = bwd[u_idx as usize].node_id();
-                            let mut iter = self.provider.neighbors(u, t.label_id, t.inverse)?;
-                            while let Some((v, edge_id)) = iter.next_distinct_node()? {
+                        let mut cursor = self.provider.sorted_label_cursor(
+                            t.label_id,
+                            t.inverse,
+                            first_u,
+                            last_u,
+                        )?;
+                        let fwd_visited = &self.fwd_visited;
+                        let bwd_visited = &mut self.bwd_visited;
+                        let next_frontier = &mut self.next_frontier_entry;
+                        let found = cursor.scan_all_sorted::<true, _, _, _>(
+                            run,
+                            |e| e.node_id,
+                            |entry, v, edge_id| {
                                 bwd_work += 1;
                                 let next_st = (v, t.to);
-                                if self.fwd_visited.contains(next_st) {
+                                if fwd_visited.contains(next_st) {
                                     let fwd_idx = fwd
                                         .iter()
                                         .rposition(|e| e.node_id() == v && e.dfa_state() == t.to)
                                         .expect("fwd_visited state must exist in fwd arena")
                                         as u32;
                                     *meet_fwd = fwd_idx;
-                                    *meet_bwd = u_idx;
+                                    *meet_bwd = entry.idx;
                                     // `t.inverse` is the backward direction from `u -> v`,
                                     // so the forward direction `v -> u` is `!t.inverse`.
                                     *bridge =
                                         Some(BidirBridge::new(edge_id, t.label_id, !t.inverse));
-                                    return Ok(true);
+                                    return false;
                                 }
-                                if self.bwd_visited.insert(next_st) {
+                                if bwd_visited.insert(next_st) {
                                     let new_idx = bwd.len() as u32;
                                     bwd.push(ChainNode::new(
-                                        v, edge_id, t.label_id, t.inverse, t.to, u_idx,
+                                        v, edge_id, t.label_id, t.inverse, t.to, entry.idx,
                                     ));
-                                    self.next_frontier_idx.push(new_idx);
+                                    next_frontier.push(BfsLevelEntry {
+                                        dfa_state: t.to,
+                                        idx: new_idx,
+                                        node_id: v,
+                                    });
                                 }
-                            }
-                        } else {
-                            let first_u = bwd[run[0] as usize].node_id();
-                            let last_u = bwd[run[run.len() - 1] as usize].node_id();
-                            let mut cursor = self.provider.sorted_label_cursor(
-                                t.label_id,
-                                t.inverse,
-                                first_u,
-                                last_u,
-                            )?;
-                            for &u_idx in run {
-                                let u = bwd[u_idx as usize].node_id();
-                                cursor.seek_node(u)?;
-                                while let Some((v, edge_id)) = cursor.next_distinct_node()? {
-                                    bwd_work += 1;
-                                    let next_st = (v, t.to);
-                                    if self.fwd_visited.contains(next_st) {
-                                        let fwd_idx = fwd
-                                            .iter()
-                                            .rposition(|e| {
-                                                e.node_id() == v && e.dfa_state() == t.to
-                                            })
-                                            .expect("fwd_visited state must exist in fwd arena")
-                                            as u32;
-                                        *meet_fwd = fwd_idx;
-                                        *meet_bwd = u_idx;
-                                        *bridge =
-                                            Some(BidirBridge::new(edge_id, t.label_id, !t.inverse));
-                                        return Ok(true);
-                                    }
-                                    if self.bwd_visited.insert(next_st) {
-                                        let new_idx = bwd.len() as u32;
-                                        bwd.push(ChainNode::new(
-                                            v, edge_id, t.label_id, t.inverse, t.to, u_idx,
-                                        ));
-                                        self.next_frontier_idx.push(new_idx);
-                                    }
-                                }
-                            }
+                                true
+                            },
+                        )?;
+                        if found {
+                            return Ok(true);
                         }
                     }
                 }
-                std::mem::swap(&mut self.bwd_frontier_idx, &mut self.next_frontier_idx);
+                std::mem::swap(&mut self.bwd_frontier_entry, &mut self.next_frontier_entry);
             }
         }
 
@@ -1266,42 +1327,35 @@ impl AnyWalksBfsCheck {
                         pos += 1;
                     }
                     let run = &self.fwd_frontier_st[run_start..pos];
+                    let first_u = run[0].0;
+                    let last_u = run[run.len() - 1].0;
 
                     for t in &self.dfa.from_to_connections[s as usize] {
-                        if run.len() == 1 {
-                            let mut iter = self.provider.neighbors(run[0].0, t.label_id, t.inverse)?;
-                            while let Some((v, _)) = iter.next_distinct_node()? {
+                        let mut cursor = self.provider.sorted_label_cursor(
+                            t.label_id,
+                            t.inverse,
+                            first_u,
+                            last_u,
+                        )?;
+                        let fwd_visited = &mut self.fwd_visited;
+                        let bwd_visited = &self.bwd_visited;
+                        let next_frontier = &mut self.next_frontier_st;
+                        if cursor.scan_all_sorted::<true, _, _, _>(
+                            run,
+                            |&(u, _)| u,
+                            |_, v, _| {
                                 fwd_work += 1;
                                 let next_st = (v, t.to);
-                                if self.bwd_visited.contains(next_st) {
-                                    return Ok(true);
+                                if bwd_visited.contains(next_st) {
+                                    return false;
                                 }
-                                if self.fwd_visited.insert(next_st) {
-                                    self.next_frontier_st.push(next_st);
+                                if fwd_visited.insert(next_st) {
+                                    next_frontier.push(next_st);
                                 }
-                            }
-                        } else {
-                            let first_u = run[0].0;
-                            let last_u = run[run.len() - 1].0;
-                            let mut cursor = self.provider.sorted_label_cursor(
-                                t.label_id,
-                                t.inverse,
-                                first_u,
-                                last_u,
-                            )?;
-                            for &(u, _) in run {
-                                cursor.seek_node(u)?;
-                                while let Some((v, _)) = cursor.next_distinct_node()? {
-                                    fwd_work += 1;
-                                    let next_st = (v, t.to);
-                                    if self.bwd_visited.contains(next_st) {
-                                        return Ok(true);
-                                    }
-                                    if self.fwd_visited.insert(next_st) {
-                                        self.next_frontier_st.push(next_st);
-                                    }
-                                }
-                            }
+                                true
+                            },
+                        )? {
+                            return Ok(true);
                         }
                     }
                 }
@@ -1322,42 +1376,35 @@ impl AnyWalksBfsCheck {
                         pos += 1;
                     }
                     let run = &self.bwd_frontier_st[run_start..pos];
+                    let first_u = run[0].0;
+                    let last_u = run[run.len() - 1].0;
 
                     for t in &self.dfa.reverse_connections[s as usize] {
-                        if run.len() == 1 {
-                            let mut iter = self.provider.neighbors(run[0].0, t.label_id, t.inverse)?;
-                            while let Some((v, _)) = iter.next_distinct_node()? {
+                        let mut cursor = self.provider.sorted_label_cursor(
+                            t.label_id,
+                            t.inverse,
+                            first_u,
+                            last_u,
+                        )?;
+                        let fwd_visited = &self.fwd_visited;
+                        let bwd_visited = &mut self.bwd_visited;
+                        let next_frontier = &mut self.next_frontier_st;
+                        if cursor.scan_all_sorted::<true, _, _, _>(
+                            run,
+                            |&(u, _)| u,
+                            |_, v, _| {
                                 bwd_work += 1;
                                 let next_st = (v, t.to);
-                                if self.fwd_visited.contains(next_st) {
-                                    return Ok(true);
+                                if fwd_visited.contains(next_st) {
+                                    return false;
                                 }
-                                if self.bwd_visited.insert(next_st) {
-                                    self.next_frontier_st.push(next_st);
+                                if bwd_visited.insert(next_st) {
+                                    next_frontier.push(next_st);
                                 }
-                            }
-                        } else {
-                            let first_u = run[0].0;
-                            let last_u = run[run.len() - 1].0;
-                            let mut cursor = self.provider.sorted_label_cursor(
-                                t.label_id,
-                                t.inverse,
-                                first_u,
-                                last_u,
-                            )?;
-                            for &(u, _) in run {
-                                cursor.seek_node(u)?;
-                                while let Some((v, _)) = cursor.next_distinct_node()? {
-                                    bwd_work += 1;
-                                    let next_st = (v, t.to);
-                                    if self.fwd_visited.contains(next_st) {
-                                        return Ok(true);
-                                    }
-                                    if self.bwd_visited.insert(next_st) {
-                                        self.next_frontier_st.push(next_st);
-                                    }
-                                }
-                            }
+                                true
+                            },
+                        )? {
+                            return Ok(true);
                         }
                     }
                 }

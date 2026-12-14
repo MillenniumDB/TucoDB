@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLockReadGuard};
 
 use crate::error::Result;
 use crate::storage::bplus_tree::bitset::BitSet;
@@ -6,7 +6,7 @@ use crate::storage::bplus_tree::dir::BPlusTreeDir;
 use crate::storage::bplus_tree::leaf::{BPlusTreeLeaf, SearchLeafResult, SearchLeafWithParent};
 use crate::storage::bplus_tree::record::Record;
 use crate::storage::buffer_manager::BufferManager;
-use crate::storage::page::{PageGuard, PageId};
+use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
 /// Pre-decoded leaf cached in [`BptQueryCache`] for the duration of a single read query.
 #[derive(Clone)]
@@ -920,6 +920,184 @@ impl<const N: usize> BptIter<N> {
     pub fn seek(&mut self, target: &Record<N>) -> Result<()> {
         let _ = self.seek_and_peek(target)?;
         Ok(())
+    }
+
+    /// Returns true if `target` falls within the remaining slots of the currently pinned leaf.
+    #[inline]
+    pub fn can_seek_in_current_leaf(&self, target: &Record<N>) -> bool {
+        self.current_leaf.as_ref().is_some_and(|leaf| {
+            self.current_pos < leaf.value_count as usize && *target <= self.last_record
+        })
+    }
+
+    /// Ensures the iterator is positioned on a leaf with remaining slots (advancing across
+    /// finished/empty leaves via `next_leaf` if needed), acquires ONE `RwLock::read()` guard on
+    /// that leaf, and invokes `f` with a [`PinnedLeafScanner`].
+    ///
+    /// Returns `Ok(Some(out))` if a leaf was scanned, or `Ok(None)` if the iterator is exhausted.
+    pub fn scan_pinned_leaf<R>(
+        &mut self,
+        f: impl FnOnce(&mut PinnedLeafScanner<'_, N>) -> R,
+    ) -> Result<Option<R>> {
+        loop {
+            let Some(leaf) = self.current_leaf.as_ref() else {
+                return Ok(None);
+            };
+            if self.current_pos < leaf.value_count as usize {
+                break;
+            }
+            if leaf.has_next() {
+                let next_page_id = PageId::new(self.root_page_id.graph_id, leaf.next_leaf());
+                let next_page = match self.buffer_manager.get_page(next_page_id) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.current_leaf = None;
+                        return Err(e);
+                    }
+                };
+                let (next_leaf, first, _base, last) =
+                    BPlusTreeLeaf::<N>::load_first_with_base(next_page);
+                let vc = next_leaf.value_count;
+                if vc > 0 && first > self.max {
+                    self.current_leaf = None;
+                    return Ok(None);
+                }
+                self.current_leaf = Some(next_leaf);
+                self.current_pos = 0;
+                self.current_record = first;
+                self.last_record = last;
+                if let Some(ub) = self.parent_upper_bound
+                    && self.last_record >= ub
+                {
+                    self.parent_dir = None;
+                }
+            } else {
+                self.current_leaf = None;
+                return Ok(None);
+            }
+        }
+
+        let (res, exceeded_max) = {
+            let leaf = self.current_leaf.as_ref().unwrap();
+            let data = leaf.page.read();
+            let unique_size = N - leaf.redundant_count;
+            let records_offset = 8 + BitSet::<N>::BYTES + leaf.redundant_count;
+            let mut scanner = PinnedLeafScanner {
+                leaf,
+                data,
+                pos: &mut self.current_pos,
+                current_record: &mut self.current_record,
+                last_record: self.last_record,
+                max: self.max,
+                unique_size,
+                records_offset,
+                exceeded_max: false,
+            };
+            let out = f(&mut scanner);
+            (out, scanner.exceeded_max)
+        };
+
+        if exceeded_max {
+            self.current_leaf = None;
+        }
+        Ok(Some(res))
+    }
+}
+
+/// Borrowed, lock-held scanner over a single pinned B+Tree leaf page.
+///
+/// Created by [`BptIter::scan_pinned_leaf`]; holds one `RwLockReadGuard` for the entire closure
+/// so callers can seek across multiple sorted keys and decode consecutive records on the leaf
+/// without per-record `RwLock` lock/unlock pairs or `Record<N>` value copies.
+pub struct PinnedLeafScanner<'a, const N: usize> {
+    leaf: &'a BPlusTreeLeaf<N>,
+    data: RwLockReadGuard<'a, [u8; PAGE_SIZE]>,
+    pos: &'a mut usize,
+    current_record: &'a mut Record<N>,
+    last_record: Record<N>,
+    max: Record<N>,
+    unique_size: usize,
+    records_offset: usize,
+    exceeded_max: bool,
+}
+
+impl<'a, const N: usize> PinnedLeafScanner<'a, N> {
+    /// Returns the last record stored on this leaf page.
+    #[inline]
+    pub fn last_record(&self) -> &Record<N> {
+        &self.last_record
+    }
+
+    /// Returns whether scanning stopped because a record exceeded the iterator's `max` bound.
+    #[inline]
+    pub fn exceeded_max(&self) -> bool {
+        self.exceeded_max
+    }
+
+    /// Returns the currently decoded record buffer (valid immediately after `peek_record()` or
+    /// `seek_in_leaf()` returned `Some`).
+    #[inline]
+    pub fn current_record(&self) -> &Record<N> {
+        self.current_record
+    }
+
+    /// Advances the slot position by 1 without decoding.
+    #[inline]
+    pub fn advance(&mut self) {
+        *self.pos += 1;
+    }
+
+    /// Decodes the record at the current slot into `current_record` and returns a reference to it
+    /// if within the leaf and `<= max`. Does not advance the slot position.
+    #[inline]
+    pub fn peek_record(&mut self) -> Option<&Record<N>> {
+        if self.exceeded_max || *self.pos >= self.leaf.value_count as usize {
+            return None;
+        }
+        let rec_start = self.records_offset + (*self.pos) * self.unique_size;
+        let src = &self.data[rec_start..rec_start + self.unique_size];
+        for (u, &bp) in self.leaf.unique_positions[..self.unique_size]
+            .iter()
+            .enumerate()
+        {
+            self.current_record[bp as usize] = src[u];
+        }
+        if *self.current_record <= self.max {
+            Some(&*self.current_record)
+        } else {
+            self.exceeded_max = true;
+            None
+        }
+    }
+
+    /// Galloping-seeks forward inside this leaf to the first record `>= target`, decoding it into
+    /// `current_record` and returning a reference if `<= max`. Leaves slot position pointing AT
+    /// that record.
+    #[inline]
+    pub fn seek_in_leaf(&mut self, target: &Record<N>) -> Option<&Record<N>> {
+        if self.exceeded_max
+            || *self.pos >= self.leaf.value_count as usize
+            || *target > self.last_record
+        {
+            return None;
+        }
+        let idx = self.leaf.search_index_from_buf(
+            &*self.data,
+            *self.pos,
+            target,
+            self.current_record,
+        );
+        *self.pos = idx;
+        if idx < self.leaf.value_count as usize {
+            if *self.current_record <= self.max {
+                Some(&*self.current_record)
+            } else {
+                self.exceeded_max = true;
+                None
+            }
+        } else {
+            None
+        }
     }
 }
 

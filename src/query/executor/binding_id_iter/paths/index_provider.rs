@@ -97,137 +97,230 @@ impl PathNeighborIter {
 /// Monotonic leapfrog B+Tree cursor over a single `(label_id, inverse)` range spanning
 /// `[first_node_id ..= last_node_id]`.
 ///
-/// Designed for sorted BFS frontiers (`u_0 < u_1 < u_2 < ...`): uses `BptIter::seek_and_peek`
-/// so consecutive nodes stay on the pinned leaf page (0 buffer-pool lookups) or cached parent
-/// directory (1 lookup), and reuses the lookahead record when adjacent nodes are back-to-back.
+/// Designed for sorted BFS frontiers (`u_0 < u_1 < u_2 < ...`): holds a single `RwLock::read()`
+/// guard per 4 KB leaf page via [`BptIter::scan_pinned_leaf`], seeking and decoding all matching
+/// nodes on that leaf with zero per-edge lock overhead and zero `Record<22>` copies.
 pub struct SortedLabelCursor {
     inner: BptIter<22>,
     label_b: [u8; 4],
     graph_id: u32,
-    current_node: u64,
+    continuing_node: Option<u64>,
     last_reached: u64,
-    buffered: Option<Record<22>>,
     exhausted: bool,
 }
 
 impl std::fmt::Debug for SortedLabelCursor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SortedLabelCursor")
-            .field("current_node", &self.current_node)
+            .field("continuing_node", &self.continuing_node)
             .field("exhausted", &self.exhausted)
             .finish()
     }
 }
 
 impl SortedLabelCursor {
-    /// Positions the cursor at `node_id` (must be called in strictly increasing `node_id` order).
     #[inline]
-    pub fn seek_node(&mut self, node_id: u64) -> Result<()> {
-        self.current_node = node_id;
-        self.last_reached = u64::MAX;
-
-        if let Some(rec) = self.buffered {
-            let rec_node = decode_u48(&rec[4..10]);
-            if rec_node >= node_id {
-                // Either already positioned on `node_id`'s first edge (`==`), or `node_id` has
-                // no edges (`>`) and `rec` remains lookahead for a future node. Zero B+Tree calls!
-                return Ok(());
-            }
-            self.buffered = None;
-        }
-
-        if self.exhausted {
-            return Ok(());
-        }
-
+    fn make_node_target(&self, node_id: u64) -> Record<22> {
         let node_b = NodeId::new(node_id, self.graph_id).to_6_bytes();
         let mut target = [0u8; 22];
         target[0..4].copy_from_slice(&self.label_b);
         target[4..10].copy_from_slice(&node_b);
-
-        match self.inner.seek_and_peek(&Record::new(target))? {
-            Some(rec) => {
-                // Consume the peeked slot so subsequent `inner.next()` yields strictly after `rec`.
-                let _ = self.inner.next();
-                self.buffered = Some(rec);
-            }
-            None => {
-                self.exhausted = true;
-            }
-        }
-        Ok(())
+        Record::new(target)
     }
 
-    /// Returns the next `(reached_node_id, edge_id)` for the currently sought `current_node`,
-    /// preserving all parallel edges (required by `ALL SHORTEST WALKS` / `SHORTEST k` / `TRAILS`).
+    /// Processes as many consecutive items from `items[*pos..]` as fall on the next pinned leaf
+    /// page under a **single** `RwLock::read()` guard, advancing `*pos` past every completely
+    /// scanned item.
+    ///
+    /// - `DISTINCT_NODE == true`: skips consecutive parallel edges to the same `reached_node`.
+    /// - `DISTINCT_NODE == false`: delivers every parallel `(reached_node, edge_id)`.
+    /// - `item_node(&items[i])` MUST be strictly increasing in `i`.
+    /// - `on_edge(item, reached_node, edge_id)` returns `true` to continue, or `false` to stop
+    ///   immediately.
+    ///
+    /// Returns `Ok(true)` if `on_edge` requested early stop, `Ok(false)` otherwise.
     #[inline]
-    pub fn next_edge(&mut self) -> Result<Option<(u64, u64)>> {
-        let rec = if let Some(r) = self.buffered.take() {
-            r
-        } else if self.exhausted {
-            return Ok(None);
-        } else {
-            match self.inner.next() {
-                Some(Ok(r)) => r,
-                Some(Err(e)) => {
-                    self.exhausted = true;
-                    return Err(e);
+    pub fn scan_one_leaf<const DISTINCT_NODE: bool, T, FNode, FEdge>(
+        &mut self,
+        items: &[T],
+        pos: &mut usize,
+        mut item_node: FNode,
+        mut on_edge: FEdge,
+    ) -> Result<bool>
+    where
+        FNode: FnMut(&T) -> u64,
+        FEdge: FnMut(&T, u64, u64) -> bool,
+    {
+        if self.exhausted || *pos >= items.len() {
+            *pos = items.len();
+            return Ok(false);
+        }
+
+        // If we are not continuing a node split across a leaf boundary, jump directly to the leaf
+        // containing `items[*pos]` whenever it lies past the currently pinned leaf.
+        if self.continuing_node.is_none() {
+            let first_u = item_node(&items[*pos]);
+            let target = self.make_node_target(first_u);
+            if !self.inner.can_seek_in_current_leaf(&target)
+                && self.inner.seek_and_peek(&target)?.is_none()
+            {
+                self.exhausted = true;
+                *pos = items.len();
+                return Ok(false);
+            }
+        }
+
+        let label_b = self.label_b;
+        let graph_id = self.graph_id;
+        let continuing_node = &mut self.continuing_node;
+        let last_reached = &mut self.last_reached;
+        let exhausted = &mut self.exhausted;
+
+        let Some(stopped_early) = self.inner.scan_pinned_leaf(|scanner| {
+            let last_rec = scanner.last_record();
+            let leaf_last_node = if last_rec[0..4] == label_b {
+                decode_u48(&last_rec[4..10])
+            } else {
+                // Leaf extends into a subsequent label (> label_b), so every remaining record for
+                // `label_b` lies on this leaf.
+                u64::MAX
+            };
+            let mut has_peeked = false;
+
+            while *pos < items.len() {
+                let item = &items[*pos];
+                let u = item_node(item);
+
+                if *continuing_node == Some(u) {
+                    // Resuming `u` after hitting a leaf boundary (or early stop): preserve
+                    // `last_reached` so parallel edges split across leaves stay deduplicated.
+                    *continuing_node = None;
+                } else {
+                    if u > leaf_last_node {
+                        break;
+                    }
+                    *last_reached = u64::MAX;
+
+                    if !has_peeked {
+                        if scanner.peek_record().is_none() {
+                            if scanner.exceeded_max() {
+                                *exhausted = true;
+                                *pos = items.len();
+                            }
+                            break;
+                        }
+                        has_peeked = true;
+                    }
+
+                    let rec_node = decode_u48(&scanner.current_record()[4..10]);
+                    if rec_node > u {
+                        *pos += 1;
+                        continue;
+                    }
+                    if rec_node < u {
+                        let node_b = NodeId::new(u, graph_id).to_6_bytes();
+                        let mut target = [0u8; 22];
+                        target[0..4].copy_from_slice(&label_b);
+                        target[4..10].copy_from_slice(&node_b);
+                        let Some(rec) = scanner.seek_in_leaf(&Record::new(target)) else {
+                            if scanner.exceeded_max() {
+                                *exhausted = true;
+                                *pos = items.len();
+                            }
+                            break;
+                        };
+                        if decode_u48(&rec[4..10]) > u {
+                            *pos += 1;
+                            continue;
+                        }
+                    }
                 }
-                None => {
-                    self.exhausted = true;
-                    return Ok(None);
+
+                // Drain all edges for `u` residing on this pinned leaf.
+                loop {
+                    let rec = if has_peeked {
+                        has_peeked = false;
+                        scanner.current_record()
+                    } else {
+                        match scanner.peek_record() {
+                            Some(r) => r,
+                            None => {
+                                if scanner.exceeded_max() {
+                                    *exhausted = true;
+                                    *pos = items.len();
+                                } else {
+                                    *continuing_node = Some(u);
+                                }
+                                return false;
+                            }
+                        }
+                    };
+
+                    let rec_node = decode_u48(&rec[4..10]);
+                    if rec_node != u {
+                        // Keep this slot decoded & unconsumed as lookahead for the next item.
+                        has_peeked = true;
+                        *pos += 1;
+                        break;
+                    }
+
+                    let reached = decode_u48(&rec[10..16]);
+                    let edge_id = decode_u48(&rec[16..22]);
+                    scanner.advance();
+
+                    if DISTINCT_NODE {
+                        if reached == *last_reached {
+                            continue;
+                        }
+                        *last_reached = reached;
+                    }
+
+                    if !on_edge(item, reached, edge_id) {
+                        *continuing_node = Some(u);
+                        return true;
+                    }
                 }
             }
+
+            false
+        })?
+        else {
+            self.continuing_node = None;
+            self.exhausted = true;
+            *pos = items.len();
+            return Ok(false);
         };
 
-        let start_node = decode_u48(&rec[4..10]);
-        if start_node != self.current_node {
-            self.buffered = Some(rec);
-            return Ok(None);
-        }
-
-        let reached = decode_u48(&rec[10..16]);
-        let edge_id = decode_u48(&rec[16..22]);
-        Ok(Some((reached, edge_id)))
+        Ok(stopped_early)
     }
 
-    /// Returns the next `(reached_node_id, edge_id)` for the currently sought `current_node`,
-    /// skipping consecutive duplicate parallel edges to the same `reached_node_id`.
+    /// Scans all edges for every item in `items` (strictly increasing `item_node`) across as many
+    /// pinned leaves as needed, acquiring one `RwLock::read()` guard per touched leaf page.
+    ///
+    /// Returns `Ok(true)` if `on_edge` returned `false` (stopped early), `Ok(false)` otherwise.
     #[inline]
-    pub fn next_distinct_node(&mut self) -> Result<Option<(u64, u64)>> {
-        loop {
-            let rec = if let Some(r) = self.buffered.take() {
-                r
-            } else if self.exhausted {
-                return Ok(None);
-            } else {
-                match self.inner.next() {
-                    Some(Ok(r)) => r,
-                    Some(Err(e)) => {
-                        self.exhausted = true;
-                        return Err(e);
-                    }
-                    None => {
-                        self.exhausted = true;
-                        return Ok(None);
-                    }
-                }
-            };
-
-            let start_node = decode_u48(&rec[4..10]);
-            if start_node != self.current_node {
-                self.buffered = Some(rec);
-                return Ok(None);
+    pub fn scan_all_sorted<const DISTINCT_NODE: bool, T, FNode, FEdge>(
+        &mut self,
+        items: &[T],
+        mut item_node: FNode,
+        mut on_edge: FEdge,
+    ) -> Result<bool>
+    where
+        FNode: FnMut(&T) -> u64,
+        FEdge: FnMut(&T, u64, u64) -> bool,
+    {
+        let mut pos = 0;
+        while pos < items.len() {
+            if self.scan_one_leaf::<DISTINCT_NODE, _, _, _>(
+                items,
+                &mut pos,
+                &mut item_node,
+                &mut on_edge,
+            )? {
+                return Ok(true);
             }
-
-            let reached = decode_u48(&rec[10..16]);
-            if reached == self.last_reached {
-                continue;
-            }
-            self.last_reached = reached;
-            let edge_id = decode_u48(&rec[16..22]);
-            return Ok(Some((reached, edge_id)));
         }
+        Ok(false)
     }
 }
 
@@ -363,9 +456,8 @@ impl PathIndexProvider {
             inner,
             label_b,
             graph_id: self.catalog.graph_id,
-            current_node: u64::MAX,
+            continuing_node: None,
             last_reached: u64::MAX,
-            buffered: None,
             exhausted: false,
         })
     }

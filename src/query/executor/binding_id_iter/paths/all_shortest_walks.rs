@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 
 use crate::catalog::Value;
@@ -78,6 +77,13 @@ pub(crate) fn advance_dag_stack(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct DagFrontierEntry {
+    dfa_state: u32,
+    idx: u32,
+    node_id: u64,
+}
+
 /// Shared arena-backed shortest-path DAG core.
 ///
 /// When `path_var` is `Some(pv)`, stores `states`, `edges`, and `active_stack` directly inside
@@ -91,7 +97,10 @@ struct AllShortestDagCore {
     reversed: bool,
     local_arena: PathArena,
     visited: FxHashMap<(u64, u32), u32>,
-    open: VecDeque<u32>,
+    cur_level: Vec<DagFrontierEntry>,
+    next_level: Vec<DagFrontierEntry>,
+    emit_pos: usize,
+    cur_dist: u32,
     enum_started: bool,
     enum_exhausted: bool,
     current_target: u64,
@@ -116,7 +125,10 @@ impl AllShortestDagCore {
                 reversed,
             },
             visited: FxHashMap::default(),
-            open: VecDeque::new(),
+            cur_level: Vec::new(),
+            next_level: Vec::new(),
+            emit_pos: 0,
+            cur_dist: 0,
             enum_started: false,
             enum_exhausted: true,
             current_target: 0,
@@ -134,7 +146,10 @@ impl AllShortestDagCore {
 
     fn reset(&mut self, start_node_id: u64, ctx: &mut ExecutionContext) -> Result<bool> {
         self.visited.clear();
-        self.open.clear();
+        self.cur_level.clear();
+        self.next_level.clear();
+        self.emit_pos = 0;
+        self.cur_dist = 0;
         self.enum_started = false;
         self.enum_exhausted = true;
 
@@ -171,7 +186,11 @@ impl AllShortestDagCore {
             });
         }
         self.visited.insert((start_node_id, start_state), 0);
-        self.open.push_back(0);
+        self.cur_level.push(DagFrontierEntry {
+            dfa_state: start_state,
+            idx: 0,
+            node_id: start_node_id,
+        });
         Ok(true)
     }
 
@@ -213,10 +232,16 @@ impl AllShortestDagCore {
         }
     }
 
-    fn expand_state(&mut self, cur_idx: u32, ctx: &mut ExecutionContext) -> Result<()> {
-        let cur = self.get_state(cur_idx, ctx);
-        let next_dist = cur.dist + 1;
-        let transitions = &self.dfa.from_to_connections[cur.dfa_state as usize];
+    /// Expands the entire sorted `cur_level` into `next_level` using pinned-leaf
+    /// `SortedLabelCursor::scan_all_sorted` per `(dfa_state, transition)` run, then swaps
+    /// `cur_level` and `next_level`.
+    fn expand_current_level(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
+        if self.cur_level.is_empty() {
+            return Ok(false);
+        }
+        let next_dist = self.cur_dist + 1;
+        self.next_level.clear();
+
         let arena = if let Some(slot) = self.path_slot {
             ctx.path_store.slot_mut(slot)
         } else {
@@ -226,44 +251,60 @@ impl AllShortestDagCore {
             unreachable!()
         };
 
-        for t in transitions {
-            let mut iter = self.provider.neighbors(cur.node_id, t.label_id, t.inverse)?;
-            while let Some((v, edge_id)) = iter.next_edge()? {
-                let key = (v, t.to);
-                match self.visited.entry(key) {
-                    Entry::Occupied(occ) => {
-                        let existing_idx = *occ.get();
-                        if states[existing_idx as usize].dist == next_dist {
-                            let e_idx = edges.len() as u32;
-                            edges.push(PredEdge::new(cur_idx, edge_id, t.label_id, t.inverse));
-                            let st = &mut states[existing_idx as usize];
-                            if st.last_edge == NO_EDGE {
-                                st.first_edge = e_idx;
-                                st.last_edge = e_idx;
-                            } else {
-                                edges[st.last_edge as usize].next_edge = e_idx;
-                                st.last_edge = e_idx;
-                            }
-                        }
-                    }
-                    Entry::Vacant(vac) => {
-                        let e_idx = edges.len() as u32;
-                        edges.push(PredEdge::new(cur_idx, edge_id, t.label_id, t.inverse));
-                        let new_idx = states.len() as u32;
-                        states.push(DagState {
-                            node_id: v,
-                            dfa_state: t.to,
-                            dist: next_dist,
-                            first_edge: e_idx,
-                            last_edge: e_idx,
-                        });
-                        vac.insert(new_idx);
-                        self.open.push_back(new_idx);
-                    }
-                }
+        if self.cur_level.len() >= 2 {
+            self.cur_level
+                .sort_unstable_by_key(|e| (e.dfa_state, e.node_id));
+        }
+
+        let mut pos = 0;
+        while pos < self.cur_level.len() {
+            let s = self.cur_level[pos].dfa_state;
+            let run_start = pos;
+            pos += 1;
+            while pos < self.cur_level.len() && self.cur_level[pos].dfa_state == s {
+                pos += 1;
+            }
+            let run = &self.cur_level[run_start..pos];
+            let first_u = run[0].node_id;
+            let last_u = run[run.len() - 1].node_id;
+
+            for t in &self.dfa.from_to_connections[s as usize] {
+                let mut cursor = self.provider.sorted_label_cursor(
+                    t.label_id,
+                    t.inverse,
+                    first_u,
+                    last_u,
+                )?;
+                let visited = &mut self.visited;
+                let next_level = &mut self.next_level;
+                cursor.scan_all_sorted::<false, _, _, _>(
+                    run,
+                    |e| e.node_id,
+                    |entry, v, edge_id| {
+                        record_dag_edge(
+                            visited,
+                            states,
+                            edges,
+                            next_level,
+                            entry.idx,
+                            v,
+                            t.to,
+                            next_dist,
+                            edge_id,
+                            t.label_id,
+                            t.inverse,
+                        );
+                        true
+                    },
+                )?;
             }
         }
-        Ok(())
+
+        self.cur_level.clear();
+        std::mem::swap(&mut self.cur_level, &mut self.next_level);
+        self.cur_dist = next_dist;
+        self.emit_pos = 0;
+        Ok(!self.cur_level.is_empty())
     }
 }
 
@@ -339,25 +380,32 @@ impl<const MULTIPLE_FINAL: bool> BindingIdIter for AllShortestWalksEnum<MULTIPLE
                 }
             }
 
-            let Some(cur_idx) = self.core.open.pop_front() else {
-                return Ok(false);
-            };
-            ctx.check_interrupted()?;
-
-            let cur = self.core.get_state(cur_idx, ctx);
-            self.core.expand_state(cur_idx, ctx)?;
-
-            if self.core.dfa.is_final_state[cur.dfa_state as usize] {
-                let is_optimal = if MULTIPLE_FINAL {
-                    let best = *self.optimal_distances.entry(cur.node_id).or_insert(cur.dist);
-                    cur.dist == best
-                } else {
-                    true
-                };
-                if is_optimal {
-                    self.core.current_target = cur.node_id;
-                    self.core.start_enumeration(cur_idx, ctx);
+            while self.core.emit_pos < self.core.cur_level.len() {
+                let cur_idx = self.core.cur_level[self.core.emit_pos].idx;
+                self.core.emit_pos += 1;
+                let cur = self.core.get_state(cur_idx, ctx);
+                if self.core.dfa.is_final_state[cur.dfa_state as usize] {
+                    let is_optimal = if MULTIPLE_FINAL {
+                        let best = *self.optimal_distances.entry(cur.node_id).or_insert(cur.dist);
+                        cur.dist == best
+                    } else {
+                        true
+                    };
+                    if is_optimal {
+                        self.core.current_target = cur.node_id;
+                        self.core.start_enumeration(cur_idx, ctx);
+                        break;
+                    }
                 }
+            }
+
+            if !self.core.enum_exhausted {
+                continue;
+            }
+
+            ctx.check_interrupted()?;
+            if !self.core.expand_current_level(ctx)? {
+                return Ok(false);
             }
         }
     }
@@ -393,7 +441,7 @@ fn record_dag_edge(
     visited: &mut FxHashMap<(u64, u32), u32>,
     states: &mut Vec<DagState>,
     edges: &mut Vec<PredEdge>,
-    next_frontier: &mut Vec<u32>,
+    next_frontier: &mut Vec<DagFrontierEntry>,
     cur_idx: u32,
     v: u64,
     to_state: u32,
@@ -430,7 +478,11 @@ fn record_dag_edge(
                 last_edge: e_idx,
             });
             vac.insert(new_idx);
-            next_frontier.push(new_idx);
+            next_frontier.push(DagFrontierEntry {
+                dfa_state: to_state,
+                idx: new_idx,
+                node_id: v,
+            });
         }
     }
 }
@@ -457,9 +509,9 @@ pub struct AllShortestWalksCheck {
     local_arena: PathArena,
     fwd_visited: FxHashMap<(u64, u32), u32>,
     bwd_visited: FxHashMap<(u64, u32), u32>,
-    fwd_frontier: Vec<u32>,
-    bwd_frontier: Vec<u32>,
-    next_frontier: Vec<u32>,
+    fwd_frontier: Vec<DagFrontierEntry>,
+    bwd_frontier: Vec<DagFrontierEntry>,
+    next_frontier: Vec<DagFrontierEntry>,
     meetings: Vec<MeetBridge>,
 
     searched: bool,
@@ -615,7 +667,11 @@ impl AllShortestWalksCheck {
                 last_edge: NO_EDGE,
             });
             self.fwd_visited.insert((start_id, self.dfa.start_state), 0);
-            self.fwd_frontier.push(0);
+            self.fwd_frontier.push(DagFrontierEntry {
+                dfa_state: self.dfa.start_state,
+                idx: 0,
+                node_id: start_id,
+            });
 
             for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
                 if is_acc {
@@ -629,7 +685,11 @@ impl AllShortestWalksCheck {
                         last_edge: NO_EDGE,
                     });
                     self.bwd_visited.insert((end_id, s), idx);
-                    self.bwd_frontier.push(idx);
+                    self.bwd_frontier.push(DagFrontierEntry {
+                        dfa_state: s,
+                        idx,
+                        node_id: end_id,
+                    });
                 }
             }
         }
@@ -665,44 +725,51 @@ impl AllShortestWalksCheck {
                 let next_dist = fwd_depth + 1;
                 self.next_frontier.clear();
                 if self.fwd_frontier.len() >= 2 {
-                    self.fwd_frontier.sort_unstable_by_key(|&idx| {
-                        let st = fwd_states[idx as usize];
-                        (st.dfa_state, st.node_id)
-                    });
+                    self.fwd_frontier
+                        .sort_unstable_by_key(|e| (e.dfa_state, e.node_id));
                 }
 
                 let mut pos = 0;
                 while pos < self.fwd_frontier.len() {
-                    let s = fwd_states[self.fwd_frontier[pos] as usize].dfa_state;
+                    let s = self.fwd_frontier[pos].dfa_state;
                     let run_start = pos;
                     pos += 1;
-                    while pos < self.fwd_frontier.len()
-                        && fwd_states[self.fwd_frontier[pos] as usize].dfa_state == s
-                    {
+                    while pos < self.fwd_frontier.len() && self.fwd_frontier[pos].dfa_state == s {
                         pos += 1;
                     }
                     let run = &self.fwd_frontier[run_start..pos];
+                    let first_u = run[0].node_id;
+                    let last_u = run[run.len() - 1].node_id;
 
                     for t in &self.dfa.from_to_connections[s as usize] {
-                        if run.len() == 1 {
-                            let u_idx = run[0];
-                            let u = fwd_states[u_idx as usize].node_id;
-                            let mut iter = self.provider.neighbors(u, t.label_id, t.inverse)?;
-                            while let Some((v, edge_id)) = iter.next_edge()? {
+                        let mut cursor = self.provider.sorted_label_cursor(
+                            t.label_id,
+                            t.inverse,
+                            first_u,
+                            last_u,
+                        )?;
+                        let fwd_visited = &mut self.fwd_visited;
+                        let bwd_visited = &self.bwd_visited;
+                        let next_frontier = &mut self.next_frontier;
+                        let meetings = &mut self.meetings;
+                        cursor.scan_all_sorted::<false, _, _, _>(
+                            run,
+                            |e| e.node_id,
+                            |entry, v, edge_id| {
                                 fwd_work += 1;
-                                if let Some(&bwd_idx) = self.bwd_visited.get(&(v, t.to)) {
-                                    self.meetings.push(MeetBridge {
-                                        fwd_idx: u_idx,
+                                if let Some(&bwd_idx) = bwd_visited.get(&(v, t.to)) {
+                                    meetings.push(MeetBridge {
+                                        fwd_idx: entry.idx,
                                         bwd_idx,
                                         bridge: BidirBridge::new(edge_id, t.label_id, t.inverse),
                                     });
-                                } else if self.meetings.is_empty() {
+                                } else if meetings.is_empty() {
                                     record_dag_edge(
-                                        &mut self.fwd_visited,
+                                        fwd_visited,
                                         fwd_states,
                                         fwd_edges,
-                                        &mut self.next_frontier,
-                                        u_idx,
+                                        next_frontier,
+                                        entry.idx,
                                         v,
                                         t.to,
                                         next_dist,
@@ -711,47 +778,9 @@ impl AllShortestWalksCheck {
                                         t.inverse,
                                     );
                                 }
-                            }
-                        } else {
-                            let first_u = fwd_states[run[0] as usize].node_id;
-                            let last_u = fwd_states[run[run.len() - 1] as usize].node_id;
-                            let mut cursor = self.provider.sorted_label_cursor(
-                                t.label_id,
-                                t.inverse,
-                                first_u,
-                                last_u,
-                            )?;
-                            for &u_idx in run {
-                                let u = fwd_states[u_idx as usize].node_id;
-                                cursor.seek_node(u)?;
-                                while let Some((v, edge_id)) = cursor.next_edge()? {
-                                    fwd_work += 1;
-                                    if let Some(&bwd_idx) = self.bwd_visited.get(&(v, t.to)) {
-                                        self.meetings.push(MeetBridge {
-                                            fwd_idx: u_idx,
-                                            bwd_idx,
-                                            bridge: BidirBridge::new(
-                                                edge_id, t.label_id, t.inverse,
-                                            ),
-                                        });
-                                    } else if self.meetings.is_empty() {
-                                        record_dag_edge(
-                                            &mut self.fwd_visited,
-                                            fwd_states,
-                                            fwd_edges,
-                                            &mut self.next_frontier,
-                                            u_idx,
-                                            v,
-                                            t.to,
-                                            next_dist,
-                                            edge_id,
-                                            t.label_id,
-                                            t.inverse,
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                                true
+                            },
+                        )?;
                     }
                 }
 
@@ -765,45 +794,52 @@ impl AllShortestWalksCheck {
                 let next_dist = bwd_depth + 1;
                 self.next_frontier.clear();
                 if self.bwd_frontier.len() >= 2 {
-                    self.bwd_frontier.sort_unstable_by_key(|&idx| {
-                        let st = bwd_states[idx as usize];
-                        (st.dfa_state, st.node_id)
-                    });
+                    self.bwd_frontier
+                        .sort_unstable_by_key(|e| (e.dfa_state, e.node_id));
                 }
 
                 let mut pos = 0;
                 while pos < self.bwd_frontier.len() {
-                    let s = bwd_states[self.bwd_frontier[pos] as usize].dfa_state;
+                    let s = self.bwd_frontier[pos].dfa_state;
                     let run_start = pos;
                     pos += 1;
-                    while pos < self.bwd_frontier.len()
-                        && bwd_states[self.bwd_frontier[pos] as usize].dfa_state == s
-                    {
+                    while pos < self.bwd_frontier.len() && self.bwd_frontier[pos].dfa_state == s {
                         pos += 1;
                     }
                     let run = &self.bwd_frontier[run_start..pos];
+                    let first_u = run[0].node_id;
+                    let last_u = run[run.len() - 1].node_id;
 
                     for t in &self.dfa.reverse_connections[s as usize] {
-                        if run.len() == 1 {
-                            let u_idx = run[0];
-                            let u = bwd_states[u_idx as usize].node_id;
-                            let mut iter = self.provider.neighbors(u, t.label_id, t.inverse)?;
-                            while let Some((v, edge_id)) = iter.next_edge()? {
+                        let mut cursor = self.provider.sorted_label_cursor(
+                            t.label_id,
+                            t.inverse,
+                            first_u,
+                            last_u,
+                        )?;
+                        let fwd_visited = &self.fwd_visited;
+                        let bwd_visited = &mut self.bwd_visited;
+                        let next_frontier = &mut self.next_frontier;
+                        let meetings = &mut self.meetings;
+                        cursor.scan_all_sorted::<false, _, _, _>(
+                            run,
+                            |e| e.node_id,
+                            |entry, v, edge_id| {
                                 bwd_work += 1;
-                                if let Some(&fwd_idx) = self.fwd_visited.get(&(v, t.to)) {
+                                if let Some(&fwd_idx) = fwd_visited.get(&(v, t.to)) {
                                     // `t.inverse` is backward direction `u -> v`, so forward `v -> u` is `!t.inverse`.
-                                    self.meetings.push(MeetBridge {
+                                    meetings.push(MeetBridge {
                                         fwd_idx,
-                                        bwd_idx: u_idx,
+                                        bwd_idx: entry.idx,
                                         bridge: BidirBridge::new(edge_id, t.label_id, !t.inverse),
                                     });
-                                } else if self.meetings.is_empty() {
+                                } else if meetings.is_empty() {
                                     record_dag_edge(
-                                        &mut self.bwd_visited,
+                                        bwd_visited,
                                         bwd_states,
                                         bwd_edges,
-                                        &mut self.next_frontier,
-                                        u_idx,
+                                        next_frontier,
+                                        entry.idx,
                                         v,
                                         t.to,
                                         next_dist,
@@ -812,49 +848,9 @@ impl AllShortestWalksCheck {
                                         t.inverse,
                                     );
                                 }
-                            }
-                        } else {
-                            let first_u = bwd_states[run[0] as usize].node_id;
-                            let last_u = bwd_states[run[run.len() - 1] as usize].node_id;
-                            let mut cursor = self.provider.sorted_label_cursor(
-                                t.label_id,
-                                t.inverse,
-                                first_u,
-                                last_u,
-                            )?;
-                            for &u_idx in run {
-                                let u = bwd_states[u_idx as usize].node_id;
-                                cursor.seek_node(u)?;
-                                while let Some((v, edge_id)) = cursor.next_edge()? {
-                                    bwd_work += 1;
-                                    if let Some(&fwd_idx) = self.fwd_visited.get(&(v, t.to)) {
-                                        self.meetings.push(MeetBridge {
-                                            fwd_idx,
-                                            bwd_idx: u_idx,
-                                            bridge: BidirBridge::new(
-                                                edge_id,
-                                                t.label_id,
-                                                !t.inverse,
-                                            ),
-                                        });
-                                    } else if self.meetings.is_empty() {
-                                        record_dag_edge(
-                                            &mut self.bwd_visited,
-                                            bwd_states,
-                                            bwd_edges,
-                                            &mut self.next_frontier,
-                                            u_idx,
-                                            v,
-                                            t.to,
-                                            next_dist,
-                                            edge_id,
-                                            t.label_id,
-                                            t.inverse,
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                                true
+                            },
+                        )?;
                     }
                 }
 
