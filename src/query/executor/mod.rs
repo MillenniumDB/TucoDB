@@ -7,9 +7,11 @@ pub mod update;
 pub use binding::Binding;
 pub use binding_id::BindingId;
 pub use binding_id_iter::{
-    AssignRange, BfsPathIter, BindingIdIter, BptTrieIter, EmptyBindingIdIter,
-    IndexNestedLoopJoinId, IndexScan, InputVar, LeapfrogJoin, LeapfrogLevel, NodeScan, OutputVar,
-    ProfiledBindingIdIter, RpqNfa, Term, TrieIter, UnionBindingIdIter,
+    AllShortestWalksCheck, AllShortestWalksEnum, AnyWalksBfsCheck, AnyWalksBfsEnum, AssignRange,
+    BindingIdIter, BptTrieIter, EmptyBindingIdIter, EmptyPathIter, IndexNestedLoopJoinId,
+    IndexScan, InputVar, LeapfrogJoin, LeapfrogLevel, NodeScan, OutputVar, PathIndexProvider,
+    ProfiledBindingIdIter, RpqDfa, RpqTransition, Term, TrieIter, UnfixedComposite,
+    UnionBindingIdIter,
 };
 pub use binding_iter::{
     AssignProperties, BGPIter, BindingIter, DescribeIter, DistinctHash, EmptyBindingIter,

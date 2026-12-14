@@ -38,6 +38,7 @@ pub fn value_to_str(val: &Value, catalog: &GraphCatalog) -> Result<Option<String
         Value::Dict(map) => format_dict(map, catalog)?,
         Value::TensorF32(vals) => format_tensor_f32(vals),
         Value::TensorF64(vals) => format_tensor_f64(vals),
+        Value::Path(p) => p.format_with_catalog(catalog),
     };
     Ok(Some(s))
 }
@@ -57,6 +58,7 @@ fn format_nested(val: &Value, catalog: &GraphCatalog) -> Result<String> {
             .unwrap_or_else(|| format!("Key({})", kid))),
         Value::List(items) => format_list(items, catalog),
         Value::Dict(map) => format_dict(map, catalog),
+        Value::Path(p) => Ok(p.format_with_catalog(catalog)),
         Value::Double(d) if *d == 0.0 => Ok("0".to_string()),
         other => Ok(format!("{}", other)),
     }

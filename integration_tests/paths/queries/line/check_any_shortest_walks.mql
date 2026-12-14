@@ -1,0 +1,2 @@
+MATCH (L1)=[ANY SHORTEST WALKS ?p :L+]=>(L6)
+RETURN ?p

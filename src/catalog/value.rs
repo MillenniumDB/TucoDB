@@ -5,6 +5,7 @@ use std::sync::Arc;
 pub use crate::catalog::datetime::{DateTime, DateTimeType};
 pub use crate::catalog::decimal::Decimal;
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
+use crate::catalog::path::GraphPath;
 use crate::catalog::strings::write_size;
 use crate::catalog::tensor::{TensorDType, hash32_f32, hash32_f64};
 use crate::error::{DatabaseError, Result};
@@ -95,6 +96,7 @@ pub enum Value {
     Dict(BTreeMap<String, Value>),
     TensorF32(Arc<[f32]>),
     TensorF64(Arc<[f64]>),
+    Path(Arc<GraphPath>),
 }
 
 impl Value {
@@ -119,6 +121,7 @@ impl Value {
             Self::Dict(_) => 12,
             Self::TensorF32(_) => 13,
             Self::TensorF64(_) => 14,
+            Self::Path(_) => 15,
         }
     }
 
@@ -596,6 +599,11 @@ impl Value {
                     "Tensor values must be encoded via a key-scoped tensor store".into(),
                 ));
             }
+            Self::Path(_) => {
+                return Err(DatabaseError::QueryExecution(
+                    "Path values cannot be stored as graph properties".into(),
+                ));
+            }
         }
         Ok(Record::new(bytes))
     }
@@ -875,6 +883,12 @@ fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
                 out.extend_from_slice(&c.to_le_bytes());
             }
         }
+        Value::Path(p) => {
+            let s = p.to_string();
+            out.push(TAG_STRING);
+            write_size(s.len(), out);
+            out.extend_from_slice(s.as_bytes());
+        }
     }
 }
 
@@ -1095,6 +1109,7 @@ impl fmt::Display for Value {
                 }
                 write!(f, "]\")")
             }
+            Self::Path(p) => write!(f, "{}", p),
         }
     }
 }
@@ -1142,6 +1157,7 @@ impl std::hash::Hash for Value {
                     c.to_bits().hash(state);
                 }
             }
+            Self::Path(p) => p.hash(state),
         }
     }
 }
@@ -1257,6 +1273,7 @@ impl PartialEq for Value {
             // Tensor elements are finite (NaN/Inf are rejected), so IEEE `==` is reflexive here.
             (Self::TensorF32(a), Self::TensorF32(b)) => a == b,
             (Self::TensorF64(a), Self::TensorF64(b)) => a == b,
+            (Self::Path(a), Self::Path(b)) => a == b,
             _ => false,
         }
     }
@@ -1294,6 +1311,7 @@ impl PartialOrd for Value {
             (Self::Dict(a), Self::Dict(b)) => a.partial_cmp(b),
             (Self::TensorF32(a), Self::TensorF32(b)) => a.partial_cmp(b),
             (Self::TensorF64(a), Self::TensorF64(b)) => a.partial_cmp(b),
+            (Self::Path(a), Self::Path(b)) => a.partial_cmp(b),
 
             (a, b) => a.type_order().partial_cmp(&b.type_order()),
         }

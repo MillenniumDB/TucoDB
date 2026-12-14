@@ -46,6 +46,7 @@ pub fn is_truthy(val: &Value) -> bool {
         Value::Dict(d) => !d.is_empty(),
         Value::TensorF32(v) => !v.is_empty(),
         Value::TensorF64(v) => !v.is_empty(),
+        Value::Path(_) => true,
     }
 }
 
@@ -155,6 +156,7 @@ impl BindingExpr for ExistsExpr {
             graph_id: ctx.graph_id,
             binding_id: ctx.binding_id.clone(),
             binding: ctx.binding.clone(),
+            path_store: crate::query::executor::binding_id_iter::paths::PathStore::new(),
             catalog: ctx.catalog.clone(),
             params: ctx.params.clone(),
             interruption_requested: ctx.interruption_requested.clone(),

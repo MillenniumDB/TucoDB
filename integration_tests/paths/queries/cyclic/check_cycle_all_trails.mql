@@ -1,0 +1,2 @@
+MATCH (C1)=[ALL TRAILS ?p :C+]=>(C1)
+RETURN ?p

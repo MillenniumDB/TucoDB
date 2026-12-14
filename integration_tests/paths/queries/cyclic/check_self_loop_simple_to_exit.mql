@@ -1,0 +1,2 @@
+MATCH (S1)=[ALL SIMPLE ?p :P+]=>(S3)
+RETURN ?p

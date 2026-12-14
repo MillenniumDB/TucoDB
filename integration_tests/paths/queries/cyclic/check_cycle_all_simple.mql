@@ -1,0 +1,2 @@
+MATCH (C1)=[ALL SIMPLE ?p :C+]=>(C1)
+RETURN ?p

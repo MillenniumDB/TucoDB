@@ -1,0 +1,69 @@
+// Subgraph 1: Pure Line (6 nodes, 5 edges)
+L1 :Line
+L2 :Line
+L3 :Line
+L4 :Line
+L5 :Line
+L6 :Line
+L1->L2 :L
+L2->L3 :L
+L3->L4 :L
+L4->L5 :L
+L5->L6 :L
+
+// Subgraph 2: 3 Chained Diamonds (10 nodes, 12 edges -> 2^3 = 8 shortest paths D1 -> D10)
+D1 :Diamond
+D2 :Diamond
+D3 :Diamond
+D4 :Diamond
+D5 :Diamond
+D6 :Diamond
+D7 :Diamond
+D8 :Diamond
+D9 :Diamond
+D10 :Diamond
+D1->D2 :D
+D1->D3 :D
+D2->D4 :D
+D3->D4 :D
+D4->D5 :D
+D4->D6 :D
+D5->D7 :D
+D6->D7 :D
+D7->D8 :D
+D7->D9 :D
+D8->D10 :D
+D9->D10 :D
+
+// Subgraph 3: Cyclic Multi-Length Diamonds + Figure-8 + Interior Cycle + Parallel Edge (8 nodes, 14 edges)
+C1 :Cyclic
+C2 :Cyclic
+C3 :Cyclic
+C4 :Cyclic
+C5 :Cyclic
+C6 :Cyclic
+C7 :Cyclic
+C8 :Cyclic
+C1->C2 :C
+C1->C3 :C
+C2->C4 :C
+C3->C4 :C
+C1->C4 :C
+C2->C1 :C
+C3->C1 :C
+C4->C5 :C
+C4->C6 :C
+C5->C7 :C
+C6->C7 :C
+C4->C8 :C
+C8->C4 :C
+C4->C5 :Alt
+
+// Subgraph 4: Self-Loop + Asymmetric 2-Label Cycle (3 nodes, 4 edges)
+S1 :Loop
+S2 :Loop
+S3 :Loop
+S1->S1 :P
+S1->S2 :P
+S2->S1 :Q
+S1->S3 :P

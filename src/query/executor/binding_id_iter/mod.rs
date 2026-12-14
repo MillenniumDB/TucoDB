@@ -4,7 +4,7 @@ pub mod index_nested_loop_join_id;
 pub mod index_scan;
 pub mod leapfrog;
 pub mod node_scan;
-pub mod path_iter;
+pub mod paths;
 pub mod profiled;
 pub mod union_id;
 
@@ -18,7 +18,12 @@ pub use index_nested_loop_join_id::IndexNestedLoopJoinId;
 pub use index_scan::IndexScan;
 pub use leapfrog::{BptTrieIter, LeapfrogJoin, LeapfrogLevel, PrefixBinding, TrieColumn, TrieIter};
 pub use node_scan::NodeScan;
-pub use path_iter::{BfsPathIter, RpqNfa};
+pub use paths::{
+    AllShortestWalksCheck, AllShortestWalksEnum, AnyWalksBfsCheck, AnyWalksBfsEnum, EmptyPathIter,
+    PathIndexProvider, PathStore, RestrictedBfsCheck, RestrictedBfsEnum, RpqDfa, RpqTransition,
+    ShortestKGroupsWalksCheck, ShortestKGroupsWalksEnum, ShortestKWalksCheck, ShortestKWalksEnum,
+    UnfixedComposite,
+};
 pub use profiled::ProfiledBindingIdIter;
 pub use union_id::UnionBindingIdIter;
 

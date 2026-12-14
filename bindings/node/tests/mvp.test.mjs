@@ -132,26 +132,29 @@ test("tensor params with Float32Array/Float64Array, roundtrip, and queryAsync", 
 
     const res = db.query(query, { q, k: 3 });
     assert.equal(res.length, 3);
-    assert.equal(res.at(0).get("a"), "art101811");
-    assert.ok(Math.abs(res.at(0).get("d")) < 1e-6);
-    assert.equal(res.at(1).get("a"), "art01");
+    // art15 has a zero-norm embedding -> NULL cosine distance, which sorts first in ASC.
+    assert.equal(res.at(0).get("a"), "art15");
+    assert.equal(res.at(0).get("d"), null);
+    assert.equal(res.at(1).get("a"), "art101811");
+    assert.ok(Math.abs(res.at(1).get("d")) < 1e-6);
+    assert.equal(res.at(2).get("a"), "art01");
 
     // Returned embedding is a native Float32Array and round-trips directly into $q
-    const emb = res.at(0).get("a.embedding");
+    const emb = res.at(1).get("a.embedding");
     assert.ok(emb instanceof Float32Array);
     assert.deepEqual([...emb], [4, 0, 0, 0, 0, 0, 0, 0]);
 
-    const resAsync = await db.queryAsync(query, { q: emb, k: 2 });
+    const resAsync = await db.queryAsync(query, { q: emb, k: 3 });
     assert.deepEqual(
       [...resAsync].map((r) => r.get("a")),
-      ["art101811", "art01"]
+      ["art15", "art101811", "art01"]
     );
 
-    // Float64Array parameter for f64 tensor properties
+    // Float64Array parameter for f64 tensor properties (filter out articles without `metrics`)
     const q64 = tensorF64([1, 2, 3, 4]);
     assert.ok(q64 instanceof Float64Array);
     const resF64 = db.query(
-      "MATCH (?a :AcademicArticle) LET ?d = EUCLIDEAN_DISTANCE($q, ?a.metrics) ORDER BY ?d RETURN ?a, ?d LIMIT 2",
+      "MATCH (?a :AcademicArticle) WHERE ?a.metrics IS NOT NULL LET ?d = EUCLIDEAN_DISTANCE($q, ?a.metrics) ORDER BY ?d RETURN ?a, ?d LIMIT 2",
       { q: q64 }
     );
     assert.ok(Math.abs(resF64.at(0).get("d")) < 1e-9);

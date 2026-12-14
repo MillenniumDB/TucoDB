@@ -10,7 +10,7 @@ pub use expr::{
     log_sub, log_val, log_var,
 };
 pub use op::{AggregateSpec, DescribeFlag, DescribeFlagKind, DescribeTarget, Op};
-pub use path::{PathExpr, PathMode, PathPattern};
+pub use path::{PathExpr, PathMode, PathPattern, PathRestrictor, PathSelector};
 pub use pattern::{
     EdgePattern, EdgeProperty, EdgePropertyRange, NodeLabel, NodeProperty, NodePropertyRange,
     OpBasicGraphPattern, PropertyBound, VarOr,

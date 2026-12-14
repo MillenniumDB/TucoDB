@@ -1,0 +1,2 @@
+MATCH (D1)=[SHORTEST 0 SIMPLE ?p :D+]=>(D10)
+RETURN ?p

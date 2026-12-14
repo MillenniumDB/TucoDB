@@ -1,0 +1,2 @@
+MATCH (D1)=[SHORTEST 5 WALKS ?p :D+]=>(D10)
+RETURN COUNT(?p) AS ?cnt

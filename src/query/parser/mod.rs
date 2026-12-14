@@ -13,7 +13,9 @@ use crate::query::logical::op::{
     AggregateSpec, Bm25SearchCall, DescribeFlag, DescribeFlagKind, DescribeTarget,
     HybridSearchCall, Op, ProcedureCall, ProcedureKind,
 };
-use crate::query::logical::path::{PathExpr, PathMode, PathPattern};
+use crate::query::logical::path::{
+    PathExpr, PathMode, PathPattern, PathRestrictor, PathSelector,
+};
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::logical::update::{DeleteTarget, InsertNodeTarget, UpdateAction};
 use crate::query::params::Params;
@@ -1892,41 +1894,17 @@ impl<'a> QueryParser<'a> {
             }
         };
 
-        // 1. Optional mode: ANY | ANY SHORTEST | ALL SHORTEST
-        let mode = match self.peek_kind() {
-            TokenKind::Ident(s) if s.eq_ignore_ascii_case("ANY") => {
-                self.advance();
-                if matches!(self.peek_kind(), TokenKind::Ident(s2) if s2.eq_ignore_ascii_case("SHORTEST"))
-                {
-                    self.advance();
-                    PathMode::AnyShortest
-                } else {
-                    PathMode::Any
-                }
-            }
-            TokenKind::All => {
-                self.advance();
-                match self.peek_kind() {
-                    TokenKind::Ident(s2) if s2.eq_ignore_ascii_case("SHORTEST") => {
-                        self.advance();
-                        PathMode::AllShortest
-                    }
-                    other => {
-                        return Err(format!(
-                            "Expected 'SHORTEST' after 'ALL' in path pattern, found {:?}",
-                            other
-                        ));
-                    }
-                }
-            }
-            _ => PathMode::Any,
-        };
+        // 1. Optional GQL/MQL path semantic:
+        //    (ANY | ALL) [SHORTEST] [WALKS | TRAILS | SIMPLE | ACYCLIC]
+        //  | SHORTEST <k> [GROUPS] [WALKS | TRAILS | SIMPLE | ACYCLIC]
+        //  | (WALKS | TRAILS | SIMPLE | ACYCLIC)
+        let mode = self.parse_path_mode()?;
 
         // 2. Optional path variable `?p`
         let path_var = match self.peek_kind().clone() {
             TokenKind::Variable(name) if !name.is_empty() => {
                 self.advance();
-                Some(self.var_mgr.get_or_create_var(&name, VarType::Variant))
+                Some(self.var_mgr.get_or_create_var(&name, VarType::Path))
             }
             _ => None,
         };
@@ -1951,6 +1929,99 @@ impl<'a> QueryParser<'a> {
 
         bgp.paths.push(PathPattern::new(from, to, path_var, mode, expr));
         Ok(right_node)
+    }
+
+    fn try_parse_path_restrictor(&mut self) -> Option<PathRestrictor> {
+        let restrictor = match self.peek_kind() {
+            TokenKind::Ident(s) if s.eq_ignore_ascii_case("WALKS") || s.eq_ignore_ascii_case("WALK") => {
+                PathRestrictor::Walks
+            }
+            TokenKind::Ident(s) if s.eq_ignore_ascii_case("TRAILS") || s.eq_ignore_ascii_case("TRAIL") => {
+                PathRestrictor::Trails
+            }
+            TokenKind::Ident(s) if s.eq_ignore_ascii_case("SIMPLE") => PathRestrictor::Simple,
+            TokenKind::Ident(s) if s.eq_ignore_ascii_case("ACYCLIC") => PathRestrictor::Acyclic,
+            _ => return None,
+        };
+        self.advance();
+        Some(restrictor)
+    }
+
+    fn parse_path_mode(&mut self) -> Result<PathMode, String> {
+        let selector = match self.peek_kind() {
+            TokenKind::Ident(s) if s.eq_ignore_ascii_case("ANY") => {
+                self.advance();
+                if matches!(self.peek_kind(), TokenKind::Ident(s2) if s2.eq_ignore_ascii_case("SHORTEST"))
+                {
+                    self.advance();
+                    PathSelector::AnyShortest
+                } else {
+                    PathSelector::Any
+                }
+            }
+            TokenKind::All => {
+                self.advance();
+                if matches!(self.peek_kind(), TokenKind::Ident(s2) if s2.eq_ignore_ascii_case("SHORTEST"))
+                {
+                    self.advance();
+                    PathSelector::AllShortest
+                } else {
+                    PathSelector::All
+                }
+            }
+            TokenKind::Ident(s) if s.eq_ignore_ascii_case("SHORTEST") => {
+                self.advance();
+                let tok = self.peek().clone();
+                let k = match tok.kind {
+                    TokenKind::Integer(n) if n >= 1 => {
+                        self.advance();
+                        n as u64
+                    }
+                    TokenKind::Integer(n) => {
+                        return Err(format!(
+                            "SHORTEST k requires k >= 1, got {} at line {}, col {}",
+                            n, tok.span.line, tok.span.col
+                        ));
+                    }
+                    other => {
+                        return Err(format!(
+                            "Expected positive integer k after 'SHORTEST' in path pattern, found {:?} at line {}, col {}",
+                            other, tok.span.line, tok.span.col
+                        ));
+                    }
+                };
+                if matches!(self.peek_kind(), TokenKind::Group)
+                    || matches!(
+                        self.peek_kind(),
+                        TokenKind::Ident(s2) if s2.eq_ignore_ascii_case("GROUPS")
+                    )
+                {
+                    self.advance();
+                    PathSelector::ShortestKGroups(k)
+                } else {
+                    PathSelector::ShortestK(k)
+                }
+            }
+            _ => {
+                if let Some(restrictor) = self.try_parse_path_restrictor() {
+                    return Ok(PathMode::new(PathSelector::Any, restrictor));
+                }
+                return Ok(PathMode::ANY);
+            }
+        };
+
+        let restrictor = self
+            .try_parse_path_restrictor()
+            .unwrap_or(PathRestrictor::Walks);
+
+        if selector == PathSelector::All && restrictor == PathRestrictor::Walks {
+            return Err(
+                "ALL WALKS path semantic is not allowed (use ALL TRAILS, ALL SIMPLE, ALL ACYCLIC, or ALL SHORTEST WALKS)"
+                    .to_string(),
+            );
+        }
+
+        Ok(PathMode::new(selector, restrictor))
     }
 
     fn parse_rpq_alt(&mut self) -> Result<PathExpr, String> {

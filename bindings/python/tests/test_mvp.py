@@ -121,12 +121,15 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
     with hupaludb.open(tensors_db_path, read_only=True) as db:
         res = db.query(query, {"q": q_tensor, "k": 3})
         assert len(res) == 3
-        assert res[0]["a"] == "art101811"
-        assert res[0]["d"] == pytest.approx(0.0)
-        assert res[1]["a"] == "art01"
+        # art15 has a zero-norm embedding -> NULL cosine distance, which sorts first in ASC.
+        assert res[0]["a"] == "art15"
+        assert res[0]["d"] is None
+        assert res[1]["a"] == "art101811"
+        assert res[1]["d"] == pytest.approx(0.0)
+        assert res[2]["a"] == "art01"
 
         # Returned embedding is a Tensor implementing Python's buffer protocol
-        emb = res[0]["a.embedding"]
+        emb = res[1]["a.embedding"]
         assert isinstance(emb, hupaludb.Tensor)
         assert emb.dtype == "f32"
         assert emb.to_list() == [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -138,18 +141,19 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
         mv.release()
 
         # Pass returned Tensor directly back into a follow-up query
-        res_roundtrip = db.query(query, {"q": emb, "k": 2})
-        assert [r["a"] for r in res_roundtrip] == ["art101811", "art01"]
+        res_roundtrip = db.query(query, {"q": emb, "k": 3})
+        assert [r["a"] for r in res_roundtrip] == ["art15", "art101811", "art01"]
 
         # 2. Using stdlib array.array('f') via buffer protocol
         arr_f32 = array.array("f", [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-        res_arr = db.query(query, {"q": arr_f32, "k": 2})
-        assert [r["a"] for r in res_arr] == ["art101811", "art01"]
+        res_arr = db.query(query, {"q": arr_f32, "k": 3})
+        assert [r["a"] for r in res_arr] == ["art15", "art101811", "art01"]
 
-        # 3. Using array.array('d') for f64 tensor properties
+        # 3. Using array.array('d') for f64 tensor properties (filter out articles without `metrics`)
         arr_f64 = array.array("d", [1.0, 2.0, 3.0, 4.0])
         res_f64 = db.query(
             "MATCH (?a :AcademicArticle) "
+            "WHERE ?a.metrics IS NOT NULL "
             "LET ?d = EUCLIDEAN_DISTANCE($q, ?a.metrics) "
             "ORDER BY ?d "
             "RETURN ?a, ?d "

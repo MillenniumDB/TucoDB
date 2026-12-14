@@ -1,0 +1,5 @@
+?path
+(P1)-[:Knows]->(P2)-[:Knows]->(P1)-[:Knows]->(P2)-[:Knows]->(P4)
+(P1)-[:Knows]->(P2)-[:Knows]->(P1)-[:Knows]->(P3)-[:Knows]->(P4)
+(P1)-[:Knows]->(P2)-[:Knows]->(P4)
+(P1)-[:Knows]->(P3)-[:Knows]->(P4)

@@ -262,6 +262,7 @@ fn format_result_value(val: &Value, catalog: &GraphCatalog, format: OutputFormat
         (OutputFormat::Table, Value::String(s)) => format!("\"{}\"", s),
         (OutputFormat::Csv, Value::String(s)) => s.to_string(),
         (_, Value::List(_)) | (_, Value::Dict(_)) => format_nested_value(val, catalog),
+        (_, Value::Path(p)) => p.format_with_catalog(catalog),
         (_, other) => format!("{}", other),
     }
 }
@@ -298,6 +299,7 @@ fn format_nested_value(val: &Value, catalog: &GraphCatalog) -> String {
             out.push('}');
             out
         }
+        Value::Path(p) => p.format_with_catalog(catalog),
         other => format!("{}", other),
     }
 }

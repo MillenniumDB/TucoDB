@@ -5,6 +5,7 @@ use crate::catalog::GraphCatalog;
 use crate::error::{DatabaseError, Result};
 use crate::query::executor::binding::Binding;
 use crate::query::executor::binding_id::BindingId;
+use crate::query::executor::binding_id_iter::paths::PathStore;
 use crate::query::params::Params;
 
 /// Execution context passed through Volcano iterator pipelines.
@@ -14,6 +15,7 @@ pub struct ExecutionContext {
     pub graph_id: u32,
     pub binding_id: BindingId,
     pub binding: Binding,
+    pub path_store: PathStore,
     pub catalog: Arc<GraphCatalog>,
     pub params: Arc<Params>,
     pub interruption_requested: Arc<AtomicBool>,
@@ -26,6 +28,7 @@ impl ExecutionContext {
             graph_id,
             binding_id: BindingId::new(binding_id_size),
             binding: Binding::new(var_count),
+            path_store: PathStore::new(),
             catalog,
             params: Arc::new(Params::new()),
             interruption_requested: Arc::new(AtomicBool::new(false)),

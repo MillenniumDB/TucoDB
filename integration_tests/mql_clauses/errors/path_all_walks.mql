@@ -1,0 +1,2 @@
+MATCH (P1)=[ALL WALKS ?p :Knows+]=>(P4)
+RETURN ?p

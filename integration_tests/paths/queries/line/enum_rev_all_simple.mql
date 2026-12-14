@@ -1,0 +1,2 @@
+MATCH (L6)<=[ALL SIMPLE ?p :L+]=(?s)
+RETURN ?s, ?p

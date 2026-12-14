@@ -335,6 +335,7 @@ impl ResolvedValue {
             }
             Value::TensorF32(v) => Self::Tensor(TensorData::F32(v)),
             Value::TensorF64(v) => Self::Tensor(TensorData::F64(v)),
+            Value::Path(p) => Self::String(Arc::from(p.format_with_catalog(catalog))),
         })
     }
 

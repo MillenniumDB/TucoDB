@@ -6,10 +6,10 @@ pub mod storage;
 
 pub use catalog::{
     BulkImporter, CURRENT_FORMAT_VERSION, Catalog, CatalogStats, DateTime, DateTimeType, Decimal,
-    DeleteEdgeOutcome, DeleteNodeOutcome, EdgeId, FormatVersion, GraphCatalog, ImportConfig,
-    ImportSummary, IndexKind, IndexTarget, KeyId, LabelId, MutationEvent, NodeId, NodeName,
-    PageAllocator, PropertyChange, SecondaryIndex, SecondaryIndexMeta, StatInfo, StatType,
-    StringManager, TensorDType, Value, ValueDiskType,
+    DeleteEdgeOutcome, DeleteNodeOutcome, EdgeId, FormatVersion, GraphCatalog, GraphPath,
+    ImportConfig, ImportSummary, IndexKind, IndexTarget, KeyId, LabelId, MutationEvent, NodeId,
+    NodeName, PageAllocator, PathStep, PropertyChange, SecondaryIndex, SecondaryIndexMeta,
+    StatInfo, StatType, StringManager, TensorDType, Value, ValueDiskType,
 };
 pub use db::{
     Database, DatabaseConfig, DatabaseStats, OwnedWriteTransaction, QueryResult, Row, RowStream,

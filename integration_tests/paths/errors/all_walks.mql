@@ -1,0 +1,2 @@
+MATCH (C1)=[ALL WALKS ?p :C+]=>(C7)
+RETURN ?p

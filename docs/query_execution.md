@@ -61,7 +61,7 @@ The query engine translates declarative MQL query strings into physical B+Tree i
                │
                ▼
      [ Physical Plan: BindingIter / BindingIdIter ]
-     - BGPIter (LeapfrogJoin / IndexNestedLoopJoinId / IndexScan / UnionBindingIdIter / BfsPathIter)
+     - BGPIter (LeapfrogJoin / IndexNestedLoopJoinId / IndexScan / UnionBindingIdIter / PathBfsEnum / PathBfsCheck / PathAllShortestEnum / PathAllShortestCheck / PathShortestKWalks / PathShortestKGroupsWalks / Path{Trails,Simple,Acyclic}{Enum,Check} / UnfixedComposite)
      - IndexLeftOuterJoin, SemiAntiJoin, HashJoin, UnionIter, HashGroupBy,
        Filter, OrderBy, TopK, OrderedPropertyScan, Slice, DistinctHash, ExprEvaluator
                │

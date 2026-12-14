@@ -1,0 +1,187 @@
+use std::fmt::{self, Write as _};
+
+use crate::catalog::GraphCatalog;
+use crate::catalog::ids::{EdgeId, LabelId, NodeId};
+
+/// A single directed edge hop along a [`GraphPath`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PathStep {
+    pub edge_id: EdgeId,
+    pub label_id: LabelId,
+    /// `false`: outgoing edge `u -[:Label]-> v`; `true`: incoming edge `u <-[:Label]- v`.
+    pub inverse: bool,
+    pub node_id: NodeId,
+}
+
+/// First-class materialized graph path storing start node and every traversed `(edge, label,
+/// direction, target_node)` hop.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GraphPath {
+    pub start: NodeId,
+    pub steps: Vec<PathStep>,
+}
+
+impl GraphPath {
+    pub fn new(start: NodeId, steps: Vec<PathStep>) -> Self {
+        Self { start, steps }
+    }
+
+    /// Number of edges (hops) in the path.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Returns `true` if this is a 0-length path (`(n)`).
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// Total number of nodes along the path (`steps.len() + 1`).
+    #[inline]
+    pub fn node_count(&self) -> usize {
+        self.steps.len() + 1
+    }
+
+    /// Final node of the path (`start` for 0-length paths).
+    #[inline]
+    pub fn end(&self) -> NodeId {
+        self.steps.last().map_or(self.start, |s| s.node_id)
+    }
+
+    /// Iterates over every node ID along the path from start to end.
+    pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::once(self.start).chain(self.steps.iter().map(|s| s.node_id))
+    }
+
+    /// Iterates over every edge ID along the path in traversal order.
+    pub fn edges(&self) -> impl Iterator<Item = EdgeId> + '_ {
+        self.steps.iter().map(|s| s.edge_id)
+    }
+
+    /// Returns the reversed path (swapping start/end, reversing step order, and flipping each
+    /// edge's `inverse` flag).
+    pub fn reverse(&self) -> Self {
+        if self.steps.is_empty() {
+            return self.clone();
+        }
+        let new_start = self.end();
+        let mut new_steps = Vec::with_capacity(self.steps.len());
+        for i in (0..self.steps.len()).rev() {
+            let step = self.steps[i];
+            let prev_node = if i == 0 {
+                self.start
+            } else {
+                self.steps[i - 1].node_id
+            };
+            new_steps.push(PathStep {
+                edge_id: step.edge_id,
+                label_id: step.label_id,
+                inverse: !step.inverse,
+                node_id: prev_node,
+            });
+        }
+        Self {
+            start: new_start,
+            steps: new_steps,
+        }
+    }
+
+    /// Formats the path using human-readable node and label names from `catalog`, e.g.:
+    /// `(P1)-[:Knows]->(P2)<-[:Follows]-(P3)`.
+    pub fn format_with_catalog(&self, catalog: &GraphCatalog) -> String {
+        let mut out = String::new();
+        Self::write_node(&mut out, self.start, catalog);
+        for step in &self.steps {
+            let label = catalog
+                .get_label_name(step.label_id)
+                .unwrap_or_else(|| format!("Label({})", step.label_id.id));
+            if step.inverse {
+                let _ = write!(out, "<-[:{}]-", label);
+            } else {
+                let _ = write!(out, "-[:{}]->", label);
+            }
+            Self::write_node(&mut out, step.node_id, catalog);
+        }
+        out
+    }
+
+    fn write_node(out: &mut String, nid: NodeId, catalog: &GraphCatalog) {
+        out.push('(');
+        match catalog.get_node_name_typed(nid) {
+            Ok(Some(name)) => {
+                let _ = write!(out, "{}", name);
+            }
+            _ => {
+                let _ = write!(out, "_n{}", nid.id);
+            }
+        }
+        out.push(')');
+    }
+}
+
+impl fmt::Display for GraphPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "(_n{})", self.start.id)?;
+        for step in &self.steps {
+            if step.inverse {
+                write!(f, "<-[:Label({})]-(_n{})", step.label_id.id, step.node_id.id)?;
+            } else {
+                write!(f, "-[:Label({})]->(_n{})", step.label_id.id, step.node_id.id)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_graph_path_reverse_and_helpers() {
+        let n1 = NodeId::new(1, 0);
+        let n2 = NodeId::new(2, 0);
+        let n3 = NodeId::new(3, 0);
+        let e1 = EdgeId::new(10, 0);
+        let e2 = EdgeId::new(20, 0);
+        let l1 = LabelId::new(1, 0);
+        let l2 = LabelId::new(2, 0);
+
+        let p = GraphPath::new(
+            n1,
+            vec![
+                PathStep {
+                    edge_id: e1,
+                    label_id: l1,
+                    inverse: false,
+                    node_id: n2,
+                },
+                PathStep {
+                    edge_id: e2,
+                    label_id: l2,
+                    inverse: true,
+                    node_id: n3,
+                },
+            ],
+        );
+
+        assert_eq!(p.len(), 2);
+        assert_eq!(p.node_count(), 3);
+        assert_eq!(p.end(), n3);
+        assert_eq!(p.nodes().collect::<Vec<_>>(), vec![n1, n2, n3]);
+        assert_eq!(p.edges().collect::<Vec<_>>(), vec![e1, e2]);
+
+        let rev = p.reverse();
+        assert_eq!(rev.start, n3);
+        assert_eq!(rev.end(), n1);
+        assert_eq!(rev.steps[0].edge_id, e2);
+        assert!(!rev.steps[0].inverse);
+        assert_eq!(rev.steps[0].node_id, n2);
+        assert_eq!(rev.steps[1].edge_id, e1);
+        assert!(rev.steps[1].inverse);
+        assert_eq!(rev.steps[1].node_id, n1);
+        assert_eq!(rev.reverse(), p);
+    }
+}

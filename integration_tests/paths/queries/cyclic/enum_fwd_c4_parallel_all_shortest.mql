@@ -1,0 +1,2 @@
+MATCH (C4)=[ALL SHORTEST WALKS ?p (:C | :Alt)+]=>(?t)
+RETURN ?t, ?p

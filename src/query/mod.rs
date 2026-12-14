@@ -13,13 +13,15 @@ pub use builder::PlanBuilder;
 pub use context::ExecutionContext;
 pub use executor::binding_iter::assign_properties::PropertyRequest;
 pub use executor::{
-    AssignProperties, AssignRange, BGPIter, BfsPathIter, Binding, BindingId, BindingIdIter,
-    BindingIter, BptTrieIter, DescribeIter, DistinctHash, EmptyBindingIdIter, EmptyBindingIter,
+    AllShortestWalksCheck, AllShortestWalksEnum, AnyWalksBfsCheck, AnyWalksBfsEnum,
+    AssignProperties, AssignRange, BGPIter, Binding, BindingId, BindingIdIter, BindingIter,
+    BptTrieIter, DescribeIter, DistinctHash, EmptyBindingIdIter, EmptyBindingIter, EmptyPathIter,
     ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin,
     IndexNestedLoopJoin, IndexNestedLoopJoinId, IndexScan, InputVar, LeapfrogJoin, LeapfrogLevel,
-    MutationSummary, NodeScan, OrderBy, OutputVar, PhysicalAggregate, ProfiledBindingIdIter,
-    ProfiledBindingIter, RpqNfa, SemiAntiJoin, SingleResultBindingIter, Slice, Term, TopK,
-    TrieIter, UnionBindingIdIter, UnionIter, execute_update,
+    MutationSummary, NodeScan, OrderBy, OutputVar, PathIndexProvider, PhysicalAggregate,
+    ProfiledBindingIdIter, ProfiledBindingIter, RpqDfa, RpqTransition, SemiAntiJoin,
+    SingleResultBindingIter, Slice, Term, TopK, TrieIter, UnfixedComposite, UnionBindingIdIter,
+    UnionIter, execute_update,
 };
 pub use explain::{
     ExplainReport, OperatorKind, OperatorStats, PlanEstimate, PlanNode, explain_query,
@@ -33,7 +35,8 @@ pub use expr::{
 pub use logical::{
     AggregateKind, AggregateSpec, DeleteTarget, DerivedExpr, DescribeFlag, DescribeFlagKind,
     DescribeTarget, EdgePattern, EdgeProperty, InsertNodeTarget, LogicalExpr, NodeLabel,
-    NodeProperty, Op, OpBasicGraphPattern, PathExpr, PathMode, PathPattern, UpdateAction, VarOr,
+    NodeProperty, Op, OpBasicGraphPattern, PathExpr, PathMode, PathPattern, PathRestrictor,
+    PathSelector, UpdateAction, VarOr,
     log_add, log_and, log_eq, log_gt, log_gte, log_labels, log_lt, log_lte, log_neq, log_not,
     log_or, log_param, log_prop, log_properties, log_regex, log_sub, log_val, log_var,
 };

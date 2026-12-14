@@ -130,6 +130,11 @@ impl BindingIter for BGPIter {
                             Value::from_record(&val_rec, |off| ctx.catalog.get_ext_bytes(off))?;
                         ctx.binding.set(var, val);
                     }
+                    VarType::Path => {
+                        let path_id = ctx.binding_id.read4(var.binding_id_pos);
+                        let val = ctx.path_store.materialize(path_id, gid);
+                        ctx.binding.set(var, val);
+                    }
                     _ => {}
                 }
             }

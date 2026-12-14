@@ -1,0 +1,2 @@
+MATCH (P1)=[SHORTEST 0 WALKS ?p :Knows+]=>(P4)
+RETURN ?p
