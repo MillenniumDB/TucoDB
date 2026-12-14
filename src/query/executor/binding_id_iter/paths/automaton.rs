@@ -480,6 +480,52 @@ impl RpqDfa {
         None
     }
 
+    /// Returns all distinct edge [`LabelId`]s referenced by transitions in this DFA.
+    pub fn distinct_labels(&self) -> Vec<LabelId> {
+        let mut labels = Vec::new();
+        for conns in &self.from_to_connections {
+            for t in conns {
+                if !labels.contains(&t.label_id) {
+                    labels.push(t.label_id);
+                }
+            }
+        }
+        labels
+    }
+
+    /// Returns `Some(max_hops)` if the DFA is acyclic (finite-length RPQ such as `:A / :B` or
+    /// `:E{1,3}`), or `None` if the DFA contains a cycle (unbounded Kleene `*` / `+`).
+    pub fn max_finite_hops(&self) -> Option<u32> {
+        let n = self.total_states as usize;
+        // 0 = unvisited, 1 = visiting (on stack), 2 = done
+        let mut color = vec![0u8; n];
+        let mut memo = vec![0u32; n];
+
+        fn dfs(
+            u: usize,
+            adj: &[Vec<RpqTransition>],
+            color: &mut [u8],
+            memo: &mut [u32],
+        ) -> Option<u32> {
+            match color[u] {
+                1 => return None, // back-edge => cycle
+                2 => return Some(memo[u]),
+                _ => {}
+            }
+            color[u] = 1;
+            let mut best = 0u32;
+            for t in &adj[u] {
+                let child = dfs(t.to as usize, adj, color, memo)?;
+                best = best.max(child.saturating_add(1));
+            }
+            color[u] = 2;
+            memo[u] = best;
+            Some(best)
+        }
+
+        dfs(self.start_state as usize, &self.from_to_connections, &mut color, &mut memo)
+    }
+
     fn compute_dist_to_final(
         num_states: usize,
         is_final: &[bool],

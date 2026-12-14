@@ -159,6 +159,39 @@ impl SortedLabelCursor {
     }
 
     /// Returns the next `(reached_node_id, edge_id)` for the currently sought `current_node`,
+    /// preserving all parallel edges (required by `ALL SHORTEST WALKS` / `SHORTEST k` / `TRAILS`).
+    #[inline]
+    pub fn next_edge(&mut self) -> Result<Option<(u64, u64)>> {
+        let rec = if let Some(r) = self.buffered.take() {
+            r
+        } else if self.exhausted {
+            return Ok(None);
+        } else {
+            match self.inner.next() {
+                Some(Ok(r)) => r,
+                Some(Err(e)) => {
+                    self.exhausted = true;
+                    return Err(e);
+                }
+                None => {
+                    self.exhausted = true;
+                    return Ok(None);
+                }
+            }
+        };
+
+        let start_node = decode_u48(&rec[4..10]);
+        if start_node != self.current_node {
+            self.buffered = Some(rec);
+            return Ok(None);
+        }
+
+        let reached = decode_u48(&rec[10..16]);
+        let edge_id = decode_u48(&rec[16..22]);
+        Ok(Some((reached, edge_id)))
+    }
+
+    /// Returns the next `(reached_node_id, edge_id)` for the currently sought `current_node`,
     /// skipping consecutive duplicate parallel edges to the same `reached_node_id`.
     #[inline]
     pub fn next_distinct_node(&mut self) -> Result<Option<(u64, u64)>> {

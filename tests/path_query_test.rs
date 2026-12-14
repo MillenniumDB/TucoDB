@@ -1965,4 +1965,25 @@ fn test_dense_bitset_sorted_cursor_single_label_and_hub_skew() {
         .unwrap();
     // 10 M probes (M0, M30, ..., M270) + T = 11 matches; ISO is excluded cleanly
     assert_eq!(join_probes.len(), 11);
+
+    // 5. Verify 2-step RPQ join-ordering lookahead chooses:
+    //    - PathBfsCheck when both endpoints are selective (:Hub [1] x :Target [1])
+    //    - PathBfsEnum when the other endpoint is broad (:Hub [1] x :Mid [300])
+    let q_selective =
+        "MATCH (?s :Hub), (?t :Target), (?s)=[ANY SHORTEST ?p :E+]=>(?t) RETURN STR(?t), STR(?p)";
+    let explain_sel = db.explain(q_selective, false).unwrap().to_string();
+    assert!(
+        explain_sel.contains("PathBfsCheck"),
+        "Expected selective endpoints to bind first and use PathBfsCheck:\n{explain_sel}"
+    );
+    assert_eq!(db.query(q_selective).unwrap().len(), 1);
+
+    let q_broad = "MATCH (?s :Hub), (?t :Mid), (?s)=[ANY SHORTEST ?p :E+]=>(?t) RETURN COUNT(?p)";
+    let explain_broad = db.explain(q_broad, false).unwrap().to_string();
+    assert!(
+        explain_broad.contains("PathBfsEnum"),
+        "Expected broad target label to stay on PathBfsEnum:\n{explain_broad}"
+    );
+    let broad_res = db.query(q_broad).unwrap();
+    assert_eq!(broad_res.rows()[0].get(0), Some(&Value::Int(300)));
 }

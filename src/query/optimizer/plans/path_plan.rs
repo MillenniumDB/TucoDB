@@ -35,6 +35,10 @@ pub struct PathPlan {
     to_assigned: bool,
     dfa: Option<RpqDfa>,
     dfa_inv: Option<RpqDfa>,
+    /// Precomputed sum of catalog edge counts across distinct labels in the DFA.
+    dfa_edge_count: f64,
+    /// `Some(max_hops)` for finite/acyclic DFAs, `None` for cyclic Kleene `*` / `+` DFAs.
+    max_finite_hops: Option<u32>,
 }
 
 impl PathPlan {
@@ -55,6 +59,17 @@ impl PathPlan {
         } else {
             None
         };
+        let (dfa_edge_count, max_finite_hops) = match dfa.as_ref() {
+            Some(d) => {
+                let edges: u64 = d
+                    .distinct_labels()
+                    .into_iter()
+                    .map(|lid| catalog.edges_with_label_count(lid))
+                    .sum();
+                ((edges as f64).max(1.0), d.max_finite_hops())
+            }
+            None => (0.0, Some(0)),
+        };
         Self {
             catalog,
             from,
@@ -66,6 +81,8 @@ impl PathPlan {
             to_assigned,
             dfa,
             dfa_inv,
+            dfa_edge_count,
+            max_finite_hops,
         }
     }
 
@@ -339,20 +356,81 @@ impl Plan for PathPlan {
             return 0.0;
         }
         let n = (self.catalog.node_count_estimation() as f64).max(1.0);
+        let edges = self.dfa_edge_count.max(1.0);
+        let enum_rows = match self.max_finite_hops {
+            Some(max_h) => {
+                let avg_deg = (edges / n).max(1.0);
+                avg_deg.powf(max_h as f64).min(n).max(1.0)
+            }
+            None => (n.min(edges) * 0.25).max(5.0),
+        };
+        let check_rows = match self.mode.selector {
+            PathSelector::Any | PathSelector::AnyShortest => 1.0,
+            PathSelector::ShortestK(k) => (k as f64).min(4.0),
+            PathSelector::All | PathSelector::AllShortest | PathSelector::ShortestKGroups(_) => 2.0,
+        };
         match (self.from_assigned, self.to_assigned) {
-            (true, true) => 1.0,
-            (true, false) | (false, true) => n.sqrt().max(5.0),
-            (false, false) => n * n.sqrt(),
+            (true, true) => check_rows,
+            (true, false) | (false, true) => enum_rows,
+            (false, false) => n * enum_rows,
         }
     }
 
     fn estimate_cost(&self) -> f64 {
-        // Penalize unbound path scans so GreedyOptimizer always binds at least one endpoint first
-        let base = self.estimate_output_size();
+        if self.dfa.is_none() {
+            return 0.0;
+        }
+        let n = (self.catalog.node_count_estimation() as f64).max(1.0);
+        let edges = self.dfa_edge_count.max(1.0);
+        let is_bidir_any_walks = self.mode.restrictor == PathRestrictor::Walks
+            && matches!(
+                self.mode.selector,
+                PathSelector::Any | PathSelector::AnyShortest
+            );
+        let is_bidir_all_shortest_walks = self.mode.restrictor == PathRestrictor::Walks
+            && self.mode.selector == PathSelector::AllShortest;
+        let mode_factor = if is_bidir_any_walks { 1.0 } else { 2.0 };
+
+        let enum_cost = match self.max_finite_hops {
+            Some(max_h) => {
+                let avg_deg = (edges / n).max(1.0);
+                (avg_deg.powf(max_h as f64).min(edges) * 4.0 * mode_factor).max(10.0)
+            }
+            None => (edges * 0.5 * mode_factor).max(50.0),
+        };
+        let check_cost = if is_bidir_any_walks {
+            // Bidirectional BFS explores O(sqrt(|E|)) edges in expectation.
+            (edges.sqrt() * 2.0).min(enum_cost).max(5.0)
+        } else if is_bidir_all_shortest_walks {
+            // Bidirectional shortest-path DAG explores O(sqrt(|E|)) edges, with modest
+            // overhead for predecessor edges and multi-path enumeration.
+            (edges.sqrt() * 3.0).min(enum_cost).max(6.0)
+        } else {
+            (edges.sqrt() * 8.0 * mode_factor).min(enum_cost).max(10.0)
+        };
+
         match (self.from_assigned, self.to_assigned) {
-            (true, true) => base * 5.0,
-            (true, false) | (false, true) => base * 10.0,
-            (false, false) => base * 100.0,
+            (true, true) => check_cost,
+            (true, false) | (false, true) => enum_cost,
+            (false, false) => (n * enum_cost).max(enum_cost * 10.0),
+        }
+    }
+
+    fn path_other_unbound_endpoint(&self, bound_vars: &HashSet<Var>) -> Option<Var> {
+        let from_bound = self.from_assigned
+            || matches!(&self.from, VarOr::Var(v) if bound_vars.contains(v));
+        let to_bound = self.to_assigned
+            || matches!(&self.to, VarOr::Var(v) if bound_vars.contains(v));
+        match (from_bound, to_bound) {
+            (true, false) => match &self.to {
+                VarOr::Var(v) => Some(v.clone()),
+                VarOr::Term(_) => None,
+            },
+            (false, true) => match &self.from {
+                VarOr::Var(v) => Some(v.clone()),
+                VarOr::Term(_) => None,
+            },
+            _ => None,
         }
     }
 

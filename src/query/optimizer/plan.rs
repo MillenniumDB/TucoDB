@@ -32,6 +32,14 @@ pub trait Plan: fmt::Debug + Send {
         }
         true
     }
+
+    /// If this plan is an RPQ [`PathPlan`](crate::query::optimizer::plans::PathPlan) that has
+    /// exactly one endpoint bound by `bound_vars` and the other endpoint is an unbound variable,
+    /// returns that unbound endpoint variable so the join orderer can evaluate binding both
+    /// endpoints first (switching from `Enum` to bidirectional `Check`).
+    fn path_other_unbound_endpoint(&self, _bound_vars: &HashSet<Var>) -> Option<Var> {
+        None
+    }
 }
 
 impl Clone for Box<dyn Plan> {

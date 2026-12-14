@@ -202,6 +202,16 @@ pub enum PathArena {
         active_stack: Vec<(u32, u32)>,
         reversed: bool,
     },
+    BidirectionalDag {
+        fwd_states: Vec<DagState>,
+        fwd_edges: Vec<PredEdge>,
+        bwd_states: Vec<DagState>,
+        bwd_edges: Vec<PredEdge>,
+        fwd_stack: Vec<(u32, u32)>,
+        bwd_stack: Vec<(u32, u32)>,
+        active_bridge: Option<BidirBridge>,
+        reversed: bool,
+    },
 }
 
 impl PathArena {
@@ -362,6 +372,69 @@ impl PathArena {
                     Some(GraphPath::new(NodeId::new(start_id, graph_id), steps))
                 }
             }
+            Self::BidirectionalDag {
+                fwd_states,
+                fwd_edges,
+                bwd_states,
+                bwd_edges,
+                fwd_stack,
+                bwd_stack,
+                active_bridge,
+                reversed,
+            } => {
+                if fwd_stack.is_empty() {
+                    return None;
+                }
+                let root_idx = fwd_stack.last().unwrap().0;
+                let start_id = fwd_states[root_idx as usize].node_id;
+
+                // 0-length path
+                let Some(br) = *active_bridge else {
+                    return Some(GraphPath::new(NodeId::new(start_id, graph_id), Vec::new()));
+                };
+                if bwd_stack.is_empty() {
+                    return None;
+                }
+
+                let total_steps =
+                    fwd_stack.len().saturating_sub(1) + 1 + bwd_stack.len().saturating_sub(1);
+                let mut steps = Vec::with_capacity(total_steps);
+
+                // 1. Forward prefix: start -> ... -> fwd_states[meet_fwd]
+                for &(st_idx, edge_idx) in fwd_stack[..fwd_stack.len() - 1].iter().rev() {
+                    let e = fwd_edges[edge_idx as usize];
+                    steps.push(PathStep {
+                        edge_id: EdgeId::new(e.edge_id(), graph_id),
+                        label_id: e.label_id(graph_id),
+                        inverse: e.inverse(),
+                        node_id: NodeId::new(fwd_states[st_idx as usize].node_id, graph_id),
+                    });
+                }
+
+                // 2. Bridge edge: fwd_states[meet_fwd] -> bwd_states[meet_bwd]
+                steps.push(PathStep {
+                    edge_id: EdgeId::new(br.edge_id(), graph_id),
+                    label_id: br.label_id(graph_id),
+                    inverse: br.inverse(),
+                    node_id: NodeId::new(bwd_states[bwd_stack[0].0 as usize].node_id, graph_id),
+                });
+
+                // 3. Backward suffix: bwd_states[meet_bwd] -> ... -> end
+                for win in bwd_stack.windows(2) {
+                    let (_, edge_idx) = win[0];
+                    let (next_st_idx, _) = win[1];
+                    let e = bwd_edges[edge_idx as usize];
+                    steps.push(PathStep {
+                        edge_id: EdgeId::new(e.edge_id(), graph_id),
+                        label_id: e.label_id(graph_id),
+                        inverse: !e.inverse(),
+                        node_id: NodeId::new(bwd_states[next_st_idx as usize].node_id, graph_id),
+                    });
+                }
+
+                let path = GraphPath::new(NodeId::new(start_id, graph_id), steps);
+                Some(if *reversed { path.reverse() } else { path })
+            }
         }
     }
 }
@@ -467,6 +540,44 @@ impl PathStore {
                     states: Vec::new(),
                     edges: Vec::new(),
                     active_stack: Vec::new(),
+                    reversed,
+                };
+            }
+        }
+    }
+
+    /// Prepares `slot` as a cleared [`PathArena::BidirectionalDag`], reusing existing capacity.
+    pub fn reset_bidirectional_dag(&mut self, slot: usize, reversed: bool) {
+        self.ensure_len(slot);
+        match &mut self.slots[slot] {
+            PathArena::BidirectionalDag {
+                fwd_states,
+                fwd_edges,
+                bwd_states,
+                bwd_edges,
+                fwd_stack,
+                bwd_stack,
+                active_bridge,
+                reversed: rev,
+            } => {
+                fwd_states.clear();
+                fwd_edges.clear();
+                bwd_states.clear();
+                bwd_edges.clear();
+                fwd_stack.clear();
+                bwd_stack.clear();
+                *active_bridge = None;
+                *rev = reversed;
+            }
+            other => {
+                *other = PathArena::BidirectionalDag {
+                    fwd_states: Vec::new(),
+                    fwd_edges: Vec::new(),
+                    bwd_states: Vec::new(),
+                    bwd_edges: Vec::new(),
+                    fwd_stack: Vec::new(),
+                    bwd_stack: Vec::new(),
+                    active_bridge: None,
                     reversed,
                 };
             }

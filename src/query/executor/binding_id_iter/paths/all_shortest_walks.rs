@@ -10,7 +10,7 @@ use crate::query::executor::binding_id_iter::paths::FxHashMap;
 use crate::query::executor::binding_id_iter::paths::automaton::RpqDfa;
 use crate::query::executor::binding_id_iter::paths::index_provider::PathIndexProvider;
 use crate::query::executor::binding_id_iter::paths::path_store::{
-    DagState, NO_EDGE, PathArena, PathStore, PredEdge,
+    BidirBridge, DagState, NO_EDGE, PathArena, PathStore, PredEdge,
 };
 use crate::query::explain::{OperatorKind, PlanEstimate, PlanNode};
 use crate::query::logical::pattern::VarOr;
@@ -265,87 +265,6 @@ impl AllShortestDagCore {
         }
         Ok(())
     }
-
-    /// Specialized expansion for `AllShortestWalksCheck`: sets `optimal_dist` immediately upon
-    /// discovering `(end_id, final_state)` at depth `next_dist`, then skips hashing, arena
-    /// allocations, and `open` enqueues for all non-solution neighbors on the final BFS layer.
-    fn expand_state_for_check(
-        &mut self,
-        cur_idx: u32,
-        end_id: u64,
-        optimal_dist: &mut Option<u32>,
-        target_states: &mut Vec<u32>,
-        ctx: &mut ExecutionContext,
-    ) -> Result<()> {
-        let cur = self.get_state(cur_idx, ctx);
-        let next_dist = cur.dist + 1;
-        let transitions = &self.dfa.from_to_connections[cur.dfa_state as usize];
-        let is_final = &self.dfa.is_final_state;
-        let arena = if let Some(slot) = self.path_slot {
-            ctx.path_store.slot_mut(slot)
-        } else {
-            &mut self.local_arena
-        };
-        let PathArena::Dag { states, edges, .. } = arena else {
-            unreachable!()
-        };
-
-        for t in transitions {
-            let target_is_final = is_final[t.to as usize];
-            // Once `optimal_dist` is locked at `next_dist`, only transitions into accepting states
-            // can possibly yield another shortest walk to `end_id`.
-            if optimal_dist.is_some() && !target_is_final {
-                continue;
-            }
-
-            let mut iter = self.provider.neighbors(cur.node_id, t.label_id, t.inverse)?;
-            while let Some((v, edge_id)) = iter.next_edge()? {
-                let is_solution = target_is_final && v == end_id;
-                if optimal_dist.is_some() && !is_solution {
-                    continue;
-                }
-
-                let key = (v, t.to);
-                match self.visited.entry(key) {
-                    Entry::Occupied(occ) => {
-                        let existing_idx = *occ.get();
-                        if states[existing_idx as usize].dist == next_dist {
-                            let e_idx = edges.len() as u32;
-                            edges.push(PredEdge::new(cur_idx, edge_id, t.label_id, t.inverse));
-                            let st = &mut states[existing_idx as usize];
-                            if st.last_edge == NO_EDGE {
-                                st.first_edge = e_idx;
-                                st.last_edge = e_idx;
-                            } else {
-                                edges[st.last_edge as usize].next_edge = e_idx;
-                                st.last_edge = e_idx;
-                            }
-                        }
-                    }
-                    Entry::Vacant(vac) => {
-                        let e_idx = edges.len() as u32;
-                        edges.push(PredEdge::new(cur_idx, edge_id, t.label_id, t.inverse));
-                        let new_idx = states.len() as u32;
-                        states.push(DagState {
-                            node_id: v,
-                            dfa_state: t.to,
-                            dist: next_dist,
-                            first_edge: e_idx,
-                            last_edge: e_idx,
-                        });
-                        vac.insert(new_idx);
-                        if is_solution {
-                            *optimal_dist = Some(next_dist);
-                            target_states.push(new_idx);
-                        } else {
-                            self.open.push_back(new_idx);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Lazy Volcano enumerator for `ALL SHORTEST` walks with one bound endpoint (`start`) and one
@@ -460,21 +379,97 @@ impl<const MULTIPLE_FINAL: bool> BindingIdIter for AllShortestWalksEnum<MULTIPLE
     }
 }
 
-/// Lazy Volcano checker for `ALL SHORTEST` walks when both `start` and `end` are bound.
-/// Stops BFS immediately once `dist > optimal_dist`.
+#[derive(Debug, Clone, Copy)]
+struct MeetBridge {
+    fwd_idx: u32,
+    bwd_idx: u32,
+    bridge: BidirBridge,
+}
+
+/// Helper to insert/append a predecessor edge in a level-synchronous shortest-path DAG.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn record_dag_edge(
+    visited: &mut FxHashMap<(u64, u32), u32>,
+    states: &mut Vec<DagState>,
+    edges: &mut Vec<PredEdge>,
+    next_frontier: &mut Vec<u32>,
+    cur_idx: u32,
+    v: u64,
+    to_state: u32,
+    next_dist: u32,
+    edge_id: u64,
+    label_id: crate::catalog::ids::LabelId,
+    inverse: bool,
+) {
+    match visited.entry((v, to_state)) {
+        Entry::Occupied(occ) => {
+            let existing_idx = *occ.get();
+            if states[existing_idx as usize].dist == next_dist {
+                let e_idx = edges.len() as u32;
+                edges.push(PredEdge::new(cur_idx, edge_id, label_id, inverse));
+                let st = &mut states[existing_idx as usize];
+                if st.last_edge == NO_EDGE {
+                    st.first_edge = e_idx;
+                    st.last_edge = e_idx;
+                } else {
+                    edges[st.last_edge as usize].next_edge = e_idx;
+                    st.last_edge = e_idx;
+                }
+            }
+        }
+        Entry::Vacant(vac) => {
+            let e_idx = edges.len() as u32;
+            edges.push(PredEdge::new(cur_idx, edge_id, label_id, inverse));
+            let new_idx = states.len() as u32;
+            states.push(DagState {
+                node_id: v,
+                dfa_state: to_state,
+                dist: next_dist,
+                first_edge: e_idx,
+                last_edge: e_idx,
+            });
+            vac.insert(new_idx);
+            next_frontier.push(new_idx);
+        }
+    }
+}
+
+/// Work-balanced bidirectional Volcano checker for `ALL SHORTEST` walks when both `start` and
+/// `end` are bound.
+///
+/// Expands the cheaper frontier (by edge work + frontier size) with sorted-frontier B+Tree
+/// leapfrog seeking (`SortedLabelCursor`), stops immediately after completing the first level
+/// where the forward and backward DAGs meet (`O(b^(d/2))` instead of `O(b^d)`), and lazily
+/// enumerates every `(fwd_dag_path, bridge, bwd_dag_path)` combination via
+/// [`PathArena::BidirectionalDag`].
 #[derive(Debug)]
 pub struct AllShortestWalksCheck {
-    core: AllShortestDagCore,
+    provider: PathIndexProvider,
+    dfa: RpqDfa,
     start: VarOr<NodeId>,
     end: VarOr<NodeId>,
     path_var: Option<Var>,
     reversed: bool,
     description: String,
     estimate: Option<PlanEstimate>,
-    end_id: u64,
-    optimal_dist: Option<u32>,
-    target_states: Vec<u32>,
-    target_pos: usize,
+
+    local_arena: PathArena,
+    fwd_visited: FxHashMap<(u64, u32), u32>,
+    bwd_visited: FxHashMap<(u64, u32), u32>,
+    fwd_frontier: Vec<u32>,
+    bwd_frontier: Vec<u32>,
+    next_frontier: Vec<u32>,
+    meetings: Vec<MeetBridge>,
+
+    searched: bool,
+    zero_hop_pending: bool,
+    meet_pos: usize,
+    fwd_started: bool,
+    fwd_exhausted: bool,
+    bwd_started: bool,
+    bwd_exhausted: bool,
+    active_bwd_root: u32,
 }
 
 impl AllShortestWalksCheck {
@@ -489,19 +484,453 @@ impl AllShortestWalksCheck {
         description: String,
         estimate: Option<PlanEstimate>,
     ) -> Self {
-        let path_slot = path_var.as_ref().map(|v| v.id);
         Self {
-            core: AllShortestDagCore::new(provider, dfa, path_slot, reversed),
+            provider,
+            dfa,
             start,
             end,
             path_var,
             reversed,
             description,
             estimate,
-            end_id: 0,
-            optimal_dist: None,
-            target_states: Vec::new(),
-            target_pos: 0,
+            local_arena: PathArena::BidirectionalDag {
+                fwd_states: Vec::new(),
+                fwd_edges: Vec::new(),
+                bwd_states: Vec::new(),
+                bwd_edges: Vec::new(),
+                fwd_stack: Vec::new(),
+                bwd_stack: Vec::new(),
+                active_bridge: None,
+                reversed,
+            },
+            fwd_visited: FxHashMap::default(),
+            bwd_visited: FxHashMap::default(),
+            fwd_frontier: Vec::new(),
+            bwd_frontier: Vec::new(),
+            next_frontier: Vec::new(),
+            meetings: Vec::new(),
+            searched: false,
+            zero_hop_pending: false,
+            meet_pos: 0,
+            fwd_started: false,
+            fwd_exhausted: true,
+            bwd_started: false,
+            bwd_exhausted: true,
+            active_bwd_root: 0,
+        }
+    }
+
+    fn reset_arena(&mut self, ctx: &mut ExecutionContext) {
+        if let Some(pv) = &self.path_var {
+            ctx.path_store.reset_bidirectional_dag(pv.id, self.reversed);
+        } else if let PathArena::BidirectionalDag {
+            fwd_states,
+            fwd_edges,
+            bwd_states,
+            bwd_edges,
+            fwd_stack,
+            bwd_stack,
+            active_bridge,
+            reversed,
+        } = &mut self.local_arena
+        {
+            fwd_states.clear();
+            fwd_edges.clear();
+            bwd_states.clear();
+            bwd_edges.clear();
+            fwd_stack.clear();
+            bwd_stack.clear();
+            *active_bridge = None;
+            *reversed = self.reversed;
+        }
+    }
+
+    fn run_bidirectional_dag_search(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
+        let start_id = resolve_endpoint(&self.start, ctx);
+        let end_id = resolve_endpoint(&self.end, ctx);
+
+        self.fwd_visited.clear();
+        self.bwd_visited.clear();
+        self.fwd_frontier.clear();
+        self.bwd_frontier.clear();
+        self.meetings.clear();
+        self.zero_hop_pending = false;
+        self.meet_pos = 0;
+        self.fwd_exhausted = true;
+        self.bwd_exhausted = true;
+        self.reset_arena(ctx);
+
+        // 0-length optimal check
+        if start_id == end_id && self.dfa.is_final_state[self.dfa.start_state as usize] {
+            if !self.provider.node_exists(start_id)? {
+                return Ok(());
+            }
+            let arena = if let Some(pv) = &self.path_var {
+                ctx.path_store.slot_mut(pv.id)
+            } else {
+                &mut self.local_arena
+            };
+            if let PathArena::BidirectionalDag {
+                fwd_states,
+                fwd_stack,
+                active_bridge,
+                ..
+            } = arena
+            {
+                fwd_states.push(DagState {
+                    node_id: start_id,
+                    dfa_state: self.dfa.start_state,
+                    dist: 0,
+                    first_edge: NO_EDGE,
+                    last_edge: NO_EDGE,
+                });
+                fwd_stack.push((0, NO_EDGE));
+                *active_bridge = None;
+            }
+            self.zero_hop_pending = true;
+            return Ok(());
+        }
+
+        // Seed forward root (start_id, start_state) and backward roots (end_id, accepting_states)
+        {
+            let arena = if let Some(pv) = &self.path_var {
+                ctx.path_store.slot_mut(pv.id)
+            } else {
+                &mut self.local_arena
+            };
+            let PathArena::BidirectionalDag {
+                fwd_states,
+                bwd_states,
+                ..
+            } = arena
+            else {
+                unreachable!()
+            };
+
+            fwd_states.push(DagState {
+                node_id: start_id,
+                dfa_state: self.dfa.start_state,
+                dist: 0,
+                first_edge: NO_EDGE,
+                last_edge: NO_EDGE,
+            });
+            self.fwd_visited.insert((start_id, self.dfa.start_state), 0);
+            self.fwd_frontier.push(0);
+
+            for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
+                if is_acc {
+                    let s = s as u32;
+                    let idx = bwd_states.len() as u32;
+                    bwd_states.push(DagState {
+                        node_id: end_id,
+                        dfa_state: s,
+                        dist: 0,
+                        first_edge: NO_EDGE,
+                        last_edge: NO_EDGE,
+                    });
+                    self.bwd_visited.insert((end_id, s), idx);
+                    self.bwd_frontier.push(idx);
+                }
+            }
+        }
+
+        let mut fwd_work: u64 = 0;
+        let mut bwd_work: u64 = 0;
+        let mut fwd_depth: u32 = 0;
+        let mut bwd_depth: u32 = 0;
+
+        while !self.fwd_frontier.is_empty() && !self.bwd_frontier.is_empty() {
+            ctx.check_interrupted()?;
+
+            let arena = if let Some(pv) = &self.path_var {
+                ctx.path_store.slot_mut(pv.id)
+            } else {
+                &mut self.local_arena
+            };
+            let PathArena::BidirectionalDag {
+                fwd_states,
+                fwd_edges,
+                bwd_states,
+                bwd_edges,
+                ..
+            } = arena
+            else {
+                unreachable!()
+            };
+
+            let expand_fwd = fwd_work.saturating_add(self.fwd_frontier.len() as u64)
+                <= bwd_work.saturating_add(self.bwd_frontier.len() as u64);
+
+            if expand_fwd {
+                let next_dist = fwd_depth + 1;
+                self.next_frontier.clear();
+                if self.fwd_frontier.len() >= 2 {
+                    self.fwd_frontier.sort_unstable_by_key(|&idx| {
+                        let st = fwd_states[idx as usize];
+                        (st.dfa_state, st.node_id)
+                    });
+                }
+
+                let mut pos = 0;
+                while pos < self.fwd_frontier.len() {
+                    let s = fwd_states[self.fwd_frontier[pos] as usize].dfa_state;
+                    let run_start = pos;
+                    pos += 1;
+                    while pos < self.fwd_frontier.len()
+                        && fwd_states[self.fwd_frontier[pos] as usize].dfa_state == s
+                    {
+                        pos += 1;
+                    }
+                    let run = &self.fwd_frontier[run_start..pos];
+
+                    for t in &self.dfa.from_to_connections[s as usize] {
+                        if run.len() == 1 {
+                            let u_idx = run[0];
+                            let u = fwd_states[u_idx as usize].node_id;
+                            let mut iter = self.provider.neighbors(u, t.label_id, t.inverse)?;
+                            while let Some((v, edge_id)) = iter.next_edge()? {
+                                fwd_work += 1;
+                                if let Some(&bwd_idx) = self.bwd_visited.get(&(v, t.to)) {
+                                    self.meetings.push(MeetBridge {
+                                        fwd_idx: u_idx,
+                                        bwd_idx,
+                                        bridge: BidirBridge::new(edge_id, t.label_id, t.inverse),
+                                    });
+                                } else if self.meetings.is_empty() {
+                                    record_dag_edge(
+                                        &mut self.fwd_visited,
+                                        fwd_states,
+                                        fwd_edges,
+                                        &mut self.next_frontier,
+                                        u_idx,
+                                        v,
+                                        t.to,
+                                        next_dist,
+                                        edge_id,
+                                        t.label_id,
+                                        t.inverse,
+                                    );
+                                }
+                            }
+                        } else {
+                            let first_u = fwd_states[run[0] as usize].node_id;
+                            let last_u = fwd_states[run[run.len() - 1] as usize].node_id;
+                            let mut cursor = self.provider.sorted_label_cursor(
+                                t.label_id,
+                                t.inverse,
+                                first_u,
+                                last_u,
+                            )?;
+                            for &u_idx in run {
+                                let u = fwd_states[u_idx as usize].node_id;
+                                cursor.seek_node(u)?;
+                                while let Some((v, edge_id)) = cursor.next_edge()? {
+                                    fwd_work += 1;
+                                    if let Some(&bwd_idx) = self.bwd_visited.get(&(v, t.to)) {
+                                        self.meetings.push(MeetBridge {
+                                            fwd_idx: u_idx,
+                                            bwd_idx,
+                                            bridge: BidirBridge::new(
+                                                edge_id, t.label_id, t.inverse,
+                                            ),
+                                        });
+                                    } else if self.meetings.is_empty() {
+                                        record_dag_edge(
+                                            &mut self.fwd_visited,
+                                            fwd_states,
+                                            fwd_edges,
+                                            &mut self.next_frontier,
+                                            u_idx,
+                                            v,
+                                            t.to,
+                                            next_dist,
+                                            edge_id,
+                                            t.label_id,
+                                            t.inverse,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !self.meetings.is_empty() {
+                    // All shortest walks have exact length `fwd_depth + 1 + bwd_depth`.
+                    break;
+                }
+                fwd_depth = next_dist;
+                std::mem::swap(&mut self.fwd_frontier, &mut self.next_frontier);
+            } else {
+                let next_dist = bwd_depth + 1;
+                self.next_frontier.clear();
+                if self.bwd_frontier.len() >= 2 {
+                    self.bwd_frontier.sort_unstable_by_key(|&idx| {
+                        let st = bwd_states[idx as usize];
+                        (st.dfa_state, st.node_id)
+                    });
+                }
+
+                let mut pos = 0;
+                while pos < self.bwd_frontier.len() {
+                    let s = bwd_states[self.bwd_frontier[pos] as usize].dfa_state;
+                    let run_start = pos;
+                    pos += 1;
+                    while pos < self.bwd_frontier.len()
+                        && bwd_states[self.bwd_frontier[pos] as usize].dfa_state == s
+                    {
+                        pos += 1;
+                    }
+                    let run = &self.bwd_frontier[run_start..pos];
+
+                    for t in &self.dfa.reverse_connections[s as usize] {
+                        if run.len() == 1 {
+                            let u_idx = run[0];
+                            let u = bwd_states[u_idx as usize].node_id;
+                            let mut iter = self.provider.neighbors(u, t.label_id, t.inverse)?;
+                            while let Some((v, edge_id)) = iter.next_edge()? {
+                                bwd_work += 1;
+                                if let Some(&fwd_idx) = self.fwd_visited.get(&(v, t.to)) {
+                                    // `t.inverse` is backward direction `u -> v`, so forward `v -> u` is `!t.inverse`.
+                                    self.meetings.push(MeetBridge {
+                                        fwd_idx,
+                                        bwd_idx: u_idx,
+                                        bridge: BidirBridge::new(edge_id, t.label_id, !t.inverse),
+                                    });
+                                } else if self.meetings.is_empty() {
+                                    record_dag_edge(
+                                        &mut self.bwd_visited,
+                                        bwd_states,
+                                        bwd_edges,
+                                        &mut self.next_frontier,
+                                        u_idx,
+                                        v,
+                                        t.to,
+                                        next_dist,
+                                        edge_id,
+                                        t.label_id,
+                                        t.inverse,
+                                    );
+                                }
+                            }
+                        } else {
+                            let first_u = bwd_states[run[0] as usize].node_id;
+                            let last_u = bwd_states[run[run.len() - 1] as usize].node_id;
+                            let mut cursor = self.provider.sorted_label_cursor(
+                                t.label_id,
+                                t.inverse,
+                                first_u,
+                                last_u,
+                            )?;
+                            for &u_idx in run {
+                                let u = bwd_states[u_idx as usize].node_id;
+                                cursor.seek_node(u)?;
+                                while let Some((v, edge_id)) = cursor.next_edge()? {
+                                    bwd_work += 1;
+                                    if let Some(&fwd_idx) = self.fwd_visited.get(&(v, t.to)) {
+                                        self.meetings.push(MeetBridge {
+                                            fwd_idx,
+                                            bwd_idx: u_idx,
+                                            bridge: BidirBridge::new(
+                                                edge_id,
+                                                t.label_id,
+                                                !t.inverse,
+                                            ),
+                                        });
+                                    } else if self.meetings.is_empty() {
+                                        record_dag_edge(
+                                            &mut self.bwd_visited,
+                                            bwd_states,
+                                            bwd_edges,
+                                            &mut self.next_frontier,
+                                            u_idx,
+                                            v,
+                                            t.to,
+                                            next_dist,
+                                            edge_id,
+                                            t.label_id,
+                                            t.inverse,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !self.meetings.is_empty() {
+                    break;
+                }
+                bwd_depth = next_dist;
+                std::mem::swap(&mut self.bwd_frontier, &mut self.next_frontier);
+            }
+        }
+
+        Ok(())
+    }
+
+    fn advance_bidirectional_enumeration(&mut self, ctx: &mut ExecutionContext) -> bool {
+        let arena = if let Some(pv) = &self.path_var {
+            ctx.path_store.slot_mut(pv.id)
+        } else {
+            &mut self.local_arena
+        };
+        let PathArena::BidirectionalDag {
+            fwd_states,
+            fwd_edges,
+            bwd_states,
+            bwd_edges,
+            fwd_stack,
+            bwd_stack,
+            active_bridge,
+            ..
+        } = arena
+        else {
+            unreachable!()
+        };
+
+        loop {
+            if !self.bwd_exhausted
+                && advance_dag_stack(
+                    bwd_states,
+                    bwd_edges,
+                    bwd_stack,
+                    &mut self.bwd_started,
+                    &mut self.bwd_exhausted,
+                )
+            {
+                return true;
+            }
+
+            if !self.fwd_exhausted
+                && advance_dag_stack(
+                    fwd_states,
+                    fwd_edges,
+                    fwd_stack,
+                    &mut self.fwd_started,
+                    &mut self.fwd_exhausted,
+                )
+            {
+                bwd_stack.clear();
+                bwd_stack.push((self.active_bwd_root, NO_EDGE));
+                self.bwd_started = false;
+                self.bwd_exhausted = false;
+                continue;
+            }
+
+            if self.meet_pos >= self.meetings.len() {
+                return false;
+            }
+            let m = self.meetings[self.meet_pos];
+            self.meet_pos += 1;
+            *active_bridge = Some(m.bridge);
+            self.active_bwd_root = m.bwd_idx;
+
+            fwd_stack.clear();
+            fwd_stack.push((m.fwd_idx, NO_EDGE));
+            self.fwd_started = false;
+            self.fwd_exhausted = false;
+            self.bwd_exhausted = true;
         }
     }
 }
@@ -509,74 +938,41 @@ impl AllShortestWalksCheck {
 impl BindingIdIter for AllShortestWalksCheck {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         ctx.check_interrupted()?;
-        self.optimal_dist = None;
-        self.target_states.clear();
-        self.target_pos = 0;
-        let start_id = resolve_endpoint(&self.start, ctx);
-        self.end_id = resolve_endpoint(&self.end, ctx);
-        if self.core.dfa.is_final_state[self.core.dfa.start_state as usize]
-            && !self.core.provider.node_exists(self.end_id)?
-        {
-            self.core.open.clear();
-            self.core.enum_exhausted = true;
-            return Ok(());
-        }
-        if self.core.reset(start_id, ctx)?
-            && start_id == self.end_id
-            && self.core.dfa.is_final_state[self.core.dfa.start_state as usize]
-        {
-            // Length-0 path is strictly optimal; no need to expand any transitions.
-            self.optimal_dist = Some(0);
-            self.target_states.push(0);
-            self.core.open.clear();
-        }
+        self.searched = false;
+        self.zero_hop_pending = false;
+        self.meet_pos = 0;
+        self.fwd_exhausted = true;
+        self.bwd_exhausted = true;
         Ok(())
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
-        loop {
-            if !self.core.enum_exhausted {
-                ctx.check_interrupted()?;
-                if self.core.next_enumerated(ctx) {
-                    if let Some(pv) = &self.path_var {
-                        let pid = PathStore::path_id_for_slot(pv.id);
-                        ctx.binding_id
-                            .write_bytes::<4>(pv.binding_id_pos, &pid.to_be_bytes());
-                    }
-                    return Ok(true);
-                }
-            }
-
-            // Expand BFS strictly up to depth `optimal_dist - 1` so every shortest-path
-            // predecessor into `end_id` is recorded before enumerating `target_states`.
-            while let Some(&cur_idx) = self.core.open.front() {
-                ctx.check_interrupted()?;
-                let cur = self.core.get_state(cur_idx, ctx);
-                if let Some(best) = self.optimal_dist
-                    && cur.dist >= best
-                {
-                    self.core.open.clear();
-                    break;
-                }
-                self.core.open.pop_front();
-                self.core.expand_state_for_check(
-                    cur_idx,
-                    self.end_id,
-                    &mut self.optimal_dist,
-                    &mut self.target_states,
-                    ctx,
-                )?;
-            }
-
-            if self.target_pos < self.target_states.len() {
-                let st_idx = self.target_states[self.target_pos];
-                self.target_pos += 1;
-                self.core.start_enumeration(st_idx, ctx);
-                continue;
-            }
-
-            return Ok(false);
+        if !self.searched {
+            self.searched = true;
+            self.run_bidirectional_dag_search(ctx)?;
         }
+
+        if self.zero_hop_pending {
+            self.zero_hop_pending = false;
+            if let Some(pv) = &self.path_var {
+                let pid = PathStore::path_id_for_slot(pv.id);
+                ctx.binding_id
+                    .write_bytes::<4>(pv.binding_id_pos, &pid.to_be_bytes());
+            }
+            return Ok(true);
+        }
+
+        ctx.check_interrupted()?;
+        if self.advance_bidirectional_enumeration(ctx) {
+            if let Some(pv) = &self.path_var {
+                let pid = PathStore::path_id_for_slot(pv.id);
+                ctx.binding_id
+                    .write_bytes::<4>(pv.binding_id_pos, &pid.to_be_bytes());
+            }
+            return Ok(true);
+        }
+
+        Ok(false)
     }
 
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
@@ -587,9 +983,8 @@ impl BindingIdIter for AllShortestWalksCheck {
     }
 
     fn explain(&self) -> PlanNode {
-        let dir = if self.reversed { "reverse" } else { "forward" };
         PlanNode::new("PathAllShortestCheck")
-            .with_details(format!("{} [{}]", self.description, dir))
+            .with_details(format!("{} [bidirectional]", self.description))
             .with_kind(OperatorKind::Generic)
             .with_estimate(self.estimate)
     }
