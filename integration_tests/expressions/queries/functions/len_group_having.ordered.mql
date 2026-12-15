@@ -1,0 +1,8 @@
+MATCH (?i :Item)-[:InCategory]->(?c :Category)
+GROUP BY ?c
+HAVING ?item_cnt >= 2
+ORDER BY ?item_cnt DESC, ?c ASC
+RETURN
+    ?c,
+    LEN(COLLECT(?i)) AS ?item_cnt,
+    LEN(?c.name) AS ?cat_name_len

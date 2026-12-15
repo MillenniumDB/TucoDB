@@ -1,5 +1,6 @@
 pub mod arith;
 pub mod edit_distance;
+pub mod len_fn;
 pub mod normalize_fn;
 pub mod regex;
 pub mod str_fn;
@@ -8,6 +9,7 @@ pub use self::edit_distance::{
     EditDistanceExpr, EditDistanceMetric, damerau_levenshtein_distance, hamming_distance,
     jaro_distance, jaro_winkler_distance, lcs_distance, levenshtein_distance,
 };
+pub use self::len_fn::{LenExpr, value_len};
 pub use self::normalize_fn::{NormalizeExpr, NormalizeForm};
 pub use self::regex::{RegexExpr, compile_regex, validate_regex_flags};
 pub use self::str_fn::{StrExpr, value_to_str};
@@ -801,6 +803,10 @@ pub fn labels(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
 
 pub fn properties(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
     Box::new(PropertiesExpr::new(inner))
+}
+
+pub fn len(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
+    Box::new(LenExpr::new(inner))
 }
 
 pub fn param(name: impl Into<String>) -> Box<dyn BindingExpr> {

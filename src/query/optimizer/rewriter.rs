@@ -762,6 +762,7 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
             LogicalExpr::Labels(inner)
             | LogicalExpr::Properties(inner)
             | LogicalExpr::Str(inner)
+            | LogicalExpr::Len(inner)
             | LogicalExpr::Not(inner) => rec(inner, out),
             LogicalExpr::Aggregate { expr, .. } => {
                 if let Some(inner) = expr {

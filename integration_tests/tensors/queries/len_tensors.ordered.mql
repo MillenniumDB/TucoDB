@@ -1,0 +1,11 @@
+MATCH (?a :AcademicArticle)-[?e :CITES]->(?b :AcademicArticle)
+WHERE ?a == art101811 OR (?a == art01 AND ?b == art02) OR (?a == art10 AND ?b == art12)
+ORDER BY STR(?a) ASC, STR(?b) ASC
+RETURN
+    ?a,
+    ?b,
+    LEN(?a.embedding) AS ?a_f32_len,
+    LEN(?a.metrics) AS ?a_f64_len,
+    LEN(?e.embedding) AS ?e_f32_len,
+    LEN(tensorFloat("[1.0, 2.0, 3.0]")) AS ?lit_f32_len,
+    LEN(tensorDouble("[1.0, 2.0]")) AS ?lit_f64_len

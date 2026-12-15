@@ -1,0 +1,5 @@
+?a,?b,?weights_len,?meta_len,?e_props_len,?edge_len
+N1,N2,3,3,2,null
+N2,N3,0,0,2,null
+N3,N4,2,1,2,null
+N4,N5,null,null,0,null

@@ -1,0 +1,2 @@
+?empty,?ascii,?accented,?cjk,?emoji,?with_nul,?null_len,?int_len,?dbl_len,?dec_len,?bool_len,?date_len
+0,5,4,3,3,3,null,null,null,null,null,null

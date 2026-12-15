@@ -1,0 +1,2 @@
+MATCH (?i :Item)
+RETURN LEN(?i.name, ?i.tag)

@@ -1,0 +1,9 @@
+MATCH (?n :Doc)
+WHERE ?n == N1 OR ?n == N3 OR ?n == N4 OR ?n == N5 OR ?n == N8 OR ?n == N11
+ORDER BY STR(?n) ASC
+RETURN
+    ?n,
+    LEN(?n.tags) AS ?tags_len,
+    LEN(?n.nums) AS ?nums_len,
+    LEN(?n.meta) AS ?meta_len,
+    LEN(PROPERTIES(?n)) AS ?props_len
