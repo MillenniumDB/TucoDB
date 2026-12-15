@@ -291,21 +291,26 @@ pub struct CowOverlayVfs {
 }
 
 impl CowOverlayVfs {
-    /// Creates a VFS mounting a single [`ReadOnlySource`] at `db_file` (e.g. `/db/graph.db`).
+    /// Creates a VFS mounting multiple [`ReadOnlySource`] base files (e.g. `/db/graph.db` and
+    /// tensor sidecars `/db/tensor_k0_node.vec`, `/db/tensor_k0_node.meta`).
     ///
     /// - `writable = false`: pure zero-copy read-only VFS (rejects any write / create / delete).
     /// - `writable = true`: instant zero-copy open with in-memory 4 KB Copy-On-Write overlay for
-    ///   modifications and auxiliary files (rollback journal, new sidecars).
-    pub fn from_single_source(
-        db_file: impl AsRef<Path>,
-        source: Arc<dyn ReadOnlySource>,
-        writable: bool,
-    ) -> Arc<Self> {
-        let norm = normalize_path(db_file.as_ref());
+    ///   modifications and auxiliary files (rollback journal, newly created sidecars).
+    pub fn from_sources<I>(sources: I, writable: bool) -> Arc<Self>
+    where
+        I: IntoIterator<Item = (PathBuf, Arc<dyn ReadOnlySource>)>,
+    {
         let mut files = BTreeMap::new();
         let mut dirs = BTreeSet::new();
-        register_ancestors(&mut dirs, &norm);
-        files.insert(norm, FileNode::Cow(Arc::new(Mutex::new(CowFileState::new(source)))));
+        for (path, source) in sources {
+            let norm = normalize_path(&path);
+            register_ancestors(&mut dirs, &norm);
+            files.insert(
+                norm,
+                FileNode::Cow(Arc::new(Mutex::new(CowFileState::new(source)))),
+            );
+        }
         Arc::new(Self {
             writable,
             state: Mutex::new(OverlayVfsState {
@@ -314,6 +319,15 @@ impl CowOverlayVfs {
                 locks: BTreeMap::new(),
             }),
         })
+    }
+
+    /// Creates a VFS mounting a single [`ReadOnlySource`] at `db_file` (e.g. `/db/graph.db`).
+    pub fn from_single_source(
+        db_file: impl AsRef<Path>,
+        source: Arc<dyn ReadOnlySource>,
+        writable: bool,
+    ) -> Arc<Self> {
+        Self::from_sources([(db_file.as_ref().to_path_buf(), source)], writable)
     }
 
     /// Returns total number of 4 KB pages modified in the Copy-On-Write overlay across all base
@@ -959,5 +973,74 @@ mod tests {
         let mut p1 = [1u8; 4096];
         f.read_exact_at(&mut p1, 4096).unwrap();
         assert!(p1.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn cow_overlay_mounts_tensor_sidecars_and_supports_vector_queries_and_updates() {
+        let mem = MemFs::new();
+        let seed_cfg = DatabaseConfig::default().with_vfs(Vfs::Memory(Arc::clone(&mem)));
+        let seed = Database::create_with_config("/tseed", seed_cfg).unwrap();
+        seed.execute(
+            r#"INSERT
+                (d1 :Doc {title: "alpha", emb: tensorFloat("[1.0, 0.0, 0.0]")}),
+                (d2 :Doc {title: "beta",  emb: tensorFloat("[0.0, 1.0, 0.0]")})"#,
+        )
+        .unwrap();
+        drop(seed);
+
+        let snap = mem.snapshot_dir("/tseed").unwrap();
+        assert!(
+            snap.iter().any(|(n, _)| n.ends_with(".vec"))
+                && snap.iter().any(|(n, _)| n.ends_with(".meta")),
+            "expected tensor .vec and .meta sidecars in snapshot"
+        );
+
+        // Mount graph.db + tensor sidecars into CowOverlayVfs::from_sources
+        let sources: Vec<(PathBuf, Arc<dyn ReadOnlySource>)> = snap
+            .into_iter()
+            .map(|(name, bytes)| {
+                (
+                    PathBuf::from("/tdir").join(name),
+                    Arc::new(VecReadOnlySource(bytes)) as Arc<dyn ReadOnlySource>,
+                )
+            })
+            .collect();
+
+        let vfs = CowOverlayVfs::from_sources(sources, true);
+        let cfg = DatabaseConfig::default()
+            .with_vfs(Vfs::Custom(Arc::new(CowOverlayBackend::new(Arc::clone(&vfs)))));
+        let db = Database::open_with_config("/tdir", cfg).unwrap();
+
+        // Read existing tensor from sidecar zero-copy (0 dirty pages)
+        let r1 = db
+            .query(
+                r#"MATCH (?d :Doc)
+                   RETURN ?d.title, DOT_PRODUCT(?d.emb, tensorFloat("[1.0, 0.0, 0.0]")) AS ?sim
+                   ORDER BY ?sim DESC"#,
+            )
+            .unwrap();
+        assert_eq!(r1.len(), 2);
+        assert_eq!(vfs.dirty_page_count(), 0);
+
+        // Insert a new tensor node via CoW overlay, plus roll back another tensor insert
+        db.execute(r#"INSERT (d3 :Doc {title: "gamma", emb: tensorFloat("[0.0, 0.0, 1.0]")})"#)
+            .unwrap();
+        {
+            let mut tx = db.begin_write().unwrap();
+            tx.execute(r#"INSERT (d4 :Doc {title: "ghost", emb: tensorFloat("[0.5, 0.5, 0.5]")})"#)
+                .unwrap();
+            tx.rollback().unwrap();
+        }
+
+        let r2 = db
+            .query(
+                r#"MATCH (?d :Doc)
+                   RETURN ?d.title, DOT_PRODUCT(?d.emb, tensorFloat("[0.0, 0.0, 1.0]")) AS ?sim
+                   ORDER BY ?sim DESC"#,
+            )
+            .unwrap();
+        assert_eq!(r2.len(), 3);
+        assert!(db.check_integrity().unwrap().is_empty());
+        assert!(vfs.dirty_page_count() > 0);
     }
 }

@@ -37,6 +37,7 @@ export interface WasmBindingsModule {
     createOpfs(path: string, pool: WasmOpfsPoolHandle, options?: unknown): WasmDatabaseHandle;
     openOrCreateOpfs(path: string, pool: WasmOpfsPoolHandle, options?: unknown): WasmDatabaseHandle;
     openBlob(path: string, blob: Blob, options?: unknown): WasmDatabaseHandle;
+    openBlobDir(dirPath: string, files: Record<string, Blob>, options?: unknown): WasmDatabaseHandle;
     importQmMemory(qmText: string, path: string, memFs: WasmMemFsHandle): ImportSummary;
     importQmOpfs(qmText: string, path: string, pool: WasmOpfsPoolHandle): ImportSummary;
   };
@@ -527,6 +528,85 @@ export function attachWorkerHost(
           ensureMemFs().writeFile(dbFile, bytes);
         }
         return openDbCommon("open", req.path, { ...req.options, storage });
+      }
+
+      case "openFromFiles": {
+        const storage: StorageMode =
+          req.options?.storage ??
+          (hasFileReaderSync() ? "blob" : hasOpfsSupport() ? "opfs" : "memory");
+        const { graphDir } = resolveGraphDir(req.path);
+        const entries = Object.entries(req.files);
+        if (entries.length === 0) {
+          throw new HupaluError("ERR_HUPALUDB_IO", "openFromFiles requires at least graph.db");
+        }
+        if (storage === "blob") {
+          const mod = requireWasm();
+          const readOnly = req.options?.readOnly ?? false;
+          const rustOpts: Record<string, unknown> = {
+            readOnly,
+            lockFile: req.options?.lockFile ?? false,
+          };
+          if (req.options?.bufferPoolMb !== undefined) {
+            rustOpts.bufferPoolMb = req.options.bufferPoolMb;
+          }
+          const db = mod.WasmDatabase.openBlobDir(graphDir, req.files, rustOpts);
+          const dbId = nextHandleId++;
+          databases.set(dbId, { db, path: graphDir, graphDir, storage: "blob", readOnly });
+          return { op: "open", dbId, path: graphDir, readOnly, storage: "blob" };
+        }
+        if (storage === "opfs") {
+          let pool: WasmOpfsPoolHandle | null = null;
+          const writtenPaths: string[] = [];
+          try {
+            pool = await ensureOpfsPool();
+            const needed = entries.length + 4;
+            if (pool.freeCount < needed) {
+              await pool.replenish(needed);
+            }
+            const chunkBytes = 8 * 1024 * 1024;
+            const prefix = graphDir === "/" ? "" : graphDir;
+            for (const [name, blob] of entries) {
+              const target = `${prefix}/${name}`;
+              writtenPaths.push(target);
+              if (blob.size === 0) {
+                pool.importFileChunk(target, 0, new Uint8Array(0), true);
+              } else {
+                for (let offset = 0; offset < blob.size; offset += chunkBytes) {
+                  const end = Math.min(offset + chunkBytes, blob.size);
+                  const buf = await blob.slice(offset, end).arrayBuffer();
+                  pool.importFileChunk(target, offset, new Uint8Array(buf), offset === 0);
+                }
+              }
+              pool.flushFile(target);
+            }
+          } catch (err) {
+            if (pool) {
+              for (const p of writtenPaths) {
+                try {
+                  pool.removeFile(p);
+                } catch {
+                  // Best-effort cleanup of partially written files.
+                }
+              }
+            }
+            releaseIdleOpfsPool();
+            throw err;
+          }
+        } else {
+          const totalBytes = entries.reduce((sum, [, blob]) => sum + blob.size, 0);
+          if (totalBytes > 512 * 1024 * 1024) {
+            throw new HupaluError(
+              "ERR_HUPALUDB_IO",
+              `Database folder (${(totalBytes / (1024 * 1024)).toFixed(1)} MB) is too large for in-memory storage; use storage: "blob" or "opfs"`,
+            );
+          }
+          const prefix = graphDir === "/" ? "" : graphDir;
+          const mem = ensureMemFs();
+          for (const [name, blob] of entries) {
+            mem.writeFile(`${prefix}/${name}`, new Uint8Array(await blob.arrayBuffer()));
+          }
+        }
+        return openDbCommon("open", graphDir, { ...req.options, storage });
       }
 
       case "openFromBundle": {

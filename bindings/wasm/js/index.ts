@@ -17,6 +17,7 @@ export {
   openFromBundle,
   openFromBytes,
   openFromFile,
+  openFromFiles,
   openOrCreate,
   type ClientOptions,
 } from "./client.js";
@@ -35,6 +36,8 @@ export {
   type ExplainOptions,
   type ExplainReport,
   type GraphBundle,
+  type GraphFileMap,
+  type GraphFilesInput,
   type ImportQmOptions,
   type ImportSummary,
   type MutationSummary,

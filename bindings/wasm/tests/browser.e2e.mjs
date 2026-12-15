@@ -710,3 +710,90 @@ test(`[${browserName}] zero-copy BlobVfs (read-only) and CowOverlayVfs (writes +
     await context.close();
   }
 });
+
+test(`[${browserName}] zero-copy openFromFiles mounts graph.db + tensor sidecars for vector search and CoW tensor updates`, async () => {
+  const context = await browser.newContext();
+  try {
+    const { page, pageErrors } = await openHarness(context, { coi: false });
+
+    const res = await page.evaluate(async () => {
+      const { createClient, tensorF32 } = window.hupaludb;
+      const client = await createClient();
+      try {
+        // Seed a graph with dense float32 tensors and export all folder files (graph.db + .vec + .meta)
+        const seed = await client.create("/seed_tensor_folder", { storage: "memory" });
+        await seed.execute(
+          `INSERT
+            (d1 :Doc {title: "alpha", emb: $v1}),
+            (d2 :Doc {title: "beta",  emb: $v2})`,
+          { v1: tensorF32([1, 0, 0]), v2: tensorF32([0, 1, 0]) },
+        );
+        const bundle = await seed.exportBundle();
+        await seed.close();
+
+        const fileNames = Object.keys(bundle);
+        const files = fileNames.map(
+          (name) => new File([bundle[name]], name, { type: "application/octet-stream" }),
+        );
+
+        // Open the multi-file folder zero-copy (CoW) directly from File[]
+        const db = await client.openFromFiles("/zc_tensors", files, { storage: "blob" });
+
+        const topBefore = (
+          await db.query(
+            `MATCH (?d :Doc)
+             RETURN ?d.title, DOT_PRODUCT(?d.emb, $q) AS ?sim
+             ORDER BY ?sim DESC`,
+            { q: tensorF32([0.95, 0.05, 0]) },
+          )
+        ).toObjects();
+
+        // Insert a new tensor via CoW overlay, plus roll back another tensor insert
+        await db.execute('INSERT (d3 :Doc {title: "gamma", emb: $v3})', {
+          v3: tensorF32([0, 0, 1]),
+        });
+        let rolledBack = false;
+        try {
+          await db.transaction(async (tx) => {
+            await tx.execute('INSERT (d4 :Doc {title: "ghost", emb: $v4})', {
+              v4: tensorF32([0.5, 0.5, 0.5]),
+            });
+            throw new Error("abort_tensor_tx");
+          });
+        } catch {
+          rolledBack = true;
+        }
+
+        const topAfter = (
+          await db.query(
+            `MATCH (?d :Doc)
+             RETURN ?d.title, DOT_PRODUCT(?d.emb, $q) AS ?sim
+             ORDER BY ?sim DESC`,
+            { q: tensorF32([0, 0, 1]) },
+          )
+        ).toObjects();
+        const integrity = await db.checkIntegrity();
+        const storage = db.storage;
+        await db.close();
+
+        return { fileNames, storage, topBefore, rolledBack, topAfter, integrity };
+      } finally {
+        await client.close();
+      }
+    });
+
+    assert.ok(res.fileNames.includes("graph.db"));
+    assert.ok(res.fileNames.some((n) => n.endsWith(".vec")));
+    assert.ok(res.fileNames.some((n) => n.endsWith(".meta")));
+    assert.equal(res.storage, "blob");
+    assert.equal(res.topBefore.length, 2);
+    assert.equal(res.topBefore[0]["d.title"], "alpha");
+    assert.equal(res.rolledBack, true);
+    assert.equal(res.topAfter.length, 3);
+    assert.equal(res.topAfter[0]["d.title"], "gamma");
+    assert.deepEqual(res.integrity, []);
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});

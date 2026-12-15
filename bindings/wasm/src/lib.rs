@@ -1082,6 +1082,69 @@ impl WasmDatabase {
         }
     }
 
+    /// Opens a directory of browser `File`/`Blob` objects (`{ [fileName]: File | Blob }`, e.g.
+    /// `graph.db` + `tensor_k0_node.vec` + `tensor_k0_node.meta`) directly inside a Dedicated Web
+    /// Worker via `FileReaderSync` with zero upfront copy into RAM or OPFS.
+    #[wasm_bindgen(js_name = "openBlobDir")]
+    pub fn open_blob_dir(
+        dir_path: &str,
+        files: JsValue,
+        options: JsValue,
+    ) -> Result<WasmDatabase, JsValue> {
+        #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+        {
+            use crate::overlay_vfs::{
+                BlobReadOnlySource, CowOverlayBackend, CowOverlayVfs, ReadOnlySource,
+            };
+            use std::path::PathBuf;
+            use wasm_bindgen::JsCast;
+
+            if !files.is_object() || files.is_null() || Array::is_array(&files) {
+                return Err(invalid_arg(
+                    "files must be a plain object mapping file names to File or Blob instances",
+                ));
+            }
+            let obj = Object::from(files);
+            let keys = Object::keys(&obj);
+            let base_dir = Path::new(dir_path);
+            let mut sources: Vec<(PathBuf, Arc<dyn ReadOnlySource>)> =
+                Vec::with_capacity(keys.length() as usize);
+            for i in 0..keys.length() {
+                let key_js = keys.get(i);
+                let Some(name) = key_js.as_string() else {
+                    continue;
+                };
+                if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+                    return Err(invalid_arg(format!(
+                        "Invalid file name '{}': must be a plain file name",
+                        name
+                    )));
+                }
+                let val = Reflect::get(&obj, &key_js)?;
+                let blob: web_sys::Blob = val.dyn_into().map_err(|_| {
+                    invalid_arg(format!("Entry '{}' must be a File or Blob instance", name))
+                })?;
+                let src = BlobReadOnlySource::new(blob)?;
+                sources.push((base_dir.join(name), src));
+            }
+            if sources.is_empty() {
+                return Err(invalid_arg("files object must contain at least graph.db"));
+            }
+
+            let read_only = get_opt_bool(&options, "readOnly")?.unwrap_or(false);
+            let overlay = CowOverlayVfs::from_sources(sources, !read_only);
+            let vfs = Vfs::custom(CowOverlayBackend::new(Arc::clone(&overlay)));
+            Self::open_with_vfs(dir_path, vfs, &options, Some(overlay))
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
+        {
+            let _ = (dir_path, files, options);
+            Err(io_err(
+                "openBlobDir is only supported on single-threaded wasm32 Web Workers",
+            ))
+        }
+    }
+
     /// Bulk-imports a Quad Model (`.qm`) string directly into `path` inside `mem_fs`.
     #[wasm_bindgen(js_name = "importQmMemory")]
     pub fn import_qm_memory(

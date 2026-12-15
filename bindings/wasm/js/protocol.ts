@@ -3,6 +3,7 @@ import type {
   DatabaseStats,
   ExplainReport,
   GraphBundle,
+  GraphFileMap,
   ImportQmOptions,
   ImportSummary,
   MutationSummary,
@@ -34,6 +35,7 @@ export type WorkerRequestBody =
   | { op: "open"; mode: "open" | "create" | "openOrCreate"; path: string; options?: OpenOptions | CreateOptions }
   | { op: "openFromBytes"; path: string; bytes: Uint8Array; options?: OpenOptions }
   | { op: "openFromFile"; path: string; file: Blob; options?: OpenFileOptions }
+  | { op: "openFromFiles"; path: string; files: GraphFileMap; options?: OpenFileOptions }
   | { op: "openFromBundle"; path: string; bundle: GraphBundle; options?: OpenOptions }
   | { op: "importQm"; qmText: string; path: string; options?: ImportQmOptions }
   | { op: "closeDb"; dbId: number }

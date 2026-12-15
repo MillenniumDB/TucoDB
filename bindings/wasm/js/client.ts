@@ -4,6 +4,8 @@ import type {
   ExplainOptions,
   ExplainReport,
   GraphBundle,
+  GraphFileMap,
+  GraphFilesInput,
   ImportQmOptions,
   ImportSummary,
   MutationSummary,
@@ -145,6 +147,54 @@ function remapCancelError(err: unknown, ctrl: CancelControl): Error {
   }
   if (err instanceof Error) return err;
   return new HupaluError("ERR_HUPALUDB", String(err));
+}
+
+const TENSOR_SIDECAR_RE = /^tensor_k\d+_(node|edge)\.(vec|meta)$/;
+
+function normalizeGraphFiles(input: GraphFilesInput): GraphFileMap {
+  const isFileListOrArray =
+    Array.isArray(input) ||
+    (typeof input === "object" &&
+      input !== null &&
+      (Symbol.iterator in input || typeof (input as ArrayLike<File>).length === "number"));
+
+  if (!isFileListOrArray) {
+    const map = input as GraphFileMap;
+    if (Object.keys(map).length === 0) {
+      throw new HupaluError("ERR_HUPALUDB_IO", "openFromFiles requires at least graph.db");
+    }
+    return map;
+  }
+
+  const files = Array.from(input as ArrayLike<File>);
+  const out: GraphFileMap = {};
+  let fallbackDb: File | null = null;
+
+  for (const file of files) {
+    // When coming from <input type="file" webkitdirectory>, ignore files in nested subfolders
+    // (webkitRelativePath has "folder/file" for direct children, more slashes for deeper entries).
+    const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+    if (rel && rel.split("/").length > 2) {
+      continue;
+    }
+    const name = file.name;
+    if (name === "graph.db" || TENSOR_SIDECAR_RE.test(name)) {
+      out[name] = file;
+    } else if (name.endsWith(".db") && !fallbackDb) {
+      fallbackDb = file;
+    }
+  }
+
+  if (!out["graph.db"] && fallbackDb) {
+    out["graph.db"] = fallbackDb;
+  }
+  if (!out["graph.db"]) {
+    throw new HupaluError(
+      "ERR_HUPALUDB_IO",
+      "No graph.db file found in the selected folder/files",
+    );
+  }
+  return out;
 }
 
 /**
@@ -365,6 +415,28 @@ export class HupaluClient implements AsyncDisposable {
     const res = await this._call({ op: "openFromFile", path, file, options });
     if (res.op !== "open") {
       throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openFromFile response");
+    }
+    return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
+  }
+
+  /**
+   * Open a multi-file database folder (`graph.db` + any `tensor_k*_{node,edge}.{vec,meta}`
+   * sidecars) from a `{ [name]: Blob }` map, browser `FileList` (e.g. `<input webkitdirectory>`),
+   * or `File[]`.
+   *
+   * Defaults to `"blob"` (instant zero-copy open via `FileReaderSync` + 4 KB CoW overlay, or
+   * strict read-only with `readOnly: true`). Pass `{ storage: "opfs" }` to copy all files into
+   * persistent OPFS storage.
+   */
+  async openFromFiles(
+    path: string,
+    files: GraphFilesInput,
+    options?: OpenFileOptions,
+  ): Promise<Database> {
+    const fileMap = normalizeGraphFiles(files);
+    const res = await this._call({ op: "openFromFiles", path, files: fileMap, options });
+    if (res.op !== "open") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openFromFiles response");
     }
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
@@ -1014,6 +1086,18 @@ export async function openFromFile(
   options?: OpenFileOptions,
 ): Promise<Database> {
   return (await getDefaultClient()).openFromFile(path, file, options);
+}
+
+/**
+ * Open a multi-file graph directory (`graph.db` + `tensor_k*` sidecars) from a `FileList`,
+ * `File[]`, or `{ [name]: Blob }` map. Defaults to instant zero-copy `"blob"` mode.
+ */
+export async function openFromFiles(
+  path: string,
+  files: GraphFilesInput,
+  options?: OpenFileOptions,
+): Promise<Database> {
+  return (await getDefaultClient()).openFromFiles(path, files, options);
 }
 
 /** Load a multi-file database bundle into the default Dedicated Web Worker and open it. */

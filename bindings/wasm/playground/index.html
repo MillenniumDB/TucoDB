@@ -500,12 +500,16 @@
             <div class="choice-body">
               <button id="btnOpenPath">Open by Path</button>
               <label class="file-btn">
-                Load local .db / snapshot
+                Open local .db / snapshot
                 <input type="file" id="openFileInput" accept=".db,.json" />
+              </label>
+              <label class="file-btn" title="Pick a database folder containing graph.db and any tensor_k* sidecar files">
+                Open Graph Folder (with tensors)
+                <input type="file" id="openFolderInput" webkitdirectory multiple />
               </label>
               <label class="muted" style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; cursor: pointer">
                 <input type="checkbox" id="copyToOpfsCheck" />
-                Copy .db to browser OPFS (persists after reload)
+                Copy to browser OPFS (persists after reload)
               </label>
             </div>
           </div>
@@ -895,6 +899,43 @@
             opened,
             "MATCH (?n) RETURN ?n, LABELS(?n) LIMIT 25",
             `Opened ${file.name} (${formatBytes(file.size)}) in ${ms} ms [${modeLabel}].`,
+          );
+        } catch (err) {
+          showStartError(err);
+        } finally {
+          setStartStatus("");
+          ev.target.value = "";
+        }
+      });
+
+      $("openFolderInput").addEventListener("change", async (ev) => {
+        const files = ev.target.files;
+        if (!files || files.length === 0) return;
+        clearStartError();
+        const persistToOpfs = $("copyToOpfsCheck").checked;
+        const rel = files[0].webkitRelativePath || "";
+        const folderName = rel.includes("/") ? rel.split("/")[0] : "graph_folder";
+        const totalSize = Array.from(files).reduce((sum, f) => sum + f.size, 0);
+        setStartStatus(
+          persistToOpfs
+            ? `Copying folder ${folderName} (${formatBytes(totalSize)}) into browser OPFS...`
+            : `Opening folder ${folderName} (${formatBytes(totalSize)}) zero-copy...`,
+        );
+        try {
+          const c = await ensureClient();
+          const slug = folderName.replace(/[^a-zA-Z0-9_-]/g, "_") || "graph";
+          const path = `/${slug}_${Date.now() % 10000}`;
+          const t0 = performance.now();
+          const opened = await c.openFromFiles(path, files, {
+            storage: persistToOpfs ? defaultStorage() : "blob",
+            lockFile: true,
+          });
+          const ms = (performance.now() - t0).toFixed(1);
+          const modeLabel = opened.storage === "blob" ? "zero-copy (CoW)" : opened.storage;
+          await enterWorkspace(
+            opened,
+            "MATCH (?n) RETURN ?n, LABELS(?n) LIMIT 25",
+            `Opened folder ${folderName} (${formatBytes(totalSize)}) in ${ms} ms [${modeLabel}].`,
           );
         } catch (err) {
           showStartError(err);
