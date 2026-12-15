@@ -26,9 +26,9 @@ def run_demo(db_dir: Path) -> None:
             '(N2 :Article {title: $t2, body: "ACID transactions with rollback journals", emb: $e2})',
             {
                 "t1": "Vector Graphs",
-                "e1": hupaludb.tensor_f32([1.0, 0.0, 0.0, 0.0]),
+                "e1": hupaludb.Tensor([1.0, 0.0, 0.0, 0.0]),
                 "t2": "Transactional Storage",
-                "e2": hupaludb.tensor_f32([0.0, 1.0, 0.0, 0.0]),
+                "e2": hupaludb.Tensor([0.0, 1.0, 0.0, 0.0]),
             },
         )
         print("Initial insert:", s1)

@@ -438,6 +438,35 @@ pub enum Tensor {
 impl Eq for Tensor {}
 
 impl Tensor {
+    /// Tensors with more elements than this are shortened by [`Self::summary`].
+    const MAX_SUMMARY_ELEMS: usize = 8;
+
+    /// Builds a tensor from numbers, rounded to `dtype` and checked with [`validate_tensor`].
+    pub fn from_numbers(values: &[f64], dtype: TensorDType) -> std::result::Result<Self, String> {
+        match dtype {
+            TensorDType::F32 => {
+                let values: Vec<f32> = values.iter().map(|&v| v as f32).collect();
+                validate_tensor(&values).map(Self::F32)
+            }
+            TensorDType::F64 => validate_tensor(values).map(Self::F64),
+        }
+    }
+
+    /// The literal, or for a long tensor
+    /// `tensor([0.12, -0.5, 0.33, ...], FLOAT32) (768 values)`.
+    pub fn summary(&self) -> String {
+        fn shorten<T: TensorElement>(values: &[T]) -> String {
+            let (a, b, c) = (values[0], values[1], values[2]);
+            let dtype = T::DTYPE;
+            format!("tensor([{a:?}, {b:?}, {c:?}, ...], {dtype}) ({} values)", values.len())
+        }
+        match self {
+            _ if self.as_slice().dim() <= Self::MAX_SUMMARY_ELEMS => self.to_string(),
+            Self::F32(v) => shorten(v),
+            Self::F64(v) => shorten(v),
+        }
+    }
+
     #[inline]
     pub fn as_slice(&self) -> TensorSlice<'_> {
         match self {

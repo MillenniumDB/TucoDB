@@ -141,7 +141,7 @@ import hupaludb
 with hupaludb.create("my_graph") as db:
     db.execute(
         'INSERT (N1 :Person {name: $name, emb: $emb})',
-        {"name": "Ada", "emb": hupaludb.tensor_f32([1.0, 0.0, 0.0, 0.0])},
+        {"name": "Ada", "emb": hupaludb.Tensor([1.0, 0.0, 0.0, 0.0])},
     )
 
     with db.write_tx() as tx:

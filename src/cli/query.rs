@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
-use hupaludb::catalog::{GraphCatalog, Tensor, TensorElement, Value};
+use hupaludb::catalog::{GraphCatalog, Value};
 use hupaludb::query::params::Params;
 use hupaludb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
 use hupaludb::storage::resolve_existing_graph_folder;
@@ -269,35 +269,11 @@ fn format_result_value(val: &Value, catalog: &GraphCatalog, format: OutputFormat
     }
 }
 
-/// Tensors with more elements than this are shortened in table output.
-const MAX_TABLE_TENSOR_ELEMS: usize = 8;
-
-/// `tensor([0.12, -0.5, 0.33, ...], FLOAT32) (768 values)` for a tensor too long for a table
-/// cell, or `None` if `val` is printed in full.
-fn shortened_tensor(val: &Value) -> Option<String> {
-    fn shorten<T: TensorElement>(vals: &[T]) -> Option<String> {
-        if vals.len() <= MAX_TABLE_TENSOR_ELEMS {
-            return None;
-        }
-        let [a, b, c, ..] = vals else { return None };
-        Some(format!(
-            "tensor([{a:?}, {b:?}, {c:?}, ...], {}) ({} values)",
-            T::DTYPE,
-            vals.len()
-        ))
-    }
-    match val {
-        Value::Tensor(Tensor::F32(vals)) => shorten(vals),
-        Value::Tensor(Tensor::F64(vals)) => shorten(vals),
-        _ => None,
-    }
-}
-
 fn format_nested_value(val: &Value, catalog: &GraphCatalog, format: OutputFormat) -> String {
     if format == OutputFormat::Table
-        && let Some(short) = shortened_tensor(val)
+        && let Value::Tensor(tensor) = val
     {
-        return short;
+        return tensor.summary();
     }
     match val {
         Value::Node(nid) => match catalog.get_node_name_typed(*nid) {
@@ -704,6 +680,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hupaludb::Tensor;
     use std::io::Cursor;
 
     /// Tables shorten long tensors, also inside lists; CSV never loses elements.

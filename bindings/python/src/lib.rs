@@ -1329,18 +1329,6 @@ fn import_stdin(
     Ok(PyImportSummary::from_rust(summary, total_secs))
 }
 
-/// Convenience helper to create a 32-bit float tensor (`FLOAT32`) for `$param` queries.
-#[pyfunction]
-fn tensor_f32(values: Vec<f32>) -> PyResult<PyTensor> {
-    PyTensor::from_f32_vec(values)
-}
-
-/// Convenience helper to create a 64-bit float tensor (`FLOAT64`) for `$param` queries.
-#[pyfunction]
-fn tensor_f64(values: Vec<f64>) -> PyResult<PyTensor> {
-    PyTensor::from_f64_vec(values)
-}
-
 /// Validates a non-empty query string? Not needed; exposed for testing only if wanted.
 #[pymodule]
 fn _hupaludb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -1361,7 +1349,5 @@ fn _hupaludb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(import_stdin, m)?)?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(open_or_create, m)?)?;
-    m.add_function(wrap_pyfunction!(tensor_f32, m)?)?;
-    m.add_function(wrap_pyfunction!(tensor_f64, m)?)?;
     Ok(())
 }

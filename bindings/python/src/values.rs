@@ -3,85 +3,17 @@ use std::ffi::CString;
 use std::os::raw::{c_int, c_void};
 use std::sync::Arc;
 
-use pyo3::buffer::PyBuffer;
+use pyo3::buffer::{Element, PyBuffer};
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{
+    PyAny, PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyMemoryView, PyString, PyTuple,
+};
 
 use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
-use hupaludb::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
-use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, Value};
-
-fn dtype_name(tensor: &Tensor) -> &'static str {
-    match tensor {
-        Tensor::F32(_) => "f32",
-        Tensor::F64(_) => "f64",
-    }
-}
-
-fn format_compact(tensor: &Tensor) -> String {
-    const MAX_SHOWN: usize = 6;
-    match tensor {
-        Tensor::F32(v) => format_slice_compact(v, MAX_SHOWN),
-        Tensor::F64(v) => format_slice_compact(v, MAX_SHOWN),
-    }
-}
-
-fn format_slice_compact<T: std::fmt::Display>(slice: &[T], max_shown: usize) -> String {
-    if slice.len() <= max_shown {
-        let elems: Vec<String> = slice.iter().map(|x| x.to_string()).collect();
-        format!("[{}]", elems.join(", "))
-    } else {
-        let head: Vec<String> = slice[..3].iter().map(|x| x.to_string()).collect();
-        let tail: Vec<String> = slice[slice.len() - 1..]
-            .iter()
-            .map(|x| x.to_string())
-            .collect();
-        format!(
-            "[{}, ..., {}] ({}d)",
-            head.join(", "),
-            tail.join(", "),
-            slice.len()
-        )
-    }
-}
-
-fn validate_f32_tensor(vals: &[f32]) -> PyResult<()> {
-    if vals.len() < MIN_TENSOR_DIM || vals.len() > MAX_TENSOR_DIM {
-        return Err(PyValueError::new_err(format!(
-            "Tensor dimension {} out of supported range ({}..={})",
-            vals.len(),
-            MIN_TENSOR_DIM,
-            MAX_TENSOR_DIM
-        )));
-    }
-    if let Some((idx, v)) = vals.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(PyValueError::new_err(format!(
-            "Tensor contains non-finite value {} at index {}",
-            v, idx
-        )));
-    }
-    Ok(())
-}
-
-fn validate_f64_tensor(vals: &[f64]) -> PyResult<()> {
-    if vals.len() < MIN_TENSOR_DIM || vals.len() > MAX_TENSOR_DIM {
-        return Err(PyValueError::new_err(format!(
-            "Tensor dimension {} out of supported range ({}..={})",
-            vals.len(),
-            MIN_TENSOR_DIM,
-            MAX_TENSOR_DIM
-        )));
-    }
-    if let Some((idx, v)) = vals.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(PyValueError::new_err(format!(
-            "Tensor contains non-finite value {} at index {}",
-            v, idx
-        )));
-    }
-    Ok(())
-}
+use hupaludb::catalog::tensor::{TensorElement, validate_tensor};
+use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value};
 
 /// 1D floating-point embedding tensor (`f32` or `f64`).
 ///
@@ -111,36 +43,52 @@ impl PyTensor {
         }
     }
 
-    pub fn from_f32_vec(vals: Vec<f32>) -> PyResult<Self> {
-        validate_f32_tensor(&vals)?;
-        Ok(Self::from_data(Tensor::F32(Arc::from(vals))))
-    }
-
-    pub fn from_f64_vec(vals: Vec<f64>) -> PyResult<Self> {
-        validate_f64_tensor(&vals)?;
-        Ok(Self::from_data(Tensor::F64(Arc::from(vals))))
-    }
 }
 
 #[pymethods]
 impl PyTensor {
-    /// Constructs a 32-bit float tensor (`FLOAT32`) from a Python sequence of numbers.
-    #[classmethod]
-    #[pyo3(name = "f32")]
-    fn new_f32(_cls: &Bound<'_, pyo3::types::PyType>, values: Vec<f32>) -> PyResult<Self> {
-        Self::from_f32_vec(values)
+    /// `values` is any iterable of numbers, stored as `dtype` (`FLOAT32` by default), or a 1D
+    /// float32/float64 array (NumPy, PyTorch, `array.array`...), which keeps its own datatype.
+    #[new]
+    #[pyo3(signature = (values, dtype=None))]
+    fn new(values: &Bound<'_, PyAny>, dtype: Option<String>) -> PyResult<Self> {
+        let dtype = dtype
+            .map(|name| TensorDType::from_name(&name))
+            .transpose()
+            .map_err(PyValueError::new_err)?;
+
+        let array = match values.extract::<PyRef<'_, PyTensor>>() {
+            Ok(tensor) => Some(tensor.data.clone()),
+            Err(_) => tensor_from_array(values)?,
+        };
+        if let Some(data) = array {
+            let own = data.tensor_type().dtype;
+            if let Some(dtype) = dtype.filter(|&d| d != own) {
+                return Err(PyValueError::new_err(format!(
+                    "The array is already {own}: convert it before instead of passing {dtype}"
+                )));
+            }
+            return Ok(Self::from_data(data));
+        }
+        // Other buffers, such as `bytes`, are iterables of numbers too, but not by intention.
+        if PyMemoryView::from(values).is_ok() {
+            return Err(PyTypeError::new_err(format!(
+                "Cannot make a tensor from '{}': expected numbers or a 1D float32/float64 array",
+                values.get_type().name()?
+            )));
+        }
+
+        let numbers: Vec<f64> =
+            values.try_iter()?.map(|v| v?.extract::<f64>()).collect::<PyResult<_>>()?;
+        Tensor::from_numbers(&numbers, dtype.unwrap_or(TensorDType::F32))
+            .map(Self::from_data)
+            .map_err(PyValueError::new_err)
     }
 
-    /// Constructs a 64-bit float tensor (`FLOAT64`) from a Python sequence of numbers.
-    #[classmethod]
-    #[pyo3(name = "f64")]
-    fn new_f64(_cls: &Bound<'_, pyo3::types::PyType>, values: Vec<f64>) -> PyResult<Self> {
-        Self::from_f64_vec(values)
-    }
-
+    /// `"FLOAT32"` or `"FLOAT64"`.
     #[getter]
     fn dtype(&self) -> &'static str {
-        dtype_name(&self.data)
+        self.data.tensor_type().dtype.name()
     }
 
     #[getter]
@@ -154,6 +102,11 @@ impl PyTensor {
             Tensor::F32(v) => v.iter().map(|&x| x as f64).collect(),
             Tensor::F64(v) => v.to_vec(),
         }
+    }
+
+    /// A read-only NumPy array over the same memory. Needs NumPy installed.
+    fn to_numpy<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        slf.py().import("numpy")?.call_method1("asarray", (slf,))
     }
 
     fn __len__(&self) -> usize {
@@ -186,11 +139,11 @@ impl PyTensor {
     }
 
     fn __str__(&self) -> String {
-        format_compact(&self.data)
+        self.data.to_string()
     }
 
     fn __repr__(&self) -> String {
-        format!("Tensor.{}{}", dtype_name(&self.data), format_compact(&self.data))
+        self.data.summary().replacen("tensor", "Tensor", 1)
     }
 
     unsafe fn __getbuffer__(
@@ -381,7 +334,7 @@ impl ResolvedValue {
                     .collect();
                 format!("{{{}}}", parts.join(", "))
             }
-            Self::Tensor(t) => format_compact(t),
+            Self::Tensor(t) => t.summary(),
         }
     }
 
@@ -486,10 +439,9 @@ pub fn py_to_engine_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         return Ok(Value::Tensor(tensor.data.clone()));
     }
 
-    // Check 1D float32 / float64 buffers (numpy.ndarray, array.array('f'/'d'), memoryview)
-    // before general sequences so embeddings become tensors.
-    if let Some(tensor_val) = try_extract_buffer_tensor(py, obj)? {
-        return Ok(tensor_val);
+    // Before general sequences, so that embeddings become tensors.
+    if let Some(tensor) = tensor_from_array(obj)? {
+        return Ok(Value::Tensor(tensor));
     }
 
     if let Ok(list) = obj.downcast::<PyList>() {
@@ -601,37 +553,48 @@ pub fn py_to_engine_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         .map(|s| s.to_string())
         .unwrap_or_else(|_| "<unknown>".to_string());
     Err(PyTypeError::new_err(format!(
-        "Unsupported parameter type '{}'. Supported types: None, bool, int, float, str, list, dict, datetime/date/time, Decimal, Tensor, or 1D float32/float64 buffers (numpy.ndarray, array.array).",
+        "Unsupported parameter type '{}'. Supported types: None, bool, int, float, str, list, dict, datetime/date/time, Decimal, Tensor, or 1D float32/float64 arrays (NumPy, PyTorch, array.array).",
         type_name
     )))
 }
 
-fn try_extract_buffer_tensor(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
-    if let Ok(buf) = PyBuffer::<f32>::get(obj) {
-        if buf.dimensions() != 1 {
-            return Err(PyValueError::new_err(format!(
-                "Expected a 1D float32 buffer for tensor parameter, got {}D",
-                buf.dimensions()
-            )));
-        }
-        let vals = buf.to_vec(py)?;
-        validate_f32_tensor(&vals)?;
-        return Ok(Some(Value::Tensor(Tensor::F32(Arc::from(vals)))));
-    }
+/// The tensor in a 1D float32/float64 array: an object with the buffer protocol (NumPy,
+/// `array.array`, `memoryview`) or with `__array__` (PyTorch). `None` if `obj` is not an array.
+fn tensor_from_array(obj: &Bound<'_, PyAny>) -> PyResult<Option<Tensor>> {
+    let is_array_like = obj.hasattr("__array__")?;
+    let array = if PyMemoryView::from(obj).is_ok() {
+        obj.clone()
+    } else if is_array_like {
+        obj.call_method0("__array__")?
+    } else {
+        return Ok(None);
+    };
 
-    if let Ok(buf) = PyBuffer::<f64>::get(obj) {
-        if buf.dimensions() != 1 {
-            return Err(PyValueError::new_err(format!(
-                "Expected a 1D float64 buffer for tensor parameter, got {}D",
-                buf.dimensions()
-            )));
-        }
-        let vals = buf.to_vec(py)?;
-        validate_f64_tensor(&vals)?;
-        return Ok(Some(Value::Tensor(Tensor::F64(Arc::from(vals)))));
+    if let Ok(buf) = PyBuffer::<f32>::get(&array) {
+        return Ok(tensor_elements(&buf, obj.py())?.map(Tensor::F32));
     }
-
+    if let Ok(buf) = PyBuffer::<f64>::get(&array) {
+        return Ok(tensor_elements(&buf, obj.py())?.map(Tensor::F64));
+    }
+    if is_array_like && array.getattr("ndim")?.extract::<usize>()? > 0 {
+        return Err(PyTypeError::new_err(format!(
+            "Cannot make a tensor from an array of {}: convert it to float32 or float64",
+            array.getattr("dtype")?.str()?
+        )));
+    }
     Ok(None)
+}
+
+/// `None` for a 0D buffer, which is a scalar.
+fn tensor_elements<T: Element + TensorElement>(
+    buf: &PyBuffer<T>,
+    py: Python<'_>,
+) -> PyResult<Option<Arc<[T]>>> {
+    match buf.dimensions() {
+        0 => Ok(None),
+        1 => validate_tensor(&buf.to_vec(py)?).map(Some).map_err(PyValueError::new_err),
+        n => Err(PyValueError::new_err(format!("A tensor needs a 1D array, got {n}D"))),
+    }
 }
 
 fn extract_tz_minutes(obj: &Bound<'_, PyAny>) -> PyResult<Option<i16>> {

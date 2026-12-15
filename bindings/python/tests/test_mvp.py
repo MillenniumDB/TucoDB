@@ -112,9 +112,9 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
         "LIMIT $k"
     )
 
-    # 1. Using hupaludb.tensor_f32
-    q_tensor = hupaludb.tensor_f32([4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    assert q_tensor.dtype == "f32"
+    # 1. Using hupaludb.Tensor
+    q_tensor = hupaludb.Tensor([4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert q_tensor.dtype == "FLOAT32"
     assert q_tensor.dim == 8
     assert len(q_tensor) == 8
 
@@ -131,7 +131,7 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
         # Returned embedding is a Tensor implementing Python's buffer protocol
         emb = res[1]["a.embedding"]
         assert isinstance(emb, hupaludb.Tensor)
-        assert emb.dtype == "f32"
+        assert emb.dtype == "FLOAT32"
         assert emb.to_list() == [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
         mv = memoryview(emb)
@@ -163,15 +163,90 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
         assert res_f64[0]["d"] == pytest.approx(0.0)
 
 
+def test_tensor_constructor() -> None:
+    Tensor = hupaludb.Tensor
+    t = Tensor([1, 0.1])
+    assert (t.dtype, t.dim) == ("FLOAT32", 2)
+    assert t.to_list() == [1.0, pytest.approx(0.1)]
+    for name in ["FLOAT64", "f64", "Double"]:
+        d = Tensor((x for x in [1, 0.1]), name)
+        assert d.dtype == "FLOAT64"
+        assert d.to_list() == [1.0, 0.1]
+    assert Tensor([1, 0.1], dtype="F32") == t
+    assert t != d
+
+    # Arrays keep their datatype.
+    for code, dtype in [("f", "FLOAT32"), ("d", "FLOAT64")]:
+        arr = array.array(code, [1.0, 2.0])
+        assert Tensor(arr).dtype == dtype
+        assert Tensor(memoryview(arr), dtype) == Tensor(Tensor(arr))
+    with pytest.raises(ValueError, match="already FLOAT64"):
+        Tensor(array.array("d", [1.0, 2.0]), "FLOAT32")
+
+    for values, error, message in [
+        ([1.0], ValueError, "dimension"),
+        ([1.0, float("nan")], ValueError, "not finite"),
+        ([1.0, 1e39], ValueError, "not finite"),
+        ([1.0, "x"], TypeError, None),
+        ([[1.0, 2.0]], TypeError, None),
+        (5, TypeError, None),
+        (b"abcd", TypeError, "bytes"),
+        (array.array("i", [1, 2]), TypeError, "float32/float64"),
+    ]:
+        with pytest.raises(error, match=message):
+            Tensor(values)
+    with pytest.raises(ValueError, match="expected one of: FLOAT32, F32, FLOAT64, F64, DOUBLE"):
+        Tensor([1.0, 2.0], "FLOAT")
+
+
+def test_tensor_text() -> None:
+    assert str(hupaludb.Tensor([1, 0.5])) == "tensor([1.0, 0.5], FLOAT32)"
+    assert repr(hupaludb.Tensor([1, 0.5], "F64")) == "Tensor([1.0, 0.5], FLOAT64)"
+    long = hupaludb.Tensor([0.5] * 768)
+    assert repr(long) == "Tensor([0.5, 0.5, 0.5, ...], FLOAT32) (768 values)"
+    assert str(long).count("0.5") == 768
+
+
+def test_tensor_numpy(tensors_db_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+
+    class TorchLike:
+        """Like a PyTorch tensor: no buffer protocol, but `__array__`."""
+
+        def __init__(self, values: object) -> None:
+            self.values = values
+
+        def __array__(self) -> object:
+            return self.values
+
+    for dtype, name in [("float32", "FLOAT32"), ("float64", "FLOAT64")]:
+        arr = np.linspace(-1, 1, 768, dtype=dtype)
+        for source in [arr, np.stack([arr, arr], axis=1)[:, 0], TorchLike(arr)]:
+            t = hupaludb.Tensor(source)
+            assert t.dtype == name
+            back = t.to_numpy()
+            assert back.dtype == dtype
+            assert np.array_equal(back, arr)
+            assert not back.flags.writeable
+
+    with hupaludb.open(tensors_db_path, read_only=True) as db:
+        query = "MATCH (?a :AcademicArticle {name: $q}) RETURN ?a"
+        for bad in [np.arange(3), np.ones(3, "float16"), TorchLike(np.arange(3))]:
+            with pytest.raises(TypeError, match="convert it to float32 or float64"):
+                hupaludb.Tensor(bad)
+            with pytest.raises(TypeError, match="convert it to float32 or float64"):
+                db.query(query, {"q": bad})
+        with pytest.raises(ValueError, match="1D array, got 2D"):
+            hupaludb.Tensor(np.ones((2, 2)))
+
+        res = db.query("RETURN $q AS ?q", {"q": TorchLike(np.ones(3))})
+        assert res[0]["q"] == hupaludb.Tensor([1, 1, 1], "FLOAT64")
+        assert "tensor([1.0, 1.0, 1.0], FLOAT64)" in str(res)
+
+
 def test_errors_and_validation(tensors_db_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         hupaludb.open(tensors_db_path / "does_not_exist.db")
-
-    with pytest.raises(ValueError):
-        hupaludb.tensor_f32([1.0])  # dim < 2
-
-    with pytest.raises(ValueError):
-        hupaludb.tensor_f32([1.0, float("nan")])
 
     with hupaludb.open(tensors_db_path, read_only=True) as db:
         with pytest.raises(hupaludb.ParseError):
