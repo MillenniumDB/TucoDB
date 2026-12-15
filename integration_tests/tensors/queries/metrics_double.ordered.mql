@@ -1,4 +1,4 @@
-LET ?q = tensorDouble("[1.0, 2.0, 3.0, 4.0]")
+LET ?q = tensor([1.0, 2.0, 3.0, 4.0], FLOAT64)
 MATCH (?a :AcademicArticle)
 WHERE ?a == art01 OR ?a == art02 OR ?a == art03
 LET ?euc = EUCLIDEAN_DISTANCE(?q, ?a.metrics)

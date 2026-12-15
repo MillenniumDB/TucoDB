@@ -133,7 +133,8 @@ use crate::catalog::node_name::NodeName;
 use crate::catalog::stats::{StatType, TensorKeyMeta, check_name_len};
 use crate::catalog::strings::hash64;
 use crate::catalog::tensor::{
-    TensorDType, hash32_f32, hash32_f64, norm_f32, norm_f64, parse_typed_tensor,
+    TensorDType, hash32_f32, hash32_f64, norm_f32, norm_f64, parse_tensor_args,
+    string_tensor_syntax_error,
 };
 use crate::catalog::value::{DateTime, Decimal, Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
@@ -1747,21 +1748,25 @@ impl BulkImporter {
             return Ok(None);
         }
 
-        // Intercept tensor typed literals first so strict per-key schema is enforced
-        if let Token::TypedString {
-            datatype,
-            ref value,
-        } = tok
-            && let Some(parsed_res) = parse_typed_tensor(datatype, value)
+        // An unknown typed string is stored as a plain string, so the string form of a tensor
+        // must be refused here or the vector would silently become text.
+        if let Token::TypedString { datatype, .. } = tok
+            && let Some(msg) = string_tensor_syntax_error(datatype)
         {
+            self.reject_line(line, format!("{} for key '{}'", msg, key), lexer);
+            return Ok(None);
+        }
+
+        // Intercept tensor literals first so strict per-key schema is enforced
+        if let Token::Tensor(args) = tok {
             // Bad literals and per-key schema conflicts are line errors, like any other bad
             // value: the rest of the line is skipped and the import goes on.
-            let tensor_val = match parsed_res {
+            let tensor_val = match parse_tensor_args(args) {
                 Ok(v) => v,
                 Err(msg) => {
                     self.reject_line(
                         line,
-                        format!("Invalid {} literal for key '{}': {}", datatype, key, msg),
+                        format!("Invalid tensor literal for key '{}': {}", key, msg),
                         lexer,
                     );
                     return Ok(None);
@@ -2308,18 +2313,15 @@ fn parse_nested_value(
                         format!("invalid {} literal '{}': {}", datatype, value, msg),
                     )),
                 }
-            } else if let Some(res) = parse_typed_tensor(datatype, &value) {
-                match res {
-                    Ok(v) => Ok(v),
-                    Err(msg) => Err(ParseValueError::new(
-                        false,
-                        format!("invalid {} literal '{}': {}", datatype, value, msg),
-                    )),
-                }
+            } else if let Some(msg) = string_tensor_syntax_error(datatype) {
+                Err(ParseValueError::new(false, msg))
             } else {
                 Ok(Value::string(&value))
             }
         }
+        Token::Tensor(args) => parse_tensor_args(args).map_err(|msg| {
+            ParseValueError::new(false, format!("invalid tensor literal: {}", msg))
+        }),
         Token::LBracket => Ok(Value::List(parse_list_value(lexer, depth + 1)?)),
         Token::LBrace => Ok(Value::Dict(parse_dict_value(lexer, depth + 1)?)),
         Token::Identifier(s) => Err(ParseValueError::new(
@@ -2487,7 +2489,7 @@ mod durability_tests {
         OS_DIR_SYNCS.with(|d| d.borrow_mut().clear());
         let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
         importer
-            .import_from_str("N1 :N v:1 e:tensorFloat(\"[1.0, 2.0]\")\nN1 -> N1 :E\n", &graph_dir)
+            .import_from_str("N1 :N v:1 e:tensor([1.0, 2.0])\nN1 -> N1 :E\n", &graph_dir)
             .unwrap();
         let synced = OS_DIR_SYNCS.with(|d| d.borrow().clone());
         for dir in [graph_dir.clone(), tmp.path().join("a"), tmp.path().to_path_buf()] {

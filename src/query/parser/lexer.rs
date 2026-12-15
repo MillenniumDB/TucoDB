@@ -2,6 +2,7 @@ use std::fmt;
 
 use crate::catalog::node_name::is_uuid_bytes;
 use crate::catalog::string_escape::decode_escape;
+use crate::catalog::{Value, parse_tensor_args};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
@@ -79,6 +80,8 @@ pub enum TokenKind {
     String(String),
     Hex(String),
     Uuid(String),
+    /// A whole `tensor([...], TYPE)` literal.
+    Tensor(Value),
 
     // Punctuation & Operators
     LPar,
@@ -174,6 +177,7 @@ impl fmt::Display for TokenKind {
             Self::String(s) => write!(f, "\"{}\"", s),
             Self::Hex(h) => write!(f, "{}", h),
             Self::Uuid(u) => write!(f, "{}", u),
+            Self::Tensor(v) => write!(f, "{}", v),
             Self::LPar => write!(f, "("),
             Self::RPar => write!(f, ")"),
             Self::LBracket => write!(f, "["),
@@ -757,6 +761,11 @@ impl<'a> Lexer<'a> {
                     break;
                 }
             }
+            if text.eq_ignore_ascii_case("tensor")
+                && let Some(args_start) = self.tensor_args_start()
+            {
+                return self.scan_tensor_args(args_start, start_line, start_col, start_pos);
+            }
             let end = self.current_byte_pos();
 
             let kind = match text.to_uppercase().as_str() {
@@ -810,6 +819,52 @@ impl<'a> Lexer<'a> {
         Err(format!(
             "Unexpected character '{}' at line {}, col {}",
             c, start_line, start_col
+        ))
+    }
+
+    /// After the word `tensor`: the position just past `(` if a list follows it.
+    fn tensor_args_start(&self) -> Option<usize> {
+        let skip_ws = |mut i: usize| {
+            while self.chars.get(i).is_some_and(|(_, c)| c.is_whitespace()) {
+                i += 1;
+            }
+            i
+        };
+        let open = skip_ws(self.pos);
+        if self.chars.get(open)?.1 != '(' {
+            return None;
+        }
+        (self.chars.get(skip_ws(open + 1))?.1 == '[').then_some(open + 1)
+    }
+
+    /// Scans the rest of a `tensor([...], TYPE)` literal, whose arguments start at `args_start`.
+    fn scan_tensor_args(
+        &mut self,
+        args_start: usize,
+        line: usize,
+        col: usize,
+        start: usize,
+    ) -> Result<Token, String> {
+        while self.pos < args_start {
+            self.advance();
+        }
+        let raw_start = self.current_byte_pos();
+        while self.peek().is_some_and(|c| c != ')') {
+            self.advance();
+        }
+        let raw = &self.input[raw_start..self.current_byte_pos()];
+        if self.advance().is_none() {
+            return Err(format!(
+                "Unterminated tensor literal: expected ')' at line {}, col {}",
+                line, col
+            ));
+        }
+        let value = parse_tensor_args(raw).map_err(|msg| {
+            format!("Invalid tensor literal: {} at line {}, col {}", msg, line, col)
+        })?;
+        Ok(Token::new(
+            TokenKind::Tensor(value),
+            Span::new(line, col, start, self.current_byte_pos()),
         ))
     }
 

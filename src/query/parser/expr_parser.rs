@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, parse_typed_tensor};
+use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, string_tensor_syntax_error};
 use crate::query::expr::{EditDistanceMetric, NormalizeForm, compile_regex, validate_regex_flags};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
@@ -206,6 +206,11 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                         hex_str, tok.span.line, tok.span.col
                     ))
                 }
+            }
+            TokenKind::Tensor(value) => {
+                let value = value.clone();
+                self.advance();
+                Ok(LogicalExpr::Literal(value))
             }
             TokenKind::Uuid(uuid_str) => {
                 let uuid_str = uuid_str.clone();
@@ -455,10 +460,6 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let d = self.parse_decimal_literal_args(span)?;
                 Ok(LogicalExpr::Literal(Value::Decimal(d)))
             }
-            "TENSORFLOAT" | "TENSORDOUBLE" => {
-                let tensor = self.parse_tensor_literal_args(&name, span)?;
-                Ok(LogicalExpr::Literal(tensor))
-            }
             "COSINE_DISTANCE" => {
                 let (lhs, rhs) = self.parse_two_fn_args("COSINE_DISTANCE", span)?;
                 Ok(LogicalExpr::TensorDistance {
@@ -499,10 +500,11 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     rhs: Box::new(rhs),
                 })
             }
-            _ => Err(format!(
-                "Unknown function '{}' at line {}, col {}",
-                name, span.line, span.col
-            )),
+            _ => {
+                let msg = string_tensor_syntax_error(&name)
+                    .unwrap_or_else(|| format!("Unknown function '{}'", name));
+                Err(format!("{} at line {}, col {}", msg, span.line, span.col))
+            }
         }
     }
 
@@ -573,47 +575,6 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 msg, span.line, span.col
             )
         })
-    }
-
-    fn parse_tensor_literal_args(
-        &mut self,
-        fn_name: &str,
-        span: Span,
-    ) -> Result<Value, String> {
-        let tok = self.peek().clone();
-        if tok.kind == TokenKind::RPar {
-            return Err(format!(
-                "{}() requires 1 string literal argument at line {}, col {}",
-                fn_name, span.line, span.col
-            ));
-        }
-        let val_str = match tok.kind {
-            TokenKind::String(s) => {
-                self.advance();
-                s
-            }
-            other => {
-                return Err(format!(
-                    "{}() expects a string literal argument, found '{:?}' at line {}, col {}",
-                    fn_name, other, tok.span.line, tok.span.col
-                ));
-            }
-        };
-        if self.peek().kind == TokenKind::Comma {
-            return Err(format!(
-                "{}() accepts exactly 1 argument at line {}, col {}",
-                fn_name, span.line, span.col
-            ));
-        }
-        self.expect(&TokenKind::RPar)?;
-        parse_typed_tensor(fn_name, &val_str)
-            .expect("caller checked tensor constructor name")
-            .map_err(|msg| {
-                format!(
-                    "Invalid {} literal: {} at line {}, col {}",
-                    fn_name, msg, span.line, span.col
-                )
-            })
     }
 
     fn parse_two_fn_args(

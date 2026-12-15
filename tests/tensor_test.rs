@@ -12,14 +12,14 @@ fn test_graph_folder_layout_and_bulk_import_tensors() {
     let graph_dir = tmp.path().join("articles_graph");
 
     let qm = r#"
-art101811 :AcademicArticle title:"Seed Paper" embedding:tensorFloat("[1.0, 0.0, 0.0, 0.0]") coords:tensorDouble("[1.0, 2.0, 3.0]")
-art101812 :AcademicArticle title:"Very Close" embedding:tensorFloat("[0.98, 0.2, 0.0, 0.0]") coords:tensorDouble("[1.0, 2.5, 3.0]")
-art101813 :AcademicArticle title:"Orthogonal" embedding:tensorFloat("[0.0, 1.0, 0.0, 0.0]") coords:tensorDouble("[4.0, 2.0, 3.0]")
-art101814 :AcademicArticle title:"Opposite" embedding:tensorFloat("[-1.0, 0.0, 0.0, 0.0]") coords:tensorDouble("[-1.0, -2.0, -3.0]")
-art101815 :AcademicArticle title:"Zero Vec" embedding:tensorFloat("[0.0, 0.0, 0.0, 0.0]")
+art101811 :AcademicArticle title:"Seed Paper" embedding:tensor([1.0, 0.0, 0.0, 0.0]) coords:tensor([1.0, 2.0, 3.0], FLOAT64)
+art101812 :AcademicArticle title:"Very Close" embedding:tensor([0.98, 0.2, 0.0, 0.0]) coords:tensor([1.0, 2.5, 3.0], FLOAT64)
+art101813 :AcademicArticle title:"Orthogonal" embedding:tensor([0.0, 1.0, 0.0, 0.0]) coords:tensor([4.0, 2.0, 3.0], FLOAT64)
+art101814 :AcademicArticle title:"Opposite" embedding:tensor([-1.0, 0.0, 0.0, 0.0]) coords:tensor([-1.0, -2.0, -3.0], FLOAT64)
+art101815 :AcademicArticle title:"Zero Vec" embedding:tensor([0.0, 0.0, 0.0, 0.0])
 author1 :Author name:"Ada"
-art101811->art101812 :CITES embedding:tensorFloat("[1.0, 0.0, 0.0, 0.0]")
-art101811->art101813 :CITES embedding:tensorFloat("[0.0, 1.0, 0.0, 0.0]")
+art101811->art101812 :CITES embedding:tensor([1.0, 0.0, 0.0, 0.0])
+art101811->art101813 :CITES embedding:tensor([0.0, 1.0, 0.0, 0.0])
 "#;
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
@@ -99,16 +99,16 @@ LIMIT 4
     assert!(d1 > 0.0 && d1 < 0.05);
     assert!((d2 - 1.0).abs() < 1e-12);
 
-    // Test all 4 metrics on tensorDouble
+    // Test all 4 metrics on FLOAT64
     let res_metrics = db
         .query(
             r#"
 MATCH (?a :AcademicArticle)
 WHERE ?a == art101812
 RETURN
-  EUCLIDEAN_DISTANCE(?a.coords, tensorDouble("[1.0, 2.0, 3.0]")) AS ?euc,
-  MANHATTAN_DISTANCE(?a.coords, tensorDouble("[1.0, 2.0, 3.0]")) AS ?man,
-  DOT_PRODUCT(?a.coords, tensorDouble("[1.0, 2.0, 3.0]")) AS ?dot
+  EUCLIDEAN_DISTANCE(?a.coords, tensor([1.0, 2.0, 3.0], FLOAT64)) AS ?euc,
+  MANHATTAN_DISTANCE(?a.coords, tensor([1.0, 2.0, 3.0], FLOAT64)) AS ?man,
+  DOT_PRODUCT(?a.coords, tensor([1.0, 2.0, 3.0], FLOAT64)) AS ?dot
 "#,
         )
         .unwrap();
@@ -119,13 +119,13 @@ RETURN
 
     // Exact equality lookup (inline pattern and WHERE clause, including -0.0 canonicalization)
     let exact_inline = db
-        .query(r#"MATCH (?a :AcademicArticle {embedding: tensorFloat("[-1.0, -0.0, 0.0, 0.0]")}) RETURN ?a.title AS ?t"#)
+        .query(r#"MATCH (?a :AcademicArticle {embedding: tensor([-1.0, -0.0, 0.0, 0.0])}) RETURN ?a.title AS ?t"#)
         .unwrap();
     assert_eq!(exact_inline.len(), 1);
     assert_eq!(exact_inline.rows()[0].get(0), Some(&Value::from("Opposite")));
 
     let exact_where = db
-        .query(r#"MATCH (?a :AcademicArticle) WHERE ?a.embedding == tensorFloat("[0.0, 1.0, 0.0, 0.0]") RETURN ?a.title AS ?t"#)
+        .query(r#"MATCH (?a :AcademicArticle) WHERE ?a.embedding == tensor([0.0, 1.0, 0.0, 0.0]) RETURN ?a.title AS ?t"#)
         .unwrap();
     assert_eq!(exact_where.len(), 1);
     assert_eq!(exact_where.rows()[0].get(0), Some(&Value::from("Orthogonal")));
@@ -135,7 +135,7 @@ RETURN
         .query(
             r#"
 MATCH (art101811)-[?e :CITES]->(?to)
-LET ?d = COSINE_DISTANCE(?e.embedding, tensorFloat("[1.0, 0.0, 0.0, 0.0]"))
+LET ?d = COSINE_DISTANCE(?e.embedding, tensor([1.0, 0.0, 0.0, 0.0]))
 ORDER BY ?d
 RETURN ?to, ?d
 "#,
@@ -152,8 +152,8 @@ RETURN ?to, ?d
 MATCH (?a :AcademicArticle)
 WHERE ?a == art101815
 RETURN
-  COSINE_DISTANCE(?a.embedding, tensorFloat("[1.0, 0.0, 0.0, 0.0]")) AS ?cos,
-  EUCLIDEAN_DISTANCE(?a.embedding, tensorFloat("[1.0, 0.0, 0.0, 0.0]")) AS ?euc
+  COSINE_DISTANCE(?a.embedding, tensor([1.0, 0.0, 0.0, 0.0])) AS ?cos,
+  EUCLIDEAN_DISTANCE(?a.embedding, tensor([1.0, 0.0, 0.0, 0.0])) AS ?euc
 "#,
         )
         .unwrap();
@@ -185,9 +185,9 @@ fn test_strict_tensor_schema_enforcement_import_and_crud() {
     // 1. Mixing f32 & f64 under the same key
     let db = import_warn(
         "bad_mix_dtype",
-        "N1 :A emb:tensorFloat(\"[1.0, 2.0]\")\nN2 :A emb:tensorDouble(\"[1.0, 2.0]\")\n",
+        "N1 :A emb:tensor([1.0, 2.0])\nN2 :A emb:tensor([1.0, 2.0], FLOAT64)\n",
         2,
-        "expects f32[2] tensor, got f64[2]",
+        "expects FLOAT32[2] tensor, got FLOAT64[2]",
     );
     assert_eq!(emb_count(&db, "MATCH (?n :A) WHERE ?n.emb IS NOT NULL RETURN ?n"), 1);
     assert_eq!(emb_count(&db, "MATCH (?n :A) RETURN ?n"), 2);
@@ -195,34 +195,34 @@ fn test_strict_tensor_schema_enforcement_import_and_crud() {
     // 2. Mismatched dimension across node and edge: the edge line is skipped entirely
     let db = import_warn(
         "bad_dim",
-        "N1 :A emb:tensorFloat(\"[1.0, 2.0, 3.0]\")\nN2 :A\nN1->N2 :R emb:tensorFloat(\"[1.0, 2.0]\")\n",
+        "N1 :A emb:tensor([1.0, 2.0, 3.0])\nN2 :A\nN1->N2 :R emb:tensor([1.0, 2.0])\n",
         3,
-        "expects f32[3] tensor, got f32[2]",
+        "expects FLOAT32[3] tensor, got FLOAT32[2]",
     );
     assert_eq!(emb_count(&db, "MATCH (?a)-[?e]->(?b) WHERE ?e.emb IS NOT NULL RETURN ?e"), 0);
 
     // 3. Mixing tensor and non-tensor under the same key, in both orders
     let db = import_warn(
         "bad_str_then_tensor",
-        "N1 :A emb:\"hello\"\nN2 :A emb:tensorFloat(\"[1.0, 2.0]\")\n",
+        "N1 :A emb:\"hello\"\nN2 :A emb:tensor([1.0, 2.0])\n",
         2,
         "already stores non-tensor values",
     );
     assert_eq!(emb_count(&db, "MATCH (?n :A) WHERE ?n.emb == \"hello\" RETURN ?n"), 1);
     let db = import_warn(
         "bad_tensor_then_int",
-        "N1 :A emb:tensorFloat(\"[1.0, 2.0]\")\nN2 :A emb:42\n",
+        "N1 :A emb:tensor([1.0, 2.0])\nN2 :A emb:42\n",
         2,
-        "is a f32[2] tensor property",
+        "is a FLOAT32[2] tensor property",
     );
     assert_eq!(emb_count(&db, "MATCH (?n :A) WHERE ?n.emb IS NOT NULL RETURN ?n"), 1);
     drop(db);
 
     // 4. NaN, Inf, dim < 2
     for (i, bad) in [
-        "N1 :A emb:tensorFloat(\"[1.0, NaN]\")\n",
-        "N1 :A emb:tensorFloat(\"[1.0, inf]\")\n",
-        "N1 :A emb:tensorDouble(\"[1.0]\")\n",
+        "N1 :A emb:tensor([1.0, NaN])\n",
+        "N1 :A emb:tensor([1.0, inf])\n",
+        "N1 :A emb:tensor([1.0], FLOAT64)\n",
     ]
     .into_iter()
     .enumerate()
@@ -235,16 +235,16 @@ fn test_strict_tensor_schema_enforcement_import_and_crud() {
     // 5. Runtime CRUD enforces the exact same rules
     let db_dir = tmp.path().join("crud_schema");
     let db = Database::create(&db_dir).unwrap();
-    db.execute(r#"INSERT (N1 :Doc {emb: tensorFloat("[1.0, 2.0, 3.0]"), tag: "ml"})"#)
+    db.execute(r#"INSERT (N1 :Doc {emb: tensor([1.0, 2.0, 3.0]), tag: "ml"})"#)
         .unwrap();
 
     // Wrong dtype
     assert!(db
-        .execute(r#"INSERT (N2 :Doc {emb: tensorDouble("[1.0, 2.0, 3.0]")})"#)
+        .execute(r#"INSERT (N2 :Doc {emb: tensor([1.0, 2.0, 3.0], FLOAT64)})"#)
         .is_err());
     // Wrong dim
     assert!(db
-        .execute(r#"INSERT (N2 :Doc {emb: tensorFloat("[1.0, 2.0]")})"#)
+        .execute(r#"INSERT (N2 :Doc {emb: tensor([1.0, 2.0])})"#)
         .is_err());
     // Non-tensor on tensor key
     assert!(db
@@ -252,7 +252,7 @@ fn test_strict_tensor_schema_enforcement_import_and_crud() {
         .is_err());
     // Tensor on existing non-tensor key
     assert!(db
-        .execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.tag = tensorFloat("[1.0, 2.0]")"#)
+        .execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.tag = tensor([1.0, 2.0])"#)
         .is_err());
     // Non-finite via programmatic Params
     let mut params = Params::new();
@@ -278,24 +278,24 @@ fn test_tensor_transactions_rollback_slot_reuse_and_reopen() {
         let db = Database::create(&db_dir).unwrap();
         db.execute(
             r#"INSERT
-                (N1 :Item {emb: tensorFloat("[1.0, 0.0, 0.0]")}),
-                (N2 :Item {emb: tensorFloat("[0.0, 1.0, 0.0]")})"#,
+                (N1 :Item {emb: tensor([1.0, 0.0, 0.0])}),
+                (N2 :Item {emb: tensor([0.0, 1.0, 0.0])})"#,
         )
         .unwrap();
 
         // Update + insert inside a transaction, then ROLLBACK
         {
             let mut tx = db.begin_write().unwrap();
-            tx.execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.emb = tensorFloat("[0.0, 0.0, 1.0]")"#)
+            tx.execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.emb = tensor([0.0, 0.0, 1.0])"#)
                 .unwrap();
-            tx.execute(r#"INSERT (N3 :Item {emb: tensorFloat("[1.0, 1.0, 1.0]")})"#)
+            tx.execute(r#"INSERT (N3 :Item {emb: tensor([1.0, 1.0, 1.0])})"#)
                 .unwrap();
             // Read-your-own-writes inside tx
             let inside = tx
                 .query(
                     r#"
 MATCH (?n :Item)
-LET ?d = COSINE_DISTANCE(?n.emb, tensorFloat("[0.0, 0.0, 1.0]"))
+LET ?d = COSINE_DISTANCE(?n.emb, tensor([0.0, 0.0, 1.0]))
 ORDER BY ?d
 RETURN ?n, ?d
 LIMIT 1
@@ -326,7 +326,7 @@ LIMIT 1
         let slots_after_delete = db.catalog().get_tensor_key_meta(kid).unwrap().node_slot_count;
         assert_eq!(slots_after_delete, 2);
 
-        db.execute(r#"INSERT (N4 :Item {emb: tensorFloat("[0.0, 0.0, 1.0]")})"#)
+        db.execute(r#"INSERT (N4 :Item {emb: tensor([0.0, 0.0, 1.0])})"#)
             .unwrap();
         let slots_after_reuse = db.catalog().get_tensor_key_meta(kid).unwrap().node_slot_count;
         assert_eq!(
@@ -341,7 +341,7 @@ LIMIT 1
         .query(
             r#"
 MATCH (?n :Item)
-LET ?d = COSINE_DISTANCE(?n.emb, tensorFloat("[0.0, 0.0, 1.0]"))
+LET ?d = COSINE_DISTANCE(?n.emb, tensor([0.0, 0.0, 1.0]))
 ORDER BY ?d
 RETURN ?n, ?d
 LIMIT 2
@@ -427,7 +427,7 @@ LIMIT 2
         let x = angle.cos() as f32;
         let y = angle.sin() as f32;
         qm.push_str(&format!(
-            "V{} :Vec emb:tensorFloat(\"[{:.6}, {:.6}, 0.0, 0.0]\")\n",
+            "V{} :Vec emb:tensor([{:.6}, {:.6}, 0.0, 0.0])\n",
             i, x, y
         ));
     }
@@ -644,9 +644,9 @@ mod reused_free_slot_transactions {
         let db = Database::create(&db_dir).unwrap();
         db.execute(
             r#"INSERT
-                (N1 :Item {tag: "n1", emb: tensorFloat("[1.0, 0.0]")}),
-                (N2 :Item {tag: "n2", emb: tensorFloat("[0.0, 1.0]")}),
-                (N3 :Item {tag: "n3", emb: tensorFloat("[1.0, 1.0]")})"#,
+                (N1 :Item {tag: "n1", emb: tensor([1.0, 0.0])}),
+                (N2 :Item {tag: "n2", emb: tensor([0.0, 1.0])}),
+                (N3 :Item {tag: "n3", emb: tensor([1.0, 1.0])})"#,
         )
         .unwrap();
         db.execute("MATCH (?n) WHERE ?n == N2 DETACH DELETE ?n")
@@ -655,7 +655,7 @@ mod reused_free_slot_transactions {
         let top = |db: &Database| -> Vec<Value> {
             db.query(
                 r#"MATCH (?n :Item)
-LET ?d = COSINE_DISTANCE(?n.emb, tensorFloat("[0.6, 0.8]"))
+LET ?d = COSINE_DISTANCE(?n.emb, tensor([0.6, 0.8]))
 ORDER BY ?d
 RETURN ?n.tag AS ?t, ?d
 LIMIT 10"#,
@@ -669,7 +669,7 @@ LIMIT 10"#,
 
         {
             let mut tx = db.begin_write().unwrap();
-            tx.execute(r#"INSERT (N9 :Item {tag: "n9", emb: tensorFloat("[0.6, 0.8]")})"#)
+            tx.execute(r#"INSERT (N9 :Item {tag: "n9", emb: tensor([0.6, 0.8])})"#)
                 .unwrap();
             tx.rollback().unwrap();
         }
@@ -677,8 +677,8 @@ LIMIT 10"#,
 
         db.execute(
             r#"INSERT
-                (N4 :Item {tag: "n4", emb: tensorFloat("[0.0, 1.0]")}),
-                (N5 :Item {tag: "n5", emb: tensorFloat("[0.0, -1.0]")})"#,
+                (N4 :Item {tag: "n4", emb: tensor([0.0, 1.0])}),
+                (N5 :Item {tag: "n5", emb: tensor([0.0, -1.0])})"#,
         )
         .unwrap();
         let expected = vec![
@@ -701,14 +701,14 @@ fn t5_nan_dot_product_does_not_pin_the_top_k() {
     let dir = TempDir::new().unwrap();
     let db = Database::create(dir.path()).unwrap();
     db.execute(
-        r#"INSERT (Q :Q {e: tensorDouble("[1e308, -1e308]")}),
-                  (Over :T {e: tensorDouble("[1e308, 1e308]")}),
-                  (Big :T {e: tensorDouble("[1.0, 0.0]")}),
-                  (Small :T {e: tensorDouble("[0.5, 0.0]")})"#,
+        r#"INSERT (Q :Q {e: tensor([1e308, -1e308], FLOAT64)}),
+                  (Over :T {e: tensor([1e308, 1e308], FLOAT64)}),
+                  (Big :T {e: tensor([1.0, 0.0], FLOAT64)}),
+                  (Small :T {e: tensor([0.5, 0.0], FLOAT64)})"#,
     )
     .unwrap();
     for _ in 0..40 {
-        db.execute(r#"INSERT (:Other {e: tensorDouble("[0.0, 1.0]")})"#).unwrap();
+        db.execute(r#"INSERT (:Other {e: tensor([0.0, 1.0], FLOAT64)})"#).unwrap();
     }
     let names = |q: &str| -> Vec<String> {
         db.query(q)
@@ -739,14 +739,14 @@ fn test_cosine_similarity_topk_expressions_and_null_handling() {
     let db = Database::create(tmp.path()).unwrap();
     db.execute(
         r#"INSERT
-            (A1 :Article {emb: tensorFloat("[4.0, 0.0, 0.0, 0.0]"), d: tensorDouble("[3.0, 4.0]")}),
-            (A2 :Article {emb: tensorFloat("[3.0, 0.0, 0.0, 0.0]"), d: tensorDouble("[4.0, -3.0]")}),
-            (A3 :Article {emb: tensorFloat("[0.0, 4.0, 0.0, 0.0]"), d: tensorDouble("[-3.0, -4.0]")}),
-            (A4 :Article {emb: tensorFloat("[-4.0, 0.0, 0.0, 0.0]"), d: tensorDouble("[0.0, 0.0]")}),
-            (A5 :Article {emb: tensorFloat("[0.0, 0.0, 0.0, 0.0]")}),
+            (A1 :Article {emb: tensor([4.0, 0.0, 0.0, 0.0]), d: tensor([3.0, 4.0], FLOAT64)}),
+            (A2 :Article {emb: tensor([3.0, 0.0, 0.0, 0.0]), d: tensor([4.0, -3.0], FLOAT64)}),
+            (A3 :Article {emb: tensor([0.0, 4.0, 0.0, 0.0]), d: tensor([-3.0, -4.0], FLOAT64)}),
+            (A4 :Article {emb: tensor([-4.0, 0.0, 0.0, 0.0]), d: tensor([0.0, 0.0], FLOAT64)}),
+            (A5 :Article {emb: tensor([0.0, 0.0, 0.0, 0.0])}),
             (A6 :Article),
-            (A1)-[:REL {emb: tensorFloat("[0.0, 4.0, 0.0, 0.0]")}]->(A3),
-            (A1)-[:REL {emb: tensorFloat("[4.0, 0.0, 0.0, 0.0]")}]->(A2)"#,
+            (A1)-[:REL {emb: tensor([0.0, 4.0, 0.0, 0.0])}]->(A3),
+            (A1)-[:REL {emb: tensor([4.0, 0.0, 0.0, 0.0])}]->(A2)"#,
     )
     .unwrap();
 
@@ -783,7 +783,7 @@ LIMIT 6
     // 2. Top-K fast path with ASC ordering (NULLs first, then -1.0) + OFFSET
     let topk_asc = r#"
 MATCH (?a :Article)
-LET ?sim = cosine_similarity(?a.emb, tensorFloat("[1.0, 0.0, 0.0, 0.0]"))
+LET ?sim = cosine_similarity(?a.emb, tensor([1.0, 0.0, 0.0, 0.0]))
 ORDER BY ?sim ASC
 RETURN ?a, ?sim
 LIMIT 3 OFFSET 1
@@ -799,7 +799,7 @@ LIMIT 3 OFFSET 1
     let zero_q = db
         .query(
             r#"MATCH (?a :Article)
-               LET ?sim = COSINE_SIMILARITY(tensorFloat("[0.0, 0.0, 0.0, 0.0]"), ?a.emb)
+               LET ?sim = COSINE_SIMILARITY(tensor([0.0, 0.0, 0.0, 0.0]), ?a.emb)
                ORDER BY ?sim DESC
                RETURN ?a, ?sim
                LIMIT 3"#,
@@ -808,15 +808,15 @@ LIMIT 3 OFFSET 1
     assert_eq!(zero_q.len(), 3);
     assert!(zero_q.rows().iter().all(|r| r.get(1) == Some(&Value::Null)));
 
-    // 4. tensorDouble + WHERE filter + literal-literal evaluation + mismatched dtype/dim
+    // 4. FLOAT64 + WHERE filter + literal-literal evaluation + mismatched dtype/dim
     let dbl = db
         .query(
             r#"MATCH (?a :Article)
-               WHERE COSINE_SIMILARITY(?a.d, tensorDouble("[3.0, 4.0]")) >= 0.0
+               WHERE COSINE_SIMILARITY(?a.d, tensor([3.0, 4.0], FLOAT64)) >= 0.0
                RETURN ?a,
-                      COSINE_SIMILARITY(?a.d, tensorDouble("[3.0, 4.0]")) AS ?s,
-                      COSINE_SIMILARITY(tensorFloat("[1.0, 0.0]"), tensorFloat("[0.0, 1.0]")) AS ?lit,
-                      COSINE_SIMILARITY(?a.d, tensorFloat("[3.0, 4.0]")) AS ?mismatch
+                      COSINE_SIMILARITY(?a.d, tensor([3.0, 4.0], FLOAT64)) AS ?s,
+                      COSINE_SIMILARITY(tensor([1.0, 0.0]), tensor([0.0, 1.0])) AS ?lit,
+                      COSINE_SIMILARITY(?a.d, tensor([3.0, 4.0])) AS ?mismatch
                ORDER BY ?s DESC"#,
         )
         .unwrap();
@@ -830,7 +830,7 @@ LIMIT 3 OFFSET 1
     let edge_res = db
         .query(
             r#"MATCH (A1)-[?e :REL]->(?to)
-               LET ?sim = COSINE_SIMILARITY(?e.emb, tensorFloat("[1.0, 0.0, 0.0, 0.0]"))
+               LET ?sim = COSINE_SIMILARITY(?e.emb, tensor([1.0, 0.0, 0.0, 0.0]))
                ORDER BY ?sim DESC
                RETURN ?to, ?sim"#,
         )
@@ -843,7 +843,7 @@ LIMIT 3 OFFSET 1
     let unlabeled_desc = db
         .query(
             r#"MATCH (?a)
-               LET ?sim = COSINE_SIMILARITY(tensorFloat("[1.0, 0.0, 0.0, 0.0]"), ?a.emb)
+               LET ?sim = COSINE_SIMILARITY(tensor([1.0, 0.0, 0.0, 0.0]), ?a.emb)
                ORDER BY ?sim DESC
                RETURN ?a, ?sim
                LIMIT 6"#,
@@ -865,4 +865,67 @@ LIMIT 3 OFFSET 1
             Value::Null,
         ]
     );
+}
+
+/// `tensor([...], TYPE)` in MQL and `.qm`: datatypes, whitespace, and a printed form that can be
+/// pasted back into a query.
+#[test]
+fn tensor_list_syntax() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("g");
+    let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
+    let summary = imp.import_from_str(
+        "Q1 :Q a:tensor([1, -2.5]) b:TENSOR( [0.1, 2] , double ) l:[tensor([1.0, 2.0])] t:1\n",
+        &path,
+    )
+    .unwrap();
+    assert_eq!(summary.error_messages, Vec::<String>::new());
+    let db = Database::open(&path).unwrap();
+    db.execute("INSERT (Q2 :Q {a: tensor([1, -2.5]), b: Tensor (\n[0.1,\n 2],\nF64), t: 2})").unwrap();
+
+    for t in [1, 2] {
+        let rows = db.query(&format!("MATCH (?q :Q {{t: {t}}}) RETURN ?q.a AS ?a, ?q.b AS ?b")).unwrap();
+        let a = rows.rows()[0].get(0).unwrap();
+        let b = rows.rows()[0].get(1).unwrap();
+        assert_eq!(*a, Value::TensorF32(Arc::from(vec![1.0f32, -2.5])));
+        assert_eq!(*b, Value::TensorF64(Arc::from(vec![0.1f64, 2.0])));
+        assert_eq!(a.to_string(), "tensor([1.0, -2.5], FLOAT32)");
+        assert_eq!(b.to_string(), "tensor([0.1, 2.0], FLOAT64)");
+        let found = db.query(&format!("MATCH (?q :Q) WHERE ?q.b == {b} RETURN ?q")).unwrap();
+        assert_eq!(found.rows().len(), 2);
+    }
+
+    // `tensor` is not a reserved word.
+    db.execute("INSERT (tensor :tensor {tensor: 1})").unwrap();
+    assert_eq!(db.query("MATCH (?n :tensor) WHERE ?n == tensor RETURN ?n.tensor").unwrap().rows().len(), 1);
+}
+
+/// The string form is refused with a hint everywhere. In an import it must not fall back to
+/// storing the text as a plain string.
+#[test]
+fn tensor_string_syntax_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create(tmp.path().join("g")).unwrap();
+    for (old, hint) in [
+        (r#"tensorFloat("[1.0, 2.0]")"#, "tensor([1.0, 2.0], FLOAT32)"),
+        (r#"tensorDouble("[1.0, 2.0]")"#, "tensor([1.0, 2.0], FLOAT64)"),
+        (r#"tensor("[1.0, 2.0]")"#, "tensor([1.0, 2.0], FLOAT32)"),
+    ] {
+        for q in [format!("INSERT (N1 :N {{e: {old}}})"), format!("MATCH (?n) SET ?n.e = {old}")] {
+            let err = db.execute(&q).unwrap_err().to_string();
+            assert!(err.contains(hint), "{q}: {err}");
+        }
+        for (i, value) in [old.to_string(), format!("[{old}]")].into_iter().enumerate() {
+            let path = tmp.path().join(format!("{}_{i}", old.len()));
+            let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
+            let summary = imp.import_from_str(&format!("N1 :N e:{value}\n"), &path).unwrap();
+            assert!(summary.error_messages.iter().any(|e| e.contains(hint)), "{value}: {:?}", summary.error_messages);
+            let imported = Database::open(&path).unwrap();
+            let rows = imported.query("MATCH (?n :N) WHERE ?n.e IS NOT NULL RETURN ?n").unwrap();
+            assert!(rows.rows().is_empty(), "{value} was stored");
+        }
+    }
+    for bad in ["tensor([1.0, 2.0], FLOAT)", "tensor([1.0, 2.0], INT7)", "tensor([1.0, 2.0]", "tensor([1.0, ?x])"] {
+        assert!(db.execute(&format!("INSERT (N1 :N {{e: {bad}}})")).is_err(), "{bad}");
+    }
 }

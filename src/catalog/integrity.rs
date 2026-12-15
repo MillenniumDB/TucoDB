@@ -536,14 +536,14 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let db = Database::create(dir.path()).unwrap();
         for i in 0..6 {
-            db.execute(&format!(r#"INSERT (T{i} :T {{e: tensorFloat("[{i}.0, 1.0]")}})"#))
+            db.execute(&format!(r#"INSERT (T{i} :T {{e: tensor([{i}.0, 1.0])}})"#))
                 .unwrap();
         }
-        db.execute(r#"INSERT (T0)-[:R {w: tensorDouble("[1.0, 2.0]")}]->(T1)"#).unwrap();
-        db.execute(r#"MATCH (?n :T) WHERE ?n == T2 SET ?n.e = tensorFloat("[9.0, 9.0]")"#)
+        db.execute(r#"INSERT (T0)-[:R {w: tensor([1.0, 2.0], FLOAT64)}]->(T1)"#).unwrap();
+        db.execute(r#"MATCH (?n :T) WHERE ?n == T2 SET ?n.e = tensor([9.0, 9.0])"#)
             .unwrap();
         db.execute("MATCH (?n :T) WHERE ?n == T3 DETACH DELETE ?n").unwrap();
-        db.execute(r#"INSERT (T9 :T {e: tensorFloat("[7.0, 7.0]")})"#).unwrap();
+        db.execute(r#"INSERT (T9 :T {e: tensor([7.0, 7.0])})"#).unwrap();
         (dir, db)
     }
 

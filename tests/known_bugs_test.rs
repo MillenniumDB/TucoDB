@@ -594,10 +594,10 @@ fn q7_subtraction_without_spaces_and_negative_literals() {
 #[test]
 fn e3_tensor_top_k_preserves_null_distances() {
     let qm = format!(
-        "TQ :Art e:tensorFloat(\"[1.0, 0.0]\")\n\
-         TA :Art e:tensorFloat(\"[0.9, 0.1]\")\n\
-         TB :Art e:tensorFloat(\"[0.0, 1.0]\")\n\
-         TZ :Art e:tensorFloat(\"[0.0, 0.0]\")\n\
+        "TQ :Art e:tensor([1.0, 0.0])\n\
+         TA :Art e:tensor([0.9, 0.1])\n\
+         TB :Art e:tensor([0.0, 1.0])\n\
+         TZ :Art e:tensor([0.0, 0.0])\n\
          TC :Art title:\"no emb\"\n{}",
         filler_graph()
     );
@@ -649,12 +649,12 @@ fn e3_tensor_top_k_preserves_null_distances() {
 
     // Zero-norm query tensor and dim-mismatch query tensor still return NULL rows up to LIMIT.
     let zero_q = dists(
-        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensorFloat("[0.0, 0.0]"), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 3"#,
+        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensor([0.0, 0.0]), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 3"#,
     );
     assert_eq!(zero_q, vec![None, None, None]);
 
     let mismatch_q = dists(
-        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensorFloat("[1.0, 0.0, 0.0]"), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 2"#,
+        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensor([1.0, 0.0, 0.0]), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 2"#,
     );
     assert_eq!(mismatch_q, vec![None, None]);
 }
@@ -1293,7 +1293,7 @@ fn i4_invalid_utf8_lines_are_warned_and_skipped() {
 #[test]
 fn i5_import_malformed_tensor_is_line_error_not_fatal() {
     let qm = format!(
-        "A :P v:tensorFloat(\"[1,2]\")\nB :P v:tensorFloat(\"[1,x]\")\nC :P\n{}",
+        "A :P v:tensor([1,2])\nB :P v:tensor([1,x])\nC :P\n{}",
         filler_graph()
     );
     let (_dir, db) = try_import(&qm)
@@ -1403,7 +1403,7 @@ fn i6_failed_import_leaves_target_reusable() {
         }
     }
     let bad_import = |target: &std::path::Path| -> hupaludb::DatabaseError {
-        let input = format!("T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\n{}", filler_graph());
+        let input = format!("T1 :Vec v:tensor([1.0, 2.0, 3.0])\n{}", filler_graph());
         let mut reader = std::io::BufReader::new(std::io::Read::chain(
             std::io::Cursor::new(input.into_bytes()),
             FailingReader,
@@ -1416,7 +1416,7 @@ fn i6_failed_import_leaves_target_reusable() {
         };
         err
     };
-    let good = format!("{}T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\n", filler_graph());
+    let good = format!("{}T1 :Vec v:tensor([1.0, 2.0, 3.0])\n", filler_graph());
     let entries = |p: &std::path::Path| -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(p)
             .unwrap()

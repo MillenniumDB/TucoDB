@@ -1329,13 +1329,13 @@ fn import_stdin(
     Ok(PyImportSummary::from_rust(summary, total_secs))
 }
 
-/// Convenience helper to create a 32-bit float tensor (`tensorFloat`) for `$param` queries.
+/// Convenience helper to create a 32-bit float tensor (`FLOAT32`) for `$param` queries.
 #[pyfunction]
 fn tensor_f32(values: Vec<f32>) -> PyResult<PyTensor> {
     PyTensor::from_f32_vec(values)
 }
 
-/// Convenience helper to create a 64-bit float tensor (`tensorDouble`) for `$param` queries.
+/// Convenience helper to create a 64-bit float tensor (`FLOAT64`) for `$param` queries.
 #[pyfunction]
 fn tensor_f64(values: Vec<f64>) -> PyResult<PyTensor> {
     PyTensor::from_f64_vec(values)

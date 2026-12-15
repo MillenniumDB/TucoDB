@@ -34,11 +34,36 @@ impl TensorDType {
         dim * self.elem_size()
     }
 
-    pub const fn constructor_name(self) -> &'static str {
+    /// Canonical datatype name, as written in `tensor([...], FLOAT32)`.
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::F32 => "tensorFloat",
-            Self::F64 => "tensorDouble",
+            Self::F32 => "FLOAT32",
+            Self::F64 => "FLOAT64",
         }
+    }
+
+    /// Every accepted datatype name.
+    const NAMES: [(&'static str, Self); 5] = [
+        ("FLOAT32", Self::F32),
+        ("F32", Self::F32),
+        ("FLOAT64", Self::F64),
+        ("F64", Self::F64),
+        ("DOUBLE", Self::F64),
+    ];
+
+    /// Parses a datatype name (case-insensitive).
+    pub fn from_name(name: &str) -> std::result::Result<Self, String> {
+        Self::NAMES
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|&(_, dtype)| dtype)
+            .ok_or_else(|| {
+                format!(
+                    "Unknown tensor datatype '{}' (expected one of: {})",
+                    name,
+                    Self::NAMES.map(|(n, _)| n).join(", ")
+                )
+            })
     }
 }
 
@@ -59,10 +84,7 @@ impl TryFrom<u8> for TensorDType {
 
 impl fmt::Display for TensorDType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::F32 => write!(f, "f32"),
-            Self::F64 => write!(f, "f64"),
-        }
+        f.write_str(self.name())
     }
 }
 
@@ -169,24 +191,24 @@ fn strip_tensor_brackets(raw: &str) -> std::result::Result<&str, String> {
     Ok(inner)
 }
 
-/// Parses a `tensorFloat("[1.0, 1.5, 3.2]")` payload string into a validated `Arc<[f32]>`.
+/// Parses the list text `[1.0, 1.5, 3.2]` of a `FLOAT32` tensor literal into a validated `Arc<[f32]>`.
 pub fn parse_tensor_f32(raw: &str) -> std::result::Result<Arc<[f32]>, String> {
     let inner = strip_tensor_brackets(raw)?;
     let mut out = Vec::new();
     for (idx, part) in inner.split(',').enumerate() {
         let token = part.trim();
         if token.is_empty() {
-            return Err(format!("Empty element in tensorFloat at index {}", idx));
+            return Err(format!("Empty element in FLOAT32 tensor at index {}", idx));
         }
         let v: f32 = token.parse().map_err(|_| {
             format!(
-                "Invalid float '{}' in tensorFloat at index {}",
+                "Invalid float '{}' in FLOAT32 tensor at index {}",
                 token, idx
             )
         })?;
         if !v.is_finite() {
             return Err(format!(
-                "Non-finite float '{}' in tensorFloat at index {} (NaN and Inf are rejected)",
+                "Non-finite float '{}' in FLOAT32 tensor at index {} (NaN and Inf are rejected)",
                 token, idx
             ));
         }
@@ -208,24 +230,24 @@ pub fn parse_tensor_f32(raw: &str) -> std::result::Result<Arc<[f32]>, String> {
     Ok(Arc::from(out))
 }
 
-/// Parses a `tensorDouble("[1.0, 1.5, 3.2]")` payload string into a validated `Arc<[f64]>`.
+/// Parses the list text `[1.0, 1.5, 3.2]` of a `FLOAT64` tensor literal into a validated `Arc<[f64]>`.
 pub fn parse_tensor_f64(raw: &str) -> std::result::Result<Arc<[f64]>, String> {
     let inner = strip_tensor_brackets(raw)?;
     let mut out = Vec::new();
     for (idx, part) in inner.split(',').enumerate() {
         let token = part.trim();
         if token.is_empty() {
-            return Err(format!("Empty element in tensorDouble at index {}", idx));
+            return Err(format!("Empty element in FLOAT64 tensor at index {}", idx));
         }
         let v: f64 = token.parse().map_err(|_| {
             format!(
-                "Invalid double '{}' in tensorDouble at index {}",
+                "Invalid double '{}' in FLOAT64 tensor at index {}",
                 token, idx
             )
         })?;
         if !v.is_finite() {
             return Err(format!(
-                "Non-finite double '{}' in tensorDouble at index {} (NaN and Inf are rejected)",
+                "Non-finite double '{}' in FLOAT64 tensor at index {} (NaN and Inf are rejected)",
                 token, idx
             ));
         }
@@ -247,19 +269,43 @@ pub fn parse_tensor_f64(raw: &str) -> std::result::Result<Arc<[f64]>, String> {
     Ok(Arc::from(out))
 }
 
-/// Parses a typed tensor literal given its constructor name (`tensorFloat` or `tensorDouble`,
-/// case-insensitive). Returns `None` if `datatype` is not a tensor constructor.
-pub fn parse_typed_tensor(
-    datatype: &str,
-    raw: &str,
-) -> Option<std::result::Result<Value, String>> {
-    if datatype.eq_ignore_ascii_case("tensorFloat") {
-        Some(parse_tensor_f32(raw).map(Value::TensorF32))
-    } else if datatype.eq_ignore_ascii_case("tensorDouble") {
-        Some(parse_tensor_f64(raw).map(Value::TensorF64))
+/// Parses the text between the parentheses of a `tensor([1.0, 2.5], FLOAT64)` literal. The
+/// datatype is optional and defaults to `FLOAT32`. Shared by MQL and `.qm` imports, which pass
+/// the raw source text so that each element is parsed directly at its own precision.
+pub fn parse_tensor_args(raw: &str) -> std::result::Result<Value, String> {
+    let raw = raw.trim();
+    let Some(list_end) = raw.find(']') else {
+        return Err("Tensor literal must be enclosed in '[' and ']'".to_string());
+    };
+    let (list, rest) = raw.split_at(list_end + 1);
+    let rest = rest.trim();
+    let dtype = if rest.is_empty() {
+        TensorDType::F32
+    } else if let Some(name) = rest.strip_prefix(',') {
+        TensorDType::from_name(name.trim())?
     } else {
-        None
+        return Err(format!("Expected ',' or ')' after the tensor list, found '{}'", rest));
+    };
+    match dtype {
+        TensorDType::F32 => parse_tensor_f32(list).map(Value::TensorF32),
+        TensorDType::F64 => parse_tensor_f64(list).map(Value::TensorF64),
     }
+}
+
+/// The error for a tensor written with string syntax (`tensorFloat("[...]")`,
+/// `tensorDouble("[...]")` or `tensor("[...]")`), or `None` if `name` is not one of them.
+pub fn string_tensor_syntax_error(name: &str) -> Option<String> {
+    let dtype = if name.eq_ignore_ascii_case("tensorFloat") || name.eq_ignore_ascii_case("tensor") {
+        TensorDType::F32
+    } else if name.eq_ignore_ascii_case("tensorDouble") {
+        TensorDType::F64
+    } else {
+        return None;
+    };
+    Some(format!(
+        "Invalid tensor syntax '{}(...)': write the elements as a list, e.g. tensor([1.0, 2.0], {})",
+        name, dtype
+    ))
 }
 
 /// Computes a deterministic 32-bit hash over canonical little-endian `f32` bytes (`-0.0` -> `+0.0`).
@@ -678,6 +724,33 @@ mod tests {
         assert!(parse_tensor_f32("[1.0, NaN]").is_err());
         assert!(parse_tensor_f32("[1.0, inf]").is_err());
         assert!(parse_tensor_f64("[1.0, -Infinity]").is_err());
+    }
+
+    #[test]
+    fn test_parse_tensor_args() {
+        let f32s = |v: &[f32]| Value::TensorF32(Arc::from(v));
+        let f64s = |v: &[f64]| Value::TensorF64(Arc::from(v));
+        assert_eq!(parse_tensor_args("[1, -2.5, 3e2]"), Ok(f32s(&[1.0, -2.5, 300.0])));
+        assert_eq!(parse_tensor_args(" [0.1, 2] , float32 "), Ok(f32s(&[0.1, 2.0])));
+        for name in ["FLOAT64", "F64", "DOUBLE", "double"] {
+            assert_eq!(parse_tensor_args(&format!("[0.1, 2], {name}")), Ok(f64s(&[0.1, 2.0])));
+        }
+        for (bad, needle) in [
+            ("[1.0, 2.0], FLOAT", "'FLOAT' (expected one of: FLOAT32, F32, FLOAT64, F64, DOUBLE)"),
+            ("[1.0, 2.0], INT7", "Unknown tensor datatype 'INT7'"),
+            ("[1.0, 2.0],", "Unknown tensor datatype ''"),
+            ("[1.0, 2.0] F32", "Expected ','"),
+            ("[1.0, 2.0], F32, 2", "Unknown tensor datatype"),
+            ("[1.0, 2.0", "enclosed"),
+            ("[1.0]", "below minimum"),
+            ("[]", "cannot be empty"),
+            ("[1.0, x]", "Invalid float 'x'"),
+            ("[1.0, NaN]", "Non-finite"),
+            ("[1.0, 1e39]", "Non-finite"),
+        ] {
+            let err = parse_tensor_args(bad).unwrap_err();
+            assert!(err.contains(needle), "{bad}: {err}");
+        }
     }
 
     #[test]

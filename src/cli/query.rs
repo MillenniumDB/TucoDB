@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
-use hupaludb::catalog::{GraphCatalog, Value};
+use hupaludb::catalog::{GraphCatalog, TensorDType, Value};
 use hupaludb::query::params::Params;
 use hupaludb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
 use hupaludb::storage::resolve_existing_graph_folder;
@@ -261,13 +261,44 @@ fn format_result_value(val: &Value, catalog: &GraphCatalog, format: OutputFormat
         (_, Value::Edge(eid)) => format!("_e{}", eid.id),
         (OutputFormat::Table, Value::String(s)) => format!("\"{}\"", s),
         (OutputFormat::Csv, Value::String(s)) => s.to_string(),
-        (_, Value::List(_)) | (_, Value::Dict(_)) => format_nested_value(val, catalog),
+        (
+            _,
+            Value::List(_) | Value::Dict(_) | Value::TensorF32(_) | Value::TensorF64(_),
+        ) => format_nested_value(val, catalog, format),
         (_, Value::Path(p)) => p.format_with_catalog(catalog),
         (_, other) => format!("{}", other),
     }
 }
 
-fn format_nested_value(val: &Value, catalog: &GraphCatalog) -> String {
+/// Tensors with more elements than this are shortened in table output.
+const MAX_TABLE_TENSOR_ELEMS: usize = 8;
+
+/// `tensor([0.12, -0.5, 0.33, ...], FLOAT32) (768 values)` for a tensor too long for a table
+/// cell, or `None` if `val` is printed in full.
+fn shortened_tensor(val: &Value) -> Option<String> {
+    fn shorten<T: std::fmt::Debug>(vals: &[T], dtype: TensorDType) -> Option<String> {
+        if vals.len() <= MAX_TABLE_TENSOR_ELEMS {
+            return None;
+        }
+        let [a, b, c, ..] = vals else { return None };
+        Some(format!(
+            "tensor([{a:?}, {b:?}, {c:?}, ...], {dtype}) ({} values)",
+            vals.len()
+        ))
+    }
+    match val {
+        Value::TensorF32(vals) => shorten(vals, TensorDType::F32),
+        Value::TensorF64(vals) => shorten(vals, TensorDType::F64),
+        _ => None,
+    }
+}
+
+fn format_nested_value(val: &Value, catalog: &GraphCatalog, format: OutputFormat) -> String {
+    if format == OutputFormat::Table
+        && let Some(short) = shortened_tensor(val)
+    {
+        return short;
+    }
     match val {
         Value::Node(nid) => match catalog.get_node_name_typed(*nid) {
             Ok(Some(name)) => name.to_string(),
@@ -280,7 +311,7 @@ fn format_nested_value(val: &Value, catalog: &GraphCatalog) -> String {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&format_nested_value(item, catalog));
+                out.push_str(&format_nested_value(item, catalog, format));
             }
             out.push(']');
             out
@@ -294,7 +325,7 @@ fn format_nested_value(val: &Value, catalog: &GraphCatalog) -> String {
                 out.push('"');
                 out.push_str(k);
                 out.push_str("\": ");
-                out.push_str(&format_nested_value(v, catalog));
+                out.push_str(&format_nested_value(v, catalog, format));
             }
             out.push('}');
             out
@@ -674,6 +705,26 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// Tables shorten long tensors, also inside lists; CSV never loses elements.
+    #[test]
+    fn long_tensors_are_shortened_only_in_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::create(dir.path().join("g")).unwrap();
+        let show = |v: &Value, f| format_result_value(v, db.catalog(), f);
+        let tensor = |n: usize| Value::TensorF32((0..n).map(|i| i as f32 / 2.0).collect());
+
+        let full8 = "tensor([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5], FLOAT32)";
+        assert_eq!(show(&tensor(8), OutputFormat::Table), full8);
+        let short = "tensor([0.0, 0.5, 1.0, ...], FLOAT32) (9 values)";
+        assert_eq!(show(&tensor(9), OutputFormat::Table), short);
+        let csv = show(&tensor(9), OutputFormat::Csv);
+        assert_eq!(csv, full8.replace("3.5]", "3.5, 4.0]"));
+
+        let list = Value::List(vec![tensor(9)]);
+        assert_eq!(show(&list, OutputFormat::Table), format!("[{short}]"));
+        assert_eq!(show(&list, OutputFormat::Csv), format!("[{csv}]"));
+    }
 
     #[test]
     fn repl_line_handles_normal_query() {

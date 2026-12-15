@@ -101,7 +101,7 @@ fn format_tensor_f32(vals: &[f32]) -> String {
             out.push_str(", ");
         }
         let v = if v == 0.0 { 0.0f32 } else { v };
-        let _ = write!(out, "{}", v);
+        let _ = write!(out, "{:?}", v);
     }
     out.push(']');
     out
@@ -114,7 +114,7 @@ fn format_tensor_f64(vals: &[f64]) -> String {
             out.push_str(", ");
         }
         let v = if v == 0.0 { 0.0f64 } else { v };
-        let _ = write!(out, "{}", v);
+        let _ = write!(out, "{:?}", v);
     }
     out.push(']');
     out

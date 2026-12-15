@@ -1089,26 +1089,10 @@ impl fmt::Display for Value {
                 }
                 write!(f, "}}")
             }
-            Self::TensorF32(vals) => {
-                write!(f, "tensorFloat(\"[")?;
-                for (i, v) in vals.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", v)?;
-                }
-                write!(f, "]\")")
-            }
-            Self::TensorF64(vals) => {
-                write!(f, "tensorDouble(\"[")?;
-                for (i, v) in vals.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", v)?;
-                }
-                write!(f, "]\")")
-            }
+            // Slice `Debug` keeps the decimal point (`[1.0, 2.5]`) and prints each element with
+            // the fewest digits that parse back to it.
+            Self::TensorF32(vals) => write!(f, "tensor({:?}, FLOAT32)", vals),
+            Self::TensorF64(vals) => write!(f, "tensor({:?}, FLOAT64)", vals),
             Self::Path(p) => write!(f, "{}", p),
         }
     }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{
-    DateTime, Decimal, GraphCatalog, IndexTarget, NodeName, Value, parse_typed_tensor,
+    DateTime, Decimal, GraphCatalog, IndexTarget, NodeName, Value, string_tensor_syntax_error,
 };
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::op::{
@@ -2503,34 +2503,18 @@ impl<'a> QueryParser<'a> {
                         })?;
                     Value::DateTime(dt)
                 }
+                TokenKind::Tensor(value) => value,
                 TokenKind::Ident(name)
-                    if (name.eq_ignore_ascii_case("tensorFloat")
-                        || name.eq_ignore_ascii_case("tensorDouble"))
-                        && *self.peek_kind() == TokenKind::LPar =>
+                    if *self.peek_kind() == TokenKind::LPar
+                        && string_tensor_syntax_error(&name).is_some() =>
                 {
-                    self.advance(); // consume '('
-                    let tok = self.peek().clone();
-                    let val_str = match tok.kind {
-                        TokenKind::String(s) => {
-                            self.advance();
-                            s
-                        }
-                        other => {
-                            return Err(format!(
-                                "Expected string literal inside {}(...) for property '{}', found {:?} at line {}, col {}",
-                                name, key, other, tok.span.line, tok.span.col
-                            ));
-                        }
-                    };
-                    self.expect(&TokenKind::RPar)?;
-                    parse_typed_tensor(&name, &val_str)
-                        .expect("tensor constructor checked above")
-                        .map_err(|msg| {
-                            format!(
-                                "Invalid {} literal for property '{}': {}",
-                                name, key, msg
-                            )
-                        })?
+                    return Err(format!(
+                        "{} for property '{}' at line {}, col {}",
+                        string_tensor_syntax_error(&name).expect("checked above"),
+                        key,
+                        val_tok.span.line,
+                        val_tok.span.col
+                    ));
                 }
                 other => {
                     return Err(format!(

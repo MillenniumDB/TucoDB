@@ -62,7 +62,7 @@ impl BindingIdIter for FixedIdListIter {
     }
 }
 
-/// Physical plan for exact inline tensor property lookups (`{emb: tensorFloat("...")}`),
+/// Physical plan for exact inline tensor property lookups (`{emb: tensor(...)}`),
 /// backed by pre-verified entity IDs from `GraphCatalog::find_entities_with_tensor_property`.
 #[derive(Debug, Clone)]
 pub struct TensorExactPlan {

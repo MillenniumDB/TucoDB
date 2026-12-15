@@ -1,6 +1,6 @@
 CALL HYBRID_SEARCH({
     sparse: { index: "paper_bm25", query: "bm25 hybrid graph" },
-    dense:  { property: "emb", query: tensorFloat("[1.0, 0.0, 0.0, 0.0]"), metric: "cosine" },
+    dense:  { property: "emb", query: tensor([1.0, 0.0, 0.0, 0.0]), metric: "cosine" },
     fusion: "linear",
     alpha: 0.5,
     limit: 3,

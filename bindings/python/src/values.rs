@@ -147,14 +147,14 @@ impl PyTensor {
 
 #[pymethods]
 impl PyTensor {
-    /// Constructs a 32-bit float tensor (`tensorFloat`) from a Python sequence of numbers.
+    /// Constructs a 32-bit float tensor (`FLOAT32`) from a Python sequence of numbers.
     #[classmethod]
     #[pyo3(name = "f32")]
     fn new_f32(_cls: &Bound<'_, pyo3::types::PyType>, values: Vec<f32>) -> PyResult<Self> {
         Self::from_f32_vec(values)
     }
 
-    /// Constructs a 64-bit float tensor (`tensorDouble`) from a Python sequence of numbers.
+    /// Constructs a 64-bit float tensor (`FLOAT64`) from a Python sequence of numbers.
     #[classmethod]
     #[pyo3(name = "f64")]
     fn new_f64(_cls: &Bound<'_, pyo3::types::PyType>, values: Vec<f64>) -> PyResult<Self> {
