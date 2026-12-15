@@ -7,7 +7,7 @@ pub use crate::catalog::decimal::Decimal;
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
 use crate::catalog::path::GraphPath;
 use crate::catalog::strings::write_size;
-use crate::catalog::tensor::{TensorDType, hash32_f32, hash32_f64};
+use crate::catalog::tensor::{MAX_TENSOR_DIM, TensorDType, TensorType, hash32_f32, hash32_f64};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
 use crate::storage::page::PageId;
@@ -29,16 +29,16 @@ pub enum ValueDiskType {
     Dict = 11,
     Invalid = 12,
     Uint64 = 13,
-    TensorF32 = 14,
-    TensorF64 = 15,
+    // 14 and 15 were tensors in format 1.0.
     /// References to graph objects (C7). The 8 bytes are the id, big-endian, so records sort
     /// by id. Before these tags existed, such values were stored with the `Integer` tag.
     Node = 16,
     Edge = 17,
     Label = 18,
     Key = 19,
-    /// A tensor of a shape other than its key's first `TensorF32`/`TensorF64` one (format 1.1).
-    Tensor = 20,
+    /// Tensors: 0x20 plus the `TensorDType`. 0x22..=0x2F are for further datatypes.
+    TensorF32 = 0x20,
+    TensorF64 = 0x21,
 }
 
 impl TryFrom<u8> for ValueDiskType {
@@ -60,13 +60,12 @@ impl TryFrom<u8> for ValueDiskType {
             11 => Ok(Self::Dict),
             12 => Ok(Self::Invalid),
             13 => Ok(Self::Uint64),
-            14 => Ok(Self::TensorF32),
-            15 => Ok(Self::TensorF64),
             16 => Ok(Self::Node),
             17 => Ok(Self::Edge),
             18 => Ok(Self::Label),
             19 => Ok(Self::Key),
-            20 => Ok(Self::Tensor),
+            0x20 => Ok(Self::TensorF32),
+            0x21 => Ok(Self::TensorF64),
             other => Err(DatabaseError::InvalidNodeFormat(
                 crate::storage::page::PageId::unassigned(),
                 format!("Unknown ValueDiskType byte: 0x{:02X}", other),
@@ -132,18 +131,10 @@ impl Value {
         matches!(self, Self::TensorF32(_) | Self::TensorF64(_))
     }
 
-    pub fn tensor_dtype(&self) -> Option<TensorDType> {
+    pub fn tensor_type(&self) -> Option<TensorType> {
         match self {
-            Self::TensorF32(_) => Some(TensorDType::F32),
-            Self::TensorF64(_) => Some(TensorDType::F64),
-            _ => None,
-        }
-    }
-
-    pub fn tensor_dim(&self) -> Option<usize> {
-        match self {
-            Self::TensorF32(v) => Some(v.len()),
-            Self::TensorF64(v) => Some(v.len()),
+            Self::TensorF32(v) => Some(TensorType::new(TensorDType::F32, v.len() as u32)),
+            Self::TensorF64(v) => Some(TensorType::new(TensorDType::F64, v.len() as u32)),
             _ => None,
         }
     }
@@ -156,39 +147,34 @@ impl Value {
         }
     }
 
-    /// Encodes a tensor reference (`dtype`, 32-bit content hash, 32-bit slot ID) into a 9-byte record.
-    /// Encodes a reference to slot `slot_id` of shape `shape_id` of the property key:
-    /// - shape 0: `[TensorF32 | TensorF64, hash32: u32 BE, slot_id: u32 BE]`,
-    /// - others: `[Tensor, shape_id: u8, hash32 without its low byte: 3 bytes BE, slot_id: u32 BE]`.
+    /// Encodes a reference to slot `slot_id` of the store of tensors of type `ty`:
+    /// `[0x20 | dtype, dim - 1: u16 BE, top 2 bytes of hash32 BE, slot_id: u32 BE]`.
     ///
     /// The bytes before the slot ID are the same for equal tensors, so they serve as an index
-    /// prefix for exact lookups; a shorter hash only means more candidates to verify.
-    pub fn encode_tensor(shape_id: u8, dtype: TensorDType, hash32: u32, slot_id: u32) -> Record<9> {
+    /// prefix for exact lookups. The hash only narrows them: candidates must be verified.
+    pub fn encode_tensor(ty: TensorType, hash32: u32, slot_id: u32) -> Record<9> {
+        debug_assert!((2..=MAX_TENSOR_DIM as u32).contains(&ty.dim));
         let mut bytes = [0u8; 9];
-        if shape_id == 0 {
-            bytes[0] = match dtype {
-                TensorDType::F32 => ValueDiskType::TensorF32 as u8,
-                TensorDType::F64 => ValueDiskType::TensorF64 as u8,
-            };
-            bytes[1..5].copy_from_slice(&hash32.to_be_bytes());
-        } else {
-            bytes[0] = ValueDiskType::Tensor as u8;
-            bytes[1] = shape_id;
-            bytes[2..5].copy_from_slice(&hash32.to_be_bytes()[..3]);
-        }
+        bytes[0] = match ty.dtype {
+            TensorDType::F32 => ValueDiskType::TensorF32 as u8,
+            TensorDType::F64 => ValueDiskType::TensorF64 as u8,
+        };
+        bytes[1..3].copy_from_slice(&((ty.dim - 1) as u16).to_be_bytes());
+        bytes[3..5].copy_from_slice(&hash32.to_be_bytes()[..2]);
         bytes[5..9].copy_from_slice(&slot_id.to_be_bytes());
         Record::new(bytes)
     }
 
-    /// Decodes a tensor 9-byte record into `(shape_id, slot_id)` if the tag is a tensor type.
-    pub fn decode_tensor_record(record: &Record<9>) -> Option<(u8, u32)> {
-        let shape_id = match ValueDiskType::try_from(record[0]).ok()? {
-            ValueDiskType::TensorF32 | ValueDiskType::TensorF64 => 0,
-            ValueDiskType::Tensor => record[1],
+    /// Decodes a tensor 9-byte record into `(type, slot_id)` if the tag is a tensor type.
+    pub fn decode_tensor_record(record: &Record<9>) -> Option<(TensorType, u32)> {
+        let dtype = match ValueDiskType::try_from(record[0]).ok()? {
+            ValueDiskType::TensorF32 => TensorDType::F32,
+            ValueDiskType::TensorF64 => TensorDType::F64,
             _ => return None,
         };
+        let dim = u32::from(u16::from_be_bytes([record[1], record[2]])) + 1;
         let slot_id = u32::from_be_bytes(record[5..9].try_into().unwrap());
-        Some((shape_id, slot_id))
+        Some((TensorType::new(dtype, dim), slot_id))
     }
 
     pub fn is_null(&self) -> bool {
@@ -782,7 +768,7 @@ impl Value {
                 let bytes = get_ext_fn(offset)?;
                 Self::decode_dict_bytes(&bytes)
             }
-            ValueDiskType::TensorF32 | ValueDiskType::TensorF64 | ValueDiskType::Tensor => {
+            ValueDiskType::TensorF32 | ValueDiskType::TensorF64 => {
                 Err(DatabaseError::InvalidNodeFormat(
                     PageId::unassigned(),
                     "Tensor records must be decoded via GraphCatalog with (key_id, entity_kind)".into(),

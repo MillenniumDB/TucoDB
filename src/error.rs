@@ -25,6 +25,11 @@ pub enum DatabaseError {
         supported: FormatVersion,
     },
 
+    #[error(
+        "This database stores tensors in the format of an older version, which is no longer supported; import its data again"
+    )]
+    OldTensorFormat,
+
     #[error("All buffer frames are currently pinned, no frame available for eviction")]
     BufferPoolFull,
 

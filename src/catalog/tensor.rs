@@ -12,12 +12,13 @@ pub const MIN_TENSOR_DIM: usize = 2;
 /// Maximum allowed number of elements in a tensor property (`2^16`).
 pub const MAX_TENSOR_DIM: usize = 65_536;
 
-/// Element precision of a tensor property.
+/// Element precision of a tensor property. The values are stored on disk, and must fit in 4 bits
+/// (see `Value::encode_tensor`).
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TensorDType {
-    F32 = 1,
-    F64 = 2,
+    F32 = 0,
+    F64 = 1,
 }
 
 impl TensorDType {
@@ -72,8 +73,8 @@ impl TryFrom<u8> for TensorDType {
 
     fn try_from(val: u8) -> Result<Self> {
         match val {
-            1 => Ok(Self::F32),
-            2 => Ok(Self::F64),
+            0 => Ok(Self::F32),
+            1 => Ok(Self::F64),
             other => Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 format!("Unknown TensorDType byte: 0x{:02X}", other),
@@ -85,6 +86,36 @@ impl TryFrom<u8> for TensorDType {
 impl fmt::Display for TensorDType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
+    }
+}
+
+/// Datatype and dimension of a tensor. Only tensors of the same type can be compared, and each
+/// type of a property key has its own sidecar files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TensorType {
+    pub dtype: TensorDType,
+    /// Number of elements, in `2..=MAX_TENSOR_DIM`.
+    pub dim: u32,
+}
+
+impl TensorType {
+    pub const fn new(dtype: TensorDType, dim: u32) -> Self {
+        Self { dtype, dim }
+    }
+
+    /// The name used in sidecar file names, such as `f32x3`.
+    pub fn file_tag(self) -> String {
+        let dtype = match self.dtype {
+            TensorDType::F32 => "f32",
+            TensorDType::F64 => "f64",
+        };
+        format!("{dtype}x{}", self.dim)
+    }
+}
+
+impl fmt::Display for TensorType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}[{}]", self.dtype, self.dim)
     }
 }
 
@@ -680,6 +711,10 @@ impl QueryTensor {
             }),
             _ => None,
         }
+    }
+
+    pub fn tensor_type(&self) -> TensorType {
+        TensorType::new(self.dtype(), self.dim() as u32)
     }
 
     #[inline]

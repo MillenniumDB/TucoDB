@@ -163,22 +163,20 @@ Unlike offline `bulk_load` (which writes contiguous page ranges to `W: Write`), 
 Files: [`src/catalog/tensor.rs`](../src/catalog/tensor.rs), [`src/storage/tensor_store.rs`](../src/storage/tensor_store.rs), [`src/query/executor/binding_iter/tensor_top_k_scan.rs`](../src/query/executor/binding_iter/tensor_top_k_scan.rs), [`src/query/optimizer/mod.rs`](../src/query/optimizer/mod.rs).
 
 ### 5.1 Storage & Transactional Protocol
-- A key can hold tensors of several **shapes** (`dtype`, `dim`). Each gets a shape ID (`u8`, so up to 256 per key), in order of first use, shared by nodes and edges.
-- Every `(key_id, shape_id, is_edge)` tensor collection has its own two sidecar files inside the graph directory, so each `.vec` keeps a fixed stride. Shape 0 uses the names below; the others add `_s{shape_id}` after the key ID (`tensor_k5_s1_node.vec`).
-  - `tensor_k{key_id}_{node|edge}.vec`: Contiguous packed little-endian `f32`/`f64` vectors (`stride = dim * elem_size`).
-  - `tensor_k{key_id}_{node|edge}.meta`: Fixed 16-byte slot records:
+- A key can hold tensors of several types (`TensorType { dtype, dim }`), up to `MAX_TENSOR_TYPES` (256).
+- Every `(key_id, type, is_edge)` tensor collection has its own two sidecar files inside the graph directory, so each `.vec` keeps a fixed stride. `{type}` is the datatype and dimension, as in `tensor_k5_f32x3_node.vec`.
+  - `tensor_k{key_id}_{type}_{node|edge}.vec`: Contiguous packed little-endian `f32`/`f64` vectors (`stride = dim * elem_size`).
+  - `tensor_k{key_id}_{type}_{node|edge}.meta`: Fixed 16-byte slot records:
     ```text
     [0..6]   entity_id (u48 BE)
     [6]      flags     (1 = alive, 0 = free)
     [7]      reserved  (0)
     [8..16]  norm: f64 LE (when alive) OR [next_free: u32 LE, 0u32] (when free)
     ```
-- Main `.db` B+Trees (`node_key_value`, `key_value_node`, etc.) store a compact 9-byte reference:
-  - Shape 0: `[ValueDiskType::TensorF32|F64 (1B), hash32 (4B BE), slot_id (4B BE)]`.
-  - Others: `[ValueDiskType::Tensor (1B), shape_id (1B), top 3 bytes of hash32 (BE), slot_id (4B BE)]`. The hash only narrows exact lookups; candidates are always compared with the stored vector.
-- `CatalogStats::tensor_shapes` persists one `TensorShapeMeta { key_id, shape_id, dtype, dim, node_slot_count, node_free_head, edge_slot_count, edge_free_head }` in Page 0 / continuation pages.
-- **Format version:** Shape 0 is stored as in format 1.0, so 1.0 databases open unchanged. Committing a key's second shape raises Page 0 to 1.1 (`TENSOR_SHAPES_FORMAT_VERSION`), which older binaries refuse.
-- **Changing shape:** `SET` can replace a tensor with one of another shape: the new one goes to its shape's store and the old slot is freed in the store its record names.
+- Main `.db` B+Trees (`node_key_value`, `key_value_node`, etc.) store a compact 9-byte reference that includes the type: `[0x20 | dtype (1B), dim - 1 (2B BE), top 2 bytes of hash32 (BE), slot_id (4B BE)]`. The dtype is `0` for `FLOAT32` and `1` for `FLOAT64`; tags `0x22`–`0x2F` are left for more. The hash only narrows exact lookups; candidates are always compared with the stored vector.
+- `CatalogStats::tensor_types` persists one `TensorTypeMeta { key_id, ty, node_slot_count, node_free_head, edge_slot_count, edge_free_head }` per key and type in Page 0 / continuation pages.
+- **Format version:** Tensors need format 1.1. A 1.0 database without tensors opens unchanged, and committing its first tensor raises Page 0 to 1.1 (`TENSOR_TYPES_FORMAT_VERSION`), which older binaries refuse. A 1.0 database with tensors used another layout: opening it fails with `DatabaseError::OldTensorFormat`, and its data must be imported again.
+- **Changing type:** `SET` can replace a tensor with one of another type: the new one goes to its type's store and the old slot is freed in the store its record names.
 - **Transaction safety:** Writes during an active transaction never overwrite committed slots: new vectors go into appended slots or committed free slots, frees are queued in `deferred_frees`, and a reused free slot's ALIVE record stays in memory (`pending_alive`). The commit is two-phase around the `.db` journal:
   1. `prepare_commit()` plans the `.meta` writes (reused slots become ALIVE, deferred frees join the free list) and logs the before-image of every committed record they overwrite, plus each sidecar's committed length, as sidecar records in the `.db` rollback journal (`docs/transactions_and_updates.md` §2.1).
   2. The journal is synced and the `.db` pages written and synced; then, still before the commit point, `apply_commit()` writes the planned records and syncs `.vec`/`.meta` (and the directory, for sidecars created by the transaction).
@@ -193,7 +191,7 @@ Files: [`src/catalog/tensor.rs`](../src/catalog/tensor.rs), [`src/storage/tensor
      - Sort expression is a `TensorDistance` (directly or via single-binding `Op::Let`),
      - Child is a single-node BGP with 0+ fixed labels (no edges, properties, ranges, or paths), optionally preceded by `Op::Let` on `UnitTable`,
      - One side of the distance expression is `target_var.<tensor_key>`.
-   - Only the store of the query tensor's shape is scanned. Nodes with a tensor of another shape, or a value of another type, get a NULL distance, like nodes without the property.
+   - Only the store of the query tensor's type is scanned. Nodes with a tensor of another type, or a value that is not a tensor, get a NULL distance, like nodes without the property.
    - **Adaptive label filtering inside `TensorTopKScan`:**
      - No labels → `TensorFileStore::parallel_top_k_scan` across all slots (chunks of ~2 MB across `min(cpus, 16)` threads when `slot_count >= 2048`, pre-skipping chunks where no slot passes the filter).
      - Selective labels (`candidates.len() * 16 < total_slots`) → direct `get_tensor_slot` + `distance_to_slot` probes with bounded `BinaryHeap`.
@@ -207,7 +205,7 @@ Files: [`src/storage/sparse_search/hybrid.rs`](../src/storage/sparse_search/hybr
 
 ### 6.1 Execution Pipeline (`HybridSearchScan::begin`)
 1. Evaluates all dynamic expressions (`sparse.*`, `dense.*`, `fusion`, `alpha`, `rrf_k`, `oversample`, `limit`, `labels`) against the current `ExecutionContext` (supporting `$params` and upstream `LET`/`MATCH` variables).
-2. Resolves `bm25_idx` and checks `is_edge = (bm25_meta.target == IndexTarget::EdgeProperty)` so the dense side always opens the matching node or edge `TensorFileStore` (preventing node/edge ID collisions). Opens the store of the `query_tensor` `(dtype, dim)`, and fails if the property has tensors but none of that shape.
+2. Resolves `bm25_idx` and checks `is_edge = (bm25_meta.target == IndexTarget::EdgeProperty)` so the dense side always opens the matching node or edge `TensorFileStore` (preventing node/edge ID collisions). Opens the store of the `query_tensor`'s type, and fails if the property has tensors but none of that type.
 3. Resolves any label filter **once** via `resolve_entity_filter` (intersecting `label_node` for nodes or `label_from_to_edge` for edges) into a shared `EntityFilter`.
 4. Computes `candidate_k = max(limit * oversample, MIN_HYBRID_CANDIDATES (100))` and executes the sparse branch (`Bm25Index::search_top_k`) and dense branch (`run_dense_top_k`) concurrently inside `std::thread::scope`.
 5. **Exact Score Backfill (both ways):** When `fusion` is `Linear` or `Dbsf`, any entity present in `sparse_hits` but absent from `dense_hits` is probed via `get_tensor_slot` + `store.distance_to_slot` so its true dense similarity enters normalization instead of `0.0`; and any entity present only in `dense_hits` gets its exact BM25 score from `Bm25Index::score_entities` (one postings probe per query term and entity), so a dense hit that also matches the text is not scored as a non-match.

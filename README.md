@@ -195,7 +195,7 @@ A HupaluDB database is stored as a self-contained folder containing:
 
 - `graph.db` — primary paged storage file (catalog header, 14 graph B+Trees, external string store, free list, text & BM25 indexes).
 - `graph.db-journal` — transient rollback journal present only during active write transactions or before crash recovery.
-- `tensor_k<id>[_s<shape>]_{node,edge}.{vec,meta}` — sidecar files created automatically when tensor properties are stored.
+- `tensor_k<id>_<type>_{node,edge}.{vec,meta}` (such as `tensor_k5_f32x3_node.vec`) — sidecar files created automatically when tensor properties are stored.
 
 To back up or move a database safely, close any open write handles (ensuring no `graph.db-journal` remains) and copy the **entire graph folder** together so `graph.db` and any tensor sidecars stay consistent. You can verify a copy at any time with `hupaludb inspect --check <folder>`.
 

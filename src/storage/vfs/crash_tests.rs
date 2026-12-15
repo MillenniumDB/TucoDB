@@ -585,7 +585,7 @@ fn tensors() -> Scenario {
                 "MATCH (?n :T) WHERE ?n == T8 DETACH DELETE ?n".into(),
                 format!("INSERT (U4 :T {{e: {}}})", t(54)),
             ]),
-            // A second shape of `e`: replacing frees a slot in the first shape's store. Then back.
+            // A second type of `e`: replacing frees a slot in the first type's store. Then back.
             exec("MATCH (?n :T) WHERE ?n == T9 SET ?n.e = tensor([1.0, 2.0])"),
             Step::RolledBack(vec![
                 "MATCH (?n :T) WHERE ?n == T10 SET ?n.e = tensor([3.0, 4.0])".into(),

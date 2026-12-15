@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-use hupaludb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, TensorDType, parse_tensor_f32};
+use hupaludb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, TensorDType, TensorType, parse_tensor_f32};
 use hupaludb::storage::{MAIN_DB_FILENAME, tensor_meta_path, tensor_vec_path};
 use hupaludb::{Database, DatabaseConfig, Params, Value};
 
@@ -35,17 +35,16 @@ art101811->art101813 :CITES embedding:tensor([0.0, 1.0, 0.0, 0.0])
     let db = Database::open(&graph_dir).unwrap();
     let emb_kid = db.catalog().get_key_id("embedding");
     let coords_kid = db.catalog().get_key_id("coords");
-    assert!(tensor_vec_path(&graph_dir, emb_kid.id, 0, false).is_file());
-    assert!(tensor_meta_path(&graph_dir, emb_kid.id, 0, false).is_file());
-    assert!(tensor_vec_path(&graph_dir, emb_kid.id, 0, true).is_file());
-    assert!(tensor_meta_path(&graph_dir, emb_kid.id, 0, true).is_file());
-    assert!(tensor_vec_path(&graph_dir, coords_kid.id, 0, false).is_file());
+    assert!(tensor_vec_path(&graph_dir, emb_kid.id, TensorType::new(TensorDType::F32, 4), false).is_file());
+    assert!(tensor_meta_path(&graph_dir, emb_kid.id, TensorType::new(TensorDType::F32, 4), false).is_file());
+    assert!(tensor_vec_path(&graph_dir, emb_kid.id, TensorType::new(TensorDType::F32, 4), true).is_file());
+    assert!(tensor_meta_path(&graph_dir, emb_kid.id, TensorType::new(TensorDType::F32, 4), true).is_file());
+    assert!(tensor_vec_path(&graph_dir, coords_kid.id, TensorType::new(TensorDType::F64, 3), false).is_file());
     // Edge files for `coords` should NOT be created because edges don't use `coords`
-    assert!(!tensor_vec_path(&graph_dir, coords_kid.id, 0, true).exists());
+    assert!(!tensor_vec_path(&graph_dir, coords_kid.id, TensorType::new(TensorDType::F64, 3), true).exists());
 
-    let meta = db.catalog().tensor_shapes(emb_kid)[0];
-    assert_eq!(meta.dtype, TensorDType::F32);
-    assert_eq!(meta.dim, 4);
+    let meta = db.catalog().tensor_types(emb_kid)[0];
+    assert_eq!(meta.ty, TensorType::new(TensorDType::F32, 4));
     assert_eq!(meta.node_slot_count, 5);
     assert_eq!(meta.edge_slot_count, 2);
 
@@ -271,12 +270,12 @@ LIMIT 1
         // Delete N2, commit, then insert N4 -> must reuse freed slot without growing slot_count!
         db.execute(r#"MATCH (?n) WHERE ?n == N2 DELETE ?n"#).unwrap();
         let kid = db.catalog().get_key_id("emb");
-        let slots_after_delete = db.catalog().tensor_shapes(kid)[0].node_slot_count;
+        let slots_after_delete = db.catalog().tensor_types(kid)[0].node_slot_count;
         assert_eq!(slots_after_delete, 2);
 
         db.execute(r#"INSERT (N4 :Item {emb: tensor([0.0, 0.0, 1.0])})"#)
             .unwrap();
-        let slots_after_reuse = db.catalog().tensor_shapes(kid)[0].node_slot_count;
+        let slots_after_reuse = db.catalog().tensor_types(kid)[0].node_slot_count;
         assert_eq!(
             slots_after_reuse, 2,
             "Freed tensor slot should be reused before appending"
@@ -421,7 +420,7 @@ mod reused_free_slot_transactions {
     use std::path::Path;
     use std::sync::Arc;
 
-    use hupaludb::catalog::TensorShapeMeta;
+    use hupaludb::catalog::{TensorType, TensorTypeMeta};
     use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor};
     use hupaludb::storage::tensor_store::TensorFileStore;
     use hupaludb::{Database, TensorDType, Value};
@@ -432,9 +431,9 @@ mod reused_free_slot_transactions {
     }
 
     fn open(dir: &Path, header: (u32, u32)) -> TensorFileStore {
-        let mut shape = TensorShapeMeta::new(1, 0, TensorDType::F32, 2);
-        shape.set_slots(false, header);
-        TensorFileStore::open_or_create(dir, &shape, false, false).unwrap()
+        let mut meta = TensorTypeMeta::new(1, TensorType::new(TensorDType::F32, 2));
+        meta.set_slots(false, header);
+        TensorFileStore::open_or_create(dir, &meta, false, false).unwrap()
     }
 
     fn hits(store: &TensorFileStore, q: &[f32]) -> Vec<u64> {
@@ -873,14 +872,14 @@ fn tensor_string_syntax_is_refused() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Several shapes (element type and dimension) under one key
+// Several tensor types (datatype and dimension) under one key
 // ---------------------------------------------------------------------------------------------
 
-mod several_shapes {
+mod several_types {
     use std::io::{Seek, SeekFrom, Write};
     use std::path::Path;
 
-    use hupaludb::catalog::{MAX_TENSOR_SHAPES, TensorShapes};
+    use hupaludb::catalog::{MAX_TENSOR_TYPES, TensorType, TensorTypes};
     use hupaludb::storage::{tensor_meta_path, tensor_vec_path};
     use hupaludb::{
         CURRENT_FORMAT_VERSION, Database, DatabaseConfig, FormatVersion, ImportConfig, TensorDType,
@@ -888,13 +887,13 @@ mod several_shapes {
     };
     use tempfile::TempDir;
 
-    /// `(type[dim], node slots, edge slots)` of every shape of `key`, in shape ID order.
-    fn shapes(db: &Database, key: &str) -> Vec<(String, u32, u32)> {
+    /// `(type[dim], node slots, edge slots)` of every tensor type of `key`.
+    fn types(db: &Database, key: &str) -> Vec<(String, u32, u32)> {
         let catalog = db.catalog();
         catalog
-            .tensor_shapes(catalog.get_key_id(key))
+            .tensor_types(catalog.get_key_id(key))
             .iter()
-            .map(|s| (format!("{}[{}]", s.dtype, s.dim), s.node_slot_count, s.edge_slot_count))
+            .map(|s| (s.ty.to_string(), s.node_slot_count, s.edge_slot_count))
             .collect()
     }
 
@@ -955,10 +954,10 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             let expected = [
                 ("FLOAT32[2]", 2, 0),
                 ("FLOAT32[3]", 1, 0),
-                ("FLOAT64[2]", 1, 0),
                 ("FLOAT32[4]", 0, 1),
+                ("FLOAT64[2]", 1, 0),
             ];
-            assert_eq!(shapes(&db, "e"), expected.map(|(s, n, e)| (s.to_string(), n, e)), "{kind}");
+            assert_eq!(types(&db, "e"), expected.map(|(s, n, e)| (s.to_string(), n, e)), "{kind}");
             assert_eq!(value(&db, "B"), "tensor([1.0, 0.0, 0.0], FLOAT32)");
             assert_eq!(value(&db, "C"), "tensor([1.0, 0.0], FLOAT64)");
 
@@ -977,10 +976,10 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         }
     }
 
-    /// The top-k scan must agree with the plain evaluation, for queries of every stored shape
+    /// The top-k scan must agree with the plain evaluation, for queries of every stored type
     /// and of one that is not stored.
     #[test]
-    fn top_k_scan_gives_null_to_other_shapes() {
+    fn top_k_scan_gives_null_to_other_types() {
         let tmp = TempDir::new().unwrap();
         let db = import(&tmp.path().join("g"), QM);
         for (query, scored) in [
@@ -1005,13 +1004,13 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
                 }
             }
         }
-        // The query tensor is itself a property, of another shape than the first one.
+        // The query tensor is itself a property, of another type than the first one.
         let q = "LET ?b = B MATCH (?n :T) LET ?d = EUCLIDEAN_DISTANCE(?b.e, ?n.e) ORDER BY ?d DESC RETURN ?n, ?d LIMIT 1";
         assert!(rows(&db, q)[0].contains("Double(0.0)"), "{:?}", rows(&db, q));
     }
 
     #[test]
-    fn changing_shape_frees_the_slot_in_the_old_store() {
+    fn changing_type_frees_the_slot_in_the_old_store() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("g");
         let db = import(&dir, QM);
@@ -1022,7 +1021,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         set(&db, "A", "tensor([7.0, 8.0, 9.0])");
         assert_eq!(value(&db, "A"), "tensor([7.0, 8.0, 9.0], FLOAT32)");
         assert!(rows(&db, "MATCH (?n :T) WHERE ?n.e == tensor([1.0, 0.0]) RETURN ?n").is_empty());
-        let before = shapes(&db, "e");
+        let before = types(&db, "e");
         assert_eq!((before[0].1, before[1].1), (2, 2));
 
         // A's old FLOAT32[2] slot is reused, and so is its FLOAT32[3] one after removing it.
@@ -1030,7 +1029,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         db.execute("MATCH (?n) WHERE ?n == A REMOVE ?n.e").unwrap();
         check(&db);
         set(&db, "D", "tensor([6.0, 6.0, 6.0])");
-        assert_eq!(shapes(&db, "e"), before);
+        assert_eq!(types(&db, "e"), before);
 
         // There and back within one transaction.
         let mut tx = db.begin_write().unwrap();
@@ -1095,42 +1094,42 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             assert_eq!(hits(), 2);
             check(&db);
             // B or D left a free slot behind.
-            let slots = shapes(&db, "e");
+            let slots = types(&db, "e");
             db.execute("INSERT (G :T {e: tensor([6.0, 8.0])})").unwrap();
-            assert_eq!(shapes(&db, "e"), slots);
+            assert_eq!(types(&db, "e"), slots);
             check(&db);
         }
     }
 
     #[test]
-    fn rolled_back_shape_leaves_nothing_behind() {
+    fn rolled_back_type_leaves_nothing_behind() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("g");
         let db = Database::create(&dir).unwrap();
         db.execute("INSERT (A :T {e: tensor([1.0, 2.0])})").unwrap();
         let key = db.catalog().get_key_id("e").id;
-        let before = shapes(&db, "e");
+        let f32x3 = TensorType::new(TensorDType::F32, 3);
+        let before = types(&db, "e");
 
         let mut tx = db.begin_write().unwrap();
         tx.execute("MATCH (?n) WHERE ?n == A SET ?n.e = tensor([1.0, 2.0, 3.0])").unwrap();
-        assert!(tensor_vec_path(&dir, key, 1, false).exists());
+        assert!(tensor_vec_path(&dir, key, f32x3, false).exists());
         tx.rollback().unwrap();
 
         check(&db);
-        assert_eq!(shapes(&db, "e"), before);
+        assert_eq!(types(&db, "e"), before);
         assert_eq!(value(&db, "A"), "tensor([1.0, 2.0], FLOAT32)");
-        assert!(!tensor_vec_path(&dir, key, 1, false).exists());
-        assert!(!tensor_meta_path(&dir, key, 1, false).exists());
+        assert!(!tensor_vec_path(&dir, key, f32x3, false).exists());
+        assert!(!tensor_meta_path(&dir, key, f32x3, false).exists());
 
-        // Shape ID 1 now goes to another shape.
         db.execute("INSERT (B :T {e: tensor([4.0, 5.0], FLOAT64)})").unwrap();
         check(&db);
-        assert_eq!(shapes(&db, "e")[1].0, "FLOAT64[2]");
+        assert_eq!(types(&db, "e")[1].0, "FLOAT64[2]");
         assert_eq!(value(&db, "B"), "tensor([4.0, 5.0], FLOAT64)");
     }
 
     #[test]
-    fn hybrid_search_scores_the_shape_of_the_query() {
+    fn hybrid_search_scores_the_type_of_the_query() {
         let tmp = TempDir::new().unwrap();
         let db = Database::create(tmp.path().join("g")).unwrap();
         db.execute(r#"INSERT (A :D {b: "graph db", e: tensor([1.0, 0.0])}), (B :D {b: "graph db", e: tensor([1.0, 0.0, 0.0])}), (C :D {b: "graph db", e: tensor([0.0, 1.0, 0.0])})"#).unwrap();
@@ -1141,7 +1140,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             ))
         };
         for fusion in ["rrf", "linear"] {
-            // The text scores are equal, so the only vector of the query's shape that points
+            // The text scores are equal, so the only vector of the query's type that points
             // the same way comes first.
             for (t, column) in [("tensor([1.0, 0.0])", 0), ("tensor([1.0, 0.0, 0.0])", 1)] {
                 let res = search(fusion, t).unwrap();
@@ -1153,7 +1152,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         }
     }
 
-    /// Repeated properties in an import keep the last value, whatever the shapes.
+    /// Repeated properties in an import keep the last value, whatever the types.
     #[test]
     fn import_keeps_the_last_of_repeated_tensors() {
         let tmp = TempDir::new().unwrap();
@@ -1164,23 +1163,22 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         assert_eq!(value(&db, "B"), "tensor([4.0, 5.0, 6.0], FLOAT32)");
     }
 
-    /// A 1.0 file opens as is, and only becomes 1.1 when it stores a second shape.
+    fn set_version(dir: &Path, v: FormatVersion) {
+        let mut f = std::fs::OpenOptions::new().write(true).open(dir.join("graph.db")).unwrap();
+        f.seek(SeekFrom::Start(8)).unwrap();
+        f.write_all(&[v.major, v.minor, v.patch]).unwrap();
+    }
+
+    /// A 1.0 file without tensors opens as is, and only becomes 1.1 when it stores one.
     #[test]
-    fn older_file_is_upgraded_by_its_second_shape() {
+    fn older_file_is_upgraded_by_its_first_tensor() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("g");
         let old = FormatVersion::new(1, 0, 0);
-        {
-            let db = Database::create(&dir).unwrap();
-            db.execute("INSERT (A :T {e: tensor([1.0, 2.0])})").unwrap();
-        }
-        {
-            let mut f = std::fs::OpenOptions::new().write(true).open(dir.join("graph.db")).unwrap();
-            f.seek(SeekFrom::Start(8)).unwrap();
-            f.write_all(&[old.major, old.minor, old.patch]).unwrap();
-        }
+        Database::create(&dir).unwrap().execute("INSERT (A :T {v: 1})").unwrap();
+        set_version(&dir, old);
         let db = Database::open(&dir).unwrap();
-        db.execute("INSERT (B :T {e: tensor([3.0, 4.0])})").unwrap();
+        db.execute("INSERT (B :T {v: 2})").unwrap();
         assert_eq!(db.format_version(), old);
 
         let mut tx = db.begin_write().unwrap();
@@ -1194,26 +1192,70 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         let db = Database::open(&dir).unwrap();
         assert_eq!(db.format_version(), CURRENT_FORMAT_VERSION);
         check(&db);
-        assert_eq!(value(&db, "A"), "tensor([1.0, 2.0], FLOAT32)");
+        assert_eq!(value(&db, "C"), "tensor([3.0, 4.0, 5.0], FLOAT32)");
+    }
+
+    /// Records of format 1.0 have another layout: the file must be refused, not misread.
+    #[test]
+    fn tensors_in_the_old_format_are_refused() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("g");
+        drop(import(&dir, "A :T e:tensor([1.0, 2.0])\n"));
+        // Turn the catalog entry of `e` (type 5, key 0, FLOAT32[2], one node slot) into an old one.
+        let path = dir.join("graph.db");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let entry = [5, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0];
+        let at: Vec<usize> =
+            (0..4096 - entry.len()).filter(|&i| bytes[i..i + entry.len()] == entry).collect();
+        assert_eq!(at.len(), 1);
+        bytes[at[0]] = 4;
+        std::fs::write(&path, &bytes).unwrap();
+        set_version(&dir, FormatVersion::new(1, 0, 0));
+        let before = std::fs::read(&path).unwrap();
+        let err = Database::open(&dir).unwrap_err().to_string();
+        assert!(err.contains("import its data again"), "{err}");
+        assert!(std::fs::read(&path).unwrap() == before);
     }
 
     #[test]
-    fn shapes_per_key_are_limited() {
-        let mut shapes = TensorShapes::default();
-        for i in 0..MAX_TENSOR_SHAPES as u32 {
-            let meta = shapes.find_or_add(7, TensorDType::F32, 2 + i).unwrap();
-            assert_eq!(meta.shape_id as u32, i);
+    fn types_per_key_are_limited() {
+        let mut types = TensorTypes::default();
+        let f32x = |dim| TensorType::new(TensorDType::F32, dim);
+        let f64x2 = TensorType::new(TensorDType::F64, 2);
+        for i in 0..MAX_TENSOR_TYPES as u32 {
+            types.find_or_add(7, f32x(2 + i)).unwrap();
         }
-        let err = shapes.find_or_add(7, TensorDType::F64, 2).unwrap_err();
+        let err = types.find_or_add(7, f64x2).unwrap_err();
         assert!(err.contains("at most 256") && err.contains("FLOAT64[2]"), "{err}");
-        // Known shapes and other keys still work.
-        assert_eq!(shapes.find_or_add(7, TensorDType::F32, 257).unwrap().shape_id, 255);
-        assert_eq!(shapes.find_or_add(8, TensorDType::F64, 2).unwrap().shape_id, 0);
+        // Known types and other keys still work.
+        assert!(types.find_or_add(7, f32x(257)).is_ok());
+        assert!(types.find_or_add(8, f64x2).is_ok());
+        assert_eq!(types.of_key(7).count(), MAX_TENSOR_TYPES);
+        assert_eq!(types.of_key(8).count(), 1);
     }
 
-    /// Enough shapes for the catalog entries to span several pages.
+    /// The record holds the type itself, up to the largest dimension.
     #[test]
-    fn many_shapes_survive_reopening() {
+    fn records_hold_the_tensor_type() {
+        for (dtype, tag) in [(TensorDType::F32, 0x20), (TensorDType::F64, 0x21)] {
+            for dim in [2, 3, 256, 257, 65_536] {
+                let ty = TensorType::new(dtype, dim);
+                let rec = Value::encode_tensor(ty, 0xAABB_CCDD, 7);
+                assert_eq!(Value::decode_tensor_record(&rec), Some((ty, 7)));
+                let d = ((dim - 1) as u16).to_be_bytes();
+                assert_eq!(rec.as_bytes()[..], [tag, d[0], d[1], 0xAA, 0xBB, 0, 0, 0, 7]);
+            }
+        }
+        let tmp = TempDir::new().unwrap();
+        let db = Database::create(tmp.path().join("g")).unwrap();
+        db.execute(&format!("INSERT (A :T {{e: tensor({:?})}})", vec![1.0; 65_536])).unwrap();
+        check(&db);
+        assert_eq!(types(&db, "e"), [("FLOAT32[65536]".to_string(), 1, 0)]);
+    }
+
+    /// Enough types for the catalog entries to span several pages.
+    #[test]
+    fn many_types_survive_reopening() {
         let tmp = TempDir::new().unwrap();
         let lit = |d: usize| format!("tensor({:?})", vec![1.0; d]);
         let qm: String = (2..258).map(|d| format!("N{d} :T e:{}\n", lit(d))).collect();
@@ -1228,7 +1270,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         for dir in [a, b] {
             let db = Database::open(&dir).unwrap();
             check(&db);
-            assert_eq!(shapes(&db, "e").len(), 256);
+            assert_eq!(types(&db, "e").len(), 256);
             let q = format!("MATCH (?n :T) WHERE ?n.e == {} RETURN ?n", lit(257));
             assert_eq!(rows(&db, &q).len(), 1);
         }

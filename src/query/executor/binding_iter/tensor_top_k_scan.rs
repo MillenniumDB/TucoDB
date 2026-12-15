@@ -305,7 +305,7 @@ impl BindingIter for TensorTopKScan {
         }
         label_ids.sort_by_key(|&lid| ctx.catalog.nodes_with_label_count(lid));
 
-        // 3. Resolve the key, the query tensor, and the store of the query tensor's shape.
+        // 3. Resolve the key, the query tensor, and the store of the query tensor's type.
         let key_id = ctx.catalog.get_key_id(&self.key_name);
         let query_tensor = self
             .resolve_query_tensor(ctx)?
@@ -313,14 +313,14 @@ impl BindingIter for TensorTopKScan {
         let valid_store_and_query = match query_tensor {
             Some(q) if key_id.is_valid() => ctx
                 .catalog
-                .find_tensor_store(key_id, q.dtype(), q.dim(), false)?
+                .get_tensor_store(key_id, q.tensor_type(), false)?
                 .map(|store| (store, q)),
             _ => None,
         };
 
         // When the query tensor cannot produce any distance (missing key/tensor, no vectors of its
-        // shape, or zero-norm cosine query), every matching node gets NULL distance. Below, so do
-        // nodes whose tensor has another shape: they are not in `store`.
+        // type, or zero-norm cosine query), every matching node gets NULL distance. Below, so do
+        // nodes whose tensor has another type: they are not in `store`.
         let Some((store, query_tensor)) = valid_store_and_query else {
             let null_ids = if label_ids.is_empty() {
                 Self::collect_all_node_ids_up_to(ctx, top_n, None)?

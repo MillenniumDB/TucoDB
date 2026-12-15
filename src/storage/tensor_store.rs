@@ -4,10 +4,10 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::catalog::stats::{CatalogStats, NO_FREE_TENSOR_SLOT, TensorShapeMeta};
+use crate::catalog::stats::{CatalogStats, NO_FREE_TENSOR_SLOT, TensorTypeMeta};
 use crate::catalog::tensor::{
-    DistanceMetric, QueryTensor, TensorDType, compute_metric_f32, compute_metric_f64, hash32_f32,
-    hash32_f64, norm_f32, norm_f64,
+    DistanceMetric, QueryTensor, TensorDType, TensorType, compute_metric_f32, compute_metric_f64,
+    hash32_f32, hash32_f64, norm_f32, norm_f64,
 };
 use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
@@ -35,41 +35,38 @@ thread_local! {
     static SCRATCH_F64: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
 }
 
-fn sidecar_path(graph_dir: &Path, key_id: u32, shape_id: u8, is_edge: bool, ext: &str) -> PathBuf {
+fn sidecar_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool, ext: &str) -> PathBuf {
     let kind = if is_edge { "edge" } else { "node" };
-    graph_dir.join(if shape_id == 0 {
-        format!("tensor_k{key_id}_{kind}.{ext}")
-    } else {
-        format!("tensor_k{key_id}_s{shape_id}_{kind}.{ext}")
-    })
+    graph_dir.join(format!("tensor_k{key_id}_{}_{kind}.{ext}", ty.file_tag()))
 }
 
-/// Returns the `.vec` sidecar path for `(key_id, shape_id, is_edge)` inside `graph_dir`.
-pub fn tensor_vec_path(graph_dir: &Path, key_id: u32, shape_id: u8, is_edge: bool) -> PathBuf {
-    sidecar_path(graph_dir, key_id, shape_id, is_edge, "vec")
+/// Returns the `.vec` sidecar path for `(key_id, ty, is_edge)` inside `graph_dir`.
+pub fn tensor_vec_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> PathBuf {
+    sidecar_path(graph_dir, key_id, ty, is_edge, "vec")
 }
 
-/// Returns the `.meta` sidecar path for `(key_id, shape_id, is_edge)` inside `graph_dir`.
-pub fn tensor_meta_path(graph_dir: &Path, key_id: u32, shape_id: u8, is_edge: bool) -> PathBuf {
-    sidecar_path(graph_dir, key_id, shape_id, is_edge, "meta")
+/// Returns the `.meta` sidecar path for `(key_id, ty, is_edge)` inside `graph_dir`.
+pub fn tensor_meta_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> PathBuf {
+    sidecar_path(graph_dir, key_id, ty, is_edge, "meta")
 }
 
-/// Whether `file_name` is a tensor sidecar (`tensor_k<id>[_s<shape>]_<node|edge>.<vec|meta>`).
+/// Whether `file_name` is a tensor sidecar (`tensor_k<id>_<type>_<node|edge>.<vec|meta>`), or one
+/// of format 1.0, which had no `<type>`.
 pub fn is_tensor_sidecar_name(file_name: &str) -> bool {
-    let is_id = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let Some((key_id, mut rest)) = file_name
         .strip_prefix("tensor_k")
         .and_then(|r| r.split_once('_'))
     else {
         return false;
     };
-    if let Some((shape_id, r)) = rest.strip_prefix('s').and_then(|r| r.split_once('_')) {
-        if !is_id(shape_id) {
+    if let Some((ty, r)) = rest.split_once('_') {
+        if !ty.split_once('x').is_some_and(|(dtype, dim)| !dtype.is_empty() && is_number(dim)) {
             return false;
         }
         rest = r;
     }
-    is_id(key_id) && matches!(rest, "node.vec" | "node.meta" | "edge.vec" | "edge.meta")
+    is_number(key_id) && matches!(rest, "node.vec" | "node.meta" | "edge.vec" | "edge.meta")
 }
 
 #[inline]
@@ -175,11 +172,10 @@ pub enum SlotState {
     Corrupt(String),
 }
 
-/// Sidecar `.vec` + `.meta` storage for one `(key_id, shape_id, is_edge)` tensor collection.
+/// Sidecar `.vec` + `.meta` storage for one `(key_id, ty, is_edge)` tensor collection.
 #[derive(Debug)]
 pub struct TensorFileStore {
     pub key_id: u32,
-    pub shape_id: u8,
     pub is_edge: bool,
     pub dtype: TensorDType,
     pub dim: u32,
@@ -229,26 +225,27 @@ impl TensorFileStore {
     /// [`Self::open_or_create_on`] the operating system's file system.
     pub fn open_or_create(
         graph_dir: &Path,
-        shape: &TensorShapeMeta,
+        meta: &TensorTypeMeta,
         is_edge: bool,
         read_only: bool,
     ) -> Result<Self> {
-        Self::open_or_create_on(&Vfs::Os, graph_dir, shape, is_edge, read_only)
+        Self::open_or_create_on(&Vfs::Os, graph_dir, meta, is_edge, read_only)
     }
 
     /// Opens (creating if missing, unless `read_only`) the node or edge `.vec` and `.meta`
-    /// sidecars of `shape` in `graph_dir` on `vfs`.
+    /// sidecars of `meta` in `graph_dir` on `vfs`.
     pub fn open_or_create_on(
         vfs: &Vfs,
         graph_dir: &Path,
-        shape: &TensorShapeMeta,
+        meta: &TensorTypeMeta,
         is_edge: bool,
         read_only: bool,
     ) -> Result<Self> {
-        let &TensorShapeMeta { key_id, shape_id, dtype, dim, .. } = shape;
-        let (slot_count, free_head) = shape.slots(is_edge);
-        let vec_path = tensor_vec_path(graph_dir, key_id, shape_id, is_edge);
-        let meta_path = tensor_meta_path(graph_dir, key_id, shape_id, is_edge);
+        let &TensorTypeMeta { key_id, ty, .. } = meta;
+        let TensorType { dtype, dim } = ty;
+        let (slot_count, free_head) = meta.slots(is_edge);
+        let vec_path = tensor_vec_path(graph_dir, key_id, ty, is_edge);
+        let meta_path = tensor_meta_path(graph_dir, key_id, ty, is_edge);
 
         let mode = if read_only {
             OpenMode::Read
@@ -277,7 +274,6 @@ impl TensorFileStore {
 
         Ok(Self {
             key_id,
-            shape_id,
             is_edge,
             dtype,
             dim,
@@ -959,8 +955,8 @@ pub struct TensorStoreManager {
     vfs: Vfs,
     graph_dir: PathBuf,
     read_only: bool,
-    /// By `(key_id, shape_id, is_edge)`.
-    stores: RwLock<HashMap<(u32, u8, bool), Arc<TensorFileStore>>>,
+    /// By `(key_id, ty, is_edge)`.
+    stores: RwLock<HashMap<(u32, TensorType, bool), Arc<TensorFileStore>>>,
     tx_active: Mutex<bool>,
 }
 
@@ -985,37 +981,37 @@ impl TensorStoreManager {
         let mut map = write_recover(&self.stores);
         map.clear();
 
-        for shape in stats.tensor_shapes.values() {
-            let (key_id, shape_id) = (shape.key_id, shape.shape_id);
+        for meta in stats.tensor_types.values() {
+            let (key_id, ty) = (meta.key_id, meta.ty);
             for is_edge in [false, true] {
-                let vec_path = tensor_vec_path(&self.graph_dir, key_id, shape_id, is_edge);
-                if shape.slots(is_edge).0 > 0 || self.vfs.exists(&vec_path) {
+                let vec_path = tensor_vec_path(&self.graph_dir, key_id, ty, is_edge);
+                if meta.slots(is_edge).0 > 0 || self.vfs.exists(&vec_path) {
                     let store = TensorFileStore::open_or_create_on(
                         &self.vfs,
                         &self.graph_dir,
-                        shape,
+                        meta,
                         is_edge,
                         self.read_only,
                     )?;
-                    map.insert((key_id, shape_id, is_edge), Arc::new(store));
+                    map.insert((key_id, ty, is_edge), Arc::new(store));
                 }
             }
         }
         Ok(())
     }
 
-    /// Returns an already-open store for `(key_id, shape_id, is_edge)` if one exists.
-    pub fn get_store(&self, key_id: u32, shape_id: u8, is_edge: bool) -> Option<Arc<TensorFileStore>> {
-        self.stores.read().unwrap().get(&(key_id, shape_id, is_edge)).cloned()
+    /// Returns an already-open store for `(key_id, ty, is_edge)` if one exists.
+    pub fn get_store(&self, key_id: u32, ty: TensorType, is_edge: bool) -> Option<Arc<TensorFileStore>> {
+        self.stores.read().unwrap().get(&(key_id, ty, is_edge)).cloned()
     }
 
-    /// Gets or lazily opens/creates the node or edge sidecar store of `shape`.
+    /// Gets or lazily opens/creates the node or edge sidecar store of `meta`.
     pub fn get_or_open_store(
         &self,
-        shape: &TensorShapeMeta,
+        meta: &TensorTypeMeta,
         is_edge: bool,
     ) -> Result<Arc<TensorFileStore>> {
-        let id = (shape.key_id, shape.shape_id, is_edge);
+        let id = (meta.key_id, meta.ty, is_edge);
         if let Some(existing) = self.get_store(id.0, id.1, id.2) {
             return Ok(existing);
         }
@@ -1028,7 +1024,7 @@ impl TensorStoreManager {
         let store = Arc::new(TensorFileStore::open_or_create_on(
             &self.vfs,
             &self.graph_dir,
-            shape,
+            meta,
             is_edge,
             self.read_only,
         )?);
@@ -1049,28 +1045,28 @@ impl TensorStoreManager {
     }
 
     /// Prepares all open tensor stores for atomic commit: applies deferred frees, syncs `.vec`/`.meta`
-    /// to disk, and updates `stats.tensor_shapes` with the new slot counts and free heads.
+    /// to disk, and updates `stats.tensor_types` with the new slot counts and free heads.
     pub fn prepare_commit(
         &self,
         stats: &mut CatalogStats,
         log: &mut dyn FnMut(SidecarUndo) -> Result<()>,
     ) -> Result<()> {
         let map = self.stores.read().unwrap();
-        for (&(key_id, shape_id, is_edge), store) in map.iter() {
+        for (&(key_id, ty, is_edge), store) in map.iter() {
             let slots = store.prepare_commit(log)?;
-            if let Some(shape) = stats.tensor_shapes.get_mut(key_id, shape_id) {
-                shape.set_slots(is_edge, slots);
+            if let Some(meta) = stats.tensor_types.get_mut(key_id, ty) {
+                meta.set_slots(is_edge, slots);
             }
         }
         Ok(())
     }
 
-    /// Updates `stats.tensor_shapes` headers from open stores (for non-transactional flushes).
+    /// Updates `stats.tensor_types` headers from open stores (for non-transactional flushes).
     pub fn sync_headers_to_stats(&self, stats: &mut CatalogStats) {
         let map = self.stores.read().unwrap();
-        for (&(key_id, shape_id, is_edge), store) in map.iter() {
-            if let Some(shape) = stats.tensor_shapes.get_mut(key_id, shape_id) {
-                shape.set_slots(is_edge, store.current_header());
+        for (&(key_id, ty, is_edge), store) in map.iter() {
+            if let Some(meta) = stats.tensor_types.get_mut(key_id, ty) {
+                meta.set_slots(is_edge, store.current_header());
             }
         }
     }
@@ -1108,18 +1104,18 @@ impl TensorStoreManager {
     pub fn rollback_from_stats(&self, fresh_stats: &CatalogStats) -> Result<()> {
         let mut map = write_recover(&self.stores);
         let mut to_remove_files: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut keep: HashSet<(u32, u8, bool)> = HashSet::new();
+        let mut keep: HashSet<(u32, TensorType, bool)> = HashSet::new();
 
-        for (&(key_id, shape_id, is_edge), store) in map.iter() {
+        for (&(key_id, ty, is_edge), store) in map.iter() {
             let (committed_count, committed_free) = fresh_stats
-                .tensor_shapes
-                .get(key_id, shape_id)
-                .map_or((0, NO_FREE_TENSOR_SLOT), |shape| shape.slots(is_edge));
+                .tensor_types
+                .get(key_id, ty)
+                .map_or((0, NO_FREE_TENSOR_SLOT), |meta| meta.slots(is_edge));
             store.rollback_to(committed_count, committed_free)?;
             if committed_count == 0 {
                 to_remove_files.push((store.vec_path.clone(), store.meta_path.clone()));
             } else {
-                keep.insert((key_id, shape_id, is_edge));
+                keep.insert((key_id, ty, is_edge));
             }
         }
 
@@ -1144,20 +1140,21 @@ mod tests {
 
     #[test]
     fn sidecar_names() {
-        for shape_id in [0, 1, 255] {
+        for ty in [TensorType::new(TensorDType::F32, 3), TensorType::new(TensorDType::F64, 65_536)] {
             for is_edge in [false, true] {
                 for path in [
-                    tensor_vec_path(Path::new("g"), 12, shape_id, is_edge),
-                    tensor_meta_path(Path::new("g"), 12, shape_id, is_edge),
+                    tensor_vec_path(Path::new("g"), 12, ty, is_edge),
+                    tensor_meta_path(Path::new("g"), 12, ty, is_edge),
                 ] {
                     let name = path.file_name().unwrap().to_str().unwrap().to_string();
                     assert!(is_tensor_sidecar_name(&name), "{name}");
                 }
             }
         }
-        assert_eq!(tensor_vec_path(Path::new(""), 5, 0, false), Path::new("tensor_k5_node.vec"));
-        assert_eq!(tensor_vec_path(Path::new(""), 5, 1, false), Path::new("tensor_k5_s1_node.vec"));
-        for name in ["tensor_k5_s_node.vec", "tensor_k5_sx_node.vec", "tensor_k_s1_node.vec", "tensor_k5_s1.vec", "tensor_k5_s1_node.txt"] {
+        let f32x3 = TensorType::new(TensorDType::F32, 3);
+        assert_eq!(tensor_vec_path(Path::new(""), 5, f32x3, false), Path::new("tensor_k5_f32x3_node.vec"));
+        assert!(is_tensor_sidecar_name("tensor_k5_node.vec"), "format 1.0");
+        for name in ["tensor_k5_f32_node.vec", "tensor_k5_x3_node.vec", "tensor_k5_f32x_node.vec", "tensor_k_f32x3_node.vec", "tensor_k5_f32x3.vec", "tensor_k5_f32x3_node.txt"] {
             assert!(!is_tensor_sidecar_name(name), "{name}");
         }
     }

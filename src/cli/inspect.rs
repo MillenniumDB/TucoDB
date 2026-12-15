@@ -117,22 +117,20 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     }
 
     println!("\n--- TENSOR KEYS ---");
-    if stats.tensor_shapes.is_empty() {
+    if stats.tensor_types.is_empty() {
         println!("  (none)");
     } else {
-        for meta in stats.tensor_shapes.values() {
+        for meta in stats.tensor_types.values() {
             let kname = stats
                 .keys_vec
                 .get(meta.key_id as usize)
                 .cloned()
                 .unwrap_or_else(|| format!("<key:{}>", meta.key_id));
             println!(
-                "  [{}] \"{}\" -> {}[{}] (shape: {}, node_slots: {}, edge_slots: {})",
+                "  [{}] \"{}\" -> {} (node_slots: {}, edge_slots: {})",
                 meta.key_id,
                 kname,
-                meta.dtype,
-                meta.dim,
-                meta.shape_id,
+                meta.ty,
                 meta.node_slot_count,
                 meta.edge_slot_count
             );

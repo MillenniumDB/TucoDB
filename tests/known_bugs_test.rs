@@ -244,8 +244,8 @@ fn tensor(x: &[f32]) -> Value {
 #[test]
 fn t1_tensor_rollback_restores_reused_free_slot() {
     let dir = TempDir::new().unwrap();
-    let shape = hupaludb::catalog::TensorShapeMeta::new(1, 0, TensorDType::F32, 2);
-    let s = TensorFileStore::open_or_create(dir.path(), &shape, false, false).unwrap();
+    let meta = hupaludb::catalog::TensorTypeMeta::new(1, hupaludb::catalog::TensorType::new(TensorDType::F32, 2));
+    let s = TensorFileStore::open_or_create(dir.path(), &meta, false, false).unwrap();
 
     // tx1: entities 10, 11, 12 -> slots 0, 1, 2
     s.begin_tx();
@@ -1349,7 +1349,7 @@ fn i6_reimport_into_existing_database_is_rejected() {
 #[test]
 fn i6_import_rejects_leftover_journal_or_tensor_files() {
     let qm = filler_graph();
-    for leftover in ["graph.db-journal", "tensor_k3_node.vec", "tensor_k12_edge.meta", "tensor_k3_s12_node.vec"] {
+    for leftover in ["graph.db-journal", "tensor_k3_node.vec", "tensor_k12_edge.meta", "tensor_k3_f32x12_node.vec"] {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join(leftover), b"stale").unwrap();
         let err = hupaludb::BulkImporter::new(ImportConfig::default())

@@ -303,21 +303,20 @@ impl BindingIter for HybridSearchScan {
         };
         let is_edge = bm25_meta.target == IndexTarget::EdgeProperty;
 
-        // Resolve the tensor store of the query's shape on the matching target side. Entities whose
-        // tensor has another shape have no dense score.
+        // Resolve the tensor store of the query's type on the matching target side. Entities whose
+        // tensor has another type have no dense score.
         let dense_key_id = ctx.catalog.get_key_id(&dense_property);
         let tensor_store = match &query_tensor {
             Some(qt) if dense_key_id.is_valid() => {
                 let store =
-                    ctx.catalog.find_tensor_store(dense_key_id, qt.dtype(), qt.dim(), is_edge)?;
-                let shapes = ctx.catalog.tensor_shapes(dense_key_id);
-                if store.is_none() && shapes.iter().any(|s| s.slots(is_edge).0 > 0) {
+                    ctx.catalog.get_tensor_store(dense_key_id, qt.tensor_type(), is_edge)?;
+                let types = ctx.catalog.tensor_types(dense_key_id);
+                if store.is_none() && types.iter().any(|s| s.slots(is_edge).0 > 0) {
                     let stored: Vec<String> =
-                        shapes.iter().map(|s| format!("{}[{}]", s.dtype, s.dim)).collect();
+                        types.iter().map(|m| m.ty.to_string()).collect();
                     return Err(DatabaseError::QueryExecution(format!(
-                        "HYBRID_SEARCH dense.query tensor {}[{}] does not match any shape of property \"{}\" ({})",
-                        qt.dtype(),
-                        qt.dim(),
+                        "HYBRID_SEARCH dense.query tensor {} does not match the type of any tensor of property \"{}\" ({})",
+                        qt.tensor_type(),
                         dense_property,
                         stored.join(", ")
                     )));

@@ -130,10 +130,10 @@ use crate::catalog::import::disk_vector::DiskVector;
 use crate::catalog::import::external_writer::ExternalWriter;
 use crate::catalog::import::lexer::{Lexer, Token};
 use crate::catalog::node_name::NodeName;
-use crate::catalog::stats::{StatType, TensorShapes, check_name_len};
+use crate::catalog::stats::{StatType, TensorTypes, check_name_len};
 use crate::catalog::strings::hash64;
 use crate::catalog::tensor::{
-    TensorDType, hash32_f32, hash32_f64, norm_f32, norm_f64, parse_tensor_args,
+    TensorDType, TensorType, hash32_f32, hash32_f64, norm_f32, norm_f64, parse_tensor_args,
     string_tensor_syntax_error,
 };
 use crate::catalog::value::{DateTime, Decimal, Value, ValueDiskType};
@@ -165,17 +165,17 @@ fn ext_prefix(bytes: &[u8]) -> [u8; 2] {
 }
 
 impl BulkTensorWriter {
-    fn create(graph_dir: &Path, key_id: u32, shape_id: u8, is_edge: bool) -> Result<Self> {
+    fn create(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> Result<Self> {
         let vec_file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .open(tensor_vec_path(graph_dir, key_id, shape_id, is_edge))?;
+            .open(tensor_vec_path(graph_dir, key_id, ty, is_edge))?;
         let meta_file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .open(tensor_meta_path(graph_dir, key_id, shape_id, is_edge))?;
+            .open(tensor_meta_path(graph_dir, key_id, ty, is_edge))?;
         Ok(Self {
             vec_writer: BufWriter::with_capacity(256 * 1024, vec_file),
             meta_writer: BufWriter::with_capacity(64 * 1024, meta_file),
@@ -279,12 +279,12 @@ pub struct BulkImporter {
     from_to_label_edge: DiskVector<22>,
     ext2id: DiskVector<16>,
 
-    tensor_shapes: TensorShapes,
-    /// By `(key_id, shape_id, is_edge)`.
-    tensor_writers: HashMap<(u32, u8, bool), BulkTensorWriter>,
+    tensor_types: TensorTypes,
+    /// By `(key_id, ty, is_edge)`.
+    tensor_writers: HashMap<(u32, TensorType, bool), BulkTensorWriter>,
     /// Tensor slots whose property value was overwritten by a later value for the same
-    /// (entity, key), grouped by `(key_id, shape_id, is_edge)`; they are put on the free list.
-    discarded_tensor_slots: HashMap<(u32, u8, bool), Vec<u32>>,
+    /// (entity, key), grouped by `(key_id, ty, is_edge)`; they are put on the free list.
+    discarded_tensor_slots: HashMap<(u32, TensorType, bool), Vec<u32>>,
     graph_dir: PathBuf,
     /// Files and folders this import created or claimed, removed again if it fails.
     output: ImportOutput,
@@ -348,7 +348,7 @@ impl BulkImporter {
             edge_key_value,
             from_to_label_edge,
             ext2id,
-            tensor_shapes: TensorShapes::default(),
+            tensor_types: TensorTypes::default(),
             tensor_writers: HashMap::new(),
             discarded_tensor_slots: HashMap::new(),
             graph_dir: PathBuf::new(),
@@ -672,11 +672,11 @@ impl BulkImporter {
     ) -> Result<ImportSummary> {
         let t_flush = std::time::Instant::now();
         // Flush sidecar tensor writers and record final slot counts
-        for (&(key_id, shape_id, is_edge), tw) in &mut self.tensor_writers {
+        for (&(key_id, ty, is_edge), tw) in &mut self.tensor_writers {
             tw.finish()?;
-            if let Some(shape) = self.tensor_shapes.get_mut(key_id, shape_id) {
-                let (_, free_head) = shape.slots(is_edge);
-                shape.set_slots(is_edge, (tw.slot_count, free_head));
+            if let Some(meta) = self.tensor_types.get_mut(key_id, ty) {
+                let (_, free_head) = meta.slots(is_edge);
+                meta.set_slots(is_edge, (tw.slot_count, free_head));
             }
         }
         self.tensor_writers.clear();
@@ -1196,26 +1196,26 @@ impl BulkImporter {
     /// (entity, key). Only tensor values need follow-up: their sidecar slot must be freed.
     fn note_discarded_property(&mut self, rec: &[u8; 19], is_edge: bool) {
         let value = Record::new(rec[10..19].try_into().unwrap());
-        if let Some((shape_id, slot_id)) = Value::decode_tensor_record(&value) {
+        if let Some((ty, slot_id)) = Value::decode_tensor_record(&value) {
             let key_id = u32::from_be_bytes(rec[6..10].try_into().unwrap());
             self.discarded_tensor_slots
-                .entry((key_id, shape_id, is_edge))
+                .entry((key_id, ty, is_edge))
                 .or_default()
                 .push(slot_id);
         }
     }
 
     /// Marks discarded tensor slots FREE in their `.meta` sidecars and links them into each
-    /// store's free list (persisted via `TensorShapeMeta`).
+    /// store's free list (persisted via `TensorTypeMeta`).
     fn free_discarded_tensor_slots(&mut self) -> Result<()> {
-        for ((key_id, shape_id, is_edge), slots) in self.discarded_tensor_slots.drain() {
-            let Some(shape) = self.tensor_shapes.get_mut(key_id, shape_id) else {
+        for ((key_id, ty, is_edge), slots) in self.discarded_tensor_slots.drain() {
+            let Some(meta) = self.tensor_types.get_mut(key_id, ty) else {
                 continue;
             };
             let meta_file = OpenOptions::new()
                 .write(true)
-                .open(tensor_meta_path(&self.graph_dir, key_id, shape_id, is_edge))?;
-            let (slot_count, mut head) = shape.slots(is_edge);
+                .open(tensor_meta_path(&self.graph_dir, key_id, ty, is_edge))?;
+            let (slot_count, mut head) = meta.slots(is_edge);
             for slot_id in slots {
                 meta_file.write_all_at(
                     &encode_free_meta(head),
@@ -1223,7 +1223,7 @@ impl BulkImporter {
                 )?;
                 head = slot_id;
             }
-            shape.set_slots(is_edge, (slot_count, head));
+            meta.set_slots(is_edge, (slot_count, head));
             meta_file.sync_all()?;
         }
         Ok(())
@@ -1752,7 +1752,7 @@ impl BulkImporter {
 
         // Tensor literals go to the sidecar files
         if let Token::Tensor(args) = tok {
-            // Bad literals and too many shapes are line errors, like any other bad
+            // Bad literals and too many types are line errors, like any other bad
             // value: the rest of the line is skipped and the import goes on.
             let tensor_val = match parse_tensor_args(args) {
                 Ok(v) => v,
@@ -1799,25 +1799,23 @@ impl BulkImporter {
                 _ => unreachable!(),
             };
 
-            let shape_id = match self.tensor_shapes.find_or_add(key_id, dtype, dim) {
-                Ok(shape) => shape.shape_id,
-                Err(msg) => {
-                    self.reject_line(line, format!("Property key '{}': {}", key, msg), lexer);
-                    return Ok(None);
-                }
-            };
+            let ty = TensorType::new(dtype, dim);
+            if let Err(msg) = self.tensor_types.find_or_add(key_id, ty) {
+                self.reject_line(line, format!("Property key '{}': {}", key, msg), lexer);
+                return Ok(None);
+            }
 
-            let tw = match self.tensor_writers.entry((key_id, shape_id, is_edge)) {
+            let tw = match self.tensor_writers.entry((key_id, ty, is_edge)) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     let dir = &self.graph_dir;
-                    self.output.sidecars.push(tensor_vec_path(dir, key_id, shape_id, is_edge));
-                    self.output.sidecars.push(tensor_meta_path(dir, key_id, shape_id, is_edge));
-                    e.insert(BulkTensorWriter::create(dir, key_id, shape_id, is_edge)?)
+                    self.output.sidecars.push(tensor_vec_path(dir, key_id, ty, is_edge));
+                    self.output.sidecars.push(tensor_meta_path(dir, key_id, ty, is_edge));
+                    e.insert(BulkTensorWriter::create(dir, key_id, ty, is_edge)?)
                 }
             };
             let slot_id = tw.append(entity_id, &raw_bytes, norm)?;
-            return Ok(Some((key_id, Value::encode_tensor(shape_id, dtype, h32, slot_id))));
+            return Ok(Some((key_id, Value::encode_tensor(ty, h32, slot_id))));
         }
 
         // Validate and encode non-tensor value before registering the key
@@ -2166,9 +2164,9 @@ impl BulkImporter {
             )?;
         }
 
-        // Write tensor shape entries sorted by (key_id, shape_id)
-        for shape in self.tensor_shapes.values() {
-            let entry = shape.encode();
+        // Write tensor type entries sorted by (key_id, type)
+        for meta in self.tensor_types.values() {
+            let entry = meta.encode();
             if current_offset + entry.len() > OFFSET_NEXT_CATALOG_PAGE {
                 let next_page_num = next_free_page;
                 next_free_page += 1;

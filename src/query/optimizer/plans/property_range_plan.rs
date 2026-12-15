@@ -78,9 +78,6 @@ fn disk_tag_rank(tag: u8) -> Option<u8> {
         ValueDiskType::Dict => DICT_RANK,
         ValueDiskType::TensorF32 => TENSOR_F32_RANK,
         ValueDiskType::TensorF64 => TENSOR_F64_RANK,
-        // Holds both element types. No range family ranks at or above tensors, so either rank
-        // gives the same ranges.
-        ValueDiskType::Tensor => TENSOR_F32_RANK,
         ValueDiskType::Invalid => return None,
     })
 }
@@ -88,7 +85,8 @@ fn disk_tag_rank(tag: u8) -> Option<u8> {
 /// Whole-tag ranges, besides the family's own value ranges, that may satisfy a range predicate
 /// whose bound has rank `family_rank` (numerics normalized to one rank): higher-ranked types for
 /// a lower bound, lower-ranked types for an upper bound, and same-rank tags that cannot be
-/// scanned by value (hex/UUID/uint64 strings). Adjacent tags are merged into one range.
+/// scanned by value (hex/UUID/uint64 strings). Adjacent tags are merged into one range, also
+/// across values that are not a tag, since no record has them.
 fn other_type_ranges(family_rank: u8, has_min: bool, has_max: bool) -> Vec<([u8; 9], [u8; 9])> {
     let family_rank = if family_rank <= DECIMAL_RANK {
         NUMERIC_RANK
@@ -101,22 +99,23 @@ fn other_type_ranges(family_rank: u8, has_min: bool, has_max: bool) -> Vec<([u8;
         _ => &[ValueDiskType::StrInl, ValueDiskType::StrExt],
     };
     let mut ranges: Vec<([u8; 9], [u8; 9])> = Vec::new();
-    let mut prev_tag: Option<u8> = None;
+    let mut extend_last = false;
     for tag in 0..=u8::MAX {
-        let Some(rank) = disk_tag_rank(tag) else {
-            continue;
-        };
-        if own_tags.iter().any(|t| *t as u8 == tag) {
+        if ValueDiskType::try_from(tag).is_err() {
             continue;
         }
-        let include = (rank == family_rank)
-            || (has_min && !has_max && rank > family_rank)
-            || (has_max && !has_min && rank < family_rank);
+        let include = disk_tag_rank(tag).is_some_and(|rank| {
+            !own_tags.iter().any(|t| *t as u8 == tag)
+                && ((rank == family_rank)
+                    || (has_min && !has_max && rank > family_rank)
+                    || (has_max && !has_min && rank < family_rank))
+        });
         if !include {
+            extend_last = false;
             continue;
         }
         match ranges.last_mut() {
-            Some(last) if prev_tag == Some(tag.wrapping_sub(1)) => last.1[0] = tag,
+            Some(last) if extend_last => last.1[0] = tag,
             _ => {
                 let mut lo = [0u8; 9];
                 let mut hi = [0xFFu8; 9];
@@ -125,7 +124,7 @@ fn other_type_ranges(family_rank: u8, has_min: bool, has_max: bool) -> Vec<([u8;
                 ranges.push((lo, hi));
             }
         }
-        prev_tag = Some(tag);
+        extend_last = true;
     }
     ranges
 }
@@ -379,7 +378,6 @@ fn disk_tag_name(tag: u8) -> &'static str {
         Ok(ValueDiskType::Label) => "Label",
         Ok(ValueDiskType::Key) => "Key",
         Ok(ValueDiskType::TensorF64) => "TensorF64",
-        Ok(ValueDiskType::Tensor) => "Tensor",
         Ok(ValueDiskType::Invalid) | Err(_) => "Range",
     }
 }
@@ -977,14 +975,14 @@ mod tests {
     fn other_type_ranges_cover_types_beyond_the_bound() {
         use ValueDiskType as T;
         let strings_and_ids = (T::StrInl as u8, T::Uuid as u8);
-        // `> number`: strings & ids, Bool..Dict, Uint64..Tensor (Invalid is skipped; the
-        // graph reference tags 16..19 are between the tensor tags).
+        // `> number`: strings & ids, Bool..Dict, Uint64..TensorF64 (Invalid is skipped; unused
+        // values in between are spanned).
         assert_eq!(
             tags(&other_type_ranges(NUMERIC_RANK, true, false)),
             vec![
                 strings_and_ids,
                 (T::Bool as u8, T::Dict as u8),
-                (T::Uint64 as u8, T::Tensor as u8)
+                (T::Uint64 as u8, T::TensorF64 as u8)
             ]
         );
         // Decimal / Double bounds count as numeric.
@@ -1011,7 +1009,7 @@ mod tests {
             vec![
                 (T::HexInl as u8, T::Uuid as u8),
                 (T::List as u8, T::Dict as u8),
-                (T::Uint64 as u8, T::Tensor as u8)
+                (T::Uint64 as u8, T::TensorF64 as u8)
             ]
         );
         // Every range spans whole tags.

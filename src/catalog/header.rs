@@ -32,9 +32,9 @@ pub const CURRENT_FORMAT_VERSION: FormatVersion = FormatVersion {
     patch: PATCH_VERSION,
 };
 
-/// First version with several shapes per tensor key. A file created by an older version keeps its
-/// version until it stores a second shape, so older binaries can open it until then.
-pub const TENSOR_SHAPES_FORMAT_VERSION: FormatVersion = FormatVersion::new(1, 1, 0);
+/// First version with the current tensor format. A file created by an older version keeps its
+/// version until it stores a tensor, so older binaries can open it until then.
+pub const TENSOR_TYPES_FORMAT_VERSION: FormatVersion = FormatVersion::new(1, 1, 0);
 
 impl FormatVersion {
     pub const fn new(major: u8, minor: u8, patch: u8) -> Self {
