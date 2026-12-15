@@ -429,6 +429,10 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let arg = self.parse_single_fn_arg("STR", span)?;
                 Ok(LogicalExpr::Str(Box::new(arg)))
             }
+            "LEN" => {
+                let arg = self.parse_single_fn_arg("LEN", span)?;
+                Ok(LogicalExpr::Len(Box::new(arg)))
+            }
             "NORMALIZE" => {
                 let (expr, form) = self.parse_normalize_fn_args(span)?;
                 Ok(LogicalExpr::Normalize {
@@ -1292,6 +1296,47 @@ mod tests {
         for (input, expected_err) in [
             ("STR()", "requires 1 argument"),
             ("STR(?x, ?y)", "accepts exactly 1 argument"),
+        ] {
+            let mut lexer = Lexer::new(input);
+            let tokens = lexer.tokenize().expect("lexing failed");
+            let mut pos = 0;
+            let mut vm = VarManager::new();
+            let res = ExprParser::new(&tokens, &mut pos, &mut vm).parse(0);
+            assert!(res.is_err(), "Expected error for '{}'", input);
+            assert!(
+                res.unwrap_err().contains(expected_err),
+                "Unexpected error for '{}'",
+                input
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_len_function() {
+        let (expr, var_mgr) = parse_test_expr("LEN(?x.tags)");
+        let x = var_mgr.vars()[0].clone();
+        assert_eq!(
+            expr,
+            LogicalExpr::Len(Box::new(LogicalExpr::Property {
+                var: x,
+                key: "tags".to_string(),
+            }))
+        );
+
+        let (expr2, var_mgr2) = parse_test_expr("len(?p)");
+        let p = var_mgr2.vars()[0].clone();
+        assert_eq!(expr2, LogicalExpr::Len(Box::new(LogicalExpr::Var(p))));
+
+        let (expr3, var_mgr3) = parse_test_expr("Len(LABELS(?n))");
+        let n = var_mgr3.vars()[0].clone();
+        assert_eq!(
+            expr3,
+            LogicalExpr::Len(Box::new(LogicalExpr::Labels(Box::new(LogicalExpr::Var(n)))))
+        );
+
+        for (input, expected_err) in [
+            ("LEN()", "requires 1 argument"),
+            ("LEN(?x, ?y)", "accepts exactly 1 argument"),
         ] {
             let mut lexer = Lexer::new(input);
             let tokens = lexer.tokenize().expect("lexing failed");

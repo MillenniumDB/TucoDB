@@ -26,6 +26,7 @@ const FLAG_ALIVE: u8 = 1;
 const SCAN_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// Minimum slot count before spawning worker threads for parallel scanning.
+#[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_SCAN_THRESHOLD: u32 = 2048;
 
 thread_local! {
@@ -210,7 +211,7 @@ pub struct TensorFileStore {
     pub meta_path: PathBuf,
     vfs: Vfs,
     /// `vec_path`, independent of the working directory: scan workers open it again.
-    vec_absolute_path: PathBuf,
+    vec_reopen_path: PathBuf,
     vec_file: DbFile,
     meta_file: DbFile,
     read_only: bool,
@@ -253,6 +254,7 @@ impl Ord for HeapItem {
 
 impl TensorFileStore {
     /// [`Self::open_or_create_on`] the operating system's file system.
+    #[cfg(feature = "os-fs")]
     pub fn open_or_create(
         graph_dir: &Path,
         meta: &TensorTypeMeta,
@@ -308,7 +310,11 @@ impl TensorFileStore {
             dtype,
             dim,
             vfs: vfs.clone(),
-            vec_absolute_path: std::path::absolute(&vec_path)?,
+            vec_reopen_path: match vfs {
+                #[cfg(feature = "os-fs")]
+                Vfs::Os => std::path::absolute(&vec_path)?,
+                _ => vec_path.clone(),
+            },
             vec_path,
             meta_path,
             vec_file,
@@ -744,6 +750,7 @@ impl TensorFileStore {
             meta_bytes[off..off + META_RECORD_SIZE].copy_from_slice(rec);
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
         let num_threads = if slot_count < PARALLEL_SCAN_THRESHOLD {
             1
         } else {
@@ -752,6 +759,8 @@ impl TensorFileStore {
                 .unwrap_or(1)
                 .min(16)
         };
+        #[cfg(target_arch = "wasm32")]
+        let num_threads = 1usize;
 
         let dim = self.dim as usize;
         let stride = self.vector_byte_len();
@@ -774,7 +783,7 @@ impl TensorFileStore {
             // Reads through one handle can wait for each other (they do on Windows), so each worker
             // opens its own. If that fails, the shared one works too.
             let own_file = (num_threads > 1)
-                .then(|| self.vfs.open(&self.vec_absolute_path, OpenMode::Read).ok())
+                .then(|| self.vfs.open(&self.vec_reopen_path, OpenMode::Read).ok())
                 .flatten();
             let file = own_file.as_ref().unwrap_or(&self.vec_file);
             let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n.min(1024) + 1);
@@ -809,6 +818,9 @@ impl TensorFileStore {
             Ok(heap.into_vec())
         };
 
+        #[cfg(target_arch = "wasm32")]
+        let partial_results = [worker()];
+        #[cfg(not(target_arch = "wasm32"))]
         let partial_results: Vec<Result<Vec<HeapItem>>> = if num_threads <= 1 {
             vec![worker()]
         } else {

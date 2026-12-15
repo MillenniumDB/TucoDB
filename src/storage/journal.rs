@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::platform::time::unix_nanos;
 
 use crate::error::{DatabaseError, Result};
 use crate::storage::page::PAGE_SIZE;
@@ -165,10 +165,7 @@ fn fnv1a64(parts: &[&[u8]]) -> u64 {
 }
 
 fn next_nonce() -> u64 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+    let nanos = unix_nanos();
     let seq = NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
     nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }

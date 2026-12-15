@@ -1,0 +1,5 @@
+?i,?name_len,?tag_len,?note_len,?label_cnt,?prop_cnt,?node_len,?int_len,?dbl_len,?bool_len
+I5,7,null,null,1,1,null,null,null,null
+I1,5,5,20,1,6,null,null,null,null
+I2,4,0,null,1,5,null,null,null,null
+I6,4,1,0,1,6,null,null,null,null

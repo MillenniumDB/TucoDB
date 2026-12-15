@@ -1,0 +1,3 @@
+MATCH (?b :LargeBlob)
+ORDER BY STR(?b) ASC
+RETURN ?b, LEN(?b.big_list) AS ?list_len, LEN(?b.big_dict) AS ?dict_len

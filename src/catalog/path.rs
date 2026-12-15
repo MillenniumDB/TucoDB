@@ -91,33 +91,129 @@ impl GraphPath {
     /// Formats the path using human-readable node and label names from `catalog`, e.g.:
     /// `(P1)-[:Knows]->(P2)<-[:Follows]-(P3)`.
     pub fn format_with_catalog(&self, catalog: &GraphCatalog) -> String {
-        let mut out = String::new();
-        Self::write_node(&mut out, self.start, catalog);
-        for step in &self.steps {
-            let label = catalog
-                .get_label_name(step.label_id)
-                .unwrap_or_else(|| format!("Label({})", step.label_id.id));
-            if step.inverse {
-                let _ = write!(out, "<-[:{}]-", label);
-            } else {
-                let _ = write!(out, "-[:{}]->", label);
-            }
-            Self::write_node(&mut out, step.node_id, catalog);
-        }
+        self.format_with_cache(catalog, &mut NameCache::default())
+    }
+
+    /// Same as [`Self::format_with_catalog`], resolving node and label names through `cache` so
+    /// callers formatting many paths (`STR(?p)` over millions of rows, CLI output) pay one catalog
+    /// lookup per distinct node instead of one B+Tree descent per node occurrence.
+    pub fn format_with_cache(&self, catalog: &GraphCatalog, cache: &mut NameCache) -> String {
+        // Typical rendered hop: `-[:Label]->(Name)`.
+        let mut out = String::with_capacity(16 + self.steps.len() * 24);
+        self.write_with_cache(&mut out, catalog, cache);
         out
     }
 
-    fn write_node(out: &mut String, nid: NodeId, catalog: &GraphCatalog) {
+    /// Appends the formatted path to `out` (see [`Self::format_with_cache`]).
+    pub fn write_with_cache(&self, out: &mut String, catalog: &GraphCatalog, cache: &mut NameCache) {
         out.push('(');
-        match catalog.get_node_name_typed(nid) {
-            Ok(Some(name)) => {
-                let _ = write!(out, "{}", name);
-            }
-            _ => {
-                let _ = write!(out, "_n{}", nid.id);
-            }
-        }
+        out.push_str(cache.node_name(self.start, catalog));
         out.push(')');
+        for step in &self.steps {
+            let label = cache.label_name(step.label_id, catalog);
+            if step.inverse {
+                out.push_str("<-[:");
+                out.push_str(label);
+                out.push_str("]-");
+            } else {
+                out.push_str("-[:");
+                out.push_str(label);
+                out.push_str("]->");
+            }
+            out.push('(');
+            out.push_str(cache.node_name(step.node_id, catalog));
+            out.push(')');
+        }
+    }
+}
+
+/// Multiplicative hasher for dense integer node IDs (avoids SipHash in the hot formatting loop).
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+/// Memo of rendered node and label names used when formatting many [`GraphPath`]s.
+///
+/// Holds the exact text [`GraphPath::format_with_catalog`] would print for each node (`Display`
+/// of its name, or `_n{id}` when it has none) and label (`Label({id})` when unnamed). Lookup
+/// errors are not memoized. Bounded: clears itself once it holds [`NameCache::MAX_NODES`] nodes.
+///
+/// Only valid while node names and labels do not change, i.e. within a single statement.
+#[derive(Debug, Default)]
+pub struct NameCache {
+    nodes: std::collections::HashMap<u64, Box<str>, std::hash::BuildHasherDefault<IdHasher>>,
+    labels: Vec<Option<Box<str>>>,
+    scratch: String,
+}
+
+impl fmt::Debug for IdHasher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IdHasher")
+    }
+}
+
+impl NameCache {
+    /// Upper bound on memoized node names before the cache is cleared.
+    pub const MAX_NODES: usize = 1 << 20;
+
+    /// Returns the rendered name of `nid` (without parentheses).
+    pub fn node_name(&mut self, nid: NodeId, catalog: &GraphCatalog) -> &str {
+        if self.nodes.contains_key(&nid.id) {
+            return &self.nodes[&nid.id];
+        }
+        let rendered = match catalog.get_node_name_typed(nid) {
+            Ok(Some(name)) => name.to_string(),
+            Ok(None) => format!("_n{}", nid.id),
+            Err(_) => {
+                // Not memoized: a transient lookup failure must not stick.
+                self.scratch.clear();
+                let _ = write!(self.scratch, "_n{}", nid.id);
+                return &self.scratch;
+            }
+        };
+        if self.nodes.len() >= Self::MAX_NODES {
+            self.nodes.clear();
+        }
+        self.nodes.entry(nid.id).or_insert(rendered.into_boxed_str())
+    }
+
+    /// Returns the rendered name of `label_id`.
+    pub fn label_name(&mut self, label_id: LabelId, catalog: &GraphCatalog) -> &str {
+        let idx = label_id.id as usize;
+        // Label IDs are small and dense; guard against pathological IDs anyway.
+        if idx >= 1 << 16 {
+            self.scratch = catalog
+                .get_label_name(label_id)
+                .unwrap_or_else(|| format!("Label({})", label_id.id));
+            return &self.scratch;
+        }
+        if idx >= self.labels.len() {
+            self.labels.resize(idx + 1, None);
+        }
+        self.labels[idx].get_or_insert_with(|| {
+            catalog
+                .get_label_name(label_id)
+                .unwrap_or_else(|| format!("Label({})", label_id.id))
+                .into_boxed_str()
+        })
     }
 }
 

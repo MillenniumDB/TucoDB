@@ -22,9 +22,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Run Clippy (hupaludb)
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run Clippy (hupaludb wasm32)
+        run: cargo clippy --locked --target wasm32-unknown-unknown --lib --no-default-features -- -D warnings
+      - name: Run Clippy (hupaludb_wasm wasm32)
+        run: cargo clippy --locked -p hupaludb_wasm --target wasm32-unknown-unknown -- -D warnings
       - name: Run Clippy (integration test runner)
         run: cargo clippy --locked -p run-integration-tests --all-targets -- -D warnings
       - name: Verify crate packaging
@@ -109,3 +114,48 @@ jobs:
       - name: Run Node.js binding tests
         working-directory: bindings/node
         run: npm test
+
+  wasm-bindings:
+    name: WASM Bindings & Browser E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+      - name: Install wasm-bindgen-cli matching Cargo.lock
+        run: |
+          WBG_VER=$(cargo metadata --format-version 1 --locked | node -e 'const m=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(m.packages.find(p=>p.name==="wasm-bindgen").version)')
+          cargo install --locked wasm-bindgen-cli --version "$WBG_VER"
+      - name: Install WASM JS devDependencies
+        working-directory: bindings/wasm
+        run: npm install
+      - name: Build WASM package & TypeScript SDK
+        working-directory: bindings/wasm
+        run: npm run build:release
+      - name: Typecheck TypeScript SDK & tests
+        working-directory: bindings/wasm
+        run: npm run typecheck
+      - name: Run Rust WASM unit tests
+        run: cargo test --locked -p hupaludb_wasm
+      - name: Run Node direct & Worker RPC WASM tests
+        working-directory: bindings/wasm
+        run: npm test
+      - name: Install Playwright browsers (Chromium, Firefox, WebKit)
+        working-directory: bindings/wasm
+        run: npx playwright install --with-deps chromium firefox webkit
+      - name: Run Playwright Browser E2E tests (Chromium)
+        working-directory: bindings/wasm
+        run: npm run test:browser
+      - name: Run Playwright Browser E2E tests (Firefox)
+        working-directory: bindings/wasm
+        run: npm run test:browser:firefox
+      - name: Run Playwright Browser E2E tests (WebKit)
+        working-directory: bindings/wasm
+        run: npm run test:browser:webkit

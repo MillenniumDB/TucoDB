@@ -4,6 +4,7 @@ pub mod automaton;
 pub mod index_provider;
 pub mod path_store;
 pub mod restricted_bfs;
+pub mod shortest_k_check;
 pub mod shortest_k_walks;
 pub mod unfixed_composite;
 pub mod visited_set;
@@ -88,9 +89,8 @@ pub use path_store::{
 pub use restricted_bfs::{
     RESTRICT_ACYCLIC, RESTRICT_SIMPLE, RESTRICT_TRAILS, RestrictedBfsCheck, RestrictedBfsEnum,
 };
-pub use shortest_k_walks::{
-    ShortestKGroupsWalksCheck, ShortestKGroupsWalksEnum, ShortestKWalksCheck, ShortestKWalksEnum,
-};
+pub use shortest_k_check::{BidirShortestKCheck, ShortestKGroupsWalksCheck, ShortestKWalksCheck};
+pub use shortest_k_walks::{ShortestKGroupsWalksEnum, ShortestKWalksEnum};
 pub use unfixed_composite::UnfixedComposite;
 
 /// Empty path iterator emitted when an RPQ compiles to the empty language (e.g., an edge label

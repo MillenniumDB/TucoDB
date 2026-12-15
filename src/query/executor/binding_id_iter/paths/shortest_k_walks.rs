@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 
 use crate::catalog::Value;
@@ -7,7 +6,9 @@ use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
 use crate::query::executor::binding_id_iter::paths::FxHashMap;
-use crate::query::executor::binding_id_iter::paths::all_shortest_walks::advance_dag_stack;
+use crate::query::executor::binding_id_iter::paths::all_shortest_walks::{
+    DagFrontierEntry, advance_dag_stack,
+};
 use crate::query::executor::binding_id_iter::paths::automaton::RpqDfa;
 use crate::query::executor::binding_id_iter::paths::index_provider::PathIndexProvider;
 use crate::query::executor::binding_id_iter::paths::path_store::{
@@ -80,10 +81,15 @@ impl LevelDagPrune {
 }
 
 /// Level-synchronous `(node_id, dfa_state, dist)` DAG builder shared by `SHORTEST k WALKS` and
-/// `SHORTEST k GROUPS WALKS` (both `Enum` and `Check`).
+/// `SHORTEST k GROUPS WALKS` enumerators.
 ///
 /// Guarantees termination even on cyclic graphs because each `(node_id, dfa_state)` pair can
 /// accumulate at most `k` walks (for `SHORTEST k`) or `k` distinct distances (for `SHORTEST k GROUPS`).
+///
+/// Each depth is built completely (so every DAG vertex at depth `d` has all its predecessor edges)
+/// before it is emitted, and is expanded as a batch sorted by `(dfa_state, node_id)` through one
+/// [`SortedLabelCursor`](crate::query::executor::binding_id_iter::paths::SortedLabelCursor) per
+/// `(dfa_state, transition)` run instead of one B+Tree descent per state.
 #[derive(Debug)]
 struct LevelDagCore {
     provider: PathIndexProvider,
@@ -91,8 +97,14 @@ struct LevelDagCore {
     path_slot: Option<usize>,
     reversed: bool,
     local_arena: PathArena,
-    visited: FxHashMap<(u64, u32, u32), u32>,
-    open: VecDeque<u32>,
+    /// `(node_id, dfa_state) -> state index` for the depth currently being built.
+    level_index: FxHashMap<(u64, u32), u32>,
+    /// State indices of the current (fully built) depth, in emission order.
+    cur_level: Vec<u32>,
+    next_level: Vec<u32>,
+    scratch: Vec<DagFrontierEntry>,
+    emit_pos: usize,
+    cur_dist: u32,
     prune: LevelDagPrune,
     enum_started: bool,
     enum_exhausted: bool,
@@ -120,8 +132,12 @@ impl LevelDagCore {
                 active_stack: Vec::new(),
                 reversed,
             },
-            visited: FxHashMap::default(),
-            open: VecDeque::new(),
+            level_index: FxHashMap::default(),
+            cur_level: Vec::new(),
+            next_level: Vec::new(),
+            scratch: Vec::new(),
+            emit_pos: 0,
+            cur_dist: 0,
             prune,
             enum_started: false,
             enum_exhausted: true,
@@ -140,8 +156,11 @@ impl LevelDagCore {
     }
 
     fn reset(&mut self, start_node_id: u64, ctx: &mut ExecutionContext) -> Result<bool> {
-        self.visited.clear();
-        self.open.clear();
+        self.level_index.clear();
+        self.cur_level.clear();
+        self.next_level.clear();
+        self.emit_pos = 0;
+        self.cur_dist = 0;
         self.enum_started = false;
         self.enum_exhausted = true;
         self.enum_remaining = 0;
@@ -178,8 +197,7 @@ impl LevelDagCore {
                 last_edge: NO_EDGE,
             });
         }
-        self.visited.insert((start_node_id, start_state, 0), 0);
-        self.open.push_back(0);
+        self.cur_level.push(0);
         Ok(true)
     }
 
@@ -188,6 +206,14 @@ impl LevelDagCore {
             PathArena::Dag { states, .. } => states[idx as usize],
             _ => unreachable!(),
         }
+    }
+
+    /// Returns the next not-yet-emitted state index of the current depth, if any.
+    #[inline]
+    fn next_level_state(&mut self) -> Option<u32> {
+        let idx = *self.cur_level.get(self.emit_pos)?;
+        self.emit_pos += 1;
+        Some(idx)
     }
 
     fn start_enumeration(&mut self, root_state: u32, max_paths: u64, ctx: &mut ExecutionContext) {
@@ -236,10 +262,13 @@ impl LevelDagCore {
         }
     }
 
-    fn expand_state(&mut self, cur_idx: u32, ctx: &mut ExecutionContext) -> Result<()> {
-        let cur = self.get_state(cur_idx, ctx);
-        let next_dist = cur.dist + 1;
-        let transitions = &self.dfa.from_to_connections[cur.dfa_state as usize];
+    /// Builds depth `cur_dist + 1` from the whole current depth and makes it the current depth.
+    /// Returns `false` once the new depth is empty (search exhausted).
+    fn expand_level(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
+        if self.cur_level.is_empty() {
+            return Ok(false);
+        }
+        let next_dist = self.cur_dist + 1;
         let arena = if let Some(slot) = self.path_slot {
             ctx.path_store.slot_mut(slot)
         } else {
@@ -249,104 +278,145 @@ impl LevelDagCore {
             unreachable!()
         };
 
-        for t in transitions {
-            let mut iter = self.provider.neighbors(cur.node_id, t.label_id, t.inverse)?;
-            while let Some((v, edge_id)) = iter.next_edge()? {
-                let ns_key = (v, t.to);
-                let level_key = (v, t.to, next_dist);
+        self.scratch.clear();
+        for &idx in &self.cur_level {
+            let st = states[idx as usize];
+            self.scratch.push(DagFrontierEntry {
+                dfa_state: st.dfa_state,
+                idx,
+                node_id: st.node_id,
+            });
+        }
+        if self.scratch.len() >= 2 {
+            self.scratch
+                .sort_unstable_by_key(|e| (e.dfa_state, e.node_id));
+        }
+        self.level_index.clear();
+        self.next_level.clear();
 
-                // Check pruning policy before modifying the DAG.
-                let cur_count_to_add = match &mut self.prune {
-                    LevelDagPrune::Paths {
-                        k,
-                        state_path_counts,
-                        total_paths,
-                    } => {
-                        let cur_cnt = state_path_counts[cur_idx as usize];
-                        match total_paths.entry(ns_key) {
-                            Entry::Occupied(mut occ) => {
-                                if *occ.get() >= *k {
-                                    continue;
+        let Self {
+            provider,
+            dfa,
+            level_index,
+            next_level,
+            scratch,
+            prune,
+            ..
+        } = self;
+
+        let mut pos = 0;
+        while pos < scratch.len() {
+            let s = scratch[pos].dfa_state;
+            let run_start = pos;
+            pos += 1;
+            while pos < scratch.len() && scratch[pos].dfa_state == s {
+                pos += 1;
+            }
+            let run = &scratch[run_start..pos];
+            let first_u = run[0].node_id;
+            let last_u = run[run.len() - 1].node_id;
+
+            for &t in &dfa.from_to_connections[s as usize] {
+                let mut cursor =
+                    provider.sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
+                cursor.scan_all_sorted::<false, _, _, _>(
+                    run,
+                    |e| e.node_id,
+                    |entry, v, edge_id| {
+                        let ns_key = (v, t.to);
+                        // Check pruning policy before modifying the DAG.
+                        let cur_count_to_add = match prune {
+                            LevelDagPrune::Paths {
+                                k,
+                                state_path_counts,
+                                total_paths,
+                            } => {
+                                let cur_cnt = state_path_counts[entry.idx as usize];
+                                match total_paths.entry(ns_key) {
+                                    Entry::Occupied(mut occ) => {
+                                        if *occ.get() >= *k {
+                                            return true;
+                                        }
+                                        *occ.get_mut() = occ.get().saturating_add(cur_cnt).min(*k);
+                                    }
+                                    Entry::Vacant(vac) => {
+                                        vac.insert(cur_cnt.min(*k));
+                                    }
                                 }
-                                *occ.get_mut() = occ.get().saturating_add(cur_cnt).min(*k);
+                                cur_cnt
+                            }
+                            LevelDagPrune::Groups { k, state_groups } => {
+                                match state_groups.entry(ns_key) {
+                                    Entry::Vacant(vac) => {
+                                        vac.insert((1, next_dist));
+                                    }
+                                    Entry::Occupied(mut occ) => {
+                                        let (num_groups, last_dist) = occ.get_mut();
+                                        if *last_dist != next_dist {
+                                            if *num_groups >= *k {
+                                                return true;
+                                            }
+                                            *num_groups += 1;
+                                            *last_dist = next_dist;
+                                        }
+                                    }
+                                }
+                                0
+                            }
+                        };
+
+                        let e_idx = edges.len() as u32;
+                        edges.push(PredEdge::new(entry.idx, edge_id, t.label_id, t.inverse));
+                        match level_index.entry(ns_key) {
+                            Entry::Occupied(occ) => {
+                                let existing_idx = *occ.get() as usize;
+                                let st = &mut states[existing_idx];
+                                edges[st.last_edge as usize].next_edge = e_idx;
+                                st.last_edge = e_idx;
+                                if let LevelDagPrune::Paths {
+                                    k,
+                                    state_path_counts,
+                                    ..
+                                } = prune
+                                {
+                                    let slot = &mut state_path_counts[existing_idx];
+                                    *slot = slot.saturating_add(cur_count_to_add).min(*k);
+                                }
                             }
                             Entry::Vacant(vac) => {
-                                vac.insert(cur_cnt.min(*k));
+                                let new_idx = states.len() as u32;
+                                states.push(DagState {
+                                    node_id: v,
+                                    dfa_state: t.to,
+                                    dist: next_dist,
+                                    first_edge: e_idx,
+                                    last_edge: e_idx,
+                                });
+                                if let LevelDagPrune::Paths {
+                                    k,
+                                    state_path_counts,
+                                    ..
+                                } = prune
+                                {
+                                    state_path_counts.push(cur_count_to_add.min(*k));
+                                }
+                                vac.insert(new_idx);
+                                next_level.push(new_idx);
                             }
                         }
-                        cur_cnt
-                    }
-                    LevelDagPrune::Groups { k, state_groups } => match state_groups.entry(ns_key) {
-                        Entry::Vacant(vac) => {
-                            vac.insert((1, next_dist));
-                            0
-                        }
-                        Entry::Occupied(mut occ) => {
-                            let (num_groups, last_dist) = occ.get_mut();
-                            if *last_dist == next_dist {
-                                0
-                            } else if *num_groups < *k {
-                                *num_groups += 1;
-                                *last_dist = next_dist;
-                                0
-                            } else {
-                                continue;
-                            }
-                        }
+                        true
                     },
-                };
-
-                match self.visited.entry(level_key) {
-                    Entry::Occupied(occ) => {
-                        let existing_idx = *occ.get();
-                        let e_idx = edges.len() as u32;
-                        edges.push(PredEdge::new(cur_idx, edge_id, t.label_id, t.inverse));
-                        let st = &mut states[existing_idx as usize];
-                        if st.last_edge == NO_EDGE {
-                            st.first_edge = e_idx;
-                            st.last_edge = e_idx;
-                        } else {
-                            edges[st.last_edge as usize].next_edge = e_idx;
-                            st.last_edge = e_idx;
-                        }
-                        if let LevelDagPrune::Paths {
-                            k,
-                            state_path_counts,
-                            ..
-                        } = &mut self.prune
-                        {
-                            let slot = &mut state_path_counts[existing_idx as usize];
-                            *slot = slot.saturating_add(cur_count_to_add).min(*k);
-                        }
-                    }
-                    Entry::Vacant(vac) => {
-                        let e_idx = edges.len() as u32;
-                        edges.push(PredEdge::new(cur_idx, edge_id, t.label_id, t.inverse));
-                        let new_idx = states.len() as u32;
-                        states.push(DagState {
-                            node_id: v,
-                            dfa_state: t.to,
-                            dist: next_dist,
-                            first_edge: e_idx,
-                            last_edge: e_idx,
-                        });
-                        if let LevelDagPrune::Paths {
-                            k,
-                            state_path_counts,
-                            ..
-                        } = &mut self.prune
-                        {
-                            state_path_counts.push(cur_count_to_add.min(*k));
-                        }
-                        vac.insert(new_idx);
-                        self.open.push_back(new_idx);
-                    }
-                }
+                )?;
             }
         }
-        Ok(())
+
+        std::mem::swap(&mut self.cur_level, &mut self.next_level);
+        self.cur_dist = next_dist;
+        self.emit_pos = 0;
+        Ok(!self.cur_level.is_empty())
     }
 }
+
 
 /// Lazy Volcano enumerator for `SHORTEST k WALKS` with one bound endpoint (`start`) and one
 /// unbound endpoint (`end`).
@@ -425,14 +495,15 @@ impl BindingIdIter for ShortestKWalksEnum {
                 }
             }
 
-            let Some(cur_idx) = self.core.open.pop_front() else {
-                return Ok(false);
+            let Some(cur_idx) = self.core.next_level_state() else {
+                ctx.check_interrupted()?;
+                if !self.core.expand_level(ctx)? {
+                    return Ok(false);
+                }
+                continue;
             };
-            ctx.check_interrupted()?;
 
             let cur = self.core.get_state(cur_idx, ctx);
-            self.core.expand_state(cur_idx, ctx)?;
-
             if self.core.dfa.is_final_state[cur.dfa_state as usize] {
                 let already = self
                     .emitted_per_target
@@ -459,121 +530,6 @@ impl BindingIdIter for ShortestKWalksEnum {
     fn explain(&self) -> PlanNode {
         let dir = if self.reversed { "reverse" } else { "forward" };
         PlanNode::new("PathShortestKWalksEnum")
-            .with_details(format!("{} [{}]", self.description, dir))
-            .with_kind(OperatorKind::Generic)
-            .with_estimate(self.estimate)
-    }
-}
-
-/// Lazy Volcano checker for `SHORTEST k WALKS` when both `start` and `end` are bound.
-#[derive(Debug)]
-pub struct ShortestKWalksCheck {
-    core: LevelDagCore,
-    start: VarOr<NodeId>,
-    end: VarOr<NodeId>,
-    path_var: Option<Var>,
-    reversed: bool,
-    k: u64,
-    end_id: u64,
-    emitted: u64,
-    description: String,
-    estimate: Option<PlanEstimate>,
-}
-
-impl ShortestKWalksCheck {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        provider: PathIndexProvider,
-        dfa: RpqDfa,
-        start: VarOr<NodeId>,
-        end: VarOr<NodeId>,
-        path_var: Option<Var>,
-        reversed: bool,
-        k: u64,
-        description: String,
-        estimate: Option<PlanEstimate>,
-    ) -> Self {
-        let path_slot = path_var.as_ref().map(|v| v.id);
-        Self {
-            core: LevelDagCore::new(provider, dfa, path_slot, reversed, LevelDagPrune::paths(k)),
-            start,
-            end,
-            path_var,
-            reversed,
-            k,
-            end_id: 0,
-            emitted: 0,
-            description,
-            estimate,
-        }
-    }
-}
-
-impl BindingIdIter for ShortestKWalksCheck {
-    fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        ctx.check_interrupted()?;
-        self.emitted = 0;
-        let start_id = resolve_endpoint(&self.start, ctx);
-        self.end_id = resolve_endpoint(&self.end, ctx);
-        if self.core.dfa.is_final_state[self.core.dfa.start_state as usize]
-            && !self.core.provider.node_exists(self.end_id)?
-        {
-            self.core.open.clear();
-            self.core.enum_exhausted = true;
-            return Ok(());
-        }
-        self.core.reset(start_id, ctx)?;
-        Ok(())
-    }
-
-    fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
-        loop {
-            if !self.core.enum_exhausted {
-                ctx.check_interrupted()?;
-                if self.core.next_enumerated(ctx) {
-                    self.emitted += 1;
-                    if self.emitted >= self.k {
-                        self.core.open.clear();
-                        self.core.enum_exhausted = true;
-                    }
-                    if let Some(pv) = &self.path_var {
-                        let pid = PathStore::path_id_for_slot(pv.id);
-                        ctx.binding_id
-                            .write_bytes::<4>(pv.binding_id_pos, &pid.to_be_bytes());
-                    }
-                    return Ok(true);
-                }
-            }
-
-            if self.emitted >= self.k {
-                return Ok(false);
-            }
-
-            let Some(cur_idx) = self.core.open.pop_front() else {
-                return Ok(false);
-            };
-            ctx.check_interrupted()?;
-
-            let cur = self.core.get_state(cur_idx, ctx);
-            self.core.expand_state(cur_idx, ctx)?;
-
-            if cur.node_id == self.end_id && self.core.dfa.is_final_state[cur.dfa_state as usize] {
-                self.core
-                    .start_enumeration(cur_idx, self.k - self.emitted, ctx);
-            }
-        }
-    }
-
-    fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
-        if let Some(pv) = &self.path_var {
-            ctx.binding_id.fill_zeros(pv.binding_id_pos, 4);
-            ctx.binding.set(pv, Value::Null);
-        }
-    }
-
-    fn explain(&self) -> PlanNode {
-        let dir = if self.reversed { "reverse" } else { "forward" };
-        PlanNode::new("PathShortestKWalksCheck")
             .with_details(format!("{} [{}]", self.description, dir))
             .with_kind(OperatorKind::Generic)
             .with_estimate(self.estimate)
@@ -653,14 +609,15 @@ impl BindingIdIter for ShortestKGroupsWalksEnum {
                 }
             }
 
-            let Some(cur_idx) = self.core.open.pop_front() else {
-                return Ok(false);
+            let Some(cur_idx) = self.core.next_level_state() else {
+                ctx.check_interrupted()?;
+                if !self.core.expand_level(ctx)? {
+                    return Ok(false);
+                }
+                continue;
             };
-            ctx.check_interrupted()?;
 
             let cur = self.core.get_state(cur_idx, ctx);
-            self.core.expand_state(cur_idx, ctx)?;
-
             if self.core.dfa.is_final_state[cur.dfa_state as usize] {
                 let accept = match self.target_groups.get_mut(&cur.node_id) {
                     None => {
@@ -698,139 +655,6 @@ impl BindingIdIter for ShortestKGroupsWalksEnum {
     fn explain(&self) -> PlanNode {
         let dir = if self.reversed { "reverse" } else { "forward" };
         PlanNode::new("PathShortestKGroupsWalksEnum")
-            .with_details(format!("{} [{}]", self.description, dir))
-            .with_kind(OperatorKind::Generic)
-            .with_estimate(self.estimate)
-    }
-}
-
-/// Lazy Volcano checker for `SHORTEST k GROUPS WALKS` when both `start` and `end` are bound.
-#[derive(Debug)]
-pub struct ShortestKGroupsWalksCheck {
-    core: LevelDagCore,
-    start: VarOr<NodeId>,
-    end: VarOr<NodeId>,
-    path_var: Option<Var>,
-    reversed: bool,
-    k: u64,
-    end_id: u64,
-    groups: Option<(u64, u32)>,
-    description: String,
-    estimate: Option<PlanEstimate>,
-}
-
-impl ShortestKGroupsWalksCheck {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        provider: PathIndexProvider,
-        dfa: RpqDfa,
-        start: VarOr<NodeId>,
-        end: VarOr<NodeId>,
-        path_var: Option<Var>,
-        reversed: bool,
-        k: u64,
-        description: String,
-        estimate: Option<PlanEstimate>,
-    ) -> Self {
-        let path_slot = path_var.as_ref().map(|v| v.id);
-        Self {
-            core: LevelDagCore::new(provider, dfa, path_slot, reversed, LevelDagPrune::groups(k)),
-            start,
-            end,
-            path_var,
-            reversed,
-            k,
-            end_id: 0,
-            groups: None,
-            description,
-            estimate,
-        }
-    }
-}
-
-impl BindingIdIter for ShortestKGroupsWalksCheck {
-    fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        ctx.check_interrupted()?;
-        self.groups = None;
-        let start_id = resolve_endpoint(&self.start, ctx);
-        self.end_id = resolve_endpoint(&self.end, ctx);
-        if self.core.dfa.is_final_state[self.core.dfa.start_state as usize]
-            && !self.core.provider.node_exists(self.end_id)?
-        {
-            self.core.open.clear();
-            self.core.enum_exhausted = true;
-            return Ok(());
-        }
-        self.core.reset(start_id, ctx)?;
-        Ok(())
-    }
-
-    fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
-        loop {
-            if !self.core.enum_exhausted {
-                ctx.check_interrupted()?;
-                if self.core.next_enumerated(ctx) {
-                    if let Some(pv) = &self.path_var {
-                        let pid = PathStore::path_id_for_slot(pv.id);
-                        ctx.binding_id
-                            .write_bytes::<4>(pv.binding_id_pos, &pid.to_be_bytes());
-                    }
-                    return Ok(true);
-                }
-            }
-
-            let Some(cur_idx) = self.core.open.pop_front() else {
-                return Ok(false);
-            };
-            ctx.check_interrupted()?;
-
-            let cur = self.core.get_state(cur_idx, ctx);
-            if let Some((num_groups, last_dist)) = self.groups
-                && num_groups >= self.k
-                && cur.dist > last_dist
-            {
-                self.core.open.clear();
-                return Ok(false);
-            }
-
-            if cur.node_id == self.end_id && self.core.dfa.is_final_state[cur.dfa_state as usize] {
-                let accept = match self.groups {
-                    None => {
-                        self.groups = Some((1, cur.dist));
-                        true
-                    }
-                    Some((_num_groups, last_dist)) if cur.dist == last_dist => true,
-                    Some((num_groups, _)) if num_groups < self.k => {
-                        self.groups = Some((num_groups + 1, cur.dist));
-                        true
-                    }
-                    Some(_) => false,
-                };
-                if accept {
-                    self.core.start_enumeration(cur_idx, u64::MAX, ctx);
-                }
-            }
-
-            let can_expand = match self.groups {
-                Some((num_groups, last_dist)) if num_groups >= self.k => cur.dist < last_dist,
-                _ => true,
-            };
-            if can_expand {
-                self.core.expand_state(cur_idx, ctx)?;
-            }
-        }
-    }
-
-    fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
-        if let Some(pv) = &self.path_var {
-            ctx.binding_id.fill_zeros(pv.binding_id_pos, 4);
-            ctx.binding.set(pv, Value::Null);
-        }
-    }
-
-    fn explain(&self) -> PlanNode {
-        let dir = if self.reversed { "reverse" } else { "forward" };
-        PlanNode::new("PathShortestKGroupsWalksCheck")
             .with_details(format!("{} [{}]", self.description, dir))
             .with_kind(OperatorKind::Generic)
             .with_estimate(self.estimate)

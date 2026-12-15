@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::catalog::{EdgeId, GraphCatalog, IndexTarget, NodeId, Value};
 use crate::error::{DatabaseError, Result};
+use crate::query::context::InterruptHook;
 use crate::query::executor::binding::Binding;
 use crate::query::expr::BindingExpr;
 use crate::query::logical::op::Op;
@@ -155,6 +156,19 @@ pub fn execute_update(
     params: Arc<Params>,
     cancel_token: Arc<AtomicBool>,
 ) -> Result<MutationSummary> {
+    execute_update_with_hook(catalog, var_mgr, input, actions, params, cancel_token, None)
+}
+
+/// Executes an update statement with an optional external [`InterruptHook`] polled periodically.
+pub fn execute_update_with_hook(
+    catalog: Arc<GraphCatalog>,
+    var_mgr: VarManager,
+    input: Option<&Op>,
+    actions: &[UpdateAction],
+    params: Arc<Params>,
+    cancel_token: Arc<AtomicBool>,
+    interrupt_hook: Option<InterruptHook>,
+) -> Result<MutationSummary> {
     let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
 
     // 1. Optimize input query (if any) before lowering action expressions so property requests attach cleanly
@@ -282,7 +296,8 @@ pub fn execute_update(
     let mut ctx = optimizer
         .create_context()
         .with_params(params)
-        .with_cancel_token(cancel_token);
+        .with_cancel_token(cancel_token)
+        .with_interrupt_hook(interrupt_hook);
 
     let materialized_bindings: Vec<Binding> = if let Some(base) = base_iter {
         let mut plan = optimizer.apply_pending_properties(base);

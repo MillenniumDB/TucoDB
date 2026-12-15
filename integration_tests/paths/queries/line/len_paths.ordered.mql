@@ -1,0 +1,4 @@
+MATCH (L1)=[ALL SHORTEST WALKS ?p :L*]=>(?t)
+WHERE LEN(?p) <= 4
+ORDER BY LEN(?p) DESC, STR(?t) ASC
+RETURN ?t, LEN(?p) AS ?hops, ?p

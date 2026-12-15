@@ -1,0 +1,13 @@
+RETURN
+    LEN("") AS ?empty,
+    LEN("hello") AS ?ascii,
+    LEN("café") AS ?accented,
+    LEN("日本語") AS ?cjk,
+    LEN("a😀b") AS ?emoji,
+    LEN("a\0b") AS ?with_nul,
+    LEN(null) AS ?null_len,
+    LEN(42) AS ?int_len,
+    LEN(3.5) AS ?dbl_len,
+    LEN(decimal("1.25")) AS ?dec_len,
+    LEN(true) AS ?bool_len,
+    LEN(date("2026-01-01")) AS ?date_len

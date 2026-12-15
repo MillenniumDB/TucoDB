@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>HupaluDB WASM E2E Test Harness</title>
+  </head>
+  <body>
+    <script type="module">
+      import * as hupaludb from "../dist/index.js";
+      window.hupaludb = hupaludb;
+      window.__hupaludbReady = true;
+    </script>
+  </body>
+</html>

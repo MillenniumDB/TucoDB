@@ -1,18 +1,21 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+#[cfg(target_arch = "wasm32")]
+use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::Instant;
 
 use crate::catalog::{
     BulkImporter, FormatVersion, GraphCatalog, ImportConfig, ImportSummary, IndexTarget, NodeId,
     NodeName, SecondaryIndex, SecondaryIndexMeta, Value,
 };
 use crate::error::{DatabaseError, Result};
-use crate::query::context::ExecutionContext;
+use crate::platform::time::Instant;
+use crate::query::context::{ExecutionContext, InterruptHook};
 use crate::query::executor::binding_iter::BindingIter;
-use crate::query::executor::update::{MutationSummary, execute_update};
+use crate::query::executor::update::{MutationSummary, execute_update_with_hook};
 use crate::query::explain::{ExplainReport, run_explain_with_params};
 use crate::query::logical::expr::DerivedExpr;
 use crate::query::logical::op::Op;
@@ -23,7 +26,7 @@ use crate::query::var::{Var, VarManager};
 use crate::storage::buffer_manager::{
     BufferManager, BufferPoolStats, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
 };
-use crate::storage::file::{existing_database_reason, resolve_graph_paths};
+use crate::storage::file::{existing_database_reason, resolve_graph_paths_in};
 use crate::storage::lock::lock_recover;
 use crate::storage::vfs::Vfs;
 use crate::storage::text_search::{
@@ -41,9 +44,8 @@ pub struct DatabaseConfig {
     /// Acquire an OS-level file lock (`try_lock` / `try_lock_shared`) to prevent concurrent writers
     /// across processes from corrupting the single `.db` file. Defaults to `true`.
     pub lock_file: bool,
-    /// The file system the database lives on. Always [`Vfs::Os`] outside the crash-simulation
-    /// tests (see `docs/crash_simulator_plan.md`).
-    #[doc(hidden)]
+    /// The virtual file system backing this database (defaults to [`Vfs::Os`] when the `os-fs`
+    /// feature is enabled, or [`Vfs::Memory`] otherwise).
     pub vfs: Vfs,
 }
 
@@ -53,7 +55,7 @@ impl Default for DatabaseConfig {
             buffer_pool_bytes: DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
             read_only: false,
             lock_file: true,
-            vfs: Vfs::Os,
+            vfs: Vfs::default(),
         }
     }
 }
@@ -76,6 +78,11 @@ impl DatabaseConfig {
 
     pub fn with_lock_file(mut self, lock_file: bool) -> Self {
         self.lock_file = lock_file;
+        self
+    }
+
+    pub fn with_vfs(mut self, vfs: Vfs) -> Self {
+        self.vfs = vfs;
         self
     }
 }
@@ -222,6 +229,12 @@ impl RowStream {
         self.ctx.request_interruption();
     }
 
+    /// Attaches an optional external interrupt probe (e.g., a browser Worker `SharedArrayBuffer`
+    /// flag polled via `Atomics.load`) to interrupt execution mid-scan.
+    pub fn set_interrupt_hook(&mut self, hook: Option<InterruptHook>) {
+        self.ctx.set_interrupt_hook(hook);
+    }
+
     /// Advances the stream and returns the next row, or `Ok(None)` when exhausted.
     pub fn next_row(&mut self) -> Result<Option<Row>> {
         if self.finished {
@@ -305,6 +318,7 @@ struct RwGateState {
 /// while a write transaction or read stream is active.
 struct RwGate {
     state: Mutex<RwGateState>,
+    #[cfg(not(target_arch = "wasm32"))]
     cvar: Condvar,
 }
 
@@ -316,6 +330,7 @@ impl RwGate {
                 reader_threads: Vec::new(),
                 writer_thread: None,
             }),
+            #[cfg(not(target_arch = "wasm32"))]
             cvar: Condvar::new(),
         }
     }
@@ -326,6 +341,7 @@ impl RwGate {
         if let Some(pos) = guard.reader_threads.iter().position(|&t| t == owner) {
             guard.reader_threads.swap_remove(pos);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if guard.readers == 0 {
             self.cvar.notify_all();
         }
@@ -339,8 +355,15 @@ impl RwGate {
                 "A write transaction is already active on this thread; use the transaction handle or commit/rollback it first".into(),
             ));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         while guard.writer_thread.is_some() {
             guard = self.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if guard.writer_thread.is_some() {
+            return Err(DatabaseError::QueryExecution(
+                "A write transaction is already active; commit or rollback it first".into(),
+            ));
         }
         guard.readers += 1;
         guard.reader_threads.push(current);
@@ -358,8 +381,15 @@ impl RwGate {
                 "A write transaction is already active on this thread; use the transaction handle or commit/rollback it first".into(),
             ));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         while guard.writer_thread.is_some() {
             guard = gate.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if guard.writer_thread.is_some() {
+            return Err(DatabaseError::QueryExecution(
+                "A write transaction is already active; commit or rollback it first".into(),
+            ));
         }
         guard.readers += 1;
         guard.reader_threads.push(current);
@@ -377,8 +407,13 @@ impl RwGate {
         if guard.writer_thread == Some(current) {
             return None;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         while guard.writer_thread.is_some() {
             guard = self.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if guard.writer_thread.is_some() {
+            return None;
         }
         guard.readers += 1;
         guard.reader_threads.push(current);
@@ -401,8 +436,15 @@ impl RwGate {
                 "A query stream is still open on this thread; exhaust or drop it before starting a write".into(),
             ));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         while guard.writer_thread.is_some() || guard.readers > 0 {
             guard = gate.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if guard.writer_thread.is_some() || guard.readers > 0 {
+            return Err(DatabaseError::QueryExecution(
+                "Another operation is still active; finish it before starting a write".into(),
+            ));
         }
         guard.writer_thread = Some(current);
         Ok(WritePermit {
@@ -441,6 +483,7 @@ impl Drop for WritePermit {
     fn drop(&mut self) {
         let mut guard = lock_recover(&self.gate.state);
         guard.writer_thread = None;
+        #[cfg(not(target_arch = "wasm32"))]
         self.gate.cvar.notify_all();
     }
 }
@@ -488,7 +531,7 @@ impl Database {
 
     /// Opens an existing graph folder (containing `graph.db`) or `.db` file with explicit [`DatabaseConfig`].
     pub fn open_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
-        let (_graph_dir, db_file) = resolve_graph_paths(path.as_ref());
+        let (_graph_dir, db_file) = resolve_graph_paths_in(&config.vfs, path.as_ref());
         if !config.vfs.exists(&db_file) {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -525,7 +568,7 @@ impl Database {
             )));
         }
 
-        let (graph_dir, db_file) = resolve_graph_paths(path.as_ref());
+        let (graph_dir, db_file) = resolve_graph_paths_in(&config.vfs, path.as_ref());
         let db_len = config.vfs.file_len(&db_file).unwrap_or(0);
         if let Some(reason) = existing_database_reason(&config.vfs, &graph_dir, &db_file, db_len)? {
             return Err(DatabaseError::Io(io::Error::new(
@@ -570,7 +613,7 @@ impl Database {
         path: P,
         config: DatabaseConfig,
     ) -> Result<Self> {
-        let (_graph_dir, db_file) = resolve_graph_paths(path.as_ref());
+        let (_graph_dir, db_file) = resolve_graph_paths_in(&config.vfs, path.as_ref());
         let exists_and_non_empty = config.vfs.file_len(&db_file).is_ok_and(|len| len > 0);
         if exists_and_non_empty {
             Self::open_with_config(path, config)
@@ -579,14 +622,15 @@ impl Database {
         }
     }
 
-    /// Bulk-imports a Quad Model (`.qm`) string into `db_path` and immediately opens the resulting database.
+    /// Bulk-imports a Quad Model (`.qm`) string into `db_path` on `db_config.vfs` and immediately
+    /// opens the resulting database.
     pub fn import_from_str<P: AsRef<Path>>(
         qm_text: &str,
         db_path: P,
         import_config: ImportConfig,
         db_config: DatabaseConfig,
     ) -> Result<(Self, ImportSummary)> {
-        let mut importer = BulkImporter::new(import_config)?;
+        let mut importer = BulkImporter::new_with_vfs(import_config, db_config.vfs.clone())?;
         let summary = importer.import_from_str(qm_text, &db_path)?;
         let db = Self::open_with_config(db_path, db_config)?;
         Ok((db, summary))
@@ -594,27 +638,28 @@ impl Database {
 
     /// Bulk-imports a Quad Model (`.qm`) file into `db_path` by streaming it in line-aligned
     /// 4 MB chunks and immediately opens the resulting database.
+    #[cfg(feature = "os-fs")]
     pub fn import_from_file<P: AsRef<Path>, Q: AsRef<Path>>(
         qm_path: P,
         db_path: Q,
         import_config: ImportConfig,
         db_config: DatabaseConfig,
     ) -> Result<(Self, ImportSummary)> {
-        let mut importer = BulkImporter::new(import_config)?;
+        let mut importer = BulkImporter::new_with_vfs(import_config, db_config.vfs.clone())?;
         let summary = importer.import_from_file(qm_path, &db_path)?;
         let db = Self::open_with_config(db_path, db_config)?;
         Ok((db, summary))
     }
 
     /// Bulk-imports a Quad Model (`.qm`) stream from any [`std::io::BufRead`] source into
-    /// `db_path` and immediately opens the resulting database.
+    /// `db_path` on `db_config.vfs` and immediately opens the resulting database.
     pub fn import_from_reader<R: std::io::BufRead, P: AsRef<Path>>(
         reader: &mut R,
         db_path: P,
         import_config: ImportConfig,
         db_config: DatabaseConfig,
     ) -> Result<(Self, ImportSummary)> {
-        let mut importer = BulkImporter::new(import_config)?;
+        let mut importer = BulkImporter::new_with_vfs(import_config, db_config.vfs.clone())?;
         let summary = importer.import_from_reader(reader, &db_path)?;
         let db = Self::open_with_config(db_path, db_config)?;
         Ok((db, summary))
@@ -835,8 +880,20 @@ impl Database {
         params: &Params,
         cancel_token: Arc<AtomicBool>,
     ) -> Result<MutationSummary> {
+        self.execute_with_cancel_and_hook(mql, params, cancel_token, None)
+    }
+
+    /// Executes a parameterized, cancellable MQL update statement with an optional external
+    /// [`InterruptHook`] inside an auto-committed atomic write transaction.
+    pub fn execute_with_cancel_and_hook(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+        interrupt_hook: Option<InterruptHook>,
+    ) -> Result<MutationSummary> {
         let mut tx = self.begin_write()?;
-        let summary = tx.execute_with_cancel(mql, params, cancel_token)?;
+        let summary = tx.execute_with_cancel_and_hook(mql, params, cancel_token, interrupt_hook)?;
         tx.commit()?;
         Ok(summary)
     }
@@ -1056,6 +1113,7 @@ impl Database {
         mql: &str,
         params: &Params,
         cancel_token: Arc<AtomicBool>,
+        interrupt_hook: Option<InterruptHook>,
     ) -> Result<MutationSummary> {
         let mut var_mgr = VarManager::new();
         let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
@@ -1077,13 +1135,14 @@ impl Database {
             unreachable!()
         };
 
-        execute_update(
+        execute_update_with_hook(
             self.catalog.clone(),
             var_mgr,
             input.as_deref(),
             &actions,
             Arc::new(params.clone()),
             cancel_token,
+            interrupt_hook,
         )
     }
 
@@ -1225,7 +1284,20 @@ impl<'a> WriteTransaction<'a> {
         params: &Params,
         cancel_token: Arc<AtomicBool>,
     ) -> Result<MutationSummary> {
-        self.db.execute_update_unlocked(mql, params, cancel_token)
+        self.execute_with_cancel_and_hook(mql, params, cancel_token, None)
+    }
+
+    /// Executes a parameterized, cancellable MQL update statement with an optional external
+    /// [`InterruptHook`] within this transaction.
+    pub fn execute_with_cancel_and_hook(
+        &mut self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+        interrupt_hook: Option<InterruptHook>,
+    ) -> Result<MutationSummary> {
+        self.db
+            .execute_update_unlocked(mql, params, cancel_token, interrupt_hook)
     }
 
     /// Runs a read query inside this open transaction (supports read-your-own-writes).
@@ -1313,7 +1385,20 @@ impl OwnedWriteTransaction {
         params: &Params,
         cancel_token: Arc<AtomicBool>,
     ) -> Result<MutationSummary> {
-        self.db.execute_update_unlocked(mql, params, cancel_token)
+        self.execute_with_cancel_and_hook(mql, params, cancel_token, None)
+    }
+
+    /// Executes a parameterized, cancellable MQL update statement with an optional external
+    /// [`InterruptHook`] within this transaction.
+    pub fn execute_with_cancel_and_hook(
+        &mut self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+        interrupt_hook: Option<InterruptHook>,
+    ) -> Result<MutationSummary> {
+        self.db
+            .execute_update_unlocked(mql, params, cancel_token, interrupt_hook)
     }
 
     /// Runs a read query inside this open transaction (supports read-your-own-writes).

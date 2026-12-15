@@ -1,0 +1,14 @@
+MATCH (?i :Item)
+WHERE ?i == I1 OR ?i == I2 OR ?i == I5 OR ?i == I6
+ORDER BY LEN(?i.name) DESC, STR(?i) ASC
+RETURN
+    ?i,
+    LEN(?i.name) AS ?name_len,
+    len(?i.tag) AS ?tag_len,
+    LEN(?i.note) AS ?note_len,
+    LEN(LABELS(?i)) AS ?label_cnt,
+    LEN(PROPERTIES(?i)) AS ?prop_cnt,
+    LEN(?i) AS ?node_len,
+    LEN(?i.count) AS ?int_len,
+    LEN(?i.score) AS ?dbl_len,
+    LEN(?i.active) AS ?bool_len

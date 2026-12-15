@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 use std::fmt::{self, Write as _};
+use std::sync::Mutex;
 
-use crate::catalog::{GraphCatalog, Tensor, TensorElement, Value};
+use crate::catalog::tensor::TensorElement;
+use crate::catalog::{GraphCatalog, NameCache, Tensor, Value};
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::expr::BindingExpr;
@@ -9,6 +11,15 @@ use crate::query::expr::BindingExpr;
 /// Converts a non-null `Value` into its plain string representation for `STR(x)`,
 /// resolving node/label/key names from `catalog`. Returns `None` for `Value::Null`.
 pub fn value_to_str(val: &Value, catalog: &GraphCatalog) -> Result<Option<String>> {
+    value_to_str_cached(val, catalog, &mut NameCache::default())
+}
+
+/// [`value_to_str`] resolving path node/label names through `names` (see [`NameCache`]).
+pub fn value_to_str_cached(
+    val: &Value,
+    catalog: &GraphCatalog,
+    names: &mut NameCache,
+) -> Result<Option<String>> {
     let s = match val {
         Value::Null => return Ok(None),
         Value::String(s) => s.to_string(),
@@ -34,16 +45,16 @@ pub fn value_to_str(val: &Value, catalog: &GraphCatalog) -> Result<Option<String
         Value::Key(kid) => catalog
             .get_key_name(*kid)
             .unwrap_or_else(|| format!("Key({})", kid)),
-        Value::List(items) => format_list(items, catalog)?,
-        Value::Dict(map) => format_dict(map, catalog)?,
+        Value::List(items) => format_list(items, catalog, names)?,
+        Value::Dict(map) => format_dict(map, catalog, names)?,
         Value::Tensor(Tensor::F32(vals)) => format_tensor(vals),
         Value::Tensor(Tensor::F64(vals)) => format_tensor(vals),
-        Value::Path(p) => p.format_with_catalog(catalog),
+        Value::Path(p) => p.format_with_cache(catalog, names),
     };
     Ok(Some(s))
 }
 
-fn format_nested(val: &Value, catalog: &GraphCatalog) -> Result<String> {
+fn format_nested(val: &Value, catalog: &GraphCatalog, names: &mut NameCache) -> Result<String> {
     match val {
         Value::Node(nid) => Ok(match catalog.get_node_name_typed(*nid)? {
             Some(name) => name.to_string(),
@@ -56,21 +67,21 @@ fn format_nested(val: &Value, catalog: &GraphCatalog) -> Result<String> {
         Value::Key(kid) => Ok(catalog
             .get_key_name(*kid)
             .unwrap_or_else(|| format!("Key({})", kid))),
-        Value::List(items) => format_list(items, catalog),
-        Value::Dict(map) => format_dict(map, catalog),
-        Value::Path(p) => Ok(p.format_with_catalog(catalog)),
+        Value::List(items) => format_list(items, catalog, names),
+        Value::Dict(map) => format_dict(map, catalog, names),
+        Value::Path(p) => Ok(p.format_with_cache(catalog, names)),
         Value::Double(d) if *d == 0.0 => Ok("0".to_string()),
         other => Ok(format!("{}", other)),
     }
 }
 
-fn format_list(items: &[Value], catalog: &GraphCatalog) -> Result<String> {
+fn format_list(items: &[Value], catalog: &GraphCatalog, names: &mut NameCache) -> Result<String> {
     let mut out = String::from("[");
     for (i, item) in items.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        out.push_str(&format_nested(item, catalog)?);
+        out.push_str(&format_nested(item, catalog, names)?);
     }
     out.push(']');
     Ok(out)
@@ -79,6 +90,7 @@ fn format_list(items: &[Value], catalog: &GraphCatalog) -> Result<String> {
 fn format_dict(
     map: &std::collections::BTreeMap<String, Value>,
     catalog: &GraphCatalog,
+    names: &mut NameCache,
 ) -> Result<String> {
     let mut out = String::from("{");
     for (i, (k, v)) in map.iter().enumerate() {
@@ -88,7 +100,7 @@ fn format_dict(
         out.push('"');
         out.push_str(k);
         out.push_str("\": ");
-        out.push_str(&format_nested(v, catalog)?);
+        out.push_str(&format_nested(v, catalog, names)?);
     }
     out.push('}');
     Ok(out)
@@ -108,14 +120,21 @@ fn format_tensor<T: TensorElement>(vals: &[T]) -> String {
 
 /// Evaluates `STR(expr)`, converting any non-null value to `Value::String`
 /// and propagating `Value::Null`.
+///
+/// Keeps a per-statement [`NameCache`] so formatting paths over many rows resolves each distinct
+/// node name once (the expression tree is built per statement, so names cannot go stale).
 #[derive(Debug)]
 pub struct StrExpr {
     pub inner: Box<dyn BindingExpr>,
+    names: Mutex<NameCache>,
 }
 
 impl StrExpr {
     pub fn new(inner: Box<dyn BindingExpr>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            names: Mutex::new(NameCache::default()),
+        }
     }
 }
 
@@ -131,10 +150,16 @@ impl BindingExpr for StrExpr {
         match &*val {
             Value::Null => Ok(Cow::Owned(Value::Null)),
             Value::String(_) => Ok(val),
-            other => match value_to_str(other, &ctx.catalog)? {
-                Some(s) => Ok(Cow::Owned(Value::string(s))),
-                None => Ok(Cow::Owned(Value::Null)),
-            },
+            other => {
+                let s = {
+                    let mut names = self.names.lock().unwrap_or_else(|e| e.into_inner());
+                    value_to_str_cached(other, &ctx.catalog, &mut names)?
+                };
+                match s {
+                    Some(s) => Ok(Cow::Owned(Value::string(s))),
+                    None => Ok(Cow::Owned(Value::Null)),
+                }
+            }
         }
     }
 }

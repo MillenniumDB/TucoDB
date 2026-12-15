@@ -1,0 +1,1344 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HupaluDB WASM Playground</title>
+    <style>
+      :root {
+        color-scheme: dark light;
+        --bg: #0f1117;
+        --panel: #171b24;
+        --panel-alt: #1e2431;
+        --border: #2c3446;
+        --text: #e6ebf5;
+        --muted: #93a0b8;
+        --accent: #5b9cff;
+        --accent-hover: #7bb0ff;
+        --ok: #34d399;
+        --warn: #fbbf24;
+        --err: #f87171;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f5f7fb;
+          --panel: #ffffff;
+          --panel-alt: #eef2f8;
+          --border: #d5dce8;
+          --text: #161c29;
+          --muted: #58657d;
+          --accent: #2563eb;
+          --accent-hover: #1d4ed8;
+          --ok: #059669;
+          --warn: #d97706;
+          --err: #dc2626;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: var(--sans);
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      .container {
+        max-width: 980px;
+        margin: 0 auto;
+        padding: 28px 20px 48px;
+      }
+
+      #fileWarning {
+        display: none;
+        margin-bottom: 20px;
+        padding: 14px 16px;
+        border-radius: 10px;
+        border: 1px solid var(--warn);
+        background: color-mix(in srgb, var(--warn) 12%, var(--panel));
+        font-size: 0.92rem;
+      }
+
+      #fileWarning code {
+        font-family: var(--mono);
+        background: var(--panel-alt);
+        padding: 2px 6px;
+        border-radius: 5px;
+      }
+
+      /* Start Screen */
+      .hero {
+        text-align: center;
+        margin: 24px 0 32px;
+      }
+
+      .hero h1 {
+        margin: 0 0 8px;
+        font-size: 1.8rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .hero p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.98rem;
+      }
+
+      .status-pill-row {
+        display: inline-flex;
+        gap: 8px;
+        margin-top: 14px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 0.78rem;
+        font-family: var(--mono);
+      }
+
+      .pill.ok {
+        color: var(--ok);
+        border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+      }
+
+      .pill.warn {
+        color: var(--warn);
+        border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+      }
+
+      .choice-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      @media (max-width: 820px) {
+        .choice-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .choice-card {
+        justify-content: space-between;
+      }
+
+      .choice-card h2 {
+        margin: 0 0 4px;
+        font-size: 1.05rem;
+        font-weight: 650;
+      }
+
+      .choice-card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.86rem;
+      }
+
+      .choice-body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .saved-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 150px;
+        overflow-y: auto;
+      }
+
+      .saved-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        text-align: left;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--panel-alt);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 0.83rem;
+        cursor: pointer;
+      }
+
+      .saved-item:hover {
+        border-color: var(--accent);
+      }
+
+      .saved-item .meta {
+        font-family: var(--sans);
+        font-size: 0.75rem;
+        color: var(--muted);
+      }
+
+      .divider {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--muted);
+        font-size: 0.76rem;
+      }
+
+      .divider::before,
+      .divider::after {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: var(--border);
+      }
+
+      /* Form controls */
+      input[type="text"],
+      input[type="number"],
+      textarea {
+        width: 100%;
+        padding: 9px 11px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--panel-alt);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 0.86rem;
+      }
+
+      textarea {
+        resize: vertical;
+        min-height: 108px;
+        line-height: 1.5;
+      }
+
+      button,
+      .file-btn {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 9px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--panel-alt);
+        color: var(--text);
+        font-family: var(--sans);
+        font-size: 0.88rem;
+        font-weight: 550;
+        cursor: pointer;
+        text-decoration: none;
+      }
+
+      button:hover:not(:disabled),
+      .file-btn:hover {
+        border-color: var(--accent);
+      }
+
+      button.primary,
+      .file-btn.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+
+      button.primary:hover:not(:disabled),
+      .file-btn.primary:hover {
+        background: var(--accent-hover);
+      }
+
+      button.danger {
+        background: var(--err);
+        border-color: var(--err);
+        color: #fff;
+      }
+
+      button.ghost {
+        background: transparent;
+        border-color: transparent;
+        color: var(--muted);
+        padding: 6px 10px;
+      }
+
+      button.ghost:hover:not(:disabled) {
+        color: var(--text);
+        background: var(--panel-alt);
+      }
+
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      input[type="file"] {
+        display: none;
+      }
+
+      .start-error {
+        margin-top: 16px;
+        padding: 12px 14px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, var(--err) 60%, var(--border));
+        background: color-mix(in srgb, var(--err) 10%, var(--panel));
+        color: var(--err);
+        font-family: var(--mono);
+        font-size: 0.84rem;
+      }
+
+      /* Workspace Screen */
+      .topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 18px;
+      }
+
+      .topbar-left,
+      .topbar-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .db-title {
+        font-family: var(--mono);
+        font-size: 1rem;
+        font-weight: 650;
+      }
+
+      .workspace-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .chip {
+        font-size: 0.78rem;
+        padding: 4px 10px;
+        border-radius: 999px;
+      }
+
+      .muted {
+        color: var(--muted);
+        font-size: 0.82rem;
+      }
+
+      .table-wrap {
+        overflow: auto;
+        max-height: 420px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-family: var(--mono);
+        font-size: 0.82rem;
+      }
+
+      th,
+      td {
+        text-align: left;
+        padding: 8px 11px;
+        border-bottom: 1px solid var(--border);
+        vertical-align: top;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      th {
+        position: sticky;
+        top: 0;
+        background: var(--panel-alt);
+        color: var(--muted);
+        font-weight: 600;
+      }
+
+      pre.output {
+        margin: 0;
+        padding: 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--panel-alt);
+        font-family: var(--mono);
+        font-size: 0.82rem;
+        overflow: auto;
+        max-height: 360px;
+        white-space: pre-wrap;
+      }
+
+      pre.output.err {
+        color: var(--err);
+        border-color: color-mix(in srgb, var(--err) 50%, var(--border));
+      }
+
+      pre.output.ok {
+        color: var(--ok);
+      }
+
+      details.advanced {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px 16px;
+      }
+
+      details.advanced summary {
+        cursor: pointer;
+        font-size: 0.86rem;
+        font-weight: 600;
+        color: var(--muted);
+        user-select: none;
+      }
+
+      details.advanced[open] summary {
+        margin-bottom: 12px;
+        color: var(--text);
+      }
+
+      .adv-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .spinner-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 2px;
+        background: var(--accent);
+        display: inline-block;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div id="fileWarning">
+        <strong>Opened via <code>file://</code>:</strong> Browsers block Web Workers, OPFS, and
+        WebAssembly modules on <code>file://</code> URLs. Start the local server instead:
+        <div style="margin-top: 8px">
+          <code>npm --prefix bindings/wasm run playground</code>
+        </div>
+        and open <code>http://127.0.0.1:4173/playground/index.html</code>.
+      </div>
+
+      <!-- STEP 1: START SCREEN -->
+      <section id="startView">
+        <div class="hero">
+          <h1>HupaluDB in the Browser</h1>
+          <p>Choose how you want to start. Everything runs locally in a Web Worker.</p>
+          <div class="status-pill-row">
+            <span class="pill" id="pillStorage">Initializing...</span>
+            <span class="pill" id="pillSab">Checking SAB...</span>
+          </div>
+        </div>
+
+        <div class="choice-grid">
+          <!-- Option 1: Open existing -->
+          <div class="card choice-card">
+            <div class="choice-body">
+              <div>
+                <h2>1. Open Existing</h2>
+                <p>Reopen a saved browser database or load a local <code>.db</code> file.</p>
+              </div>
+              <div id="savedListWrap" class="hidden">
+                <div class="saved-list" id="savedList"></div>
+              </div>
+              <div id="noSavedMsg" class="muted">No saved browser databases yet.</div>
+              <div class="divider">or</div>
+              <input type="text" id="openPathInput" placeholder="/my_graph" />
+            </div>
+            <div class="choice-body">
+              <button id="btnOpenPath">Open by Path</button>
+              <label class="file-btn">
+                Open local .db / snapshot
+                <input type="file" id="openFileInput" accept=".db,.json" />
+              </label>
+              <label class="file-btn" title="Pick a database folder containing graph.db and any tensor_k* sidecar files">
+                Open Graph Folder (with tensors)
+                <input type="file" id="openFolderInput" webkitdirectory multiple />
+              </label>
+              <label class="muted" style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; cursor: pointer">
+                <input type="checkbox" id="copyToOpfsCheck" />
+                Copy to browser OPFS (persists after reload)
+              </label>
+            </div>
+          </div>
+
+          <!-- Option 2: Create empty -->
+          <div class="card choice-card">
+            <div class="choice-body">
+              <div>
+                <h2>2. Create Empty</h2>
+                <p>Start fresh with an empty graph and run <code>INSERT</code> statements.</p>
+              </div>
+              <input type="text" id="createPathInput" value="/my_graph" placeholder="/my_graph" />
+            </div>
+            <button class="primary" id="btnCreateEmpty">Create Empty Database</button>
+          </div>
+
+          <!-- Option 3: Import .qm -->
+          <div class="card choice-card">
+            <div class="choice-body">
+              <div>
+                <h2>3. Import .qm</h2>
+                <p>Bulk-import a HupaluDB <code>.qm</code> graph file directly in the browser.</p>
+              </div>
+              <label class="file-btn primary">
+                Choose .qm File
+                <input type="file" id="importQmInput" accept=".qm,.txt" />
+              </label>
+              <div class="divider">or try a built-in sample</div>
+            </div>
+            <div class="choice-body">
+              <button id="btnLoadSample">Load Sample Papers Graph</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="startStatus" class="pill hidden" style="margin-top: 16px"></div>
+        <div id="startError" class="start-error hidden"></div>
+      </section>
+
+      <!-- STEP 2: QUERY WORKSPACE -->
+      <section id="workspaceView" class="hidden">
+        <div class="topbar">
+          <div class="topbar-left">
+            <button id="btnBack">← Switch Database</button>
+            <span class="db-title" id="wsDbPath">/my_graph</span>
+            <span class="pill ok" id="wsStats">0 nodes · 0 edges</span>
+            <span class="pill" id="wsStorage">opfs</span>
+          </div>
+          <div class="topbar-right">
+            <span class="pill" title="Animates on the main UI thread so you can verify queries never freeze the page">
+              <span class="spinner-dot" id="uiSpinner"></span>
+              <span>UI live</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="workspace-stack">
+          <div class="card">
+            <div class="row" style="justify-content: space-between">
+              <div class="chips" id="exampleChips">
+                <button class="chip" data-mql="MATCH (?n) RETURN ?n, LABELS(?n) LIMIT 25">
+                  Show nodes
+                </button>
+                <button class="chip" data-mql="MATCH (?a)-[?e]->(?b) RETURN ?a, LABELS(?e), ?b LIMIT 25">
+                  Show edges
+                </button>
+                <button
+                  class="chip"
+                  data-mql='INSERT (n :Person {name: "Alice", age: 30})'
+                >
+                  Insert node
+                </button>
+                <button
+                  class="chip"
+                  data-mql="MATCH (?n) RETURN COUNT(?n) AS ?total"
+                >
+                  Count nodes
+                </button>
+              </div>
+              <span class="muted">Ctrl/Cmd + Enter</span>
+            </div>
+
+            <textarea
+              id="mqlInput"
+              spellcheck="false"
+              placeholder="Write MQL (MATCH ... RETURN ... or INSERT ...)"
+            >MATCH (?n) RETURN ?n, LABELS(?n) LIMIT 25</textarea>
+
+            <div class="row">
+              <button class="primary" id="btnRun">Run</button>
+              <button id="btnExplain">Explain</button>
+              <button class="danger hidden" id="btnCancel">Cancel</button>
+              <span class="muted" id="runHint" style="margin-left: auto"></span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row" style="justify-content: space-between">
+              <strong style="font-size: 0.92rem">Result</strong>
+              <div class="row">
+                <span class="muted" id="resultMeta">Ready</span>
+                <button class="ghost hidden" id="btnToggleJson">JSON</button>
+              </div>
+            </div>
+
+            <div id="tableContainer" class="table-wrap hidden">
+              <table>
+                <thead id="resultHead"></thead>
+                <tbody id="resultBody"></tbody>
+              </table>
+            </div>
+            <pre id="rawOutput" class="output">Run a query or insert statement above.</pre>
+          </div>
+
+          <details class="advanced">
+            <summary>Advanced (Parameters, Transactions, Integrity, Export)</summary>
+            <div class="adv-grid">
+              <div>
+                <div class="muted" style="margin-bottom: 6px">
+                  Query Parameters JSON (use <code>{"__tensorF32": [1, 0, 0]}</code> for vectors)
+                </div>
+                <textarea id="paramsInput" style="min-height: 60px" spellcheck="false">{}</textarea>
+              </div>
+
+              <div class="row">
+                <button id="btnTxBegin">Begin Transaction</button>
+                <button id="btnTxCommit" class="primary hidden">Commit</button>
+                <button id="btnTxRollback" class="danger hidden">Rollback</button>
+                <button id="btnIntegrity">Check Integrity</button>
+                <button id="btnExport">Export Snapshot</button>
+                <label class="muted" style="display: inline-flex; align-items: center; gap: 6px; margin-left: auto">
+                  Timeout (ms)
+                  <input type="number" id="timeoutInput" min="0" step="50" placeholder="none" style="width: 90px" />
+                </label>
+              </div>
+            </div>
+          </details>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      if (location.protocol === "file:") {
+        document.getElementById("fileWarning").style.display = "block";
+      }
+    </script>
+
+    <script type="module">
+      import {
+        CancelToken,
+        HupaluError,
+        createClient,
+        Tensor,
+      } from "../dist/index.js";
+
+      const $ = (id) => document.getElementById(id);
+      const SAVED_KEY = "hupaludb_playground_saved_dbs_v1";
+
+      // Subtle main-thread spinner so the user can see UI stays responsive during queries
+      let spinAngle = 0;
+      function animateSpinner() {
+        spinAngle = (spinAngle + 3) % 360;
+        const el = $("uiSpinner");
+        if (el) el.style.transform = `rotate(${spinAngle}deg)`;
+        requestAnimationFrame(animateSpinner);
+      }
+      requestAnimationFrame(animateSpinner);
+
+      let client = null;
+      let db = null;
+      let activeTx = null;
+      let activeCancel = null;
+      let lastColumns = null;
+      let lastRows = null;
+      let showJson = false;
+
+      // Saved OPFS database list (stored in localStorage for instant reopen)
+      function loadSavedDbs() {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(SAVED_KEY) || "[]");
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      }
+
+      function rememberDb(path, storage) {
+        if (storage !== "opfs") return;
+        const list = loadSavedDbs().filter((item) => item.path !== path);
+        list.unshift({ path, updatedAt: Date.now() });
+        localStorage.setItem(SAVED_KEY, JSON.stringify(list.slice(0, 12)));
+        renderSavedList();
+      }
+
+      function renderSavedList() {
+        const list = loadSavedDbs();
+        const wrap = $("savedListWrap");
+        const emptyMsg = $("noSavedMsg");
+        const container = $("savedList");
+        container.innerHTML = "";
+
+        if (list.length === 0) {
+          wrap.classList.add("hidden");
+          emptyMsg.classList.remove("hidden");
+          return;
+        }
+        wrap.classList.remove("hidden");
+        emptyMsg.classList.add("hidden");
+
+        for (const item of list) {
+          const btn = document.createElement("button");
+          btn.className = "saved-item";
+          const nameSpan = document.createElement("span");
+          nameSpan.textContent = item.path;
+          const metaSpan = document.createElement("span");
+          metaSpan.className = "meta";
+          metaSpan.textContent = "Open →";
+          btn.append(nameSpan, metaSpan);
+          btn.addEventListener("click", () => {
+            void openExistingByPath(item.path);
+          });
+          container.appendChild(btn);
+        }
+      }
+
+      function showStartError(err) {
+        const box = $("startError");
+        const code = err instanceof HupaluError ? `${err.code}: ` : "";
+        const msg = err instanceof Error ? err.message : String(err);
+        box.textContent = `${code}${msg}`;
+        box.classList.remove("hidden");
+      }
+
+      function clearStartError() {
+        $("startError").classList.add("hidden");
+      }
+
+      function normalizeDbPath(raw) {
+        const trimmed = (raw || "").trim();
+        if (!trimmed) return "/my_graph";
+        return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+      }
+
+      async function ensureClient() {
+        if (client && !client.isClosed) return client;
+        client = await createClient({ opfsPoolDir: "hupaludb_playground", opfsPoolCapacity: 16 });
+        const pStorage = $("pillStorage");
+        pStorage.textContent = client.opfsSupported ? "Storage: OPFS (persistent)" : "Storage: Memory";
+        pStorage.className = `pill ${client.opfsSupported ? "ok" : "warn"}`;
+
+        const pSab = $("pillSab");
+        pSab.textContent = client.sabSupported ? "Mid-flight cancel: ON" : "Mid-flight cancel: off";
+        pSab.className = `pill ${client.sabSupported ? "ok" : "warn"}`;
+        return client;
+      }
+
+      function defaultStorage() {
+        return client && client.opfsSupported ? "opfs" : "memory";
+      }
+
+      async function refreshStats() {
+        if (!db || db.isClosed) return;
+        const s = await db.stats();
+        $("wsStats").textContent = `${s.nodeCount} node${s.nodeCount === 1 ? "" : "s"} · ${s.edgeCount} edge${s.edgeCount === 1 ? "" : "s"}`;
+      }
+
+      async function enterWorkspace(openedDb, initialMql, initialMessage) {
+        db = openedDb;
+        activeTx = null;
+        clearStartError();
+        rememberDb(db.path, db.storage);
+
+        $("wsDbPath").textContent = db.path;
+        $("wsStorage").textContent =
+          db.storage === "blob"
+            ? db.readOnly
+              ? "zero-copy (read-only)"
+              : "zero-copy (CoW)"
+            : db.storage;
+        $("startView").classList.add("hidden");
+        $("workspaceView").classList.remove("hidden");
+
+        if (initialMql) {
+          $("mqlInput").value = initialMql;
+        }
+        await refreshStats();
+        updateTxUi();
+        renderRaw(initialMessage || `Opened ${db.path}. Run an MQL statement above.`, "Ready");
+      }
+
+      async function leaveWorkspace() {
+        if (activeCancel) {
+          activeCancel.cancel();
+          activeCancel = null;
+        }
+        if (activeTx && activeTx.isActive) {
+          try {
+            await activeTx.rollback();
+          } catch {}
+        }
+        activeTx = null;
+        if (db && !db.isClosed) {
+          await db.close();
+        }
+        db = null;
+        $("workspaceView").classList.add("hidden");
+        $("startView").classList.remove("hidden");
+        renderSavedList();
+      }
+
+      // ---- Start Actions ----
+
+      async function openExistingByPath(rawPath) {
+        clearStartError();
+        try {
+          const c = await ensureClient();
+          const path = normalizeDbPath(rawPath);
+          const opened = await c.open(path, { storage: defaultStorage(), lockFile: true });
+          await enterWorkspace(
+            opened,
+            "MATCH (?n) RETURN ?n, LABELS(?n) LIMIT 25",
+            `Opened existing database ${path}.`,
+          );
+        } catch (err) {
+          showStartError(err);
+        }
+      }
+
+      $("btnOpenPath").addEventListener("click", () => {
+        void openExistingByPath($("openPathInput").value);
+      });
+
+      function formatBytes(n) {
+        if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GB`;
+        if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+        if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+        return `${n} B`;
+      }
+
+      function setStartStatus(msg) {
+        const el = $("startStatus");
+        if (!msg) {
+          el.classList.add("hidden");
+          el.textContent = "";
+        } else {
+          el.textContent = msg;
+          el.classList.remove("hidden");
+        }
+      }
+
+      $("openFileInput").addEventListener("change", async (ev) => {
+        const file = ev.target.files?.[0];
+        if (!file) return;
+        clearStartError();
+        const persistToOpfs = $("copyToOpfsCheck").checked;
+        setStartStatus(
+          persistToOpfs
+            ? `Copying ${file.name} (${formatBytes(file.size)}) into browser OPFS...`
+            : `Opening ${file.name} (${formatBytes(file.size)}) zero-copy...`,
+        );
+        try {
+          const c = await ensureClient();
+          const path =
+            "/" + file.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_") + "_" + (Date.now() % 10000);
+          const t0 = performance.now();
+          let opened;
+          if (file.name.endsWith(".json")) {
+            const parsed = JSON.parse(await file.text());
+            const bundle = {};
+            for (const [name, b64] of Object.entries(parsed.files ?? {})) {
+              bundle[name] = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+            }
+            opened = await c.openFromBundle(path, bundle, {
+              storage: defaultStorage(),
+              lockFile: true,
+            });
+          } else {
+            opened = await c.openFromFile(path, file, {
+              storage: persistToOpfs ? defaultStorage() : "blob",
+              lockFile: true,
+            });
+          }
+          const ms = (performance.now() - t0).toFixed(1);
+          const modeLabel = opened.storage === "blob" ? "zero-copy (CoW)" : opened.storage;
+          await enterWorkspace(
+            opened,
+            "MATCH (?n) RETURN ?n, LABELS(?n) LIMIT 25",
+            `Opened ${file.name} (${formatBytes(file.size)}) in ${ms} ms [${modeLabel}].`,
+          );
+        } catch (err) {
+          showStartError(err);
+        } finally {
+          setStartStatus("");
+          ev.target.value = "";
+        }
+      });
+
+      $("openFolderInput").addEventListener("change", async (ev) => {
+        const files = ev.target.files;
+        if (!files || files.length === 0) return;
+        clearStartError();
+        const persistToOpfs = $("copyToOpfsCheck").checked;
+        const rel = files[0].webkitRelativePath || "";
+        const folderName = rel.includes("/") ? rel.split("/")[0] : "graph_folder";
+        const totalSize = Array.from(files).reduce((sum, f) => sum + f.size, 0);
+        setStartStatus(
+          persistToOpfs
+            ? `Copying folder ${folderName} (${formatBytes(totalSize)}) into browser OPFS...`
+            : `Opening folder ${folderName} (${formatBytes(totalSize)}) zero-copy...`,
+        );
+        try {
+          const c = await ensureClient();
+          const slug = folderName.replace(/[^a-zA-Z0-9_-]/g, "_") || "graph";
+          const path = `/${slug}_${Date.now() % 10000}`;
+          const t0 = performance.now();
+          const opened = await c.openFromFiles(path, files, {
+            storage: persistToOpfs ? defaultStorage() : "blob",
+            lockFile: true,
+          });
+          const ms = (performance.now() - t0).toFixed(1);
+          const modeLabel = opened.storage === "blob" ? "zero-copy (CoW)" : opened.storage;
+          await enterWorkspace(
+            opened,
+            "MATCH (?n) RETURN ?n, LABELS(?n) LIMIT 25",
+            `Opened folder ${folderName} (${formatBytes(totalSize)}) in ${ms} ms [${modeLabel}].`,
+          );
+        } catch (err) {
+          showStartError(err);
+        } finally {
+          setStartStatus("");
+          ev.target.value = "";
+        }
+      });
+
+      $("btnCreateEmpty").addEventListener("click", async () => {
+        clearStartError();
+        try {
+          const c = await ensureClient();
+          const path = normalizeDbPath($("createPathInput").value);
+          const opened = await c.create(path, { storage: defaultStorage(), lockFile: true });
+          await enterWorkspace(
+            opened,
+            'INSERT (a :Person {name: "Alice"}), (b :Person {name: "Bob"}), (a)-[:KNOWS]->(b)',
+            `Created empty database ${path}. Click Run to insert your first nodes!`,
+          );
+        } catch (err) {
+          showStartError(err);
+        }
+      });
+
+      async function importQmText(qmText, baseName, initialMql) {
+        clearStartError();
+        try {
+          const c = await ensureClient();
+          const slug = baseName.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_") || "imported";
+          const path = `/${slug}_${Date.now() % 10000}`;
+          const t0 = performance.now();
+          const { db: opened, summary } = await c.importQmAndOpen(qmText, path, {
+            storage: defaultStorage(),
+            lockFile: true,
+          });
+          const ms = (performance.now() - t0).toFixed(1);
+          await enterWorkspace(
+            opened,
+            initialMql,
+            `Imported ${summary.nodeCount} nodes and ${summary.edgeCount} edges in ${ms} ms. Click Run to query!`,
+          );
+        } catch (err) {
+          showStartError(err);
+        }
+      }
+
+      $("importQmInput").addEventListener("change", async (ev) => {
+        const file = ev.target.files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          await importQmText(text, file.name, "MATCH (?n) RETURN ?n, LABELS(?n) LIMIT 25");
+        } finally {
+          ev.target.value = "";
+        }
+      });
+
+      $("btnLoadSample").addEventListener("click", () => {
+        const sampleQm = `
+p1 :Paper title:"Single-File Graph Database Engine" year:2025 emb:tensor([0.95, 0.05, 0.0])
+p2 :Paper title:"Browser OPFS Persistence with WebAssembly" year:2026 emb:tensor([0.1, 0.9, 0.0])
+p3 :Paper title:"Hybrid BM25 and Dense Vector Search" year:2026 emb:tensor([0.5, 0.5, 0.0])
+p4 :Paper title:"ACID Rollback Journals in Rust" year:2025 emb:tensor([0.0, 0.1, 0.9])
+p2->p1 :CITES
+p3->p1 :CITES
+p3->p2 :CITES
+p4->p1 :CITES
+`;
+        void importQmText(
+          sampleQm,
+          "papers",
+          "MATCH (?a :Paper)-[:CITES]->(?b :Paper) RETURN ?a.title, ?b.title, ?a.year ORDER BY ?a.title",
+        );
+      });
+
+      // ---- Workspace Actions ----
+
+      $("btnBack").addEventListener("click", () => {
+        void leaveWorkspace();
+      });
+
+      for (const chip of document.querySelectorAll("#exampleChips .chip")) {
+        chip.addEventListener("click", () => {
+          $("mqlInput").value = chip.dataset.mql;
+        });
+      }
+
+      function isUpdateStatement(mql) {
+        // Strip single/double quoted literals and line comments before checking keywords
+        const stripped = mql
+          .replace(/\/\/[^\n]*/g, " ")
+          .replace(/"(?:\\.|[^"\\])*"/g, '""')
+          .replace(/'(?:\\.|[^'\\])*'/g, "''")
+          .trim()
+          .toUpperCase();
+        if (/^(INSERT|CREATE|DROP|DELETE|DETACH)\b/.test(stripped)) {
+          return true;
+        }
+        if (/^MATCH\b/.test(stripped) && !/\bRETURN\b/.test(stripped)) {
+          return /\b(SET|REMOVE|DELETE|INSERT)\b/.test(stripped);
+        }
+        return false;
+      }
+
+      function parseParams() {
+        const raw = $("paramsInput").value.trim();
+        if (!raw || raw === "{}") return undefined;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Parameters must be a JSON object");
+        }
+        const out = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v === "object" && !Array.isArray(v)) {
+            if (Array.isArray(v.__tensorF32)) {
+              out[k] = new Tensor(v.__tensorF32);
+              continue;
+            }
+            if (Array.isArray(v.__tensorF64)) {
+              out[k] = new Tensor(v.__tensorF64, "FLOAT64");
+              continue;
+            }
+          }
+          out[k] = v;
+        }
+        return out;
+      }
+
+      function formatValue(v) {
+        if (v === null || v === undefined) return "null";
+        if (typeof v === "bigint") return `${v}n`;
+        if (v instanceof Tensor) {
+          const preview = v
+            .toArray()
+            .slice(0, 6)
+            .map((n) => n.toFixed(2))
+            .join(", ");
+          return `tensor([${preview}${v.dim > 6 ? ", ..." : ""}], ${v.dtype}) (${v.dim} values)`;
+        }
+        if (v instanceof Uint8Array) {
+          return "0x" + Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("");
+        }
+        if (v instanceof Date) return v.toISOString();
+        if (typeof v === "object") {
+          return JSON.stringify(v, (_, val) => (typeof val === "bigint" ? Number(val) : val));
+        }
+        return String(v);
+      }
+
+      function serializeJsonValue(v) {
+        if (typeof v === "bigint") return Number(v);
+        if (v instanceof Tensor) return v.toArray();
+        if (v instanceof Uint8Array) {
+          return "0x" + Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("");
+        }
+        return v;
+      }
+
+      function renderTable(columns, rows, metaText) {
+        lastColumns = columns;
+        lastRows = rows;
+        $("resultMeta").textContent = metaText;
+        $("btnToggleJson").classList.remove("hidden");
+
+        if (showJson) {
+          $("tableContainer").classList.add("hidden");
+          const out = $("rawOutput");
+          out.className = "output";
+          out.classList.remove("hidden");
+          const objects = rows.map((r) => {
+            const o = {};
+            columns.forEach((c, i) => {
+              o[c] = serializeJsonValue(r[i]);
+            });
+            return o;
+          });
+          out.textContent = JSON.stringify(objects, null, 2);
+          return;
+        }
+
+        $("rawOutput").classList.add("hidden");
+        $("tableContainer").classList.remove("hidden");
+
+        const thead = $("resultHead");
+        const tbody = $("resultBody");
+        thead.innerHTML = "";
+        tbody.innerHTML = "";
+
+        const hr = document.createElement("tr");
+        for (const col of columns) {
+          const th = document.createElement("th");
+          th.textContent = col;
+          hr.appendChild(th);
+        }
+        thead.appendChild(hr);
+
+        const cap = Math.min(rows.length, 500);
+        for (let i = 0; i < cap; i += 1) {
+          const tr = document.createElement("tr");
+          for (const cell of rows[i]) {
+            const td = document.createElement("td");
+            td.textContent = formatValue(cell);
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+        if (rows.length > cap) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = Math.max(1, columns.length);
+          td.className = "muted";
+          td.textContent = `Showing first ${cap} of ${rows.length} rows.`;
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+        }
+      }
+
+      function renderRaw(text, metaText, tone = "") {
+        lastColumns = null;
+        lastRows = null;
+        $("resultMeta").textContent = metaText;
+        $("btnToggleJson").classList.add("hidden");
+        $("tableContainer").classList.add("hidden");
+        const out = $("rawOutput");
+        out.className = `output ${tone}`.trim();
+        out.classList.remove("hidden");
+        out.textContent = text;
+      }
+
+      function setRunning(running) {
+        $("btnRun").disabled = running;
+        $("btnExplain").disabled = running || Boolean(activeTx);
+        $("btnCancel").classList.toggle("hidden", !running);
+        $("runHint").textContent = running ? "Running in Worker..." : "";
+      }
+
+      function updateTxUi() {
+        const inTx = Boolean(activeTx && activeTx.isActive);
+        $("btnTxBegin").classList.toggle("hidden", inTx);
+        $("btnTxCommit").classList.toggle("hidden", !inTx);
+        $("btnTxRollback").classList.toggle("hidden", !inTx);
+        $("btnExplain").disabled = inTx;
+        $("runHint").textContent = inTx ? "Inside write transaction (uncommitted)" : "";
+      }
+
+      async function runMql() {
+        const mql = $("mqlInput").value.trim();
+        if (!mql || !db) return;
+
+        const tok = new CancelToken();
+        activeCancel = tok;
+        setRunning(true);
+        const t0 = performance.now();
+
+        try {
+          const params = parseParams();
+          const opts = { cancelToken: tok };
+          const rawTimeout = $("timeoutInput").value.trim();
+          if (rawTimeout !== "") {
+            opts.timeoutMs = Number(rawTimeout);
+          }
+
+          if (isUpdateStatement(mql)) {
+            const summary = activeTx
+              ? await activeTx.execute(mql, params, opts)
+              : await db.execute(mql, params, opts);
+            const ms = (performance.now() - t0).toFixed(1);
+            renderRaw(JSON.stringify(summary, null, 2), `Update · ${ms} ms`, "ok");
+            if (!activeTx) await refreshStats();
+          } else {
+            const result = activeTx
+              ? await activeTx.query(mql, params)
+              : await db.query(mql, params, opts);
+            const ms = (performance.now() - t0).toFixed(1);
+            const rows = result.rows().map((r) => r.values());
+            renderTable(result.columns, rows, `${rows.length} row${rows.length === 1 ? "" : "s"} · ${ms} ms`);
+          }
+        } catch (err) {
+          const code = err instanceof HupaluError ? `${err.code}: ` : "";
+          const msg = err instanceof Error ? err.message : String(err);
+          renderRaw(`${code}${msg}`, "Error", "err");
+        } finally {
+          activeCancel = null;
+          setRunning(false);
+          updateTxUi();
+        }
+      }
+
+      $("btnRun").addEventListener("click", runMql);
+
+      $("mqlInput").addEventListener("keydown", (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter" && !$("btnRun").disabled) {
+          ev.preventDefault();
+          void runMql();
+        }
+      });
+
+      $("btnCancel").addEventListener("click", () => {
+        if (activeCancel) {
+          activeCancel.cancel();
+          $("runHint").textContent = "Cancelling...";
+        }
+      });
+
+      $("btnExplain").addEventListener("click", async () => {
+        const mql = $("mqlInput").value.trim();
+        if (!mql || !db) return;
+        const t0 = performance.now();
+        try {
+          const rep = await db.explain(mql, parseParams(), { analyze: true });
+          renderRaw(rep.text, `Explain · ${(performance.now() - t0).toFixed(1)} ms`);
+        } catch (err) {
+          const code = err instanceof HupaluError ? `${err.code}: ` : "";
+          renderRaw(`${code}${err instanceof Error ? err.message : String(err)}`, "Error", "err");
+        }
+      });
+
+      $("btnToggleJson").addEventListener("click", () => {
+        showJson = !showJson;
+        $("btnToggleJson").textContent = showJson ? "Table" : "JSON";
+        if (lastColumns && lastRows) {
+          renderTable(lastColumns, lastRows, $("resultMeta").textContent);
+        }
+      });
+
+      // Advanced actions
+      $("btnTxBegin").addEventListener("click", async () => {
+        try {
+          activeTx = await db.beginWrite();
+          updateTxUi();
+          renderRaw("Transaction started. Changes stay uncommitted until you Commit or Rollback.", "Transaction active");
+        } catch (err) {
+          renderRaw(String(err), "Error", "err");
+        }
+      });
+
+      $("btnTxCommit").addEventListener("click", async () => {
+        try {
+          await activeTx.commit();
+          activeTx = null;
+          await refreshStats();
+          updateTxUi();
+          renderRaw("Transaction committed.", "Committed", "ok");
+        } catch (err) {
+          renderRaw(String(err), "Error", "err");
+        }
+      });
+
+      $("btnTxRollback").addEventListener("click", async () => {
+        try {
+          await activeTx.rollback();
+          activeTx = null;
+          await refreshStats();
+          updateTxUi();
+          renderRaw("Transaction rolled back.", "Rolled back");
+        } catch (err) {
+          renderRaw(String(err), "Error", "err");
+        }
+      });
+
+      $("btnIntegrity").addEventListener("click", async () => {
+        try {
+          const issues = await db.checkIntegrity();
+          if (issues.length === 0) {
+            renderRaw("OK — 0 integrity issues found.", "Integrity passed", "ok");
+          } else {
+            renderRaw(issues.join("\n"), `${issues.length} issue(s)`, "err");
+          }
+        } catch (err) {
+          renderRaw(String(err), "Error", "err");
+        }
+      });
+
+      $("btnExport").addEventListener("click", async () => {
+        try {
+          const bundle = await db.exportBundle();
+          const files = {};
+          for (const [name, bytes] of Object.entries(bundle)) {
+            let bin = "";
+            for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+            files[name] = btoa(bin);
+          }
+          const encoded = {
+            path: db.path,
+            exportedAt: new Date().toISOString(),
+            files,
+          };
+          const blob = new Blob([JSON.stringify(encoded)], { type: "application/json" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `${db.path.replace(/[^a-zA-Z0-9_-]/g, "_") || "hupaludb"}.snapshot.json`;
+          a.click();
+          URL.revokeObjectURL(a.href);
+        } catch (err) {
+          renderRaw(String(err), "Error", "err");
+        }
+      });
+
+      // Boot
+      renderSavedList();
+      if (location.protocol !== "file:") {
+        ensureClient().catch(showStartError);
+      }
+    </script>
+  </body>
+</html>

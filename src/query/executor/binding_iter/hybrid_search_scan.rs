@@ -336,42 +336,42 @@ impl BindingIter for HybridSearchScan {
             return Ok(());
         };
 
-        // Run sparse BM25 branch and dense tensor branch in parallel
         let cancel = ctx.interruption_requested.as_ref();
+        let search_sparse = || -> Result<Vec<(f64, u64)>> {
+            let hits = bm25_idx.search_top_k_with_cancel(
+                &sparse_query,
+                candidate_k,
+                sparse_k1,
+                sparse_b,
+                &filter,
+                Some(cancel),
+            )?;
+            Ok(hits.into_iter().map(|h| (h.score, h.entity_id)).collect())
+        };
+        let search_dense = || match &query_tensor {
+            Some(qt) => run_dense_top_k(
+                ctx,
+                &tensor_stores,
+                dense_key_id,
+                is_edge,
+                metric,
+                qt,
+                candidate_k,
+                &filter,
+            ),
+            None => Ok(Vec::new()),
+        };
+
+        // In parallel on native targets, one after the other on single-threaded wasm32, where
+        // spawning OS threads panics.
+        #[cfg(not(target_arch = "wasm32"))]
         let (sparse_hits_res, dense_hits_res) = std::thread::scope(|scope| {
-            let sparse_handle = scope.spawn(|| {
-                let hits = bm25_idx.search_top_k_with_cancel(
-                    &sparse_query,
-                    candidate_k,
-                    sparse_k1,
-                    sparse_b,
-                    &filter,
-                    Some(cancel),
-                )?;
-                Ok::<Vec<(f64, u64)>, DatabaseError>(
-                    hits.into_iter().map(|h| (h.score, h.entity_id)).collect(),
-                )
-            });
-
-            let dense_res = match &query_tensor {
-                Some(qt) => run_dense_top_k(
-                    ctx,
-                    &tensor_stores,
-                    dense_key_id,
-                    is_edge,
-                    metric,
-                    qt,
-                    candidate_k,
-                    &filter,
-                ),
-                _ => Ok(Vec::new()),
-            };
-
-            let sparse_res = sparse_handle
-                .join()
-                .expect("hybrid search sparse worker panicked");
-            (sparse_res, dense_res)
+            let sparse = scope.spawn(search_sparse);
+            let dense_res = search_dense();
+            (sparse.join().expect("hybrid search sparse worker panicked"), dense_res)
         });
+        #[cfg(target_arch = "wasm32")]
+        let (sparse_hits_res, dense_hits_res) = (search_sparse(), search_dense());
 
         let sparse_hits = sparse_hits_res?;
         let dense_hits = dense_hits_res?;

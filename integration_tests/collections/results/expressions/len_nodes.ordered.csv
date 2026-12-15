@@ -1,0 +1,7 @@
+?n,?tags_len,?nums_len,?meta_len,?props_len
+N1,2,3,3,3
+N11,null,null,null,3
+N3,0,0,0,3
+N4,6,null,4,2
+N5,3,null,2,2
+N8,null,null,null,1

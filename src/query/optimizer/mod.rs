@@ -21,7 +21,7 @@ use crate::query::executor::binding_iter::{
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, DivExpr, EditDistanceExpr, EditDistanceMetric,
-    EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LtExpr, LteExpr, ModExpr, MulExpr,
+    EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LenExpr, LtExpr, LteExpr, ModExpr, MulExpr,
     NormalizeExpr, NormalizeForm, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr,
     RegexExpr, StrExpr, SubExpr, TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg,
     VarExpr, compile_regex,
@@ -279,6 +279,7 @@ impl Optimizer {
                 }
             }
             LogicalExpr::Str(inner) => Ok(Box::new(StrExpr::new(self.lower_expr(inner)?))),
+            LogicalExpr::Len(inner) => Ok(Box::new(LenExpr::new(self.lower_expr(inner)?))),
             LogicalExpr::Normalize { expr, form } => {
                 let inner = self.lower_expr(expr)?;
                 match form.as_deref() {
@@ -1715,6 +1716,7 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
             LogicalExpr::Labels(e)
             | LogicalExpr::Properties(e)
             | LogicalExpr::Str(e)
+            | LogicalExpr::Len(e)
             | LogicalExpr::Not(e) => {
                 walk_expr(e, referenced, bgp_seen, has_update);
             }

@@ -1,0 +1,7 @@
+?a,?b,?a_f32_len,?a_f64_len,?e_f32_len,?lit_f32_len,?lit_f64_len
+art01,art02,8,4,null,3,2
+art10,art12,8,null,null,3,2
+art101811,art01,8,4,8,3,2
+art101811,art02,8,4,8,3,2
+art101811,art03,8,4,8,3,2
+art101811,art04,8,4,8,3,2

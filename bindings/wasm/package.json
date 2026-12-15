@@ -1,0 +1,67 @@
+{
+  "name": "@hupaludb/wasm",
+  "version": "0.1.0",
+  "description": "Browser-safe WebAssembly bindings for HupaluDB (Dedicated Web Worker + OPFS persistence + MQL, BM25, and vector/hybrid search)",
+  "license": "GPL-2.0-only",
+  "type": "module",
+  "homepage": "https://github.com/MillenniumDB/HupaluDB#readme",
+  "bugs": {
+    "url": "https://github.com/MillenniumDB/HupaluDB/issues"
+  },
+  "keywords": [
+    "graph-database",
+    "database",
+    "wasm",
+    "webassembly",
+    "opfs",
+    "web-worker",
+    "mql",
+    "vector-search",
+    "bm25"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MillenniumDB/HupaluDB.git",
+    "directory": "bindings/wasm"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./worker": {
+      "types": "./dist/direct.d.ts",
+      "import": "./dist/direct.js"
+    },
+    "./worker-entry": {
+      "import": "./dist/worker.js"
+    },
+    "./wasm": "./pkg/hupaludb_wasm_bg.wasm"
+  },
+  "files": [
+    "dist/",
+    "pkg/",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:release": "node scripts/build.mjs --release",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "node --test tests/direct.test.mjs tests/client_rpc.test.mjs",
+    "test:browser": "node --test tests/browser.e2e.mjs",
+    "test:browser:firefox": "PLAYWRIGHT_BROWSER=firefox node --test tests/browser.e2e.mjs",
+    "test:browser:webkit": "PLAYWRIGHT_BROWSER=webkit node --test tests/browser.e2e.mjs",
+    "playground": "node scripts/serve-playground.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.51.0",
+    "typescript": "^5.7.0"
+  }
+}

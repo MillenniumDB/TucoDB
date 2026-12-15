@@ -1,0 +1,55 @@
+/**
+ * Browser-safe, 100%-async Main-Thread SDK for HupaluDB WASM.
+ *
+ * All database execution and OPFS persistence run inside a Dedicated Web Worker so the
+ * browser main thread never blocks.
+ */
+export {
+  AsyncRowStream,
+  Database,
+  HupaluClient,
+  WriteTransaction,
+  create,
+  createClient,
+  importQm,
+  importQmAndOpen,
+  open,
+  openFromBundle,
+  openFromBytes,
+  openFromFile,
+  openFromFiles,
+  openOrCreate,
+  type ClientOptions,
+} from "./client.js";
+
+export {
+  CancelToken,
+  HupaluError,
+  QueryResult,
+  Row,
+  Tensor,
+  formatAsciiTable,
+  type AbortSignalLike,
+  type CreateOptions,
+  type DatabaseStats,
+  type ExplainOptions,
+  type ExplainReport,
+  type GraphBundle,
+  type GraphFileMap,
+  type GraphFilesInput,
+  type ImportQmOptions,
+  type ImportSummary,
+  type MutationSummary,
+  type OpenFileOptions,
+  type OpenOptions,
+  type ParamValue,
+  type Params,
+  type QueryOptions,
+  type QueryValue,
+  type StorageMode,
+  type StreamOptions,
+  type TensorDType,
+  type ToObjectOptions,
+} from "./types.js";
+
+export type { MessagePortLike } from "./protocol.js";

@@ -1,0 +1,10 @@
+MATCH (?a)-[?e :Rel]->(?b)
+WHERE ?a == N1 OR ?a == N2 OR ?a == N3 OR ?a == N4
+ORDER BY STR(?a) ASC
+RETURN
+    ?a,
+    ?b,
+    LEN(?e.weights) AS ?weights_len,
+    LEN(?e.meta) AS ?meta_len,
+    LEN(PROPERTIES(?e)) AS ?e_props_len,
+    LEN(?e) AS ?edge_len

@@ -27,7 +27,7 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 
 | Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
 | :---: | :--- | :--- | :--- |
-| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `STR(<expr>)`, `NORMALIZE(<expr>[, <form>])`, `REGEX(<text>, <pattern>[, <flags>])`, `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`, `(expr)` | Atomic / Call / Grouping | Primary |
+| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `STR(<expr>)`, `LEN(<expr>)`, `NORMALIZE(<expr>[, <form>])`, `REGEX(<text>, <pattern>[, <flags>])`, `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
 | 55 | `*`, `/`, `%` | Infix, left-associative | Arithmetic (multiplicative) |
@@ -183,6 +183,30 @@ RETURN *
 MATCH (?i :Item)
 WHERE REGEX(STR(?i.count), r"^1")
 RETURN STR(?i) AS ?id, STR(?i.count) AS ?count_str
+```
+
+#### `LEN(<expr>)`
+
+- **Syntax:** `LEN(<expr>)` (case-insensitive function name, single argument)
+- **Behavior:**
+  - Returns the length of `<expr>` as a `Value::Int` for supported value types:
+    - `String` — number of Unicode scalar values (`char`, e.g. `LEN("café")` → `4`, `LEN("")` → `0`).
+    - `List` — number of elements (`LEN([1, 2, 3])` → `3`, `LEN([])` → `0`).
+    - `Dict` — number of key-value entries (`LEN(PROPERTIES(?x))` → property count, `LEN({})` → `0`).
+    - `Tensor` — number of elements / dimensionality (`LEN(tensor([1, 2, 3]))` → `3`).
+    - `Path` — number of edges (hops) in the path (`0` for a 0-hop path `(a)`).
+  - Returns `null` when `<expr>` evaluates to `null` or any other type (`Int`, `Double`, `Decimal`, `Bool`, `DateTime`, `Node`, `Edge`, `Label`, `Key`).
+
+**Examples:**
+```mql
+MATCH (?i :Item)
+WHERE LEN(?i.name) >= 5
+ORDER BY LEN(?i.name) DESC, ?i
+RETURN ?i, ?i.name, LEN(?i.name) AS ?name_len, LEN(PROPERTIES(?i)) AS ?prop_count
+
+MATCH (A)=[ALL SHORTEST WALKS ?p :Knows*]=>(?b)
+WHERE LEN(?p) <= 3
+RETURN ?b, LEN(?p) AS ?hops
 ```
 
 #### `NORMALIZE(<expr>[, <form>])`

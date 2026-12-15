@@ -3,7 +3,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 
 use crate::catalog::header::{OFFSET_GC_PAGE, read_u32, write_u32};
 use crate::error::{DatabaseError, Result};
@@ -18,8 +18,12 @@ use crate::storage::lock::{lock_recover, read_recover, write_recover};
 use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
 
 pub const DEFAULT_PAGE_POOL_SIZE_BYTES: usize = 1024 * 1024 * 1024; // 1 GB
-/// Default buffer pool size (64 MB) tailored for embedded Rust, Python, and JS/TS usage.
+/// Default buffer pool size tailored for embedded Rust, Python, and JS/TS usage
+/// (64 MB on native targets, 8 MB on `wasm32` where linear memory is tighter).
+#[cfg(not(target_arch = "wasm32"))]
 pub const DEFAULT_EMBEDDED_BUFFER_POOL_BYTES: usize = 64 * 1024 * 1024; // 64 MB
+#[cfg(target_arch = "wasm32")]
+pub const DEFAULT_EMBEDDED_BUFFER_POOL_BYTES: usize = 8 * 1024 * 1024; // 8 MB
 
 /// Maximum number of extra dirty frames written back by an eviction that had to sync the
 /// rollback journal (see `write_back_ahead_locked`); also limited to a quarter of the pool.
@@ -148,7 +152,9 @@ pub struct BufferManager {
     /// The file system every graph file, journal and tensor sidecar is opened on.
     vfs: Vfs,
     page_pool_size: usize,
-    frames: Box<[Frame]>,
+    /// Lazily allocated 4 KB frames so opening a database with a large configured pool cap
+    /// does not immediately commit all frame memory upfront (critical on `wasm32`).
+    frames: Box<[OnceLock<Arc<Frame>>]>,
     state: Mutex<BufferManagerState>,
     files: RwLock<Vec<FileEntry>>,
     journals: Mutex<HashMap<u32, ActiveJournal>>,
@@ -174,7 +180,7 @@ impl std::fmt::Debug for BufferManager {
 impl BufferManager {
     /// Creates a new BufferManager with the specified buffer pool size in bytes.
     pub fn new(pool_size_bytes: usize) -> Result<Arc<Self>> {
-        Self::new_with_vfs(pool_size_bytes, Vfs::Os)
+        Self::new_with_vfs(pool_size_bytes, Vfs::default())
     }
 
     /// Creates a new BufferManager of `pool_size_bytes` whose files live on `vfs`.
@@ -185,23 +191,23 @@ impl BufferManager {
 
     /// Creates a new BufferManager with a specific number of page frames.
     pub fn with_page_count(num_pages: usize) -> Result<Arc<Self>> {
-        Self::with_page_count_and_vfs(num_pages, Vfs::Os)
+        Self::with_page_count_and_vfs(num_pages, Vfs::default())
     }
 
     /// Creates a new BufferManager with a specific number of page frames on `vfs`.
     pub fn with_page_count_and_vfs(num_pages: usize, vfs: Vfs) -> Result<Arc<Self>> {
-        let mut frames = Vec::with_capacity(num_pages);
-        for _ in 0..num_pages {
-            frames.push(Frame::new());
-        }
+        let frames: Box<[OnceLock<Arc<Frame>>]> = (0..num_pages).map(|_| OnceLock::new()).collect();
 
         Ok(Arc::new(Self {
             vfs,
             page_pool_size: num_pages,
-            frames: frames.into_boxed_slice(),
+            frames,
             state: Mutex::new(BufferManagerState {
                 clock: 0,
-                page_map: HashMap::with_capacity_and_hasher(num_pages, PageIdBuildHasher),
+                page_map: HashMap::with_capacity_and_hasher(
+                    num_pages.min(256),
+                    PageIdBuildHasher,
+                ),
                 db_page_counts: Vec::new(),
                 poisoned: Vec::new(),
             }),
@@ -215,6 +221,18 @@ impl BufferManager {
             evictions: AtomicU64::new(0),
             dirty_flushes: AtomicU64::new(0),
         }))
+    }
+
+    #[inline]
+    fn frame(&self, frame_idx: usize) -> &Arc<Frame> {
+        self.frames[frame_idx]
+            .get()
+            .expect("buffer frame accessed before initialization")
+    }
+
+    #[inline]
+    fn frame_or_init(&self, frame_idx: usize) -> &Arc<Frame> {
+        self.frames[frame_idx].get_or_init(|| Arc::new(Frame::new()))
     }
 
     /// Returns a snapshot of cumulative buffer pool I/O counters.
@@ -624,7 +642,10 @@ impl BufferManager {
         if let Some(p) = state.poisoned.get_mut(graph_id as usize) {
             p.get_or_insert_with(|| cause.to_string());
         }
-        for (i, frame) in self.frames.iter().enumerate() {
+        for (i, slot) in self.frames.iter().enumerate() {
+            let Some(frame) = slot.get() else {
+                continue;
+            };
             let pid = *read_recover(&frame.page_id);
             if pid.graph_id != graph_id || pid == PageId::unassigned() {
                 continue;
@@ -661,7 +682,10 @@ impl BufferManager {
             if let Some(cnt) = state.db_page_counts.get_mut(graph_id as usize) {
                 *cnt = restored_page_count;
             }
-            for (i, frame) in self.frames.iter().enumerate() {
+            for (i, slot) in self.frames.iter().enumerate() {
+                let Some(frame) = slot.get() else {
+                    continue;
+                };
                 let pid = *read_recover(&frame.page_id);
                 if pid.graph_id != graph_id {
                     continue;
@@ -692,7 +716,7 @@ impl BufferManager {
             let files = read_recover(&self.files);
             let entry = &files[graph_id as usize];
             for &(i, pid) in &reread {
-                let frame = &self.frames[i];
+                let frame = self.frame(i);
                 let offset = (pid.page_number as u64) * (PAGE_SIZE as u64);
                 let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
                 match entry.file.read_exact_at(&mut *data_guard, offset) {
@@ -711,7 +735,7 @@ impl BufferManager {
             for (i, pid) in failed {
                 if state.page_map.get(&pid) == Some(&i) {
                     state.page_map.remove(&pid);
-                    *write_recover(&self.frames[i].page_id) = PageId::unassigned();
+                    *write_recover(&self.frame(i).page_id) = PageId::unassigned();
                 }
             }
             return Err(e.into());
@@ -753,7 +777,7 @@ impl BufferManager {
 
         if let Some(&frame_idx) = state.page_map.get(&page_id) {
             self.page_hits.fetch_add(1, Ordering::Relaxed);
-            let frame = &self.frames[frame_idx];
+            let frame = self.frame(frame_idx);
             if frame.data.is_poisoned() {
                 self.repair_torn_frame_locked(frame_idx, page_id)?;
             }
@@ -761,12 +785,12 @@ impl BufferManager {
             if !frame.second_chance.load(Ordering::Relaxed) {
                 frame.second_chance.store(true, Ordering::Relaxed);
             }
-            return Ok(PageGuard::new(self.clone(), frame_idx, page_id));
+            return Ok(PageGuard::new(self.clone(), Arc::clone(frame), page_id));
         }
 
         // Frame not in cache, find victim frame
         let victim_idx = self.find_available_frame_locked(&mut state)?;
-        let frame = &self.frames[victim_idx];
+        let frame = self.frame(victim_idx);
 
         // Read page data from disk
         let files = read_recover(&self.files);
@@ -786,7 +810,7 @@ impl BufferManager {
         frame.second_chance.store(true, Ordering::SeqCst);
         frame.dirty.store(false, Ordering::SeqCst);
 
-        Ok(PageGuard::new(self.clone(), victim_idx, page_id))
+        Ok(PageGuard::new(self.clone(), Arc::clone(frame), page_id))
     }
 
     /// Appends a new, zeroed, dirty page at the end of the specified graph file.
@@ -808,7 +832,7 @@ impl BufferManager {
         // is held throughout, so no other append can take the same number meanwhile.
         let victim_idx = self.find_available_frame_locked(&mut state)?;
         state.db_page_counts[graph_id as usize] += 1;
-        let frame = &self.frames[victim_idx];
+        let frame = self.frame(victim_idx);
 
         {
             let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
@@ -822,45 +846,24 @@ impl BufferManager {
         frame.second_chance.store(true, Ordering::SeqCst);
         frame.dirty.store(true, Ordering::SeqCst);
 
-        Ok(PageGuard::new(self.clone(), victim_idx, page_id))
+        Ok(PageGuard::new(self.clone(), Arc::clone(frame), page_id))
     }
 
-    /// Increments the pin count on an already-pinned frame (used by `PageGuard::clone`).
-    #[inline]
-    pub(crate) fn pin_frame(&self, frame_idx: usize) {
-        self.frames[frame_idx].pins.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Unpins a page frame. Called automatically by `PageGuard::drop`.
+    /// Unpins a page frame by index (used internally by `UnpinOnDrop`).
     #[inline]
     pub(crate) fn unpin(&self, frame_idx: usize) {
-        let frame = &self.frames[frame_idx];
+        let frame = self.frame(frame_idx);
         let old_pins = frame.pins.fetch_sub(1, Ordering::Release);
         debug_assert!(old_pins > 0, "Attempted to unpin page with 0 pins");
-    }
-
-    pub(crate) fn mark_dirty(&self, frame_idx: usize) {
-        self.frames[frame_idx].dirty.store(true, Ordering::Release);
     }
 
     #[inline]
     pub(crate) fn get_frame_read(&self, frame_idx: usize) -> RwLockReadGuard<'_, [u8; PAGE_SIZE]> {
         // A poisoned frame is "torn" (a writer panicked mid-modification). Guards on it can only
         // exist from before the panic; `get_page` refuses to hand out new ones.
-        self.frames[frame_idx]
+        self.frame(frame_idx)
             .data
             .read()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[inline]
-    pub(crate) fn get_frame_write(
-        &self,
-        frame_idx: usize,
-    ) -> RwLockWriteGuard<'_, [u8; PAGE_SIZE]> {
-        self.frames[frame_idx]
-            .data
-            .write()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -874,7 +877,11 @@ impl BufferManager {
             state.clock = (state.clock + 1) % self.page_pool_size;
             iterations += 1;
 
-            let frame = &self.frames[candidate_idx];
+            let Some(frame) = self.frames[candidate_idx].get() else {
+                // Slot has never been used yet: allocate its 4 KB frame on first use.
+                let _ = self.frame_or_init(candidate_idx);
+                return Ok(candidate_idx);
+            };
 
             if frame.pins.load(Ordering::Acquire) != 0 {
                 continue;
@@ -929,7 +936,7 @@ impl BufferManager {
     /// - Outside a transaction, if nobody holds the frame, the torn in-memory change is dropped
     ///   and the page re-read from disk (losing only the change that panicked).
     fn repair_torn_frame_locked(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
-        let frame = &self.frames[frame_idx];
+        let frame = self.frame(frame_idx);
         if frame.pins.load(Ordering::Acquire) != 0
             || lock_recover(&self.journals).contains_key(&page_id.graph_id)
         {
@@ -961,7 +968,9 @@ impl BufferManager {
         let mut written = 0;
         for step in 0..self.page_pool_size {
             let idx = (start + step) % self.page_pool_size;
-            let frame = &self.frames[idx];
+            let Some(frame) = self.frames[idx].get() else {
+                continue;
+            };
             if frame.pins.load(Ordering::Acquire) != 0
                 || !frame.dirty.load(Ordering::SeqCst)
                 || frame.data.is_poisoned()
@@ -1006,7 +1015,7 @@ impl BufferManager {
     /// write error the bit is restored. Refuses torn frames (see
     /// [`Self::repair_torn_frame_locked`]).
     fn write_back_frame(&self, frame_idx: usize, page_id: PageId) -> Result<()> {
-        let frame = &self.frames[frame_idx];
+        let frame = self.frame(frame_idx);
         let data_guard = self.get_frame_read(frame_idx);
         if frame.data.is_poisoned() {
             return Err(DatabaseError::TornPage(page_id.page_number));
@@ -1043,7 +1052,8 @@ impl BufferManager {
 
     /// Returns the page number of a torn frame of `graph_id` in the pool, if any.
     fn find_torn_page(&self, graph_id: u32) -> Option<u32> {
-        self.frames.iter().find_map(|frame| {
+        self.frames.iter().find_map(|slot| {
+            let frame = slot.get()?;
             if !frame.data.is_poisoned() {
                 return None;
             }
@@ -1069,7 +1079,10 @@ impl BufferManager {
         let mut targets = Vec::new();
         {
             let _state = lock_recover(&self.state);
-            for (i, frame) in self.frames.iter().enumerate() {
+            for (i, slot) in self.frames.iter().enumerate() {
+                let Some(frame) = slot.get() else {
+                    continue;
+                };
                 if !frame.dirty.load(Ordering::SeqCst) {
                     continue;
                 }

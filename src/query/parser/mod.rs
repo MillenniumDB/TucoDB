@@ -3869,6 +3869,9 @@ impl<'a> QueryParser<'a> {
             LogicalExpr::Str(e) => Ok(LogicalExpr::Str(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
+            LogicalExpr::Len(e) => Ok(LogicalExpr::Len(Box::new(
+                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
+            ))),
             LogicalExpr::Normalize { expr, form } => Ok(LogicalExpr::Normalize {
                 expr: Box::new(self.rewrite_post_group_expr(
                     *expr,
@@ -4025,6 +4028,7 @@ fn substitute_return_aliases(
             LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
         }
         LogicalExpr::Str(e) => LogicalExpr::Str(Box::new(substitute_return_aliases(*e, projection))),
+        LogicalExpr::Len(e) => LogicalExpr::Len(Box::new(substitute_return_aliases(*e, projection))),
         LogicalExpr::Normalize { expr, form } => LogicalExpr::Normalize {
             expr: Box::new(substitute_return_aliases(*expr, projection)),
             form: form.map(|f| Box::new(substitute_return_aliases(*f, projection))),
@@ -4063,6 +4067,7 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
         LogicalExpr::Labels(e)
         | LogicalExpr::Properties(e)
         | LogicalExpr::Str(e)
+        | LogicalExpr::Len(e)
         | LogicalExpr::Not(e) => expr_has_aggregate(e),
         LogicalExpr::Add(l, r)
         | LogicalExpr::Sub(l, r)
@@ -4385,6 +4390,7 @@ fn collect_and_check_path_vars_expr(
         LogicalExpr::Labels(e)
         | LogicalExpr::Properties(e)
         | LogicalExpr::Str(e)
+        | LogicalExpr::Len(e)
         | LogicalExpr::Not(e) => {
             collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars)
         }
