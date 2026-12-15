@@ -1,10 +1,13 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
-use hupaludb::catalog::{GraphCatalog, Value};
+use std::collections::HashMap;
+
+use hupaludb::catalog::{GraphCatalog, NameCache, Value};
 use hupaludb::query::params::Params;
 use hupaludb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
 use hupaludb::storage::resolve_existing_graph_folder;
@@ -155,38 +158,32 @@ enum OutputFormat {
     Csv,
 }
 
-fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
-    } else {
-        field.to_string()
+/// Writes `field` as one CSV field, quoting it (and doubling embedded quotes) only when it contains
+/// a comma, quote, or line break. Writes straight into `out` without allocating.
+fn write_csv_field<W: Write>(out: &mut W, field: &str) -> io::Result<()> {
+    if !field.contains([',', '"', '\n', '\r']) {
+        return out.write_all(field.as_bytes());
     }
+    out.write_all(b"\"")?;
+    let mut parts = field.split('"');
+    if let Some(first) = parts.next() {
+        out.write_all(first.as_bytes())?;
+    }
+    for part in parts {
+        out.write_all(b"\"\"")?;
+        out.write_all(part.as_bytes())?;
+    }
+    out.write_all(b"\"")
 }
 
-fn print_csv<W: Write>(out: &mut W, headers: &[&str], rows: &[Vec<String>]) -> io::Result<()> {
-    if headers.is_empty() {
-        return Ok(());
-    }
-
+fn write_csv_header<W: Write>(out: &mut W, headers: &[String]) -> io::Result<()> {
     for (i, h) in headers.iter().enumerate() {
         if i > 0 {
-            write!(out, ",")?;
+            out.write_all(b",")?;
         }
-        write!(out, "{}", csv_escape(h))?;
+        write_csv_field(out, h)?;
     }
-    writeln!(out)?;
-
-    for r in rows {
-        for (i, cell) in r.iter().enumerate() {
-            if i > 0 {
-                write!(out, ",")?;
-            }
-            write!(out, "{}", csv_escape(cell))?;
-        }
-        writeln!(out)?;
-    }
-
-    Ok(())
+    out.write_all(b"\n")
 }
 
 fn print_table<W: Write>(out: &mut W, headers: &[&str], rows: &[Vec<String>]) -> io::Result<()> {
@@ -248,31 +245,82 @@ fn print_table<W: Write>(out: &mut W, headers: &[&str], rows: &[Vec<String>]) ->
     Ok(())
 }
 
-fn format_result_value(val: &Value, catalog: &GraphCatalog, format: OutputFormat) -> String {
-    match (format, val) {
-        (OutputFormat::Table, Value::Node(nid)) => match catalog.get_node_name_typed(*nid) {
-            Ok(Some(name)) => name.to_string(),
-            _ => format!("_n{}", nid.id),
-        },
-        (OutputFormat::Csv, Value::Node(nid)) => match catalog.get_node_name(*nid) {
-            Ok(Some(Value::String(name))) => name.to_string(),
-            _ => format!("_n{}", nid.id),
-        },
-        (_, Value::Edge(eid)) => format!("_e{}", eid.id),
-        (OutputFormat::Table, Value::String(s)) => format!("\"{}\"", s),
-        (OutputFormat::Csv, Value::String(s)) => s.to_string(),
-        (_, Value::List(_)) | (_, Value::Dict(_)) => format_nested_value(val, catalog),
-        (_, Value::Path(p)) => p.format_with_catalog(catalog),
-        (_, other) => format!("{}", other),
+/// Renders result values as output cells, memoizing node and label names for the whole query so a
+/// result with millions of rows does not repeat a catalog B+Tree lookup per node occurrence.
+struct CellFormatter<'a> {
+    catalog: &'a GraphCatalog,
+    format: OutputFormat,
+    /// Path and table-cell names (`Display` of the typed node name).
+    names: NameCache,
+    /// CSV node cells (plain string name, else `_n{id}`).
+    csv_nodes: HashMap<u64, Box<str>>,
+}
+
+impl<'a> CellFormatter<'a> {
+    fn new(catalog: &'a GraphCatalog, format: OutputFormat) -> Self {
+        Self {
+            catalog,
+            format,
+            names: NameCache::default(),
+            csv_nodes: HashMap::new(),
+        }
+    }
+
+    /// Appends the rendered cell for `val` to `buf`.
+    fn write_cell(&mut self, val: &Value, buf: &mut String) {
+        match (self.format, val) {
+            (OutputFormat::Table, Value::Node(nid)) => {
+                buf.push_str(self.names.node_name(*nid, self.catalog));
+            }
+            (OutputFormat::Csv, Value::Node(nid)) => {
+                if let Some(name) = self.csv_nodes.get(&nid.id) {
+                    buf.push_str(name);
+                    return;
+                }
+                let rendered = match self.catalog.get_node_name(*nid) {
+                    Ok(Some(Value::String(name))) => name.to_string(),
+                    Ok(_) => format!("_n{}", nid.id),
+                    Err(_) => {
+                        // Not memoized: a transient lookup failure must not stick.
+                        let _ = write!(buf, "_n{}", nid.id);
+                        return;
+                    }
+                };
+                buf.push_str(&rendered);
+                if self.csv_nodes.len() >= NameCache::MAX_NODES {
+                    self.csv_nodes.clear();
+                }
+                self.csv_nodes.insert(nid.id, rendered.into_boxed_str());
+            }
+            (_, Value::Edge(eid)) => {
+                let _ = write!(buf, "_e{}", eid.id);
+            }
+            (OutputFormat::Table, Value::String(s)) => {
+                buf.push('"');
+                buf.push_str(s);
+                buf.push('"');
+            }
+            (OutputFormat::Csv, Value::String(s)) => buf.push_str(s),
+            (_, Value::List(_)) | (_, Value::Dict(_)) => {
+                buf.push_str(&format_nested_value(val, self.catalog, &mut self.names));
+            }
+            (_, Value::Path(p)) => p.write_with_cache(buf, self.catalog, &mut self.names),
+            (_, other) => {
+                let _ = write!(buf, "{}", other);
+            }
+        }
+    }
+
+    fn format_cell(&mut self, val: &Value) -> String {
+        let mut buf = String::new();
+        self.write_cell(val, &mut buf);
+        buf
     }
 }
 
-fn format_nested_value(val: &Value, catalog: &GraphCatalog) -> String {
+fn format_nested_value(val: &Value, catalog: &GraphCatalog, names: &mut NameCache) -> String {
     match val {
-        Value::Node(nid) => match catalog.get_node_name_typed(*nid) {
-            Ok(Some(name)) => name.to_string(),
-            _ => format!("_n{}", nid.id),
-        },
+        Value::Node(nid) => names.node_name(*nid, catalog).to_string(),
         Value::Edge(eid) => format!("_e{}", eid.id),
         Value::List(items) => {
             let mut out = String::from("[");
@@ -280,7 +328,7 @@ fn format_nested_value(val: &Value, catalog: &GraphCatalog) -> String {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&format_nested_value(item, catalog));
+                out.push_str(&format_nested_value(item, catalog, names));
             }
             out.push(']');
             out
@@ -294,12 +342,12 @@ fn format_nested_value(val: &Value, catalog: &GraphCatalog) -> String {
                 out.push('"');
                 out.push_str(k);
                 out.push_str("\": ");
-                out.push_str(&format_nested_value(v, catalog));
+                out.push_str(&format_nested_value(v, catalog, names));
             }
             out.push('}');
             out
         }
-        Value::Path(p) => p.format_with_catalog(catalog),
+        Value::Path(p) => p.format_with_cache(catalog, names),
         other => format!("{}", other),
     }
 }
@@ -335,24 +383,44 @@ fn execute_query(
         StatementOutput::Query(mut stream) => {
             let catalog = db.catalog();
             let headers: Vec<String> = stream.columns().to_vec();
-            let mut rows: Vec<Vec<String>> = Vec::new();
+            let mut cells = CellFormatter::new(catalog, format);
 
-            while let Some(row) = stream.next_row()? {
-                let mut formatted = Vec::with_capacity(row.len());
-                for val in row.values() {
-                    formatted.push(format_result_value(val, catalog, format));
+            if format == OutputFormat::Csv {
+                // CSV needs no column widths: stream rows as they are produced (constant memory,
+                // output starts immediately) instead of buffering the whole result.
+                let mut out = BufWriter::with_capacity(1 << 16, io::stdout().lock());
+                if headers.is_empty() {
+                    while stream.next_row()?.is_some() {}
+                } else {
+                    write_csv_header(&mut out, &headers)?;
+                    let mut buf = String::new();
+                    while let Some(row) = stream.next_row()? {
+                        for (i, val) in row.values().iter().enumerate() {
+                            if i > 0 {
+                                out.write_all(b",")?;
+                            }
+                            buf.clear();
+                            cells.write_cell(val, &mut buf);
+                            write_csv_field(&mut out, &buf)?;
+                        }
+                        out.write_all(b"\n")?;
+                    }
                 }
-                rows.push(formatted);
+                drop(stream);
+                out.flush()?;
+                return Ok(());
+            }
+
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            while let Some(row) = stream.next_row()? {
+                rows.push(row.values().iter().map(|v| cells.format_cell(v)).collect());
             }
             drop(stream);
 
             let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
             {
                 let mut out = BufWriter::new(io::stdout().lock());
-                match format {
-                    OutputFormat::Table => print_table(&mut out, &header_refs, &rows)?,
-                    OutputFormat::Csv => print_csv(&mut out, &header_refs, &rows)?,
-                }
+                print_table(&mut out, &header_refs, &rows)?;
                 out.flush()?;
             }
 
@@ -674,6 +742,31 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn csv_field(s: &str) -> String {
+        let mut out = Vec::new();
+        write_csv_field(&mut out, s).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn csv_field_quotes_only_when_needed() {
+        assert_eq!(csv_field("plain"), "plain");
+        assert_eq!(csv_field(""), "");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("l1\nl2"), "\"l1\nl2\"");
+        assert_eq!(csv_field("cr\r"), "\"cr\r\"");
+        assert_eq!(csv_field("q\"uo"), "\"q\"\"uo\"");
+        assert_eq!(csv_field("\"\""), "\"\"\"\"\"\"");
+        assert_eq!(csv_field("\"edge\""), "\"\"\"edge\"\"\"");
+    }
+
+    #[test]
+    fn csv_header_writes_escaped_fields() {
+        let mut out = Vec::new();
+        write_csv_header(&mut out, &["?a".to_string(), "x,y".to_string()]).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "?a,\"x,y\"\n");
+    }
 
     #[test]
     fn repl_line_handles_normal_query() {

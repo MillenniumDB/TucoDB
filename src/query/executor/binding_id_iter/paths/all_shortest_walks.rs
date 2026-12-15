@@ -78,10 +78,10 @@ pub(crate) fn advance_dag_stack(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct DagFrontierEntry {
-    dfa_state: u32,
-    idx: u32,
-    node_id: u64,
+pub(crate) struct DagFrontierEntry {
+    pub(crate) dfa_state: u32,
+    pub(crate) idx: u32,
+    pub(crate) node_id: u64,
 }
 
 /// Shared arena-backed shortest-path DAG core.
@@ -427,11 +427,107 @@ impl<const MULTIPLE_FINAL: bool> BindingIdIter for AllShortestWalksEnum<MULTIPLE
     }
 }
 
+/// A `(fwd_state, bridge_edge, bwd_state)` meeting between a forward and a backward DAG.
 #[derive(Debug, Clone, Copy)]
-struct MeetBridge {
-    fwd_idx: u32,
-    bwd_idx: u32,
-    bridge: BidirBridge,
+pub(crate) struct MeetBridge {
+    pub(crate) fwd_idx: u32,
+    pub(crate) bwd_idx: u32,
+    pub(crate) bridge: BidirBridge,
+}
+
+/// Cursor state for lazily enumerating every `(fwd_dag_path x bridge x bwd_dag_path)` walk over a
+/// list of [`MeetBridge`]s stored alongside a [`PathArena::BidirectionalDag`].
+#[derive(Debug)]
+pub(crate) struct BidirEnumState {
+    meet_pos: usize,
+    fwd_started: bool,
+    fwd_exhausted: bool,
+    bwd_started: bool,
+    bwd_exhausted: bool,
+    active_bwd_root: u32,
+}
+
+impl BidirEnumState {
+    pub(crate) const fn new() -> Self {
+        Self {
+            meet_pos: 0,
+            fwd_started: false,
+            fwd_exhausted: true,
+            bwd_started: false,
+            bwd_exhausted: true,
+            active_bwd_root: 0,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
+/// Advances `st` to the next walk over `meetings`, leaving it in the arena's `fwd_stack`,
+/// `bwd_stack` and `active_bridge`. Returns `false` once every meeting is exhausted.
+pub(crate) fn advance_bidir_meetings(
+    arena: &mut PathArena,
+    meetings: &[MeetBridge],
+    st: &mut BidirEnumState,
+) -> bool {
+    let PathArena::BidirectionalDag {
+        fwd_states,
+        fwd_edges,
+        bwd_states,
+        bwd_edges,
+        fwd_stack,
+        bwd_stack,
+        active_bridge,
+        ..
+    } = arena
+    else {
+        unreachable!()
+    };
+
+    loop {
+        if !st.bwd_exhausted
+            && advance_dag_stack(
+                bwd_states,
+                bwd_edges,
+                bwd_stack,
+                &mut st.bwd_started,
+                &mut st.bwd_exhausted,
+            )
+        {
+            return true;
+        }
+
+        if !st.fwd_exhausted
+            && advance_dag_stack(
+                fwd_states,
+                fwd_edges,
+                fwd_stack,
+                &mut st.fwd_started,
+                &mut st.fwd_exhausted,
+            )
+        {
+            bwd_stack.clear();
+            bwd_stack.push((st.active_bwd_root, NO_EDGE));
+            st.bwd_started = false;
+            st.bwd_exhausted = false;
+            continue;
+        }
+
+        if st.meet_pos >= meetings.len() {
+            return false;
+        }
+        let m = meetings[st.meet_pos];
+        st.meet_pos += 1;
+        *active_bridge = Some(m.bridge);
+        st.active_bwd_root = m.bwd_idx;
+
+        fwd_stack.clear();
+        fwd_stack.push((m.fwd_idx, NO_EDGE));
+        st.fwd_started = false;
+        st.fwd_exhausted = false;
+        st.bwd_exhausted = true;
+    }
 }
 
 /// Helper to insert/append a predecessor edge in a level-synchronous shortest-path DAG.
@@ -516,12 +612,7 @@ pub struct AllShortestWalksCheck {
 
     searched: bool,
     zero_hop_pending: bool,
-    meet_pos: usize,
-    fwd_started: bool,
-    fwd_exhausted: bool,
-    bwd_started: bool,
-    bwd_exhausted: bool,
-    active_bwd_root: u32,
+    enum_state: BidirEnumState,
 }
 
 impl AllShortestWalksCheck {
@@ -563,12 +654,7 @@ impl AllShortestWalksCheck {
             meetings: Vec::new(),
             searched: false,
             zero_hop_pending: false,
-            meet_pos: 0,
-            fwd_started: false,
-            fwd_exhausted: true,
-            bwd_started: false,
-            bwd_exhausted: true,
-            active_bwd_root: 0,
+            enum_state: BidirEnumState::new(),
         }
     }
 
@@ -607,9 +693,7 @@ impl AllShortestWalksCheck {
         self.bwd_frontier.clear();
         self.meetings.clear();
         self.zero_hop_pending = false;
-        self.meet_pos = 0;
-        self.fwd_exhausted = true;
-        self.bwd_exhausted = true;
+        self.enum_state.reset();
         self.reset_arena(ctx);
 
         // 0-length optimal check
@@ -871,63 +955,7 @@ impl AllShortestWalksCheck {
         } else {
             &mut self.local_arena
         };
-        let PathArena::BidirectionalDag {
-            fwd_states,
-            fwd_edges,
-            bwd_states,
-            bwd_edges,
-            fwd_stack,
-            bwd_stack,
-            active_bridge,
-            ..
-        } = arena
-        else {
-            unreachable!()
-        };
-
-        loop {
-            if !self.bwd_exhausted
-                && advance_dag_stack(
-                    bwd_states,
-                    bwd_edges,
-                    bwd_stack,
-                    &mut self.bwd_started,
-                    &mut self.bwd_exhausted,
-                )
-            {
-                return true;
-            }
-
-            if !self.fwd_exhausted
-                && advance_dag_stack(
-                    fwd_states,
-                    fwd_edges,
-                    fwd_stack,
-                    &mut self.fwd_started,
-                    &mut self.fwd_exhausted,
-                )
-            {
-                bwd_stack.clear();
-                bwd_stack.push((self.active_bwd_root, NO_EDGE));
-                self.bwd_started = false;
-                self.bwd_exhausted = false;
-                continue;
-            }
-
-            if self.meet_pos >= self.meetings.len() {
-                return false;
-            }
-            let m = self.meetings[self.meet_pos];
-            self.meet_pos += 1;
-            *active_bridge = Some(m.bridge);
-            self.active_bwd_root = m.bwd_idx;
-
-            fwd_stack.clear();
-            fwd_stack.push((m.fwd_idx, NO_EDGE));
-            self.fwd_started = false;
-            self.fwd_exhausted = false;
-            self.bwd_exhausted = true;
-        }
+        advance_bidir_meetings(arena, &self.meetings, &mut self.enum_state)
     }
 }
 
@@ -936,9 +964,7 @@ impl BindingIdIter for AllShortestWalksCheck {
         ctx.check_interrupted()?;
         self.searched = false;
         self.zero_hop_pending = false;
-        self.meet_pos = 0;
-        self.fwd_exhausted = true;
-        self.bwd_exhausted = true;
+        self.enum_state.reset();
         Ok(())
     }
 

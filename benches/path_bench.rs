@@ -16,9 +16,13 @@
 //!   --regen            Force regeneration of the synthetic 200k-node database
 //!   --db <path>        Database directory (default: target/bench_data/path_bench_200k)
 //!   --filter <substr>  Run only benchmark cases whose name contains <substr>
+//!   --skip <substr>    Skip benchmark cases whose name contains <substr>
 //!   --iters <N>        Measured iterations per benchmark (default: 3)
 //!   --warmup <N>       Warmup iterations per benchmark (default: 1)
 //!   --pool-mb <MB>     Buffer pool size in MB (default: 256)
+//!   --hub-degree <N>   Outgoing `:Knows` edges of hub `H0` when generating (default: 25000);
+//!                      use a separate `--db` directory, an existing database is never rebuilt
+//!                      unless `--regen` is passed
 //!   --explain          Print EXPLAIN plans for end-to-end MQL queries
 //!   --save <path>      Save E2E medians to a TSV file
 //!   --compare <path>   Compare E2E medians against a saved TSV file
@@ -45,16 +49,18 @@ use hupaludb::{
 
 const MAIN_NODES: usize = 150_000;
 const DISCONN_NODES: usize = 50_000;
-const HUB_DEGREE: usize = 25_000;
+const DEFAULT_HUB_DEGREE: usize = 25_000;
 const AVG_DEGREE: usize = 5;
 
 struct CliConfig {
     db_dir: PathBuf,
     regen: bool,
     filter: Option<String>,
+    skip: Option<String>,
     iters: usize,
     warmup: usize,
     pool_mb: usize,
+    hub_degree: usize,
     show_explain: bool,
     save_path: Option<PathBuf>,
     compare_path: Option<PathBuf>,
@@ -66,9 +72,11 @@ impl Default for CliConfig {
             db_dir: PathBuf::from("target/bench_data/path_bench_200k"),
             regen: false,
             filter: None,
+            skip: None,
             iters: 3,
             warmup: 1,
             pool_mb: 256,
+            hub_degree: DEFAULT_HUB_DEGREE,
             show_explain: false,
             save_path: None,
             compare_path: None,
@@ -86,6 +94,7 @@ fn parse_cli() -> CliConfig {
             "--bench" => {}
             "--db" => cfg.db_dir = PathBuf::from(args.next().expect("--db requires a path")),
             "--filter" => cfg.filter = Some(args.next().expect("--filter requires a substring")),
+            "--skip" => cfg.skip = Some(args.next().expect("--skip requires a substring")),
             "--iters" => {
                 cfg.iters = args
                     .next()
@@ -99,6 +108,13 @@ fn parse_cli() -> CliConfig {
                     .expect("--warmup requires a number")
                     .parse()
                     .expect("invalid --warmup")
+            }
+            "--hub-degree" => {
+                cfg.hub_degree = args
+                    .next()
+                    .expect("--hub-degree requires a number")
+                    .parse()
+                    .expect("invalid --hub-degree")
             }
             "--pool-mb" => {
                 cfg.pool_mb = args
@@ -136,7 +152,7 @@ impl Rng {
     }
 }
 
-fn ensure_benchmark_db(db_dir: &Path, regen: bool) -> Result<()> {
+fn ensure_benchmark_db(db_dir: &Path, regen: bool, hub_degree: usize) -> Result<()> {
     let db_file = db_dir.join("graph.db");
     if !regen && db_file.exists() {
         println!("Using existing benchmark database at {}", db_dir.display());
@@ -184,7 +200,7 @@ fn ensure_benchmark_db(db_dir: &Path, regen: bool) -> Result<()> {
         writeln!(w, "T_far :Target")?;
 
         // 4. Super-hub outgoing fanout (25,000 edges into main component + 200 duplicate parallel edges)
-        for i in 0..HUB_DEGREE {
+        for i in 0..hub_degree {
             let target = (i * 5) % MAIN_NODES;
             writeln!(w, "H0->N{target} :Knows")?;
         }
@@ -586,7 +602,7 @@ fn run_optimized_check_batch(
 
 fn main() -> Result<()> {
     let cfg = parse_cli();
-    ensure_benchmark_db(&cfg.db_dir, cfg.regen)?;
+    ensure_benchmark_db(&cfg.db_dir, cfg.regen, cfg.hub_degree)?;
 
     let db = Database::open_with_config(
         &cfg.db_dir,
@@ -598,9 +614,14 @@ fn main() -> Result<()> {
     let provider = PathIndexProvider::new(catalog.clone());
 
     let matches_filter = |name: &str| -> bool {
+        let lname = name.to_lowercase();
         cfg.filter
             .as_ref()
-            .is_none_or(|f| name.to_lowercase().contains(&f.to_lowercase()))
+            .is_none_or(|f| lname.contains(&f.to_lowercase()))
+            && cfg
+                .skip
+                .as_ref()
+                .is_none_or(|s| !lname.contains(&s.to_lowercase()))
     };
 
     // =========================================================================
@@ -638,6 +659,51 @@ fn main() -> Result<()> {
         (
             "e2e_acyclic_check_self_abort",
             "MATCH (N0)=[ANY ACYCLIC ?p :Knows+]=>(N0) RETURN COUNT(?p)",
+        ),
+        // --- Coverage for selectors / restrictors not exercised above ---
+        (
+            "e2e_all_shortest_enum_endpoint_150k",
+            "MATCH (N0)=[ALL SHORTEST WALKS :Knows+]=>(?t) RETURN COUNT(?t)",
+        ),
+        (
+            "e2e_all_shortest_enum_path_150k",
+            "MATCH (N0)=[ALL SHORTEST WALKS ?p :Knows+]=>(?t) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_shortest_3_walks_enum_150k",
+            "MATCH (N0)=[SHORTEST 3 WALKS ?p :Knows+]=>(?t) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_shortest_2_groups_enum_multistate",
+            "MATCH (N0)=[SHORTEST 2 GROUPS WALKS ?p (:A / :B)+]=>(?t) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_all_trails_enum_bounded_6",
+            "MATCH (N0)=[ALL TRAILS ?p :Knows{1,6}]=>(?t) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_all_acyclic_enum_bounded_6",
+            "MATCH (N0)=[ALL ACYCLIC ?p :Knows{1,6}]=>(?t) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_any_trails_check_far",
+            "MATCH (N0)=[ANY TRAILS ?p :Knows+]=>(N10000) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_all_simple_check_bounded_6",
+            "MATCH (N0)=[ALL SIMPLE ?p :Knows{1,6}]=>(N10000) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_shortest_3_check_join_1600_probes",
+            "MATCH (?a :ProbeSrc), (?b :ProbeDst), (?a)=[SHORTEST 3 WALKS ?p :Knows+]=>(?b) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_any_shortest_unfixed_multistate",
+            "MATCH (?a)=[ANY SHORTEST WALKS :A / :B]=>(?b) RETURN COUNT(?b)",
+        ),
+        (
+            "e2e_any_shortest_join_enum_40_starts",
+            "MATCH (?a :ProbeSrc), (?a)=[ANY SHORTEST WALKS :Knows{1,4}]=>(?b) RETURN COUNT(?b)",
         ),
     ];
 

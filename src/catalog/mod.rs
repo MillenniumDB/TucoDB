@@ -28,7 +28,7 @@ pub use import::{BulkImporter, ImportConfig, ImportSummary};
 pub use index_hook::{MutationEvent, SecondaryIndex};
 pub use node_name::NodeName;
 pub use page_allocator::PageAllocator;
-pub use path::{GraphPath, PathStep};
+pub use path::{GraphPath, NameCache, PathStep};
 pub use stats::{
     CatalogStats, IndexKind, IndexTarget, MAX_NAME_BYTES, NO_FREE_TENSOR_SLOT, SecondaryIndexMeta,
     StatInfo, StatType, TensorKeyMeta, check_name_len,
