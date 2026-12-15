@@ -243,17 +243,17 @@ impl GraphCatalog {
         for (id, n) in label_nodes.iter().chain(label_edges.iter()) {
             problems.push(format!("{n} records use label ID {} that the stats do not name", u32::from_be_bytes(*id)));
         }
-        let tensor_keys: Vec<_> = stats.tensor_keys.values().cloned().collect();
+        let tensor_shapes: Vec<_> = stats.tensor_shapes.values().copied().collect();
         let indexes = stats.secondary_indexes.values().cloned().collect();
         drop(stats);
-        self.check_tensors(&tensor_keys, &node_keys, &edge_keys, problems)?;
+        self.check_tensors(&tensor_shapes, &node_keys, &edge_keys, problems)?;
         Ok(indexes)
     }
 
     /// Tensor slots against the property records that reference them.
     fn check_tensors(
         &self,
-        tensor_keys: &[crate::catalog::stats::TensorKeyMeta],
+        tensor_shapes: &[crate::catalog::stats::TensorShapeMeta],
         node_keys: &BTreeSet<Vec<u8>>,
         edge_keys: &BTreeSet<Vec<u8>>,
         problems: &mut Vec<String>,
@@ -263,27 +263,37 @@ impl GraphCatalog {
         use crate::storage::bplus_tree::Record;
         use crate::storage::tensor_store::SlotState;
 
-        for meta in tensor_keys {
+        // Every tensor record must name a registered shape of its key.
+        let known: BTreeSet<(u32, u8)> =
+            tensor_shapes.iter().map(|s| (s.key_id, s.shape_id)).collect();
+        for r in node_keys.iter().chain(edge_keys) {
+            let key_id = u32::from_be_bytes(r[6..10].try_into().unwrap());
+            if let Some((shape, _)) = Value::decode_tensor_record(&Record::<9>::from_slice(&r[10..19]))
+                && !known.contains(&(key_id, shape))
+            {
+                problems.push(format!("tensor key {key_id}: a record references unknown shape {shape}"));
+            }
+        }
+
+        for meta in tensor_shapes {
             for is_edge in [false, true] {
-                let (count, head) = if is_edge {
-                    (meta.edge_slot_count, meta.edge_free_head)
-                } else {
-                    (meta.node_slot_count, meta.node_free_head)
-                };
+                let (count, head) = meta.slots(is_edge);
                 let what = format!(
-                    "tensor key {} ({})",
+                    "tensor key {} shape {} ({})",
                     meta.key_id,
+                    meta.shape_id,
                     if is_edge { "edges" } else { "nodes" }
                 );
-                // Slot -> referencing entity, from the property records of this key.
+                // Slot -> referencing entity, from the property records of this key and shape.
                 let key = meta.key_id.to_be_bytes();
                 let mut referenced: BTreeMap<u32, u64> = BTreeMap::new();
                 for r in if is_edge { edge_keys } else { node_keys } {
                     if r[6..10] != key {
                         continue;
                     }
-                    let Some((_, _, slot)) = Value::decode_tensor_record(&Record::<9>::from_slice(&r[10..19])) else {
-                        continue;
+                    let slot = match Value::decode_tensor_record(&Record::<9>::from_slice(&r[10..19])) {
+                        Some((shape, slot)) if shape == meta.shape_id => slot,
+                        _ => continue,
                     };
                     let entity = r[0..6].iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
                     if let Some(other) = referenced.insert(slot, entity) {
@@ -293,7 +303,7 @@ impl GraphCatalog {
                 if count == 0 && referenced.is_empty() {
                     continue;
                 }
-                let Some(store) = self.get_tensor_store(KeyId::new(meta.key_id, self.graph_id), is_edge)? else {
+                let Some(store) = self.get_tensor_store(KeyId::new(meta.key_id, self.graph_id), meta.shape_id, is_edge)? else {
                     problems.push(format!("{what}: {count} slots, but no sidecar files"));
                     continue;
                 };
@@ -558,9 +568,20 @@ mod tests {
         let (_d, db) = tensor_db();
         let c = db.catalog();
         let key = c.get_key_id("e");
-        let store = c.get_tensor_store(key, false).unwrap().unwrap();
+        let store = c.get_tensor_store(key, 0, false).unwrap().unwrap();
         store.free_slot(0).unwrap(); // Outside a transaction: written straight to `.meta`.
         assert_reports(&db, "is referenced by entity");
+    }
+
+    #[test]
+    fn detects_a_free_slot_of_a_second_shape() {
+        let (_d, db) = tensor_db();
+        db.execute("INSERT (T10 :T {e: tensor([7.0, 7.0, 7.0])})").unwrap();
+        assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
+        let c = db.catalog();
+        let store = c.get_tensor_store(c.get_key_id("e"), 1, false).unwrap().unwrap();
+        store.free_slot(0).unwrap();
+        assert_reports(&db, "shape 1 (nodes): slot 0 is referenced by entity");
     }
 
     #[test]

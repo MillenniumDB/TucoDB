@@ -244,22 +244,13 @@ fn tensor(x: &[f32]) -> Value {
 #[test]
 fn t1_tensor_rollback_restores_reused_free_slot() {
     let dir = TempDir::new().unwrap();
-    let s = TensorFileStore::open_or_create(
-        dir.path(),
-        1,
-        false,
-        TensorDType::F32,
-        2,
-        0,
-        u32::MAX,
-        false,
-    )
-    .unwrap();
+    let shape = hupaludb::catalog::TensorShapeMeta::new(1, 0, TensorDType::F32, 2);
+    let s = TensorFileStore::open_or_create(dir.path(), &shape, false, false).unwrap();
 
     // tx1: entities 10, 11, 12 -> slots 0, 1, 2
     s.begin_tx();
     for e in [10u64, 11, 12] {
-        s.put_tensor(e, &tensor(&[1.0, 0.0]), None).unwrap();
+        s.put_tensor(e, &tensor(&[1.0, 0.0])).unwrap();
     }
     s.prepare_and_apply_without_journal().unwrap();
     s.finish_commit();
@@ -272,7 +263,7 @@ fn t1_tensor_rollback_restores_reused_free_slot() {
 
     // tx3: entity 99 reuses slot 1, then roll back
     s.begin_tx();
-    s.put_tensor(99, &tensor(&[0.6, 0.8]), None).unwrap();
+    s.put_tensor(99, &tensor(&[0.6, 0.8])).unwrap();
     s.rollback_to(slot_count, free_head).unwrap();
 
     let q = QueryTensor::from_value(&tensor(&[0.6, 0.8])).unwrap();
@@ -287,8 +278,8 @@ fn t1_tensor_rollback_restores_reused_free_slot() {
 
     // tx4: inserts after the rollback must succeed and must not clobber live slots 0 and 2.
     s.begin_tx();
-    let (a, _) = s.put_tensor(200, &tensor(&[0.0, 1.0]), None).unwrap();
-    let (b, _) = s.put_tensor(201, &tensor(&[0.0, -1.0]), None).unwrap();
+    let (a, _) = s.put_tensor(200, &tensor(&[0.0, 1.0])).unwrap();
+    let (b, _) = s.put_tensor(201, &tensor(&[0.0, -1.0])).unwrap();
     assert!(
         a != 0 && a != 2 && b != 0 && b != 2,
         "new tensors overwrote live slots: {a}, {b}"
@@ -1358,7 +1349,7 @@ fn i6_reimport_into_existing_database_is_rejected() {
 #[test]
 fn i6_import_rejects_leftover_journal_or_tensor_files() {
     let qm = filler_graph();
-    for leftover in ["graph.db-journal", "tensor_k3_node.vec", "tensor_k12_edge.meta"] {
+    for leftover in ["graph.db-journal", "tensor_k3_node.vec", "tensor_k12_edge.meta", "tensor_k3_s12_node.vec"] {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join(leftover), b"stale").unwrap();
         let err = hupaludb::BulkImporter::new(ImportConfig::default())

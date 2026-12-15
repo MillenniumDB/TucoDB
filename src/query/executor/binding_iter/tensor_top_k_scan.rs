@@ -163,10 +163,7 @@ impl TensorTopKScan {
                 if !kid.is_valid() {
                     return Ok(None);
                 }
-                let Some(store) = ctx.catalog.get_tensor_store(kid, is_edge)? else {
-                    return Ok(None);
-                };
-                let Some(slot) = ctx.catalog.get_tensor_slot(eid, kid, is_edge)? else {
+                let Some((store, slot)) = ctx.catalog.get_tensor_slot(eid, kid, is_edge)? else {
                     return Ok(None);
                 };
                 let val = store.read_value(slot)?;
@@ -308,30 +305,22 @@ impl BindingIter for TensorTopKScan {
         }
         label_ids.sort_by_key(|&lid| ctx.catalog.nodes_with_label_count(lid));
 
-        // 3. Resolve key, sidecar tensor store, and query tensor.
+        // 3. Resolve the key, the query tensor, and the store of the query tensor's shape.
         let key_id = ctx.catalog.get_key_id(&self.key_name);
-        let store_opt = if key_id.is_valid() {
-            ctx.catalog.get_tensor_store(key_id, false)?
-        } else {
-            None
-        };
-        let valid_store_and_query = match store_opt {
-            Some(store) => match self.resolve_query_tensor(ctx)? {
-                Some(query_tensor)
-                    if query_tensor.dtype() == store.dtype
-                        && query_tensor.dim() == store.dim as usize
-                        && !(self.metric.requires_norm()
-                            && query_tensor.norm() == 0.0) =>
-                {
-                    Some((store, query_tensor))
-                }
-                _ => None,
-            },
-            None => None,
+        let query_tensor = self
+            .resolve_query_tensor(ctx)?
+            .filter(|q| !(self.metric.requires_norm() && q.norm() == 0.0));
+        let valid_store_and_query = match query_tensor {
+            Some(q) if key_id.is_valid() => ctx
+                .catalog
+                .find_tensor_store(key_id, q.dtype(), q.dim(), false)?
+                .map(|store| (store, q)),
+            _ => None,
         };
 
-        // When the store or query tensor cannot produce a distance (missing key/tensor, dtype or
-        // dimension mismatch, or zero-norm cosine query), every matching node gets NULL distance.
+        // When the query tensor cannot produce any distance (missing key/tensor, no vectors of its
+        // shape, or zero-norm cosine query), every matching node gets NULL distance. Below, so do
+        // nodes whose tensor has another shape: they are not in `store`.
         let Some((store, query_tensor)) = valid_store_and_query else {
             let null_ids = if label_ids.is_empty() {
                 Self::collect_all_node_ids_up_to(ctx, top_n, None)?
@@ -419,9 +408,10 @@ impl BindingIter for TensorTopKScan {
 
                 for &nid in &candidates {
                     ctx.check_interrupted()?;
-                    if let Some(slot_id) = ctx.catalog.get_tensor_slot(nid, key_id, false)?
+                    if let Some((node_store, slot_id)) =
+                        ctx.catalog.get_tensor_slot(nid, key_id, false)?
                         && let Some(score) =
-                            store.distance_to_slot(slot_id, self.metric, &query_tensor)?
+                            node_store.distance_to_slot(slot_id, self.metric, &query_tensor)?
                     {
                         let heap_cap = if self.ascending {
                             top_n.saturating_sub(null_ids.len())

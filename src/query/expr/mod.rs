@@ -354,10 +354,7 @@ impl BindingExpr for TensorPropDistanceExpr {
             _ => return Ok(Cow::Owned(Value::Null)),
         };
 
-        let Some(store) = ctx.catalog.get_tensor_store(key_id, is_edge)? else {
-            return Ok(Cow::Owned(Value::Null));
-        };
-        let Some(slot_id) = ctx.catalog.get_tensor_slot(entity_id, key_id, is_edge)? else {
+        let Some((store, slot_id)) = ctx.catalog.get_tensor_slot(entity_id, key_id, is_edge)? else {
             return Ok(Cow::Owned(Value::Null));
         };
 
@@ -399,9 +396,8 @@ impl BindingExpr for TensorPropDistanceExpr {
                 } else {
                     let q_kid = ctx.catalog.get_key_id(q_key);
                     let qt = if q_kid.is_valid() {
-                        if let Some(q_store) = ctx.catalog.get_tensor_store(q_kid, q_is_edge)?
-                            && let Some(q_slot) =
-                                ctx.catalog.get_tensor_slot(q_eid, q_kid, q_is_edge)?
+                        if let Some((q_store, q_slot)) =
+                            ctx.catalog.get_tensor_slot(q_eid, q_kid, q_is_edge)?
                         {
                             let q_val = q_store.read_value(q_slot)?;
                             QueryTensor::from_value(&q_val)

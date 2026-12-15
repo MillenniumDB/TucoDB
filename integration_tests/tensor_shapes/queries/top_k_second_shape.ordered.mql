@@ -1,0 +1,5 @@
+MATCH (?n :Item)
+LET ?s = DOT_PRODUCT(?n.e, tensor([1.0, 0.0, 0.0]))
+ORDER BY ?s DESC
+RETURN ?n, ?s
+LIMIT 3

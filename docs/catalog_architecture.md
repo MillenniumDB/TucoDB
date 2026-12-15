@@ -67,7 +67,7 @@ Page 0 is partitioned into fixed-offset control areas followed by variable-lengt
 ```
 +--------------------+---------+------------------------+-------------------+--------------------+------------------------+
 | Magic (8 B)        | Ver(4B) | B+Tree Roots (56 B)    | Str Ptrs (12 B)   | Stats (56 B)       | Dict Items & Stats     |
-| 0x100DECADE5DBEBDD | 1.0.0.0 | 14 B+Tree root page IDs| first, last, gc   | node/edge counts   | (labels & keys)        |
+| 0x100DECADE5DBEBDD | 1.1.0.0 | 14 B+Tree root page IDs| first, last, gc   | node/edge counts   | (labels & keys)        |
 +--------------------+---------+------------------------+-------------------+--------------------+------------------------+
 0                    8         12                       68                  80                   136                   4092 4096
                                                                                                                         |   |
@@ -80,7 +80,7 @@ Page 0 is partitioned into fixed-offset control areas followed by variable-lengt
 | :--- | :--- | :--- | :--- |
 | **0 – 7** | `MAGIC_NUMBER` | `u64` | `0x100DECADE5DBEBDD` |
 | **8** | `MAJOR_VERSION` | `u8` | Format version major (`1`) |
-| **9** | `MINOR_VERSION` | `u8` | Format version minor (`0`) |
+| **9** | `MINOR_VERSION` | `u8` | Format version minor (`1`) |
 | **10** | `PATCH_VERSION` | `u8` | Format version patch (`0`) |
 | **11** | `UNUSED` | `u8` | Padding byte |
 | **12 – 15** | `OFFSET_BPT_NODE_NAME` | `u32` | Root page ID for `NodeName` (`Record<15>`) |
@@ -158,7 +158,8 @@ All property values and node names (`NodeName`) in the index records use a unifo
   - `Dict` (`0x0B`): External serialized dictionary (`0x00, 0x00` + 48-bit file offset).
   - `Invalid` (`0x0C`): Null / sentinel value.
   - `Uint64` (`0x0D`): Unsigned 64-bit integer node name (`_n<uint64>`) stored inline as big-endian `u64` in bytes `1..8`.
-  - `TensorF32` / `TensorF64` (`0x0E` / `0x0F`): Tensor reference (`hash32` + slot id in the key's sidecar store; see `docs/search_architecture.md`).
+  - `TensorF32` / `TensorF64` (`0x0E` / `0x0F`): Tensor reference (`hash32` + slot id in the sidecar store of the key's first shape; see `docs/search_architecture.md`).
+  - `Tensor` (`0x14`, format 1.1): Reference to a tensor of any further shape of the key (shape id + 3 hash bytes + slot id).
   - `Node` / `Edge` / `Label` / `Key` (`0x10`–`0x13`): A reference to a graph object stored as a property value (for example `SET ?a.ref = ?b`), the id as big-endian `u64` in bytes `1..8`, so records sort by id. Values stored before these tags existed used the `Integer` tag and still read back as integers (C7).
 - **Lists and dicts** are canonical: a nested `Double` is written with `-0.0` as `+0.0` and every NaN as the one quiet NaN, matching `==` and `Hash`, so equal collections share one deduplicated blob (C8).
 

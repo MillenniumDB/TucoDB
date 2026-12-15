@@ -142,8 +142,8 @@ fn run_dense_top_k(
             BinaryHeap::with_capacity(candidate_k.min(1024) + 1);
         for &eid in ids {
             ctx.check_interrupted()?;
-            if let Some(slot_id) = ctx.catalog.get_tensor_slot(eid, key_id, is_edge)?
-                && let Some(score) = store.distance_to_slot(slot_id, metric, query)?
+            if let Some((eid_store, slot_id)) = ctx.catalog.get_tensor_slot(eid, key_id, is_edge)?
+                && let Some(score) = eid_store.distance_to_slot(slot_id, metric, query)?
             {
                 let item = DenseHeapItem {
                     score,
@@ -303,26 +303,29 @@ impl BindingIter for HybridSearchScan {
         };
         let is_edge = bm25_meta.target == IndexTarget::EdgeProperty;
 
-        // Resolve tensor store on the matching target side
+        // Resolve the tensor store of the query's shape on the matching target side. Entities whose
+        // tensor has another shape have no dense score.
         let dense_key_id = ctx.catalog.get_key_id(&dense_property);
-        let tensor_store = if dense_key_id.is_valid() {
-            ctx.catalog.get_tensor_store(dense_key_id, is_edge)?
-        } else {
-            None
+        let tensor_store = match &query_tensor {
+            Some(qt) if dense_key_id.is_valid() => {
+                let store =
+                    ctx.catalog.find_tensor_store(dense_key_id, qt.dtype(), qt.dim(), is_edge)?;
+                let shapes = ctx.catalog.tensor_shapes(dense_key_id);
+                if store.is_none() && shapes.iter().any(|s| s.slots(is_edge).0 > 0) {
+                    let stored: Vec<String> =
+                        shapes.iter().map(|s| format!("{}[{}]", s.dtype, s.dim)).collect();
+                    return Err(DatabaseError::QueryExecution(format!(
+                        "HYBRID_SEARCH dense.query tensor {}[{}] does not match any shape of property \"{}\" ({})",
+                        qt.dtype(),
+                        qt.dim(),
+                        dense_property,
+                        stored.join(", ")
+                    )));
+                }
+                store
+            }
+            _ => None,
         };
-
-        if let (Some(store), Some(qt)) = (&tensor_store, &query_tensor)
-            && (qt.dtype() != store.dtype || qt.dim() != store.dim as usize)
-        {
-            return Err(DatabaseError::QueryExecution(format!(
-                "HYBRID_SEARCH dense.query tensor {}[{}] does not match property \"{}\" schema {}[{}]",
-                qt.dtype(),
-                qt.dim(),
-                dense_property,
-                store.dtype,
-                store.dim
-            )));
-        }
 
         // Resolve shared label filter once for both branches
         let Some(filter) = resolve_entity_filter(ctx, bm25_meta.target, &self.labels)? else {
@@ -373,12 +376,13 @@ impl BindingIter for HybridSearchScan {
         // receive their true dense similarity rather than 0.0.
         let mut dense_backfill: HashMap<u64, f64> = HashMap::new();
         if matches!(fusion_method, FusionMethod::Linear | FusionMethod::Dbsf)
-            && let (Some(store), Some(qt)) = (&tensor_store, &query_tensor)
+            && let (Some(_), Some(qt)) = (&tensor_store, &query_tensor)
         {
             let dense_present: HashSet<u64> = dense_hits.iter().map(|&(_, eid)| eid).collect();
             for &(_, eid) in &sparse_hits {
                 if !dense_present.contains(&eid)
-                    && let Some(slot_id) = ctx.catalog.get_tensor_slot(eid, dense_key_id, is_edge)?
+                    && let Some((store, slot_id)) =
+                        ctx.catalog.get_tensor_slot(eid, dense_key_id, is_edge)?
                     && let Some(score) = store.distance_to_slot(slot_id, metric, qt)?
                 {
                     dense_backfill.insert(eid, score);

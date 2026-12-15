@@ -1,0 +1,5 @@
+?a,?w
+n01,"tensor([1.0, 1.0], FLOAT32)"
+n02,"tensor([2.0, 1.0], FLOAT32)"
+n03,"tensor([3.0, 1.0, 1.0], FLOAT32)"
+n04,"tensor([4.0, 1.0, 1.0], FLOAT32)"

@@ -1,0 +1,41 @@
+n01 :Item e:tensor([1.0, 0.0])
+n02 :Item e:tensor([2.0, 0.0])
+n03 :Item e:tensor([3.0, 0.0])
+n04 :Item e:tensor([4.0, 0.0])
+n05 :Item e:tensor([5.0, 0.0])
+n06 :Item e:tensor([6.0, 0.0])
+n07 :Item e:tensor([7.0, 0.0])
+n08 :Item e:tensor([8.0, 0.0])
+n09 :Item e:tensor([9.0, 0.0, 1.0])
+n10 :Item e:tensor([10.0, 0.0, 1.0])
+n11 :Item e:tensor([11.0, 0.0, 1.0])
+n12 :Item e:tensor([12.0, 0.0, 1.0])
+n13 :Item e:tensor([13.0, 0.0, 1.0])
+n14 :Item e:tensor([14.0, 0.0, 1.0])
+n15 :Item e:tensor([15.0, 0.0], FLOAT64)
+n16 :Item e:tensor([16.0, 0.0], FLOAT64)
+n17 :Item e:tensor([17.0, 0.0], FLOAT64)
+n18 :Item e:tensor([18.0, 0.0], FLOAT64)
+n19 :Item
+n20 :Item
+
+n01->n02 :NEXT w:tensor([1.0, 1.0])
+n02->n03 :NEXT w:tensor([2.0, 1.0])
+n03->n04 :NEXT w:tensor([3.0, 1.0, 1.0])
+n04->n05 :NEXT w:tensor([4.0, 1.0, 1.0])
+n05->n06 :NEXT
+n06->n07 :NEXT
+n07->n08 :NEXT
+n08->n09 :NEXT
+n09->n10 :NEXT
+n10->n11 :NEXT
+n11->n12 :NEXT
+n12->n13 :NEXT
+n13->n14 :NEXT
+n14->n15 :NEXT
+n15->n16 :NEXT
+n16->n17 :NEXT
+n17->n18 :NEXT
+n18->n19 :NEXT
+n19->n20 :NEXT
+n20->n01 :NEXT

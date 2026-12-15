@@ -178,7 +178,9 @@ RETURN ?object.title, ?score
 
 ### 4.1 Storing Vectors
 
-Write a vector as `tensor([1.0, 2.0])`, with an optional datatype: `FLOAT32` (default, alias `F32`) or `FLOAT64` (aliases `F64`, `DOUBLE`), as in `tensor([1.0, 2.0], FLOAT64)`. Names are case-insensitive, and the elements must be number literals. The dimension is the length of the list, in `[2, 65536]`. All tensors stored under the same property key must share the same element type and dimension, and a key holds either tensors or non-tensor values, never both. On bulk import the first value for a key sets its schema. A line that breaks the schema, or has a malformed tensor literal (bad number, NaN/Inf, dimension out of range), is skipped with a warning. At runtime, `INSERT`/`SET` reject such values with an error.
+Write a vector as `tensor([1.0, 2.0])`, with an optional datatype: `FLOAT32` (default, alias `F32`) or `FLOAT64` (aliases `F64`, `DOUBLE`), as in `tensor([1.0, 2.0], FLOAT64)`. Names are case-insensitive, and the elements must be number literals. The dimension is the length of the list, in `[2, 65536]`. On bulk import, a line that has a malformed tensor literal (bad number, NaN/Inf, dimension out of range), is skipped with a warning. At runtime, `INSERT`/`SET` reject such values with an error.
+
+Tensors under one key can differ in element type and dimension (up to 256 combinations per key), for example while moving to another embedding model, and the key can hold other values too. A distance is only defined between tensors of the same type and dimension, and is `NULL` otherwise. `NULL` sorts first in ascending order, so add `WHERE ?d IS NOT NULL` to an ascending nearest-neighbor query on such a key, or on one that some nodes lack. With that filter the query computes every distance row by row instead of using the parallel scan; similarity metrics sorted with `DESC` need no filter. `HYBRID_SEARCH` ignores tensors of other shapes than its query, and fails if the property has none of the query's shape.
 
 **In `.qm` bulk import:**
 ```text

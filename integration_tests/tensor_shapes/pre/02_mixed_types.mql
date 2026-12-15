@@ -1,0 +1,3 @@
+MATCH (?n :Item)
+WHERE ?n == n19
+SET ?n.e = "not a tensor"

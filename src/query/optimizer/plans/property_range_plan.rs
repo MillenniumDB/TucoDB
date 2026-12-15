@@ -78,6 +78,9 @@ fn disk_tag_rank(tag: u8) -> Option<u8> {
         ValueDiskType::Dict => DICT_RANK,
         ValueDiskType::TensorF32 => TENSOR_F32_RANK,
         ValueDiskType::TensorF64 => TENSOR_F64_RANK,
+        // Holds both element types. No range family ranks at or above tensors, so either rank
+        // gives the same ranges.
+        ValueDiskType::Tensor => TENSOR_F32_RANK,
         ValueDiskType::Invalid => return None,
     })
 }
@@ -376,6 +379,7 @@ fn disk_tag_name(tag: u8) -> &'static str {
         Ok(ValueDiskType::Label) => "Label",
         Ok(ValueDiskType::Key) => "Key",
         Ok(ValueDiskType::TensorF64) => "TensorF64",
+        Ok(ValueDiskType::Tensor) => "Tensor",
         Ok(ValueDiskType::Invalid) | Err(_) => "Range",
     }
 }
@@ -973,14 +977,14 @@ mod tests {
     fn other_type_ranges_cover_types_beyond_the_bound() {
         use ValueDiskType as T;
         let strings_and_ids = (T::StrInl as u8, T::Uuid as u8);
-        // `> number`: strings & ids, Bool..Dict, Uint64..Key (Invalid is skipped; the graph
-        // reference tags 16..19 follow the tensors).
+        // `> number`: strings & ids, Bool..Dict, Uint64..Tensor (Invalid is skipped; the
+        // graph reference tags 16..19 are between the tensor tags).
         assert_eq!(
             tags(&other_type_ranges(NUMERIC_RANK, true, false)),
             vec![
                 strings_and_ids,
                 (T::Bool as u8, T::Dict as u8),
-                (T::Uint64 as u8, T::Key as u8)
+                (T::Uint64 as u8, T::Tensor as u8)
             ]
         );
         // Decimal / Double bounds count as numeric.
@@ -996,7 +1000,7 @@ mod tests {
             tags(&other_type_ranges(DATETIME_RANK, false, true)),
             vec![(T::Integer as u8, T::Bool as u8)]
         );
-        // Strings: hex/UUID/uint64 strings always; `> string` adds List..TensorF64 and the
+        // Strings: hex/UUID/uint64 strings always; `> string` adds lists, dicts, tensors and the
         // graph references (ranked between strings and lists).
         assert_eq!(
             tags(&other_type_ranges(STRING_RANK, true, true)),
@@ -1007,7 +1011,7 @@ mod tests {
             vec![
                 (T::HexInl as u8, T::Uuid as u8),
                 (T::List as u8, T::Dict as u8),
-                (T::Uint64 as u8, T::Key as u8)
+                (T::Uint64 as u8, T::Tensor as u8)
             ]
         );
         // Every range spans whole tags.

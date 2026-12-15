@@ -1,0 +1,6 @@
+MATCH (?n :Item)
+LET ?d = EUCLIDEAN_DISTANCE(?n.e, tensor([16.0, 0.0], FLOAT64))
+WHERE ?d IS NOT NULL
+ORDER BY ?d, ?n
+RETURN ?n, ?d
+LIMIT 2

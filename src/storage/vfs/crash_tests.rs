@@ -585,6 +585,17 @@ fn tensors() -> Scenario {
                 "MATCH (?n :T) WHERE ?n == T8 DETACH DELETE ?n".into(),
                 format!("INSERT (U4 :T {{e: {}}})", t(54)),
             ]),
+            // A second shape of `e`: replacing frees a slot in the first shape's store. Then back.
+            exec("MATCH (?n :T) WHERE ?n == T9 SET ?n.e = tensor([1.0, 2.0])"),
+            Step::RolledBack(vec![
+                "MATCH (?n :T) WHERE ?n == T10 SET ?n.e = tensor([3.0, 4.0])".into(),
+                "INSERT (U5 :T {e: tensor([3.0, 4.0], FLOAT64)})".into(),
+            ]),
+            Step::Tx(vec![
+                format!("MATCH (?n :T) WHERE ?n == T9 SET ?n.e = {}", t(90)),
+                "MATCH (?n :T) WHERE ?n == T10 SET ?n.e = tensor([5.0, 6.0])".into(),
+                "INSERT (U6 :T {e: tensor([5.0, 6.0], FLOAT64)})".into(),
+            ]),
         ],
     }
 }
@@ -690,9 +701,10 @@ fn random_statement(rng: &mut Rng, next_name: &mut usize) -> String {
             rng.below(4)
         ),
         3 => format!(
-            "MATCH (?n :{label}) WHERE ?n.v == {} SET ?n.e = tensor([{}.0, 9.0, 9.0])",
+            "MATCH (?n :{label}) WHERE ?n.v == {} SET ?n.e = tensor([{}.0, 9.0{}",
             rng.below(10),
-            rng.below(9)
+            rng.below(9),
+            ["])", ", 9.0])", "], FLOAT64)"][rng.below(3)]
         ),
         4 => format!("MATCH (?n :{label}) WHERE ?n.v == {} REMOVE ?n.s", rng.below(10)),
         5 => format!("MATCH (?n :{label}) WHERE ?n.v == {} DETACH DELETE ?n", rng.below(10)),

@@ -37,6 +37,8 @@ pub enum ValueDiskType {
     Edge = 17,
     Label = 18,
     Key = 19,
+    /// A tensor of a shape other than its key's first `TensorF32`/`TensorF64` one (format 1.1).
+    Tensor = 20,
 }
 
 impl TryFrom<u8> for ValueDiskType {
@@ -64,6 +66,7 @@ impl TryFrom<u8> for ValueDiskType {
             17 => Ok(Self::Edge),
             18 => Ok(Self::Label),
             19 => Ok(Self::Key),
+            20 => Ok(Self::Tensor),
             other => Err(DatabaseError::InvalidNodeFormat(
                 crate::storage::page::PageId::unassigned(),
                 format!("Unknown ValueDiskType byte: 0x{:02X}", other),
@@ -154,27 +157,38 @@ impl Value {
     }
 
     /// Encodes a tensor reference (`dtype`, 32-bit content hash, 32-bit slot ID) into a 9-byte record.
-    pub fn encode_tensor(dtype: TensorDType, hash32: u32, slot_id: u32) -> Record<9> {
+    /// Encodes a reference to slot `slot_id` of shape `shape_id` of the property key:
+    /// - shape 0: `[TensorF32 | TensorF64, hash32: u32 BE, slot_id: u32 BE]`,
+    /// - others: `[Tensor, shape_id: u8, hash32 without its low byte: 3 bytes BE, slot_id: u32 BE]`.
+    ///
+    /// The bytes before the slot ID are the same for equal tensors, so they serve as an index
+    /// prefix for exact lookups; a shorter hash only means more candidates to verify.
+    pub fn encode_tensor(shape_id: u8, dtype: TensorDType, hash32: u32, slot_id: u32) -> Record<9> {
         let mut bytes = [0u8; 9];
-        bytes[0] = match dtype {
-            TensorDType::F32 => ValueDiskType::TensorF32 as u8,
-            TensorDType::F64 => ValueDiskType::TensorF64 as u8,
-        };
-        bytes[1..5].copy_from_slice(&hash32.to_be_bytes());
+        if shape_id == 0 {
+            bytes[0] = match dtype {
+                TensorDType::F32 => ValueDiskType::TensorF32 as u8,
+                TensorDType::F64 => ValueDiskType::TensorF64 as u8,
+            };
+            bytes[1..5].copy_from_slice(&hash32.to_be_bytes());
+        } else {
+            bytes[0] = ValueDiskType::Tensor as u8;
+            bytes[1] = shape_id;
+            bytes[2..5].copy_from_slice(&hash32.to_be_bytes()[..3]);
+        }
         bytes[5..9].copy_from_slice(&slot_id.to_be_bytes());
         Record::new(bytes)
     }
 
-    /// Decodes a tensor 9-byte record into `(dtype, hash32, slot_id)` if the tag is a tensor type.
-    pub fn decode_tensor_record(record: &Record<9>) -> Option<(TensorDType, u32, u32)> {
-        let dtype = match record[0] {
-            14 => TensorDType::F32,
-            15 => TensorDType::F64,
+    /// Decodes a tensor 9-byte record into `(shape_id, slot_id)` if the tag is a tensor type.
+    pub fn decode_tensor_record(record: &Record<9>) -> Option<(u8, u32)> {
+        let shape_id = match ValueDiskType::try_from(record[0]).ok()? {
+            ValueDiskType::TensorF32 | ValueDiskType::TensorF64 => 0,
+            ValueDiskType::Tensor => record[1],
             _ => return None,
         };
-        let hash32 = u32::from_be_bytes(record[1..5].try_into().unwrap());
         let slot_id = u32::from_be_bytes(record[5..9].try_into().unwrap());
-        Some((dtype, hash32, slot_id))
+        Some((shape_id, slot_id))
     }
 
     pub fn is_null(&self) -> bool {
@@ -768,7 +782,7 @@ impl Value {
                 let bytes = get_ext_fn(offset)?;
                 Self::decode_dict_bytes(&bytes)
             }
-            ValueDiskType::TensorF32 | ValueDiskType::TensorF64 => {
+            ValueDiskType::TensorF32 | ValueDiskType::TensorF64 | ValueDiskType::Tensor => {
                 Err(DatabaseError::InvalidNodeFormat(
                     PageId::unassigned(),
                     "Tensor records must be decoded via GraphCatalog with (key_id, entity_kind)".into(),

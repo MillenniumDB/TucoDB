@@ -1119,11 +1119,11 @@ LIMIT 10"#,
 
             // The overwritten slot is on the free list and gets reused before appending.
             let kid = db.catalog().get_key_id("v");
-            let slots = db.catalog().get_tensor_key_meta(kid).unwrap().node_slot_count;
+            let slots = db.catalog().tensor_shapes(kid)[0].node_slot_count;
             db.execute(r#"INSERT (C :P {v: tensor([1.0, 1.0])})"#)
                 .unwrap();
             assert_eq!(
-                db.catalog().get_tensor_key_meta(kid).unwrap().node_slot_count,
+                db.catalog().tensor_shapes(kid)[0].node_slot_count,
                 slots,
                 "{label}: freed slot should be reused"
             );

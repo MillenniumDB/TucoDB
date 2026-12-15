@@ -318,7 +318,7 @@ impl Optimizer {
                 // evaluate directly against sidecar tensor stores without allocating 12KB+ Vecs.
                 let lhs_tensor_prop = match lhs.as_ref() {
                     LogicalExpr::Property { var, key }
-                        if self.catalog.get_tensor_key_meta_by_name(key).is_some() =>
+                        if self.catalog.is_tensor_key(key) =>
                     {
                         Some((var.clone(), key.clone()))
                     }
@@ -326,7 +326,7 @@ impl Optimizer {
                 };
                 let rhs_tensor_prop = match rhs.as_ref() {
                     LogicalExpr::Property { var, key }
-                        if self.catalog.get_tensor_key_meta_by_name(key).is_some() =>
+                        if self.catalog.is_tensor_key(key) =>
                     {
                         Some((var.clone(), key.clone()))
                     }
@@ -1417,7 +1417,7 @@ impl Optimizer {
         let is_target_tensor_prop = |e: &LogicalExpr| -> Option<String> {
             if let LogicalExpr::Property { var, key } = e
                 && var == &target_var
-                && self.catalog.get_tensor_key_meta_by_name(key).is_some()
+                && self.catalog.is_tensor_key(key)
             {
                 Some(key.clone())
             } else {

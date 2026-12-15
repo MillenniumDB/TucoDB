@@ -369,7 +369,7 @@ fn test_explain_range_pushdown_covers_other_types() {
     )
     .unwrap()
     .to_string();
-    for tag in ["[Int]", "[Double]", "[Decimal]", "[StrInl..Uuid]", "[Bool..Dict]", "[Uint64..Key]"] {
+    for tag in ["[Int]", "[Double]", "[Decimal]", "[StrInl..Uuid]", "[Bool..Dict]", "[Uint64..Tensor]"] {
         assert!(rendered.contains(&format!("key_value_node {tag}: key=age")), "{tag}:\n{rendered}");
     }
 
@@ -389,7 +389,7 @@ fn test_explain_range_pushdown_covers_other_types() {
     )
     .unwrap()
     .to_string();
-    assert!(rendered.contains("node_key_value [StrInl..Key]"), "{rendered}");
+    assert!(rendered.contains("node_key_value [StrInl..Tensor]"), "{rendered}");
     assert_eq!(rendered.matches("node_key_value [").count(), 1, "{rendered}");
 }
 
