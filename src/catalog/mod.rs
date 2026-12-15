@@ -35,8 +35,9 @@ pub use stats::{
 };
 pub use strings::StringManager;
 pub use tensor::{
-    DistanceMetric, MAX_TENSOR_DIM, MIN_TENSOR_DIM, QueryTensor, TensorDType, TensorType, parse_tensor_args,
-    parse_tensor_f32, parse_tensor_f64, string_tensor_syntax_error, validate_tensor_f32, validate_tensor_f64,
+    DistanceMetric, MAX_TENSOR_DIM, MIN_TENSOR_DIM, QueryTensor, TensorDType, TensorElement,
+    TensorSlice, TensorType, parse_tensor, parse_tensor_args, string_tensor_syntax_error,
+    validate_tensor,
 };
 pub use value::{Decimal, Value, ValueDiskType};
 

@@ -221,6 +221,9 @@ cargo test --test query_test
 # Run the repeatable engine benchmark suite (B+Tree seek, Leapfrog, ranges, BM25, dense & hybrid)
 cargo bench --bench engine_bench
 cargo bench --bench engine_bench -- --scale 20000 --iters 20 --filter hybrid
+
+# Exact vector top-k scans (100,000 x 768 by default)
+cargo bench --bench tensor_scan_bench
 ```
 
 ### End-to-end MQL integration tests

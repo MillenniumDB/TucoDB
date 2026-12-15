@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, KeyId, NodeId};
 use crate::catalog::stats::IndexTarget;
@@ -19,7 +20,7 @@ use crate::storage::sparse_search::{
     EntityFilter, FusionMethod, HybridSearchHit, MIN_HYBRID_CANDIDATES, fuse_hybrid_results,
     parse_distance_metric,
 };
-use crate::storage::tensor_store::TensorFileStore;
+use crate::storage::tensor_store::{TensorFileStore, top_k_scan};
 
 #[derive(Debug, Clone, Copy)]
 struct DenseHeapItem {
@@ -123,7 +124,7 @@ impl HybridSearchScan {
 #[allow(clippy::too_many_arguments)]
 fn run_dense_top_k(
     ctx: &ExecutionContext,
-    store: &TensorFileStore,
+    stores: &[Arc<TensorFileStore>],
     key_id: KeyId,
     is_edge: bool,
     metric: DistanceMetric,
@@ -132,7 +133,7 @@ fn run_dense_top_k(
     filter: &EntityFilter,
 ) -> Result<Vec<(f64, u64)>> {
     let ascending = metric.is_distance();
-    let total_slots = store.slot_count() as usize;
+    let total_slots: usize = stores.iter().map(|s| s.slot_count() as usize).sum();
 
     // Selective candidate list fast path: direct slot probes instead of scanning `.vec`
     if let Some(ids) = filter.selective_ids()
@@ -142,8 +143,8 @@ fn run_dense_top_k(
             BinaryHeap::with_capacity(candidate_k.min(1024) + 1);
         for &eid in ids {
             ctx.check_interrupted()?;
-            if let Some((eid_store, slot_id)) = ctx.catalog.get_tensor_slot(eid, key_id, is_edge)?
-                && let Some(score) = eid_store.distance_to_slot(slot_id, metric, query)?
+            if let Some((store, slot_id)) = ctx.catalog.get_tensor_slot(eid, key_id, is_edge)?
+                && let Some(score) = store.distance_to_slot(slot_id, metric, query)?
             {
                 let item = DenseHeapItem {
                     score,
@@ -168,7 +169,7 @@ fn run_dense_top_k(
             .collect());
     }
 
-    store.parallel_top_k_scan(metric, query, candidate_k, ascending, |eid| {
+    top_k_scan(stores, metric, query, candidate_k, ascending, |eid| {
         filter.contains(eid)
     })
 }
@@ -303,28 +304,32 @@ impl BindingIter for HybridSearchScan {
         };
         let is_edge = bm25_meta.target == IndexTarget::EdgeProperty;
 
-        // Resolve the tensor store of the query's type on the matching target side. Entities whose
-        // tensor has another type have no dense score.
+        // Resolve the stores with tensors of the query's dimension on the matching target side.
+        // Entities whose tensor has another dimension have no dense score.
         let dense_key_id = ctx.catalog.get_key_id(&dense_property);
-        let tensor_store = match &query_tensor {
-            Some(qt) if dense_key_id.is_valid() => {
-                let store =
-                    ctx.catalog.get_tensor_store(dense_key_id, qt.tensor_type(), is_edge)?;
-                let types = ctx.catalog.tensor_types(dense_key_id);
-                if store.is_none() && types.iter().any(|s| s.slots(is_edge).0 > 0) {
-                    let stored: Vec<String> =
-                        types.iter().map(|m| m.ty.to_string()).collect();
-                    return Err(DatabaseError::QueryExecution(format!(
-                        "HYBRID_SEARCH dense.query tensor {} does not match the type of any tensor of property \"{}\" ({})",
-                        qt.tensor_type(),
-                        dense_property,
-                        stored.join(", ")
-                    )));
-                }
-                store
-            }
-            _ => None,
+        let tensor_stores = match &query_tensor {
+            Some(qt) => ctx.catalog.tensor_stores_of_dim(dense_key_id, qt.dim(), is_edge)?,
+            None => Vec::new(),
         };
+        if let Some(qt) = &query_tensor
+            && tensor_stores.is_empty()
+        {
+            let stored: Vec<String> = ctx
+                .catalog
+                .tensor_types(dense_key_id)
+                .iter()
+                .filter(|m| m.slots(is_edge).0 > 0)
+                .map(|m| m.ty.to_string())
+                .collect();
+            if !stored.is_empty() {
+                return Err(DatabaseError::QueryExecution(format!(
+                    "HYBRID_SEARCH dense.query tensor {} does not match the dimension of any tensor of property \"{}\" ({})",
+                    qt.tensor_type(),
+                    dense_property,
+                    stored.join(", ")
+                )));
+            }
+        }
 
         // Resolve shared label filter once for both branches
         let Some(filter) = resolve_entity_filter(ctx, bm25_meta.target, &self.labels)? else {
@@ -348,10 +353,10 @@ impl BindingIter for HybridSearchScan {
                 )
             });
 
-            let dense_res = match (&tensor_store, &query_tensor) {
-                (Some(store), Some(qt)) => run_dense_top_k(
+            let dense_res = match &query_tensor {
+                Some(qt) => run_dense_top_k(
                     ctx,
-                    store,
+                    &tensor_stores,
                     dense_key_id,
                     is_edge,
                     metric,
@@ -375,7 +380,7 @@ impl BindingIter for HybridSearchScan {
         // receive their true dense similarity rather than 0.0.
         let mut dense_backfill: HashMap<u64, f64> = HashMap::new();
         if matches!(fusion_method, FusionMethod::Linear | FusionMethod::Dbsf)
-            && let (Some(_), Some(qt)) = (&tensor_store, &query_tensor)
+            && let Some(qt) = &query_tensor
         {
             let dense_present: HashSet<u64> = dense_hits.iter().map(|&(_, eid)| eid).collect();
             for &(_, eid) in &sparse_hits {

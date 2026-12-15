@@ -54,6 +54,10 @@ harness = false
 name = "path_bench"
 harness = false
 
+[[bench]]
+name = "tensor_scan_bench"
+harness = false
+
 [features]
 # The simulated in-memory file system (`storage::vfs::sim`) outside test builds, for long
 # randomized crash runs or fuzzing.

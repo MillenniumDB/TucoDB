@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-use hupaludb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, TensorDType, TensorType, parse_tensor_f32};
+use hupaludb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, TensorDType, TensorType, parse_tensor};
 use hupaludb::storage::{MAIN_DB_FILENAME, tensor_meta_path, tensor_vec_path};
 use hupaludb::{Database, DatabaseConfig, Params, Value};
 
@@ -212,7 +212,7 @@ fn test_invalid_tensors_are_refused_by_import_and_crud() {
     let res = db.query("MATCH (?n) WHERE ?n == N1 RETURN ?n.emb AS ?e").unwrap();
     assert_eq!(
         res.rows()[0].get(0),
-        Some(&Value::TensorF32(parse_tensor_f32("[1.0, 2.0, 3.0]").unwrap()))
+        Some(&Value::TensorF32(parse_tensor("[1.0, 2.0, 3.0]").unwrap()))
     );
 }
 
@@ -264,7 +264,7 @@ LIMIT 1
             .unwrap();
         assert_eq!(
             n1_val.rows()[0].get(0),
-            Some(&Value::TensorF32(parse_tensor_f32("[1.0, 0.0, 0.0]").unwrap()))
+            Some(&Value::TensorF32(parse_tensor("[1.0, 0.0, 0.0]").unwrap()))
         );
 
         // Delete N2, commit, then insert N4 -> must reuse freed slot without growing slot_count!
@@ -749,7 +749,7 @@ LIMIT 3 OFFSET 1
     assert_eq!(zero_q.len(), 3);
     assert!(zero_q.rows().iter().all(|r| r.get(1) == Some(&Value::Null)));
 
-    // 4. FLOAT64 + WHERE filter + literal-literal evaluation + mismatched dtype/dim
+    // 4. FLOAT64 + WHERE filter + literal-literal evaluation + other datatype + other dimension
     let dbl = db
         .query(
             r#"MATCH (?a :Article)
@@ -757,7 +757,8 @@ LIMIT 3 OFFSET 1
                RETURN ?a,
                       COSINE_SIMILARITY(?a.d, tensor([3.0, 4.0], FLOAT64)) AS ?s,
                       COSINE_SIMILARITY(tensor([1.0, 0.0]), tensor([0.0, 1.0])) AS ?lit,
-                      COSINE_SIMILARITY(?a.d, tensor([3.0, 4.0])) AS ?mismatch
+                      COSINE_SIMILARITY(?a.d, tensor([3.0, 4.0])) AS ?other_dtype,
+                      COSINE_SIMILARITY(?a.d, tensor([3.0, 4.0, 0.0], FLOAT64)) AS ?other_dim
                ORDER BY ?s DESC"#,
         )
         .unwrap();
@@ -765,7 +766,8 @@ LIMIT 3 OFFSET 1
     assert_eq!(dbl.rows()[0].get(1), Some(&Value::Double(1.0)));
     assert_eq!(dbl.rows()[1].get(1), Some(&Value::Double(0.0)));
     assert_eq!(dbl.rows()[0].get(2), Some(&Value::Double(0.0)));
-    assert_eq!(dbl.rows()[0].get(3), Some(&Value::Null));
+    assert_eq!(dbl.rows()[0].get(3), Some(&Value::Double(1.0)));
+    assert_eq!(dbl.rows()[0].get(4), Some(&Value::Null));
 
     // 5. Edge property evaluation
     let edge_res = db
@@ -976,16 +978,17 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         }
     }
 
-    /// The top-k scan must agree with the plain evaluation, for queries of every stored type
-    /// and of one that is not stored.
+    /// The top-k scan must agree with the plain evaluation: it scores the tensors of both
+    /// datatypes with the dimension of the query, and no others.
     #[test]
-    fn top_k_scan_gives_null_to_other_types() {
+    fn top_k_scan_gives_null_to_other_dimensions() {
         let tmp = TempDir::new().unwrap();
         let db = import(&tmp.path().join("g"), QM);
         for (query, scored) in [
-            ("tensor([1.0, 0.5])", 2),
+            ("tensor([1.0, 0.5])", 3),
             ("tensor([1.0, 0.5, 0.0])", 1),
-            ("tensor([1.0, 0.5], FLOAT64)", 1),
+            ("tensor([1.0, 0.5, 0.0], FLOAT64)", 1),
+            ("tensor([1.0, 0.5], FLOAT64)", 3),
             ("tensor([1.0, 0.5, 0.0, 0.0, 0.0])", 0),
         ] {
             for label in [":T", ""] {
@@ -1007,6 +1010,83 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         // The query tensor is itself a property, of another type than the first one.
         let q = "LET ?b = B MATCH (?n :T) LET ?d = EUCLIDEAN_DISTANCE(?b.e, ?n.e) ORDER BY ?d DESC RETURN ?n, ?d LIMIT 1";
         assert!(rows(&db, q)[0].contains("Double(0.0)"), "{:?}", rows(&db, q));
+    }
+
+    /// A scan with several workers returns the same hits and exact scores as scoring every
+    /// tensor, including for tensors that are almost equal.
+    #[test]
+    fn parallel_scan_matches_scoring_every_tensor() {
+        use hupaludb::catalog::TensorTypeMeta;
+        use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, eval_tensor_distance};
+        use hupaludb::storage::tensor_store::{TensorFileStore, top_k_scan};
+        use std::sync::Arc;
+
+        const DIM: usize = 768;
+        const PER_STORE: u64 = 2500;
+        let mut seed = 99u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        };
+        let base: Vec<f64> = (0..DIM).map(|_| random()).collect();
+        let tmp = TempDir::new().unwrap();
+        let mut stores = Vec::new();
+        let mut tensors = Vec::new();
+        for (i, dtype) in [TensorDType::F32, TensorDType::F64].into_iter().enumerate() {
+            let meta = TensorTypeMeta::new(1, TensorType::new(dtype, DIM as u32));
+            let store = TensorFileStore::open_or_create(tmp.path(), &meta, false, false).unwrap();
+            for n in 0..PER_STORE {
+                // Unrelated to `base`, nearly equal to it, or zero.
+                let noise = [1.0, 1e-6, 1e-7][(n % 3) as usize];
+                let v = base.iter().map(|b| b * (1.0 - noise) + random() * noise);
+                let v = v.map(|x| if n == 7 { 0.0 } else { x });
+                let value = match dtype {
+                    TensorDType::F32 => Value::TensorF32(v.map(|x| x as f32).collect()),
+                    TensorDType::F64 => Value::TensorF64(v.collect()),
+                };
+                let entity = n * 2 + i as u64;
+                store.put_tensor(entity, &value).unwrap();
+                tensors.push((entity, value));
+            }
+            stores.push(Arc::new(store));
+        }
+
+        let queries = [
+            Value::TensorF32(base.iter().map(|&x| x as f32).collect()),
+            Value::TensorF64(base.into()),
+        ];
+        let keep = |entity: u64| !entity.is_multiple_of(5);
+        for query in &queries {
+            let q = QueryTensor::from_value(query).unwrap();
+            for metric in [
+                DistanceMetric::Cosine,
+                DistanceMetric::CosineSimilarity,
+                DistanceMetric::Euclidean,
+                DistanceMetric::Manhattan,
+                DistanceMetric::DotProduct,
+            ] {
+                let mut all: Vec<(f64, u64)> = tensors
+                    .iter()
+                    .filter(|(entity, _)| keep(*entity))
+                    .filter_map(|(entity, t)| match eval_tensor_distance(metric, query, t) {
+                        Value::Double(score) => Some((score, *entity)),
+                        _ => None,
+                    })
+                    .collect();
+                for ascending in [true, false] {
+                    all.sort_by(|a, b| {
+                        let ord = a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+                        if ascending { ord } else { ord.reverse() }
+                    });
+                    for k in [1, 10, 2000] {
+                        let hits = top_k_scan(&stores, metric, &q, k, ascending, keep).unwrap();
+                        assert!(hits == all[..k], "{metric} ascending={ascending} k={k}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1129,7 +1209,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
     }
 
     #[test]
-    fn hybrid_search_scores_the_type_of_the_query() {
+    fn hybrid_search_scores_the_dimension_of_the_query() {
         let tmp = TempDir::new().unwrap();
         let db = Database::create(tmp.path().join("g")).unwrap();
         db.execute(r#"INSERT (A :D {b: "graph db", e: tensor([1.0, 0.0])}), (B :D {b: "graph db", e: tensor([1.0, 0.0, 0.0])}), (C :D {b: "graph db", e: tensor([0.0, 1.0, 0.0])})"#).unwrap();
@@ -1140,15 +1220,20 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             ))
         };
         for fusion in ["rrf", "linear"] {
-            // The text scores are equal, so the only vector of the query's type that points
-            // the same way comes first.
-            for (t, column) in [("tensor([1.0, 0.0])", 0), ("tensor([1.0, 0.0, 0.0])", 1)] {
+            // The text scores are equal, so the only vector of the query's dimension that
+            // points the same way comes first, whatever the datatype of the query.
+            for (t, column) in [
+                ("tensor([1.0, 0.0])", 0),
+                ("tensor([1.0, 0.0], FLOAT64)", 0),
+                ("tensor([1.0, 0.0, 0.0])", 1),
+                ("tensor([1.0, 0.0, 0.0], FLOAT64)", 1),
+            ] {
                 let res = search(fusion, t).unwrap();
                 assert_eq!(res.len(), 3, "{fusion} {t}");
                 assert_eq!(res.rows()[0].get(column), Some(&Value::Bool(true)), "{fusion} {t}");
             }
-            let err = search(fusion, "tensor([1.0, 0.0], FLOAT64)").unwrap_err().to_string();
-            assert!(err.contains("FLOAT64[2]") && err.contains("(FLOAT32[2], FLOAT32[3])"), "{err}");
+            let err = search(fusion, "tensor([1.0, 0.0, 0.0, 0.0])").unwrap_err().to_string();
+            assert!(err.contains("FLOAT32[4]") && err.contains("(FLOAT32[2], FLOAT32[3])"), "{err}");
         }
     }
 
@@ -1274,5 +1359,341 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             let q = format!("MATCH (?n :T) WHERE ?n.e == {} RETURN ?n", lit(257));
             assert_eq!(rows(&db, &q).len(), 1);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Embedding-sized tensors: correct distances, stable files, and scans that use several threads
+// ---------------------------------------------------------------------------------------------
+mod embedding_sized {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::path::Path;
+
+    use hupaludb::catalog::tensor::{DistanceMetric, eval_tensor_distance};
+    use hupaludb::catalog::{TensorDType, TensorType};
+    use hupaludb::storage::{tensor_meta_path, tensor_vec_path};
+    use hupaludb::{Database, DatabaseConfig, ImportConfig, Params, QueryResult, Value};
+    use tempfile::TempDir;
+
+    const DIM: usize = 768;
+    const METRICS: [DistanceMetric; 5] = [
+        DistanceMetric::Cosine,
+        DistanceMetric::CosineSimilarity,
+        DistanceMetric::Euclidean,
+        DistanceMetric::Manhattan,
+        DistanceMetric::DotProduct,
+    ];
+
+    struct Rng(u64);
+
+    impl Rng {
+        /// Uniform in `[-1, 1)`.
+        fn next(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        }
+
+        fn vector(&mut self, dim: usize, scale: f64) -> Vec<f64> {
+            (0..dim).map(|_| self.next() * scale).collect()
+        }
+    }
+
+    fn tensor(dtype: TensorDType, v: &[f64]) -> Value {
+        match dtype {
+            TensorDType::F32 => Value::TensorF32(v.iter().map(|&x| x as f32).collect()),
+            TensorDType::F64 => Value::TensorF64(v.into()),
+        }
+    }
+
+    fn params<const N: usize>(values: [(&str, Value); N]) -> Params {
+        let mut params = Params::new();
+        for (name, value) in values {
+            params.insert(name, value);
+        }
+        params
+    }
+
+    /// The elements of `t`, exactly, as `f64`.
+    fn elements(t: &Value) -> Vec<f64> {
+        match t {
+            Value::TensorF32(v) => v.iter().map(|&x| f64::from(x)).collect(),
+            Value::TensorF64(v) => v.to_vec(),
+            other => panic!("not a tensor: {other:?}"),
+        }
+    }
+
+    /// The textbook definition of each metric, and the size of the terms it adds up, which
+    /// bounds the rounding error.
+    fn reference(metric: DistanceMetric, a: &Value, b: &Value) -> (f64, f64) {
+        let (a, b) = (elements(a), elements(b));
+        let (mut dot, mut abs_dot, mut aa, mut bb, mut l1, mut l2) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for (x, y) in a.iter().zip(&b) {
+            dot += x * y;
+            abs_dot += (x * y).abs();
+            aa += x * x;
+            bb += y * y;
+            l1 += (x - y).abs();
+            l2 += (x - y) * (x - y);
+        }
+        let similarity = dot / (aa.sqrt() * bb.sqrt());
+        match metric {
+            DistanceMetric::Cosine => (1.0 - similarity, 1.0),
+            DistanceMetric::CosineSimilarity => (similarity, 1.0),
+            DistanceMetric::Euclidean => (l2.sqrt(), l2.sqrt()),
+            DistanceMetric::Manhattan => (l1, l1),
+            DistanceMetric::DotProduct => (dot, abs_dot),
+        }
+    }
+
+    #[test]
+    fn distances_match_their_definition() {
+        use TensorDType::{F32, F64};
+        let mut rng = Rng(11);
+        for dim in [2, 7, 8, 9, 15, 16, 17, DIM, 1536] {
+            for (x, y) in [(F32, F32), (F32, F64), (F64, F32), (F64, F64)] {
+                // Squares of the large values overflow in `f32`, and those of the small ones
+                // underflow.
+                for scale in [1e-30, 1.0, 1e30] {
+                    let a = tensor(x, &rng.vector(dim, scale));
+                    let b = tensor(y, &rng.vector(dim, scale));
+                    for metric in METRICS {
+                        let (expected, size) = reference(metric, &a, &b);
+                        let Value::Double(got) = eval_tensor_distance(metric, &a, &b) else {
+                            panic!("{metric} {x} {y} dim {dim} scale {scale}: no score");
+                        };
+                        assert!(
+                            (got - expected).abs() <= 1e-12 * size,
+                            "{metric} {x} {y} dim {dim} scale {scale}: {got}, expected {expected}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The files and hashes are the ones that databases written before already have. The hashes
+    /// come from commit 7ddb6fa: with other ones, `==` would not find the tensors in them.
+    #[test]
+    fn stored_bytes_and_hashes_do_not_change() {
+        let long: Vec<f64> = (0..DIM as u32)
+            .map(|i| if i % 10 == 3 { -0.0 } else { (f64::from(i * 37 % 101) - 50.0) / 7.0 })
+            .collect();
+        let tmp = TempDir::new().unwrap();
+        for (n, (dtype, v, hash)) in [
+            (TensorDType::F32, long.clone(), 0x0505_4842),
+            (TensorDType::F64, long, 0x142e_5eb5),
+            (TensorDType::F32, vec![1.0, -2.5, 0.1], 0x84ea_6f85),
+            (TensorDType::F64, vec![1.0, -2.5, 0.1], 0xbc33_197a),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value = tensor(dtype, &v);
+            assert_eq!(value.tensor_hash32(), Some(hash), "{dtype} {}", v.len());
+            // `-0.0` is stored as `0.0`.
+            let bytes: Vec<u8> = match dtype {
+                TensorDType::F32 => v.iter().flat_map(|&x| (x as f32 + 0.0).to_le_bytes()).collect(),
+                TensorDType::F64 => v.iter().flat_map(|&x| (x + 0.0).to_le_bytes()).collect(),
+            };
+            let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+
+            for kind in ["insert", "import"] {
+                let dir = tmp.path().join(format!("{kind}{n}"));
+                let params = params([("e", value.clone())]);
+                let db = if kind == "insert" {
+                    let db = Database::create(&dir).unwrap();
+                    db.execute_with_params("INSERT (A :T {e: $e})", &params).unwrap();
+                    db
+                } else {
+                    let qm = format!("A :T e:{value}\n");
+                    let config = DatabaseConfig::default();
+                    Database::import_from_str(&qm, &dir, ImportConfig::default(), config).unwrap().0
+                };
+                let key = db.catalog().get_key_id("e").id;
+                let found = db
+                    .query_with_params("MATCH (?n :T) WHERE ?n.e == $e RETURN ?n.e AS ?e", &params)
+                    .unwrap();
+                assert_eq!(found.rows()[0].get(0), Some(&value), "{kind} {dtype}");
+                drop(db);
+
+                let ty = TensorType::new(dtype, v.len() as u32);
+                let vec_file = std::fs::read(tensor_vec_path(&dir, key, ty, false)).unwrap();
+                assert!(vec_file == bytes, "{kind} {dtype}: other bytes in .vec");
+                let meta = std::fs::read(tensor_meta_path(&dir, key, ty, false)).unwrap();
+                assert_eq!((meta.len(), meta[6]), (16, 1));
+                let stored = f64::from_le_bytes(meta[8..16].try_into().unwrap());
+                assert!((stored - norm).abs() < 1e-6 * norm, "{kind} {dtype}: norm {stored}, {norm}");
+            }
+        }
+    }
+
+    fn create(dir: &Path) -> Database {
+        Database::create(dir).unwrap()
+    }
+
+    fn insert_params(i: usize, e: Option<Value>) -> Params {
+        let mut params = params([("i", Value::Int(i as i64))]);
+        if let Some(e) = e {
+            params.insert("e", e);
+        }
+        params
+    }
+
+    /// `LIMIT` switches to the top-k scan, which must return the first rows of the same query
+    /// without it, except that nodes with the same score can come in any order. The labels lead to a scan without filter (none), a filtered scan (`:Common`)
+    /// and lookups of single nodes (`:Rare`).
+    #[test]
+    fn top_k_matches_the_query_without_limit() {
+        let tmp = TempDir::new().unwrap();
+        let db = create(&tmp.path().join("g"));
+        let mut rng = Rng(5);
+        let duplicate = rng.vector(DIM, 1.0);
+        let mut tx = db.begin_write().unwrap();
+        for i in 0..3200 {
+            let e = match i % 16 {
+                0 => None,
+                1 => Some(Value::string("not a tensor")),
+                2 => Some(tensor(TensorDType::F32, &rng.vector(DIM / 2, 1.0))),
+                3 | 4 => Some(tensor(TensorDType::F64, &rng.vector(DIM, 1.0))),
+                5 if i % 3 == 0 => Some(tensor(TensorDType::F32, &duplicate)),
+                6 if i % 3 == 0 => Some(tensor(TensorDType::F32, &[0.0; DIM])),
+                _ => Some(tensor(TensorDType::F32, &rng.vector(DIM, 1.0))),
+            };
+            let mut labels = String::new();
+            if i % 2 == 0 || i % 5 == 0 {
+                labels += ":Common";
+            }
+            if i % 37 == 0 {
+                labels += " :Rare";
+            }
+            let e_prop = if e.is_some() { ", e: $e" } else { "" };
+            tx.execute_with_params(
+                &format!("INSERT ({labels} {{i: $i{e_prop}}})"),
+                &insert_params(i, e),
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+
+        let values = |r: QueryResult| -> Vec<Vec<Value>> {
+            r.rows().iter().map(|row| row.values().to_vec()).collect()
+        };
+        for dtype in [TensorDType::F32, TensorDType::F64] {
+            let params = params([("q", tensor(dtype, &rng.vector(DIM, 1.0)))]);
+            for metric in [DistanceMetric::Cosine, DistanceMetric::Euclidean, DistanceMetric::DotProduct] {
+                for (label, nodes) in [("", 3200), (":Common", 1920), (":Rare", 87)] {
+                    for order in ["ASC", "DESC"] {
+                        let q = format!(
+                            "MATCH (?n {label}) LET ?d = {metric}(?n.e, $q) ORDER BY ?d {order} RETURN ?n.i AS ?i, ?d"
+                        );
+                        let all = values(db.query_with_params(&q, &params).unwrap());
+                        assert_eq!(all.len(), nodes, "{q}");
+                        let score_of: HashMap<Value, Value> =
+                            all.iter().map(|r| (r[0].clone(), r[1].clone())).collect();
+                        assert!(all.iter().any(|r| r[1] == Value::Null), "{q}");
+                        assert!(all.iter().any(|r| r[1] != Value::Null), "{q}");
+                        for (offset, k) in [(0, 1), (0, 10), (5, 1000)] {
+                            let top = format!("{q} LIMIT {k} OFFSET {offset}");
+                            let plan = db.explain_with_params(&top, &params, false).unwrap();
+                            assert!(format!("{plan:?}").contains("TensorTopKScan"), "{top}");
+                            let got = values(db.query_with_params(&top, &params).unwrap());
+                            let want = &all[offset.min(nodes)..(offset + k).min(nodes)];
+                            let scores = |rows: &[Vec<Value>]| -> Vec<Value> {
+                                rows.iter().map(|r| r[1].clone()).collect()
+                            };
+                            assert!(scores(&got) == scores(want), "{top} ({dtype} query)");
+                            let mut seen = HashSet::new();
+                            for row in &got {
+                                assert!(score_of[&row[0]] == row[1] && seen.insert(&row[0]), "{top}: {row:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A scan with several threads sees the changes of its own open transaction, and none of
+    /// them after a rollback.
+    #[test]
+    fn scans_in_a_transaction_see_its_changes() {
+        type Model = BTreeMap<i64, Value>;
+
+        /// The nearest nodes must be the ones of `model`, whose values are compared one by one.
+        fn check(model: &Model, queries: &[Value], run: &dyn Fn(&str, &Params) -> QueryResult) {
+            let q = "MATCH (?n :T) LET ?d = EUCLIDEAN_DISTANCE(?n.e, $q) ORDER BY ?d DESC RETURN ?n.i AS ?i, ?d LIMIT 25";
+            for query in queries {
+                let got = run(q, &params([("q", query.clone())]));
+                let mut want: Vec<(f64, i64)> = model
+                    .iter()
+                    .map(|(&i, e)| (reference(DistanceMetric::Euclidean, e, query).0, i))
+                    .collect();
+                want.sort_by(|a, b| b.0.total_cmp(&a.0));
+                assert_eq!(got.len(), 25);
+                for (row, (distance, i)) in got.rows().iter().zip(want) {
+                    assert_eq!(row.get(0), Some(&Value::Int(i)));
+                    let Some(&Value::Double(d)) = row.get(1) else { panic!("{row:?}") };
+                    assert!((d - distance).abs() < 1e-9, "{d} {distance}");
+                }
+            }
+        }
+
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("g");
+        let db = create(&dir);
+        let mut rng = Rng(21);
+        let mut model = Model::new();
+        let mut tx = db.begin_write().unwrap();
+        for i in 0..2700 {
+            let e = tensor(TensorDType::F32, &rng.vector(DIM, 1.0));
+            tx.execute_with_params("INSERT (:T {i: $i, e: $e})", &insert_params(i, Some(e.clone()))).unwrap();
+            model.insert(i as i64, e);
+        }
+        tx.commit().unwrap();
+        // Leave free slots behind for the next transaction to reuse.
+        db.execute("MATCH (?n :T) WHERE ?n.i < 100 DETACH DELETE ?n").unwrap();
+        model.retain(|&i, _| i >= 100);
+
+        // Larger vectors are farther away, so the changes below dominate the results.
+        let queries = [tensor(TensorDType::F32, &rng.vector(DIM, 0.1)), tensor(TensorDType::F64, &rng.vector(DIM, 0.1))];
+        check(&model, &queries, &|q, p| db.query_with_params(q, p).unwrap());
+
+        let before = model.clone();
+        for commit in [false, true] {
+            let mut tx = db.begin_write().unwrap();
+            model = before.clone();
+            // New nodes: the first 100 go to free slots, the others to the end of the file.
+            for i in 3000..3200 {
+                let e = tensor(TensorDType::F32, &rng.vector(DIM, if i % 20 == 0 { 2.0 } else { 1.0 }));
+                tx.execute_with_params("INSERT (:T {i: $i, e: $e})", &insert_params(i, Some(e.clone()))).unwrap();
+                model.insert(i as i64, e);
+            }
+            for i in (150..2700).step_by(250) {
+                let e = tensor(TensorDType::F32, &rng.vector(DIM, 3.0));
+                tx.execute_with_params("MATCH (?n :T) WHERE ?n.i == $i SET ?n.e = $e", &insert_params(i, Some(e.clone()))).unwrap();
+                model.insert(i as i64, e);
+            }
+            check(&model, &queries, &|q, p| tx.query_with_params(q, p).unwrap());
+            // Delete some of the nearest results, new and old.
+            for i in [3000, 3040, 3180, 150, 400, 1650] {
+                tx.execute_with_params("MATCH (?n :T) WHERE ?n.i == $i DETACH DELETE ?n", &insert_params(i, None)).unwrap();
+                model.remove(&(i as i64));
+            }
+            check(&model, &queries, &|q, p| tx.query_with_params(q, p).unwrap());
+
+            if commit {
+                tx.commit().unwrap();
+            } else {
+                tx.rollback().unwrap();
+                model = before.clone();
+            }
+            check(&model, &queries, &|q, p| db.query_with_params(q, p).unwrap());
+            assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
+        }
+        drop(db);
+        let db = Database::open(&dir).unwrap();
+        check(&model, &queries, &|q, p| db.query_with_params(q, p).unwrap());
     }
 }

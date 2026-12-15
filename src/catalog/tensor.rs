@@ -1,7 +1,7 @@
 use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 
-use crate::catalog::strings::hash64;
 use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
 use crate::storage::page::PageId;
@@ -89,8 +89,7 @@ impl fmt::Display for TensorDType {
     }
 }
 
-/// Datatype and dimension of a tensor. Only tensors of the same type can be compared, and each
-/// type of a property key has its own sidecar files.
+/// Datatype and dimension of a tensor. Each type of a property key has its own sidecar files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TensorType {
     pub dtype: TensorDType,
@@ -161,31 +160,72 @@ impl fmt::Display for DistanceMetric {
     }
 }
 
-/// Validates dimension bounds and finite values for an `f32` tensor, canonicalizing `-0.0` to `+0.0`.
-pub fn validate_tensor_f32(values: &[f32]) -> std::result::Result<Arc<[f32]>, String> {
-    if values.len() < MIN_TENSOR_DIM || values.len() > MAX_TENSOR_DIM {
-        return Err(format!(
-            "Tensor dimension {} is out of supported range [{}..={}]",
-            values.len(),
-            MIN_TENSOR_DIM,
-            MAX_TENSOR_DIM
-        ));
+/// An element type of tensors: the Rust type of each [`TensorDType`]. Code for tensors is written
+/// once over this trait, and [`TensorSlice`] picks the type at runtime.
+pub trait TensorElement:
+    Copy + Default + PartialEq + Into<f64> + FromStr + fmt::Debug + fmt::Display
+{
+    const DTYPE: TensorDType;
+    type Bytes: AsRef<[u8]>;
+
+    fn to_le_bytes(self) -> Self::Bytes;
+    fn from_le_bytes(bytes: Self::Bytes) -> Self;
+    fn swap_bytes(self) -> Self;
+
+    /// The memory of `values`, to read a file directly into it.
+    fn as_bytes_mut(values: &mut [Self]) -> &mut [u8];
+
+    /// The value as it is stored: `-0.0` becomes `0.0`.
+    #[inline]
+    fn canonical(self) -> Self {
+        if self == Self::default() { Self::default() } else { self }
     }
-    let mut out = Vec::with_capacity(values.len());
-    for (idx, &v) in values.iter().enumerate() {
-        if !v.is_finite() {
-            return Err(format!(
-                "Tensor element at index {} is not finite ({})",
-                idx, v
-            ));
-        }
-        out.push(if v == 0.0 { 0.0f32 } else { v });
+
+    #[inline]
+    fn is_finite(self) -> bool {
+        let wide: f64 = self.into();
+        wide.is_finite()
     }
-    Ok(Arc::from(out))
 }
 
-/// Validates dimension bounds and finite values for an `f64` tensor, canonicalizing `-0.0` to `+0.0`.
-pub fn validate_tensor_f64(values: &[f64]) -> std::result::Result<Arc<[f64]>, String> {
+macro_rules! impl_tensor_element {
+    ($ty:ty, $dtype:expr) => {
+        impl TensorElement for $ty {
+            const DTYPE: TensorDType = $dtype;
+            type Bytes = [u8; size_of::<$ty>()];
+
+            #[inline]
+            fn to_le_bytes(self) -> Self::Bytes {
+                <$ty>::to_le_bytes(self)
+            }
+
+            #[inline]
+            fn from_le_bytes(bytes: Self::Bytes) -> Self {
+                <$ty>::from_le_bytes(bytes)
+            }
+
+            #[inline]
+            fn swap_bytes(self) -> Self {
+                <$ty>::from_bits(self.to_bits().swap_bytes())
+            }
+
+            #[inline]
+            fn as_bytes_mut(values: &mut [Self]) -> &mut [u8] {
+                let len = size_of_val(values);
+                // SAFETY: the pointer and length are those of an exclusively borrowed slice,
+                // `u8` needs no alignment, and every bit pattern is a valid float.
+                unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), len) }
+            }
+        }
+    };
+}
+
+impl_tensor_element!(f32, TensorDType::F32);
+impl_tensor_element!(f64, TensorDType::F64);
+
+/// Checks that a tensor has a supported dimension and only finite values, and returns it with
+/// its elements in canonical form.
+pub fn validate_tensor<T: TensorElement>(values: &[T]) -> std::result::Result<Arc<[T]>, String> {
     if values.len() < MIN_TENSOR_DIM || values.len() > MAX_TENSOR_DIM {
         return Err(format!(
             "Tensor dimension {} is out of supported range [{}..={}]",
@@ -194,17 +234,13 @@ pub fn validate_tensor_f64(values: &[f64]) -> std::result::Result<Arc<[f64]>, St
             MAX_TENSOR_DIM
         ));
     }
-    let mut out = Vec::with_capacity(values.len());
-    for (idx, &v) in values.iter().enumerate() {
-        if !v.is_finite() {
-            return Err(format!(
-                "Tensor element at index {} is not finite ({})",
-                idx, v
-            ));
-        }
-        out.push(if v == 0.0 { 0.0f64 } else { v });
+    if let Some(idx) = values.iter().position(|v| !v.is_finite()) {
+        return Err(format!(
+            "Tensor element at index {} is not finite ({})",
+            idx, values[idx]
+        ));
     }
-    Ok(Arc::from(out))
+    Ok(values.iter().map(|v| v.canonical()).collect())
 }
 
 fn strip_tensor_brackets(raw: &str) -> std::result::Result<&str, String> {
@@ -222,25 +258,22 @@ fn strip_tensor_brackets(raw: &str) -> std::result::Result<&str, String> {
     Ok(inner)
 }
 
-/// Parses the list text `[1.0, 1.5, 3.2]` of a `FLOAT32` tensor literal into a validated `Arc<[f32]>`.
-pub fn parse_tensor_f32(raw: &str) -> std::result::Result<Arc<[f32]>, String> {
+/// Parses the list text `[1.0, 1.5, 3.2]` of a tensor literal into validated elements.
+pub fn parse_tensor<T: TensorElement>(raw: &str) -> std::result::Result<Arc<[T]>, String> {
+    let dtype = T::DTYPE;
     let inner = strip_tensor_brackets(raw)?;
-    let mut out = Vec::new();
+    let mut out: Vec<T> = Vec::new();
     for (idx, part) in inner.split(',').enumerate() {
         let token = part.trim();
         if token.is_empty() {
-            return Err(format!("Empty element in FLOAT32 tensor at index {}", idx));
+            return Err(format!("Empty element in {dtype} tensor at index {idx}"));
         }
-        let v: f32 = token.parse().map_err(|_| {
-            format!(
-                "Invalid float '{}' in FLOAT32 tensor at index {}",
-                token, idx
-            )
-        })?;
+        let v: T = token
+            .parse()
+            .map_err(|_| format!("Invalid number '{token}' in {dtype} tensor at index {idx}"))?;
         if !v.is_finite() {
             return Err(format!(
-                "Non-finite float '{}' in FLOAT32 tensor at index {} (NaN and Inf are rejected)",
-                token, idx
+                "Non-finite number '{token}' in {dtype} tensor at index {idx} (NaN and Inf are rejected)"
             ));
         }
         if out.len() >= MAX_TENSOR_DIM {
@@ -249,46 +282,7 @@ pub fn parse_tensor_f32(raw: &str) -> std::result::Result<Arc<[f32]>, String> {
                 MAX_TENSOR_DIM
             ));
         }
-        out.push(if v == 0.0 { 0.0f32 } else { v });
-    }
-    if out.len() < MIN_TENSOR_DIM {
-        return Err(format!(
-            "Tensor dimension {} is below minimum allowed ({})",
-            out.len(),
-            MIN_TENSOR_DIM
-        ));
-    }
-    Ok(Arc::from(out))
-}
-
-/// Parses the list text `[1.0, 1.5, 3.2]` of a `FLOAT64` tensor literal into a validated `Arc<[f64]>`.
-pub fn parse_tensor_f64(raw: &str) -> std::result::Result<Arc<[f64]>, String> {
-    let inner = strip_tensor_brackets(raw)?;
-    let mut out = Vec::new();
-    for (idx, part) in inner.split(',').enumerate() {
-        let token = part.trim();
-        if token.is_empty() {
-            return Err(format!("Empty element in FLOAT64 tensor at index {}", idx));
-        }
-        let v: f64 = token.parse().map_err(|_| {
-            format!(
-                "Invalid double '{}' in FLOAT64 tensor at index {}",
-                token, idx
-            )
-        })?;
-        if !v.is_finite() {
-            return Err(format!(
-                "Non-finite double '{}' in FLOAT64 tensor at index {} (NaN and Inf are rejected)",
-                token, idx
-            ));
-        }
-        if out.len() >= MAX_TENSOR_DIM {
-            return Err(format!(
-                "Tensor dimension exceeds maximum allowed ({})",
-                MAX_TENSOR_DIM
-            ));
-        }
-        out.push(if v == 0.0 { 0.0f64 } else { v });
+        out.push(v.canonical());
     }
     if out.len() < MIN_TENSOR_DIM {
         return Err(format!(
@@ -318,8 +312,8 @@ pub fn parse_tensor_args(raw: &str) -> std::result::Result<Value, String> {
         return Err(format!("Expected ',' or ')' after the tensor list, found '{}'", rest));
     };
     match dtype {
-        TensorDType::F32 => parse_tensor_f32(list).map(Value::TensorF32),
-        TensorDType::F64 => parse_tensor_f64(list).map(Value::TensorF64),
+        TensorDType::F32 => parse_tensor(list).map(Value::TensorF32),
+        TensorDType::F64 => parse_tensor(list).map(Value::TensorF64),
     }
 }
 
@@ -339,12 +333,20 @@ pub fn string_tensor_syntax_error(name: &str) -> Option<String> {
     ))
 }
 
-/// Computes a deterministic 32-bit hash over canonical little-endian `f32` bytes (`-0.0` -> `+0.0`).
-pub fn hash32_f32(values: &[f32]) -> u32 {
+/// The elements as they are stored: canonical, little-endian and packed.
+fn tensor_bytes<T: TensorElement>(values: &[T]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(size_of_val(values));
+    for v in values {
+        out.extend_from_slice(v.canonical().to_le_bytes().as_ref());
+    }
+    out
+}
+
+/// Computes a deterministic 32-bit hash (folded FNV-1a) of the stored bytes of a tensor.
+fn hash32<T: TensorElement>(values: &[T]) -> u32 {
     let mut h = 0xcbf29ce484222325u64;
-    for &v in values {
-        let canon = if v == 0.0 { 0.0f32 } else { v };
-        for b in canon.to_le_bytes() {
+    for v in values {
+        for &b in v.canonical().to_le_bytes().as_ref() {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3u64);
         }
@@ -352,211 +354,41 @@ pub fn hash32_f32(values: &[f32]) -> u32 {
     ((h >> 32) ^ h) as u32
 }
 
-/// Computes a deterministic 32-bit hash over canonical little-endian `f64` bytes (`-0.0` -> `+0.0`).
-pub fn hash32_f64(values: &[f64]) -> u32 {
-    let mut h = 0xcbf29ce484222325u64;
-    for &v in values {
-        let canon = if v == 0.0 { 0.0f64 } else { v };
-        for b in canon.to_le_bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100000001b3u64);
+/// Computes the Euclidean L2 norm `||v||_2`.
+#[inline]
+fn norm<T: TensorElement>(values: &[T]) -> f64 {
+    dot(values, values).sqrt()
+}
+
+/// Sums `term(a[i], b[i])` over two equal-length slices. Every element is converted to `f64`,
+/// which is exact, and the sum is split in `LANES` independent ones so that the compiler can
+/// vectorize it.
+#[inline]
+fn sum_terms<A: TensorElement, B: TensorElement>(
+    a: &[A],
+    b: &[B],
+    term: impl Fn(f64, f64) -> f64,
+) -> f64 {
+    const LANES: usize = 8;
+    debug_assert_eq!(a.len(), b.len());
+    let mut sums = [0.0f64; LANES];
+    let (chunks_a, rem_a) = a.as_chunks::<LANES>();
+    let (chunks_b, rem_b) = b.as_chunks::<LANES>();
+    for (ca, cb) in chunks_a.iter().zip(chunks_b) {
+        for i in 0..LANES {
+            sums[i] += term(ca[i].into(), cb[i].into());
         }
     }
-    ((h >> 32) ^ h) as u32
-}
-
-/// Computes a deterministic 32-bit hash over already-canonical little-endian raw tensor bytes.
-#[inline]
-pub fn hash32_raw_bytes(bytes: &[u8]) -> u32 {
-    let h = hash64(bytes);
-    ((h >> 32) ^ h) as u32
-}
-
-/// Computes the Euclidean L2 norm `||v||_2` of an `f32` slice using `f64` accumulation.
-#[inline]
-pub fn norm_f32(values: &[f32]) -> f64 {
-    dot_f32(values, values).sqrt()
-}
-
-/// Computes the Euclidean L2 norm `||v||_2` of an `f64` slice.
-#[inline]
-pub fn norm_f64(values: &[f64]) -> f64 {
-    dot_f64(values, values).sqrt()
-}
-
-/// Auto-vectorization-friendly dot product of two equal-length `f32` slices,
-/// accumulating in `f64` chunks for numerical stability at high dimensions (up to 65,536).
-#[inline]
-pub fn dot_f32(a: &[f32], b: &[f32]) -> f64 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut s0 = 0.0f64;
-    let mut s1 = 0.0f64;
-    let mut s2 = 0.0f64;
-    let mut s3 = 0.0f64;
-    let mut s4 = 0.0f64;
-    let mut s5 = 0.0f64;
-    let mut s6 = 0.0f64;
-    let mut s7 = 0.0f64;
-
-    let (chunks_a, rem_a) = a.as_chunks::<8>();
-    let (chunks_b, rem_b) = b.as_chunks::<8>();
-
-    for (ca, cb) in chunks_a.iter().zip(chunks_b.iter()) {
-        s0 += (ca[0] as f64) * (cb[0] as f64);
-        s1 += (ca[1] as f64) * (cb[1] as f64);
-        s2 += (ca[2] as f64) * (cb[2] as f64);
-        s3 += (ca[3] as f64) * (cb[3] as f64);
-        s4 += (ca[4] as f64) * (cb[4] as f64);
-        s5 += (ca[5] as f64) * (cb[5] as f64);
-        s6 += (ca[6] as f64) * (cb[6] as f64);
-        s7 += (ca[7] as f64) * (cb[7] as f64);
-    }
-
-    let mut total = (s0 + s1) + (s2 + s3) + (s4 + s5) + (s6 + s7);
-    for (&x, &y) in rem_a.iter().zip(rem_b.iter()) {
-        total += (x as f64) * (y as f64);
+    let mut total: f64 = sums.as_chunks::<2>().0.iter().map(|[x, y]| x + y).sum();
+    for (&x, &y) in rem_a.iter().zip(rem_b) {
+        total += term(x.into(), y.into());
     }
     total
 }
 
-/// Auto-vectorization-friendly dot product of two equal-length `f64` slices.
 #[inline]
-pub fn dot_f64(a: &[f64], b: &[f64]) -> f64 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut s0 = 0.0f64;
-    let mut s1 = 0.0f64;
-    let mut s2 = 0.0f64;
-    let mut s3 = 0.0f64;
-
-    let (chunks_a, rem_a) = a.as_chunks::<4>();
-    let (chunks_b, rem_b) = b.as_chunks::<4>();
-
-    for (ca, cb) in chunks_a.iter().zip(chunks_b.iter()) {
-        s0 += ca[0] * cb[0];
-        s1 += ca[1] * cb[1];
-        s2 += ca[2] * cb[2];
-        s3 += ca[3] * cb[3];
-    }
-
-    let mut total = (s0 + s1) + (s2 + s3);
-    for (&x, &y) in rem_a.iter().zip(rem_b.iter()) {
-        total += x * y;
-    }
-    total
-}
-
-/// Auto-vectorization-friendly Euclidean (L2) distance between two equal-length `f32` slices.
-#[inline]
-pub fn euclidean_f32(a: &[f32], b: &[f32]) -> f64 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut s0 = 0.0f64;
-    let mut s1 = 0.0f64;
-    let mut s2 = 0.0f64;
-    let mut s3 = 0.0f64;
-
-    let (chunks_a, rem_a) = a.as_chunks::<4>();
-    let (chunks_b, rem_b) = b.as_chunks::<4>();
-
-    for (ca, cb) in chunks_a.iter().zip(chunks_b.iter()) {
-        let d0 = ca[0] as f64 - cb[0] as f64;
-        let d1 = ca[1] as f64 - cb[1] as f64;
-        let d2 = ca[2] as f64 - cb[2] as f64;
-        let d3 = ca[3] as f64 - cb[3] as f64;
-        s0 += d0 * d0;
-        s1 += d1 * d1;
-        s2 += d2 * d2;
-        s3 += d3 * d3;
-    }
-
-    let mut total = (s0 + s1) + (s2 + s3);
-    for (&x, &y) in rem_a.iter().zip(rem_b.iter()) {
-        let d = x as f64 - y as f64;
-        total += d * d;
-    }
-    total.sqrt()
-}
-
-/// Auto-vectorization-friendly Euclidean (L2) distance between two equal-length `f64` slices.
-#[inline]
-pub fn euclidean_f64(a: &[f64], b: &[f64]) -> f64 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut s0 = 0.0f64;
-    let mut s1 = 0.0f64;
-    let mut s2 = 0.0f64;
-    let mut s3 = 0.0f64;
-
-    let (chunks_a, rem_a) = a.as_chunks::<4>();
-    let (chunks_b, rem_b) = b.as_chunks::<4>();
-
-    for (ca, cb) in chunks_a.iter().zip(chunks_b.iter()) {
-        let d0 = ca[0] - cb[0];
-        let d1 = ca[1] - cb[1];
-        let d2 = ca[2] - cb[2];
-        let d3 = ca[3] - cb[3];
-        s0 += d0 * d0;
-        s1 += d1 * d1;
-        s2 += d2 * d2;
-        s3 += d3 * d3;
-    }
-
-    let mut total = (s0 + s1) + (s2 + s3);
-    for (&x, &y) in rem_a.iter().zip(rem_b.iter()) {
-        let d = x - y;
-        total += d * d;
-    }
-    total.sqrt()
-}
-
-/// Auto-vectorization-friendly Manhattan (L1) distance between two equal-length `f32` slices.
-#[inline]
-pub fn manhattan_f32(a: &[f32], b: &[f32]) -> f64 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut s0 = 0.0f64;
-    let mut s1 = 0.0f64;
-    let mut s2 = 0.0f64;
-    let mut s3 = 0.0f64;
-
-    let (chunks_a, rem_a) = a.as_chunks::<4>();
-    let (chunks_b, rem_b) = b.as_chunks::<4>();
-
-    for (ca, cb) in chunks_a.iter().zip(chunks_b.iter()) {
-        s0 += (ca[0] as f64 - cb[0] as f64).abs();
-        s1 += (ca[1] as f64 - cb[1] as f64).abs();
-        s2 += (ca[2] as f64 - cb[2] as f64).abs();
-        s3 += (ca[3] as f64 - cb[3] as f64).abs();
-    }
-
-    let mut total = (s0 + s1) + (s2 + s3);
-    for (&x, &y) in rem_a.iter().zip(rem_b.iter()) {
-        total += (x as f64 - y as f64).abs();
-    }
-    total
-}
-
-/// Auto-vectorization-friendly Manhattan (L1) distance between two equal-length `f64` slices.
-#[inline]
-pub fn manhattan_f64(a: &[f64], b: &[f64]) -> f64 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut s0 = 0.0f64;
-    let mut s1 = 0.0f64;
-    let mut s2 = 0.0f64;
-    let mut s3 = 0.0f64;
-
-    let (chunks_a, rem_a) = a.as_chunks::<4>();
-    let (chunks_b, rem_b) = b.as_chunks::<4>();
-
-    for (ca, cb) in chunks_a.iter().zip(chunks_b.iter()) {
-        s0 += (ca[0] - cb[0]).abs();
-        s1 += (ca[1] - cb[1]).abs();
-        s2 += (ca[2] - cb[2]).abs();
-        s3 += (ca[3] - cb[3]).abs();
-    }
-
-    let mut total = (s0 + s1) + (s2 + s3);
-    for (&x, &y) in rem_a.iter().zip(rem_b.iter()) {
-        total += (x - y).abs();
-    }
-    total
+fn dot<A: TensorElement, B: TensorElement>(a: &[A], b: &[B]) -> f64 {
+    sum_terms(a, b, |x, y| x * y)
 }
 
 /// A dot product as a score: `None` (a null score) if it is NaN. Tensor values are finite, so
@@ -590,154 +422,158 @@ pub fn cosine_distance_from_dot(dot: f64, norm_a: f64, norm_b: f64) -> Option<f6
     Some(if dist == 0.0 { 0.0 } else { dist })
 }
 
-/// Computes the requested metric between two equal-length `f32` slices given precomputed norms.
-#[inline]
-pub fn compute_metric_f32(
-    metric: DistanceMetric,
-    a: &[f32],
-    norm_a: f64,
-    b: &[f32],
-    norm_b: f64,
-) -> Option<f64> {
-    match metric {
-        DistanceMetric::Cosine => {
-            if norm_a == 0.0 || norm_b == 0.0 {
-                return None;
-            }
-            cosine_distance_from_dot(dot_f32(a, b), norm_a, norm_b)
-        }
-        DistanceMetric::CosineSimilarity => {
-            if norm_a == 0.0 || norm_b == 0.0 {
-                return None;
-            }
-            cosine_similarity_from_dot(dot_f32(a, b), norm_a, norm_b)
-        }
-        DistanceMetric::Euclidean => Some(euclidean_f32(a, b)),
-        DistanceMetric::Manhattan => Some(manhattan_f32(a, b)),
-        DistanceMetric::DotProduct => rankable(dot_f32(a, b)),
-    }
+/// The elements of a tensor of either datatype.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TensorSlice<'a> {
+    F32(&'a [f32]),
+    F64(&'a [f64]),
 }
 
-/// Computes the requested metric between two equal-length `f64` slices given precomputed norms.
-#[inline]
-pub fn compute_metric_f64(
-    metric: DistanceMetric,
-    a: &[f64],
-    norm_a: f64,
-    b: &[f64],
-    norm_b: f64,
-) -> Option<f64> {
-    match metric {
-        DistanceMetric::Cosine => {
-            if norm_a == 0.0 || norm_b == 0.0 {
-                return None;
-            }
-            cosine_distance_from_dot(dot_f64(a, b), norm_a, norm_b)
-        }
-        DistanceMetric::CosineSimilarity => {
-            if norm_a == 0.0 || norm_b == 0.0 {
-                return None;
-            }
-            cosine_similarity_from_dot(dot_f64(a, b), norm_a, norm_b)
-        }
-        DistanceMetric::Euclidean => Some(euclidean_f64(a, b)),
-        DistanceMetric::Manhattan => Some(manhattan_f64(a, b)),
-        DistanceMetric::DotProduct => rankable(dot_f64(a, b)),
-    }
-}
-
-/// Evaluates a distance / similarity metric on two `Value` operands.
-/// Returns `Value::Null` when either operand is `Null`, non-tensor, mismatched dtype/dim,
-/// or when computing a cosine metric with a zero vector.
-pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) -> Value {
-    match (lhs, rhs) {
-        (Value::TensorF32(a), Value::TensorF32(b)) if a.len() == b.len() => {
-            let res = match metric {
-                DistanceMetric::Cosine => {
-                    let na = norm_f32(a);
-                    let nb = norm_f32(b);
-                    cosine_distance_from_dot(dot_f32(a, b), na, nb)
-                }
-                DistanceMetric::CosineSimilarity => {
-                    let na = norm_f32(a);
-                    let nb = norm_f32(b);
-                    cosine_similarity_from_dot(dot_f32(a, b), na, nb)
-                }
-                DistanceMetric::Euclidean => Some(euclidean_f32(a, b)),
-                DistanceMetric::Manhattan => Some(manhattan_f32(a, b)),
-                DistanceMetric::DotProduct => rankable(dot_f32(a, b)),
-            };
-            res.map(Value::Double).unwrap_or(Value::Null)
-        }
-        (Value::TensorF64(a), Value::TensorF64(b)) if a.len() == b.len() => {
-            let res = match metric {
-                DistanceMetric::Cosine => {
-                    let na = norm_f64(a);
-                    let nb = norm_f64(b);
-                    cosine_distance_from_dot(dot_f64(a, b), na, nb)
-                }
-                DistanceMetric::CosineSimilarity => {
-                    let na = norm_f64(a);
-                    let nb = norm_f64(b);
-                    cosine_similarity_from_dot(dot_f64(a, b), na, nb)
-                }
-                DistanceMetric::Euclidean => Some(euclidean_f64(a, b)),
-                DistanceMetric::Manhattan => Some(manhattan_f64(a, b)),
-                DistanceMetric::DotProduct => rankable(dot_f64(a, b)),
-            };
-            res.map(Value::Double).unwrap_or(Value::Null)
-        }
-        _ => Value::Null,
-    }
-}
-
-/// Precomputed query tensor (with L2 norm) for fast zero-allocation slot scanning.
-#[derive(Debug, Clone)]
-pub enum QueryTensor {
-    F32 { values: Arc<[f32]>, norm: f64 },
-    F64 { values: Arc<[f64]>, norm: f64 },
-}
-
-impl QueryTensor {
-    pub fn from_value(val: &Value) -> Option<Self> {
-        match val {
-            Value::TensorF32(v) => Some(Self::F32 {
-                norm: norm_f32(v),
-                values: v.clone(),
-            }),
-            Value::TensorF64(v) => Some(Self::F64 {
-                norm: norm_f64(v),
-                values: v.clone(),
-            }),
+impl<'a> TensorSlice<'a> {
+    pub fn from_value(value: &'a Value) -> Option<Self> {
+        match value {
+            Value::TensorF32(v) => Some(Self::F32(v)),
+            Value::TensorF64(v) => Some(Self::F64(v)),
             _ => None,
         }
     }
 
+    pub fn to_value(self) -> Value {
+        match self {
+            Self::F32(v) => Value::TensorF32(Arc::from(v)),
+            Self::F64(v) => Value::TensorF64(Arc::from(v)),
+        }
+    }
+
+    /// The tensor as a `Value`, checked with [`validate_tensor`].
+    pub fn validate(self) -> std::result::Result<Value, String> {
+        match self {
+            Self::F32(v) => validate_tensor(v).map(Value::TensorF32),
+            Self::F64(v) => validate_tensor(v).map(Value::TensorF64),
+        }
+    }
+
+    #[inline]
+    pub fn dim(self) -> usize {
+        match self {
+            Self::F32(v) => v.len(),
+            Self::F64(v) => v.len(),
+        }
+    }
+
+    pub fn tensor_type(self) -> TensorType {
+        let dtype = match self {
+            Self::F32(_) => TensorDType::F32,
+            Self::F64(_) => TensorDType::F64,
+        };
+        TensorType::new(dtype, self.dim() as u32)
+    }
+
+    /// The L2 norm.
+    pub fn norm(self) -> f64 {
+        match self {
+            Self::F32(v) => norm(v),
+            Self::F64(v) => norm(v),
+        }
+    }
+
+    /// A hash of the stored bytes, the same in every run.
+    pub fn hash32(self) -> u32 {
+        match self {
+            Self::F32(v) => hash32(v),
+            Self::F64(v) => hash32(v),
+        }
+    }
+
+    /// The elements as they are stored: canonical, little-endian and packed.
+    pub fn to_bytes(self) -> Vec<u8> {
+        match self {
+            Self::F32(v) => tensor_bytes(v),
+            Self::F64(v) => tensor_bytes(v),
+        }
+    }
+}
+
+/// Computes a metric between two tensors of the same dimension, given their norms (only used by
+/// metrics with [`DistanceMetric::requires_norm`]). The datatypes can differ.
+#[inline]
+pub fn compute_metric(
+    metric: DistanceMetric,
+    a: TensorSlice,
+    norm_a: f64,
+    b: TensorSlice,
+    norm_b: f64,
+) -> Option<f64> {
+    use TensorSlice::{F32, F64};
+    match (a, b) {
+        (F32(a), F32(b)) => metric_of(metric, a, norm_a, b, norm_b),
+        (F32(a), F64(b)) => metric_of(metric, a, norm_a, b, norm_b),
+        (F64(a), F32(b)) => metric_of(metric, a, norm_a, b, norm_b),
+        (F64(a), F64(b)) => metric_of(metric, a, norm_a, b, norm_b),
+    }
+}
+
+#[inline]
+fn metric_of<A: TensorElement, B: TensorElement>(
+    metric: DistanceMetric,
+    a: &[A],
+    norm_a: f64,
+    b: &[B],
+    norm_b: f64,
+) -> Option<f64> {
+    match metric {
+        DistanceMetric::Cosine => cosine_distance_from_dot(dot(a, b), norm_a, norm_b),
+        DistanceMetric::CosineSimilarity => cosine_similarity_from_dot(dot(a, b), norm_a, norm_b),
+        DistanceMetric::Euclidean => Some(sum_terms(a, b, |x, y| (x - y) * (x - y)).sqrt()),
+        DistanceMetric::Manhattan => Some(sum_terms(a, b, |x, y| (x - y).abs())),
+        DistanceMetric::DotProduct => rankable(dot(a, b)),
+    }
+}
+
+/// Evaluates a distance / similarity metric on two `Value` operands.
+/// Returns `Value::Null` when either operand is `Null` or not a tensor, when their dimensions
+/// differ, or when computing a cosine metric with a zero vector.
+pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) -> Value {
+    let (Some(a), Some(b)) = (TensorSlice::from_value(lhs), TensorSlice::from_value(rhs)) else {
+        return Value::Null;
+    };
+    if a.dim() != b.dim() {
+        return Value::Null;
+    }
+    let (norm_a, norm_b) = if metric.requires_norm() { (a.norm(), b.norm()) } else { (0.0, 0.0) };
+    compute_metric(metric, a, norm_a, b, norm_b).map_or(Value::Null, Value::Double)
+}
+
+/// A query tensor with its L2 norm, computed once for a whole scan.
+#[derive(Debug, Clone)]
+pub struct QueryTensor {
+    /// Always a tensor.
+    value: Value,
+    norm: f64,
+}
+
+impl QueryTensor {
+    pub fn from_value(val: &Value) -> Option<Self> {
+        let norm = TensorSlice::from_value(val)?.norm();
+        Some(Self { value: val.clone(), norm })
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> TensorSlice<'_> {
+        TensorSlice::from_value(&self.value).expect("a query tensor holds a tensor")
+    }
+
     pub fn tensor_type(&self) -> TensorType {
-        TensorType::new(self.dtype(), self.dim() as u32)
+        self.as_slice().tensor_type()
     }
 
-    #[inline]
-    pub fn dtype(&self) -> TensorDType {
-        match self {
-            Self::F32 { .. } => TensorDType::F32,
-            Self::F64 { .. } => TensorDType::F64,
-        }
-    }
-
-    #[inline]
     pub fn dim(&self) -> usize {
-        match self {
-            Self::F32 { values, .. } => values.len(),
-            Self::F64 { values, .. } => values.len(),
-        }
+        self.as_slice().dim()
     }
 
     #[inline]
     pub fn norm(&self) -> f64 {
-        match self {
-            Self::F32 { norm, .. } | Self::F64 { norm, .. } => *norm,
-        }
+        self.norm
     }
 }
 
@@ -747,18 +583,18 @@ mod tests {
 
     #[test]
     fn test_parse_and_validate_tensors() {
-        let f = parse_tensor_f32("[1.0, -0.0, 3.25]").unwrap();
+        let f = parse_tensor::<f32>("[1.0, -0.0, 3.25]").unwrap();
         assert_eq!(&*f, &[1.0f32, 0.0f32, 3.25f32]);
         assert_eq!(f[1].to_bits(), 0.0f32.to_bits());
 
-        let d = parse_tensor_f64("[ 0.0 , 0.0 ]").unwrap();
+        let d = parse_tensor::<f64>("[ 0.0 , 0.0 ]").unwrap();
         assert_eq!(&*d, &[0.0f64, 0.0f64]);
 
-        assert!(parse_tensor_f32("[1.0]").is_err());
-        assert!(parse_tensor_f32("[]").is_err());
-        assert!(parse_tensor_f32("[1.0, NaN]").is_err());
-        assert!(parse_tensor_f32("[1.0, inf]").is_err());
-        assert!(parse_tensor_f64("[1.0, -Infinity]").is_err());
+        assert!(parse_tensor::<f32>("[1.0]").is_err());
+        assert!(parse_tensor::<f32>("[]").is_err());
+        assert!(parse_tensor::<f32>("[1.0, NaN]").is_err());
+        assert!(parse_tensor::<f32>("[1.0, inf]").is_err());
+        assert!(parse_tensor::<f64>("[1.0, -Infinity]").is_err());
     }
 
     #[test]
@@ -779,7 +615,7 @@ mod tests {
             ("[1.0, 2.0", "enclosed"),
             ("[1.0]", "below minimum"),
             ("[]", "cannot be empty"),
-            ("[1.0, x]", "Invalid float 'x'"),
+            ("[1.0, x]", "Invalid number 'x'"),
             ("[1.0, NaN]", "Non-finite"),
             ("[1.0, 1e39]", "Non-finite"),
         ] {
@@ -790,11 +626,11 @@ mod tests {
 
     #[test]
     fn test_distance_metrics() {
-        let a = Value::TensorF32(parse_tensor_f32("[1.0, 0.0, 0.0]").unwrap());
-        let b = Value::TensorF32(parse_tensor_f32("[0.0, 1.0, 0.0]").unwrap());
-        let c = Value::TensorF32(parse_tensor_f32("[2.0, 0.0, 0.0]").unwrap());
-        let opp = Value::TensorF32(parse_tensor_f32("[-2.0, 0.0, 0.0]").unwrap());
-        let z = Value::TensorF32(parse_tensor_f32("[0.0, 0.0, 0.0]").unwrap());
+        let a = Value::TensorF32(parse_tensor("[1.0, 0.0, 0.0]").unwrap());
+        let b = Value::TensorF32(parse_tensor("[0.0, 1.0, 0.0]").unwrap());
+        let c = Value::TensorF32(parse_tensor("[2.0, 0.0, 0.0]").unwrap());
+        let opp = Value::TensorF32(parse_tensor("[-2.0, 0.0, 0.0]").unwrap());
+        let z = Value::TensorF32(parse_tensor("[0.0, 0.0, 0.0]").unwrap());
 
         assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &c), Value::Double(0.0));
         assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &b), Value::Double(1.0));
@@ -806,10 +642,10 @@ mod tests {
         assert!(!DistanceMetric::CosineSimilarity.is_distance());
         assert!(DistanceMetric::CosineSimilarity.requires_norm());
 
-        let da = Value::TensorF64(parse_tensor_f64("[3.0, 4.0]").unwrap());
-        let db = Value::TensorF64(parse_tensor_f64("[4.0, -3.0]").unwrap());
-        let dc = Value::TensorF64(parse_tensor_f64("[-6.0, -8.0]").unwrap());
-        let dz = Value::TensorF64(parse_tensor_f64("[0.0, 0.0]").unwrap());
+        let da = Value::TensorF64(parse_tensor("[3.0, 4.0]").unwrap());
+        let db = Value::TensorF64(parse_tensor("[4.0, -3.0]").unwrap());
+        let dc = Value::TensorF64(parse_tensor("[-6.0, -8.0]").unwrap());
+        let dz = Value::TensorF64(parse_tensor("[0.0, 0.0]").unwrap());
         assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &da), Value::Double(1.0));
         assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &db), Value::Double(0.0));
         assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &dc), Value::Double(-1.0));
@@ -822,5 +658,44 @@ mod tests {
         } else {
             panic!("expected double");
         }
+    }
+
+    /// Pseudo-random numbers in `[-1, 1)`.
+    fn random(seed: &mut u64) -> f64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    }
+
+    const METRICS: [DistanceMetric; 5] = [
+        DistanceMetric::Cosine,
+        DistanceMetric::CosineSimilarity,
+        DistanceMetric::Euclidean,
+        DistanceMetric::Manhattan,
+        DistanceMetric::DotProduct,
+    ];
+
+    #[test]
+    fn mixed_datatypes_are_compared_in_f64() {
+        let mut seed = 7;
+        for dim in [2, 3, 7, 8, 33] {
+            let a: Arc<[f32]> = (0..dim).map(|_| random(&mut seed) as f32).collect();
+            let b: Arc<[f64]> = (0..dim).map(|_| random(&mut seed)).collect();
+            let wide: Arc<[f64]> = a.iter().map(|&x| f64::from(x)).collect();
+            let (a, b, wide) = (Value::TensorF32(a), Value::TensorF64(b), Value::TensorF64(wide));
+            for metric in METRICS {
+                let expected = eval_tensor_distance(metric, &wide, &b);
+                assert!(matches!(expected, Value::Double(_)));
+                let (Value::Double(x), Value::Double(y)) = (&expected, eval_tensor_distance(metric, &a, &b)) else {
+                    panic!("{metric}: expected a number");
+                };
+                assert!((x - y).abs() < 1e-12, "{metric}");
+                assert_eq!(eval_tensor_distance(metric, &b, &a), Value::Double(y), "{metric} is symmetric");
+            }
+        }
+        let a = Value::TensorF32(Arc::from([1.0f32, 2.0]));
+        let b = Value::TensorF64(Arc::from([1.0f64, 2.0, 3.0]));
+        assert_eq!(eval_tensor_distance(DistanceMetric::Euclidean, &a, &b), Value::Null);
     }
 }

@@ -184,18 +184,22 @@ Files: [`src/catalog/tensor.rs`](../src/catalog/tensor.rs), [`src/storage/tensor
 - **Integrity:** `Database::check_integrity` checks that every referenced slot is ALIVE for the referencing entity, that the free chain holds only FREE slots, and that every slot is referenced or free.
 
 ### 5.2 Fast-Path Execution & Optimizer Rewrite
-1. **Zero-materialization expressions (`TensorPropDistanceExpr`)**: When `COSINE_DISTANCE` / `COSINE_SIMILARITY` / `EUCLIDEAN_DISTANCE` / `MANHATTAN_DISTANCE` / `DOT_PRODUCT` references a tensor property, `Optimizer::lower_expr` lowers it to `TensorPropDistanceExpr`, which calls `TensorFileStore::distance_to_slot` using thread-local scratch buffers (`SCRATCH_BYTES`, `SCRATCH_F32`, `SCRATCH_F64`) with zero per-row heap allocations.
+1. **Zero-materialization expressions (`TensorPropDistanceExpr`)**: When `COSINE_DISTANCE` / `COSINE_SIMILARITY` / `EUCLIDEAN_DISTANCE` / `MANHATTAN_DISTANCE` / `DOT_PRODUCT` references a tensor property, `Optimizer::lower_expr` lowers it to `TensorPropDistanceExpr`, which calls `TensorFileStore::distance_to_slot`. It reads the vector directly into a thread-local float buffer (`SCRATCH_F32`, `SCRATCH_F64`), with no per-row heap allocations.
 2. **Top-K Scan Rewrite (`try_build_tensor_top_k_scan` in [`src/query/optimizer/mod.rs`](../src/query/optimizer/mod.rs))**:
    - Rewrites `Op::TopK` (fused from `ORDER BY ... LIMIT` by `rewriter.rs`) into `TensorTopKScan` when:
      - Top-level scope (`safe_assigned_vars.is_empty()`), single sort item,
      - Sort expression is a `TensorDistance` (directly or via single-binding `Op::Let`),
      - Child is a single-node BGP with 0+ fixed labels (no edges, properties, ranges, or paths), optionally preceded by `Op::Let` on `UnitTable`,
      - One side of the distance expression is `target_var.<tensor_key>`.
-   - Only the store of the query tensor's type is scanned. Nodes with a tensor of another type, or a value that is not a tensor, get a NULL distance, like nodes without the property.
+   - The stores with the query tensor's dimension are scanned (`GraphCatalog::tensor_stores_of_dim`, at most one per datatype) and their hits merged (`top_k_scan`). Nodes with a tensor of another dimension, or a value that is not a tensor, get a NULL distance, like nodes without the property.
    - **Adaptive label filtering inside `TensorTopKScan`:**
-     - No labels → `TensorFileStore::parallel_top_k_scan` across all slots (chunks of ~2 MB across `min(cpus, 16)` threads when `slot_count >= 2048`, pre-skipping chunks where no slot passes the filter).
+     - No labels → `TensorFileStore::parallel_top_k_scan` across all slots (see below).
      - Selective labels (`candidates.len() * 16 < total_slots`) → direct `get_tensor_slot` + `distance_to_slot` probes with bounded `BinaryHeap`.
      - Broad labels → compact `Vec<u64>` bitset (when `max_id < 16_777_216`, ≤ 2 MB) or binary search passed into `parallel_top_k_scan`.
+3. **Parallel scan (`TensorFileStore::parallel_top_k_scan`)**: with 2048 slots or more, up to `min(cpus, 16)` workers (at most one per chunk) take 1 MB chunks of `.vec` from a shared counter. Chunks where no slot passes the filter are not read.
+   - Each worker reads directly into its own float buffer. It also opens `.vec` itself, because reads through one shared file handle can wait for each other (on Windows they run one at a time). If that fails, it uses the store's handle.
+   - Scores are always computed in `f64` (`compute_metric`), and the datatypes can differ. Distances, parsing, hashing and encoding are written once over the `TensorElement` trait (`f32`, `f64`); `TensorSlice` picks the type at runtime.
+   - Measure changes with `cargo bench --bench tensor_scan_bench`. It prints a checksum of the hits and their exact scores, to notice when an optimization changes them.
 
 ---
 
@@ -205,7 +209,7 @@ Files: [`src/storage/sparse_search/hybrid.rs`](../src/storage/sparse_search/hybr
 
 ### 6.1 Execution Pipeline (`HybridSearchScan::begin`)
 1. Evaluates all dynamic expressions (`sparse.*`, `dense.*`, `fusion`, `alpha`, `rrf_k`, `oversample`, `limit`, `labels`) against the current `ExecutionContext` (supporting `$params` and upstream `LET`/`MATCH` variables).
-2. Resolves `bm25_idx` and checks `is_edge = (bm25_meta.target == IndexTarget::EdgeProperty)` so the dense side always opens the matching node or edge `TensorFileStore` (preventing node/edge ID collisions). Opens the store of the `query_tensor`'s type, and fails if the property has tensors but none of that type.
+2. Resolves `bm25_idx` and checks `is_edge = (bm25_meta.target == IndexTarget::EdgeProperty)` so the dense side always opens the matching node or edge `TensorFileStore` (preventing node/edge ID collisions). Opens the stores with the `query_tensor`'s dimension, and fails if the property has tensors but none of that dimension.
 3. Resolves any label filter **once** via `resolve_entity_filter` (intersecting `label_node` for nodes or `label_from_to_edge` for edges) into a shared `EntityFilter`.
 4. Computes `candidate_k = max(limit * oversample, MIN_HYBRID_CANDIDATES (100))` and executes the sparse branch (`Bm25Index::search_top_k`) and dense branch (`run_dense_top_k`) concurrently inside `std::thread::scope`.
 5. **Exact Score Backfill (both ways):** When `fusion` is `Linear` or `Dbsf`, any entity present in `sparse_hits` but absent from `dense_hits` is probed via `get_tensor_slot` + `store.distance_to_slot` so its true dense similarity enters normalization instead of `0.0`; and any entity present only in `dense_hits` gets its exact BM25 score from `Bm25Index::score_entities` (one postings probe per query term and entity), so a dense hit that also matches the text is not scored as a non-match.

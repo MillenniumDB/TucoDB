@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
+use std::sync::Arc;
 
 use crate::catalog::ids::{LabelId, NodeId};
 use crate::catalog::tensor::{DistanceMetric, QueryTensor};
@@ -11,7 +12,7 @@ use crate::query::explain::PlanNode;
 use crate::query::expr::{BindingExpr, TensorQueryArg};
 use crate::query::var::Var;
 use crate::storage::bplus_tree::Record;
-use crate::storage::tensor_store::TensorFileStore;
+use crate::storage::tensor_store::{TensorFileStore, top_k_scan};
 
 #[derive(Debug, Clone, Copy)]
 struct LocalHeapItem {
@@ -221,9 +222,18 @@ impl TensorTopKScan {
         Ok(ids)
     }
 
+    /// Entities with a tensor in `stores` that has a distance.
+    fn valid_entity_ids(&self, stores: &[Arc<TensorFileStore>]) -> Result<Vec<u64>> {
+        let mut ids = Vec::new();
+        for store in stores {
+            ids.extend(store.collect_valid_entity_ids(self.metric)?);
+        }
+        Ok(ids)
+    }
+
     fn scan_labeled_non_null(
         &self,
-        store: &TensorFileStore,
+        stores: &[Arc<TensorFileStore>],
         query_tensor: &QueryTensor,
         candidates: &[u64],
         top_n: usize,
@@ -239,7 +249,8 @@ impl TensorTopKScan {
             for &id in candidates {
                 bitset[(id as usize) >> 6] |= 1u64 << (id & 63);
             }
-            store.parallel_top_k_scan(
+            top_k_scan(
+                stores,
                 self.metric,
                 query_tensor,
                 top_n,
@@ -250,7 +261,8 @@ impl TensorTopKScan {
                 },
             )
         } else {
-            store.parallel_top_k_scan(
+            top_k_scan(
+                stores,
                 self.metric,
                 query_tensor,
                 top_n,
@@ -305,23 +317,20 @@ impl BindingIter for TensorTopKScan {
         }
         label_ids.sort_by_key(|&lid| ctx.catalog.nodes_with_label_count(lid));
 
-        // 3. Resolve the key, the query tensor, and the store of the query tensor's type.
+        // 3. Resolve the key, the query tensor, and the stores with tensors of its dimension.
         let key_id = ctx.catalog.get_key_id(&self.key_name);
         let query_tensor = self
             .resolve_query_tensor(ctx)?
             .filter(|q| !(self.metric.requires_norm() && q.norm() == 0.0));
-        let valid_store_and_query = match query_tensor {
-            Some(q) if key_id.is_valid() => ctx
-                .catalog
-                .get_tensor_store(key_id, q.tensor_type(), false)?
-                .map(|store| (store, q)),
-            _ => None,
+        let stores = match &query_tensor {
+            Some(q) => ctx.catalog.tensor_stores_of_dim(key_id, q.dim(), false)?,
+            None => Vec::new(),
         };
 
         // When the query tensor cannot produce any distance (missing key/tensor, no vectors of its
-        // type, or zero-norm cosine query), every matching node gets NULL distance. Below, so do
-        // nodes whose tensor has another type: they are not in `store`.
-        let Some((store, query_tensor)) = valid_store_and_query else {
+        // dimension, or zero-norm cosine query), every matching node gets NULL distance. Below, so
+        // do nodes whose tensor has another dimension: they are not in `stores`.
+        let Some(query_tensor) = query_tensor.filter(|_| !stores.is_empty()) else {
             let null_ids = if label_ids.is_empty() {
                 Self::collect_all_node_ids_up_to(ctx, top_n, None)?
             } else {
@@ -349,7 +358,7 @@ impl BindingIter for TensorTopKScan {
         // 4. Combine NULL-distance candidates (first in ASC, last in DESC) with scored hits.
         let raw_hits: Vec<(Option<f64>, u64)> = if label_ids.is_empty() {
             if self.ascending {
-                let valid_ids = store.collect_valid_entity_ids(self.metric)?;
+                let valid_ids = self.valid_entity_ids(&stores)?;
                 let valid_set = EntitySet::from_ids(&valid_ids);
                 let null_ids = if (valid_set.distinct_len() as u64)
                     >= ctx.catalog.node_count_estimation()
@@ -360,7 +369,7 @@ impl BindingIter for TensorTopKScan {
                 };
                 let rem = top_n.saturating_sub(null_ids.len());
                 let non_null = if rem > 0 {
-                    store.parallel_top_k_scan(self.metric, &query_tensor, rem, true, |_| true)?
+                    top_k_scan(&stores, self.metric, &query_tensor, rem, true, |_| true)?
                 } else {
                     Vec::new()
                 };
@@ -371,10 +380,10 @@ impl BindingIter for TensorTopKScan {
                     .collect()
             } else {
                 let non_null =
-                    store.parallel_top_k_scan(self.metric, &query_tensor, top_n, false, |_| true)?;
+                    top_k_scan(&stores, self.metric, &query_tensor, top_n, false, |_| true)?;
                 let rem = top_n.saturating_sub(non_null.len());
                 let null_ids = if rem > 0 {
-                    let valid_ids = store.collect_valid_entity_ids(self.metric)?;
+                    let valid_ids = self.valid_entity_ids(&stores)?;
                     let valid_set = EntitySet::from_ids(&valid_ids);
                     Self::collect_all_node_ids_up_to(ctx, rem, Some(&valid_set))?
                 } else {
@@ -399,7 +408,7 @@ impl BindingIter for TensorTopKScan {
                 return Ok(());
             }
 
-            let total_slots = store.slot_count() as usize;
+            let total_slots: usize = stores.iter().map(|s| s.slot_count() as usize).sum();
             // Cost-based split: selective label -> direct slot probes; broad label -> parallel sequential scan
             if candidates.len().saturating_mul(16) < total_slots {
                 let mut heap: BinaryHeap<LocalHeapItem> =
@@ -463,7 +472,7 @@ impl BindingIter for TensorTopKScan {
                         .collect()
                 }
             } else if self.ascending {
-                let valid_ids = store.collect_valid_entity_ids(self.metric)?;
+                let valid_ids = self.valid_entity_ids(&stores)?;
                 let valid_set = EntitySet::from_ids(&valid_ids);
                 let mut null_ids = Vec::new();
                 for &nid in &candidates {
@@ -475,7 +484,7 @@ impl BindingIter for TensorTopKScan {
                     }
                 }
                 let rem = top_n.saturating_sub(null_ids.len());
-                let non_null = self.scan_labeled_non_null(&store, &query_tensor, &candidates, rem)?;
+                let non_null = self.scan_labeled_non_null(&stores, &query_tensor, &candidates, rem)?;
                 null_ids
                     .into_iter()
                     .map(|nid| (None, nid))
@@ -483,11 +492,11 @@ impl BindingIter for TensorTopKScan {
                     .collect()
             } else {
                 let non_null =
-                    self.scan_labeled_non_null(&store, &query_tensor, &candidates, top_n)?;
+                    self.scan_labeled_non_null(&stores, &query_tensor, &candidates, top_n)?;
                 let rem = top_n.saturating_sub(non_null.len());
                 let mut null_ids = Vec::new();
                 if rem > 0 {
-                    let valid_ids = store.collect_valid_entity_ids(self.metric)?;
+                    let valid_ids = self.valid_entity_ids(&stores)?;
                     let valid_set = EntitySet::from_ids(&valid_ids);
                     for &nid in &candidates {
                         if !valid_set.contains(nid) {

@@ -133,8 +133,7 @@ use crate::catalog::node_name::NodeName;
 use crate::catalog::stats::{StatType, TensorTypes, check_name_len};
 use crate::catalog::strings::hash64;
 use crate::catalog::tensor::{
-    TensorDType, TensorType, hash32_f32, hash32_f64, norm_f32, norm_f64, parse_tensor_args,
-    string_tensor_syntax_error,
+    TensorSlice, TensorType, parse_tensor_args, string_tensor_syntax_error,
 };
 use crate::catalog::value::{DateTime, Decimal, Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
@@ -1767,39 +1766,9 @@ impl BulkImporter {
             };
 
             let key_id = self.get_or_create_key(key);
-            let (dtype, dim, raw_bytes, norm, h32) = match &tensor_val {
-                Value::TensorF32(vals) => {
-                    let mut buf = Vec::with_capacity(vals.len() * 4);
-                    for &v in vals.iter() {
-                        let c = if v == 0.0 { 0.0f32 } else { v };
-                        buf.extend_from_slice(&c.to_le_bytes());
-                    }
-                    (
-                        TensorDType::F32,
-                        vals.len() as u32,
-                        buf,
-                        norm_f32(vals),
-                        hash32_f32(vals),
-                    )
-                }
-                Value::TensorF64(vals) => {
-                    let mut buf = Vec::with_capacity(vals.len() * 8);
-                    for &v in vals.iter() {
-                        let c = if v == 0.0 { 0.0f64 } else { v };
-                        buf.extend_from_slice(&c.to_le_bytes());
-                    }
-                    (
-                        TensorDType::F64,
-                        vals.len() as u32,
-                        buf,
-                        norm_f64(vals),
-                        hash32_f64(vals),
-                    )
-                }
-                _ => unreachable!(),
-            };
-
-            let ty = TensorType::new(dtype, dim);
+            let tensor = TensorSlice::from_value(&tensor_val).expect("a tensor literal");
+            let (ty, raw_bytes) = (tensor.tensor_type(), tensor.to_bytes());
+            let (norm, h32) = (tensor.norm(), tensor.hash32());
             if let Err(msg) = self.tensor_types.find_or_add(key_id, ty) {
                 self.reject_line(line, format!("Property key '{}': {}", key, msg), lexer);
                 return Ok(None);

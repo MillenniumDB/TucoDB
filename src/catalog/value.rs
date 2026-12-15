@@ -7,7 +7,7 @@ pub use crate::catalog::decimal::Decimal;
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
 use crate::catalog::path::GraphPath;
 use crate::catalog::strings::write_size;
-use crate::catalog::tensor::{MAX_TENSOR_DIM, TensorDType, TensorType, hash32_f32, hash32_f64};
+use crate::catalog::tensor::{MAX_TENSOR_DIM, TensorDType, TensorElement, TensorSlice, TensorType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
 use crate::storage::page::PageId;
@@ -132,19 +132,11 @@ impl Value {
     }
 
     pub fn tensor_type(&self) -> Option<TensorType> {
-        match self {
-            Self::TensorF32(v) => Some(TensorType::new(TensorDType::F32, v.len() as u32)),
-            Self::TensorF64(v) => Some(TensorType::new(TensorDType::F64, v.len() as u32)),
-            _ => None,
-        }
+        TensorSlice::from_value(self).map(TensorSlice::tensor_type)
     }
 
     pub fn tensor_hash32(&self) -> Option<u32> {
-        match self {
-            Self::TensorF32(v) => Some(hash32_f32(v)),
-            Self::TensorF64(v) => Some(hash32_f64(v)),
-            _ => None,
-        }
+        TensorSlice::from_value(self).map(TensorSlice::hash32)
     }
 
     /// Encodes a reference to slot `slot_id` of the store of tensors of type `ty`:
@@ -867,28 +859,22 @@ fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
             out.push(TAG_KEY);
             out.extend_from_slice(&k.to_4_bytes());
         }
-        Value::TensorF32(vals) => {
-            out.push(TAG_TENSOR_F32);
-            write_size(vals.len(), out);
-            for &v in vals.iter() {
-                let c = if v == 0.0 { 0.0f32 } else { v };
-                out.extend_from_slice(&c.to_le_bytes());
-            }
-        }
-        Value::TensorF64(vals) => {
-            out.push(TAG_TENSOR_F64);
-            write_size(vals.len(), out);
-            for &v in vals.iter() {
-                let c = if v == 0.0 { 0.0f64 } else { v };
-                out.extend_from_slice(&c.to_le_bytes());
-            }
-        }
+        Value::TensorF32(vals) => encode_tensor_elements(TAG_TENSOR_F32, vals, out),
+        Value::TensorF64(vals) => encode_tensor_elements(TAG_TENSOR_F64, vals, out),
         Value::Path(p) => {
             let s = p.to_string();
             out.push(TAG_STRING);
             write_size(s.len(), out);
             out.extend_from_slice(s.as_bytes());
         }
+    }
+}
+
+fn encode_tensor_elements<T: TensorElement>(tag: u8, vals: &[T], out: &mut Vec<u8>) {
+    out.push(tag);
+    write_size(vals.len(), out);
+    for v in vals {
+        out.extend_from_slice(v.canonical().to_le_bytes().as_ref());
     }
 }
 
@@ -916,6 +902,18 @@ impl<'a> BinaryDecoder<'a> {
         let b = self.bytes[self.pos];
         self.pos += 1;
         Ok(b)
+    }
+
+    fn read_tensor_elements<const N: usize, T>(&mut self) -> Result<Arc<[T]>>
+    where
+        T: TensorElement<Bytes = [u8; N]>,
+    {
+        let len = self.read_leb128()?;
+        let mut vals = Vec::with_capacity(len.min(self.remaining() / N));
+        for _ in 0..len {
+            vals.push(T::from_le_bytes(self.read_exact::<N>()?));
+        }
+        Ok(Arc::from(vals))
     }
 
     fn read_exact<const N: usize>(&mut self) -> Result<[u8; N]> {
@@ -1031,22 +1029,8 @@ impl<'a> BinaryDecoder<'a> {
                 0,
             ))),
             TAG_KEY => Ok(Value::Key(KeyId::from_4_bytes(&self.read_exact::<4>()?, 0))),
-            TAG_TENSOR_F32 => {
-                let len = self.read_leb128()?;
-                let mut vals = Vec::with_capacity(len.min(self.remaining() / 4));
-                for _ in 0..len {
-                    vals.push(f32::from_le_bytes(self.read_exact::<4>()?));
-                }
-                Ok(Value::TensorF32(Arc::from(vals)))
-            }
-            TAG_TENSOR_F64 => {
-                let len = self.read_leb128()?;
-                let mut vals = Vec::with_capacity(len.min(self.remaining() / 8));
-                for _ in 0..len {
-                    vals.push(f64::from_le_bytes(self.read_exact::<8>()?));
-                }
-                Ok(Value::TensorF64(Arc::from(vals)))
-            }
+            TAG_TENSOR_F32 => Ok(Value::TensorF32(self.read_tensor_elements()?)),
+            TAG_TENSOR_F64 => Ok(Value::TensorF64(self.read_tensor_elements()?)),
             other => Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 format!("Unknown nested value tag: 0x{:02X}", other),
@@ -1100,6 +1084,13 @@ impl fmt::Display for Value {
 
 impl Eq for Value {}
 
+fn hash_tensor<T: TensorElement, H: std::hash::Hasher>(vals: &[T], state: &mut H) {
+    state.write_usize(vals.len());
+    for v in vals {
+        state.write(v.canonical().to_le_bytes().as_ref());
+    }
+}
+
 impl std::hash::Hash for Value {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
@@ -1127,20 +1118,8 @@ impl std::hash::Hash for Value {
             Self::Key(k) => k.hash(state),
             Self::List(l) => l.hash(state),
             Self::Dict(d) => d.hash(state),
-            Self::TensorF32(vals) => {
-                vals.len().hash(state);
-                for &v in vals.iter() {
-                    let c = if v == 0.0 { 0.0f32 } else { v };
-                    c.to_bits().hash(state);
-                }
-            }
-            Self::TensorF64(vals) => {
-                vals.len().hash(state);
-                for &v in vals.iter() {
-                    let c = if v == 0.0 { 0.0f64 } else { v };
-                    c.to_bits().hash(state);
-                }
-            }
+            Self::TensorF32(vals) => hash_tensor(vals, state),
+            Self::TensorF64(vals) => hash_tensor(vals, state),
             Self::Path(p) => p.hash(state),
         }
     }

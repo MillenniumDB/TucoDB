@@ -11,7 +11,7 @@ use crate::catalog::stats::{
     check_name_len,
 };
 use crate::catalog::strings::StringManager;
-use crate::catalog::tensor::{TensorType, validate_tensor_f32, validate_tensor_f64};
+use crate::catalog::tensor::{TensorSlice, TensorType};
 use crate::catalog::value::{Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
@@ -623,6 +623,25 @@ impl GraphCatalog {
         }
     }
 
+    /// The stores of `key_id` whose tensors have `dim` elements: at most one per datatype. These
+    /// are the tensors that can be compared with one of that dimension.
+    pub fn tensor_stores_of_dim(
+        &self,
+        key_id: KeyId,
+        dim: usize,
+        is_edge: bool,
+    ) -> Result<Vec<Arc<TensorFileStore>>> {
+        let mut stores = Vec::new();
+        for meta in self.tensor_types(key_id) {
+            if meta.ty.dim as usize == dim
+                && let Some(store) = self.get_tensor_store(key_id, meta.ty, is_edge)?
+            {
+                stores.push(store);
+            }
+        }
+        Ok(stores)
+    }
+
     /// [`Self::get_tensor_store`] for a slot that a property record references.
     fn referenced_tensor_store(
         &self,
@@ -706,16 +725,8 @@ impl GraphCatalog {
         is_edge: bool,
         value: &Value,
     ) -> Result<Record<9>> {
-        if value.is_tensor() {
-            let validated = match value {
-                Value::TensorF32(vals) => Value::TensorF32(
-                    validate_tensor_f32(vals).map_err(DatabaseError::SchemaError)?,
-                ),
-                Value::TensorF64(vals) => Value::TensorF64(
-                    validate_tensor_f64(vals).map_err(DatabaseError::SchemaError)?,
-                ),
-                _ => unreachable!(),
-            };
+        if let Some(tensor) = TensorSlice::from_value(value) {
+            let validated = tensor.validate().map_err(DatabaseError::SchemaError)?;
             let ty = validated.tensor_type().expect("a tensor");
 
             let meta = {
