@@ -11,7 +11,7 @@ use crate::catalog::stats::{
     check_name_len,
 };
 use crate::catalog::strings::StringManager;
-use crate::catalog::tensor::{TensorSlice, TensorType};
+use crate::catalog::tensor::{Tensor, TensorType};
 use crate::catalog::value::{Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
@@ -669,7 +669,8 @@ impl GraphCatalog {
         val_rec: &Record<9>,
     ) -> Result<Value> {
         if let Some((ty, slot_id)) = Value::decode_tensor_record(val_rec) {
-            return self.referenced_tensor_store(key_id, ty, is_edge)?.read_value(slot_id);
+            let store = self.referenced_tensor_store(key_id, ty, is_edge)?;
+            return store.read_tensor(slot_id).map(Value::Tensor);
         }
         Value::from_record(val_rec, |off| self.get_ext_bytes(off))
     }
@@ -725,9 +726,9 @@ impl GraphCatalog {
         is_edge: bool,
         value: &Value,
     ) -> Result<Record<9>> {
-        if let Some(tensor) = TensorSlice::from_value(value) {
-            let validated = tensor.validate().map_err(DatabaseError::SchemaError)?;
-            let ty = validated.tensor_type().expect("a tensor");
+        if let Value::Tensor(tensor) = value {
+            let validated = tensor.as_slice().validate().map_err(DatabaseError::SchemaError)?;
+            let ty = validated.tensor_type();
 
             let meta = {
                 let mut stats = self.stats.write().unwrap();
@@ -771,11 +772,9 @@ impl GraphCatalog {
         &self,
         key_id: KeyId,
         is_edge: bool,
-        target: &Value,
+        target: &Tensor,
     ) -> Result<Vec<u64>> {
-        let (Some(ty), Some(h32)) = (target.tensor_type(), target.tensor_hash32()) else {
-            return Ok(Vec::new());
-        };
+        let (ty, h32) = (target.tensor_type(), target.as_slice().hash32());
         let Some(store) = self.get_tensor_store(key_id, ty, is_edge)? else {
             return Ok(Vec::new());
         };

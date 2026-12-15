@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
-use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, TensorDType};
+use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor, TensorDType};
 use hupaludb::storage::PAGE_SIZE;
 use hupaludb::storage::bplus_tree::BPlusTreeDir;
 use hupaludb::storage::tensor_store::TensorFileStore;
@@ -235,8 +235,8 @@ fn s3_row_stream_permit_lifecycle_and_same_thread_guard() {
 // Tensor store
 // ---------------------------------------------------------------------------------------------
 
-fn tensor(x: &[f32]) -> Value {
-    Value::TensorF32(Arc::from(x.to_vec()))
+fn tensor(x: &[f32]) -> Tensor {
+    Tensor::F32(Arc::from(x.to_vec()))
 }
 
 /// T1: `put_tensor` reuses a committed free slot inside a transaction without saving the old
@@ -266,7 +266,7 @@ fn t1_tensor_rollback_restores_reused_free_slot() {
     s.put_tensor(99, &tensor(&[0.6, 0.8])).unwrap();
     s.rollback_to(slot_count, free_head).unwrap();
 
-    let q = QueryTensor::from_value(&tensor(&[0.6, 0.8])).unwrap();
+    let q = QueryTensor::new(tensor(&[0.6, 0.8]));
     let hits = s
         .parallel_top_k_scan(DistanceMetric::Cosine, &q, 10, true, |_| true)
         .unwrap();

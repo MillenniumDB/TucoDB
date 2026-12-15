@@ -9,7 +9,7 @@ use napi::{Env, Error, JsDate, JsValue, Result as NapiResult, Status, ValueType}
 
 use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
 use hupaludb::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
-use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Value};
+use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, Value};
 
 const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MIN_SAFE_INT: i64 = -9_007_199_254_740_991;
@@ -29,8 +29,7 @@ pub enum ResolvedValue {
     Edge(u64),
     List(Vec<ResolvedValue>),
     Dict(BTreeMap<String, ResolvedValue>),
-    TensorF32(Arc<[f32]>),
-    TensorF64(Arc<[f64]>),
+    Tensor(Tensor),
 }
 
 impl ResolvedValue {
@@ -79,8 +78,7 @@ impl ResolvedValue {
                 }
                 Self::Dict(resolved)
             }
-            Value::TensorF32(v) => Self::TensorF32(v),
-            Value::TensorF64(v) => Self::TensorF64(v),
+            Value::Tensor(t) => Self::Tensor(t),
             Value::Path(p) => Self::String(Arc::from(p.format_with_catalog(catalog))),
         })
     }
@@ -113,8 +111,8 @@ impl ResolvedValue {
                 }
                 obj.into_unknown(env)
             }
-            Self::TensorF32(vals) => Float32Array::new(vals.to_vec()).into_unknown(env),
-            Self::TensorF64(vals) => Float64Array::new(vals.to_vec()).into_unknown(env),
+            Self::Tensor(Tensor::F32(vals)) => Float32Array::new(vals.to_vec()).into_unknown(env),
+            Self::Tensor(Tensor::F64(vals)) => Float64Array::new(vals.to_vec()).into_unknown(env),
         }
     }
 
@@ -142,8 +140,8 @@ impl ResolvedValue {
                     .collect();
                 format!("{{{}}}", parts.join(", "))
             }
-            Self::TensorF32(v) => format_slice_compact(v, 6),
-            Self::TensorF64(v) => format_slice_compact(v, 6),
+            Self::Tensor(Tensor::F32(v)) => format_slice_compact(v, 6),
+            Self::Tensor(Tensor::F64(v)) => format_slice_compact(v, 6),
         }
     }
 
@@ -342,12 +340,12 @@ pub fn js_to_engine_value(val: Unknown<'_>) -> NapiResult<Value> {
                 if let Ok(ta) = Float32Array::from_unknown(val) {
                     let slice: &[f32] = ta.as_ref();
                     validate_f32_tensor(slice)?;
-                    return Ok(Value::TensorF32(Arc::from(slice)));
+                    return Ok(Value::Tensor(Tensor::F32(Arc::from(slice))));
                 }
                 if let Ok(ta) = Float64Array::from_unknown(val) {
                     let slice: &[f64] = ta.as_ref();
                     validate_f64_tensor(slice)?;
-                    return Ok(Value::TensorF64(Arc::from(slice)));
+                    return Ok(Value::Tensor(Tensor::F64(Arc::from(slice))));
                 }
                 return Err(Error::new(
                     Status::InvalidArg,

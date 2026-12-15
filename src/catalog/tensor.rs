@@ -1,4 +1,5 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -297,7 +298,7 @@ pub fn parse_tensor<T: TensorElement>(raw: &str) -> std::result::Result<Arc<[T]>
 /// Parses the text between the parentheses of a `tensor([1.0, 2.5], FLOAT64)` literal. The
 /// datatype is optional and defaults to `FLOAT32`. Shared by MQL and `.qm` imports, which pass
 /// the raw source text so that each element is parsed directly at its own precision.
-pub fn parse_tensor_args(raw: &str) -> std::result::Result<Value, String> {
+pub fn parse_tensor_args(raw: &str) -> std::result::Result<Tensor, String> {
     let raw = raw.trim();
     let Some(list_end) = raw.find(']') else {
         return Err("Tensor literal must be enclosed in '[' and ']'".to_string());
@@ -312,8 +313,8 @@ pub fn parse_tensor_args(raw: &str) -> std::result::Result<Value, String> {
         return Err(format!("Expected ',' or ')' after the tensor list, found '{}'", rest));
     };
     match dtype {
-        TensorDType::F32 => parse_tensor(list).map(Value::TensorF32),
-        TensorDType::F64 => parse_tensor(list).map(Value::TensorF64),
+        TensorDType::F32 => parse_tensor(list).map(Tensor::F32),
+        TensorDType::F64 => parse_tensor(list).map(Tensor::F64),
     }
 }
 
@@ -422,34 +423,84 @@ pub fn cosine_distance_from_dot(dot: f64, norm_a: f64, norm_b: f64) -> Option<f6
     Some(if dist == 0.0 { 0.0 } else { dist })
 }
 
-/// The elements of a tensor of either datatype.
+/// A tensor value. The datatype is only known at runtime, so it is a variant of this enum; code
+/// that works on the elements is generic over [`TensorElement`] and reached through
+/// [`Tensor::as_slice`].
+///
+/// The derived order puts every `F32` tensor before every `F64` one. Elements are finite, so
+/// equality is reflexive.
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
+pub enum Tensor {
+    F32(Arc<[f32]>),
+    F64(Arc<[f64]>),
+}
+
+impl Eq for Tensor {}
+
+impl Tensor {
+    #[inline]
+    pub fn as_slice(&self) -> TensorSlice<'_> {
+        match self {
+            Self::F32(v) => TensorSlice::F32(v),
+            Self::F64(v) => TensorSlice::F64(v),
+        }
+    }
+
+    pub fn tensor_type(&self) -> TensorType {
+        self.as_slice().tensor_type()
+    }
+}
+
+/// Consistent with `==`: both zeros have one hash.
+impl Hash for Tensor {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        fn elements<T: TensorElement, H: Hasher>(values: &[T], state: &mut H) {
+            state.write_usize(values.len());
+            for v in values {
+                state.write(v.canonical().to_le_bytes().as_ref());
+            }
+        }
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::F32(v) => elements(v, state),
+            Self::F64(v) => elements(v, state),
+        }
+    }
+}
+
+/// The MQL literal, such as `tensor([1.0, 2.5], FLOAT32)`.
+impl fmt::Display for Tensor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Slice `Debug` keeps the decimal point and prints each element with the fewest digits
+        // that parse back to it.
+        let dtype = self.tensor_type().dtype;
+        match self {
+            Self::F32(v) => write!(f, "tensor({v:?}, {dtype})"),
+            Self::F64(v) => write!(f, "tensor({v:?}, {dtype})"),
+        }
+    }
+}
+
+/// The borrowed elements of a [`Tensor`], or of one in a store's read buffer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TensorSlice<'a> {
     F32(&'a [f32]),
     F64(&'a [f64]),
 }
 
-impl<'a> TensorSlice<'a> {
-    pub fn from_value(value: &'a Value) -> Option<Self> {
-        match value {
-            Value::TensorF32(v) => Some(Self::F32(v)),
-            Value::TensorF64(v) => Some(Self::F64(v)),
-            _ => None,
+impl TensorSlice<'_> {
+    pub fn to_tensor(self) -> Tensor {
+        match self {
+            Self::F32(v) => Tensor::F32(Arc::from(v)),
+            Self::F64(v) => Tensor::F64(Arc::from(v)),
         }
     }
 
-    pub fn to_value(self) -> Value {
+    /// A copy of the tensor, checked with [`validate_tensor`].
+    pub fn validate(self) -> std::result::Result<Tensor, String> {
         match self {
-            Self::F32(v) => Value::TensorF32(Arc::from(v)),
-            Self::F64(v) => Value::TensorF64(Arc::from(v)),
-        }
-    }
-
-    /// The tensor as a `Value`, checked with [`validate_tensor`].
-    pub fn validate(self) -> std::result::Result<Value, String> {
-        match self {
-            Self::F32(v) => validate_tensor(v).map(Value::TensorF32),
-            Self::F64(v) => validate_tensor(v).map(Value::TensorF64),
+            Self::F32(v) => validate_tensor(v).map(Tensor::F32),
+            Self::F64(v) => validate_tensor(v).map(Tensor::F64),
         }
     }
 
@@ -534,9 +585,10 @@ fn metric_of<A: TensorElement, B: TensorElement>(
 /// Returns `Value::Null` when either operand is `Null` or not a tensor, when their dimensions
 /// differ, or when computing a cosine metric with a zero vector.
 pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) -> Value {
-    let (Some(a), Some(b)) = (TensorSlice::from_value(lhs), TensorSlice::from_value(rhs)) else {
+    let (Value::Tensor(a), Value::Tensor(b)) = (lhs, rhs) else {
         return Value::Null;
     };
+    let (a, b) = (a.as_slice(), b.as_slice());
     if a.dim() != b.dim() {
         return Value::Null;
     }
@@ -547,20 +599,24 @@ pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) ->
 /// A query tensor with its L2 norm, computed once for a whole scan.
 #[derive(Debug, Clone)]
 pub struct QueryTensor {
-    /// Always a tensor.
-    value: Value,
+    tensor: Tensor,
     norm: f64,
 }
 
 impl QueryTensor {
+    pub fn new(tensor: Tensor) -> Self {
+        let norm = tensor.as_slice().norm();
+        Self { tensor, norm }
+    }
+
+    /// `None` if `val` is not a tensor.
     pub fn from_value(val: &Value) -> Option<Self> {
-        let norm = TensorSlice::from_value(val)?.norm();
-        Some(Self { value: val.clone(), norm })
+        val.as_tensor().cloned().map(Self::new)
     }
 
     #[inline]
     pub fn as_slice(&self) -> TensorSlice<'_> {
-        TensorSlice::from_value(&self.value).expect("a query tensor holds a tensor")
+        self.tensor.as_slice()
     }
 
     pub fn tensor_type(&self) -> TensorType {
@@ -599,8 +655,8 @@ mod tests {
 
     #[test]
     fn test_parse_tensor_args() {
-        let f32s = |v: &[f32]| Value::TensorF32(Arc::from(v));
-        let f64s = |v: &[f64]| Value::TensorF64(Arc::from(v));
+        let f32s = |v: &[f32]| Tensor::F32(Arc::from(v));
+        let f64s = |v: &[f64]| Tensor::F64(Arc::from(v));
         assert_eq!(parse_tensor_args("[1, -2.5, 3e2]"), Ok(f32s(&[1.0, -2.5, 300.0])));
         assert_eq!(parse_tensor_args(" [0.1, 2] , float32 "), Ok(f32s(&[0.1, 2.0])));
         for name in ["FLOAT64", "F64", "DOUBLE", "double"] {
@@ -625,12 +681,35 @@ mod tests {
     }
 
     #[test]
+    fn tensor_values() {
+        use std::hash::BuildHasher;
+        let f32s = |v: &[f32]| Value::Tensor(Tensor::F32(Arc::from(v)));
+        let f64s = |v: &[f64]| Value::Tensor(Tensor::F64(Arc::from(v)));
+
+        // The datatype is part of the value, and comes first in the order.
+        assert_eq!(f32s(&[1.0, 2.0]), f32s(&[1.0, 2.0]));
+        assert_ne!(f32s(&[1.0, 2.0]), f64s(&[1.0, 2.0]));
+        assert!(f32s(&[9.0, 9.0]) < f64s(&[1.0, 2.0]));
+        assert!(f64s(&[1.0, 2.0]) < f64s(&[1.0, 3.0]));
+
+        let hasher = std::hash::RandomState::new();
+        assert_eq!(f32s(&[0.0, 1.0]), f32s(&[-0.0, 1.0]));
+        assert_eq!(hasher.hash_one(f32s(&[0.0, 1.0])), hasher.hash_one(f32s(&[-0.0, 1.0])));
+
+        assert_eq!(f32s(&[1.0, 0.1]).to_string(), "tensor([1.0, 0.1], FLOAT32)");
+        assert_eq!(f64s(&[1.0, 0.1]).to_string(), "tensor([1.0, 0.1], FLOAT64)");
+
+        // A tensor does not make every other value larger.
+        assert_eq!(size_of::<Value>(), 32);
+    }
+
+    #[test]
     fn test_distance_metrics() {
-        let a = Value::TensorF32(parse_tensor("[1.0, 0.0, 0.0]").unwrap());
-        let b = Value::TensorF32(parse_tensor("[0.0, 1.0, 0.0]").unwrap());
-        let c = Value::TensorF32(parse_tensor("[2.0, 0.0, 0.0]").unwrap());
-        let opp = Value::TensorF32(parse_tensor("[-2.0, 0.0, 0.0]").unwrap());
-        let z = Value::TensorF32(parse_tensor("[0.0, 0.0, 0.0]").unwrap());
+        let a = Value::Tensor(Tensor::F32(parse_tensor("[1.0, 0.0, 0.0]").unwrap()));
+        let b = Value::Tensor(Tensor::F32(parse_tensor("[0.0, 1.0, 0.0]").unwrap()));
+        let c = Value::Tensor(Tensor::F32(parse_tensor("[2.0, 0.0, 0.0]").unwrap()));
+        let opp = Value::Tensor(Tensor::F32(parse_tensor("[-2.0, 0.0, 0.0]").unwrap()));
+        let z = Value::Tensor(Tensor::F32(parse_tensor("[0.0, 0.0, 0.0]").unwrap()));
 
         assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &c), Value::Double(0.0));
         assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &b), Value::Double(1.0));
@@ -642,10 +721,10 @@ mod tests {
         assert!(!DistanceMetric::CosineSimilarity.is_distance());
         assert!(DistanceMetric::CosineSimilarity.requires_norm());
 
-        let da = Value::TensorF64(parse_tensor("[3.0, 4.0]").unwrap());
-        let db = Value::TensorF64(parse_tensor("[4.0, -3.0]").unwrap());
-        let dc = Value::TensorF64(parse_tensor("[-6.0, -8.0]").unwrap());
-        let dz = Value::TensorF64(parse_tensor("[0.0, 0.0]").unwrap());
+        let da = Value::Tensor(Tensor::F64(parse_tensor("[3.0, 4.0]").unwrap()));
+        let db = Value::Tensor(Tensor::F64(parse_tensor("[4.0, -3.0]").unwrap()));
+        let dc = Value::Tensor(Tensor::F64(parse_tensor("[-6.0, -8.0]").unwrap()));
+        let dz = Value::Tensor(Tensor::F64(parse_tensor("[0.0, 0.0]").unwrap()));
         assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &da), Value::Double(1.0));
         assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &db), Value::Double(0.0));
         assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &dc), Value::Double(-1.0));
@@ -683,7 +762,7 @@ mod tests {
             let a: Arc<[f32]> = (0..dim).map(|_| random(&mut seed) as f32).collect();
             let b: Arc<[f64]> = (0..dim).map(|_| random(&mut seed)).collect();
             let wide: Arc<[f64]> = a.iter().map(|&x| f64::from(x)).collect();
-            let (a, b, wide) = (Value::TensorF32(a), Value::TensorF64(b), Value::TensorF64(wide));
+            let (a, b, wide) = (Value::Tensor(Tensor::F32(a)), Value::Tensor(Tensor::F64(b)), Value::Tensor(Tensor::F64(wide)));
             for metric in METRICS {
                 let expected = eval_tensor_distance(metric, &wide, &b);
                 assert!(matches!(expected, Value::Double(_)));
@@ -694,8 +773,8 @@ mod tests {
                 assert_eq!(eval_tensor_distance(metric, &b, &a), Value::Double(y), "{metric} is symmetric");
             }
         }
-        let a = Value::TensorF32(Arc::from([1.0f32, 2.0]));
-        let b = Value::TensorF64(Arc::from([1.0f64, 2.0, 3.0]));
+        let a = Value::Tensor(Tensor::F32(Arc::from([1.0f32, 2.0])));
+        let b = Value::Tensor(Tensor::F64(Arc::from([1.0f64, 2.0, 3.0])));
         assert_eq!(eval_tensor_distance(DistanceMetric::Euclidean, &a, &b), Value::Null);
     }
 }

@@ -1113,7 +1113,7 @@ LIMIT 10"#,
                 .unwrap();
             assert_eq!(
                 a.rows()[0].get(0),
-                Some(&Value::TensorF32(vec![0.6f32, 0.8].into())),
+                Some(&Value::Tensor(hupaludb::Tensor::F32(vec![0.6f32, 0.8].into()))),
                 "{label}"
             );
 

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-use hupaludb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, TensorDType, TensorType, parse_tensor};
+use hupaludb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, Tensor, TensorDType, TensorType, parse_tensor};
 use hupaludb::storage::{MAIN_DB_FILENAME, tensor_meta_path, tensor_vec_path};
 use hupaludb::{Database, DatabaseConfig, Params, Value};
 
@@ -203,7 +203,7 @@ fn test_invalid_tensors_are_refused_by_import_and_crud() {
 
     // Non-finite via programmatic Params
     let mut params = Params::new();
-    params.insert("bad", Value::TensorF32(Arc::from(vec![1.0, f32::NAN, 3.0])));
+    params.insert("bad", Value::Tensor(Tensor::F32(Arc::from(vec![1.0, f32::NAN, 3.0]))));
     assert!(db
         .execute_with_params("MATCH (?n) WHERE ?n == N1 SET ?n.emb = $bad", &params)
         .is_err());
@@ -212,7 +212,7 @@ fn test_invalid_tensors_are_refused_by_import_and_crud() {
     let res = db.query("MATCH (?n) WHERE ?n == N1 RETURN ?n.emb AS ?e").unwrap();
     assert_eq!(
         res.rows()[0].get(0),
-        Some(&Value::TensorF32(parse_tensor("[1.0, 2.0, 3.0]").unwrap()))
+        Some(&Value::Tensor(Tensor::F32(parse_tensor("[1.0, 2.0, 3.0]").unwrap())))
     );
 }
 
@@ -264,7 +264,7 @@ LIMIT 1
             .unwrap();
         assert_eq!(
             n1_val.rows()[0].get(0),
-            Some(&Value::TensorF32(parse_tensor("[1.0, 0.0, 0.0]").unwrap()))
+            Some(&Value::Tensor(Tensor::F32(parse_tensor("[1.0, 0.0, 0.0]").unwrap())))
         );
 
         // Delete N2, commit, then insert N4 -> must reuse freed slot without growing slot_count!
@@ -324,9 +324,9 @@ fn test_high_dimensional_3072_and_max_65536_and_parallel_scan() {
     v65536[MAX_TENSOR_DIM - 1] = 4.0;
 
     let mut params = Params::new();
-    params.insert("va", Value::TensorF32(Arc::from(v3072_a)));
-    params.insert("vb", Value::TensorF32(Arc::from(v3072_b)));
-    params.insert("vmax", Value::TensorF64(Arc::from(v65536)));
+    params.insert("va", Value::Tensor(Tensor::F32(Arc::from(v3072_a))));
+    params.insert("vb", Value::Tensor(Tensor::F32(Arc::from(v3072_b))));
+    params.insert("vmax", Value::Tensor(Tensor::F64(Arc::from(v65536))));
 
     db.execute_with_params(
         "INSERT (A :Doc {emb3072: $va, big: $vmax}), (B :Doc {emb3072: $vb})",
@@ -420,14 +420,14 @@ mod reused_free_slot_transactions {
     use std::path::Path;
     use std::sync::Arc;
 
-    use hupaludb::catalog::{TensorType, TensorTypeMeta};
+    use hupaludb::catalog::{Tensor, TensorType, TensorTypeMeta};
     use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor};
     use hupaludb::storage::tensor_store::TensorFileStore;
     use hupaludb::{Database, TensorDType, Value};
     use tempfile::TempDir;
 
-    fn t(x: &[f32]) -> Value {
-        Value::TensorF32(Arc::from(x.to_vec()))
+    fn t(x: &[f32]) -> Tensor {
+        Tensor::F32(Arc::from(x.to_vec()))
     }
 
     fn open(dir: &Path, header: (u32, u32)) -> TensorFileStore {
@@ -437,7 +437,7 @@ mod reused_free_slot_transactions {
     }
 
     fn hits(store: &TensorFileStore, q: &[f32]) -> Vec<u64> {
-        let q = QueryTensor::from_value(&t(q)).unwrap();
+        let q = QueryTensor::new(t(q));
         store
             .parallel_top_k_scan(DistanceMetric::Cosine, &q, 10, true, |_| true)
             .unwrap()
@@ -475,7 +475,7 @@ mod reused_free_slot_transactions {
         assert_eq!(slot, 1, "free slot should be reused");
         // Read-your-writes: the reused slot is visible inside the transaction.
         assert_eq!(hits(&store, &[0.6, 0.8])[0], 99);
-        let q = QueryTensor::from_value(&t(&[0.6, 0.8])).unwrap();
+        let q = QueryTensor::new(t(&[0.6, 0.8]));
         let d = store
             .distance_to_slot(1, DistanceMetric::Cosine, &q)
             .unwrap();
@@ -830,8 +830,8 @@ fn tensor_list_syntax() {
         let rows = db.query(&format!("MATCH (?q :Q {{t: {t}}}) RETURN ?q.a AS ?a, ?q.b AS ?b")).unwrap();
         let a = rows.rows()[0].get(0).unwrap();
         let b = rows.rows()[0].get(1).unwrap();
-        assert_eq!(*a, Value::TensorF32(Arc::from(vec![1.0f32, -2.5])));
-        assert_eq!(*b, Value::TensorF64(Arc::from(vec![0.1f64, 2.0])));
+        assert_eq!(*a, Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, -2.5]))));
+        assert_eq!(*b, Value::Tensor(Tensor::F64(Arc::from(vec![0.1f64, 2.0]))));
         assert_eq!(a.to_string(), "tensor([1.0, -2.5], FLOAT32)");
         assert_eq!(b.to_string(), "tensor([0.1, 2.0], FLOAT64)");
         let found = db.query(&format!("MATCH (?q :Q) WHERE ?q.b == {b} RETURN ?q")).unwrap();
@@ -1017,7 +1017,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
     #[test]
     fn parallel_scan_matches_scoring_every_tensor() {
         use hupaludb::catalog::TensorTypeMeta;
-        use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, eval_tensor_distance};
+        use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor, eval_tensor_distance};
         use hupaludb::storage::tensor_store::{TensorFileStore, top_k_scan};
         use std::sync::Arc;
 
@@ -1043,19 +1043,19 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
                 let v = base.iter().map(|b| b * (1.0 - noise) + random() * noise);
                 let v = v.map(|x| if n == 7 { 0.0 } else { x });
                 let value = match dtype {
-                    TensorDType::F32 => Value::TensorF32(v.map(|x| x as f32).collect()),
-                    TensorDType::F64 => Value::TensorF64(v.collect()),
+                    TensorDType::F32 => Value::Tensor(Tensor::F32(v.map(|x| x as f32).collect())),
+                    TensorDType::F64 => Value::Tensor(Tensor::F64(v.collect())),
                 };
                 let entity = n * 2 + i as u64;
-                store.put_tensor(entity, &value).unwrap();
+                store.put_tensor(entity, value.as_tensor().unwrap()).unwrap();
                 tensors.push((entity, value));
             }
             stores.push(Arc::new(store));
         }
 
         let queries = [
-            Value::TensorF32(base.iter().map(|&x| x as f32).collect()),
-            Value::TensorF64(base.into()),
+            Value::Tensor(Tensor::F32(base.iter().map(|&x| x as f32).collect())),
+            Value::Tensor(Tensor::F64(base.into())),
         ];
         let keep = |entity: u64| !entity.is_multiple_of(5);
         for query in &queries {
@@ -1370,7 +1370,7 @@ mod embedding_sized {
     use std::path::Path;
 
     use hupaludb::catalog::tensor::{DistanceMetric, eval_tensor_distance};
-    use hupaludb::catalog::{TensorDType, TensorType};
+    use hupaludb::catalog::{Tensor, TensorDType, TensorType};
     use hupaludb::storage::{tensor_meta_path, tensor_vec_path};
     use hupaludb::{Database, DatabaseConfig, ImportConfig, Params, QueryResult, Value};
     use tempfile::TempDir;
@@ -1402,8 +1402,8 @@ mod embedding_sized {
 
     fn tensor(dtype: TensorDType, v: &[f64]) -> Value {
         match dtype {
-            TensorDType::F32 => Value::TensorF32(v.iter().map(|&x| x as f32).collect()),
-            TensorDType::F64 => Value::TensorF64(v.into()),
+            TensorDType::F32 => Value::Tensor(Tensor::F32(v.iter().map(|&x| x as f32).collect())),
+            TensorDType::F64 => Value::Tensor(Tensor::F64(v.into())),
         }
     }
 
@@ -1418,8 +1418,8 @@ mod embedding_sized {
     /// The elements of `t`, exactly, as `f64`.
     fn elements(t: &Value) -> Vec<f64> {
         match t {
-            Value::TensorF32(v) => v.iter().map(|&x| f64::from(x)).collect(),
-            Value::TensorF64(v) => v.to_vec(),
+            Value::Tensor(Tensor::F32(v)) => v.iter().map(|&x| f64::from(x)).collect(),
+            Value::Tensor(Tensor::F64(v)) => v.to_vec(),
             other => panic!("not a tensor: {other:?}"),
         }
     }
@@ -1491,7 +1491,7 @@ mod embedding_sized {
         .enumerate()
         {
             let value = tensor(dtype, &v);
-            assert_eq!(value.tensor_hash32(), Some(hash), "{dtype} {}", v.len());
+            assert_eq!(value.as_tensor().unwrap().as_slice().hash32(), hash, "{dtype} {}", v.len());
             // `-0.0` is stored as `0.0`.
             let bytes: Vec<u8> = match dtype {
                 TensorDType::F32 => v.iter().flat_map(|&x| (x as f32 + 0.0).to_le_bytes()).collect(),

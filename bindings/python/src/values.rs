@@ -11,43 +11,20 @@ use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyStri
 
 use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
 use hupaludb::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
-use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Value};
+use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, Value};
 
-/// Internal storage for a 1D floating-point tensor (`f32` or `f64`).
-#[derive(Debug, Clone, PartialEq)]
-pub enum TensorData {
-    F32(Arc<[f32]>),
-    F64(Arc<[f64]>),
+fn dtype_name(tensor: &Tensor) -> &'static str {
+    match tensor {
+        Tensor::F32(_) => "f32",
+        Tensor::F64(_) => "f64",
+    }
 }
 
-impl TensorData {
-    pub fn len(&self) -> usize {
-        match self {
-            Self::F32(v) => v.len(),
-            Self::F64(v) => v.len(),
-        }
-    }
-
-    pub fn dtype(&self) -> &'static str {
-        match self {
-            Self::F32(_) => "f32",
-            Self::F64(_) => "f64",
-        }
-    }
-
-    pub fn to_value(&self) -> Value {
-        match self {
-            Self::F32(v) => Value::TensorF32(Arc::clone(v)),
-            Self::F64(v) => Value::TensorF64(Arc::clone(v)),
-        }
-    }
-
-    pub fn format_compact(&self) -> String {
-        const MAX_SHOWN: usize = 6;
-        match self {
-            Self::F32(v) => format_slice_compact(v, MAX_SHOWN),
-            Self::F64(v) => format_slice_compact(v, MAX_SHOWN),
-        }
+fn format_compact(tensor: &Tensor) -> String {
+    const MAX_SHOWN: usize = 6;
+    match tensor {
+        Tensor::F32(v) => format_slice_compact(v, MAX_SHOWN),
+        Tensor::F64(v) => format_slice_compact(v, MAX_SHOWN),
     }
 }
 
@@ -113,7 +90,7 @@ fn validate_f64_tensor(vals: &[f64]) -> PyResult<()> {
 #[pyclass(name = "Tensor", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyTensor {
-    pub(crate) data: TensorData,
+    pub(crate) data: Tensor,
     // Keep shape/strides pinned on the heap for Python buffer protocol views.
     buf_shape: Box<[ffi::Py_ssize_t; 1]>,
     buf_strides: Box<[ffi::Py_ssize_t; 1]>,
@@ -121,10 +98,10 @@ pub struct PyTensor {
 }
 
 impl PyTensor {
-    pub fn from_data(data: TensorData) -> Self {
+    pub fn from_data(data: Tensor) -> Self {
         let (len, itemsize, fmt) = match &data {
-            TensorData::F32(v) => (v.len(), std::mem::size_of::<f32>(), "f"),
-            TensorData::F64(v) => (v.len(), std::mem::size_of::<f64>(), "d"),
+            Tensor::F32(v) => (v.len(), std::mem::size_of::<f32>(), "f"),
+            Tensor::F64(v) => (v.len(), std::mem::size_of::<f64>(), "d"),
         };
         Self {
             data,
@@ -136,12 +113,12 @@ impl PyTensor {
 
     pub fn from_f32_vec(vals: Vec<f32>) -> PyResult<Self> {
         validate_f32_tensor(&vals)?;
-        Ok(Self::from_data(TensorData::F32(Arc::from(vals))))
+        Ok(Self::from_data(Tensor::F32(Arc::from(vals))))
     }
 
     pub fn from_f64_vec(vals: Vec<f64>) -> PyResult<Self> {
         validate_f64_tensor(&vals)?;
-        Ok(Self::from_data(TensorData::F64(Arc::from(vals))))
+        Ok(Self::from_data(Tensor::F64(Arc::from(vals))))
     }
 }
 
@@ -163,36 +140,36 @@ impl PyTensor {
 
     #[getter]
     fn dtype(&self) -> &'static str {
-        self.data.dtype()
+        dtype_name(&self.data)
     }
 
     #[getter]
     fn dim(&self) -> usize {
-        self.data.len()
+        self.data.as_slice().dim()
     }
 
     /// Copies the tensor elements into a plain Python `list[float]`.
     fn to_list(&self) -> Vec<f64> {
         match &self.data {
-            TensorData::F32(v) => v.iter().map(|&x| x as f64).collect(),
-            TensorData::F64(v) => v.to_vec(),
+            Tensor::F32(v) => v.iter().map(|&x| x as f64).collect(),
+            Tensor::F64(v) => v.to_vec(),
         }
     }
 
     fn __len__(&self) -> usize {
-        self.data.len()
+        self.data.as_slice().dim()
     }
 
     fn __getitem__(&self, idx: isize) -> PyResult<f64> {
-        let len = self.data.len() as isize;
+        let len = self.data.as_slice().dim() as isize;
         let resolved = if idx < 0 { len + idx } else { idx };
         if resolved < 0 || resolved >= len {
             return Err(PyIndexError::new_err("Tensor index out of range"));
         }
         let i = resolved as usize;
         Ok(match &self.data {
-            TensorData::F32(v) => v[i] as f64,
-            TensorData::F64(v) => v[i],
+            Tensor::F32(v) => v[i] as f64,
+            Tensor::F64(v) => v[i],
         })
     }
 
@@ -209,11 +186,11 @@ impl PyTensor {
     }
 
     fn __str__(&self) -> String {
-        self.data.format_compact()
+        format_compact(&self.data)
     }
 
     fn __repr__(&self) -> String {
-        format!("Tensor.{}{}", self.data.dtype(), self.data.format_compact())
+        format!("Tensor.{}{}", dtype_name(&self.data), format_compact(&self.data))
     }
 
     unsafe fn __getbuffer__(
@@ -225,12 +202,12 @@ impl PyTensor {
             return Err(PyValueError::new_err("Tensor buffer is read-only"));
         }
         let (ptr, byte_len, itemsize) = match &slf.data {
-            TensorData::F32(v) => (
+            Tensor::F32(v) => (
                 v.as_ptr() as *mut c_void,
                 std::mem::size_of_val(v.as_ref()) as ffi::Py_ssize_t,
                 std::mem::size_of::<f32>() as ffi::Py_ssize_t,
             ),
-            TensorData::F64(v) => (
+            Tensor::F64(v) => (
                 v.as_ptr() as *mut c_void,
                 std::mem::size_of_val(v.as_ref()) as ffi::Py_ssize_t,
                 std::mem::size_of::<f64>() as ffi::Py_ssize_t,
@@ -284,7 +261,7 @@ pub enum ResolvedValue {
     Edge(u64),
     List(Vec<ResolvedValue>),
     Dict(BTreeMap<String, ResolvedValue>),
-    Tensor(TensorData),
+    Tensor(Tensor),
 }
 
 impl ResolvedValue {
@@ -333,8 +310,7 @@ impl ResolvedValue {
                 }
                 Self::Dict(resolved)
             }
-            Value::TensorF32(v) => Self::Tensor(TensorData::F32(v)),
-            Value::TensorF64(v) => Self::Tensor(TensorData::F64(v)),
+            Value::Tensor(t) => Self::Tensor(t),
             Value::Path(p) => Self::String(Arc::from(p.format_with_catalog(catalog))),
         })
     }
@@ -405,7 +381,7 @@ impl ResolvedValue {
                     .collect();
                 format!("{{{}}}", parts.join(", "))
             }
-            Self::Tensor(t) => t.format_compact(),
+            Self::Tensor(t) => format_compact(t),
         }
     }
 
@@ -507,11 +483,11 @@ pub fn py_to_engine_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         return Ok(Value::string(s));
     }
     if let Ok(tensor) = obj.extract::<PyRef<'_, PyTensor>>() {
-        return Ok(tensor.data.to_value());
+        return Ok(Value::Tensor(tensor.data.clone()));
     }
 
     // Check 1D float32 / float64 buffers (numpy.ndarray, array.array('f'/'d'), memoryview)
-    // before general sequences so embeddings become Value::TensorF32 / Value::TensorF64.
+    // before general sequences so embeddings become tensors.
     if let Some(tensor_val) = try_extract_buffer_tensor(py, obj)? {
         return Ok(tensor_val);
     }
@@ -640,7 +616,7 @@ fn try_extract_buffer_tensor(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult
         }
         let vals = buf.to_vec(py)?;
         validate_f32_tensor(&vals)?;
-        return Ok(Some(Value::TensorF32(Arc::from(vals))));
+        return Ok(Some(Value::Tensor(Tensor::F32(Arc::from(vals)))));
     }
 
     if let Ok(buf) = PyBuffer::<f64>::get(obj) {
@@ -652,7 +628,7 @@ fn try_extract_buffer_tensor(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult
         }
         let vals = buf.to_vec(py)?;
         validate_f64_tensor(&vals)?;
-        return Ok(Some(Value::TensorF64(Arc::from(vals))));
+        return Ok(Some(Value::Tensor(Tensor::F64(Arc::from(vals)))));
     }
 
     Ok(None)

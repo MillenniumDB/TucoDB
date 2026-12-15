@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
-use hupaludb::catalog::{GraphCatalog, TensorDType, Value};
+use hupaludb::catalog::{GraphCatalog, Tensor, TensorElement, Value};
 use hupaludb::query::params::Params;
 use hupaludb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
 use hupaludb::storage::resolve_existing_graph_folder;
@@ -261,10 +261,9 @@ fn format_result_value(val: &Value, catalog: &GraphCatalog, format: OutputFormat
         (_, Value::Edge(eid)) => format!("_e{}", eid.id),
         (OutputFormat::Table, Value::String(s)) => format!("\"{}\"", s),
         (OutputFormat::Csv, Value::String(s)) => s.to_string(),
-        (
-            _,
-            Value::List(_) | Value::Dict(_) | Value::TensorF32(_) | Value::TensorF64(_),
-        ) => format_nested_value(val, catalog, format),
+        (_, Value::List(_) | Value::Dict(_) | Value::Tensor(_)) => {
+            format_nested_value(val, catalog, format)
+        }
         (_, Value::Path(p)) => p.format_with_catalog(catalog),
         (_, other) => format!("{}", other),
     }
@@ -276,19 +275,20 @@ const MAX_TABLE_TENSOR_ELEMS: usize = 8;
 /// `tensor([0.12, -0.5, 0.33, ...], FLOAT32) (768 values)` for a tensor too long for a table
 /// cell, or `None` if `val` is printed in full.
 fn shortened_tensor(val: &Value) -> Option<String> {
-    fn shorten<T: std::fmt::Debug>(vals: &[T], dtype: TensorDType) -> Option<String> {
+    fn shorten<T: TensorElement>(vals: &[T]) -> Option<String> {
         if vals.len() <= MAX_TABLE_TENSOR_ELEMS {
             return None;
         }
         let [a, b, c, ..] = vals else { return None };
         Some(format!(
-            "tensor([{a:?}, {b:?}, {c:?}, ...], {dtype}) ({} values)",
+            "tensor([{a:?}, {b:?}, {c:?}, ...], {}) ({} values)",
+            T::DTYPE,
             vals.len()
         ))
     }
     match val {
-        Value::TensorF32(vals) => shorten(vals, TensorDType::F32),
-        Value::TensorF64(vals) => shorten(vals, TensorDType::F64),
+        Value::Tensor(Tensor::F32(vals)) => shorten(vals),
+        Value::Tensor(Tensor::F64(vals)) => shorten(vals),
         _ => None,
     }
 }
@@ -712,7 +712,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::create(dir.path().join("g")).unwrap();
         let show = |v: &Value, f| format_result_value(v, db.catalog(), f);
-        let tensor = |n: usize| Value::TensorF32((0..n).map(|i| i as f32 / 2.0).collect());
+        let tensor = |n: usize| Value::Tensor(Tensor::F32((0..n).map(|i| i as f32 / 2.0).collect()));
 
         let full8 = "tensor([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5], FLOAT32)";
         assert_eq!(show(&tensor(8), OutputFormat::Table), full8);

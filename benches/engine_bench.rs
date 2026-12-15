@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hupaludb::{
-    BPlusTree, BufferManager, Database, DatabaseConfig, ImportConfig, Params, Record, Value,
+    BPlusTree, BufferManager, Database, DatabaseConfig, ImportConfig, Params, Record, Tensor, Value,
 };
 use tempfile::TempDir;
 
@@ -421,7 +421,7 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
     let mut rng = Rng::new(0x1234_5678_9ABC_DEF0);
     let q_vec: Vec<f32> = (0..cfg.dim).map(|_| rng.next_f32()).collect();
     let mut vec_params = Params::new();
-    vec_params.insert("q", Value::TensorF32(Arc::from(q_vec.as_slice())));
+    vec_params.insert("q", Value::Tensor(Tensor::F32(Arc::from(q_vec.as_slice()))));
 
     let mut q_vec_lit = String::with_capacity(cfg.dim * 8);
     q_vec_lit.push('[');

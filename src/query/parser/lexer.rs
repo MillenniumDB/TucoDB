@@ -859,11 +859,11 @@ impl<'a> Lexer<'a> {
                 line, col
             ));
         }
-        let value = parse_tensor_args(raw).map_err(|msg| {
+        let tensor = parse_tensor_args(raw).map_err(|msg| {
             format!("Invalid tensor literal: {} at line {}, col {}", msg, line, col)
         })?;
         Ok(Token::new(
-            TokenKind::Tensor(value),
+            TokenKind::Tensor(Value::Tensor(tensor)),
             Span::new(line, col, start, self.current_byte_pos()),
         ))
     }

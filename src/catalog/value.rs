@@ -7,7 +7,7 @@ pub use crate::catalog::decimal::Decimal;
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
 use crate::catalog::path::GraphPath;
 use crate::catalog::strings::write_size;
-use crate::catalog::tensor::{MAX_TENSOR_DIM, TensorDType, TensorElement, TensorSlice, TensorType};
+use crate::catalog::tensor::{MAX_TENSOR_DIM, Tensor, TensorDType, TensorElement, TensorType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
 use crate::storage::page::PageId;
@@ -96,8 +96,7 @@ pub enum Value {
     Key(KeyId),
     List(Vec<Value>),
     Dict(BTreeMap<String, Value>),
-    TensorF32(Arc<[f32]>),
-    TensorF64(Arc<[f64]>),
+    Tensor(Tensor),
     Path(Arc<GraphPath>),
 }
 
@@ -121,22 +120,21 @@ impl Value {
             Self::Key(_) => 10,
             Self::List(_) => 11,
             Self::Dict(_) => 12,
-            Self::TensorF32(_) => 13,
-            Self::TensorF64(_) => 14,
+            Self::Tensor(Tensor::F32(_)) => 13,
+            Self::Tensor(Tensor::F64(_)) => 14,
             Self::Path(_) => 15,
         }
     }
 
     pub fn is_tensor(&self) -> bool {
-        matches!(self, Self::TensorF32(_) | Self::TensorF64(_))
+        matches!(self, Self::Tensor(_))
     }
 
-    pub fn tensor_type(&self) -> Option<TensorType> {
-        TensorSlice::from_value(self).map(TensorSlice::tensor_type)
-    }
-
-    pub fn tensor_hash32(&self) -> Option<u32> {
-        TensorSlice::from_value(self).map(TensorSlice::hash32)
+    pub fn as_tensor(&self) -> Option<&Tensor> {
+        match self {
+            Self::Tensor(t) => Some(t),
+            _ => None,
+        }
     }
 
     /// Encodes a reference to slot `slot_id` of the store of tensors of type `ty`:
@@ -586,7 +584,7 @@ impl Value {
                 let offset = put_ext_fn(&encoded)?;
                 return Ok(Self::encode_dict_ext(offset));
             }
-            Self::TensorF32(_) | Self::TensorF64(_) => {
+            Self::Tensor(_) => {
                 return Err(DatabaseError::QueryExecution(
                     "Tensor values must be encoded via a key-scoped tensor store".into(),
                 ));
@@ -859,8 +857,8 @@ fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
             out.push(TAG_KEY);
             out.extend_from_slice(&k.to_4_bytes());
         }
-        Value::TensorF32(vals) => encode_tensor_elements(TAG_TENSOR_F32, vals, out),
-        Value::TensorF64(vals) => encode_tensor_elements(TAG_TENSOR_F64, vals, out),
+        Value::Tensor(Tensor::F32(vals)) => encode_tensor_elements(TAG_TENSOR_F32, vals, out),
+        Value::Tensor(Tensor::F64(vals)) => encode_tensor_elements(TAG_TENSOR_F64, vals, out),
         Value::Path(p) => {
             let s = p.to_string();
             out.push(TAG_STRING);
@@ -1029,8 +1027,8 @@ impl<'a> BinaryDecoder<'a> {
                 0,
             ))),
             TAG_KEY => Ok(Value::Key(KeyId::from_4_bytes(&self.read_exact::<4>()?, 0))),
-            TAG_TENSOR_F32 => Ok(Value::TensorF32(self.read_tensor_elements()?)),
-            TAG_TENSOR_F64 => Ok(Value::TensorF64(self.read_tensor_elements()?)),
+            TAG_TENSOR_F32 => Ok(Value::Tensor(Tensor::F32(self.read_tensor_elements()?))),
+            TAG_TENSOR_F64 => Ok(Value::Tensor(Tensor::F64(self.read_tensor_elements()?))),
             other => Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 format!("Unknown nested value tag: 0x{:02X}", other),
@@ -1073,23 +1071,13 @@ impl fmt::Display for Value {
                 }
                 write!(f, "}}")
             }
-            // Slice `Debug` keeps the decimal point (`[1.0, 2.5]`) and prints each element with
-            // the fewest digits that parse back to it.
-            Self::TensorF32(vals) => write!(f, "tensor({:?}, FLOAT32)", vals),
-            Self::TensorF64(vals) => write!(f, "tensor({:?}, FLOAT64)", vals),
+            Self::Tensor(t) => write!(f, "{}", t),
             Self::Path(p) => write!(f, "{}", p),
         }
     }
 }
 
 impl Eq for Value {}
-
-fn hash_tensor<T: TensorElement, H: std::hash::Hasher>(vals: &[T], state: &mut H) {
-    state.write_usize(vals.len());
-    for v in vals {
-        state.write(v.canonical().to_le_bytes().as_ref());
-    }
-}
 
 impl std::hash::Hash for Value {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -1118,8 +1106,7 @@ impl std::hash::Hash for Value {
             Self::Key(k) => k.hash(state),
             Self::List(l) => l.hash(state),
             Self::Dict(d) => d.hash(state),
-            Self::TensorF32(vals) => hash_tensor(vals, state),
-            Self::TensorF64(vals) => hash_tensor(vals, state),
+            Self::Tensor(t) => t.hash(state),
             Self::Path(p) => p.hash(state),
         }
     }
@@ -1233,9 +1220,7 @@ impl PartialEq for Value {
             (Self::Key(a), Self::Key(b)) => a == b,
             (Self::List(a), Self::List(b)) => a == b,
             (Self::Dict(a), Self::Dict(b)) => a == b,
-            // Tensor elements are finite (NaN/Inf are rejected), so IEEE `==` is reflexive here.
-            (Self::TensorF32(a), Self::TensorF32(b)) => a == b,
-            (Self::TensorF64(a), Self::TensorF64(b)) => a == b,
+            (Self::Tensor(a), Self::Tensor(b)) => a == b,
             (Self::Path(a), Self::Path(b)) => a == b,
             _ => false,
         }
@@ -1272,8 +1257,7 @@ impl PartialOrd for Value {
             (Self::Key(a), Self::Key(b)) => a.partial_cmp(b),
             (Self::List(a), Self::List(b)) => a.partial_cmp(b),
             (Self::Dict(a), Self::Dict(b)) => a.partial_cmp(b),
-            (Self::TensorF32(a), Self::TensorF32(b)) => a.partial_cmp(b),
-            (Self::TensorF64(a), Self::TensorF64(b)) => a.partial_cmp(b),
+            (Self::Tensor(a), Self::Tensor(b)) => a.partial_cmp(b),
             (Self::Path(a), Self::Path(b)) => a.partial_cmp(b),
 
             (a, b) => a.type_order().partial_cmp(&b.type_order()),

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt::{self, Write as _};
 
-use crate::catalog::{GraphCatalog, TensorElement, Value};
+use crate::catalog::{GraphCatalog, Tensor, TensorElement, Value};
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::expr::BindingExpr;
@@ -36,8 +36,8 @@ pub fn value_to_str(val: &Value, catalog: &GraphCatalog) -> Result<Option<String
             .unwrap_or_else(|| format!("Key({})", kid)),
         Value::List(items) => format_list(items, catalog)?,
         Value::Dict(map) => format_dict(map, catalog)?,
-        Value::TensorF32(vals) => format_tensor(vals),
-        Value::TensorF64(vals) => format_tensor(vals),
+        Value::Tensor(Tensor::F32(vals)) => format_tensor(vals),
+        Value::Tensor(Tensor::F64(vals)) => format_tensor(vals),
         Value::Path(p) => p.format_with_catalog(catalog),
     };
     Ok(Some(s))

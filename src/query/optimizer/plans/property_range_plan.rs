@@ -963,8 +963,8 @@ mod tests {
         assert_eq!(Value::Key(KeyId::new(1, 0)).type_order(), KEY_RANK);
         assert_eq!(Value::List(Vec::new()).type_order(), LIST_RANK);
         assert_eq!(Value::Dict(BTreeMap::new()).type_order(), DICT_RANK);
-        assert_eq!(Value::TensorF32(Arc::from([1.0f32, 2.0])).type_order(), TENSOR_F32_RANK);
-        assert_eq!(Value::TensorF64(Arc::from([1.0f64, 2.0])).type_order(), TENSOR_F64_RANK);
+        assert_eq!(Value::Tensor(crate::catalog::Tensor::F32(Arc::from([1.0f32, 2.0]))).type_order(), TENSOR_F32_RANK);
+        assert_eq!(Value::Tensor(crate::catalog::Tensor::F64(Arc::from([1.0f64, 2.0]))).type_order(), TENSOR_F64_RANK);
     }
 
     fn tags(ranges: &[([u8; 9], [u8; 9])]) -> Vec<(u8, u8)> {

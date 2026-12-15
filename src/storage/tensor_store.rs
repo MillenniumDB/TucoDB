@@ -7,9 +7,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::catalog::stats::{CatalogStats, NO_FREE_TENSOR_SLOT, TensorTypeMeta};
 use crate::catalog::tensor::{
-    DistanceMetric, QueryTensor, TensorDType, TensorElement, TensorSlice, TensorType, compute_metric,
+    DistanceMetric, QueryTensor, Tensor, TensorDType, TensorElement, TensorSlice, TensorType, compute_metric,
 };
-use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
 use crate::storage::journal::SidecarUndo;
 use crate::storage::vfs::{DbFile, OpenMode, Vfs};
@@ -351,13 +350,13 @@ impl TensorFileStore {
         st.planned_meta.clear();
     }
 
-    /// Writes a validated tensor value into an available (or appended) slot and returns
+    /// Writes a validated tensor into an available (or appended) slot and returns
     /// `(slot_id, hash32)`. A tensor it replaces is freed separately, with [`Self::free_slot`] on
     /// the store that holds it, which may be another one.
     pub fn put_tensor(
         &self,
         entity_id: u64,
-        value: &Value,
+        tensor: &Tensor,
     ) -> Result<(u32, u32)> {
         if self.read_only {
             return Err(DatabaseError::Io(std::io::Error::new(
@@ -366,14 +365,13 @@ impl TensorFileStore {
             )));
         }
 
-        let Some(tensor) = TensorSlice::from_value(value)
-            .filter(|t| t.tensor_type() == TensorType::new(self.dtype, self.dim))
-        else {
+        if tensor.tensor_type() != TensorType::new(self.dtype, self.dim) {
             return Err(DatabaseError::SchemaError(format!(
                 "Tensor value does not match store schema (expected {}[{}])",
                 self.dtype, self.dim
             )));
-        };
+        }
+        let tensor = tensor.as_slice();
         let (raw_bytes, norm, h32) = (tensor.to_bytes(), tensor.norm(), tensor.hash32());
 
         let mut st = self.state.lock().unwrap();
@@ -620,17 +618,17 @@ impl TensorFileStore {
         })
     }
 
-    /// Materializes the tensor at `slot_id` as a `Value`.
-    pub fn read_value(&self, slot_id: u32) -> Result<Value> {
-        self.with_tensor(slot_id, |tensor| tensor.to_value())
+    /// Copies the tensor at `slot_id`.
+    pub fn read_tensor(&self, slot_id: u32) -> Result<Tensor> {
+        self.with_tensor(slot_id, |tensor| tensor.to_tensor())
     }
 
-    /// Whether the tensor at `slot_id` equals `target`, without allocating a `Value` for it.
-    pub fn equals_slot(&self, slot_id: u32, target: &Value) -> Result<bool> {
-        if target.tensor_type() != Some(TensorType::new(self.dtype, self.dim)) {
+    /// Whether the tensor at `slot_id` equals `target`, without allocating a copy of it.
+    pub fn equals_slot(&self, slot_id: u32, target: &Tensor) -> Result<bool> {
+        if target.tensor_type() != TensorType::new(self.dtype, self.dim) {
             return Ok(false);
         }
-        self.with_tensor(slot_id, |tensor| Some(tensor) == TensorSlice::from_value(target))
+        self.with_tensor(slot_id, |tensor| tensor == target.as_slice())
     }
 
     /// Computes a distance / similarity metric between `query` and the stored vector at `slot_id`

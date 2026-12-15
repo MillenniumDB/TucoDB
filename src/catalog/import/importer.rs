@@ -133,7 +133,7 @@ use crate::catalog::node_name::NodeName;
 use crate::catalog::stats::{StatType, TensorTypes, check_name_len};
 use crate::catalog::strings::hash64;
 use crate::catalog::tensor::{
-    TensorSlice, TensorType, parse_tensor_args, string_tensor_syntax_error,
+    TensorType, parse_tensor_args, string_tensor_syntax_error,
 };
 use crate::catalog::value::{DateTime, Decimal, Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
@@ -1753,7 +1753,7 @@ impl BulkImporter {
         if let Token::Tensor(args) = tok {
             // Bad literals and too many types are line errors, like any other bad
             // value: the rest of the line is skipped and the import goes on.
-            let tensor_val = match parse_tensor_args(args) {
+            let tensor = match parse_tensor_args(args) {
                 Ok(v) => v,
                 Err(msg) => {
                     self.reject_line(
@@ -1766,7 +1766,7 @@ impl BulkImporter {
             };
 
             let key_id = self.get_or_create_key(key);
-            let tensor = TensorSlice::from_value(&tensor_val).expect("a tensor literal");
+            let tensor = tensor.as_slice();
             let (ty, raw_bytes) = (tensor.tensor_type(), tensor.to_bytes());
             let (norm, h32) = (tensor.norm(), tensor.hash32());
             if let Err(msg) = self.tensor_types.find_or_add(key_id, ty) {
@@ -2230,7 +2230,7 @@ fn parse_nested_value(
                 Ok(Value::string(&value))
             }
         }
-        Token::Tensor(args) => parse_tensor_args(args).map_err(|msg| {
+        Token::Tensor(args) => parse_tensor_args(args).map(Value::Tensor).map_err(|msg| {
             ParseValueError::new(false, format!("invalid tensor literal: {}", msg))
         }),
         Token::LBracket => Ok(Value::List(parse_list_value(lexer, depth + 1)?)),

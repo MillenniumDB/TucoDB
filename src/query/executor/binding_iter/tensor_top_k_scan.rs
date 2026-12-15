@@ -167,8 +167,7 @@ impl TensorTopKScan {
                 let Some((store, slot)) = ctx.catalog.get_tensor_slot(eid, kid, is_edge)? else {
                     return Ok(None);
                 };
-                let val = store.read_value(slot)?;
-                Ok(QueryTensor::from_value(&val))
+                Ok(Some(QueryTensor::new(store.read_tensor(slot)?)))
             }
         }
     }

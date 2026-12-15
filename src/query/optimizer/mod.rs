@@ -555,11 +555,11 @@ impl Optimizer {
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
-                    if np.value.is_tensor() {
+                    if let Value::Tensor(tensor) = &np.value {
                         let ids = self.catalog.find_entities_with_tensor_property(
                             kid,
                             false,
-                            &np.value,
+                            tensor,
                         )?;
                         match &np.node {
                             VarOr::Term(nid) => {
@@ -599,11 +599,11 @@ impl Optimizer {
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
-                    if ep.value.is_tensor() {
+                    if let Value::Tensor(tensor) = &ep.value {
                         let ids = self.catalog.find_entities_with_tensor_property(
                             kid,
                             true,
-                            &ep.value,
+                            tensor,
                         )?;
                         match &ep.edge {
                             VarOr::Term(eid) => {

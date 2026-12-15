@@ -6,13 +6,12 @@
 //! not change when the scan is optimized.
 
 use std::hint::black_box;
-use std::sync::Arc;
 use std::time::Instant;
 
-use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor};
+use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor};
 use hupaludb::catalog::{TensorType, TensorTypeMeta};
 use hupaludb::storage::tensor_store::TensorFileStore;
-use hupaludb::{TensorDType, Value};
+use hupaludb::TensorDType;
 
 const ROUNDS: usize = 15;
 const TOP_K: usize = 10;
@@ -28,13 +27,13 @@ impl Rng {
         (self.0 >> 11) as f64 / (1u64 << 52) as f64 - 1.0
     }
 
-    fn tensor(&mut self, dtype: TensorDType, dim: usize) -> Value {
+    fn tensor(&mut self, dtype: TensorDType, dim: usize) -> Tensor {
         match dtype {
             TensorDType::F32 => {
-                Value::TensorF32((0..dim).map(|_| self.next() as f32).collect::<Arc<[f32]>>())
+                Tensor::F32((0..dim).map(|_| self.next() as f32).collect())
             }
             TensorDType::F64 => {
-                Value::TensorF64((0..dim).map(|_| self.next()).collect::<Arc<[f64]>>())
+                Tensor::F64((0..dim).map(|_| self.next()).collect())
             }
         }
     }
@@ -56,7 +55,7 @@ fn main() {
         println!("{vectors} x {}", meta.ty);
 
         for query_dtype in [TensorDType::F32, TensorDType::F64] {
-            let query = QueryTensor::from_value(&rng.tensor(query_dtype, dim)).unwrap();
+            let query = QueryTensor::new(rng.tensor(query_dtype, dim));
             for metric in [
                 DistanceMetric::Cosine,
                 DistanceMetric::Euclidean,

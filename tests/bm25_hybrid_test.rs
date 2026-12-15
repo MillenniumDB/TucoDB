@@ -2,7 +2,7 @@ use std::sync::Arc;
 use tempfile::{NamedTempFile, TempDir};
 
 use hupaludb::{
-    BPlusTree, BufferManager, Database, Params, Record, Value,
+    BPlusTree, BufferManager, Database, Params, Record, Tensor, Value,
 };
 
 // A folder of its own: tensor sidecars are written next to `graph.db`.
@@ -361,7 +361,7 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
 
     let params = Params::new().set(
         "qvec",
-        Value::TensorF32(Arc::from(vec![1.0f32, 0.0, 0.0, 0.0])),
+        Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, 0.0, 0.0, 0.0]))),
     );
 
     // 1. Default RRF with shared label filter :Published -> P5 excluded, P1 ranks #1 (strong in both!)
@@ -442,7 +442,7 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
     assert_eq!(col_strings(&from_node, 0)[0], "P1");
 
     // 5. Validation errors: dimension mismatch & invalid fusion
-    let bad_params = Params::new().set("qvec", Value::TensorF32(Arc::from(vec![1.0f32, 0.0])));
+    let bad_params = Params::new().set("qvec", Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, 0.0]))));
     assert!(
         db.query_with_params(
             r#"CALL HYBRID_SEARCH({

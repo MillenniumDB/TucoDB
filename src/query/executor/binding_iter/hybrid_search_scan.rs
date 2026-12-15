@@ -218,7 +218,7 @@ impl BindingIter for HybridSearchScan {
             Value::Null => None,
             v => Some(QueryTensor::from_value(v).ok_or_else(|| {
                 DatabaseError::QueryExecution(format!(
-                    "HYBRID_SEARCH dense.query must be a tensor (TensorF32/TensorF64), got {:?}",
+                    "HYBRID_SEARCH dense.query must be a tensor, got {:?}",
                     v
                 ))
             })?),
