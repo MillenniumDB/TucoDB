@@ -159,14 +159,14 @@ summary = hupaludb.import_file("integration_tests/family/db.qm", "family")
 ### Node.js / TypeScript examples ([`import_example.mjs`](bindings/node/examples/import_example.mjs), [`crud_and_tx_example.mjs`](bindings/node/examples/crud_and_tx_example.mjs), [`streaming_and_cancel_example.mjs`](bindings/node/examples/streaming_and_cancel_example.mjs))
 
 ```js
-import { create, importFileAsync, openOrCreate, tensorF32 } from "hupaludb";
+import { create, importFileAsync, openOrCreate, Tensor } from "hupaludb";
 
 // Create a fresh DB, run ACID transactions, and inspect stats / EXPLAIN
 const db = create("my_graph");
 try {
   db.execute("INSERT (N1 :Person {name: $name, emb: $emb})", {
     name: "Ada",
-    emb: tensorF32([1, 0, 0, 0]),
+    emb: new Tensor([1, 0, 0, 0]),
   });
 
   db.transaction((tx) => {

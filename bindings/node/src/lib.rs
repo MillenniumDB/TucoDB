@@ -11,11 +11,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use napi::bindgen_prelude::{
-    Array, AsyncTask, Float32Array, Float64Array, JsObjectValue, Object, Unknown,
+    Array, AsyncTask, JsObjectValue, Object, Unknown,
 };
 use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
-use hupaludb::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
 use hupaludb::{
     BulkImporter, Database, DatabaseConfig, DatabaseError as RustDatabaseError, DatabaseStats,
     ExplainReport, GraphCatalog, ImportConfig, ImportSummary, MutationSummary,
@@ -1419,55 +1418,4 @@ pub fn import_stdin_async(
         output_path: PathBuf::from(output_path),
         config: to_import_config(options),
     })
-}
-
-/// Validates and constructs a 32-bit float tensor (`Float32Array`) for `$param` queries.
-#[napi]
-pub fn tensor_f32(values: Vec<f64>) -> Result<Float32Array> {
-    if values.len() < MIN_TENSOR_DIM || values.len() > MAX_TENSOR_DIM {
-        return Err(Error::new(
-            Status::InvalidArg,
-            format!(
-                "Tensor dimension {} out of supported range ({}..={})",
-                values.len(),
-                MIN_TENSOR_DIM,
-                MAX_TENSOR_DIM
-            ),
-        ));
-    }
-    let mut out = Vec::with_capacity(values.len());
-    for (idx, v) in values.into_iter().enumerate() {
-        let f = v as f32;
-        if !f.is_finite() {
-            return Err(Error::new(
-                Status::InvalidArg,
-                format!("Tensor contains non-finite value {} at index {}", v, idx),
-            ));
-        }
-        out.push(f);
-    }
-    Ok(Float32Array::new(out))
-}
-
-/// Validates and constructs a 64-bit float tensor (`Float64Array`) for `$param` queries.
-#[napi]
-pub fn tensor_f64(values: Vec<f64>) -> Result<Float64Array> {
-    if values.len() < MIN_TENSOR_DIM || values.len() > MAX_TENSOR_DIM {
-        return Err(Error::new(
-            Status::InvalidArg,
-            format!(
-                "Tensor dimension {} out of supported range ({}..={})",
-                values.len(),
-                MIN_TENSOR_DIM,
-                MAX_TENSOR_DIM
-            ),
-        ));
-    }
-    if let Some((idx, v)) = values.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(Error::new(
-            Status::InvalidArg,
-            format!("Tensor contains non-finite value {} at index {}", v, idx),
-        ));
-    }
-    Ok(Float64Array::new(values))
 }

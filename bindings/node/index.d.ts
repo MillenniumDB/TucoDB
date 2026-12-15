@@ -6,8 +6,7 @@ export type QueryValue =
   | string
   | Date
   | Uint8Array
-  | Float32Array
-  | Float64Array
+  | Tensor
   | QueryValue[]
   | { [key: string]: QueryValue };
 
@@ -19,12 +18,35 @@ export type ParamValue =
   | bigint
   | string
   | Date
+  | Tensor
   | Float32Array
   | Float64Array
   | ParamValue[]
   | { [key: string]: ParamValue };
 
 export type Params = Record<string, ParamValue>;
+
+/** Datatype names of `Tensor`, the same as in MQL (there, and here at runtime, in any case). */
+export type TensorDType = "FLOAT32" | "F32" | "FLOAT64" | "F64" | "DOUBLE";
+
+/** A tensor: a vector of `FLOAT32` or `FLOAT64` numbers, as a parameter or in a result. */
+export declare class Tensor implements Iterable<number> {
+  /** Numbers, stored as `dtype` (default: `FLOAT32`). */
+  constructor(values: readonly number[], dtype?: TensorDType);
+  /** An array that already has a datatype, which is kept. */
+  constructor(values: Float32Array | Float64Array | Tensor);
+  readonly dtype: "FLOAT32" | "FLOAT64";
+  /** Number of elements. */
+  readonly dim: number;
+  /** A copy of the elements: a `Float32Array` for `FLOAT32`, a `Float64Array` for `FLOAT64`. */
+  toTypedArray(): Float32Array | Float64Array;
+  /** A copy of the elements. */
+  toArray(): number[];
+  toJSON(): number[];
+  /** The MQL literal, such as `tensor([1.0, 0.0], FLOAT32)`. */
+  toString(): string;
+  [Symbol.iterator](): IterableIterator<number>;
+}
 
 export interface OpenOptions {
   /** Open the database in read-only mode (acquires a shared OS lock when `lockFile` is enabled). */
@@ -286,9 +308,3 @@ export declare function importStdinAsync(
   outputPath: string,
   options?: ImportOptions
 ): Promise<ImportSummary>;
-
-/** Validate and create a 32-bit float tensor (`Float32Array`) for `$param` bindings. */
-export declare function tensorF32(values: number[]): Float32Array;
-
-/** Validate and create a 64-bit float tensor (`Float64Array`) for `$param` bindings. */
-export declare function tensorF64(values: number[]): Float64Array;

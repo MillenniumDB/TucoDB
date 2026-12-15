@@ -49,6 +49,7 @@ const {
   QueryResult,
   Row,
   RowStream,
+  Tensor,
   WriteTransaction,
   create,
   importFile,
@@ -57,8 +58,6 @@ const {
   importStdinAsync,
   open,
   openOrCreate,
-  tensorF32,
-  tensorF64,
 } = native;
 
 const INSPECT = Symbol.for("nodejs.util.inspect.custom");
@@ -292,12 +291,28 @@ Row.prototype[INSPECT] = function inspectRow() {
   return this.toString();
 };
 
+Tensor.prototype.toArray = function toArray() {
+  return Array.from(this.toTypedArray());
+};
+
+// Without it, `JSON.stringify` would write `{}`.
+Tensor.prototype.toJSON = Tensor.prototype.toArray;
+
+Tensor.prototype[Symbol.iterator] = function iterateElements() {
+  return this.toTypedArray().values();
+};
+
+Tensor.prototype[INSPECT] = function inspectTensor() {
+  return this._summary();
+};
+
 module.exports = {
   CancelToken,
   Database,
   QueryResult,
   Row,
   RowStream,
+  Tensor,
   WriteTransaction,
   create,
   importFile,
@@ -306,6 +321,4 @@ module.exports = {
   importStdinAsync,
   open,
   openOrCreate,
-  tensorF32,
-  tensorF64,
 };

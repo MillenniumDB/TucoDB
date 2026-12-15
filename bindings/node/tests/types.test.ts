@@ -8,8 +8,7 @@ import {
   importStdinAsync,
   open,
   openOrCreate,
-  tensorF32,
-  tensorF64,
+  Tensor,
   type AbortSignalLike,
   type DatabaseStats,
   type ExplainReport,
@@ -85,8 +84,14 @@ async function _typecheckExample(
   void db2.stats();
 
   using db = open(dbPath, { readOnly: true, bufferPoolMb: 64 });
-  const q: Float32Array = tensorF32([4, 0, 0, 0, 0, 0, 0, 0]);
-  const q64: Float64Array = tensorF64([1, 2, 3, 4]);
+  const q = new Tensor([4, 0, 0, 0, 0, 0, 0, 0]);
+  const q64 = new Tensor([1, 2, 3, 4], "FLOAT64");
+  const own: Tensor = new Tensor(new Float64Array([1, 2]));
+  const typed: Float32Array | Float64Array = own.toTypedArray();
+  const numbers: number[] = [...own, ...own.toArray()];
+  void typed;
+  void numbers;
+  void db.query("RETURN $v AS ?v", { v: new Float32Array([1, 2]) });
 
   const res: QueryResult = db.query(
     "MATCH (?a :AcademicArticle) LET ?d = COSINE_DISTANCE($q, ?a.embedding) ORDER BY ?d RETURN ?a, ?a.title, ?d LIMIT $k",
