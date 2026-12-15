@@ -1,22 +1,34 @@
+#[cfg(feature = "bulk-import")]
 use std::cmp::Reverse;
+#[cfg(feature = "bulk-import")]
 use std::collections::BinaryHeap;
+#[cfg(feature = "bulk-import")]
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+#[cfg(feature = "bulk-import")]
+use std::io::{Read, Seek, SeekFrom};
+use std::io::Write;
+use std::path::Path;
+#[cfg(feature = "bulk-import")]
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
 
 use crate::error::Result;
+use crate::platform::time::Instant;
 use crate::storage::bplus_tree::Record;
-use crate::storage::bplus_tree::bulk_load::{
-    BulkLoadResult, StatsProcessor, bulk_load, bulk_load_fallible,
-};
+#[cfg(feature = "bulk-import")]
+use crate::storage::bplus_tree::bulk_load::bulk_load_fallible;
+use crate::storage::bplus_tree::bulk_load::{BulkLoadResult, StatsProcessor, bulk_load};
 
 /// Maximum number of sorted runs merged in a single pass.
+#[cfg(feature = "bulk-import")]
 const MAX_MERGE_WAYS: usize = 64;
 /// Upper bound on records buffered per stream/run during merging and B+Tree streaming.
+#[cfg(feature = "bulk-import")]
 const MAX_IO_BUFFER_TUPLES: usize = 16_384;
 
 /// A contiguous sorted run stored inside a temporary runs file.
+#[cfg(feature = "bulk-import")]
 #[derive(Clone, Copy)]
 struct RunSpan {
     byte_offset: u64,
@@ -24,6 +36,7 @@ struct RunSpan {
 }
 
 /// Chunked reader for a single sorted run inside a shared runs file.
+#[cfg(feature = "bulk-import")]
 struct RunCursor<const N: usize> {
     next_byte_offset: u64,
     remaining_tuples: u64,
@@ -31,6 +44,7 @@ struct RunCursor<const N: usize> {
     pos: usize,
 }
 
+#[cfg(feature = "bulk-import")]
 impl<const N: usize> RunCursor<N> {
     fn new(span: RunSpan, buf_cap: usize) -> Self {
         let initial_cap = (span.tuple_count.min(buf_cap as u64)) as usize;
@@ -65,6 +79,7 @@ impl<const N: usize> RunCursor<N> {
 }
 
 /// Buffered streaming iterator over `Record<N>` entries stored sequentially in a file.
+#[cfg(feature = "bulk-import")]
 struct DiskRecordIter<'a, const N: usize> {
     file: &'a mut File,
     remaining_tuples: u64,
@@ -73,6 +88,7 @@ struct DiskRecordIter<'a, const N: usize> {
     pos: usize,
 }
 
+#[cfg(feature = "bulk-import")]
 impl<'a, const N: usize> DiskRecordIter<'a, N> {
     fn new(file: &'a mut File, total_tuples: u64, buf_cap: usize) -> Self {
         let buf_cap = buf_cap.max(1);
@@ -87,6 +103,7 @@ impl<'a, const N: usize> DiskRecordIter<'a, N> {
     }
 }
 
+#[cfg(feature = "bulk-import")]
 impl<const N: usize> Iterator for DiskRecordIter<'_, N> {
     type Item = Result<Record<N>>;
 
@@ -250,12 +267,14 @@ fn msd_radix_sort_into_a<const N: usize>(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum ScatterOutcome {
     Constant,
     Split(Box<[usize; 256]>),
 }
 
 /// Safe parallel 256-bucket scatter (optionally fused with column permutation) from `src` to `dst`.
+#[cfg(not(target_arch = "wasm32"))]
 fn parallel_scatter<const N: usize>(
     src: &[[u8; N]],
     dst: &mut [[u8; N]],
@@ -330,6 +349,34 @@ fn parallel_scatter<const N: usize>(
 
 /// Multi-threaded fused column permutation + MSD radix sort on `[u8; N]` records, ordered by
 /// the first `key_len` bytes of the permuted record (stable when `key_len < N`).
+#[cfg(target_arch = "wasm32")]
+fn parallel_permute_and_sort<const N: usize>(
+    records: &mut [[u8; N]],
+    map_idx: &[usize; N],
+    needs_reorder: bool,
+    key_len: usize,
+) {
+    let len = records.len();
+    if len <= 1 {
+        if len == 1 && needs_reorder {
+            permute_slice(records, map_idx);
+        }
+        return;
+    }
+    if needs_reorder {
+        permute_slice(records, map_idx);
+    }
+    if len <= 256 {
+        sort_small(records, key_len);
+    } else {
+        let mut aux = vec![[0u8; N]; len];
+        msd_radix_sort_into_a(records, &mut aux, 0, true, key_len);
+    }
+}
+
+/// Multi-threaded fused column permutation + MSD radix sort on `[u8; N]` records, ordered by
+/// the first `key_len` bytes of the permuted record (stable when `key_len < N`).
+#[cfg(not(target_arch = "wasm32"))]
 fn parallel_permute_and_sort<const N: usize>(
     records: &mut [[u8; N]],
     map_idx: &[usize; N],
@@ -555,32 +602,38 @@ fn keep_last_by_prefix<const N: usize>(
 
 /// Merge-heap entry ordered by `(rec[..key_len], run_idx)`. Runs are numbered in input order,
 /// so among equal keys the entry from the earliest input pops first.
+#[cfg(feature = "bulk-import")]
 struct MergeEntry<const N: usize> {
     rec: [u8; N],
     run_idx: usize,
     key_len: usize,
 }
 
+#[cfg(feature = "bulk-import")]
 impl<const N: usize> MergeEntry<N> {
     fn key(&self) -> (&[u8], usize) {
         (&self.rec[..self.key_len], self.run_idx)
     }
 }
 
+#[cfg(feature = "bulk-import")]
 impl<const N: usize> PartialEq for MergeEntry<N> {
     fn eq(&self, other: &Self) -> bool {
         self.key() == other.key()
     }
 }
 
+#[cfg(feature = "bulk-import")]
 impl<const N: usize> Eq for MergeEntry<N> {}
 
+#[cfg(feature = "bulk-import")]
 impl<const N: usize> PartialOrd for MergeEntry<N> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
+#[cfg(feature = "bulk-import")]
 impl<const N: usize> Ord for MergeEntry<N> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.key().cmp(&other.key())
@@ -589,6 +642,7 @@ impl<const N: usize> Ord for MergeEntry<N> {
 
 /// Merges a batch of sorted, locally deduplicated runs from `runs_file` into `out_file`,
 /// deduplicating across runs according to `mode` (`Skip` is treated as `Full`).
+#[cfg(feature = "bulk-import")]
 fn merge_batch<const N: usize>(
     runs_file: &mut File,
     batch: &[RunSpan],
@@ -701,10 +755,13 @@ fn merge_batch<const N: usize>(
 /// Records can be permuted, externally sorted, deduplicated, and streamed into B+Trees.
 pub struct DiskVector<const N: usize> {
     records: Vec<[u8; N]>,
+    #[cfg(feature = "bulk-import")]
     tmp_dir: Option<PathBuf>,
+    #[cfg(feature = "bulk-import")]
     tmp_file: Option<File>,
     current_permutation: [usize; N],
     total_tuples: u64,
+    #[cfg(feature = "bulk-import")]
     mem_limit_tuples: usize,
 }
 
@@ -717,10 +774,13 @@ impl<const N: usize> DiskVector<N> {
         }
         Self {
             records: Vec::new(),
+            #[cfg(feature = "bulk-import")]
             tmp_dir: None,
+            #[cfg(feature = "bulk-import")]
             tmp_file: None,
             current_permutation: perm,
             total_tuples: 0,
+            #[cfg(feature = "bulk-import")]
             mem_limit_tuples: usize::MAX,
         }
     }
@@ -728,6 +788,7 @@ impl<const N: usize> DiskVector<N> {
     /// Creates a disk-backed DiskVector that buffers in memory up to `mem_limit_tuples`
     /// before spilling to temporary files in `temp_dir`, and uses bounded-memory
     /// external merge sort during `reorder_and_sort` / `create_bpt`.
+    #[cfg(feature = "bulk-import")]
     pub fn new_with_temp_dir<P: AsRef<Path>>(temp_dir: P, mem_limit_tuples: usize) -> Result<Self> {
         let mem_limit_tuples = mem_limit_tuples.max(1);
         let tmp_dir = temp_dir.as_ref().to_path_buf();
@@ -748,6 +809,18 @@ impl<const N: usize> DiskVector<N> {
         })
     }
 
+    /// Returns `Unsupported` when built without the `bulk-import` (`tempfile`) spillover feature.
+    #[cfg(not(feature = "bulk-import"))]
+    pub fn new_with_temp_dir<P: AsRef<Path>>(
+        _temp_dir: P,
+        _mem_limit_tuples: usize,
+    ) -> Result<Self> {
+        Err(crate::error::DatabaseError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Temporary-file sort spillover requires the `bulk-import` feature; omit `temp_dir` for in-memory bulk import",
+        )))
+    }
+
     pub fn len(&self) -> u64 {
         self.total_tuples
     }
@@ -761,12 +834,14 @@ impl<const N: usize> DiskVector<N> {
         self.records.push(record.0);
         self.total_tuples += 1;
 
+        #[cfg(feature = "bulk-import")]
         if self.tmp_file.is_some() && self.records.len() >= self.mem_limit_tuples {
             self.flush_records_to_file()?;
         }
         Ok(())
     }
 
+    #[cfg(feature = "bulk-import")]
     fn flush_records_to_file(&mut self) -> Result<()> {
         if let Some(file) = &mut self.tmp_file {
             file.seek(SeekFrom::End(0))?;
@@ -778,6 +853,7 @@ impl<const N: usize> DiskVector<N> {
 
     /// Finalizes appends, ensuring all in-memory records are synced if disk-backed.
     pub fn finish_appends(&mut self) -> Result<()> {
+        #[cfg(feature = "bulk-import")]
         if self.tmp_file.is_some() {
             if !self.records.is_empty() {
                 self.flush_records_to_file()?;
@@ -821,7 +897,13 @@ impl<const N: usize> DiskVector<N> {
 
         let needs_reorder = self.current_permutation != *new_permutation;
 
-        if self.tmp_file.is_some() {
+        #[cfg(feature = "bulk-import")]
+        let is_disk = self.tmp_file.is_some();
+        #[cfg(not(feature = "bulk-import"))]
+        let is_disk = false;
+
+        if is_disk {
+            #[cfg(feature = "bulk-import")]
             self.reorder_and_sort_disk(&map_idx, needs_reorder, mode, on_discard)?;
         } else {
             // Pure in-memory vector: fused parallel permute + MSD radix sort
@@ -845,6 +927,7 @@ impl<const N: usize> DiskVector<N> {
         Ok(())
     }
 
+    #[cfg(feature = "bulk-import")]
     fn reorder_and_sort_disk(
         &mut self,
         map_idx: &[usize; N],
@@ -995,7 +1078,7 @@ impl<const N: usize> DiskVector<N> {
         W: Write,
         S: StatsProcessor<N>,
     {
-        let t_sort = std::time::Instant::now();
+        let t_sort = Instant::now();
         if !(already_sorted && self.current_permutation == *new_permutation) {
             let mode = if skip_dedup {
                 DedupMode::Skip
@@ -1003,8 +1086,11 @@ impl<const N: usize> DiskVector<N> {
                 DedupMode::Full
             };
             self.reorder_and_sort_mode(new_permutation, mode, &mut |_| {})?;
-        } else if self.tmp_file.is_some() && !self.records.is_empty() {
-            self.flush_records_to_file()?;
+        } else {
+            #[cfg(feature = "bulk-import")]
+            if self.tmp_file.is_some() && !self.records.is_empty() {
+                self.flush_records_to_file()?;
+            }
         }
         let sort_secs = t_sort.elapsed().as_secs_f64();
         let (res, write_secs) = self.bulk_load_sorted(writer, first_leaf_page, stat_processor)?;
@@ -1030,7 +1116,7 @@ impl<const N: usize> DiskVector<N> {
         S: StatsProcessor<N>,
     {
         assert!(key_len > 0 && key_len <= N, "invalid keep-last key length");
-        let t_sort = std::time::Instant::now();
+        let t_sort = Instant::now();
         self.reorder_and_sort_mode(
             new_permutation,
             DedupMode::KeepLastByPrefix(key_len),
@@ -1052,7 +1138,8 @@ impl<const N: usize> DiskVector<N> {
         W: Write,
         S: StatsProcessor<N>,
     {
-        let t_write = std::time::Instant::now();
+        let t_write = Instant::now();
+        #[cfg(feature = "bulk-import")]
         let res = if let Some(file) = &mut self.tmp_file {
             file.seek(SeekFrom::Start(0))?;
             let buf_cap = self.mem_limit_tuples.clamp(1, MAX_IO_BUFFER_TUPLES);
@@ -1066,6 +1153,13 @@ impl<const N: usize> DiskVector<N> {
                 stat_processor,
             )?
         };
+        #[cfg(not(feature = "bulk-import"))]
+        let res = bulk_load(
+            writer,
+            self.records.iter().copied().map(Record::new),
+            first_leaf_page,
+            stat_processor,
+        )?;
         let write_secs = t_write.elapsed().as_secs_f64();
         Ok((res, write_secs))
     }

@@ -1,4 +1,4 @@
-use std::time::Instant;
+use crate::platform::time::Instant;
 
 use crate::error::Result;
 use crate::query::context::ExecutionContext;

@@ -1,6 +1,7 @@
-use std::sync::{Arc, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::storage::buffer_manager::BufferManager;
+use crate::storage::buffer_manager::{BufferManager, Frame};
 
 pub const PAGE_SIZE: usize = 4096;
 pub const UNASSIGNED_GRAPH_ID: u32 = u32::MAX;
@@ -35,19 +36,19 @@ impl PageId {
 /// When dropped, it automatically decrements the pin count of the corresponding frame.
 pub struct PageGuard {
     buffer_manager: Arc<BufferManager>,
-    frame_idx: usize,
+    frame: Arc<Frame>,
     page_id: PageId,
 }
 
 impl PageGuard {
     pub(crate) fn new(
         buffer_manager: Arc<BufferManager>,
-        frame_idx: usize,
+        frame: Arc<Frame>,
         page_id: PageId,
     ) -> Self {
         Self {
             buffer_manager,
-            frame_idx,
+            frame,
             page_id,
         }
     }
@@ -67,32 +68,37 @@ impl PageGuard {
     /// Acquires shared read access to the 4096-byte page contents.
     #[inline]
     pub fn read(&self) -> RwLockReadGuard<'_, [u8; PAGE_SIZE]> {
-        self.buffer_manager.get_frame_read(self.frame_idx)
+        self.frame.data.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Acquires exclusive write access to the 4096-byte page contents,
     /// captures a rollback journal before-image if a write transaction is active,
     /// and automatically marks the frame as dirty.
     pub fn write(&self) -> RwLockWriteGuard<'_, [u8; PAGE_SIZE]> {
-        let guard = self.buffer_manager.get_frame_write(self.frame_idx);
+        let guard = self
+            .frame
+            .data
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         self.buffer_manager.before_page_write(self.page_id, &guard);
         self.make_dirty();
         guard
     }
 
     /// Explicitly marks the page as dirty so it will be flushed to disk on eviction or shutdown.
+    #[inline]
     pub fn make_dirty(&self) {
-        self.buffer_manager.mark_dirty(self.frame_idx);
+        self.frame.dirty.store(true, Ordering::Release);
     }
 }
 
 impl Clone for PageGuard {
     #[inline]
     fn clone(&self) -> Self {
-        self.buffer_manager.pin_frame(self.frame_idx);
+        self.frame.pins.fetch_add(1, Ordering::Relaxed);
         Self {
             buffer_manager: self.buffer_manager.clone(),
-            frame_idx: self.frame_idx,
+            frame: Arc::clone(&self.frame),
             page_id: self.page_id,
         }
     }
@@ -100,6 +106,7 @@ impl Clone for PageGuard {
 
 impl Drop for PageGuard {
     fn drop(&mut self) {
-        self.buffer_manager.unpin(self.frame_idx);
+        let old_pins = self.frame.pins.fetch_sub(1, Ordering::Release);
+        debug_assert!(old_pins > 0, "Attempted to unpin page with 0 pins");
     }
 }

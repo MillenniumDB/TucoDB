@@ -1,0 +1,94 @@
+# `@hupaludb/wasm` — HupaluDB for Browsers & WebAssembly
+
+Browser-safe WebAssembly bindings for **HupaluDB**, an embedded property graph database engine with MQL queries, ACID rollback-journaled transactions, full-text & BM25 search, and dense vector / hybrid search.
+
+## Architecture (Main-Thread Safe by Default)
+
+- **Main-thread client (`@hupaludb/wasm`)**: 100% `async` (`Promise` / `AsyncIterable`). Automatically spawns a Dedicated Web Worker so queries, indexing, and I/O never freeze UI rendering or input.
+- **Persistent OPFS storage**: Uses a synchronous OPFS `FileSystemSyncAccessHandle` pool inside the Dedicated Worker (no `COOP`/`COEP` headers required, no Asyncify overhead) plus browser **Web Locks API** (`navigator.locks`) for multi-tab shared/exclusive locking.
+- **In-memory storage & snapshots**: Works everywhere (including Private Browsing and edge runtimes) with zero-copy `exportBundle()` / `openFromBundle()` / `openFromBytes()` for `graph.db` + tensor sidecars.
+- **Cooperative cancellation**: Supports `AbortSignal`, `CancelToken`, and `timeoutMs`. Automatically upgrades to mid-query `SharedArrayBuffer` cancellation (`Atomics.store` / `Atomics.load`) when the page is cross-origin isolated, and falls back cleanly to batched stream cancellation (plus optional `terminateOnTimeout`) otherwise.
+- **Direct Worker entrypoint (`@hupaludb/wasm/worker`)**: Exposes synchronous `WasmDatabase`, `WasmMemFs`, `WasmOpfsPool`, and `attachWorkerHost` for custom Workers, Service Workers, Deno, Bun, Cloudflare Workers, or Node.js.
+
+## Quick Start (Browser Main Thread)
+
+```ts
+import { openOrCreate, tensorF32 } from "@hupaludb/wasm";
+
+// Runs in a Dedicated Web Worker; persists in OPFS automatically when available.
+await using db = await openOrCreate("/graphs/demo");
+
+await db.execute(`
+  INSERT
+    (a :Doc {title: "graph database engine", emb: $v1}),
+    (b :Doc {title: "browser webassembly storage", emb: $v2}),
+    (a)-[:CITES]->(b)
+`, {
+  v1: tensorF32([1, 0, 0]),
+  v2: tensorF32([0, 1, 0]),
+});
+
+const result = await db.query(
+  "MATCH (?a :Doc)-[:CITES]->(?b :Doc) RETURN ?a.title, ?b.title"
+);
+console.log(result.toObjects());
+
+// Batched async streaming (`for await..of`)
+const stream = await db.queryStream("MATCH (?d :Doc) RETURN ?d.title", undefined, {
+  batchSize: 256,
+  timeoutMs: 5000,
+});
+for await (const row of stream) {
+  console.log(row.get("?d.title"));
+}
+
+// Explicit ACID transaction (auto-commits on return, auto-rolls back on throw)
+await db.transaction(async (tx) => {
+  await tx.execute('INSERT (c :Doc {title: "transactional"})');
+  const count = await tx.query("MATCH (?d :Doc) RETURN count(?d)");
+  console.log("In-tx count:", count.at(0).at(0));
+});
+```
+
+## Custom Bundler / CDN Configuration (Vite, Webpack 5, Next.js)
+
+```ts
+import { createClient } from "@hupaludb/wasm";
+
+const client = await createClient({
+  // Optional overrides when hosting assets on a CDN or custom bundler path:
+  workerUrl: new URL("./worker.js", import.meta.url),
+  wasmUrl: new URL("./hupaludb_wasm_bg.wasm", import.meta.url),
+  opfsPoolDir: "my-app-hupaludb",
+  opfsPoolCapacity: 16,
+});
+
+const db = await client.openOrCreate("/my-graph", { storage: "opfs" });
+// ...
+await db.close();
+await client.close();
+```
+
+## Building from Source
+
+Prerequisites:
+- Rust target: `rustup target add wasm32-unknown-unknown`
+- `wasm-bindgen-cli` matching the workspace `wasm-bindgen` version
+- Node.js >= 20 (`npm install` inside `bindings/wasm`)
+- Optional: `wasm-opt` (from `binaryen`) for smaller release binaries
+
+```bash
+cd bindings/wasm
+npm install
+npm run build:release
+npm run typecheck
+npm test
+# Real-browser Playwright E2E tests (OPFS, Web Locks, mid-flight SAB cancel)
+npx playwright install chromium firefox webkit
+npm run test:browser
+npm run test:browser:firefox
+npm run test:browser:webkit
+
+# Launch the interactive browser playground (serves playground/index.html with COOP/COEP)
+npm run playground
+```

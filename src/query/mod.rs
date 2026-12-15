@@ -10,7 +10,7 @@ pub mod parser;
 pub mod var;
 
 pub use builder::PlanBuilder;
-pub use context::ExecutionContext;
+pub use context::{ExecutionContext, InterruptHook};
 pub use executor::binding_iter::assign_properties::PropertyRequest;
 pub use executor::{
     AllShortestWalksCheck, AllShortestWalksEnum, AnyWalksBfsCheck, AnyWalksBfsEnum,

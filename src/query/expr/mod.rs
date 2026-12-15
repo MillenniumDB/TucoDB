@@ -152,15 +152,7 @@ impl fmt::Display for ExistsExpr {
 
 impl BindingExpr for ExistsExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
-        let mut sub_ctx = ExecutionContext {
-            graph_id: ctx.graph_id,
-            binding_id: ctx.binding_id.clone(),
-            binding: ctx.binding.clone(),
-            path_store: crate::query::executor::binding_id_iter::paths::PathStore::new(),
-            catalog: ctx.catalog.clone(),
-            params: ctx.params.clone(),
-            interruption_requested: ctx.interruption_requested.clone(),
-        };
+        let mut sub_ctx = ctx.clone_for_subquery();
         let mut plan = self.subplan.lock().unwrap();
         plan.begin(&mut sub_ctx)?;
         let matched = plan.next(&mut sub_ctx)?;

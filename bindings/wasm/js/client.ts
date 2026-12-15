@@ -1,0 +1,1044 @@
+import type {
+  CreateOptions,
+  DatabaseStats,
+  ExplainOptions,
+  ExplainReport,
+  GraphBundle,
+  ImportQmOptions,
+  ImportSummary,
+  MutationSummary,
+  OpenFileOptions,
+  OpenOptions,
+  Params,
+  QueryOptions,
+  QueryValue,
+  StorageMode,
+  StreamOptions,
+} from "./types.js";
+import { HupaluError, QueryResult, Row } from "./types.js";
+import {
+  onPortError,
+  onPortMessage,
+  type MessagePortLike,
+  type WorkerRequest,
+  type WorkerRequestBody,
+  type WorkerResponse,
+  type WorkerResponsePayload,
+} from "./protocol.js";
+
+const DEFAULT_STREAM_BATCH_SIZE = 512;
+
+export interface ClientOptions {
+  /**
+   * Custom Worker or `MessagePort` already hosting `attachWorkerHost(...)`.
+   * Useful for custom bundler Worker imports (e.g., Vite `new MyWorker()`) or Node tests.
+   */
+  worker?: MessagePortLike;
+  /** Override URL of the Dedicated Worker script (default: `new URL("./worker.js", import.meta.url)`). */
+  workerUrl?: string | URL;
+  /** Override URL of the `.wasm` binary (default: resolved relative to `hupaludb_wasm.js`). */
+  wasmUrl?: string | URL;
+  /** OPFS directory name for the `FileSystemSyncAccessHandle` pool (default: `"hupaludb"`). */
+  opfsPoolDir?: string;
+  /** Initial number of pre-opened OPFS sync handles (default: `16`). */
+  opfsPoolCapacity?: number;
+  /** Disable `SharedArrayBuffer` mid-query cancellation flags even when `crossOriginIsolated` is true. */
+  disableSharedArrayBuffer?: boolean;
+}
+
+type PendingCall = {
+  resolve: (res: WorkerResponsePayload) => void;
+  reject: (err: Error) => void;
+};
+
+type CleanupTarget =
+  | { kind: "db"; dbId: number }
+  | { kind: "stream"; streamId: number }
+  | { kind: "tx"; txId: number };
+
+interface CancelControl {
+  cancelFlag?: Int32Array;
+  isTimedOut: () => boolean;
+  isCancelled: () => boolean;
+  triggerCancel: () => void;
+  cleanup: () => void;
+}
+
+function createCancelControl(
+  options: QueryOptions | undefined,
+  useSab: boolean,
+  onCancel?: (timedOut: boolean) => void,
+): CancelControl {
+  let timedOut = false;
+  let cancelled = false;
+
+  const timeoutMs = options?.timeoutMs;
+  if (timeoutMs !== undefined) {
+    if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
+      throw new HupaluError(
+        "ERR_HUPALUDB_PARAMETER",
+        "timeoutMs must be a finite non-negative number",
+      );
+    }
+  }
+
+  const cancelFlag =
+    useSab && typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined"
+      ? new Int32Array(new SharedArrayBuffer(4))
+      : undefined;
+
+  const trigger = (isTimeout: boolean) => {
+    if (isTimeout) timedOut = true;
+    if (cancelled) return;
+    cancelled = true;
+    if (cancelFlag) {
+      Atomics.store(cancelFlag, 0, 1);
+    }
+    onCancel?.(isTimeout);
+  };
+
+  if (timeoutMs === 0) {
+    trigger(true);
+    throw new HupaluError("ERR_HUPALUDB_TIMEOUT", "Query timed out");
+  }
+  if (options?.signal?.aborted || options?.cancelToken?.isCancelled) {
+    trigger(false);
+    throw new HupaluError("ERR_HUPALUDB_INTERRUPTED", "Query execution interrupted");
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs !== undefined) {
+    timer = setTimeout(() => trigger(true), timeoutMs);
+  }
+
+  const onSignalAbort = () => trigger(false);
+  if (options?.signal) {
+    options.signal.addEventListener("abort", onSignalAbort, { once: true });
+  }
+
+  const unsubToken = options?.cancelToken ? options.cancelToken._subscribe(() => trigger(false)) : undefined;
+
+  return {
+    cancelFlag,
+    isTimedOut: () => timedOut,
+    isCancelled: () => cancelled,
+    triggerCancel: () => trigger(false),
+    cleanup: () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (options?.signal && typeof options.signal.removeEventListener === "function") {
+        options.signal.removeEventListener("abort", onSignalAbort);
+      }
+      unsubToken?.();
+    },
+  };
+}
+
+function remapCancelError(err: unknown, ctrl: CancelControl): Error {
+  if (err instanceof HupaluError) {
+    if (err.code === "ERR_HUPALUDB_INTERRUPTED" && ctrl.isTimedOut()) {
+      return new HupaluError("ERR_HUPALUDB_TIMEOUT", "Query timed out");
+    }
+    return err;
+  }
+  if (err instanceof Error) return err;
+  return new HupaluError("ERR_HUPALUDB", String(err));
+}
+
+/**
+ * Main-thread RPC client owning a Dedicated Web Worker running HupaluDB WASM.
+ *
+ * All operations execute off the browser main thread so UI rendering and input remain responsive.
+ */
+export class HupaluClient implements AsyncDisposable {
+  readonly #port: MessagePortLike;
+  readonly #ownsPort: boolean;
+  readonly #pending = new Map<number, PendingCall>();
+  readonly #detachMsg: () => void;
+  readonly #detachErr: () => void;
+  readonly #finalizer: FinalizationRegistry<CleanupTarget> | null;
+  #nextReqId = 1;
+  #closed = false;
+  #sabSupported = false;
+  #opfsSupported = false;
+
+  private constructor(port: MessagePortLike, ownsPort: boolean) {
+    this.#port = port;
+    this.#ownsPort = ownsPort;
+
+    this.#detachMsg = onPortMessage(port, (raw) => {
+      if (!raw || typeof raw !== "object" || typeof (raw as WorkerResponse).id !== "number") {
+        return;
+      }
+      const msg = raw as WorkerResponse;
+      const call = this.#pending.get(msg.id);
+      if (!call) return;
+      this.#pending.delete(msg.id);
+      if (msg.ok) {
+        call.resolve(msg.result);
+      } else {
+        call.reject(new HupaluError(msg.error.code, msg.error.message));
+      }
+    });
+
+    this.#detachErr = onPortError(port, (ev) => {
+      const msg =
+        ev && typeof ev === "object" && "message" in ev && typeof ev.message === "string"
+          ? ev.message
+          : String(ev);
+      this.#rejectAll(new HupaluError("ERR_HUPALUDB_IO", `Worker error: ${msg}`));
+    });
+
+    this.#finalizer =
+      typeof FinalizationRegistry !== "undefined"
+        ? new FinalizationRegistry<CleanupTarget>((target) => {
+            if (this.#closed) return;
+            if (target.kind === "db") {
+              this.#fireAndForget({ op: "closeDb", dbId: target.dbId });
+            } else if (target.kind === "stream") {
+              this.#fireAndForget({ op: "streamClose", streamId: target.streamId });
+            } else if (target.kind === "tx") {
+              this.#fireAndForget({ op: "txRollback", txId: target.txId });
+            }
+          })
+        : null;
+  }
+
+  /** Spawns (or attaches to) a Dedicated Web Worker and initializes HupaluDB WASM inside it. */
+  static async create(options: ClientOptions = {}): Promise<HupaluClient> {
+    let port: MessagePortLike;
+    let ownsPort = false;
+    if (options.worker) {
+      port = options.worker;
+    } else {
+      if (typeof Worker === "undefined") {
+        throw new HupaluError(
+          "ERR_HUPALUDB_IO",
+          "Global Web Worker API is unavailable in this runtime. Pass `options.worker` or import `@hupaludb/wasm/worker` for direct synchronous usage.",
+        );
+      }
+      const workerUrl = options.workerUrl ?? new URL("./worker.js", import.meta.url);
+      port = new Worker(workerUrl, { type: "module" }) as unknown as MessagePortLike;
+      ownsPort = true;
+    }
+
+    const client = new HupaluClient(port, ownsPort);
+    try {
+      const initRes = await client._call({
+        op: "init",
+        wasmUrl: options.wasmUrl ? String(options.wasmUrl) : undefined,
+        opfsPoolDir: options.opfsPoolDir,
+        opfsPoolCapacity: options.opfsPoolCapacity,
+      });
+      if (initRes.op === "init") {
+        const localSab =
+          typeof SharedArrayBuffer !== "undefined" && typeof Atomics !== "undefined";
+        client.#sabSupported =
+          !options.disableSharedArrayBuffer && localSab && initRes.sabSupported;
+        client.#opfsSupported = initRes.opfsSupported;
+      }
+      return client;
+    } catch (err) {
+      await client.close();
+      throw err;
+    }
+  }
+
+  /** Whether mid-query `SharedArrayBuffer` cancellation is active for this client. */
+  get sabSupported(): boolean {
+    return this.#sabSupported;
+  }
+
+  /** Whether persistent OPFS `FileSystemSyncAccessHandle` storage is available in the Worker. */
+  get opfsSupported(): boolean {
+    return this.#opfsSupported;
+  }
+
+  get isClosed(): boolean {
+    return this.#closed;
+  }
+
+  /** @internal */
+  _registerCleanup(obj: object, target: CleanupTarget, token: object): void {
+    this.#finalizer?.register(obj, target, token);
+  }
+
+  /** @internal */
+  _unregisterCleanup(token: object): void {
+    this.#finalizer?.unregister(token);
+  }
+
+  /** @internal */
+  _call(reqWithoutId: WorkerRequestBody, transfer?: Transferable[]): Promise<WorkerResponsePayload> {
+    if (this.#closed) {
+      return Promise.reject(new HupaluError("ERR_HUPALUDB_IO", "HupaluClient is closed"));
+    }
+    const id = this.#nextReqId++;
+    const req = { ...reqWithoutId, id } as WorkerRequest;
+    return new Promise<WorkerResponsePayload>((resolve, reject) => {
+      this.#pending.set(id, { resolve, reject });
+      try {
+        this.#port.postMessage(req, transfer);
+      } catch (err) {
+        this.#pending.delete(id);
+        reject(
+          err instanceof Error ? err : new HupaluError("ERR_HUPALUDB_IO", String(err)),
+        );
+      }
+    });
+  }
+
+  /** @internal */
+  _terminateForTimeout(): void {
+    this.#closed = true;
+    this.#detachMsg();
+    this.#detachErr();
+    this.#rejectAll(new HupaluError("ERR_HUPALUDB_TIMEOUT", "Query timed out (worker terminated)"));
+    if (this.#ownsPort) {
+      void this.#port.terminate?.();
+    }
+  }
+
+  #fireAndForget(reqWithoutId: WorkerRequestBody): void {
+    if (this.#closed) return;
+    const id = this.#nextReqId++;
+    try {
+      this.#port.postMessage({ ...reqWithoutId, id });
+    } catch {
+      // Ignore cleanup failures after port shutdown.
+    }
+  }
+
+  #rejectAll(err: Error): void {
+    for (const call of this.#pending.values()) {
+      call.reject(err);
+    }
+    this.#pending.clear();
+  }
+
+  /** Open an existing database at `path` inside the Worker's OPFS or Memory VFS. */
+  async open(path: string, options?: OpenOptions): Promise<Database> {
+    const res = await this._call({ op: "open", mode: "open", path, options });
+    if (res.op !== "open") throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected open response");
+    return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
+  }
+
+  /** Create and initialize a new empty database at `path`. */
+  async create(path: string, options?: CreateOptions): Promise<Database> {
+    const res = await this._call({ op: "open", mode: "create", path, options });
+    if (res.op !== "open") throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected create response");
+    return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
+  }
+
+  /** Open an existing database at `path`, or create a new empty one if missing. */
+  async openOrCreate(path: string, options?: CreateOptions): Promise<Database> {
+    const res = await this._call({ op: "open", mode: "openOrCreate", path, options });
+    if (res.op !== "open") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openOrCreate response");
+    }
+    return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
+  }
+
+  /** Load a single-file `graph.db` byte buffer (e.g., from `fetch()`) and open it. */
+  async openFromBytes(
+    path: string,
+    bytes: Uint8Array,
+    options?: OpenOptions,
+  ): Promise<Database> {
+    const res = await this._call({ op: "openFromBytes", path, bytes, options });
+    if (res.op !== "open") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openFromBytes response");
+    }
+    return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
+  }
+
+  /**
+   * Open a browser `File` or `Blob` (including multi-gigabyte `graph.db` files).
+   *
+   * Defaults to `"blob"` (instant zero-copy open via `FileReaderSync` + 4 KB Copy-On-Write
+   * overlay, or strict read-only with `readOnly: true`). Pass `storage: "opfs"` to copy the file
+   * into persistent OPFS storage so it survives page reloads.
+   */
+  async openFromFile(path: string, file: Blob, options?: OpenFileOptions): Promise<Database> {
+    const res = await this._call({ op: "openFromFile", path, file, options });
+    if (res.op !== "open") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openFromFile response");
+    }
+    return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
+  }
+
+  /** Load a multi-file database bundle (`graph.db` + tensor sidecars) and open it. */
+  async openFromBundle(
+    path: string,
+    bundle: GraphBundle,
+    options?: OpenOptions,
+  ): Promise<Database> {
+    const res = await this._call({ op: "openFromBundle", path, bundle, options });
+    if (res.op !== "open") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openFromBundle response");
+    }
+    return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
+  }
+
+  /** Bulk-import a Quad Model (`.qm`) string directly into OPFS or Memory storage in the Worker. */
+  async importQm(
+    qmText: string,
+    path: string,
+    options?: ImportQmOptions,
+  ): Promise<ImportSummary> {
+    const res = await this._call({ op: "importQm", qmText, path, options });
+    if (res.op !== "importQm") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected importQm response");
+    }
+    return res.summary;
+  }
+
+  /** Bulk-import a Quad Model (`.qm`) string into `path` and immediately open the resulting database. */
+  async importQmAndOpen(
+    qmText: string,
+    path: string,
+    options?: ImportQmOptions,
+  ): Promise<{ db: Database; summary: ImportSummary }> {
+    const summary = await this.importQm(qmText, path, options);
+    const db = await this.open(path, {
+      storage: options?.storage,
+      bufferPoolMb: options?.bufferPoolMb,
+      lockFile: options?.lockFile,
+    });
+    return { db, summary };
+  }
+
+  /** Gracefully closes all databases, flushes OPFS handles, and terminates the owned Worker. */
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    try {
+      await this._call({ op: "shutdown" });
+    } catch {
+      // Best-effort shutdown.
+    } finally {
+      this.#closed = true;
+      this.#detachMsg();
+      this.#detachErr();
+      this.#rejectAll(new HupaluError("ERR_HUPALUDB_IO", "HupaluClient closed"));
+      if (this.#ownsPort) {
+        await this.#port.terminate?.();
+      }
+    }
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.close();
+  }
+}
+
+/**
+ * Lazy, batched, cancellable async stream over MQL query results (`for await..of`).
+ *
+ * Pulls rows in chunks (`batchSize`, default 512) from the Worker to avoid per-row IPC overhead
+ * while keeping the browser main thread completely responsive.
+ */
+export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
+  readonly #client: HupaluClient;
+  readonly #streamId: number;
+  readonly #columns: readonly string[];
+  readonly #batchSize: number;
+  readonly #ctrl: CancelControl;
+  readonly #cleanupToken = {};
+  #buffer: QueryValue[][] = [];
+  #cursor = 0;
+  #done = false;
+  #closed = false;
+
+  /** @internal */
+  constructor(
+    client: HupaluClient,
+    streamId: number,
+    columns: readonly string[],
+    batchSize: number,
+    ctrl: CancelControl,
+  ) {
+    this.#client = client;
+    this.#streamId = streamId;
+    this.#columns = columns;
+    this.#batchSize = batchSize;
+    this.#ctrl = ctrl;
+    client._registerCleanup(this, { kind: "stream", streamId }, this.#cleanupToken);
+  }
+
+  get columns(): string[] {
+    return [...this.#columns];
+  }
+
+  get isClosed(): boolean {
+    return this.#closed;
+  }
+
+  get isCancelled(): boolean {
+    return this.#ctrl.isCancelled();
+  }
+
+  async next(): Promise<Row | null> {
+    if (this.#cursor < this.#buffer.length) {
+      const vals = this.#buffer[this.#cursor++]!;
+      return new Row(this.#columns, vals);
+    }
+    if (this.#done || this.#closed) {
+      return null;
+    }
+    const batch = await this.nextBatch(this.#batchSize);
+    if (batch.length === 0) return null;
+    if (batch.length === 1) return batch[0]!;
+    // Store remaining rows from this batch for subsequent `next()` calls.
+    this.#buffer = batch.slice(1).map((r) => r.values());
+    this.#cursor = 0;
+    return batch[0]!;
+  }
+
+  async nextBatch(size: number = this.#batchSize): Promise<Row[]> {
+    if (size < 1 || !Number.isInteger(size)) {
+      throw new HupaluError("ERR_HUPALUDB_PARAMETER", "Batch size must be a positive integer");
+    }
+    if (this.#closed) return [];
+    const out: Row[] = [];
+    while (this.#cursor < this.#buffer.length && out.length < size) {
+      out.push(new Row(this.#columns, this.#buffer[this.#cursor++]!));
+    }
+    if (out.length === size || this.#done) {
+      return out;
+    }
+    this.#buffer = [];
+    this.#cursor = 0;
+    try {
+      const res = await this.#client._call({
+        op: "streamNextBatch",
+        streamId: this.#streamId,
+        batchSize: size - out.length,
+      });
+      if (res.op !== "streamNextBatch") {
+        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected streamNextBatch response");
+      }
+      for (const vals of res.rows) {
+        out.push(new Row(this.#columns, vals));
+      }
+      if (res.done) {
+        this.#markClosed();
+      }
+      return out;
+    } catch (err) {
+      this.#markClosed();
+      throw remapCancelError(err, this.#ctrl);
+    }
+  }
+
+  async collect(): Promise<QueryResult> {
+    const rows: QueryValue[][] = [];
+    while (this.#cursor < this.#buffer.length) {
+      rows.push(this.#buffer[this.#cursor++]!);
+    }
+    this.#buffer = [];
+    this.#cursor = 0;
+    if (this.#done || this.#closed) {
+      return new QueryResult(this.#columns, rows);
+    }
+    try {
+      const res = await this.#client._call({ op: "streamCollect", streamId: this.#streamId });
+      this.#markClosed();
+      if (res.op !== "query") {
+        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected streamCollect response");
+      }
+      for (const r of res.rows) rows.push(r);
+      return new QueryResult(this.#columns, rows);
+    } catch (err) {
+      this.#markClosed();
+      throw remapCancelError(err, this.#ctrl);
+    }
+  }
+
+  async cancel(): Promise<void> {
+    this.#ctrl.triggerCancel();
+    if (this.#closed) return;
+    try {
+      await this.#client._call({ op: "streamCancel", streamId: this.#streamId });
+    } catch {
+      // Ignore if stream already finished.
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#ctrl.triggerCancel();
+    this.#markClosed();
+    try {
+      await this.#client._call({ op: "streamClose", streamId: this.#streamId });
+    } catch {
+      // Ignore close errors after worker shutdown.
+    }
+  }
+
+  #markClosed(): void {
+    this.#done = true;
+    this.#closed = true;
+    this.#ctrl.cleanup();
+    this.#client._unregisterCleanup(this.#cleanupToken);
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterableIterator<Row> {
+    try {
+      while (true) {
+        const batch = await this.nextBatch(this.#batchSize);
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          yield row;
+        }
+      }
+    } finally {
+      await this.close();
+    }
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.close();
+  }
+}
+
+/**
+ * Exclusive ACID write transaction held in the Dedicated Web Worker.
+ * Automatically rolls back on `Symbol.asyncDispose` (or GC) if not committed.
+ */
+export class WriteTransaction implements AsyncDisposable {
+  readonly #client: HupaluClient;
+  readonly #txId: number;
+  readonly #cleanupToken = {};
+  #active = true;
+
+  /** @internal */
+  constructor(client: HupaluClient, txId: number) {
+    this.#client = client;
+    this.#txId = txId;
+    client._registerCleanup(this, { kind: "tx", txId }, this.#cleanupToken);
+  }
+
+  get isActive(): boolean {
+    return this.#active;
+  }
+
+  async execute(
+    mql: string,
+    params?: Params,
+    options?: QueryOptions,
+  ): Promise<MutationSummary> {
+    if (!this.#active) {
+      throw new HupaluError(
+        "ERR_HUPALUDB_QUERY",
+        "Write transaction is already closed (committed or rolled back)",
+      );
+    }
+    const ctrl = createCancelControl(options, this.#client.sabSupported);
+    try {
+      const res = await this.#client._call({
+        op: "txExecute",
+        txId: this.#txId,
+        mql,
+        params,
+        cancelFlag: ctrl.cancelFlag,
+      });
+      if (res.op !== "execute") {
+        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected txExecute response");
+      }
+      return res.summary;
+    } catch (err) {
+      throw remapCancelError(err, ctrl);
+    } finally {
+      ctrl.cleanup();
+    }
+  }
+
+  async query(mql: string, params?: Params): Promise<QueryResult> {
+    if (!this.#active) {
+      throw new HupaluError(
+        "ERR_HUPALUDB_QUERY",
+        "Write transaction is already closed (committed or rolled back)",
+      );
+    }
+    const res = await this.#client._call({ op: "txQuery", txId: this.#txId, mql, params });
+    if (res.op !== "query") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected txQuery response");
+    }
+    return new QueryResult(res.columns, res.rows);
+  }
+
+  async commit(): Promise<void> {
+    if (!this.#active) {
+      throw new HupaluError(
+        "ERR_HUPALUDB_QUERY",
+        "Write transaction is already closed (committed or rolled back)",
+      );
+    }
+    this.#active = false;
+    this.#client._unregisterCleanup(this.#cleanupToken);
+    await this.#client._call({ op: "txCommit", txId: this.#txId });
+  }
+
+  async rollback(): Promise<void> {
+    if (!this.#active) return;
+    this.#active = false;
+    this.#client._unregisterCleanup(this.#cleanupToken);
+    await this.#client._call({ op: "txRollback", txId: this.#txId });
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    if (this.#active) {
+      await this.rollback();
+    }
+  }
+}
+
+/**
+ * Main-thread async handle to a HupaluDB database running inside a Dedicated Web Worker.
+ *
+ * Every method returns a `Promise` so the browser UI thread is never blocked.
+ */
+export class Database implements AsyncDisposable {
+  readonly #client: HupaluClient;
+  readonly #dbId: number;
+  readonly #path: string;
+  readonly #readOnly: boolean;
+  readonly #storage: StorageMode;
+  readonly #cleanupToken = {};
+  #closed = false;
+
+  /** @internal */
+  constructor(
+    client: HupaluClient,
+    dbId: number,
+    path: string,
+    readOnly: boolean,
+    storage: StorageMode,
+  ) {
+    this.#client = client;
+    this.#dbId = dbId;
+    this.#path = path;
+    this.#readOnly = readOnly;
+    this.#storage = storage;
+    client._registerCleanup(this, { kind: "db", dbId }, this.#cleanupToken);
+  }
+
+  get path(): string {
+    return this.#path;
+  }
+
+  get readOnly(): boolean {
+    return this.#readOnly;
+  }
+
+  get storage(): StorageMode {
+    return this.#storage;
+  }
+
+  get isClosed(): boolean {
+    return this.#closed;
+  }
+
+  #ensureOpen(): void {
+    if (this.#closed) {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Database handle is closed");
+    }
+  }
+
+  /** Execute an MQL read query asynchronously in the Worker. */
+  async query(mql: string, params?: Params, options?: QueryOptions): Promise<QueryResult> {
+    this.#ensureOpen();
+    const ctrl = createCancelControl(options, this.#client.sabSupported, (timedOut) => {
+      if (timedOut && !this.#client.sabSupported && options?.terminateOnTimeout) {
+        this.#client._terminateForTimeout();
+      }
+    });
+    try {
+      const res = await this.#client._call({
+        op: "query",
+        dbId: this.#dbId,
+        mql,
+        params,
+        cancelFlag: ctrl.cancelFlag,
+      });
+      if (res.op !== "query") {
+        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected query response");
+      }
+      return new QueryResult(res.columns, res.rows);
+    } catch (err) {
+      throw remapCancelError(err, ctrl);
+    } finally {
+      ctrl.cleanup();
+    }
+  }
+
+  /** Open a lazy, batched, cancellable `AsyncRowStream` (`for await..of`). */
+  async queryStream(
+    mql: string,
+    params?: Params,
+    options?: StreamOptions,
+  ): Promise<AsyncRowStream> {
+    this.#ensureOpen();
+    const batchSize = options?.batchSize ?? DEFAULT_STREAM_BATCH_SIZE;
+    if (batchSize < 1 || !Number.isInteger(batchSize)) {
+      throw new HupaluError("ERR_HUPALUDB_PARAMETER", "batchSize must be a positive integer");
+    }
+
+    let openedStreamId: number | null = null;
+    const ctrl = createCancelControl(options, this.#client.sabSupported, (timedOut) => {
+      if (timedOut && !this.#client.sabSupported && options?.terminateOnTimeout) {
+        this.#client._terminateForTimeout();
+        return;
+      }
+      if (openedStreamId !== null) {
+        void this.#client._call({ op: "streamCancel", streamId: openedStreamId }).catch(() => {});
+      }
+    });
+
+    try {
+      const res = await this.#client._call({
+        op: "openStream",
+        dbId: this.#dbId,
+        mql,
+        params,
+        cancelFlag: ctrl.cancelFlag,
+      });
+      if (res.op !== "openStream") {
+        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openStream response");
+      }
+      openedStreamId = res.streamId;
+      if (ctrl.isCancelled()) {
+        void this.#client._call({ op: "streamCancel", streamId: res.streamId }).catch(() => {});
+      }
+      return new AsyncRowStream(this.#client, res.streamId, res.columns, batchSize, ctrl);
+    } catch (err) {
+      ctrl.cleanup();
+      throw remapCancelError(err, ctrl);
+    }
+  }
+
+  /** Execute an auto-committed MQL update statement (`INSERT`, `SET`, `REMOVE`, `DELETE`, DDL). */
+  async execute(
+    mql: string,
+    params?: Params,
+    options?: QueryOptions,
+  ): Promise<MutationSummary> {
+    this.#ensureOpen();
+    const ctrl = createCancelControl(options, this.#client.sabSupported, (timedOut) => {
+      if (timedOut && !this.#client.sabSupported && options?.terminateOnTimeout) {
+        this.#client._terminateForTimeout();
+      }
+    });
+    try {
+      const res = await this.#client._call({
+        op: "execute",
+        dbId: this.#dbId,
+        mql,
+        params,
+        cancelFlag: ctrl.cancelFlag,
+      });
+      if (res.op !== "execute") {
+        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected execute response");
+      }
+      return res.summary;
+    } catch (err) {
+      throw remapCancelError(err, ctrl);
+    } finally {
+      ctrl.cleanup();
+    }
+  }
+
+  /** Begin an explicit ACID write transaction. */
+  async beginWrite(): Promise<WriteTransaction> {
+    this.#ensureOpen();
+    const res = await this.#client._call({ op: "beginWrite", dbId: this.#dbId });
+    if (res.op !== "beginWrite") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected beginWrite response");
+    }
+    return new WriteTransaction(this.#client, res.txId);
+  }
+
+  /**
+   * Run `fn` inside an ACID write transaction that auto-commits on resolve and auto-rolls back
+   * if `fn` throws or rejects.
+   */
+  async transaction<T>(fn: (tx: WriteTransaction) => Promise<T> | T): Promise<T> {
+    const tx = await this.beginWrite();
+    try {
+      const value = await fn(tx);
+      if (tx.isActive) {
+        await tx.commit();
+      }
+      return value;
+    } catch (err) {
+      if (tx.isActive) {
+        try {
+          await tx.rollback();
+        } catch {
+          // Preserve original user error.
+        }
+      }
+      throw err;
+    }
+  }
+
+  /** Persist catalog statistics/metadata and flush all dirty buffer pages. */
+  async flush(): Promise<void> {
+    this.#ensureOpen();
+    await this.#client._call({ op: "flush", dbId: this.#dbId });
+  }
+
+  /** Return a snapshot of catalog statistics. */
+  async stats(): Promise<DatabaseStats> {
+    this.#ensureOpen();
+    const res = await this.#client._call({ op: "stats", dbId: this.#dbId });
+    if (res.op !== "stats") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected stats response");
+    }
+    return res.stats;
+  }
+
+  /** Check on-disk structure integrity (returns an empty array when intact). */
+  async checkIntegrity(): Promise<string[]> {
+    this.#ensureOpen();
+    const res = await this.#client._call({ op: "checkIntegrity", dbId: this.#dbId });
+    if (res.op !== "checkIntegrity") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected checkIntegrity response");
+    }
+    return res.problems;
+  }
+
+  /** Generate an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query. */
+  async explain(
+    mql: string,
+    params?: Params,
+    options?: ExplainOptions,
+  ): Promise<ExplainReport> {
+    this.#ensureOpen();
+    const res = await this.#client._call({
+      op: "explain",
+      dbId: this.#dbId,
+      mql,
+      params,
+      analyze: options?.analyze,
+    });
+    if (res.op !== "explain") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected explain response");
+    }
+    return res.report;
+  }
+
+  /**
+   * Export the complete database folder (`graph.db` + any `tensor_k*_*.{vec,meta}` sidecars)
+   * as a `{ [fileName]: Uint8Array }` bundle transferred zero-copy from the Worker.
+   */
+  async exportBundle(): Promise<GraphBundle> {
+    this.#ensureOpen();
+    const res = await this.#client._call({ op: "exportBundle", dbId: this.#dbId });
+    if (res.op !== "exportBundle") {
+      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected exportBundle response");
+    }
+    return res.bundle;
+  }
+
+  /** Close this database handle immediately, releasing Worker resources and any Web Lock. */
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#client._unregisterCleanup(this.#cleanupToken);
+    await this.#client._call({ op: "closeDb", dbId: this.#dbId });
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.close();
+  }
+}
+
+/** Create a dedicated `HupaluClient` backed by its own Web Worker. */
+export async function createClient(options?: ClientOptions): Promise<HupaluClient> {
+  return HupaluClient.create(options);
+}
+
+// Default lazily-initialized shared browser Worker client for top-level `open`/`create` helpers.
+let defaultClientPromise: Promise<HupaluClient> | null = null;
+
+async function getDefaultClient(): Promise<HupaluClient> {
+  if (!defaultClientPromise) {
+    defaultClientPromise = HupaluClient.create().catch((err) => {
+      defaultClientPromise = null;
+      throw err;
+    });
+  }
+  const client = await defaultClientPromise;
+  if (client.isClosed) {
+    defaultClientPromise = HupaluClient.create();
+    return defaultClientPromise;
+  }
+  return client;
+}
+
+/** Open an existing database using the default shared Dedicated Web Worker. */
+export async function open(path: string, options?: OpenOptions): Promise<Database> {
+  return (await getDefaultClient()).open(path, options);
+}
+
+/** Create a new empty database using the default shared Dedicated Web Worker. */
+export async function create(path: string, options?: CreateOptions): Promise<Database> {
+  return (await getDefaultClient()).create(path, options);
+}
+
+/** Open an existing database or create a new empty one using the default Dedicated Web Worker. */
+export async function openOrCreate(path: string, options?: CreateOptions): Promise<Database> {
+  return (await getDefaultClient()).openOrCreate(path, options);
+}
+
+/** Load a `graph.db` byte buffer into the default Dedicated Web Worker and open it. */
+export async function openFromBytes(
+  path: string,
+  bytes: Uint8Array,
+  options?: OpenOptions,
+): Promise<Database> {
+  return (await getDefaultClient()).openFromBytes(path, bytes, options);
+}
+
+/**
+ * Open a browser `File` or `Blob` (including multi-GB `graph.db` files).
+ * Defaults to instant zero-copy `"blob"` mode (with CoW writes unless `readOnly: true`);
+ * pass `{ storage: "opfs" }` to copy into persistent OPFS storage.
+ */
+export async function openFromFile(
+  path: string,
+  file: Blob,
+  options?: OpenFileOptions,
+): Promise<Database> {
+  return (await getDefaultClient()).openFromFile(path, file, options);
+}
+
+/** Load a multi-file database bundle into the default Dedicated Web Worker and open it. */
+export async function openFromBundle(
+  path: string,
+  bundle: GraphBundle,
+  options?: OpenOptions,
+): Promise<Database> {
+  return (await getDefaultClient()).openFromBundle(path, bundle, options);
+}
+
+/** Bulk-import a Quad Model (`.qm`) string into the default Dedicated Web Worker. */
+export async function importQm(
+  qmText: string,
+  path: string,
+  options?: ImportQmOptions,
+): Promise<ImportSummary> {
+  return (await getDefaultClient()).importQm(qmText, path, options);
+}
+
+/** Bulk-import a Quad Model (`.qm`) string into the default Dedicated Web Worker and open it. */
+export async function importQmAndOpen(
+  qmText: string,
+  path: string,
+  options?: ImportQmOptions,
+): Promise<{ db: Database; summary: ImportSummary }> {
+  return (await getDefaultClient()).importQmAndOpen(qmText, path, options);
+}

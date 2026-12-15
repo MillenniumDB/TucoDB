@@ -18,6 +18,7 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | Query Executor & CLI | `src/query/executor/`, `src/main.rs`, `src/cli/` | `docs/query_execution.md` | `cargo test -q --test cli_test --test optional_union_test --test aggregation_test --test path_query_test` |
 | Search, Tensors & Hybrid | `src/storage/text_index/`, `src/storage/sparse_search/`, `src/storage/tensor_store.rs` | `docs/search_architecture.md`, `docs/search_user_guide.md` | `cargo test -q --test bm25_hybrid_test --test text_index_test --test tensor_test` |
 | Python & Node Bindings | `bindings/python/`, `bindings/node/` | `README.md` | `pytest bindings/python/tests` / `npm test` (in `bindings/node`) |
+| WebAssembly Bindings | `bindings/wasm/`, `src/storage/vfs/mem.rs`, `src/platform/` | `bindings/wasm/README.md` | `npm test` & `npm run test:browser` (in `bindings/wasm`) |
 | E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `scripts\run-tests.cmd --no-color --failures-only [FILTER]` |
 
 ## Token-Efficient Build & Test Workflow

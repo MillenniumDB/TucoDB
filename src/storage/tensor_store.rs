@@ -27,6 +27,7 @@ const FLAG_ALIVE: u8 = 1;
 const SCAN_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Minimum slot count before spawning worker threads for parallel scanning.
+#[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_SCAN_THRESHOLD: u32 = 2048;
 
 thread_local! {
@@ -214,6 +215,7 @@ impl Ord for HeapItem {
 
 impl TensorFileStore {
     /// [`Self::open_or_create_on`] the operating system's file system.
+    #[cfg(feature = "os-fs")]
     #[allow(clippy::too_many_arguments)]
     pub fn open_or_create(
         graph_dir: &Path,
@@ -802,6 +804,7 @@ impl TensorFileStore {
             meta_bytes[off..off + META_RECORD_SIZE].copy_from_slice(rec);
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
         let num_threads = if slot_count < PARALLEL_SCAN_THRESHOLD {
             1
         } else {
@@ -810,6 +813,8 @@ impl TensorFileStore {
                 .unwrap_or(1)
                 .min(16)
         };
+        #[cfg(target_arch = "wasm32")]
+        let num_threads = 1usize;
 
         let stride = self.vector_byte_len();
         let slots_per_chunk = (SCAN_CHUNK_BYTES / stride).max(1) as u32;
@@ -915,6 +920,14 @@ impl TensorFileStore {
         };
 
         let mut merged: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n.min(1024) + 1);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = num_threads;
+            for item in scan_range(0, slot_count)? {
+                merged.push(item);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if num_threads <= 1 {
             for item in scan_range(0, slot_count)? {
                 merged.push(item);

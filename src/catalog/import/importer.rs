@@ -1,10 +1,15 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{File, OpenOptions};
+#[cfg(feature = "os-fs")]
+use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
-use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
+#[cfg(feature = "os-fs")]
+use std::io::BufReader;
+use std::io::{self, BufRead, BufWriter, Write};
 use std::ops::BitXor;
 use std::path::{Path, PathBuf};
+
+use crate::platform::time::Instant;
 
 /// Fast non-cryptographic FxHash `BuildHasher` for bulk-import interning maps.
 #[derive(Default, Clone, Copy)]
@@ -139,18 +144,45 @@ use crate::catalog::value::{DateTime, Decimal, Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
 use crate::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
-use crate::storage::file::{
-    FileLockError, existing_database_reason, resolve_graph_paths, try_lock_file,
-};
+use crate::storage::file::{FileLockError, existing_database_reason, resolve_graph_paths_in};
 use crate::storage::page::PAGE_SIZE;
-use crate::storage::file::PositionedIo;
 use crate::storage::tensor_store::{
     META_RECORD_SIZE, encode_alive_meta, encode_free_meta, tensor_meta_path, tensor_vec_path,
 };
+use crate::storage::vfs::{DbFile, OpenMode, Vfs};
+
+/// Sequential `std::io::Write` adapter over a [`DbFile`] using positioned writes so buffered
+/// bulk output works identically on `Vfs::Os`, `Vfs::Memory`, and `Vfs::Custom` (e.g. OPFS).
+struct DbFileWriter {
+    file: DbFile,
+    pos: u64,
+}
+
+impl DbFileWriter {
+    fn new(file: DbFile) -> Self {
+        Self { file, pos: 0 }
+    }
+
+    fn into_file(self) -> DbFile {
+        self.file
+    }
+}
+
+impl Write for DbFileWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write_all_at(buf, self.pos)?;
+        self.pos += buf.len() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 struct BulkTensorWriter {
-    vec_writer: BufWriter<File>,
-    meta_writer: BufWriter<File>,
+    vec_writer: BufWriter<DbFileWriter>,
+    meta_writer: BufWriter<DbFileWriter>,
     slot_count: u32,
 }
 
@@ -164,20 +196,18 @@ fn ext_prefix(bytes: &[u8]) -> [u8; 2] {
 }
 
 impl BulkTensorWriter {
-    fn create(graph_dir: &Path, key_id: u32, is_edge: bool) -> Result<Self> {
-        let vec_file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(tensor_vec_path(graph_dir, key_id, is_edge))?;
-        let meta_file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(tensor_meta_path(graph_dir, key_id, is_edge))?;
+    fn create(vfs: &Vfs, graph_dir: &Path, key_id: u32, is_edge: bool) -> Result<Self> {
+        let vec_file = vfs.open(
+            &tensor_vec_path(graph_dir, key_id, is_edge),
+            OpenMode::CreateTruncate,
+        )?;
+        let meta_file = vfs.open(
+            &tensor_meta_path(graph_dir, key_id, is_edge),
+            OpenMode::CreateTruncate,
+        )?;
         Ok(Self {
-            vec_writer: BufWriter::with_capacity(256 * 1024, vec_file),
-            meta_writer: BufWriter::with_capacity(64 * 1024, meta_file),
+            vec_writer: BufWriter::with_capacity(256 * 1024, DbFileWriter::new(vec_file)),
+            meta_writer: BufWriter::with_capacity(64 * 1024, DbFileWriter::new(meta_file)),
             slot_count: 0,
         })
     }
@@ -257,6 +287,7 @@ pub struct ImportSummary {
 /// Orchestrates end-to-end bulk import from Quad Model text streams into graph database files.
 pub struct BulkImporter {
     config: ImportConfig,
+    vfs: Vfs,
     label2id: FastHashMap<String, u32>,
     key2id: FastHashMap<String, u32>,
     labels_vec: Vec<String>,
@@ -305,7 +336,14 @@ struct ImportOutput {
 }
 
 impl BulkImporter {
+    /// Creates a new `BulkImporter` targeting the default [`Vfs`] (`Vfs::Os` on native builds,
+    /// `Vfs::Memory` when `os-fs` is disabled).
     pub fn new(config: ImportConfig) -> Result<Self> {
+        Self::new_with_vfs(config, Vfs::default())
+    }
+
+    /// Creates a new `BulkImporter` that writes the database and any tensor sidecars onto `vfs`.
+    pub fn new_with_vfs(config: ImportConfig, vfs: Vfs) -> Result<Self> {
         let (node_name, node_label, node_key_value, edge_key_value, from_to_label_edge, ext2id) =
             if let Some(temp_dir) = &config.temp_dir {
                 (
@@ -329,6 +367,7 @@ impl BulkImporter {
 
         Ok(Self {
             config,
+            vfs,
             label2id: FastHashMap::default(),
             key2id: FastHashMap::default(),
             labels_vec: Vec::new(),
@@ -363,38 +402,33 @@ impl BulkImporter {
     /// Opens `graph.db` for a fresh import. Imports only go into a new or empty target: the
     /// file is locked for the whole import (like an open database) and must be empty, with no
     /// leftover rollback journal or tensor sidecars, so nothing from an older database survives.
-    fn init_db_writer<P: AsRef<Path>>(&mut self, db_path: P) -> Result<BufWriter<File>> {
-        let (graph_dir, db_file_path) = resolve_graph_paths(db_path.as_ref());
-        let created_dir = !graph_dir.exists();
-        let new_dirs = crate::storage::vfs::Vfs::Os.missing_dirs(&graph_dir);
-        std::fs::create_dir_all(&graph_dir)?;
+    fn init_db_writer<P: AsRef<Path>>(&mut self, db_path: P) -> Result<BufWriter<DbFileWriter>> {
+        let (graph_dir, db_file_path) = resolve_graph_paths_in(&self.vfs, db_path.as_ref());
+        let created_dir = !self.vfs.exists(&graph_dir);
+        let new_dirs = self.vfs.missing_dirs(&graph_dir);
+        self.vfs.create_dir_all(&graph_dir)?;
         self.output.new_dirs = new_dirs;
         self.graph_dir = graph_dir;
         if created_dir {
             self.output.created_dir = true;
         }
-        let db_file_preexisted = db_file_path.exists();
-        let db_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&db_file_path)?;
+        let db_file_preexisted = self.vfs.exists(&db_file_path);
+        let db_file = self.vfs.open(&db_file_path, OpenMode::ReadWriteCreate)?;
         if !db_file_preexisted {
             // Ours to remove if the checks below or the import fail.
             self.output.db_file_path = db_file_path.clone();
             self.output.claimed = true;
         }
-        match try_lock_file(&db_file, false) {
+        match db_file.try_lock(false) {
             Ok(()) => {}
             Err(FileLockError::WouldBlock) => {
                 return Err(DatabaseError::DatabaseLocked(db_file_path));
             }
             Err(FileLockError::Io(e)) => return Err(DatabaseError::Io(e)),
         }
-        let db_len = db_file.metadata()?.len();
+        let db_len = db_file.len()?;
         if let Some(reason) = existing_database_reason(
-            &crate::storage::vfs::Vfs::Os,
+            &self.vfs,
             &self.graph_dir,
             &db_file_path,
             db_len,
@@ -405,7 +439,7 @@ impl BulkImporter {
         self.output.db_file_path = db_file_path;
         self.output.db_file_preexisted = db_file_preexisted;
 
-        let mut db_writer = BufWriter::with_capacity(4 * 1024 * 1024, db_file);
+        let mut db_writer = BufWriter::with_capacity(4 * 1024 * 1024, DbFileWriter::new(db_file));
 
         // Reserve Page 0 (placeholder 4096 zeroed bytes)
         let page0_buf = [0u8; PAGE_SIZE];
@@ -434,18 +468,19 @@ impl BulkImporter {
             return;
         }
         for path in &out.sidecars {
-            let _ = std::fs::remove_file(path);
+            let _ = self.vfs.remove_file(path);
         }
         if out.db_file_preexisted {
-            if let Ok(f) = OpenOptions::new().write(true).open(&out.db_file_path)
-                && try_lock_file(&f, false).is_ok()
+            if let Ok(f) = self.vfs.open(&out.db_file_path, OpenMode::ReadWrite)
+                && f.try_lock(false).is_ok()
             {
                 let _ = f.set_len(0);
             }
         } else {
-            let _ = std::fs::remove_file(&out.db_file_path);
+            let _ = self.vfs.remove_file(&out.db_file_path);
         }
-        if out.created_dir {
+        #[cfg(feature = "os-fs")]
+        if out.created_dir && matches!(self.vfs, Vfs::Os) {
             // Only succeeds if the folder is empty again.
             let _ = std::fs::remove_dir(&self.graph_dir);
         }
@@ -468,7 +503,7 @@ impl BulkImporter {
         let mut external_writer = ExternalWriter::new(PAGE_SIZE as u64);
 
         // Phase 1: Parse input tokens (borrowing external strings directly from `input_text`)
-        let t_parse = std::time::Instant::now();
+        let t_parse = Instant::now();
         let mut ext_store = if input_text.len() > 64 * 1024 {
             self.node_name2id
                 .reserve((input_text.len() / 1024).min(4_000_000));
@@ -502,6 +537,7 @@ impl BulkImporter {
     /// Performs a streaming bulk import from a `.qm` file on disk into `db_path` (a graph folder
     /// containing `graph.db` and sibling tensor files, or an explicit `.db` file path), reading
     /// line-aligned 4 MB chunks without loading the entire file into RAM.
+    #[cfg(feature = "os-fs")]
     pub fn import_from_file<P: AsRef<Path>, Q: AsRef<Path>>(
         &mut self,
         input_path: P,
@@ -592,7 +628,7 @@ impl BulkImporter {
 
         loop {
             chunk.clear();
-            let t_read = std::time::Instant::now();
+            let t_read = Instant::now();
             while chunk.len() < chunk_target_bytes {
                 let n = reader.read_until(b'\n', &mut chunk)?;
                 if n == 0 {
@@ -606,7 +642,7 @@ impl BulkImporter {
                 break;
             }
 
-            let t_parse = std::time::Instant::now();
+            let t_parse = Instant::now();
             let mut rest: &[u8] = &chunk;
             if current_line == 1 && bytes_read == chunk.len() as u64 {
                 // First chunk: a UTF-8 byte order mark is not part of the first line.
@@ -664,13 +700,13 @@ impl BulkImporter {
 
     fn finish_import_after_parse(
         &mut self,
-        mut db_writer: BufWriter<File>,
+        mut db_writer: BufWriter<DbFileWriter>,
         mut external_writer: ExternalWriter,
         read_secs: f64,
         bytes_read: u64,
         mut parse_secs: f64,
     ) -> Result<ImportSummary> {
-        let t_flush = std::time::Instant::now();
+        let t_flush = Instant::now();
         // Flush sidecar tensor writers and record final slot counts
         for (&(key_id, is_edge), tw) in &mut self.tensor_writers {
             tw.finish()?;
@@ -688,7 +724,7 @@ impl BulkImporter {
         parse_secs += t_flush.elapsed().as_secs_f64();
 
         // Finalize stream appends (ext2id records were already emitted on external-string interning)
-        let t_ext2id = std::time::Instant::now();
+        let t_ext2id = Instant::now();
         self.ext2id.finish_appends()?;
         self.node_name.finish_appends()?;
         self.node_label.finish_appends()?;
@@ -961,10 +997,13 @@ impl BulkImporter {
         record_tree("label_to_from_edge", s, w, r_ltfe.total_pages);
 
         // Phase 4: Flush buffered writes and finalize Catalog Page 0 + Dictionary Continuation Pages
-        let t_finalize = std::time::Instant::now();
-        let mut db_file = db_writer.into_inner().map_err(|e| e.into_error())?;
+        let t_finalize = Instant::now();
+        let db_file = db_writer
+            .into_inner()
+            .map_err(|e| e.into_error())?
+            .into_file();
         self.finalize_catalog(
-            &mut db_file,
+            &db_file,
             bpt_node_name,
             bpt_name_node,
             bpt_node_label,
@@ -992,10 +1031,10 @@ impl BulkImporter {
         // sidecars, their directory entries, and the folders the import created.
         let mut files = vec![self.output.db_file_path.clone()];
         files.extend(self.output.sidecars.iter().cloned());
-        crate::storage::vfs::Vfs::Os.make_new_files_durable(&files, &self.output.new_dirs)?;
+        self.vfs.make_new_files_durable(&files, &self.output.new_dirs)?;
         timings.finalize_secs = t_finalize.elapsed().as_secs_f64();
 
-        let final_file_size = db_file.metadata()?.len();
+        let final_file_size = db_file.len()?;
         let total_pages = (final_file_size / PAGE_SIZE as u64) as u32;
 
         Ok(ImportSummary {
@@ -1215,9 +1254,10 @@ impl BulkImporter {
             let Some(meta) = self.tensor_keys.get_mut(&key_id) else {
                 continue;
             };
-            let meta_file = OpenOptions::new()
-                .write(true)
-                .open(tensor_meta_path(&self.graph_dir, key_id, is_edge))?;
+            let meta_file = self.vfs.open(
+                &tensor_meta_path(&self.graph_dir, key_id, is_edge),
+                OpenMode::ReadWrite,
+            )?;
             let head = if is_edge {
                 &mut meta.edge_free_head
             } else {
@@ -1836,7 +1876,7 @@ impl BulkImporter {
                     self.output
                         .sidecars
                         .push(tensor_meta_path(&self.graph_dir, key_id, is_edge));
-                    e.insert(BulkTensorWriter::create(&self.graph_dir, key_id, is_edge)?)
+                    e.insert(BulkTensorWriter::create(&self.vfs, &self.graph_dir, key_id, is_edge)?)
                 }
             };
             let slot_id = tw.append(entity_id, &raw_bytes, norm)?;
@@ -2048,7 +2088,7 @@ impl BulkImporter {
     #[allow(clippy::too_many_arguments)]
     fn finalize_catalog(
         &self,
-        db_file: &mut File,
+        db_file: &DbFile,
         bpt_node_name: u32,
         bpt_name_node: u32,
         bpt_node_label: u32,
@@ -2241,22 +2281,21 @@ impl BulkImporter {
 
         if continuation_pages.is_empty() {
             // Only Page 0 was needed
-            db_file.seek(SeekFrom::Start(0))?;
-            db_file.write_all(&current_buf)?;
+            db_file.write_all_at(&current_buf, 0)?;
         } else {
             // Write Page 0
-            db_file.seek(SeekFrom::Start(0))?;
-            db_file.write_all(&continuation_pages[0])?;
+            db_file.write_all_at(&continuation_pages[0], 0)?;
 
-            // Seek to the end to append continuation pages
-            db_file.seek(SeekFrom::End(0))?;
+            // Append continuation pages at the end of the file
+            let mut end_offset = db_file.len()?;
             for page in &continuation_pages[1..] {
-                db_file.write_all(page)?;
+                db_file.write_all_at(page, end_offset)?;
+                end_offset += page.len() as u64;
             }
-            db_file.write_all(&current_buf)?;
+            db_file.write_all_at(&current_buf, end_offset)?;
         }
 
-        db_file.flush()?;
+        db_file.sync_all()?;
         Ok(())
     }
 }

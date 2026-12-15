@@ -10,7 +10,9 @@ pub mod text_search;
 pub mod vfs;
 
 pub use buffer_manager::BufferManager;
-pub use file::{MAIN_DB_FILENAME, resolve_existing_graph_folder, resolve_graph_paths};
+#[cfg(feature = "os-fs")]
+pub use file::resolve_existing_graph_folder;
+pub use file::{FileLockError, MAIN_DB_FILENAME, resolve_graph_paths, resolve_graph_paths_in};
 pub use page::{PAGE_SIZE, PageGuard, PageId};
 pub use sparse_search::{
     Bm25BuildSummary, Bm25Config, Bm25Index, Bm25IndexHook, Bm25SearchHit, DEFAULT_BM25_B,
@@ -19,8 +21,8 @@ pub use sparse_search::{
 pub use tensor_store::{
     META_RECORD_SIZE, TensorFileStore, TensorStoreManager, tensor_meta_path, tensor_vec_path,
 };
-pub use vfs::{DbFile, OpenMode, Vfs};
 pub use text_search::{
     NormalizeType, PagedTrie, SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig,
     TextIndexHook, TextSearchHit, TokenizeType,
 };
+pub use vfs::{DbFile, FileBackend, MemFile, MemFs, OpenMode, Vfs, VfsBackend};

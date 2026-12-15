@@ -118,9 +118,9 @@ Press `Ctrl+C` to cancel a long-running query, or type `exit` / `quit` to leave 
 
 See [docs/query_execution.md](docs/query_execution.md) and [docs/search_user_guide.md](docs/search_user_guide.md) for the full query and search manuals.
 
-## Embedded Bindings (Python & Node.js)
+## Embedded Bindings (Python, Node.js & WebAssembly)
 
-Native embedded bindings live under `bindings/` with full read/write parity: database creation (`create` / `open_or_create`), streaming bulk import (`import_file` / `import_stdin`), parameterized MQL queries & `Tensor` bindings, lazy `RowStream` iteration with timeouts & cancellation (`timeout_ms`/`CancelToken`/`KeyboardInterrupt` in Python; `timeoutMs`/`AbortSignal`/`CancelToken` in Node), auto-committed mutations (`execute` for `INSERT`/`SET`/`REMOVE`/`DELETE` and `CREATE`/`DROP` text & BM25 indexes), explicit ACID write transactions (`write_tx()` / `transaction()` / `beginWrite()`), `flush()`, `stats()`, `check_integrity()` / `checkIntegrity()`, and `explain()`.
+Embedded bindings live under `bindings/` with full read/write parity: database creation (`create` / `open_or_create`), bulk import (`import_file` / `import_stdin` on native; `importQm` / `importQmAndOpen` in WASM), parameterized MQL queries & `Tensor` bindings, lazy `RowStream` iteration with timeouts & cancellation (`timeout_ms`/`CancelToken`/`KeyboardInterrupt` in Python; `timeoutMs`/`AbortSignal`/`CancelToken` in Node & WASM), auto-committed mutations (`execute` for `INSERT`/`SET`/`REMOVE`/`DELETE` and `CREATE`/`DROP` text & BM25 indexes), explicit ACID write transactions (`write_tx()` / `transaction()` / `beginWrite()`), `flush()`, `stats()`, `check_integrity()` / `checkIntegrity()`, and `explain()`.
 
 ```bash
 # Python (PyO3 + maturin, Python >= 3.11)
@@ -130,6 +130,11 @@ pytest bindings/python/tests
 # Node.js / TypeScript (napi-rs, Node >= 18)
 cd bindings/node
 npm install && npm run build && npm run typecheck && npm test
+
+# Browser / WebAssembly (@hupaludb/wasm, Dedicated Web Worker + OPFS, Node >= 20)
+cd bindings/wasm
+npm install && npm run build:release && npm run typecheck && npm test
+npm run test:browser  # Playwright E2E (OPFS persistence, Web Locks, COOP/COEP)
 ```
 
 ### Python examples ([`import_example.py`](bindings/python/examples/import_example.py), [`crud_and_tx_example.py`](bindings/python/examples/crud_and_tx_example.py), [`streaming_and_cancel_example.py`](bindings/python/examples/streaming_and_cancel_example.py))
@@ -185,7 +190,24 @@ const reopened = openOrCreate("family");
 reopened.close();
 ```
 
-**Decimals** (exact fixed-point, 4 fractional digits): Python returns `decimal.Decimal` and accepts it as a parameter (extra digits rounded half-to-even); Node.js returns the exact decimal string (e.g. `"19.99"`), since JavaScript has no decimal type.
+### Browser / WebAssembly example ([`bindings/wasm/README.md`](bindings/wasm/README.md))
+
+```ts
+import { openOrCreate, tensorF32 } from "@hupaludb/wasm";
+
+// Executes off the browser main thread in a Dedicated Web Worker with OPFS persistence
+await using db = await openOrCreate("/graphs/my_graph");
+
+await db.execute("INSERT (N1 :Person {name: $name, emb: $emb})", {
+  name: "Ada",
+  emb: tensorF32([1, 0, 0, 0]),
+});
+
+const res = await db.query("MATCH (?p :Person) RETURN ?p.name, ?p.emb");
+console.log(res.toObjects());
+```
+
+**Decimals** (exact fixed-point, 4 fractional digits): Python returns `decimal.Decimal` and accepts it as a parameter (extra digits rounded half-to-even); Node.js and WASM return the exact decimal string (e.g. `"19.99"`), since JavaScript has no decimal type.
 
 ## Storage Layout, Backups & Beta Status
 
@@ -258,7 +280,8 @@ hupaludb/
 │   └── main.rs           # `hupaludb` CLI entrypoint
 ├── bindings/
 │   ├── python/           # Python embedded bindings (PyO3 / maturin)
-│   └── node/             # Node.js / TypeScript embedded bindings (napi-rs)
+│   ├── node/             # Node.js / TypeScript embedded bindings (napi-rs)
+│   └── wasm/             # Browser / WebAssembly bindings (wasm-bindgen, Dedicated Worker + OPFS)
 ├── examples/             # Standalone examples (e.g., test_bpt)
 ├── tests/                # Rust unit and subsystem integration tests
 ├── integration_tests/    # End-to-end Quad Model datasets, MQL queries, and expected CSVs

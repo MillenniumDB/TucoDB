@@ -1,5 +1,8 @@
+#[cfg(feature = "os-fs")]
 use std::fs::File;
-use std::io::{self, Error, ErrorKind};
+use std::io;
+#[cfg(feature = "os-fs")]
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
 /// Name of the primary B+Tree/catalog database file inside a graph folder.
@@ -39,21 +42,17 @@ pub fn existing_database_reason(
 }
 
 /// Resolves a graph folder (containing `graph.db`) or an explicit `.db` file path
-/// into `(graph_dir, main_db_file)`.
+/// into `(graph_dir, main_db_file)` using `vfs` to probe existing directories/files.
 ///
-/// - Existing directory -> `(path, path.join("graph.db"))`
-/// - Existing regular file -> `(path.parent(), path)`
+/// - Existing directory in `vfs` -> `(path, path.join("graph.db"))`
+/// - Existing regular file in `vfs` -> `(path.parent(), path)`
 /// - Non-existent path with `.db` extension -> `(path.parent(), path)`
 /// - Non-existent path without `.db` extension -> `(path, path.join("graph.db"))`
-///
-/// Paths are resolved on the operating system's file system. A database on another
-/// [`Vfs`](crate::storage::vfs::Vfs) uses a path that does not exist on disk, so only the
-/// naming rules apply: a `.db` path names the file, anything else the folder.
-pub fn resolve_graph_paths(path: &Path) -> (PathBuf, PathBuf) {
-    if path.is_dir() {
+pub fn resolve_graph_paths_in(vfs: &crate::storage::vfs::Vfs, path: &Path) -> (PathBuf, PathBuf) {
+    if vfs.is_dir(path) {
         return (path.to_path_buf(), path.join(MAIN_DB_FILENAME));
     }
-    if path.is_file() {
+    if vfs.is_file(path) {
         let dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -61,6 +60,10 @@ pub fn resolve_graph_paths(path: &Path) -> (PathBuf, PathBuf) {
             .to_path_buf();
         return (dir, path.to_path_buf());
     }
+    resolve_graph_paths_by_name(path)
+}
+
+fn resolve_graph_paths_by_name(path: &Path) -> (PathBuf, PathBuf) {
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
@@ -75,8 +78,23 @@ pub fn resolve_graph_paths(path: &Path) -> (PathBuf, PathBuf) {
     (path.to_path_buf(), path.join(MAIN_DB_FILENAME))
 }
 
+/// Resolves a graph folder (containing `graph.db`) or an explicit `.db` file path
+/// into `(graph_dir, main_db_file)` on the operating system's file system (or by naming
+/// rules alone when `os-fs` is disabled).
+pub fn resolve_graph_paths(path: &Path) -> (PathBuf, PathBuf) {
+    #[cfg(feature = "os-fs")]
+    {
+        resolve_graph_paths_in(&crate::storage::vfs::Vfs::Os, path)
+    }
+    #[cfg(not(feature = "os-fs"))]
+    {
+        resolve_graph_paths_by_name(path)
+    }
+}
+
 /// Resolves a graph folder path strictly for CLI tools (`hupaludb query`, `hupaludb inspect`).
 /// Requires `folder` to be an existing directory containing `graph.db`.
+#[cfg(feature = "os-fs")]
 pub fn resolve_existing_graph_folder(folder: &Path) -> io::Result<PathBuf> {
     if !folder.exists() {
         return Err(Error::new(
@@ -109,12 +127,13 @@ pub fn resolve_existing_graph_folder(folder: &Path) -> io::Result<PathBuf> {
 }
 
 /// Cross-platform positioned read and write trait for database files.
+#[cfg(feature = "os-fs")]
 pub trait PositionedIo {
     fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()>;
     fn write_all_at(&self, buf: &[u8], offset: u64) -> io::Result<()>;
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "os-fs", windows))]
 impl PositionedIo for File {
     fn read_exact_at(&self, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
         use std::os::windows::fs::FileExt;
@@ -149,7 +168,7 @@ impl PositionedIo for File {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "os-fs", unix))]
 impl PositionedIo for File {
     fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         use std::os::unix::fs::FileExt;
@@ -162,7 +181,7 @@ impl PositionedIo for File {
     }
 }
 
-#[cfg(not(any(windows, unix)))]
+#[cfg(all(feature = "os-fs", not(any(windows, unix))))]
 impl PositionedIo for File {
     fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         use std::io::{Read, Seek, SeekFrom};
@@ -193,7 +212,7 @@ pub enum FileLockError {
 /// When `shared` is `true`, acquires a shared (reader) lock; otherwise acquires
 /// an exclusive (writer) lock. The lock is released automatically by the OS
 /// when `file` is closed.
-#[cfg(windows)]
+#[cfg(all(feature = "os-fs", windows))]
 pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
     use std::fs::TryLockError;
 
@@ -209,7 +228,7 @@ pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "os-fs", unix))]
 pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
     use std::ffi::c_int;
     use std::os::fd::AsRawFd;
@@ -241,7 +260,7 @@ pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
     }
 }
 
-#[cfg(not(any(windows, unix)))]
+#[cfg(all(feature = "os-fs", not(any(windows, unix))))]
 pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
     use std::fs::TryLockError;
 
@@ -257,7 +276,7 @@ pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "os-fs"))]
 mod tests {
     use super::*;
     use std::fs::OpenOptions;

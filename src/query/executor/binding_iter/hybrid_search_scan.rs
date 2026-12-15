@@ -329,8 +329,10 @@ impl BindingIter for HybridSearchScan {
             return Ok(());
         };
 
-        // Run sparse BM25 branch and dense tensor branch in parallel
+        // Run sparse BM25 branch and dense tensor branch in parallel on native targets,
+        // or sequentially on single-threaded wasm32 where spawning OS threads panics.
         let cancel = ctx.interruption_requested.as_ref();
+        #[cfg(not(target_arch = "wasm32"))]
         let (sparse_hits_res, dense_hits_res) = std::thread::scope(|scope| {
             let sparse_handle = scope.spawn(|| {
                 let hits = bm25_idx.search_top_k_with_cancel(
@@ -365,6 +367,33 @@ impl BindingIter for HybridSearchScan {
                 .expect("hybrid search sparse worker panicked");
             (sparse_res, dense_res)
         });
+        #[cfg(target_arch = "wasm32")]
+        let (sparse_hits_res, dense_hits_res) = {
+            let sparse_res = bm25_idx
+                .search_top_k_with_cancel(
+                    &sparse_query,
+                    candidate_k,
+                    sparse_k1,
+                    sparse_b,
+                    &filter,
+                    Some(cancel),
+                )
+                .map(|hits| hits.into_iter().map(|h| (h.score, h.entity_id)).collect::<Vec<_>>());
+            let dense_res = match (&tensor_store, &query_tensor) {
+                (Some(store), Some(qt)) => run_dense_top_k(
+                    ctx,
+                    store,
+                    dense_key_id,
+                    is_edge,
+                    metric,
+                    qt,
+                    candidate_k,
+                    &filter,
+                ),
+                _ => Ok(Vec::new()),
+            };
+            (sparse_res, dense_res)
+        };
 
         let sparse_hits = sparse_hits_res?;
         let dense_hits = dense_hits_res?;
