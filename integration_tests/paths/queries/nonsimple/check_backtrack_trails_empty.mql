@@ -1,0 +1,2 @@
+MATCH (BT_X)=[ALL TRAILS ?p :NA / ^:NA / :NB]=>(BT_Z)
+RETURN ?p

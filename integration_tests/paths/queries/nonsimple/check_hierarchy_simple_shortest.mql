@@ -1,0 +1,2 @@
+MATCH (NS_S)=[ALL SHORTEST SIMPLE ?p (:NS | ^:NS){3,}]=>(NS_T)
+RETURN ?p

@@ -1,0 +1,3 @@
+?p
+(SL_U)-[:Self]->(SL_U)
+(SL_U)<-[:Self]-(SL_U)

@@ -96,3 +96,58 @@ R10->R11 :Ring
 R11->R12 :Ring
 R12->R1 :Ring
 R6->R_OUT :Ring
+
+// Subgraph 6: Non-Simple / Non-Trail Shortest Walks, Backtrack, Bowtie, Parallel Same-Label & Bidir Self-Loop
+NS_S :NonSimple
+NS_T :NonSimple
+NS_A :NonSimple
+NS_B :NonSimple
+NS_U :NonSimple
+NS_P1 :NonSimple
+NS_P2 :NonSimple
+NS_P3 :NonSimple
+NS_P4 :NonSimple
+NS_Q1 :NonSimple
+NS_Q2 :NonSimple
+NS_Q3 :NonSimple
+NS_Q4 :NonSimple
+NS_Q5 :NonSimple
+NS_S->NS_T :NS
+NS_S->NS_A :NS
+NS_A->NS_B :NS
+NS_B->NS_S :NS
+NS_A->NS_U :NS
+NS_U->NS_A :NS
+NS_S->NS_P1 :NS
+NS_P1->NS_P2 :NS
+NS_P2->NS_P3 :NS
+NS_P3->NS_P4 :NS
+NS_P4->NS_T :NS
+NS_S->NS_Q1 :NS
+NS_Q1->NS_Q2 :NS
+NS_Q2->NS_Q3 :NS
+NS_Q3->NS_Q4 :NS
+NS_Q4->NS_Q5 :NS
+NS_Q5->NS_S :NS
+
+BT_X :Backtrack
+BT_Y :Backtrack
+BT_Z :Backtrack
+BT_S :Backtrack
+BT_M :Backtrack
+BT_L :Backtrack
+BT_T :Backtrack
+BT_X->BT_Y :NA
+BT_X->BT_Z :NB
+BT_S->BT_M :NA
+BT_M->BT_L :NB
+BT_L->BT_M :NC
+BT_M->BT_T :ND
+
+PAR_A :Parallel
+PAR_B :Parallel
+PAR_A->PAR_B :Par
+PAR_A->PAR_B :Par
+
+SL_U :SelfLoop
+SL_U->SL_U :Self

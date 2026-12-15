@@ -1,0 +1,2 @@
+?p
+(BT_S)-[:NA]->(BT_M)-[:NB]->(BT_L)-[:NC]->(BT_M)-[:ND]->(BT_T)

@@ -1,0 +1,2 @@
+MATCH (PAR_A)=[ALL SHORTEST WALKS ?p :Par+]=>(PAR_B)
+RETURN COUNT(?p) AS ?cnt, COUNT(DISTINCT ?p) AS ?dcnt

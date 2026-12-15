@@ -1,0 +1,2 @@
+MATCH (BT_S)=[ALL SIMPLE ?p :NA / :NB / :NC / :ND]=>(BT_T)
+RETURN ?p

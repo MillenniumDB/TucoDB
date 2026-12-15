@@ -1,0 +1,2 @@
+MATCH (?p :Line), (L1)=[?p :L+]=>(L2)
+RETURN ?p

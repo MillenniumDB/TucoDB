@@ -1,0 +1,2 @@
+?p
+(BT_T)<-[:ND]-(BT_M)<-[:NC]-(BT_L)<-[:NB]-(BT_M)<-[:NA]-(BT_S)

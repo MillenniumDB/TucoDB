@@ -1,0 +1,2 @@
+MATCH (SL_U)=[ALL TRAILS ?p (:Self | ^:Self)+]=>(SL_U)
+RETURN ?p

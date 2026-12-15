@@ -1,0 +1,8 @@
+?p
+(NS_S)-[:NS]->(NS_A)<-[:NS]-(NS_S)-[:NS]->(NS_T)
+(NS_S)-[:NS]->(NS_P1)<-[:NS]-(NS_S)-[:NS]->(NS_T)
+(NS_S)-[:NS]->(NS_Q1)<-[:NS]-(NS_S)-[:NS]->(NS_T)
+(NS_S)-[:NS]->(NS_T)<-[:NS]-(NS_P4)-[:NS]->(NS_T)
+(NS_S)-[:NS]->(NS_T)<-[:NS]-(NS_S)-[:NS]->(NS_T)
+(NS_S)<-[:NS]-(NS_B)-[:NS]->(NS_S)-[:NS]->(NS_T)
+(NS_S)<-[:NS]-(NS_Q5)-[:NS]->(NS_S)-[:NS]->(NS_T)

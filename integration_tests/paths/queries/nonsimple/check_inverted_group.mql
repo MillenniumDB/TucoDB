@@ -1,0 +1,2 @@
+MATCH (BT_T)=[ALL SHORTEST WALKS ?p ^(:NA / :NB / :NC / :ND)]=>(BT_S)
+RETURN ?p

@@ -1987,3 +1987,1364 @@ fn test_dense_bitset_sorted_cursor_single_label_and_hub_skew() {
     let broad_res = db.query(q_broad).unwrap();
     assert_eq!(broad_res.rows()[0].get(0), Some(&Value::Int(300)));
 }
+
+// =============================================================================
+// Deep-Dive RPQ Verification: Non-Simple / Non-Trail Shortest Walks,
+// Incomparability, Parallel Same-Label Edges, Automaton Edge Cases & Errors
+// =============================================================================
+
+impl OracleDfa {
+    fn mod_k_plus(label: &'static str, k: usize) -> Self {
+        assert!(k >= 1);
+        let mut transitions = vec![Vec::new(); k + 1];
+        for (s, slot) in transitions.iter_mut().enumerate().take(k) {
+            slot.push((label, false, s + 1));
+        }
+        transitions[k].push((label, false, 1));
+        let mut accepting = vec![false; k + 1];
+        accepting[k] = true;
+        Self {
+            transitions,
+            start: 0,
+            accepting,
+        }
+    }
+
+    fn bidir_min_ge(label: &'static str, min_hops: usize) -> Self {
+        let mut transitions = vec![Vec::new(); min_hops + 1];
+        for (s, slot) in transitions.iter_mut().enumerate() {
+            let next = (s + 1).min(min_hops);
+            slot.push((label, false, next));
+            slot.push((label, true, next));
+        }
+        let mut accepting = vec![false; min_hops + 1];
+        accepting[min_hops] = true;
+        Self {
+            transitions,
+            start: 0,
+            accepting,
+        }
+    }
+
+    fn seq_steps(steps: &[(&'static str, bool)]) -> Self {
+        let n = steps.len();
+        let mut transitions = vec![Vec::new(); n + 1];
+        for (i, &(lbl, inv)) in steps.iter().enumerate() {
+            transitions[i].push((lbl, inv, i + 1));
+        }
+        let mut accepting = vec![false; n + 1];
+        accepting[n] = true;
+        Self {
+            transitions,
+            start: 0,
+            accepting,
+        }
+    }
+
+    /// Compiles `(A / B)+ / C` where `A, B, C` are distinct directed symbols.
+    fn pair_cycle_plus_then(
+        a: (&'static str, bool),
+        b: (&'static str, bool),
+        c: (&'static str, bool),
+    ) -> Self {
+        Self {
+            transitions: vec![
+                vec![(a.0, a.1, 1)],
+                vec![(b.0, b.1, 2)],
+                vec![(a.0, a.1, 1), (c.0, c.1, 3)],
+                vec![],
+            ],
+            start: 0,
+            accepting: vec![false, false, false, true],
+        }
+    }
+
+    /// Compiles `(A / B)* / C` where `A, B, C` are distinct directed symbols.
+    fn pair_cycle_star_then(
+        a: (&'static str, bool),
+        b: (&'static str, bool),
+        c: (&'static str, bool),
+    ) -> Self {
+        Self {
+            transitions: vec![
+                vec![(a.0, a.1, 1), (c.0, c.1, 2)],
+                vec![(b.0, b.1, 0)],
+                vec![],
+            ],
+            start: 0,
+            accepting: vec![false, false, true],
+        }
+    }
+
+    fn bidir_single(label: &'static str) -> Self {
+        Self {
+            transitions: vec![vec![(label, false, 1), (label, true, 1)], vec![]],
+            start: 0,
+            accepting: vec![false, true],
+        }
+    }
+
+    fn accepts_word(&self, word: &[(&'static str, bool)]) -> bool {
+        let mut state = self.start;
+        for &(lbl, inv) in word {
+            let Some(&(_, _, next)) = self.transitions[state]
+                .iter()
+                .find(|&&(l, i, _)| l == lbl && i == inv)
+            else {
+                return false;
+            };
+            state = next;
+        }
+        self.accepting[state]
+    }
+}
+
+/// Edge-ID-aware brute-force BFS reference oracle. Formatting includes `#edge_id` on every step
+/// so parallel same-label edges are never collapsed.
+fn oracle_paths_between_with_edge_ids(
+    graph: &OracleGraph<'_>,
+    dfa: &OracleDfa,
+    restrictor: OracleRestrictor,
+    src: &'static str,
+    dst: &'static str,
+    need_k: usize,
+    need_groups: usize,
+) -> Vec<(usize, String)> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let nodes = graph.nodes;
+    let edges = graph.edges;
+    let node_to_idx: HashMap<&'static str, usize> =
+        nodes.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+    let num_nodes = nodes.len();
+    let num_states = dfa.transitions.len();
+
+    let mut adj: Vec<Vec<ProductStep>> = vec![Vec::new(); num_nodes * num_states];
+    let mut rev_adj: Vec<Vec<usize>> = vec![Vec::new(); num_nodes * num_states];
+
+    for (u_idx, &u_name) in nodes.iter().enumerate() {
+        for (q, trans) in dfa.transitions.iter().enumerate() {
+            let from_key = u_idx * num_states + q;
+            for &(lbl, inv, next_q) in trans {
+                for e in edges {
+                    if e.label != lbl {
+                        continue;
+                    }
+                    let next_name = if !inv && e.from == u_name {
+                        e.to
+                    } else if inv && e.to == u_name {
+                        e.from
+                    } else {
+                        continue;
+                    };
+                    if let Some(&v_idx) = node_to_idx.get(next_name) {
+                        let to_key = v_idx * num_states + next_q;
+                        adj[from_key].push(ProductStep {
+                            next_node: v_idx,
+                            next_state: next_q,
+                            edge_id: e.id,
+                            label: e.label,
+                            inv,
+                        });
+                        rev_adj[to_key].push(from_key);
+                    }
+                }
+            }
+        }
+    }
+
+    let dst_idx = node_to_idx[dst];
+    let src_idx = node_to_idx[src];
+    let mut can_reach_dst = vec![false; num_nodes * num_states];
+    let mut rq = VecDeque::new();
+    for (q, &is_acc) in dfa.accepting.iter().enumerate() {
+        if is_acc {
+            let key = dst_idx * num_states + q;
+            if !can_reach_dst[key] {
+                can_reach_dst[key] = true;
+                rq.push_back(key);
+            }
+        }
+    }
+    while let Some(cur) = rq.pop_front() {
+        for &prev in &rev_adj[cur] {
+            if !can_reach_dst[prev] {
+                can_reach_dst[prev] = true;
+                rq.push_back(prev);
+            }
+        }
+    }
+
+    let start_key = src_idx * num_states + dfa.start;
+    if !can_reach_dst[start_key] {
+        return Vec::new();
+    }
+
+    #[derive(Clone)]
+    struct BfsPath {
+        node: usize,
+        state: usize,
+        visited_nodes: Vec<usize>,
+        visited_edges: Vec<usize>,
+        formatted: String,
+        len: usize,
+    }
+
+    let mut queue = VecDeque::new();
+    queue.push_back(BfsPath {
+        node: src_idx,
+        state: dfa.start,
+        visited_nodes: vec![src_idx],
+        visited_edges: Vec::new(),
+        formatted: format!("({})", src),
+        len: 0,
+    });
+
+    let mut results: Vec<(usize, String)> = Vec::new();
+    let mut distinct_lens: HashSet<usize> = HashSet::new();
+    let mut stop_after_len: Option<usize> = None;
+
+    while let Some(cur) = queue.pop_front() {
+        if let Some(max_l) = stop_after_len
+            && cur.len > max_l
+        {
+            break;
+        }
+
+        if cur.node == dst_idx && dfa.accepting[cur.state] {
+            results.push((cur.len, cur.formatted.clone()));
+            distinct_lens.insert(cur.len);
+            if restrictor == OracleRestrictor::Walks
+                && results.len() >= need_k
+                && distinct_lens.len() >= need_groups
+                && stop_after_len.is_none()
+            {
+                stop_after_len = Some(cur.len);
+            }
+        }
+
+        if let Some(max_l) = stop_after_len
+            && cur.len >= max_l
+        {
+            continue;
+        }
+
+        if restrictor == OracleRestrictor::Simple && cur.len > 0 && cur.node == src_idx {
+            continue;
+        }
+
+        let key = cur.node * num_states + cur.state;
+        for &step in &adj[key] {
+            let ProductStep {
+                next_node,
+                next_state,
+                edge_id,
+                label,
+                inv,
+            } = step;
+            let next_key = next_node * num_states + next_state;
+            if !can_reach_dst[next_key] {
+                continue;
+            }
+            match restrictor {
+                OracleRestrictor::Walks => {}
+                OracleRestrictor::Trails => {
+                    if cur.visited_edges.contains(&edge_id) {
+                        continue;
+                    }
+                }
+                OracleRestrictor::Acyclic => {
+                    if cur.visited_nodes.contains(&next_node) {
+                        continue;
+                    }
+                }
+                OracleRestrictor::Simple => {
+                    if cur.visited_nodes.contains(&next_node) {
+                        let closes_at_start = next_node == src_idx && dfa.accepting[next_state];
+                        if !closes_at_start {
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            let mut next_nodes = cur.visited_nodes.clone();
+            next_nodes.push(next_node);
+            let mut next_edges = cur.visited_edges.clone();
+            next_edges.push(edge_id);
+            let step_str = if inv {
+                format!("<-[:{}#{}]-({})", label, edge_id, nodes[next_node])
+            } else {
+                format!("-[:{}#{}]->({})", label, edge_id, nodes[next_node])
+            };
+            queue.push_back(BfsPath {
+                node: next_node,
+                state: next_state,
+                visited_nodes: next_nodes,
+                visited_edges: next_edges,
+                formatted: format!("{}{}", cur.formatted, step_str),
+                len: cur.len + 1,
+            });
+        }
+    }
+
+    results
+}
+
+fn format_graph_path_with_edge_ids(db: &Database, path: &hupaludb::GraphPath) -> String {
+    use std::fmt::Write as _;
+    let catalog = db.catalog();
+    let mut out = String::new();
+    let start_name = db.node_name(path.start).unwrap().unwrap();
+    let _ = write!(out, "({})", start_name);
+    for step in &path.steps {
+        let lbl = catalog.get_label_name(step.label_id).unwrap();
+        let nid = db.node_name(step.node_id).unwrap().unwrap();
+        if step.inverse {
+            let _ = write!(out, "<-[:{}#{}]-({})", lbl, step.edge_id.id, nid);
+        } else {
+            let _ = write!(out, "-[:{}#{}]->({})", lbl, step.edge_id.id, nid);
+        }
+    }
+    out
+}
+
+fn assert_rpq_matches_oracle_dfa(db: &Database, rpq_str: &str, oracle_dfa: &OracleDfa, labels: &[&'static str]) {
+    let mut var_mgr = hupaludb::query::VarManager::new();
+    let op = hupaludb::query::parse_query_with_catalog(
+        &format!("MATCH (S)=[{rpq_str}]=>(T) RETURN 1"),
+        &mut var_mgr,
+        db.catalog().clone(),
+    );
+    // Extract PathExpr directly if parse succeeded; verify word equivalence up to len 4.
+    if let Ok(hupaludb::query::Op::Return { op: inner, .. }) = op
+        && let hupaludb::query::Op::BasicGraphPattern(bgp) = *inner
+    {
+        let expr = &bgp.paths[0].expr;
+        let compiled = hupaludb::query::RpqDfa::compile(expr, db.catalog()).unwrap();
+        let mut syms = Vec::new();
+        for &l in labels {
+            let lid = db.catalog().get_label_id(l);
+            syms.push((l, lid, false));
+            syms.push((l, lid, true));
+        }
+
+        fn check_words(
+            compiled: &hupaludb::query::RpqDfa,
+            oracle: &OracleDfa,
+            syms: &[(&'static str, hupaludb::LabelId, bool)],
+            word_ids: &mut Vec<(hupaludb::LabelId, bool)>,
+            word_names: &mut Vec<(&'static str, bool)>,
+            max_len: usize,
+            rpq_str: &str,
+        ) {
+            let mut st = compiled.start_state;
+            let mut acc_compiled = true;
+            for &(lid, inv) in word_ids.iter() {
+                if let Some(t) = compiled.from_to_connections[st as usize]
+                    .iter()
+                    .find(|t| t.label_id == lid && t.inverse == inv)
+                {
+                    st = t.to;
+                } else {
+                    acc_compiled = false;
+                    break;
+                }
+            }
+            if acc_compiled {
+                acc_compiled = compiled.is_final_state[st as usize];
+            }
+            let acc_oracle = oracle.accepts_word(word_names);
+            assert_eq!(
+                acc_compiled, acc_oracle,
+                "DFA mismatch for `{rpq_str}` on word {word_names:?}"
+            );
+            if word_ids.len() < max_len {
+                for &(name, lid, inv) in syms {
+                    word_ids.push((lid, inv));
+                    word_names.push((name, inv));
+                    check_words(compiled, oracle, syms, word_ids, word_names, max_len, rpq_str);
+                    word_ids.pop();
+                    word_names.pop();
+                }
+            }
+        }
+        check_words(
+            &compiled,
+            oracle_dfa,
+            &syms,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            4,
+            rpq_str,
+        );
+    }
+}
+
+#[test]
+fn test_nonsimple_and_nontrail_shortest_walks_strict_hierarchy() {
+    // Graph A: Strict 4-way length separation on `S != T` with modular RPQ `(:E / :E / :E)+`:
+    //   - Self-loop S -> S                                  => shortest WALK = len 3 (S->S->S->T, non-trail, non-simple!)
+    //   - 5-cycle   S -> C1 -> C2 -> C3 -> C4 -> S          => shortest TRAIL = len 6 (S->C1->C2->C3->C4->S->T, non-simple!)
+    //   - 9-hop path S -> P1 -> ... -> P8 -> T              => shortest SIMPLE/ACYCLIC = len 9
+    //   - Exit edge S -> T
+    let nodes_a = [
+        "S", "T", "C1", "C2", "C3", "C4", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8",
+    ];
+    let edges_a = vec![
+        OracleEdge { id: 0, from: "S", label: "E", to: "S" },
+        OracleEdge { id: 1, from: "S", label: "E", to: "T" },
+        OracleEdge { id: 2, from: "S", label: "E", to: "C1" },
+        OracleEdge { id: 3, from: "C1", label: "E", to: "C2" },
+        OracleEdge { id: 4, from: "C2", label: "E", to: "C3" },
+        OracleEdge { id: 5, from: "C3", label: "E", to: "C4" },
+        OracleEdge { id: 6, from: "C4", label: "E", to: "S" },
+        OracleEdge { id: 7, from: "S", label: "E", to: "P1" },
+        OracleEdge { id: 8, from: "P1", label: "E", to: "P2" },
+        OracleEdge { id: 9, from: "P2", label: "E", to: "P3" },
+        OracleEdge { id: 10, from: "P3", label: "E", to: "P4" },
+        OracleEdge { id: 11, from: "P4", label: "E", to: "P5" },
+        OracleEdge { id: 12, from: "P5", label: "E", to: "P6" },
+        OracleEdge { id: 13, from: "P6", label: "E", to: "P7" },
+        OracleEdge { id: 14, from: "P7", label: "E", to: "P8" },
+        OracleEdge { id: 15, from: "P8", label: "E", to: "T" },
+    ];
+    let (_tmp_a, db_a) = build_db_from_spec(&nodes_a, &edges_a);
+    let rpq_mod3 = "(:E / :E / :E)+";
+    let dfa_mod3 = OracleDfa::mod_k_plus("E", 3);
+    assert_rpq_matches_oracle_dfa(&db_a, rpq_mod3, &dfa_mod3, &["E"]);
+
+    let shortest_len = |db: &Database, s: &str, mode: &str, rpq: &str, t: &str| -> Option<usize> {
+        let rows = db
+            .query(&format!("MATCH ({s})=[{mode} ?p {rpq}]=>({t}) RETURN ?p"))
+            .unwrap()
+            .into_rows();
+        rows.first().map(|r| match r.get(0).unwrap() {
+            Value::Path(p) => p.len(),
+            other => panic!("Expected Path, got {other:?}"),
+        })
+    };
+
+    assert_eq!(shortest_len(&db_a, "S", "ALL SHORTEST WALKS", rpq_mod3, "T"), Some(3));
+    assert_eq!(shortest_len(&db_a, "S", "ALL SHORTEST TRAILS", rpq_mod3, "T"), Some(6));
+    assert_eq!(shortest_len(&db_a, "S", "ALL SHORTEST SIMPLE", rpq_mod3, "T"), Some(9));
+    assert_eq!(shortest_len(&db_a, "S", "ALL SHORTEST ACYCLIC", rpq_mod3, "T"), Some(9));
+
+    let modes = all_gql_semantic_modes();
+    let mut oracle_a = std::collections::HashMap::new();
+    for r in [
+        OracleRestrictor::Walks,
+        OracleRestrictor::Trails,
+        OracleRestrictor::Simple,
+        OracleRestrictor::Acyclic,
+    ] {
+        for &s in &nodes_a {
+            for &t in &nodes_a {
+                let g = OracleGraph { nodes: &nodes_a, edges: &edges_a };
+                oracle_a.insert((r as u8, s, t), oracle_paths_between(&g, &dfa_mod3, r, s, t, 12, 4));
+            }
+        }
+    }
+    for (mode_str, selector, restrictor) in &modes {
+        for &(s, t) in &[("S", "T"), ("S", "S"), ("C1", "T"), ("T", "S")] {
+            let actual = query_check_paths(&db_a, s, mode_str, rpq_mod3, t);
+            verify_pair_against_oracle(
+                &format!("Mod3 Check ({s})=[{mode_str} {rpq_mod3}]=>({t})"),
+                *selector,
+                &oracle_a[&(*restrictor as u8, s, t)],
+                &actual,
+            );
+        }
+        let fwd = query_fwd_enum_paths(&db_a, "S", mode_str, rpq_mod3);
+        for &t in &nodes_a {
+            let actual = fwd.get(t).map(Vec::as_slice).unwrap_or(&[]);
+            verify_pair_against_oracle(
+                &format!("Mod3 FwdEnum (S)=[{mode_str} {rpq_mod3}]=>(?t={t})"),
+                *selector,
+                &oracle_a[&(*restrictor as u8, "S", t)],
+                actual,
+            );
+        }
+        let rev = query_rev_enum_paths(&db_a, "T", mode_str, rpq_mod3);
+        for &s in &nodes_a {
+            let actual = rev.get(s).map(Vec::as_slice).unwrap_or(&[]);
+            verify_pair_against_oracle(
+                &format!("Mod3 RevEnum (T)<=[{mode_str} {rpq_mod3}]=(?s={s})"),
+                *selector,
+                &oracle_a[&(*restrictor as u8, s, "T")],
+                actual,
+            );
+        }
+    }
+
+    // Graph B: Strict separation on BOTH `S != T` and `S == T` using undirected `(:E | ^:E){3,}` and `{4,}`:
+    //   - Direct edge S -> T
+    //   - 3-cycle S -> A -> B -> S with 2-cycle A -> U -> A (no 2-cycle at S!)
+    //   - 5-hop simple path S -> P1 -> P2 -> P3 -> P4 -> T
+    //   - 6-cycle S -> Q1 -> Q2 -> Q3 -> Q4 -> Q5 -> S
+    let nodes_b = [
+        "S", "T", "U", "A", "B", "P1", "P2", "P3", "P4", "Q1", "Q2", "Q3", "Q4", "Q5",
+    ];
+    let edges_b = vec![
+        OracleEdge { id: 0, from: "S", label: "E", to: "T" },
+        OracleEdge { id: 1, from: "A", label: "E", to: "U" },
+        OracleEdge { id: 2, from: "U", label: "E", to: "A" },
+        OracleEdge { id: 3, from: "S", label: "E", to: "A" },
+        OracleEdge { id: 4, from: "A", label: "E", to: "B" },
+        OracleEdge { id: 5, from: "B", label: "E", to: "S" },
+        OracleEdge { id: 6, from: "S", label: "E", to: "P1" },
+        OracleEdge { id: 7, from: "P1", label: "E", to: "P2" },
+        OracleEdge { id: 8, from: "P2", label: "E", to: "P3" },
+        OracleEdge { id: 9, from: "P3", label: "E", to: "P4" },
+        OracleEdge { id: 10, from: "P4", label: "E", to: "T" },
+        OracleEdge { id: 11, from: "S", label: "E", to: "Q1" },
+        OracleEdge { id: 12, from: "Q1", label: "E", to: "Q2" },
+        OracleEdge { id: 13, from: "Q2", label: "E", to: "Q3" },
+        OracleEdge { id: 14, from: "Q3", label: "E", to: "Q4" },
+        OracleEdge { id: 15, from: "Q4", label: "E", to: "Q5" },
+        OracleEdge { id: 16, from: "Q5", label: "E", to: "S" },
+    ];
+    let (_tmp_b, db_b) = build_db_from_spec(&nodes_b, &edges_b);
+    let rpq_ge3 = "(:E | ^:E){3,}";
+    let rpq_ge4 = "(:E | ^:E){4,}";
+    let dfa_ge3 = OracleDfa::bidir_min_ge("E", 3);
+    let dfa_ge4 = OracleDfa::bidir_min_ge("E", 4);
+    assert_rpq_matches_oracle_dfa(&db_b, rpq_ge3, &dfa_ge3, &["E"]);
+    assert_rpq_matches_oracle_dfa(&db_b, rpq_ge4, &dfa_ge4, &["E"]);
+
+    // S -> T along (:E | ^:E){3,}: WALKS=3 (S->T<-S->T), TRAILS=4 (S->A->B->S->T), SIMPLE=5, ACYCLIC=5
+    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST WALKS", rpq_ge3, "T"), Some(3));
+    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST TRAILS", rpq_ge3, "T"), Some(4));
+    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST SIMPLE", rpq_ge3, "T"), Some(5));
+    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST ACYCLIC", rpq_ge3, "T"), Some(5));
+
+    // S -> S along (:E | ^:E){4,}: WALKS=4, TRAILS=5 (2-cycle + 3-cycle), SIMPLE=6 (6-cycle), ACYCLIC=None
+    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST WALKS", rpq_ge4, "S"), Some(4));
+    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST TRAILS", rpq_ge4, "S"), Some(5));
+    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST SIMPLE", rpq_ge4, "S"), Some(6));
+    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST ACYCLIC", rpq_ge4, "S"), None);
+
+    for (rpq, dfa) in [(rpq_ge3, &dfa_ge3), (rpq_ge4, &dfa_ge4)] {
+        let mut oracle_b = std::collections::HashMap::new();
+        for r in [
+            OracleRestrictor::Walks,
+            OracleRestrictor::Trails,
+            OracleRestrictor::Simple,
+            OracleRestrictor::Acyclic,
+        ] {
+            for &s in &nodes_b {
+                for &t in &nodes_b {
+                    let g = OracleGraph { nodes: &nodes_b, edges: &edges_b };
+                    oracle_b.insert((r as u8, s, t), oracle_paths_between(&g, dfa, r, s, t, 12, 4));
+                }
+            }
+        }
+        for (mode_str, selector, restrictor) in &modes {
+            for &(s, t) in &[("S", "T"), ("S", "S"), ("U", "T")] {
+                let actual = query_check_paths(&db_b, s, mode_str, rpq, t);
+                verify_pair_against_oracle(
+                    &format!("HierB Check ({s})=[{mode_str} {rpq}]=>({t})"),
+                    *selector,
+                    &oracle_b[&(*restrictor as u8, s, t)],
+                    &actual,
+                );
+            }
+            let fwd = query_fwd_enum_paths(&db_b, "S", mode_str, rpq);
+            for &t in &nodes_b {
+                let actual = fwd.get(t).map(Vec::as_slice).unwrap_or(&[]);
+                verify_pair_against_oracle(
+                    &format!("HierB FwdEnum (S)=[{mode_str} {rpq}]=>(?t={t})"),
+                    *selector,
+                    &oracle_b[&(*restrictor as u8, "S", t)],
+                    actual,
+                );
+            }
+            let rev = query_rev_enum_paths(&db_b, "S", mode_str, rpq);
+            for &s in &nodes_b {
+                let actual = rev.get(s).map(Vec::as_slice).unwrap_or(&[]);
+                verify_pair_against_oracle(
+                    &format!("HierB RevEnum (S)<=[{mode_str} {rpq}]=(?s={s})"),
+                    *selector,
+                    &oracle_b[&(*restrictor as u8, s, "S")],
+                    actual,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_nonsimple_nontrail_backtrack_bowtie_and_oscillation_all_semantics() {
+    // Combines 3 non-simple/non-trail gadgets:
+    //   1. Edge-backtrack gadget: X -[:A]-> Y, X -[:B]-> Z, Y -[:B]-> W, X -[:C]-> T
+    //   2. Bowtie/lollipop gadget: S -[:A]-> M, M -[:B]-> L, L -[:C]-> M, M -[:D]-> T2
+    //   3. DFA-state-revisit cycle gadget: P0 -[:A]-> P1, P1 -[:B]-> P0, P0 -[:C]-> P2, P1 -[:C]-> P3
+    let nodes = ["X", "Y", "Z", "W", "T", "S", "M", "L", "T2", "P0", "P1", "P2", "P3"];
+    let edges = vec![
+        OracleEdge { id: 0, from: "X", label: "A", to: "Y" },
+        OracleEdge { id: 1, from: "X", label: "B", to: "Z" },
+        OracleEdge { id: 2, from: "Y", label: "B", to: "W" },
+        OracleEdge { id: 3, from: "X", label: "C", to: "T" },
+        OracleEdge { id: 4, from: "S", label: "A", to: "M" },
+        OracleEdge { id: 5, from: "M", label: "B", to: "L" },
+        OracleEdge { id: 6, from: "L", label: "C", to: "M" },
+        OracleEdge { id: 7, from: "M", label: "D", to: "T2" },
+        OracleEdge { id: 8, from: "P0", label: "A", to: "P1" },
+        OracleEdge { id: 9, from: "P1", label: "B", to: "P0" },
+        OracleEdge { id: 10, from: "P0", label: "C", to: "P2" },
+        OracleEdge { id: 11, from: "P1", label: "C", to: "P3" },
+    ];
+    let (_tmp, db) = build_db_from_spec(&nodes, &edges);
+
+    let patterns = [
+        (
+            ":A / ^:A / :B",
+            OracleDfa::seq_steps(&[("A", false), ("A", true), ("B", false)]),
+            vec![("X", "Z"), ("S", "M"), ("P0", "P2")],
+        ),
+        (
+            ":A / :B / ^:B / ^:A / :C",
+            OracleDfa::seq_steps(&[
+                ("A", false),
+                ("B", false),
+                ("B", true),
+                ("A", true),
+                ("C", false),
+            ]),
+            vec![("X", "T"), ("S", "T2")],
+        ),
+        (
+            "(:A / ^:A)+ / :B",
+            OracleDfa::pair_cycle_plus_then(("A", false), ("A", true), ("B", false)),
+            vec![("X", "Z"), ("S", "L")],
+        ),
+        (
+            ":A / :B / :C / :D",
+            OracleDfa::seq_steps(&[("A", false), ("B", false), ("C", false), ("D", false)]),
+            vec![("S", "T2"), ("X", "T")],
+        ),
+        (
+            "(:A / :B)+ / :C",
+            OracleDfa::pair_cycle_plus_then(("A", false), ("B", false), ("C", false)),
+            vec![("P0", "P2"), ("P1", "P3"), ("X", "T")],
+        ),
+        (
+            "(:A / :B)* / :C",
+            OracleDfa::pair_cycle_star_then(("A", false), ("B", false), ("C", false)),
+            vec![("P0", "P2"), ("P1", "P3"), ("X", "T")],
+        ),
+    ];
+
+    for (rpq, dfa, _) in &patterns {
+        assert_rpq_matches_oracle_dfa(&db, rpq, dfa, &["A", "B", "C", "D"]);
+    }
+
+    let modes = all_gql_semantic_modes();
+    for (rpq, dfa, check_pairs) in &patterns {
+        let mut oracle_cache = std::collections::HashMap::new();
+        for r in [
+            OracleRestrictor::Walks,
+            OracleRestrictor::Trails,
+            OracleRestrictor::Simple,
+            OracleRestrictor::Acyclic,
+        ] {
+            for &s in &nodes {
+                for &t in &nodes {
+                    let g = OracleGraph { nodes: &nodes, edges: &edges };
+                    oracle_cache.insert((r as u8, s, t), oracle_paths_between(&g, dfa, r, s, t, 12, 4));
+                }
+            }
+        }
+
+        for (mode_str, selector, restrictor) in &modes {
+            for &(s, t) in check_pairs {
+                let actual = query_check_paths(&db, s, mode_str, rpq, t);
+                verify_pair_against_oracle(
+                    &format!("Gadget Check ({s})=[{mode_str} {rpq}]=>({t})"),
+                    *selector,
+                    &oracle_cache[&(*restrictor as u8, s, t)],
+                    &actual,
+                );
+            }
+            for &s in &["X", "S", "P0"] {
+                let grouped = query_fwd_enum_paths(&db, s, mode_str, rpq);
+                for &t in &nodes {
+                    let actual = grouped.get(t).map(Vec::as_slice).unwrap_or(&[]);
+                    verify_pair_against_oracle(
+                        &format!("Gadget FwdEnum ({s})=[{mode_str} {rpq}]=>(?t={t})"),
+                        *selector,
+                        &oracle_cache[&(*restrictor as u8, s, t)],
+                        actual,
+                    );
+                }
+            }
+            for &t in &["Z", "T", "T2", "P2"] {
+                let grouped = query_rev_enum_paths(&db, t, mode_str, rpq);
+                for &s in &nodes {
+                    let actual = grouped.get(s).map(Vec::as_slice).unwrap_or(&[]);
+                    verify_pair_against_oracle(
+                        &format!("Gadget RevEnum ({t})<=[{mode_str} {rpq}]=(?s={s})"),
+                        *selector,
+                        &oracle_cache[&(*restrictor as u8, s, t)],
+                        actual,
+                    );
+                }
+            }
+            // Unfixed (?s -> ?t)
+            if !matches!(selector, OracleSelector::ShortestK(10)) {
+                let unfixed = query_unfixed_paths(&db, mode_str, rpq);
+                for &s in &nodes {
+                    for &t in &nodes {
+                        let actual = unfixed
+                            .get(&(s.to_string(), t.to_string()))
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        verify_pair_against_oracle(
+                            &format!("Gadget Unfixed (?s={s})=[{mode_str} {rpq}]=>(?t={t})"),
+                            *selector,
+                            &oracle_cache[&(*restrictor as u8, s, t)],
+                            actual,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Explicit sanity checks proving non-simple/non-trail separation:
+    assert_eq!(
+        query_check_paths(&db, "X", "ALL SHORTEST WALKS", ":A / ^:A / :B", "Z"),
+        vec!["(X)-[:A]->(Y)<-[:A]-(X)-[:B]->(Z)"]
+    );
+    assert!(query_check_paths(&db, "X", "ALL TRAILS", ":A / ^:A / :B", "Z").is_empty());
+    assert_eq!(
+        query_check_paths(&db, "X", "ALL SHORTEST WALKS", ":A / :B / ^:B / ^:A / :C", "T"),
+        vec!["(X)-[:A]->(Y)-[:B]->(W)<-[:B]-(Y)<-[:A]-(X)-[:C]->(T)"]
+    );
+    assert!(query_check_paths(&db, "S", "ALL SIMPLE", ":A / :B / :C / :D", "T2").is_empty());
+    assert_eq!(
+        query_check_paths(&db, "S", "ALL TRAILS", ":A / :B / :C / :D", "T2"),
+        vec!["(S)-[:A]->(M)-[:B]->(L)-[:C]->(M)-[:D]->(T2)"]
+    );
+    assert_eq!(
+        query_check_paths(&db, "X", "SHORTEST 3 WALKS", "(:A / ^:A)+ / :B", "Z").len(),
+        3
+    );
+    assert!(query_check_paths(&db, "X", "ALL TRAILS", "(:A / ^:A)+ / :B", "Z").is_empty());
+}
+
+#[test]
+fn test_simple_vs_trails_incomparability_selfloop_bidir_and_parallel_same_label() {
+    // 1. Incomparability between SIMPLE and TRAILS:
+    //    - A -[:E]-> B with `(:E | ^:E)+` from A to A: SIMPLE allows (A)->(B)<-(A), TRAILS forbids!
+    //    - A -[:E]-> B -[:E]-> A -[:E]-> C with `:E+` from A to C: TRAILS allows, SIMPLE forbids!
+    {
+        let nodes = ["A", "B", "C"];
+        let edges = vec![
+            OracleEdge { id: 0, from: "A", label: "E", to: "B" },
+            OracleEdge { id: 1, from: "B", label: "E", to: "A" },
+            OracleEdge { id: 2, from: "A", label: "E", to: "C" },
+        ];
+        // Wait: A->B->A is a 2-cycle with 2 distinct edges, so use isolated edge D->F for pure 1-edge backtrack!
+        let mut all_nodes = nodes.to_vec();
+        all_nodes.extend(["D", "F"]);
+        let mut all_edges = edges;
+        all_edges.push(OracleEdge { id: 3, from: "D", label: "E", to: "F" });
+        let (_tmp, db) = build_db_from_spec(&all_nodes, &all_edges);
+
+        // D -> F -> D: SIMPLE allows (1 path), TRAILS & ACYCLIC return 0
+        assert_eq!(
+            query_check_paths(&db, "D", "ALL SIMPLE", "(:E | ^:E)+", "D"),
+            vec!["(D)-[:E]->(F)<-[:E]-(D)"]
+        );
+        assert!(query_check_paths(&db, "D", "ALL TRAILS", "(:E | ^:E)+", "D").is_empty());
+        assert!(query_check_paths(&db, "D", "ALL ACYCLIC", "(:E | ^:E)+", "D").is_empty());
+
+        // A -> B -> A -> C along `:E+` / `:E{3,}`: TRAILS allows bowtie, SIMPLE & ACYCLIC forbid!
+        let mut trails_a_to_c = query_check_paths(&db, "A", "ALL TRAILS", ":E+", "C");
+        trails_a_to_c.sort();
+        assert_eq!(
+            trails_a_to_c,
+            vec!["(A)-[:E]->(B)-[:E]->(A)-[:E]->(C)", "(A)-[:E]->(C)"]
+        );
+        assert_eq!(
+            query_check_paths(&db, "A", "ALL SIMPLE", ":E+", "C"),
+            vec!["(A)-[:E]->(C)"]
+        );
+        assert_eq!(
+            query_check_paths(&db, "A", "ALL TRAILS", ":E{3,}", "C"),
+            vec!["(A)-[:E]->(B)-[:E]->(A)-[:E]->(C)"]
+        );
+        assert!(query_check_paths(&db, "A", "ALL SIMPLE", ":E{3,}", "C").is_empty());
+        assert!(query_check_paths(&db, "A", "ALL ACYCLIC", ":E{3,}", "C").is_empty());
+    }
+
+    // 2. Bidirectional single self-loop U -[:S]-> U
+    {
+        let nodes = ["U"];
+        let edges = vec![OracleEdge { id: 0, from: "U", label: "S", to: "U" }];
+        let (_tmp, db) = build_db_from_spec(&nodes, &edges);
+
+        let dfa_single = OracleDfa::bidir_single("S");
+        let dfa_plus = OracleDfa::bidir_plus("S");
+        let modes = all_gql_semantic_modes();
+
+        for (rpq, dfa) in [("(:S | ^:S)", &dfa_single), ("(:S | ^:S)+", &dfa_plus)] {
+            for r in [
+                OracleRestrictor::Walks,
+                OracleRestrictor::Trails,
+                OracleRestrictor::Simple,
+                OracleRestrictor::Acyclic,
+            ] {
+                let g = OracleGraph { nodes: &nodes, edges: &edges };
+                let oracle = oracle_paths_between(&g, dfa, r, "U", "U", 12, 4);
+                for (mode_str, selector, r2) in &modes {
+                    if *r2 != r {
+                        continue;
+                    }
+                    let check = query_check_paths(&db, "U", mode_str, rpq, "U");
+                    verify_pair_against_oracle(
+                        &format!("SelfLoopBidir Check (U)=[{mode_str} {rpq}]=>(U)"),
+                        *selector,
+                        &oracle,
+                        &check,
+                    );
+                    let fwd = query_fwd_enum_paths(&db, "U", mode_str, rpq);
+                    verify_pair_against_oracle(
+                        &format!("SelfLoopBidir FwdEnum (U)=[{mode_str} {rpq}]=>(?t=U)"),
+                        *selector,
+                        &oracle,
+                        fwd.get("U").map(Vec::as_slice).unwrap_or(&[]),
+                    );
+                    let rev = query_rev_enum_paths(&db, "U", mode_str, rpq);
+                    verify_pair_against_oracle(
+                        &format!("SelfLoopBidir RevEnum (U)<=[{mode_str} {rpq}]=(?s=U)"),
+                        *selector,
+                        &oracle,
+                        rev.get("U").map(Vec::as_slice).unwrap_or(&[]),
+                    );
+                    let unfixed = query_unfixed_paths(&db, mode_str, rpq);
+                    verify_pair_against_oracle(
+                        &format!("SelfLoopBidir Unfixed (?s=U)=[{mode_str} {rpq}]=>(?t=U)"),
+                        *selector,
+                        &oracle,
+                        unfixed
+                            .get(&("U".to_string(), "U".to_string()))
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]),
+                    );
+                }
+            }
+        }
+
+        assert_eq!(query_check_paths(&db, "U", "ALL TRAILS", "(:S | ^:S)+", "U").len(), 2);
+        assert_eq!(query_check_paths(&db, "U", "ALL SIMPLE", "(:S | ^:S)+", "U").len(), 2);
+        assert_eq!(query_check_paths(&db, "U", "ALL ACYCLIC", "(:S | ^:S)+", "U").len(), 0);
+        assert_eq!(
+            query_check_paths(&db, "U", "SHORTEST 2 GROUPS WALKS", "(:S | ^:S)+", "U").len(),
+            6
+        );
+    }
+
+    // 3. Same-label parallel edges P1 -[:Par]-> P2 (x2), P2 -[:Par]-> P3
+    {
+        let nodes = ["P1", "P2", "P3"];
+        let edges = vec![
+            OracleEdge { id: 0, from: "P1", label: "Par", to: "P2" },
+            OracleEdge { id: 1, from: "P1", label: "Par", to: "P2" },
+            OracleEdge { id: 2, from: "P2", label: "Par", to: "P3" },
+        ];
+        let (_tmp, db) = build_db_from_spec(&nodes, &edges);
+
+        // Verify distinct EdgeIds exist in DB (0, 1, 2)
+        let eid_rows = db
+            .query("MATCH (P1)-[?e :Par]->(P2) RETURN ?e")
+            .unwrap();
+        assert_eq!(eid_rows.len(), 2);
+
+        // ANY / ANY SHORTEST WALKS returns 1 path
+        assert_eq!(
+            db.query("MATCH (P1)=[ANY WALKS ?p :Par+]=>(P2) RETURN ?p").unwrap().len(),
+            1
+        );
+        assert_eq!(
+            db.query("MATCH (P1)=[ANY SHORTEST WALKS ?p :Par+]=>(P2) RETURN ?p").unwrap().len(),
+            1
+        );
+
+        // ALL SHORTEST WALKS P1 -> P2 returns 2 distinct GraphPaths (distinct EdgeIds)
+        for q in [
+            "MATCH (P1)=[ALL SHORTEST WALKS ?p :Par+]=>(P2) RETURN ?p",
+            "MATCH (P1)=[ALL SHORTEST WALKS ?p :Par+]=>(?t) WHERE ?t == P2 RETURN ?p",
+            "MATCH (P2)<=[ALL SHORTEST WALKS ?p :Par+]=(?s) WHERE ?s == P1 RETURN ?p",
+            "MATCH (?s)=[ALL SHORTEST WALKS ?p :Par+]=>(?t) WHERE ?s == P1 AND ?t == P2 RETURN ?p",
+        ] {
+            let res = db.query(q).unwrap();
+            assert_eq!(res.len(), 2, "Expected 2 parallel shortest paths for: {q}");
+            let e0 = match res.rows()[0].get(0).unwrap() {
+                Value::Path(p) => p.steps[0].edge_id,
+                other => panic!("Expected Path, got {other:?}"),
+            };
+            let e1 = match res.rows()[1].get(0).unwrap() {
+                Value::Path(p) => p.steps[0].edge_id,
+                other => panic!("Expected Path, got {other:?}"),
+            };
+            assert_ne!(e0, e1, "Parallel shortest paths must have distinct EdgeIds");
+        }
+
+        // COUNT(DISTINCT ?p) preserves both parallel paths
+        let cnt_distinct = db
+            .query("MATCH (P1)=[ALL SHORTEST WALKS ?p :Par+]=>(P2) RETURN COUNT(?p), COUNT(DISTINCT ?p)")
+            .unwrap();
+        assert_eq!(cnt_distinct.rows()[0].get(0), Some(&Value::Int(2)));
+        assert_eq!(cnt_distinct.rows()[0].get(1), Some(&Value::Int(2)));
+
+        // P1 -> P3 has 2 shortest paths
+        assert_eq!(
+            db.query("MATCH (P1)=[ALL SHORTEST WALKS ?p :Par+]=>(P3) RETURN ?p")
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Full edge-ID-aware oracle check across all 39 modes on `(:Par | ^:Par)+`
+        let dfa_bidir = OracleDfa::bidir_plus("Par");
+        let g = OracleGraph { nodes: &nodes, edges: &edges };
+        let modes = all_gql_semantic_modes();
+        for (mode_str, selector, restrictor) in &modes {
+            for &(s, t) in &[("P1", "P1"), ("P1", "P2"), ("P1", "P3")] {
+                let oracle = oracle_paths_between_with_edge_ids(
+                    &g,
+                    &dfa_bidir,
+                    *restrictor,
+                    s,
+                    t,
+                    12,
+                    4,
+                );
+                let actual: Vec<String> = db
+                    .query(&format!("MATCH ({s})=[{mode_str} ?p (:Par | ^:Par)+]=>({t}) RETURN ?p"))
+                    .unwrap()
+                    .into_rows()
+                    .into_iter()
+                    .map(|r| match r.get(0).unwrap() {
+                        Value::Path(p) => format_graph_path_with_edge_ids(&db, p),
+                        other => panic!("Expected Path, got {other:?}"),
+                    })
+                    .collect();
+                verify_pair_against_oracle(
+                    &format!("Parallel Check ({s})=[{mode_str} (:Par | ^:Par)+]=>({t})"),
+                    *selector,
+                    &oracle,
+                    &actual,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_rpq_automaton_quantifiers_inverted_groups_and_multi_final_hub_skew() {
+    // 1. Inverted parenthesized RPQs + double-caret + degenerate quantifiers
+    {
+        let nodes = ["N1", "N2", "N3", "N4", "ISO"];
+        let edges = vec![
+            OracleEdge { id: 0, from: "N1", label: "A", to: "N2" },
+            OracleEdge { id: 1, from: "N2", label: "B", to: "N3" },
+            OracleEdge { id: 2, from: "N3", label: "A", to: "N4" },
+            OracleEdge { id: 3, from: "N2", label: "C", to: "N1" },
+        ];
+        let (_tmp, db) = build_db_from_spec(&nodes, &edges);
+
+        // `^(:A / :B)` == `^:B / ^:A`
+        let pairs = [
+            ("^(:A / :B)", "^:B / ^:A"),
+            ("^(:A | :B)", "^:A | ^:B"),
+            ("^(:A / :B)+", "(^:B / ^:A)+"),
+            ("^(^:A)", ":A"),
+            ("^^:A", ":A"),
+            ("^(:A / ^:C / :A)", "^:A / :C / ^:A"),
+        ];
+        for (inv_rpq, manual_rpq) in pairs {
+            for mode in ["ANY SHORTEST WALKS", "ALL SHORTEST WALKS", "ALL TRAILS", "SHORTEST 3 WALKS"] {
+                let q1 = format!("MATCH (?s)=[{mode} ?p {inv_rpq}]=>(?t) RETURN STR(?s), STR(?t), STR(?p)");
+                let q2 = format!("MATCH (?s)=[{mode} ?p {manual_rpq}]=>(?t) RETURN STR(?s), STR(?t), STR(?p)");
+                let mut r1: Vec<String> = db.query(&q1).unwrap().into_rows().into_iter().map(|r| format!("{:?}", r.values())).collect();
+                let mut r2: Vec<String> = db.query(&q2).unwrap().into_rows().into_iter().map(|r| format!("{:?}", r.values())).collect();
+                r1.sort();
+                r2.sort();
+                assert_eq!(r1, r2, "Mismatch between `{inv_rpq}` and `{manual_rpq}` in {mode}");
+            }
+        }
+
+        // Degenerate / nullable quantifiers
+        assert_eq!(
+            query_check_paths(&db, "N1", "ALL SHORTEST WALKS", ":A{0}", "N1"),
+            vec!["(N1)"]
+        );
+        assert!(query_check_paths(&db, "N1", "ALL SHORTEST WALKS", ":A{0,0}", "N2").is_empty());
+        assert_eq!(
+            query_check_paths(&db, "ISO", "ALL ACYCLIC", ":NoSuch*", "ISO"),
+            vec!["(ISO)"]
+        );
+        assert_eq!(
+            query_check_paths(&db, "ISO", "ALL SIMPLE", ":A?", "ISO"),
+            vec!["(ISO)"]
+        );
+        assert_eq!(
+            db.query("MATCH (?s)=[ANY WALKS ?p :NoSuch*]=>(?t) RETURN ?s, ?t")
+                .unwrap()
+                .len(),
+            5
+        );
+        assert_eq!(
+            db.query("MATCH (?s)=[ANY WALKS ?p :NoSuch+]=>(?t) RETURN ?s, ?t")
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            query_fwd_enum_paths(&db, "N1", "ALL TRAILS", "(:A?){2,3}")
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            ["N1", "N2"].into_iter().map(String::from).collect()
+        );
+        assert_eq!(
+            query_fwd_enum_paths(&db, "N1", "ANY SHORTEST WALKS", "(:A*)*")
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            ["N1", "N2"].into_iter().map(String::from).collect()
+        );
+        assert_eq!(
+            query_fwd_enum_paths(&db, "N1", "ANY SHORTEST WALKS", ":A | :NoSuch")
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            ["N2"].into_iter().map(String::from).collect()
+        );
+    }
+
+    // 2. Multiple accepting states + hub skew (`:E{1,4}`):
+    //    Hub S has 300 dead-end :E edges + S -> X -> Y -> T + self-loop T -> T.
+    //    Ensures bidirectional Check (AnyWalks & AllShortest) returns exact len-3 shortest path,
+    //    not len-4 via self-loop T->T, and SHORTEST 2 WALKS returns [3, 4].
+    {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::create_with_config(
+            tmp.path(),
+            DatabaseConfig::default().with_buffer_pool_mb(4),
+        )
+        .unwrap();
+        let mut stmts = vec![
+            "(S :Node)".to_string(),
+            "(X :Node)".to_string(),
+            "(Y :Node)".to_string(),
+            "(T :Node)".to_string(),
+            "(S)-[:E]->(X)".to_string(),
+            "(X)-[:E]->(Y)".to_string(),
+            "(Y)-[:E]->(T)".to_string(),
+            "(T)-[:E]->(T)".to_string(),
+        ];
+        for i in 0..300 {
+            stmts.push(format!("(D{i} :Dead)"));
+            stmts.push(format!("(S)-[:E]->(D{i})"));
+        }
+        db.execute(&format!("INSERT {}", stmts.join(", "))).unwrap();
+
+        let any_res = db
+            .query("MATCH (S)=[ANY SHORTEST ?p :E{1,4}]=>(T) RETURN STR(?p)")
+            .unwrap();
+        assert_eq!(any_res.len(), 1);
+        assert_eq!(
+            any_res.rows()[0].get(0),
+            Some(&Value::string("(S)-[:E]->(X)-[:E]->(Y)-[:E]->(T)"))
+        );
+
+        let all_res = db
+            .query("MATCH (S)=[ALL SHORTEST ?p :E{1,4}]=>(T) RETURN STR(?p)")
+            .unwrap();
+        assert_eq!(all_res.len(), 1);
+        assert_eq!(
+            all_res.rows()[0].get(0),
+            Some(&Value::string("(S)-[:E]->(X)-[:E]->(Y)-[:E]->(T)"))
+        );
+
+        let mut sk_lens: Vec<usize> = db
+            .query("MATCH (S)=[SHORTEST 2 WALKS ?p :E{1,4}]=>(T) RETURN ?p")
+            .unwrap()
+            .into_rows()
+            .into_iter()
+            .map(|r| match r.get(0).unwrap() {
+                Value::Path(p) => p.len(),
+                other => panic!("Expected Path, got {other:?}"),
+            })
+            .collect();
+        sk_lens.sort();
+        assert_eq!(sk_lens, vec![3, 4]);
+    }
+
+    // 3. Reversed execution parity (`reversed = true`) on asymmetric non-simple RPQ:
+    //    50 `:Common` edges vs 1 `:Rare` edge -> optimizer picks reverse direction!
+    {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::create_with_config(
+            tmp.path(),
+            DatabaseConfig::default().with_buffer_pool_mb(4),
+        )
+        .unwrap();
+        let mut stmts = vec![
+            "(A :Node)".to_string(),
+            "(B :Node)".to_string(),
+            "(C :Node)".to_string(),
+            "(A)-[:Common]->(B)".to_string(),
+            "(A)-[:Rare]->(C)".to_string(),
+        ];
+        for i in 0..50 {
+            stmts.push(format!("(Z{i} :Node)"));
+            stmts.push(format!("(Z{i})-[:Common]->(A)"));
+        }
+        db.execute(&format!("INSERT {}", stmts.join(", "))).unwrap();
+
+        let q_check = "MATCH (A)=[ALL SHORTEST WALKS ?p :Common / ^:Common / :Rare]=>(C) RETURN STR(?p)";
+        let explain = db.explain(q_check, false).unwrap().to_string();
+        assert!(
+            explain.contains("PathAllShortestCheck"),
+            "Expected PathAllShortestCheck:\n{explain}"
+        );
+        let res = db.query(q_check).unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(
+            res.rows()[0].get(0),
+            Some(&Value::string("(A)-[:Common]->(B)<-[:Common]-(A)-[:Rare]->(C)"))
+        );
+
+        // Unfixed reverse `(?s)=[ALL TRAILS ?p :Common+ / :Rare]=>(?t)`
+        let q_unfixed = "MATCH (?s)=[ALL TRAILS ?p :Common+ / :Rare]=>(?t) RETURN STR(?s), STR(?t), STR(?p)";
+        let explain_unf = db.explain(q_unfixed, false).unwrap().to_string();
+        assert!(
+            explain_unf.contains("UnfixedComposite") && explain_unf.contains("reverse"),
+            "Expected reverse UnfixedComposite:\n{explain_unf}"
+        );
+        let res_unf = db.query(q_unfixed).unwrap();
+        assert_eq!(res_unf.len(), 50);
+        for row in res_unf.rows() {
+            assert_eq!(row.get(1), Some(&Value::string("C")));
+            let p_str = match row.get(2).unwrap() {
+                Value::String(s) => s.to_string(),
+                other => panic!("Expected string, got {other:?}"),
+            };
+            assert!(p_str.ends_with("-[:Common]->(A)-[:Rare]->(C)"), "got {p_str}");
+        }
+    }
+}
+
+#[test]
+fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_errors() {
+    // 1. Empty graph (0 nodes, 0 edges)
+    {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::create_with_config(
+            tmp.path(),
+            DatabaseConfig::default().with_buffer_pool_mb(4),
+        )
+        .unwrap();
+        assert_eq!(db.query("MATCH (?s)=[:E*]=>(?t) RETURN ?s, ?t").unwrap().len(), 0);
+        assert_eq!(db.query("MATCH (?s)=[:NoSuch*]=>(?t) RETURN ?s, ?t").unwrap().len(), 0);
+        assert_eq!(db.query("MATCH (?s)=[:E+]=>(?t) RETURN ?s, ?t").unwrap().len(), 0);
+    }
+
+    // 2. Isolated node, same endpoint variable, endpoint-only parity, MQL clauses & re-entrancy
+    let nodes = ["A", "B", "C", "ISO"];
+    let edges = vec![
+        OracleEdge { id: 0, from: "A", label: "E", to: "B" },
+        OracleEdge { id: 1, from: "B", label: "E", to: "A" },
+        OracleEdge { id: 2, from: "A", label: "E", to: "C" },
+    ];
+    let (_tmp, db) = build_db_from_spec(&nodes, &edges);
+
+    let modes = all_gql_semantic_modes();
+
+    // Isolated node on nullable vs non-nullable across ALL 39 mode configs
+    for (mode_str, _, _) in &modes {
+        let star_iso = query_check_paths(&db, "ISO", mode_str, ":E*", "ISO");
+        assert_eq!(star_iso, vec!["(ISO)"], "Failed nullable ISO for {mode_str}");
+        let plus_iso = query_check_paths(&db, "ISO", mode_str, ":E+", "ISO");
+        assert!(plus_iso.is_empty(), "Failed non-nullable ISO for {mode_str}");
+    }
+
+    // Same endpoint variable `(?x)=[MODE ?p RPQ]=>(?x)` (both unfixed and pre-bound)
+    for rpq in [":E+", ":E*", "(:E | ^:E)+"] {
+        for (mode_str, selector, restrictor) in &modes {
+            if matches!(selector, OracleSelector::ShortestK(10)) {
+                continue;
+            }
+            let g = OracleGraph { nodes: &nodes, edges: &edges };
+            let dfa = match rpq {
+                ":E+" => OracleDfa::plus("E"),
+                ":E*" => OracleDfa::star("E"),
+                _ => OracleDfa::bidir_plus("E"),
+            };
+
+            // Unfixed `(?x)=[...]=>(?x)`
+            let q_unf = format!("MATCH (?x)=[{mode_str} ?p {rpq}]=>(?x) RETURN STR(?x), STR(?p)");
+            let mut grouped_unf: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
+            for row in db.query(&q_unf).unwrap().into_rows() {
+                let x = match row.get(0).unwrap() {
+                    Value::String(s) => s.to_string(),
+                    other => panic!("Expected string, got {other:?}"),
+                };
+                let p = match row.get(1).unwrap() {
+                    Value::String(s) => s.to_string(),
+                    other => panic!("Expected string, got {other:?}"),
+                };
+                grouped_unf.entry(x).or_default().push(p);
+            }
+
+            // Pre-bound `(?x :Node), (?x)=[...]=>(?x)`
+            let q_bound = format!(
+                "MATCH (?x :Node), (?x)=[{mode_str} ?p {rpq}]=>(?x) RETURN STR(?x), STR(?p)"
+            );
+            let mut grouped_bound: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
+            for row in db.query(&q_bound).unwrap().into_rows() {
+                let x = match row.get(0).unwrap() {
+                    Value::String(s) => s.to_string(),
+                    other => panic!("Expected string, got {other:?}"),
+                };
+                let p = match row.get(1).unwrap() {
+                    Value::String(s) => s.to_string(),
+                    other => panic!("Expected string, got {other:?}"),
+                };
+                grouped_bound.entry(x).or_default().push(p);
+            }
+
+            for &x in &nodes {
+                let oracle = oracle_paths_between(&g, &dfa, *restrictor, x, x, 12, 4);
+                verify_pair_against_oracle(
+                    &format!("SameVar Unfixed ({x})=[{mode_str} {rpq}]=>({x})"),
+                    *selector,
+                    &oracle,
+                    grouped_unf.get(x).map(Vec::as_slice).unwrap_or(&[]),
+                );
+                verify_pair_against_oracle(
+                    &format!("SameVar PreBound ({x})=[{mode_str} {rpq}]=>({x})"),
+                    *selector,
+                    &oracle,
+                    grouped_bound.get(x).map(Vec::as_slice).unwrap_or(&[]),
+                );
+            }
+        }
+    }
+
+    // Endpoint-only (no `?p`) vs with-`?p` parity across all 23 GQL semantics
+    for (mode_str, _, _) in &modes {
+        let mut ep_only: Vec<String> = db
+            .query(&format!("MATCH (A)=[{mode_str} :E+]=>(?t) RETURN STR(?t)"))
+            .unwrap()
+            .into_rows()
+            .into_iter()
+            .map(|r| match r.get(0).unwrap() {
+                Value::String(s) => s.to_string(),
+                other => panic!("Unexpected: {other:?}"),
+            })
+            .collect();
+        let mut with_p: Vec<String> = db
+            .query(&format!("MATCH (A)=[{mode_str} ?p :E+]=>(?t) RETURN STR(?t)"))
+            .unwrap()
+            .into_rows()
+            .into_iter()
+            .map(|r| match r.get(0).unwrap() {
+                Value::String(s) => s.to_string(),
+                other => panic!("Unexpected: {other:?}"),
+            })
+            .collect();
+        ep_only.sort();
+        with_p.sort();
+        assert_eq!(ep_only, with_p, "Endpoint-only parity failed for {mode_str}");
+    }
+
+    // SHORTEST 1 == ANY SHORTEST and SHORTEST 1 GROUPS == ALL SHORTEST across all 4 restrictors
+    for r in ["WALKS", "TRAILS", "SIMPLE", "ACYCLIC"] {
+        let s1 = query_check_paths(&db, "A", &format!("SHORTEST 1 {r}"), ":E+", "A");
+        let anys = query_check_paths(&db, "A", &format!("ANY SHORTEST {r}"), ":E+", "A");
+        assert_eq!(s1.len(), anys.len(), "SHORTEST 1 vs ANY SHORTEST for {r}");
+
+        let mut g1 = query_check_paths(&db, "A", &format!("SHORTEST 1 GROUPS {r}"), ":E+", "A");
+        let mut alls = query_check_paths(&db, "A", &format!("ALL SHORTEST {r}"), ":E+", "A");
+        g1.sort();
+        alls.sort();
+        assert_eq!(g1, alls, "SHORTEST 1 GROUPS vs ALL SHORTEST for {r}");
+    }
+
+    // MQL clauses:
+    // a) OPTIONAL with outer NULL propagation into a nullable RPQ must NOT probe NodeId(0)!
+    let opt_null = db
+        .query(
+            "MATCH (?x :Node) OPTIONAL { (?x)-[:NoSuch]->(?y) OPTIONAL { (?y)=[:E*]=>(?z) } } WHERE ?x == ISO RETURN ?x, ?y, ?z",
+        )
+        .unwrap();
+    assert_eq!(opt_null.len(), 1);
+    assert_eq!(opt_null.rows()[0].get(1), Some(&Value::Null));
+    assert_eq!(opt_null.rows()[0].get(2), Some(&Value::Null));
+
+    // b) WHERE EXISTS / NOT EXISTS across multiple outer rows
+    let mut exists_names: Vec<String> = db
+        .query("MATCH (?x :Node) WHERE EXISTS { (?x)=[ANY SHORTEST :E+]=>(C) } RETURN STR(?x)")
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {other:?}"),
+        })
+        .collect();
+    exists_names.sort();
+    assert_eq!(exists_names, vec!["A", "B"]);
+
+    let mut not_exists_acyc: Vec<String> = db
+        .query("MATCH (?x :Node) WHERE NOT EXISTS { (?x)=[ACYCLIC :E+]=>(?x) } RETURN STR(?x)")
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.to_string(),
+            other => panic!("Unexpected: {other:?}"),
+        })
+        .collect();
+    not_exists_acyc.sort();
+    assert_eq!(not_exists_acyc, vec!["A", "B", "C", "ISO"]);
+
+    // c) LIMIT / OFFSET on path queries
+    let limited = db
+        .query("MATCH (A)=[SHORTEST 4 WALKS ?p :E+]=>(C) RETURN ?p LIMIT 2 OFFSET 1")
+        .unwrap();
+    assert_eq!(limited.len(), 2);
+
+    // d) UNION / UNION ALL reusing `?p` in both branches
+    let union_res = db
+        .query(
+            "MATCH (A)=[ANY SHORTEST ?p :E+]=>(B) RETURN STR(?p) UNION ALL MATCH (B)=[ANY SHORTEST ?p :E+]=>(C) RETURN STR(?p)",
+        )
+        .unwrap();
+    assert_eq!(union_res.len(), 2);
+
+    // Negative error tests: path variable collisions, duplicate path vars, invalid bounds
+    for bad in [
+        "MATCH (A)=[?p :E+]=>(B), (B)=[?p :E+]=>(C) RETURN ?p",
+        "MATCH (A)=[?p :E+]=>(B) OPTIONAL { (B)=[?p :E+]=>(C) } RETURN ?p",
+        "MATCH (A)=[?p :E+]=>(B) WHERE EXISTS { (B)=[?p :E+]=>(C) } RETURN ?p",
+        "MATCH (?p :Node), (A)=[?p :E+]=>(B) RETURN ?p",
+        "MATCH (A)=[?p :E+]=>(?p) RETURN ?p",
+        "MATCH (A)=[?p :E+]=>(B), (?p :Node) RETURN ?p",
+        "MATCH (A)-[?p :E]->(B), (A)=[?p :E+]=>(B) RETURN ?p",
+        "MATCH (?x :Node) RETURN ?x UNION MATCH (A)=[?x :E+]=>(B) RETURN ?x",
+        "MATCH (A)=[:E{3,2}]=>(B) RETURN 1",
+        "MATCH (A)=[:E{4294967296}]=>(B) RETURN 1",
+        "MATCH (A)=[:E{1,99999999}]=>(B) RETURN 1",
+    ] {
+        assert!(db.query(bad).is_err(), "Expected error for: {bad}");
+    }
+}

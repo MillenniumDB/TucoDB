@@ -1,0 +1,5 @@
+?p
+(NS_S)-[:NS]->(NS_A)-[:NS]->(NS_U)-[:NS]->(NS_A)-[:NS]->(NS_B)-[:NS]->(NS_S)
+(NS_S)-[:NS]->(NS_A)<-[:NS]-(NS_U)<-[:NS]-(NS_A)-[:NS]->(NS_B)-[:NS]->(NS_S)
+(NS_S)<-[:NS]-(NS_B)<-[:NS]-(NS_A)-[:NS]->(NS_U)-[:NS]->(NS_A)<-[:NS]-(NS_S)
+(NS_S)<-[:NS]-(NS_B)<-[:NS]-(NS_A)<-[:NS]-(NS_U)<-[:NS]-(NS_A)<-[:NS]-(NS_S)

@@ -1,0 +1,2 @@
+MATCH (L1)=[?p :L+]=>(L2), (L2)=[?p :L+]=>(L3)
+RETURN ?p

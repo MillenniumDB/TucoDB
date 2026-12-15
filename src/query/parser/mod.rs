@@ -197,11 +197,13 @@ impl<'a> QueryParser<'a> {
 
             let mut inner = self.parse_union_or_query()?;
             inner.refresh_vars(self.var_mgr);
+            validate_path_vars(&inner)?;
             return Ok(Op::explain(inner, analyze));
         }
 
         let mut op = self.parse_union_or_query()?;
         op.refresh_vars(self.var_mgr);
+        validate_path_vars(&op)?;
         Ok(op)
     }
 
@@ -2093,7 +2095,14 @@ impl<'a> QueryParser<'a> {
                     self.advance(); // consume '{'
                     let min_tok = self.advance().clone();
                     let min = match min_tok.kind {
-                        TokenKind::Integer(i) if i >= 0 => i as u32,
+                        TokenKind::Integer(i) if i >= 0 && i <= u16::MAX as i64 => i as u32,
+                        TokenKind::Integer(i) => {
+                            return Err(format!(
+                                "RPQ bound min ({}) must be between 0 and {}",
+                                i,
+                                u16::MAX
+                            ));
+                        }
                         other => {
                             return Err(format!(
                                 "Expected non-negative integer in RPQ bound '{{min,max}}', found {:?}",
@@ -2108,7 +2117,7 @@ impl<'a> QueryParser<'a> {
                         } else {
                             let max_tok = self.advance().clone();
                             match max_tok.kind {
-                                TokenKind::Integer(i) if i >= 0 => {
+                                TokenKind::Integer(i) if i >= 0 && i <= u16::MAX as i64 => {
                                     let m = i as u32;
                                     if m < min {
                                         return Err(format!(
@@ -2117,6 +2126,13 @@ impl<'a> QueryParser<'a> {
                                         ));
                                     }
                                     Some(m)
+                                }
+                                TokenKind::Integer(i) => {
+                                    return Err(format!(
+                                        "RPQ bound max ({}) must be between 0 and {}",
+                                        i,
+                                        u16::MAX
+                                    ));
                                 }
                                 other => {
                                     return Err(format!(
@@ -2143,12 +2159,11 @@ impl<'a> QueryParser<'a> {
     }
 
     fn parse_rpq_atom(&mut self) -> Result<PathExpr, String> {
-        let inverse = if *self.peek_kind() == TokenKind::Caret {
+        let mut inverse = false;
+        while *self.peek_kind() == TokenKind::Caret {
             self.advance();
-            true
-        } else {
-            false
-        };
+            inverse = !inverse;
+        }
 
         match self.peek_kind().clone() {
             TokenKind::Label(label) => {
@@ -2167,11 +2182,11 @@ impl<'a> QueryParser<'a> {
                     )),
                 }
             }
-            TokenKind::LPar if !inverse => {
+            TokenKind::LPar => {
                 self.advance();
                 let inner = self.parse_rpq_alt()?;
                 self.expect(&TokenKind::RPar)?;
-                Ok(inner)
+                Ok(if inverse { inner.invert() } else { inner })
             }
             other => Err(format!(
                 "Expected ':Label', '^:Label', or '(' in RPQ expression, found {:?}",
@@ -4097,6 +4112,347 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
             expr_has_aggregate(text)
                 || expr_has_aggregate(pattern)
                 || flags.as_deref().is_some_and(expr_has_aggregate)
+        }
+    }
+}
+
+/// Validates that within each query branch:
+/// 1. Every path variable `?p` is bound at most once (no duplicate `?p` across patterns,
+///    `OPTIONAL`, or `EXISTS` subqueries).
+/// 2. No path variable `?p` is also used as a node/edge/non-path pattern variable.
+///
+/// `UNION` branches are validated independently (while still rejecting cross-branch type clashes).
+fn validate_path_vars(op: &Op) -> Result<(), String> {
+    if let Op::Union { branches, .. } = op {
+        for (branch_op, _) in branches {
+            validate_path_vars(branch_op)?;
+        }
+        return Ok(());
+    }
+    if let Op::Explain { op: inner, .. } = op {
+        return validate_path_vars(inner);
+    }
+
+    let mut seen_path_vars = HashSet::new();
+    let mut non_path_vars = HashSet::new();
+    collect_and_check_path_vars_op(op, &mut seen_path_vars, &mut non_path_vars)?;
+
+    for name in &seen_path_vars {
+        if non_path_vars.contains(name) {
+            return Err(format!(
+                "Variable ?{} cannot be used as both a path variable and a node/edge variable",
+                name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collect_and_check_path_vars_op(
+    op: &Op,
+    seen_path_vars: &mut HashSet<String>,
+    non_path_vars: &mut HashSet<String>,
+) -> Result<(), String> {
+    match op {
+        Op::BasicGraphPattern(bgp) => {
+            for nl in &bgp.node_labels {
+                if let Some(v) = nl.node.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+            }
+            for e in &bgp.edges {
+                if let Some(v) = e.from.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+                if let Some(v) = e.to.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+                if let Some(v) = e.edge.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+                if let Some(v) = e.label.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+            }
+            for np in &bgp.node_properties {
+                if let Some(v) = np.node.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+            }
+            for ep in &bgp.edge_properties {
+                if let Some(v) = ep.edge.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+            }
+            for nr in &bgp.node_property_ranges {
+                if let Some(v) = nr.node.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+            }
+            for er in &bgp.edge_property_ranges {
+                if let Some(v) = er.edge.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+            }
+            for dv in &bgp.disjoint_vars {
+                non_path_vars.insert(dv.name.clone());
+            }
+            for p in &bgp.paths {
+                if let Some(v) = p.from.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+                if let Some(v) = p.to.get_var() {
+                    non_path_vars.insert(v.name.clone());
+                }
+                if let Some(pv) = &p.path_var {
+                    if pv.var_type != VarType::Path {
+                        return Err(format!(
+                            "Variable ?{} cannot be used as both a path variable and a non-path variable",
+                            pv.name
+                        ));
+                    }
+                    if !seen_path_vars.insert(pv.name.clone()) {
+                        return Err(format!(
+                            "Path variable ?{} cannot be bound more than once in the same query",
+                            pv.name
+                        ));
+                    }
+                }
+            }
+        }
+        Op::Where { op, expr } | Op::Having { op, expr } => {
+            collect_and_check_path_vars_op(op, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_expr(expr, seen_path_vars, non_path_vars)?;
+        }
+        Op::Let { op, bindings } => {
+            collect_and_check_path_vars_op(op, seen_path_vars, non_path_vars)?;
+            for (v, expr) in bindings {
+                non_path_vars.insert(v.name.clone());
+                collect_and_check_path_vars_expr(expr, seen_path_vars, non_path_vars)?;
+            }
+        }
+        Op::OrderBy { op, items, .. } => {
+            collect_and_check_path_vars_op(op, seen_path_vars, non_path_vars)?;
+            for item in items {
+                collect_and_check_path_vars_expr(item, seen_path_vars, non_path_vars)?;
+            }
+        }
+        Op::TopK {
+            op,
+            items,
+            distinct_exprs,
+            ..
+        } => {
+            collect_and_check_path_vars_op(op, seen_path_vars, non_path_vars)?;
+            for item in items.iter().chain(distinct_exprs.iter()) {
+                collect_and_check_path_vars_expr(item, seen_path_vars, non_path_vars)?;
+            }
+        }
+        Op::GroupBy {
+            op,
+            group_items,
+            aggregates,
+        } => {
+            collect_and_check_path_vars_op(op, seen_path_vars, non_path_vars)?;
+            for (expr, _) in group_items {
+                collect_and_check_path_vars_expr(expr, seen_path_vars, non_path_vars)?;
+            }
+            for agg in aggregates {
+                if let Some(expr) = &agg.expr {
+                    collect_and_check_path_vars_expr(expr, seen_path_vars, non_path_vars)?;
+                }
+            }
+        }
+        Op::Return { op, projection, .. } => {
+            collect_and_check_path_vars_op(op, seen_path_vars, non_path_vars)?;
+            for (expr, _) in projection {
+                collect_and_check_path_vars_expr(expr, seen_path_vars, non_path_vars)?;
+            }
+        }
+        Op::Sequence(ops) => {
+            for child in ops {
+                collect_and_check_path_vars_op(child, seen_path_vars, non_path_vars)?;
+            }
+        }
+        Op::Optional { left, right }
+        | Op::SemiJoin { left, right }
+        | Op::AntiJoin { left, right } => {
+            collect_and_check_path_vars_op(left, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_op(right, seen_path_vars, non_path_vars)?;
+        }
+        Op::HashJoin {
+            left,
+            right,
+            left_keys,
+            right_keys,
+        } => {
+            collect_and_check_path_vars_op(left, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_op(right, seen_path_vars, non_path_vars)?;
+            for k in left_keys.iter().chain(right_keys.iter()) {
+                collect_and_check_path_vars_expr(k, seen_path_vars, non_path_vars)?;
+            }
+        }
+        Op::Union { .. } => validate_path_vars(op)?,
+        Op::Explain { op, .. } => {
+            collect_and_check_path_vars_op(op, seen_path_vars, non_path_vars)?;
+        }
+        Op::Update { input, actions } => {
+            if let Some(child) = input {
+                collect_and_check_path_vars_op(child, seen_path_vars, non_path_vars)?;
+            }
+            for action in actions {
+                match action {
+                    UpdateAction::InsertNode {
+                        target, properties, ..
+                    } => {
+                        if let InsertNodeTarget::Var(v) = target {
+                            non_path_vars.insert(v.name.clone());
+                        }
+                        for (_, expr) in properties {
+                            collect_and_check_path_vars_expr(expr, seen_path_vars, non_path_vars)?;
+                        }
+                    }
+                    UpdateAction::InsertEdge {
+                        from,
+                        to,
+                        edge_var,
+                        properties,
+                        ..
+                    } => {
+                        if let InsertNodeTarget::Var(v) = from {
+                            non_path_vars.insert(v.name.clone());
+                        }
+                        if let InsertNodeTarget::Var(v) = to {
+                            non_path_vars.insert(v.name.clone());
+                        }
+                        if let Some(ev) = edge_var {
+                            non_path_vars.insert(ev.name.clone());
+                        }
+                        for (_, expr) in properties {
+                            collect_and_check_path_vars_expr(expr, seen_path_vars, non_path_vars)?;
+                        }
+                    }
+                    UpdateAction::SetProperty { target, value, .. } => {
+                        non_path_vars.insert(target.name.clone());
+                        collect_and_check_path_vars_expr(value, seen_path_vars, non_path_vars)?;
+                    }
+                    UpdateAction::SetLabel { target, .. }
+                    | UpdateAction::RemoveProperty { target, .. }
+                    | UpdateAction::RemoveLabel { target, .. } => {
+                        non_path_vars.insert(target.name.clone());
+                    }
+                    UpdateAction::Delete { targets, .. } => {
+                        for t in targets {
+                            if let DeleteTarget::Var(v) = t {
+                                non_path_vars.insert(v.name.clone());
+                            }
+                        }
+                    }
+                    UpdateAction::CreateTextIndex { .. }
+                    | UpdateAction::DropTextIndex { .. }
+                    | UpdateAction::CreateBm25Index { .. }
+                    | UpdateAction::DropBm25Index { .. } => {}
+                }
+            }
+        }
+        Op::Call { call, yield_vars } => {
+            let mut err: Option<String> = None;
+            call.visit_exprs(&mut |arg| {
+                if err.is_none()
+                    && let Err(e) =
+                        collect_and_check_path_vars_expr(arg, seen_path_vars, non_path_vars)
+                {
+                    err = Some(e);
+                }
+            });
+            if let Some(e) = err {
+                return Err(e);
+            }
+            for (_, v) in yield_vars {
+                non_path_vars.insert(v.name.clone());
+            }
+        }
+        Op::Describe { input, .. } => {
+            if let Some(child) = input {
+                collect_and_check_path_vars_op(child, seen_path_vars, non_path_vars)?;
+            }
+        }
+        Op::UnitTable
+        | Op::ShowIndexes { .. }
+        | Op::ShowTextIndexes { .. }
+        | Op::ShowBm25Indexes { .. } => {}
+    }
+    Ok(())
+}
+
+fn collect_and_check_path_vars_expr(
+    expr: &LogicalExpr,
+    seen_path_vars: &mut HashSet<String>,
+    non_path_vars: &mut HashSet<String>,
+) -> Result<(), String> {
+    match expr {
+        LogicalExpr::Exists(sub_op) => {
+            collect_and_check_path_vars_op(sub_op, seen_path_vars, non_path_vars)
+        }
+        LogicalExpr::Var(_)
+        | LogicalExpr::Param(_)
+        | LogicalExpr::Property { .. }
+        | LogicalExpr::Literal(_) => Ok(()),
+        LogicalExpr::Labels(e)
+        | LogicalExpr::Properties(e)
+        | LogicalExpr::Str(e)
+        | LogicalExpr::Not(e) => {
+            collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars)
+        }
+        LogicalExpr::Aggregate { expr, .. } => {
+            if let Some(e) = expr {
+                collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars)?;
+            }
+            Ok(())
+        }
+        LogicalExpr::Add(l, r)
+        | LogicalExpr::Sub(l, r)
+        | LogicalExpr::Mul(l, r)
+        | LogicalExpr::Div(l, r)
+        | LogicalExpr::Mod(l, r)
+        | LogicalExpr::Eq(l, r)
+        | LogicalExpr::Neq(l, r)
+        | LogicalExpr::Lt(l, r)
+        | LogicalExpr::Lte(l, r)
+        | LogicalExpr::Gt(l, r)
+        | LogicalExpr::Gte(l, r)
+        | LogicalExpr::And(l, r)
+        | LogicalExpr::Or(l, r)
+        | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
+            collect_and_check_path_vars_expr(l, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_expr(r, seen_path_vars, non_path_vars)
+        }
+        LogicalExpr::EditDistance { lhs, rhs, metric } => {
+            collect_and_check_path_vars_expr(lhs, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_expr(rhs, seen_path_vars, non_path_vars)?;
+            if let Some(m) = metric {
+                collect_and_check_path_vars_expr(m, seen_path_vars, non_path_vars)?;
+            }
+            Ok(())
+        }
+        LogicalExpr::Normalize { expr, form } => {
+            collect_and_check_path_vars_expr(expr, seen_path_vars, non_path_vars)?;
+            if let Some(f) = form {
+                collect_and_check_path_vars_expr(f, seen_path_vars, non_path_vars)?;
+            }
+            Ok(())
+        }
+        LogicalExpr::Regex {
+            text,
+            pattern,
+            flags,
+        } => {
+            collect_and_check_path_vars_expr(text, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_expr(pattern, seen_path_vars, non_path_vars)?;
+            if let Some(fl) = flags {
+                collect_and_check_path_vars_expr(fl, seen_path_vars, non_path_vars)?;
+            }
+            Ok(())
         }
     }
 }

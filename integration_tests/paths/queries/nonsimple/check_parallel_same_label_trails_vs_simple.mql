@@ -1,0 +1,2 @@
+MATCH (PAR_A)=[ALL TRAILS ?p (:Par | ^:Par)+]=>(PAR_A)
+RETURN COUNT(?p) AS ?trails_cnt
