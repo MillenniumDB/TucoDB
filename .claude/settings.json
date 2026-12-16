@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(cargo build *)",
+      "Bash(cargo check *)",
+      "Bash(cargo clippy *)",
+      "Bash(cargo test *)",
+      "Bash(./scripts/run-tests.sh *)",
+      "Bash(npm test *)",
+      "Bash(npm run build *)",
+      "Bash(npm run typecheck *)",
+      "Bash(npm run test:browser *)",
+      "Bash(pytest bindings/python/tests *)"
+    ],
+    "ask": [
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git reset --hard *)",
+      "Bash(git clean *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr merge *)",
+      "Bash(cargo add *)",
+      "Bash(cargo install *)",
+      "Bash(npm install *)"
+    ],
+    "deny": [
+      "PowerShell",
+      "Read(./target/**)",
+      "Read(./Cargo.lock)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f *)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f)",
+      "Bash(cargo publish *)",
+      "Bash(npm publish *)"
+    ]
+  }
+}

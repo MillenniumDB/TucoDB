@@ -19,14 +19,14 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | Search, Tensors & Hybrid | `src/storage/text_index/`, `src/storage/sparse_search/`, `src/storage/tensor_store.rs` | `docs/search_architecture.md`, `docs/search_user_guide.md` | `cargo test -q --test bm25_hybrid_test --test text_index_test --test tensor_test` |
 | Python & Node Bindings | `bindings/python/`, `bindings/node/` | `README.md` | `pytest bindings/python/tests` / `npm test` (in `bindings/node`) |
 | WebAssembly Bindings | `bindings/wasm/`, `src/storage/vfs/mem.rs`, `src/platform/` | `bindings/wasm/README.md` | `npm test` & `npm run test:browser` (in `bindings/wasm`) |
-| E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `scripts\run-tests.cmd --no-color --failures-only [FILTER]` |
+| E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `./scripts/run-tests.sh --no-color --failures-only [FILTER]` |
 
 ## Token-Efficient Build & Test Workflow
 
 - **Fast compile loop:** Use `cargo check --message-format=short` while iterating across files, and keep `cargo clippy --all-targets -- -D warnings` clean before finishing.
 - **Targeted tests first:** Run the specific `cargo test -q --test <suite>` for your subsystem before running the full `cargo test -q`.
-- **Integration tests:** On Windows, always invoke the runner using the exact prefix `scripts\run-tests.cmd` (no `.\` or `/` variants, and avoid shell wrappers or `$(...)` substitutions so prefix-based command allowlists always match). Always pass `--no-color --failures-only`, plus a `FILTER` substring (dataset or query path) and `--no-build` when iterating on fixtures without Rust changes. (On Unix/Git Bash, use `./scripts/run-tests.sh`.)
-- **Automatic `Stop` hook:** `.agents/hooks.json` automatically runs the integration tests when files under `src/` have uncommitted changes since the last green run.
+- **Integration tests:** In Bash, including Git Bash on Windows, invoke the runner as `./scripts/run-tests.sh`. Use `scripts\run-tests.cmd` only from PowerShell or cmd. Write the prefix exactly like that, with no shell wrappers or `$(...)` substitutions, so prefix-based command allowlists always match. Always pass `--no-color --failures-only`, plus a `FILTER` substring (dataset or query path) and `--no-build` when iterating on fixtures without Rust changes.
+- **Automatic `Stop` hook:** On Windows, agents that read `.agents/hooks.json` automatically run the integration tests when files under `src/` have uncommitted changes since the last green run. Claude Code does not read that file, so run the integration tests yourself before finishing changes to `src/`.
 
 ## Exploration & Hygiene
 

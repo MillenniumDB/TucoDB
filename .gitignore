@@ -1,17 +1,41 @@
-/target
-/src-cpp
-/data
+# Rust
+/target/
+*.pdb
+
+# HupaluDB databases: graph file, rollback journal and tensor sidecars
 *.db
+*.db-journal
+tensor_k*.vec
+tensor_k*.meta
+
+# Local data and sources
+/data/
+/src-cpp/
+
+# Python bindings
 .venv/
 __pycache__/
 *.pyc
 *.pyd
-*.pdb
 *.so
 *.egg-info/
+*.whl
+.mypy_cache/
 .pytest_cache/
+
+# Node and WebAssembly bindings
 node_modules/
 package-lock.json
 *.node
-bindings/wasm/pkg/
-bindings/wasm/dist/
+*.tgz
+/bindings/wasm/dist/
+/bindings/wasm/pkg/
+
+# Claude Code: settings.json is shared, the rest is personal
+*.local.json
+CLAUDE.local.md
+/.claude/worktrees/
+
+# Operating system
+.DS_Store
+Thumbs.db
