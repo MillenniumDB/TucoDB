@@ -103,7 +103,7 @@ fn test_cli_import_inspect_and_query_roundtrip() {
         String::from_utf8_lossy(&inspect_out.stderr)
     );
     let inspect_stdout = String::from_utf8_lossy(&inspect_out.stdout);
-    assert!(inspect_stdout.contains("Format version: 1.1.0"));
+    assert!(inspect_stdout.contains("Format version: 1.0.0"));
     assert!(inspect_stdout.contains("Total Nodes:           2"));
     assert!(inspect_stdout.contains("Total Edges:           1"));
     assert!(inspect_stdout.contains("Person"));

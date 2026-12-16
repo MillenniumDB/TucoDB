@@ -4,7 +4,7 @@ use std::fmt;
 
 pub const MAGIC_NUMBER: [u8; 8] = [0x10, 0x0D, 0xEC, 0xAD, 0xE5, 0xDB, 0xEB, 0xDD];
 pub const MAJOR_VERSION: u8 = 1;
-pub const MINOR_VERSION: u8 = 1;
+pub const MINOR_VERSION: u8 = 0;
 pub const PATCH_VERSION: u8 = 0;
 
 pub const OFFSET_MAJOR_VERSION: usize = 8;
@@ -31,10 +31,6 @@ pub const CURRENT_FORMAT_VERSION: FormatVersion = FormatVersion {
     minor: MINOR_VERSION,
     patch: PATCH_VERSION,
 };
-
-/// First version with the current tensor format. A file created by an older version keeps its
-/// version until it stores a tensor, so older binaries can open it until then.
-pub const TENSOR_TYPES_FORMAT_VERSION: FormatVersion = FormatVersion::new(1, 1, 0);
 
 impl FormatVersion {
     pub const fn new(major: u8, minor: u8, patch: u8) -> Self {

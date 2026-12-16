@@ -878,13 +878,12 @@ fn tensor_string_syntax_is_refused() {
 // ---------------------------------------------------------------------------------------------
 
 mod several_types {
-    use std::io::{Seek, SeekFrom, Write};
     use std::path::Path;
 
     use hupaludb::catalog::{MAX_TENSOR_TYPES, TensorType, TensorTypes};
     use hupaludb::storage::{tensor_meta_path, tensor_vec_path};
     use hupaludb::{
-        CURRENT_FORMAT_VERSION, Database, DatabaseConfig, FormatVersion, ImportConfig, TensorDType,
+        Database, DatabaseConfig, FormatVersion, ImportConfig, TensorDType,
         Value,
     };
     use tempfile::TempDir;
@@ -1248,39 +1247,18 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         assert_eq!(value(&db, "B"), "tensor([4.0, 5.0, 6.0], FLOAT32)");
     }
 
-    fn set_version(dir: &Path, v: FormatVersion) {
-        let mut f = std::fs::OpenOptions::new().write(true).open(dir.join("graph.db")).unwrap();
-        f.seek(SeekFrom::Start(8)).unwrap();
-        f.write_all(&[v.major, v.minor, v.patch]).unwrap();
-    }
-
-    /// A 1.0 file without tensors opens as is, and only becomes 1.1 when it stores one.
+    /// Tensors do not change the format version of the file.
     #[test]
-    fn older_file_is_upgraded_by_its_first_tensor() {
+    fn tensors_keep_the_format_version() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("g");
-        let old = FormatVersion::new(1, 0, 0);
-        Database::create(&dir).unwrap().execute("INSERT (A :T {v: 1})").unwrap();
-        set_version(&dir, old);
+        Database::create(&dir).unwrap().execute("INSERT (A :T {e: tensor([3.0, 4.0])})").unwrap();
         let db = Database::open(&dir).unwrap();
-        db.execute("INSERT (B :T {v: 2})").unwrap();
-        assert_eq!(db.format_version(), old);
-
-        let mut tx = db.begin_write().unwrap();
-        tx.execute("INSERT (C :T {e: tensor([3.0, 4.0, 5.0])})").unwrap();
-        tx.rollback().unwrap();
-        assert_eq!(db.format_version(), old);
-
-        db.execute("INSERT (C :T {e: tensor([3.0, 4.0, 5.0])})").unwrap();
-        assert_eq!(db.format_version(), FormatVersion::new(1, 1, 0));
-        drop(db);
-        let db = Database::open(&dir).unwrap();
-        assert_eq!(db.format_version(), CURRENT_FORMAT_VERSION);
-        check(&db);
-        assert_eq!(value(&db, "C"), "tensor([3.0, 4.0, 5.0], FLOAT32)");
+        assert_eq!(db.format_version(), FormatVersion::new(1, 0, 0));
+        assert_eq!(value(&db, "A"), "tensor([3.0, 4.0], FLOAT32)");
     }
 
-    /// Records of format 1.0 have another layout: the file must be refused, not misread.
+    /// Old tensor records have another layout, under the same format version: the file must be refused, not misread.
     #[test]
     fn tensors_in_the_old_format_are_refused() {
         let tmp = TempDir::new().unwrap();
@@ -1295,7 +1273,6 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         assert_eq!(at.len(), 1);
         bytes[at[0]] = 4;
         std::fs::write(&path, &bytes).unwrap();
-        set_version(&dir, FormatVersion::new(1, 0, 0));
         let before = std::fs::read(&path).unwrap();
         let err = Database::open(&dir).unwrap_err().to_string();
         assert!(err.contains("import its data again"), "{err}");

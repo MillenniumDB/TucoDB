@@ -97,7 +97,7 @@ pub fn tensor_meta_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: 
 }
 
 /// Whether `file_name` is a tensor sidecar (`tensor_k<id>_<type>_<node|edge>.<vec|meta>`), or one
-/// of format 1.0, which had no `<type>`.
+/// of the old tensor format, which had no `<type>`.
 pub fn is_tensor_sidecar_name(file_name: &str) -> bool {
     let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let Some((key_id, mut rest)) = file_name
@@ -1086,7 +1086,7 @@ mod tests {
         }
         let f32x3 = TensorType::new(TensorDType::F32, 3);
         assert_eq!(tensor_vec_path(Path::new(""), 5, f32x3, false), Path::new("tensor_k5_f32x3_node.vec"));
-        assert!(is_tensor_sidecar_name("tensor_k5_node.vec"), "format 1.0");
+        assert!(is_tensor_sidecar_name("tensor_k5_node.vec"), "old format");
         for name in ["tensor_k5_f32_node.vec", "tensor_k5_x3_node.vec", "tensor_k5_f32x_node.vec", "tensor_k_f32x3_node.vec", "tensor_k5_f32x3.vec", "tensor_k5_f32x3_node.txt"] {
             assert!(!is_tensor_sidecar_name(name), "{name}");
         }

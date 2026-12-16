@@ -20,7 +20,7 @@ pub enum StatType {
     Label = 1,
     Key = 2,
     SecondaryIndex = 3,
-    /// A tensor key in the format 1.0, which is no longer supported.
+    /// A tensor key in the old tensor format, which is no longer supported.
     OldTensorKey = 4,
     /// One tensor type of a property key.
     TensorType = 5,

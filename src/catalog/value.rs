@@ -29,7 +29,7 @@ pub enum ValueDiskType {
     Dict = 11,
     Invalid = 12,
     Uint64 = 13,
-    // 14 and 15 were tensors in format 1.0.
+    // 14 and 15 were tensors in the old tensor format.
     /// References to graph objects (C7). The 8 bytes are the id, big-endian, so records sort
     /// by id. Before these tags existed, such values were stored with the `Integer` tag.
     Node = 16,

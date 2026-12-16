@@ -225,7 +225,7 @@ To back up or move a database safely, close any open write handles (ensuring no 
 
 - **Concurrency model:** Single-writer / multi-reader coordinated via OS file locks (exclusive lock for read-write, shared lock for read-only). Cross-process MVCC snapshot isolation is not implemented.
 - **Vector search:** `0.1.0` uses exact multi-threaded vector scans (`TensorTopKScan`); on-disk ANN indexes (HNSW / IVF) are planned post-beta.
-- **On-disk format:** Page 0 stores format version `1.1.0` and refuses to open incompatible versions silently. Format changes may still occur before `1.0`, in which case databases will need to be re-imported.
+- **On-disk format:** Page 0 stores format version `1.0.0` and refuses to open incompatible versions silently. Format changes may still occur before `1.0`, in which case databases will need to be re-imported.
 
 ## Testing
 

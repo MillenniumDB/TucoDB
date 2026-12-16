@@ -56,6 +56,7 @@ pub struct DeleteNodeOutcome {
 /// string collection, free-page allocator, label/key dictionaries, and secondary index hooks.
 pub struct GraphCatalog {
     pub graph_id: u32,
+    format_version: FormatVersion,
     pub buffer_manager: Arc<BufferManager>,
     pub catalog_root: PageGuard,
 
@@ -222,6 +223,7 @@ impl GraphCatalog {
 
         Ok(Self {
             graph_id,
+            format_version: CURRENT_FORMAT_VERSION,
             buffer_manager,
             catalog_root,
             node_name,
@@ -256,7 +258,7 @@ impl GraphCatalog {
             .unwrap_or_else(|_| std::path::PathBuf::from(format!("graph_{}", graph_id)));
 
         // Validate magic number and on-disk format version
-        {
+        let format_version = {
             let data = catalog_root.read();
             if data[0..8] != MAGIC_NUMBER {
                 return Err(DatabaseError::CorruptedDatabase(
@@ -272,7 +274,8 @@ impl GraphCatalog {
                     supported: CURRENT_FORMAT_VERSION,
                 });
             }
-        }
+            version
+        };
 
         let (
             bpt_nn,
@@ -352,6 +355,7 @@ impl GraphCatalog {
 
         let catalog = Self {
             graph_id,
+            format_version,
             buffer_manager,
             catalog_root,
             node_name,
@@ -383,7 +387,7 @@ impl GraphCatalog {
 
     /// Returns the on-disk format version stored in Page 0 of this graph file.
     pub fn format_version(&self) -> FormatVersion {
-        FormatVersion::from_page0(&*self.catalog_root.read())
+        self.format_version
     }
 
     /// Looks up a LabelId by name. Returns an invalid LabelId if not found.
@@ -819,11 +823,6 @@ impl GraphCatalog {
     pub fn save_stats(&self) -> Result<()> {
         let mut stats = self.stats.write().unwrap();
         self.tensors.sync_headers_to_stats(&mut stats);
-        if !stats.tensor_types.is_empty()
-            && self.format_version() < TENSOR_TYPES_FORMAT_VERSION
-        {
-            TENSOR_TYPES_FORMAT_VERSION.write_page0(&mut *self.catalog_root.write());
-        }
         stats.save_to_pages_with_allocator(
             self.graph_id,
             &self.catalog_root,
