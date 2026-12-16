@@ -115,15 +115,15 @@ test(`[${browserName}] OPFS persistence across full page reload (with tensors, t
     const poolDir = `e2e_persist_${Date.now()}`;
 
     const beforeReload = await page.evaluate(async (dir) => {
-      const { createClient, tensorF32 } = window.hupaludb;
+      const { createClient, Tensor } = window.hupaludb;
       const client = await createClient({ opfsPoolDir: dir, opfsPoolCapacity: 16 });
       try {
         if (!client.opfsSupported) {
           throw new Error("Expected OPFS SyncAccessHandle support in Dedicated Web Worker");
         }
         const qm = `
-d1 :Doc title:"graph database engine" emb:tensorFloat("[1.0, 0.0, 0.0]")
-d2 :Doc title:"browser opfs persistence" emb:tensorFloat("[0.0, 1.0, 0.0]")
+d1 :Doc title:"graph database engine" emb:tensor([1.0, 0.0, 0.0])
+d2 :Doc title:"browser opfs persistence" emb:tensor([0.0, 1.0, 0.0])
 d1->d2 :CITES
 `;
         const { db, summary } = await client.importQmAndOpen(qm, "/persist_graph", {
@@ -136,7 +136,7 @@ d1->d2 :CITES
         // Committed transaction
         await db.transaction(async (tx) => {
           await tx.execute('INSERT (d3 :Doc {title: "committed node", emb: $v})', {
-            v: tensorF32([0, 0, 1]),
+            v: new Tensor([0, 0, 1]),
           });
         });
 
@@ -176,7 +176,7 @@ d1->d2 :CITES
     await page.waitForFunction(() => window.__hupaludbReady === true);
 
     const afterReload = await page.evaluate(async (dir) => {
-      const { createClient, tensorF32 } = window.hupaludb;
+      const { createClient, Tensor } = window.hupaludb;
       const client = await createClient({ opfsPoolDir: dir, opfsPoolCapacity: 16 });
       try {
         const db = await client.open("/persist_graph", { storage: "opfs" });
@@ -198,7 +198,7 @@ d1->d2 :CITES
               limit: 2
             }) YIELD ?object, ?score
             RETURN ?object.title, ?score`,
-            { qvec: tensorF32([0.95, 0.05, 0]) },
+            { qvec: new Tensor([0.95, 0.05, 0]) },
           )
         ).toObjects();
 
@@ -238,7 +238,7 @@ test(`[${browserName}] main thread stays responsive during heavy Worker bulk imp
         const lines = [];
         for (let i = 0; i < 1000; i += 1) {
           const vec = Array.from({ length: 16 }, (_, j) => ((i + j) % 7) / 7).join(", ");
-          lines.push(`n${i} :Node idx:${i} emb:tensorFloat("[${vec}]")`);
+          lines.push(`n${i} :Node idx:${i} emb:tensor([${vec}])`);
         }
         for (let i = 0; i < 3000; i += 1) {
           lines.push(`n${i % 1000}->n${(i * 7 + 13) % 1000} :EDGE w:${i}`);
@@ -717,7 +717,7 @@ test(`[${browserName}] zero-copy openFromFiles mounts graph.db + tensor sidecars
     const { page, pageErrors } = await openHarness(context, { coi: false });
 
     const res = await page.evaluate(async () => {
-      const { createClient, tensorF32 } = window.hupaludb;
+      const { createClient, Tensor } = window.hupaludb;
       const client = await createClient();
       try {
         // Seed a graph with dense float32 tensors and export all folder files (graph.db + .vec + .meta)
@@ -726,7 +726,7 @@ test(`[${browserName}] zero-copy openFromFiles mounts graph.db + tensor sidecars
           `INSERT
             (d1 :Doc {title: "alpha", emb: $v1}),
             (d2 :Doc {title: "beta",  emb: $v2})`,
-          { v1: tensorF32([1, 0, 0]), v2: tensorF32([0, 1, 0]) },
+          { v1: new Tensor([1, 0, 0]), v2: new Tensor([0, 1, 0]) },
         );
         const bundle = await seed.exportBundle();
         await seed.close();
@@ -744,19 +744,19 @@ test(`[${browserName}] zero-copy openFromFiles mounts graph.db + tensor sidecars
             `MATCH (?d :Doc)
              RETURN ?d.title, DOT_PRODUCT(?d.emb, $q) AS ?sim
              ORDER BY ?sim DESC`,
-            { q: tensorF32([0.95, 0.05, 0]) },
+            { q: new Tensor([0.95, 0.05, 0]) },
           )
         ).toObjects();
 
         // Insert a new tensor via CoW overlay, plus roll back another tensor insert
         await db.execute('INSERT (d3 :Doc {title: "gamma", emb: $v3})', {
-          v3: tensorF32([0, 0, 1]),
+          v3: new Tensor([0, 0, 1]),
         });
         let rolledBack = false;
         try {
           await db.transaction(async (tx) => {
             await tx.execute('INSERT (d4 :Doc {title: "ghost", emb: $v4})', {
-              v4: tensorF32([0.5, 0.5, 0.5]),
+              v4: new Tensor([0.5, 0.5, 0.5]),
             });
             throw new Error("abort_tensor_tx");
           });
@@ -769,7 +769,7 @@ test(`[${browserName}] zero-copy openFromFiles mounts graph.db + tensor sidecars
             `MATCH (?d :Doc)
              RETURN ?d.title, DOT_PRODUCT(?d.emb, $q) AS ?sim
              ORDER BY ?sim DESC`,
-            { q: tensorF32([0, 0, 1]) },
+            { q: new Tensor([0, 0, 1]) },
           )
         ).toObjects();
         const integrity = await db.checkIntegrity();

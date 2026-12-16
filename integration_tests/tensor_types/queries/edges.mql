@@ -1,0 +1,3 @@
+MATCH (?a)-[?r :NEXT]->(?b)
+WHERE ?r.w IS NOT NULL
+RETURN ?a, ?r.w AS ?w

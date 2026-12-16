@@ -59,6 +59,10 @@ name = "path_bench"
 harness = false
 required-features = ["bulk-import"]
 
+[[bench]]
+name = "tensor_scan_bench"
+harness = false
+
 [features]
 default = ["os-fs", "bulk-import"]
 # Operating-system filesystem backend (`Vfs::Os`), native file locking, and `import_from_file`.

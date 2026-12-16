@@ -13,7 +13,7 @@ Browser-safe WebAssembly bindings for **HupaluDB**, an embedded property graph d
 ## Quick Start (Browser Main Thread)
 
 ```ts
-import { openOrCreate, tensorF32 } from "@hupaludb/wasm";
+import { openOrCreate, Tensor } from "@hupaludb/wasm";
 
 // Runs in a Dedicated Web Worker; persists in OPFS automatically when available.
 await using db = await openOrCreate("/graphs/demo");
@@ -24,8 +24,8 @@ await db.execute(`
     (b :Doc {title: "browser webassembly storage", emb: $v2}),
     (a)-[:CITES]->(b)
 `, {
-  v1: tensorF32([1, 0, 0]),
-  v2: tensorF32([0, 1, 0]),
+  v1: new Tensor([1, 0, 0]),
+  v2: new Tensor([0, 1, 0]),
 });
 
 const result = await db.query(
@@ -49,6 +49,23 @@ await db.transaction(async (tx) => {
   console.log("In-tx count:", count.at(0).at(0));
 });
 ```
+
+## Tensors
+
+```ts
+import { Tensor } from "@hupaludb/wasm";
+
+new Tensor([1, 0]);                   // FLOAT32, like tensor([1.0, 0.0]) in MQL
+new Tensor([1, 0], "FLOAT64");        // the names of MQL: FLOAT32, F32, FLOAT64, F64, DOUBLE
+new Tensor(new Float64Array([1, 0])); // keeps the datatype of the array
+
+t.dtype; t.dim;                       // "FLOAT32", 2
+t.toTypedArray(); t.toArray();        // Float32Array / Float64Array, or number[]
+```
+
+It is the same class as in the Node.js package, and queries return it. A `Float32Array` or `Float64Array` can also be a query parameter as it is. A plain array is a list value, not a tensor, so distances to it are `NULL`: wrap it in `new Tensor(...)`.
+
+`toRawRows()` and `nextRawBatch()` of `@hupaludb/wasm/worker` return tensors as typed arrays, which can be transferred between threads without a copy.
 
 ## Custom Bundler / CDN Configuration (Vite, Webpack 5, Next.js)
 

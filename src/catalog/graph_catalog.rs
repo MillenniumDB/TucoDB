@@ -7,11 +7,11 @@ use crate::catalog::index_hook::{MutationEvent, SecondaryIndex};
 use crate::catalog::node_name::NodeName;
 use crate::catalog::page_allocator::PageAllocator;
 use crate::catalog::stats::{
-    CatalogStats, IndexKind, IndexTarget, SecondaryIndexMeta, StatInfo, TensorKeyMeta,
+    CatalogStats, IndexKind, IndexTarget, SecondaryIndexMeta, StatInfo, TensorTypeMeta,
     check_name_len,
 };
 use crate::catalog::strings::StringManager;
-use crate::catalog::tensor::{TensorDType, validate_tensor_f32, validate_tensor_f64};
+use crate::catalog::tensor::{Tensor, TensorType};
 use crate::catalog::value::{Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
@@ -594,46 +594,74 @@ impl GraphCatalog {
         self.tensors.finish_commit();
     }
 
-    /// Returns the tensor key schema metadata for `key_id` if registered as a tensor property.
-    pub fn get_tensor_key_meta(&self, key_id: KeyId) -> Option<TensorKeyMeta> {
+    /// The tensor types stored under property `key_id`; empty if it has no tensors.
+    pub fn tensor_types(&self, key_id: KeyId) -> Vec<TensorTypeMeta> {
         if !key_id.is_valid() {
-            return None;
+            return Vec::new();
         }
-        self.stats
-            .read()
-            .unwrap()
-            .tensor_keys
-            .get(&key_id.id)
-            .copied()
+        self.stats.read().unwrap().tensor_types.of_key(key_id.id).copied().collect()
     }
 
-    /// Returns the tensor key schema metadata for `key` if registered as a tensor property.
-    pub fn get_tensor_key_meta_by_name(&self, key: &str) -> Option<TensorKeyMeta> {
+    /// Whether property `key` has ever stored a tensor (it can hold other values too).
+    pub fn is_tensor_key(&self, key: &str) -> bool {
         let key_id = self.get_key_id(key);
-        self.get_tensor_key_meta(key_id)
+        key_id.is_valid() && self.stats.read().unwrap().tensor_types.has_key(key_id.id)
     }
 
-    /// Returns the open `TensorFileStore` for `(key_id, is_edge)` if any vectors exist for it.
+    /// Returns the open `TensorFileStore` of one type of `key_id` if any vectors exist for it.
     pub fn get_tensor_store(
         &self,
         key_id: KeyId,
+        ty: TensorType,
         is_edge: bool,
     ) -> Result<Option<Arc<TensorFileStore>>> {
-        if let Some(store) = self.tensors.get_store(key_id.id, is_edge) {
+        if let Some(store) = self.tensors.get_store(key_id.id, ty, is_edge) {
             return Ok(Some(store));
         }
-        let Some(meta) = self.get_tensor_key_meta(key_id) else {
-            return Ok(None);
-        };
-        let count = if is_edge {
-            meta.edge_slot_count
-        } else {
-            meta.node_slot_count
-        };
-        if count == 0 {
-            return Ok(None);
+        let meta = self.stats.read().unwrap().tensor_types.get(key_id.id, ty).copied();
+        match meta {
+            Some(meta) if meta.slots(is_edge).0 > 0 => {
+                Ok(Some(self.tensors.get_or_open_store(&meta, is_edge)?))
+            }
+            _ => Ok(None),
         }
-        Ok(Some(self.tensors.get_or_open_store(meta, is_edge)?))
+    }
+
+    /// The stores of `key_id` whose tensors have `dim` elements: at most one per datatype. These
+    /// are the tensors that can be compared with one of that dimension.
+    pub fn tensor_stores_of_dim(
+        &self,
+        key_id: KeyId,
+        dim: usize,
+        is_edge: bool,
+    ) -> Result<Vec<Arc<TensorFileStore>>> {
+        let mut stores = Vec::new();
+        for meta in self.tensor_types(key_id) {
+            if meta.ty.dim as usize == dim
+                && let Some(store) = self.get_tensor_store(key_id, meta.ty, is_edge)?
+            {
+                stores.push(store);
+            }
+        }
+        Ok(stores)
+    }
+
+    /// [`Self::get_tensor_store`] for a slot that a property record references.
+    fn referenced_tensor_store(
+        &self,
+        key_id: KeyId,
+        ty: TensorType,
+        is_edge: bool,
+    ) -> Result<Arc<TensorFileStore>> {
+        self.get_tensor_store(key_id, ty, is_edge)?.ok_or_else(|| {
+            DatabaseError::CorruptedDatabase(
+                self.tensors.graph_dir().to_path_buf(),
+                format!(
+                    "Missing tensor store for key_id {} type {} (is_edge={})",
+                    key_id.id, ty, is_edge
+                ),
+            )
+        })
     }
 
     /// Decodes a 9-byte property value record belonging to `(key_id, is_edge)`,
@@ -644,31 +672,22 @@ impl GraphCatalog {
         is_edge: bool,
         val_rec: &Record<9>,
     ) -> Result<Value> {
-        if let Some((_dtype, _hash32, slot_id)) = Value::decode_tensor_record(val_rec) {
-            let store = self
-                .get_tensor_store(key_id, is_edge)?
-                .ok_or_else(|| {
-                    DatabaseError::CorruptedDatabase(
-                        self.tensors.graph_dir().to_path_buf(),
-                        format!(
-                            "Missing tensor store for key_id {} (is_edge={})",
-                            key_id.id, is_edge
-                        ),
-                    )
-                })?;
-            return store.read_value(slot_id);
+        if let Some((ty, slot_id)) = Value::decode_tensor_record(val_rec) {
+            let store = self.referenced_tensor_store(key_id, ty, is_edge)?;
+            return store.read_tensor(slot_id).map(Value::Tensor);
         }
         Value::from_record(val_rec, |off| self.get_ext_bytes(off))
     }
 
-    /// Looks up the tensor `slot_id` for `(entity_id, key_id, is_edge)` without materializing
-    /// the tensor payload from disk.
+    /// Looks up where the tensor of `(entity_id, key_id, is_edge)` is stored, without reading it
+    /// from disk. Slot IDs are only meaningful within their store, so both are returned together;
+    /// the store's type can differ from one entity to the next.
     pub fn get_tensor_slot(
         &self,
         entity_id: u64,
         key_id: KeyId,
         is_edge: bool,
-    ) -> Result<Option<u32>> {
+    ) -> Result<Option<(Arc<TensorFileStore>, u32)>> {
         if !key_id.is_valid() {
             return Ok(None);
         }
@@ -690,18 +709,18 @@ impl GraphCatalog {
         if let Some(rec_res) = it.next() {
             let rec = rec_res?;
             let val_rec = Record::<9>::from_slice(&rec[10..19]);
-            if let Some((_, _, slot_id)) = Value::decode_tensor_record(&val_rec) {
-                return Ok(Some(slot_id));
+            if let Some((ty, slot_id)) = Value::decode_tensor_record(&val_rec) {
+                let store = self.referenced_tensor_store(key_id, ty, is_edge)?;
+                return Ok(Some((store, slot_id)));
             }
         }
         Ok(None)
     }
 
-    /// Validates per-key strict tensor schema rules and encodes `value` into a 9-byte record.
+    /// Encodes `value` into a 9-byte record, storing tensors in the sidecar of their type.
     ///
-    /// Rules enforced:
-    /// - A property key cannot mix tensor values with non-tensor values.
-    /// - A tensor property key locks one `(TensorDType, dim)` across both nodes and edges on first insert.
+    /// Tensors and other values can share a key: each record says which it is. Rules enforced:
+    /// - A key can have tensors of several types (datatype and dimension), up to `MAX_TENSOR_TYPES`.
     /// - `NaN` / `±Inf` elements and out-of-range dimensions (`< 2` or `> 65536`) are rejected.
     fn encode_property_value_for_key(
         &self,
@@ -710,65 +729,26 @@ impl GraphCatalog {
         entity_id: u64,
         is_edge: bool,
         value: &Value,
-        old_slot: Option<u32>,
     ) -> Result<Record<9>> {
-        if value.is_tensor() {
-            let (validated, dtype, dim) = match value {
-                Value::TensorF32(vals) => {
-                    let v = validate_tensor_f32(vals).map_err(DatabaseError::SchemaError)?;
-                    let d = v.len() as u32;
-                    (Value::TensorF32(v), TensorDType::F32, d)
-                }
-                Value::TensorF64(vals) => {
-                    let v = validate_tensor_f64(vals).map_err(DatabaseError::SchemaError)?;
-                    let d = v.len() as u32;
-                    (Value::TensorF64(v), TensorDType::F64, d)
-                }
-                _ => unreachable!(),
-            };
+        if let Value::Tensor(tensor) = value {
+            let validated = tensor.as_slice().validate().map_err(DatabaseError::SchemaError)?;
+            let ty = validated.tensor_type();
 
             let meta = {
                 let mut stats = self.stats.write().unwrap();
-                if let Some(&existing) = stats.tensor_keys.get(&key_id.id) {
-                    if existing.dtype != dtype || existing.dim != dim {
-                        return Err(DatabaseError::SchemaError(format!(
-                            "Property key '{}' expects {} tensor of dimension {}, got {} tensor of dimension {}",
-                            key, existing.dtype, existing.dim, dtype, dim
-                        )));
-                    }
-                    existing
-                } else {
-                    if let Some(info) = stats.keys.get(key)
-                        && (info.node_count > 0 || info.edge_count > 0)
-                    {
-                        return Err(DatabaseError::SchemaError(format!(
-                            "Property key '{}' already stores non-tensor values and cannot store tensors",
-                            key
-                        )));
-                    }
-                    let new_meta = TensorKeyMeta::new(key_id.id, dtype, dim);
-                    stats.tensor_keys.insert(key_id.id, new_meta);
-                    new_meta
-                }
+                stats.tensor_types.find_or_add(key_id.id, ty).map_err(|msg| {
+                    DatabaseError::SchemaError(format!("Property key '{}': {}", key, msg))
+                })?
             };
 
-            let store = self.tensors.get_or_open_store(meta, is_edge)?;
-            let (slot_id, h32) = store.put_tensor(entity_id, &validated, old_slot)?;
+            let store = self.tensors.get_or_open_store(&meta, is_edge)?;
+            let (slot_id, h32) = store.put_tensor(entity_id, &validated)?;
             {
                 let mut stats = self.stats.write().unwrap();
                 self.tensors.sync_headers_to_stats(&mut stats);
             }
-            Ok(Value::encode_tensor(dtype, h32, slot_id))
+            Ok(Value::encode_tensor(ty, h32, slot_id))
         } else {
-            {
-                let stats = self.stats.read().unwrap();
-                if let Some(existing) = stats.tensor_keys.get(&key_id.id) {
-                    return Err(DatabaseError::SchemaError(format!(
-                        "Property key '{}' is a {}[{}] tensor property and cannot store non-tensor value {}",
-                        key, existing.dtype, existing.dim, value
-                    )));
-                }
-            }
             value.to_record(|b| self.put_ext_bytes(b))
         }
     }
@@ -779,8 +759,8 @@ impl GraphCatalog {
         is_edge: bool,
         val_rec: &Record<9>,
     ) -> Result<()> {
-        if let Some((_, _, slot_id)) = Value::decode_tensor_record(val_rec)
-            && let Some(store) = self.get_tensor_store(key_id, is_edge)?
+        if let Some((ty, slot_id)) = Value::decode_tensor_record(val_rec)
+            && let Some(store) = self.get_tensor_store(key_id, ty, is_edge)?
         {
             store.free_slot(slot_id)?;
             let mut stats = self.stats.write().unwrap();
@@ -790,47 +770,28 @@ impl GraphCatalog {
     }
 
     /// Finds all entity IDs (`NodeId.id` or `EdgeId.id`) whose property `key_id` equals `target`
-    /// tensor value, using the 32-bit hash prefix in `key_value_node` / `key_value_edge` followed
+    /// tensor value, using the hash prefix in `key_value_node` / `key_value_edge` followed
     /// by exact element-wise verification against the sidecar `.vec` file.
     pub fn find_entities_with_tensor_property(
         &self,
         key_id: KeyId,
         is_edge: bool,
-        target: &Value,
+        target: &Tensor,
     ) -> Result<Vec<u64>> {
-        let Some(meta) = self.get_tensor_key_meta(key_id) else {
-            return Ok(Vec::new());
-        };
-        let (Some(dtype), Some(dim), Some(h32)) = (
-            target.tensor_dtype(),
-            target.tensor_dim(),
-            target.tensor_hash32(),
-        ) else {
-            return Ok(Vec::new());
-        };
-        if meta.dtype != dtype || meta.dim as usize != dim {
-            return Ok(Vec::new());
-        }
-        let Some(store) = self.get_tensor_store(key_id, is_edge)? else {
+        let (ty, h32) = (target.tensor_type(), target.as_slice().hash32());
+        let Some(store) = self.get_tensor_store(key_id, ty, is_edge)? else {
             return Ok(Vec::new());
         };
 
-        let tag = match dtype {
-            TensorDType::F32 => ValueDiskType::TensorF32 as u8,
-            TensorDType::F64 => ValueDiskType::TensorF64 as u8,
-        };
+        // Everything before the slot ID is determined by the tensor (see `encode_tensor`).
         let key_bytes = key_id.to_4_bytes();
-        let h_bytes = h32.to_be_bytes();
-
+        let min_val = Value::encode_tensor(ty, h32, 0);
         let mut min_rec = [0u8; 19];
         min_rec[0..4].copy_from_slice(&key_bytes);
-        min_rec[4] = tag;
-        min_rec[5..9].copy_from_slice(&h_bytes);
+        min_rec[4..13].copy_from_slice(min_val.as_bytes());
 
         let mut max_rec = [0xFFu8; 19];
-        max_rec[0..4].copy_from_slice(&key_bytes);
-        max_rec[4] = tag;
-        max_rec[5..9].copy_from_slice(&h_bytes);
+        max_rec[0..9].copy_from_slice(&min_rec[0..9]);
 
         let tree = if is_edge {
             &self.key_value_edge
@@ -842,7 +803,7 @@ impl GraphCatalog {
         for rec_res in tree.get_range(&Record::new(min_rec), &Record::new(max_rec))? {
             let rec = rec_res?;
             let val_rec = Record::<9>::from_slice(&rec[4..13]);
-            if let Some((_, _, slot_id)) = Value::decode_tensor_record(&val_rec)
+            if let Some((_, slot_id)) = Value::decode_tensor_record(&val_rec)
                 && store.equals_slot(slot_id, target)?
             {
                 let mut id_bytes = [0u8; 6];
@@ -1800,7 +1761,7 @@ impl GraphCatalog {
     ) -> Result<()> {
         let key_name = self.get_key_name(key_id).unwrap_or_default();
         let val_rec =
-            self.encode_property_value_for_key(&key_name, key_id, node_id.id, false, value, None)?;
+            self.encode_property_value_for_key(&key_name, key_id, node_id.id, false, value)?;
         let node_bytes = node_id.to_6_bytes();
         let key_bytes = key_id.to_4_bytes();
 
@@ -1830,7 +1791,7 @@ impl GraphCatalog {
     ) -> Result<()> {
         let key_name = self.get_key_name(key_id).unwrap_or_default();
         let val_rec =
-            self.encode_property_value_for_key(&key_name, key_id, edge_id.id, true, value, None)?;
+            self.encode_property_value_for_key(&key_name, key_id, edge_id.id, true, value)?;
         let edge_bytes = edge_id.to_6_bytes();
         let key_bytes = key_id.to_4_bytes();
 
@@ -2087,14 +2048,6 @@ impl GraphCatalog {
         // Collect existing records for (node_id, key_id) before mutating B+Trees
         let existing_recs = self.collect_node_key_records(node_id, key_id)?;
         let mut old_value: Option<Value> = None;
-        let mut old_tensor_slots: Vec<u32> = Vec::new();
-
-        for rec in &existing_recs {
-            let val_rec = Record::<9>::from_slice(&rec[10..19]);
-            if let Some((_, _, slot_id)) = Value::decode_tensor_record(&val_rec) {
-                old_tensor_slots.push(slot_id);
-            }
-        }
 
         if existing_recs.len() == 1 {
             let existing_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
@@ -2114,19 +2067,17 @@ impl GraphCatalog {
         let extra_old_values = self.decode_extra_values(key_id, false, &existing_recs)?;
 
         // Validate schema and encode the new value BEFORE mutating existing B+Tree entries
-        let first_old_slot = old_tensor_slots.first().copied();
         let val_rec = self.encode_property_value_for_key(
             key,
             key_id,
             node_id.id,
             false,
             value,
-            first_old_slot,
         )?;
-        for &extra_slot in old_tensor_slots.iter().skip(1) {
-            if let Some(store) = self.get_tensor_store(key_id, false)? {
-                store.free_slot(extra_slot)?;
-            }
+        // The old tensor can be in another store than the new one, if the type changed.
+        for rec in &existing_recs {
+            let old_rec = Record::<9>::from_slice(&rec[10..19]);
+            self.free_tensor_record_if_any(key_id, false, &old_rec)?;
         }
 
         let removed_count = existing_recs.len() as u64;
@@ -2306,14 +2257,6 @@ impl GraphCatalog {
 
         let existing_recs = self.collect_edge_key_records(edge_id, key_id)?;
         let mut old_value: Option<Value> = None;
-        let mut old_tensor_slots: Vec<u32> = Vec::new();
-
-        for rec in &existing_recs {
-            let val_rec = Record::<9>::from_slice(&rec[10..19]);
-            if let Some((_, _, slot_id)) = Value::decode_tensor_record(&val_rec) {
-                old_tensor_slots.push(slot_id);
-            }
-        }
 
         if existing_recs.len() == 1 {
             let existing_val_rec = Record::<9>::from_slice(&existing_recs[0][10..19]);
@@ -2333,19 +2276,17 @@ impl GraphCatalog {
         let extra_old_values = self.decode_extra_values(key_id, true, &existing_recs)?;
 
         // Validate schema and encode the new value BEFORE mutating existing B+Tree entries
-        let first_old_slot = old_tensor_slots.first().copied();
         let val_rec = self.encode_property_value_for_key(
             key,
             key_id,
             edge_id.id,
             true,
             value,
-            first_old_slot,
         )?;
-        for &extra_slot in old_tensor_slots.iter().skip(1) {
-            if let Some(store) = self.get_tensor_store(key_id, true)? {
-                store.free_slot(extra_slot)?;
-            }
+        // The old tensor can be in another store than the new one, if the type changed.
+        for rec in &existing_recs {
+            let old_rec = Record::<9>::from_slice(&rec[10..19]);
+            self.free_tensor_record_if_any(key_id, true, &old_rec)?;
         }
 
         let removed_count = existing_recs.len() as u64;

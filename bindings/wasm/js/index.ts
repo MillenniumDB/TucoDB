@@ -27,9 +27,8 @@ export {
   HupaluError,
   QueryResult,
   Row,
+  Tensor,
   formatAsciiTable,
-  tensorF32,
-  tensorF64,
   type AbortSignalLike,
   type CreateOptions,
   type DatabaseStats,
@@ -49,6 +48,7 @@ export {
   type QueryValue,
   type StorageMode,
   type StreamOptions,
+  type TensorDType,
   type ToObjectOptions,
 } from "./types.js";
 

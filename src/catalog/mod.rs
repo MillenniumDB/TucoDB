@@ -31,12 +31,13 @@ pub use page_allocator::PageAllocator;
 pub use path::{GraphPath, NameCache, PathStep};
 pub use stats::{
     CatalogStats, IndexKind, IndexTarget, MAX_NAME_BYTES, NO_FREE_TENSOR_SLOT, SecondaryIndexMeta,
-    StatInfo, StatType, TensorKeyMeta, check_name_len,
+    StatInfo, StatType, MAX_TENSOR_TYPES, TensorTypeMeta, TensorTypes, check_name_len,
 };
 pub use strings::StringManager;
 pub use tensor::{
-    DistanceMetric, MAX_TENSOR_DIM, MIN_TENSOR_DIM, QueryTensor, TensorDType, parse_tensor_f32,
-    parse_tensor_f64, parse_typed_tensor, validate_tensor_f32, validate_tensor_f64,
+    DistanceMetric, MAX_TENSOR_DIM, MIN_TENSOR_DIM, QueryTensor, Tensor, TensorDType,
+    TensorElement, TensorSlice, TensorType, parse_tensor, parse_tensor_args, string_tensor_syntax_error,
+    validate_tensor,
 };
 pub use value::{Decimal, Value, ValueDiskType};
 

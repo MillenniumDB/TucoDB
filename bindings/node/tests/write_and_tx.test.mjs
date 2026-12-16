@@ -9,7 +9,7 @@ import {
   create,
   open,
   openOrCreate,
-  tensorF32,
+  Tensor,
 } from "../index.mjs";
 
 let tempRoot;
@@ -40,7 +40,7 @@ test("create, openOrCreate, execute, executeAsync, flush, and stats", async () =
       {
         n1: "Alice",
         a1: 30,
-        e1: tensorF32([1, 0, 0, 0]),
+        e1: new Tensor([1, 0, 0, 0]),
         n2: "Bob",
         a2: 25,
       }

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
-use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, TensorDType};
+use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor, TensorDType};
 use hupaludb::storage::PAGE_SIZE;
 use hupaludb::storage::bplus_tree::BPlusTreeDir;
 use hupaludb::storage::tensor_store::TensorFileStore;
@@ -235,8 +235,8 @@ fn s3_row_stream_permit_lifecycle_and_same_thread_guard() {
 // Tensor store
 // ---------------------------------------------------------------------------------------------
 
-fn tensor(x: &[f32]) -> Value {
-    Value::TensorF32(Arc::from(x.to_vec()))
+fn tensor(x: &[f32]) -> Tensor {
+    Tensor::F32(Arc::from(x.to_vec()))
 }
 
 /// T1: `put_tensor` reuses a committed free slot inside a transaction without saving the old
@@ -244,22 +244,13 @@ fn tensor(x: &[f32]) -> Value {
 #[test]
 fn t1_tensor_rollback_restores_reused_free_slot() {
     let dir = TempDir::new().unwrap();
-    let s = TensorFileStore::open_or_create(
-        dir.path(),
-        1,
-        false,
-        TensorDType::F32,
-        2,
-        0,
-        u32::MAX,
-        false,
-    )
-    .unwrap();
+    let meta = hupaludb::catalog::TensorTypeMeta::new(1, hupaludb::catalog::TensorType::new(TensorDType::F32, 2));
+    let s = TensorFileStore::open_or_create(dir.path(), &meta, false, false).unwrap();
 
     // tx1: entities 10, 11, 12 -> slots 0, 1, 2
     s.begin_tx();
     for e in [10u64, 11, 12] {
-        s.put_tensor(e, &tensor(&[1.0, 0.0]), None).unwrap();
+        s.put_tensor(e, &tensor(&[1.0, 0.0])).unwrap();
     }
     s.prepare_and_apply_without_journal().unwrap();
     s.finish_commit();
@@ -272,10 +263,10 @@ fn t1_tensor_rollback_restores_reused_free_slot() {
 
     // tx3: entity 99 reuses slot 1, then roll back
     s.begin_tx();
-    s.put_tensor(99, &tensor(&[0.6, 0.8]), None).unwrap();
+    s.put_tensor(99, &tensor(&[0.6, 0.8])).unwrap();
     s.rollback_to(slot_count, free_head).unwrap();
 
-    let q = QueryTensor::from_value(&tensor(&[0.6, 0.8])).unwrap();
+    let q = QueryTensor::new(tensor(&[0.6, 0.8]));
     let hits = s
         .parallel_top_k_scan(DistanceMetric::Cosine, &q, 10, true, |_| true)
         .unwrap();
@@ -287,8 +278,8 @@ fn t1_tensor_rollback_restores_reused_free_slot() {
 
     // tx4: inserts after the rollback must succeed and must not clobber live slots 0 and 2.
     s.begin_tx();
-    let (a, _) = s.put_tensor(200, &tensor(&[0.0, 1.0]), None).unwrap();
-    let (b, _) = s.put_tensor(201, &tensor(&[0.0, -1.0]), None).unwrap();
+    let (a, _) = s.put_tensor(200, &tensor(&[0.0, 1.0])).unwrap();
+    let (b, _) = s.put_tensor(201, &tensor(&[0.0, -1.0])).unwrap();
     assert!(
         a != 0 && a != 2 && b != 0 && b != 2,
         "new tensors overwrote live slots: {a}, {b}"
@@ -594,10 +585,10 @@ fn q7_subtraction_without_spaces_and_negative_literals() {
 #[test]
 fn e3_tensor_top_k_preserves_null_distances() {
     let qm = format!(
-        "TQ :Art e:tensorFloat(\"[1.0, 0.0]\")\n\
-         TA :Art e:tensorFloat(\"[0.9, 0.1]\")\n\
-         TB :Art e:tensorFloat(\"[0.0, 1.0]\")\n\
-         TZ :Art e:tensorFloat(\"[0.0, 0.0]\")\n\
+        "TQ :Art e:tensor([1.0, 0.0])\n\
+         TA :Art e:tensor([0.9, 0.1])\n\
+         TB :Art e:tensor([0.0, 1.0])\n\
+         TZ :Art e:tensor([0.0, 0.0])\n\
          TC :Art title:\"no emb\"\n{}",
         filler_graph()
     );
@@ -649,12 +640,12 @@ fn e3_tensor_top_k_preserves_null_distances() {
 
     // Zero-norm query tensor and dim-mismatch query tensor still return NULL rows up to LIMIT.
     let zero_q = dists(
-        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensorFloat("[0.0, 0.0]"), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 3"#,
+        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensor([0.0, 0.0]), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 3"#,
     );
     assert_eq!(zero_q, vec![None, None, None]);
 
     let mismatch_q = dists(
-        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensorFloat("[1.0, 0.0, 0.0]"), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 2"#,
+        r#"MATCH (?s :Art) LET ?d = COSINE_DISTANCE(tensor([1.0, 0.0, 0.0]), ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 2"#,
     );
     assert_eq!(mismatch_q, vec![None, None]);
 }
@@ -1293,7 +1284,7 @@ fn i4_invalid_utf8_lines_are_warned_and_skipped() {
 #[test]
 fn i5_import_malformed_tensor_is_line_error_not_fatal() {
     let qm = format!(
-        "A :P v:tensorFloat(\"[1,2]\")\nB :P v:tensorFloat(\"[1,x]\")\nC :P\n{}",
+        "A :P v:tensor([1,2])\nB :P v:tensor([1,x])\nC :P\n{}",
         filler_graph()
     );
     let (_dir, db) = try_import(&qm)
@@ -1358,7 +1349,7 @@ fn i6_reimport_into_existing_database_is_rejected() {
 #[test]
 fn i6_import_rejects_leftover_journal_or_tensor_files() {
     let qm = filler_graph();
-    for leftover in ["graph.db-journal", "tensor_k3_node.vec", "tensor_k12_edge.meta"] {
+    for leftover in ["graph.db-journal", "tensor_k3_node.vec", "tensor_k12_edge.meta", "tensor_k3_f32x12_node.vec"] {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join(leftover), b"stale").unwrap();
         let err = hupaludb::BulkImporter::new(ImportConfig::default())
@@ -1403,7 +1394,7 @@ fn i6_failed_import_leaves_target_reusable() {
         }
     }
     let bad_import = |target: &std::path::Path| -> hupaludb::DatabaseError {
-        let input = format!("T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\n{}", filler_graph());
+        let input = format!("T1 :Vec v:tensor([1.0, 2.0, 3.0])\n{}", filler_graph());
         let mut reader = std::io::BufReader::new(std::io::Read::chain(
             std::io::Cursor::new(input.into_bytes()),
             FailingReader,
@@ -1416,7 +1407,7 @@ fn i6_failed_import_leaves_target_reusable() {
         };
         err
     };
-    let good = format!("{}T1 :Vec v:tensorFloat(\"[1.0, 2.0, 3.0]\")\n", filler_graph());
+    let good = format!("{}T1 :Vec v:tensor([1.0, 2.0, 3.0])\n", filler_graph());
     let entries = |p: &std::path::Path| -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(p)
             .unwrap()

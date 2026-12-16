@@ -1,0 +1,3 @@
+MATCH (?n :Item)
+WHERE ?n.e == tensor([8.0, 0.0, 1.0])
+RETURN ?n

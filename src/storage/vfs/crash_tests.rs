@@ -561,7 +561,7 @@ fn errors_search_indexes() {
 /// Tensor sidecars: new keys (new files), replacements (slots freed at commit), reuse of
 /// committed free slots, a rolled-back transaction, edge tensors.
 fn tensors() -> Scenario {
-    let t = |x: usize| format!(r#"tensorFloat("[{x}.0, 1.0, 2.0]")"#);
+    let t = |x: usize| format!(r#"tensor([{x}.0, 1.0, 2.0])"#);
     let nodes: Vec<String> = (0..12).map(|i| format!("(T{i} :T {{e: {}}})", t(i))).collect();
     Scenario {
         name: "tensors",
@@ -569,11 +569,11 @@ fn tensors() -> Scenario {
         setup: vec![exec(format!("INSERT {}", nodes.join(", ")))],
         steps: vec![
             // Free slots (committed free list), then reuse them.
-            exec("MATCH (?n :T) WHERE ?n.e == tensorFloat(\"[3.0, 1.0, 2.0]\") DETACH DELETE ?n"),
+            exec("MATCH (?n :T) WHERE ?n.e == tensor([3.0, 1.0, 2.0]) DETACH DELETE ?n"),
             exec(format!("MATCH (?n :T) WHERE ?n == T4 SET ?n.e = {}", t(40))),
             exec(format!("INSERT (U1 :T {{e: {}}}), (U2 :T {{e: {}}})", t(50), t(51))),
             // A new key: new sidecar files; and an edge tensor.
-            exec(r#"INSERT (V1 :V {d: tensorDouble("[1.0, 2.0]")}), (V1)-[:R {w: tensorDouble("[3.0, 4.0]")}]->(T0)"#),
+            exec(r#"INSERT (V1 :V {d: tensor([1.0, 2.0], FLOAT64)}), (V1)-[:R {w: tensor([3.0, 4.0], FLOAT64)}]->(T0)"#),
             Step::RolledBack(vec![
                 format!("MATCH (?n :T) WHERE ?n == T5 SET ?n.e = {}", t(55)),
                 "MATCH (?n :T) WHERE ?n == T6 DETACH DELETE ?n".into(),
@@ -584,6 +584,17 @@ fn tensors() -> Scenario {
                 format!("MATCH (?n :T) WHERE ?n == T7 SET ?n.e = {}", t(71)),
                 "MATCH (?n :T) WHERE ?n == T8 DETACH DELETE ?n".into(),
                 format!("INSERT (U4 :T {{e: {}}})", t(54)),
+            ]),
+            // A second type of `e`: replacing frees a slot in the first type's store. Then back.
+            exec("MATCH (?n :T) WHERE ?n == T9 SET ?n.e = tensor([1.0, 2.0])"),
+            Step::RolledBack(vec![
+                "MATCH (?n :T) WHERE ?n == T10 SET ?n.e = tensor([3.0, 4.0])".into(),
+                "INSERT (U5 :T {e: tensor([3.0, 4.0], FLOAT64)})".into(),
+            ]),
+            Step::Tx(vec![
+                format!("MATCH (?n :T) WHERE ?n == T9 SET ?n.e = {}", t(90)),
+                "MATCH (?n :T) WHERE ?n == T10 SET ?n.e = tensor([5.0, 6.0])".into(),
+                "INSERT (U6 :T {e: tensor([5.0, 6.0], FLOAT64)})".into(),
             ]),
         ],
     }
@@ -672,7 +683,7 @@ fn random_statement(rng: &mut Rng, next_name: &mut usize) -> String {
                     props.push(format!("s: \"{}\"", "w".repeat(len)));
                 }
                 if rng.chance(40) {
-                    props.push(format!("e: tensorFloat(\"[{}.0, 1.0, 2.0]\")", rng.below(9)));
+                    props.push(format!("e: tensor([{}.0, 1.0, 2.0])", rng.below(9)));
                 }
                 parts.push(format!("(R{id} :{label} {{{}}})", props.join(", ")));
             }
@@ -690,9 +701,10 @@ fn random_statement(rng: &mut Rng, next_name: &mut usize) -> String {
             rng.below(4)
         ),
         3 => format!(
-            "MATCH (?n :{label}) WHERE ?n.v == {} SET ?n.e = tensorFloat(\"[{}.0, 9.0, 9.0]\")",
+            "MATCH (?n :{label}) WHERE ?n.v == {} SET ?n.e = tensor([{}.0, 9.0{}",
             rng.below(10),
-            rng.below(9)
+            rng.below(9),
+            ["])", ", 9.0])", "], FLOAT64)"][rng.below(3)]
         ),
         4 => format!("MATCH (?n :{label}) WHERE ?n.v == {} REMOVE ?n.s", rng.below(10)),
         5 => format!("MATCH (?n :{label}) WHERE ?n.v == {} DETACH DELETE ?n", rng.below(10)),

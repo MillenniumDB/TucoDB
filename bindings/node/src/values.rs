@@ -2,17 +2,118 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use napi::bindgen_prelude::{
-    Array, BigInt, Float32Array, Float64Array, FromNapiValue, JsObjectValue, Null, Object,
-    ToNapiValue, Uint8Array, Unknown,
+    Array, BigInt, ClassInstance, Either, Float32Array, Float64Array, FromNapiValue,
+    JavaScriptClassExt, JsObjectValue, Null, Object, ToNapiValue, Uint8Array, Unknown,
 };
 use napi::{Env, Error, JsDate, JsValue, Result as NapiResult, Status, ValueType};
+use napi_derive::napi;
 
 use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
-use hupaludb::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
-use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Value};
+use hupaludb::catalog::tensor::validate_tensor;
+use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value};
 
 const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MIN_SAFE_INT: i64 = -9_007_199_254_740_991;
+
+/// A tensor (`Tensor` in JS), as a parameter or in a result.
+#[napi(js_name = "Tensor")]
+#[derive(Debug, Clone)]
+pub struct JsTensor {
+    data: Tensor,
+}
+
+#[napi]
+impl JsTensor {
+    /// `values` is an array of numbers, stored as `dtype` (`FLOAT32` by default), or a
+    /// `Float32Array`, `Float64Array` or `Tensor`, which keeps its own datatype.
+    #[napi(constructor)]
+    pub fn new(values: Unknown<'_>, dtype: Option<String>) -> napi::Result<Self> {
+        let dtype =
+            dtype.map(|name| TensorDType::from_name(&name)).transpose().map_err(invalid_arg)?;
+
+        if let Some(data) = existing_tensor(values)? {
+            let own = data.tensor_type().dtype;
+            if let Some(dtype) = dtype.filter(|&d| d != own) {
+                return Err(invalid_arg(format!(
+                    "The array is already {own}: convert it before instead of passing {dtype}"
+                )));
+            }
+            return Ok(Self { data });
+        }
+        if !values.is_array()? {
+            return Err(invalid_arg(
+                "A tensor needs an array of numbers, a Float32Array or a Float64Array",
+            ));
+        }
+        let array = Array::from_unknown(values)?;
+        let numbers = (0..array.len())
+            .map(|i| {
+                array.get::<f64>(i).ok().flatten().ok_or_else(|| {
+                    invalid_arg(format!("Tensor element at index {i} is not a number"))
+                })
+            })
+            .collect::<NapiResult<Vec<f64>>>()?;
+        Tensor::from_numbers(&numbers, dtype.unwrap_or(TensorDType::F32))
+            .map(|data| Self { data })
+            .map_err(invalid_arg)
+    }
+
+    /// `"FLOAT32"` or `"FLOAT64"`.
+    #[napi(getter)]
+    pub fn dtype(&self) -> &'static str {
+        self.data.tensor_type().dtype.name()
+    }
+
+    #[napi(getter)]
+    pub fn dim(&self) -> u32 {
+        self.data.tensor_type().dim
+    }
+
+    /// A copy of the elements, as a `Float32Array` or `Float64Array`.
+    #[napi]
+    pub fn to_typed_array(&self) -> Either<Float32Array, Float64Array> {
+        match &self.data {
+            Tensor::F32(v) => Either::A(Float32Array::new(v.to_vec())),
+            Tensor::F64(v) => Either::B(Float64Array::new(v.to_vec())),
+        }
+    }
+
+    /// The MQL literal, such as `tensor([1.0, 0.0], FLOAT32)`.
+    #[napi(js_name = "toString")]
+    pub fn js_to_string(&self) -> String {
+        self.data.to_string()
+    }
+
+    /// Text for `console.log`, shortened for long tensors (used by `index.cjs`).
+    #[napi(js_name = "_summary")]
+    pub fn summary(&self) -> String {
+        self.data.summary().replacen("tensor", "Tensor", 1)
+    }
+}
+
+fn invalid_arg(msg: impl Into<String>) -> Error {
+    Error::new(Status::InvalidArg, msg.into())
+}
+
+/// The tensor in a `Tensor`, `Float32Array` or `Float64Array`. `None` for any other value, and
+/// an error for typed arrays of other types.
+fn existing_tensor(val: Unknown<'_>) -> NapiResult<Option<Tensor>> {
+    if val.get_type()? != ValueType::Object {
+        return Ok(None);
+    }
+    if val.is_typedarray()? {
+        let tensor = if let Ok(array) = Float32Array::from_unknown(val) {
+            validate_tensor::<f32>(array.as_ref()).map(Tensor::F32)
+        } else if let Ok(array) = Float64Array::from_unknown(val) {
+            validate_tensor::<f64>(array.as_ref()).map(Tensor::F64)
+        } else {
+            Err("Unsupported TypedArray: use Float32Array or Float64Array for tensors".to_string())
+        };
+        return tensor.map(Some).map_err(invalid_arg);
+    }
+    // Fails unless the object was created by the `Tensor` class.
+    Ok(ClassInstance::<JsTensor>::from_unknown(val).ok().map(|t| t.data.clone()))
+}
 
 /// Self-contained query result value with graph entity IDs already resolved via `GraphCatalog`.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,8 +130,7 @@ pub enum ResolvedValue {
     Edge(u64),
     List(Vec<ResolvedValue>),
     Dict(BTreeMap<String, ResolvedValue>),
-    TensorF32(Arc<[f32]>),
-    TensorF64(Arc<[f64]>),
+    Tensor(Tensor),
 }
 
 impl ResolvedValue {
@@ -79,8 +179,7 @@ impl ResolvedValue {
                 }
                 Self::Dict(resolved)
             }
-            Value::TensorF32(v) => Self::TensorF32(v),
-            Value::TensorF64(v) => Self::TensorF64(v),
+            Value::Tensor(t) => Self::Tensor(t),
             Value::Path(p) => Self::String(Arc::from(p.format_with_catalog(catalog))),
         })
     }
@@ -113,8 +212,7 @@ impl ResolvedValue {
                 }
                 obj.into_unknown(env)
             }
-            Self::TensorF32(vals) => Float32Array::new(vals.to_vec()).into_unknown(env),
-            Self::TensorF64(vals) => Float64Array::new(vals.to_vec()).into_unknown(env),
+            Self::Tensor(t) => JsTensor { data: t.clone() }.into_instance(env)?.into_unknown(env),
         }
     }
 
@@ -142,8 +240,7 @@ impl ResolvedValue {
                     .collect();
                 format!("{{{}}}", parts.join(", "))
             }
-            Self::TensorF32(v) => format_slice_compact(v, 6),
-            Self::TensorF64(v) => format_slice_compact(v, 6),
+            Self::Tensor(t) => t.summary(),
         }
     }
 
@@ -152,25 +249,6 @@ impl ResolvedValue {
             Self::String(s) => format!("\"{}\"", s),
             other => other.format_cell(),
         }
-    }
-}
-
-fn format_slice_compact<T: std::fmt::Display>(slice: &[T], max_shown: usize) -> String {
-    if slice.len() <= max_shown {
-        let elems: Vec<String> = slice.iter().map(|x| x.to_string()).collect();
-        format!("[{}]", elems.join(", "))
-    } else {
-        let head: Vec<String> = slice[..3].iter().map(|x| x.to_string()).collect();
-        let tail: Vec<String> = slice[slice.len() - 1..]
-            .iter()
-            .map(|x| x.to_string())
-            .collect();
-        format!(
-            "[{}, ..., {}] ({}d)",
-            head.join(", "),
-            tail.join(", "),
-            slice.len()
-        )
     }
 }
 
@@ -254,48 +332,6 @@ fn epoch_ms_to_datetime(epoch_ms: f64) -> NapiResult<DateTime> {
         .map_err(|e| Error::new(Status::InvalidArg, format!("Invalid Date parameter: {}", e)))
 }
 
-fn validate_f32_tensor(vals: &[f32]) -> NapiResult<()> {
-    if vals.len() < MIN_TENSOR_DIM || vals.len() > MAX_TENSOR_DIM {
-        return Err(Error::new(
-            Status::InvalidArg,
-            format!(
-                "Tensor dimension {} out of supported range ({}..={})",
-                vals.len(),
-                MIN_TENSOR_DIM,
-                MAX_TENSOR_DIM
-            ),
-        ));
-    }
-    if let Some((idx, v)) = vals.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(Error::new(
-            Status::InvalidArg,
-            format!("Tensor contains non-finite value {} at index {}", v, idx),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_f64_tensor(vals: &[f64]) -> NapiResult<()> {
-    if vals.len() < MIN_TENSOR_DIM || vals.len() > MAX_TENSOR_DIM {
-        return Err(Error::new(
-            Status::InvalidArg,
-            format!(
-                "Tensor dimension {} out of supported range ({}..={})",
-                vals.len(),
-                MIN_TENSOR_DIM,
-                MAX_TENSOR_DIM
-            ),
-        ));
-    }
-    if let Some((idx, v)) = vals.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(Error::new(
-            Status::InvalidArg,
-            format!("Tensor contains non-finite value {} at index {}", v, idx),
-        ));
-    }
-    Ok(())
-}
-
 /// Converts a JS plain object (`Record<string, Value>`) into MQL [`Params`].
 pub fn js_object_to_params(obj: &Object<'_>) -> NapiResult<Params> {
     let mut params = Params::new();
@@ -338,21 +374,8 @@ pub fn js_to_engine_value(val: Unknown<'_>) -> NapiResult<Value> {
         }
         ValueType::String => Ok(Value::string(String::from_unknown(val)?)),
         ValueType::Object => {
-            if val.is_typedarray()? {
-                if let Ok(ta) = Float32Array::from_unknown(val) {
-                    let slice: &[f32] = ta.as_ref();
-                    validate_f32_tensor(slice)?;
-                    return Ok(Value::TensorF32(Arc::from(slice)));
-                }
-                if let Ok(ta) = Float64Array::from_unknown(val) {
-                    let slice: &[f64] = ta.as_ref();
-                    validate_f64_tensor(slice)?;
-                    return Ok(Value::TensorF64(Arc::from(slice)));
-                }
-                return Err(Error::new(
-                    Status::InvalidArg,
-                    "Unsupported TypedArray for parameter. Use Float32Array or Float64Array for tensor parameters.",
-                ));
+            if let Some(tensor) = existing_tensor(val)? {
+                return Ok(Value::Tensor(tensor));
             }
 
             if val.is_array()? {
@@ -386,7 +409,7 @@ pub fn js_to_engine_value(val: Unknown<'_>) -> NapiResult<Value> {
         other => Err(Error::new(
             Status::InvalidArg,
             format!(
-                "Unsupported parameter type '{:?}'. Supported types: null, boolean, number, bigint, string, Array, plain object, Date, Float32Array, Float64Array.",
+                "Unsupported parameter type '{:?}'. Supported types: null, boolean, number, bigint, string, Array, plain object, Date, Tensor, Float32Array, Float64Array.",
                 other
             ),
         )),

@@ -10,7 +10,7 @@ This guide explains how to use `hupaludb`'s search features in MQL—when to cho
 | :--- | :--- | :--- | :--- |
 | **Text Index** | Autocomplete, prefix matching, exact & typo-tolerant (fuzzy) lookup on names, titles, and short strings | `CALL TEXT_SEARCH(...)` | Token match count, edit distance, token coverage |
 | **BM25 Sparse Search** | Ranked full-text search over prose, abstracts, notes, and articles | `CALL BM25_SEARCH(...)` | Okapi BM25 (TF saturation, IDF rarity, document length normalization) |
-| **Nearest Neighbor (Vector)** | Semantic similarity search over dense embeddings (`tensorFloat` / `tensorDouble`) | `ORDER BY COSINE_DISTANCE(...) LIMIT k` (and L2, L1, dot product) | Exact vector distance or dot product |
+| **Nearest Neighbor (Vector)** | Semantic similarity search over dense embeddings (`tensor([...])`) | `ORDER BY COSINE_DISTANCE(...) LIMIT k` (and L2, L1, dot product) | Exact vector distance or dot product |
 | **Hybrid Search** | Combining lexical precision (exact terms, IDs, rare jargon) with semantic vector recall | `CALL HYBRID_SEARCH({ ... })` | RRF, Min-Max Linear, or DBSF fusion |
 
 All search procedures compose naturally with graph patterns (`MATCH`, `WHERE`, `LET`, `ORDER BY`, `RETURN`, `LIMIT`).
@@ -178,19 +178,21 @@ RETURN ?object.title, ?score
 
 ### 4.1 Storing Vectors
 
-Vectors are typed as 32-bit (`tensorFloat`) or 64-bit (`tensorDouble`) arrays with dimension in `[2, 65536]`. All tensors stored under the same property key must share the same element type and dimension, and a key holds either tensors or non-tensor values, never both. On bulk import the first value for a key sets its schema. A line that breaks the schema, or has a malformed tensor literal (bad number, NaN/Inf, dimension out of range), is skipped with a warning. At runtime, `INSERT`/`SET` reject such values with an error.
+Write a vector as `tensor([1.0, 2.0])`, with an optional datatype: `FLOAT32` (default, alias `F32`) or `FLOAT64` (aliases `F64`, `DOUBLE`), as in `tensor([1.0, 2.0], FLOAT64)`. Names are case-insensitive, and the elements must be number literals. The dimension is the length of the list, in `[2, 65536]`. On bulk import, a line that has a malformed tensor literal (bad number, NaN/Inf, dimension out of range), is skipped with a warning. At runtime, `INSERT`/`SET` reject such values with an error.
+
+Tensors under one key can differ in element type and dimension (up to 256 combinations per key), for example while moving to another embedding model, and the key can hold other values too. A distance is only defined between tensors of the same dimension, and is `NULL` otherwise. `FLOAT32` and `FLOAT64` tensors can be compared: the `FLOAT32` elements are converted to `FLOAT64`, so `0.1` in one is not exactly `0.1` in the other. The operator `==` still requires the same datatype. `NULL` sorts first in ascending order, so add `WHERE ?d IS NOT NULL` to an ascending nearest-neighbor query on such a key, or on one that some nodes lack. With that filter the query computes every distance row by row instead of using the parallel scan; similarity metrics sorted with `DESC` need no filter. `HYBRID_SEARCH` ignores tensors of other dimensions than its query, and fails if the property has none of the query's dimension.
 
 **In `.qm` bulk import:**
 ```text
-P1 :AcademicArticle title:"Vector Graphs" embedding:tensorFloat("[0.9, 0.1, 0.0, 0.0]")
-P2 :AcademicArticle title:"Graph Engines" embedding:tensorFloat("[0.8, 0.2, 0.0, 0.0]")
+P1 :AcademicArticle title:"Vector Graphs" embedding:tensor([0.9, 0.1, 0.0, 0.0])
+P2 :AcademicArticle title:"Graph Engines" embedding:tensor([0.8, 0.2, 0.0, 0.0])
 ```
 
 **In MQL `INSERT` / `SET`:**
 ```mql
 INSERT (P3 :AcademicArticle {
     title: "Hybrid Search",
-    embedding: tensorFloat("[0.95, 0.05, 0.0, 0.0]")
+    embedding: tensor([0.95, 0.05, 0.0, 0.0])
 })
 ```
 
@@ -211,7 +213,7 @@ To get automatic multi-threaded Top-K vector scanning (and label pre-filtering),
 ```mql
 -- Nearest neighbors to a query vector (literal or $param)
 MATCH (?article :AcademicArticle)
-LET ?dist = COSINE_DISTANCE(tensorFloat("[1.0, 0.0, 0.0, 0.0]"), ?article.embedding)
+LET ?dist = COSINE_DISTANCE(tensor([1.0, 0.0, 0.0, 0.0]), ?article.embedding)
 ORDER BY ?dist
 RETURN ?article.title, ?dist
 LIMIT 10
@@ -280,7 +282,7 @@ CALL HYBRID_SEARCH({
 | `sparse.query` | Yes | — | Text query string for BM25 |
 | `sparse.k1` / `sparse.b` | No | Index defaults | Query-time BM25 parameter overrides |
 | `dense.property` | Yes | — | Name of the dense tensor property (on the same node/edge side as `sparse.index`) |
-| `dense.query` | Yes | — | Query vector (`tensorFloat`/`tensorDouble` literal, `$param`, or variable property) |
+| `dense.query` | Yes | — | Query vector (`tensor([...])` literal, `$param`, or variable property) |
 | `dense.metric` | No | `"cosine"` | `"cosine"`, `"cosine_similarity"`, `"euclidean"` (`"l2"`), `"manhattan"` (`"l1"`), or `"dot_product"` (`"dot"`, `"ip"`) |
 | `fusion` | No | `"rrf"` | `"rrf"`, `"linear"` (`"minmax"`), or `"dbsf"` |
 | `alpha` | No | `0.5` | Dense weight in `[0.0, 1.0]`; sparse weight is `1.0 - alpha` (`0.0` = sparse only, `1.0` = dense only) |

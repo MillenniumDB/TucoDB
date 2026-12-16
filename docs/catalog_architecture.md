@@ -158,7 +158,7 @@ All property values and node names (`NodeName`) in the index records use a unifo
   - `Dict` (`0x0B`): External serialized dictionary (`0x00, 0x00` + 48-bit file offset).
   - `Invalid` (`0x0C`): Null / sentinel value.
   - `Uint64` (`0x0D`): Unsigned 64-bit integer node name (`_n<uint64>`) stored inline as big-endian `u64` in bytes `1..8`.
-  - `TensorF32` / `TensorF64` (`0x0E` / `0x0F`): Tensor reference (`hash32` + slot id in the key's sidecar store; see `docs/search_architecture.md`).
+  - `TensorF32` / `TensorF64` (`0x20` / `0x21`): Tensor reference (dimension - 1 in 2 bytes, 2 hash bytes, 4-byte slot id in the sidecar store of that type; see `docs/search_architecture.md`). The old tensor format used `0x0E` / `0x0F`, with another layout.
   - `Node` / `Edge` / `Label` / `Key` (`0x10`–`0x13`): A reference to a graph object stored as a property value (for example `SET ?a.ref = ?b`), the id as big-endian `u64` in bytes `1..8`, so records sort by id. Values stored before these tags existed used the `Integer` tag and still read back as integers (C7).
 - **Lists and dicts** are canonical: a nested `Double` is written with `-0.0` as `+0.0` and every NaN as the one quiet NaN, matching `==` and `Hash`, so equal collections share one deduplicated blob (C8).
 

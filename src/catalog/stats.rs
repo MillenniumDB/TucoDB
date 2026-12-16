@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use crate::catalog::header::{
     OFFSET_START_STATS, read_u32, read_u64, write_u32, write_u64,
 };
 use crate::catalog::page_allocator::PageAllocator;
-use crate::catalog::tensor::TensorDType;
+use crate::catalog::tensor::{TensorDType, TensorType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
@@ -20,7 +20,10 @@ pub enum StatType {
     Label = 1,
     Key = 2,
     SecondaryIndex = 3,
-    TensorKey = 4,
+    /// A tensor key in the old tensor format, which is no longer supported.
+    OldTensorKey = 4,
+    /// One tensor type of a property key.
+    TensorType = 5,
 }
 
 impl TryFrom<u8> for StatType {
@@ -31,7 +34,8 @@ impl TryFrom<u8> for StatType {
             1 => Ok(Self::Label),
             2 => Ok(Self::Key),
             3 => Ok(Self::SecondaryIndex),
-            4 => Ok(Self::TensorKey),
+            4 => Ok(Self::OldTensorKey),
+            5 => Ok(Self::TensorType),
             other => Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 format!("Unknown StatType: {}", other),
@@ -64,31 +68,148 @@ pub fn check_name_len(kind: &str, name: &str) -> std::result::Result<(), String>
     ))
 }
 
-/// Persistent schema & slot metadata for a tensor-typed property key.
-/// Both nodes and edges using `key_id` share the same `(dtype, dim)` schema,
-/// while maintaining separate sibling sidecar stores (`node` vs `edge`).
+/// Most tensor types one property key can have. Each has its own files, so this keeps a mistake in
+/// the data from creating thousands of them.
+pub const MAX_TENSOR_TYPES: usize = 256;
+
+/// Persistent metadata of one [`TensorType`] of a property key, which has its own `node` and
+/// `edge` sidecar stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TensorKeyMeta {
+pub struct TensorTypeMeta {
     pub key_id: u32,
-    pub dtype: TensorDType,
-    pub dim: u32,
+    pub ty: TensorType,
     pub node_slot_count: u32,
     pub node_free_head: u32,
     pub edge_slot_count: u32,
     pub edge_free_head: u32,
 }
 
-impl TensorKeyMeta {
-    pub fn new(key_id: u32, dtype: TensorDType, dim: u32) -> Self {
+impl TensorTypeMeta {
+    /// Size of a catalog page entry: `type: u8, key_id: u32, dtype: u8, dim: u32`, then the node
+    /// and edge slot counts and free heads (`u32` each).
+    pub(crate) const ENTRY_LEN: usize = 1 + 4 + 1 + 5 * 4;
+
+    pub fn new(key_id: u32, ty: TensorType) -> Self {
         Self {
             key_id,
-            dtype,
-            dim,
+            ty,
             node_slot_count: 0,
             node_free_head: NO_FREE_TENSOR_SLOT,
             edge_slot_count: 0,
             edge_free_head: NO_FREE_TENSOR_SLOT,
         }
+    }
+
+    /// `(slot_count, free_head)` of the node or edge store.
+    pub fn slots(&self, is_edge: bool) -> (u32, u32) {
+        if is_edge {
+            (self.edge_slot_count, self.edge_free_head)
+        } else {
+            (self.node_slot_count, self.node_free_head)
+        }
+    }
+
+    pub fn set_slots(&mut self, is_edge: bool, (slot_count, free_head): (u32, u32)) {
+        if is_edge {
+            self.edge_slot_count = slot_count;
+            self.edge_free_head = free_head;
+        } else {
+            self.node_slot_count = slot_count;
+            self.node_free_head = free_head;
+        }
+    }
+
+    /// Encodes the catalog page entry (see [`Self::ENTRY_LEN`]).
+    pub(crate) fn encode(&self) -> [u8; Self::ENTRY_LEN] {
+        let mut out = [0u8; Self::ENTRY_LEN];
+        out[0] = StatType::TensorType as u8;
+        write_u32(&mut out, 1, self.key_id);
+        out[5] = self.ty.dtype as u8;
+        for (i, v) in [
+            self.ty.dim,
+            self.node_slot_count,
+            self.node_free_head,
+            self.edge_slot_count,
+            self.edge_free_head,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write_u32(&mut out, 6 + 4 * i, v);
+        }
+        out
+    }
+
+    fn decode(data: &[u8; Self::ENTRY_LEN]) -> Result<Self> {
+        let field = |i: usize| read_u32(data, 6 + 4 * i);
+        Ok(Self {
+            key_id: read_u32(data, 1),
+            ty: TensorType::new(TensorDType::try_from(data[5])?, field(0)),
+            node_slot_count: field(1),
+            node_free_head: field(2),
+            edge_slot_count: field(3),
+            edge_free_head: field(4),
+        })
+    }
+}
+
+/// The tensor types of every property key that stores tensors.
+#[derive(Debug, Clone, Default)]
+pub struct TensorTypes(BTreeMap<(u32, TensorType), TensorTypeMeta>);
+
+impl TensorTypes {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// All entries, ordered by key and type.
+    pub fn values(&self) -> impl Iterator<Item = &TensorTypeMeta> {
+        self.0.values()
+    }
+
+    /// The types of one key, in order.
+    pub fn of_key(&self, key_id: u32) -> impl Iterator<Item = &TensorTypeMeta> {
+        let first = TensorType::new(TensorDType::F32, 0);
+        self.0
+            .range((key_id, first)..)
+            .take_while(move |((k, _), _)| *k == key_id)
+            .map(|(_, m)| m)
+    }
+
+    /// Whether `key_id` has ever stored a tensor. It can hold other values too.
+    pub fn has_key(&self, key_id: u32) -> bool {
+        self.of_key(key_id).next().is_some()
+    }
+
+    pub fn get(&self, key_id: u32, ty: TensorType) -> Option<&TensorTypeMeta> {
+        self.0.get(&(key_id, ty))
+    }
+
+    pub fn get_mut(&mut self, key_id: u32, ty: TensorType) -> Option<&mut TensorTypeMeta> {
+        self.0.get_mut(&(key_id, ty))
+    }
+
+    /// The entry of type `ty` of `key_id`, added if it is new.
+    pub fn find_or_add(
+        &mut self,
+        key_id: u32,
+        ty: TensorType,
+    ) -> std::result::Result<TensorTypeMeta, String> {
+        if let Some(&meta) = self.get(key_id, ty) {
+            return Ok(meta);
+        }
+        if self.of_key(key_id).count() >= MAX_TENSOR_TYPES {
+            return Err(format!(
+                "a property can have tensors of at most {MAX_TENSOR_TYPES} different types, cannot add {ty}"
+            ));
+        }
+        let meta = TensorTypeMeta::new(key_id, ty);
+        self.insert(meta);
+        Ok(meta)
+    }
+
+    fn insert(&mut self, meta: TensorTypeMeta) {
+        self.0.insert((meta.key_id, meta.ty), meta);
     }
 }
 
@@ -250,7 +371,7 @@ pub struct CatalogStats {
     pub keys_vec: Vec<String>,
     pub secondary_indexes: HashMap<String, SecondaryIndexMeta>,
     pub next_index_id: u32,
-    pub tensor_keys: HashMap<u32, TensorKeyMeta>,
+    pub tensor_types: TensorTypes,
 }
 
 impl Default for CatalogStats {
@@ -275,7 +396,7 @@ impl CatalogStats {
             keys_vec: Vec::new(),
             secondary_indexes: HashMap::new(),
             next_index_id: 1,
-            tensor_keys: HashMap::new(),
+            tensor_types: TensorTypes::default(),
         }
     }
 
@@ -460,43 +581,18 @@ impl CatalogStats {
 
                         current_offset = pos;
                     }
-                    StatType::TensorKey => {
-                        const ITEM_SIZE: usize = 1 + 4 + 1 + 4 + 4 + 4 + 4 + 4;
-                        if current_offset + ITEM_SIZE > OFFSET_NEXT_CATALOG_PAGE {
-                            return Err(DatabaseError::InvalidNodeFormat(
-                                page.page_id(),
-                                "Truncated tensor key entry in catalog page".into(),
-                            ));
-                        }
-                        let mut pos = current_offset + 1;
-                        let key_id = read_u32(&*data, pos);
-                        pos += 4;
-                        let dtype = TensorDType::try_from(data[pos])?;
-                        pos += 1;
-                        let dim = read_u32(&*data, pos);
-                        pos += 4;
-                        let node_slot_count = read_u32(&*data, pos);
-                        pos += 4;
-                        let node_free_head = read_u32(&*data, pos);
-                        pos += 4;
-                        let edge_slot_count = read_u32(&*data, pos);
-                        pos += 4;
-                        let edge_free_head = read_u32(&*data, pos);
-                        pos += 4;
-
-                        stats.tensor_keys.insert(
-                            key_id,
-                            TensorKeyMeta {
-                                key_id,
-                                dtype,
-                                dim,
-                                node_slot_count,
-                                node_free_head,
-                                edge_slot_count,
-                                edge_free_head,
-                            },
-                        );
-                        current_offset = pos;
+                    StatType::OldTensorKey => return Err(DatabaseError::OldTensorFormat),
+                    StatType::TensorType => {
+                        let entry = data[current_offset..OFFSET_NEXT_CATALOG_PAGE]
+                            .first_chunk()
+                            .ok_or_else(|| {
+                                DatabaseError::InvalidNodeFormat(
+                                    page.page_id(),
+                                    "Truncated tensor type entry in catalog page".into(),
+                                )
+                            })?;
+                        stats.tensor_types.insert(TensorTypeMeta::decode(entry)?);
+                        current_offset += TensorTypeMeta::ENTRY_LEN;
                     }
                     StatType::PageEnd => unreachable!(),
                 }
@@ -708,32 +804,13 @@ impl CatalogStats {
             current_offset += item_size;
         }
 
-        // Write tensor key schema & sidecar store metadata sorted by key_id
-        let mut tensor_keys: Vec<&TensorKeyMeta> = self.tensor_keys.values().collect();
-        tensor_keys.sort_by_key(|m| m.key_id);
-        for meta in tensor_keys {
-            const ITEM_SIZE: usize = 1 + 4 + 1 + 4 + 4 + 4 + 4 + 4;
-            advance_page(&mut current_page, &mut current_offset, ITEM_SIZE)?;
-            {
-                let mut data = current_page.write();
-                let mut pos = current_offset;
-                data[pos] = StatType::TensorKey as u8;
-                pos += 1;
-                write_u32(&mut *data, pos, meta.key_id);
-                pos += 4;
-                data[pos] = meta.dtype as u8;
-                pos += 1;
-                write_u32(&mut *data, pos, meta.dim);
-                pos += 4;
-                write_u32(&mut *data, pos, meta.node_slot_count);
-                pos += 4;
-                write_u32(&mut *data, pos, meta.node_free_head);
-                pos += 4;
-                write_u32(&mut *data, pos, meta.edge_slot_count);
-                pos += 4;
-                write_u32(&mut *data, pos, meta.edge_free_head);
-            }
-            current_offset += ITEM_SIZE;
+        // Write tensor types & sidecar store metadata sorted by (key_id, type)
+        for meta in self.tensor_types.values() {
+            let entry = meta.encode();
+            advance_page(&mut current_page, &mut current_offset, entry.len())?;
+            current_page.write()[current_offset..current_offset + entry.len()]
+                .copy_from_slice(&entry);
+            current_offset += entry.len();
         }
 
         // Finalize last page with PageEnd and next_page = 0

@@ -83,6 +83,7 @@ Because `null` is falsy, `NOT null` evaluates to `true`.
 | **Time** | `time("09:00:00")`, `time("09:14:00.500Z")` | `Value::DateTime(DateTime)` | XSD `xsd:time` (`hh:mm:ss[.s+][Z|[+-]HH:MM]`). Case-insensitive constructor. |
 | **DateTime** | `datetime("2026-12-04T09:14:00.500Z")`, `dateTime("2002-05-30T09:00:00")` | `Value::DateTime(DateTime)` | XSD `xsd:dateTime` (also `dateTimeStamp("...")` requiring an explicit timezone). |
 | **Decimal** | `decimal("19.99")`, `DECIMAL(42)`, `decimal(2.675)` | `Value::Decimal(Decimal)` | Exact fixed-point number with 4 fractional digits (range about ±922 trillion). A string argument (`[+-]digits[.digits]`, no exponent) is parsed exactly; a Double argument uses its shortest decimal digits, so `decimal(2.675)` is exactly `2.675`. Digits past the 4th round half-to-even (`decimal("0.00005")` is `0`, `decimal("0.00015")` is `0.0002`). Invalid or out-of-range input is a query error. Displayed without trailing zeros (`2.75`, `3`). Case-insensitive constructor; also accepted in `INSERT` property maps and `.qm` import. |
+| **Tensor** | `tensor([1.0, 2.5])`, `tensor([1, 2], FLOAT64)` | `Value::Tensor(Tensor)` | Dense vector of 2 to 65,536 finite number literals. The optional datatype is `FLOAT32` (default, alias `F32`) or `FLOAT64` (aliases `F64`, `DOUBLE`). Displayed in the same form, always with the datatype: `tensor([1.0, 2.5], FLOAT32)`; shell tables shorten tensors of more than 8 elements, CSV output does not. Case-insensitive; also accepted in `INSERT` property maps and `.qm` import. |
 
 **Example:**
 ```mql
@@ -174,7 +175,7 @@ RETURN *
     - `DateTime` / `Date` / `Time` — ISO-8601 lexical string without wrapper (e.g. `"2026-01-15"`, `"12:30:00"`).
     - `Node` — plain node name (`"I1"`, `"_n42"`, `"0xDEADBEEF"`, or UUID string).
     - `Edge` — `"_e<id>"`.
-    - `List`, `Dict`, `TensorF32`, `TensorF64` — formatted collection/array string (e.g. `["Item"]`, `{"a": 1}`, `[1, 2]`).
+    - `List`, `Dict`, `Tensor` — formatted collection/array string (e.g. `["Item"]`, `{"a": 1}`, and `[1.0, 2.0]` for a tensor).
   - Returns `null` when `<expr>` evaluates to `null`.
 
 **Examples:**
@@ -192,7 +193,7 @@ RETURN STR(?i) AS ?id, STR(?i.count) AS ?count_str
     - `String` — number of Unicode scalar values (`char`, e.g. `LEN("café")` → `4`, `LEN("")` → `0`).
     - `List` — number of elements (`LEN([1, 2, 3])` → `3`, `LEN([])` → `0`).
     - `Dict` — number of key-value entries (`LEN(PROPERTIES(?x))` → property count, `LEN({})` → `0`).
-    - `TensorF32` / `TensorF64` — number of elements / dimensionality (`LEN(tensorFloat("[1, 2, 3]"))` → `3`).
+    - `Tensor` — number of elements / dimensionality (`LEN(tensor([1, 2, 3]))` → `3`).
     - `Path` — number of edges (hops) in the path (`0` for a 0-hop path `(a)`).
   - Returns `null` when `<expr>` evaluates to `null` or any other type (`Int`, `Double`, `Decimal`, `Bool`, `DateTime`, `Node`, `Edge`, `Label`, `Key`).
 

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hupaludb::{
-    BPlusTree, BufferManager, Database, DatabaseConfig, ImportConfig, Params, Record, Value,
+    BPlusTree, BufferManager, Database, DatabaseConfig, ImportConfig, Params, Record, Tensor, Value,
 };
 use tempfile::TempDir;
 
@@ -325,7 +325,7 @@ fn build_synthetic_qm(scale: usize, dim: usize) -> String {
             qm,
             "N{i} :Doc code:\"{long_code}\" created:date(\"{year:04}-{month:02}-{day:02}\") \
              score:{score} body:\"{w0} {w1} {w2} {w3} {w4} {w5} {w6} {w7}\" \
-             emb:tensorFloat(\"{vec_buf}\")",
+             emb:tensor({vec_buf})",
             score = (i % 1000) as i64,
         );
     }
@@ -421,7 +421,7 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
     let mut rng = Rng::new(0x1234_5678_9ABC_DEF0);
     let q_vec: Vec<f32> = (0..cfg.dim).map(|_| rng.next_f32()).collect();
     let mut vec_params = Params::new();
-    vec_params.insert("q", Value::TensorF32(Arc::from(q_vec.as_slice())));
+    vec_params.insert("q", Value::Tensor(Tensor::F32(Arc::from(q_vec.as_slice()))));
 
     let mut q_vec_lit = String::with_capacity(cfg.dim * 8);
     q_vec_lit.push('[');
@@ -498,7 +498,7 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
         let q = format!(
             r#"CALL HYBRID_SEARCH({{
                 sparse: {{ index: "doc_bm25", query: "graph vector hybrid search" }},
-                dense:  {{ property: "emb", query: tensorFloat("{q_vec_lit}"), metric: "cosine" }},
+                dense:  {{ property: "emb", query: tensor({q_vec_lit}), metric: "cosine" }},
                 fusion: "rrf",
                 rrf_k: 60,
                 limit: 10

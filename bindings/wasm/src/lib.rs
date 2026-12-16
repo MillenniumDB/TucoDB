@@ -21,14 +21,14 @@ use hupaludb::{
     ImportConfig, ImportSummary, InterruptHook, MemFs, MutationSummary, OwnedWriteTransaction,
     QueryResult as EngineQueryResult, RowStream as EngineRowStream, Vfs,
 };
-use js_sys::{Array, Float32Array, Float64Array, Object, Reflect, Uint8Array};
+use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
 use crate::errors::{invalid_arg, io_err, make_coded_err, to_js_err};
 use crate::opfs_sah_pool::{OpfsSahPoolBackend, OpfsSahPoolVfs};
 use crate::table::format_ascii_table;
 use crate::values::{
-    ResolvedValue, js_value_to_params, validate_f32_tensor, validate_f64_tensor,
+    ResolvedValue, TensorOutput, js_value_to_params,
 };
 
 const DEFAULT_BATCH_SIZE: u32 = 1024;
@@ -362,10 +362,13 @@ fn resolve_engine_result(
     Ok(WasmQueryResult { columns, rows })
 }
 
-fn row_values_to_js_array(values: &[ResolvedValue]) -> Result<Array, JsValue> {
+fn row_values_to_js_array(
+    values: &[ResolvedValue],
+    tensors: TensorOutput,
+) -> Result<Array, JsValue> {
     let arr = Array::new_with_length(values.len() as u32);
     for (i, val) in values.iter().enumerate() {
-        arr.set(i as u32, val.to_js()?);
+        arr.set(i as u32, val.to_js(tensors)?);
     }
     Ok(arr)
 }
@@ -596,18 +599,18 @@ impl WasmRow {
 
     pub fn at(&self, index: i32) -> Result<JsValue, JsValue> {
         let i = self.resolve_index(index)?;
-        self.values[i].to_js()
+        self.values[i].to_js(TensorOutput::Class)
     }
 
     pub fn get(&self, name: &str) -> Result<JsValue, JsValue> {
         let idx = self
             .find_column(name)
             .ok_or_else(|| invalid_arg(format!("Unknown column '{}'", name)))?;
-        self.values[idx].to_js()
+        self.values[idx].to_js(TensorOutput::Class)
     }
 
     pub fn values(&self) -> Result<Array, JsValue> {
-        row_values_to_js_array(&self.values)
+        row_values_to_js_array(&self.values, TensorOutput::Class)
     }
 
     #[wasm_bindgen(js_name = "toObject")]
@@ -615,7 +618,7 @@ impl WasmRow {
         let strip = strip_prefix.unwrap_or(true);
         let obj = Object::new();
         for (col, val) in self.columns.iter().zip(self.values.iter()) {
-            set_prop(&obj, column_key(col, strip), val.to_js()?)?;
+            set_prop(&obj, column_key(col, strip), val.to_js(TensorOutput::Class)?)?;
         }
         Ok(obj)
     }
@@ -677,11 +680,12 @@ impl WasmQueryResult {
     }
 
     /// Returns all rows as a compact JS `Array<Array<QueryValue>>` for efficient Worker RPC transfer.
+    /// Tensors are typed arrays here, not `Tensor` objects.
     #[wasm_bindgen(js_name = "toRawRows")]
     pub fn to_raw_rows(&self) -> Result<Array, JsValue> {
         let arr = Array::new_with_length(self.rows.len() as u32);
         for (i, row) in self.rows.iter().enumerate() {
-            arr.set(i as u32, row_values_to_js_array(row)?.into());
+            arr.set(i as u32, row_values_to_js_array(row, TensorOutput::TypedArray)?.into());
         }
         Ok(arr)
     }
@@ -693,7 +697,7 @@ impl WasmQueryResult {
         for (idx, row) in self.rows.iter().enumerate() {
             let obj = Object::new();
             for (col, val) in self.columns.iter().zip(row.iter()) {
-                set_prop(&obj, column_key(col, strip), val.to_js()?)?;
+                set_prop(&obj, column_key(col, strip), val.to_js(TensorOutput::Class)?)?;
             }
             arr.set(idx as u32, obj.into());
         }
@@ -801,7 +805,8 @@ impl WasmRowStream {
     }
 
     /// Pulls up to `size` rows (default: 1024) as a compact JS `Array<Array<QueryValue>>` for
-    /// Worker RPC streaming without intermediate `WasmRow` allocations.
+    /// Worker RPC streaming without intermediate `WasmRow` allocations. Tensors are typed arrays here, not
+    /// `Tensor` objects.
     #[wasm_bindgen(js_name = "nextRawBatch")]
     pub fn next_raw_batch(&mut self, size: Option<u32>) -> Result<Array, JsValue> {
         let max_rows = size.unwrap_or(DEFAULT_BATCH_SIZE);
@@ -811,7 +816,7 @@ impl WasmRowStream {
         let batch = self.pull_batch_resolved(max_rows as usize)?;
         let arr = Array::new_with_length(batch.len() as u32);
         for (i, vals) in batch.into_iter().enumerate() {
-            arr.set(i as u32, row_values_to_js_array(&vals)?.into());
+            arr.set(i as u32, row_values_to_js_array(&vals, TensorOutput::TypedArray)?.into());
         }
         Ok(arr)
     }
@@ -1083,7 +1088,7 @@ impl WasmDatabase {
     }
 
     /// Opens a directory of browser `File`/`Blob` objects (`{ [fileName]: File | Blob }`, e.g.
-    /// `graph.db` + `tensor_k0_node.vec` + `tensor_k0_node.meta`) directly inside a Dedicated Web
+    /// `graph.db` + `tensor_k0_f32x3_node.vec` + `tensor_k0_f32x3_node.meta`) directly inside a Dedicated Web
     /// Worker via `FileReaderSync` with zero upfront copy into RAM or OPFS.
     #[wasm_bindgen(js_name = "openBlobDir")]
     pub fn open_blob_dir(
@@ -1324,18 +1329,4 @@ impl WasmDatabase {
         self.inner = None;
         self.overlay = None;
     }
-}
-
-/// Validates and constructs a 32-bit float tensor (`Float32Array`) for `$param` bindings.
-#[wasm_bindgen(js_name = "tensorF32")]
-pub fn tensor_f32(values: &[f32]) -> Result<Float32Array, JsValue> {
-    validate_f32_tensor(values)?;
-    Ok(Float32Array::from(values))
-}
-
-/// Validates and constructs a 64-bit float tensor (`Float64Array`) for `$param` bindings.
-#[wasm_bindgen(js_name = "tensorF64")]
-pub fn tensor_f64(values: &[f64]) -> Result<Float64Array, JsValue> {
-    validate_f64_tensor(values)?;
-    Ok(Float64Array::from(values))
 }

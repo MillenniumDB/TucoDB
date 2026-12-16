@@ -662,8 +662,7 @@
         CancelToken,
         HupaluError,
         createClient,
-        tensorF32,
-        tensorF64,
+        Tensor,
       } from "../dist/index.js";
 
       const $ = (id) => document.getElementById(id);
@@ -996,10 +995,10 @@
 
       $("btnLoadSample").addEventListener("click", () => {
         const sampleQm = `
-p1 :Paper title:"Single-File Graph Database Engine" year:2025 emb:tensorFloat("[0.95, 0.05, 0.0]")
-p2 :Paper title:"Browser OPFS Persistence with WebAssembly" year:2026 emb:tensorFloat("[0.1, 0.9, 0.0]")
-p3 :Paper title:"Hybrid BM25 and Dense Vector Search" year:2026 emb:tensorFloat("[0.5, 0.5, 0.0]")
-p4 :Paper title:"ACID Rollback Journals in Rust" year:2025 emb:tensorFloat("[0.0, 0.1, 0.9]")
+p1 :Paper title:"Single-File Graph Database Engine" year:2025 emb:tensor([0.95, 0.05, 0.0])
+p2 :Paper title:"Browser OPFS Persistence with WebAssembly" year:2026 emb:tensor([0.1, 0.9, 0.0])
+p3 :Paper title:"Hybrid BM25 and Dense Vector Search" year:2026 emb:tensor([0.5, 0.5, 0.0])
+p4 :Paper title:"ACID Rollback Journals in Rust" year:2025 emb:tensor([0.0, 0.1, 0.9])
 p2->p1 :CITES
 p3->p1 :CITES
 p3->p2 :CITES
@@ -1052,11 +1051,11 @@ p4->p1 :CITES
         for (const [k, v] of Object.entries(parsed)) {
           if (v && typeof v === "object" && !Array.isArray(v)) {
             if (Array.isArray(v.__tensorF32)) {
-              out[k] = tensorF32(v.__tensorF32);
+              out[k] = new Tensor(v.__tensorF32);
               continue;
             }
             if (Array.isArray(v.__tensorF64)) {
-              out[k] = tensorF64(v.__tensorF64);
+              out[k] = new Tensor(v.__tensorF64, "FLOAT64");
               continue;
             }
           }
@@ -1068,12 +1067,13 @@ p4->p1 :CITES
       function formatValue(v) {
         if (v === null || v === undefined) return "null";
         if (typeof v === "bigint") return `${v}n`;
-        if (v instanceof Float32Array || v instanceof Float64Array) {
-          const dtype = v instanceof Float32Array ? "f32" : "f64";
-          const preview = Array.from(v.slice(0, 6))
-            .map((n) => Number(n).toFixed(2))
+        if (v instanceof Tensor) {
+          const preview = v
+            .toArray()
+            .slice(0, 6)
+            .map((n) => n.toFixed(2))
             .join(", ");
-          return `${dtype}[${v.length}](${preview}${v.length > 6 ? ", ..." : ""})`;
+          return `tensor([${preview}${v.dim > 6 ? ", ..." : ""}], ${v.dtype}) (${v.dim} values)`;
         }
         if (v instanceof Uint8Array) {
           return "0x" + Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -1087,7 +1087,7 @@ p4->p1 :CITES
 
       function serializeJsonValue(v) {
         if (typeof v === "bigint") return Number(v);
-        if (v instanceof Float32Array || v instanceof Float64Array) return Array.from(v);
+        if (v instanceof Tensor) return v.toArray();
         if (v instanceof Uint8Array) {
           return "0x" + Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("");
         }

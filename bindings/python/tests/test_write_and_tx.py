@@ -24,7 +24,7 @@ def test_create_open_or_create_execute_and_stats(tmp_path: Path) -> None:
             {
                 "n1": "Alice",
                 "a1": 30,
-                "e1": hupaludb.tensor_f32([1.0, 0.0, 0.0, 0.0]),
+                "e1": hupaludb.Tensor([1.0, 0.0, 0.0, 0.0]),
                 "n2": "Bob",
                 "a2": 25,
             },

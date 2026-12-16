@@ -20,10 +20,9 @@ export {
   WasmRow,
   WasmRowStream,
   WasmWriteTransaction,
-  tensorF32,
-  tensorF64,
 } from "../pkg/hupaludb_wasm.js";
 
+export { Tensor, type TensorDType } from "./types.js";
 export { attachWorkerHost } from "./worker_host.js";
 export type {
   WasmBindingsModule,

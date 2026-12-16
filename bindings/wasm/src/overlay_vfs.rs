@@ -292,7 +292,7 @@ pub struct CowOverlayVfs {
 
 impl CowOverlayVfs {
     /// Creates a VFS mounting multiple [`ReadOnlySource`] base files (e.g. `/db/graph.db` and
-    /// tensor sidecars `/db/tensor_k0_node.vec`, `/db/tensor_k0_node.meta`).
+    /// tensor sidecars `/db/tensor_k0_f32x3_node.vec`, `/db/tensor_k0_f32x3_node.meta`).
     ///
     /// - `writable = false`: pure zero-copy read-only VFS (rejects any write / create / delete).
     /// - `writable = true`: instant zero-copy open with in-memory 4 KB Copy-On-Write overlay for
@@ -982,8 +982,8 @@ mod tests {
         let seed = Database::create_with_config("/tseed", seed_cfg).unwrap();
         seed.execute(
             r#"INSERT
-                (d1 :Doc {title: "alpha", emb: tensorFloat("[1.0, 0.0, 0.0]")}),
-                (d2 :Doc {title: "beta",  emb: tensorFloat("[0.0, 1.0, 0.0]")})"#,
+                (d1 :Doc {title: "alpha", emb: tensor([1.0, 0.0, 0.0])}),
+                (d2 :Doc {title: "beta",  emb: tensor([0.0, 1.0, 0.0])})"#,
         )
         .unwrap();
         drop(seed);
@@ -1015,7 +1015,7 @@ mod tests {
         let r1 = db
             .query(
                 r#"MATCH (?d :Doc)
-                   RETURN ?d.title, DOT_PRODUCT(?d.emb, tensorFloat("[1.0, 0.0, 0.0]")) AS ?sim
+                   RETURN ?d.title, DOT_PRODUCT(?d.emb, tensor([1.0, 0.0, 0.0])) AS ?sim
                    ORDER BY ?sim DESC"#,
             )
             .unwrap();
@@ -1023,11 +1023,11 @@ mod tests {
         assert_eq!(vfs.dirty_page_count(), 0);
 
         // Insert a new tensor node via CoW overlay, plus roll back another tensor insert
-        db.execute(r#"INSERT (d3 :Doc {title: "gamma", emb: tensorFloat("[0.0, 0.0, 1.0]")})"#)
+        db.execute(r#"INSERT (d3 :Doc {title: "gamma", emb: tensor([0.0, 0.0, 1.0])})"#)
             .unwrap();
         {
             let mut tx = db.begin_write().unwrap();
-            tx.execute(r#"INSERT (d4 :Doc {title: "ghost", emb: tensorFloat("[0.5, 0.5, 0.5]")})"#)
+            tx.execute(r#"INSERT (d4 :Doc {title: "ghost", emb: tensor([0.5, 0.5, 0.5])})"#)
                 .unwrap();
             tx.rollback().unwrap();
         }
@@ -1035,7 +1035,7 @@ mod tests {
         let r2 = db
             .query(
                 r#"MATCH (?d :Doc)
-                   RETURN ?d.title, DOT_PRODUCT(?d.emb, tensorFloat("[0.0, 0.0, 1.0]")) AS ?sim
+                   RETURN ?d.title, DOT_PRODUCT(?d.emb, tensor([0.0, 0.0, 1.0])) AS ?sim
                    ORDER BY ?sim DESC"#,
             )
             .unwrap();

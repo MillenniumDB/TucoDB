@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hupaludb::{
     Database, DatabaseConfig, DatabaseError, DbFile, FileBackend, FileLockError, MemFs, OpenMode,
-    Params, Value, Vfs, VfsBackend,
+    Params, Tensor, Value, Vfs, VfsBackend,
 };
 
 #[test]
@@ -84,8 +84,8 @@ fn memory_vfs_snapshot_export_and_reload_with_tensors_and_search_indexes() {
     {
         let db = Database::create_with_config("/search_db", cfg1).unwrap();
         let mut p1 = Params::new();
-        p1.insert("v1", Value::TensorF32(Arc::from([1.0f32, 0.0, 0.0])));
-        p1.insert("v2", Value::TensorF32(Arc::from([0.0f32, 1.0, 0.0])));
+        p1.insert("v1", Value::Tensor(Tensor::F32(Arc::from([1.0f32, 0.0, 0.0]))));
+        p1.insert("v2", Value::Tensor(Tensor::F32(Arc::from([0.0f32, 1.0, 0.0]))));
 
         db.execute_with_params(
             "INSERT (d1 :Doc {title: \"graph database engine\", emb: $v1}), (d2 :Doc {title: \"browser webassembly storage\", emb: $v2})",
@@ -131,7 +131,7 @@ fn memory_vfs_snapshot_export_and_reload_with_tensors_and_search_indexes() {
 
     // Hybrid (BM25 + dense tensor) search works after snapshot reload
     let mut hp = Params::new();
-    hp.insert("qvec", Value::TensorF32(Arc::from([0.9f32, 0.1, 0.0])));
+    hp.insert("qvec", Value::Tensor(Tensor::F32(Arc::from([0.9f32, 0.1, 0.0]))));
     let hybrid_res = db2
         .query_with_params(
             r#"CALL HYBRID_SEARCH({
@@ -381,9 +381,9 @@ fn memory_vfs_bulk_import_from_str_with_tensors_and_integrity() {
 
     let mem = MemFs::new();
     let qm = r#"
-doc1 :Doc title:"graph database engine in webassembly" emb:tensorFloat("[1.0, 0.0, 0.0]")
-doc2 :Doc title:"browser opfs storage worker" emb:tensorFloat("[0.0, 1.0, 0.0]")
-doc1 :Doc emb:tensorFloat("[0.9, 0.1, 0.0]")
+doc1 :Doc title:"graph database engine in webassembly" emb:tensor([1.0, 0.0, 0.0])
+doc2 :Doc title:"browser opfs storage worker" emb:tensor([0.0, 1.0, 0.0])
+doc1 :Doc emb:tensor([0.9, 0.1, 0.0])
 doc1->doc2 :CITES weight:1.5
 "#;
 

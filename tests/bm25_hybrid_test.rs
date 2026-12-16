@@ -2,7 +2,7 @@ use std::sync::Arc;
 use tempfile::{NamedTempFile, TempDir};
 
 use hupaludb::{
-    BPlusTree, BufferManager, Database, Params, Record, Value,
+    BPlusTree, BufferManager, Database, Params, Record, Tensor, Value,
 };
 
 // A folder of its own: tensor sidecars are written next to `graph.db`.
@@ -348,11 +348,11 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
     //   P5: strong sparse + exact dense, but label :Draft (not :Published)
     db.execute(
         r#"INSERT
-            (P1 :Paper :Published {title: "P1", body: "bm25 hybrid graph search engine", emb: tensorFloat("[1.0, 0.0, 0.0, 0.0]")}),
-            (P2 :Paper :Published {title: "P2", body: "bm25 hybrid graph indexing paper", emb: tensorFloat("[0.0, 1.0, 0.0, 0.0]")}),
-            (P3 :Paper :Published {title: "P3", body: "italian pasta cooking recipe", emb: tensorFloat("[1.0, 0.0, 0.0, 0.0]")}),
-            (P4 :Paper :Published {title: "P4", body: "graph storage engine", emb: tensorFloat("[0.9, 0.1, 0.0, 0.0]")}),
-            (P5 :Paper :Draft     {title: "P5", body: "bm25 hybrid graph search engine", emb: tensorFloat("[1.0, 0.0, 0.0, 0.0]")})"#,
+            (P1 :Paper :Published {title: "P1", body: "bm25 hybrid graph search engine", emb: tensor([1.0, 0.0, 0.0, 0.0])}),
+            (P2 :Paper :Published {title: "P2", body: "bm25 hybrid graph indexing paper", emb: tensor([0.0, 1.0, 0.0, 0.0])}),
+            (P3 :Paper :Published {title: "P3", body: "italian pasta cooking recipe", emb: tensor([1.0, 0.0, 0.0, 0.0])}),
+            (P4 :Paper :Published {title: "P4", body: "graph storage engine", emb: tensor([0.9, 0.1, 0.0, 0.0])}),
+            (P5 :Paper :Draft     {title: "P5", body: "bm25 hybrid graph search engine", emb: tensor([1.0, 0.0, 0.0, 0.0])})"#,
     )
     .unwrap();
 
@@ -361,7 +361,7 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
 
     let params = Params::new().set(
         "qvec",
-        Value::TensorF32(Arc::from(vec![1.0f32, 0.0, 0.0, 0.0])),
+        Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, 0.0, 0.0, 0.0]))),
     );
 
     // 1. Default RRF with shared label filter :Published -> P5 excluded, P1 ranks #1 (strong in both!)
@@ -442,7 +442,7 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
     assert_eq!(col_strings(&from_node, 0)[0], "P1");
 
     // 5. Validation errors: dimension mismatch & invalid fusion
-    let bad_params = Params::new().set("qvec", Value::TensorF32(Arc::from(vec![1.0f32, 0.0])));
+    let bad_params = Params::new().set("qvec", Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, 0.0]))));
     assert!(
         db.query_with_params(
             r#"CALL HYBRID_SEARCH({
@@ -708,10 +708,10 @@ fn test_hybrid_search_cosine_similarity_metric() {
     let (_dir, db) = temp_db();
     db.execute(
         r#"INSERT
-            (D1 :Doc {body: "graph database engine", emb: tensorFloat("[1.0, 0.0, 0.0]")}),
-            (D2 :Doc {body: "graph storage btree", emb: tensorFloat("[0.0, 1.0, 0.0]")}),
-            (D3 :Doc {body: "unrelated topic", emb: tensorFloat("[0.8, 0.6, 0.0]")}),
-            (D4 :Doc {body: "zero vector", emb: tensorFloat("[0.0, 0.0, 0.0]")})"#,
+            (D1 :Doc {body: "graph database engine", emb: tensor([1.0, 0.0, 0.0])}),
+            (D2 :Doc {body: "graph storage btree", emb: tensor([0.0, 1.0, 0.0])}),
+            (D3 :Doc {body: "unrelated topic", emb: tensor([0.8, 0.6, 0.0])}),
+            (D4 :Doc {body: "zero vector", emb: tensor([0.0, 0.0, 0.0])})"#,
     )
     .unwrap();
     db.execute(r#"CREATE BM25 INDEX "body_bm25" WITH { property: "body" }"#)
@@ -721,7 +721,7 @@ fn test_hybrid_search_cosine_similarity_metric() {
         db.query(&format!(
             r#"CALL HYBRID_SEARCH({{
                 sparse: {{ index: "body_bm25", query: "graph" }},
-                dense: {{ property: "emb", query: tensorFloat("[1.0, 0.0, 0.0]"), metric: "{metric}" }},
+                dense: {{ property: "emb", query: tensor([1.0, 0.0, 0.0]), metric: "{metric}" }},
                 fusion: "linear",
                 alpha: 0.5,
                 limit: 4

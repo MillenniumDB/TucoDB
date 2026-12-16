@@ -8,7 +8,7 @@ An embedded property graph database engine written in Rust (edition 2024) with A
 - **Compressed B+Trees & extensible catalog** — Fixed-width `Record<N>` B+Trees with byte-level prefix compression, order-preserving numeric key encoding, linked leaf range iterators across 14 property-graph indexes, and a persistent secondary-index registry + `SecondaryIndex` mutation hooks.
 - **Fast bottom-up bulk importer** — Ingests Quad Model (`.qm`) graph files into a compact `.db` file without random page splits.
 - **MQL query & update engine** — Lexer & Pratt expression parser, logical rewriter (`TopK` fusion, numeric range pushdown, `SemiJoin`/`AntiJoin`, `HashJoin`), worst-case optimal Leapfrog Triejoin (`BptIter::seek()`) with greedy join-order fallback, and pull-based physical iterators supporting `MATCH`, `OPTIONAL { ... }`, `EXISTS` / `NOT EXISTS`, `UNION [ALL]`, `GROUP BY` / `HAVING` / aggregates, MillenniumDB MQL regular path queries (`=[...]=>(?b)` with Bidirectional BFS & `ALL SHORTEST`), `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
-- **Tensors & exact vector search** — Compact `TensorF32` / `TensorF64` properties stored in transaction-safe `.vec` / `.meta` sidecar files with zero-materialization distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
+- **Tensors & exact vector search** — Compact `FLOAT32` / `FLOAT64` tensor properties stored in transaction-safe `.vec` / `.meta` sidecar files with zero-materialization distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
 - **Full-text, BM25 & hybrid search** — ACID-journaled paged Trie text search (`CREATE TEXT INDEX` / `CALL TEXT_SEARCH`), Okapi BM25 inverted index (`CREATE BM25 INDEX` / `CALL BM25_SEARCH`), and concurrent sparse + dense `CALL HYBRID_SEARCH` with `rrf`, `linear`, and `dbsf` fusion.
 - **Embedded Rust API, Python & Node.js bindings, and unified CLI** — `Database` / `WriteTransaction` / `RowStream` Rust facade with thread-safe cancellation, native Python (`PyO3` / `maturin`) and Node.js/TypeScript (`napi-rs`) bindings, plus the `hupaludb` CLI (`import`, `query`, `inspect`).
 
@@ -146,7 +146,7 @@ import hupaludb
 with hupaludb.create("my_graph") as db:
     db.execute(
         'INSERT (N1 :Person {name: $name, emb: $emb})',
-        {"name": "Ada", "emb": hupaludb.tensor_f32([1.0, 0.0, 0.0, 0.0])},
+        {"name": "Ada", "emb": hupaludb.Tensor([1.0, 0.0, 0.0, 0.0])},
     )
 
     with db.write_tx() as tx:
@@ -164,14 +164,14 @@ summary = hupaludb.import_file("integration_tests/family/db.qm", "family")
 ### Node.js / TypeScript examples ([`import_example.mjs`](bindings/node/examples/import_example.mjs), [`crud_and_tx_example.mjs`](bindings/node/examples/crud_and_tx_example.mjs), [`streaming_and_cancel_example.mjs`](bindings/node/examples/streaming_and_cancel_example.mjs))
 
 ```js
-import { create, importFileAsync, openOrCreate, tensorF32 } from "hupaludb";
+import { create, importFileAsync, openOrCreate, Tensor } from "hupaludb";
 
 // Create a fresh DB, run ACID transactions, and inspect stats / EXPLAIN
 const db = create("my_graph");
 try {
   db.execute("INSERT (N1 :Person {name: $name, emb: $emb})", {
     name: "Ada",
-    emb: tensorF32([1, 0, 0, 0]),
+    emb: new Tensor([1, 0, 0, 0]),
   });
 
   db.transaction((tx) => {
@@ -193,14 +193,14 @@ reopened.close();
 ### Browser / WebAssembly example ([`bindings/wasm/README.md`](bindings/wasm/README.md))
 
 ```ts
-import { openOrCreate, tensorF32 } from "@hupaludb/wasm";
+import { openOrCreate, Tensor } from "@hupaludb/wasm";
 
 // Executes off the browser main thread in a Dedicated Web Worker with OPFS persistence
 await using db = await openOrCreate("/graphs/my_graph");
 
 await db.execute("INSERT (N1 :Person {name: $name, emb: $emb})", {
   name: "Ada",
-  emb: tensorF32([1, 0, 0, 0]),
+  emb: new Tensor([1, 0, 0, 0]),
 });
 
 const res = await db.query("MATCH (?p :Person) RETURN ?p.name, ?p.emb");
@@ -217,7 +217,7 @@ A HupaluDB database is stored as a self-contained folder containing:
 
 - `graph.db` — primary paged storage file (catalog header, 14 graph B+Trees, external string store, free list, text & BM25 indexes).
 - `graph.db-journal` — transient rollback journal present only during active write transactions or before crash recovery.
-- `tensor_k<id>_{node,edge}.{vec,meta}` — sidecar files created automatically when tensor properties are stored.
+- `tensor_k<id>_<type>_{node,edge}.{vec,meta}` (such as `tensor_k5_f32x3_node.vec`) — sidecar files created automatically when tensor properties are stored.
 
 To back up or move a database safely, close any open write handles (ensuring no `graph.db-journal` remains) and copy the **entire graph folder** together so `graph.db` and any tensor sidecars stay consistent. You can verify a copy at any time with `hupaludb inspect --check <folder>`.
 
@@ -243,6 +243,9 @@ cargo test --test query_test
 # Run the repeatable engine benchmark suite (B+Tree seek, Leapfrog, ranges, BM25, dense & hybrid)
 cargo bench --bench engine_bench
 cargo bench --bench engine_bench -- --scale 20000 --iters 20 --filter hybrid
+
+# Exact vector top-k scans (100,000 x 768 by default)
+cargo bench --bench tensor_scan_bench
 ```
 
 ### End-to-end MQL integration tests

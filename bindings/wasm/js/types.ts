@@ -6,8 +6,7 @@ export type QueryValue =
   | string
   | Date
   | Uint8Array
-  | Float32Array
-  | Float64Array
+  | Tensor
   | QueryValue[]
   | { [key: string]: QueryValue };
 
@@ -19,6 +18,7 @@ export type ParamValue =
   | bigint
   | string
   | Date
+  | Tensor
   | Float32Array
   | Float64Array
   | ParamValue[]
@@ -29,7 +29,7 @@ export type Params = Record<string, ParamValue>;
 /** Mapping of database folder file names (`graph.db`, `tensor_k*_*.vec`, `tensor_k*_*.meta`) to bytes. */
 export type GraphBundle = Record<string, Uint8Array>;
 
-/** Plain mapping of file names (`graph.db`, `tensor_k*_node.vec`, ...) to browser `File`/`Blob` handles. */
+/** Plain mapping of file names (`graph.db`, `tensor_k*_*_node.vec`, ...) to browser `File`/`Blob` handles. */
 export type GraphFileMap = Record<string, Blob>;
 
 /** Accepted input for `openFromFiles()`: a `{ [name]: Blob }` map, `FileList`, or `File[]`. */
@@ -219,60 +219,168 @@ export class CancelToken {
   }
 }
 
-const MIN_TENSOR_DIM = 1;
-const MAX_TENSOR_DIM = 65_535;
+/** Datatype names of `Tensor`, the same as in MQL (there, and here at runtime, in any case). */
+export type TensorDType = "FLOAT32" | "F32" | "FLOAT64" | "F64" | "DOUBLE";
 
-/** Validate and create a 32-bit float tensor (`Float32Array`) for `$param` bindings. */
-export function tensorF32(values: ArrayLike<number>): Float32Array {
-  const arr = Float32Array.from(values);
-  if (arr.length < MIN_TENSOR_DIM || arr.length > MAX_TENSOR_DIM) {
-    throw new HupaluError(
-      "ERR_HUPALUDB_PARAMETER",
-      `Tensor dimension ${arr.length} out of supported range (${MIN_TENSOR_DIM}..=${MAX_TENSOR_DIM})`,
-    );
-  }
-  for (let i = 0; i < arr.length; i += 1) {
-    if (!Number.isFinite(arr[i])) {
-      throw new HupaluError(
-        "ERR_HUPALUDB_PARAMETER",
-        `Tensor contains non-finite value ${arr[i]} at index ${i}`,
-      );
-    }
-  }
-  return arr;
+type TensorData = Float32Array | Float64Array;
+
+const MIN_TENSOR_DIM = 2;
+const MAX_TENSOR_DIM = 65_536;
+/** Longer tensors are shortened in tables and `console.log`. */
+const MAX_SUMMARY_ELEMS = 8;
+
+function tensorError(message: string): HupaluError {
+  return new HupaluError("ERR_HUPALUDB_PARAMETER", message);
 }
 
-/** Validate and create a 64-bit float tensor (`Float64Array`) for `$param` bindings. */
-export function tensorF64(values: ArrayLike<number>): Float64Array {
-  const arr = Float64Array.from(values);
-  if (arr.length < MIN_TENSOR_DIM || arr.length > MAX_TENSOR_DIM) {
-    throw new HupaluError(
-      "ERR_HUPALUDB_PARAMETER",
-      `Tensor dimension ${arr.length} out of supported range (${MIN_TENSOR_DIM}..=${MAX_TENSOR_DIM})`,
+function parseTensorDType(name: string): "FLOAT32" | "FLOAT64" {
+  switch (String(name).toUpperCase()) {
+    case "FLOAT32":
+    case "F32":
+      return "FLOAT32";
+    case "FLOAT64":
+    case "F64":
+    case "DOUBLE":
+      return "FLOAT64";
+    default:
+      throw tensorError(
+        `Unknown tensor datatype '${name}' (expected one of: FLOAT32, F32, FLOAT64, F64, DOUBLE)`,
+      );
+  }
+}
+
+function dtypeOf(data: TensorData): "FLOAT32" | "FLOAT64" {
+  return data instanceof Float32Array ? "FLOAT32" : "FLOAT64";
+}
+
+/** Checks `data` like the engine does, and replaces `-0` with `0`. */
+function validateTensor(data: TensorData): void {
+  if (data.length < MIN_TENSOR_DIM || data.length > MAX_TENSOR_DIM) {
+    throw tensorError(
+      `Tensor dimension ${data.length} is out of supported range [${MIN_TENSOR_DIM}..=${MAX_TENSOR_DIM}]`,
     );
   }
-  for (let i = 0; i < arr.length; i += 1) {
-    if (!Number.isFinite(arr[i])) {
-      throw new HupaluError(
-        "ERR_HUPALUDB_PARAMETER",
-        `Tensor contains non-finite value ${arr[i]} at index ${i}`,
-      );
+  for (let i = 0; i < data.length; i += 1) {
+    const v = data[i]!;
+    if (!Number.isFinite(v)) {
+      throw tensorError(`Tensor element at index ${i} is not finite (${v})`);
+    }
+    if (v === 0) data[i] = 0;
+  }
+}
+
+/** The shortest text that reads back as `v`, written like the engine does (`1.0`, `0.1`, `1e-5`). */
+function formatElement(v: number, isFloat32: boolean): string {
+  let short = v;
+  if (isFloat32) {
+    // As a double, the FLOAT32 nearest to 0.1 would print as 0.10000000149011612.
+    for (let digits = 1; digits <= 9; digits += 1) {
+      short = Number(v.toPrecision(digits));
+      if (Math.fround(short) === v) break;
     }
   }
-  return arr;
+  const abs = Math.abs(short);
+  if (abs !== 0 && (abs < 1e-4 || abs >= 1e16)) {
+    return short.toExponential().replace("e+", "e");
+  }
+  const text = String(short);
+  return text.includes(".") ? text : `${text}.0`;
+}
+
+function formatTensor(data: TensorData, shorten: boolean): string {
+  const isFloat32 = data instanceof Float32Array;
+  const long = shorten && data.length > MAX_SUMMARY_ELEMS;
+  const shown = Array.from(long ? data.subarray(0, 3) : data, (v) => formatElement(v, isFloat32));
+  if (long) shown.push("...");
+  const literal = `tensor([${shown.join(", ")}], ${dtypeOf(data)})`;
+  return long ? `${literal} (${data.length} values)` : literal;
+}
+
+/** A tensor: a vector of `FLOAT32` or `FLOAT64` numbers, as a parameter or in a result. */
+export class Tensor implements Iterable<number> {
+  readonly #data: TensorData;
+
+  /** Numbers, stored as `dtype` (default: `FLOAT32`). */
+  constructor(values: readonly number[], dtype?: TensorDType);
+  /** An array that already has a datatype, which is kept. */
+  constructor(values: Float32Array | Float64Array | Tensor);
+  constructor(values: readonly number[] | TensorData | Tensor, dtype?: TensorDType) {
+    const wanted = dtype === undefined || dtype === null ? undefined : parseTensorDType(dtype);
+    const source = values instanceof Tensor ? values.#data : values;
+
+    if (source instanceof Float32Array || source instanceof Float64Array) {
+      const own = dtypeOf(source);
+      if (wanted && wanted !== own) {
+        throw tensorError(
+          `The array is already ${own}: convert it before instead of passing ${wanted}`,
+        );
+      }
+      this.#data = source.slice();
+    } else if (ArrayBuffer.isView(source)) {
+      throw tensorError("Unsupported TypedArray: use Float32Array or Float64Array for tensors");
+    } else if (Array.isArray(source)) {
+      for (let i = 0; i < source.length; i += 1) {
+        if (typeof source[i] !== "number") {
+          throw tensorError(`Tensor element at index ${i} is not a number`);
+        }
+      }
+      this.#data = wanted === "FLOAT64" ? Float64Array.from(source) : Float32Array.from(source);
+    } else {
+      throw tensorError("A tensor needs an array of numbers, a Float32Array or a Float64Array");
+    }
+    validateTensor(this.#data);
+  }
+
+  /** @internal The elements themselves, not a copy. */
+  get _data(): TensorData {
+    return this.#data;
+  }
+
+  get dtype(): "FLOAT32" | "FLOAT64" {
+    return dtypeOf(this.#data);
+  }
+
+  /** Number of elements. */
+  get dim(): number {
+    return this.#data.length;
+  }
+
+  /** A copy of the elements: a `Float32Array` for `FLOAT32`, a `Float64Array` for `FLOAT64`. */
+  toTypedArray(): Float32Array | Float64Array {
+    return this.#data.slice();
+  }
+
+  /** A copy of the elements. */
+  toArray(): number[] {
+    return Array.from(this.#data);
+  }
+
+  toJSON(): number[] {
+    return this.toArray();
+  }
+
+  /** The MQL literal, such as `tensor([1.0, 0.0], FLOAT32)`. */
+  toString(): string {
+    return formatTensor(this.#data, false);
+  }
+
+  /** @internal The literal, shortened for long tensors. */
+  _summary(): string {
+    return formatTensor(this.#data, true);
+  }
+
+  [Symbol.iterator](): IterableIterator<number> {
+    return this.toTypedArray().values();
+  }
+
+  /** Text for `console.log` in Node.js. */
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return this._summary().replace("tensor", "Tensor");
+  }
 }
 
 function columnKey(col: string, stripPrefix: boolean): string {
   return stripPrefix && col.startsWith("?") ? col.slice(1) : col;
-}
-
-function formatSliceCompact(arr: Float32Array | Float64Array, maxShown = 6): string {
-  if (arr.length <= maxShown) {
-    return `[${Array.from(arr).join(", ")}]`;
-  }
-  const head = `${arr[0]}, ${arr[1]}, ${arr[2]}`;
-  const tail = `${arr[arr.length - 1]}`;
-  return `[${head}, ..., ${tail}] (${arr.length}d)`;
 }
 
 function formatHexBytes(bytes: Uint8Array): string {
@@ -291,9 +399,7 @@ function formatCell(val: QueryValue): string {
   }
   if (val instanceof Date) return val.toISOString();
   if (val instanceof Uint8Array) return formatHexBytes(val);
-  if (val instanceof Float32Array || val instanceof Float64Array) {
-    return formatSliceCompact(val);
-  }
+  if (val instanceof Tensor) return val._summary();
   if (Array.isArray(val)) {
     return `[${val.map(formatNested).join(", ")}]`;
   }

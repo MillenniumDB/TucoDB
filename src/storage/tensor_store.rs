@@ -2,14 +2,13 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::catalog::stats::{CatalogStats, NO_FREE_TENSOR_SLOT, TensorKeyMeta};
+use crate::catalog::stats::{CatalogStats, NO_FREE_TENSOR_SLOT, TensorTypeMeta};
 use crate::catalog::tensor::{
-    DistanceMetric, QueryTensor, TensorDType, compute_metric_f32, compute_metric_f64, hash32_f32,
-    hash32_f64, norm_f32, norm_f64,
+    DistanceMetric, QueryTensor, Tensor, TensorDType, TensorElement, TensorSlice, TensorType, compute_metric,
 };
-use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
 use crate::storage::journal::SidecarUndo;
 use crate::storage::vfs::{DbFile, OpenMode, Vfs};
@@ -23,42 +22,97 @@ pub const META_RECORD_SIZE: usize = 16;
 const FLAG_FREE: u8 = 0;
 const FLAG_ALIVE: u8 = 1;
 
-/// Target sequential read chunk size per worker thread (~2 MB).
-const SCAN_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+/// How much of `.vec` a scan worker reads at a time.
+const SCAN_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// Minimum slot count before spawning worker threads for parallel scanning.
 #[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_SCAN_THRESHOLD: u32 = 2048;
 
 thread_local! {
-    static SCRATCH_BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static SCRATCH_F32: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
-    static SCRATCH_F64: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    /// Reused by single-vector reads, one per datatype.
+    static SCRATCH_F32: RefCell<ElementBuf> = const { RefCell::new(ElementBuf::F32(Vec::new())) };
+    static SCRATCH_F64: RefCell<ElementBuf> = const { RefCell::new(ElementBuf::F64(Vec::new())) };
 }
 
-/// Returns the `.vec` sidecar path for `(key_id, is_edge)` inside `graph_dir`.
-pub fn tensor_vec_path(graph_dir: &Path, key_id: u32, is_edge: bool) -> PathBuf {
+/// Tensor elements read from a `.vec` file.
+enum ElementBuf {
+    F32(Vec<f32>),
+    F64(Vec<f64>),
+}
+
+impl ElementBuf {
+    fn new(dtype: TensorDType) -> Self {
+        match dtype {
+            TensorDType::F32 => Self::F32(Vec::new()),
+            TensorDType::F64 => Self::F64(Vec::new()),
+        }
+    }
+
+    /// Replaces the contents with the `len` elements at byte `offset` of `file`, which are read
+    /// directly into place.
+    fn read(&mut self, file: &DbFile, len: usize, offset: u64) -> Result<()> {
+        fn read_into<T: TensorElement>(
+            buf: &mut Vec<T>,
+            file: &DbFile,
+            len: usize,
+            offset: u64,
+        ) -> Result<()> {
+            buf.resize(len, T::default());
+            file.read_exact_at(T::as_bytes_mut(buf), offset)?;
+            if cfg!(target_endian = "big") {
+                buf.iter_mut().for_each(|v| *v = v.swap_bytes());
+            }
+            Ok(())
+        }
+        match self {
+            Self::F32(v) => read_into(v, file, len, offset),
+            Self::F64(v) => read_into(v, file, len, offset),
+        }
+    }
+
+    /// The `idx`-th tensor of `dim` elements.
+    #[inline]
+    fn tensor(&self, idx: usize, dim: usize) -> TensorSlice<'_> {
+        match self {
+            Self::F32(v) => TensorSlice::F32(&v[idx * dim..(idx + 1) * dim]),
+            Self::F64(v) => TensorSlice::F64(&v[idx * dim..(idx + 1) * dim]),
+        }
+    }
+}
+
+fn sidecar_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool, ext: &str) -> PathBuf {
     let kind = if is_edge { "edge" } else { "node" };
-    graph_dir.join(format!("tensor_k{}_{}.vec", key_id, kind))
+    graph_dir.join(format!("tensor_k{key_id}_{}_{kind}.{ext}", ty.file_tag()))
 }
 
-/// Returns the `.meta` sidecar path for `(key_id, is_edge)` inside `graph_dir`.
-pub fn tensor_meta_path(graph_dir: &Path, key_id: u32, is_edge: bool) -> PathBuf {
-    let kind = if is_edge { "edge" } else { "node" };
-    graph_dir.join(format!("tensor_k{}_{}.meta", key_id, kind))
+/// Returns the `.vec` sidecar path for `(key_id, ty, is_edge)` inside `graph_dir`.
+pub fn tensor_vec_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> PathBuf {
+    sidecar_path(graph_dir, key_id, ty, is_edge, "vec")
 }
 
-/// Whether `file_name` is a tensor sidecar (`tensor_k<id>_<node|edge>.<vec|meta>`).
+/// Returns the `.meta` sidecar path for `(key_id, ty, is_edge)` inside `graph_dir`.
+pub fn tensor_meta_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> PathBuf {
+    sidecar_path(graph_dir, key_id, ty, is_edge, "meta")
+}
+
+/// Whether `file_name` is a tensor sidecar (`tensor_k<id>_<type>_<node|edge>.<vec|meta>`), or one
+/// of the old tensor format, which had no `<type>`.
 pub fn is_tensor_sidecar_name(file_name: &str) -> bool {
-    let Some((id, rest)) = file_name
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some((key_id, mut rest)) = file_name
         .strip_prefix("tensor_k")
         .and_then(|r| r.split_once('_'))
     else {
         return false;
     };
-    !id.is_empty()
-        && id.bytes().all(|b| b.is_ascii_digit())
-        && matches!(rest, "node.vec" | "node.meta" | "edge.vec" | "edge.meta")
+    if let Some((ty, r)) = rest.split_once('_') {
+        if !ty.split_once('x').is_some_and(|(dtype, dim)| !dtype.is_empty() && is_number(dim)) {
+            return false;
+        }
+        rest = r;
+    }
+    is_number(key_id) && matches!(rest, "node.vec" | "node.meta" | "edge.vec" | "edge.meta")
 }
 
 #[inline]
@@ -109,24 +163,6 @@ fn decode_free_next(rec: &[u8]) -> u32 {
     u32::from_le_bytes(rec[8..12].try_into().unwrap())
 }
 
-#[inline]
-fn bytes_to_f32_vec(bytes: &[u8], out: &mut Vec<f32>) {
-    out.clear();
-    out.reserve(bytes.len() / 4);
-    for chunk in bytes.as_chunks::<4>().0 {
-        out.push(f32::from_le_bytes(*chunk));
-    }
-}
-
-#[inline]
-fn bytes_to_f64_vec(bytes: &[u8], out: &mut Vec<f64>) {
-    out.clear();
-    out.reserve(bytes.len() / 8);
-    for chunk in bytes.as_chunks::<8>().0 {
-        out.push(f64::from_le_bytes(*chunk));
-    }
-}
-
 #[derive(Debug)]
 struct StoreRuntimeState {
     slot_count: u32,
@@ -164,7 +200,7 @@ pub enum SlotState {
     Corrupt(String),
 }
 
-/// Sidecar `.vec` + `.meta` storage for one `(key_id, is_edge)` tensor collection.
+/// Sidecar `.vec` + `.meta` storage for one `(key_id, ty, is_edge)` tensor collection.
 #[derive(Debug)]
 pub struct TensorFileStore {
     pub key_id: u32,
@@ -173,6 +209,9 @@ pub struct TensorFileStore {
     pub dim: u32,
     pub vec_path: PathBuf,
     pub meta_path: PathBuf,
+    vfs: Vfs,
+    /// `vec_path`, independent of the working directory: scan workers open it again.
+    vec_reopen_path: PathBuf,
     vec_file: DbFile,
     meta_file: DbFile,
     read_only: bool,
@@ -216,38 +255,29 @@ impl Ord for HeapItem {
 impl TensorFileStore {
     /// [`Self::open_or_create_on`] the operating system's file system.
     #[cfg(feature = "os-fs")]
-    #[allow(clippy::too_many_arguments)]
     pub fn open_or_create(
         graph_dir: &Path,
-        key_id: u32,
+        meta: &TensorTypeMeta,
         is_edge: bool,
-        dtype: TensorDType,
-        dim: u32,
-        slot_count: u32,
-        free_head: u32,
         read_only: bool,
     ) -> Result<Self> {
-        Self::open_or_create_on(
-            &Vfs::Os, graph_dir, key_id, is_edge, dtype, dim, slot_count, free_head, read_only,
-        )
+        Self::open_or_create_on(&Vfs::Os, graph_dir, meta, is_edge, read_only)
     }
 
-    /// Opens (creating if missing, unless `read_only`) the `.vec` and `.meta` sidecars of
-    /// `(key_id, is_edge)` in `graph_dir` on `vfs`.
-    #[allow(clippy::too_many_arguments)]
+    /// Opens (creating if missing, unless `read_only`) the node or edge `.vec` and `.meta`
+    /// sidecars of `meta` in `graph_dir` on `vfs`.
     pub fn open_or_create_on(
         vfs: &Vfs,
         graph_dir: &Path,
-        key_id: u32,
+        meta: &TensorTypeMeta,
         is_edge: bool,
-        dtype: TensorDType,
-        dim: u32,
-        slot_count: u32,
-        free_head: u32,
         read_only: bool,
     ) -> Result<Self> {
-        let vec_path = tensor_vec_path(graph_dir, key_id, is_edge);
-        let meta_path = tensor_meta_path(graph_dir, key_id, is_edge);
+        let &TensorTypeMeta { key_id, ty, .. } = meta;
+        let TensorType { dtype, dim } = ty;
+        let (slot_count, free_head) = meta.slots(is_edge);
+        let vec_path = tensor_vec_path(graph_dir, key_id, ty, is_edge);
+        let meta_path = tensor_meta_path(graph_dir, key_id, ty, is_edge);
 
         let mode = if read_only {
             OpenMode::Read
@@ -279,6 +309,12 @@ impl TensorFileStore {
             is_edge,
             dtype,
             dim,
+            vfs: vfs.clone(),
+            vec_reopen_path: match vfs {
+                #[cfg(feature = "os-fs")]
+                Vfs::Os => std::path::absolute(&vec_path)?,
+                _ => vec_path.clone(),
+            },
             vec_path,
             meta_path,
             vec_file,
@@ -320,14 +356,13 @@ impl TensorFileStore {
         st.planned_meta.clear();
     }
 
-    /// Writes a validated tensor value into an available (or appended) slot and returns
-    /// `(slot_id, hash32)`. When `old_slot` is `Some`, its slot is deferred-freed (if inside a
-    /// write transaction) or immediately freed (outside a transaction).
+    /// Writes a validated tensor into an available (or appended) slot and returns
+    /// `(slot_id, hash32)`. A tensor it replaces is freed separately, with [`Self::free_slot`] on
+    /// the store that holds it, which may be another one.
     pub fn put_tensor(
         &self,
         entity_id: u64,
-        value: &Value,
-        old_slot: Option<u32>,
+        tensor: &Tensor,
     ) -> Result<(u32, u32)> {
         if self.read_only {
             return Err(DatabaseError::Io(std::io::Error::new(
@@ -336,30 +371,14 @@ impl TensorFileStore {
             )));
         }
 
-        let (raw_bytes, norm, h32) = match (self.dtype, value) {
-            (TensorDType::F32, Value::TensorF32(vals)) if vals.len() == self.dim as usize => {
-                let mut buf = Vec::with_capacity(vals.len() * 4);
-                for &v in vals.iter() {
-                    let c = if v == 0.0 { 0.0f32 } else { v };
-                    buf.extend_from_slice(&c.to_le_bytes());
-                }
-                (buf, norm_f32(vals), hash32_f32(vals))
-            }
-            (TensorDType::F64, Value::TensorF64(vals)) if vals.len() == self.dim as usize => {
-                let mut buf = Vec::with_capacity(vals.len() * 8);
-                for &v in vals.iter() {
-                    let c = if v == 0.0 { 0.0f64 } else { v };
-                    buf.extend_from_slice(&c.to_le_bytes());
-                }
-                (buf, norm_f64(vals), hash32_f64(vals))
-            }
-            _ => {
-                return Err(DatabaseError::SchemaError(format!(
-                    "Tensor value does not match store schema (expected {}[{}])",
-                    self.dtype, self.dim
-                )));
-            }
-        };
+        if tensor.tensor_type() != TensorType::new(self.dtype, self.dim) {
+            return Err(DatabaseError::SchemaError(format!(
+                "Tensor value does not match store schema (expected {}[{}])",
+                self.dtype, self.dim
+            )));
+        }
+        let tensor = tensor.as_slice();
+        let (raw_bytes, norm, h32) = (tensor.to_bytes(), tensor.norm(), tensor.hash32());
 
         let mut st = self.state.lock().unwrap();
 
@@ -400,17 +419,6 @@ impl TensorFileStore {
             self.meta_file.write_all_at(&meta_rec, meta_offset)?;
         }
         st.dirty = true;
-
-        if let Some(old) = old_slot {
-            if st.tx_active {
-                st.deferred_frees.insert(old);
-            } else {
-                let free_rec = encode_free_meta(st.free_head);
-                self.meta_file
-                    .write_all_at(&free_rec, (old as u64) * (META_RECORD_SIZE as u64))?;
-                st.free_head = old;
-            }
-        }
 
         Ok((slot_id, h32))
     }
@@ -603,65 +611,30 @@ impl TensorFileStore {
         Ok(meta)
     }
 
-    /// Materializes the tensor at `slot_id` as a `Value`.
-    pub fn read_value(&self, slot_id: u32) -> Result<Value> {
-        let byte_len = self.vector_byte_len();
-        let offset = (slot_id as u64) * (byte_len as u64);
-        let mut raw = vec![0u8; byte_len];
-        self.vec_file.read_exact_at(&mut raw, offset)?;
-
-        match self.dtype {
-            TensorDType::F32 => {
-                let mut vals = Vec::with_capacity(self.dim as usize);
-                bytes_to_f32_vec(&raw, &mut vals);
-                Ok(Value::TensorF32(Arc::from(vals)))
-            }
-            TensorDType::F64 => {
-                let mut vals = Vec::with_capacity(self.dim as usize);
-                bytes_to_f64_vec(&raw, &mut vals);
-                Ok(Value::TensorF64(Arc::from(vals)))
-            }
-        }
+    /// Calls `f` with the tensor at `slot_id`, read into a buffer that is reused between calls.
+    fn with_tensor<R>(&self, slot_id: u32, f: impl FnOnce(TensorSlice) -> R) -> Result<R> {
+        let scratch = match self.dtype {
+            TensorDType::F32 => &SCRATCH_F32,
+            TensorDType::F64 => &SCRATCH_F64,
+        };
+        scratch.with_borrow_mut(|buf| {
+            let dim = self.dim as usize;
+            buf.read(&self.vec_file, dim, (slot_id as u64) * (self.vector_byte_len() as u64))?;
+            Ok(f(buf.tensor(0, dim)))
+        })
     }
 
-    /// Computes exact element-wise equality between a stored `slot_id` and `target` without
-    /// allocating an intermediate `Value`.
-    pub fn equals_slot(&self, slot_id: u32, target: &Value) -> Result<bool> {
-        match (self.dtype, target) {
-            (TensorDType::F32, Value::TensorF32(expected)) if expected.len() == self.dim as usize => {
-                let byte_len = self.vector_byte_len();
-                let offset = (slot_id as u64) * (byte_len as u64);
-                SCRATCH_BYTES.with(|sb| {
-                    let mut buf = sb.borrow_mut();
-                    buf.resize(byte_len, 0);
-                    self.vec_file.read_exact_at(&mut buf, offset)?;
-                    for (chunk, &exp) in buf.as_chunks::<4>().0.iter().zip(expected.iter()) {
-                        let v = f32::from_le_bytes(*chunk);
-                        if v != exp {
-                            return Ok(false);
-                        }
-                    }
-                    Ok(true)
-                })
-            }
-            (TensorDType::F64, Value::TensorF64(expected)) if expected.len() == self.dim as usize => {
-                let byte_len = self.vector_byte_len();
-                let offset = (slot_id as u64) * (byte_len as u64);
-                SCRATCH_BYTES.with(|sb| {
-                    let mut buf = sb.borrow_mut();
-                    buf.resize(byte_len, 0);
-                    self.vec_file.read_exact_at(&mut buf, offset)?;
-                    for (chunk, &exp) in buf.as_chunks::<8>().0.iter().zip(expected.iter()) {
-                        let v = f64::from_le_bytes(*chunk);
-                        if v != exp {
-                            return Ok(false);
-                        }
-                    }
-                    Ok(true)
-                })
-            }
-            _ => Ok(false),
+    /// Copies the tensor at `slot_id`.
+    pub fn read_tensor(&self, slot_id: u32) -> Result<Tensor> {
+        self.with_tensor(slot_id, |tensor| tensor.to_tensor())
+    }
+
+    /// Whether the tensor at `slot_id` equals `target`, without allocating a copy of it.
+    pub fn equals_slot(&self, slot_id: u32, target: &Tensor) -> Result<bool> {
+        if target.tensor_type() != TensorType::new(self.dtype, self.dim) {
+            return Ok(false);
         }
+        self.with_tensor(slot_id, |tensor| tensor == target.as_slice())
     }
 
     /// Computes a distance / similarity metric between `query` and the stored vector at `slot_id`
@@ -672,7 +645,7 @@ impl TensorFileStore {
         metric: DistanceMetric,
         query: &QueryTensor,
     ) -> Result<Option<f64>> {
-        if query.dtype() != self.dtype || query.dim() != self.dim as usize {
+        if query.dim() != self.dim as usize {
             return Ok(None);
         }
 
@@ -692,38 +665,11 @@ impl TensorFileStore {
             0.0
         };
 
-        let byte_len = self.vector_byte_len();
-        let offset = (slot_id as u64) * (byte_len as u64);
-
-        SCRATCH_BYTES.with(|sb| {
-            let mut bytes_buf = sb.borrow_mut();
-            bytes_buf.resize(byte_len, 0);
-            self.vec_file.read_exact_at(&mut bytes_buf, offset)?;
-
-            match query {
-                QueryTensor::F32 {
-                    values: q_vals,
-                    norm: q_norm,
-                } => SCRATCH_F32.with(|sf| {
-                    let mut fbuf = sf.borrow_mut();
-                    bytes_to_f32_vec(&bytes_buf, &mut fbuf);
-                    Ok(compute_metric_f32(metric, q_vals, *q_norm, &fbuf, norm))
-                }),
-                QueryTensor::F64 {
-                    values: q_vals,
-                    norm: q_norm,
-                } => SCRATCH_F64.with(|sd| {
-                    let mut dbuf = sd.borrow_mut();
-                    bytes_to_f64_vec(&bytes_buf, &mut dbuf);
-                    Ok(compute_metric_f64(metric, q_vals, *q_norm, &dbuf, norm))
-                }),
-            }
+        self.with_tensor(slot_id, |tensor| {
+            compute_metric(metric, query.as_slice(), query.norm(), tensor, norm)
         })
     }
 
-    /// Performs a fast, contiguous, multi-threaded TopK scan directly over `.vec` and `.meta`,
-    /// bypassing `BufferManager` and avoiding per-vector heap allocations.
-    ///
     /// Collects entity IDs that currently have an ALIVE slot producing a non-NULL distance
     /// for `metric` (all ALIVE slots, excluding zero-norm vectors for cosine metrics).
     pub fn collect_valid_entity_ids(&self, metric: DistanceMetric) -> Result<Vec<u64>> {
@@ -776,7 +722,7 @@ impl TensorFileStore {
     where
         F: Fn(u64) -> bool + Sync,
     {
-        if top_n == 0 || query.dtype() != self.dtype || query.dim() != self.dim as usize {
+        if top_n == 0 || query.dim() != self.dim as usize {
             return Ok(Vec::new());
         }
         if metric.requires_norm() && query.norm() == 0.0 {
@@ -816,152 +762,80 @@ impl TensorFileStore {
         #[cfg(target_arch = "wasm32")]
         let num_threads = 1usize;
 
+        let dim = self.dim as usize;
         let stride = self.vector_byte_len();
         let slots_per_chunk = (SCAN_CHUNK_BYTES / stride).max(1) as u32;
+        let num_threads = num_threads.min(slot_count.div_ceil(slots_per_chunk) as usize);
 
-        let scan_range = |start_slot: u32, end_slot: u32| -> Result<Vec<HeapItem>> {
-            let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n.min(1024) + 1);
-            let mut raw_chunk = Vec::new();
-            let mut f32_buf = Vec::new();
-            let mut f64_buf = Vec::new();
-
-            let mut cur = start_slot;
-            while cur < end_slot {
-                let chunk_end = (cur + slots_per_chunk).min(end_slot);
-                let chunk_slots = (chunk_end - cur) as usize;
-
-                // Quick check: skip disk read if no slot in this chunk is alive & matches filter
-                let mut any_match = false;
-                for s in cur..chunk_end {
-                    if !deferred_frees.is_empty() && deferred_frees.contains(&s) {
-                        continue;
-                    }
-                    let m_off = (s as usize) * META_RECORD_SIZE;
-                    if let Some((eid, norm)) =
-                        decode_meta_record(&meta_bytes[m_off..m_off + META_RECORD_SIZE])
-                    {
-                        if metric.requires_norm() && norm == 0.0 {
-                            continue;
-                        }
-                        if entity_filter(eid) {
-                            any_match = true;
-                            break;
-                        }
-                    }
-                }
-
-                if !any_match {
-                    cur = chunk_end;
-                    continue;
-                }
-
-                let chunk_bytes = chunk_slots * stride;
-                raw_chunk.resize(chunk_bytes, 0);
-                self.vec_file
-                    .read_exact_at(&mut raw_chunk, (cur as u64) * (stride as u64))?;
-
-                for idx in 0..chunk_slots {
-                    let s = cur + idx as u32;
-                    if !deferred_frees.is_empty() && deferred_frees.contains(&s) {
-                        continue;
-                    }
-                    let m_off = (s as usize) * META_RECORD_SIZE;
-                    let Some((eid, norm)) =
-                        decode_meta_record(&meta_bytes[m_off..m_off + META_RECORD_SIZE])
-                    else {
-                        continue;
-                    };
-                    if metric.requires_norm() && norm == 0.0 {
-                        continue;
-                    }
-                    if !entity_filter(eid) {
-                        continue;
-                    }
-
-                    let v_slice = &raw_chunk[idx * stride..(idx + 1) * stride];
-                    let score_opt = match query {
-                        QueryTensor::F32 {
-                            values: q_vals,
-                            norm: q_norm,
-                        } => {
-                            bytes_to_f32_vec(v_slice, &mut f32_buf);
-                            compute_metric_f32(metric, q_vals, *q_norm, &f32_buf, norm)
-                        }
-                        QueryTensor::F64 {
-                            values: q_vals,
-                            norm: q_norm,
-                        } => {
-                            bytes_to_f64_vec(v_slice, &mut f64_buf);
-                            compute_metric_f64(metric, q_vals, *q_norm, &f64_buf, norm)
-                        }
-                    };
-
-                    if let Some(score) = score_opt {
-                        let item = HeapItem {
-                            score,
-                            entity_id: eid,
-                            ascending,
-                        };
-                        if heap.len() < top_n {
-                            heap.push(item);
-                        } else if let Some(&worst) = heap.peek()
-                            && item < worst
-                        {
-                            heap.pop();
-                            heap.push(item);
-                        }
-                    }
-                }
-
-                cur = chunk_end;
+        // `(entity, norm)` of a slot that can be in the result.
+        let candidate = |slot: u32| -> Option<(u64, f64)> {
+            if !deferred_frees.is_empty() && deferred_frees.contains(&slot) {
+                return None;
             }
+            let off = (slot as usize) * META_RECORD_SIZE;
+            let (eid, norm) = decode_meta_record(&meta_bytes[off..off + META_RECORD_SIZE])?;
+            ((norm != 0.0 || !metric.requires_norm()) && entity_filter(eid)).then_some((eid, norm))
+        };
 
+        // Workers take the next chunk when they finish one, so that a slow one delays nobody.
+        let next_chunk = AtomicU32::new(0);
+        let worker = || -> Result<Vec<HeapItem>> {
+            // Reads through one handle can wait for each other (they do on Windows), so each worker
+            // opens its own. If that fails, the shared one works too.
+            let own_file = (num_threads > 1)
+                .then(|| self.vfs.open(&self.vec_reopen_path, OpenMode::Read).ok())
+                .flatten();
+            let file = own_file.as_ref().unwrap_or(&self.vec_file);
+            let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n.min(1024) + 1);
+            let mut buf = ElementBuf::new(self.dtype);
+
+            loop {
+                let chunk = next_chunk.fetch_add(1, AtomicOrdering::Relaxed);
+                let Some(start) = chunk.checked_mul(slots_per_chunk).filter(|&s| s < slot_count)
+                else {
+                    break;
+                };
+                let end = start.saturating_add(slots_per_chunk).min(slot_count);
+                // Skip the read if no slot of the chunk is alive and matches the filter.
+                let Some(first) = (start..end).find(|&s| candidate(s).is_some()) else {
+                    continue;
+                };
+                buf.read(file, (end - first) as usize * dim, (first as u64) * (stride as u64))?;
+
+                for slot in first..end {
+                    let Some((entity_id, norm)) = candidate(slot) else {
+                        continue;
+                    };
+                    let tensor = buf.tensor((slot - first) as usize, dim);
+
+                    if let Some(score) =
+                        compute_metric(metric, query.as_slice(), query.norm(), tensor, norm)
+                    {
+                        push_bounded(&mut heap, HeapItem { score, entity_id, ascending }, top_n);
+                    }
+                }
+            }
             Ok(heap.into_vec())
         };
 
-        let mut merged: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n.min(1024) + 1);
         #[cfg(target_arch = "wasm32")]
-        {
-            let _ = num_threads;
-            for item in scan_range(0, slot_count)? {
-                merged.push(item);
-            }
-        }
+        let partial_results = [worker()];
         #[cfg(not(target_arch = "wasm32"))]
-        if num_threads <= 1 {
-            for item in scan_range(0, slot_count)? {
-                merged.push(item);
-            }
+        let partial_results: Vec<Result<Vec<HeapItem>>> = if num_threads <= 1 {
+            vec![worker()]
         } else {
-            let slots_per_thread = (slot_count as usize).div_ceil(num_threads) as u32;
-            let partial_results: Vec<Result<Vec<HeapItem>>> = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(num_threads);
-                for t in 0..num_threads {
-                    let start = (t as u32).saturating_mul(slots_per_thread);
-                    if start >= slot_count {
-                        break;
-                    }
-                    let end = start.saturating_add(slots_per_thread).min(slot_count);
-                    let scan_ref = &scan_range;
-                    handles.push(scope.spawn(move || scan_ref(start, end)));
-                }
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..num_threads).map(|_| scope.spawn(worker)).collect();
                 handles
                     .into_iter()
                     .map(|h| h.join().expect("tensor scan worker panicked"))
                     .collect()
-            });
-
-            for res in partial_results {
-                for item in res? {
-                    if merged.len() < top_n {
-                        merged.push(item);
-                    } else if let Some(&worst) = merged.peek()
-                        && item < worst
-                    {
-                        merged.pop();
-                        merged.push(item);
-                    }
-                }
+            })
+        };
+        let mut merged: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n.min(1024) + 1);
+        for res in partial_results {
+            for item in res? {
+                push_bounded(&mut merged, item, top_n);
             }
         }
 
@@ -974,13 +848,48 @@ impl TensorFileStore {
     }
 }
 
+/// Adds `item` to the best `top_n` items in `heap`.
+fn push_bounded(heap: &mut BinaryHeap<HeapItem>, item: HeapItem, top_n: usize) {
+    if heap.len() < top_n {
+        heap.push(item);
+    } else if let Some(&worst) = heap.peek()
+        && item < worst
+    {
+        heap.pop();
+        heap.push(item);
+    }
+}
+
+/// [`TensorFileStore::parallel_top_k_scan`] over several stores: the ones of a key with the
+/// dimension of the query, which hold different datatypes.
+pub fn top_k_scan(
+    stores: &[Arc<TensorFileStore>],
+    metric: DistanceMetric,
+    query: &QueryTensor,
+    top_n: usize,
+    ascending: bool,
+    entity_filter: impl Fn(u64) -> bool + Sync,
+) -> Result<Vec<(f64, u64)>> {
+    let mut hits = Vec::new();
+    for store in stores {
+        hits.extend(store.parallel_top_k_scan(metric, query, top_n, ascending, &entity_filter)?);
+    }
+    if stores.len() > 1 {
+        let item = |&(score, entity_id): &(f64, u64)| HeapItem { score, entity_id, ascending };
+        hits.sort_by_key(item);
+        hits.truncate(top_n);
+    }
+    Ok(hits)
+}
+
 /// Manages all open sidecar `TensorFileStore`s for a single `GraphCatalog`.
 #[derive(Debug)]
 pub struct TensorStoreManager {
     vfs: Vfs,
     graph_dir: PathBuf,
     read_only: bool,
-    stores: RwLock<HashMap<(u32, bool), Arc<TensorFileStore>>>,
+    /// By `(key_id, ty, is_edge)`.
+    stores: RwLock<HashMap<(u32, TensorType, bool), Arc<TensorFileStore>>>,
     tx_active: Mutex<bool>,
 }
 
@@ -1005,82 +914,57 @@ impl TensorStoreManager {
         let mut map = write_recover(&self.stores);
         map.clear();
 
-        for meta in stats.tensor_keys.values() {
-            let node_vec = tensor_vec_path(&self.graph_dir, meta.key_id, false);
-            if meta.node_slot_count > 0 || self.vfs.exists(&node_vec) {
-                let store = TensorFileStore::open_or_create_on(
-                    &self.vfs,
-                    &self.graph_dir,
-                    meta.key_id,
-                    false,
-                    meta.dtype,
-                    meta.dim,
-                    meta.node_slot_count,
-                    meta.node_free_head,
-                    self.read_only,
-                )?;
-                map.insert((meta.key_id, false), Arc::new(store));
-            }
-            let edge_vec = tensor_vec_path(&self.graph_dir, meta.key_id, true);
-            if meta.edge_slot_count > 0 || self.vfs.exists(&edge_vec) {
-                let store = TensorFileStore::open_or_create_on(
-                    &self.vfs,
-                    &self.graph_dir,
-                    meta.key_id,
-                    true,
-                    meta.dtype,
-                    meta.dim,
-                    meta.edge_slot_count,
-                    meta.edge_free_head,
-                    self.read_only,
-                )?;
-                map.insert((meta.key_id, true), Arc::new(store));
+        for meta in stats.tensor_types.values() {
+            let (key_id, ty) = (meta.key_id, meta.ty);
+            for is_edge in [false, true] {
+                let vec_path = tensor_vec_path(&self.graph_dir, key_id, ty, is_edge);
+                if meta.slots(is_edge).0 > 0 || self.vfs.exists(&vec_path) {
+                    let store = TensorFileStore::open_or_create_on(
+                        &self.vfs,
+                        &self.graph_dir,
+                        meta,
+                        is_edge,
+                        self.read_only,
+                    )?;
+                    map.insert((key_id, ty, is_edge), Arc::new(store));
+                }
             }
         }
         Ok(())
     }
 
-    /// Returns an already-open store for `(key_id, is_edge)` if one exists.
-    pub fn get_store(&self, key_id: u32, is_edge: bool) -> Option<Arc<TensorFileStore>> {
-        self.stores.read().unwrap().get(&(key_id, is_edge)).cloned()
+    /// Returns an already-open store for `(key_id, ty, is_edge)` if one exists.
+    pub fn get_store(&self, key_id: u32, ty: TensorType, is_edge: bool) -> Option<Arc<TensorFileStore>> {
+        self.stores.read().unwrap().get(&(key_id, ty, is_edge)).cloned()
     }
 
-    /// Gets or lazily opens/creates the sidecar store for `(key_id, is_edge)`.
+    /// Gets or lazily opens/creates the node or edge sidecar store of `meta`.
     pub fn get_or_open_store(
         &self,
-        meta: TensorKeyMeta,
+        meta: &TensorTypeMeta,
         is_edge: bool,
     ) -> Result<Arc<TensorFileStore>> {
-        if let Some(existing) = self.get_store(meta.key_id, is_edge) {
+        let id = (meta.key_id, meta.ty, is_edge);
+        if let Some(existing) = self.get_store(id.0, id.1, id.2) {
             return Ok(existing);
         }
 
         let mut map = self.stores.write().unwrap();
-        if let Some(existing) = map.get(&(meta.key_id, is_edge)) {
+        if let Some(existing) = map.get(&id) {
             return Ok(existing.clone());
         }
-
-        let (slot_count, free_head) = if is_edge {
-            (meta.edge_slot_count, meta.edge_free_head)
-        } else {
-            (meta.node_slot_count, meta.node_free_head)
-        };
 
         let store = Arc::new(TensorFileStore::open_or_create_on(
             &self.vfs,
             &self.graph_dir,
-            meta.key_id,
+            meta,
             is_edge,
-            meta.dtype,
-            meta.dim,
-            slot_count,
-            free_head,
             self.read_only,
         )?);
         if *self.tx_active.lock().unwrap() {
             store.begin_tx();
         }
-        map.insert((meta.key_id, is_edge), store.clone());
+        map.insert(id, store.clone());
         Ok(store)
     }
 
@@ -1094,41 +978,28 @@ impl TensorStoreManager {
     }
 
     /// Prepares all open tensor stores for atomic commit: applies deferred frees, syncs `.vec`/`.meta`
-    /// to disk, and updates `stats.tensor_keys` with the new slot counts and free heads.
+    /// to disk, and updates `stats.tensor_types` with the new slot counts and free heads.
     pub fn prepare_commit(
         &self,
         stats: &mut CatalogStats,
         log: &mut dyn FnMut(SidecarUndo) -> Result<()>,
     ) -> Result<()> {
         let map = self.stores.read().unwrap();
-        for (&(key_id, is_edge), store) in map.iter() {
-            let (slot_count, free_head) = store.prepare_commit(log)?;
-            if let Some(meta) = stats.tensor_keys.get_mut(&key_id) {
-                if is_edge {
-                    meta.edge_slot_count = slot_count;
-                    meta.edge_free_head = free_head;
-                } else {
-                    meta.node_slot_count = slot_count;
-                    meta.node_free_head = free_head;
-                }
+        for (&(key_id, ty, is_edge), store) in map.iter() {
+            let slots = store.prepare_commit(log)?;
+            if let Some(meta) = stats.tensor_types.get_mut(key_id, ty) {
+                meta.set_slots(is_edge, slots);
             }
         }
         Ok(())
     }
 
-    /// Updates `stats.tensor_keys` headers from open stores (for non-transactional flushes).
+    /// Updates `stats.tensor_types` headers from open stores (for non-transactional flushes).
     pub fn sync_headers_to_stats(&self, stats: &mut CatalogStats) {
         let map = self.stores.read().unwrap();
-        for (&(key_id, is_edge), store) in map.iter() {
-            let (slot_count, free_head) = store.current_header();
-            if let Some(meta) = stats.tensor_keys.get_mut(&key_id) {
-                if is_edge {
-                    meta.edge_slot_count = slot_count;
-                    meta.edge_free_head = free_head;
-                } else {
-                    meta.node_slot_count = slot_count;
-                    meta.node_free_head = free_head;
-                }
+        for (&(key_id, ty, is_edge), store) in map.iter() {
+            if let Some(meta) = stats.tensor_types.get_mut(key_id, ty) {
+                meta.set_slots(is_edge, store.current_header());
             }
         }
     }
@@ -1166,29 +1037,22 @@ impl TensorStoreManager {
     pub fn rollback_from_stats(&self, fresh_stats: &CatalogStats) -> Result<()> {
         let mut map = write_recover(&self.stores);
         let mut to_remove_files: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut keep_keys: Vec<(u32, bool)> = Vec::new();
+        let mut keep: HashSet<(u32, TensorType, bool)> = HashSet::new();
 
-        for (&(key_id, is_edge), store) in map.iter() {
-            if let Some(meta) = fresh_stats.tensor_keys.get(&key_id) {
-                let (committed_count, committed_free) = if is_edge {
-                    (meta.edge_slot_count, meta.edge_free_head)
-                } else {
-                    (meta.node_slot_count, meta.node_free_head)
-                };
-                store.rollback_to(committed_count, committed_free)?;
-                if committed_count == 0 {
-                    to_remove_files.push((store.vec_path.clone(), store.meta_path.clone()));
-                } else {
-                    keep_keys.push((key_id, is_edge));
-                }
-            } else {
-                store.rollback_to(0, NO_FREE_TENSOR_SLOT)?;
+        for (&(key_id, ty, is_edge), store) in map.iter() {
+            let (committed_count, committed_free) = fresh_stats
+                .tensor_types
+                .get(key_id, ty)
+                .map_or((0, NO_FREE_TENSOR_SLOT), |meta| meta.slots(is_edge));
+            store.rollback_to(committed_count, committed_free)?;
+            if committed_count == 0 {
                 to_remove_files.push((store.vec_path.clone(), store.meta_path.clone()));
+            } else {
+                keep.insert((key_id, ty, is_edge));
             }
         }
 
-        let keep_set: HashSet<(u32, bool)> = keep_keys.into_iter().collect();
-        map.retain(|k, _| keep_set.contains(k));
+        map.retain(|k, _| keep.contains(k));
         drop(map);
 
         if !self.read_only {
@@ -1200,5 +1064,31 @@ impl TensorStoreManager {
 
         *lock_recover(&self.tx_active) = false;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidecar_names() {
+        for ty in [TensorType::new(TensorDType::F32, 3), TensorType::new(TensorDType::F64, 65_536)] {
+            for is_edge in [false, true] {
+                for path in [
+                    tensor_vec_path(Path::new("g"), 12, ty, is_edge),
+                    tensor_meta_path(Path::new("g"), 12, ty, is_edge),
+                ] {
+                    let name = path.file_name().unwrap().to_str().unwrap().to_string();
+                    assert!(is_tensor_sidecar_name(&name), "{name}");
+                }
+            }
+        }
+        let f32x3 = TensorType::new(TensorDType::F32, 3);
+        assert_eq!(tensor_vec_path(Path::new(""), 5, f32x3, false), Path::new("tensor_k5_f32x3_node.vec"));
+        assert!(is_tensor_sidecar_name("tensor_k5_node.vec"), "old format");
+        for name in ["tensor_k5_f32_node.vec", "tensor_k5_x3_node.vec", "tensor_k5_f32x_node.vec", "tensor_k_f32x3_node.vec", "tensor_k5_f32x3.vec", "tensor_k5_f32x3_node.txt"] {
+            assert!(!is_tensor_sidecar_name(name), "{name}");
+        }
     }
 }

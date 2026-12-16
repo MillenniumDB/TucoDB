@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { create, openOrCreate, tensorF32 } from "../index.mjs";
+import { create, openOrCreate, Tensor } from "../index.mjs";
 
 async function runDemo(dbDir) {
   console.log(`Creating embedded graph database at: ${dbDir}`);
@@ -23,9 +23,9 @@ async function runDemo(dbDir) {
         '(N2 :Article {title: $t2, body: "ACID transactions with rollback journals", emb: $e2})',
       {
         t1: "Vector Graphs",
-        e1: tensorF32([1, 0, 0, 0]),
+        e1: new Tensor([1, 0, 0, 0]),
         t2: "Transactional Storage",
-        e2: tensorF32([0, 1, 0, 0]),
+        e2: new Tensor([0, 1, 0, 0]),
       }
     );
     console.log("Initial insert:", s1);

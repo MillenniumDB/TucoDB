@@ -319,7 +319,7 @@ impl Optimizer {
                 // evaluate directly against sidecar tensor stores without allocating 12KB+ Vecs.
                 let lhs_tensor_prop = match lhs.as_ref() {
                     LogicalExpr::Property { var, key }
-                        if self.catalog.get_tensor_key_meta_by_name(key).is_some() =>
+                        if self.catalog.is_tensor_key(key) =>
                     {
                         Some((var.clone(), key.clone()))
                     }
@@ -327,7 +327,7 @@ impl Optimizer {
                 };
                 let rhs_tensor_prop = match rhs.as_ref() {
                     LogicalExpr::Property { var, key }
-                        if self.catalog.get_tensor_key_meta_by_name(key).is_some() =>
+                        if self.catalog.is_tensor_key(key) =>
                     {
                         Some((var.clone(), key.clone()))
                     }
@@ -556,11 +556,11 @@ impl Optimizer {
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
-                    if np.value.is_tensor() {
+                    if let Value::Tensor(tensor) = &np.value {
                         let ids = self.catalog.find_entities_with_tensor_property(
                             kid,
                             false,
-                            &np.value,
+                            tensor,
                         )?;
                         match &np.node {
                             VarOr::Term(nid) => {
@@ -600,11 +600,11 @@ impl Optimizer {
                     if !kid.is_valid() {
                         return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
                     }
-                    if ep.value.is_tensor() {
+                    if let Value::Tensor(tensor) = &ep.value {
                         let ids = self.catalog.find_entities_with_tensor_property(
                             kid,
                             true,
-                            &ep.value,
+                            tensor,
                         )?;
                         match &ep.edge {
                             VarOr::Term(eid) => {
@@ -1418,7 +1418,7 @@ impl Optimizer {
         let is_target_tensor_prop = |e: &LogicalExpr| -> Option<String> {
             if let LogicalExpr::Property { var, key } = e
                 && var == &target_var
-                && self.catalog.get_tensor_key_meta_by_name(key).is_some()
+                && self.catalog.is_tensor_key(key)
             {
                 Some(key.clone())
             } else {

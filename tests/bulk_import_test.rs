@@ -1089,9 +1089,9 @@ D -> C :E w:9
     #[test]
     fn repeated_tensor_property_frees_overwritten_slot() {
         let qm = r#"
-A :P v:tensorFloat("[1.0, 0.0]")
-B :P v:tensorFloat("[0.0, 1.0]")
-A v:tensorFloat("[0.6, 0.8]")
+A :P v:tensor([1.0, 0.0])
+B :P v:tensor([0.0, 1.0])
+A v:tensor([0.6, 0.8])
 "#;
         for (label, cfg, _spill) in configs() {
             let dir = TempDir::new().unwrap();
@@ -1101,7 +1101,7 @@ A v:tensorFloat("[0.6, 0.8]")
                 rows(
                     db,
                     r#"MATCH (?n :P)
-LET ?d = COSINE_DISTANCE(?n.v, tensorFloat("[1.0, 0.0]"))
+LET ?d = COSINE_DISTANCE(?n.v, tensor([1.0, 0.0]))
 ORDER BY ?d
 RETURN ?n, ?d
 LIMIT 10"#,
@@ -1113,17 +1113,17 @@ LIMIT 10"#,
                 .unwrap();
             assert_eq!(
                 a.rows()[0].get(0),
-                Some(&Value::TensorF32(vec![0.6f32, 0.8].into())),
+                Some(&Value::Tensor(hupaludb::Tensor::F32(vec![0.6f32, 0.8].into()))),
                 "{label}"
             );
 
             // The overwritten slot is on the free list and gets reused before appending.
             let kid = db.catalog().get_key_id("v");
-            let slots = db.catalog().get_tensor_key_meta(kid).unwrap().node_slot_count;
-            db.execute(r#"INSERT (C :P {v: tensorFloat("[1.0, 1.0]")})"#)
+            let slots = db.catalog().tensor_types(kid)[0].node_slot_count;
+            db.execute(r#"INSERT (C :P {v: tensor([1.0, 1.0])})"#)
                 .unwrap();
             assert_eq!(
-                db.catalog().get_tensor_key_meta(kid).unwrap().node_slot_count,
+                db.catalog().tensor_types(kid)[0].node_slot_count,
                 slots,
                 "{label}: freed slot should be reused"
             );

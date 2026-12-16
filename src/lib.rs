@@ -10,7 +10,7 @@ pub use catalog::{
     DeleteEdgeOutcome, DeleteNodeOutcome, EdgeId, FormatVersion, GraphCatalog, GraphPath,
     ImportConfig, ImportSummary, IndexKind, IndexTarget, KeyId, LabelId, MutationEvent, NodeId,
     NodeName, PageAllocator, PathStep, PropertyChange, SecondaryIndex, SecondaryIndexMeta,
-    StatInfo, StatType, StringManager, TensorDType, Value, ValueDiskType,
+    StatInfo, StatType, StringManager, Tensor, TensorDType, Value, ValueDiskType,
 };
 pub use db::{
     Database, DatabaseConfig, DatabaseStats, OwnedWriteTransaction, QueryResult, Row, RowStream,

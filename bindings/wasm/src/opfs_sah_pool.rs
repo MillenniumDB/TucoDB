@@ -8,7 +8,7 @@
 //! pre-opens a pool of anonymous OPFS files (`sah_0000`, `sah_0001`, ...) asynchronously during
 //! Worker initialization. Each slot begins with a 4096-byte page-aligned header storing its
 //! checksummed virtual path (e.g. `/db/graph.db`, `/db/graph.db-journal`,
-//! `/db/tensor_k0_node.vec`). All [`VfsBackend`] and [`FileBackend`] operations are then 100%
+//! `/db/tensor_k0_f32x3_node.vec`). All [`VfsBackend`] and [`FileBackend`] operations are then 100%
 //! synchronous and crash-safe across page reloads.
 
 use std::ffi::OsString;

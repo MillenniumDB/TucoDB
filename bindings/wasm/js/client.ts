@@ -21,6 +21,8 @@ import { HupaluError, QueryResult, Row } from "./types.js";
 import {
   onPortError,
   onPortMessage,
+  restoreTensors,
+  unwrapTensors,
   type MessagePortLike,
   type WorkerRequest,
   type WorkerRequestBody,
@@ -149,7 +151,7 @@ function remapCancelError(err: unknown, ctrl: CancelControl): Error {
   return new HupaluError("ERR_HUPALUDB", String(err));
 }
 
-const TENSOR_SIDECAR_RE = /^tensor_k\d+_(node|edge)\.(vec|meta)$/;
+const TENSOR_SIDECAR_RE = /^tensor_k\d+_\w+_(node|edge)\.(vec|meta)$/;
 
 function normalizeGraphFiles(input: GraphFilesInput): GraphFileMap {
   const isFileListOrArray =
@@ -326,10 +328,17 @@ export class HupaluClient implements AsyncDisposable {
       return Promise.reject(new HupaluError("ERR_HUPALUDB_IO", "HupaluClient is closed"));
     }
     const id = this.#nextReqId++;
-    const req = { ...reqWithoutId, id } as WorkerRequest;
     return new Promise<WorkerResponsePayload>((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject });
+      this.#pending.set(id, {
+        resolve: (result) => {
+          if ("rows" in result) result.rows.forEach(restoreTensors);
+          resolve(result);
+        },
+        reject,
+      });
       try {
+        const req = { ...reqWithoutId, id } as WorkerRequest;
+        if ("params" in req && req.params) req.params = unwrapTensors(req.params) as Params;
         this.#port.postMessage(req, transfer);
       } catch (err) {
         this.#pending.delete(id);

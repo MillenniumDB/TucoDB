@@ -302,9 +302,10 @@ impl<'a> CellFormatter<'a> {
             }
             (OutputFormat::Csv, Value::String(s)) => buf.push_str(s),
             (_, Value::List(_)) | (_, Value::Dict(_)) => {
-                buf.push_str(&format_nested_value(val, self.catalog, &mut self.names));
+                buf.push_str(&format_nested_value(val, self.catalog, self.format, &mut self.names));
             }
             (_, Value::Path(p)) => p.write_with_cache(buf, self.catalog, &mut self.names),
+            (OutputFormat::Table, Value::Tensor(t)) => buf.push_str(&t.summary()),
             (_, other) => {
                 let _ = write!(buf, "{}", other);
             }
@@ -318,7 +319,12 @@ impl<'a> CellFormatter<'a> {
     }
 }
 
-fn format_nested_value(val: &Value, catalog: &GraphCatalog, names: &mut NameCache) -> String {
+fn format_nested_value(
+    val: &Value,
+    catalog: &GraphCatalog,
+    format: OutputFormat,
+    names: &mut NameCache,
+) -> String {
     match val {
         Value::Node(nid) => names.node_name(*nid, catalog).to_string(),
         Value::Edge(eid) => format!("_e{}", eid.id),
@@ -328,7 +334,7 @@ fn format_nested_value(val: &Value, catalog: &GraphCatalog, names: &mut NameCach
                 if i > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&format_nested_value(item, catalog, names));
+                out.push_str(&format_nested_value(item, catalog, format, names));
             }
             out.push(']');
             out
@@ -342,12 +348,13 @@ fn format_nested_value(val: &Value, catalog: &GraphCatalog, names: &mut NameCach
                 out.push('"');
                 out.push_str(k);
                 out.push_str("\": ");
-                out.push_str(&format_nested_value(v, catalog, names));
+                out.push_str(&format_nested_value(v, catalog, format, names));
             }
             out.push('}');
             out
         }
         Value::Path(p) => p.format_with_cache(catalog, names),
+        Value::Tensor(t) if format == OutputFormat::Table => t.summary(),
         other => format!("{}", other),
     }
 }
@@ -741,7 +748,28 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hupaludb::Tensor;
     use std::io::Cursor;
+
+    /// Tables shorten long tensors, also inside lists; CSV never loses elements.
+    #[test]
+    fn long_tensors_are_shortened_only_in_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::create(dir.path().join("g")).unwrap();
+        let show = |v: &Value, f| CellFormatter::new(db.catalog(), f).format_cell(v);
+        let tensor = |n: usize| Value::Tensor(Tensor::F32((0..n).map(|i| i as f32 / 2.0).collect()));
+
+        let full8 = "tensor([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5], FLOAT32)";
+        assert_eq!(show(&tensor(8), OutputFormat::Table), full8);
+        let short = "tensor([0.0, 0.5, 1.0, ...], FLOAT32) (9 values)";
+        assert_eq!(show(&tensor(9), OutputFormat::Table), short);
+        let csv = show(&tensor(9), OutputFormat::Csv);
+        assert_eq!(csv, full8.replace("3.5]", "3.5, 4.0]"));
+
+        let list = Value::List(vec![tensor(9)]);
+        assert_eq!(show(&list, OutputFormat::Table), format!("[{short}]"));
+        assert_eq!(show(&list, OutputFormat::Csv), format!("[{csv}]"));
+    }
 
     fn csv_field(s: &str) -> String {
         let mut out = Vec::new();

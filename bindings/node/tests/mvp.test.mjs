@@ -5,15 +5,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 
 import {
+  CancelToken,
   importFile,
   importFileAsync,
   importStdin,
   importStdinAsync,
   open,
-  tensorF32,
-  tensorF64,
+  Tensor,
 } from "../index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -117,7 +118,7 @@ test("resolved node name types (string, uint64, UUID, hex bytes)", () => {
   }
 });
 
-test("tensor params with Float32Array/Float64Array, roundtrip, and queryAsync", async () => {
+test("tensor params, roundtrip, and queryAsync", async () => {
   const query =
     "MATCH (?a :AcademicArticle) " +
     "LET ?d = COSINE_DISTANCE($q, ?a.embedding) " +
@@ -127,8 +128,7 @@ test("tensor params with Float32Array/Float64Array, roundtrip, and queryAsync", 
 
   const db = open(tensorsDbPath, { readOnly: true });
   try {
-    const q = tensorF32([4, 0, 0, 0, 0, 0, 0, 0]);
-    assert.ok(q instanceof Float32Array);
+    const q = new Tensor([4, 0, 0, 0, 0, 0, 0, 0]);
 
     const res = db.query(query, { q, k: 3 });
     assert.equal(res.length, 3);
@@ -139,9 +139,11 @@ test("tensor params with Float32Array/Float64Array, roundtrip, and queryAsync", 
     assert.ok(Math.abs(res.at(1).get("d")) < 1e-6);
     assert.equal(res.at(2).get("a"), "art01");
 
-    // Returned embedding is a native Float32Array and round-trips directly into $q
+    // Returned embedding is a Tensor and round-trips directly into $q
     const emb = res.at(1).get("a.embedding");
-    assert.ok(emb instanceof Float32Array);
+    assert.ok(emb instanceof Tensor);
+    assert.equal(emb.dtype, "FLOAT32");
+    assert.equal(emb.dim, 8);
     assert.deepEqual([...emb], [4, 0, 0, 0, 0, 0, 0, 0]);
 
     const resAsync = await db.queryAsync(query, { q: emb, k: 3 });
@@ -151,8 +153,7 @@ test("tensor params with Float32Array/Float64Array, roundtrip, and queryAsync", 
     );
 
     // Float64Array parameter for f64 tensor properties (filter out articles without `metrics`)
-    const q64 = tensorF64([1, 2, 3, 4]);
-    assert.ok(q64 instanceof Float64Array);
+    const q64 = new Float64Array([1, 2, 3, 4]);
     const resF64 = db.query(
       "MATCH (?a :AcademicArticle) WHERE ?a.metrics IS NOT NULL LET ?d = EUCLIDEAN_DISTANCE($q, ?a.metrics) ORDER BY ?d RETURN ?a, ?d LIMIT 2",
       { q: q64 }
@@ -163,10 +164,54 @@ test("tensor params with Float32Array/Float64Array, roundtrip, and queryAsync", 
   }
 });
 
-test("errors and tensor validation", () => {
+test("Tensor constructor and conversions", () => {
+  const t = new Tensor([1, 0.5]);
+  assert.equal(t.dtype, "FLOAT32");
+  assert.equal(t.dim, 2);
+  assert.deepEqual(t.toTypedArray(), new Float32Array([1, 0.5]));
+  for (const name of ["FLOAT64", "f64", "Double"]) {
+    const d = new Tensor([1, 0.1], name);
+    assert.equal(d.dtype, "FLOAT64");
+    assert.deepEqual(d.toTypedArray(), new Float64Array([1, 0.1]));
+    assert.deepEqual(d.toArray(), [1, 0.1]);
+    assert.deepEqual([...d], [1, 0.1]);
+    assert.equal(JSON.stringify({ d }), '{"d":[1,0.1]}');
+  }
+
+  // Arrays keep their datatype.
+  assert.equal(new Tensor(new Float32Array([1, 2])).dtype, "FLOAT32");
+  const own = new Tensor(new Float64Array([1, 2]), "FLOAT64");
+  assert.equal(new Tensor(own).dtype, "FLOAT64");
+  assert.throws(() => new Tensor(own, "FLOAT32"), /already FLOAT64/);
+
+  assert.equal(String(t), "tensor([1.0, 0.5], FLOAT32)");
+  assert.equal(inspect(t), "Tensor([1.0, 0.5], FLOAT32)");
+  const long = new Tensor(new Array(768).fill(0.5));
+  assert.equal(inspect(long), "Tensor([0.5, 0.5, 0.5, ...], FLOAT32) (768 values)");
+  assert.equal(String(long).split("0.5").length, 769);
+
+  for (const [values, message] of [
+    [[1], /dimension/],
+    [[1, Number.NaN], /not finite/],
+    [[1, 1e39], /not finite/],
+    [[1, "x"], /index 1 is not a number/],
+    [[1, , 2], /index 1 is not a number/],
+    ["ab", /needs an array/],
+    [{}, /needs an array/],
+    [undefined, /needs an array/],
+    [new CancelToken(), /needs an array/],
+    [new Int32Array([1, 2]), /Unsupported TypedArray/],
+  ]) {
+    assert.throws(() => new Tensor(values), message);
+  }
+  assert.throws(
+    () => new Tensor([1, 2], "FLOAT"),
+    /expected one of: FLOAT32, F32, FLOAT64, F64, DOUBLE/
+  );
+});
+
+test("errors and parameter validation", () => {
   assert.throws(() => open(path.join(tensorsDbPath, "does_not_exist.db")), /ERR_HUPALUDB_IO/);
-  assert.throws(() => tensorF32([1.0]), /dimension/i);
-  assert.throws(() => tensorF32([1.0, Number.NaN]), /non-finite/i);
 
   const db = open(tensorsDbPath, { readOnly: true });
   try {

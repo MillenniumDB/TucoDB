@@ -2,17 +2,42 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
-use hupaludb::catalog::tensor::{MAX_TENSOR_DIM, MIN_TENSOR_DIM};
-use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Value};
+use hupaludb::catalog::tensor::validate_tensor;
+use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, Value};
 use js_sys::{
     Array, BigInt, Date as JsDate, Float32Array, Float64Array, Object, Reflect, Uint8Array,
 };
+use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::errors::invalid_arg;
 
 const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MIN_SAFE_INT: i64 = -9_007_199_254_740_991;
+
+// The class is written in TypeScript because the main-thread client, which never loads the WASM
+// module, uses it too. `pkg/` and `dist/` are published side by side.
+#[wasm_bindgen(raw_module = "../dist/types.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = "Tensor")]
+    type JsTensor;
+
+    #[wasm_bindgen(constructor, js_class = "Tensor")]
+    fn new(data: &JsValue) -> JsTensor;
+
+    /// The typed array inside, not a copy.
+    #[wasm_bindgen(method, getter, js_name = "_data")]
+    fn data(this: &JsTensor) -> JsValue;
+}
+
+/// How [`ResolvedValue::to_js`] returns tensors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TensorOutput {
+    /// As the `Tensor` class.
+    Class,
+    /// As typed arrays, which can cross a Worker boundary without a copy.
+    TypedArray,
+}
 
 /// Self-contained query result value with graph entity IDs already resolved via `GraphCatalog`.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,8 +54,7 @@ pub enum ResolvedValue {
     Edge(u64),
     List(Vec<ResolvedValue>),
     Dict(BTreeMap<String, ResolvedValue>),
-    TensorF32(Arc<[f32]>),
-    TensorF64(Arc<[f64]>),
+    Tensor(Tensor),
 }
 
 impl ResolvedValue {
@@ -79,14 +103,13 @@ impl ResolvedValue {
                 }
                 Self::Dict(resolved)
             }
-            Value::TensorF32(v) => Self::TensorF32(v),
-            Value::TensorF64(v) => Self::TensorF64(v),
+            Value::Tensor(t) => Self::Tensor(t),
             Value::Path(p) => Self::String(Arc::from(p.format_with_catalog(catalog))),
         })
     }
 
     /// Converts this resolved value into a native JavaScript value.
-    pub fn to_js(&self) -> Result<JsValue, JsValue> {
+    pub fn to_js(&self, tensors: TensorOutput) -> Result<JsValue, JsValue> {
         Ok(match self {
             Self::Null => JsValue::NULL,
             Self::Int(i) => i64_to_js(*i),
@@ -102,19 +125,27 @@ impl ResolvedValue {
             Self::List(items) => {
                 let arr = Array::new_with_length(items.len() as u32);
                 for (i, item) in items.iter().enumerate() {
-                    arr.set(i as u32, item.to_js()?);
+                    arr.set(i as u32, item.to_js(tensors)?);
                 }
                 arr.into()
             }
             Self::Dict(map) => {
                 let obj = Object::new();
                 for (k, v) in map {
-                    Reflect::set(&obj, &JsValue::from_str(k), &v.to_js()?)?;
+                    Reflect::set(&obj, &JsValue::from_str(k), &v.to_js(tensors)?)?;
                 }
                 obj.into()
             }
-            Self::TensorF32(vals) => Float32Array::from(vals.as_ref()).into(),
-            Self::TensorF64(vals) => Float64Array::from(vals.as_ref()).into(),
+            Self::Tensor(tensor) => {
+                let data: JsValue = match tensor {
+                    Tensor::F32(v) => Float32Array::from(v.as_ref()).into(),
+                    Tensor::F64(v) => Float64Array::from(v.as_ref()).into(),
+                };
+                match tensors {
+                    TensorOutput::Class => JsTensor::new(&data).into(),
+                    TensorOutput::TypedArray => data,
+                }
+            }
         })
     }
 
@@ -142,8 +173,7 @@ impl ResolvedValue {
                     .collect();
                 format!("{{{}}}", parts.join(", "))
             }
-            Self::TensorF32(v) => format_slice_compact(v, 6),
-            Self::TensorF64(v) => format_slice_compact(v, 6),
+            Self::Tensor(tensor) => tensor.summary(),
         }
     }
 
@@ -152,25 +182,6 @@ impl ResolvedValue {
             Self::String(s) => format!("\"{}\"", s),
             other => other.format_cell(),
         }
-    }
-}
-
-fn format_slice_compact<T: std::fmt::Display>(slice: &[T], max_shown: usize) -> String {
-    if slice.len() <= max_shown {
-        let elems: Vec<String> = slice.iter().map(|x| x.to_string()).collect();
-        format!("[{}]", elems.join(", "))
-    } else {
-        let head: Vec<String> = slice[..3].iter().map(|x| x.to_string()).collect();
-        let tail: Vec<String> = slice[slice.len() - 1..]
-            .iter()
-            .map(|x| x.to_string())
-            .collect();
-        format!(
-            "[{}, ..., {}] ({}d)",
-            head.join(", "),
-            tail.join(", "),
-            slice.len()
-        )
     }
 }
 
@@ -251,42 +262,6 @@ fn epoch_ms_to_datetime(epoch_ms: f64) -> Result<DateTime, JsValue> {
         .map_err(|e| invalid_arg(format!("Invalid Date parameter: {}", e)))
 }
 
-pub fn validate_f32_tensor(vals: &[f32]) -> Result<(), JsValue> {
-    if vals.len() < MIN_TENSOR_DIM || vals.len() > MAX_TENSOR_DIM {
-        return Err(invalid_arg(format!(
-            "Tensor dimension {} out of supported range ({}..={})",
-            vals.len(),
-            MIN_TENSOR_DIM,
-            MAX_TENSOR_DIM
-        )));
-    }
-    if let Some((idx, v)) = vals.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(invalid_arg(format!(
-            "Tensor contains non-finite value {} at index {}",
-            v, idx
-        )));
-    }
-    Ok(())
-}
-
-pub fn validate_f64_tensor(vals: &[f64]) -> Result<(), JsValue> {
-    if vals.len() < MIN_TENSOR_DIM || vals.len() > MAX_TENSOR_DIM {
-        return Err(invalid_arg(format!(
-            "Tensor dimension {} out of supported range ({}..={})",
-            vals.len(),
-            MIN_TENSOR_DIM,
-            MAX_TENSOR_DIM
-        )));
-    }
-    if let Some((idx, v)) = vals.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-        return Err(invalid_arg(format!(
-            "Tensor contains non-finite value {} at index {}",
-            v, idx
-        )));
-    }
-    Ok(())
-}
-
 /// Converts an optional JS plain object (`Record<string, Value>`) into MQL [`Params`].
 pub fn js_value_to_params(val: &JsValue) -> Result<Params, JsValue> {
     if val.is_undefined() || val.is_null() {
@@ -337,21 +312,22 @@ pub fn js_to_engine_value(val: &JsValue) -> Result<Value, JsValue> {
         return Ok(Value::string(s));
     }
     if val.is_object() {
+        if let Some(tensor) = val.dyn_ref::<JsTensor>() {
+            return js_to_engine_value(&tensor.data());
+        }
         if val.is_instance_of::<Float32Array>() {
             let ta: Float32Array = val.clone().unchecked_into();
-            let vec = ta.to_vec();
-            validate_f32_tensor(&vec)?;
-            return Ok(Value::TensorF32(Arc::from(vec)));
+            let data = validate_tensor(&ta.to_vec()).map_err(invalid_arg)?;
+            return Ok(Value::Tensor(Tensor::F32(data)));
         }
         if val.is_instance_of::<Float64Array>() {
             let ta: Float64Array = val.clone().unchecked_into();
-            let vec = ta.to_vec();
-            validate_f64_tensor(&vec)?;
-            return Ok(Value::TensorF64(Arc::from(vec)));
+            let data = validate_tensor(&ta.to_vec()).map_err(invalid_arg)?;
+            return Ok(Value::Tensor(Tensor::F64(data)));
         }
         if js_sys::ArrayBuffer::is_view(val) {
             return Err(invalid_arg(
-                "Unsupported TypedArray for parameter. Use Float32Array or Float64Array for tensor parameters.",
+                "Unsupported TypedArray: use Float32Array or Float64Array for tensors",
             ));
         }
         if Array::is_array(val) {
@@ -381,6 +357,6 @@ pub fn js_to_engine_value(val: &JsValue) -> Result<Value, JsValue> {
         return Ok(Value::Dict(out));
     }
     Err(invalid_arg(
-        "Unsupported parameter type. Supported types: null, boolean, number, bigint, string, Array, plain object, Date, Float32Array, Float64Array.",
+        "Unsupported parameter type. Supported types: null, boolean, number, bigint, string, Array, plain object, Date, Tensor, Float32Array, Float64Array.",
     ))
 }

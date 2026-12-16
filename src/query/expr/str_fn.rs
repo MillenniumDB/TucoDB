@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 use std::fmt::{self, Write as _};
-
 use std::sync::Mutex;
 
-use crate::catalog::{GraphCatalog, NameCache, Value};
+use crate::catalog::tensor::TensorElement;
+use crate::catalog::{GraphCatalog, NameCache, Tensor, Value};
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::expr::BindingExpr;
@@ -47,8 +47,8 @@ pub fn value_to_str_cached(
             .unwrap_or_else(|| format!("Key({})", kid)),
         Value::List(items) => format_list(items, catalog, names)?,
         Value::Dict(map) => format_dict(map, catalog, names)?,
-        Value::TensorF32(vals) => format_tensor_f32(vals),
-        Value::TensorF64(vals) => format_tensor_f64(vals),
+        Value::Tensor(Tensor::F32(vals)) => format_tensor(vals),
+        Value::Tensor(Tensor::F64(vals)) => format_tensor(vals),
         Value::Path(p) => p.format_with_cache(catalog, names),
     };
     Ok(Some(s))
@@ -106,27 +106,13 @@ fn format_dict(
     Ok(out)
 }
 
-fn format_tensor_f32(vals: &[f32]) -> String {
+fn format_tensor<T: TensorElement>(vals: &[T]) -> String {
     let mut out = String::from("[");
-    for (i, &v) in vals.iter().enumerate() {
+    for (i, v) in vals.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        let v = if v == 0.0 { 0.0f32 } else { v };
-        let _ = write!(out, "{}", v);
-    }
-    out.push(']');
-    out
-}
-
-fn format_tensor_f64(vals: &[f64]) -> String {
-    let mut out = String::from("[");
-    for (i, &v) in vals.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        let v = if v == 0.0 { 0.0f64 } else { v };
-        let _ = write!(out, "{}", v);
+        let _ = write!(out, "{:?}", v.canonical());
     }
     out.push(']');
     out

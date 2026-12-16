@@ -1972,7 +1972,7 @@ fn test_str_function_all_value_types_and_composition() {
                 ts: datetime("2026-04-15T12:30:00Z"),
                 tm: time("08:05:00"),
                 s: "hello",
-                emb: tensorFloat("[1.0, 2.5]")
+                emb: tensor([1.0, 2.5])
             }),
             (_n99 :Doc),
             (0xdeadbeef :Doc),
@@ -2017,7 +2017,7 @@ fn test_str_function_all_value_types_and_composition() {
             Value::string("2026-04-15T12:30:00Z"),
             Value::string("08:05:00"),
             Value::string("hello"),
-            Value::string("[1, 2.5]"),
+            Value::string("[1.0, 2.5]"),
             Value::string("[\"Doc\"]"),
             Value::Null,
             Value::Null,

@@ -19,6 +19,8 @@ pub enum Token<'a> {
         datatype: &'a str,
         value: Cow<'a, str>,
     },
+    /// The text between the parentheses of `tensor([...], TYPE)`.
+    Tensor(&'a str),
     Colon,
     LArrow,   // <-
     RArrow,   // ->
@@ -420,6 +422,19 @@ impl<'a> Lexer<'a> {
             let mut la = self.pos + 1;
             while la < len && matches!(bytes[la], b' ' | b'\t') {
                 la += 1;
+            }
+            if la < len && bytes[la] == b'[' && word.eq_ignore_ascii_case("tensor") {
+                let args_start = self.pos + 1;
+                let end = bytes[args_start..]
+                    .iter()
+                    .position(|&b| b == b')' || b == b'\n')
+                    .map(|rel| args_start + rel)
+                    .filter(|&end| bytes[end] == b')');
+                let Some(end) = end else {
+                    return Token::Invalid("Unterminated tensor literal: expected ')'".to_string());
+                };
+                self.pos = end + 1;
+                return Token::Tensor(&self.input[args_start..end]);
             }
             if la < len && bytes[la] == b'"' {
                 // Confirmed typed string!

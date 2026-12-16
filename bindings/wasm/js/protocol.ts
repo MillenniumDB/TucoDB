@@ -13,6 +13,7 @@ import type {
   QueryValue,
   StorageMode,
 } from "./types.js";
+import { Tensor } from "./types.js";
 
 /** Minimal message-passing port implemented by Web Workers, `MessagePort`, and Node `worker_threads`. */
 export interface MessagePortLike {
@@ -116,6 +117,33 @@ export function collectTransferables(value: unknown, out: Set<Transferable> = ne
     collectTransferables(v, out);
   }
   return [...out];
+}
+
+/**
+ * `value` with typed arrays instead of `Tensor`s: structured cloning would drop the class and its
+ * elements. `restoreTensors` turns them back on the other side.
+ */
+export function unwrapTensors(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (value instanceof Tensor) return value._data;
+  if (value instanceof Date || ArrayBuffer.isView(value)) return value;
+  if (Array.isArray(value)) return value.map(unwrapTensors);
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unwrapTensors(v)]));
+}
+
+/** Replaces the typed arrays of a result value, which can only be tensors, with `Tensor`s. */
+export function restoreTensors(value: QueryValue): QueryValue {
+  if (value === null || typeof value !== "object") return value;
+  if (value instanceof Float32Array || value instanceof Float64Array) {
+    return new Tensor(value);
+  }
+  if (value instanceof Date || value instanceof Tensor || ArrayBuffer.isView(value)) return value;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) value[i] = restoreTensors(value[i]!);
+    return value;
+  }
+  for (const key of Object.keys(value)) value[key] = restoreTensors(value[key]!);
+  return value;
 }
 
 /** Extracts a structured `{ code, message }` pair from any thrown Rust/WASM or JS error. */

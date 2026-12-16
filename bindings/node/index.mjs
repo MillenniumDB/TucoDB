@@ -6,6 +6,7 @@ export const {
   QueryResult,
   Row,
   RowStream,
+  Tensor,
   WriteTransaction,
   create,
   importFile,
@@ -14,7 +15,5 @@ export const {
   importStdinAsync,
   open,
   openOrCreate,
-  tensorF32,
-  tensorF64,
 } = binding;
 export default binding;

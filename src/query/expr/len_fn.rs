@@ -10,7 +10,7 @@ use crate::query::expr::BindingExpr;
 /// - `String`: number of Unicode scalar values (`char`)
 /// - `List`: number of elements
 /// - `Dict`: number of key-value entries
-/// - `TensorF32` / `TensorF64`: number of elements (dimensionality)
+/// - `Tensor`: number of elements (dimensionality)
 /// - `Path`: number of edges (hops)
 pub fn value_len(val: &Value) -> Option<i64> {
     let len = match val {
@@ -23,8 +23,7 @@ pub fn value_len(val: &Value) -> Option<i64> {
         }
         Value::List(items) => items.len(),
         Value::Dict(map) => map.len(),
-        Value::TensorF32(v) => v.len(),
-        Value::TensorF64(v) => v.len(),
+        Value::Tensor(t) => t.as_slice().dim(),
         Value::Path(p) => p.len(),
         Value::Null
         | Value::Int(_)
@@ -72,6 +71,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use crate::catalog::Tensor;
     use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
     use crate::catalog::{DateTime, Decimal, GraphPath, PathStep, Value};
 
@@ -118,14 +118,14 @@ mod tests {
 
     #[test]
     fn test_value_len_tensors() {
-        assert_eq!(value_len(&Value::TensorF32(Arc::from([] as [f32; 0]))), Some(0));
+        assert_eq!(value_len(&Value::Tensor(Tensor::F32(Arc::from([] as [f32; 0])))), Some(0));
         assert_eq!(
-            value_len(&Value::TensorF32(Arc::from([1.0f32, 2.0, 3.0]))),
+            value_len(&Value::Tensor(Tensor::F32(Arc::from([1.0f32, 2.0, 3.0])))),
             Some(3)
         );
-        assert_eq!(value_len(&Value::TensorF64(Arc::from([] as [f64; 0]))), Some(0));
+        assert_eq!(value_len(&Value::Tensor(Tensor::F64(Arc::from([] as [f64; 0])))), Some(0));
         assert_eq!(
-            value_len(&Value::TensorF64(Arc::from([1.0f64, 2.0, 3.0, 4.0]))),
+            value_len(&Value::Tensor(Tensor::F64(Arc::from([1.0f64, 2.0, 3.0, 4.0])))),
             Some(4)
         );
     }

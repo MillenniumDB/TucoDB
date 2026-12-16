@@ -13,8 +13,7 @@ import {
   openOrCreate,
   QueryResult,
   Row,
-  tensorF32,
-  tensorF64,
+  Tensor,
   type AsyncRowStream,
   type DatabaseStats,
   type ExplainReport,
@@ -37,8 +36,8 @@ async function _typecheckDemo(): Promise<void> {
     bufferPoolMb: 8,
   });
 
-  const v32: Float32Array = tensorF32([1, 2, 3]);
-  const v64: Float64Array = tensorF64([1, 2, 3]);
+  const v32: Tensor = new Tensor([1, 2, 3]);
+  const v64: Tensor = new Tensor([1, 2, 3], "FLOAT64");
 
   const mut: MutationSummary = await db.execute("INSERT (a :N {v: $v32, w: $v64})", {
     v32,

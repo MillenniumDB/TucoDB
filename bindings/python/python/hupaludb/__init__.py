@@ -24,8 +24,6 @@ from ._hupaludb import (
     import_stdin,
     open,
     open_or_create,
-    tensor_f32,
-    tensor_f64,
 )
 
 __version__ = "0.1.0"
@@ -57,6 +55,4 @@ __all__ = [
     "import_stdin",
     "open",
     "open_or_create",
-    "tensor_f32",
-    "tensor_f64",
 ]

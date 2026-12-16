@@ -1,3 +1,0 @@
-MATCH (?a :AcademicArticle)
-WHERE ?a == art01
-SET ?a.embedding = tensorFloat("[1.0, 0.0]")

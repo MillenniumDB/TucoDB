@@ -8,7 +8,7 @@ import {
   CancelToken,
   createClient,
   HupaluError,
-  tensorF32,
+  Tensor,
 } from "../dist/index.js";
 import { attachWorkerHost } from "../dist/direct.js";
 
@@ -58,8 +58,8 @@ test("async client RPC: full CRUD, search indexes, hybrid search, and snapshot b
         (d2 :Doc {title: "browser webassembly worker", emb: $v2}),
         (d1)-[:RELATED]->(d2)`,
       {
-        v1: tensorF32([1, 0, 0]),
-        v2: tensorF32([0, 1, 0]),
+        v1: new Tensor([1, 0, 0]),
+        v2: new Tensor([0, 1, 0]),
       },
     );
     await db.execute('CREATE TEXT INDEX "doc_txt" WITH { property: "title" }');
@@ -78,7 +78,7 @@ test("async client RPC: full CRUD, search indexes, hybrid search, and snapshot b
         limit: 2
       }) YIELD ?object, ?score
       RETURN ?object.title, ?score`,
-      { qvec: tensorF32([0.95, 0.05, 0]) },
+      { qvec: new Tensor([0.95, 0.05, 0]) },
     );
     assert.equal(hybridRes.length, 2);
     assert.equal(hybridRes.toObjects()[0]["object.title"], "graph database engine");
@@ -231,8 +231,8 @@ test("async client RPC: importQmAndOpen bulk-imports .qm with tensors and reject
   const { client, teardown } = await makeTestClient();
   try {
     const qm = `
-p1 :Paper title:"Leapfrog Triejoin in WebAssembly" emb:tensorFloat("[1.0, 0.0, 0.0]")
-p2 :Paper title:"Browser OPFS Storage Engines" emb:tensorFloat("[0.0, 1.0, 0.0]")
+p1 :Paper title:"Leapfrog Triejoin in WebAssembly" emb:tensor([1.0, 0.0, 0.0])
+p2 :Paper title:"Browser OPFS Storage Engines" emb:tensor([0.0, 1.0, 0.0])
 p1->p2 :CITES
 `;
     const { db, summary } = await client.importQmAndOpen(qm, "/imported_papers", {
@@ -305,6 +305,44 @@ test("async client RPC: memory advisory lock enforces single writer / multi read
 
     await r1.close();
     await r2.close();
+  } finally {
+    await teardown();
+  }
+});
+
+test("async client RPC: Tensor crosses the worker boundary in both directions", async () => {
+  const { client, teardown } = await makeTestClient();
+  try {
+    const db = await client.create("/graphs/tensors", { storage: "memory" });
+    const emb = new Tensor(Array.from({ length: 768 }, (_, i) => i / 7));
+    await db.execute("INSERT (d :Doc {emb: $emb, emb64: $emb64})", {
+      emb,
+      emb64: new Float64Array([1, 2]),
+    });
+    assert.equal(emb.dim, 768, "the parameter is still usable");
+
+    const check = (row) => {
+      assert.ok(row.get("?emb") instanceof Tensor);
+      assert.deepEqual(row.get("?emb").toTypedArray(), emb.toTypedArray());
+      assert.equal(row.get("?emb64").dtype, "FLOAT64");
+    };
+    const mql = "MATCH (?d :Doc) RETURN ?d.emb AS ?emb, ?d.emb64 AS ?emb64";
+    const res = await db.query(mql);
+    check(res.at(0));
+    assert.match(res.toString(), /FLOAT32\) \(768 values\)/);
+    for await (const row of await db.queryStream(mql)) check(row);
+    check((await (await db.queryStream(mql)).collect()).at(0));
+
+    const nested = await db.query("RETURN $list AS ?list", { list: [{ t: emb }, 1] });
+    assert.deepEqual(nested.at(0).at(0)[0].t.toArray(), emb.toArray());
+
+    // A folder picked in the browser arrives as a list of files.
+    const bundle = await db.exportBundle();
+    await db.close();
+    const files = Object.entries(bundle).map(([name, bytes]) => new File([bytes], name));
+    const copy = await client.openFromFiles("/graphs/tensors_copy", files, { storage: "memory" });
+    check((await copy.query(mql)).at(0));
+    await copy.close();
   } finally {
     await teardown();
   }
