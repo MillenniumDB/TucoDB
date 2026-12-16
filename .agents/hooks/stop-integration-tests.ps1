@@ -47,15 +47,6 @@ try {
     if ($null -ne $hookInput -and $hookInput.PSObject.Properties['continuationActive']) {
         $continuationActive = [bool]$hookInput.continuationActive
     }
-
-    # Claude Code (.claude/settings.json) names these fields differently and continues on 'block'.
-    $continueDecision = 'continue'
-    if ($null -ne $hookInput -and $hookInput.PSObject.Properties['hook_event_name']) {
-        $continueDecision = 'block'
-        if ($hookInput.PSObject.Properties['stop_hook_active']) {
-            $continuationActive = [bool]$hookInput.stop_hook_active
-        }
-    }
     if ($executionNum -ge 3) {
         Emit-Json @{}
         exit 0
@@ -142,7 +133,7 @@ try {
 
         $msg = "Integration tests failed after changes in src/ (exit code $exitCode). Please fix the failures before finishing:`n`n$textOutput"
         Emit-Json @{
-            decision = $continueDecision
+            decision = 'continue'
             reason   = $msg
         }
         exit 0

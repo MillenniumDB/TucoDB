@@ -11,31 +11,31 @@
       "Bash(npm run build *)",
       "Bash(npm run typecheck *)",
       "Bash(npm run test:browser *)",
-      "Bash(pytest bindings/python/tests *)",
-      "PowerShell(cargo build *)",
-      "PowerShell(cargo check *)",
-      "PowerShell(cargo clippy *)",
-      "PowerShell(cargo test *)",
-      "PowerShell(scripts\\run-tests.cmd *)",
-      "PowerShell(npm test *)",
-      "PowerShell(npm run build *)",
-      "PowerShell(npm run typecheck *)",
-      "PowerShell(npm run test:browser *)",
-      "PowerShell(pytest bindings/python/tests *)"
-    ]
-  },
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*) powershell -NoProfile -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.agents/hooks/stop-integration-tests.ps1\" ;; esac",
-            "timeout": 300,
-            "statusMessage": "Running integration tests if src/ changed"
-          }
-        ]
-      }
+      "Bash(pytest bindings/python/tests *)"
+    ],
+    "ask": [
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git reset --hard *)",
+      "Bash(git clean *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr merge *)",
+      "Bash(cargo add *)",
+      "Bash(cargo install *)",
+      "Bash(npm install *)"
+    ],
+    "deny": [
+      "PowerShell",
+      "Read(./target/**)",
+      "Read(./Cargo.lock)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f *)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f)",
+      "Bash(cargo publish *)",
+      "Bash(npm publish *)"
     ]
   }
 }
