@@ -26,7 +26,7 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 - **Fast compile loop:** Use `cargo check --message-format=short` while iterating across files, and keep `cargo clippy --all-targets -- -D warnings` clean before finishing.
 - **Targeted tests first:** Run the specific `cargo test -q --test <suite>` for your subsystem before running the full `cargo test -q`.
 - **Integration tests:** On Windows, always invoke the runner using the exact prefix `scripts\run-tests.cmd` (no `.\` or `/` variants, and avoid shell wrappers or `$(...)` substitutions so prefix-based command allowlists always match). Always pass `--no-color --failures-only`, plus a `FILTER` substring (dataset or query path) and `--no-build` when iterating on fixtures without Rust changes. (On Unix/Git Bash, use `./scripts/run-tests.sh`.)
-- **Automatic `Stop` hook:** `.agents/hooks.json` automatically runs the integration tests when files under `src/` have uncommitted changes since the last green run.
+- **Automatic `Stop` hook:** `.agents/hooks.json` (and `.claude/settings.json` for Claude Code, on Windows) automatically runs the integration tests when files under `src/` have uncommitted changes since the last green run.
 
 ## Exploration & Hygiene
 
