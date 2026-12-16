@@ -6,6 +6,7 @@ use crate::query::executor::binding_id_iter::assign_range::{
     AssignRange, InputVar, OutputVar, Term,
 };
 use crate::query::executor::binding_id_iter::{BindingIdIter, ProfiledBindingIdIter};
+use crate::query::explain::PlanEstimate;
 use crate::query::logical::pattern::VarOr;
 use crate::query::var::Var;
 
@@ -39,6 +40,23 @@ pub trait Plan: fmt::Debug + Send {
     /// endpoints first (switching from `Enum` to bidirectional `Check`).
     fn path_other_unbound_endpoint(&self, _bound_vars: &HashSet<Var>) -> Option<Var> {
         None
+    }
+
+    /// Returns `true` if this plan is a half-bound endpoint-only `ANY` / `ANY SHORTEST WALKS`
+    /// `PathPlan` eligible for bit-parallel multi-source BFS join batching over `lhs_vars`.
+    fn can_use_ms_bfs_join(&self, _lhs_vars: &HashSet<Var>) -> bool {
+        false
+    }
+
+    /// Builds a bit-parallel multi-source BFS join iterator wrapping `lhs_iter`.
+    /// Only called when [`can_use_ms_bfs_join`](Self::can_use_ms_bfs_join) returned `true`.
+    fn build_ms_bfs_join(
+        &self,
+        _lhs_iter: Box<dyn BindingIdIter>,
+        _lhs_vars: &HashSet<Var>,
+        _estimate: PlanEstimate,
+    ) -> Result<Box<dyn BindingIdIter>> {
+        unreachable!("build_ms_bfs_join called on a Plan where can_use_ms_bfs_join is false")
     }
 }
 

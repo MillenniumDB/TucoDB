@@ -91,72 +91,130 @@ All measurements below were collected in release mode (`--bench path_bench`) on 
 - Wired into `SingleLabelAnyWalksEnum` & `AnyWalksBfsEnum` (via a leaf-sized pending buffer, still lazy for `LIMIT k`), `AnyWalksBfsCheck`, `AllShortestWalksEnum`, and `AllShortestWalksCheck`, switching frontier buffers to contiguous `(dfa_state, idx, node_id)` structs to eliminate random arena pointer chasing during sort/scan.
 - **Measured impact:** `ab_enum_endpoint_150k` dropped from **27.52 ms → 14.79 ms** (**7.99×** vs baseline, ~19.7 ns/edge straight out of B+Tree pages); `e2e_any_shortest_enum_endpoint_150k` dropped from **32.38 ms → 17.72 ms**; `e2e_any_shortest_check_unreachable_50k` dropped from **30.07 ms → 16.96 ms**.
 
+### Bidirectional Layered `SHORTEST k` / `SHORTEST k GROUPS` & `SortedLabelCursor` (`09e1791`)
+- **Files:** `src/query/executor/binding_id_iter/paths/shortest_k_check.rs`, `shortest_k_walks.rs`, `all_shortest_walks.rs`.
+- Replaced unidirectional `SHORTEST k WALKS` / `SHORTEST k GROUPS WALKS` `Check` with a work-balanced bidirectional layered predecessor DAG (`ShortestKWalksCheck`, `ShortestKGroupsWalksCheck`) and migrated `ShortestK*` `Enum` and `Check` onto `SortedLabelCursor`.
+
+### Optimization #8 — Path Materialization Elision for Unused / Nullness-Only Consumers (**1.8×–3.0× speedup**)
+- **Files:** `src/query/optimizer/mod.rs`, `src/query/optimizer/plans/path_plan.rs`, `src/query/executor/binding_iter/bgp_iter.rs`, `src/query/executor/binding_iter/group_by.rs`.
+- Added static `PathVarUsage` (`Unused` / `ExistenceOnly` / `Full`) analysis over rewritten logical plans with explicit output boundaries (`Op::Return` / `Op::Union`), conservatively falling back to `Full` for `Op::Update`, `COUNT(DISTINCT ?p)`, `COUNT(DISTINCT *)`, `STR(?p)`, `LEN(?p)`, `GROUP BY ?p`, `ORDER BY ?p`, or direct `RETURN ?p`.
+- When a path variable is `Unused` or `ExistenceOnly` (`COUNT(?p)` non-distinct, `?p IS NULL`, `?p IS NOT NULL`):
+  - `PathPlan::with_materialize_path(false)` passes `path_var = None` into the physical path iterator (routing `AnyWalks` `Enum`/`Check` into endpoint-only / reachability-only bitset paths without `ChainNode` arenas) while keeping `path_var` in `PathPlan::get_vars()` for `BGPIter::assign_nulls()`.
+  - `BGPIter` skips `PathStore::materialize()` and binds `ExistenceOnly` path variables to a zero-allocation `Value::Bool(true)` sentinel on match (`Value::Null` on `assign_nulls()` for unmatched `OPTIONAL`s), and also prunes unreferenced anonymous variables in the `GreedyOptimizer` path.
+  - `HashGroupBy` avoids cloning `Value` via `into_owned()` for non-distinct `COUNT(expr)`.
+- **Measured impact (schema v2 `path_bench`, `--compare` against pre-#8 baseline):**
+  - `e2e_any_shortest_enum_path_150k` (`COUNT(?p)`): **46.76 ms → 19.82 ms (2.36×)** (now matches endpoint-only `19.58 ms`)
+  - `e2e_any_shortest_enum_multistate_100k` (`COUNT(?p)`): **22.69 ms → 9.53 ms (2.38×)**
+  - `e2e_any_shortest_enum_path_notnull_150k` (`WHERE ?p IS NOT NULL`): **48.28 ms → 21.50 ms (2.25×)**
+  - `e2e_all_trails_enum_bounded_6` / `bounded_7`: **4.89 ms → 2.71 ms (1.81×)** / **25.52 ms → 14.36 ms (1.78×)**
+  - `e2e_all_acyclic_enum_bounded_6`: **4.92 ms → 2.69 ms (1.83×)**
+  - `e2e_shortest_2_groups_enum_multistate` / `e2e_shortest_3_walks_enum_150k`: **187.74 ms → 145.44 ms (1.29×)** / **209.23 ms → 174.68 ms (1.20×)**
+  - `e2e_hub_to_hub_1hop_check` (`COUNT(?p)`): **0.85 ms → 0.29 ms (2.99×)**
+  - Controls unchanged: `e2e_any_shortest_enum_path_str_b5` (**3.33 ms → 3.31 ms**), `e2e_any_shortest_enum_path_distinct_b5` (**2.83 ms → 2.85 ms**), `e2e_optional_path_count_unreachable` (`0`, **578.97 ms → 524.66 ms**).
+
+### Optimization #7 — Bidirectional Walk Pre-Check & Backward Co-Reachability Pruning for `RestrictedBfsCheck` (**26×–309× speedup**)
+- **Files:** `src/query/executor/binding_id_iter/paths/restricted_bfs.rs`, `tests/path_query_test.rs`.
+- Added a lazy, work-balanced bidirectional walk pre-check (`SortedLabelCursor::scan_all_sorted`) to `RestrictedBfsCheck` (`TRAILS`, `SIMPLE`, `ACYCLIC`) with reusable per-iterator scratch buffers:
+  1. **Fast unreachability & finite-hop cutoff:** Immediately rejects unreachable pairs (and bounded DFAs once `fwd_depth + bwd_depth >= max_finite_hops`) in $O(b^{d/2})$ without exploring any restricted paths.
+  2. **Shortest-walk short-circuit for `ANY` / `ANY SHORTEST`:** Since $\text{Restricted} \subseteq \text{Walks}$, whenever the shortest walk already satisfies `RESTRICTOR`, emits it directly via `PathArena::Bidirectional` and stops.
+  3. **Exact `bwd_dist` + admissible A* lower bound in Stage 3:** Supplies exact backward walk distances (`bwd_map`) with bounded backward continuation (`expand_bwd_bounded`) and tight `known_best_len` (for `ALL SHORTEST`) so Stage 3 prunes any dead-end state not in `bwd_map` (when `bwd_complete`) or whose lower bound `next_dist + h(v, s) > max_len` exceeds the finite-hop or optimal-length budget.
+- **Measured impact (schema v2 `path_bench`, `--compare` against post-#8 baseline):**
+  - `e2e_any_simple_check_dead_target_b7`: **10.96 ms → 0.04 ms (309.5×)**
+  - `e2e_any_trails_check_far`: **25.41 ms → 0.12 ms (205.3×)**
+  - `e2e_all_trails_check_unreachable_b7`: **10.86 ms → 0.07 ms (152.0×)**
+  - `e2e_any_simple_check_unreachable_b7`: **11.13 ms → 0.08 ms (135.1×)**
+  - `e2e_all_simple_check_bounded_6`: **2.06 ms → 0.08 ms (26.7×)**
+  - `e2e_any_acyclic_check_hub_to_b2`: **53.15 ms → 2.01 ms (26.5×)**
+  - Overhead guard `e2e_any_trails_check_short_2hop_guard`: **0.02 ms → 0.02 ms** (zero overhead).
+
+### Optimization #5 — Epoch-Invalidated In-Memory CSR Cache (**2.1×–7.7× speedup across RPQs; 27.3× vs baseline**)
+- **Files:** `src/catalog/csr_cache.rs`, `src/catalog/mod.rs`, `src/catalog/graph_catalog.rs`, `src/query/executor/binding_id_iter/paths/index_provider.rs`, `tests/path_query_test.rs`.
+- Added `CsrCache` on `GraphCatalog` (default 64 MiB LRU-bounded budget, 26.41 MiB for all 16 `(label, dir)` slices on the 200k-node / 1.35M-edge benchmark DB):
+  - **Compact SoA layout (`CsrAdj`):** `offsets: Vec<u32>`, `neighbors: Vec<u32>`, and separate `edges: CsrEdges` (`Vec<u32>` with automatic promotion to `Vec<u64>` if any 48-bit edge ID exceeds `u32::MAX`), built in a single sequential `BptIter::scan_pinned_leaf` pass without holding the cache write lock. Because `edges` is separate from `neighbors`, reachability/endpoint-only scans never pull edge IDs into cache.
+  - **O(1) ACID epoch invalidation:** Atomic `epoch: AtomicU64` bumped on `insert_edge`, `delete_edge`, and `reload_in_memory_state` (rollback clears cached memory immediately). Builds re-check the epoch before publishing so concurrent mutations never publish stale slices.
+  - **Proportional lazy heat trigger (`(edge_count / 3).max(512)`):** Keeps cold one-shot point/check queries and write-heavy interleaved workloads on B+Tree (zero cold penalty or write-thrashing) while promoting full traversals and multi-probe joins mid-flight.
+  - **Lock-free local cache on `PathIndexProvider`:** Caches up to 16 `(label_id, inverse)` `Arc<CsrAdj>` handles guarded by a single `AtomicU64::load(Acquire)` epoch check, wired transparently behind `SortedLabelCursor`, `PathNeighborIter`, and `StartNodeIter`.
+- **Measured impact (schema v2 `path_bench`, `--compare` against post-#7 baseline):**
+  - `ab_enum_endpoint_150k`: **14.39 ms → 4.60 ms (3.13×; 27.30× vs pre-Bundle-1+2 baseline, ~6.1 ns/edge)**
+  - `ab_check_1600_join_probes`: **72.16 ms → 12.77 ms (5.65×; 20.11× vs baseline)**
+  - `e2e_any_shortest_check_join_1600_probes`: **69.16 ms → 9.00 ms (7.69×; 506× vs pre-opt 4,555 ms)**
+  - `e2e_wide_alt_8labels_enum_20k`: **6.69 ms → 1.57 ms (4.26×)**
+  - `e2e_any_shortest_unfixed_multistate`: **83.77 ms → 23.93 ms (3.50×)**
+  - `e2e_optional_path_count_unreachable`: **647.74 ms → 191.51 ms (3.38×)**
+  - `e2e_shortest_3_check_join_1600_probes`: **373.41 ms → 151.13 ms (2.47×)**
+  - `e2e_any_shortest_enum_endpoint_150k` / `path_150k`: **17.81 ms → 7.76 ms (2.29×)** / **18.43 ms → 8.17 ms (2.25×)**
+  - `e2e_any_shortest_join_enum_40_closure`: **747.28 ms → 331.73 ms (2.25×)**
+  - `e2e_all_shortest_enum_endpoint_150k`: **130.14 ms → 75.92 ms (1.71×)**
+  - Lifecycle guards: `lc_cold_open_check_hub_to_far` (**0.94 ms → 0.91 ms**, zero cold penalty), `lc_warm_after_cold_enum_150k` (**17.66 ms → 7.67 ms**, 2.30×), `lc_write_invalidate_check` (**25.10 ms → 27.15 ms**, `0->1->0` exact, zero write thrashing).
+
+### Optimization #6 — Bit-Parallel Multi-Source BFS (MS-BFS) (**2.5×–6.1× speedup**)
+- **Files:** `src/query/executor/binding_id_iter/paths/ms_bfs.rs`, `src/query/executor/binding_id_iter/paths/mod.rs`, `src/query/optimizer/plan.rs`, `src/query/optimizer/plans/path_plan.rs`, `src/query/optimizer/plans/index_nested_loop_plan.rs`, `src/query/executor/binding_iter/group_by.rs`, `tests/path_query_test.rs`.
+- Added 64-wide bit-parallel MS-BFS (`MsBfsKernel`, `MsBfsJoinId`, `UnfixedMsBfs`) backed by an adaptive `DirtyMaskTable` (`Small(FxHashMap)` → `Dense(Vec<u64>)` with sparse dirty-index clearing and combined drain+clear, skipping frontier sorts on dense levels) and hoisted dense `SingleLabel` inner loop:
+  - Packs up to 64 sources (from `UnfixedComposite` seeds or `IndexNestedLoopPlan` `lhs` rows, preserving exact `lhs` row multiplicity and outer bindings) into one `u64` bitmask per vertex / `(node, dfa_state)`.
+  - Streams matches lazily level-by-level so `LIMIT k` stops early.
+  - Gated to cyclic endpoint-only / existence-only `ANY` / `ANY SHORTEST WALKS` DFAs (`max_finite_hops.is_none()`), keeping short disjoint finite-hop DFAs (`:A / :B`, `:Knows{1,4}`) on single-source BFS.
+  - Added a fast global-aggregation path in `HashGroupBy` (when `GROUP BY` is empty) to eliminate per-row empty-`Vec` hashing across multi-million-row closures.
+- **Measured impact (schema v2 `path_bench`, `--compare` against post-#5 baseline):**
+  - `ab_ms_bfs_40_closure` *(pure engine, CSR vs CSR, 6M pairs)*: **194.52 ms → 31.93 ms (6.09×)**
+  - `e2e_any_shortest_join_enum_40_closure` *(6,000,280 pairs)*: **331.73 ms → 134.00 ms (2.48×; 5.31× vs pre-#5)**
+  - `e2e_any_shortest_unfixed_closure_256` *(65,536 pairs)*: **3.33 ms → 1.30 ms (2.57×; 5.63× vs pre-#5)**
+  - Finite-hop guards (no regression, faster from `HashGroupBy` fast path): `e2e_any_shortest_join_enum_40_starts` (**2.35 ms → 1.26 ms**, 1.86×), `e2e_any_shortest_unfixed_multistate` (**23.93 ms → 15.38 ms**, 1.56×).
+
+### Optimization #9 — Pinned-Leaf Batching for `PathNeighborIter`, `StartNodeIter` & `AllNodesIter` (**1.74×–2.79× on cold B+Tree**)
+- **Files:** `src/query/executor/binding_id_iter/paths/index_provider.rs`, `src/query/executor/binding_id_iter/paths/restricted_bfs.rs`, `benches/path_bench.rs`.
+- Upgraded `PathNeighborIter`, `StartNodeIter`, and `AllNodesIter` B+Tree backends to drain one pinned leaf page per `RwLock::read()` guard via `BptIter::scan_pinned_leaf` (deduplicating consecutive `start_node`s in-place inside the leaf lock for `StartNodeIter`).
+- Added `PathIndexProvider::neighbors_first_batch` + `PathNeighborIter::fill_next_batch` and wired them into `RestrictedBfsEnum` and `RestrictedBfsCheck` with a reusable per-iterator `edge_buf: Vec<(u64, u64)>` (eliminating per-node `Box` allocations for all vertices fitting on one leaf page while staying lazy on multi-leaf hubs).
+- **Measured impact (cold B+Tree microbenchmarks, `--filter ab_bpt_ --warmup 2 --iters 7`):**
+  - `ab_bpt_start_and_all_nodes` (`StartNodeIter` + `AllNodesIter`, 400k nodes): **16.06 ms → 5.76 ms (2.79×)**
+  - `ab_bpt_neighbors_hub_25k` (`PathNeighborIter` on 25,200-edge hub `H0`): **0.37 ms → 0.21 ms (1.74×)**
+  - `ab_bpt_neighbors_trails_b7` (19.5k low-degree random `RestrictedBfsEnum` probes): **11.86 ms → 11.91 ms (1.00×, zero regression)**.
+
+### #10. Targeted Structural & Heuristic Wins (Degree Hints, Dynamic Flip, 1-Hop Short-Circuit & Cold Wide-Alternation Fusion)
+- **Files:** `src/query/executor/binding_id_iter/paths/index_provider.rs`, `src/query/executor/binding_id_iter/paths/any_walks.rs`, `src/query/executor/binding_id_iter/paths/all_shortest_walks.rs`, `src/query/executor/binding_id_iter/paths/shortest_k_check.rs`, `src/query/executor/binding_id_iter/paths/restricted_bfs.rs`, `src/query/optimizer/plans/path_plan.rs`, `tests/path_query_test.rs`
+- **What it does:**
+  1. **Degree-aware initial frontier work seeding (`PathIndexProvider::degree_hint`):** Probes $O(1)$ CSR slice length (or $\le 64$ records on the first B+Tree leaf, returning `10_000` for multi-leaf hubs) at `start` and `end` before loop 0 in `AnyWalksBfsCheck`, `AllShortestWalksCheck`, `BidirShortestKCheck`, and `RestrictedBfsCheck::run_walk_precheck`. Immediately aborts on `0`-degree endpoints and seeds `fwd_work = fwd_deg`, `bwd_work = bwd_deg` so bidirectional BFS expands the low-degree side on hop 0 instead of scanning a 25k-edge hub first.
+  2. **Dynamic direction flip for `RestrictedBfsCheck` (`Trails`, `Simple`, `Acyclic`):** `PathPlan::build_check` attaches the opposite-direction DFA via `RestrictedBfsCheck::with_inv_dfa`. On each `begin()` with `start != end`, if `fwd_deg >= 32 && bwd_deg * 4 < fwd_deg`, `RestrictedBfsCheck` flips Stage 2 & Stage 3 to search from the low-degree endpoint along `dfa_inv` with `reversed ^ flipped` (preserving exact canonical forward path orientation), and skips backward hub expansion in `expand_bwd_bounded` when `bwd_deg` dwarfs `fwd_work`.
+  3. **Direct 1-hop short-circuit (`PathIndexProvider::find_direct_edge`):** When both endpoints are high-degree hubs (`fwd_deg >= 64 && bwd_deg >= 64`), `AnyWalksBfsCheck` and `RestrictedBfsCheck` (`ANY` / `ANY SHORTEST`) probe `[start | end | label]` directly via $O(\log \deg)$ CSR binary search or $O(\log N)$ `from_to_label_edge` prefix lookup before expanding either hub.
+  4. **Cold B+Tree wide-alternation fusion (`WideAltBptCursor`):** When a DFA state in `AnyWalksBfsEnum` has $k \ge 3$ same-direction transitions and none are cached in CSR (and average node degree is small relative to $k$ or the alternation covers $\ge \frac{1}{3}$ of graph edges), scans `from_to_label_edge` / `to_label_from_edge` lazily one pinned leaf at a time instead of opening $k$ separate `label_from_to_edge` cursors, while still recording per-label scan heat for CSR promotion on warm runs.
+- **Measured Impact (vs pre-#10 baseline):**
+  - `e2e_all_shortest_acyclic_hub_to_b2`: **1.95 ms → 0.02 ms (94.6× speedup)**
+  - `e2e_all_shortest_check_hub_to_far`: **1.68 ms → 0.03 ms (61.6× speedup)**
+  - `e2e_any_acyclic_check_hub_to_b2`: **1.07 ms → 0.02 ms (56.5× speedup)**
+  - `e2e_any_shortest_check_hub_to_far`: **0.69 ms → 0.03 ms (25.9× speedup)**
+  - `e2e_hub_to_hub_1hop_check`: **0.10 ms → 0.02 ms (5.7× speedup)**
+  - `ab_bpt_hub_to_hub_1hop` (cold B+Tree hub-to-hub 1-hop): **0.25 ms → 0.002 ms (117.8× speedup)**
+  - `ab_check_hub_skew_far`: **0.55 ms → 0.01 ms (86.2× vs pre-#10; 361.7× vs pre-Bundle-1+2)**
+  - `ab_bpt_wide_alt_8labels` (cold B+Tree 8-label alternation, 20k nodes): **5.76 ms → 3.74 ms (1.54× speedup)**; warm CSR `e2e_wide_alt_8labels_enum_20k`: **1.44 ms → 1.34 ms (1.08×)**
+  - `lc_cold_open_check_hub_to_far`: **0.68 ms → 0.44 ms (1.54× speedup; 0 CSR entries built)**
+
 ---
 
-## 3. Pending Optimization Ideas (Roadmap)
+## 3. Cumulative Roadmap Summary (`#5`–`#10` Complete)
 
-Ordered roughly by ROI and architectural scope:
+All 10 items in the RPQ optimization roadmap are now implemented, verified, and benchmarked. Highlights from the full release suite (`rpq_before.tsv` → `rpq_after_opt10_full.tsv`, 200k nodes / ~1.3M edges):
 
-### #5. In-Memory Epoch-Invalidated CSR Cache (**~5×–15×** on B+Tree-bound BFS)
-- **Why:** Even at ~19.7 ns/edge (`ab_enum_endpoint_150k` = 14.79 ms), ~75–80% of the remaining time is B+Tree leaf decoding (`unique_positions` scatter loop + 6-byte big-endian `decode_u48` + leaf transitions).
-- **Design:**
-  - Add an atomic `write_epoch: AtomicU64` on `GraphCatalog` (bumped on edge `INSERT` / `DELETE` / rollback).
-  - Add a lazy per-`(label_id, inverse)` CSR cache (`Arc<CsrGraph>`) stored on `GraphCatalog` (behind a `RwLock<FxHashMap<(LabelId, bool), (u64, Arc<CsrGraph>)>>`), bounded by an optional memory budget (e.g., `max_csr_bytes` or opt-in/auto-build when a label is scanned repeatedly or exceeds a threshold).
-  - Compact layout per `(label_id, inverse)`:
-    - `offsets: Vec<u32>` (length `node_id_upper_bound + 1`)
-    - `neighbors: Vec<u64>` (or `Vec<u32>` when `node_id_upper_bound <= u32::MAX` — half the memory & L3 cache footprint!)
-    - `edges: Option<Vec<u64>>` (only needed when `MATERIALIZE_PATH` or `TRAILS` / `ALL SHORTEST` needs `edge_id`; or stored alongside).
-    - A 1M-edge label with `u32` node IDs is only ~4 MB (`neighbors`) + ~0.8 MB (`offsets`).
-  - Build in a single sequential `BptIter` pinned-leaf pass over `[label_id | 0..0]..=[label_id | FF..FF]`.
-  - Invalidate cleanly whenever `entry.epoch != catalog.write_epoch.load(Ordering::Acquire)`.
-- **Expected impact:** Turns `ab_enum_endpoint_150k` from **14.79 ms → ~1.5–3 ms** (raw `&[u32]`/`&[u64]` slice scanning, matching MillenniumDB's `IN_MEMORY` index provider) and cuts `ab_check_1600_join_probes` from **73 ms → ~5–10 ms**.
-- **Files to touch:** `src/catalog/mod.rs`, `src/storage/journal.rs` / `src/query/executor/update.rs` (epoch bump), `src/query/executor/binding_id_iter/paths/index_provider.rs`, `any_walks.rs`, `all_shortest_walks.rs`.
-
-### #6. Bit-Parallel Multi-Source BFS (MS-BFS) for `UnfixedComposite` & Multi-Source Joins (**10×–40×**)
-- **Why:** Queries like `MATCH (?a)=[ANY SHORTEST :Knows+]=>(?b)` or `MATCH (?a :ProbeSrc)=[ANY SHORTEST :Knows+]=>(?b)` currently execute `|A|` independent full BFSes, re-scanning the exact same graph edges `|A|` times.
-- **Design:**
-  - Pack **64 starting nodes** into one `u64` bitmask per `(node, dfa_state)`:
-    - `visited[v]`: bit `i` = source `i` has visited `v`
-    - `cur[u]`: bit `i` = source `i` is on current frontier at `u`
-    - `next[v] |= cur[u] & !visited[v]`
-  - Maintain an active frontier list of `(node, mask)` (only nodes with `cur[u] != 0`), sorted by `node_id` so every level sweeps the B+Tree (or CSR) **once for 64 sources simultaneously**.
-  - Works seamlessly for endpoint-only `ANY` / `ANY SHORTEST WALKS` (`!MATERIALIZE_PATH`); for `MATERIALIZE_PATH`, can still reconstruct per-source parent pointers or fall back when `|sources| < 4`.
-- **Files to touch:** `src/query/executor/binding_id_iter/paths/unfixed.rs`, new `ms_bfs.rs`, `src/query/optimizer/plans/path_plan.rs`.
-
-### #7. Backward Co-Reachability Pruning for `TRAILS` / `SIMPLE` / `ACYCLIC` `Check` (**100×–10,000×** on dead-end/cyclic graphs)
-- **Why:** `RestrictedBfsCheck` (`TRAILS`, `SIMPLE`, `ACYCLIC`) in `src/query/executor/binding_id_iter/paths/restricted_bfs.rs` can blow up exponentially exploring dead-end subgraphs or disconnected components that can never reach `end_id`.
-- **Design:**
-  - Before starting the restricted path search when both `start_id` and `end_id` are bound:
-    1. Run one cheap backward walk BFS from `(end_id, accepting_states)` into a `ProductVisitedSet` (`can_reach_end`) in $O(|V| + |E|)$ using `SortedLabelCursor::scan_all_sorted::<true>`.
-    2. If `!can_reach_end.contains((start_id, start_state))`, return `Ok(false)` immediately without exploring a single restricted path!
-    3. Optionally also record exact walk-distance-to-end `bwd_dist[(v, s)]`: during restricted search, immediately prune any neighbor `(v, t.to)` not in `can_reach_end`, and for `SHORTEST` modes prune any state where `cur_len + 1 + bwd_dist[(v, t.to)] > best_found_len` (admissible A* lower bound!).
-- **Correctness note:** Every valid trail / simple path / acyclic path is also a valid walk, so `can_reach_end` is a 100% sound over-approximation (never prunes a valid solution).
-- **Files to touch:** `src/query/executor/binding_id_iter/paths/restricted_bfs.rs`.
-
-### #8. Avoid Unnecessary `Value::Path` Materialization in `COUNT(?p)` / Non-Content Path Consumers (**~2.5×** on `e2e_any_shortest_enum_path_150k`)
-- **Why (discovered in #4 benchmarks!):**
-  - `ab_enum_with_path_150k` (pure RPQ engine building `ChainNode` arena for 150k paths) takes **17.26 ms**.
-  - `e2e_any_shortest_enum_path_150k` (`MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(?t) RETURN COUNT(?p)`) takes **45.81 ms** — **~28 ms** is spent inside `BGPIter` eagerly materializing 150,007 full `Value::Path(GraphPath { steps: Vec<PathStep> })` heap allocations solely so `HashGroupBy` can check `val != Value::Null` and increment an integer counter!
-- **Design:**
-  - Track in the planner/executor which path variables actually require full `GraphPath` materialization (referenced in `RETURN ?p`, `STR(?p)`, path functions, `GROUP BY ?p`, `ORDER BY ?p`, `DISTINCT`, or equality comparisons) vs existence/nullness-only consumers (`COUNT(?p)` without `DISTINCT`, `IS NOT NULL`, unused path var).
-  - For existence-only path variables:
-    - Skip building `ChainNode` arena (`MATERIALIZE_PATH = false`) when `PathRestrictor::Walks` + `ANY`/`ANY SHORTEST` (every emitted row has a non-null path), OR
-    - Skip `PathStore::materialize()` in `BGPIter` and bind a lightweight sentinel / non-null marker when only nullness is checked!
-- **Expected impact:** Drops `e2e_any_shortest_enum_path_150k` from **45.81 ms → ~18 ms** (~2.5× speedup).
-- **Files to touch:** `src/query/optimizer/plans/bgp_plan.rs`, `src/query/executor/binding_id_iter/bgp_iter.rs`, `src/query/optimizer/logical_to_physical.rs`.
-
-### #9. Pinned-Leaf Batching for `PathNeighborIter` & `ShortestK` / `RestrictedBfs` / `Unfixed`
-- **Why:** Optimization #4 accelerated `SortedLabelCursor` (`AnyWalks*` and `AllShortest*`), while `PathNeighborIter` (used by `RestrictedBfs`, `ShortestK`, `ShortestKGroups`, `Unfixed`, and `StartNodeIter`) still calls `BptIter::next()` (`RwLock::read` per edge).
-- **Design:**
-  - Add `PathNeighborIter::for_each_edge(...)` / `for_each_distinct_node(...)` backed by `BptIter::scan_pinned_leaf`, or give `PathNeighborIter` a small inline leaf buffer refilled via `scan_pinned_leaf`.
-  - Also add `SortedLabelCursor::scan_all_sorted` to `ShortestKWalksCheck` / `ShortestKGroupsWalksCheck` (which are already level-oriented / BFS-based!).
-- **Files to touch:** `src/query/executor/binding_id_iter/paths/index_provider.rs`, `shortest_k_walks.rs`, `restricted_bfs.rs`, `unfixed.rs`.
-
-### #10. Targeted Structural & Heuristic Wins
-- **Wide alternations (`(:A | :B | :C | :D | ...)+`):** When a DFA state has $k \ge 3$ outgoing transitions with the same direction (`inverse`), scan `from_to_label_edge` (keyed by `[Node | ...]`) or `to_from_label_edge` **once** per node and dispatch on `label_id` via a small sorted array / lookup table instead of $k$ separate `label_from_to_edge` B+Tree scans.
-- **Direct 1-hop short-circuit in `Check`:** Before expanding a high-degree hub `u` in `Check` mode, do a single $O(\log N)$ point-range probe `[u | end_id | label]` in `from_to_label_edge` to catch 1-hop matches instantly without scanning `u`'s adjacency list.
-- **Degree-aware start direction for unidirectional `Check` (`ShortestK`, `Trails`, `Simple`, `Acyclic`):** Currently `PathPlan::prefer_forward_direction()` compares global `catalog.edges_with_label_count(label_id)` of `dfa` vs `dfa_inv`. When both endpoints are bound, probing actual incident edge count (or first-leaf fanout) of `start` vs `end` avoids expanding out of a 25k-edge hub when the opposite endpoint has degree 1.
-- **Bidirectional `ShortestK` / `ShortestKGroups`:** Extending #2's bidirectional DAG idea (or Yen/Eppstein on a bidirectional search window) for `SHORTEST k` / `SHORTEST k GROUPS` `Check`.
+| Workload | Pre-#5..#10 (`rpq_before.tsv`) | Current (After #10) | Total Speedup |
+| :--- | ---: | ---: | ---: |
+| `e2e_any_acyclic_check_hub_to_b2` | 53.30 ms | **0.02 ms** | **2,850×** |
+| `e2e_any_trails_check_far` | 25.40 ms | **0.05 ms** | **485.8×** |
+| `e2e_any_simple_check_dead_target_b7` | 10.80 ms | **0.03 ms** | **315.3×** |
+| `e2e_all_trails_check_unreachable_b7` | 10.60 ms | **0.05 ms** | **225.4×** |
+| `e2e_all_shortest_check_hub_to_far` | 1.90 ms | **0.02 ms** | **104.1×** |
+| `e2e_any_simple_check_unreachable_b7` | 11.00 ms | **0.12 ms** | **92.4×** |
+| `e2e_all_simple_check_bounded_6` | 2.10 ms | **0.05 ms** | **45.0×** |
+| `e2e_hub_to_hub_1hop_check` | 0.90 ms | **0.02 ms** | **43.9×** |
+| `e2e_any_shortest_check_hub_to_far` | 0.60 ms | **0.03 ms** | **24.8×** |
+| `e2e_any_shortest_check_join_1600_probes` | 74.60 ms | **8.92 ms** | **8.36×** |
+| `e2e_all_acyclic_enum_bounded_6` | 4.90 ms | **0.68 ms** | **7.20×** |
+| `e2e_any_shortest_enum_path_150k` | 46.80 ms | **7.00 ms** | **6.68×** |
+| `e2e_any_shortest_enum_multistate_100k` | 22.70 ms | **3.87 ms** | **5.87×** |
+| `e2e_any_shortest_unfixed_closure_256` | 7.30 ms | **1.36 ms** | **5.37×** |
+| `e2e_any_shortest_join_enum_40_closure` | 711.80 ms | **147.68 ms** | **4.82×** |
+| `e2e_any_shortest_unfixed_multistate` | 82.90 ms | **17.80 ms** | **4.66×** |
+| `e2e_wide_alt_8labels_enum_20k` | 6.70 ms | **1.52 ms** | **4.40×** |
+| `e2e_any_shortest_check_unreachable_50k` | 16.60 ms | **4.12 ms** | **4.03×** |
+| `lc_cold_open_check_hub_to_far` | 1.60 ms | **0.46 ms** | **3.41×** |
+| `lc_warm_after_cold_enum_150k` | 17.70 ms | **6.56 ms** | **2.71×** |
 
 ---
 
@@ -170,7 +228,7 @@ cargo clippy --all-targets -- -D warnings
 # 2. Targeted Rust tests (B+Tree + exhaustive RPQ oracle matrix + optimizer)
 cargo test -q --test bplus_tree_test --test path_query_test --test explain_test --test join_test --test phase2_optimizer_test
 
-# 3. Full E2E MQL integration suite (319 tests, including 49 in integration_tests/paths/db.qm)
+# 3. Full E2E MQL integration suite (348 tests, including 65 in integration_tests/paths/db.qm)
 scripts\run-tests.cmd --no-color --failures-only
 ```
 

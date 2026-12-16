@@ -5,7 +5,7 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
 use crate::query::executor::binding_id_iter::paths::automaton::{RpqDfa, SingleLabelClosure};
 use crate::query::executor::binding_id_iter::paths::index_provider::{
-    PathIndexProvider, SortedLabelCursor,
+    PathIndexProvider, SortedLabelCursor, WideAltBptCursor,
 };
 use crate::query::executor::binding_id_iter::paths::path_store::{
     BidirBridge, ChainNode, NO_NODE, PathArena, PathStore,
@@ -362,6 +362,7 @@ pub struct AnyWalksBfsEnum<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: b
     run_offset: usize,
     current_transition: usize,
     cursor: Option<SortedLabelCursor>,
+    wide_cursor: Option<WideAltBptCursor>,
 
     visited: ProductVisitedSet,
     reached_final: NodeVisitedSet,
@@ -402,6 +403,7 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool>
             run_offset: 0,
             current_transition: 0,
             cursor: None,
+            wide_cursor: None,
             visited: ProductVisitedSet::new(upper, num_states),
             reached_final: NodeVisitedSet::new(upper),
             first_next: false,
@@ -451,6 +453,7 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool> BindingIdIter
             self.reached_final.reset(upper);
         }
         self.cursor = None;
+        self.wide_cursor = None;
         self.current_transition = 0;
         self.first_next = true;
 
@@ -519,6 +522,7 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool> BindingIdIter
 
             if self.run_start >= self.cur_level.len() {
                 self.cursor = None;
+                self.wide_cursor = None;
                 self.cur_level.clear();
                 std::mem::swap(&mut self.cur_level, &mut self.next_level);
                 if self.cur_level.is_empty() {
@@ -537,6 +541,7 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool> BindingIdIter
 
             if self.current_transition >= transitions.len() {
                 self.cursor = None;
+                self.wide_cursor = None;
                 self.run_start = self.run_end;
                 if self.run_start < self.cur_level.len() {
                     self.setup_run_end();
@@ -547,8 +552,106 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool> BindingIdIter
             let run_len = self.run_end - self.run_start;
             if self.run_offset >= run_len {
                 self.cursor = None;
-                self.current_transition += 1;
+                if self.wide_cursor.take().is_some() {
+                    self.current_transition = transitions.len();
+                } else {
+                    self.current_transition += 1;
+                }
                 self.run_offset = 0;
+                continue;
+            }
+
+            // Cold B+Tree wide-alternation fusion: when a DFA state has k >= 3 same-direction
+            // transitions and none are hot in CSR, scan `from_to_label_edge` / `to_label_from_edge`
+            // once per frontier instead of opening k separate `label_from_to_edge` cursors.
+            if self.wide_cursor.is_none()
+                && self.cursor.is_none()
+                && self.current_transition == 0
+                && self.run_offset == 0
+                && transitions.len() >= 3
+            {
+                let first_u = self.cur_level[self.run_start].node_id;
+                let last_u = self.cur_level[self.run_end - 1].node_id;
+                self.wide_cursor =
+                    self.provider
+                        .try_wide_alt_cursor(transitions, first_u, last_u, run_len)?;
+            }
+
+            if let Some(wc) = self.wide_cursor.as_mut() {
+                let inverse = transitions[0].inverse;
+                let is_final_state = &self.dfa.is_final_state;
+                self.pending.clear();
+                self.pending_pos = 0;
+
+                let run = &self.cur_level[self.run_start..self.run_end];
+                let visited = &mut self.visited;
+                let reached_final = &mut self.reached_final;
+                let next_level = &mut self.next_level;
+                let pending = &mut self.pending;
+
+                if MATERIALIZE_PATH {
+                    let slot = self.path_var.as_ref().unwrap().id;
+                    let PathArena::Chain { nodes, .. } = ctx.path_store.slot_mut(slot) else {
+                        unreachable!()
+                    };
+                    wc.scan_one_leaf(
+                        run,
+                        &mut self.run_offset,
+                        |e| e.node_id,
+                        |entry, v, edge_id, label_id, target_state| {
+                            if visited.insert((v, target_state)) {
+                                let next_idx = nodes.len() as u32;
+                                nodes.push(ChainNode::new(
+                                    v,
+                                    edge_id,
+                                    label_id,
+                                    inverse,
+                                    target_state,
+                                    entry.idx,
+                                ));
+                                next_level.push(BfsLevelEntry {
+                                    dfa_state: target_state,
+                                    idx: next_idx,
+                                    node_id: v,
+                                });
+                                if is_final_state[target_state as usize]
+                                    && (!MULTIPLE_FINAL || reached_final.insert(v))
+                                {
+                                    pending.push((v, next_idx));
+                                }
+                            }
+                            true
+                        },
+                    )?;
+                } else {
+                    wc.scan_one_leaf(
+                        run,
+                        &mut self.run_offset,
+                        |e| e.node_id,
+                        |_, v, _, _, target_state| {
+                            if visited.insert((v, target_state)) {
+                                next_level.push(BfsLevelEntry {
+                                    dfa_state: target_state,
+                                    idx: NO_NODE,
+                                    node_id: v,
+                                });
+                                if is_final_state[target_state as usize]
+                                    && (!MULTIPLE_FINAL || reached_final.insert(v))
+                                {
+                                    pending.push((v, NO_NODE));
+                                }
+                            }
+                            true
+                        },
+                    )?;
+                }
+
+                if !self.pending.is_empty() {
+                    let (reached_id, idx) = self.pending[0];
+                    self.pending_pos = 1;
+                    self.write_end_and_path_id(reached_id, idx, ctx);
+                    return Ok(true);
+                }
                 continue;
             }
 
@@ -767,6 +870,45 @@ impl AnyWalksBfsCheck {
             return Ok(true);
         }
 
+        let fwd_deg = self
+            .provider
+            .degree_hint(start_id, slc.label_id, slc.inverse)?;
+        if fwd_deg == 0 {
+            return Ok(false);
+        }
+        let bwd_deg = self
+            .provider
+            .degree_hint(end_id, slc.label_id, !slc.inverse)?;
+        if bwd_deg == 0 {
+            return Ok(false);
+        }
+        // Hub-to-hub 1-hop short-circuit: avoid scanning a large hub adjacency list when a
+        // direct edge already exists between two high-degree endpoints.
+        if fwd_deg >= 64
+            && bwd_deg >= 64
+            && let Some(edge_id) =
+                self.provider
+                    .find_direct_edge(start_id, end_id, slc.label_id, slc.inverse)?
+        {
+            ctx.path_store.reset_bidirectional(slot, self.reversed);
+            if let PathArena::Bidirectional {
+                fwd,
+                bwd,
+                meet_fwd,
+                meet_bwd,
+                bridge,
+                ..
+            } = ctx.path_store.slot_mut(slot)
+            {
+                fwd.push(ChainNode::root(start_id, 0));
+                bwd.push(ChainNode::root(end_id, 0));
+                *meet_fwd = 0;
+                *meet_bwd = 0;
+                *bridge = Some(BidirBridge::new(edge_id, slc.label_id, slc.inverse));
+            }
+            return Ok(true);
+        }
+
         let upper = self.provider.node_id_upper_bound();
         ctx.path_store.reset_bidirectional(slot, self.reversed);
         self.fwd_nodes.reset(upper);
@@ -795,8 +937,8 @@ impl AnyWalksBfsCheck {
             });
         }
 
-        let mut fwd_work: u64 = 0;
-        let mut bwd_work: u64 = 0;
+        let mut fwd_work: u64 = fwd_deg;
+        let mut bwd_work: u64 = bwd_deg;
 
         while !self.fwd_frontier_entry.is_empty() && !self.bwd_frontier_entry.is_empty() {
             ctx.check_interrupted()?;
@@ -946,6 +1088,28 @@ impl AnyWalksBfsCheck {
             return self.provider.node_exists(start_id);
         }
 
+        let fwd_deg = self
+            .provider
+            .degree_hint(start_id, slc.label_id, slc.inverse)?;
+        if fwd_deg == 0 {
+            return Ok(false);
+        }
+        let bwd_deg = self
+            .provider
+            .degree_hint(end_id, slc.label_id, !slc.inverse)?;
+        if bwd_deg == 0 {
+            return Ok(false);
+        }
+        if fwd_deg >= 64
+            && bwd_deg >= 64
+            && self
+                .provider
+                .find_direct_edge(start_id, end_id, slc.label_id, slc.inverse)?
+                .is_some()
+        {
+            return Ok(true);
+        }
+
         let upper = self.provider.node_id_upper_bound();
         self.fwd_nodes.reset(upper);
         self.bwd_nodes.reset(upper);
@@ -957,8 +1121,8 @@ impl AnyWalksBfsCheck {
         self.bwd_nodes.insert(end_id);
         self.bwd_frontier_u64.push(end_id);
 
-        let mut fwd_work: u64 = 0;
-        let mut bwd_work: u64 = 0;
+        let mut fwd_work: u64 = fwd_deg;
+        let mut bwd_work: u64 = bwd_deg;
 
         while !self.fwd_frontier_u64.is_empty() && !self.bwd_frontier_u64.is_empty() {
             ctx.check_interrupted()?;
@@ -1072,6 +1236,58 @@ impl AnyWalksBfsCheck {
             return Ok(true);
         }
 
+        let mut fwd_deg: u64 = 0;
+        for t in &self.dfa.from_to_connections[self.dfa.start_state as usize] {
+            fwd_deg = fwd_deg.saturating_add(
+                self.provider
+                    .degree_hint(start_id, t.label_id, t.inverse)?,
+            );
+        }
+        if fwd_deg == 0 {
+            return Ok(false);
+        }
+        let mut bwd_deg: u64 = 0;
+        for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
+            if is_acc {
+                for t in &self.dfa.reverse_connections[s] {
+                    bwd_deg = bwd_deg.saturating_add(
+                        self.provider
+                            .degree_hint(end_id, t.label_id, t.inverse)?,
+                    );
+                }
+            }
+        }
+        if bwd_deg == 0 {
+            return Ok(false);
+        }
+        if fwd_deg >= 64 && bwd_deg >= 64 {
+            for t in &self.dfa.from_to_connections[self.dfa.start_state as usize] {
+                if self.dfa.is_final_state[t.to as usize]
+                    && let Some(edge_id) =
+                        self.provider
+                            .find_direct_edge(start_id, end_id, t.label_id, t.inverse)?
+                {
+                    ctx.path_store.reset_bidirectional(slot, self.reversed);
+                    if let PathArena::Bidirectional {
+                        fwd,
+                        bwd,
+                        meet_fwd,
+                        meet_bwd,
+                        bridge,
+                        ..
+                    } = ctx.path_store.slot_mut(slot)
+                    {
+                        fwd.push(ChainNode::root(start_id, self.dfa.start_state));
+                        bwd.push(ChainNode::root(end_id, t.to));
+                        *meet_fwd = 0;
+                        *meet_bwd = 0;
+                        *bridge = Some(BidirBridge::new(edge_id, t.label_id, t.inverse));
+                    }
+                    return Ok(true);
+                }
+            }
+        }
+
         let upper = self.provider.node_id_upper_bound();
         ctx.path_store.reset_bidirectional(slot, self.reversed);
         self.fwd_visited.reset(upper);
@@ -1107,8 +1323,8 @@ impl AnyWalksBfsCheck {
             }
         }
 
-        let mut fwd_work: u64 = 0;
-        let mut bwd_work: u64 = 0;
+        let mut fwd_work: u64 = fwd_deg;
+        let mut bwd_work: u64 = bwd_deg;
 
         while !self.fwd_frontier_entry.is_empty() && !self.bwd_frontier_entry.is_empty() {
             ctx.check_interrupted()?;
@@ -1284,6 +1500,43 @@ impl AnyWalksBfsCheck {
             return self.provider.node_exists(start_id);
         }
 
+        let mut fwd_deg: u64 = 0;
+        for t in &self.dfa.from_to_connections[self.dfa.start_state as usize] {
+            fwd_deg = fwd_deg.saturating_add(
+                self.provider
+                    .degree_hint(start_id, t.label_id, t.inverse)?,
+            );
+        }
+        if fwd_deg == 0 {
+            return Ok(false);
+        }
+        let mut bwd_deg: u64 = 0;
+        for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
+            if is_acc {
+                for t in &self.dfa.reverse_connections[s] {
+                    bwd_deg = bwd_deg.saturating_add(
+                        self.provider
+                            .degree_hint(end_id, t.label_id, t.inverse)?,
+                    );
+                }
+            }
+        }
+        if bwd_deg == 0 {
+            return Ok(false);
+        }
+        if fwd_deg >= 64 && bwd_deg >= 64 {
+            for t in &self.dfa.from_to_connections[self.dfa.start_state as usize] {
+                if self.dfa.is_final_state[t.to as usize]
+                    && self
+                        .provider
+                        .find_direct_edge(start_id, end_id, t.label_id, t.inverse)?
+                        .is_some()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+
         let upper = self.provider.node_id_upper_bound();
         self.fwd_visited.reset(upper);
         self.bwd_visited.reset(upper);
@@ -1302,8 +1555,8 @@ impl AnyWalksBfsCheck {
             }
         }
 
-        let mut fwd_work: u64 = 0;
-        let mut bwd_work: u64 = 0;
+        let mut fwd_work: u64 = fwd_deg;
+        let mut bwd_work: u64 = bwd_deg;
 
         while !self.fwd_frontier_st.is_empty() && !self.bwd_frontier_st.is_empty() {
             ctx.check_interrupted()?;
