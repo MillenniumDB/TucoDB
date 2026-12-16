@@ -1,3 +1,4 @@
+pub mod csr_cache;
 pub mod datetime;
 pub mod decimal;
 pub mod numeric;
@@ -20,6 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use csr_cache::{CsrAdj, CsrCache, CsrEdges, DEFAULT_MAX_CSR_BYTES};
 pub use datetime::{DateTime, DateTimeType};
 pub use graph_catalog::{DeleteEdgeOutcome, DeleteNodeOutcome, GraphCatalog, PropertyChange};
 pub use header::*;

@@ -237,58 +237,93 @@ impl BindingIter for HashGroupBy {
         let mut group_map: HashMap<Vec<Value>, usize> = HashMap::new();
         let mut group_accs: Vec<Vec<Accumulator>> = Vec::new();
 
-        while self.child.next(ctx)? {
-            ctx.check_interrupted()?;
+        if self.group_exprs.is_empty() {
+            // Fast path for global aggregation (no GROUP BY): avoid hashing an empty Vec<Value>
+            // on every single input row.
+            let mut accs: Vec<Accumulator> = self
+                .aggregates
+                .iter()
+                .map(|a| Accumulator::new(a.kind, a.distinct))
+                .collect();
 
-            let mut key = Vec::with_capacity(self.group_exprs.len());
-            for (expr, _) in &self.group_exprs {
-                key.push(expr.eval(ctx)?.into_owned());
-            }
-
-            let bucket_idx = if let Some(&idx) = group_map.get(&key) {
-                idx
-            } else {
-                let idx = group_accs.len();
-                group_map.insert(key.clone(), idx);
-                group_order.push(key);
-                let accs = self
-                    .aggregates
-                    .iter()
-                    .map(|a| Accumulator::new(a.kind, a.distinct))
-                    .collect();
-                group_accs.push(accs);
-                idx
-            };
-
-            let accs = &mut group_accs[bucket_idx];
-            for (agg, acc) in self.aggregates.iter().zip(accs.iter_mut()) {
-                match &agg.expr {
-                    None if agg.distinct => {
-                        let row_key: Vec<Value> = agg
-                            .star_vars
-                            .iter()
-                            .map(|v| ctx.binding.get(v).clone())
-                            .collect();
-                        acc.feed_star_distinct(row_key);
-                    }
-                    None => acc.feed_star(),
-                    Some(expr) => {
-                        let val = expr.eval(ctx)?.into_owned();
-                        acc.feed(val);
+            while self.child.next(ctx)? {
+                ctx.check_interrupted()?;
+                for (agg, acc) in self.aggregates.iter().zip(accs.iter_mut()) {
+                    match &agg.expr {
+                        None if agg.distinct => {
+                            let row_key: Vec<Value> = agg
+                                .star_vars
+                                .iter()
+                                .map(|v| ctx.binding.get(v).clone())
+                                .collect();
+                            acc.feed_star_distinct(row_key);
+                        }
+                        None => acc.feed_star(),
+                        Some(expr) => {
+                            if agg.kind == AggregateKind::Count && !agg.distinct {
+                                if !expr.eval(ctx)?.is_null() {
+                                    acc.feed_star();
+                                }
+                            } else {
+                                let val = expr.eval(ctx)?.into_owned();
+                                acc.feed(val);
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        // Implicit global aggregation over 0 input rows emits 1 row with empty accumulators
-        if self.group_exprs.is_empty() && group_accs.is_empty() {
             group_order.push(Vec::new());
-            group_accs.push(
-                self.aggregates
-                    .iter()
-                    .map(|a| Accumulator::new(a.kind, a.distinct))
-                    .collect(),
-            );
+            group_accs.push(accs);
+        } else {
+            while self.child.next(ctx)? {
+                ctx.check_interrupted()?;
+
+                let mut key = Vec::with_capacity(self.group_exprs.len());
+                for (expr, _) in &self.group_exprs {
+                    key.push(expr.eval(ctx)?.into_owned());
+                }
+
+                let bucket_idx = if let Some(&idx) = group_map.get(&key) {
+                    idx
+                } else {
+                    let idx = group_accs.len();
+                    group_map.insert(key.clone(), idx);
+                    group_order.push(key);
+                    let accs = self
+                        .aggregates
+                        .iter()
+                        .map(|a| Accumulator::new(a.kind, a.distinct))
+                        .collect();
+                    group_accs.push(accs);
+                    idx
+                };
+
+                let accs = &mut group_accs[bucket_idx];
+                for (agg, acc) in self.aggregates.iter().zip(accs.iter_mut()) {
+                    match &agg.expr {
+                        None if agg.distinct => {
+                            let row_key: Vec<Value> = agg
+                                .star_vars
+                                .iter()
+                                .map(|v| ctx.binding.get(v).clone())
+                                .collect();
+                            acc.feed_star_distinct(row_key);
+                        }
+                        None => acc.feed_star(),
+                        Some(expr) => {
+                            if agg.kind == AggregateKind::Count && !agg.distinct {
+                                if !expr.eval(ctx)?.is_null() {
+                                    acc.feed_star();
+                                }
+                            } else {
+                                let val = expr.eval(ctx)?.into_owned();
+                                acc.feed(val);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         let var_count = ctx.binding.len();

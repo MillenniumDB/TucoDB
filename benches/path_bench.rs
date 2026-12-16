@@ -36,10 +36,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hupaludb::query::executor::binding_id_iter::paths::{
-    AnyWalksBfsCheck, SingleLabelAnyWalksEnum,
+    AnyWalksBfsCheck, MsBfsKernel, RESTRICT_TRAILS, RestrictedBfsEnum, SingleLabelAnyWalksEnum,
 };
 use hupaludb::query::executor::{BindingIdIter, PathIndexProvider, RpqDfa};
-use hupaludb::query::logical::path::PathExpr;
+use hupaludb::query::logical::path::{PathExpr, PathSelector};
 use hupaludb::query::logical::pattern::VarOr;
 use hupaludb::query::var::{Var, VarType};
 use hupaludb::{
@@ -51,6 +51,10 @@ const MAIN_NODES: usize = 150_000;
 const DISCONN_NODES: usize = 50_000;
 const DEFAULT_HUB_DEGREE: usize = 25_000;
 const AVG_DEGREE: usize = 5;
+const BENCH_SCHEMA_VERSION: &str = "2";
+const WIDE_ALT_NODES: usize = 20_000;
+const WIDE_ALT_LABELS: usize = 8;
+const SMALL_COMP_NODES: usize = 256;
 
 struct CliConfig {
     db_dir: PathBuf,
@@ -154,8 +158,16 @@ impl Rng {
 
 fn ensure_benchmark_db(db_dir: &Path, regen: bool, hub_degree: usize) -> Result<()> {
     let db_file = db_dir.join("graph.db");
-    if !regen && db_file.exists() {
-        println!("Using existing benchmark database at {}", db_dir.display());
+    let version_file = db_dir.join("bench_version.txt");
+    let version_ok = fs::read_to_string(&version_file)
+        .map(|s| s.trim() == BENCH_SCHEMA_VERSION)
+        .unwrap_or(false);
+    if !regen && db_file.exists() && version_ok {
+        println!(
+            "Using existing benchmark database at {} (schema v{})",
+            db_dir.display(),
+            BENCH_SCHEMA_VERSION
+        );
         return Ok(());
     }
 
@@ -268,6 +280,41 @@ fn ensure_benchmark_db(db_dir: &Path, regen: bool, hub_degree: usize) -> Result<
             }
         }
 
+        // 9. Wide-alternation subgraph (:L0..:L7 across N0..N19999, isolated from :Knows/:A/:B)
+        for i in 0..WIDE_ALT_NODES {
+            let next = (i + 1) % WIDE_ALT_NODES;
+            let l_backbone = i % WIDE_ALT_LABELS;
+            writeln!(w, "N{i}->N{next} :L{l_backbone}")?;
+            let l_rand = rng.usize_below(WIDE_ALT_LABELS);
+            let dst = rng.usize_below(WIDE_ALT_NODES);
+            writeln!(w, "N{i}->N{dst} :L{l_rand}")?;
+        }
+
+        // 10. Hub-to-hub 1-hop subgraph (:HubEdge, isolated from :Knows/:A/:B):
+        //     H_out has `hub_degree` outgoing :HubEdge edges, H_in has `hub_degree` incoming
+        //     :HubEdge edges, plus 1 direct edge H_out -> H_in.
+        writeln!(w, "H_out :HubOut")?;
+        writeln!(w, "H_in :HubIn")?;
+        for i in 0..hub_degree {
+            let target = (i * 5) % MAIN_NODES;
+            writeln!(w, "H_out->N{target} :HubEdge")?;
+            writeln!(w, "N{target}->H_in :HubEdge")?;
+        }
+        writeln!(w, "H_out->H_in :HubEdge")?;
+
+        // 11. Small strongly-connected 256-node component M0..M255 (:Small) for unfixed MS-BFS
+        for i in 0..SMALL_COMP_NODES {
+            writeln!(w, "M{i} :SmallNode")?;
+        }
+        for i in 0..SMALL_COMP_NODES {
+            let next = (i + 1) % SMALL_COMP_NODES;
+            writeln!(w, "M{i}->M{next} :Small")?;
+            for _ in 0..3 {
+                let dst = rng.usize_below(SMALL_COMP_NODES);
+                writeln!(w, "M{i}->M{dst} :Small")?;
+            }
+        }
+
         w.flush()?;
     }
     println!("Generated .qm in {:.2}s. Running BulkImporter...", gen_start.elapsed().as_secs_f64());
@@ -276,6 +323,7 @@ fn ensure_benchmark_db(db_dir: &Path, regen: bool, hub_degree: usize) -> Result<
     let mut importer = BulkImporter::new(ImportConfig::default())?;
     let summary = importer.import_from_file(&qm_path, db_dir)?;
     let _ = fs::remove_file(&qm_path);
+    fs::write(&version_file, BENCH_SCHEMA_VERSION)?;
     println!(
         "Imported {} nodes, {} edges in {:.2}s ({} pages).",
         summary.node_count,
@@ -611,7 +659,8 @@ fn main() -> Result<()> {
             .with_buffer_pool_mb(cfg.pool_mb),
     )?;
     let catalog = db.catalog().clone();
-    let provider = PathIndexProvider::new(catalog.clone());
+    // Pre-Bundle-1+2 baseline provider MUST bypass CSR so Part B stays an honest B+Tree A/B.
+    let provider = PathIndexProvider::without_csr(catalog.clone());
 
     let matches_filter = |name: &str| -> bool {
         let lname = name.to_lowercase();
@@ -705,6 +754,76 @@ fn main() -> Result<()> {
             "e2e_any_shortest_join_enum_40_starts",
             "MATCH (?a :ProbeSrc), (?a)=[ANY SHORTEST WALKS :Knows{1,4}]=>(?b) RETURN COUNT(?b)",
         ),
+        // --- Proving benchmarks & guards for pending optimizations #6, #7, #8, #9, #10 ---
+        // #8: Path materialization elision controls & correctness guards
+        (
+            "e2e_any_shortest_enum_path_notnull_150k",
+            "MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(?t) WHERE ?p IS NOT NULL RETURN COUNT(?t)",
+        ),
+        (
+            "e2e_any_shortest_enum_path_len_150k",
+            "MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(?t) RETURN SUM(LEN(?p))",
+        ),
+        (
+            "e2e_any_shortest_enum_path_str_b5",
+            "MATCH (N0)=[ANY SHORTEST ?p :Knows{1,5}]=>(?t) RETURN COUNT(STR(?p))",
+        ),
+        (
+            "e2e_any_shortest_enum_path_distinct_b5",
+            "MATCH (N0)=[ANY SHORTEST ?p :Knows{1,5}]=>(?t) RETURN COUNT(DISTINCT ?p)",
+        ),
+        (
+            "e2e_optional_path_count_unreachable",
+            "MATCH (?a :ProbeSrc) OPTIONAL { (?a)=[ANY SHORTEST ?p :Knows+]=>(U0) } RETURN COUNT(?p)",
+        ),
+        // #7: Backward co-reachability pruning for TRAILS / SIMPLE / ACYCLIC Check + overhead guard
+        (
+            "e2e_any_simple_check_unreachable_b7",
+            "MATCH (N0)=[ANY SIMPLE ?p :Knows{1,7}]=>(U0) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_all_trails_check_unreachable_b7",
+            "MATCH (N0)=[ALL TRAILS ?p :Knows{1,7}]=>(U0) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_any_simple_check_dead_target_b7",
+            "MATCH (N0)=[ANY SIMPLE ?p :Knows{1,7}]=>(M0) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_any_acyclic_check_hub_to_b2",
+            "MATCH (H0)=[ANY ACYCLIC ?p :Knows+]=>(B2) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_all_shortest_acyclic_hub_to_b2",
+            "MATCH (H0)=[ALL SHORTEST ACYCLIC ?p :Knows+]=>(B2) RETURN COUNT(?p)",
+        ),
+        (
+            "e2e_any_trails_check_short_2hop_guard",
+            "MATCH (N0)=[ANY TRAILS ?p :Knows+]=>(N2) RETURN COUNT(?p)",
+        ),
+        // #6: Multi-source BFS (MS-BFS) transitive closure workloads
+        (
+            "e2e_any_shortest_join_enum_40_closure",
+            "MATCH (?a :ProbeSrc), (?a)=[ANY SHORTEST WALKS :Knows+]=>(?b) RETURN COUNT(?b)",
+        ),
+        (
+            "e2e_any_shortest_unfixed_closure_256",
+            "MATCH (?a)=[ANY SHORTEST WALKS :Small+]=>(?b) RETURN COUNT(?b)",
+        ),
+        // #9: Deeper restricted enum for PathNeighborIter pinned-leaf batching
+        (
+            "e2e_all_trails_enum_bounded_7",
+            "MATCH (N0)=[ALL TRAILS ?p :Knows{1,7}]=>(?t) RETURN COUNT(?p)",
+        ),
+        // #10: Wide alternation & hub-to-hub 1-hop short-circuit
+        (
+            "e2e_wide_alt_8labels_enum_20k",
+            "MATCH (N0)=[ANY SHORTEST (:L0 | :L1 | :L2 | :L3 | :L4 | :L5 | :L6 | :L7)+]=>(?t) RETURN COUNT(?t)",
+        ),
+        (
+            "e2e_hub_to_hub_1hop_check",
+            "MATCH (H_out)=[ANY SHORTEST ?p :HubEdge+]=>(H_in) RETURN COUNT(?p)",
+        ),
     ];
 
     println!("\n=== Part A: End-to-End MQL RPQ Queries (200k nodes, ~1.3M edges, pool={} MB) ===", cfg.pool_mb);
@@ -762,15 +881,6 @@ fn main() -> Result<()> {
             summary_val
         );
         saved_rows.push((name.to_string(), med_ms));
-    }
-
-    if let Some(ref path) = cfg.save_path {
-        let mut out = String::new();
-        for (k, v) in &saved_rows {
-            out.push_str(&format!("{k}\t{v:.4}\n"));
-        }
-        fs::write(path, out)?;
-        println!("Saved E2E baseline to {}", path.display());
     }
 
     // =========================================================================
@@ -837,14 +947,20 @@ fn main() -> Result<()> {
             run_optimized_enum::<false>(&catalog, &dfa_knows, n0)
         })?;
         assert_eq!(b_cnt, o_cnt, "Count mismatch on ab_enum_endpoint_150k");
+        let o_ms = o_med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_enum_endpoint_150k")
+            .map(|&old| format!("  (vs {:.1}ms => {:.2}x)", old, old / o_ms.max(0.001)))
+            .unwrap_or_default();
         println!(
-            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}",
+            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}{cmp}",
             "ab_enum_endpoint_150k",
             b_med.as_secs_f64() * 1000.0,
-            o_med.as_secs_f64() * 1000.0,
+            o_ms,
             b_med.as_secs_f64() / o_med.as_secs_f64().max(1e-9),
             format!("n={o_cnt}")
         );
+        saved_rows.push(("ab_enum_endpoint_150k".to_string(), o_ms));
     }
 
     // AB-2: Single-label Enum With Path (150k nodes, 750k edges)
@@ -856,14 +972,20 @@ fn main() -> Result<()> {
             run_optimized_enum::<true>(&catalog, &dfa_knows, n0)
         })?;
         assert_eq!(b_cnt, o_cnt, "Count mismatch on ab_enum_with_path_150k");
+        let o_ms = o_med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_enum_with_path_150k")
+            .map(|&old| format!("  (vs {:.1}ms => {:.2}x)", old, old / o_ms.max(0.001)))
+            .unwrap_or_default();
         println!(
-            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}",
+            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}{cmp}",
             "ab_enum_with_path_150k",
             b_med.as_secs_f64() * 1000.0,
-            o_med.as_secs_f64() * 1000.0,
+            o_ms,
             b_med.as_secs_f64() / o_med.as_secs_f64().max(1e-9),
             format!("n={o_cnt}")
         );
+        saved_rows.push(("ab_enum_with_path_150k".to_string(), o_ms));
     }
 
     // AB-3: Skewed Hub H0 (25k edges) -> Narrow 7-hop Target T_far
@@ -876,14 +998,20 @@ fn main() -> Result<()> {
             run_optimized_check_batch(&catalog, &dfa_knows, &single_pair)
         })?;
         assert_eq!(b_hit as usize, o_hits, "Mismatch on ab_check_hub_skew_far");
+        let o_ms = o_med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_check_hub_skew_far")
+            .map(|&old| format!("  (vs {:.1}ms => {:.2}x)", old, old / o_ms.max(0.001)))
+            .unwrap_or_default();
         println!(
-            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}",
+            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}{cmp}",
             "ab_check_hub_skew_far",
             b_med.as_secs_f64() * 1000.0,
-            o_med.as_secs_f64() * 1000.0,
+            o_ms,
             b_med.as_secs_f64() / o_med.as_secs_f64().max(1e-9),
             format!("hit={o_hits}")
         );
+        saved_rows.push(("ab_check_hub_skew_far".to_string(), o_ms));
     }
 
     // AB-4: Large Unreachable Bidirectional Check (150k vs 50k disconnected component)
@@ -896,14 +1024,20 @@ fn main() -> Result<()> {
             run_optimized_check_batch(&catalog, &dfa_knows, &single_pair)
         })?;
         assert_eq!(b_hit as usize, o_hits, "Mismatch on ab_check_unreachable_50k");
+        let o_ms = o_med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_check_unreachable_50k")
+            .map(|&old| format!("  (vs {:.1}ms => {:.2}x)", old, old / o_ms.max(0.001)))
+            .unwrap_or_default();
         println!(
-            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}",
+            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}{cmp}",
             "ab_check_unreachable_50k",
             b_med.as_secs_f64() * 1000.0,
-            o_med.as_secs_f64() * 1000.0,
+            o_ms,
             b_med.as_secs_f64() / o_med.as_secs_f64().max(1e-9),
             format!("hit={o_hits}")
         );
+        saved_rows.push(("ab_check_unreachable_50k".to_string(), o_ms));
     }
 
     // AB-5: Multi-State DFA (:A/:B)+ Unreachable Bidirectional Check (100k vs 40k component)
@@ -919,14 +1053,20 @@ fn main() -> Result<()> {
             b_hit as usize, o_hits,
             "Mismatch on ab_check_multistate_unreachable_40k"
         );
+        let o_ms = o_med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_check_multistate_unreachable_40k")
+            .map(|&old| format!("  (vs {:.1}ms => {:.2}x)", old, old / o_ms.max(0.001)))
+            .unwrap_or_default();
         println!(
-            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}",
+            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}{cmp}",
             "ab_check_multistate_unreachable_40k",
             b_med.as_secs_f64() * 1000.0,
-            o_med.as_secs_f64() * 1000.0,
+            o_ms,
             b_med.as_secs_f64() / o_med.as_secs_f64().max(1e-9),
             format!("hit={o_hits}")
         );
+        saved_rows.push(("ab_check_multistate_unreachable_40k".to_string(), o_ms));
     }
 
     // AB-6: 1,600 Multi-Probe Join Checks (buffer reuse + dirty-word clear + skip node_exists)
@@ -944,14 +1084,471 @@ fn main() -> Result<()> {
             run_optimized_check_batch(&catalog, &dfa_knows, &probe_pairs)
         })?;
         assert_eq!(b_hits, o_hits, "Mismatch on ab_check_1600_join_probes");
+        let o_ms = o_med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_check_1600_join_probes")
+            .map(|&old| format!("  (vs {:.1}ms => {:.2}x)", old, old / o_ms.max(0.001)))
+            .unwrap_or_default();
         println!(
-            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}",
+            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}{cmp}",
             "ab_check_1600_join_probes",
             b_med.as_secs_f64() * 1000.0,
-            o_med.as_secs_f64() * 1000.0,
+            o_ms,
             b_med.as_secs_f64() / o_med.as_secs_f64().max(1e-9),
             format!("hits={o_hits}")
         );
+        saved_rows.push(("ab_check_1600_join_probes".to_string(), o_ms));
+    }
+
+    // AB-7: 40-source transitive closure (40x SingleLabelAnyWalksEnum<false> vs 1x 64-wide MsBfsKernel)
+    if matches_filter("ab_ms_bfs_40_closure") {
+        let srcs: Vec<NodeId> = (0..40)
+            .map(|a| resolve_node(&catalog, &format!("N{a}")))
+            .collect();
+        let src_ids: Vec<u64> = srcs.iter().map(|n| n.id).collect();
+        let (s_med, _, _, s_cnt) = measure_median(cfg.warmup, cfg.iters, || {
+            let mut total = 0usize;
+            for &s in &srcs {
+                total += run_optimized_enum::<false>(&catalog, &dfa_knows, s)?;
+            }
+            Ok(total)
+        })?;
+        let (m_med, _, _, m_cnt) = measure_median(cfg.warmup, cfg.iters, || {
+            let mut kernel = MsBfsKernel::new(PathIndexProvider::new(catalog.clone()), dfa_knows.clone());
+            let ctx = ExecutionContext::new(catalog.clone(), 16, 2);
+            kernel.start_batch(&src_ids)?;
+            let mut total = 0usize;
+            while kernel.next_pair(&ctx)?.is_some() {
+                total += 1;
+            }
+            Ok(total)
+        })?;
+        assert_eq!(s_cnt, m_cnt, "Count mismatch on ab_ms_bfs_40_closure");
+        let m_ms = m_med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_ms_bfs_40_closure")
+            .map(|&old| format!("  (vs {:.1}ms => {:.2}x)", old, old / m_ms.max(0.001)))
+            .unwrap_or_default();
+        println!(
+            "{:<40} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>10}{cmp}",
+            "ab_ms_bfs_40_closure",
+            s_med.as_secs_f64() * 1000.0,
+            m_ms,
+            s_med.as_secs_f64() / m_med.as_secs_f64().max(1e-9),
+            format!("n={m_cnt}")
+        );
+        saved_rows.push(("ab_ms_bfs_40_closure".to_string(), m_ms));
+    }
+
+    // AB-8..10: Cold B+Tree cursor benchmarks (PathNeighborIter, StartNodeIter, AllNodesIter)
+    //           measuring Optimization #9 pinned-leaf batching directly (bypassing CSR).
+    let knows_lid = catalog.get_label_id("Knows");
+    if matches_filter("ab_bpt_neighbors_hub_25k") {
+        let (med, _, _, cnt) = measure_median(cfg.warmup, cfg.iters, || {
+            let mut it = provider.neighbors(h0.id, knows_lid, false)?;
+            let mut n = 0usize;
+            while it.next_edge()?.is_some() {
+                n += 1;
+            }
+            Ok(n)
+        })?;
+        let ms = med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_bpt_neighbors_hub_25k")
+            .map(|&old| format!("  (vs {:.2}ms => {:.2}x)", old, old / ms.max(0.001)))
+            .unwrap_or_default();
+        println!(
+            "{:<40} {:>10} {:>10.2}ms {:>10} {:>10}{cmp}",
+            "ab_bpt_neighbors_hub_25k",
+            "-",
+            ms,
+            "-",
+            format!("e={cnt}")
+        );
+        saved_rows.push(("ab_bpt_neighbors_hub_25k".to_string(), ms));
+    }
+
+    if matches_filter("ab_bpt_neighbors_trails_b7") {
+        let dfa_b7 = RpqDfa::compile(
+            &PathExpr::Repeat {
+                inner: Box::new(PathExpr::Label {
+                    label: "Knows".into(),
+                    inverse: false,
+                }),
+                min: 1,
+                max: Some(7),
+            },
+            &catalog,
+        )
+        .unwrap();
+        let (med, _, _, cnt) = measure_median(cfg.warmup, cfg.iters, || {
+            let end_var = Var::new(0, "?t", VarType::Node, 0);
+            let mut it = RestrictedBfsEnum::<RESTRICT_TRAILS>::new(
+                PathIndexProvider::without_csr(catalog.clone()),
+                dfa_b7.clone(),
+                VarOr::Term(n0),
+                end_var,
+                None,
+                false,
+                PathSelector::All,
+                "bench".into(),
+                None,
+            );
+            let mut ctx = ExecutionContext::new(catalog.clone(), 16, 1);
+            it.begin(&mut ctx)?;
+            let mut n = 0usize;
+            while it.next(&mut ctx)? {
+                n += 1;
+            }
+            Ok(n)
+        })?;
+        let ms = med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_bpt_neighbors_trails_b7")
+            .map(|&old| format!("  (vs {:.2}ms => {:.2}x)", old, old / ms.max(0.001)))
+            .unwrap_or_default();
+        println!(
+            "{:<40} {:>10} {:>10.2}ms {:>10} {:>10}{cmp}",
+            "ab_bpt_neighbors_trails_b7",
+            "-",
+            ms,
+            "-",
+            format!("n={cnt}")
+        );
+        saved_rows.push(("ab_bpt_neighbors_trails_b7".to_string(), ms));
+    }
+
+    if matches_filter("ab_bpt_start_and_all_nodes") {
+        let (med, _, _, cnt) = measure_median(cfg.warmup, cfg.iters, || {
+            let mut s_it = provider.start_nodes(knows_lid, false)?;
+            let mut n = 0usize;
+            while s_it.next_node()?.is_some() {
+                n += 1;
+            }
+            let mut a_it = provider.all_nodes()?;
+            while a_it.next_node()?.is_some() {
+                n += 1;
+            }
+            Ok(n)
+        })?;
+        let ms = med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_bpt_start_and_all_nodes")
+            .map(|&old| format!("  (vs {:.2}ms => {:.2}x)", old, old / ms.max(0.001)))
+            .unwrap_or_default();
+        println!(
+            "{:<40} {:>10} {:>10.2}ms {:>10} {:>10}{cmp}",
+            "ab_bpt_start_and_all_nodes",
+            "-",
+            ms,
+            "-",
+            format!("n={cnt}")
+        );
+        saved_rows.push(("ab_bpt_start_and_all_nodes".to_string(), ms));
+    }
+
+    // AB-11 & AB-12: #10 proving benchmarks (cold B+Tree wide-alternation & hub-to-hub 1-hop)
+    if matches_filter("ab_bpt_wide_alt_8labels") {
+        let dfa_wide = RpqDfa::compile(
+            &PathExpr::Repeat {
+                inner: Box::new(PathExpr::Alt(
+                    (0..WIDE_ALT_LABELS)
+                        .map(|i| PathExpr::Label {
+                            label: format!("L{i}"),
+                            inverse: false,
+                        })
+                        .collect(),
+                )),
+                min: 1,
+                max: None,
+            },
+            &catalog,
+        )
+        .unwrap();
+        let (med, _, _, cnt) = measure_median(cfg.warmup, cfg.iters, || {
+            let end_var = Var::new(0, "?t", VarType::Node, 0);
+            let mut it = hupaludb::query::executor::binding_id_iter::paths::AnyWalksBfsEnum::<
+                false,
+                false,
+            >::new(
+                PathIndexProvider::without_csr(catalog.clone()),
+                dfa_wide.clone(),
+                VarOr::Term(n0),
+                end_var,
+                None,
+                false,
+                "bench".into(),
+                None,
+            );
+            let mut ctx = ExecutionContext::new(catalog.clone(), 16, 1);
+            it.begin(&mut ctx)?;
+            let mut n = 0usize;
+            while it.next(&mut ctx)? {
+                n += 1;
+            }
+            Ok(n)
+        })?;
+        let ms = med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_bpt_wide_alt_8labels")
+            .map(|&old| format!("  (vs {:.2}ms => {:.2}x)", old, old / ms.max(0.001)))
+            .unwrap_or_default();
+        println!(
+            "{:<40} {:>10} {:>10.2}ms {:>10} {:>10}{cmp}",
+            "ab_bpt_wide_alt_8labels",
+            "-",
+            ms,
+            "-",
+            format!("n={cnt}")
+        );
+        saved_rows.push(("ab_bpt_wide_alt_8labels".to_string(), ms));
+    }
+
+    if matches_filter("ab_bpt_hub_to_hub_1hop") {
+        let h_out = resolve_node(&catalog, "H_out");
+        let h_in = resolve_node(&catalog, "H_in");
+        let dfa_hub = RpqDfa::compile(
+            &PathExpr::Repeat {
+                inner: Box::new(PathExpr::Label {
+                    label: "HubEdge".into(),
+                    inverse: false,
+                }),
+                min: 1,
+                max: None,
+            },
+            &catalog,
+        )
+        .unwrap();
+        let (med, _, _, hits) = measure_median(cfg.warmup, cfg.iters, || {
+            let mut it = AnyWalksBfsCheck::new(
+                PathIndexProvider::without_csr(catalog.clone()),
+                dfa_hub.clone(),
+                VarOr::Term(h_out),
+                VarOr::Term(h_in),
+                None,
+                false,
+                "bench".into(),
+                None,
+            );
+            let mut ctx = ExecutionContext::new(catalog.clone(), 16, 1);
+            it.begin(&mut ctx)?;
+            Ok(usize::from(it.next(&mut ctx)?))
+        })?;
+        let ms = med.as_secs_f64() * 1000.0;
+        let cmp = compare_map
+            .get("ab_bpt_hub_to_hub_1hop")
+            .map(|&old| format!("  (vs {:.2}ms => {:.2}x)", old, old / ms.max(0.001)))
+            .unwrap_or_default();
+        println!(
+            "{:<40} {:>10} {:>10.2}ms {:>10} {:>10}{cmp}",
+            "ab_bpt_hub_to_hub_1hop",
+            "-",
+            ms,
+            "-",
+            format!("hit={hits}")
+        );
+        saved_rows.push(("ab_bpt_hub_to_hub_1hop".to_string(), ms));
+    }
+
+    // =========================================================================
+    // Part C: Lifecycle Benchmarks (Cold Open, Warm Steady-State, Write Invalidation)
+    // =========================================================================
+    let any_lc = [
+        "lc_cold_open_check_hub_to_far",
+        "lc_cold_open_enum_150k",
+        "lc_warm_after_cold_enum_150k",
+        "lc_write_invalidate_check",
+    ]
+    .iter()
+    .any(|n| matches_filter(n));
+
+    if any_lc {
+        println!("\n=== Part C: Cold-Start, Warm-Cache & Write-Invalidation Lifecycle ===");
+        println!(
+            "{:<42} {:>10} {:>10} {:>10} {:>12}",
+            "Benchmark", "Median", "Min", "Max", "Result"
+        );
+        println!("{}", "-".repeat(88));
+
+        let print_lc = |name: &str,
+                        med: Duration,
+                        min: Duration,
+                        max: Duration,
+                        summary: &str,
+                        saved: &mut Vec<(String, f64)>| {
+            let med_ms = med.as_secs_f64() * 1000.0;
+            let cmp = compare_map
+                .get(name)
+                .map(|&old| format!("  (vs {:.1}ms => {:.2}x)", old, old / med_ms.max(0.001)))
+                .unwrap_or_default();
+            println!(
+                "{:<42} {:>8.2}ms {:>8.2}ms {:>8.2}ms {:>12}{cmp}",
+                name,
+                med_ms,
+                min.as_secs_f64() * 1000.0,
+                max.as_secs_f64() * 1000.0,
+                summary
+            );
+            saved.push((name.to_string(), med_ms));
+        };
+
+        // LC-1: Cold first-query single Check on freshly opened Database (guards against eager CSR build)
+        if matches_filter("lc_cold_open_check_hub_to_far") {
+            let (med, min, max, res_str) = measure_median(0, cfg.iters, || {
+                let fresh = Database::open_with_config(
+                    &cfg.db_dir,
+                    DatabaseConfig::default()
+                        .with_read_only(true)
+                        .with_buffer_pool_mb(cfg.pool_mb),
+                )?;
+                let res = fresh.query(
+                    "MATCH (H0)=[ANY SHORTEST ?p :Knows+]=>(T_far) RETURN COUNT(?p)",
+                )?;
+                let cnt = res
+                    .rows()
+                    .first()
+                    .and_then(|r| r.get(0))
+                    .map(|v| format!("{v}"))
+                    .unwrap_or_default();
+                assert_eq!(cnt, "1");
+                Ok(cnt)
+            })?;
+            print_lc(
+                "lc_cold_open_check_hub_to_far",
+                med,
+                min,
+                max,
+                &res_str,
+                &mut saved_rows,
+            );
+        }
+
+        // LC-2 & LC-3: Cold first-query Enum vs Warm follow-up queries on the same fresh Database
+        if matches_filter("lc_cold_open_enum_150k")
+            || matches_filter("lc_warm_after_cold_enum_150k")
+        {
+            let mut cold_samples = Vec::with_capacity(cfg.iters);
+            let mut warm_samples = Vec::with_capacity(cfg.iters);
+            let mut last_cnt = String::new();
+            for _ in 0..cfg.iters {
+                let fresh = Database::open_with_config(
+                    &cfg.db_dir,
+                    DatabaseConfig::default()
+                        .with_read_only(true)
+                        .with_buffer_pool_mb(cfg.pool_mb),
+                )?;
+                let t0 = Instant::now();
+                let res =
+                    fresh.query("MATCH (N0)=[ANY SHORTEST :Knows+]=>(?t) RETURN COUNT(?t)")?;
+                cold_samples.push(t0.elapsed());
+                last_cnt = res
+                    .rows()
+                    .first()
+                    .and_then(|r| r.get(0))
+                    .map(|v| format!("{v}"))
+                    .unwrap_or_default();
+                assert_eq!(last_cnt, "150007");
+
+                let t1 = Instant::now();
+                let res2 =
+                    fresh.query("MATCH (N0)=[ANY SHORTEST :Knows+]=>(?t) RETURN COUNT(?t)")?;
+                warm_samples.push(t1.elapsed());
+                let cnt2 = res2
+                    .rows()
+                    .first()
+                    .and_then(|r| r.get(0))
+                    .map(|v| format!("{v}"))
+                    .unwrap_or_default();
+                assert_eq!(cnt2, "150007");
+            }
+            cold_samples.sort();
+            warm_samples.sort();
+            if matches_filter("lc_cold_open_enum_150k") {
+                print_lc(
+                    "lc_cold_open_enum_150k",
+                    cold_samples[cold_samples.len() / 2],
+                    cold_samples[0],
+                    cold_samples[cold_samples.len() - 1],
+                    &last_cnt,
+                    &mut saved_rows,
+                );
+            }
+            if matches_filter("lc_warm_after_cold_enum_150k") {
+                print_lc(
+                    "lc_warm_after_cold_enum_150k",
+                    warm_samples[warm_samples.len() / 2],
+                    warm_samples[0],
+                    warm_samples[warm_samples.len() - 1],
+                    &last_cnt,
+                    &mut saved_rows,
+                );
+            }
+        }
+
+        // LC-4: Write-invalidation round-trip on a temporary RW copy (INSERT bridge -> Check=1 -> rollback -> Check=0)
+        if matches_filter("lc_write_invalidate_check") {
+            let scratch_dir = cfg.db_dir.join("scratch_rw");
+            if scratch_dir.exists() {
+                fs::remove_dir_all(&scratch_dir)?;
+            }
+            fs::create_dir_all(&scratch_dir)?;
+            fs::copy(cfg.db_dir.join("graph.db"), scratch_dir.join("graph.db"))?;
+
+            let rw_db = Database::open_with_config(
+                &scratch_dir,
+                DatabaseConfig::default().with_buffer_pool_mb(cfg.pool_mb),
+            )?;
+            let check_q_valid = "MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(U0) RETURN COUNT(?p)";
+
+            // Warm initial state (disconnected -> 0)
+            let init_res = rw_db.query(check_q_valid)?;
+            assert_eq!(init_res.rows()[0].get(0), Some(&Value::Int(0)));
+
+            let (med, min, max, summary) = measure_median(cfg.warmup, cfg.iters, || {
+                let mut tx = rw_db.begin_write()?;
+                tx.execute("INSERT (N0)-[:Knows]->(U0)")?;
+                // Query inside/after mutation must observe the new bridge edge immediately (1)
+                let during_res = tx.query(check_q_valid)?;
+                assert_eq!(
+                    during_res.rows()[0].get(0),
+                    Some(&Value::Int(1)),
+                    "Post-INSERT RPQ failed to see newly inserted edge (stale cache!)"
+                );
+                // Rollback must invalidate any cached view built during the tx (back to 0)
+                tx.rollback()?;
+                let after_res = rw_db.query(check_q_valid)?;
+                assert_eq!(
+                    after_res.rows()[0].get(0),
+                    Some(&Value::Int(0)),
+                    "Post-rollback RPQ still saw rolled-back edge (stale cache!)"
+                );
+                Ok("0->1->0".to_string())
+            })?;
+            drop(rw_db);
+            let _ = fs::remove_dir_all(&scratch_dir);
+            print_lc(
+                "lc_write_invalidate_check",
+                med,
+                min,
+                max,
+                &summary,
+                &mut saved_rows,
+            );
+        }
+        println!(
+            "\nCSR cache footprint on shared DB: {} entries, {:.2} MiB",
+            catalog.csr_cache.cached_count(),
+            catalog.csr_cache.memory_bytes() as f64 / (1024.0 * 1024.0)
+        );
+    }
+
+    if let Some(ref path) = cfg.save_path {
+        let mut out = String::new();
+        for (k, v) in &saved_rows {
+            out.push_str(&format!("{k}\t{v:.4}\n"));
+        }
+        fs::write(path, out)?;
+        println!("\nSaved {} benchmark medians to {}", saved_rows.len(), path.display());
     }
 
     Ok(())
