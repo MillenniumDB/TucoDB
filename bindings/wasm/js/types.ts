@@ -7,6 +7,9 @@ export type QueryValue =
   | Date
   | Uint8Array
   | Tensor
+  | GraphNode
+  | GraphEdge
+  | GraphPath
   | QueryValue[]
   | { [key: string]: QueryValue };
 
@@ -21,6 +24,8 @@ export type ParamValue =
   | Tensor
   | Float32Array
   | Float64Array
+  | GraphNode
+  | GraphEdge
   | ParamValue[]
   | { [key: string]: ParamValue };
 
@@ -379,6 +384,84 @@ export class Tensor implements Iterable<number> {
   }
 }
 
+/** A node in a result. Can be passed back as a parameter, as in `RETURN PROPERTIES($node)`. */
+export class GraphNode {
+  // Only for the compiler: without it, a node would also be accepted as an edge.
+  declare private readonly _kind: "node";
+  /** Identifies the node inside its database. */
+  readonly id: number;
+  /** Name of the node in MQL: bytes for a hex name, text otherwise (`_n5` if it is anonymous). */
+  readonly name: string | Uint8Array;
+
+  constructor(id: number, name: string | Uint8Array) {
+    this.id = id;
+    this.name = name;
+  }
+
+  /** The name as text. */
+  toString(): string {
+    return typeof this.name === "string" ? this.name : formatHexBytes(this.name);
+  }
+}
+
+/** An edge in a result. Can be passed back as a parameter, as in `RETURN LABELS($edge)`. */
+export class GraphEdge {
+  declare private readonly _kind: "edge";
+  /** Identifies the edge inside its database. */
+  readonly id: number;
+
+  constructor(id: number) {
+    this.id = id;
+  }
+
+  /** The identifier of the edge in MQL, such as `_e12`. */
+  toString(): string {
+    return `_e${this.id}`;
+  }
+}
+
+/** One step of a path. `from` and `to` follow the edge, even if the path goes through it backwards. */
+export interface GraphPathStep {
+  readonly edge: GraphEdge;
+  readonly label: string;
+  readonly from: GraphNode;
+  readonly to: GraphNode;
+}
+
+/** A path in a result: `steps[i]` joins `nodes[i]` and `nodes[i + 1]`. */
+export class GraphPath {
+  readonly nodes: readonly GraphNode[];
+  readonly steps: readonly GraphPathStep[];
+
+  constructor(nodes: readonly GraphNode[], steps: readonly GraphPathStep[]) {
+    this.nodes = nodes;
+    this.steps = steps;
+  }
+
+  get start(): GraphNode {
+    return this.nodes[0]!;
+  }
+
+  get end(): GraphNode {
+    return this.nodes[this.nodes.length - 1]!;
+  }
+
+  /** Number of edges. */
+  get length(): number {
+    return this.steps.length;
+  }
+
+  /** Text such as `(a)-[:KNOWS]->(b)<-[:LIKES]-(c)`. */
+  toString(): string {
+    let out = `(${this.start})`;
+    this.steps.forEach(({ label, from }, i) => {
+      const next = this.nodes[i + 1]!;
+      out += from.id === this.nodes[i]!.id ? `-[:${label}]->(${next})` : `<-[:${label}]-(${next})`;
+    });
+    return out;
+  }
+}
+
 function columnKey(col: string, stripPrefix: boolean): string {
   return stripPrefix && col.startsWith("?") ? col.slice(1) : col;
 }
@@ -400,6 +483,9 @@ function formatCell(val: QueryValue): string {
   if (val instanceof Date) return val.toISOString();
   if (val instanceof Uint8Array) return formatHexBytes(val);
   if (val instanceof Tensor) return val._summary();
+  if (val instanceof GraphNode || val instanceof GraphEdge || val instanceof GraphPath) {
+    return val.toString();
+  }
   if (Array.isArray(val)) {
     return `[${val.map(formatNested).join(", ")}]`;
   }

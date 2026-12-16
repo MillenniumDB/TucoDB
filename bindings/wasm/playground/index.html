@@ -659,6 +659,9 @@
 
     <script type="module">
       import {
+        GraphEdge,
+        GraphNode,
+        GraphPath,
         CancelToken,
         HupaluError,
         createClient,
@@ -1074,6 +1077,9 @@ p4->p1 :CITES
             .map((n) => n.toFixed(2))
             .join(", ");
           return `tensor([${preview}${v.dim > 6 ? ", ..." : ""}], ${v.dtype}) (${v.dim} values)`;
+        }
+        if (v instanceof GraphNode || v instanceof GraphEdge || v instanceof GraphPath) {
+          return v.toString();
         }
         if (v instanceof Uint8Array) {
           return "0x" + Array.from(v, (b) => b.toString(16).padStart(2, "0")).join("");

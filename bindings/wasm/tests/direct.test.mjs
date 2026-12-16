@@ -6,6 +6,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  GraphEdge,
+  GraphNode,
+  GraphPath,
   initSync,
   Tensor,
   WasmDatabase,
@@ -245,4 +248,69 @@ test("Tensor: 768 dimensions, distances and raw rows", () => {
   } finally {
     db.close();
   }
+});
+
+const GRAPH_QM = `
+alice :Person name:"Alice"
+bob :Person name:"Bob"
+carol :Person name:"Carol"
+alice->bob :KNOWS since:2020
+carol->bob :LIKES
+`;
+
+test("graph objects: nodes, edges and paths as results and parameters", () => {
+  const mem = new WasmMemFs();
+  WasmDatabase.importQmMemory(GRAPH_QM, "/graph_objects", mem);
+  const db = WasmDatabase.openMemory("/graph_objects", mem, undefined);
+  try {
+    const res = db.query("MATCH (?a)-[?e :KNOWS]->(?b) RETURN ?a, ?e, ?b");
+    const { a, e, b } = res.toObjects()[0];
+    assert.ok(a instanceof GraphNode && b instanceof GraphNode && e instanceof GraphEdge);
+    assert.equal(a.name, "alice");
+    assert.deepEqual([`${a}`, `${e}`], ["alice", `_e${e.id}`]);
+    assert.match(res.toString(), new RegExp(`alice +\\| _e${e.id} +\\| bob`));
+
+    const one = (mql, params) => db.query(mql, params).at(0).at(0);
+    assert.deepEqual(one("RETURN LABELS($n)", { n: a }), ["Person"]);
+    assert.deepEqual(one("RETURN PROPERTIES($n)", { n: a }), { name: "Alice" });
+    assert.deepEqual(one("RETURN LABELS($e)", { e }), ["KNOWS"]);
+    assert.deepEqual(one("RETURN PROPERTIES($e)", { e }), { since: 2020 });
+    assert.deepEqual(one("RETURN $list", { list: [a, { e }] }), [a, { e }]);
+    assert.deepEqual(one("MATCH (?x)-[:KNOWS]->(?y) WHERE ?x == $n RETURN ?y", { n: a }), b);
+
+    const paths = db.query("MATCH (alice)=[ANY SHORTEST ?p :KNOWS / ^:LIKES]=>(?c) RETURN ?p");
+    const path = paths.at(0).at(0);
+    assert.ok(path instanceof GraphPath);
+    assert.deepEqual(path.nodes.map(String), ["alice", "bob", "carol"]);
+    assert.equal(path.length, 2);
+    assert.deepEqual(path.steps[0], { edge: e, label: "KNOWS", from: a, to: b });
+    assert.deepEqual([path.steps[1].from, path.steps[1].to], [path.end, b]);
+    assert.equal(String(path), "(alice)-[:KNOWS]->(bob)<-[:LIKES]-(carol)");
+    assert.ok(paths.toString().includes(String(path)));
+
+    for (const [value, message] of [
+      [path, /GraphPath cannot be a parameter/],
+      [new Map([["a", 1]]), /Map cannot be a parameter/],
+      [new GraphNode(-1, "x"), /Invalid node or edge id/],
+      [new GraphNode(1.5, "x"), /Invalid node or edge id/],
+    ]) {
+      assert.throws(() => db.query("RETURN $v", { v: value }), message);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("graph objects: hex names, and nodes and edges stored in properties", () => {
+  const db = WasmDatabase.createMemory("/graph_refs", new WasmMemFs(), undefined);
+  try {
+    db.execute("INSERT (a :A {k: 1}), (b :B), (a)-[:R]->(b)");
+    const [a, e] = db.query("MATCH (?a :A)-[?e :R]->(?b) RETURN ?a, ?e").at(0).values();
+    db.execute("MATCH (?a :A) SET ?a.edge = $e, ?a.node = $a", { a, e });
+    const read = () => db.query("MATCH (?a :A) RETURN ?a.edge, ?a.node").at(0).values();
+    assert.deepEqual(read(), [e, a]);
+  } finally {
+    db.close();
+  }
+  assert.equal(String(new GraphNode(1, Uint8Array.of(0, 255))), "0x00ff");
 });

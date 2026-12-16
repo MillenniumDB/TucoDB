@@ -3,6 +3,9 @@ import {
   create,
   createClient,
   Database,
+  GraphEdge,
+  GraphNode,
+  GraphPath,
   HupaluClient,
   HupaluError,
   importQm,
@@ -54,7 +57,12 @@ async function _typecheckDemo(): Promise<void> {
   );
   const row: Row = res.at(0);
   const cell: QueryValue = row.get("?n.v");
-  void cell;
+  if (cell instanceof GraphNode) void (await db.query("RETURN $n", { n: cell }));
+  if (cell instanceof GraphEdge) void (await db.query("RETURN LABELS($e)", { e: cell }));
+  if (cell instanceof GraphPath) void cell.steps.map((s) => [s.from.name, s.label, s.edge.id]);
+  // @ts-expect-error A node is not an edge.
+  const _edge: GraphEdge = new GraphNode(1, "a");
+  void _edge;
 
   const stream: AsyncRowStream = await db.queryStream("MATCH (?n :N) RETURN ?n.v", undefined, {
     batchSize: 128,

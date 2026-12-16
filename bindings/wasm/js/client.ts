@@ -19,10 +19,10 @@ import type {
 } from "./types.js";
 import { HupaluError, QueryResult, Row } from "./types.js";
 import {
+  fromWire,
   onPortError,
   onPortMessage,
-  restoreTensors,
-  unwrapTensors,
+  toWire,
   type MessagePortLike,
   type WorkerRequest,
   type WorkerRequestBody,
@@ -331,14 +331,14 @@ export class HupaluClient implements AsyncDisposable {
     return new Promise<WorkerResponsePayload>((resolve, reject) => {
       this.#pending.set(id, {
         resolve: (result) => {
-          if ("rows" in result) result.rows.forEach(restoreTensors);
+          if ("rows" in result) result.rows.forEach(fromWire);
           resolve(result);
         },
         reject,
       });
       try {
         const req = { ...reqWithoutId, id } as WorkerRequest;
-        if ("params" in req && req.params) req.params = unwrapTensors(req.params) as Params;
+        if ("params" in req && req.params) req.params = toWire(req.params) as Params;
         this.#port.postMessage(req, transfer);
       } catch (err) {
         this.#pending.delete(id);

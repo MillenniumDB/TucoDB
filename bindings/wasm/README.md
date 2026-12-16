@@ -65,7 +65,31 @@ t.toTypedArray(); t.toArray();        // Float32Array / Float64Array, or number[
 
 It is the same class as in the Node.js package, and queries return it. A `Float32Array` or `Float64Array` can also be a query parameter as it is. A plain array is a list value, not a tensor, so distances to it are `NULL`: wrap it in `new Tensor(...)`.
 
-`toRawRows()` and `nextRawBatch()` of `@hupaludb/wasm/worker` return tensors as typed arrays, which can be transferred between threads without a copy.
+`toRawRows()` and `nextRawBatch()` of `@hupaludb/wasm/worker` return tensors as typed arrays, which can be transferred between threads without a copy. Nodes, edges and paths are `Map`s there, in an internal format.
+
+## Nodes, edges and paths
+
+Queries return them as `GraphNode`, `GraphEdge` and `GraphPath`:
+
+```ts
+import { GraphEdge, GraphNode, GraphPath } from "@hupaludb/wasm";
+
+node.id; node.name;     // 5, "alice"
+edge.id;                // 12
+path.nodes; path.steps; // steps[i] joins nodes[i] and nodes[i + 1]
+
+const { edge, label, from, to } = path.steps[0];
+
+String(node); String(edge); String(path); // "alice", "_e12", "(alice)-[:KNOWS]->(bob)"
+```
+
+An edge is only its id: return its endpoints too if you need them, as in `MATCH (?a)-[?e]->(?b) RETURN ?a, ?e, ?b`. Labels and properties are not loaded either. A node or edge can be a parameter, so ask for them when you need them:
+
+```ts
+await db.query("RETURN LABELS($n) AS ?labels, PROPERTIES($n) AS ?props", { n: node });
+```
+
+Ids are only valid in the database they came from.
 
 ## Custom Bundler / CDN Configuration (Vite, Webpack 5, Next.js)
 

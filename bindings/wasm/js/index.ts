@@ -24,6 +24,9 @@ export {
 
 export {
   CancelToken,
+  GraphEdge,
+  GraphNode,
+  GraphPath,
   HupaluError,
   QueryResult,
   Row,
@@ -37,6 +40,7 @@ export {
   type GraphBundle,
   type GraphFileMap,
   type GraphFilesInput,
+  type GraphPathStep,
   type ImportQmOptions,
   type ImportSummary,
   type MutationSummary,

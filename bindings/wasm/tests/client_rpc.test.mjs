@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import {
   CancelToken,
   createClient,
+  GraphEdge,
+  GraphNode,
+  GraphPath,
   HupaluError,
   Tensor,
 } from "../dist/index.js";
@@ -343,6 +346,49 @@ test("async client RPC: Tensor crosses the worker boundary in both directions", 
     const copy = await client.openFromFiles("/graphs/tensors_copy", files, { storage: "memory" });
     check((await copy.query(mql)).at(0));
     await copy.close();
+  } finally {
+    await teardown();
+  }
+});
+
+test("async client RPC: graph objects cross the worker boundary in both directions", async () => {
+  const { client, teardown } = await makeTestClient();
+  try {
+    const { db } = await client.importQmAndOpen(
+      'alice :Person name:"Alice"\nbob :Person\nalice->bob :KNOWS\n',
+      "/graphs/objects",
+      { storage: "memory" },
+    );
+    const mql =
+      "MATCH (alice)=[ANY SHORTEST ?p :KNOWS]=>(?b), (?a)-[?e :KNOWS]->(?b) " +
+      "RETURN ?a, ?e, ?p";
+    const check = (row) => {
+      const { a, e, p } = row.toObject();
+      assert.ok(a instanceof GraphNode && e instanceof GraphEdge && p instanceof GraphPath);
+      assert.equal(a.name, "alice");
+      assert.deepEqual(p.steps, [{ edge: e, label: "KNOWS", from: a, to: p.end }]);
+      assert.ok(p.end instanceof GraphNode && p.steps[0].edge instanceof GraphEdge);
+      assert.equal(String(p), "(alice)-[:KNOWS]->(bob)");
+      return { a, e, p };
+    };
+    const res = await db.query(mql);
+    const { a, e, p } = check(res.at(0));
+    assert.match(res.toString(), /alice .*_e\d+ .*\(alice\)-\[:KNOWS\]->\(bob\)/);
+    for await (const row of await db.queryStream(mql)) check(row);
+    check((await (await db.queryStream(mql)).collect()).at(0));
+
+    // A dict that looks like a graph object stays a dict.
+    const back = await db.query("RETURN $n AS ?n, $list AS ?list, $dict AS ?dict", {
+      n: a,
+      list: [e, { deep: a }],
+      dict: { node: [1, "x"] },
+    });
+    assert.deepEqual(back.toObjects()[0], { n: a, list: [e, { deep: a }], dict: { node: [1, "x"] } });
+    await assert.rejects(
+      db.query("RETURN $p", { p }),
+      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_PARAMETER",
+    );
+    await db.close();
   } finally {
     await teardown();
   }
