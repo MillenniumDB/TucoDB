@@ -25,6 +25,7 @@ import {
   type ImportSummary,
   type MutationSummary,
   type QueryValue,
+  type RunResult,
   type WriteTransaction,
 } from "../dist/index.js";
 
@@ -70,6 +71,11 @@ async function _typecheckDemo(): Promise<void> {
   for await (const r of stream) {
     void r.toObject({ stripPrefix: true });
   }
+
+  const ran: RunResult = await db.run("MATCH (?n :N) RETURN ?n", {}, { batchSize: 10 });
+  if (ran.kind === "rows") void (await ran.collect()).rows();
+  else if (ran.kind === "update") void ran.summary.nodesCreated;
+  else void ran.report.text;
 
   const tx: WriteTransaction = await db.beginWrite();
   await tx.commit();

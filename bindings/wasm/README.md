@@ -50,6 +50,28 @@ await db.transaction(async (tx) => {
 });
 ```
 
+## Running any statement
+
+`run()` accepts any MQL text and tells you what it was. Use it when you do not write the statement yourself, such as in a query editor:
+
+```ts
+const result = await db.run(text);
+
+switch (result.kind) {
+  case "rows":
+    for await (const row of result) console.log(row.toObject());
+    break;
+  case "update":
+    console.log(result.summary.nodesCreated); // already committed
+    break;
+  case "explain":
+    console.log(result.report.text);
+    break;
+}
+```
+
+Rows are loaded as you read them: one by one as above, all with `await result.collect()`, or some with `await result.nextBatch(1000)`. Writes to the database fail while a result is open. It closes at the end, or when you leave the `for await`; call `await result.close()` if you stop earlier with `nextBatch()`.
+
 ## Tensors
 
 ```ts

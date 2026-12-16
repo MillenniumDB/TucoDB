@@ -7,6 +7,7 @@ import type {
   MutationSummary,
   OpenOptions,
   QueryValue,
+  StatementResult,
   StorageMode,
 } from "./types.js";
 import { HupaluError } from "./types.js";
@@ -106,6 +107,11 @@ export interface WasmDatabaseHandle {
   query(mql: string, params?: unknown, options?: unknown): WasmQueryResultHandle;
   queryStream(mql: string, params?: unknown, options?: unknown): WasmRowStreamHandle;
   execute(mql: string, params?: unknown, options?: unknown): MutationSummary;
+  run(
+    mql: string,
+    params?: unknown,
+    options?: unknown,
+  ): { kind: "rows"; stream: WasmRowStreamHandle } | StatementResult;
   beginWrite(): WasmWriteTransactionHandle;
   flush(): void;
   stats(): DatabaseStats;
@@ -690,6 +696,21 @@ export function attachWorkerHost(
         const columns = stream.columns;
         streams.set(streamId, { stream, dbId: req.dbId });
         return { op: "openStream", streamId, columns };
+      }
+
+      case "run": {
+        const entry = requireDb(req.dbId);
+        // It may be an update: see "execute".
+        if (entry.storage === "opfs" && opfsPool && opfsPool.freeCount < 4) {
+          await opfsPool.replenish(8);
+        }
+        const rustOpts = req.cancelFlag ? { cancelFlag: req.cancelFlag } : undefined;
+        const result = entry.db.run(req.mql, req.params, rustOpts);
+        if (result.kind !== "rows") return { op: "run", result };
+        const { stream } = result;
+        const streamId = nextHandleId++;
+        streams.set(streamId, { stream, dbId: req.dbId });
+        return { op: "openStream", streamId, columns: stream.columns };
       }
 
       case "streamNextBatch": {

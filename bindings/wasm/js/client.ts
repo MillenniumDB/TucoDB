@@ -14,6 +14,7 @@ import type {
   Params,
   QueryOptions,
   QueryValue,
+  StatementResult,
   StorageMode,
   StreamOptions,
 } from "./types.js";
@@ -521,6 +522,8 @@ export class HupaluClient implements AsyncDisposable {
  * while keeping the browser main thread completely responsive.
  */
 export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
+  /** Tells it apart from the other results of `Database.run()`. */
+  readonly kind = "rows";
   readonly #client: HupaluClient;
   readonly #streamId: number;
   readonly #columns: readonly string[];
@@ -683,6 +686,9 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
     await this.close();
   }
 }
+
+/** Result of `Database.run()`: check `kind` to know what the statement was. */
+export type RunResult = AsyncRowStream | StatementResult;
 
 /**
  * Exclusive ACID write transaction held in the Dedicated Web Worker.
@@ -861,6 +867,26 @@ export class Database implements AsyncDisposable {
     params?: Params,
     options?: StreamOptions,
   ): Promise<AsyncRowStream> {
+    return (await this.#start("openStream", mql, params, options)) as AsyncRowStream;
+  }
+
+  /**
+   * Run any MQL statement, when you do not know what it is (for example, typed by a user).
+   *
+   * Rows are not loaded yet: iterate the result, or call `collect()` or `nextBatch()`. Writes fail
+   * while it is open, so `close()` it if you stop before the end (`for await` does it for you).
+   * Updates are committed when this resolves.
+   */
+  async run(mql: string, params?: Params, options?: StreamOptions): Promise<RunResult> {
+    return this.#start("run", mql, params, options);
+  }
+
+  async #start(
+    op: "openStream" | "run",
+    mql: string,
+    params?: Params,
+    options?: StreamOptions,
+  ): Promise<RunResult> {
     this.#ensureOpen();
     const batchSize = options?.batchSize ?? DEFAULT_STREAM_BATCH_SIZE;
     if (batchSize < 1 || !Number.isInteger(batchSize)) {
@@ -880,14 +906,18 @@ export class Database implements AsyncDisposable {
 
     try {
       const res = await this.#client._call({
-        op: "openStream",
+        op,
         dbId: this.#dbId,
         mql,
         params,
         cancelFlag: ctrl.cancelFlag,
       });
+      if (res.op === "run") {
+        ctrl.cleanup();
+        return res.result;
+      }
       if (res.op !== "openStream") {
-        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openStream response");
+        throw new HupaluError("ERR_HUPALUDB_IO", `Unexpected ${op} response`);
       }
       openedStreamId = res.streamId;
       if (ctrl.isCancelled()) {

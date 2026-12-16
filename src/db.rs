@@ -1007,6 +1007,18 @@ impl Database {
         params: &Params,
         cancel_token: Arc<AtomicBool>,
     ) -> Result<StatementOutput> {
+        self.execute_statement_with_cancel_and_hook(mql, params, cancel_token, None)
+    }
+
+    /// Like [`Self::execute_statement_with_cancel`], with an optional external [`InterruptHook`]
+    /// for read queries and updates.
+    pub fn execute_statement_with_cancel_and_hook(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+        interrupt_hook: Option<InterruptHook>,
+    ) -> Result<StatementOutput> {
         let permit = RwGate::acquire_read_owned(&self.rw_gate)?;
         self.buffer_manager.check_usable(self.catalog.graph_id)?;
 
@@ -1037,7 +1049,8 @@ impl Database {
         if matches!(op, Op::Update { .. }) {
             // Release the read permit before acquiring the exclusive write permit.
             drop(permit);
-            let summary = self.execute_with_cancel(mql, params, cancel_token)?;
+            let summary =
+                self.execute_with_cancel_and_hook(mql, params, cancel_token, interrupt_hook)?;
             return Ok(StatementOutput::Update(summary));
         }
 
@@ -1056,7 +1069,7 @@ impl Database {
             .with_params(Arc::new(params.clone()))
             .with_cancel_token(cancel_token);
 
-        Ok(StatementOutput::Query(RowStream {
+        let mut stream = RowStream {
             columns: Arc::from(col_names),
             proj_vars,
             plan: Some(plan),
@@ -1064,7 +1077,11 @@ impl Database {
             started: false,
             finished: false,
             _read_permit: Some(permit),
-        }))
+        };
+        if interrupt_hook.is_some() {
+            stream.set_interrupt_hook(interrupt_hook);
+        }
+        Ok(StatementOutput::Query(stream))
     }
 
     /// Generates an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query without parameters.

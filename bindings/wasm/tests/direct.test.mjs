@@ -314,3 +314,33 @@ test("graph objects: hex names, and nodes and edges stored in properties", () =>
   }
   assert.equal(String(new GraphNode(1, Uint8Array.of(0, 255))), "0x00ff");
 });
+
+test("run: rows, updates and EXPLAIN, with cancelFlag", () => {
+  const db = WasmDatabase.createMemory("/run_direct", new WasmMemFs(), undefined);
+  try {
+    const update = db.run("INSERT (a :N {i: $i})", { i: 1 });
+    assert.equal(update.kind, "update");
+    assert.equal(update.summary.nodesCreated, 1);
+
+    const rows = db.run("MATCH (?n :N) RETURN ?n.i");
+    assert.equal(rows.kind, "rows");
+    assert.equal(rows.stream.next().at(0), 1);
+    rows.stream.close();
+
+    const explain = db.run("EXPLAIN MATCH (?n :N) RETURN ?n.i");
+    assert.equal(explain.kind, "explain");
+    assert.equal(explain.report.analyze, false);
+
+    const cancelFlag = new Int32Array(new SharedArrayBuffer(4));
+    cancelFlag[0] = 1;
+    const interrupted = (err) => err.code === "ERR_HUPALUDB_INTERRUPTED";
+    const set = "MATCH (?n :N) SET ?n.i = 2";
+    assert.throws(() => db.run(set, undefined, { cancelFlag }), interrupted);
+    const { stream } = db.run("MATCH (?n :N) RETURN ?n.i", undefined, { cancelFlag });
+    assert.throws(() => stream.next(), interrupted);
+    stream.close();
+    assert.equal(db.query("MATCH (?n :N) RETURN ?n.i").at(0).at(0), 1);
+  } finally {
+    db.close();
+  }
+});

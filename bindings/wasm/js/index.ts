@@ -20,6 +20,7 @@ export {
   openFromFiles,
   openOrCreate,
   type ClientOptions,
+  type RunResult,
 } from "./client.js";
 
 export {
@@ -50,6 +51,7 @@ export {
   type Params,
   type QueryOptions,
   type QueryValue,
+  type StatementResult,
   type StorageMode,
   type StreamOptions,
   type TensorDType,

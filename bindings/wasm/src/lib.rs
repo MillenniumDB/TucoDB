@@ -19,7 +19,7 @@ use hupaludb::platform::time::Instant;
 use hupaludb::{
     BulkImporter, Database, DatabaseConfig, DatabaseStats, ExplainReport, GraphCatalog,
     ImportConfig, ImportSummary, InterruptHook, MemFs, MutationSummary, OwnedWriteTransaction,
-    QueryResult as EngineQueryResult, RowStream as EngineRowStream, Vfs,
+    QueryResult as EngineQueryResult, RowStream as EngineRowStream, StatementOutput, Vfs,
 };
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
@@ -722,6 +722,17 @@ pub struct WasmRowStream {
 }
 
 impl WasmRowStream {
+    fn new(stream: EngineRowStream, cancel_flag: Arc<AtomicBool>, db: &Database) -> Self {
+        Self {
+            columns: Arc::from(stream.columns()),
+            cancel_flag,
+            inner: Some(StreamInner {
+                stream,
+                catalog: Arc::clone(db.catalog()),
+            }),
+        }
+    }
+
     fn pull_batch_resolved(&mut self, max_rows: usize) -> Result<Vec<Vec<ResolvedValue>>, JsValue> {
         let Some(state) = self.inner.as_mut() else {
             return Ok(Vec::new());
@@ -1236,15 +1247,40 @@ impl WasmDatabase {
         if hook.is_some() {
             stream.set_interrupt_hook(hook);
         }
-        let columns: Arc<[String]> = Arc::from(stream.columns());
-        Ok(WasmRowStream {
-            columns,
-            cancel_flag,
-            inner: Some(StreamInner {
-                stream,
-                catalog: Arc::clone(db.catalog()),
-            }),
-        })
+        Ok(WasmRowStream::new(stream, cancel_flag, db))
+    }
+
+    /// Runs any MQL statement. Returns `{ kind: "rows", stream }` with a [`WasmRowStream`],
+    /// `{ kind: "update", summary }` once the update is committed, or `{ kind: "explain", report }`.
+    pub fn run(&self, mql: &str, params: JsValue, options: JsValue) -> Result<Object, JsValue> {
+        let db = self.require_db()?;
+        let parsed_params = js_value_to_params(&params, db.catalog().graph_id)?;
+        let hook = extract_interrupt_hook(&options)?;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let output = db
+            .execute_statement_with_cancel_and_hook(
+                mql,
+                &parsed_params,
+                Arc::clone(&cancel_flag),
+                hook,
+            )
+            .map_err(to_js_err)?;
+        let (kind, key, value) = match output {
+            StatementOutput::Query(stream) => {
+                let stream = WasmRowStream::new(stream, cancel_flag, db);
+                ("rows", "stream", stream.into())
+            }
+            StatementOutput::Update(summary) => {
+                ("update", "summary", mutation_summary_to_js(summary)?)
+            }
+            StatementOutput::Explain(report) => {
+                ("explain", "report", explain_report_to_js(*report)?)
+            }
+        };
+        let obj = Object::new();
+        set_prop(&obj, "kind", kind.into())?;
+        set_prop(&obj, key, value)?;
+        Ok(obj)
     }
 
     /// Executes an auto-committed MQL update statement (`INSERT`, `SET`, `REMOVE`, `DELETE`, DDL).

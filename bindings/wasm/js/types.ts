@@ -177,6 +177,11 @@ export interface ExplainReport {
   text: string;
 }
 
+/** Result of `Database.run()` for an update (already committed) or an `EXPLAIN`. */
+export type StatementResult =
+  | { readonly kind: "update"; readonly summary: MutationSummary }
+  | { readonly kind: "explain"; readonly report: ExplainReport };
+
 /** Error thrown by HupaluDB WASM operations with a structured `code` (`ERR_HUPALUDB_*`). */
 export class HupaluError extends Error {
   readonly code: string;

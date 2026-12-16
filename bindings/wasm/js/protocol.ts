@@ -11,6 +11,7 @@ import type {
   OpenOptions,
   Params,
   QueryValue,
+  StatementResult,
   StorageMode,
 } from "./types.js";
 import { GraphEdge, GraphNode, GraphPath, HupaluError, Tensor } from "./types.js";
@@ -41,7 +42,7 @@ export type WorkerRequestBody =
   | { op: "importQm"; qmText: string; path: string; options?: ImportQmOptions }
   | { op: "closeDb"; dbId: number }
   | { op: "query"; dbId: number; mql: string; params?: Params; cancelFlag?: Int32Array }
-  | { op: "openStream"; dbId: number; mql: string; params?: Params; cancelFlag?: Int32Array }
+  | { op: "openStream" | "run"; dbId: number; mql: string; params?: Params; cancelFlag?: Int32Array }
   | { op: "streamNextBatch"; streamId: number; batchSize: number }
   | { op: "streamCollect"; streamId: number }
   | { op: "streamCancel"; streamId: number }
@@ -67,6 +68,8 @@ export type WorkerResponsePayload =
   | { op: "void" }
   | { op: "query"; columns: string[]; rows: QueryValue[][] }
   | { op: "openStream"; streamId: number; columns: string[] }
+  /** A `run` that returns rows is answered with `openStream`. */
+  | { op: "run"; result: StatementResult }
   | { op: "streamNextBatch"; rows: QueryValue[][]; done: boolean }
   | { op: "execute"; summary: MutationSummary }
   | { op: "beginWrite"; txId: number }

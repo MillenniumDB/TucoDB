@@ -1026,6 +1026,7 @@ p4->p1 :CITES
         });
       }
 
+      // Only for transactions, which have no run().
       function isUpdateStatement(mql) {
         // Strip single/double quoted literals and line comments before checking keywords
         const stripped = mql
@@ -1204,17 +1205,24 @@ p4->p1 :CITES
             opts.timeoutMs = Number(rawTimeout);
           }
 
-          if (isUpdateStatement(mql)) {
-            const summary = activeTx
-              ? await activeTx.execute(mql, params, opts)
-              : await db.execute(mql, params, opts);
-            const ms = (performance.now() - t0).toFixed(1);
-            renderRaw(JSON.stringify(summary, null, 2), `Update · ${ms} ms`, "ok");
-            if (!activeTx) await refreshStats();
+          let result;
+          if (!activeTx) {
+            result = await db.run(mql, params, opts);
+          } else if (isUpdateStatement(mql)) {
+            result = { kind: "update", summary: await activeTx.execute(mql, params, opts) };
           } else {
-            const result = activeTx
-              ? await activeTx.query(mql, params)
-              : await db.query(mql, params, opts);
+            result = await activeTx.query(mql, params);
+          }
+
+          if (result.kind === "update") {
+            const ms = (performance.now() - t0).toFixed(1);
+            renderRaw(JSON.stringify(result.summary, null, 2), `Update · ${ms} ms`, "ok");
+            if (!activeTx) await refreshStats();
+          } else if (result.kind === "explain") {
+            const ms = (performance.now() - t0).toFixed(1);
+            renderRaw(result.report.text, `Explain · ${ms} ms`);
+          } else {
+            if (result.kind === "rows") result = await result.collect();
             const ms = (performance.now() - t0).toFixed(1);
             const rows = result.rows().map((r) => r.values());
             renderTable(result.columns, rows, `${rows.length} row${rows.length === 1 ? "" : "s"} · ${ms} ms`);
