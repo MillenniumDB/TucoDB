@@ -151,7 +151,4 @@ npx playwright install chromium firefox webkit
 npm run test:browser
 npm run test:browser:firefox
 npm run test:browser:webkit
-
-# Launch the interactive browser playground (serves playground/index.html with COOP/COEP)
-npm run playground
 ```
