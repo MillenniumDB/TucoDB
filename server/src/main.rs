@@ -30,7 +30,12 @@ fn print_usage(prog: &str) {
     eprintln!("  --max-timeout-ms <ms>      Maximum query timeout in ms (default: 300000)");
     eprintln!("  --max-concurrent <n>       Maximum concurrent query/mutation workers");
     eprintln!("  --cors-origin <origin>     Allowed CORS origin (repeatable; use '*' for any)");
+    eprintln!("  --ui                       Serve the embedded Admin UI at /ui (requires the 'ui' feature)");
+    eprintln!("  --allow-writes             Enable the MCP execute (write) tool (requires the 'mcp' feature)");
     eprintln!("  -h, --help                 Show this help message");
+    eprintln!();
+    eprintln!("Subcommands:");
+    eprintln!("  {} mcp <db_dir> [--data-dir <dir>] [--allow-writes]   Run the stdio MCP server", prog);
     eprintln!("  -V, --version              Show version information");
 }
 
@@ -48,6 +53,8 @@ struct CliArgs {
     max_timeout_ms: Option<u64>,
     max_concurrent: Option<usize>,
     cors_origins: Vec<String>,
+    serve_ui: bool,
+    allow_writes: bool,
 }
 
 fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
@@ -66,6 +73,8 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
     let mut max_timeout_ms: Option<u64> = None;
     let mut max_concurrent: Option<usize> = None;
     let mut cors_origins: Vec<String> = Vec::new();
+    let mut serve_ui = false;
+    let mut allow_writes = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -150,6 +159,8 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
             "--cors-origin" => {
                 cors_origins.push(next_val("--cors-origin", &mut i)?);
             }
+            "--ui" => serve_ui = true,
+            "--allow-writes" => allow_writes = true,
             other if other.starts_with('-') => {
                 return Err(format!("Unknown option '{other}'"));
             }
@@ -187,6 +198,8 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
         max_timeout_ms,
         max_concurrent,
         cors_origins,
+        serve_ui,
+        allow_writes,
     })
 }
 
@@ -215,6 +228,11 @@ async fn main() {
         .map(String::as_str)
         .unwrap_or("hupaludb-server");
 
+    if raw_args.get(1).map(String::as_str) == Some("mcp") {
+        run_mcp_stdio(&raw_args[2..]);
+        return;
+    }
+
     let cli = match parse_args(prog, &raw_args[1..]) {
         Ok(c) => c,
         Err(msg) => {
@@ -233,7 +251,12 @@ async fn main() {
     let mut server_cfg = ServerConfig::default()
         .with_bind_addr(SocketAddr::new(cli.host, cli.port))
         .with_allow_unauthenticated(cli.allow_unauthenticated)
-        .with_cors_origins(cli.cors_origins);
+        .with_cors_origins(cli.cors_origins)
+        .with_serve_ui(cli.serve_ui)
+        .with_mcp_allow_writes(cli.allow_writes);
+    if cli.serve_ui && !cfg!(feature = "ui") {
+        eprintln!("warning: --ui requested but this binary was built without the 'ui' feature; /ui will not be served");
+    }
     if let Some(token) = cli.admin_token {
         server_cfg = server_cfg.with_admin_token(token);
     }
@@ -290,4 +313,91 @@ async fn main() {
     wait_for_shutdown_signal().await;
     eprintln!("Shutting down HupaluDB server...");
     handle.shutdown().await;
+}
+
+#[cfg(feature = "mcp")]
+fn run_mcp_stdio(args: &[String]) {
+    use hupaludb_server::DatabaseManager;
+    use hupaludb_server::mcp::{McpServer, run_stdio};
+    use std::time::Duration;
+
+    let mut graph_folder: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut allow_writes = false;
+    let mut read_only = false;
+    let mut buffer_pool_mb: Option<usize> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--allow-writes" => allow_writes = true,
+            "--read-only" => read_only = true,
+            "--data-dir" => {
+                i += 1;
+                data_dir = Some(PathBuf::from(args.get(i).unwrap_or_else(|| {
+                    eprintln!("--data-dir requires a value");
+                    process::exit(1);
+                })));
+            }
+            "--buffer-pool-mb" => {
+                i += 1;
+                buffer_pool_mb = args.get(i).and_then(|v| v.parse().ok());
+            }
+            "-h" | "--help" => {
+                eprintln!("Usage: hupaludb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes] [--read-only]");
+                return;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("Error: Unknown option '{other}'");
+                process::exit(1);
+            }
+            pos => graph_folder = Some(PathBuf::from(pos)),
+        }
+        i += 1;
+    }
+
+    let mut db_config = DatabaseConfig::default().with_read_only(read_only);
+    if let Some(mb) = buffer_pool_mb {
+        db_config = db_config.with_buffer_pool_mb(mb);
+    }
+
+    let manager = if let Some(dir) = data_dir {
+        match DatabaseManager::multi(dir, db_config) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("Error: {}", e.message);
+                process::exit(1);
+            }
+        }
+    } else {
+        let path = graph_folder.unwrap_or_else(|| {
+            eprintln!("Usage: hupaludb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes]");
+            process::exit(1);
+        });
+        match Database::open_with_config(&path, db_config) {
+            Ok(db) => DatabaseManager::single(Arc::new(db)),
+            Err(e) => {
+                eprintln!("Error opening database '{}': {e}", path.display());
+                process::exit(1);
+            }
+        }
+    };
+
+    let server = McpServer::new(
+        Arc::new(manager),
+        allow_writes,
+        Duration::from_millis(30_000),
+        Duration::from_millis(300_000),
+    );
+    if let Err(e) = run_stdio(server) {
+        eprintln!("MCP stdio error: {e}");
+        process::exit(1);
+    }
+}
+
+#[cfg(not(feature = "mcp"))]
+fn run_mcp_stdio(_args: &[String]) {
+    eprintln!("Error: this binary was built without the 'mcp' feature.");
+    eprintln!("Rebuild with: cargo build -p hupaludb-server --features mcp --bin hupaludb-server");
+    process::exit(1);
 }

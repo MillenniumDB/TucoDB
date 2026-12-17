@@ -10,11 +10,18 @@ An embedded property graph database engine written in Rust (edition 2024) with A
 - **MQL query & update engine** — Lexer & Pratt expression parser, logical rewriter (`TopK` fusion, numeric range pushdown, `SemiJoin`/`AntiJoin`, `HashJoin`), worst-case optimal Leapfrog Triejoin (`BptIter::seek()`) with greedy join-order fallback, and pull-based physical iterators supporting `MATCH`, `OPTIONAL { ... }`, `EXISTS` / `NOT EXISTS`, `UNION [ALL]`, `GROUP BY` / `HAVING` / aggregates, MillenniumDB MQL regular path queries (`=[...]=>(?b)` with Bidirectional BFS & `ALL SHORTEST`), `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
 - **Tensors & exact vector search** — Compact `FLOAT32` / `FLOAT64` tensor properties stored in transaction-safe `.vec` / `.meta` sidecar files with zero-materialization distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
 - **Full-text, BM25 & hybrid search** — ACID-journaled paged Trie text search (`CREATE TEXT INDEX` / `CALL TEXT_SEARCH`), Okapi BM25 inverted index (`CREATE BM25 INDEX` / `CALL BM25_SEARCH`), and concurrent sparse + dense `CALL HYBRID_SEARCH` with `rrf`, `linear`, and `dbsf` fusion.
-- **Embedded Rust API, Python & Node.js bindings, and unified CLI** — `Database` / `WriteTransaction` / `RowStream` Rust facade with thread-safe cancellation, native Python (`PyO3` / `maturin`) and Node.js/TypeScript (`napi-rs`) bindings, plus the `hupaludb` CLI (`import`, `query`, `inspect`).
+- **Embedded Rust API, Python & Node.js bindings, and unified CLI** — `Database` / `WriteTransaction` / `RowStream` Rust facade with thread-safe cancellation, native Python (`PyO3` / `maturin`) and Node.js/TypeScript (`napi-rs`) bindings, plus the `hupaludb` CLI (`import`, `query`, `inspect`, `serve`, `ui`, `mcp`).
+- **Optional client/server layer** — A lean `hupaludb-server` HTTP/JSON + NDJSON streaming server (multi-graph management, scoped API tokens, online snapshots, query timeouts, disconnect cancellation), zero-dependency remote clients for Python (`hupaludb.connect`) and TypeScript/browsers (`@hupaludb/client`), a Python-embedded server (`hupaludb.Server` / `hupaludb serve`), a self-contained browser Admin UI (`/ui`, `hupaludb ui`), and a built-in MCP server for AI agents (`hupaludb mcp`, `/mcp`). The core crate stays dependency-light and WASM-safe; all HTTP/async dependencies live in `server/`.
 
 ## Prerequisites
 
 - Rust toolchain **>= 1.89** (edition 2024) (`rustc` / `cargo`)
+
+Optional, only for the bindings and client/server layer:
+
+- **Python >= 3.11** with `maturin` + `pytest` (Python bindings, remote client, embedded server)
+- **Node.js >= 18** (Node bindings, `@hupaludb/client` remote client; **>= 20** for WASM) with `npm`
+- **Playwright** browsers (`npx playwright install chromium`) for the browser/UI E2E tests
 
 ## Quick Start
 
@@ -121,6 +128,81 @@ Query a running server from the CLI (single query, `--csv`, `--file`, or interac
 ./target/release/hupaludb query --url http://127.0.0.1:7687 --db family --token dev-secret
 ```
 
+The server exposes a `/v1` JSON API (materialized `query`, NDJSON `query/stream`, `execute`, atomic batch `tx`, `explain`, `stats`, `schema`, `flush`, `check-integrity`) plus admin endpoints for graphs, scoped tokens, `.qm` import, and consistent `.tar` snapshots. It binds to `127.0.0.1` by default, enforces query timeouts and payload limits, and cancels queries when a client disconnects. See [docs/server_and_client_plan.md](docs/server_and_client_plan.md) for the full wire protocol.
+
+### 5. Remote clients (Python & TypeScript)
+
+Thin, zero-dependency clients mirror the embedded API, so switching from embedded to remote is close to changing `open(path)` to `connect(url)`.
+
+```python
+import hupaludb
+
+with hupaludb.connect("http://127.0.0.1:7687", auth_token="dev-secret") as db:
+    for row in db.query("MATCH (?p :Person) RETURN ?p.name AS ?name, ?p.emb AS ?emb"):
+        print(row["name"], row["emb"])  # row["emb"] is hupaludb.Tensor
+
+    for row in db.stream("MATCH (?a)-[:KNOWS]->(?b) RETURN ?a, ?b"):
+        ...
+
+    with db.batch_tx() as tx:  # atomic multi-statement transaction
+        tx.execute('INSERT (N9 :Person {name: "Grace"})')
+```
+
+```ts
+import { connect } from "@hupaludb/client"; // Node >= 18 and browsers, fetch-based
+
+const db = connect("http://127.0.0.1:7687", { authToken: "dev-secret" });
+const res = await db.query("MATCH (?p :Person) RETURN ?p.name, ?p.emb");
+for await (const row of db.stream("MATCH (?p) RETURN ?p", undefined, { signal })) {
+  // AbortSignal cancellation closes the connection and aborts the server-side query
+}
+```
+
+### 6. Embed the server in Python
+
+`pip install hupaludb` ships a `hupaludb serve` console script and an in-process server that releases the GIL while serving:
+
+```python
+import hupaludb
+
+# Background server on an ephemeral port, then connect a client
+with hupaludb.Server("my_graph", port=0) as srv:
+    client = hupaludb.connect(srv.url)
+    print(client.stats())
+
+# Or serve an already-open embedded handle (shares one BufferManager & lock)
+with hupaludb.open("my_graph") as db:
+    with hupaludb.Server(db, port=7687) as srv:
+        ...
+```
+
+### 7. Browser Admin UI (`hupaludb ui`)
+
+A self-contained web studio (MQL editor with table/JSON/graph/plan views and schema autocomplete, graph & schema manager, scoped-token management) is embedded behind the `ui` Cargo feature. Build the UI assets, then the server with the feature:
+
+```bash
+(cd ui && npm install && npm run build)
+cargo build --release -p hupaludb-server --features ui --bin hupaludb-server
+./target/release/hupaludb-server --ui family --port 7687   # open http://127.0.0.1:7687/ui
+```
+
+Or open a read-only graph directly in your browser (binds an ephemeral loopback port):
+
+```bash
+./target/release/hupaludb ui family
+```
+
+### 8. MCP server for AI agents (`hupaludb mcp`)
+
+A built-in Model Context Protocol server exposes `list_databases`, `get_schema`, `query`, `explain`, `bm25_search`, and `hybrid_search` tools (read-only by default; `--allow-writes` adds `execute`). It speaks stdio for local agents and Streamable HTTP at `/mcp` for remote ones:
+
+```bash
+cargo build --release -p hupaludb-server --features mcp --bin hupaludb-server
+./target/release/hupaludb mcp family                       # stdio JSON-RPC for MCP clients
+./target/release/hupaludb-server family --port 7687        # Streamable HTTP at POST /mcp
+./target/release/hupaludb-server family --allow-writes     # also expose the execute (write) tool
+```
+
 ## MQL Syntax Overview
 
 **MQL** (*Millennium Query Language*) is a custom property-graph query language inspired by **Cypher** (ASCII-art node/edge patterns, `MATCH`/`WHERE`/`RETURN`, `INSERT`/`SET`/`DELETE`) with **SPARQL** influences (`?var` variables, `OPTIONAL { ... }`, regular path expressions, and `UNION`).
@@ -149,8 +231,10 @@ See [docs/query_execution.md](docs/query_execution.md) and [docs/search_user_gui
 
 Embedded bindings live under `bindings/` with full read/write parity: database creation (`create` / `open_or_create`), bulk import (`import_file` / `import_stdin` on native; `importQm` / `importQmAndOpen` in WASM), parameterized MQL queries & `Tensor` bindings, lazy `RowStream` iteration with timeouts & cancellation (`timeout_ms`/`CancelToken`/`KeyboardInterrupt` in Python; `timeoutMs`/`AbortSignal`/`CancelToken` in Node & WASM), auto-committed mutations (`execute` for `INSERT`/`SET`/`REMOVE`/`DELETE` and `CREATE`/`DROP` text & BM25 indexes), explicit ACID write transactions (`write_tx()` / `transaction()` / `beginWrite()`), `flush()`, `stats()`, `check_integrity()` / `checkIntegrity()`, and `explain()`.
 
+The Python package additionally ships a stdlib-only remote client (`hupaludb.connect`) and an embedded server (`hupaludb.Server` / `hupaludb.serve`, plus the `hupaludb serve` console script). A separate zero-dependency TypeScript remote client (`@hupaludb/client`, `bindings/client-ts/`) works in Node.js and browsers.
+
 ```bash
-# Python (PyO3 + maturin, Python >= 3.11)
+# Python (PyO3 + maturin, Python >= 3.11) — pip install -e . also installs the `hupaludb` script
 maturin develop --manifest-path bindings/python/Cargo.toml
 pytest bindings/python/tests
 
@@ -158,10 +242,19 @@ pytest bindings/python/tests
 cd bindings/node
 npm install && npm run build && npm run typecheck && npm test
 
+# TypeScript remote client (@hupaludb/client, fetch-based, Node >= 18 & browsers)
+cd bindings/client-ts
+npm install && npm run typecheck && npm test
+npm run test:browser  # Playwright E2E against a live hupaludb-server
+
 # Browser / WebAssembly (@hupaludb/wasm, Dedicated Web Worker + OPFS, Node >= 20)
 cd bindings/wasm
 npm install && npm run build:release && npm run typecheck && npm test
 npm run test:browser  # Playwright E2E (OPFS persistence, Web Locks, COOP/COEP)
+
+# Admin UI (vanilla TS SPA bundled into the server's `ui` feature)
+cd ui
+npm install && npm run typecheck && npm run build && npm test  # Playwright E2E
 ```
 
 ### Python examples ([`import_example.py`](bindings/python/examples/import_example.py), [`crud_and_tx_example.py`](bindings/python/examples/crud_and_tx_example.py), [`streaming_and_cancel_example.py`](bindings/python/examples/streaming_and_cancel_example.py))
@@ -275,6 +368,23 @@ cargo bench --bench engine_bench -- --scale 20000 --iters 20 --filter hybrid
 cargo bench --bench tensor_scan_bench
 ```
 
+### Server, remote clients, Admin UI & MCP
+
+```bash
+# HTTP server crate (core API, CLI serve, wire-codec conformance)
+cargo build --bin hupaludb && cargo test -p hupaludb-server
+
+# Optional features: Admin UI (`ui`) and MCP (`mcp`)
+cargo test -p hupaludb-server --features mcp --test mcp_test
+(cd ui && npm install && npm run build && npm test)          # needs the ui-feature server binary
+
+# Remote clients (each spawns a live hupaludb-server)
+pytest bindings/python/tests                                  # includes test_client.py
+(cd bindings/client-ts && npm install && npm test)            # Node + golden-fixture conformance
+```
+
+The `ui` and `mcp` features are opt-in at compile time; default `cargo test -p hupaludb-server` builds neither and stays green. See each package's README and [docs/server_and_client_plan.md](docs/server_and_client_plan.md) for details.
+
 ### End-to-end MQL integration tests
 
 The integration test suite imports each dataset under `integration_tests/<dataset>/db.qm` (requiring at least 20 nodes and 20 edges per dataset), executes positive queries against `results/*.csv`, and verifies negative queries in `errors/` fail cleanly without panicking.
@@ -306,12 +416,14 @@ hupaludb/
 │   ├── storage/          # File I/O, BufferManager, PageGuard, B+Trees, Trie, BM25, Tensor store
 │   ├── catalog/          # GraphCatalog, IDs, values, strings, stats, bulk importer
 │   ├── query/            # MQL lexer/parser, logical AST, join optimizer, physical iterators
-│   ├── cli/              # Unified `hupaludb` CLI subcommands (import, query, inspect, serve)
+│   ├── cli/              # Unified `hupaludb` CLI subcommands (import, query, inspect, serve, ui, mcp)
 │   └── main.rs           # `hupaludb` CLI entrypoint
-├── server/               # Optional HTTP/JSON + NDJSON server crate & `hupaludb-server` binary
+├── server/               # Optional HTTP/JSON + NDJSON server crate & `hupaludb-server` binary (ui/mcp features)
+├── ui/                   # Embedded Admin UI SPA (vanilla TS, bundled into the server `ui` feature)
 ├── bindings/
-│   ├── python/           # Python embedded bindings (PyO3 / maturin)
+│   ├── python/           # Python embedded bindings + remote client + embedded server (PyO3 / maturin)
 │   ├── node/             # Node.js / TypeScript embedded bindings (napi-rs)
+│   ├── client-ts/        # @hupaludb/client remote client (fetch-based, Node & browsers)
 │   └── wasm/             # Browser / WebAssembly bindings (wasm-bindgen, Dedicated Worker + OPFS)
 ├── examples/             # Standalone examples (e.g., test_bpt)
 ├── tests/                # Rust unit and subsystem integration tests

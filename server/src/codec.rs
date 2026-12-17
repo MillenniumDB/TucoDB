@@ -255,7 +255,9 @@ fn decode_param_value(param_name: &str, val: &JsonValue) -> Result<Value, ApiErr
             Ok(Value::List(out))
         }
         JsonValue::Object(obj) => {
-            if let Some(tag) = obj.get("$t").and_then(JsonValue::as_str) {
+            if let Some(tag) = obj.get("$t").and_then(JsonValue::as_str)
+                && is_known_tag(tag)
+            {
                 return decode_tagged_param(param_name, tag, obj);
             }
             let mut out = BTreeMap::new();
@@ -265,6 +267,17 @@ fn decode_param_value(param_name: &str, val: &JsonValue) -> Result<Value, ApiErr
             Ok(Value::Dict(out))
         }
     }
+}
+
+/// Tagged-envelope type names recognized in request params. An object whose `$t` value is not one
+/// of these (or whose `$t` is not a string) decodes as a plain dict, so user dicts may carry a
+/// literal `$t` key. A dict that itself looks exactly like an envelope must be wrapped in
+/// `{"$t":"dict","v":{...}}` to disambiguate.
+fn is_known_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "i64" | "f64" | "dec" | "dt" | "dict" | "node" | "edge" | "tensor"
+    )
 }
 
 fn decode_tagged_param(
@@ -660,5 +673,81 @@ impl From<ImportSummary> for ImportSummaryDto {
             error_messages: s.error_messages,
             bytes_read: s.timings.bytes_read,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode_one(json: JsonValue) -> Result<Value, ApiError> {
+        let mut params = Map::new();
+        params.insert("p".to_string(), json);
+        let decoded = decode_params(Some(&params))?;
+        Ok(decoded.get("p").cloned().unwrap())
+    }
+
+    #[test]
+    fn unwrapped_dict_with_unrecognized_t_tag_decodes_as_plain_dict() {
+        let val = decode_one(json!({ "$t": "not_a_tag", "ok": true })).unwrap();
+        let Value::Dict(map) = val else {
+            panic!("expected dict, got {val:?}");
+        };
+        assert_eq!(map.get("$t"), Some(&Value::string("not_a_tag")));
+        assert_eq!(map.get("ok"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn unwrapped_dict_with_non_string_t_decodes_as_plain_dict() {
+        let val = decode_one(json!({ "$t": 42, "x": "y" })).unwrap();
+        let Value::Dict(map) = val else {
+            panic!("expected dict, got {val:?}");
+        };
+        assert_eq!(map.get("$t"), Some(&Value::Int(42)));
+        assert_eq!(map.get("x"), Some(&Value::string("y")));
+    }
+
+    #[test]
+    fn nested_dict_with_literal_t_inside_dict_envelope_is_preserved() {
+        let val = decode_one(json!({
+            "$t": "dict",
+            "v": { "inner": { "$t": "hello", "n": 1 } }
+        }))
+        .unwrap();
+        let Value::Dict(map) = val else {
+            panic!("expected dict, got {val:?}");
+        };
+        let Some(Value::Dict(inner)) = map.get("inner") else {
+            panic!("expected nested dict");
+        };
+        assert_eq!(inner.get("$t"), Some(&Value::string("hello")));
+        assert_eq!(inner.get("n"), Some(&Value::Int(1)));
+    }
+
+    #[test]
+    fn recognized_envelope_still_decodes() {
+        let val = decode_one(json!({ "$t": "i64", "v": "9007199254740999" })).unwrap();
+        assert_eq!(val, Value::Int(9_007_199_254_740_999));
+    }
+
+    #[test]
+    fn malformed_recognized_envelope_still_errors() {
+        let err = decode_one(json!({ "$t": "i64" })).unwrap_err();
+        assert_eq!(err.code, "INVALID_PARAMETER");
+    }
+
+    #[test]
+    fn typed_dict_output_always_wraps_in_dict_envelope() {
+        let mut inner = BTreeMap::new();
+        inner.insert("$t".to_string(), ResolvedValue::String("literal".into()));
+        let encoded = encode_resolved_value(&ResolvedValue::Dict(inner), OutputFormat::Typed);
+        assert_eq!(encoded["$t"], "dict");
+        assert_eq!(encoded["v"]["$t"], "literal");
+        // Round-trips back to the same dict through the param decoder.
+        let decoded = decode_one(encoded).unwrap();
+        let Value::Dict(map) = decoded else {
+            panic!("expected dict");
+        };
+        assert_eq!(map.get("$t"), Some(&Value::string("literal")));
     }
 }

@@ -418,7 +418,9 @@ name = "hupaludb_py"
 version = "0.1.0"
 dependencies = [
  "hupaludb",
+ "hupaludb-server",
  "pyo3",
+ "tokio",
 ]
 
 [[package]]

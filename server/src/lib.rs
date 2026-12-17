@@ -13,6 +13,12 @@ pub mod snapshot;
 pub mod state;
 pub mod stream;
 
+#[cfg(feature = "ui")]
+pub mod ui;
+
+#[cfg(feature = "mcp")]
+pub mod mcp;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -69,8 +75,9 @@ impl ServerHandle {
             }
         }
         let manager = Arc::clone(&self.state.db_manager);
+        let flush = self.state.config.flush_on_shutdown;
         let _ = tokio::task::spawn_blocking(move || {
-            manager.shutdown_all();
+            manager.shutdown_all_with_flush(flush);
         })
         .await;
     }

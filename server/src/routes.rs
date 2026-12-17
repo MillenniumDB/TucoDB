@@ -73,6 +73,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .layer(DefaultBodyLimit::max(json_limit));
 
     let router = Router::new().merge(api_routes).merge(upload_routes);
+    #[cfg(feature = "ui")]
+    let router = if state.config.serve_ui {
+        router.merge(crate::ui::router())
+    } else {
+        router
+    };
+    #[cfg(feature = "mcp")]
+    let router = router.route("/mcp", post(mcp_endpoint));
     if state.config.cors_origins.is_empty() {
         router.with_state(state)
     } else {
@@ -986,4 +994,49 @@ async fn handle_check_integrity(
     .await?;
     let ok = problems.is_empty();
     Ok(Json(json!({ "ok": ok, "problems": problems })))
+}
+
+// --- MCP Streamable HTTP transport (`mcp` feature) ---
+
+#[cfg(feature = "mcp")]
+fn new_session_id() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(feature = "mcp")]
+async fn mcp_endpoint(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<JsonValue>,
+) -> Result<Response, ApiError> {
+    let identity = authenticate_headers(&state, &headers)?;
+    let permit = state.acquire_permit().await?;
+    let manager = Arc::clone(&state.db_manager);
+    let allow_writes = state.config.mcp_allow_writes;
+    let default_timeout = state.config.default_timeout;
+    let max_timeout = state.config.max_timeout;
+    let is_initialize = body.get("method").and_then(JsonValue::as_str) == Some("initialize");
+
+    let resp = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let server = crate::mcp::McpServer::new(manager, allow_writes, default_timeout, max_timeout);
+        server.handle(&body, &identity)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("MCP task failed: {e}")))?;
+
+    match resp {
+        Some(value) => {
+            let mut response = Json(value).into_response();
+            if is_initialize
+                && let Ok(h) = HeaderValue::from_str(&new_session_id())
+            {
+                response.headers_mut().insert("Mcp-Session-Id", h);
+            }
+            Ok(response)
+        }
+        None => Ok(StatusCode::ACCEPTED.into_response()),
+    }
 }

@@ -176,24 +176,28 @@ JSON cannot natively distinguish `i64` (precision loss above $2^{53}$ in JS), `N
 Support two formats selected via `"format": "typed"` (default for clients) or `"format": "plain"` (human-friendly for `curl`):
 
 #### `typed` format (lossless, used by official clients)
-Keep common JSON primitives lightweight where lossless, and tag rich HupaluDB types with a compact `{"$t": "..."}` envelope (escape user `Dict` keys or tag dicts with `{"$t": "dict", "v": {...}}` so there is **zero ambiguity** with user dicts that happen to contain a `"$t"` key):
+Keep common JSON primitives lightweight where lossless, and tag rich HupaluDB types with a compact `{"$t": "..."}` envelope. The shapes below are the **implemented** contract in `server/src/codec.rs`, pinned by the golden fixture `server/tests/fixtures/wire_values.json` (asserted by `server/tests/wire_codec_test.rs` and reused by the official client tests):
 
 | `Value` (`src/catalog/value.rs`) | Wire JSON (`typed`) | Notes |
 | :--- | :--- | :--- |
 | `Null` | `null` | Native JSON |
 | `Bool(b)` | `true` / `false` | Native JSON |
 | `String(s)` | `"hello"` | Native JSON |
-| `Int(i)` | `42` (or `{"$t":"i64","v":"9007199254740993"}` if `\|i\| > 2^53 - 1`, or always `i64` safe) | Always safe in JS & Python |
-| `Double(f)` | `3.14` (or `{"$t":"f64","v":"NaN"\|"Infinity"\|"-Infinity"}` for non-finite) | Preserves IEEE special values |
+| `Int(i)` | `42`, or `{"$t":"i64","v":"9007199254740999"}` when `\|i\| > 2^53 - 1` | JS-safe integers stay native JSON |
+| `Double(f)` | `3.14`, or `{"$t":"f64","v":"NaN"\|"Infinity"\|"-Infinity"}` for non-finite | Preserves IEEE special values |
 | `Decimal(d)` | `{"$t":"dec","v":"123.45"}` | Lossless string representation |
-| `DateTime(dt)` | `{"$t":"dt","kind":"datetime"\|"date"\|"time"\|"datetimestamp","v":"2026-01-01T00:00:00Z"}` | Matches `DateTimeType` |
-| `Node(id)` | `{"$t":"node","v":"N1"}` (resolved via `GraphCatalog`, matching Python/Node bindings) | Preserves named/anon/hex/UUID forms |
-| `Edge(id)` | `{"$t":"edge","v":"_e0"}` | Matches bindings |
+| `DateTime(dt)` | `{"$t":"dt","kind":"date"\|"datetime"\|"time","v":"2026-01-01T00:00:00"}` | ISO-8601 lexical value; `kind` matches `DateTimeType` |
+| `Node(id)` | `{"$t":"node","id":1,"kind":"string"\|"uint64"\|"hex"\|"uuid","v":"N1"}` | `id` is the internal numeric ID; `v` is the resolved name (`uint64`/`hex`/`uuid` render as decimal / `0x…` / canonical UUID) |
+| `Edge(id)` | `{"$t":"edge","id":5}` | Internal numeric edge ID |
 | `Label(id)` / `Key(id)` | `{"$t":"label","v":"Person"}` / `{"$t":"key","v":"age"}` | Resolved dictionary string |
 | `List(xs)` | `[...]` | Recursive wire values |
-| `Dict(map)` | `{"$t":"dict","v":{...}}` | Unambiguous vs tagged envelopes |
-| `Tensor(t)` | `{"$t":"tensor","dtype":"FLOAT32"\|"FLOAT64","len":384,"b64":"..."}` | Little-endian raw float bytes in base64 (~3x smaller and much faster to parse than JSON float arrays); also accept `{"$t":"tensor","dtype":"FLOAT32","values":[...]}` in *requests* for human/curl convenience |
-| `Path(p)` | `{"$t":"path","nodes":[...],"edges":[...]}` | Mirrors resolved path representation in bindings |
+| `Dict(map)` | `{"$t":"dict","v":{...}}` | Always wrapped, so a user dict may carry a literal `"$t"` key |
+| `Tensor(t)` | `{"$t":"tensor","dtype":"FLOAT32"\|"FLOAT64","dim":384,"b64":"..."}` | Little-endian raw float bytes in base64; requests may also use `{"$t":"tensor","dtype":"FLOAT32","values":[...]}` for human/curl convenience |
+| `Path(p)` | `{"$t":"path","nodes":[<node>...],"steps":[{"edge_id":5,"label":"KNOWS","inverse":false}]}` | `nodes` are typed node envelopes; `steps` carry edge ID, resolved label, and direction |
+
+**Request-side (`params`) decoding rule.** An object is treated as a tagged envelope **only** when its `"$t"` value is one of the recognized tags (`i64`, `f64`, `dec`, `dt`, `dict`, `node`, `edge`, `tensor`). Any other object — including one with a literal `"$t"` key such as `{"$t":"hello","x":1}` — decodes as a plain dict. A dict that itself looks exactly like an envelope (e.g. `{"$t":"i64","v":"42"}`) must be wrapped as `{"$t":"dict","v":{"$t":"i64","v":"42"}}` to disambiguate; note that values *inside* a dict envelope are still decoded recursively, so an envelope-shaped nested value is interpreted as its tagged type.
+
+**`plain` format** is human-friendly and lossy: non-finite doubles render as Rust's `f64` strings (`"NaN"`, `"inf"`, `"-inf"`), tensors become JSON float arrays (`null` for non-finite), nodes/edges/labels/keys become strings, and paths become `{"nodes":[names],"steps":[...]}`. Official clients must always request `typed`.
 
 > **Shared resolution helper opportunity:** Today `bindings/python/src/values.rs`, `bindings/node/src/values.rs`, and `bindings/wasm/src/values.rs` each implement `Value` -> resolved representation (resolving `NodeId`, `EdgeId`, `LabelId`, `KeyId`, `Path` via `GraphCatalog`). Consider lifting a shared `ResolvedValue` helper into core `hupaludb` (optional or lightweight struct) so the server and all bindings stay 100% consistent.
 
@@ -225,6 +229,18 @@ All error responses return a uniform JSON body:
 | `BufferPoolFull` | `503 Service Unavailable` | `BUFFER_POOL_FULL` |
 | `NeedsRecovery` / `CorruptedDatabase` / `Io` / `TornPage` | `500 Internal Server Error` | `INTERNAL_ERROR` |
 | Unauthorized / Read-only write attempt | `401` / `403` | `UNAUTHORIZED` / `READ_ONLY` |
+
+### 4.5 Client Conformance Requirements
+
+Every official client (Python, TypeScript, Admin UI) must:
+
+1. **Negotiate the protocol version.** `GET /v1/health` returns `"protocol": 1`. Clients check it on connect and fail fast with a clear error on mismatch rather than mis-decoding responses.
+2. **Always request `"format": "typed"`.** `plain` is lossy and intended only for `curl`/ad-hoc inspection.
+3. **Decode against the golden fixture.** `server/tests/fixtures/wire_values.json` is the shared wire contract; client test suites decode the same cases so the server and all clients cannot drift.
+4. **Never auto-retry mutations.** A network failure on `execute`/`tx` may occur *after* the server committed; blind retries duplicate writes. Reads and streams are safe to retry. Surface transport errors to the caller instead.
+5. **Map error codes to the native exception hierarchy** (§4.4), e.g. `PARSE_ERROR` → `ParseError`, `INVALID_PARAMETER` → `ParameterError`, `TIMEOUT` → `TimeoutError`, `CANCELLED` → `QueryCancelledError`.
+
+**Batch-transaction parity gap (document, do not emulate).** The embedded `WriteTransaction` allows host-language logic *between* statements (read-your-writes, conditional branches). The remote `POST /v1/tx` is a single atomic round-trip: statements are buffered and committed together, so per-statement results are only available after commit. Interactive multi-request transactions remain deferred to Phase 8.
 
 ---
 
@@ -383,41 +399,51 @@ Each phase is independently shippable and testable.
 - Added zero-dependency HTTP/1.1 + JSON remote client (`src/cli/remote.rs`) and wired `--url`, `--db`, `--token` (`HUPALUDB_TOKEN`), and `--timeout-ms` into `hupaludb query` (single query, `--file`, `--csv`, table, `EXPLAIN`, updates, and interactive REPL with `Ctrl+C` cancellation).
 - Added CLI integration tests (`server/tests/cli_serve_test.rs`), multi-stage `Dockerfile`, and updated `README.md` and `AGENTS.md`. (`--ui` and `--mcp` flags will be added alongside Phases 6 and 7.)
 
-### Phase 3 — Python Thin Client (`hupaludb.connect`)
-- Add `bindings/python/python/hupaludb/client.py` (stdlib-only HTTP client) and type stubs in `__init__.pyi`.
-- Support `connect(url, database="default", auth_token=..., timeout_ms=...)` plus admin helpers (`list_databases()`, `create_database()`, `delete_database()`, `schema()`, `download_snapshot()`, `upload_snapshot()`).
-- Implement `RemoteDatabase`, `RemoteRow`, `RemoteQueryResult`, `RemoteRowStream`, `RemoteBatchTx` with API parity to embedded classes.
-- Write `bindings/python/tests/test_client.py` running the same query/tensor/mutation/streaming/cancellation scenarios against a running server and asserting identical results to embedded `Database`.
-- **Done criteria:** `pytest bindings/python/tests` passes with zero new Python runtime dependencies.
+### Phase 3 — Python Thin Client (`hupaludb.connect`) *(Completed)*
+- Added `bindings/python/python/hupaludb/client.py` (stdlib-only HTTP client: `http.client`, `json`, `base64`, `array`) and type stubs in `__init__.pyi`; exported `connect` and the `Remote*` classes from `hupaludb/__init__.py`. `dependencies = []` stays empty.
+- `connect(url, database="default", auth_token=..., timeout_ms=...)` (token falls back to `HUPALUDB_TOKEN`) plus admin helpers: `list_databases()`, `create_database()`, `delete_database()`, `import_qm()`, `schema()`, `download_snapshot()`, `upload_snapshot()`, `list_tokens()`, `mint_token()`, `revoke_token()`.
+- Implemented `RemoteDatabase`, `RemoteRow`, `RemoteQueryResult`, `RemoteRowStream`, `RemoteBatchTx`, `RemoteCancelToken`, `RemoteMutationSummary`, `RemoteDatabaseStats`, `RemoteExplainReport` with API parity to the embedded classes (including `?`-prefix column lookup, ASCII-table `__str__`, and millisecond-precision temporal params matching `bindings/python/src/values.rs`).
+- Honors §4.5: checks `protocol` on connect (fails fast on mismatch), always requests `typed`, decodes the shared golden fixture, never auto-retries mutations, and maps error codes onto the native exception classes (`ParseError`, `ParameterError`, `QueryError`, `QueryCancelledError`, `TimeoutError`, `PermissionError`, …). Streaming cancellation closes the HTTP connection so the server aborts the query and releases its read permit.
+- Added `bindings/python/tests/test_client.py` (28 tests): query/param/tensor/path parity vs embedded `Database`, streaming + cancellation, batch-tx commit/rollback, error mapping, admin/token/snapshot helpers, and golden-fixture decode conformance.
+- **Done criteria met:** `pytest bindings/python/tests` passes (41 passed, 1 skipped) with zero new Python runtime dependencies. Dev setup: `python -m venv .venv && pip install maturin pytest && maturin develop` in `bindings/python`.
 
-### Phase 4 — Python-Embedded Server (`hupaludb.Server` & `hupaludb serve`)
-- Add optional `server` feature in `bindings/python/Cargo.toml` depending on `hupaludb-server`.
-- Expose `Server(path_or_db, ...)`, `serve(path_or_db, ...)` in `bindings/python/src/server.rs`, releasing the GIL and handling `SIGINT` cleanly.
-- Add `[project.scripts] hupaludb = "hupaludb._cli:main"` in `bindings/python/pyproject.toml`.
-- Add `bindings/python/tests/test_embedded_server.py` testing:
-  - `with hupaludb.Server(path, port=0) as srv:` + `hupaludb.connect(srv.url)` round-trip.
-  - Serving an already-open `Database` handle concurrently with in-process Python reads/writes.
-  - Clean shutdown releasing the OS file lock so another `hupaludb.open(path)` succeeds immediately afterward.
-  - Wheel size check with `maturin build --release`.
-- **Done criteria:** `pip install` / `maturin develop` enables both `hupaludb serve` CLI and `hupaludb.Server(...)` in Python.
+### Phase 4 — Python-Embedded Server (`hupaludb.Server` & `hupaludb serve`) *(Completed)*
+- Added a default-on `server` feature in `bindings/python/Cargo.toml` (`dep:hupaludb-server` + `dep:tokio`); `ui` stays off. **Measured release wheel delta: ~1.0 MB** (3.93 MB with server vs 2.92 MB without, arm64 macOS) — well under the 2–4 MB estimate, confirming default-on.
+- Added `bindings/python/src/server.rs`: `Server(path_or_db, ...)` and blocking `serve(...)` run `hupaludb-server` on a dedicated OS thread owning a multi-thread Tokio runtime (GIL released while serving). Supports server-owned path mode, shared `Server(db)` mode (clones `PyDatabase`'s `Arc<Database>`), and `data_dir=` multi-graph mode. `serve()` polls `py.check_signals()` every 100 ms so `Ctrl+C` triggers graceful shutdown.
+- **Shared-handle shutdown safety:** added `ServerConfig::flush_on_shutdown` (default `true`) and `DatabaseManager::shutdown_all_with_flush`. `Server(db)` sets it `false` so shutdown drops only the server's `Arc` clone without flushing — flushing acquires the exclusive write gate and would otherwise block on an owner-held `WriteTransaction`. The Python `Database` stays open and usable.
+- Added `[project.scripts] hupaludb = "hupaludb._cli:main"` and `bindings/python/python/hupaludb/_cli.py` (`hupaludb serve ...`, single + `--data-dir` modes, `SIGINT` → exit 130). Exported `Server`/`serve` from `__init__.py` (guarded for no-server builds) with type stubs in `__init__.pyi`.
+- Added `bindings/python/tests/test_embedded_server.py` (7 tests): path round-trip + lock release, shared-handle concurrent reads/writes, **shutdown with an open embedded write tx does not block**, read-only enforcement, multi-graph `data_dir`, CLI `SIGINT` graceful shutdown + unlock, idempotent `stop()`.
+- **Done criteria met:** `pip install -e .` installs the `hupaludb serve` console script; `hupaludb.Server(...)` works in Python. `pytest bindings/python/tests` passes (48 passed, 1 skipped). Note: `maturin develop` builds the extension but does not install console scripts — use `pip install -e .` (or a built wheel) for the `hupaludb` entrypoint.
 
-### Phase 5 — TypeScript / JavaScript Client (`connect`)
-- Add `fetch`-based client (in `bindings/node` / shared package `@hupaludb/client`) usable in both Node.js and browsers (and reused directly by the embedded Admin UI in Phase 6).
-- Support `database` selection, bearer token auth, `AbortSignal` cancellation, `AsyncIterable` NDJSON streaming, `schema()`, snapshot export/import, and typed `Tensor` (`Float32Array`/`Float64Array`) decoding.
-- Add Node + browser tests mirroring `bindings/node/tests/` and `bindings/wasm/tests/`.
-- **Done criteria:** `npm run typecheck && npm test` passes against a live `hupaludb serve` instance.
+### Phase 5 — TypeScript / JavaScript Client (`connect`) *(Completed)*
+- Added a standalone zero-dependency package `bindings/client-ts/` (`@hupaludb/client`), `fetch`-based and usable in Node.js >= 18 and browsers (reused by the Admin UI in Phase 6). TypeScript compiled to ESM + `.d.ts`; `dependencies = {}`.
+- `connect(url, { database, authToken, timeoutMs })` (Node `HUPALUDB_TOKEN` fallback) with `RemoteDatabase`, `Row`, `QueryResult`, `RowStream` (`AsyncIterable` NDJSON), `RemoteBatchTx` + `transaction(fn)`, and admin helpers (`listDatabases`, `createDatabase`, `deleteDatabase`, `importQm`, `downloadSnapshot`, `uploadSnapshot`, `listTokens`, `mintToken`, `revokeToken`).
+- Typed decoding mirrors the Node binding: `bigint` for large `i64`, exact decimal strings, `Date`, `Uint8Array` (hex nodes), canonical UUID strings, formatted path strings, and `Tensor` backed by `Float32Array`/`Float64Array`. Error hierarchy mapped from server codes.
+- `AbortSignal` cancellation closes the connection so the server aborts the query and releases its read permit. The user-signal link is kept alive for the whole stream lifetime (a bug where it was detached once headers arrived was fixed), with per-row abort checks.
+- Added `tests/golden.test.mjs` (shared-fixture decode conformance), `tests/client.test.mjs` (15 live-server tests), `tests/types.test.ts` (compile-time API check), and `tests/browser.e2e.mjs` + harness (Playwright Chromium against a live server with CORS).
+- **Done criteria met:** `npm run typecheck` clean; `npm test` 15/15 pass; `npm run test:browser` 1/1 pass against a live `hupaludb-server`.
 
-### Phase 6 — Embedded Admin UI (`/ui`) & Local Explorer (`hupaludb ui`)
-- Build the lightweight SPA under `ui/` consuming the Phase 5 TypeScript client.
-- Implement the three v1 screens: MQL Studio (schema-backed autocomplete + table + graph canvas + `EXPLAIN ANALYZE`), Graphs & Schema Manager (create/delete/import `.qm`/snapshots/stats/schema/indexes/integrity), and Access Tokens (mint/revoke scoped tokens).
-- Embed built static assets in `server/src/ui.rs` behind the `ui` Cargo feature, add `hupaludb ui <db_dir>` (read-only local browser launch), and add Playwright E2E smoke tests against a live server.
-- **Done criteria:** Opening `http://127.0.0.1:7687/ui` or running `hupaludb ui ./family` works cleanly end-to-end.
+### Phase 6a — Embedded Admin UI Core (`/ui`) & Local Explorer (`hupaludb ui`) *(Completed)*
+- Built a vanilla-TS SPA under `ui/` (`@hupaludb/ui`, zero runtime deps) consuming the Phase 5 client source; esbuild (build-time only) bundles client + UI into a single `ui/dist/app.js` (**26 KB raw / ~9 KB gzipped**, far under the 100–200 KB target) plus `index.html`/`style.css`.
+- Core screens: **MQL Studio** (Table / JSON / Plan views, query history in `sessionStorage`, `AbortController` cancel, Ctrl/Cmd+Enter run, elapsed time), **Graphs & Schema Manager** (list/create/delete graphs, `.qm` import, snapshot download/restore, stats, schema sidebar with labels/keys/tensors/indexes, integrity check), and **Access Tokens** (mint scoped tokens with copy-once secret banner, revoke). Auth token prompted via dialog and kept in `sessionStorage` (never `localStorage`).
+- Embedded assets in `server/src/ui.rs` behind the **opt-in `ui` Cargo feature** (`include_bytes!`), served at `/ui` (redirects to `/ui/` so relative assets resolve), `/ui/app.js`, `/ui/style.css`. Gated by `ServerConfig::serve_ui` / `--ui`; default builds/tests are unaffected (no asset dependency). `/ui` → `/ui/` redirect fixed a relative-asset 404.
+- Added `hupaludb ui <db_dir> [--port N]` in `src/main.rs`: delegates to the sibling `hupaludb-server --ui --read-only --port 0 <db_dir>`, prints the URL, and opens the browser to `/ui` (platform `open`/`xdg-open`/`start`).
+- Added `ui/tests/ui.e2e.mjs` (Playwright Chromium, 3 smoke tests: query execution, Explain plan, Graphs stats/schema) against a live `--ui` server.
+- **Done criteria met:** `http://127.0.0.1:<port>/ui` works end-to-end (3/3 E2E pass); `hupaludb ui` delegates correctly. Build: `npm run build` in `ui/`, then `cargo build -p hupaludb-server --features ui --bin hupaludb-server`. UI is opt-in via `--ui` (not default-on); `ui/dist` is gitignored, so build the UI before compiling with the `ui` feature.
 
-### Phase 7 — Built-in MCP Server (`hupaludb mcp` & `/mcp`)
-- Add `server/src/mcp.rs` behind Cargo feature `mcp`, exposing `list_databases`, `get_schema`, `query`, `explain`, and `hybrid_search` / `bm25_search` (read-only by default, opt-in `--allow-writes`).
-- Wire both stdio (`hupaludb mcp <db_dir>`) and Streamable HTTP (`/mcp` on `hupaludb-server` using scoped tokens).
-- Add MCP protocol tests verifying tool schemas, read-only enforcement, and query timeouts.
-- **Done criteria:** An MCP client can inspect schema and run MQL + hybrid search queries against a local or remote HupaluDB instance.
+### Phase 6b — Admin UI Graph Canvas & Autocomplete Polish *(Completed)*
+- Added a **Graph** result view (`ui/src/graph.ts`): extracts typed `node`/`path` envelopes from the raw wire JSON, lays nodes out with a Fruchterman–Reingold force simulation, and renders interactive SVG — draggable nodes, scroll-to-zoom, background pan, directed edge arrowheads + labels. Edges come from path steps (standalone `edge` envelopes carry no endpoints).
+- Added `RemoteDatabase.queryRaw()` to `@hupaludb/client` (returns raw `typed` JSON with envelopes intact) so the UI can distinguish node/edge/path cells; `query()` now delegates to it. Client tests still 15/15.
+- Added **schema-backed autocomplete** (`ui/src/autocomplete.ts`) to the MQL editor: suggests labels after `:`, property keys after `.`, both otherwise; keyboard navigation (↑/↓/Enter/Tab/Esc) and click-to-accept. Suggestions come from a cached `GET .../schema`, refreshed on connect and graph switch.
+- Added a `ui` TypeScript typecheck (`tsc --noEmit`, DOM + `ESNext.Disposable` libs); fixed `Params` typing and `Blob`/`ArrayBuffer` handling. UI bundle now ~33 KB raw.
+- Extended `ui/tests/ui.e2e.mjs` with Graph-view (nodes + edges from a path result) and autocomplete (suggests `Person`, accepts via Enter) tests.
+- **Done criteria met:** graph results render interactively and autocomplete suggests labels/keys from the schema — `npm run typecheck` clean and `npm test` 5/5 E2E pass.
+
+### Phase 7 — Built-in MCP Server (`hupaludb mcp` & `/mcp`) *(Completed)*
+- Added `server/src/mcp.rs` behind the opt-in `mcp` Cargo feature: a thin JSON-RPC 2.0 adapter (`initialize` with protocol-version negotiation, `ping`, `tools/list`, `tools/call`) exposing `list_databases`, `get_schema`, `query`, `explain`, `bm25_search`, `hybrid_search`, and a gated `execute`. Each tool advertises a JSON Schema `inputSchema`. Read-only by default; `execute` is listed only with `--allow-writes` (`ServerConfig::mcp_allow_writes`) and respects server read-only mode. Search helpers build `CALL BM25_SEARCH` / `CALL HYBRID_SEARCH` MQL with safely-escaped string literals; queries run with a condvar-based timeout watchdog.
+- Wired **Streamable HTTP** (`POST /mcp`, scoped bearer-token auth via the existing `AuthIdentity`, per-tool graph read-scope checks, `Mcp-Session-Id` header on initialize, blocking work offloaded to `spawn_blocking` under the concurrency semaphore) and **stdio** (`hupaludb-server mcp <db_dir>` / `--data-dir`, newline-delimited JSON-RPC). Added `hupaludb mcp` in `src/main.rs` delegating to the sibling binary.
+- Added `server/tests/mcp_test.rs` (gated `#![cfg(feature = "mcp")]`, 6 tests): initialize + tool schemas, query/schema/explain/list tools, BM25 + hybrid search, read-only enforcement + `--allow-writes`, query timeout, and the stdio transport via the spawned binary.
+- **Done criteria met:** an MCP client can inspect schema and run MQL + hybrid search over both HTTP and stdio — `cargo test -p hupaludb-server --features mcp --test mcp_test` 6/6 pass; `hupaludb mcp` delegation verified end-to-end; clippy clean (default / `mcp` / `ui` / `mcp,ui`). Build: `cargo build -p hupaludb-server --features mcp --bin hupaludb-server`.
 
 ### Phase 8 — Future Enhancements (Deferred Until Needed)
 - **Lease-based interactive transactions:** `/v1/dbs/{name}/tx/begin` with strict idle TTL reaper (only if users genuinely need multi-roundtrip read-modify-write over HTTP).
@@ -427,10 +453,17 @@ Each phase is independently shippable and testable.
 
 ---
 
-## 9. Open Decisions to Confirm Before Starting Phase 1
+## 9. Resolved Decisions
 
-1. **Default port:** `7687` (familiar to graph DB users) or `8080` / `8484`?
-2. **CLI packaging:** Gate `hupaludb serve` behind a Cargo feature on the main `hupaludb` binary, or make `hupaludb-server` a separate binary (or both)?
-3. **Python wheel default:** Enable the embedded Rust server (and optionally `--ui`) in default PyPI wheels (~2–4 MB extra) or ship it as a separate wheel/extra?
-4. **Value resolution sharing:** Extract a shared `ResolvedValue` struct in core `hupaludb` upfront (Phase 0) or keep the initial codec local to `server/src/codec.rs` and unify later?
-5. **Admin UI stack:** Vanilla TypeScript (matching `bindings/wasm/playground/`) or Preact/Svelte for cleaner component state?
+Decisions made during Phases 0–2 (recorded so they are not re-litigated):
+
+1. **Default port:** `7687` (`server/src/state.rs::DEFAULT_PORT`), bound to `127.0.0.1`.
+2. **CLI packaging:** `hupaludb-server` is a **separate binary**; `hupaludb serve` delegates to the sibling binary, keeping HTTP/async dependencies out of the core `hupaludb` crate (no Cargo feature on the main binary).
+3. **Python wheel default:** the embedded `server` feature ships **default-on** (Phase 4) so `hupaludb serve` works out of the box; `ui` stays off by default.
+4. **Value resolution sharing:** shared `ResolvedValue` / `ValueResolver` live in core `hupaludb` (`src/catalog/resolved.rs`, Phase 0); the server codec builds on them. Existing bindings were left untouched.
+5. **Admin UI stack:** deferred to Phase 6a; vanilla TypeScript (matching `bindings/wasm/playground/`) is the leading candidate.
+
+Still open (decide when the relevant phase starts):
+
+- **Admin UI stack** final choice (vanilla TS vs Preact/Svelte) — Phase 6a.
+- **MCP vs graph-canvas priority** (Phase 7 vs 6b) if AI-agent workflows matter more than the canvas — user call.

@@ -2,6 +2,9 @@ mod errors;
 mod table;
 mod values;
 
+#[cfg(feature = "server")]
+mod server;
+
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -917,6 +920,17 @@ impl PyDatabase {
             .map(Arc::clone)
             .ok_or_else(|| DatabaseError::new_err("Database is closed"))
     }
+
+    /// Clones the shared engine handle so an embedded server can serve the same `Database`.
+    #[cfg(feature = "server")]
+    pub(crate) fn shared_handle(&self) -> PyResult<Arc<Database>> {
+        self.active_db()
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
 }
 
 #[pymethods]
@@ -1349,5 +1363,10 @@ fn _hupaludb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(import_stdin, m)?)?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(open_or_create, m)?)?;
+    #[cfg(feature = "server")]
+    {
+        m.add_class::<server::PyServer>()?;
+        m.add_function(wrap_pyfunction!(server::serve, m)?)?;
+    }
     Ok(())
 }

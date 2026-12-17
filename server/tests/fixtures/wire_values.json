@@ -1,0 +1,44 @@
+[
+  { "name": "null", "typed": null, "plain": null },
+  { "name": "bool_true", "typed": true, "plain": true },
+  { "name": "string", "typed": "hello", "plain": "hello" },
+  { "name": "int_small", "typed": 42, "plain": 42 },
+  { "name": "int_big", "typed": { "$t": "i64", "v": "9007199254740999" }, "plain": 9007199254740999 },
+  { "name": "int_big_neg", "typed": { "$t": "i64", "v": "-9007199254740999" }, "plain": -9007199254740999 },
+  { "name": "double", "typed": 3.14, "plain": 3.14 },
+  { "name": "double_nan", "typed": { "$t": "f64", "v": "NaN" }, "plain": "NaN" },
+  { "name": "double_inf", "typed": { "$t": "f64", "v": "Infinity" }, "plain": "inf" },
+  { "name": "double_neg_inf", "typed": { "$t": "f64", "v": "-Infinity" }, "plain": "-inf" },
+  { "name": "decimal", "typed": { "$t": "dec", "v": "123.45" }, "plain": "123.45" },
+  { "name": "date", "typed": { "$t": "dt", "kind": "date", "v": "1815-12-10" }, "plain": "1815-12-10" },
+  { "name": "datetime", "typed": { "$t": "dt", "kind": "datetime", "v": "2026-01-01T00:00:00" }, "plain": "2026-01-01T00:00:00" },
+  { "name": "datetime_tz", "typed": { "$t": "dt", "kind": "datetime", "v": "2026-01-01T12:30:00.500+02:00" }, "plain": "2026-01-01T12:30:00.500+02:00" },
+  { "name": "time", "typed": { "$t": "dt", "kind": "time", "v": "08:05:09" }, "plain": "08:05:09" },
+  { "name": "node_string", "typed": { "$t": "node", "id": 1, "kind": "string", "v": "N1" }, "plain": "N1" },
+  { "name": "node_uint64", "typed": { "$t": "node", "id": 7, "kind": "uint64", "v": "42" }, "plain": "_n42" },
+  { "name": "node_hex", "typed": { "$t": "node", "id": 9, "kind": "hex", "v": "0xCAFE" }, "plain": "0xCAFE" },
+  { "name": "node_uuid", "typed": { "$t": "node", "id": 11, "kind": "uuid", "v": "00112233-4455-6677-8899-aabbccddeeff" }, "plain": "00112233-4455-6677-8899-aabbccddeeff" },
+  { "name": "edge", "typed": { "$t": "edge", "id": 5 }, "plain": "_e5" },
+  { "name": "label", "typed": { "$t": "label", "v": "Person" }, "plain": "Person" },
+  { "name": "key", "typed": { "$t": "key", "v": "age" }, "plain": "age" },
+  { "name": "list", "typed": [1, "two", { "$t": "f64", "v": "NaN" }], "plain": [1, "two", "NaN"] },
+  { "name": "dict", "typed": { "$t": "dict", "v": { "a": 1, "b": "x" } }, "plain": { "a": 1, "b": "x" } },
+  { "name": "dict_with_t", "typed": { "$t": "dict", "v": { "$t": "literal", "ok": true } }, "plain": { "$t": "literal", "ok": true } },
+  { "name": "tensor_f32", "typed": { "$t": "tensor", "dtype": "FLOAT32", "dim": 3, "b64": "AACAPwAAAD8AAIC+" }, "plain": [1.0, 0.5, -0.25] },
+  { "name": "tensor_f64", "typed": { "$t": "tensor", "dtype": "FLOAT64", "dim": 2, "b64": "AAAAAAAAAEAAAAAAAAAQQA==" }, "plain": [2.0, 4.0] },
+  {
+    "name": "path",
+    "typed": {
+      "$t": "path",
+      "nodes": [
+        { "$t": "node", "id": 1, "kind": "string", "v": "N1" },
+        { "$t": "node", "id": 2, "kind": "string", "v": "N2" }
+      ],
+      "steps": [ { "edge_id": 5, "label": "KNOWS", "inverse": false } ]
+    },
+    "plain": {
+      "nodes": ["N1", "N2"],
+      "steps": [ { "edge_id": 5, "label": "KNOWS", "inverse": false } ]
+    }
+  }
+]

@@ -348,11 +348,20 @@ impl DatabaseManager {
 
     /// Flushes and releases all cached [`Database`] handles so OS file locks are cleanly released.
     pub fn shutdown_all(&self) {
+        self.shutdown_all_with_flush(true);
+    }
+
+    /// Releases all cached [`Database`] handles, optionally flushing dirty pages first. Pass
+    /// `flush = false` when an external owner shares the handle and controls durability (flushing
+    /// acquires the exclusive write gate and would block on an owner-held write transaction).
+    pub fn shutdown_all_with_flush(&self, flush: bool) {
         match &self.mode {
             ManagerMode::Single { db, .. } => {
                 let handle = db.write().unwrap_or_else(|e| e.into_inner()).take();
                 if let Some(handle) = handle {
-                    let _ = handle.flush();
+                    if flush {
+                        let _ = handle.flush();
+                    }
                     drop(handle);
                 }
             }
@@ -362,7 +371,9 @@ impl DatabaseManager {
                     guard.drain().map(|(_, db)| db).collect()
                 };
                 for db in handles {
-                    let _ = db.flush();
+                    if flush {
+                        let _ = db.flush();
+                    }
                     drop(db);
                 }
             }
