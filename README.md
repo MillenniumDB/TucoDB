@@ -94,6 +94,33 @@ cargo run --release -- query family
 
 Press `Ctrl+C` to cancel a long-running query, or type `exit` / `quit` to leave the shell.
 
+### 4. Run the HTTP/JSON Server & Remote CLI
+
+Build the optional server binary (`hupaludb-server`) alongside `hupaludb`:
+
+```bash
+cargo build --release -p hupaludb -p hupaludb-server --bins
+```
+
+Serve a single graph folder (or launch via `hupaludb serve`, which delegates to `hupaludb-server`):
+
+```bash
+./target/release/hupaludb serve family --port 7687
+```
+
+Or run in multi-graph mode with scoped API token authentication:
+
+```bash
+HUPALUDB_ADMIN_TOKEN=dev-secret ./target/release/hupaludb serve --data-dir ./graphs --port 7687
+```
+
+Query a running server from the CLI (single query, `--csv`, `--file`, or interactive REPL):
+
+```bash
+./target/release/hupaludb query --url http://127.0.0.1:7687 "MATCH (?p :Person) RETURN ?p.name, ?p.age"
+./target/release/hupaludb query --url http://127.0.0.1:7687 --db family --token dev-secret
+```
+
 ## MQL Syntax Overview
 
 **MQL** (*Millennium Query Language*) is a custom property-graph query language inspired by **Cypher** (ASCII-art node/edge patterns, `MATCH`/`WHERE`/`RETURN`, `INSERT`/`SET`/`DELETE`) with **SPARQL** influences (`?var` variables, `OPTIONAL { ... }`, regular path expressions, and `UNION`).
@@ -279,8 +306,9 @@ hupaludb/
 │   ├── storage/          # File I/O, BufferManager, PageGuard, B+Trees, Trie, BM25, Tensor store
 │   ├── catalog/          # GraphCatalog, IDs, values, strings, stats, bulk importer
 │   ├── query/            # MQL lexer/parser, logical AST, join optimizer, physical iterators
-│   ├── cli/              # Unified `hupaludb` CLI subcommands (import, query, inspect)
+│   ├── cli/              # Unified `hupaludb` CLI subcommands (import, query, inspect, serve)
 │   └── main.rs           # `hupaludb` CLI entrypoint
+├── server/               # Optional HTTP/JSON + NDJSON server crate & `hupaludb-server` binary
 ├── bindings/
 │   ├── python/           # Python embedded bindings (PyO3 / maturin)
 │   ├── node/             # Node.js / TypeScript embedded bindings (napi-rs)
@@ -307,6 +335,7 @@ hupaludb/
 | [docs/search_architecture.md](docs/search_architecture.md) | Paged Trie text index, BM25 sparse index, Tensor sidecar store, and Hybrid Search internals |
 | [docs/search_user_guide.md](docs/search_user_guide.md) | End-to-end guide for `CREATE TEXT/BM25 INDEX`, `CALL TEXT_SEARCH` / `BM25_SEARCH` / `HYBRID_SEARCH`, and vector top-K |
 | [docs/roadmap_pending.md](docs/roadmap_pending.md) | Completed milestones, pending roadmap, and deferred optimizer/engine refinements |
+| [docs/server_and_client_plan.md](docs/server_and_client_plan.md) | HTTP server, scoped tokens, multi-graph management, snapshots, clients, Admin UI, and MCP roadmap |
 
 ## License
 

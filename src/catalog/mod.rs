@@ -11,6 +11,7 @@ pub mod integrity;
 pub mod node_name;
 pub mod page_allocator;
 pub mod path;
+pub mod resolved;
 pub mod stats;
 pub mod string_escape;
 pub mod strings;
@@ -31,6 +32,9 @@ pub use index_hook::{MutationEvent, SecondaryIndex};
 pub use node_name::NodeName;
 pub use page_allocator::PageAllocator;
 pub use path::{GraphPath, NameCache, PathStep};
+pub use resolved::{
+    ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue, ValueResolver,
+};
 pub use stats::{
     CatalogStats, IndexKind, IndexTarget, MAX_NAME_BYTES, NO_FREE_TENSOR_SLOT, SecondaryIndexMeta,
     StatInfo, StatType, MAX_TENSOR_TYPES, TensorTypeMeta, TensorTypes, check_name_len,

@@ -6,12 +6,15 @@ use std::process;
 use std::time::Instant;
 
 use std::collections::HashMap;
+use std::env;
 
 use hupaludb::catalog::{GraphCatalog, NameCache, Value};
 use hupaludb::query::params::Params;
 use hupaludb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
 use hupaludb::storage::resolve_existing_graph_folder;
 use hupaludb::{Database, DatabaseConfig, DatabaseError, StatementOutput};
+
+use crate::cli::remote::{RemoteClient, RemoteOutcome, format_remote_cell};
 
 mod ctrl_c {
     use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -446,12 +449,116 @@ fn execute_query(
     }
 }
 
+enum QueryTarget {
+    Local(Database),
+    Remote(RemoteClient),
+}
+
+fn execute_target_query(
+    target: &QueryTarget,
+    query_str: &str,
+    format: OutputFormat,
+) -> Result<(), DatabaseError> {
+    match target {
+        QueryTarget::Local(db) => execute_query(db, query_str, format),
+        QueryTarget::Remote(client) => execute_remote_query(client, query_str, format),
+    }
+}
+
+fn execute_remote_query(
+    client: &RemoteClient,
+    query_str: &str,
+    format: OutputFormat,
+) -> Result<(), DatabaseError> {
+    let start = Instant::now();
+    let cancel_guard = ctrl_c::ActiveQueryCancel::begin();
+    let cancel_token = cancel_guard.token();
+    let outcome = client.execute_statement(query_str, std::sync::Arc::clone(&cancel_token))?;
+
+    match outcome {
+        RemoteOutcome::Explain { text } => {
+            let mut out = BufWriter::new(io::stdout().lock());
+            writeln!(out, "{}", text)?;
+            out.flush()?;
+            Ok(())
+        }
+        RemoteOutcome::Update {
+            summary_text,
+            elapsed_ms,
+        } => {
+            let mut out = BufWriter::new(io::stdout().lock());
+            writeln!(out, "OK ({} in {:.3} ms)", summary_text, elapsed_ms)?;
+            out.flush()?;
+            Ok(())
+        }
+        RemoteOutcome::Query(mut stream) => {
+            let columns: Vec<String> = stream.columns().to_vec();
+            if format == OutputFormat::Csv {
+                // Stream NDJSON batches directly to stdout in constant memory.
+                let mut out = BufWriter::with_capacity(1 << 16, io::stdout().lock());
+                if columns.is_empty() {
+                    while stream.next_batch()?.is_some() {}
+                } else {
+                    write_csv_header(&mut out, &columns)?;
+                    while let Some(batch) = stream.next_batch()? {
+                        for row in &batch {
+                            for (i, val) in row.iter().enumerate() {
+                                if i > 0 {
+                                    out.write_all(b",")?;
+                                }
+                                let cell = format_remote_cell(val);
+                                write_csv_field(&mut out, &cell)?;
+                            }
+                            out.write_all(b"\n")?;
+                        }
+                        out.flush()?;
+                    }
+                }
+                drop(stream);
+                out.flush()?;
+                return Ok(());
+            }
+
+            let mut rendered: Vec<Vec<String>> = Vec::new();
+            while let Some(batch) = stream.next_batch()? {
+                for row in batch {
+                    rendered.push(row.iter().map(format_remote_cell).collect());
+                }
+            }
+            drop(stream);
+
+            if cancel_token.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(DatabaseError::Interrupted);
+            }
+
+            let header_refs: Vec<&str> = columns.iter().map(String::as_str).collect();
+            {
+                let mut out = BufWriter::new(io::stdout().lock());
+                print_table(&mut out, &header_refs, &rendered)?;
+                out.flush()?;
+            }
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "({} row{} in {:.3} ms)\n",
+                rendered.len(),
+                if rendered.len() == 1 { "" } else { "s" },
+                elapsed_ms
+            );
+            Ok(())
+        }
+    }
+}
+
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
-    eprintln!("  1. Single query execution:");
+    eprintln!("  1. Single query execution (local or remote):");
     eprintln!("     {} query [OPTIONS] <graph_folder> \"<query>\"", prog);
     eprintln!(
         "     {} query [OPTIONS] <graph_folder> --file <query_file>",
+        prog
+    );
+    eprintln!(
+        "     {} query --url http://127.0.0.1:7687 [OPTIONS] \"<query>\"",
         prog
     );
     eprintln!(
@@ -461,14 +568,22 @@ pub fn print_usage(prog: &str) {
     eprintln!();
     eprintln!("  2. Interactive query shell (REPL):");
     eprintln!("     {} query [OPTIONS] <graph_folder>", prog);
+    eprintln!(
+        "     {} query --url http://127.0.0.1:7687 [OPTIONS]",
+        prog
+    );
     eprintln!();
     eprintln!("Options:");
     eprintln!("  --csv                  Output results in CSV format");
     eprintln!("  --format <table|csv>   Output format (default: table)");
     eprintln!("  -f, --file <path>      Read query from file");
-    eprintln!("  --read-only            Open database in read-only mode (shared OS lock)");
+    eprintln!("  --url <http://...>     Connect to a remote hupaludb-server instead of a local folder");
+    eprintln!("  --db <name>            Remote database name (default: default)");
+    eprintln!("  --token <bearer>       Bearer token for remote auth (or env HUPALUDB_TOKEN)");
+    eprintln!("  --timeout-ms <ms>      Per-request timeout for remote queries");
+    eprintln!("  --read-only            Open local database in read-only mode (shared OS lock)");
     eprintln!(
-        "  --buffer-pool-mb <MB>  Page cache size (default: 1.5x the database file, 4-64 MB)"
+        "  --buffer-pool-mb <MB>  Local page cache size (default: 1.5x the database file, 4-64 MB)"
     );
     eprintln!("  -h, --help             Show this help message");
 }
@@ -515,6 +630,12 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut query_file: Option<PathBuf> = None;
     let mut buffer_pool_mb: Option<usize> = None;
     let mut read_only = false;
+    let mut remote_url: Option<String> = None;
+    let mut remote_db = String::from("default");
+    let mut remote_token: Option<String> = env::var("HUPALUDB_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let mut remote_timeout_ms: Option<u64> = None;
     let mut positional: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -541,6 +662,40 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
                             "Error: Unknown format '{}'. Expected 'table' or 'csv'.",
                             other
                         );
+                        process::exit(1);
+                    }
+                }
+            }
+            "--url" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Error: --url requires an HTTP URL.");
+                    process::exit(1);
+                }
+                remote_url = Some(args[i].clone());
+            }
+            "--db" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Error: --db requires a database name.");
+                    process::exit(1);
+                }
+                remote_db = args[i].clone();
+            }
+            "--token" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Error: --token requires a bearer token.");
+                    process::exit(1);
+                }
+                remote_token = Some(args[i].clone());
+            }
+            "--timeout-ms" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<u64>().ok()) {
+                    Some(ms) if ms > 0 => remote_timeout_ms = Some(ms),
+                    _ => {
+                        eprintln!("Error: --timeout-ms requires a positive integer.");
                         process::exit(1);
                     }
                 }
@@ -578,42 +733,63 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
         i += 1;
     }
 
-    if positional.is_empty() {
-        print_usage(prog);
-        process::exit(1);
-    }
-
-    if positional.len() > 2 || (query_file.is_some() && positional.len() > 1) {
-        eprintln!("Error: Too many arguments.");
-        print_usage(prog);
-        process::exit(1);
-    }
-
-    let graph_folder = Path::new(&positional[0]);
-    let db_path = match resolve_existing_graph_folder(graph_folder) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("Error: {}", e);
+    let (target, display_target, inline_query) = if let Some(url) = remote_url {
+        if positional.len() > 1 || (query_file.is_some() && !positional.is_empty()) {
+            eprintln!("Error: Too many arguments.");
+            print_usage(prog);
             process::exit(1);
         }
-    };
+        let client = match RemoteClient::new(&url, remote_db, remote_token, remote_timeout_ms) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                process::exit(1);
+            }
+        };
+        let label = client.display_target();
+        let inline = positional.into_iter().next();
+        (QueryTarget::Remote(client), label, inline)
+    } else {
+        if positional.is_empty() {
+            print_usage(prog);
+            process::exit(1);
+        }
 
-    let pool_bytes = match buffer_pool_mb {
-        Some(mb) => mb.saturating_mul(1024 * 1024),
-        None => default_pool_bytes(&db_path),
+        if positional.len() > 2 || (query_file.is_some() && positional.len() > 1) {
+            eprintln!("Error: Too many arguments.");
+            print_usage(prog);
+            process::exit(1);
+        }
+
+        let graph_folder = Path::new(&positional[0]);
+        let db_path = match resolve_existing_graph_folder(graph_folder) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                process::exit(1);
+            }
+        };
+
+        let pool_bytes = match buffer_pool_mb {
+            Some(mb) => mb.saturating_mul(1024 * 1024),
+            None => default_pool_bytes(&db_path),
+        };
+        let db = Database::open_with_config(
+            &db_path,
+            DatabaseConfig::default()
+                .with_buffer_pool_bytes(pool_bytes)
+                .with_read_only(read_only),
+        )?;
+        let label = db_path.display().to_string();
+        let inline = positional.get(1).cloned();
+        (QueryTarget::Local(db), label, inline)
     };
-    let db = Database::open_with_config(
-        &db_path,
-        DatabaseConfig::default()
-            .with_buffer_pool_bytes(pool_bytes)
-            .with_read_only(read_only),
-    )?;
 
     // Execute query from --file if provided
     if let Some(qfile) = query_file {
         let query = fs::read_to_string(&qfile)
             .map_err(|e| format!("Failed to read query file '{}': {}", qfile.display(), e))?;
-        match execute_query(&db, &query, format) {
+        match execute_target_query(&target, &query, format) {
             Ok(()) => return Ok(()),
             Err(DatabaseError::Interrupted) => {
                 eprintln!("Error: Query cancelled.");
@@ -627,9 +803,8 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     }
 
     // If query string is passed directly as positional argument
-    if positional.len() == 2 {
-        let query = &positional[1];
-        match execute_query(&db, query, format) {
+    if let Some(query) = inline_query {
+        match execute_target_query(&target, &query, format) {
             Ok(()) => return Ok(()),
             Err(DatabaseError::Interrupted) => {
                 eprintln!("Error: Query cancelled.");
@@ -645,7 +820,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     // Otherwise, start interactive REPL
     println!("========================================================");
     println!(" HupaluDB MQL Shell");
-    println!(" Connected to database: {}", db_path.display());
+    println!(" Connected to database: {}", display_target);
     println!(" Type your query and press Enter.");
     #[cfg(target_os = "linux")]
     println!(" Use Shift+Enter (or Alt+Enter / Ctrl+J) for multi-line queries.");
@@ -727,7 +902,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             break;
         }
 
-        match execute_query(&db, trimmed, format) {
+        match execute_target_query(&target, trimmed, format) {
             Ok(()) => {}
             Err(DatabaseError::Interrupted) => {
                 eprintln!("Query cancelled.\n");

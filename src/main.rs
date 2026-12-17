@@ -13,8 +13,9 @@ fn print_usage(prog: &str) {
     eprintln!();
     eprintln!("Commands:");
     eprintln!("  import    Bulk import a Quad Model (.qm) file into a graph folder");
-    eprintln!("  query     Execute an MQL query or launch the interactive REPL");
+    eprintln!("  query     Execute an MQL query or launch the interactive REPL (local or --url)");
     eprintln!("  inspect   Inspect graph statistics, dictionaries, and B+Tree contents");
+    eprintln!("  serve     Launch the HupaluDB HTTP/JSON server (delegates to hupaludb-server)");
     eprintln!("  help      Show help for a command");
     eprintln!();
     eprintln!("Options:");
@@ -52,11 +53,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         "query" => cli::query::run(prog, sub_args),
         "inspect" => cli::inspect::run(prog, sub_args),
+        "serve" => run_serve(sub_args),
         "help" => {
             match sub_args.first().map(String::as_str) {
                 Some("import") => cli::import::print_usage(prog),
                 Some("query") => cli::query::print_usage(prog),
                 Some("inspect") => cli::inspect::print_usage(prog),
+                Some("serve") => run_serve(&["--help".to_string()])?,
                 None => print_usage(prog),
                 Some(other) => {
                     eprintln!("Error: Unknown command '{}'.", other);
@@ -81,4 +84,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             process::exit(1);
         }
     }
+}
+
+fn run_serve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let bin_name = if cfg!(windows) {
+        "hupaludb-server.exe"
+    } else {
+        "hupaludb-server"
+    };
+
+    let candidate = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(bin_name)))
+        .filter(|p| p.is_file());
+
+    let program = candidate
+        .as_deref()
+        .map(std::ffi::OsStr::new)
+        .unwrap_or_else(|| std::ffi::OsStr::new(bin_name));
+
+    let status = match process::Command::new(program).args(args).status() {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!(
+                "Error: Could not find '{}' next to '{}' or on PATH.",
+                bin_name,
+                env::current_exe()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| "hupaludb".into())
+            );
+            eprintln!("Build it with: cargo build --release -p hupaludb-server");
+            process::exit(1);
+        }
+        Err(e) => return Err(Box::new(e)),
+    };
+
+    if !status.success() {
+        process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
 }
