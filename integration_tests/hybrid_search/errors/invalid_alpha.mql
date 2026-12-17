@@ -1,6 +1,6 @@
-CALL HYBRID_SEARCH({
-    sparse: { index: "paper_bm25", query: "graph" },
-    dense:  { property: "emb", query: tensor([1.0, 0.0, 0.0, 0.0]) },
-    alpha: 1.5
-}) YIELD ?object
+CALL HYBRID_SEARCH(
+    "paper_bm25", "graph",
+    "emb", tensor([1.0, 0.0, 0.0, 0.0]),
+    alpha=1.5
+) YIELD ?object
 RETURN ?object

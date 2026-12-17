@@ -13,7 +13,6 @@ pub use cursor::{
     maxscore_top_k_with_cancel,
 };
 pub use hybrid::{
-    DEFAULT_HYBRID_ALPHA, DEFAULT_HYBRID_LIMIT, DEFAULT_HYBRID_OVERSAMPLE, DEFAULT_HYBRID_RRF_K,
     FusionMethod, HybridSearchHit, MIN_HYBRID_CANDIDATES, dense_to_similarity, fuse_hybrid_results,
     parse_distance_metric,
 };

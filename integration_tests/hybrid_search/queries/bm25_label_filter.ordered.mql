@@ -1,2 +1,2 @@
-CALL BM25_SEARCH("paper_bm25", "bm25 hybrid graph", 3, { label: "Published" }) YIELD ?object, ?score
+CALL BM25_SEARCH("paper_bm25", "bm25 hybrid graph", 3, label="Published") YIELD ?object, ?score
 RETURN ?object.title

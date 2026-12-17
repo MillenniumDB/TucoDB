@@ -49,4 +49,4 @@ A repeatable baseline benchmark harness is available in [`benches/engine_bench.r
 - **Relational & expression edge cases:**
   - **Hash-based `OPTIONAL` / `AntiJoin`:** automatically plan non-indexable right-hand subplans (e.g. `GROUP BY` or `UNION`) with `HashJoin(LeftOuter / Anti)` instead of correlated `IndexLeftOuterJoin`.
   - **RPQ wildcard edge label** (e.g. `(?a)=[:*]=>(?b)`) and optional edge-inclusive path formatting.
-  - **Declarative MQL dict literals & `BM25_SCORE(...)`:** generalize `{ ... }` map expressions beyond `CALL` options and allow declarative rewrite to `Bm25SearchScan`.
+  - **Declarative MQL dict literals & `BM25_SCORE(...)`:** add `{ ... }` map expressions to the language and allow declarative rewrite to `Bm25SearchScan`.

@@ -12,12 +12,11 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::ProfiledBindingIdIter;
 use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
-    AssignProperties, BGPIter, BindingIter, Bm25SearchScan, DescribeIter, DistinctHash,
-    EmptyBindingIter, ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind,
-    HybridSearchScan, IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, OrderedPropertyScan,
-    PhysicalAggregate, ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowIndexesIter,
-    ShowTextIndexesIter,
-    SingleResultBindingIter, Slice, TensorTopKScan, TextSearchScan, TopK, UnionIter,
+    AssignProperties, BGPIter, BindingIter, DescribeIter, DistinctHash, EmptyBindingIter,
+    ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin,
+    IndexNestedLoopJoin, OrderBy, OrderedPropertyScan, PhysicalAggregate, ProcedureRows,
+    ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowIndexesIter, ShowTextIndexesIter,
+    SingleResultBindingIter, Slice, TensorTopKScan, TopK, UnionIter,
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, DivExpr, EditDistanceExpr, EditDistanceMetric,
@@ -27,7 +26,7 @@ use crate::query::expr::{
     VarExpr, compile_regex,
 };
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
-use crate::query::logical::op::{Op, ProcedureCall};
+use crate::query::logical::op::Op;
 use crate::query::logical::pattern::VarOr;
 pub use crate::query::optimizer::join_order::{GreedyOptimizer, LeapfrogOptimizer};
 pub use crate::query::optimizer::plan::Plan;
@@ -38,6 +37,7 @@ use crate::query::optimizer::plans::{
 use crate::query::optimizer::plans::property_eq::equality_value_ranges;
 pub use crate::query::optimizer::rewriter::rewrite_logical_plan;
 use crate::query::params::Params;
+use crate::query::procedures::Run;
 use crate::query::var::{Var, VarManager, VarType};
 
 type PreparedOrderCriteria = (Box<dyn BindingIter>, Vec<(Var, bool)>);
@@ -1199,105 +1199,11 @@ impl Optimizer {
             Op::Update { .. } => Err(crate::error::DatabaseError::QueryExecution(
                 "Update queries must be executed via Database::execute() or WriteTransaction::execute()".into(),
             )),
-            Op::Call { call, yield_vars } => {
-                let iter: Box<dyn BindingIter> = match call {
-                    ProcedureCall::TextSearch { args } => {
-                        let mut lowered_args = Vec::with_capacity(args.len());
-                        for arg in args {
-                            lowered_args.push(self.lower_expr(arg)?);
-                        }
-                        Box::new(TextSearchScan::new(lowered_args, yield_vars.clone()))
-                    }
-                    ProcedureCall::Bm25Search(args) => {
-                        let index_name = self.lower_expr(&args.index_name)?;
-                        let query = self.lower_expr(&args.query)?;
-                        let limit = args
-                            .limit
-                            .as_ref()
-                            .map(|e| self.lower_expr(e))
-                            .transpose()?;
-                        let k1 = args.k1.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let b = args.b.as_ref().map(|e| self.lower_expr(e)).transpose()?;
-                        let mut lowered_labels = Vec::with_capacity(args.labels.len());
-                        for l in &args.labels {
-                            lowered_labels.push(self.lower_expr(l)?);
-                        }
-                        Box::new(Bm25SearchScan::new(
-                            index_name,
-                            query,
-                            limit,
-                            k1,
-                            b,
-                            lowered_labels,
-                            yield_vars.clone(),
-                        ))
-                    }
-                    ProcedureCall::HybridSearch(args) => {
-                        let sparse_index = self.lower_expr(&args.sparse_index)?;
-                        let sparse_query = self.lower_expr(&args.sparse_query)?;
-                        let sparse_k1 = args
-                            .sparse_k1
-                            .as_ref()
-                            .map(|e| self.lower_expr(e))
-                            .transpose()?;
-                        let sparse_b = args
-                            .sparse_b
-                            .as_ref()
-                            .map(|e| self.lower_expr(e))
-                            .transpose()?;
-                        let dense_property = self.lower_expr(&args.dense_property)?;
-                        let dense_query = self.lower_expr(&args.dense_query)?;
-                        let dense_metric = args
-                            .dense_metric
-                            .as_ref()
-                            .map(|e| self.lower_expr(e))
-                            .transpose()?;
-                        let fusion = args
-                            .fusion
-                            .as_ref()
-                            .map(|e| self.lower_expr(e))
-                            .transpose()?;
-                        let alpha = args
-                            .alpha
-                            .as_ref()
-                            .map(|e| self.lower_expr(e))
-                            .transpose()?;
-                        let rrf_k = args
-                            .rrf_k
-                            .as_ref()
-                            .map(|e| self.lower_expr(e))
-                            .transpose()?;
-                        let oversample = args
-                            .oversample
-                            .as_ref()
-                            .map(|e| self.lower_expr(e))
-                            .transpose()?;
-                        let limit = args
-                            .limit
-                            .as_ref()
-                            .map(|e| self.lower_expr(e))
-                            .transpose()?;
-                        let mut lowered_labels = Vec::with_capacity(args.labels.len());
-                        for l in &args.labels {
-                            lowered_labels.push(self.lower_expr(l)?);
-                        }
-                        Box::new(HybridSearchScan::new(
-                            sparse_index,
-                            sparse_query,
-                            sparse_k1,
-                            sparse_b,
-                            dense_property,
-                            dense_query,
-                            dense_metric,
-                            fusion,
-                            alpha,
-                            rrf_k,
-                            oversample,
-                            limit,
-                            lowered_labels,
-                            yield_vars.clone(),
-                        ))
-                    }
+            Op::Call { args, yield_vars } => {
+                let lowered_args = args.try_map(|e| self.lower_expr(e))?;
+                let iter: Box<dyn BindingIter> = match args.procedure.run {
+                    Run::Rows(run) => Box::new(ProcedureRows::new(lowered_args, run, yield_vars)),
+                    Run::Scan(scan) => scan(lowered_args, yield_vars.clone()),
                 };
                 for (_, v) in yield_vars {
                     self.assigned_properties.retain(|(pv, _)| pv != v);
@@ -1928,8 +1834,10 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
             Op::Update { .. } => {
                 *has_update = true;
             }
-            Op::Call { call, yield_vars } => {
-                call.visit_exprs(&mut |e| walk_expr(e, referenced, bgp_seen, has_update));
+            Op::Call { args, yield_vars } => {
+                for arg in args.exprs() {
+                    walk_expr(arg, referenced, bgp_seen, has_update);
+                }
                 for (_, v) in yield_vars {
                     if v.is_anonymous() {
                         referenced.insert(v.clone());
@@ -2191,8 +2099,10 @@ fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
             Op::Update { .. } => {
                 *has_update = true;
             }
-            Op::Call { call, .. } => {
-                call.visit_exprs(&mut |e| walk_expr(e, map, defined_paths, has_update));
+            Op::Call { args, .. } => {
+                for e in args.exprs() {
+                    walk_expr(e, map, defined_paths, has_update);
+                }
             }
             Op::Describe { input, target, .. } => {
                 if let Some(child) = input {

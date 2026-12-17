@@ -1,0 +1,4 @@
+CALL EDGE_LABELS() YIELD ?name AS ?label, ?count
+WHERE ?count > 4
+RETURN ?label, ?count
+ORDER BY ?count DESC
