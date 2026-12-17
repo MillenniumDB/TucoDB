@@ -272,8 +272,11 @@ export class HupaluClient implements AsyncDisposable {
           "Global Web Worker API is unavailable in this runtime. Pass `options.worker` or import `@hupaludb/wasm/worker` for direct synchronous usage.",
         );
       }
-      const workerUrl = options.workerUrl ?? new URL("./worker.js", import.meta.url);
-      port = new Worker(workerUrl, { type: "module" }) as unknown as MessagePortLike;
+      // Bundlers only find the Worker file if `new URL(...)` is written inside `new Worker(...)`.
+      const worker = options.workerUrl
+        ? new Worker(options.workerUrl, { type: "module" })
+        : new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+      port = worker as unknown as MessagePortLike;
       ownsPort = true;
     }
 
