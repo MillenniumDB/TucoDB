@@ -1215,7 +1215,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         db.execute(r#"CREATE BM25 INDEX "i" WITH { property: "b" }"#).unwrap();
         let search = |fusion: &str, t: &str| {
             db.query(&format!(
-                r#"CALL HYBRID_SEARCH({{ sparse: {{ index: "i", query: "graph" }}, dense: {{ property: "e", query: {t} }}, fusion: "{fusion}" }}) YIELD ?object, ?score RETURN ?object == A AS ?a, ?object == B AS ?b ORDER BY ?score DESC"#
+                r#"CALL HYBRID_SEARCH("i", "graph", "e", {t}, fusion="{fusion}") YIELD ?object, ?score RETURN ?object == A AS ?a, ?object == B AS ?b ORDER BY ?score DESC"#
             ))
         };
         for fusion in ["rrf", "linear"] {

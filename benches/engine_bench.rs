@@ -496,13 +496,13 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
 
     if want_hybrid {
         let q = format!(
-            r#"CALL HYBRID_SEARCH({{
-                sparse: {{ index: "doc_bm25", query: "graph vector hybrid search" }},
-                dense:  {{ property: "emb", query: tensor({q_vec_lit}), metric: "cosine" }},
-                fusion: "rrf",
-                rrf_k: 60,
-                limit: 10
-            }}) YIELD ?object, ?score RETURN ?object, ?score"#
+            r#"CALL HYBRID_SEARCH(
+                sparse_index="doc_bm25", sparse_query="graph vector hybrid search",
+                dense_property="emb", dense_query=tensor({q_vec_lit}), dense_metric="cosine",
+                fusion="rrf",
+                rrf_k=60,
+                limit=10
+            ) YIELD ?object, ?score RETURN ?object, ?score"#
         );
         let stats = run_bench(
             "hybrid_search_rrf_top10",

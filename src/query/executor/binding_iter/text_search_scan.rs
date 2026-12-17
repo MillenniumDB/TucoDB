@@ -9,6 +9,7 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
 use crate::query::explain::PlanNode;
 use crate::query::expr::BindingExpr;
+use crate::query::procedures::CallArgs;
 use crate::query::var::Var;
 use crate::storage::text_search::{SearchType, TextIndexConfig, TextSearchHit};
 
@@ -22,7 +23,7 @@ struct ResolvedHit {
 /// Physical Volcano iterator for `CALL TEXT_SEARCH(...) YIELD ...`.
 #[derive(Debug)]
 pub struct TextSearchScan {
-    args: Vec<Box<dyn BindingExpr>>,
+    args: CallArgs<Box<dyn BindingExpr>>,
     /// Pairs of `(canonical_slot_name, target_var)`: `"object"`, `"match"`, `"score"`, `"errors"`.
     yield_vars: Vec<(String, Var)>,
     results: Vec<ResolvedHit>,
@@ -30,7 +31,7 @@ pub struct TextSearchScan {
 }
 
 impl TextSearchScan {
-    pub fn new(args: Vec<Box<dyn BindingExpr>>, yield_vars: Vec<(String, Var)>) -> Self {
+    pub fn new(args: CallArgs<Box<dyn BindingExpr>>, yield_vars: Vec<(String, Var)>) -> Self {
         Self {
             args,
             yield_vars,
@@ -58,70 +59,24 @@ impl BindingIter for TextSearchScan {
         self.results.clear();
         self.cursor = 0;
 
-        if self.args.len() < 2 || self.args.len() > 4 {
-            return Err(DatabaseError::QueryExecution(format!(
-                "TEXT_SEARCH expects between 2 and 4 arguments, got {}",
-                self.args.len()
-            )));
-        }
-
-        let index_name = match self.args[0].eval(ctx)?.as_ref() {
-            Value::String(s) => s.to_string(),
-            Value::Null => return Ok(()),
-            other => {
-                return Err(DatabaseError::QueryExecution(format!(
-                    "TEXT_SEARCH index_name must be a string, got {:?}",
-                    other
-                )));
-            }
-        };
-
-        let query = match self.args[1].eval(ctx)?.as_ref() {
-            Value::String(s) => s.to_string(),
-            Value::Null => return Ok(()),
-            other => {
-                return Err(DatabaseError::QueryExecution(format!(
-                    "TEXT_SEARCH query must be a string, got {:?}",
-                    other
-                )));
-            }
-        };
-
-        let (search_type, default_errors) = if self.args.len() >= 3 {
-            match self.args[2].eval(ctx)?.as_ref() {
-                Value::String(s) => Self::parse_mode(s)?,
-                Value::Null => return Ok(()),
-                other => {
-                    return Err(DatabaseError::QueryExecution(format!(
-                        "TEXT_SEARCH mode must be a string, got {:?}",
-                        other
-                    )));
-                }
-            }
-        } else {
-            (SearchType::Prefix, 0)
-        };
-
-        let max_errors = if self.args.len() >= 4 {
-            match self.args[3].eval(ctx)?.as_ref() {
-                Value::Int(n) if (0..=255).contains(n) => *n as u8,
-                Value::Null => default_errors,
-                other => {
-                    return Err(DatabaseError::QueryExecution(format!(
-                        "TEXT_SEARCH max_errors must be an integer in 0..=255, got {:?}",
-                        other
-                    )));
-                }
-            }
-        } else {
-            default_errors
+        let args = self.args.evaluate(ctx)?;
+        let index_name = args.string("index_name");
+        let query = args.string("query");
+        let (search_type, default_errors) = Self::parse_mode(args.string("mode"))?;
+        let max_errors = match args.opt_uint("max_errors") {
+            Some(n) => u8::try_from(n).map_err(|_| {
+                DatabaseError::QueryExecution(format!(
+                    "TEXT_SEARCH max_errors must be at most 255, got {n}"
+                ))
+            })?,
+            None => default_errors,
         };
 
         if index_name == "*" {
             let all_indexes = ctx.catalog.list_text_indexes();
             let mut merged = Vec::new();
             for (meta, idx) in all_indexes {
-                let hits = idx.search(&query, search_type, max_errors)?;
+                let hits = idx.search(query, search_type, max_errors)?;
                 for hit in hits {
                     merged.push(ResolvedHit {
                         target: meta.target,
@@ -140,13 +95,13 @@ impl BindingIter for TextSearchScan {
             });
             self.results = merged;
         } else {
-            let Some((meta, idx)) = ctx.catalog.get_text_index(&index_name) else {
+            let Some((meta, idx)) = ctx.catalog.get_text_index(index_name) else {
                 return Err(DatabaseError::QueryExecution(format!(
                     "Text index \"{}\" does not exist",
                     index_name
                 )));
             };
-            let hits = idx.search(&query, search_type, max_errors)?;
+            let hits = idx.search(query, search_type, max_errors)?;
             self.results = hits
                 .into_iter()
                 .map(|hit| ResolvedHit {

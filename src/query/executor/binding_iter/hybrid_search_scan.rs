@@ -9,14 +9,12 @@ use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
-use crate::query::executor::binding_iter::bm25_search_scan::{
-    eval_optional_f64, eval_optional_usize, resolve_entity_filter,
-};
+use crate::query::executor::binding_iter::bm25_search_scan::resolve_entity_filter;
 use crate::query::explain::PlanNode;
 use crate::query::expr::BindingExpr;
+use crate::query::procedures::CallArgs;
 use crate::query::var::Var;
 use crate::storage::sparse_search::{
-    DEFAULT_HYBRID_ALPHA, DEFAULT_HYBRID_LIMIT, DEFAULT_HYBRID_OVERSAMPLE, DEFAULT_HYBRID_RRF_K,
     EntityFilter, FusionMethod, HybridSearchHit, MIN_HYBRID_CANDIDATES, fuse_hybrid_results,
     parse_distance_metric,
 };
@@ -60,22 +58,10 @@ struct ResolvedHybridHit {
     hit: HybridSearchHit,
 }
 
-/// Physical Volcano iterator for `CALL HYBRID_SEARCH({ sparse: {...}, dense: {...}, ... }) YIELD ...`.
+/// Physical Volcano iterator for `CALL HYBRID_SEARCH(...) YIELD ...`.
 #[derive(Debug)]
 pub struct HybridSearchScan {
-    sparse_index: Box<dyn BindingExpr>,
-    sparse_query: Box<dyn BindingExpr>,
-    sparse_k1: Option<Box<dyn BindingExpr>>,
-    sparse_b: Option<Box<dyn BindingExpr>>,
-    dense_property: Box<dyn BindingExpr>,
-    dense_query: Box<dyn BindingExpr>,
-    dense_metric: Option<Box<dyn BindingExpr>>,
-    fusion: Option<Box<dyn BindingExpr>>,
-    alpha: Option<Box<dyn BindingExpr>>,
-    rrf_k: Option<Box<dyn BindingExpr>>,
-    oversample: Option<Box<dyn BindingExpr>>,
-    limit: Option<Box<dyn BindingExpr>>,
-    labels: Vec<Box<dyn BindingExpr>>,
+    args: CallArgs<Box<dyn BindingExpr>>,
     /// Pairs of `(canonical_slot_name, target_var)`: `"object"`, `"score"`, `"sparse_score"`, `"dense_score"`, `"match"`.
     yield_vars: Vec<(String, Var)>,
     results: Vec<ResolvedHybridHit>,
@@ -83,37 +69,9 @@ pub struct HybridSearchScan {
 }
 
 impl HybridSearchScan {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        sparse_index: Box<dyn BindingExpr>,
-        sparse_query: Box<dyn BindingExpr>,
-        sparse_k1: Option<Box<dyn BindingExpr>>,
-        sparse_b: Option<Box<dyn BindingExpr>>,
-        dense_property: Box<dyn BindingExpr>,
-        dense_query: Box<dyn BindingExpr>,
-        dense_metric: Option<Box<dyn BindingExpr>>,
-        fusion: Option<Box<dyn BindingExpr>>,
-        alpha: Option<Box<dyn BindingExpr>>,
-        rrf_k: Option<Box<dyn BindingExpr>>,
-        oversample: Option<Box<dyn BindingExpr>>,
-        limit: Option<Box<dyn BindingExpr>>,
-        labels: Vec<Box<dyn BindingExpr>>,
-        yield_vars: Vec<(String, Var)>,
-    ) -> Self {
+    pub fn new(args: CallArgs<Box<dyn BindingExpr>>, yield_vars: Vec<(String, Var)>) -> Self {
         Self {
-            sparse_index,
-            sparse_query,
-            sparse_k1,
-            sparse_b,
-            dense_property,
-            dense_query,
-            dense_metric,
-            fusion,
-            alpha,
-            rrf_k,
-            oversample,
-            limit,
-            labels,
+            args,
             yield_vars,
             results: Vec::new(),
             cursor: 0,
@@ -180,91 +138,29 @@ impl BindingIter for HybridSearchScan {
         self.results.clear();
         self.cursor = 0;
 
-        let sparse_index_name = match self.sparse_index.eval(ctx)?.as_ref() {
-            Value::String(s) => s.to_string(),
-            Value::Null => return Ok(()),
-            other => {
-                return Err(DatabaseError::QueryExecution(format!(
-                    "HYBRID_SEARCH sparse.index must be a string, got {:?}",
-                    other
-                )));
-            }
-        };
+        let args = self.args.evaluate(ctx)?;
+        let sparse_index_name = args.string("sparse_index");
+        let sparse_query = args.string("sparse_query");
+        let dense_property = args.string("dense_property");
+        let query_tensor = QueryTensor::new(args.tensor("dense_query").clone());
 
-        let sparse_query = match self.sparse_query.eval(ctx)?.as_ref() {
-            Value::String(s) => s.to_string(),
-            Value::Null => return Ok(()),
-            other => {
-                return Err(DatabaseError::QueryExecution(format!(
-                    "HYBRID_SEARCH sparse.query must be a string, got {:?}",
-                    other
-                )));
-            }
-        };
+        let metric_name = args.string("dense_metric");
+        let metric = parse_distance_metric(metric_name).ok_or_else(|| {
+            DatabaseError::QueryExecution(format!(
+                "Invalid HYBRID_SEARCH dense_metric \"{}\". Expected one of: cosine, cosine_similarity, euclidean, manhattan, dot_product",
+                metric_name
+            ))
+        })?;
 
-        let dense_property = match self.dense_property.eval(ctx)?.as_ref() {
-            Value::String(s) => s.to_string(),
-            Value::Null => return Ok(()),
-            other => {
-                return Err(DatabaseError::QueryExecution(format!(
-                    "HYBRID_SEARCH dense.property must be a string, got {:?}",
-                    other
-                )));
-            }
-        };
+        let fusion_name = args.string("fusion");
+        let fusion_method = FusionMethod::from_option_str(fusion_name).ok_or_else(|| {
+            DatabaseError::QueryExecution(format!(
+                "Invalid HYBRID_SEARCH fusion \"{}\". Expected one of: rrf, linear, dbsf",
+                fusion_name
+            ))
+        })?;
 
-        let dense_query_val = self.dense_query.eval(ctx)?;
-        let query_tensor = match dense_query_val.as_ref() {
-            Value::Null => None,
-            v => Some(QueryTensor::from_value(v).ok_or_else(|| {
-                DatabaseError::QueryExecution(format!(
-                    "HYBRID_SEARCH dense.query must be a tensor, got {:?}",
-                    v
-                ))
-            })?),
-        };
-
-        let metric = if let Some(m_expr) = &self.dense_metric {
-            match m_expr.eval(ctx)?.as_ref() {
-                Value::String(s) => parse_distance_metric(s).ok_or_else(|| {
-                    DatabaseError::QueryExecution(format!(
-                        "Invalid HYBRID_SEARCH dense.metric \"{}\". Expected one of: cosine, cosine_similarity, euclidean, manhattan, dot_product",
-                        s
-                    ))
-                })?,
-                Value::Null => DistanceMetric::Cosine,
-                other => {
-                    return Err(DatabaseError::QueryExecution(format!(
-                        "HYBRID_SEARCH dense.metric must be a string, got {:?}",
-                        other
-                    )));
-                }
-            }
-        } else {
-            DistanceMetric::Cosine
-        };
-
-        let fusion_method = if let Some(f_expr) = &self.fusion {
-            match f_expr.eval(ctx)?.as_ref() {
-                Value::String(s) => FusionMethod::from_option_str(s).ok_or_else(|| {
-                    DatabaseError::QueryExecution(format!(
-                        "Invalid HYBRID_SEARCH fusion \"{}\". Expected one of: rrf, linear, dbsf",
-                        s
-                    ))
-                })?,
-                Value::Null => FusionMethod::Rrf,
-                other => {
-                    return Err(DatabaseError::QueryExecution(format!(
-                        "HYBRID_SEARCH fusion must be a string, got {:?}",
-                        other
-                    )));
-                }
-            }
-        } else {
-            FusionMethod::Rrf
-        };
-
-        let alpha = eval_optional_f64(&self.alpha, ctx, "alpha")?.unwrap_or(DEFAULT_HYBRID_ALPHA);
+        let alpha = args.number("alpha");
         if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
             return Err(DatabaseError::QueryExecution(format!(
                 "HYBRID_SEARCH alpha must be in [0.0, 1.0], got {}",
@@ -272,7 +168,7 @@ impl BindingIter for HybridSearchScan {
             )));
         }
 
-        let rrf_k = eval_optional_f64(&self.rrf_k, ctx, "rrf_k")?.unwrap_or(DEFAULT_HYBRID_RRF_K);
+        let rrf_k = args.number("rrf_k");
         if !rrf_k.is_finite() || rrf_k <= 0.0 {
             return Err(DatabaseError::QueryExecution(format!(
                 "HYBRID_SEARCH rrf_k must be > 0.0, got {}",
@@ -280,23 +176,21 @@ impl BindingIter for HybridSearchScan {
             )));
         }
 
-        let limit = eval_optional_usize(&self.limit, ctx, "limit")?.unwrap_or(DEFAULT_HYBRID_LIMIT);
+        let limit = args.uint("limit");
         if limit == 0 {
             return Ok(());
         }
 
-        let oversample = eval_optional_usize(&self.oversample, ctx, "oversample")?
-            .unwrap_or(DEFAULT_HYBRID_OVERSAMPLE)
-            .max(1);
+        let oversample = args.uint("oversample").max(1);
         let candidate_k = limit
             .saturating_mul(oversample)
             .max(MIN_HYBRID_CANDIDATES);
 
-        let sparse_k1 = eval_optional_f64(&self.sparse_k1, ctx, "sparse.k1")?;
-        let sparse_b = eval_optional_f64(&self.sparse_b, ctx, "sparse.b")?;
+        let sparse_k1 = args.opt_number("sparse_k1");
+        let sparse_b = args.opt_number("sparse_b");
 
         // Resolve BM25 index & target side (node vs edge)
-        let Some((bm25_meta, bm25_idx)) = ctx.catalog.get_bm25_index(&sparse_index_name) else {
+        let Some((bm25_meta, bm25_idx)) = ctx.catalog.get_bm25_index(sparse_index_name) else {
             return Err(DatabaseError::QueryExecution(format!(
                 "BM25 index \"{}\" does not exist",
                 sparse_index_name
@@ -306,14 +200,11 @@ impl BindingIter for HybridSearchScan {
 
         // Resolve the stores with tensors of the query's dimension on the matching target side.
         // Entities whose tensor has another dimension have no dense score.
-        let dense_key_id = ctx.catalog.get_key_id(&dense_property);
-        let tensor_stores = match &query_tensor {
-            Some(qt) => ctx.catalog.tensor_stores_of_dim(dense_key_id, qt.dim(), is_edge)?,
-            None => Vec::new(),
-        };
-        if let Some(qt) = &query_tensor
-            && tensor_stores.is_empty()
-        {
+        let dense_key_id = ctx.catalog.get_key_id(dense_property);
+        let tensor_stores =
+            ctx.catalog
+                .tensor_stores_of_dim(dense_key_id, query_tensor.dim(), is_edge)?;
+        if tensor_stores.is_empty() {
             let stored: Vec<String> = ctx
                 .catalog
                 .tensor_types(dense_key_id)
@@ -323,8 +214,8 @@ impl BindingIter for HybridSearchScan {
                 .collect();
             if !stored.is_empty() {
                 return Err(DatabaseError::QueryExecution(format!(
-                    "HYBRID_SEARCH dense.query tensor {} does not match the dimension of any tensor of property \"{}\" ({})",
-                    qt.tensor_type(),
+                    "HYBRID_SEARCH dense_query tensor {} does not match the dimension of any tensor of property \"{}\" ({})",
+                    query_tensor.tensor_type(),
                     dense_property,
                     stored.join(", ")
                 )));
@@ -332,14 +223,15 @@ impl BindingIter for HybridSearchScan {
         }
 
         // Resolve shared label filter once for both branches
-        let Some(filter) = resolve_entity_filter(ctx, bm25_meta.target, &self.labels)? else {
+        let labels = args.strings("labels");
+        let Some(filter) = resolve_entity_filter(ctx, bm25_meta.target, &labels)? else {
             return Ok(());
         };
 
         let cancel = ctx.interruption_requested.as_ref();
         let search_sparse = || -> Result<Vec<(f64, u64)>> {
             let hits = bm25_idx.search_top_k_with_cancel(
-                &sparse_query,
+                sparse_query,
                 candidate_k,
                 sparse_k1,
                 sparse_b,
@@ -348,18 +240,17 @@ impl BindingIter for HybridSearchScan {
             )?;
             Ok(hits.into_iter().map(|h| (h.score, h.entity_id)).collect())
         };
-        let search_dense = || match &query_tensor {
-            Some(qt) => run_dense_top_k(
+        let search_dense = || {
+            run_dense_top_k(
                 ctx,
                 &tensor_stores,
                 dense_key_id,
                 is_edge,
                 metric,
-                qt,
+                &query_tensor,
                 candidate_k,
                 &filter,
-            ),
-            None => Ok(Vec::new()),
+            )
         };
 
         // In parallel on native targets, one after the other on single-threaded wasm32, where
@@ -379,15 +270,13 @@ impl BindingIter for HybridSearchScan {
         // Exact dense score backfill for score-based fusion (Linear / DBSF) so BM25-only hits
         // receive their true dense similarity rather than 0.0.
         let mut dense_backfill: HashMap<u64, f64> = HashMap::new();
-        if matches!(fusion_method, FusionMethod::Linear | FusionMethod::Dbsf)
-            && let Some(qt) = &query_tensor
-        {
+        if matches!(fusion_method, FusionMethod::Linear | FusionMethod::Dbsf) {
             let dense_present: HashSet<u64> = dense_hits.iter().map(|&(_, eid)| eid).collect();
             for &(_, eid) in &sparse_hits {
                 if !dense_present.contains(&eid)
                     && let Some((store, slot_id)) =
                         ctx.catalog.get_tensor_slot(eid, dense_key_id, is_edge)?
-                    && let Some(score) = store.distance_to_slot(slot_id, metric, qt)?
+                    && let Some(score) = store.distance_to_slot(slot_id, metric, &query_tensor)?
                 {
                     dense_backfill.insert(eid, score);
                 }
@@ -406,7 +295,7 @@ impl BindingIter for HybridSearchScan {
                 .collect();
             ctx.check_interrupted()?;
             sparse_backfill =
-                bm25_idx.score_entities(&sparse_query, &dense_only, sparse_k1, sparse_b)?;
+                bm25_idx.score_entities(sparse_query, &dense_only, sparse_k1, sparse_b)?;
         }
 
         let fused = fuse_hybrid_results(
