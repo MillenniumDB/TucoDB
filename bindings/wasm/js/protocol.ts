@@ -11,9 +11,10 @@ import type {
   OpenOptions,
   Params,
   QueryValue,
+  StatementResult,
   StorageMode,
 } from "./types.js";
-import { Tensor } from "./types.js";
+import { GraphEdge, GraphNode, GraphPath, HupaluError, Tensor } from "./types.js";
 
 /** Minimal message-passing port implemented by Web Workers, `MessagePort`, and Node `worker_threads`. */
 export interface MessagePortLike {
@@ -41,7 +42,7 @@ export type WorkerRequestBody =
   | { op: "importQm"; qmText: string; path: string; options?: ImportQmOptions }
   | { op: "closeDb"; dbId: number }
   | { op: "query"; dbId: number; mql: string; params?: Params; cancelFlag?: Int32Array }
-  | { op: "openStream"; dbId: number; mql: string; params?: Params; cancelFlag?: Int32Array }
+  | { op: "openStream" | "run"; dbId: number; mql: string; params?: Params; cancelFlag?: Int32Array }
   | { op: "streamNextBatch"; streamId: number; batchSize: number }
   | { op: "streamCollect"; streamId: number }
   | { op: "streamCancel"; streamId: number }
@@ -67,6 +68,8 @@ export type WorkerResponsePayload =
   | { op: "void" }
   | { op: "query"; columns: string[]; rows: QueryValue[][] }
   | { op: "openStream"; streamId: number; columns: string[] }
+  /** A `run` that returns rows is answered with `openStream`. */
+  | { op: "run"; result: StatementResult }
   | { op: "streamNextBatch"; rows: QueryValue[][]; done: boolean }
   | { op: "execute"; summary: MutationSummary }
   | { op: "beginWrite"; txId: number }
@@ -120,30 +123,66 @@ export function collectTransferables(value: unknown, out: Set<Transferable> = ne
 }
 
 /**
- * `value` with typed arrays instead of `Tensor`s: structured cloning would drop the class and its
- * elements. `restoreTensors` turns them back on the other side.
+ * `value` in the form that crosses the Worker boundary. Structured cloning would drop the classes,
+ * so tensors become typed arrays, and nodes and edges a `Map` with one entry: the kind and its
+ * fields. `fromWire` turns results back on the other side.
  */
-export function unwrapTensors(value: unknown): unknown {
+export function toWire(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   if (value instanceof Tensor) return value._data;
-  if (value instanceof Date || ArrayBuffer.isView(value)) return value;
-  if (Array.isArray(value)) return value.map(unwrapTensors);
-  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unwrapTensors(v)]));
+  // A parameter only needs the id.
+  if (value instanceof GraphNode) return new Map([["node", [value.id]]]);
+  if (value instanceof GraphEdge) return new Map([["edge", [value.id]]]);
+  if (value instanceof GraphPath) {
+    throw new HupaluError(
+      "ERR_HUPALUDB_PARAMETER",
+      "A GraphPath cannot be a parameter: use its nodes or edges",
+    );
+  }
+  if (value instanceof Date || value instanceof Map || ArrayBuffer.isView(value)) return value;
+  if (Array.isArray(value)) return value.map(toWire);
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, toWire(v)]));
 }
 
-/** Replaces the typed arrays of a result value, which can only be tensors, with `Tensor`s. */
-export function restoreTensors(value: QueryValue): QueryValue {
-  if (value === null || typeof value !== "object") return value;
+/**
+ * Restores the classes in a result value sent by the Worker. There, typed arrays other than
+ * `Uint8Array` can only be tensors, and a `Map` can only be a graph object.
+ */
+export function fromWire(value: unknown): QueryValue {
+  if (value === null || typeof value !== "object") return value as QueryValue;
   if (value instanceof Float32Array || value instanceof Float64Array) {
     return new Tensor(value);
   }
-  if (value instanceof Date || value instanceof Tensor || ArrayBuffer.isView(value)) return value;
+  if (value instanceof Map) return graphObjectFromWire(value);
+  if (value instanceof Date || ArrayBuffer.isView(value)) return value as QueryValue;
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) value[i] = restoreTensors(value[i]!);
+    for (let i = 0; i < value.length; i += 1) value[i] = fromWire(value[i]);
     return value;
   }
-  for (const key of Object.keys(value)) value[key] = restoreTensors(value[key]!);
-  return value;
+  const dict = value as Record<string, unknown>;
+  for (const key of Object.keys(dict)) dict[key] = fromWire(dict[key]);
+  return dict as QueryValue;
+}
+
+function graphObjectFromWire(map: Map<string, unknown[]>): GraphNode | GraphEdge | GraphPath {
+  const [kind, fields] = [...map][0]!;
+  switch (kind) {
+    case "node":
+      return new GraphNode(fields[0] as number, fields[1] as string | Uint8Array);
+    case "edge":
+      return new GraphEdge(fields[0] as number);
+    case "path": {
+      const nodes = (fields[0] as unknown[]).map(fromWire) as GraphNode[];
+      const steps = (fields[1] as [number, string, boolean][]).map(([id, label, inverse], i) => {
+        const [here, next] = [nodes[i]!, nodes[i + 1]!];
+        const [from, to] = inverse ? [next, here] : [here, next];
+        return { edge: new GraphEdge(id), label, from, to };
+      });
+      return new GraphPath(nodes, steps);
+    }
+    default:
+      throw new HupaluError("ERR_HUPALUDB", `Unknown graph object '${kind}' from the Worker`);
+  }
 }
 
 /** Extracts a structured `{ code, message }` pair from any thrown Rust/WASM or JS error. */

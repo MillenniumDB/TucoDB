@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import {
   CancelToken,
   createClient,
+  GraphEdge,
+  GraphNode,
+  GraphPath,
   HupaluError,
   Tensor,
 } from "../dist/index.js";
@@ -343,6 +346,91 @@ test("async client RPC: Tensor crosses the worker boundary in both directions", 
     const copy = await client.openFromFiles("/graphs/tensors_copy", files, { storage: "memory" });
     check((await copy.query(mql)).at(0));
     await copy.close();
+  } finally {
+    await teardown();
+  }
+});
+
+test("async client RPC: graph objects cross the worker boundary in both directions", async () => {
+  const { client, teardown } = await makeTestClient();
+  try {
+    const { db } = await client.importQmAndOpen(
+      'alice :Person name:"Alice"\nbob :Person\nalice->bob :KNOWS\n',
+      "/graphs/objects",
+      { storage: "memory" },
+    );
+    const mql =
+      "MATCH (alice)=[ANY SHORTEST ?p :KNOWS]=>(?b), (?a)-[?e :KNOWS]->(?b) " +
+      "RETURN ?a, ?e, ?p";
+    const check = (row) => {
+      const { a, e, p } = row.toObject();
+      assert.ok(a instanceof GraphNode && e instanceof GraphEdge && p instanceof GraphPath);
+      assert.equal(a.name, "alice");
+      assert.deepEqual(p.steps, [{ edge: e, label: "KNOWS", from: a, to: p.end }]);
+      assert.ok(p.end instanceof GraphNode && p.steps[0].edge instanceof GraphEdge);
+      assert.equal(String(p), "(alice)-[:KNOWS]->(bob)");
+      return { a, e, p };
+    };
+    const res = await db.query(mql);
+    const { a, e, p } = check(res.at(0));
+    assert.match(res.toString(), /alice .*_e\d+ .*\(alice\)-\[:KNOWS\]->\(bob\)/);
+    for await (const row of await db.queryStream(mql)) check(row);
+    check((await (await db.queryStream(mql)).collect()).at(0));
+
+    // A dict that looks like a graph object stays a dict.
+    const back = await db.query("RETURN $n AS ?n, $list AS ?list, $dict AS ?dict", {
+      n: a,
+      list: [e, { deep: a }],
+      dict: { node: [1, "x"] },
+    });
+    assert.deepEqual(back.toObjects()[0], { n: a, list: [e, { deep: a }], dict: { node: [1, "x"] } });
+    await assert.rejects(
+      db.query("RETURN $p", { p }),
+      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_PARAMETER",
+    );
+    await db.close();
+  } finally {
+    await teardown();
+  }
+});
+
+test("async client RPC: run() returns rows to consume, update summaries and plans", async () => {
+  const { client, teardown } = await makeTestClient();
+  try {
+    const db = await client.create("/run_rpc", { storage: "memory" });
+    const insert = "INSERT (a :N {i: 1}), (b :N {i: 2}), (c :N {i: 3})";
+    const update = await db.run(insert);
+    assert.equal(update.kind, "update");
+    assert.equal(update.summary.nodesCreated, 3);
+
+    const mql = "MATCH (?n :N) WHERE ?n.i >= $min RETURN ?n.i ORDER BY ?n.i";
+    const rows = await db.run(mql, { min: 2 }, { batchSize: 1 });
+    assert.equal(rows.kind, "rows");
+    assert.deepEqual(rows.columns, ["?n.i"]);
+    const seen = [];
+    for await (const row of rows) seen.push(row.at(0));
+    assert.deepEqual(seen, [2, 3]);
+    assert.equal((await (await db.run(mql, { min: 1 })).collect()).length, 3);
+
+    // Writes fail while a result is open, and work after closing it.
+    const open = await db.run(mql, { min: 1 });
+    assert.equal((await open.nextBatch(1)).length, 1);
+    await assert.rejects(db.run(insert), /still open/);
+    await open.close();
+    assert.equal((await db.run(insert)).kind, "update");
+
+    const plan = await db.run("EXPLAIN ANALYZE MATCH (?n :N) RETURN ?n");
+    assert.equal(plan.kind, "explain");
+    assert.equal(plan.report.resultRows, 3);
+
+    await assert.rejects(db.run("NOT MQL"), (err) => err.code === "ERR_HUPALUDB_PARSE");
+    const token = new CancelToken();
+    token.cancel();
+    await assert.rejects(
+      db.run(insert, undefined, { cancelToken: token }),
+      (err) => err.code === "ERR_HUPALUDB_INTERRUPTED",
+    );
+    await db.close();
   } finally {
     await teardown();
   }

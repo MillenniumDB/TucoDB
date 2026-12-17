@@ -14,15 +14,16 @@ import type {
   Params,
   QueryOptions,
   QueryValue,
+  StatementResult,
   StorageMode,
   StreamOptions,
 } from "./types.js";
 import { HupaluError, QueryResult, Row } from "./types.js";
 import {
+  fromWire,
   onPortError,
   onPortMessage,
-  restoreTensors,
-  unwrapTensors,
+  toWire,
   type MessagePortLike,
   type WorkerRequest,
   type WorkerRequestBody,
@@ -271,8 +272,11 @@ export class HupaluClient implements AsyncDisposable {
           "Global Web Worker API is unavailable in this runtime. Pass `options.worker` or import `@hupaludb/wasm/worker` for direct synchronous usage.",
         );
       }
-      const workerUrl = options.workerUrl ?? new URL("./worker.js", import.meta.url);
-      port = new Worker(workerUrl, { type: "module" }) as unknown as MessagePortLike;
+      // Bundlers only find the Worker file if `new URL(...)` is written inside `new Worker(...)`.
+      const worker = options.workerUrl
+        ? new Worker(options.workerUrl, { type: "module" })
+        : new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+      port = worker as unknown as MessagePortLike;
       ownsPort = true;
     }
 
@@ -331,14 +335,14 @@ export class HupaluClient implements AsyncDisposable {
     return new Promise<WorkerResponsePayload>((resolve, reject) => {
       this.#pending.set(id, {
         resolve: (result) => {
-          if ("rows" in result) result.rows.forEach(restoreTensors);
+          if ("rows" in result) result.rows.forEach(fromWire);
           resolve(result);
         },
         reject,
       });
       try {
         const req = { ...reqWithoutId, id } as WorkerRequest;
-        if ("params" in req && req.params) req.params = unwrapTensors(req.params) as Params;
+        if ("params" in req && req.params) req.params = toWire(req.params) as Params;
         this.#port.postMessage(req, transfer);
       } catch (err) {
         this.#pending.delete(id);
@@ -521,6 +525,8 @@ export class HupaluClient implements AsyncDisposable {
  * while keeping the browser main thread completely responsive.
  */
 export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
+  /** Tells it apart from the other results of `Database.run()`. */
+  readonly kind = "rows";
   readonly #client: HupaluClient;
   readonly #streamId: number;
   readonly #columns: readonly string[];
@@ -683,6 +689,9 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
     await this.close();
   }
 }
+
+/** Result of `Database.run()`: check `kind` to know what the statement was. */
+export type RunResult = AsyncRowStream | StatementResult;
 
 /**
  * Exclusive ACID write transaction held in the Dedicated Web Worker.
@@ -861,6 +870,26 @@ export class Database implements AsyncDisposable {
     params?: Params,
     options?: StreamOptions,
   ): Promise<AsyncRowStream> {
+    return (await this.#start("openStream", mql, params, options)) as AsyncRowStream;
+  }
+
+  /**
+   * Run any MQL statement, when you do not know what it is (for example, typed by a user).
+   *
+   * Rows are not loaded yet: iterate the result, or call `collect()` or `nextBatch()`. Writes fail
+   * while it is open, so `close()` it if you stop before the end (`for await` does it for you).
+   * Updates are committed when this resolves.
+   */
+  async run(mql: string, params?: Params, options?: StreamOptions): Promise<RunResult> {
+    return this.#start("run", mql, params, options);
+  }
+
+  async #start(
+    op: "openStream" | "run",
+    mql: string,
+    params?: Params,
+    options?: StreamOptions,
+  ): Promise<RunResult> {
     this.#ensureOpen();
     const batchSize = options?.batchSize ?? DEFAULT_STREAM_BATCH_SIZE;
     if (batchSize < 1 || !Number.isInteger(batchSize)) {
@@ -880,14 +909,18 @@ export class Database implements AsyncDisposable {
 
     try {
       const res = await this.#client._call({
-        op: "openStream",
+        op,
         dbId: this.#dbId,
         mql,
         params,
         cancelFlag: ctrl.cancelFlag,
       });
+      if (res.op === "run") {
+        ctrl.cleanup();
+        return res.result;
+      }
       if (res.op !== "openStream") {
-        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openStream response");
+        throw new HupaluError("ERR_HUPALUDB_IO", `Unexpected ${op} response`);
       }
       openedStreamId = res.streamId;
       if (ctrl.isCancelled()) {

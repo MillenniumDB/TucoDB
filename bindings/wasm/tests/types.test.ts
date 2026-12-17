@@ -3,6 +3,9 @@ import {
   create,
   createClient,
   Database,
+  GraphEdge,
+  GraphNode,
+  GraphPath,
   HupaluClient,
   HupaluError,
   importQm,
@@ -22,6 +25,7 @@ import {
   type ImportSummary,
   type MutationSummary,
   type QueryValue,
+  type RunResult,
   type WriteTransaction,
 } from "../dist/index.js";
 
@@ -54,7 +58,12 @@ async function _typecheckDemo(): Promise<void> {
   );
   const row: Row = res.at(0);
   const cell: QueryValue = row.get("?n.v");
-  void cell;
+  if (cell instanceof GraphNode) void (await db.query("RETURN $n", { n: cell }));
+  if (cell instanceof GraphEdge) void (await db.query("RETURN LABELS($e)", { e: cell }));
+  if (cell instanceof GraphPath) void cell.steps.map((s) => [s.from.name, s.label, s.edge.id]);
+  // @ts-expect-error A node is not an edge.
+  const _edge: GraphEdge = new GraphNode(1, "a");
+  void _edge;
 
   const stream: AsyncRowStream = await db.queryStream("MATCH (?n :N) RETURN ?n.v", undefined, {
     batchSize: 128,
@@ -62,6 +71,11 @@ async function _typecheckDemo(): Promise<void> {
   for await (const r of stream) {
     void r.toObject({ stripPrefix: true });
   }
+
+  const ran: RunResult = await db.run("MATCH (?n :N) RETURN ?n", {}, { batchSize: 10 });
+  if (ran.kind === "rows") void (await ran.collect()).rows();
+  else if (ran.kind === "update") void ran.summary.nodesCreated;
+  else void ran.report.text;
 
   const tx: WriteTransaction = await db.beginWrite();
   await tx.commit();

@@ -50,6 +50,28 @@ await db.transaction(async (tx) => {
 });
 ```
 
+## Running any statement
+
+`run()` accepts any MQL text and tells you what it was. Use it when you do not write the statement yourself, such as in a query editor:
+
+```ts
+const result = await db.run(text);
+
+switch (result.kind) {
+  case "rows":
+    for await (const row of result) console.log(row.toObject());
+    break;
+  case "update":
+    console.log(result.summary.nodesCreated); // already committed
+    break;
+  case "explain":
+    console.log(result.report.text);
+    break;
+}
+```
+
+Rows are loaded as you read them: one by one as above, all with `await result.collect()`, or some with `await result.nextBatch(1000)`. Writes to the database fail while a result is open. It closes at the end, or when you leave the `for await`; call `await result.close()` if you stop earlier with `nextBatch()`.
+
 ## Tensors
 
 ```ts
@@ -65,7 +87,31 @@ t.toTypedArray(); t.toArray();        // Float32Array / Float64Array, or number[
 
 It is the same class as in the Node.js package, and queries return it. A `Float32Array` or `Float64Array` can also be a query parameter as it is. A plain array is a list value, not a tensor, so distances to it are `NULL`: wrap it in `new Tensor(...)`.
 
-`toRawRows()` and `nextRawBatch()` of `@hupaludb/wasm/worker` return tensors as typed arrays, which can be transferred between threads without a copy.
+`toRawRows()` and `nextRawBatch()` of `@hupaludb/wasm/worker` return tensors as typed arrays, which can be transferred between threads without a copy. Nodes, edges and paths are `Map`s there, in an internal format.
+
+## Nodes, edges and paths
+
+Queries return them as `GraphNode`, `GraphEdge` and `GraphPath`:
+
+```ts
+import { GraphEdge, GraphNode, GraphPath } from "@hupaludb/wasm";
+
+node.id; node.name;     // 5, "alice"
+edge.id;                // 12
+path.nodes; path.steps; // steps[i] joins nodes[i] and nodes[i + 1]
+
+const { edge, label, from, to } = path.steps[0];
+
+String(node); String(edge); String(path); // "alice", "_e12", "(alice)-[:KNOWS]->(bob)"
+```
+
+An edge is only its id: return its endpoints too if you need them, as in `MATCH (?a)-[?e]->(?b) RETURN ?a, ?e, ?b`. Labels and properties are not loaded either. A node or edge can be a parameter, so ask for them when you need them:
+
+```ts
+await db.query("RETURN LABELS($n) AS ?labels, PROPERTIES($n) AS ?props", { n: node });
+```
+
+Ids are only valid in the database they came from.
 
 ## Custom Bundler / CDN Configuration (Vite, Webpack 5, Next.js)
 
@@ -105,7 +151,4 @@ npx playwright install chromium firefox webkit
 npm run test:browser
 npm run test:browser:firefox
 npm run test:browser:webkit
-
-# Launch the interactive browser playground (serves playground/index.html with COOP/COEP)
-npm run playground
 ```
