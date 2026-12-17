@@ -778,8 +778,30 @@ impl AllShortestWalksCheck {
             }
         }
 
-        let mut fwd_work: u64 = 0;
-        let mut bwd_work: u64 = 0;
+        let mut fwd_deg: u64 = 0;
+        for t in &self.dfa.from_to_connections[self.dfa.start_state as usize] {
+            fwd_deg = fwd_deg.saturating_add(
+                self.provider
+                    .degree_hint(start_id, t.label_id, t.inverse)?,
+            );
+        }
+        let mut bwd_deg: u64 = 0;
+        for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
+            if is_acc {
+                for t in &self.dfa.reverse_connections[s] {
+                    bwd_deg = bwd_deg.saturating_add(
+                        self.provider
+                            .degree_hint(end_id, t.label_id, t.inverse)?,
+                    );
+                }
+            }
+        }
+        if fwd_deg == 0 || bwd_deg == 0 {
+            return Ok(());
+        }
+
+        let mut fwd_work: u64 = fwd_deg;
+        let mut bwd_work: u64 = bwd_deg;
         let mut fwd_depth: u32 = 0;
         let mut bwd_depth: u32 = 0;
 

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
+use crate::catalog::csr_cache::CsrCache;
 use crate::catalog::header::*;
 use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
 use crate::catalog::index_hook::{MutationEvent, SecondaryIndex};
@@ -83,6 +84,8 @@ pub struct GraphCatalog {
     index_hooks: RwLock<Vec<Arc<dyn SecondaryIndex>>>,
     text_indexes: RwLock<HashMap<String, Arc<TextIndex>>>,
     bm25_indexes: RwLock<HashMap<String, Arc<Bm25Index>>>,
+    /// Epoch-invalidated in-memory CSR adjacency cache for RPQ path traversals.
+    pub csr_cache: CsrCache,
 }
 
 impl std::fmt::Debug for GraphCatalog {
@@ -247,6 +250,7 @@ impl GraphCatalog {
             index_hooks: RwLock::new(Vec::new()),
             text_indexes: RwLock::new(HashMap::new()),
             bm25_indexes: RwLock::new(HashMap::new()),
+            csr_cache: CsrCache::default(),
         })
     }
 
@@ -379,6 +383,7 @@ impl GraphCatalog {
             index_hooks: RwLock::new(Vec::new()),
             text_indexes: RwLock::new(HashMap::new()),
             bm25_indexes: RwLock::new(HashMap::new()),
+            csr_cache: CsrCache::default(),
         };
         catalog.sync_text_indexes_from_stats()?;
         catalog.sync_bm25_indexes_from_stats()?;
@@ -845,6 +850,7 @@ impl GraphCatalog {
         self.strings.reload_from_catalog(&self.catalog_root)?;
         self.sync_text_indexes_from_stats()?;
         self.sync_bm25_indexes_from_stats()?;
+        self.csr_cache.invalidate_and_clear();
         Ok(())
     }
 
@@ -1748,6 +1754,7 @@ impl GraphCatalog {
         ltfe[10..16].copy_from_slice(&from_bytes);
         ltfe[16..22].copy_from_slice(&e_bytes);
         self.label_to_from_edge.insert(&Record::new(ltfe))?;
+        self.csr_cache.invalidate();
 
         Ok(())
     }
@@ -2500,6 +2507,7 @@ impl GraphCatalog {
         ltfe[10..16].copy_from_slice(&from_b);
         ltfe[16..22].copy_from_slice(&edge_bytes);
         self.label_to_from_edge.delete(&Record::new(ltfe))?;
+        self.csr_cache.invalidate();
 
         {
             let mut stats = self.stats.write().unwrap();

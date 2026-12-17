@@ -2,6 +2,7 @@ pub mod all_shortest_walks;
 pub mod any_walks;
 pub mod automaton;
 pub mod index_provider;
+pub mod ms_bfs;
 pub mod path_store;
 pub mod restricted_bfs;
 pub mod shortest_k_check;
@@ -83,6 +84,7 @@ pub use automaton::{RpqDfa, RpqTransition, SingleLabelClosure};
 pub use index_provider::{
     AllNodesIter, PathIndexProvider, PathNeighborIter, SortedLabelCursor, StartNodeIter,
 };
+pub use ms_bfs::{MsBfsJoinId, MsBfsKernel, UnfixedMsBfs};
 pub use path_store::{
     BidirBridge, ChainNode, DagState, NO_EDGE, NO_NODE, NO_PATH_ID, PathArena, PathStore, PredEdge,
 };

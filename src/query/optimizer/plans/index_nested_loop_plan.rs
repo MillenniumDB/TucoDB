@@ -62,18 +62,33 @@ impl Plan for IndexNestedLoopPlan {
     }
 
     fn get_iter(&self) -> Result<Box<dyn BindingIdIter>> {
+        let est = PlanEstimate::new(self.estimated_output_size, self.estimated_cost);
+        let lhs_vars = self.lhs.get_vars();
+        if self.lhs.estimate_output_size() > 1.0 && self.rhs.can_use_ms_bfs_join(&lhs_vars) {
+            return self
+                .rhs
+                .build_ms_bfs_join(self.lhs.get_iter()?, &lhs_vars, est);
+        }
         Ok(Box::new(IndexNestedLoopJoinId::with_estimate(
             self.lhs.get_iter()?,
             self.rhs.get_iter()?,
-            PlanEstimate::new(self.estimated_output_size, self.estimated_cost),
+            est,
         )))
     }
 
     fn get_profiled_iter(&self) -> Result<Box<dyn BindingIdIter>> {
+        let est = PlanEstimate::new(self.estimated_output_size, self.estimated_cost);
+        let lhs_vars = self.lhs.get_vars();
+        if self.lhs.estimate_output_size() > 1.0 && self.rhs.can_use_ms_bfs_join(&lhs_vars) {
+            let ms_join =
+                self.rhs
+                    .build_ms_bfs_join(self.lhs.get_profiled_iter()?, &lhs_vars, est)?;
+            return Ok(Box::new(ProfiledBindingIdIter::new(ms_join)));
+        }
         let join = IndexNestedLoopJoinId::with_estimate(
             self.lhs.get_profiled_iter()?,
             self.rhs.get_profiled_iter()?,
-            PlanEstimate::new(self.estimated_output_size, self.estimated_cost),
+            est,
         );
         Ok(Box::new(ProfiledBindingIdIter::new(Box::new(join))))
     }

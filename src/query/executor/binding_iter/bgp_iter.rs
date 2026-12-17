@@ -13,8 +13,12 @@ pub struct BGPIter {
     child: Box<dyn BindingIdIter>,
     vars: Vec<Var>,
     /// Subset of `vars` actually materialized into `ctx.binding` on each `next()` call
-    /// (excludes unreferenced anonymous variables such as unnamed edge IDs).
+    /// (excludes unreferenced anonymous variables and unused/existence-only path variables).
     materialize_vars: Vec<Var>,
+    /// Path variables whose consumers only check nullness (`COUNT(?p)`, `?p IS [NOT] NULL`):
+    /// bound to a zero-allocation non-null sentinel (`Value::Bool(true)`) on match and
+    /// `Value::Null` on `assign_nulls()`.
+    existence_only_path_vars: Vec<Var>,
     input_vars: Vec<Var>,
     empty_due_to_null: bool,
 }
@@ -26,6 +30,7 @@ impl BGPIter {
             child,
             vars,
             materialize_vars,
+            existence_only_path_vars: Vec::new(),
             input_vars: Vec::new(),
             empty_due_to_null: false,
         }
@@ -41,6 +46,7 @@ impl BGPIter {
             child,
             vars,
             materialize_vars,
+            existence_only_path_vars: Vec::new(),
             input_vars,
             empty_due_to_null: false,
         }
@@ -56,6 +62,24 @@ impl BGPIter {
             child,
             vars,
             materialize_vars,
+            existence_only_path_vars: Vec::new(),
+            input_vars,
+            empty_due_to_null: false,
+        }
+    }
+
+    pub fn with_materialization_plan(
+        child: Box<dyn BindingIdIter>,
+        vars: Vec<Var>,
+        materialize_vars: Vec<Var>,
+        existence_only_path_vars: Vec<Var>,
+        input_vars: Vec<Var>,
+    ) -> Self {
+        Self {
+            child,
+            vars,
+            materialize_vars,
+            existence_only_path_vars,
             input_vars,
             empty_due_to_null: false,
         }
@@ -137,6 +161,9 @@ impl BindingIter for BGPIter {
                     }
                     _ => {}
                 }
+            }
+            for var in &self.existence_only_path_vars {
+                ctx.binding.set(var, Value::Bool(true));
             }
             Ok(true)
         } else {

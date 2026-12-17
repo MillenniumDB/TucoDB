@@ -3348,3 +3348,730 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
         assert!(db.query(bad).is_err(), "Expected error for: {bad}");
     }
 }
+
+#[test]
+fn test_path_materialization_elision_correctness() {
+    // Diamond + isolated node:
+    //   S -> M1 -> T
+    //   S -> M2 -> T
+    //   ISO (disconnected)
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create_with_config(
+        tmp.path(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT (S :N), (M1 :N), (M2 :N), (T :N), (ISO :N), \
+         (S)-[:E]->(M1), (M1)-[:E]->(T), (S)-[:E]->(M2), (M2)-[:E]->(T)",
+    )
+    .unwrap();
+
+    let single_int = |q: &str| -> i64 {
+        let res = db.query(q).unwrap_or_else(|e| panic!("Query failed: {q}: {e}"));
+        assert_eq!(res.len(), 1, "Expected 1 row for: {q}");
+        match res.rows()[0].get(0) {
+            Some(Value::Int(i)) => *i,
+            other => panic!("Expected Int for {q}, got {other:?}"),
+        }
+    };
+
+    // 1. Existence-only COUNT(?p) across Enum & Check & multi-path selectors
+    assert_eq!(single_int("MATCH (S)=[ANY SHORTEST ?p :E+]=>(?t) RETURN COUNT(?p)"), 3);
+    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(?t) RETURN COUNT(?p)"), 4);
+    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN COUNT(?p)"), 2);
+    assert_eq!(single_int("MATCH (S)=[SHORTEST 2 WALKS ?p :E+]=>(T) RETURN COUNT(?p)"), 2);
+    assert_eq!(single_int("MATCH (S)=[ALL TRAILS ?p :E+]=>(T) RETURN COUNT(?p)"), 2);
+    assert_eq!(single_int("MATCH (S)=[ANY SHORTEST ?p :E+]=>(ISO) RETURN COUNT(?p)"), 0);
+
+    // 2. COUNT(DISTINCT ?p) and COUNT(DISTINCT *) MUST still materialize distinct GraphPaths!
+    //    If ?p were wrongly replaced by a constant sentinel, COUNT(DISTINCT ?p) would return 1 instead of 2.
+    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN COUNT(DISTINCT ?p)"), 2);
+    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(?t) RETURN COUNT(DISTINCT ?p)"), 4);
+    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN COUNT(DISTINCT *)"), 2);
+
+    // 3. OPTIONAL + existence-only consumers: matched => non-null, unmatched => Null!
+    assert_eq!(
+        single_int("MATCH (?x :N) OPTIONAL { (?x)=[ANY SHORTEST ?p :E+]=>(T) } RETURN COUNT(?p)"),
+        3 // S, M1, M2 reach T; T and ISO do not
+    );
+    assert_eq!(
+        single_int(
+            "MATCH (?x :N) OPTIONAL { (?x)=[ANY SHORTEST ?p :E+]=>(T) } WHERE ?p IS NOT NULL RETURN COUNT(?x)"
+        ),
+        3
+    );
+    assert_eq!(
+        single_int(
+            "MATCH (?x :N) OPTIONAL { (?x)=[ANY SHORTEST ?p :E+]=>(T) } WHERE ?p IS NULL RETURN COUNT(?x)"
+        ),
+        2 // T and ISO
+    );
+    assert_eq!(
+        single_int(
+            "MATCH (?x :N) OPTIONAL { (?x)=[ANY SHORTEST ?p :E+]=>(ISO) } RETURN COUNT(?p)"
+        ),
+        0
+    );
+
+    // 4. LET with nullness check vs full path consumer
+    assert_eq!(
+        single_int(
+            "MATCH (?x :N) OPTIONAL { (?x)=[ANY SHORTEST ?p :E+]=>(T) } LET ?has = (?p IS NOT NULL) WHERE ?has == true RETURN COUNT(?x)"
+        ),
+        3
+    );
+
+    // 5. Unused named path variable
+    assert_eq!(
+        single_int("MATCH (S)=[ANY SHORTEST ?unused :E+]=>(?t) RETURN COUNT(?t)"),
+        3
+    );
+
+    // 6. Full consumers (RETURN ?p, STR(?p), LEN(?p), GROUP BY ?p, ORDER BY ?p) still return Value::Path
+    let full = db
+        .query("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN ?p, LEN(?p), STR(?p)")
+        .unwrap();
+    assert_eq!(full.len(), 2);
+    for row in full.rows() {
+        assert!(matches!(row.get(0), Some(Value::Path(p)) if p.len() == 2));
+        assert_eq!(row.get(1), Some(&Value::Int(2)));
+        assert!(matches!(row.get(2), Some(Value::String(s)) if s.contains("->(T)")));
+    }
+
+    let grouped = db
+        .query("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) GROUP BY ?p RETURN ?p, COUNT(*)")
+        .unwrap();
+    assert_eq!(grouped.len(), 2);
+}
+
+#[test]
+fn test_restricted_check_co_reachability_and_fallback() {
+    // 1. Shortest walk violates TRAILS (L1 -> L2 <- L1), while a longer valid 3-cycle trail exists:
+    //    L1 -> L2 -> L3 -> L1 (over :E), plus backtracking (:E | ^:E)+
+    // 2. Multi-state DFA (:A / :B / :C) where shortest walk repeats interior node X:
+    //    S -[:A]-> X -[:B]-> X -[:C]-> T (walk len 3, invalid ACYCLIC/SIMPLE)
+    //    S -[:A]-> Y -[:B]-> Z -[:C]-> T (len 3 valid) and another graph where only len > walk exists:
+    //    P0 -[:A]-> P1 -[:B]-> P0 -[:C]-> P2 (walk len 3 repeats P0, invalid ACYCLIC/SIMPLE!)
+    //    P0 -[:A]-> P3 -[:A]-> P4 -[:B]-> P5 -[:C]-> P2 (valid ACYCLIC len 4 under :A+ / :B / :C!)
+    // 3. Dead-end clique trap attached to P0 (K4) that cannot reach P2 or DEAD.
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create_with_config(
+        tmp.path(),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT (L1 :N), (L2 :N), (L3 :N), (DEAD :N), \
+         (L1)-[:E]->(L2), (L2)-[:E]->(L3), (L3)-[:E]->(L1), \
+         (P0 :P), (P1 :P), (P2 :P), (P3 :P), (P4 :P), (P5 :P), \
+         (P0)-[:A]->(P1), (P1)-[:B]->(P0), (P0)-[:C]->(P2), \
+         (P0)-[:A]->(P3), (P3)-[:A]->(P4), (P4)-[:B]->(P5), (P5)-[:C]->(P2), \
+         (T1 :Trap), (T2 :Trap), (T3 :Trap), (T4 :Trap), \
+         (P0)-[:A]->(T1), (T1)-[:A]->(T2), (T2)-[:A]->(T3), (T3)-[:A]->(T4), \
+         (T4)-[:A]->(T1), (T1)-[:A]->(T3), (T2)-[:A]->(T4), (T3)-[:A]->(T1)",
+    )
+    .unwrap();
+
+    // (a) ANY TRAILS on (:E | ^:E)+ from L1 to L1:
+    //     Shortest walk is len-2 backtrack L1->L2<-L1 (NOT a trail!), so Stage 2 MUST fall back
+    //     to Stage 3 and find a len-3 cycle trail (L1->L2->L3->L1 or reverse).
+    let trail_res = db
+        .query("MATCH (L1)=[ANY TRAILS ?p (:E | ^:E)+]=>(L1) RETURN LEN(?p), STR(?p)")
+        .unwrap();
+    assert_eq!(trail_res.len(), 1);
+    assert_eq!(trail_res.rows()[0].get(0), Some(&Value::Int(3)));
+
+    // (b) ANY ACYCLIC / ANY SIMPLE on (:A+ / :B / :C) from P0 to P2:
+    //     Shortest walk is len 3 (P0->P1->P0->P2, repeats P0!), invalid for both ACYCLIC & SIMPLE.
+    //     Must fall back to Stage 3, prune the cyclic trap K4, and find the len-4 acyclic path!
+    for mode in ["ANY ACYCLIC", "ANY SIMPLE", "ALL SHORTEST ACYCLIC", "ALL SHORTEST SIMPLE"] {
+        let q = format!("MATCH (P0)=[{mode} ?p :A+ / :B / :C]=>(P2) RETURN LEN(?p), STR(?p)");
+        let res = db.query(&q).unwrap();
+        assert_eq!(res.len(), 1, "Expected 1 path for {mode}");
+        assert_eq!(res.rows()[0].get(0), Some(&Value::Int(4)), "Expected len 4 for {mode}");
+        assert_eq!(
+            res.rows()[0].get(1),
+            Some(&Value::string("(P0)-[:A]->(P3)-[:A]->(P4)-[:B]->(P5)-[:C]->(P2)"))
+        );
+    }
+
+    // (c) Unreachable bounded restricted checks into DEAD (even with cyclic trap K4 attached!)
+    for mode in ["ANY SIMPLE", "ALL TRAILS", "ANY ACYCLIC", "ALL SHORTEST TRAILS"] {
+        let q = format!("MATCH (P0)=[{mode} ?p :A{{1,8}}]=>(DEAD) RETURN COUNT(?p)");
+        let res = db.query(&q).unwrap();
+        assert_eq!(res.rows()[0].get(0), Some(&Value::Int(0)));
+    }
+
+    // (d) Repeated probes via join (exercises RestrictedBfsCheck::begin() scratch buffer resets)
+    let join_res = db
+        .query("MATCH (?s :N), (?t :N), (?s)=[ANY ACYCLIC ?p :E+]=>(?t) RETURN COUNT(?p)")
+        .unwrap();
+    // Among {L1, L2, L3, DEAD}: each of L1,L2,L3 reaches the other 2 => 6 ordered pairs; DEAD reaches 0.
+    assert_eq!(join_res.rows()[0].get(0), Some(&Value::Int(6)));
+}
+
+#[test]
+fn test_csr_cache_lazy_promotion_and_acid_invalidation() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create_with_config(
+        tmp.path(),
+        DatabaseConfig::default().with_buffer_pool_mb(8),
+    )
+    .unwrap();
+
+    // Create a 120-node component N0..N119 with ~720 :Knows edges (incl. parallel edges on N0->N1)
+    // plus an isolated node U0.
+    let mut parts = Vec::new();
+    for i in 0..120 {
+        parts.push(format!("(N{i} :Person)"));
+    }
+    parts.push("(U0 :Isolated)".to_string());
+    for i in 0..120 {
+        for step in [1, 2, 3, 5, 7, 11] {
+            let dst = (i + step) % 120;
+            parts.push(format!("(N{i})-[:Knows]->(N{dst})"));
+        }
+    }
+    // Add 3 parallel edges N0 -> N1 to verify DISTINCT_NODE dedup & ALL SHORTEST preservation on CSR.
+    parts.push("(N0)-[:Knows]->(N1)".to_string());
+    parts.push("(N0)-[:Knows]->(N1)".to_string());
+    db.execute(&format!("INSERT {}", parts.join(", "))).unwrap();
+
+    let csr_cache = &db.catalog().csr_cache;
+    assert_eq!(csr_cache.cached_count(), 0);
+
+    // 1. Cold tiny 1-hop Check must NOT trigger eager CSR build.
+    let short_check = db
+        .query("MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(N1) RETURN COUNT(?p)")
+        .unwrap();
+    assert_eq!(short_check.rows()[0].get(0), Some(&Value::Int(1)));
+    assert_eq!(
+        csr_cache.cached_count(),
+        0,
+        "Short cold check should stay on B+Tree without eagerly building CSR"
+    );
+
+    // 2. Full Enum crosses heat threshold (>= 512 edges) and promotes (:Knows, fwd) to CSR.
+    for _ in 0..2 {
+        let enum_res = db
+            .query("MATCH (N0)=[ANY SHORTEST :Knows+]=>(?t) RETURN COUNT(?t)")
+            .unwrap();
+        assert_eq!(enum_res.rows()[0].get(0), Some(&Value::Int(120)));
+    }
+    assert!(
+        csr_cache.cached_count() >= 1 && csr_cache.memory_bytes() > 0,
+        "Expected CSR cache to populate after full label traversal"
+    );
+
+    // 3. Parallel edges & lazy LIMIT work identically on CSR.
+    let par_res = db
+        .query("MATCH (N0)=[ALL SHORTEST ?p :Knows+]=>(N1) RETURN COUNT(?p)")
+        .unwrap();
+    assert_eq!(par_res.rows()[0].get(0), Some(&Value::Int(3)));
+
+    let lim_res = db
+        .query("MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(?t) RETURN ?t LIMIT 5")
+        .unwrap();
+    assert_eq!(lim_res.len(), 5);
+
+    // 4. Unreachable Check warms up CSR, then INSERT inside uncommitted WriteTransaction MUST be visible.
+    let disconn_before = db
+        .query("MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(U0) RETURN COUNT(?p)")
+        .unwrap();
+    assert_eq!(disconn_before.rows()[0].get(0), Some(&Value::Int(0)));
+
+    {
+        let mut tx = db.begin_write().unwrap();
+        tx.execute("INSERT (N0)-[:Knows]->(U0)").unwrap();
+        let inside_tx = tx
+            .query("MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(U0) RETURN COUNT(?p)")
+            .unwrap();
+        assert_eq!(inside_tx.rows()[0].get(0), Some(&Value::Int(1)));
+        // Rollback MUST invalidate and clear any cached CSR built inside the tx.
+        tx.rollback().unwrap();
+    }
+    assert_eq!(csr_cache.cached_count(), 0);
+    let after_rollback = db
+        .query("MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(U0) RETURN COUNT(?p)")
+        .unwrap();
+    assert_eq!(after_rollback.rows()[0].get(0), Some(&Value::Int(0)));
+
+    // 5. Committed INSERT -> warm CSR -> DELETE edge -> must immediately see 0!
+    db.execute("INSERT (N0)-[:Knows]->(U0)").unwrap();
+    for _ in 0..2 {
+        let enum_res = db
+            .query("MATCH (N0)=[ANY SHORTEST :Knows+]=>(?t) RETURN COUNT(?t)")
+            .unwrap();
+        assert_eq!(enum_res.rows()[0].get(0), Some(&Value::Int(121)));
+    }
+    assert!(csr_cache.cached_count() >= 1);
+
+    db.execute("MATCH (N0)-[?e :Knows]->(U0) DELETE ?e").unwrap();
+    let after_delete = db
+        .query("MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(U0) RETURN COUNT(?p)")
+        .unwrap();
+    assert_eq!(after_delete.rows()[0].get(0), Some(&Value::Int(0)));
+
+    // 6. Committed INSERT via bridge node B -> DETACH DELETE B -> must immediately see 0!
+    db.execute("INSERT (B_TMP :Bridge), (N0)-[:Knows]->(B_TMP), (B_TMP)-[:Knows]->(U0)")
+        .unwrap();
+    for _ in 0..2 {
+        let via_bridge = db
+            .query("MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(U0) RETURN COUNT(?p)")
+            .unwrap();
+        assert_eq!(via_bridge.rows()[0].get(0), Some(&Value::Int(1)));
+    }
+    db.execute("MATCH (?b :Bridge) DETACH DELETE ?b").unwrap();
+    let after_detach = db
+        .query("MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(U0) RETURN COUNT(?p)")
+        .unwrap();
+    assert_eq!(after_detach.rows()[0].get(0), Some(&Value::Int(0)));
+}
+
+#[test]
+fn test_ms_bfs_join_and_unfixed_correctness() {
+    // 140 nodes (> 2 full 64-wide MS-BFS batches!) across two components + isolated nodes +
+    // duplicate lhs sources via two groups pointing to the same starting node.
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create_with_config(
+        tmp.path(),
+        DatabaseConfig::default().with_buffer_pool_mb(8),
+    )
+    .unwrap();
+
+    let mut parts = Vec::new();
+    // 70-node cyclic ring R0..R69 (:Src + :E) + alternating (:A / :B)
+    for i in 0..70 {
+        parts.push(format!("(R{i} :Src :Ring)"));
+    }
+    // 70-node DAG chain D0..D69 (:Src + :E) + 2 isolated nodes ISO0, ISO1
+    for i in 0..70 {
+        parts.push(format!("(D{i} :Src :Dag)"));
+    }
+    parts.push("(ISO0 :Src :Iso)".to_string());
+    parts.push("(ISO1 :Iso)".to_string());
+    parts.push("(G1 :Grp)".to_string());
+    parts.push("(G2 :Grp)".to_string());
+    // Both G1 and G2 point to the same D0 and R0 -> tests duplicate lhs source multiplicity!
+    parts.push("(G1)-[:Has]->(D0)".to_string());
+    parts.push("(G2)-[:Has]->(D0)".to_string());
+    parts.push("(G1)-[:Has]->(R0)".to_string());
+    parts.push("(G2)-[:Has]->(R0)".to_string());
+
+    for i in 0..70 {
+        let next = (i + 1) % 70;
+        let skip = (i + 7) % 70;
+        parts.push(format!("(R{i})-[:E]->(R{next})"));
+        parts.push(format!("(R{i})-[:E]->(R{skip})"));
+        if i % 2 == 0 {
+            parts.push(format!("(R{i})-[:A]->(R{next})"));
+        } else {
+            parts.push(format!("(R{i})-[:B]->(R{next})"));
+        }
+    }
+    for i in 0..69 {
+        parts.push(format!("(D{i})-[:E]->(D{})", i + 1));
+    }
+    // Rare target edge for testing reverse UnfixedMsBfs direction selection
+    parts.push("(D69)-[:Rare]->(ISO1)".to_string());
+    db.execute(&format!("INSERT {}", parts.join(", "))).unwrap();
+
+    let pair_set = |q: &str| -> BTreeSet<(String, String)> {
+        db.query(q)
+            .unwrap_or_else(|e| panic!("Query failed: {q}: {e}"))
+            .into_rows()
+            .into_iter()
+            .map(|r| {
+                let a = match r.get(0).unwrap() {
+                    Value::String(s) => s.to_string(),
+                    other => panic!("Expected string col 0: {other:?}"),
+                };
+                let b = match r.get(1).unwrap() {
+                    Value::String(s) => s.to_string(),
+                    other => panic!("Expected string col 1: {other:?}"),
+                };
+                (a, b)
+            })
+            .collect()
+    };
+
+    // 1. Differential exactness: MS-BFS (no ?p) vs Path-materializing reference (STR(?p))
+    //    across >2 full 64-wide batches, covering :E+, :E*, :E{1,3} (multi-final), (:A/:B)+,
+    //    reverse-directed (:E+ / :Rare), both Unfixed and Multi-Source Join!
+    for (ms_q, ref_q, expect_explain_sub) in [
+        (
+            "MATCH (?a :Src), (?a)=[ANY SHORTEST :E+]=>(?b) RETURN STR(?a), STR(?b)",
+            "MATCH (?a :Src), (?a)=[ANY SHORTEST ?p :E+]=>(?b) RETURN STR(?a), STR(?b), STR(?p)",
+            "PathBfsEnumMsJoin",
+        ),
+        (
+            "MATCH (?a :Src), (?a)=[ANY SHORTEST :E*]=>(?b) RETURN STR(?a), STR(?b)",
+            "MATCH (?a :Src), (?a)=[ANY SHORTEST ?p :E*]=>(?b) RETURN STR(?a), STR(?b), STR(?p)",
+            "PathBfsEnumMsJoin",
+        ),
+        (
+            "MATCH (?a :Src), (?a)=[ANY SHORTEST :E{1,3}]=>(?b) RETURN STR(?a), STR(?b)",
+            "MATCH (?a :Src), (?a)=[ANY SHORTEST ?p :E{1,3}]=>(?b) RETURN STR(?a), STR(?b), STR(?p)",
+            "PathBfsEnum",
+        ),
+        (
+            "MATCH (?a :Ring), (?a)=[ANY SHORTEST (:A / :B)+]=>(?b) RETURN STR(?a), STR(?b)",
+            "MATCH (?a :Ring), (?a)=[ANY SHORTEST ?p (:A / :B)+]=>(?b) RETURN STR(?a), STR(?b), STR(?p)",
+            "PathBfsEnumMsJoin",
+        ),
+        (
+            "MATCH (?b :Iso), (?a)=[ANY SHORTEST :E+ / :Rare]=>(?b) RETURN STR(?a), STR(?b)",
+            "MATCH (?b :Iso), (?a)=[ANY SHORTEST ?p :E+ / :Rare]=>(?b) RETURN STR(?a), STR(?b), STR(?p)",
+            "PathBfsEnumMsJoin",
+        ),
+        (
+            "MATCH (?a)=[ANY SHORTEST :E+]=>(?b) RETURN STR(?a), STR(?b)",
+            "MATCH (?a)=[ANY SHORTEST ?p :E+]=>(?b) RETURN STR(?a), STR(?b), STR(?p)",
+            "ms-bfs",
+        ),
+        (
+            "MATCH (?a)=[ANY SHORTEST :E*]=>(?b) RETURN STR(?a), STR(?b)",
+            "MATCH (?a)=[ANY SHORTEST ?p :E*]=>(?b) RETURN STR(?a), STR(?b), STR(?p)",
+            "ms-bfs",
+        ),
+        (
+            "MATCH (?a)=[ANY SHORTEST :E{1,3}]=>(?b) RETURN STR(?a), STR(?b)",
+            "MATCH (?a)=[ANY SHORTEST ?p :E{1,3}]=>(?b) RETURN STR(?a), STR(?b), STR(?p)",
+            "UnfixedComposite",
+        ),
+        (
+            "MATCH (?a)=[ANY SHORTEST :E+ / :Rare]=>(?b) RETURN STR(?a), STR(?b)",
+            "MATCH (?a)=[ANY SHORTEST ?p :E+ / :Rare]=>(?b) RETURN STR(?a), STR(?b), STR(?p)",
+            "ms-bfs",
+        ),
+    ] {
+        let exp = db.explain(ms_q, false).unwrap().to_string();
+        assert!(
+            exp.contains(expect_explain_sub),
+            "Expected '{expect_explain_sub}' in EXPLAIN for {ms_q}:\n{exp}"
+        );
+        let ms_rows = db.query(ms_q).unwrap().len();
+        let ref_rows = db.query(ref_q).unwrap().len();
+        assert_eq!(ms_rows, ref_rows, "Row count mismatch for {ms_q}");
+        assert_eq!(pair_set(ms_q), pair_set(ref_q), "Pair set mismatch for {ms_q}");
+    }
+
+    // 2. Duplicate lhs sources (G1->D0, G2->D0, G1->R0, G2->R0) preserve exact multiplicity & lhs vars
+    let dup_ms = db
+        .query("MATCH (?g :Grp)-[:Has]->(?a), (?a)=[ANY SHORTEST :E{1,4}]=>(?b) RETURN STR(?g), STR(?a), STR(?b)")
+        .unwrap();
+    let dup_ref = db
+        .query("MATCH (?g :Grp)-[:Has]->(?a), (?a)=[ANY SHORTEST ?p :E{1,4}]=>(?b) RETURN STR(?g), STR(?a), STR(?b), STR(?p)")
+        .unwrap();
+    assert_eq!(dup_ms.len(), dup_ref.len());
+    let to_triples = |res: hupaludb::QueryResult| -> BTreeSet<(String, String, String)> {
+        res.into_rows()
+            .into_iter()
+            .map(|r| {
+                (
+                    format!("{}", r.get(0).unwrap()),
+                    format!("{}", r.get(1).unwrap()),
+                    format!("{}", r.get(2).unwrap()),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(to_triples(dup_ms), to_triples(dup_ref));
+
+    // 3. Lazy LIMIT works cleanly on MsBfsJoinId and UnfixedMsBfs
+    let lim_join = db
+        .query("MATCH (?a :Src), (?a)=[ANY SHORTEST :E+]=>(?b) RETURN ?a, ?b LIMIT 5")
+        .unwrap();
+    assert_eq!(lim_join.len(), 5);
+    let lim_unfixed = db
+        .query("MATCH (?a)=[ANY SHORTEST :E+]=>(?b) RETURN ?a, ?b LIMIT 5")
+        .unwrap();
+    assert_eq!(lim_unfixed.len(), 5);
+}
+
+#[test]
+fn test_opt10_degree_flip_1hop_and_wide_alt_fusion() {
+    use hupaludb::query::executor::binding_id_iter::BindingIdIter;
+    use hupaludb::query::executor::binding_id_iter::paths::{
+        AnyWalksBfsEnum, PathIndexProvider, RpqDfa,
+    };
+    use hupaludb::query::logical::path::PathExpr;
+    use hupaludb::query::logical::pattern::VarOr;
+    use hupaludb::query::var::{Var, VarType};
+    use hupaludb::query::context::ExecutionContext;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::create_with_config(
+        dir.path(),
+        DatabaseConfig::default().with_buffer_pool_mb(16),
+    )
+    .unwrap();
+
+    // 1. Hub-to-hub 1-hop & 2-hop subgraph (degree 80 > 64 threshold on both ends)
+    let mut parts = vec![
+        "(H_out)".to_string(),
+        "(H_in)".to_string(),
+        "(H_in2)".to_string(),
+        "(H_dead)".to_string(),
+        "(Bridge)".to_string(),
+    ];
+    for i in 0..80 {
+        parts.push(format!("(O{i})"));
+        parts.push(format!("(I{i})"));
+        parts.push(format!("(H_out)-[:Hub]->(O{i})"));
+        parts.push(format!("(I{i})-[:Hub]->(H_in)"));
+        parts.push(format!("(I{i})-[:Hub]->(H_in2)"));
+        parts.push(format!("(I{i})-[:Hub]->(H_dead)"));
+    }
+    // Direct 1-hop between H_out and H_in
+    parts.push("(H_out)-[:Hub]->(H_in)".to_string());
+    // 2-hop only between H_out and H_in2 (no direct 1-hop edge!)
+    parts.push("(H_out)-[:Hub]->(Bridge)".to_string());
+    parts.push("(Bridge)-[:Hub]->(H_in2)".to_string());
+    // Secondary label for general-DFA alternation (:Hub | :Alt)+
+    parts.push("(H_out)-[:Alt]->(O0)".to_string());
+    parts.push("(I0)-[:Alt]->(H_in)".to_string());
+
+    // 2. Dynamic degree-aware flip subgraph for RestrictedBfsCheck:
+    //    H0 has 80 outgoing :Knows edges; T has in-degree 2.
+    parts.push("(H0)".to_string());
+    parts.push("(M1)".to_string());
+    parts.push("(M2)".to_string());
+    parts.push("(N1)".to_string());
+    parts.push("(N2)".to_string());
+    parts.push("(P1)".to_string());
+    parts.push("(P2)".to_string());
+    parts.push("(P3)".to_string());
+    parts.push("(T)".to_string());
+    for i in 0..80 {
+        parts.push(format!("(S{i})"));
+        parts.push(format!("(H0)-[:Knows]->(S{i})"));
+    }
+    // Two shortest 3-hop paths + one 4-hop path + a back-edge cycle M1 -> H0
+    parts.push("(H0)-[:Knows]->(M1)".to_string());
+    parts.push("(M1)-[:Knows]->(H0)".to_string());
+    parts.push("(M1)-[:Knows]->(M2)".to_string());
+    parts.push("(M2)-[:Knows]->(T)".to_string());
+    parts.push("(H0)-[:Knows]->(N1)".to_string());
+    parts.push("(N1)-[:Knows]->(N2)".to_string());
+    parts.push("(N2)-[:Knows]->(T)".to_string());
+    parts.push("(H0)-[:Knows]->(P1)".to_string());
+    parts.push("(P1)-[:Knows]->(P2)".to_string());
+    parts.push("(P2)-[:Knows]->(P3)".to_string());
+    parts.push("(P3)-[:Knows]->(T)".to_string());
+
+    // Asymmetric 3-step sequence (:A / :B / :C) from high-degree H0 (80 :A edges) to degree-1 T_seq
+    parts.push("(X1)".to_string());
+    parts.push("(Y1)".to_string());
+    parts.push("(T_seq)".to_string());
+    for i in 0..80 {
+        parts.push(format!("(H0)-[:A]->(S{i})"));
+    }
+    parts.push("(H0)-[:A]->(X1)".to_string());
+    parts.push("(X1)-[:B]->(Y1)".to_string());
+    parts.push("(Y1)-[:C]->(T_seq)".to_string());
+
+    // 3. Wide-alternation subgraph: 80 nodes with 5 labels :L0..:L4 + :Noise edges
+    for i in 0..80 {
+        parts.push(format!("(W{i})"));
+    }
+    for i in 0..79 {
+        let lbl = i % 5;
+        parts.push(format!("(W{i})-[:L{lbl}]->(W{})", i + 1));
+        if i + 3 < 80 {
+            let lbl2 = (i + 2) % 5;
+            parts.push(format!("(W{i})-[:L{lbl2}]->(W{})", i + 3));
+        }
+        parts.push(format!("(W{i})-[:Noise]->(W{})", (i + 11) % 80));
+    }
+
+    db.execute(&format!("INSERT {}", parts.join(", "))).unwrap();
+
+    let val_to_str = |v: &Value| -> String {
+        match v {
+            Value::String(s) => s.to_string(),
+            other => format!("{other}"),
+        }
+    };
+    let single_str = |q: &str| -> Option<String> {
+        let rows = db
+            .query(q)
+            .unwrap_or_else(|e| panic!("Query failed: {q}: {e}"))
+            .into_rows();
+        rows.first().map(|r| val_to_str(r.get(0).unwrap()))
+    };
+    let str_set = |q: &str| -> BTreeSet<String> {
+        db.query(q)
+            .unwrap_or_else(|e| panic!("Query failed: {q}: {e}"))
+            .into_rows()
+            .into_iter()
+            .map(|r| val_to_str(r.get(0).unwrap()))
+            .collect()
+    };
+
+    // --- 1. Hub-to-hub 1-hop short-circuit (run twice to exercise cold B+Tree and warm CSR) ---
+    for _pass in 0..2 {
+        assert_eq!(
+            single_str("MATCH (H_out)=[ANY SHORTEST ?p :Hub+]=>(H_in) RETURN STR(?p)").as_deref(),
+            Some("(H_out)-[:Hub]->(H_in)")
+        );
+        assert_eq!(
+            single_str("MATCH (H_out)=[ANY SHORTEST ?p :Hub+]=>(H_in) RETURN COUNT(?p)").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            single_str("MATCH (H_in)=[ANY SHORTEST ?p ^:Hub+]=>(H_out) RETURN STR(?p)").as_deref(),
+            Some("(H_in)<-[:Hub]-(H_out)")
+        );
+        assert_eq!(
+            single_str("MATCH (H_out)=[ANY SHORTEST ?p (:Hub | :Alt)+]=>(H_in) RETURN STR(?p)")
+                .as_deref(),
+            Some("(H_out)-[:Hub]->(H_in)")
+        );
+        assert_eq!(
+            single_str("MATCH (H_out)=[ANY SHORTEST ?p (:Hub | :Alt)+]=>(H_in) RETURN COUNT(?p)")
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            single_str("MATCH (H_out)=[ANY SHORTEST ACYCLIC ?p :Hub+]=>(H_in) RETURN STR(?p)")
+                .as_deref(),
+            Some("(H_out)-[:Hub]->(H_in)")
+        );
+        assert_eq!(
+            single_str("MATCH (H_out)=[ANY TRAILS ?p :Hub+]=>(H_in) RETURN STR(?p)").as_deref(),
+            Some("(H_out)-[:Hub]->(H_in)")
+        );
+        // 2-hop hub-to-hub (direct probe returns None, falls back to BFS cleanly)
+        assert_eq!(
+            single_str("MATCH (H_out)=[ANY SHORTEST ?p :Hub+]=>(H_in2) RETURN STR(?p)").as_deref(),
+            Some("(H_out)-[:Hub]->(Bridge)-[:Hub]->(H_in2)")
+        );
+        assert_eq!(
+            single_str("MATCH (H_out)=[ANY SHORTEST ACYCLIC ?p :Hub+]=>(H_in2) RETURN STR(?p)")
+                .as_deref(),
+            Some("(H_out)-[:Hub]->(Bridge)-[:Hub]->(H_in2)")
+        );
+        // Unreachable hub-to-hub
+        assert_eq!(
+            single_str("MATCH (H_out)=[ANY SHORTEST ?p :Hub+]=>(H_dead) RETURN STR(?p)"),
+            None
+        );
+    }
+
+    // --- 2. Dynamic degree-aware direction flip in RestrictedBfsCheck ---
+    let expected_shortest_3: BTreeSet<String> = [
+        "(H0)-[:Knows]->(M1)-[:Knows]->(M2)-[:Knows]->(T)".to_string(),
+        "(H0)-[:Knows]->(N1)-[:Knows]->(N2)-[:Knows]->(T)".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let expected_all_acyclic: BTreeSet<String> = [
+        "(H0)-[:Knows]->(M1)-[:Knows]->(M2)-[:Knows]->(T)".to_string(),
+        "(H0)-[:Knows]->(N1)-[:Knows]->(N2)-[:Knows]->(T)".to_string(),
+        "(H0)-[:Knows]->(P1)-[:Knows]->(P2)-[:Knows]->(P3)-[:Knows]->(T)".to_string(),
+    ]
+    .into_iter()
+    .collect();
+
+    for _pass in 0..2 {
+        assert_eq!(
+            str_set("MATCH (H0)=[ALL SHORTEST ACYCLIC ?p :Knows+]=>(T) RETURN STR(?p)"),
+            expected_shortest_3
+        );
+        assert_eq!(
+            str_set("MATCH (H0)=[ALL SHORTEST SIMPLE ?p :Knows+]=>(T) RETURN STR(?p)"),
+            expected_shortest_3
+        );
+        assert_eq!(
+            str_set("MATCH (H0)=[ALL SHORTEST TRAILS ?p :Knows+]=>(T) RETURN STR(?p)"),
+            expected_shortest_3
+        );
+        assert_eq!(
+            str_set("MATCH (H0)=[ALL ACYCLIC ?p :Knows+]=>(T) RETURN STR(?p)"),
+            expected_all_acyclic
+        );
+        // Asymmetric sequence (:A / :B / :C) with dynamic flip verifies canonical edge order
+        assert_eq!(
+            single_str("MATCH (H0)=[ALL SHORTEST ACYCLIC ?p :A / :B / :C]=>(T_seq) RETURN STR(?p)")
+                .as_deref(),
+            Some("(H0)-[:A]->(X1)-[:B]->(Y1)-[:C]->(T_seq)")
+        );
+        assert_eq!(
+            single_str("MATCH (T_seq)=[ALL SHORTEST ACYCLIC ?p ^:C / ^:B / ^:A]=>(H0) RETURN STR(?p)")
+                .as_deref(),
+            Some("(T_seq)<-[:C]-(Y1)<-[:B]-(X1)<-[:A]-(H0)")
+        );
+    }
+
+    // --- 3. Cold B+Tree wide-alternation fusion (forward, inverse, with & without path, LIMIT) ---
+    let expected_w: BTreeSet<String> = (1..80).map(|i| format!("W{i}")).collect();
+    assert_eq!(
+        str_set("MATCH (W0)=[ANY SHORTEST (:L0|:L1|:L2|:L3|:L4)+]=>(?t) RETURN STR(?t)"),
+        expected_w
+    );
+    let expected_w_rev: BTreeSet<String> = (0..79).map(|i| format!("W{i}")).collect();
+    assert_eq!(
+        str_set("MATCH (W79)=[ANY SHORTEST (^:L0|^:L1|^:L2|^:L3|^:L4)+]=>(?t) RETURN STR(?t)"),
+        expected_w_rev
+    );
+    // With path materialization and lazy LIMIT
+    let with_paths = db
+        .query("MATCH (W0)=[ANY SHORTEST ?p (:L0|:L1|:L2|:L3|:L4)+]=>(?t) RETURN STR(?t), STR(?p)")
+        .unwrap();
+    assert_eq!(with_paths.len(), 79);
+    let limited = db
+        .query("MATCH (W0)=[ANY SHORTEST ?p (:L0|:L1|:L2|:L3|:L4)+]=>(?t) RETURN STR(?t), STR(?p) LIMIT 5")
+        .unwrap();
+    assert_eq!(limited.len(), 5);
+
+    // Direct cold B+Tree (`without_csr`) vs CSR parity on `AnyWalksBfsEnum`
+    let catalog = db.catalog().clone();
+    let w0_id = catalog.get_node("W0").unwrap().unwrap();
+    let dfa_wide = RpqDfa::compile(
+        &PathExpr::Repeat {
+            inner: Box::new(PathExpr::Alt(
+                (0..5)
+                    .map(|i| PathExpr::Label {
+                        label: format!("L{i}"),
+                        inverse: false,
+                    })
+                    .collect(),
+            )),
+            min: 1,
+            max: None,
+        },
+        &catalog,
+    )
+    .unwrap();
+    let run_enum = |use_csr: bool| -> BTreeSet<u64> {
+        let prov = if use_csr {
+            PathIndexProvider::new(catalog.clone())
+        } else {
+            PathIndexProvider::without_csr(catalog.clone())
+        };
+        let end_var = Var::new(0, "?t", VarType::Node, 0);
+        let mut it = AnyWalksBfsEnum::<false, false>::new(
+            prov,
+            dfa_wide.clone(),
+            VarOr::Term(w0_id),
+            end_var.clone(),
+            None,
+            false,
+            "wide_test".into(),
+            None,
+        );
+        let mut ctx = ExecutionContext::new(catalog.clone(), 16, 1);
+        it.begin(&mut ctx).unwrap();
+        let mut out = BTreeSet::new();
+        while it.next(&mut ctx).unwrap() {
+            out.insert(ctx.binding_id.read6(end_var.binding_id_pos));
+        }
+        out
+    };
+    let bpt_set = run_enum(false);
+    let csr_set = run_enum(true);
+    assert_eq!(bpt_set.len(), 79);
+    assert_eq!(bpt_set, csr_set);
+}

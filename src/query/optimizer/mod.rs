@@ -25,7 +25,7 @@ use crate::query::expr::{
     RegexExpr, StrExpr, SubExpr, TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg,
     VarExpr, compile_regex,
 };
-use crate::query::logical::expr::LogicalExpr;
+use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::logical::op::Op;
 use crate::query::logical::pattern::VarOr;
 pub use crate::query::optimizer::join_order::{GreedyOptimizer, LeapfrogOptimizer};
@@ -41,6 +41,17 @@ use crate::query::procedures::Run;
 use crate::query::var::{Var, VarManager, VarType};
 
 type PreparedOrderCriteria = (Box<dyn BindingIter>, Vec<(Var, bool)>);
+
+/// Maximum level of inspection performed on a `VarType::Path` variable across a query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PathVarUsage {
+    /// Bound by a `PathPattern` but never read anywhere downstream.
+    Unused,
+    /// Only inspected for nullness (`COUNT(?p)` non-distinct, `?p IS NULL`, `?p IS NOT NULL`).
+    ExistenceOnly,
+    /// Full `Value::Path` content is required.
+    Full,
+}
 
 /// Translates a logical query operator `Op` into a physical Volcano iterator pipeline `BindingIter`.
 pub struct Optimizer {
@@ -59,6 +70,8 @@ pub struct Optimizer {
     /// Anonymous variables referenced outside a single BGP (in expressions, updates, or
     /// multiple BGPs). Any anonymous var not in this set can skip `ctx.binding` materialization.
     referenced_anon_vars: Option<HashSet<Var>>,
+    /// Per-query usage classification for `VarType::Path` variables (`None` = conservative `Full`).
+    path_var_usage: Option<HashMap<Var, PathVarUsage>>,
     profile: bool,
 }
 
@@ -78,7 +91,15 @@ impl Optimizer {
             assigned_entity_properties: HashSet::new(),
             entity_properties_var_cache: HashMap::new(),
             referenced_anon_vars: None,
+            path_var_usage: None,
             profile: false,
+        }
+    }
+
+    fn path_var_usage(&self, var: &Var) -> PathVarUsage {
+        match &self.path_var_usage {
+            Some(map) => map.get(var).copied().unwrap_or(PathVarUsage::Unused),
+            None => PathVarUsage::Full,
         }
     }
 
@@ -113,9 +134,12 @@ impl Optimizer {
     pub fn optimize_with_params(&mut self, op: &Op, params: &Params) -> Result<Box<dyn BindingIter>> {
         let rewritten = rewrite_logical_plan(op.clone(), params);
         let prev_ref = self.referenced_anon_vars.take();
+        let prev_path_usage = self.path_var_usage.take();
         self.referenced_anon_vars = collect_referenced_anon_vars(&rewritten);
+        self.path_var_usage = collect_path_var_usage(&rewritten);
         let res = self.optimize_inner(&rewritten);
         self.referenced_anon_vars = prev_ref;
+        self.path_var_usage = prev_path_usage;
         res
     }
 
@@ -668,14 +692,21 @@ impl Optimizer {
 
                 // 4c. Variable-length Regular Path Queries (RPQs)
                 for path in &bgp.paths {
-                    base_plans.push(Box::new(PathPlan::new(
-                        self.catalog.clone(),
-                        path.from.clone(),
-                        path.to.clone(),
-                        path.path_var.clone(),
-                        path.mode,
-                        path.expr.clone(),
-                    )));
+                    let materialize_path = path
+                        .path_var
+                        .as_ref()
+                        .is_some_and(|pv| self.path_var_usage(pv) == PathVarUsage::Full);
+                    base_plans.push(Box::new(
+                        PathPlan::new(
+                            self.catalog.clone(),
+                            path.from.clone(),
+                            path.to.clone(),
+                            path.path_var.clone(),
+                            path.mode,
+                            path.expr.clone(),
+                        )
+                        .with_materialize_path(materialize_path),
+                    ));
                 }
 
                 // 5. Disjoint vars
@@ -769,9 +800,29 @@ impl Optimizer {
                     root_plan.get_iter()?
                 };
                 let vars: Vec<Var> = root_plan.get_vars().into_iter().collect();
-                Ok(self.wrap_iter(Box::new(BGPIter::with_input_vars(
+                let mut materialize_vars = Vec::with_capacity(vars.len());
+                let mut existence_only_path_vars = Vec::new();
+                for v in &vars {
+                    if v.var_type == VarType::Path {
+                        match self.path_var_usage(v) {
+                            PathVarUsage::Full => materialize_vars.push(v.clone()),
+                            PathVarUsage::ExistenceOnly => existence_only_path_vars.push(v.clone()),
+                            PathVarUsage::Unused => {}
+                        }
+                    } else if !v.is_anonymous()
+                        || self
+                            .referenced_anon_vars
+                            .as_ref()
+                            .is_none_or(|ref_anon| ref_anon.contains(v))
+                    {
+                        materialize_vars.push(v.clone());
+                    }
+                }
+                Ok(self.wrap_iter(Box::new(BGPIter::with_materialization_plan(
                     binding_id_iter,
                     vars,
+                    materialize_vars,
+                    existence_only_path_vars,
                     input_vars,
                 ))))
             }
@@ -1815,4 +1866,262 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
     let mut has_update = false;
     walk_op(op, &mut referenced, &mut bgp_seen, &mut has_update);
     if has_update { None } else { Some(referenced) }
+}
+
+/// Classifies every `VarType::Path` variable in `op` as `Unused`, `ExistenceOnly` (only checked
+/// for nullness via non-distinct `COUNT(?p)`, `?p IS NULL`, or `?p IS NOT NULL`), or `Full`.
+///
+/// Returns `None` (conservative `Full` for all path variables) when the root operator has no
+/// explicit output projection (`Op::Return` / `Op::Union`) or when an `Op::Update` is present.
+fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
+    let mut root = op;
+    while let Op::Explain { op: inner, .. } = root {
+        root = inner;
+    }
+    if !matches!(root, Op::Return { .. } | Op::Union { .. }) {
+        return None;
+    }
+
+    fn mark(map: &mut HashMap<Var, PathVarUsage>, v: &Var, usage: PathVarUsage) {
+        if v.var_type == VarType::Path {
+            map.entry(v.clone())
+                .and_modify(|cur| {
+                    if usage > *cur {
+                        *cur = usage;
+                    }
+                })
+                .or_insert(usage);
+        }
+    }
+
+    fn walk_expr(
+        expr: &LogicalExpr,
+        map: &mut HashMap<Var, PathVarUsage>,
+        defined_paths: &mut HashSet<Var>,
+        has_update: &mut bool,
+    ) {
+        match expr {
+            LogicalExpr::Var(v) | LogicalExpr::Property { var: v, .. } => {
+                mark(map, v, PathVarUsage::Full);
+            }
+            LogicalExpr::Param(_) | LogicalExpr::Literal(_) => {}
+            LogicalExpr::Exists(sub_op) => walk_op(sub_op, map, defined_paths, has_update),
+            LogicalExpr::Eq(l, r) | LogicalExpr::Neq(l, r) => match (l.as_ref(), r.as_ref()) {
+                (LogicalExpr::Var(v), LogicalExpr::Literal(Value::Null))
+                | (LogicalExpr::Literal(Value::Null), LogicalExpr::Var(v)) => {
+                    mark(map, v, PathVarUsage::ExistenceOnly);
+                }
+                _ => {
+                    walk_expr(l, map, defined_paths, has_update);
+                    walk_expr(r, map, defined_paths, has_update);
+                }
+            },
+            LogicalExpr::Aggregate {
+                kind,
+                expr,
+                distinct,
+            } => {
+                if *kind == AggregateKind::Count && !*distinct {
+                    match expr.as_deref() {
+                        Some(LogicalExpr::Var(v)) => mark(map, v, PathVarUsage::ExistenceOnly),
+                        Some(e) => walk_expr(e, map, defined_paths, has_update),
+                        None => {}
+                    }
+                } else if let Some(e) = expr {
+                    walk_expr(e, map, defined_paths, has_update);
+                }
+            }
+            LogicalExpr::Labels(e)
+            | LogicalExpr::Properties(e)
+            | LogicalExpr::Str(e)
+            | LogicalExpr::Len(e)
+            | LogicalExpr::Not(e) => {
+                walk_expr(e, map, defined_paths, has_update);
+            }
+            LogicalExpr::Add(l, r)
+            | LogicalExpr::Sub(l, r)
+            | LogicalExpr::Mul(l, r)
+            | LogicalExpr::Div(l, r)
+            | LogicalExpr::Mod(l, r)
+            | LogicalExpr::Lt(l, r)
+            | LogicalExpr::Lte(l, r)
+            | LogicalExpr::Gt(l, r)
+            | LogicalExpr::Gte(l, r)
+            | LogicalExpr::And(l, r)
+            | LogicalExpr::Or(l, r)
+            | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
+                walk_expr(l, map, defined_paths, has_update);
+                walk_expr(r, map, defined_paths, has_update);
+            }
+            LogicalExpr::EditDistance { lhs, rhs, metric } => {
+                walk_expr(lhs, map, defined_paths, has_update);
+                walk_expr(rhs, map, defined_paths, has_update);
+                if let Some(m) = metric {
+                    walk_expr(m, map, defined_paths, has_update);
+                }
+            }
+            LogicalExpr::Normalize { expr, form } => {
+                walk_expr(expr, map, defined_paths, has_update);
+                if let Some(f) = form {
+                    walk_expr(f, map, defined_paths, has_update);
+                }
+            }
+            LogicalExpr::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                walk_expr(text, map, defined_paths, has_update);
+                walk_expr(pattern, map, defined_paths, has_update);
+                if let Some(fl) = flags {
+                    walk_expr(fl, map, defined_paths, has_update);
+                }
+            }
+        }
+    }
+
+    fn walk_op(
+        op: &Op,
+        map: &mut HashMap<Var, PathVarUsage>,
+        defined_paths: &mut HashSet<Var>,
+        has_update: &mut bool,
+    ) {
+        match op {
+            Op::BasicGraphPattern(bgp) => {
+                // Defensive check: if a VarType::Path ever appears in two PathPatterns, keep Full.
+                for p in &bgp.paths {
+                    if let Some(pv) = &p.path_var
+                        && !defined_paths.insert(pv.clone())
+                    {
+                        mark(map, pv, PathVarUsage::Full);
+                    }
+                }
+            }
+            Op::Where { op, expr } | Op::Having { op, expr } => {
+                walk_op(op, map, defined_paths, has_update);
+                walk_expr(expr, map, defined_paths, has_update);
+            }
+            Op::Let { op, bindings } => {
+                walk_op(op, map, defined_paths, has_update);
+                for (v, e) in bindings {
+                    mark(map, v, PathVarUsage::Full);
+                    walk_expr(e, map, defined_paths, has_update);
+                }
+            }
+            Op::OrderBy { op, items, .. } => {
+                walk_op(op, map, defined_paths, has_update);
+                for e in items {
+                    walk_expr(e, map, defined_paths, has_update);
+                }
+            }
+            Op::TopK {
+                op,
+                items,
+                distinct_exprs,
+                ..
+            } => {
+                walk_op(op, map, defined_paths, has_update);
+                for e in items.iter().chain(distinct_exprs.iter()) {
+                    walk_expr(e, map, defined_paths, has_update);
+                }
+            }
+            Op::GroupBy {
+                op,
+                group_items,
+                aggregates,
+            } => {
+                walk_op(op, map, defined_paths, has_update);
+                for (e, _) in group_items {
+                    walk_expr(e, map, defined_paths, has_update);
+                }
+                for agg in aggregates {
+                    if agg.kind == AggregateKind::Count && !agg.distinct {
+                        match &agg.expr {
+                            Some(LogicalExpr::Var(v)) => {
+                                mark(map, v, PathVarUsage::ExistenceOnly);
+                            }
+                            Some(e) => walk_expr(e, map, defined_paths, has_update),
+                            None => {}
+                        }
+                    } else if agg.expr.is_none() && agg.distinct {
+                        // COUNT(DISTINCT *) hashes every non-anonymous variable in child `op`.
+                        for v in op.get_all_vars() {
+                            mark(map, &v, PathVarUsage::Full);
+                        }
+                    } else if let Some(e) = &agg.expr {
+                        walk_expr(e, map, defined_paths, has_update);
+                    }
+                }
+            }
+            Op::Return { op, projection, .. } => {
+                walk_op(op, map, defined_paths, has_update);
+                for (e, _) in projection {
+                    walk_expr(e, map, defined_paths, has_update);
+                }
+            }
+            Op::Sequence(ops) => {
+                for sub in ops {
+                    walk_op(sub, map, defined_paths, has_update);
+                }
+            }
+            Op::Optional { left, right }
+            | Op::SemiJoin { left, right }
+            | Op::AntiJoin { left, right } => {
+                walk_op(left, map, defined_paths, has_update);
+                walk_op(right, map, defined_paths, has_update);
+            }
+            Op::HashJoin {
+                left,
+                right,
+                left_keys,
+                right_keys,
+            } => {
+                walk_op(left, map, defined_paths, has_update);
+                walk_op(right, map, defined_paths, has_update);
+                for e in left_keys.iter().chain(right_keys.iter()) {
+                    walk_expr(e, map, defined_paths, has_update);
+                }
+            }
+            Op::Union {
+                branches, out_vars, ..
+            } => {
+                for (bop, bvars) in branches {
+                    walk_op(bop, map, defined_paths, has_update);
+                    for v in bvars {
+                        mark(map, v, PathVarUsage::Full);
+                    }
+                }
+                for v in out_vars {
+                    mark(map, v, PathVarUsage::Full);
+                }
+            }
+            Op::Explain { op, .. } => walk_op(op, map, defined_paths, has_update),
+            Op::Update { .. } => {
+                *has_update = true;
+            }
+            Op::Call { args, .. } => {
+                for e in args.exprs() {
+                    walk_expr(e, map, defined_paths, has_update);
+                }
+            }
+            Op::Describe { input, target, .. } => {
+                if let Some(child) = input {
+                    walk_op(child, map, defined_paths, has_update);
+                }
+                if let crate::query::logical::op::DescribeTarget::Var(v) = target {
+                    mark(map, v, PathVarUsage::Full);
+                }
+            }
+            Op::UnitTable
+            | Op::ShowIndexes { .. }
+            | Op::ShowTextIndexes { .. }
+            | Op::ShowBm25Indexes { .. } => {}
+        }
+    }
+
+    let mut map = HashMap::new();
+    let mut defined_paths = HashSet::new();
+    let mut has_update = false;
+    walk_op(op, &mut map, &mut defined_paths, &mut has_update);
+    if has_update { None } else { Some(map) }
 }

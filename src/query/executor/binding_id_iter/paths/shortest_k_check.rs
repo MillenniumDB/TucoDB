@@ -423,6 +423,32 @@ impl<const GROUPS: bool> BidirShortestKCheck<GROUPS> {
             }
         }
 
+        if found < k {
+            let mut fwd_deg: u64 = 0;
+            for t in &self.dfa.from_to_connections[start_state as usize] {
+                fwd_deg = fwd_deg.saturating_add(
+                    self.provider
+                        .degree_hint(start_id, t.label_id, t.inverse)?,
+                );
+            }
+            let mut bwd_deg: u64 = 0;
+            for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
+                if is_acc {
+                    for t in &self.dfa.reverse_connections[s] {
+                        bwd_deg = bwd_deg.saturating_add(
+                            self.provider
+                                .degree_hint(end_id, t.label_id, t.inverse)?,
+                        );
+                    }
+                }
+            }
+            if fwd_deg == 0 || bwd_deg == 0 {
+                return Ok(());
+            }
+            self.fwd.work = fwd_deg;
+            self.bwd.work = bwd_deg;
+        }
+
         let mut next_len: u32 = 1;
         while found < k {
             ctx.check_interrupted()?;

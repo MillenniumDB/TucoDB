@@ -7,9 +7,10 @@ use crate::error::Result;
 use crate::query::executor::binding_id_iter::BindingIdIter;
 use crate::query::executor::binding_id_iter::paths::{
     AllShortestWalksCheck, AllShortestWalksEnum, AnyWalksBfsCheck, AnyWalksBfsEnum, EmptyPathIter,
-    PathIndexProvider, RESTRICT_ACYCLIC, RESTRICT_SIMPLE, RESTRICT_TRAILS, RestrictedBfsCheck,
-    RestrictedBfsEnum, RpqDfa, ShortestKGroupsWalksCheck, ShortestKGroupsWalksEnum,
-    ShortestKWalksCheck, ShortestKWalksEnum, SingleLabelAnyWalksEnum, UnfixedComposite,
+    MsBfsJoinId, PathIndexProvider, RESTRICT_ACYCLIC, RESTRICT_SIMPLE, RESTRICT_TRAILS,
+    RestrictedBfsCheck, RestrictedBfsEnum, RpqDfa, ShortestKGroupsWalksCheck,
+    ShortestKGroupsWalksEnum, ShortestKWalksCheck, ShortestKWalksEnum, SingleLabelAnyWalksEnum,
+    UnfixedComposite, UnfixedMsBfs,
 };
 use crate::query::explain::PlanEstimate;
 use crate::query::logical::path::{PathExpr, PathMode, PathRestrictor, PathSelector};
@@ -39,6 +40,10 @@ pub struct PathPlan {
     dfa_edge_count: f64,
     /// `Some(max_hops)` for finite/acyclic DFAs, `None` for cyclic Kleene `*` / `+` DFAs.
     max_finite_hops: Option<u32>,
+    /// When `false`, path content is never read downstream (unused or nullness-only like
+    /// `COUNT(?p)` / `IS NOT NULL`), so the path iterator can skip arena/parent tracking while
+    /// `PathPlan::get_vars()` still exposes `path_var` for `BGPIter::assign_nulls()`.
+    materialize_path: bool,
 }
 
 impl PathPlan {
@@ -83,7 +88,44 @@ impl PathPlan {
             dfa_inv,
             dfa_edge_count,
             max_finite_hops,
+            materialize_path: true,
         }
+    }
+
+    /// Configures whether the physical path iterator must record/populate path steps in
+    /// `PathStore`. Setting `false` lets `ANY`/`ANY SHORTEST` operators run in endpoint-only /
+    /// reachability-only mode when downstream consumers only inspect nullness or ignore `path_var`.
+    pub fn with_materialize_path(mut self, materialize_path: bool) -> Self {
+        self.materialize_path = materialize_path;
+        self
+    }
+
+    #[inline]
+    fn iter_path_var(&self) -> Option<Var> {
+        if self.materialize_path {
+            self.path_var.clone()
+        } else {
+            None
+        }
+    }
+
+    /// Returns `true` when this RPQ is an endpoint-only / existence-only cyclic `ANY` or
+    /// `ANY SHORTEST WALKS` traversal eligible for 64-wide bit-parallel MS-BFS.
+    ///
+    /// Restricted to cyclic (Kleene `*`/`+`) DFAs (`max_finite_hops.is_none()`), where multiple
+    /// sources traverse overlapping connected components; short finite-hop DFAs (`:A / :B`,
+    /// `:Knows{1,4}`) touch small disjoint neighborhoods where single-source BFS is faster.
+    #[inline]
+    fn supports_ms_bfs(&self) -> bool {
+        self.dfa.is_some()
+            && self.dfa_inv.is_some()
+            && self.max_finite_hops.is_none()
+            && self.mode.restrictor == PathRestrictor::Walks
+            && matches!(
+                self.mode.selector,
+                PathSelector::Any | PathSelector::AnyShortest
+            )
+            && !self.materialize_path
     }
 
     /// Compares total catalog edge counts of the start-state transitions in `dfa` vs `dfa_inv`
@@ -113,6 +155,7 @@ impl PathPlan {
         estimate: Option<PlanEstimate>,
     ) -> Result<Box<dyn BindingIdIter>> {
         let provider = PathIndexProvider::new(self.catalog.clone());
+        let path_var = self.iter_path_var();
         match self.mode.restrictor {
             PathRestrictor::Walks => match self.mode.selector {
                 PathSelector::Any | PathSelector::AnyShortest => Ok(Box::new(AnyWalksBfsCheck::new(
@@ -120,7 +163,7 @@ impl PathPlan {
                     dfa,
                     start,
                     end,
-                    self.path_var.clone(),
+                    path_var,
                     reversed,
                     desc,
                     estimate,
@@ -130,7 +173,7 @@ impl PathPlan {
                     dfa,
                     start,
                     end,
-                    self.path_var.clone(),
+                    path_var,
                     reversed,
                     desc,
                     estimate,
@@ -140,7 +183,7 @@ impl PathPlan {
                     dfa,
                     start,
                     end,
-                    self.path_var.clone(),
+                    path_var,
                     reversed,
                     k,
                     desc,
@@ -151,7 +194,7 @@ impl PathPlan {
                     dfa,
                     start,
                     end,
-                    self.path_var.clone(),
+                    path_var,
                     reversed,
                     k,
                     desc,
@@ -161,39 +204,57 @@ impl PathPlan {
                     "ALL WALKS path semantic is not allowed".into(),
                 )),
             },
-            PathRestrictor::Trails => Ok(Box::new(RestrictedBfsCheck::<RESTRICT_TRAILS>::new(
-                provider,
-                dfa,
-                start,
-                end,
-                self.path_var.clone(),
-                reversed,
-                self.mode.selector,
-                desc,
-                estimate,
-            ))),
-            PathRestrictor::Simple => Ok(Box::new(RestrictedBfsCheck::<RESTRICT_SIMPLE>::new(
-                provider,
-                dfa,
-                start,
-                end,
-                self.path_var.clone(),
-                reversed,
-                self.mode.selector,
-                desc,
-                estimate,
-            ))),
-            PathRestrictor::Acyclic => Ok(Box::new(RestrictedBfsCheck::<RESTRICT_ACYCLIC>::new(
-                provider,
-                dfa,
-                start,
-                end,
-                self.path_var.clone(),
-                reversed,
-                self.mode.selector,
-                desc,
-                estimate,
-            ))),
+            PathRestrictor::Trails => {
+                let mut check = RestrictedBfsCheck::<RESTRICT_TRAILS>::new(
+                    provider,
+                    dfa,
+                    start,
+                    end,
+                    path_var,
+                    reversed,
+                    self.mode.selector,
+                    desc,
+                    estimate,
+                );
+                if let Some(alt_dfa) = if reversed { &self.dfa } else { &self.dfa_inv } {
+                    check = check.with_inv_dfa(alt_dfa.clone());
+                }
+                Ok(Box::new(check))
+            }
+            PathRestrictor::Simple => {
+                let mut check = RestrictedBfsCheck::<RESTRICT_SIMPLE>::new(
+                    provider,
+                    dfa,
+                    start,
+                    end,
+                    path_var,
+                    reversed,
+                    self.mode.selector,
+                    desc,
+                    estimate,
+                );
+                if let Some(alt_dfa) = if reversed { &self.dfa } else { &self.dfa_inv } {
+                    check = check.with_inv_dfa(alt_dfa.clone());
+                }
+                Ok(Box::new(check))
+            }
+            PathRestrictor::Acyclic => {
+                let mut check = RestrictedBfsCheck::<RESTRICT_ACYCLIC>::new(
+                    provider,
+                    dfa,
+                    start,
+                    end,
+                    path_var,
+                    reversed,
+                    self.mode.selector,
+                    desc,
+                    estimate,
+                );
+                if let Some(alt_dfa) = if reversed { &self.dfa } else { &self.dfa_inv } {
+                    check = check.with_inv_dfa(alt_dfa.clone());
+                }
+                Ok(Box::new(check))
+            }
         }
     }
 
@@ -208,7 +269,8 @@ impl PathPlan {
     ) -> Result<Box<dyn BindingIdIter>> {
         let provider = PathIndexProvider::new(self.catalog.clone());
         let multiple_final = dfa.total_final_states > 1;
-        let want_path = self.path_var.is_some();
+        let path_var = self.iter_path_var();
+        let want_path = path_var.is_some();
 
         match self.mode.restrictor {
             PathRestrictor::Walks => match self.mode.selector {
@@ -220,7 +282,7 @@ impl PathPlan {
                                 slc,
                                 start,
                                 end,
-                                self.path_var.clone(),
+                                path_var,
                                 reversed,
                                 desc,
                                 estimate,
@@ -237,7 +299,7 @@ impl PathPlan {
                             dfa,
                             start,
                             end,
-                            self.path_var.clone(),
+                            path_var,
                             reversed,
                             desc,
                             estimate,
@@ -247,7 +309,7 @@ impl PathPlan {
                             dfa,
                             start,
                             end,
-                            self.path_var.clone(),
+                            path_var,
                             reversed,
                             desc,
                             estimate,
@@ -266,7 +328,7 @@ impl PathPlan {
                         dfa,
                         start,
                         end,
-                        self.path_var.clone(),
+                        path_var,
                         reversed,
                         desc,
                         estimate,
@@ -277,7 +339,7 @@ impl PathPlan {
                         dfa,
                         start,
                         end,
-                        self.path_var.clone(),
+                        path_var,
                         reversed,
                         desc,
                         estimate,
@@ -288,7 +350,7 @@ impl PathPlan {
                     dfa,
                     start,
                     end,
-                    self.path_var.clone(),
+                    path_var,
                     reversed,
                     k,
                     desc,
@@ -299,7 +361,7 @@ impl PathPlan {
                     dfa,
                     start,
                     end,
-                    self.path_var.clone(),
+                    path_var,
                     reversed,
                     k,
                     desc,
@@ -314,7 +376,7 @@ impl PathPlan {
                 dfa,
                 start,
                 end,
-                self.path_var.clone(),
+                path_var,
                 reversed,
                 self.mode.selector,
                 desc,
@@ -325,7 +387,7 @@ impl PathPlan {
                 dfa,
                 start,
                 end,
-                self.path_var.clone(),
+                path_var,
                 reversed,
                 self.mode.selector,
                 desc,
@@ -336,7 +398,7 @@ impl PathPlan {
                 dfa,
                 start,
                 end,
-                self.path_var.clone(),
+                path_var,
                 reversed,
                 self.mode.selector,
                 desc,
@@ -432,6 +494,59 @@ impl Plan for PathPlan {
             },
             _ => None,
         }
+    }
+
+    fn can_use_ms_bfs_join(&self, lhs_vars: &HashSet<Var>) -> bool {
+        if !self.supports_ms_bfs() {
+            return false;
+        }
+        match (self.from_assigned, self.to_assigned) {
+            (true, false) => {
+                matches!(&self.from, VarOr::Var(s) if lhs_vars.contains(s))
+                    && matches!(&self.to, VarOr::Var(_))
+            }
+            (false, true) => {
+                matches!(&self.to, VarOr::Var(s) if lhs_vars.contains(s))
+                    && matches!(&self.from, VarOr::Var(_))
+            }
+            _ => false,
+        }
+    }
+
+    fn build_ms_bfs_join(
+        &self,
+        lhs_iter: Box<dyn BindingIdIter>,
+        _lhs_vars: &HashSet<Var>,
+        estimate: PlanEstimate,
+    ) -> Result<Box<dyn BindingIdIter>> {
+        let desc = format!("({})=[{} {}]=>({})", self.from, self.mode, self.expr, self.to);
+        let provider = PathIndexProvider::new(self.catalog.clone());
+        let (dfa, start_var, end_var, reversed) = match (self.from_assigned, self.to_assigned) {
+            (true, false) => {
+                let (VarOr::Var(s), VarOr::Var(e)) = (&self.from, &self.to) else {
+                    unreachable!()
+                };
+                (self.dfa.clone().unwrap(), s.clone(), e.clone(), false)
+            }
+            (false, true) => {
+                let (VarOr::Var(e), VarOr::Var(s)) = (&self.from, &self.to) else {
+                    unreachable!()
+                };
+                (self.dfa_inv.clone().unwrap(), s.clone(), e.clone(), true)
+            }
+            _ => unreachable!(),
+        };
+        Ok(Box::new(MsBfsJoinId::new(
+            lhs_iter,
+            provider,
+            dfa,
+            start_var,
+            end_var,
+            self.path_var.clone(),
+            reversed,
+            desc,
+            Some(estimate),
+        )))
     }
 
     fn get_vars(&self) -> HashSet<Var> {
@@ -544,6 +659,20 @@ impl Plan for PathPlan {
                 } else {
                     (dfa_inv, to_var.clone(), from_var.clone(), true)
                 };
+
+                if start_var != end_var && self.supports_ms_bfs() {
+                    let provider = PathIndexProvider::new(self.catalog.clone());
+                    return Ok(Box::new(UnfixedMsBfs::new(
+                        provider,
+                        best_dfa.clone(),
+                        start_var,
+                        end_var,
+                        self.path_var.clone(),
+                        reversed,
+                        desc,
+                        estimate,
+                    )));
+                }
 
                 let child = if start_var == end_var {
                     self.build_check(
