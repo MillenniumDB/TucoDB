@@ -504,8 +504,8 @@ pub struct TensorPropertySchemaDto {
     pub key_name: String,
     pub dtype: &'static str,
     pub dim: u32,
-    pub node_slot_count: u32,
-    pub edge_slot_count: u32,
+    pub node_count: u32,
+    pub edge_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -562,8 +562,8 @@ impl From<SchemaSummary> for SchemaSummaryDto {
                     key_name: t.key_name,
                     dtype: t.dtype.name(),
                     dim: t.dim,
-                    node_slot_count: t.node_slot_count,
-                    edge_slot_count: t.edge_slot_count,
+                    node_count: t.node_count,
+                    edge_count: t.edge_count,
                 })
                 .collect(),
             secondary_indexes: s

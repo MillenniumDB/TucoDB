@@ -711,7 +711,7 @@ test(`[${browserName}] zero-copy BlobVfs (read-only) and CowOverlayVfs (writes +
   }
 });
 
-test(`[${browserName}] zero-copy openFromFiles mounts graph.db + tensor sidecars for vector search and CoW tensor updates`, async () => {
+test(`[${browserName}] zero-copy openFromFiles mounts graph.db with tensors for vector search and CoW tensor updates`, async () => {
   const context = await browser.newContext();
   try {
     const { page, pageErrors } = await openHarness(context, { coi: false });
@@ -720,7 +720,7 @@ test(`[${browserName}] zero-copy openFromFiles mounts graph.db + tensor sidecars
       const { createClient, Tensor } = window.hupaludb;
       const client = await createClient();
       try {
-        // Seed a graph with dense float32 tensors and export all folder files (graph.db + .vec + .meta)
+        // Seed a graph with dense float32 tensors and export all folder files (graph.db alone)
         const seed = await client.create("/seed_tensor_folder", { storage: "memory" });
         await seed.execute(
           `INSERT
@@ -783,8 +783,7 @@ test(`[${browserName}] zero-copy openFromFiles mounts graph.db + tensor sidecars
     });
 
     assert.ok(res.fileNames.includes("graph.db"));
-    assert.ok(res.fileNames.some((n) => n.endsWith(".vec")));
-    assert.ok(res.fileNames.some((n) => n.endsWith(".meta")));
+    assert.deepEqual(res.fileNames, ["graph.db"]);
     assert.equal(res.storage, "blob");
     assert.equal(res.topBefore.length, 2);
     assert.equal(res.topBefore[0]["d.title"], "alpha");

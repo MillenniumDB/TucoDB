@@ -11,10 +11,10 @@ use crate::error::ApiError;
 const MAX_RESTORE_BYTES: u64 = 512 * 1024 * 1024;
 
 fn is_snapshot_graph_file(file_name: &str) -> bool {
-    file_name == "graph.db" || file_name.ends_with(".vec") || file_name.ends_with(".meta")
+    file_name == "graph.db"
 }
 
-/// Flushes dirty state and archives `graph.db` plus any tensor sidecar files (`*.vec`, `*.meta`)
+/// Flushes dirty state and archives `graph.db` (tensors included)
 /// into a consistent `.tar` byte buffer while holding a shared read permit on `db`.
 pub fn export_snapshot_tar(db: &Database, graph_dir: &Path) -> Result<Vec<u8>, ApiError> {
     if !db.config().read_only {

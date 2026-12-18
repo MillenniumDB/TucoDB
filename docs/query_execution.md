@@ -75,7 +75,7 @@ The query engine translates declarative MQL query strings into physical B+Tree i
 
 ### Step 1: Import Graph Data into a Graph Folder
 
-The engine operates on graph folders (containing `graph.db` and any sibling sidecar files) created by the bottom-up bulk importer.
+The engine operates on graph folders (containing `graph.db`) created by the bottom-up bulk importer.
 
 To import the sample dataset `db.graph` into `test_graph`:
 

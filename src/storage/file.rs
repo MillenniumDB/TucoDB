@@ -9,11 +9,10 @@ use std::path::{Path, PathBuf};
 pub const MAIN_DB_FILENAME: &str = "graph.db";
 
 /// Why a graph folder already holds a database, if it does: a non-empty main file
-/// (`db_len` bytes), a rollback journal (replayed on open) or tensor sidecars (reused by
-/// later tensor writes). New databases and imports go only into targets where this is `None`.
+/// (`db_len` bytes) or a rollback journal (replayed on open). New databases and imports go
+/// only into targets where this is `None`.
 pub fn existing_database_reason(
     vfs: &crate::storage::vfs::Vfs,
-    graph_dir: &Path,
     db_file_path: &Path,
     db_len: u64,
 ) -> io::Result<Option<String>> {
@@ -28,15 +27,6 @@ pub fn existing_database_reason(
     let journal = crate::storage::journal::journal_path_for(db_file_path);
     if vfs.exists(&journal) {
         return Ok(Some(format!("rollback journal {} exists", file_name(&journal))));
-    }
-    if vfs.is_dir(graph_dir) {
-        for name in vfs.read_dir_names(graph_dir)? {
-            if let Some(name) = name.to_str()
-                && crate::storage::tensor_store::is_tensor_sidecar_name(name)
-            {
-                return Ok(Some(format!("tensor file {name} exists")));
-            }
-        }
     }
     Ok(None)
 }
@@ -212,21 +202,72 @@ pub enum FileLockError {
 /// When `shared` is `true`, acquires a shared (reader) lock; otherwise acquires
 /// an exclusive (writer) lock. The lock is released automatically by the OS
 /// when `file` is closed.
+///
+/// On Windows, locks are mandatory: a locked byte cannot be read or written through any other
+/// handle. Locking the whole file would block the tensor scan's per-worker read handles, so
+/// only [`WINDOWS_LOCK_OFFSET`] is locked, a byte the file never reaches. Database handles
+/// still exclude each other as before (binaries that lock the whole file also cover it),
+/// and reads and writes through other handles work, as with `flock` on Unix.
 #[cfg(all(feature = "os-fs", windows))]
 pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
-    use std::fs::TryLockError;
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
 
-    let res = if shared {
-        file.try_lock_shared()
-    } else {
-        file.try_lock()
+    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x1;
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x2;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        h_event: *mut c_void,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LockFileEx(
+            file: *mut c_void,
+            flags: u32,
+            reserved: u32,
+            bytes_low: u32,
+            bytes_high: u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+    }
+
+    let mut flags = LOCKFILE_FAIL_IMMEDIATELY;
+    if !shared {
+        flags |= LOCKFILE_EXCLUSIVE_LOCK;
+    }
+    let mut overlapped = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: WINDOWS_LOCK_OFFSET as u32,
+        offset_high: (WINDOWS_LOCK_OFFSET >> 32) as u32,
+        h_event: std::ptr::null_mut(),
     };
-    match res {
-        Ok(()) => Ok(()),
-        Err(TryLockError::WouldBlock) => Err(FileLockError::WouldBlock),
-        Err(TryLockError::Error(err)) => Err(FileLockError::Io(err)),
+    // SAFETY: the handle is borrowed from `file`, which is open for the whole call, and
+    // `overlapped` is a valid, zeroed OVERLAPPED that outlives the call. `std` files are
+    // synchronous, so the call does not return before it completes.
+    let ok = unsafe { LockFileEx(file.as_raw_handle(), flags, 0, 1, 0, &mut overlapped) };
+    if ok != 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(ERROR_LOCK_VIOLATION) {
+        Err(FileLockError::WouldBlock)
+    } else {
+        Err(FileLockError::Io(err))
     }
 }
+
+/// The byte locked on Windows (see [`try_lock_file`]): far past the largest possible file
+/// (2^31 pages of 4 KiB), so no data ever lives there.
+#[cfg(all(feature = "os-fs", windows))]
+pub const WINDOWS_LOCK_OFFSET: u64 = 1 << 62;
 
 #[cfg(all(feature = "os-fs", unix))]
 pub fn try_lock_file(file: &File, shared: bool) -> Result<(), FileLockError> {
@@ -323,5 +364,44 @@ mod tests {
         // After all shared locks drop, exclusive lock succeeds again.
         let w = OpenOptions::new().read(true).write(true).open(path).unwrap();
         try_lock_file(&w, false).unwrap();
+    }
+
+    /// An exclusive lock does not block reads and writes through other handles of the same
+    /// process (the tensor scan reads through one handle per worker).
+    #[test]
+    fn locked_file_stays_readable_through_other_handles() {
+        let tmp = NamedTempFile::new().unwrap();
+        let path = tmp.path();
+        std::fs::write(path, [7u8; 8192]).unwrap();
+        let owner = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        try_lock_file(&owner, false).unwrap();
+
+        let other = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let mut buf = [0u8; 4096];
+        other.read_exact_at(&mut buf, 4096).unwrap();
+        assert_eq!(buf, [7u8; 4096]);
+        other.write_all_at(&[9u8; 16], 0).unwrap();
+        owner.read_exact_at(&mut buf[..16], 0).unwrap();
+        assert_eq!(&buf[..16], &[9u8; 16]);
+    }
+
+    /// Binaries that locked the whole file still exclude this lock, and the other way round.
+    #[cfg(windows)]
+    #[test]
+    fn lock_conflicts_with_whole_file_locks() {
+        let tmp = NamedTempFile::new().unwrap();
+        let path = tmp.path();
+        {
+            let whole = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            whole.try_lock().unwrap();
+            let f = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            assert!(matches!(try_lock_file(&f, false), Err(FileLockError::WouldBlock)));
+            assert!(matches!(try_lock_file(&f, true), Err(FileLockError::WouldBlock)));
+        }
+        let f = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        try_lock_file(&f, false).unwrap();
+        let whole = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        assert!(whole.try_lock().is_err());
+        assert!(whole.try_lock_shared().is_err());
     }
 }

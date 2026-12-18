@@ -558,7 +558,7 @@ fn errors_search_indexes() {
     error_injection_test(&search_indexes(), &CrashOptions::default());
 }
 
-/// Tensor sidecars: new keys (new files), replacements (slots freed at commit), reuse of
+/// Tensors: new keys (new extents), replacements (slots freed at commit), reuse of
 /// committed free slots, a rolled-back transaction, edge tensors.
 fn tensors() -> Scenario {
     let t = |x: usize| format!(r#"tensor([{x}.0, 1.0, 2.0])"#);
@@ -572,7 +572,7 @@ fn tensors() -> Scenario {
             exec("MATCH (?n :T) WHERE ?n.e == tensor([3.0, 1.0, 2.0]) DETACH DELETE ?n"),
             exec(format!("MATCH (?n :T) WHERE ?n == T4 SET ?n.e = {}", t(40))),
             exec(format!("INSERT (U1 :T {{e: {}}}), (U2 :T {{e: {}}})", t(50), t(51))),
-            // A new key: new sidecar files; and an edge tensor.
+            // A new key: new extents and directory pages; and an edge tensor.
             exec(r#"INSERT (V1 :V {d: tensor([1.0, 2.0], FLOAT64)}), (V1)-[:R {w: tensor([3.0, 4.0], FLOAT64)}]->(T0)"#),
             Step::RolledBack(vec![
                 format!("MATCH (?n :T) WHERE ?n == T5 SET ?n.e = {}", t(55)),

@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 use crate::catalog::header::{OFFSET_GC_PAGE, read_u32, write_u32};
 use crate::error::{DatabaseError, Result};
 use crate::storage::file::FileLockError;
-use crate::storage::journal::SidecarUndo;
 use crate::storage::journal::{
     ActiveJournal, CommitOutcome, journal_path_for, read_commit_record, recover_journal_file,
     settle_commit_record, write_commit_record,
@@ -149,7 +148,7 @@ struct FileEntry {
 }
 
 pub struct BufferManager {
-    /// The file system every graph file, journal and tensor sidecar is opened on.
+    /// The file system every graph file and journal is opened on.
     vfs: Vfs,
     page_pool_size: usize,
     /// Lazily allocated 4 KB frames so opening a database with a large configured pool cap
@@ -539,33 +538,10 @@ impl BufferManager {
     /// 1. Syncs the rollback journal.
     /// 2. Flushes all dirty pages for `graph_id` to `.db` and calls `sync_all()`.
     /// 3. Deletes the rollback journal (atomic commit point).
+    ///
+    /// Tensor vectors written directly to the file ([`Self::write_direct`]) are made durable by
+    /// the same sync as the pages.
     pub fn commit_write_tx(&self, graph_id: u32) -> Result<()> {
-        self.commit_write_tx_with(graph_id, || Ok(()))
-    }
-
-    /// Logs sidecar undo information in the active journal of `graph_id` (see
-    /// [`SidecarUndo`]). It becomes durable at the journal sync that starts the commit, before
-    /// `before_commit_point` of [`Self::commit_write_tx_with`] writes the sidecars.
-    pub fn journal_sidecar(&self, graph_id: u32, undo: &SidecarUndo) -> Result<()> {
-        let mut journals = lock_recover(&self.journals);
-        let journal = journals.get_mut(&graph_id).ok_or_else(|| {
-            DatabaseError::Io(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("No active write transaction for graph {}", graph_id),
-            ))
-        })?;
-        journal.record_sidecar(undo)
-    }
-
-    /// [`Self::commit_write_tx`], running `before_commit_point` once the journal (with its
-    /// sidecar undo records) and the `.db` pages are synced, just before the commit point.
-    /// Sidecar files written there are restored from the journal if the commit does not
-    /// happen. An error from it fails the commit, which the caller must roll back.
-    pub fn commit_write_tx_with(
-        &self,
-        graph_id: u32,
-        before_commit_point: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
         // 1. Check for latched journal errors and sync pending before-images before writing .db
         {
             let mut journals = lock_recover(&self.journals);
@@ -586,7 +562,6 @@ impl BufferManager {
 
         // 2. Flush all dirty frames for this graph and sync the main DB file
         self.flush_graph(graph_id)?;
-        before_commit_point()?;
 
         // 3. Atomic commit point: invalidate the journal. The journal stays active until this
         //    succeeds, so on error the caller's rollback can still restore every page (S10).
@@ -847,6 +822,102 @@ impl BufferManager {
         frame.dirty.store(true, Ordering::SeqCst);
 
         Ok(PageGuard::new(self.clone(), Arc::clone(frame), page_id))
+    }
+
+    /// Reserves `n` pages at the end of `graph_id`'s file without giving them frames, for tensor
+    /// extents, and returns the first one. The file grows to cover them (as zeros), so every
+    /// page below the page count can be read. With `at_end = Some(p)`, reserves only if the file
+    /// ends at page `p` (to extend a free run that ends there) and returns `None` otherwise.
+    ///
+    /// Inside a write transaction, rollback truncates the pages away like appended ones.
+    pub fn reserve_pages(&self, graph_id: u32, n: u32, at_end: Option<u32>) -> Result<Option<u32>> {
+        self.settle(graph_id)?;
+        // The file grows now, not at a flush: the journal (its original page count) must be
+        // durable first, or a crash could leave the new pages behind, owned by nothing.
+        self.sync_journal(graph_id)?;
+        let mut state = lock_recover(&self.state);
+        check_poison(&state, graph_id)?;
+        let count = *state
+            .db_page_counts
+            .get(graph_id as usize)
+            .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+        if at_end.is_some_and(|p| p != count) {
+            return Ok(None);
+        }
+        let new_count = count.checked_add(n).ok_or_else(|| {
+            DatabaseError::Io(io::Error::other("database page count overflow"))
+        })?;
+        {
+            let files = read_recover(&self.files);
+            let entry = &files[graph_id as usize];
+            if entry.read_only {
+                return Err(DatabaseError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Cannot extend a read-only database",
+                )));
+            }
+            let len = new_count as u64 * PAGE_SIZE as u64;
+            if entry.file.len()? < len {
+                entry.file.set_len(len)?;
+            }
+        }
+        state.db_page_counts[graph_id as usize] = new_count;
+        Ok(Some(count))
+    }
+
+    /// Drops the cached frames of `pages` of `graph_id`, dirty or not, so that bytes written
+    /// directly to the file there (tensor vectors) are not overwritten by a stale frame nor
+    /// hidden by one. Fails if one of them is pinned.
+    pub fn discard_pages(&self, graph_id: u32, pages: std::ops::Range<u32>) -> Result<()> {
+        let mut state = lock_recover(&self.state);
+        if state.page_map.is_empty() {
+            return Ok(());
+        }
+        for page_number in pages {
+            let pid = PageId::new(graph_id, page_number);
+            let Some(&i) = state.page_map.get(&pid) else {
+                continue;
+            };
+            let frame = self.frame(i);
+            if frame.pins.load(Ordering::Acquire) != 0 {
+                return Err(DatabaseError::InvalidNodeFormat(
+                    pid,
+                    "a page given to a tensor extent is in use".into(),
+                ));
+            }
+            state.page_map.remove(&pid);
+            *write_recover(&frame.page_id) = PageId::unassigned();
+            frame.dirty.store(false, Ordering::SeqCst);
+            frame.data.clear_poison();
+        }
+        Ok(())
+    }
+
+    /// Calls `f` with `graph_id`'s file, for direct reads that bypass the pool (tensor vectors).
+    pub fn with_file<R>(&self, graph_id: u32, f: impl FnOnce(&DbFile) -> R) -> Result<R> {
+        let files = read_recover(&self.files);
+        let entry = files
+            .get(graph_id as usize)
+            .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+        Ok(f(&entry.file))
+    }
+
+    /// Writes `bytes` at `offset` of `graph_id`'s file, bypassing the pool and the journal.
+    /// Only for tensor vectors of slots no committed state refers to.
+    pub fn write_direct(&self, graph_id: u32, bytes: &[u8], offset: u64) -> Result<()> {
+        self.settle(graph_id)?;
+        self.check_usable(graph_id)?;
+        let files = read_recover(&self.files);
+        let entry = files
+            .get(graph_id as usize)
+            .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+        if entry.read_only {
+            return Err(DatabaseError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cannot write to a read-only database",
+            )));
+        }
+        Ok(entry.file.write_all_at(bytes, offset)?)
     }
 
     /// Unpins a page frame by index (used internally by `UnpinOnDrop`).
@@ -1175,6 +1246,45 @@ mod tests {
         {
             f(page_id);
         }
+    }
+
+    /// Pages reserved for tensor extents grow the file, take direct writes, and go away on
+    /// rollback; `at_end` only reserves at the given end of file; discarded frames are dropped.
+    #[test]
+    fn reserve_pages_direct_writes_and_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let bm = BufferManager::with_page_count(8).unwrap();
+        let g = bm.register_graph(&path).unwrap();
+        bm.append_page(g).unwrap().write()[0] = 7;
+        bm.flush_graph(g).unwrap();
+
+        bm.begin_write_tx(g).unwrap();
+        assert_eq!(bm.reserve_pages(g, 3, None).unwrap(), Some(1));
+        assert_eq!(bm.page_count(g).unwrap(), 4);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 4 * PAGE_SIZE as u64);
+        // Reserved pages read as zeros through the pool too.
+        assert!(bm.get_page(PageId::new(g, 3)).unwrap().read().iter().all(|&b| b == 0));
+        assert_eq!(bm.reserve_pages(g, 1, Some(3)).unwrap(), None);
+        assert_eq!(bm.reserve_pages(g, 1, Some(4)).unwrap(), Some(4));
+
+        bm.write_direct(g, &[9u8; 10], 2 * PAGE_SIZE as u64 + 5).unwrap();
+        let mut buf = [0u8; 10];
+        bm.with_file(g, |f| f.read_exact_at(&mut buf, 2 * PAGE_SIZE as u64 + 5)).unwrap().unwrap();
+        assert_eq!(buf, [9u8; 10]);
+
+        // A cached (even dirty) frame over a page that takes direct writes is dropped.
+        bm.get_page(PageId::new(g, 2)).unwrap().write()[0] = 1;
+        bm.discard_pages(g, 1..5).unwrap();
+        assert_eq!(bm.get_page(PageId::new(g, 2)).unwrap().read()[0], 0);
+        let pinned = bm.get_page(PageId::new(g, 3)).unwrap();
+        assert!(bm.discard_pages(g, 3..4).is_err());
+        drop(pinned);
+
+        assert_eq!(bm.rollback_write_tx(g).unwrap(), 1);
+        assert_eq!(bm.page_count(g).unwrap(), 1);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), PAGE_SIZE as u64);
+        assert_eq!(bm.get_page(PageId::new(g, 0)).unwrap().read()[0], 7);
     }
 
     /// S6: a page written while it is being flushed must stay dirty, so the next flush writes

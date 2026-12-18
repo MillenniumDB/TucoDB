@@ -1,7 +1,7 @@
-//! Exact top-k scans over a tensor sidecar store (`TensorFileStore::parallel_top_k_scan`).
+//! Exact top-k scans over a tensor store (`TensorStore::parallel_top_k_scan`).
 //!
 //! `cargo bench --bench tensor_scan_bench [-- <vectors> <dim>]` (default: 100000 x 768). The
-//! store is written to a temporary folder first (about 310 MB, then 610 MB), and the timings are
+//! store is written to a temporary database first (about 310 MB, then 610 MB), and the timings are
 //! of a warm file cache. `results` is a checksum of the hits' exact scores and entities: it must
 //! not change when the scan is optimized.
 
@@ -9,8 +9,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor};
-use hupaludb::catalog::{TensorType, TensorTypeMeta};
-use hupaludb::storage::tensor_store::TensorFileStore;
+use hupaludb::catalog::TensorType;
+use hupaludb::Database;
 use hupaludb::TensorDType;
 
 const ROUNDS: usize = 15;
@@ -46,8 +46,10 @@ fn main() {
 
     for dtype in [TensorDType::F32, TensorDType::F64] {
         let dir = tempfile::TempDir::new().unwrap();
-        let meta = TensorTypeMeta::new(0, TensorType::new(dtype, dim as u32));
-        let store = TensorFileStore::open_or_create(dir.path(), &meta, false, false).unwrap();
+        let db = Database::create(dir.path()).unwrap();
+        let catalog = db.catalog();
+        let meta = catalog.stats.write().unwrap().tensor_types.find_or_add(0, TensorType::new(dtype, dim as u32)).unwrap();
+        let store = catalog.tensors.get_or_open_store(&meta, false).unwrap();
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         for entity in 0..vectors {
             store.put_tensor(entity as u64, &rng.tensor(dtype, dim)).unwrap();

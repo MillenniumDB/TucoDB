@@ -3,8 +3,16 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 use hupaludb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, Tensor, TensorDType, TensorType, parse_tensor};
-use hupaludb::storage::{MAIN_DB_FILENAME, tensor_meta_path, tensor_vec_path};
+use hupaludb::storage::MAIN_DB_FILENAME;
 use hupaludb::{Database, DatabaseConfig, Params, Value};
+
+/// Tensors alive in the `ty` store of `key` (nodes or edges); 0 if it has none.
+fn alive(db: &Database, key: &str, ty: TensorType, is_edge: bool) -> u32 {
+    let c = db.catalog();
+    c.get_tensor_store(c.get_key_id(key), ty, is_edge)
+        .unwrap()
+        .map_or(0, |s| s.extents().iter().map(|e| e.alive).sum())
+}
 
 #[test]
 fn test_graph_folder_layout_and_bulk_import_tensors() {
@@ -28,25 +36,24 @@ art101811->art101813 :CITES embedding:tensor([0.0, 1.0, 0.0, 0.0])
     assert_eq!(summary.node_count, 6);
     assert_eq!(summary.edge_count, 2);
 
-    // Graph folder must contain `graph.db` and sibling tensor sidecar files
-    assert!(graph_dir.is_dir());
-    assert!(graph_dir.join(MAIN_DB_FILENAME).is_file());
+    // The graph folder holds `graph.db` alone: tensors live inside it.
+    let names: Vec<String> = std::fs::read_dir(&graph_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, [MAIN_DB_FILENAME]);
 
     let db = Database::open(&graph_dir).unwrap();
     let emb_kid = db.catalog().get_key_id("embedding");
+    let (f32x4, f64x3) = (TensorType::new(TensorDType::F32, 4), TensorType::new(TensorDType::F64, 3));
+    assert_eq!(alive(&db, "embedding", f32x4, false), 5);
+    assert_eq!(alive(&db, "embedding", f32x4, true), 2);
+    assert_eq!(alive(&db, "coords", f64x3, false), 4);
+    // Edges don't use `coords`: no edge store.
     let coords_kid = db.catalog().get_key_id("coords");
-    assert!(tensor_vec_path(&graph_dir, emb_kid.id, TensorType::new(TensorDType::F32, 4), false).is_file());
-    assert!(tensor_meta_path(&graph_dir, emb_kid.id, TensorType::new(TensorDType::F32, 4), false).is_file());
-    assert!(tensor_vec_path(&graph_dir, emb_kid.id, TensorType::new(TensorDType::F32, 4), true).is_file());
-    assert!(tensor_meta_path(&graph_dir, emb_kid.id, TensorType::new(TensorDType::F32, 4), true).is_file());
-    assert!(tensor_vec_path(&graph_dir, coords_kid.id, TensorType::new(TensorDType::F64, 3), false).is_file());
-    // Edge files for `coords` should NOT be created because edges don't use `coords`
-    assert!(!tensor_vec_path(&graph_dir, coords_kid.id, TensorType::new(TensorDType::F64, 3), true).exists());
-
-    let meta = db.catalog().tensor_types(emb_kid)[0];
-    assert_eq!(meta.ty, TensorType::new(TensorDType::F32, 4));
-    assert_eq!(meta.node_slot_count, 5);
-    assert_eq!(meta.edge_slot_count, 2);
+    assert!(db.catalog().get_tensor_store(coords_kid, f64x3, true).unwrap().is_none());
+    assert_eq!(db.catalog().tensor_types(emb_kid)[0].ty, f32x4);
+    assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
 
     // Run the exact user similarity query (art101815 has a zero vector -> NULL cosine distance,
     // which sorts first in ASC, matching the no-LIMIT ORDER BY prefix).
@@ -267,18 +274,19 @@ LIMIT 1
             Some(&Value::Tensor(Tensor::F32(parse_tensor("[1.0, 0.0, 0.0]").unwrap())))
         );
 
-        // Delete N2, commit, then insert N4 -> must reuse freed slot without growing slot_count!
+        // Delete N2 (slot 1), commit, then insert N4 -> must reuse the freed slot.
+        use hupaludb::storage::tensor_store::SlotState;
         db.execute(r#"MATCH (?n) WHERE ?n == N2 DELETE ?n"#).unwrap();
         let kid = db.catalog().get_key_id("emb");
-        let slots_after_delete = db.catalog().tensor_types(kid)[0].node_slot_count;
-        assert_eq!(slots_after_delete, 2);
+        let ty = db.catalog().tensor_types(kid)[0].ty;
+        let store = db.catalog().get_tensor_store(kid, ty, false).unwrap().unwrap();
+        assert_eq!(store.slot_state(1).unwrap(), SlotState::Free);
 
         db.execute(r#"INSERT (N4 :Item {emb: tensor([0.0, 0.0, 1.0])})"#)
             .unwrap();
-        let slots_after_reuse = db.catalog().tensor_types(kid)[0].node_slot_count;
-        assert_eq!(
-            slots_after_reuse, 2,
-            "Freed tensor slot should be reused before appending"
+        assert!(
+            matches!(store.slot_state(1).unwrap(), SlotState::Alive(_)),
+            "Freed tensor slot should be reused before a new one"
         );
     }
 
@@ -416,164 +424,25 @@ LIMIT 5
 // ---------------------------------------------------------------------------------------------
 
 mod reused_free_slot_transactions {
-    use std::collections::BTreeSet;
-    use std::path::Path;
-    use std::sync::Arc;
-
-    use hupaludb::catalog::{Tensor, TensorType, TensorTypeMeta};
-    use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor};
-    use hupaludb::storage::tensor_store::TensorFileStore;
-    use hupaludb::{Database, TensorDType, Value};
+    use hupaludb::{Database, Value};
     use tempfile::TempDir;
 
-    fn t(x: &[f32]) -> Tensor {
-        Tensor::F32(Arc::from(x.to_vec()))
-    }
-
-    fn open(dir: &Path, header: (u32, u32)) -> TensorFileStore {
-        let mut meta = TensorTypeMeta::new(1, TensorType::new(TensorDType::F32, 2));
-        meta.set_slots(false, header);
-        TensorFileStore::open_or_create(dir, &meta, false, false).unwrap()
-    }
-
-    fn hits(store: &TensorFileStore, q: &[f32]) -> Vec<u64> {
-        let q = QueryTensor::new(t(q));
-        store
-            .parallel_top_k_scan(DistanceMetric::Cosine, &q, 10, true, |_| true)
-            .unwrap()
-            .into_iter()
-            .map(|(_, e)| e)
-            .collect()
-    }
-
-    /// Commits entities 10, 11, 12 into slots 0..3, then frees slot 1 in a second commit.
-    /// Returns the committed `(slot_count, free_head)`.
-    fn seed(store: &TensorFileStore) -> (u32, u32) {
-        store.begin_tx();
-        for e in [10u64, 11, 12] {
-            store.put_tensor(e, &t(&[1.0, 0.0])).unwrap();
-        }
-        store.prepare_and_apply_without_journal().unwrap();
-        store.finish_commit();
-
-        store.begin_tx();
-        store.free_slot(1).unwrap();
-        let header = store.prepare_and_apply_without_journal().unwrap();
-        store.finish_commit();
-        assert_eq!(header, (3, 1));
-        header
-    }
-
-    #[test]
-    fn rollback_after_reusing_free_slot_restores_free_list() {
-        let dir = TempDir::new().unwrap();
-        let store = open(dir.path(), (0, u32::MAX));
-        let header = seed(&store);
-
-        store.begin_tx();
-        let (slot, _) = store.put_tensor(99, &t(&[0.6, 0.8])).unwrap();
-        assert_eq!(slot, 1, "free slot should be reused");
-        // Read-your-writes: the reused slot is visible inside the transaction.
-        assert_eq!(hits(&store, &[0.6, 0.8])[0], 99);
-        let q = QueryTensor::new(t(&[0.6, 0.8]));
-        let d = store
-            .distance_to_slot(1, DistanceMetric::Cosine, &q)
-            .unwrap();
-        assert!(d.is_some_and(|d| d.abs() < 1e-9), "got {d:?}");
-        store.rollback_to(header.0, header.1).unwrap();
-
-        assert_eq!(
-            hits(&store, &[0.6, 0.8])
-                .into_iter()
-                .collect::<BTreeSet<_>>(),
-            BTreeSet::from([10, 12])
-        );
-
-        store.begin_tx();
-        let (a, _) = store.put_tensor(200, &t(&[0.0, 1.0])).unwrap();
-        let (b, _) = store.put_tensor(201, &t(&[0.0, -1.0])).unwrap();
-        assert_eq!((a, b), (1, 3), "slot 1 reused, then append");
-        store.prepare_and_apply_without_journal().unwrap();
-        store.finish_commit();
-        assert_eq!(
-            hits(&store, &[1.0, 0.0])
-                .into_iter()
-                .collect::<BTreeSet<_>>(),
-            BTreeSet::from([10, 12, 200, 201])
-        );
-    }
-
-    /// A crash before commit leaves `.db` with the old header; the reused slot's committed
-    /// free-list record must still be intact on disk.
-    #[test]
-    fn crash_after_reusing_free_slot_keeps_committed_free_list() {
-        let dir = TempDir::new().unwrap();
-        let header = {
-            let store = open(dir.path(), (0, u32::MAX));
-            let header = seed(&store);
-            store.begin_tx();
-            store.put_tensor(99, &t(&[0.6, 0.8])).unwrap();
-            store.put_tensor(98, &t(&[0.0, 1.0])).unwrap(); // appended slot 3
-            header
-            // dropped without commit or rollback: simulated crash
-        };
-
-        let store = open(dir.path(), header);
-        assert_eq!(
-            hits(&store, &[0.6, 0.8])
-                .into_iter()
-                .collect::<BTreeSet<_>>(),
-            BTreeSet::from([10, 12])
-        );
-        store.begin_tx();
-        let (slot, _) = store.put_tensor(300, &t(&[0.0, 1.0])).unwrap();
-        assert_eq!(slot, 1);
-        let (slot, _) = store.put_tensor(301, &t(&[0.0, 1.0])).unwrap();
-        assert_eq!(slot, 3);
-    }
-
-    /// `.db` commit failure after `prepare_commit`: the undo log must restore the free record.
-    #[test]
-    fn failed_db_commit_after_prepare_restores_reused_slot() {
-        let dir = TempDir::new().unwrap();
-        let store = open(dir.path(), (0, u32::MAX));
-        let header = seed(&store);
-
-        store.begin_tx();
-        store.put_tensor(99, &t(&[0.6, 0.8])).unwrap();
-        store.prepare_and_apply_without_journal().unwrap();
-        store.rollback_to(header.0, header.1).unwrap();
-
-        assert!(!hits(&store, &[0.6, 0.8]).contains(&99));
-        store.begin_tx();
-        assert_eq!(store.put_tensor(5, &t(&[1.0, 1.0])).unwrap().0, 1);
-    }
-
-    /// Reusing a free slot and replacing it again in the same transaction: the slot must end up
-    /// free (with a valid link) after commit and be reusable.
+    /// Reusing a freed slot and replacing it again in the same transaction: the slot ends up
+    /// free after commit (its vector was written in this transaction, so nothing committed
+    /// referred to it) and the database stays consistent.
     #[test]
     fn reuse_then_replace_in_same_transaction_commits_consistently() {
-        let dir = TempDir::new().unwrap();
-        let store = open(dir.path(), (0, u32::MAX));
-        seed(&store);
-
-        store.begin_tx();
-        let (s1, _) = store.put_tensor(99, &t(&[0.6, 0.8])).unwrap();
-        let (s2, _) = store.put_tensor(99, &t(&[0.0, 1.0])).unwrap();
-        store.free_slot(s1).unwrap();
-        assert_eq!((s1, s2), (1, 3));
-        assert!(!hits(&store, &[0.6, 0.8]).is_empty());
-        let header = store.prepare_and_apply_without_journal().unwrap();
-        store.finish_commit();
-        assert_eq!(header, (4, 1), "replaced slot 1 is back on the free list");
-
-        let ids: Vec<u64> = hits(&store, &[0.0, 1.0]);
-        assert_eq!(ids.iter().filter(|&&e| e == 99).count(), 1);
-
-        let store = open(dir.path(), header);
-        store.begin_tx();
-        assert_eq!(store.put_tensor(7, &t(&[1.0, 1.0])).unwrap().0, 1);
-        assert_eq!(store.put_tensor(8, &t(&[1.0, 1.0])).unwrap().0, 4);
+        let tmp = TempDir::new().unwrap();
+        let db = Database::create(tmp.path().join("g")).unwrap();
+        db.execute(r#"INSERT (A :I {emb: tensor([1.0, 0.0])}), (B :I {emb: tensor([0.0, 1.0])})"#).unwrap();
+        db.execute("MATCH (?n) WHERE ?n == B DETACH DELETE ?n").unwrap();
+        let mut tx = db.begin_write().unwrap();
+        tx.execute(r#"INSERT (C :I {emb: tensor([0.6, 0.8])})"#).unwrap();
+        tx.execute(r#"MATCH (?n) WHERE ?n == C SET ?n.emb = tensor([0.0, -1.0])"#).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
+        let rows = db.query("MATCH (?n :I) RETURN ?n.emb AS ?e ORDER BY ?n").unwrap();
+        assert_eq!(rows.len(), 2);
     }
 
     /// End-to-end through MQL: a rolled-back insert that reused a freed slot must not surface
@@ -881,21 +750,35 @@ mod several_types {
     use std::path::Path;
 
     use hupaludb::catalog::{MAX_TENSOR_TYPES, TensorType, TensorTypes};
-    use hupaludb::storage::{tensor_meta_path, tensor_vec_path};
     use hupaludb::{
         Database, DatabaseConfig, FormatVersion, ImportConfig, TensorDType,
         Value,
     };
     use tempfile::TempDir;
 
-    /// `(type[dim], node slots, edge slots)` of every tensor type of `key`.
+    /// `(type[dim], node tensors, edge tensors)` of every tensor type of `key`.
     fn types(db: &Database, key: &str) -> Vec<(String, u32, u32)> {
         let catalog = db.catalog();
         catalog
             .tensor_types(catalog.get_key_id(key))
             .iter()
-            .map(|s| (s.ty.to_string(), s.node_slot_count, s.edge_slot_count))
+            .map(|s| (s.ty.to_string(), super::alive(db, key, s.ty, false), super::alive(db, key, s.ty, true)))
             .collect()
+    }
+
+    /// The extents of every tensor store of `key`: unchanged when a write reuses free slots.
+    fn extents(db: &Database, key: &str) -> Vec<Vec<(u32, u32)>> {
+        let catalog = db.catalog();
+        let kid = catalog.get_key_id(key);
+        let mut out = Vec::new();
+        for meta in catalog.tensor_types(kid) {
+            for is_edge in [false, true] {
+                if let Some(store) = catalog.get_tensor_store(kid, meta.ty, is_edge).unwrap() {
+                    out.push(store.extents().iter().map(|e| (e.start_page, e.capacity)).collect());
+                }
+            }
+        }
+        out
     }
 
     fn rows(db: &Database, q: &str) -> Vec<String> {
@@ -1015,10 +898,8 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
     /// tensor, including for tensors that are almost equal.
     #[test]
     fn parallel_scan_matches_scoring_every_tensor() {
-        use hupaludb::catalog::TensorTypeMeta;
         use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor, eval_tensor_distance};
-        use hupaludb::storage::tensor_store::{TensorFileStore, top_k_scan};
-        use std::sync::Arc;
+        use hupaludb::storage::tensor_store::top_k_scan;
 
         const DIM: usize = 768;
         const PER_STORE: u64 = 2500;
@@ -1031,11 +912,13 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         };
         let base: Vec<f64> = (0..DIM).map(|_| random()).collect();
         let tmp = TempDir::new().unwrap();
+        let db = Database::create(tmp.path().join("g")).unwrap();
+        let catalog = db.catalog();
         let mut stores = Vec::new();
         let mut tensors = Vec::new();
         for (i, dtype) in [TensorDType::F32, TensorDType::F64].into_iter().enumerate() {
-            let meta = TensorTypeMeta::new(1, TensorType::new(dtype, DIM as u32));
-            let store = TensorFileStore::open_or_create(tmp.path(), &meta, false, false).unwrap();
+            let meta = catalog.stats.write().unwrap().tensor_types.find_or_add(1, TensorType::new(dtype, DIM as u32)).unwrap();
+            let store = catalog.tensors.get_or_open_store(&meta, false).unwrap();
             for n in 0..PER_STORE {
                 // Unrelated to `base`, nearly equal to it, or zero.
                 let noise = [1.0, 1e-6, 1e-7][(n % 3) as usize];
@@ -1049,7 +932,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
                 store.put_tensor(entity, value.as_tensor().unwrap()).unwrap();
                 tensors.push((entity, value));
             }
-            stores.push(Arc::new(store));
+            stores.push(store);
         }
 
         let queries = [
@@ -1100,15 +983,14 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         set(&db, "A", "tensor([7.0, 8.0, 9.0])");
         assert_eq!(value(&db, "A"), "tensor([7.0, 8.0, 9.0], FLOAT32)");
         assert!(rows(&db, "MATCH (?n :T) WHERE ?n.e == tensor([1.0, 0.0]) RETURN ?n").is_empty());
-        let before = types(&db, "e");
-        assert_eq!((before[0].1, before[1].1), (2, 2));
+        let before = extents(&db, "e");
 
         // A's old FLOAT32[2] slot is reused, and so is its FLOAT32[3] one after removing it.
         set(&db, "E", "tensor([5.0, 5.0])");
         db.execute("MATCH (?n) WHERE ?n == A REMOVE ?n.e").unwrap();
         check(&db);
         set(&db, "D", "tensor([6.0, 6.0, 6.0])");
-        assert_eq!(types(&db, "e"), before);
+        assert_eq!(extents(&db, "e"), before);
 
         // There and back within one transaction.
         let mut tx = db.begin_write().unwrap();
@@ -1173,9 +1055,9 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             assert_eq!(hits(), 2);
             check(&db);
             // B or D left a free slot behind.
-            let slots = types(&db, "e");
+            let slots = extents(&db, "e");
             db.execute("INSERT (G :T {e: tensor([6.0, 8.0])})").unwrap();
-            assert_eq!(types(&db, "e"), slots);
+            assert_eq!(extents(&db, "e"), slots);
             check(&db);
         }
     }
@@ -1186,20 +1068,24 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         let dir = tmp.path().join("g");
         let db = Database::create(&dir).unwrap();
         db.execute("INSERT (A :T {e: tensor([1.0, 2.0])})").unwrap();
-        let key = db.catalog().get_key_id("e").id;
         let f32x3 = TensorType::new(TensorDType::F32, 3);
         let before = types(&db, "e");
+        let pages = || {
+            let c = db.catalog();
+            c.buffer_manager.page_count(c.graph_id).unwrap()
+        };
+        let pages_before = pages();
 
         let mut tx = db.begin_write().unwrap();
         tx.execute("MATCH (?n) WHERE ?n == A SET ?n.e = tensor([1.0, 2.0, 3.0])").unwrap();
-        assert!(tensor_vec_path(&dir, key, f32x3, false).exists());
+        assert_eq!(super::alive(&db, "e", f32x3, false), 1);
+        assert!(pages() > pages_before, "the new type got an extent");
         tx.rollback().unwrap();
 
         check(&db);
         assert_eq!(types(&db, "e"), before);
         assert_eq!(value(&db, "A"), "tensor([1.0, 2.0], FLOAT32)");
-        assert!(!tensor_vec_path(&dir, key, f32x3, false).exists());
-        assert!(!tensor_meta_path(&dir, key, f32x3, false).exists());
+        assert_eq!(pages(), pages_before, "the extent went with the rollback");
 
         db.execute("INSERT (B :T {e: tensor([4.0, 5.0], FLOAT64)})").unwrap();
         check(&db);
@@ -1264,12 +1150,12 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("g");
         drop(import(&dir, "A :T e:tensor([1.0, 2.0])\n"));
-        // Turn the catalog entry of `e` (type 5, key 0, FLOAT32[2], one node slot) into an old one.
+        // Turn the catalog entry of `e` (type 5, key 0, FLOAT32[2]) into an old one.
         let path = dir.join("graph.db");
         let mut bytes = std::fs::read(&path).unwrap();
-        let entry = [5, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0];
+        let entry = [5, 0, 0, 0, 0, 0, 2, 0, 0, 0];
         let at: Vec<usize> =
-            (0..4096 - entry.len()).filter(|&i| bytes[i..i + entry.len()] == entry).collect();
+            (0..bytes.len() - entry.len()).filter(|&i| bytes[i..i + entry.len()] == entry).collect();
         assert_eq!(at.len(), 1);
         bytes[at[0]] = 4;
         std::fs::write(&path, &bytes).unwrap();
@@ -1348,7 +1234,6 @@ mod embedding_sized {
 
     use hupaludb::catalog::tensor::{DistanceMetric, eval_tensor_distance};
     use hupaludb::catalog::{Tensor, TensorDType, TensorType};
-    use hupaludb::storage::{tensor_meta_path, tensor_vec_path};
     use hupaludb::{Database, DatabaseConfig, ImportConfig, Params, QueryResult, Value};
     use tempfile::TempDir;
 
@@ -1488,19 +1373,24 @@ mod embedding_sized {
                     let config = DatabaseConfig::default();
                     Database::import_from_str(&qm, &dir, ImportConfig::default(), config).unwrap().0
                 };
-                let key = db.catalog().get_key_id("e").id;
+                let key = db.catalog().get_key_id("e");
                 let found = db
                     .query_with_params("MATCH (?n :T) WHERE ?n.e == $e RETURN ?n.e AS ?e", &params)
                     .unwrap();
                 assert_eq!(found.rows()[0].get(0), Some(&value), "{kind} {dtype}");
+                let ty = TensorType::new(dtype, v.len() as u32);
+                let store = db.catalog().get_tensor_store(key, ty, false).unwrap().unwrap();
+                let extent = store.extents()[0];
+                drop(store);
                 drop(db);
 
-                let ty = TensorType::new(dtype, v.len() as u32);
-                let vec_file = std::fs::read(tensor_vec_path(&dir, key, ty, false)).unwrap();
-                assert!(vec_file == bytes, "{kind} {dtype}: other bytes in .vec");
-                let meta = std::fs::read(tensor_meta_path(&dir, key, ty, false)).unwrap();
-                assert_eq!((meta.len(), meta[6]), (16, 1));
-                let stored = f64::from_le_bytes(meta[8..16].try_into().unwrap());
+                // Slot 0: its vector at the first vector page, its record at the first header page.
+                let file = std::fs::read(dir.join("graph.db")).unwrap();
+                let at = extent.first_data_page() as usize * 4096;
+                assert!(file[at..at + bytes.len()] == bytes, "{kind} {dtype}: other vector bytes");
+                let rec = &file[extent.start_page as usize * 4096..][..16];
+                assert_eq!(rec[6], 1, "{kind} {dtype}: slot 0 is alive");
+                let stored = f64::from_le_bytes(rec[8..16].try_into().unwrap());
                 assert!((stored - norm).abs() < 1e-6 * norm, "{kind} {dtype}: norm {stored}, {norm}");
             }
         }

@@ -119,15 +119,17 @@ pub struct PropertyKeySchema {
     pub edge_count: u64,
 }
 
-/// Summary of a tensor property type stored in sidecar files in [`SchemaSummary`].
+/// Summary of a tensor property type in [`SchemaSummary`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TensorPropertySchema {
     pub key_id: u32,
     pub key_name: String,
     pub dtype: TensorDType,
     pub dim: u32,
-    pub node_slot_count: u32,
-    pub edge_slot_count: u32,
+    /// Nodes that hold a tensor of this type under this key.
+    pub node_count: u32,
+    /// Edges that hold a tensor of this type under this key.
+    pub edge_count: u32,
 }
 
 /// Consistent snapshot of a graph's schema, dictionaries, tensor types, and secondary indexes.
@@ -610,7 +612,7 @@ impl Database {
 
         let (graph_dir, db_file) = resolve_graph_paths_in(&config.vfs, path.as_ref());
         let db_len = config.vfs.file_len(&db_file).unwrap_or(0);
-        if let Some(reason) = existing_database_reason(&config.vfs, &graph_dir, &db_file, db_len)? {
+        if let Some(reason) = existing_database_reason(&config.vfs, &db_file, db_len)? {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
@@ -807,16 +809,16 @@ impl Database {
                     .get(meta.key_id as usize)
                     .cloned()
                     .unwrap_or_else(|| format!("<key:{}>", meta.key_id));
-                TensorPropertySchema {
+                Ok(TensorPropertySchema {
                     key_id: meta.key_id,
                     key_name,
                     dtype: meta.ty.dtype,
                     dim: meta.ty.dim,
-                    node_slot_count: meta.node_slot_count,
-                    edge_slot_count: meta.edge_slot_count,
-                }
+                    node_count: self.catalog.tensor_count(meta, false)?,
+                    edge_count: self.catalog.tensor_count(meta, true)?,
+                })
             })
-            .collect();
+            .collect::<Result<_>>()?;
 
         let mut secondary_indexes: Vec<SecondaryIndexMeta> =
             stats.secondary_indexes.values().cloned().collect();
@@ -1295,7 +1297,7 @@ impl Database {
             self.catalog.save_stats()?;
             self.catalog.notify_hooks_commit()?;
             self.buffer_manager
-                .commit_write_tx_with(self.catalog.graph_id, || self.catalog.apply_tensor_commit())?;
+                .commit_write_tx(self.catalog.graph_id)?;
             self.catalog.finish_tensor_commit();
             Ok(())
         })();

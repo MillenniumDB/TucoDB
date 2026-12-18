@@ -1107,7 +1107,7 @@ impl PyDatabase {
     }
 
     /// Checks the on-disk structure of the database (B+Trees, paired trees, stats, page
-    /// ownership, free list, search indexes, and tensor sidecars). Returns a list of problems
+    /// ownership, free list, search indexes, and tensor extents). Returns a list of problems
     /// found (empty when intact).
     fn check_integrity(&self, py: Python<'_>) -> PyResult<Vec<String>> {
         let db = self.active_db()?;

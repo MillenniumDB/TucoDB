@@ -539,7 +539,7 @@ async fn test_multi_db_lifecycle_import_snapshot_and_scoped_tokens() {
     assert_eq!(imp.json()["summary"]["node_count"], 2);
     assert_eq!(imp.json()["summary"]["edge_count"], 1);
 
-    // Consistent snapshot export of `g1` (with tensor sidecar + BM25 index) & restore into `g1_copy`
+    // Consistent snapshot export of `g1` (with tensors + BM25 index) & restore into `g1_copy`
     let snap = http_request(
         addr,
         "GET",

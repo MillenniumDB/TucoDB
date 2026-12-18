@@ -216,8 +216,8 @@ function schemaSummary(data: Record<string, unknown>): SchemaSummary {
       keyName: String(t.key_name),
       dtype: String(t.dtype),
       dim: Number(t.dim),
-      nodeSlotCount: Number(t.node_slot_count),
-      edgeSlotCount: Number(t.edge_slot_count),
+      nodeCount: Number(t.node_count),
+      edgeCount: Number(t.edge_count),
     })),
     secondaryIndexes: arr("secondary_indexes").map((i) => ({
       id: Number(i.id),

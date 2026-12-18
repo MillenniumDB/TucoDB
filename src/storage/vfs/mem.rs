@@ -79,7 +79,7 @@ impl MemFs {
     }
 
     /// Writes `bytes` into `path`, creating any missing parent directories automatically.
-    /// Useful for loading a prebuilt `.db` file (and optional tensor sidecars) from memory or
+    /// Useful for loading a prebuilt `.db` file from memory or
     /// network bytes before calling `Database::open_with_config`.
     pub fn write_file(&self, path: impl AsRef<Path>, bytes: Vec<u8>) -> io::Result<()> {
         let norm = normalize_path(path.as_ref());
@@ -132,7 +132,7 @@ impl MemFs {
     }
 
     /// Snapshots all regular files directly inside `dir` as `(file_name, bytes)` pairs.
-    /// Useful for exporting a database folder (`graph.db` + any tensor sidecars) from WASM.
+    /// Useful for exporting a database folder (`graph.db`) from WASM.
     pub fn snapshot_dir(&self, dir: impl AsRef<Path>) -> io::Result<Vec<(String, Vec<u8>)>> {
         let norm_dir = normalize_path(dir.as_ref());
         let st = self.lock();

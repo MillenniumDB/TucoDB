@@ -5,7 +5,7 @@ use hupaludb::{
     BPlusTree, BufferManager, Database, Params, Record, Tensor, Value,
 };
 
-// A folder of its own: tensor sidecars are written next to `graph.db`.
+// A folder of its own per test.
 fn temp_db() -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();
     let db = Database::create(dir.path()).unwrap();

@@ -89,11 +89,10 @@ test("async client RPC: full CRUD, search indexes, hybrid search, and snapshot b
 
     assert.deepEqual(await db.checkIntegrity(), []);
 
-    // Export full bundle (graph.db + tensor sidecars) and reload into a completely separate Worker client
+    // Export full bundle (graph.db holds the tensors too) and reload into a completely separate Worker client
     const bundle = await db.exportBundle();
     assert.ok(bundle["graph.db"] instanceof Uint8Array);
-    assert.ok(Object.keys(bundle).some((k) => k.endsWith(".vec")));
-    assert.ok(Object.keys(bundle).some((k) => k.endsWith(".meta")));
+    assert.deepEqual(Object.keys(bundle), ["graph.db"]);
     await db.close();
 
     const { client: client2, teardown: teardown2 } = await makeTestClient();
@@ -254,11 +253,10 @@ p1->p2 :CITES
     assert.equal(res.at(0).get("?a.title"), "Leapfrog Triejoin in WebAssembly");
     assert.equal(res.at(0).get("?b.title"), "Browser OPFS Storage Engines");
 
-    // Exported bundle must contain graph.db AND the tensor sidecar files created by BulkImporter
+    // Exported bundle is graph.db alone: BulkImporter writes the tensors inside it
     const bundle = await db.exportBundle();
     assert.ok(bundle["graph.db"] instanceof Uint8Array);
-    assert.ok(Object.keys(bundle).some((k) => k.endsWith(".vec")));
-    assert.ok(Object.keys(bundle).some((k) => k.endsWith(".meta")));
+    assert.deepEqual(Object.keys(bundle), ["graph.db"]);
     await db.close();
 
     // Importing again into the same populated path must fail with ERR_HUPALUDB_EXISTS

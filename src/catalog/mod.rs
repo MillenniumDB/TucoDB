@@ -36,7 +36,7 @@ pub use resolved::{
     ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue, ValueResolver,
 };
 pub use stats::{
-    CatalogStats, IndexKind, IndexTarget, MAX_NAME_BYTES, NO_FREE_TENSOR_SLOT, SecondaryIndexMeta,
+    CatalogStats, IndexKind, IndexTarget, MAX_NAME_BYTES, SecondaryIndexMeta, TensorStoreHeader,
     StatInfo, StatType, MAX_TENSOR_TYPES, TensorTypeMeta, TensorTypes, check_name_len,
 };
 pub use strings::StringManager;

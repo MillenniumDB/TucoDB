@@ -128,8 +128,10 @@ export interface TensorPropertySchema {
   keyName: string;
   dtype: string;
   dim: number;
-  nodeSlotCount: number;
-  edgeSlotCount: number;
+  /** Nodes that hold a tensor of this type under this key. */
+  nodeCount: number;
+  /** Edges that hold a tensor of this type under this key. */
+  edgeCount: number;
 }
 
 export interface SecondaryIndexSchema {

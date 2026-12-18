@@ -261,7 +261,7 @@ export declare class Database implements Disposable {
   stats(): DatabaseStats;
   /**
    * Check the on-disk structure of the database (B+Trees, paired trees, stats, page ownership,
-   * free list, search indexes, and tensor sidecars). Returns an array of problems (empty when intact).
+   * free list, search indexes, and tensor extents). Returns an array of problems (empty when intact).
    */
   checkIntegrity(): string[];
   /** Generate an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query. */

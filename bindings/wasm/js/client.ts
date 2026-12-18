@@ -152,8 +152,6 @@ function remapCancelError(err: unknown, ctrl: CancelControl): Error {
   return new HupaluError("ERR_HUPALUDB", String(err));
 }
 
-const TENSOR_SIDECAR_RE = /^tensor_k\d+_\w+_(node|edge)\.(vec|meta)$/;
-
 function normalizeGraphFiles(input: GraphFilesInput): GraphFileMap {
   const isFileListOrArray =
     Array.isArray(input) ||
@@ -181,7 +179,7 @@ function normalizeGraphFiles(input: GraphFilesInput): GraphFileMap {
       continue;
     }
     const name = file.name;
-    if (name === "graph.db" || TENSOR_SIDECAR_RE.test(name)) {
+    if (name === "graph.db") {
       out[name] = file;
     } else if (name.endsWith(".db") && !fallbackDb) {
       fallbackDb = file;
@@ -433,8 +431,8 @@ export class HupaluClient implements AsyncDisposable {
   }
 
   /**
-   * Open a multi-file database folder (`graph.db` + any `tensor_k*_{node,edge}.{vec,meta}`
-   * sidecars) from a `{ [name]: Blob }` map, browser `FileList` (e.g. `<input webkitdirectory>`),
+   * Open a database folder (`graph.db`, which holds every tensor too)
+   * from a `{ [name]: Blob }` map, browser `FileList` (e.g. `<input webkitdirectory>`),
    * or `File[]`.
    *
    * Defaults to `"blob"` (instant zero-copy open via `FileReaderSync` + 4 KB CoW overlay, or
@@ -454,7 +452,7 @@ export class HupaluClient implements AsyncDisposable {
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
 
-  /** Load a multi-file database bundle (`graph.db` + tensor sidecars) and open it. */
+  /** Load a database bundle (`graph.db`) and open it. */
   async openFromBundle(
     path: string,
     bundle: GraphBundle,
@@ -1045,7 +1043,7 @@ export class Database implements AsyncDisposable {
   }
 
   /**
-   * Export the complete database folder (`graph.db` + any `tensor_k*_*.{vec,meta}` sidecars)
+   * Export the complete database folder (`graph.db`, tensors included)
    * as a `{ [fileName]: Uint8Array }` bundle transferred zero-copy from the Worker.
    */
   async exportBundle(): Promise<GraphBundle> {
@@ -1131,7 +1129,7 @@ export async function openFromFile(
 }
 
 /**
- * Open a multi-file graph directory (`graph.db` + `tensor_k*` sidecars) from a `FileList`,
+ * Open a graph directory (`graph.db`) from a `FileList`,
  * `File[]`, or `{ [name]: Blob }` map. Defaults to instant zero-copy `"blob"` mode.
  */
 export async function openFromFiles(

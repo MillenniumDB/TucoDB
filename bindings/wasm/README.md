@@ -6,7 +6,7 @@ Browser-safe WebAssembly bindings for **HupaluDB**, an embedded property graph d
 
 - **Main-thread client (`@hupaludb/wasm`)**: 100% `async` (`Promise` / `AsyncIterable`). Automatically spawns a Dedicated Web Worker so queries, indexing, and I/O never freeze UI rendering or input.
 - **Persistent OPFS storage**: Uses a synchronous OPFS `FileSystemSyncAccessHandle` pool inside the Dedicated Worker (no `COOP`/`COEP` headers required, no Asyncify overhead) plus browser **Web Locks API** (`navigator.locks`) for multi-tab shared/exclusive locking.
-- **In-memory storage & snapshots**: Works everywhere (including Private Browsing and edge runtimes) with zero-copy `exportBundle()` / `openFromBundle()` / `openFromBytes()` for `graph.db` + tensor sidecars.
+- **In-memory storage & snapshots**: Works everywhere (including Private Browsing and edge runtimes) with zero-copy `exportBundle()` / `openFromBundle()` / `openFromBytes()` for `graph.db` (tensors included).
 - **Cooperative cancellation**: Supports `AbortSignal`, `CancelToken`, and `timeoutMs`. Automatically upgrades to mid-query `SharedArrayBuffer` cancellation (`Atomics.store` / `Atomics.load`) when the page is cross-origin isolated, and falls back cleanly to batched stream cancellation (plus optional `terminateOnTimeout`) otherwise.
 - **Direct Worker entrypoint (`@hupaludb/wasm/worker`)**: Exposes synchronous `WasmDatabase`, `WasmMemFs`, `WasmOpfsPool`, and `attachWorkerHost` for custom Workers, Service Workers, Deno, Bun, Cloudflare Workers, or Node.js.
 

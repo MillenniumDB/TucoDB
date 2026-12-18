@@ -340,7 +340,7 @@ impl Optimizer {
             }
             LogicalExpr::TensorDistance { metric, lhs, rhs } => {
                 // Zero-materialization fast path: if one or both sides are tensor property accesses,
-                // evaluate directly against sidecar tensor stores without allocating 12KB+ Vecs.
+                // evaluate directly against the tensor stores without allocating 12KB+ Vecs.
                 let lhs_tensor_prop = match lhs.as_ref() {
                     LogicalExpr::Property { var, key }
                         if self.catalog.is_tensor_key(key) =>

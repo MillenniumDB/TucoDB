@@ -6,7 +6,7 @@ This document outlines the architecture, wire protocol, client design, Python-em
 
 ## 1. Motivation & Design Goals
 
-HupaluDB is embedded-first: a single process opens `graph.db` (plus sidecar files) with an OS file lock (`DatabaseConfig::lock_file` in `src/db.rs`), sharing a thread-safe `BufferManager` and in-process `RwGate` across threads.
+HupaluDB is embedded-first: a single process opens `graph.db` with an OS file lock (`DatabaseConfig::lock_file` in `src/db.rs`), sharing a thread-safe `BufferManager` and in-process `RwGate` across threads.
 
 Adding an optional server wrapper solves real operational gaps without changing the embedded core:
 - **Multi-process access:** Multiple web workers, notebooks, CLIs, or services can share one writer and many concurrent readers through a single server process.
@@ -133,7 +133,7 @@ In `--data-dir` mode, graph operations are scoped under `/v1/dbs/{name}/...`. In
 | `POST /v1/dbs` | `admin` | Create an empty graph (`{ "name": "social" }`) | `{ "name": "social", "created": true }` |
 | `DELETE /v1/dbs/{name}` | `admin` | Close, unlock, and delete a graph | `{ "name": "social", "deleted": true }` |
 | `POST /v1/dbs/{name}/import` | `admin` | Bulk-import a `.qm` stream/body into a new graph | `{ "name": "...", "summary": { ... } }` |
-| `GET /v1/dbs/{name}/snapshot` | `admin` | Flush + hold read permit briefly to stream a consistent graph snapshot (`.db` + sidecars) | `application/x-tar` (or bundle) stream |
+| `GET /v1/dbs/{name}/snapshot` | `admin` | Flush + hold read permit briefly to stream a consistent graph snapshot (`graph.db`) | `application/x-tar` (or bundle) stream |
 | `POST /v1/dbs/{name}/snapshot` | `admin` | Restore/upload a graph snapshot into a new graph | `{ "name": "...", "restored": true }` |
 | `GET /v1/tokens` | `admin` | List token metadata (ID, label, role, graphs, created_at — never secrets) | `{ "tokens": [...] }` |
 | `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["family"] }`) | `{ "id": "...", "token": "hdb_..." }` *(shown once)* |

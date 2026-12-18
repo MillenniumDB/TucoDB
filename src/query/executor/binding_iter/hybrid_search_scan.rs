@@ -18,7 +18,7 @@ use crate::storage::sparse_search::{
     EntityFilter, FusionMethod, HybridSearchHit, MIN_HYBRID_CANDIDATES, fuse_hybrid_results,
     parse_distance_metric,
 };
-use crate::storage::tensor_store::{TensorFileStore, top_k_scan};
+use crate::storage::tensor_store::{TensorStore, top_k_scan};
 
 #[derive(Debug, Clone, Copy)]
 struct DenseHeapItem {
@@ -82,7 +82,7 @@ impl HybridSearchScan {
 #[allow(clippy::too_many_arguments)]
 fn run_dense_top_k(
     ctx: &ExecutionContext,
-    stores: &[Arc<TensorFileStore>],
+    stores: &[Arc<TensorStore>],
     key_id: KeyId,
     is_edge: bool,
     metric: DistanceMetric,
@@ -209,7 +209,7 @@ impl BindingIter for HybridSearchScan {
                 .catalog
                 .tensor_types(dense_key_id)
                 .iter()
-                .filter(|m| m.slots(is_edge).0 > 0)
+                .filter(|m| m.store(is_edge).next_slot > 0)
                 .map(|m| m.ty.to_string())
                 .collect();
             if !stored.is_empty() {

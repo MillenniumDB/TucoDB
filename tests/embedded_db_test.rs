@@ -579,8 +579,8 @@ fn test_database_schema_summary_covers_labels_keys_tensors_and_indexes() {
     assert_eq!(schema.tensors[0].key_name, "emb");
     assert_eq!(schema.tensors[0].dtype, TensorDType::F32);
     assert_eq!(schema.tensors[0].dim, 4);
-    assert_eq!(schema.tensors[0].node_slot_count, 1);
-    assert_eq!(schema.tensors[0].edge_slot_count, 0);
+    assert_eq!(schema.tensors[0].node_count, 1);
+    assert_eq!(schema.tensors[0].edge_count, 0);
 
     assert_eq!(schema.secondary_indexes.len(), 2);
     assert_eq!(schema.secondary_indexes[0].name, "person_name_txt");

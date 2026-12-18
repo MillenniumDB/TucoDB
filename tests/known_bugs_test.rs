@@ -18,7 +18,7 @@ use tempfile::TempDir;
 use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor, TensorDType};
 use hupaludb::storage::PAGE_SIZE;
 use hupaludb::storage::bplus_tree::BPlusTreeDir;
-use hupaludb::storage::tensor_store::TensorFileStore;
+
 use hupaludb::{Database, DatabaseConfig, ImportConfig, Params, Value};
 
 fn import(qm: &str) -> (TempDir, Database) {
@@ -239,52 +239,42 @@ fn tensor(x: &[f32]) -> Tensor {
     Tensor::F32(Arc::from(x.to_vec()))
 }
 
-/// T1: `put_tensor` reuses a committed free slot inside a transaction without saving the old
-/// meta record for undo; `rollback_to` restores `free_head` but the slot stays ALIVE.
+/// T1: a transaction that reuses a committed free slot and rolls back leaves the slot free
+/// and its new tensor invisible; later inserts do not clobber live slots.
 #[test]
 fn t1_tensor_rollback_restores_reused_free_slot() {
     let dir = TempDir::new().unwrap();
-    let meta = hupaludb::catalog::TensorTypeMeta::new(1, hupaludb::catalog::TensorType::new(TensorDType::F32, 2));
-    let s = TensorFileStore::open_or_create(dir.path(), &meta, false, false).unwrap();
+    let db = Database::create(dir.path()).unwrap();
+    db.execute("INSERT (A :T {v: tensor([1.0, 0.0])}), (B :T {v: tensor([1.0, 0.0])}), (C :T {v: tensor([1.0, 0.0])})")
+        .unwrap();
+    db.execute("MATCH (?n :T) WHERE ?n == B DETACH DELETE ?n").unwrap();
 
-    // tx1: entities 10, 11, 12 -> slots 0, 1, 2
-    s.begin_tx();
-    for e in [10u64, 11, 12] {
-        s.put_tensor(e, &tensor(&[1.0, 0.0])).unwrap();
-    }
-    s.prepare_and_apply_without_journal().unwrap();
-    s.finish_commit();
+    let mut tx = db.begin_write().unwrap();
+    tx.execute("INSERT (D :T {v: tensor([0.6, 0.8])})").unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
 
-    // tx2: free slot 1
-    s.begin_tx();
-    s.free_slot(1).unwrap();
-    let (slot_count, free_head) = s.prepare_and_apply_without_journal().unwrap();
-    s.finish_commit();
-
-    // tx3: entity 99 reuses slot 1, then roll back
-    s.begin_tx();
-    s.put_tensor(99, &tensor(&[0.6, 0.8])).unwrap();
-    s.rollback_to(slot_count, free_head).unwrap();
-
+    let c = db.catalog();
+    let key = c.get_key_id("v");
+    let store = c
+        .get_tensor_store(key, hupaludb::catalog::TensorType::new(TensorDType::F32, 2), false)
+        .unwrap()
+        .unwrap();
     let q = QueryTensor::new(tensor(&[0.6, 0.8]));
-    let hits = s
+    let hits = store
         .parallel_top_k_scan(DistanceMetric::Cosine, &q, 10, true, |_| true)
         .unwrap();
-    let hit_ids: Vec<u64> = hits.iter().map(|h| h.1).collect();
-    assert!(
-        !hit_ids.contains(&99),
-        "rolled-back entity 99 is still returned by the scan: {hit_ids:?}"
-    );
+    assert_eq!(hits.len(), 2, "only A and C are alive: {hits:?}");
 
-    // tx4: inserts after the rollback must succeed and must not clobber live slots 0 and 2.
-    s.begin_tx();
-    let (a, _) = s.put_tensor(200, &tensor(&[0.0, 1.0])).unwrap();
-    let (b, _) = s.put_tensor(201, &tensor(&[0.0, -1.0])).unwrap();
-    assert!(
-        a != 0 && a != 2 && b != 0 && b != 2,
-        "new tensors overwrote live slots: {a}, {b}"
-    );
+    db.execute("INSERT (E :T {v: tensor([0.0, 1.0])}), (F :T {v: tensor([0.0, -1.0])})")
+        .unwrap();
+    assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
+    let rows = db
+        .query("MATCH (?n :T) RETURN ?n.v ORDER BY ?n")
+        .unwrap();
+    assert_eq!(rows.rows().len(), 4);
 }
+
 
 // ---------------------------------------------------------------------------------------------
 // Catalog / values
@@ -1347,9 +1337,10 @@ fn i6_reimport_into_existing_database_is_rejected() {
 }
 
 #[test]
-fn i6_import_rejects_leftover_journal_or_tensor_files() {
+fn i6_import_rejects_leftover_journal() {
     let qm = filler_graph();
-    for leftover in ["graph.db-journal", "tensor_k3_node.vec", "tensor_k12_edge.meta", "tensor_k3_f32x12_node.vec"] {
+    {
+        let leftover = "graph.db-journal";
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join(leftover), b"stale").unwrap();
         let err = hupaludb::BulkImporter::new(ImportConfig::default())
@@ -1376,7 +1367,6 @@ fn i6_import_rejects_leftover_journal_or_tensor_files() {
     // Unrelated files do not count as a database.
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("notes.txt"), b"hello").unwrap();
-    std::fs::write(dir.path().join("tensor_kx_node.vec"), b"not a sidecar name").unwrap();
     hupaludb::BulkImporter::new(ImportConfig::default())
         .unwrap()
         .import_from_str(&qm, dir.path())
@@ -1386,7 +1376,7 @@ fn i6_import_rejects_leftover_journal_or_tensor_files() {
 #[test]
 fn i6_failed_import_leaves_target_reusable() {
     // The input stream fails with an I/O error after the tensor line was imported, so the
-    // tensor sidecar files already exist when the import fails.
+    // tensor spill files already exist when the import fails.
     struct FailingReader;
     impl std::io::Read for FailingReader {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {

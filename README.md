@@ -9,7 +9,7 @@ An embedded property graph database engine written in Rust. We have a custom gra
 - **Concurrency** — Pages are managed by a thread-safe `BufferManager`. We support many reads at a time, but a write transaction requires exclusive locks (no reads while writing). We use a journal file for crash recovery.
 - **WCO Join** - Similar to MillenniumDB, we have an implementation of `LeapfrogTrieJoin` (Worst-Case Optimal) using our B+Trees.
 - **RPQs** - We support regular path queries with different semanantics inspired in **GQL** (`[ALL|ANY|ANY SHORTEST|ALL SHORTEST|K SHORTEST|K SHORTEST GROUPS][WALKS|TRAILS|SIMPLE|ACYCLIC]`).
-- **Vector search** — Vector properties with distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
+- **Vector search** — Vector properties stored inside `graph.db`, with distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
 - **Full-text, BM25 & hybrid search** — paged Trie text search (`CREATE TEXT INDEX` / `CALL TEXT_SEARCH`), Okapi BM25 inverted index (`CREATE BM25 INDEX` / `CALL BM25_SEARCH`), and concurrent sparse + dense `CALL HYBRID_SEARCH` with `rrf`, `linear`, and `dbsf` fusion.
 - **Optional client/server layer** — A lean HTTP/JSON + NDJSON streaming server (multi-graph management, scoped API tokens, online snapshots, query timeouts, disconnect cancellation), zero-dependency remote clients for Python TypeScript/browsers, a Python-embedded server, a self-contained Admin UI, and a built-in MCP server for AI agents.
 
@@ -71,7 +71,7 @@ View format version, catalog statistics, label/property dictionaries, and index 
 cargo run --release -- inspect family
 ```
 
-Run a full structural integrity check across all B+Trees, paired indexes, statistics, page ownership, free list, search indexes, and tensor sidecars:
+Run a full structural integrity check across all B+Trees, paired indexes, statistics, page ownership, free list, search indexes, and tensor extents:
 
 ```bash
 cargo run --release -- inspect --check family
@@ -335,11 +335,10 @@ console.log(res.toObjects());
 
 A HupaluDB database is stored as a self-contained folder containing:
 
-- `graph.db` — primary paged storage file (catalog header, 14 graph B+Trees, external string store, free list, text & BM25 indexes).
+- `graph.db` — primary paged storage file (catalog header, 14 graph B+Trees, external string store, free list, text & BM25 indexes, tensors).
 - `graph.db-journal` — transient rollback journal present only during active write transactions or before crash recovery.
-- `tensor_k<id>_<type>_{node,edge}.{vec,meta}` (such as `tensor_k5_f32x3_node.vec`) — sidecar files created automatically when tensor properties are stored.
 
-To back up or move a database safely, close any open write handles (ensuring no `graph.db-journal` remains) and copy the **entire graph folder** together so `graph.db` and any tensor sidecars stay consistent. You can verify a copy at any time with `hupaludb inspect --check <folder>`.
+To back up or move a database safely, close any open write handles (ensuring no `graph.db-journal` remains) and copy the **entire graph folder**. Tensors live inside `graph.db`. You can verify a copy at any time with `hupaludb inspect --check <folder>`.
 
 ### Beta status & known limitations (`0.1.0`)
 
@@ -444,7 +443,7 @@ hupaludb/
 | [docs/query_execution.md](docs/query_execution.md) | MQL query pipeline, CLI guide, and supported syntax |
 | [docs/expressions.md](docs/expressions.md) | MQL expression grammar, operators, type semantics, and built-in functions |
 | [docs/leapfrog_triejoin.md](docs/leapfrog_triejoin.md) | Leapfrog Triejoin (WCOJ) architecture, MillenniumDB comparison, and correctness proof |
-| [docs/search_architecture.md](docs/search_architecture.md) | Paged Trie text index, BM25 sparse index, Tensor sidecar store, and Hybrid Search internals |
+| [docs/search_architecture.md](docs/search_architecture.md) | Paged Trie text index, BM25 sparse index, tensor extent store, and Hybrid Search internals |
 | [docs/search_user_guide.md](docs/search_user_guide.md) | End-to-end guide for `CREATE TEXT/BM25 INDEX`, `CALL TEXT_SEARCH` / `BM25_SEARCH` / `HYBRID_SEARCH`, and vector top-K |
 | [docs/roadmap_pending.md](docs/roadmap_pending.md) | Completed milestones, pending roadmap, and deferred optimizer/engine refinements |
 | [docs/server_and_client_plan.md](docs/server_and_client_plan.md) | HTTP server, scoped tokens, multi-graph management, snapshots, clients, Admin UI, and MCP roadmap |

@@ -1273,7 +1273,7 @@ impl JsDatabase {
     }
 
     /// Checks the on-disk structure of the database (B+Trees, paired trees, stats, page
-    /// ownership, free list, search indexes, and tensor sidecars). Returns an array of problems
+    /// ownership, free list, search indexes, and tensor extents). Returns an array of problems
     /// found (empty when intact).
     #[napi]
     pub fn check_integrity(&self) -> Result<Vec<String>> {

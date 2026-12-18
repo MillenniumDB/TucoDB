@@ -22,7 +22,7 @@ use crate::storage::page::{PageGuard, PageId};
 use crate::storage::sparse_search::{
     Bm25BuildSummary, Bm25Config, Bm25Index, Bm25IndexHook, Bm25SearchHit, EntityFilter,
 };
-use crate::storage::tensor_store::{TensorFileStore, TensorStoreManager};
+use crate::storage::tensor_store::{TensorStore, TensorStoreManager};
 use crate::storage::text_search::{
     SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig, TextIndexHook, TextSearchHit,
 };
@@ -219,9 +219,8 @@ impl GraphCatalog {
             buffer_manager.clone(),
             page_allocator.clone(),
         ));
-        let graph_dir = buffer_manager.graph_dir(graph_id)?;
         let read_only = buffer_manager.is_read_only(graph_id)?;
-        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.vfs().clone(), graph_dir, read_only));
+        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.clone(), graph_id, read_only));
         buffer_manager.enable_catalog_free_list(graph_id);
 
         Ok(Self {
@@ -351,10 +350,9 @@ impl GraphCatalog {
             page_allocator.clone(),
         ));
         let stats = CatalogStats::load_from_pages(graph_id, &catalog_root, &buffer_manager)?;
-        let graph_dir = buffer_manager.graph_dir(graph_id)?;
         let read_only = buffer_manager.is_read_only(graph_id)?;
-        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.vfs().clone(), graph_dir, read_only));
-        tensors.sync_from_stats(&stats)?;
+        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.clone(), graph_id, read_only));
+        tensors.sync_from_stats(&stats);
         buffer_manager.enable_catalog_free_list(graph_id);
 
         let catalog = Self {
@@ -570,31 +568,21 @@ impl GraphCatalog {
             .map_or(0, |info| info.edge_count)
     }
 
-    // ==================== Tensor Sidecar Lifecycle & Helpers ====================
+    // ==================== Tensor Store Lifecycle & Helpers ====================
 
-    /// Begins a write transaction on all open tensor sidecar stores.
+    /// Begins a write transaction on all open tensor stores.
     pub fn begin_tensor_tx(&self) {
         self.tensors.begin_tx();
     }
 
-    /// Prepares tensor sidecar stores for commit: applies deferred frees, fsyncs `.vec`/`.meta`,
-    /// and copies updated slot counts & free heads into `self.stats` prior to `save_stats()`.
-    ///
-    /// The before-images of committed `.meta` records about to change are logged in the
-    /// `.db` journal; the records themselves are written by [`Self::apply_tensor_commit`].
+    /// Prepares tensor stores for commit: applies deferred frees (journaled page writes) and
+    /// copies the store headers and free extent list into `self.stats` before `save_stats()`.
     pub fn prepare_tensor_commit(&self) -> Result<()> {
         let mut stats = self.stats.write().unwrap();
-        let mut log = |undo| self.buffer_manager.journal_sidecar(self.graph_id, &undo);
-        self.tensors.prepare_commit(&mut stats, &mut log)
+        self.tensors.prepare_commit(&mut stats)
     }
 
-    /// Writes the planned `.meta` changes and syncs the sidecars; called by the commit between
-    /// the journal sync and the commit point.
-    pub fn apply_tensor_commit(&self) -> Result<()> {
-        self.tensors.apply_commit()
-    }
-
-    /// Finalizes tensor sidecar state after `.db` has atomically committed.
+    /// Finalizes tensor store state after `.db` has atomically committed.
     pub fn finish_tensor_commit(&self) {
         self.tensors.finish_commit();
     }
@@ -613,23 +601,33 @@ impl GraphCatalog {
         key_id.is_valid() && self.stats.read().unwrap().tensor_types.has_key(key_id.id)
     }
 
-    /// Returns the open `TensorFileStore` of one type of `key_id` if any vectors exist for it.
+    /// Returns the open `TensorStore` of one type of `key_id` if any vectors exist for it.
     pub fn get_tensor_store(
         &self,
         key_id: KeyId,
         ty: TensorType,
         is_edge: bool,
-    ) -> Result<Option<Arc<TensorFileStore>>> {
+    ) -> Result<Option<Arc<TensorStore>>> {
         if let Some(store) = self.tensors.get_store(key_id.id, ty, is_edge) {
             return Ok(Some(store));
         }
         let meta = self.stats.read().unwrap().tensor_types.get(key_id.id, ty).copied();
         match meta {
-            Some(meta) if meta.slots(is_edge).0 > 0 => {
+            Some(meta) if meta.store(is_edge).next_slot > 0 => {
                 Ok(Some(self.tensors.get_or_open_store(&meta, is_edge)?))
             }
             _ => Ok(None),
         }
+    }
+
+    /// How many nodes (or edges) hold a tensor of `meta`'s type under its key. Reads the
+    /// store's directory, which holds an alive count per extent.
+    pub fn tensor_count(&self, meta: &TensorTypeMeta, is_edge: bool) -> Result<u32> {
+        if meta.store(is_edge).next_slot == 0 {
+            return Ok(0);
+        }
+        let store = self.tensors.get_or_open_store(meta, is_edge)?;
+        Ok(store.extents().iter().filter(|e| !e.is_released()).map(|e| e.alive).sum())
     }
 
     /// The stores of `key_id` whose tensors have `dim` elements: at most one per datatype. These
@@ -639,7 +637,7 @@ impl GraphCatalog {
         key_id: KeyId,
         dim: usize,
         is_edge: bool,
-    ) -> Result<Vec<Arc<TensorFileStore>>> {
+    ) -> Result<Vec<Arc<TensorStore>>> {
         let mut stores = Vec::new();
         for meta in self.tensor_types(key_id) {
             if meta.ty.dim as usize == dim
@@ -657,10 +655,10 @@ impl GraphCatalog {
         key_id: KeyId,
         ty: TensorType,
         is_edge: bool,
-    ) -> Result<Arc<TensorFileStore>> {
+    ) -> Result<Arc<TensorStore>> {
         self.get_tensor_store(key_id, ty, is_edge)?.ok_or_else(|| {
             DatabaseError::CorruptedDatabase(
-                self.tensors.graph_dir().to_path_buf(),
+                self.buffer_manager.graph_path(self.graph_id).unwrap_or_default(),
                 format!(
                     "Missing tensor store for key_id {} type {} (is_edge={})",
                     key_id.id, ty, is_edge
@@ -670,7 +668,7 @@ impl GraphCatalog {
     }
 
     /// Decodes a 9-byte property value record belonging to `(key_id, is_edge)`,
-    /// automatically loading tensor values from the sibling tensor sidecar file.
+    /// automatically loading tensor values from the tensor store of their type.
     pub fn decode_property_value(
         &self,
         key_id: KeyId,
@@ -692,7 +690,7 @@ impl GraphCatalog {
         entity_id: u64,
         key_id: KeyId,
         is_edge: bool,
-    ) -> Result<Option<(Arc<TensorFileStore>, u32)>> {
+    ) -> Result<Option<(Arc<TensorStore>, u32)>> {
         if !key_id.is_valid() {
             return Ok(None);
         }
@@ -722,7 +720,7 @@ impl GraphCatalog {
         Ok(None)
     }
 
-    /// Encodes `value` into a 9-byte record, storing tensors in the sidecar of their type.
+    /// Encodes `value` into a 9-byte record, storing tensors in the store of their type.
     ///
     /// Tensors and other values can share a key: each record says which it is. Rules enforced:
     /// - A key can have tensors of several types (datatype and dimension), up to `MAX_TENSOR_TYPES`.
@@ -776,7 +774,7 @@ impl GraphCatalog {
 
     /// Finds all entity IDs (`NodeId.id` or `EdgeId.id`) whose property `key_id` equals `target`
     /// tensor value, using the hash prefix in `key_value_node` / `key_value_edge` followed
-    /// by exact element-wise verification against the sidecar `.vec` file.
+    /// by exact element-wise verification against the stored vector.
     pub fn find_entities_with_tensor_property(
         &self,
         key_id: KeyId,
@@ -837,15 +835,14 @@ impl GraphCatalog {
     }
 
     /// Reloads in-memory catalog metadata (`CatalogStats`, `StringManager` write cursor,
-    /// and tensor sidecar stores) from Page 0. Called automatically after rolling back a write tx.
+    /// and tensor stores) from Page 0. Called automatically after rolling back a write tx.
     ///
     /// Runs after rollback, possibly while a panic unwinds, so locks whose state it replaces
     /// wholesale are taken with poison recovery instead of `unwrap`.
     pub fn reload_in_memory_state(&self) -> Result<()> {
         let fresh_stats =
             CatalogStats::load_from_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
-        self.tensors.rollback_from_stats(&fresh_stats)?;
-        self.tensors.sync_from_stats(&fresh_stats)?;
+        self.tensors.rollback_from_stats(&fresh_stats);
         *write_recover(&self.stats) = fresh_stats;
         self.strings.reload_from_catalog(&self.catalog_root)?;
         self.sync_text_indexes_from_stats()?;
