@@ -256,7 +256,8 @@ impl TextIndex {
             // Only an entry that was really there counts toward the doc count (T2).
             let score = compute_token_score(count, total_tokens);
             if self.trie.remove_posting_with(&token, |trie_id| {
-                self.bpt.delete(&encode_bpt_record(trie_id, score, entity_id))
+                self.bpt
+                    .delete(&encode_bpt_record(trie_id, score, entity_id))
             })? {
                 removed += 1;
             }
@@ -596,7 +597,9 @@ pub(crate) fn check_df(
 ) -> Result<()> {
     let mut counts: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     for r in postings {
-        *counts.entry(u32::from_be_bytes(r[0..4].try_into().unwrap())).or_default() += 1;
+        *counts
+            .entry(u32::from_be_bytes(r[0..4].try_into().unwrap()))
+            .or_default() += 1;
     }
     for (term, id, df) in entries {
         let n = counts.remove(&id).unwrap_or(0);

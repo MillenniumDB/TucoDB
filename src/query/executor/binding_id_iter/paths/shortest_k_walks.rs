@@ -417,7 +417,6 @@ impl LevelDagCore {
     }
 }
 
-
 /// Lazy Volcano enumerator for `SHORTEST k WALKS` with one bound endpoint (`start`) and one
 /// unbound endpoint (`end`).
 #[derive(Debug)]
@@ -463,7 +462,8 @@ impl ShortestKWalksEnum {
     #[inline]
     fn write_binding_id(&self, ctx: &mut ExecutionContext) {
         let b6 = NodeId::new(self.core.current_target, ctx.graph_id).to_6_bytes();
-        ctx.binding_id.write_bytes::<6>(self.end.binding_id_pos, &b6);
+        ctx.binding_id
+            .write_bytes::<6>(self.end.binding_id_pos, &b6);
         if let Some(pv) = &self.path_var {
             let pid = PathStore::path_id_for_slot(pv.id);
             ctx.binding_id
@@ -512,8 +512,7 @@ impl BindingIdIter for ShortestKWalksEnum {
                     .unwrap_or(0);
                 if already < self.k {
                     self.core.current_target = cur.node_id;
-                    self.core
-                        .start_enumeration(cur_idx, self.k - already, ctx);
+                    self.core.start_enumeration(cur_idx, self.k - already, ctx);
                 }
             }
         }
@@ -581,7 +580,8 @@ impl ShortestKGroupsWalksEnum {
     #[inline]
     fn write_binding_id(&self, ctx: &mut ExecutionContext) {
         let b6 = NodeId::new(self.core.current_target, ctx.graph_id).to_6_bytes();
-        ctx.binding_id.write_bytes::<6>(self.end.binding_id_pos, &b6);
+        ctx.binding_id
+            .write_bytes::<6>(self.end.binding_id_pos, &b6);
         if let Some(pv) = &self.path_var {
             let pid = PathStore::path_id_for_slot(pv.id);
             ctx.binding_id

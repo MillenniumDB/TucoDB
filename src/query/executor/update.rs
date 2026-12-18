@@ -585,13 +585,8 @@ pub fn execute_update_with_hook(
                     k1,
                     b,
                 } => {
-                    let config = Bm25Config::new(
-                        *normalization,
-                        *tokenization,
-                        *stopwords,
-                        *k1,
-                        *b,
-                    );
+                    let config =
+                        Bm25Config::new(*normalization, *tokenization, *stopwords, *k1, *b);
                     catalog.create_bm25_index(name, *target, property, config)?;
                     summary.indexes_created += 1;
                 }

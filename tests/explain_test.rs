@@ -24,7 +24,9 @@ fn setup_db() -> (Arc<GraphCatalog>, TempDir) {
     let graph_dir = TempDir::new().unwrap();
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    importer.import_from_str(TEST_GRAPH, graph_dir.path()).unwrap();
+    importer
+        .import_from_str(TEST_GRAPH, graph_dir.path())
+        .unwrap();
 
     let bm = BufferManager::with_page_count(100).unwrap();
     let gid = bm
@@ -135,11 +137,7 @@ fn test_explain_does_not_execute_plan() {
 fn test_explain_analyze_simple_scan_counters() {
     let (catalog, _guard) = setup_db();
 
-    let report = explain_query(
-        catalog,
-        "EXPLAIN ANALYZE MATCH (?p :Person) RETURN ?p",
-    )
-    .unwrap();
+    let report = explain_query(catalog, "EXPLAIN ANALYZE MATCH (?p :Person) RETURN ?p").unwrap();
 
     assert!(report.analyze);
     assert_eq!(report.result_rows, Some(3));
@@ -369,8 +367,18 @@ fn test_explain_range_pushdown_covers_other_types() {
     )
     .unwrap()
     .to_string();
-    for tag in ["[Int]", "[Double]", "[Decimal]", "[StrInl..Uuid]", "[Bool..Dict]", "[Uint64..TensorF64]"] {
-        assert!(rendered.contains(&format!("key_value_node {tag}: key=age")), "{tag}:\n{rendered}");
+    for tag in [
+        "[Int]",
+        "[Double]",
+        "[Decimal]",
+        "[StrInl..Uuid]",
+        "[Bool..Dict]",
+        "[Uint64..TensorF64]",
+    ] {
+        assert!(
+            rendered.contains(&format!("key_value_node {tag}: key=age")),
+            "{tag}:\n{rendered}"
+        );
     }
 
     // Two-sided numeric ranges scan only numbers.
@@ -389,8 +397,15 @@ fn test_explain_range_pushdown_covers_other_types() {
     )
     .unwrap()
     .to_string();
-    assert!(rendered.contains("node_key_value [StrInl..TensorF64]"), "{rendered}");
-    assert_eq!(rendered.matches("node_key_value [").count(), 1, "{rendered}");
+    assert!(
+        rendered.contains("node_key_value [StrInl..TensorF64]"),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("node_key_value [").count(),
+        1,
+        "{rendered}"
+    );
 }
 
 /// E4: `OrderedPropertyScan` decides at `begin()` whether the index order can be used. The
@@ -411,7 +426,12 @@ fn test_explain_analyze_shows_ordered_scan_fallback() {
     let scan_and_topk = |q: &str, analyze: bool| {
         let plan = db.explain(q, analyze).unwrap().physical_plan;
         let scan = find_node(&plan, "OrderedPropertyScan")
-            .unwrap_or_else(|| panic!("no OrderedPropertyScan for {q}:\n{}", plan.format_tree(None)))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no OrderedPropertyScan for {q}:\n{}",
+                    plan.format_tree(None)
+                )
+            })
             .clone();
         let topk = scan.children.first().filter(|c| c.name == "TopK").cloned();
         let topk = topk.unwrap_or_else(|| panic!("no TopK child:\n{}", scan.format_tree(None)));
@@ -422,18 +442,33 @@ fn test_explain_analyze_shows_ordered_scan_fallback() {
     let mixed = "MATCH (?n :Item) RETURN ?n ORDER BY ?n.mix DESC LIMIT 2";
     let (plan, scan, topk) = scan_and_topk(mixed, true);
     let details = scan.details.clone().unwrap();
-    assert!(details.contains("used: fallback (values of mixed or unordered types)"), "{details}");
+    assert!(
+        details.contains("used: fallback (values of mixed or unordered types)"),
+        "{details}"
+    );
     assert_all_have_stats(&plan);
     let stats = topk.stats.unwrap();
-    assert_eq!((stats.begin_calls, stats.results), (1, 2), "the fallback did the work");
+    assert_eq!(
+        (stats.begin_calls, stats.results),
+        (1, 2),
+        "the fallback did the work"
+    );
 
     // `rank` is all Ints: the index order is used and the fallback never runs.
-    let (_, scan, topk) = scan_and_topk("MATCH (?n :Item) RETURN ?n ORDER BY ?n.rank DESC LIMIT 2", true);
+    let (_, scan, topk) = scan_and_topk(
+        "MATCH (?n :Item) RETURN ?n ORDER BY ?n.rank DESC LIMIT 2",
+        true,
+    );
     assert!(scan.details.clone().unwrap().contains("used: index order"));
     assert_eq!(topk.stats.unwrap().begin_calls, 0);
 
     // Plain EXPLAIN: the fallback is part of the plan shape, and nothing ran.
     let (plan, scan, _) = scan_and_topk(mixed, false);
-    assert!(scan.details.clone().unwrap().contains("fallback if the index order cannot be used"));
+    assert!(
+        scan.details
+            .clone()
+            .unwrap()
+            .contains("fallback if the index order cannot be used")
+    );
     assert_no_stats(&plan);
 }

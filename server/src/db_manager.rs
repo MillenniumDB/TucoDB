@@ -4,8 +4,8 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use tucodb::{Database, DatabaseConfig, ImportConfig, ImportSummary};
 use serde::Serialize;
+use tucodb::{Database, DatabaseConfig, ImportConfig, ImportSummary};
 
 use crate::error::ApiError;
 use crate::snapshot::extract_snapshot_tar;
@@ -177,14 +177,15 @@ impl DatabaseManager {
                 if name != DEFAULT_DB_NAME {
                     return Err(ApiError::not_found(
                         "DATABASE_NOT_FOUND",
-                        format!("Database '{name}' not found (server is running in single-database mode; use '{DEFAULT_DB_NAME}')"),
+                        format!(
+                            "Database '{name}' not found (server is running in single-database mode; use '{DEFAULT_DB_NAME}')"
+                        ),
                     ));
                 }
                 let guard = db.read().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .as_ref()
-                    .map(Arc::clone)
-                    .ok_or_else(|| ApiError::service_unavailable("SHUTTING_DOWN", "Server is shutting down"))
+                guard.as_ref().map(Arc::clone).ok_or_else(|| {
+                    ApiError::service_unavailable("SHUTTING_DOWN", "Server is shutting down")
+                })
             }
             ManagerMode::Multi {
                 data_dir,
@@ -273,7 +274,11 @@ impl DatabaseManager {
     }
 
     /// Restores a `.tar` graph snapshot into a brand-new named graph.
-    pub fn restore_snapshot(&self, name: &str, tar_bytes: &[u8]) -> Result<Arc<Database>, ApiError> {
+    pub fn restore_snapshot(
+        &self,
+        name: &str,
+        tar_bytes: &[u8],
+    ) -> Result<Arc<Database>, ApiError> {
         let (data_dir, db_config, loaded) = self.require_multi_writable()?;
         validate_db_name(name)?;
 
@@ -328,7 +333,9 @@ impl DatabaseManager {
                     guard.insert(name.to_string(), still_shared);
                     return Err(ApiError::conflict(
                         "DATABASE_BUSY",
-                        format!("Database '{name}' has active operations; retry deletion once they finish"),
+                        format!(
+                            "Database '{name}' has active operations; retry deletion once they finish"
+                        ),
                     ));
                 }
             }
@@ -386,11 +393,15 @@ impl DatabaseManager {
         if path.is_dir() {
             path.to_path_buf()
         } else {
-            path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
+            path.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
         }
     }
 
-    fn require_multi_writable(&self) -> Result<(&PathBuf, &DatabaseConfig, &LoadedDbMap), ApiError> {
+    fn require_multi_writable(
+        &self,
+    ) -> Result<(&PathBuf, &DatabaseConfig, &LoadedDbMap), ApiError> {
         if self.is_read_only() {
             return Err(ApiError::forbidden(
                 "READ_ONLY",

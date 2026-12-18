@@ -141,8 +141,7 @@ impl<const N: usize> BPlusTreeDir<N> {
         };
 
         if first_ptr >= 0 {
-            let child_page =
-                buffer_manager.get_page(PageId::new(graph_id, first_ptr as u32))?;
+            let child_page = buffer_manager.get_page(PageId::new(graph_id, first_ptr as u32))?;
             let (leaf, result_index, current_record, last_record) =
                 BPlusTreeLeaf::<N>::load_and_search(child_page, min);
             return Ok(SearchLeafWithParent {
@@ -156,8 +155,7 @@ impl<const N: usize> BPlusTreeDir<N> {
         }
 
         let mut upper_bound = first_ub;
-        let mut cur_page =
-            buffer_manager.get_page(PageId::new(graph_id, (-first_ptr) as u32))?;
+        let mut cur_page = buffer_manager.get_page(PageId::new(graph_id, (-first_ptr) as u32))?;
 
         loop {
             let (child_ptr, child_ub) = {

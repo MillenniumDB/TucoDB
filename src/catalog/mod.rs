@@ -1,7 +1,6 @@
 pub mod csr_cache;
 pub mod datetime;
 pub mod decimal;
-pub mod numeric;
 pub mod graph_catalog;
 pub mod header;
 pub mod ids;
@@ -9,6 +8,7 @@ pub mod import;
 pub mod index_hook;
 pub mod integrity;
 pub mod node_name;
+pub mod numeric;
 pub mod page_allocator;
 pub mod path;
 pub mod resolved;
@@ -32,18 +32,16 @@ pub use index_hook::{MutationEvent, SecondaryIndex};
 pub use node_name::NodeName;
 pub use page_allocator::PageAllocator;
 pub use path::{GraphPath, NameCache, PathStep};
-pub use resolved::{
-    ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue, ValueResolver,
-};
+pub use resolved::{ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue, ValueResolver};
 pub use stats::{
-    CatalogStats, IndexKind, IndexTarget, MAX_NAME_BYTES, SecondaryIndexMeta, TensorStoreHeader,
-    StatInfo, StatType, MAX_TENSOR_TYPES, TensorTypeMeta, TensorTypes, check_name_len,
+    CatalogStats, IndexKind, IndexTarget, MAX_NAME_BYTES, MAX_TENSOR_TYPES, SecondaryIndexMeta,
+    StatInfo, StatType, TensorStoreHeader, TensorTypeMeta, TensorTypes, check_name_len,
 };
 pub use strings::StringManager;
 pub use tensor::{
     DistanceMetric, MAX_TENSOR_DIM, MIN_TENSOR_DIM, QueryTensor, Tensor, TensorDType,
-    TensorElement, TensorSlice, TensorType, parse_tensor, parse_tensor_args, string_tensor_syntax_error,
-    validate_tensor,
+    TensorElement, TensorSlice, TensorType, parse_tensor, parse_tensor_args,
+    string_tensor_syntax_error, validate_tensor,
 };
 pub use value::{Decimal, Value, ValueDiskType};
 

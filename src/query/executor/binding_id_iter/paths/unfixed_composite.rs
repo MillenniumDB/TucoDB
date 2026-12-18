@@ -135,10 +135,7 @@ impl BindingIdIter for UnfixedComposite {
         match &mut self.seed {
             SeedSource::AllNodes { iter } => *iter = None,
             SeedSource::Transitions {
-                idx,
-                iter,
-                visited,
-                ..
+                idx, iter, visited, ..
             } => {
                 *idx = 0;
                 *iter = None;

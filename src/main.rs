@@ -18,7 +18,9 @@ fn print_usage(prog: &str) {
     eprintln!("  query     Execute an MQL query or launch the interactive REPL (local or --url)");
     eprintln!("  inspect   Inspect graph statistics, dictionaries, and B+Tree contents");
     eprintln!("  serve     Launch the TucoDB HTTP/JSON server (delegates to tucodb-server)");
-    eprintln!("  ui        Open a read-only graph in the browser Admin UI (delegates to tucodb-server)");
+    eprintln!(
+        "  ui        Open a read-only graph in the browser Admin UI (delegates to tucodb-server)"
+    );
     eprintln!("  mcp       Run the stdio MCP server for AI agents (delegates to tucodb-server)");
     eprintln!("  help      Show help for a command");
     eprintln!();
@@ -155,7 +157,9 @@ fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("Error: Could not find '{bin_name}' next to the CLI or on PATH.");
-            eprintln!("Build it with: cargo build -p tucodb-server --features mcp --bin tucodb-server");
+            eprintln!(
+                "Build it with: cargo build -p tucodb-server --features mcp --bin tucodb-server"
+            );
             process::exit(1);
         }
         Err(e) => return Err(Box::new(e)),
@@ -179,7 +183,9 @@ fn open_browser(url: &str) {
     let result = if cfg!(target_os = "macos") {
         process::Command::new("open").arg(url).status()
     } else if cfg!(target_os = "windows") {
-        process::Command::new("cmd").args(["/C", "start", "", url]).status()
+        process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .status()
     } else {
         process::Command::new("xdg-open").arg(url).status()
     };
@@ -201,10 +207,7 @@ fn run_ui(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         match args[i].as_str() {
             "--port" => {
                 i += 1;
-                port = args
-                    .get(i)
-                    .cloned()
-                    .ok_or("--port requires a value")?;
+                port = args.get(i).cloned().ok_or("--port requires a value")?;
             }
             other if other.starts_with('-') => {
                 return Err(format!("Unknown option '{other}'").into());
@@ -243,7 +246,9 @@ fn run_ui(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("Error: Could not find '{bin_name}' next to the CLI or on PATH.");
-            eprintln!("Build it with: cargo build -p tucodb-server --features ui --bin tucodb-server");
+            eprintln!(
+                "Build it with: cargo build -p tucodb-server --features ui --bin tucodb-server"
+            );
             process::exit(1);
         }
         Err(e) => return Err(Box::new(e)),

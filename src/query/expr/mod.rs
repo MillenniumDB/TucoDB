@@ -18,8 +18,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Mutex;
 
-use crate::catalog::tensor::{DistanceMetric, QueryTensor, eval_tensor_distance};
 use crate::catalog::Value;
+use crate::catalog::tensor::{DistanceMetric, QueryTensor, eval_tensor_distance};
 use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
@@ -347,7 +347,8 @@ impl BindingExpr for TensorPropDistanceExpr {
             _ => return Ok(Cow::Owned(Value::Null)),
         };
 
-        let Some((store, slot_id)) = ctx.catalog.get_tensor_slot(entity_id, key_id, is_edge)? else {
+        let Some((store, slot_id)) = ctx.catalog.get_tensor_slot(entity_id, key_id, is_edge)?
+        else {
             return Ok(Cow::Owned(Value::Null));
         };
 
@@ -355,7 +356,8 @@ impl BindingExpr for TensorPropDistanceExpr {
             TensorQueryArg::Expr(expr) => {
                 let q_val = expr.eval(ctx)?;
                 let mut guard = self.cache.lock().unwrap();
-                let hit = matches!(guard.as_ref(), Some(CachedQuery::ByValue(v, _)) if v == &*q_val);
+                let hit =
+                    matches!(guard.as_ref(), Some(CachedQuery::ByValue(v, _)) if v == &*q_val);
                 if hit {
                     let Some(CachedQuery::ByValue(_, qt)) = guard.as_ref() else {
                         unreachable!()

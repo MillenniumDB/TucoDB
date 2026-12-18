@@ -13,9 +13,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use tucodb::ValueResolver;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue, json};
+use tucodb::ValueResolver;
 
 use crate::auth::{AuthIdentity, TokenMetadata, TokenRole, extract_bearer};
 use crate::codec::{
@@ -113,8 +113,11 @@ async fn read_small_body(State(limit): State<usize>, req: Request, next: Next) -
             match axum::body::to_bytes(body, len).await {
                 Ok(bytes) => Request::from_parts(parts, axum::body::Body::from(bytes)),
                 Err(_) => {
-                    return ApiError::bad_request("INVALID_INPUT", "could not read the request body")
-                        .into_response();
+                    return ApiError::bad_request(
+                        "INVALID_INPUT",
+                        "could not read the request body",
+                    )
+                    .into_response();
                 }
             }
         }
@@ -123,11 +126,7 @@ async fn read_small_body(State(limit): State<usize>, req: Request, next: Next) -
     next.run(req).await
 }
 
-async fn cors_middleware(
-    State(state): State<Arc<AppState>>,
-    req: Request,
-    next: Next,
-) -> Response {
+async fn cors_middleware(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let origin = req
         .headers()
         .get(ORIGIN)
@@ -492,10 +491,8 @@ async fn export_snapshot(
     .await?;
 
     let mut resp = (StatusCode::OK, tar_bytes).into_response();
-    resp.headers_mut().insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("application/x-tar"),
-    );
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/x-tar"));
     Ok(resp)
 }
 
@@ -1053,7 +1050,8 @@ async fn mcp_endpoint(
 
     let resp = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let server = crate::mcp::McpServer::new(manager, allow_writes, default_timeout, max_timeout);
+        let server =
+            crate::mcp::McpServer::new(manager, allow_writes, default_timeout, max_timeout);
         server.handle(&body, &identity)
     })
     .await
@@ -1062,9 +1060,7 @@ async fn mcp_endpoint(
     match resp {
         Some(value) => {
             let mut response = Json(value).into_response();
-            if is_initialize
-                && let Ok(h) = HeaderValue::from_str(&new_session_id())
-            {
+            if is_initialize && let Ok(h) = HeaderValue::from_str(&new_session_id()) {
                 response.headers_mut().insert("Mcp-Session-Id", h);
             }
             Ok(response)

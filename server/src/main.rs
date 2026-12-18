@@ -20,22 +20,38 @@ fn print_usage(prog: &str) {
     eprintln!("Options:");
     eprintln!("  --data-dir <dir>           Run in multi-graph mode backed by <dir>");
     eprintln!("  --host <ip>                Bind address (default: 127.0.0.1)");
-    eprintln!("  --port <port>              Bind port (default: {}, 0 = ephemeral)", DEFAULT_PORT);
+    eprintln!(
+        "  --port <port>              Bind port (default: {}, 0 = ephemeral)",
+        DEFAULT_PORT
+    );
     eprintln!("  --read-only                Open database(s) in read-only mode");
-    eprintln!("  --create-if-missing        Create the graph folder if it does not exist (single mode)");
-    eprintln!("  --buffer-pool-mb <MB>      Page buffer pool size per database in MB (default: 64)");
-    eprintln!("  --admin-token <token>      Bootstrap admin bearer token (or env TUCODB_ADMIN_TOKEN)");
+    eprintln!(
+        "  --create-if-missing        Create the graph folder if it does not exist (single mode)"
+    );
+    eprintln!(
+        "  --buffer-pool-mb <MB>      Page buffer pool size per database in MB (default: 64)"
+    );
+    eprintln!(
+        "  --admin-token <token>      Bootstrap admin bearer token (or env TUCODB_ADMIN_TOKEN)"
+    );
     eprintln!("  --allow-unauthenticated    Allow binding to non-loopback without auth enabled");
     eprintln!("  --timeout-ms <ms>          Default query timeout in ms (default: 30000)");
     eprintln!("  --max-timeout-ms <ms>      Maximum query timeout in ms (default: 300000)");
     eprintln!("  --max-concurrent <n>       Maximum concurrent query/mutation workers");
     eprintln!("  --cors-origin <origin>     Allowed CORS origin (repeatable; use '*' for any)");
-    eprintln!("  --ui                       Serve the embedded Admin UI at /ui (requires the 'ui' feature)");
-    eprintln!("  --allow-writes             Enable the MCP execute (write) tool (requires the 'mcp' feature)");
+    eprintln!(
+        "  --ui                       Serve the embedded Admin UI at /ui (requires the 'ui' feature)"
+    );
+    eprintln!(
+        "  --allow-writes             Enable the MCP execute (write) tool (requires the 'mcp' feature)"
+    );
     eprintln!("  -h, --help                 Show this help message");
     eprintln!();
     eprintln!("Subcommands:");
-    eprintln!("  {} mcp <db_dir> [--data-dir <dir>] [--allow-writes]   Run the stdio MCP server", prog);
+    eprintln!(
+        "  {} mcp <db_dir> [--data-dir <dir>] [--allow-writes]   Run the stdio MCP server",
+        prog
+    );
     eprintln!("  -V, --version              Show version information");
 }
 
@@ -140,11 +156,10 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
             }
             "--max-timeout-ms" => {
                 let raw = next_val("--max-timeout-ms", &mut i)?;
-                let ms = raw
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|&v| v > 0)
-                    .ok_or_else(|| "--max-timeout-ms requires a positive integer".to_string())?;
+                let ms =
+                    raw.parse::<u64>().ok().filter(|&v| v > 0).ok_or_else(|| {
+                        "--max-timeout-ms requires a positive integer".to_string()
+                    })?;
                 max_timeout_ms = Some(ms);
             }
             "--max-concurrent" => {
@@ -255,7 +270,9 @@ async fn main() {
         .with_serve_ui(cli.serve_ui)
         .with_mcp_allow_writes(cli.allow_writes);
     if cli.serve_ui && !cfg!(feature = "ui") {
-        eprintln!("warning: --ui requested but this binary was built without the 'ui' feature; /ui will not be served");
+        eprintln!(
+            "warning: --ui requested but this binary was built without the 'ui' feature; /ui will not be served"
+        );
     }
     if let Some(token) = cli.admin_token {
         server_cfg = server_cfg.with_admin_token(token);
@@ -317,9 +334,9 @@ async fn main() {
 
 #[cfg(feature = "mcp")]
 fn run_mcp_stdio(args: &[String]) {
+    use std::time::Duration;
     use tucodb_server::DatabaseManager;
     use tucodb_server::mcp::{McpServer, run_stdio};
-    use std::time::Duration;
 
     let mut graph_folder: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
@@ -344,7 +361,9 @@ fn run_mcp_stdio(args: &[String]) {
                 buffer_pool_mb = args.get(i).and_then(|v| v.parse().ok());
             }
             "-h" | "--help" => {
-                eprintln!("Usage: tucodb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes] [--read-only]");
+                eprintln!(
+                    "Usage: tucodb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes] [--read-only]"
+                );
                 return;
             }
             other if other.starts_with('-') => {

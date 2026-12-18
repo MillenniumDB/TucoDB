@@ -1,8 +1,8 @@
+use crate::platform::time::unix_nanos;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use crate::platform::time::unix_nanos;
 
 use crate::error::{DatabaseError, Result};
 use crate::storage::page::PAGE_SIZE;
@@ -60,8 +60,8 @@ pub fn read_commit_record(db_file: &DbFile) -> Result<Option<u64>> {
     }
     let mut rec = [0u8; COMMIT_RECORD_SIZE];
     db_file.read_exact_at(&mut rec, len - COMMIT_RECORD_SIZE as u64)?;
-    let valid = rec[0..8] == COMMIT_RECORD_MAGIC
-        && fnv1a64(&[&rec[0..24]]).to_le_bytes() == rec[24..32];
+    let valid =
+        rec[0..8] == COMMIT_RECORD_MAGIC && fnv1a64(&[&rec[0..24]]).to_le_bytes() == rec[24..32];
     Ok(valid.then(|| u64::from_le_bytes(rec[8..16].try_into().unwrap())))
 }
 
@@ -188,7 +188,11 @@ impl ActiveJournal {
 
     /// Appends the original 4 KB before-image of `page_number` if it existed before this
     /// transaction and has not already been logged.
-    pub fn record_page(&mut self, page_number: u32, original_bytes: &[u8; PAGE_SIZE]) -> Result<()> {
+    pub fn record_page(
+        &mut self,
+        page_number: u32,
+        original_bytes: &[u8; PAGE_SIZE],
+    ) -> Result<()> {
         if self.sticky_error.is_some() {
             return self.check_error();
         }
@@ -268,7 +272,9 @@ impl ActiveJournal {
         self.check_error()?;
         #[cfg(test)]
         if tests::FAIL_COMMIT.with(std::cell::Cell::get) {
-            return Err(DatabaseError::Io(io::Error::other("injected commit failure")));
+            return Err(DatabaseError::Io(io::Error::other(
+                "injected commit failure",
+            )));
         }
         let zeros = [0u8; JOURNAL_HEADER_SIZE];
         if let Err(e) = self.file_mut().write_all_at(&zeros, 0) {
@@ -400,7 +406,10 @@ pub fn recover_journal_file(
     if page_size != PAGE_SIZE {
         return Err(DatabaseError::CorruptedDatabase(
             journal_path.to_path_buf(),
-            format!("Journal page size {} does not match {}", page_size, PAGE_SIZE),
+            format!(
+                "Journal page size {} does not match {}",
+                page_size, PAGE_SIZE
+            ),
         ));
     }
 
@@ -420,7 +429,9 @@ pub fn recover_journal_file(
     while let Some(rec_header) = reader.get(pos, JOURNAL_RECORD_HEADER_SIZE)? {
         let page_number = u32::from_le_bytes(rec_header[0..4].try_into().unwrap());
         let stored_cksum = u64::from_le_bytes(rec_header[4..12].try_into().unwrap());
-        let Some(record) = reader.get(pos, JOURNAL_RECORD_SIZE)? else { break };
+        let Some(record) = reader.get(pos, JOURNAL_RECORD_SIZE)? else {
+            break;
+        };
         let page_bytes = &record[12..JOURNAL_RECORD_SIZE];
 
         let expected_cksum = fnv1a64(&[&nonce_le, &record[0..4], page_bytes]);
@@ -463,12 +474,19 @@ struct JournalReader {
 impl JournalReader {
     fn new(file: DbFile) -> Result<Self> {
         let len = file.len()?;
-        Ok(Self { file, len, buf: Vec::new(), buf_start: 0 })
+        Ok(Self {
+            file,
+            len,
+            buf: Vec::new(),
+            buf_start: 0,
+        })
     }
 
     /// The `n` bytes at `pos`, or `None` if the journal ends before them.
     fn get(&mut self, pos: u64, n: usize) -> Result<Option<&[u8]>> {
-        let Some(end) = pos.checked_add(n as u64) else { return Ok(None) };
+        let Some(end) = pos.checked_add(n as u64) else {
+            return Ok(None);
+        };
         if end > self.len {
             return Ok(None);
         }
@@ -520,7 +538,9 @@ pub(crate) mod tests {
 
         let mut journal = ActiveJournal::create(&Vfs::Os, &db_path, pages).unwrap();
         for p in 0..pages {
-            journal.record_page(p, &[(p % 251) as u8; PAGE_SIZE]).unwrap();
+            journal
+                .record_page(p, &[(p % 251) as u8; PAGE_SIZE])
+                .unwrap();
         }
         journal.sync().unwrap();
         let jpath = journal_path_for(&db_path);
@@ -532,13 +552,24 @@ pub(crate) mod tests {
 
         MAX_READ.with(|m| m.set(0));
         let db = Vfs::Os.open(&db_path, OpenMode::ReadWrite).unwrap();
-        assert_eq!(recover_journal_file(&Vfs::Os, &jpath, &db).unwrap(), Some(pages));
+        assert_eq!(
+            recover_journal_file(&Vfs::Os, &jpath, &db).unwrap(),
+            Some(pages)
+        );
         let max_read = MAX_READ.with(Cell::get);
-        assert!(max_read <= JOURNAL_READ_CHUNK && max_read * 10 < journal_len, "read {max_read} of {journal_len}");
+        assert!(
+            max_read <= JOURNAL_READ_CHUNK && max_read * 10 < journal_len,
+            "read {max_read} of {journal_len}"
+        );
 
         let db_bytes = std::fs::read(&db_path).unwrap();
         for p in 0..pages as usize {
-            assert!(db_bytes[p * PAGE_SIZE..(p + 1) * PAGE_SIZE].iter().all(|&b| b == (p % 251) as u8), "page {p}");
+            assert!(
+                db_bytes[p * PAGE_SIZE..(p + 1) * PAGE_SIZE]
+                    .iter()
+                    .all(|&b| b == (p % 251) as u8),
+                "page {p}"
+            );
         }
     }
 
@@ -560,7 +591,10 @@ pub(crate) mod tests {
         std::fs::write(&jpath, raw).unwrap();
 
         let db = Vfs::Os.open(&db_path, OpenMode::ReadWrite).unwrap();
-        assert_eq!(recover_journal_file(&Vfs::Os, &jpath, &db).unwrap(), Some(1));
+        assert_eq!(
+            recover_journal_file(&Vfs::Os, &jpath, &db).unwrap(),
+            Some(1)
+        );
         assert_eq!(std::fs::read(&db_path).unwrap()[0], 3);
     }
 
@@ -574,14 +608,26 @@ pub(crate) mod tests {
 
         let start = dir_syncs();
         let mut journal = ActiveJournal::create(&Vfs::Os, &db_path, 1).unwrap();
-        assert_eq!(dir_syncs(), start, "creation alone writes nothing to .db, so no sync yet");
+        assert_eq!(
+            dir_syncs(),
+            start,
+            "creation alone writes nothing to .db, so no sync yet"
+        );
         journal.record_page(0, &[1u8; PAGE_SIZE]).unwrap();
         journal.sync().unwrap();
-        assert_eq!(dir_syncs(), start + 1, "the first sync must also sync the directory");
+        assert_eq!(
+            dir_syncs(),
+            start + 1,
+            "the first sync must also sync the directory"
+        );
         journal.sync().unwrap();
         assert_eq!(dir_syncs(), start + 1);
         journal.commit().unwrap();
-        assert_eq!(dir_syncs(), start + 2, "the journal deletion must be synced");
+        assert_eq!(
+            dir_syncs(),
+            start + 2,
+            "the journal deletion must be synced"
+        );
         journal.remove_committed();
         assert!(!journal_path_for(&db_path).exists());
     }
@@ -602,7 +648,10 @@ pub(crate) mod tests {
         db.set_len(PAGE_SIZE as u64).unwrap();
         // Recovery from this journal truncates the appended page.
         drop(journal);
-        assert_eq!(recover_journal_file(&Vfs::Os, &journal_path_for(&db_path), &db).unwrap(), Some(0));
+        assert_eq!(
+            recover_journal_file(&Vfs::Os, &journal_path_for(&db_path), &db).unwrap(),
+            Some(0)
+        );
         assert_eq!(db.len().unwrap(), 0);
     }
 }
@@ -632,7 +681,11 @@ mod commit_tests {
         let db = Vfs::Os.open(&db_path, OpenMode::ReadWrite).unwrap();
         assert_eq!(recover_journal_file(&Vfs::Os, &jpath, &db).unwrap(), None);
         assert!(!jpath.exists());
-        assert_eq!(std::fs::read(&db_path).unwrap()[0], 7, "the commit was rolled back");
+        assert_eq!(
+            std::fs::read(&db_path).unwrap()[0],
+            7,
+            "the commit was rolled back"
+        );
     }
 
     /// S10: if `commit` fails, the journal is still valid, so rolling back restores the page.

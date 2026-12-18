@@ -168,7 +168,10 @@ impl AppState {
     /// Registers a new cooperative cancellation token tracked for graceful shutdown.
     pub fn new_cancel_token(&self) -> Arc<AtomicBool> {
         let token = Arc::new(AtomicBool::new(false));
-        let mut guard = self.active_cancels.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .active_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard.retain(|w| w.strong_count() > 0);
         guard.push(Arc::downgrade(&token));
         token
@@ -176,7 +179,10 @@ impl AppState {
 
     /// Signals cancellation to all currently active queries/streams/mutations.
     pub fn cancel_all_inflight(&self) {
-        let guard = self.active_cancels.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self
+            .active_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for weak in guard.iter() {
             if let Some(tok) = weak.upgrade() {
                 tok.store(true, Ordering::Relaxed);

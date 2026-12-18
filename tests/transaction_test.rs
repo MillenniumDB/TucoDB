@@ -29,11 +29,9 @@ fn check_all_14_trees(catalog: &GraphCatalog) {
 #[test]
 fn test_page_allocator_reuses_freed_and_continuation_pages() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // 1. Register enough secondary indexes to spill onto continuation pages
     for i in 0..35 {
@@ -122,11 +120,9 @@ fn test_transaction_commit_explicit_rollback_and_drop_rollback() {
 
     // 2. Test explicit rollback + read-your-own-writes
     {
-        let db = Database::open_with_config(
-            &db_path,
-            DatabaseConfig::default().with_buffer_pool_mb(4),
-        )
-        .unwrap();
+        let db =
+            Database::open_with_config(&db_path, DatabaseConfig::default().with_buffer_pool_mb(4))
+                .unwrap();
         let initial_pages = db.stats().unwrap().page_count;
 
         let mut tx = db.begin_write().unwrap();
@@ -177,13 +173,12 @@ fn test_transaction_commit_explicit_rollback_and_drop_rollback() {
     }
 
     // 4. Reopen and verify committed state persisted cleanly
-    let db = Database::open_with_config(
-        &db_path,
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db = Database::open_with_config(&db_path, DatabaseConfig::default().with_buffer_pool_mb(4))
+        .unwrap();
     assert_eq!(db.stats().unwrap().node_count, 1);
-    let res = db.query("MATCH (?p :Person) RETURN ?p.age AS ?age").unwrap();
+    let res = db
+        .query("MATCH (?p :Person) RETURN ?p.age AS ?age")
+        .unwrap();
     assert_eq!(res.len(), 1);
     assert_eq!(res.rows()[0].get(0), Some(&Value::Int(30)));
     check_all_14_trees(db.catalog());
@@ -224,7 +219,9 @@ fn test_rollback_under_buffer_pool_eviction_pressure() {
     assert_eq!(db.stats().unwrap().node_count, 1);
     assert_eq!(db.stats().unwrap().edge_count, 0);
     assert_eq!(db.stats().unwrap().page_count, pages_before);
-    let res = db.query("MATCH (?p :Person) RETURN ?p.name AS ?name").unwrap();
+    let res = db
+        .query("MATCH (?p :Person) RETURN ?p.name AS ?name")
+        .unwrap();
     assert_eq!(res.len(), 1);
     assert_eq!(res.rows()[0].get(0), Some(&Value::from("SeedNode")));
     check_all_14_trees(db.catalog());
@@ -308,7 +305,10 @@ fn test_crash_recovery_replays_journal_on_reopen_and_blocks_read_only() {
         .query("MATCH (?p :Person) ORDER BY ?p.age ASC RETURN ?p.name AS ?name, ?p.age AS ?age")
         .unwrap();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows.rows()[0].get_by_name("name"), Some(&Value::from("Bob")));
+    assert_eq!(
+        rows.rows()[0].get_by_name("name"),
+        Some(&Value::from("Bob"))
+    );
     assert_eq!(rows.rows()[0].get_by_name("age"), Some(&Value::Int(25)));
     assert_eq!(
         rows.rows()[1].get_by_name("name"),
@@ -336,11 +336,8 @@ fn test_corrupted_truncated_journal_is_ignored_safely() {
     let j_path = journal_path_for(Path::new(&db_path));
     fs::write(&j_path, b"RDBJRNL1_TRUNCATED").unwrap();
 
-    let db = Database::open_with_config(
-        &db_path,
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db = Database::open_with_config(&db_path, DatabaseConfig::default().with_buffer_pool_mb(4))
+        .unwrap();
     assert!(!j_path.exists());
     assert_eq!(db.stats().unwrap().node_count, 1);
     check_all_14_trees(db.catalog());
@@ -423,7 +420,8 @@ fn test_batched_write_back_rollback_and_commit() {
         let stats_before = db.buffer_pool_stats();
         {
             let mut tx = db.begin_write().unwrap();
-            tx.execute("MATCH (?p :Person) WHERE ?p.age < 25 DELETE ?p").unwrap();
+            tx.execute("MATCH (?p :Person) WHERE ?p.age < 25 DELETE ?p")
+                .unwrap();
             tx.execute("MATCH (?p :Person) SET ?p.age = ?p.age + 1000, ?p :Touched")
                 .unwrap();
             // Dirty frames (evicted ones and their write-back batch) reached .db mid-transaction.
@@ -436,14 +434,20 @@ fn test_batched_write_back_rollback_and_commit() {
         assert_eq!(db.stats().unwrap().page_count, pages_before);
         check_all_14_trees(db.catalog());
 
-        db.execute("MATCH (?p :Person) WHERE ?p.age < 25 DELETE ?p").unwrap();
-        db.execute("MATCH (?p :Person) SET ?p.age = ?p.age + 1000").unwrap();
+        db.execute("MATCH (?p :Person) WHERE ?p.age < 25 DELETE ?p")
+            .unwrap();
+        db.execute("MATCH (?p :Person) SET ?p.age = ?p.age + 1000")
+            .unwrap();
     }
 
     let db = Database::open(&db_path).unwrap();
     let after = snapshot(&db);
     assert_eq!(after.len(), 1000);
     assert_eq!(db.stats().unwrap().node_count, 1000);
-    assert!(db.query("MATCH (?p :Person) WHERE ?p.age < 1025 RETURN ?p").unwrap().is_empty());
+    assert!(
+        db.query("MATCH (?p :Person) WHERE ?p.age < 1025 RETURN ?p")
+            .unwrap()
+            .is_empty()
+    );
     check_all_14_trees(db.catalog());
 }

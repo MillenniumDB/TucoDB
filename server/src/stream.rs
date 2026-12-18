@@ -6,12 +6,12 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use tucodb::{Database, Params, ValueResolver};
 use serde_json::{Value as JsonValue, json};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
 use tokio_stream::Stream;
 use tokio_stream::wrappers::ReceiverStream;
+use tucodb::{Database, Params, ValueResolver};
 
 use crate::codec::{OutputFormat, encode_resolved_value};
 use crate::error::ApiError;
@@ -115,23 +115,23 @@ pub fn spawn_ndjson_query_stream(
             })
         };
 
-        let mut stream = match db.query_stream_with_cancel(&mql, &params, Arc::clone(&worker_cancel))
-        {
-            Ok(s) => s,
-            Err(err) => {
-                let api_err = ApiError::from_db(err, worker_timed_out.load(Ordering::Relaxed));
-                let _ = send_json(
-                    json!({
-                        "type": "error",
-                        "code": api_err.code,
-                        "message": api_err.message,
-                    }),
-                    true,
-                );
-                timeout_abort.abort();
-                return;
-            }
-        };
+        let mut stream =
+            match db.query_stream_with_cancel(&mql, &params, Arc::clone(&worker_cancel)) {
+                Ok(s) => s,
+                Err(err) => {
+                    let api_err = ApiError::from_db(err, worker_timed_out.load(Ordering::Relaxed));
+                    let _ = send_json(
+                        json!({
+                            "type": "error",
+                            "code": api_err.code,
+                            "message": api_err.message,
+                        }),
+                        true,
+                    );
+                    timeout_abort.abort();
+                    return;
+                }
+            };
 
         if !send_json(
             json!({
@@ -171,10 +171,8 @@ pub fn spawn_ndjson_query_stream(
                         Ok(vals) => vals,
                         Err(err) => {
                             drop(stream);
-                            let api_err = ApiError::from_db(
-                                err,
-                                worker_timed_out.load(Ordering::Relaxed),
-                            );
+                            let api_err =
+                                ApiError::from_db(err, worker_timed_out.load(Ordering::Relaxed));
                             let _ = send_json(
                                 json!({
                                     "type": "error",

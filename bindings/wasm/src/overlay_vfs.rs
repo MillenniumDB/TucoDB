@@ -246,8 +246,14 @@ enum FileNode {
 impl FileNode {
     fn len(&self) -> u64 {
         match self {
-            FileNode::Cow(st) => st.lock().unwrap_or_else(PoisonError::into_inner).logical_len,
-            FileNode::Overlay(buf) => buf.lock().unwrap_or_else(PoisonError::into_inner).len() as u64,
+            FileNode::Cow(st) => {
+                st.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .logical_len
+            }
+            FileNode::Overlay(buf) => {
+                buf.lock().unwrap_or_else(PoisonError::into_inner).len() as u64
+            }
         }
     }
 
@@ -270,7 +276,9 @@ impl FileNode {
                 guard.read_exact_at(&mut out, 0)?;
                 Ok(out)
             }
-            FileNode::Overlay(buf) => Ok(buf.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            FileNode::Overlay(buf) => {
+                Ok(buf.lock().unwrap_or_else(PoisonError::into_inner).clone())
+            }
         }
     }
 }
@@ -406,7 +414,11 @@ impl CowOverlayVfs {
         }
     }
 
-    fn open_bound(self: &Arc<Self>, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FileBackend>> {
+    fn open_bound(
+        self: &Arc<Self>,
+        path: &Path,
+        mode: OpenMode,
+    ) -> io::Result<Box<dyn FileBackend>> {
         let norm = normalize_path(path);
         let (create, truncate, file_writable) = match mode {
             OpenMode::Read => (false, false, false),
@@ -433,7 +445,9 @@ impl CowOverlayVfs {
             if truncate {
                 match existing {
                     FileNode::Cow(cow) => {
-                        cow.lock().unwrap_or_else(PoisonError::into_inner).set_len(0)?;
+                        cow.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .set_len(0)?;
                     }
                     FileNode::Overlay(buf) => {
                         buf.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -725,7 +739,10 @@ impl FileBackend for OverlayFileHandle {
     }
 
     fn try_lock(&self, shared: bool) -> Result<(), FileLockError> {
-        let mut held = self.held_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self
+            .held_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if held.is_some() {
             return Ok(());
         }
@@ -908,7 +925,9 @@ mod tests {
         let vfs = CowOverlayVfs::from_single_source("/ro/graph.db", source, false);
         let cfg = DatabaseConfig::default()
             .with_read_only(true)
-            .with_vfs(Vfs::Custom(Arc::new(CowOverlayBackend::new(Arc::clone(&vfs)))));
+            .with_vfs(Vfs::Custom(Arc::new(CowOverlayBackend::new(Arc::clone(
+                &vfs,
+            )))));
 
         let db = Database::open_with_config("/ro", cfg).unwrap();
         let res = db
@@ -926,8 +945,9 @@ mod tests {
         let raw_snapshot = raw.clone();
         let source: Arc<dyn ReadOnlySource> = Arc::new(VecReadOnlySource(raw));
         let vfs = CowOverlayVfs::from_single_source("/cow/graph.db", source, true);
-        let cfg = DatabaseConfig::default()
-            .with_vfs(Vfs::Custom(Arc::new(CowOverlayBackend::new(Arc::clone(&vfs)))));
+        let cfg = DatabaseConfig::default().with_vfs(Vfs::Custom(Arc::new(
+            CowOverlayBackend::new(Arc::clone(&vfs)),
+        )));
 
         let db = Database::open_with_config("/cow", cfg).unwrap();
         assert_eq!(vfs.dirty_page_count(), 0);
@@ -1003,8 +1023,9 @@ mod tests {
             .collect();
 
         let vfs = CowOverlayVfs::from_sources(sources, true);
-        let cfg = DatabaseConfig::default()
-            .with_vfs(Vfs::Custom(Arc::new(CowOverlayBackend::new(Arc::clone(&vfs)))));
+        let cfg = DatabaseConfig::default().with_vfs(Vfs::Custom(Arc::new(
+            CowOverlayBackend::new(Arc::clone(&vfs)),
+        )));
         let db = Database::open_with_config("/tdir", cfg).unwrap();
 
         // Read existing tensors zero-copy (0 dirty pages)

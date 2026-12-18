@@ -3,8 +3,8 @@
 
 #[cfg(target_arch = "wasm32")]
 pub fn install_js_clock() {
-    use tucodb::platform::time::{WasmClock, install_wasm_clock};
     use js_sys::{Date, Reflect};
+    use tucodb::platform::time::{WasmClock, install_wasm_clock};
     use wasm_bindgen::{JsCast, JsValue};
     use web_sys::Performance;
 

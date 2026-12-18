@@ -30,7 +30,6 @@ pub use storage::buffer_manager::{
 };
 pub use storage::file::FileLockError;
 pub use storage::page::{PAGE_SIZE, PageGuard, PageId};
-pub use storage::vfs::{DbFile, FileBackend, MemFile, MemFs, OpenMode, Vfs, VfsBackend};
 pub use storage::sparse_search::{
     Bm25BuildSummary, Bm25Config, Bm25Index, Bm25IndexHook, Bm25SearchHit, EntityFilter,
     FusionMethod, HybridSearchHit, PostingCursor, PostingPayload, StopwordList,
@@ -39,3 +38,4 @@ pub use storage::text_search::{
     NormalizeType, PagedTrie, SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig,
     TextIndexHook, TextSearchHit, TokenizeType,
 };
+pub use storage::vfs::{DbFile, FileBackend, MemFile, MemFs, OpenMode, Vfs, VfsBackend};

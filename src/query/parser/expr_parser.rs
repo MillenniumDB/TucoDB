@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, string_tensor_syntax_error};
+use crate::catalog::{
+    DateTime, Decimal, DistanceMetric, GraphCatalog, Value, string_tensor_syntax_error,
+};
 use crate::query::expr::{EditDistanceMetric, NormalizeForm, compile_regex, validate_regex_flags};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
-use crate::query::parser::{MAX_PARSE_DEPTH, QueryParser};
 use crate::query::parser::lexer::{Span, Token, TokenKind, int_min_magnitude_out_of_range};
+use crate::query::parser::{MAX_PARSE_DEPTH, QueryParser};
 use crate::query::var::{VarManager, VarType};
 
 /// Pratt parser for MQL expressions.
@@ -1141,8 +1143,7 @@ mod tests {
 
     #[test]
     fn test_parse_regex_function() {
-        let (expr, var_mgr) =
-            parse_test_expr(r#"REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i")"#);
+        let (expr, var_mgr) = parse_test_expr(r#"REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i")"#);
         let x = var_mgr.vars()[0].clone();
         assert_eq!(
             expr,
@@ -1260,8 +1261,14 @@ mod tests {
         for (input, expected_err) in [
             ("EDIT_DISTANCE()", "requires 2 or 3 arguments"),
             ("EDIT_DISTANCE(?x)", "requires 2 or 3 arguments"),
-            (r#"EDIT_DISTANCE(?x, "a", "LCS", "extra")"#, "accepts at most 3 arguments"),
-            (r#"EDIT_DISTANCE(?x, "a", "BOGUS")"#, "Invalid EDIT_DISTANCE metric 'BOGUS'"),
+            (
+                r#"EDIT_DISTANCE(?x, "a", "LCS", "extra")"#,
+                "accepts at most 3 arguments",
+            ),
+            (
+                r#"EDIT_DISTANCE(?x, "a", "BOGUS")"#,
+                "Invalid EDIT_DISTANCE metric 'BOGUS'",
+            ),
         ] {
             let mut lexer = Lexer::new(input);
             let tokens = lexer.tokenize().expect("lexing failed");
@@ -1376,7 +1383,9 @@ mod tests {
                     var: x2,
                     key: "name".to_string(),
                 }),
-                form: Some(Box::new(LogicalExpr::Literal(Value::string("nfc_casefold")))),
+                form: Some(Box::new(LogicalExpr::Literal(Value::string(
+                    "nfc_casefold"
+                )))),
             }
         );
 
@@ -1395,8 +1404,14 @@ mod tests {
 
         for (input, expected_err) in [
             ("NORMALIZE()", "requires 1 or 2 arguments"),
-            (r#"NORMALIZE(?x, "NFC", "extra")"#, "accepts at most 2 arguments"),
-            (r#"NORMALIZE(?x, "BOGUS")"#, "Invalid NORMALIZE form 'BOGUS'"),
+            (
+                r#"NORMALIZE(?x, "NFC", "extra")"#,
+                "accepts at most 2 arguments",
+            ),
+            (
+                r#"NORMALIZE(?x, "BOGUS")"#,
+                "Invalid NORMALIZE form 'BOGUS'",
+            ),
         ] {
             let mut lexer = Lexer::new(input);
             let tokens = lexer.tokenize().expect("lexing failed");

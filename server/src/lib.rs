@@ -23,10 +23,10 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tucodb::{Database, DatabaseConfig};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tucodb::{Database, DatabaseConfig};
 
 pub use auth::{AuthIdentity, TokenMetadata, TokenRole, TokenStore};
 pub use codec::OutputFormat;
@@ -132,9 +132,9 @@ pub async fn start_server_with_parts(
     let listener = TcpListener::bind(config.bind_addr).await.map_err(|e| {
         ApiError::internal(format!("Failed to bind to '{}': {e}", config.bind_addr))
     })?;
-    let addr = listener.local_addr().map_err(|e| {
-        ApiError::internal(format!("Failed to inspect bound socket address: {e}"))
-    })?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| ApiError::internal(format!("Failed to inspect bound socket address: {e}")))?;
 
     let state = Arc::new(AppState::new(db_manager, tokens, config));
     let app = routes::build_router(Arc::clone(&state));

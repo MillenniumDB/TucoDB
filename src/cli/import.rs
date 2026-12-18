@@ -13,17 +13,28 @@ pub fn print_usage(prog: &str) {
         prog
     );
     eprintln!("  {} import [OPTIONS] - <output_graph_folder>", prog);
-    eprintln!("  <stream> | {} import [OPTIONS] <output_graph_folder>", prog);
+    eprintln!(
+        "  <stream> | {} import [OPTIONS] <output_graph_folder>",
+        prog
+    );
     eprintln!();
     eprintln!("Examples:");
     eprintln!("  {} import data/graph.qm data/my_graph", prog);
-    eprintln!("  {} import --temp-dir /tmp/sort --mem-limit 1000000 data/graph.qm data/my_graph", prog);
-    eprintln!("  bzcat data/graph.qm.bz2 | {} import - data/my_graph", prog);
+    eprintln!(
+        "  {} import --temp-dir /tmp/sort --mem-limit 1000000 data/graph.qm data/my_graph",
+        prog
+    );
+    eprintln!(
+        "  bzcat data/graph.qm.bz2 | {} import - data/my_graph",
+        prog
+    );
     eprintln!("  bzcat data/graph.qm.bz2 | {} import data/my_graph", prog);
     eprintln!();
     eprintln!("Options:");
     eprintln!("  --temp-dir <dir>       Directory for external-sort spill files");
-    eprintln!("  --mem-limit <tuples>   In-memory tuple limit before spilling to disk (default: 2000000)");
+    eprintln!(
+        "  --mem-limit <tuples>   In-memory tuple limit before spilling to disk (default: 2000000)"
+    );
     eprintln!("  -h, --help             Show this help message");
 }
 

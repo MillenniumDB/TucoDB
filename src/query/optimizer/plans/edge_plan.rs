@@ -149,11 +149,7 @@ impl Plan for EdgePlan {
             VarOr::Term(nid) => format!("Node({})", nid.id),
         };
         let label_desc = match &self.label {
-            VarOr::Var(v) => format!(
-                "{} [{}]",
-                v,
-                if self.label_assigned { "in" } else { "out" }
-            ),
+            VarOr::Var(v) => format!("{} [{}]", v, if self.label_assigned { "in" } else { "out" }),
             VarOr::Term(lid) => self
                 .catalog
                 .get_label_name(*lid)

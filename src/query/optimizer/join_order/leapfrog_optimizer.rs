@@ -7,10 +7,10 @@ use crate::query::executor::binding_id_iter::leapfrog::{
     BptTrieIter, ConcreteTrieIter, LeapfrogFollower, LeapfrogJoin, LeapfrogLevel, PrefixBinding,
     TrieColumn, UnionTrieIter,
 };
+use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::optimizer::plans::property_eq::{
     equality_value_ranges, is_point, retain_present_ranges,
 };
-use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::var::{Var, VarType};
 use crate::storage::bplus_tree::Record;
 use crate::storage::page::PageId;
@@ -203,7 +203,8 @@ impl LeapfrogOptimizer {
             if !kid.is_valid() {
                 return Ok(None);
             }
-            let Some(values) = point_values(catalog, &catalog.key_value_node, kid, &np.value)? else {
+            let Some(values) = point_values(catalog, &catalog.key_value_node, kid, &np.value)?
+            else {
                 return Ok(None);
             };
             let node = match &np.node {
@@ -225,7 +226,8 @@ impl LeapfrogOptimizer {
             if !kid.is_valid() {
                 return Ok(None);
             }
-            let Some(values) = point_values(catalog, &catalog.key_value_edge, kid, &ep.value)? else {
+            let Some(values) = point_values(catalog, &catalog.key_value_edge, kid, &ep.value)?
+            else {
                 return Ok(None);
             };
             let edge = match &ep.edge {
@@ -347,8 +349,11 @@ impl LeapfrogOptimizer {
 
         let mut chosen_order: Option<Vec<Var>> = None;
         for cand in candidate_orders {
-            let pos_map: HashMap<Var, usize> =
-                cand.iter().enumerate().map(|(i, v)| (v.clone(), i)).collect();
+            let pos_map: HashMap<Var, usize> = cand
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v.clone(), i))
+                .collect();
             if rels
                 .iter()
                 .all(|r| can_build_trie_iter(r, safe_assigned_vars, &pos_map))
@@ -455,7 +460,10 @@ impl LeapfrogOptimizer {
             })
             .collect();
 
-        Ok(Some((LeapfrogJoin::new_concrete(trie_iters, levels), var_order)))
+        Ok(Some((
+            LeapfrogJoin::new_concrete(trie_iters, levels),
+            var_order,
+        )))
     }
 }
 
@@ -958,14 +966,20 @@ fn build_trie_iter(
                     safe,
                     pos_map,
                 )?;
-                let child_sig = make_trie_sig(catalog.key_value_node.root_page_id, &pb, &cols, &vars);
+                let child_sig =
+                    make_trie_sig(catalog.key_value_node.root_page_id, &pb, &cols, &vars);
                 // A union's signature lists every child's prefix, so it only matches an
                 // identical union when deduplicating identical-prefix participants.
                 match &mut sig {
                     None => sig = Some(child_sig),
                     Some(s) => s.prefix.extend(child_sig.prefix),
                 }
-                children.push(BptTrieIter::new(catalog.key_value_node.clone(), "key_value_node", pb, cols));
+                children.push(BptTrieIter::new(
+                    catalog.key_value_node.clone(),
+                    "key_value_node",
+                    pb,
+                    cols,
+                ));
                 out_vars = vars;
             }
             let iter = if children.len() == 1 {
@@ -991,14 +1005,20 @@ fn build_trie_iter(
                     safe,
                     pos_map,
                 )?;
-                let child_sig = make_trie_sig(catalog.key_value_edge.root_page_id, &pb, &cols, &vars);
+                let child_sig =
+                    make_trie_sig(catalog.key_value_edge.root_page_id, &pb, &cols, &vars);
                 // A union's signature lists every child's prefix, so it only matches an
                 // identical union when deduplicating identical-prefix participants.
                 match &mut sig {
                     None => sig = Some(child_sig),
                     Some(s) => s.prefix.extend(child_sig.prefix),
                 }
-                children.push(BptTrieIter::new(catalog.key_value_edge.clone(), "key_value_edge", pb, cols));
+                children.push(BptTrieIter::new(
+                    catalog.key_value_edge.clone(),
+                    "key_value_edge",
+                    pb,
+                    cols,
+                ));
                 out_vars = vars;
             }
             let iter = if children.len() == 1 {
@@ -1032,12 +1052,7 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
-                let sig = make_trie_sig(
-                    catalog.label_from_to_edge.root_page_id,
-                    &pb,
-                    &cols,
-                    &vars,
-                );
+                let sig = make_trie_sig(catalog.label_from_to_edge.root_page_id, &pb, &cols, &vars);
                 let it = BptTrieIter::new(
                     catalog.label_from_to_edge.clone(),
                     "label_from_to_edge",
@@ -1057,12 +1072,7 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
-                let sig = make_trie_sig(
-                    catalog.label_to_from_edge.root_page_id,
-                    &pb,
-                    &cols,
-                    &vars,
-                );
+                let sig = make_trie_sig(catalog.label_to_from_edge.root_page_id, &pb, &cols, &vars);
                 let it = BptTrieIter::new(
                     catalog.label_to_from_edge.clone(),
                     "label_to_from_edge",
@@ -1082,12 +1092,7 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
-                let sig = make_trie_sig(
-                    catalog.from_to_label_edge.root_page_id,
-                    &pb,
-                    &cols,
-                    &vars,
-                );
+                let sig = make_trie_sig(catalog.from_to_label_edge.root_page_id, &pb, &cols, &vars);
                 let it = BptTrieIter::new(
                     catalog.from_to_label_edge.clone(),
                     "from_to_label_edge",
@@ -1107,12 +1112,7 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
-                let sig = make_trie_sig(
-                    catalog.to_label_from_edge.root_page_id,
-                    &pb,
-                    &cols,
-                    &vars,
-                );
+                let sig = make_trie_sig(catalog.to_label_from_edge.root_page_id, &pb, &cols, &vars);
                 let it = BptTrieIter::new(
                     catalog.to_label_from_edge.clone(),
                     "to_label_from_edge",
@@ -1132,12 +1132,7 @@ fn build_trie_iter(
                 safe,
                 pos_map,
             ) {
-                let sig = make_trie_sig(
-                    catalog.edge_from_to_label.root_page_id,
-                    &pb,
-                    &cols,
-                    &vars,
-                );
+                let sig = make_trie_sig(catalog.edge_from_to_label.root_page_id, &pb, &cols, &vars);
                 let it = BptTrieIter::new(
                     catalog.edge_from_to_label.clone(),
                     "edge_from_to_label",

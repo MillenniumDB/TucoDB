@@ -14,9 +14,9 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
 
+use tokio::sync::oneshot;
 use tucodb::{Database, DatabaseConfig};
 use tucodb_server::{ServerConfig, start_server_multi, start_server_single};
-use tokio::sync::oneshot;
 
 use crate::PyDatabase;
 use crate::errors::to_py_err;
@@ -215,8 +215,9 @@ impl PyServer {
             return Self::start(py, Source::Multi(dir, db_cfg), cfg, read_only);
         }
 
-        let obj = path_or_db
-            .ok_or_else(|| PyValueError::new_err("Provide a path, an open Database, or data_dir"))?;
+        let obj = path_or_db.ok_or_else(|| {
+            PyValueError::new_err("Provide a path, an open Database, or data_dir")
+        })?;
 
         // Share an already-open Database handle if one was passed.
         if let Ok(db) = obj.extract::<PyRef<'_, PyDatabase>>() {

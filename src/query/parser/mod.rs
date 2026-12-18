@@ -12,9 +12,7 @@ use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::op::{
     AggregateSpec, DescribeFlag, DescribeFlagKind, DescribeTarget, Op,
 };
-use crate::query::logical::path::{
-    PathExpr, PathMode, PathPattern, PathRestrictor, PathSelector,
-};
+use crate::query::logical::path::{PathExpr, PathMode, PathPattern, PathRestrictor, PathSelector};
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::logical::update::{DeleteTarget, InsertNodeTarget, UpdateAction};
 use crate::query::params::Params;
@@ -299,7 +297,7 @@ impl<'a> QueryParser<'a> {
                 }
                 _ => {
                     return Err(
-                        "Each branch of a UNION query must end with a RETURN clause".to_string(),
+                        "Each branch of a UNION query must end with a RETURN clause".to_string()
                     );
                 }
             };
@@ -852,15 +850,14 @@ impl<'a> QueryParser<'a> {
                         return Err(int_min_magnitude_out_of_range(tok.span));
                     }
                     TokenKind::Parameter(param_name) => {
-                        let val = self
-                            .params
-                            .and_then(|p| p.get(&param_name))
-                            .ok_or_else(|| {
+                        let val = self.params.and_then(|p| p.get(&param_name)).ok_or_else(
+                            || {
                                 format!(
                                     "Missing query parameter '${}' after LIMIT at line {}, col {}",
                                     param_name, tok.span.line, tok.span.col
                                 )
-                            })?;
+                            },
+                        )?;
                         match val {
                             Value::Int(i) if *i >= 0 => Some(*i as u64),
                             other => {
@@ -935,7 +932,10 @@ impl<'a> QueryParser<'a> {
                     let id = id_str.parse::<u64>().map_err(|_| {
                         format!(
                             "Invalid edge id '{}': value exceeds u64::MAX ({}) at line {}, col {}",
-                            name, u64::MAX, tok.span.line, tok.span.col
+                            name,
+                            u64::MAX,
+                            tok.span.line,
+                            tok.span.col
                         )
                     })?;
                     DescribeTarget::Edge(id)
@@ -1038,10 +1038,10 @@ impl<'a> QueryParser<'a> {
             headers.push(format!("?{}", flag.kind.col_name()));
             // Use fresh internal vars so section columns never collide with user variables
             // (e.g. `MATCH (?labels) DESCRIBE ?labels`).
-            out_vars.push(
-                self.var_mgr
-                    .create_var(format!(".describe_{}", flag.kind.col_name()), VarType::Variant),
-            );
+            out_vars.push(self.var_mgr.create_var(
+                format!(".describe_{}", flag.kind.col_name()),
+                VarType::Variant,
+            ));
         }
 
         Ok(Op::Describe {
@@ -1363,7 +1363,7 @@ impl<'a> QueryParser<'a> {
                 .parse(0)?;
                 if expr_has_aggregate(&expr) {
                     return Err(
-                        "Aggregate functions are not allowed in GROUP BY clauses".to_string(),
+                        "Aggregate functions are not allowed in GROUP BY clauses".to_string()
                     );
                 }
                 items.push(expr);
@@ -1444,12 +1444,12 @@ impl<'a> QueryParser<'a> {
                         .map(|g_expr| {
                             let out_var = match g_expr {
                                 LogicalExpr::Var(v) => v.clone(),
-                                LogicalExpr::Property { var, key } => self
-                                    .var_mgr
-                                    .get_or_create_var(
+                                LogicalExpr::Property { var, key } => {
+                                    self.var_mgr.get_or_create_var(
                                         &format!("{}.{}", var.name, key),
                                         VarType::Unassigned,
-                                    ),
+                                    )
+                                }
                                 other => self
                                     .var_mgr
                                     .create_var(format!(".{}", other), VarType::Variant),
@@ -1658,16 +1658,21 @@ impl<'a> QueryParser<'a> {
             (right_node.clone(), left_node)
         };
 
-        bgp.paths.push(PathPattern::new(from, to, path_var, mode, expr));
+        bgp.paths
+            .push(PathPattern::new(from, to, path_var, mode, expr));
         Ok(right_node)
     }
 
     fn try_parse_path_restrictor(&mut self) -> Option<PathRestrictor> {
         let restrictor = match self.peek_kind() {
-            TokenKind::Ident(s) if s.eq_ignore_ascii_case("WALKS") || s.eq_ignore_ascii_case("WALK") => {
+            TokenKind::Ident(s)
+                if s.eq_ignore_ascii_case("WALKS") || s.eq_ignore_ascii_case("WALK") =>
+            {
                 PathRestrictor::Walks
             }
-            TokenKind::Ident(s) if s.eq_ignore_ascii_case("TRAILS") || s.eq_ignore_ascii_case("TRAIL") => {
+            TokenKind::Ident(s)
+                if s.eq_ignore_ascii_case("TRAILS") || s.eq_ignore_ascii_case("TRAIL") =>
+            {
                 PathRestrictor::Trails
             }
             TokenKind::Ident(s) if s.eq_ignore_ascii_case("SIMPLE") => PathRestrictor::Simple,
@@ -2122,7 +2127,9 @@ impl<'a> QueryParser<'a> {
             let val_tok = self.advance().clone();
             let val = match val_tok.kind {
                 TokenKind::Integer(i) => Value::Int(i),
-                TokenKind::IntMinMagnitude => return Err(int_min_magnitude_out_of_range(val_tok.span)),
+                TokenKind::IntMinMagnitude => {
+                    return Err(int_min_magnitude_out_of_range(val_tok.span));
+                }
                 TokenKind::Float(f) => Value::Double(f),
                 TokenKind::String(s) => Value::string(s),
                 TokenKind::True => Value::Bool(true),
@@ -2576,7 +2583,9 @@ impl<'a> QueryParser<'a> {
                         continue;
                     }
                     let prop_name = format!("{}.{}", var.name, key);
-                    let out_var = self.var_mgr.get_or_create_var(&prop_name, VarType::Unassigned);
+                    let out_var = self
+                        .var_mgr
+                        .get_or_create_var(&prop_name, VarType::Unassigned);
                     if !projection.iter().any(|(_, v)| v == &out_var) {
                         projection.push((LogicalExpr::Property { var, key }, out_var));
                     }
@@ -2632,9 +2641,7 @@ impl<'a> QueryParser<'a> {
             let out_var = if *self.peek_kind() == TokenKind::As {
                 self.advance();
                 match self.advance().kind {
-                    TokenKind::Variable(name) => {
-                        self.var_mgr.create_var(name, VarType::Variant)
-                    }
+                    TokenKind::Variable(name) => self.var_mgr.create_var(name, VarType::Variant),
                     TokenKind::Ident(name) => {
                         return Err(format!(
                             "Return alias must be a variable starting with '?' (e.g. 'AS ?{}')",
@@ -2685,15 +2692,14 @@ impl<'a> QueryParser<'a> {
                         return Err(int_min_magnitude_out_of_range(tok.span));
                     }
                     TokenKind::Parameter(param_name) => {
-                        let val = self
-                            .params
-                            .and_then(|p| p.get(&param_name))
-                            .ok_or_else(|| {
+                        let val = self.params.and_then(|p| p.get(&param_name)).ok_or_else(
+                            || {
                                 format!(
                                     "Missing query parameter '${}' after LIMIT at line {}, col {}",
                                     param_name, tok.span.line, tok.span.col
                                 )
-                            })?;
+                            },
+                        )?;
                         match val {
                             Value::Int(i) if *i >= 0 => limit = Some(*i as u64),
                             other => {
@@ -3376,9 +3382,10 @@ impl<'a> QueryParser<'a> {
                     return Err("Nested aggregate functions are not supported".to_string());
                 }
                 let inner_opt = inner.map(|b| *b);
-                if let Some(existing) = aggregates.iter().find(|a| {
-                    a.kind == kind && a.distinct == distinct && a.expr == inner_opt
-                }) {
+                if let Some(existing) = aggregates
+                    .iter()
+                    .find(|a| a.kind == kind && a.distinct == distinct && a.expr == inner_opt)
+                {
                     return Ok(LogicalExpr::Var(existing.target_var.clone()));
                 }
                 let target_var = self.var_mgr.create_anonymous_var(VarType::Variant);
@@ -3586,21 +3593,30 @@ impl<'a> QueryParser<'a> {
                     aggregates,
                 )?),
             )),
-            LogicalExpr::Not(e) => Ok(LogicalExpr::Not(Box::new(
-                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
-            ))),
+            LogicalExpr::Not(e) => Ok(LogicalExpr::Not(Box::new(self.rewrite_post_group_expr(
+                *e,
+                group_items,
+                grouped_vars,
+                aggregates,
+            )?))),
             LogicalExpr::Labels(e) => Ok(LogicalExpr::Labels(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
             LogicalExpr::Properties(e) => Ok(LogicalExpr::Properties(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
-            LogicalExpr::Str(e) => Ok(LogicalExpr::Str(Box::new(
-                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
-            ))),
-            LogicalExpr::Len(e) => Ok(LogicalExpr::Len(Box::new(
-                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
-            ))),
+            LogicalExpr::Str(e) => Ok(LogicalExpr::Str(Box::new(self.rewrite_post_group_expr(
+                *e,
+                group_items,
+                grouped_vars,
+                aggregates,
+            )?))),
+            LogicalExpr::Len(e) => Ok(LogicalExpr::Len(Box::new(self.rewrite_post_group_expr(
+                *e,
+                group_items,
+                grouped_vars,
+                aggregates,
+            )?))),
             LogicalExpr::Normalize { expr, form } => Ok(LogicalExpr::Normalize {
                 expr: Box::new(self.rewrite_post_group_expr(
                     *expr,
@@ -3679,10 +3695,7 @@ impl<'a> QueryParser<'a> {
     }
 }
 
-fn substitute_return_aliases(
-    expr: LogicalExpr,
-    projection: &[(LogicalExpr, Var)],
-) -> LogicalExpr {
+fn substitute_return_aliases(expr: LogicalExpr, projection: &[(LogicalExpr, Var)]) -> LogicalExpr {
     match expr {
         LogicalExpr::Var(ref v) => {
             if let Some((p_expr, _)) = projection.iter().find(|(pe, pv)| {
@@ -3756,8 +3769,12 @@ fn substitute_return_aliases(
         LogicalExpr::Properties(e) => {
             LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
         }
-        LogicalExpr::Str(e) => LogicalExpr::Str(Box::new(substitute_return_aliases(*e, projection))),
-        LogicalExpr::Len(e) => LogicalExpr::Len(Box::new(substitute_return_aliases(*e, projection))),
+        LogicalExpr::Str(e) => {
+            LogicalExpr::Str(Box::new(substitute_return_aliases(*e, projection)))
+        }
+        LogicalExpr::Len(e) => {
+            LogicalExpr::Len(Box::new(substitute_return_aliases(*e, projection)))
+        }
         LogicalExpr::Normalize { expr, form } => LogicalExpr::Normalize {
             expr: Box::new(substitute_return_aliases(*expr, projection)),
             form: form.map(|f| Box::new(substitute_return_aliases(*f, projection))),
@@ -4171,9 +4188,7 @@ fn collect_and_check_path_vars_expr(
         | LogicalExpr::Properties(e)
         | LogicalExpr::Str(e)
         | LogicalExpr::Len(e)
-        | LogicalExpr::Not(e) => {
-            collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars)
-        }
+        | LogicalExpr::Not(e) => collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars),
         LogicalExpr::Aggregate { expr, .. } => {
             if let Some(e) = expr {
                 collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars)?;

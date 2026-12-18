@@ -20,7 +20,8 @@ const STATE_LO_BITS: u32 = 16;
 const STATE_HI_MASK: u64 = 0x7FFF;
 const MAX_CHAIN_STATE: u32 = (1 << 31) - 1;
 const _: () = assert!(
-    crate::query::executor::binding_id_iter::paths::automaton::MAX_DFA_STATES <= MAX_CHAIN_STATE as usize
+    crate::query::executor::binding_id_iter::paths::automaton::MAX_DFA_STATES
+        <= MAX_CHAIN_STATE as usize
 );
 const INV_BIT_U32: u32 = 1u32 << 31;
 
@@ -51,7 +52,10 @@ impl ChainNode {
     ) -> Self {
         debug_assert!(node_id <= U48_MASK);
         debug_assert!(edge_id <= U48_MASK);
-        debug_assert!(dfa_state <= MAX_CHAIN_STATE, "DFA state {dfa_state} does not fit in ChainNode");
+        debug_assert!(
+            dfa_state <= MAX_CHAIN_STATE,
+            "DFA state {dfa_state} does not fit in ChainNode"
+        );
         Self {
             node_and_state: (node_id & U48_MASK) | (((dfa_state & 0xFFFF) as u64) << 48),
             edge_and_inv: (edge_id & U48_MASK)
@@ -65,7 +69,10 @@ impl ChainNode {
     #[inline]
     pub fn root(node_id: u64, dfa_state: u32) -> Self {
         debug_assert!(node_id <= U48_MASK);
-        debug_assert!(dfa_state <= MAX_CHAIN_STATE, "DFA state {dfa_state} does not fit in ChainNode");
+        debug_assert!(
+            dfa_state <= MAX_CHAIN_STATE,
+            "DFA state {dfa_state} does not fit in ChainNode"
+        );
         Self {
             node_and_state: (node_id & U48_MASK) | (((dfa_state & 0xFFFF) as u64) << 48),
             edge_and_inv: ((dfa_state >> STATE_LO_BITS) as u64 & STATE_HI_MASK) << 48,

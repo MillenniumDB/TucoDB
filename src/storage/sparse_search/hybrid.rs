@@ -112,7 +112,11 @@ fn max_normalize(scores: &HashMap<u64, f64>) -> HashMap<u64, f64> {
     scores
         .iter()
         .map(|(&id, &v)| {
-            let norm = if max_v <= 1e-12 { 1.0 } else { (v / max_v).clamp(0.0, 1.0) };
+            let norm = if max_v <= 1e-12 {
+                1.0
+            } else {
+                (v / max_v).clamp(0.0, 1.0)
+            };
             (id, norm)
         })
         .collect()
@@ -322,10 +326,21 @@ mod tests {
         );
         let by_id = |id| fused.iter().find(|h| h.entity_id == id).unwrap();
         // Equal dense scores: the order is the BM25 order, and every hit has a sparse part.
-        assert_eq!(fused.iter().map(|h| h.entity_id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(
+            fused.iter().map(|h| h.entity_id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
         assert!((by_id(1).score - 1.0).abs() < 1e-9);
-        assert!((by_id(2).score - 0.75).abs() < 1e-9, "lowest BM25 hit: {}", by_id(2).score);
-        assert!((by_id(3).score - 0.625).abs() < 1e-9, "backfilled: {}", by_id(3).score);
+        assert!(
+            (by_id(2).score - 0.75).abs() < 1e-9,
+            "lowest BM25 hit: {}",
+            by_id(2).score
+        );
+        assert!(
+            (by_id(3).score - 0.625).abs() < 1e-9,
+            "backfilled: {}",
+            by_id(3).score
+        );
         assert_eq!(by_id(3).sparse_score, Some(2.5));
     }
 

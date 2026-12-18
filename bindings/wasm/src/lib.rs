@@ -15,13 +15,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use js_sys::{Array, Object, Reflect, Uint8Array};
 use tucodb::platform::time::Instant;
 use tucodb::{
     BulkImporter, Database, DatabaseConfig, DatabaseStats, ExplainReport, GraphCatalog,
     ImportConfig, ImportSummary, InterruptHook, MemFs, MutationSummary, OwnedWriteTransaction,
     QueryResult as EngineQueryResult, RowStream as EngineRowStream, StatementOutput, Vfs,
 };
-use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
 use crate::errors::{invalid_arg, io_err, make_coded_err, to_js_err};
@@ -86,7 +86,11 @@ fn get_opt_u32(options: &JsValue, key: &str) -> Result<Option<u32>, JsValue> {
     Ok(Some(n as u32))
 }
 
-fn build_db_config(vfs: Vfs, options: &JsValue, allow_read_only: bool) -> Result<DatabaseConfig, JsValue> {
+fn build_db_config(
+    vfs: Vfs,
+    options: &JsValue,
+    allow_read_only: bool,
+) -> Result<DatabaseConfig, JsValue> {
     let mut cfg = DatabaseConfig::default().with_vfs(vfs);
     if !options.is_undefined() && !options.is_null() {
         if !options.is_object() {
@@ -170,13 +174,41 @@ fn extract_interrupt_hook(options: &JsValue) -> Result<Option<InterruptHook>, Js
 
 fn mutation_summary_to_js(summary: MutationSummary) -> Result<JsValue, JsValue> {
     let obj = Object::new();
-    set_prop(&obj, "nodesCreated", JsValue::from_f64(summary.nodes_created as f64))?;
-    set_prop(&obj, "nodesDeleted", JsValue::from_f64(summary.nodes_deleted as f64))?;
-    set_prop(&obj, "edgesCreated", JsValue::from_f64(summary.edges_created as f64))?;
-    set_prop(&obj, "edgesDeleted", JsValue::from_f64(summary.edges_deleted as f64))?;
-    set_prop(&obj, "labelsAdded", JsValue::from_f64(summary.labels_added as f64))?;
-    set_prop(&obj, "labelsRemoved", JsValue::from_f64(summary.labels_removed as f64))?;
-    set_prop(&obj, "propertiesSet", JsValue::from_f64(summary.properties_set as f64))?;
+    set_prop(
+        &obj,
+        "nodesCreated",
+        JsValue::from_f64(summary.nodes_created as f64),
+    )?;
+    set_prop(
+        &obj,
+        "nodesDeleted",
+        JsValue::from_f64(summary.nodes_deleted as f64),
+    )?;
+    set_prop(
+        &obj,
+        "edgesCreated",
+        JsValue::from_f64(summary.edges_created as f64),
+    )?;
+    set_prop(
+        &obj,
+        "edgesDeleted",
+        JsValue::from_f64(summary.edges_deleted as f64),
+    )?;
+    set_prop(
+        &obj,
+        "labelsAdded",
+        JsValue::from_f64(summary.labels_added as f64),
+    )?;
+    set_prop(
+        &obj,
+        "labelsRemoved",
+        JsValue::from_f64(summary.labels_removed as f64),
+    )?;
+    set_prop(
+        &obj,
+        "propertiesSet",
+        JsValue::from_f64(summary.properties_set as f64),
+    )?;
     set_prop(
         &obj,
         "propertiesRemoved",
@@ -198,8 +230,16 @@ fn mutation_summary_to_js(summary: MutationSummary) -> Result<JsValue, JsValue> 
 
 fn db_stats_to_js(stats: DatabaseStats) -> Result<JsValue, JsValue> {
     let obj = Object::new();
-    set_prop(&obj, "nodeCount", JsValue::from_f64(stats.node_count as f64))?;
-    set_prop(&obj, "edgeCount", JsValue::from_f64(stats.edge_count as f64))?;
+    set_prop(
+        &obj,
+        "nodeCount",
+        JsValue::from_f64(stats.node_count as f64),
+    )?;
+    set_prop(
+        &obj,
+        "edgeCount",
+        JsValue::from_f64(stats.edge_count as f64),
+    )?;
     set_prop(
         &obj,
         "nodeLabelCount",
@@ -215,14 +255,22 @@ fn db_stats_to_js(stats: DatabaseStats) -> Result<JsValue, JsValue> {
         "edgeKeyCount",
         JsValue::from_f64(stats.edge_key_count as f64),
     )?;
-    set_prop(&obj, "labelCount", JsValue::from_f64(stats.label_count as f64))?;
+    set_prop(
+        &obj,
+        "labelCount",
+        JsValue::from_f64(stats.label_count as f64),
+    )?;
     set_prop(&obj, "keyCount", JsValue::from_f64(stats.key_count as f64))?;
     set_prop(
         &obj,
         "secondaryIndexCount",
         JsValue::from_f64(stats.secondary_index_count as f64),
     )?;
-    set_prop(&obj, "pageCount", JsValue::from_f64(stats.page_count as f64))?;
+    set_prop(
+        &obj,
+        "pageCount",
+        JsValue::from_f64(stats.page_count as f64),
+    )?;
     Ok(obj.into())
 }
 
@@ -252,8 +300,16 @@ fn explain_report_to_js(report: ExplainReport) -> Result<JsValue, JsValue> {
     if let Some(rows) = report.result_rows {
         set_prop(&obj, "resultRows", JsValue::from_f64(rows as f64))?;
     }
-    set_prop(&obj, "totalVars", JsValue::from_f64(report.total_vars as f64))?;
-    set_prop(&obj, "namedVars", JsValue::from_f64(report.named_vars as f64))?;
+    set_prop(
+        &obj,
+        "totalVars",
+        JsValue::from_f64(report.total_vars as f64),
+    )?;
+    set_prop(
+        &obj,
+        "namedVars",
+        JsValue::from_f64(report.named_vars as f64),
+    )?;
     set_prop(
         &obj,
         "anonymousVars",
@@ -265,8 +321,16 @@ fn explain_report_to_js(report: ExplainReport) -> Result<JsValue, JsValue> {
 
 fn import_summary_to_js(summary: ImportSummary, total_secs: f64) -> Result<JsValue, JsValue> {
     let obj = Object::new();
-    set_prop(&obj, "nodeCount", JsValue::from_f64(summary.node_count as f64))?;
-    set_prop(&obj, "edgeCount", JsValue::from_f64(summary.edge_count as f64))?;
+    set_prop(
+        &obj,
+        "nodeCount",
+        JsValue::from_f64(summary.node_count as f64),
+    )?;
+    set_prop(
+        &obj,
+        "edgeCount",
+        JsValue::from_f64(summary.edge_count as f64),
+    )?;
     set_prop(
         &obj,
         "nodeLabelCount",
@@ -282,7 +346,11 @@ fn import_summary_to_js(summary: ImportSummary, total_secs: f64) -> Result<JsVal
         "edgeKeyCount",
         JsValue::from_f64(summary.edge_key_count as f64),
     )?;
-    set_prop(&obj, "totalPages", JsValue::from_f64(summary.total_pages as f64))?;
+    set_prop(
+        &obj,
+        "totalPages",
+        JsValue::from_f64(summary.total_pages as f64),
+    )?;
     set_prop(
         &obj,
         "parsingErrors",
@@ -359,10 +427,7 @@ fn resolve_engine_result(
     Ok(WasmQueryResult { columns, rows })
 }
 
-fn row_values_to_js_array(
-    values: &[ResolvedValue],
-    output: JsOutput,
-) -> Result<Array, JsValue> {
+fn row_values_to_js_array(values: &[ResolvedValue], output: JsOutput) -> Result<Array, JsValue> {
     let arr = Array::new_with_length(values.len() as u32);
     for (i, val) in values.iter().enumerate() {
         arr.set(i as u32, val.to_js(output)?);
@@ -396,10 +461,7 @@ impl WasmMemFs {
 
     #[wasm_bindgen(js_name = "readFile")]
     pub fn read_file(&self, path: &str) -> Result<Uint8Array, JsValue> {
-        let data = self
-            .fs
-            .read_file(path)
-            .map_err(|e| io_err(e.to_string()))?;
+        let data = self.fs.read_file(path).map_err(|e| io_err(e.to_string()))?;
         Ok(Uint8Array::from(data.as_slice()))
     }
 
@@ -682,7 +744,10 @@ impl WasmQueryResult {
     pub fn to_raw_rows(&self) -> Result<Array, JsValue> {
         let arr = Array::new_with_length(self.rows.len() as u32);
         for (i, row) in self.rows.iter().enumerate() {
-            arr.set(i as u32, row_values_to_js_array(row, JsOutput::Wire)?.into());
+            arr.set(
+                i as u32,
+                row_values_to_js_array(row, JsOutput::Wire)?.into(),
+            );
         }
         Ok(arr)
     }
@@ -826,7 +891,10 @@ impl WasmRowStream {
         let batch = self.pull_batch_resolved(max_rows as usize)?;
         let arr = Array::new_with_length(batch.len() as u32);
         for (i, vals) in batch.into_iter().enumerate() {
-            arr.set(i as u32, row_values_to_js_array(&vals, JsOutput::Wire)?.into());
+            arr.set(
+                i as u32,
+                row_values_to_js_array(&vals, JsOutput::Wire)?.into(),
+            );
         }
         Ok(arr)
     }
@@ -916,7 +984,9 @@ impl WasmWriteTransaction {
             )
         })?;
         let parsed_params = js_value_to_params(&params, tx.catalog().graph_id)?;
-        let result = tx.query_with_params(mql, &parsed_params).map_err(to_js_err)?;
+        let result = tx
+            .query_with_params(mql, &parsed_params)
+            .map_err(to_js_err)?;
         resolve_engine_result(result, tx.catalog()).map_err(to_js_err)
     }
 
@@ -1067,11 +1137,7 @@ impl WasmDatabase {
     /// - `options.readOnly = false` (default): instant zero-copy reads paired with a 4 KB
     ///   page-level Copy-On-Write overlay supporting full ACID writes and rollback.
     #[wasm_bindgen(js_name = "openBlob")]
-    pub fn open_blob(
-        path: &str,
-        blob: JsValue,
-        options: JsValue,
-    ) -> Result<WasmDatabase, JsValue> {
+    pub fn open_blob(path: &str, blob: JsValue, options: JsValue) -> Result<WasmDatabase, JsValue> {
         #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
         {
             use crate::overlay_vfs::{BlobReadOnlySource, CowOverlayBackend, CowOverlayVfs};
@@ -1094,7 +1160,9 @@ impl WasmDatabase {
         #[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
         {
             let _ = (path, blob, options);
-            Err(io_err("openBlob is only supported on single-threaded wasm32 Web Workers"))
+            Err(io_err(
+                "openBlob is only supported on single-threaded wasm32 Web Workers",
+            ))
         }
     }
 
@@ -1187,8 +1255,8 @@ impl WasmDatabase {
     ) -> Result<JsValue, JsValue> {
         let start = Instant::now();
         let vfs = Vfs::custom(OpfsSahPoolBackend::new(Arc::clone(&opfs_pool.pool)));
-        let mut importer = BulkImporter::new_with_vfs(ImportConfig::default(), vfs)
-            .map_err(to_js_err)?;
+        let mut importer =
+            BulkImporter::new_with_vfs(ImportConfig::default(), vfs).map_err(to_js_err)?;
         let summary = importer.import_from_str(qm_text, path).map_err(to_js_err)?;
         import_summary_to_js(summary, start.elapsed().as_secs_f64())
     }

@@ -384,8 +384,13 @@ impl<const N: usize> BPlusTreeLeaf<N> {
         target: &Record<N>,
         cur: &mut Record<N>,
     ) -> usize {
-        let (target_unique, cmp_len, tie_ord) =
-            Self::prepare_compressed_key(redundant_bits, unique_size, unique_positions, base, target);
+        let (target_unique, cmp_len, tie_ord) = Self::prepare_compressed_key(
+            redundant_bits,
+            unique_size,
+            unique_positions,
+            base,
+            target,
+        );
 
         // Short-circuit if leading redundant bytes already decided order (or 0 unique bytes)
         if cmp_len == 0 {
@@ -639,7 +644,8 @@ impl<const N: usize> BPlusTreeLeaf<N> {
             };
 
             let start_off = records_offset + start * unique_size;
-            let start_v = u64::from_be_bytes(data[start_off..start_off + 8].try_into().unwrap()) >> shift;
+            let start_v =
+                u64::from_be_bytes(data[start_off..start_off + 8].try_into().unwrap()) >> shift;
             if start_v >= thresh {
                 self.update_record(data, start, cur_buf);
                 return start;
@@ -667,7 +673,15 @@ impl<const N: usize> BPlusTreeLeaf<N> {
             let left = if lo + 1 == hi {
                 hi
             } else {
-                Self::branchless_lb_u64(data, records_offset, unique_size, lo + 1, hi, shift, thresh)
+                Self::branchless_lb_u64(
+                    data,
+                    records_offset,
+                    unique_size,
+                    lo + 1,
+                    hi,
+                    shift,
+                    thresh,
+                )
             };
             self.update_record(data, left, cur_buf);
             return left;

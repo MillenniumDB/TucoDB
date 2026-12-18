@@ -936,10 +936,7 @@ impl Drop for BptStartNodeCursor {
 }
 
 enum StartNodeBackend {
-    Csr {
-        csr: Arc<CsrAdj>,
-        node_idx: usize,
-    },
+    Csr { csr: Arc<CsrAdj>, node_idx: usize },
     Bpt(Box<BptStartNodeCursor>),
 }
 
@@ -1291,10 +1288,8 @@ impl PathIndexProvider {
             }
         }
 
-        let mut targets: Vec<(u32, u32)> = transitions
-            .iter()
-            .map(|t| (t.label_id.id, t.to))
-            .collect();
+        let mut targets: Vec<(u32, u32)> =
+            transitions.iter().map(|t| (t.label_id.id, t.to)).collect();
         targets.sort_unstable_by_key(|&(l, _)| l);
         let min_label = targets[0].0;
         let max_label = targets[targets.len() - 1].0;
@@ -1314,7 +1309,11 @@ impl PathIndexProvider {
             &self.catalog.to_label_from_edge
         };
         let inner = tree.get_range(&Record::new(min), &Record::new(max))?;
-        let heat_counts = if self.use_csr { vec![0u64; targets.len()] } else { Vec::new() };
+        let heat_counts = if self.use_csr {
+            vec![0u64; targets.len()]
+        } else {
+            Vec::new()
+        };
 
         Ok(Some(WideAltBptCursor {
             inner,

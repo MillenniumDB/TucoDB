@@ -80,7 +80,11 @@ fn test_cli_import_inspect_and_query_roundtrip() {
 
     // 1. tucodb import
     let import_out = Command::new(CLI_BIN)
-        .args(["import", qm_path.to_str().unwrap(), db_dir.to_str().unwrap()])
+        .args([
+            "import",
+            qm_path.to_str().unwrap(),
+            db_dir.to_str().unwrap(),
+        ])
         .output()
         .expect("failed to run tucodb import");
     assert!(
@@ -164,7 +168,11 @@ fn test_cli_import_prints_line_warnings_to_stderr() {
     .unwrap();
 
     let import_out = Command::new(CLI_BIN)
-        .args(["import", qm_path.to_str().unwrap(), db_dir.to_str().unwrap()])
+        .args([
+            "import",
+            qm_path.to_str().unwrap(),
+            db_dir.to_str().unwrap(),
+        ])
         .output()
         .expect("failed to run tucodb import");
     assert!(import_out.status.success());
@@ -233,8 +241,16 @@ fn test_cli_import_from_stdin_dash_and_piped() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stdout.contains("Input:  <stdin>"), "stdout:\n{}", stdout);
-        assert!(stdout.contains("Nodes imported:        3"), "stdout:\n{}", stdout);
-        assert!(stdout.contains("Edges imported:        1"), "stdout:\n{}", stdout);
+        assert!(
+            stdout.contains("Nodes imported:        3"),
+            "stdout:\n{}",
+            stdout
+        );
+        assert!(
+            stdout.contains("Edges imported:        1"),
+            "stdout:\n{}",
+            stdout
+        );
         assert!(stdout.contains("Total import time:"), "stdout:\n{}", stdout);
         assert!(stderr.contains("Warning: line 3:"), "stderr:\n{}", stderr);
 
@@ -260,10 +276,23 @@ fn test_cli_inspect_check() {
     let qm = dir.path().join("g.qm");
     std::fs::write(&qm, "A :P v:1\nB :P v:2\nA -> B :E\n").unwrap();
     let graph = dir.path().join("g");
-    let st = Command::new(CLI_BIN).args(["import"]).arg(&qm).arg(&graph).status().unwrap();
+    let st = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&qm)
+        .arg(&graph)
+        .status()
+        .unwrap();
     assert!(st.success());
-    let out = Command::new(CLI_BIN).args(["inspect", "--check"]).arg(&graph).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(CLI_BIN)
+        .args(["inspect", "--check"])
+        .arg(&graph)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("OK: "));
 }
 
@@ -294,9 +323,14 @@ fn test_cli_query_and_inspect_respect_os_file_locks() {
             .arg("MATCH (?n :P) RETURN ?n")
             .output()
             .unwrap();
-        assert!(!q_rw.status.success(), "RW query should fail when DB is locked");
         assert!(
-            String::from_utf8_lossy(&q_rw.stderr).to_lowercase().contains("locked"),
+            !q_rw.status.success(),
+            "RW query should fail when DB is locked"
+        );
+        assert!(
+            String::from_utf8_lossy(&q_rw.stderr)
+                .to_lowercase()
+                .contains("locked"),
             "stderr: {}",
             String::from_utf8_lossy(&q_rw.stderr)
         );
@@ -307,16 +341,24 @@ fn test_cli_query_and_inspect_respect_os_file_locks() {
             .arg("MATCH (?n :P) RETURN ?n")
             .output()
             .unwrap();
-        assert!(!q_ro.status.success(), "RO query should fail when RW lock is held");
+        assert!(
+            !q_ro.status.success(),
+            "RO query should fail when RW lock is held"
+        );
 
         let insp = Command::new(CLI_BIN)
             .args(["inspect", "--check"])
             .arg(&graph)
             .output()
             .unwrap();
-        assert!(!insp.status.success(), "inspect should fail when RW lock is held");
         assert!(
-            String::from_utf8_lossy(&insp.stderr).to_lowercase().contains("locked"),
+            !insp.status.success(),
+            "inspect should fail when RW lock is held"
+        );
+        assert!(
+            String::from_utf8_lossy(&insp.stderr)
+                .to_lowercase()
+                .contains("locked"),
             "stderr: {}",
             String::from_utf8_lossy(&insp.stderr)
         );
@@ -325,11 +367,9 @@ fn test_cli_query_and_inspect_respect_os_file_locks() {
     // 2. While a shared RO handle is open, inspect and --read-only query succeed concurrently,
     //    while RW query is rejected.
     {
-        let _ro = Database::open_with_config(
-            &graph,
-            DatabaseConfig::default().with_read_only(true),
-        )
-        .unwrap();
+        let _ro =
+            Database::open_with_config(&graph, DatabaseConfig::default().with_read_only(true))
+                .unwrap();
 
         let insp = Command::new(CLI_BIN)
             .args(["inspect", "--check"])
@@ -469,7 +509,11 @@ fn test_cli_import_spill_options_and_failed_import_cleanup() {
         .arg(&graph)
         .output()
         .unwrap();
-    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 
     // A failed import (missing input file) must not leave an empty output folder behind.
     let missing_qm = dir.path().join("does_not_exist.qm");
@@ -524,7 +568,10 @@ fn test_cli_formats_nodes_and_edges_with_grammar_names() {
         .unwrap();
     assert!(match_table.status.success());
     let table_out = String::from_utf8_lossy(&match_table.stdout);
-    assert!(table_out.contains("| N1 | _e0 | N2 |"), "table:\n{table_out}");
+    assert!(
+        table_out.contains("| N1 | _e0 | N2 |"),
+        "table:\n{table_out}"
+    );
     assert!(!table_out.contains("Edge("), "table:\n{table_out}");
     assert!(!table_out.contains("Node("), "table:\n{table_out}");
 

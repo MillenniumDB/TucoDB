@@ -242,7 +242,8 @@ fn meet_layers(
             let st = fwd_states[fi];
             if let Some(&bi) = bwd.index.get(&(st.node_id, st.dfa_state, b)) {
                 pairs.push((fi as u32, bi));
-                total = total.saturating_add(fwd.counts[fi].saturating_mul(bwd.counts[bi as usize]));
+                total =
+                    total.saturating_add(fwd.counts[fi].saturating_mul(bwd.counts[bi as usize]));
             }
         }
     } else {
@@ -250,7 +251,8 @@ fn meet_layers(
             let st = bwd_states[bi];
             if let Some(&fi) = fwd.index.get(&(st.node_id, st.dfa_state, a)) {
                 pairs.push((fi, bi as u32));
-                total = total.saturating_add(fwd.counts[fi as usize].saturating_mul(bwd.counts[bi]));
+                total =
+                    total.saturating_add(fwd.counts[fi as usize].saturating_mul(bwd.counts[bi]));
             }
         }
     }
@@ -426,18 +428,15 @@ impl<const GROUPS: bool> BidirShortestKCheck<GROUPS> {
         if found < k {
             let mut fwd_deg: u64 = 0;
             for t in &self.dfa.from_to_connections[start_state as usize] {
-                fwd_deg = fwd_deg.saturating_add(
-                    self.provider
-                        .degree_hint(start_id, t.label_id, t.inverse)?,
-                );
+                fwd_deg = fwd_deg
+                    .saturating_add(self.provider.degree_hint(start_id, t.label_id, t.inverse)?);
             }
             let mut bwd_deg: u64 = 0;
             for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
                 if is_acc {
                     for t in &self.dfa.reverse_connections[s] {
                         bwd_deg = bwd_deg.saturating_add(
-                            self.provider
-                                .degree_hint(end_id, t.label_id, t.inverse)?,
+                            self.provider.degree_hint(end_id, t.label_id, t.inverse)?,
                         );
                     }
                 }
@@ -528,8 +527,14 @@ impl<const GROUPS: bool> BidirShortestKCheck<GROUPS> {
                 break;
             }
 
-            let fwd_cost = self.fwd.work.saturating_add(self.fwd.last_layer_len() as u64);
-            let bwd_cost = self.bwd.work.saturating_add(self.bwd.last_layer_len() as u64);
+            let fwd_cost = self
+                .fwd
+                .work
+                .saturating_add(self.fwd.last_layer_len() as u64);
+            let bwd_cost = self
+                .bwd
+                .work
+                .saturating_add(self.bwd.last_layer_len() as u64);
             if fwd_cost <= bwd_cost {
                 self.fwd.expand::<GROUPS>(
                     fwd_states,

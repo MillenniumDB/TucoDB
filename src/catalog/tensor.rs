@@ -179,7 +179,11 @@ pub trait TensorElement:
     /// The value as it is stored: `-0.0` becomes `0.0`.
     #[inline]
     fn canonical(self) -> Self {
-        if self == Self::default() { Self::default() } else { self }
+        if self == Self::default() {
+            Self::default()
+        } else {
+            self
+        }
     }
 
     #[inline]
@@ -310,7 +314,10 @@ pub fn parse_tensor_args(raw: &str) -> std::result::Result<Tensor, String> {
     } else if let Some(name) = rest.strip_prefix(',') {
         TensorDType::from_name(name.trim())?
     } else {
-        return Err(format!("Expected ',' or ')' after the tensor list, found '{}'", rest));
+        return Err(format!(
+            "Expected ',' or ')' after the tensor list, found '{}'",
+            rest
+        ));
     };
     match dtype {
         TensorDType::F32 => parse_tensor(list).map(Tensor::F32),
@@ -458,7 +465,10 @@ impl Tensor {
         fn shorten<T: TensorElement>(values: &[T]) -> String {
             let (a, b, c) = (values[0], values[1], values[2]);
             let dtype = T::DTYPE;
-            format!("tensor([{a:?}, {b:?}, {c:?}, ...], {dtype}) ({} values)", values.len())
+            format!(
+                "tensor([{a:?}, {b:?}, {c:?}, ...], {dtype}) ({} values)",
+                values.len()
+            )
         }
         match self {
             _ if self.as_slice().dim() <= Self::MAX_SUMMARY_ELEMS => self.to_string(),
@@ -621,7 +631,11 @@ pub fn eval_tensor_distance(metric: DistanceMetric, lhs: &Value, rhs: &Value) ->
     if a.dim() != b.dim() {
         return Value::Null;
     }
-    let (norm_a, norm_b) = if metric.requires_norm() { (a.norm(), b.norm()) } else { (0.0, 0.0) };
+    let (norm_a, norm_b) = if metric.requires_norm() {
+        (a.norm(), b.norm())
+    } else {
+        (0.0, 0.0)
+    };
     compute_metric(metric, a, norm_a, b, norm_b).map_or(Value::Null, Value::Double)
 }
 
@@ -686,13 +700,25 @@ mod tests {
     fn test_parse_tensor_args() {
         let f32s = |v: &[f32]| Tensor::F32(Arc::from(v));
         let f64s = |v: &[f64]| Tensor::F64(Arc::from(v));
-        assert_eq!(parse_tensor_args("[1, -2.5, 3e2]"), Ok(f32s(&[1.0, -2.5, 300.0])));
-        assert_eq!(parse_tensor_args(" [0.1, 2] , float32 "), Ok(f32s(&[0.1, 2.0])));
+        assert_eq!(
+            parse_tensor_args("[1, -2.5, 3e2]"),
+            Ok(f32s(&[1.0, -2.5, 300.0]))
+        );
+        assert_eq!(
+            parse_tensor_args(" [0.1, 2] , float32 "),
+            Ok(f32s(&[0.1, 2.0]))
+        );
         for name in ["FLOAT64", "F64", "DOUBLE", "double"] {
-            assert_eq!(parse_tensor_args(&format!("[0.1, 2], {name}")), Ok(f64s(&[0.1, 2.0])));
+            assert_eq!(
+                parse_tensor_args(&format!("[0.1, 2], {name}")),
+                Ok(f64s(&[0.1, 2.0]))
+            );
         }
         for (bad, needle) in [
-            ("[1.0, 2.0], FLOAT", "'FLOAT' (expected one of: FLOAT32, F32, FLOAT64, F64, DOUBLE)"),
+            (
+                "[1.0, 2.0], FLOAT",
+                "'FLOAT' (expected one of: FLOAT32, F32, FLOAT64, F64, DOUBLE)",
+            ),
             ("[1.0, 2.0], INT7", "Unknown tensor datatype 'INT7'"),
             ("[1.0, 2.0],", "Unknown tensor datatype ''"),
             ("[1.0, 2.0] F32", "Expected ','"),
@@ -723,7 +749,10 @@ mod tests {
 
         let hasher = std::hash::RandomState::new();
         assert_eq!(f32s(&[0.0, 1.0]), f32s(&[-0.0, 1.0]));
-        assert_eq!(hasher.hash_one(f32s(&[0.0, 1.0])), hasher.hash_one(f32s(&[-0.0, 1.0])));
+        assert_eq!(
+            hasher.hash_one(f32s(&[0.0, 1.0])),
+            hasher.hash_one(f32s(&[-0.0, 1.0]))
+        );
 
         assert_eq!(f32s(&[1.0, 0.1]).to_string(), "tensor([1.0, 0.1], FLOAT32)");
         assert_eq!(f64s(&[1.0, 0.1]).to_string(), "tensor([1.0, 0.1], FLOAT64)");
@@ -740,13 +769,34 @@ mod tests {
         let opp = Value::Tensor(Tensor::F32(parse_tensor("[-2.0, 0.0, 0.0]").unwrap()));
         let z = Value::Tensor(Tensor::F32(parse_tensor("[0.0, 0.0, 0.0]").unwrap()));
 
-        assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &c), Value::Double(0.0));
-        assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &b), Value::Double(1.0));
-        assert_eq!(eval_tensor_distance(DistanceMetric::Cosine, &a, &z), Value::Null);
-        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &c), Value::Double(1.0));
-        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &b), Value::Double(0.0));
-        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &opp), Value::Double(-1.0));
-        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &z), Value::Null);
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::Cosine, &a, &c),
+            Value::Double(0.0)
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::Cosine, &a, &b),
+            Value::Double(1.0)
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::Cosine, &a, &z),
+            Value::Null
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &c),
+            Value::Double(1.0)
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &b),
+            Value::Double(0.0)
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &opp),
+            Value::Double(-1.0)
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::CosineSimilarity, &a, &z),
+            Value::Null
+        );
         assert!(!DistanceMetric::CosineSimilarity.is_distance());
         assert!(DistanceMetric::CosineSimilarity.requires_norm());
 
@@ -754,12 +804,30 @@ mod tests {
         let db = Value::Tensor(Tensor::F64(parse_tensor("[4.0, -3.0]").unwrap()));
         let dc = Value::Tensor(Tensor::F64(parse_tensor("[-6.0, -8.0]").unwrap()));
         let dz = Value::Tensor(Tensor::F64(parse_tensor("[0.0, 0.0]").unwrap()));
-        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &da), Value::Double(1.0));
-        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &db), Value::Double(0.0));
-        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &dc), Value::Double(-1.0));
-        assert_eq!(eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &dz), Value::Null);
-        assert_eq!(eval_tensor_distance(DistanceMetric::DotProduct, &a, &c), Value::Double(2.0));
-        assert_eq!(eval_tensor_distance(DistanceMetric::Manhattan, &a, &b), Value::Double(2.0));
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &da),
+            Value::Double(1.0)
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &db),
+            Value::Double(0.0)
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &dc),
+            Value::Double(-1.0)
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::CosineSimilarity, &da, &dz),
+            Value::Null
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::DotProduct, &a, &c),
+            Value::Double(2.0)
+        );
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::Manhattan, &a, &b),
+            Value::Double(2.0)
+        );
         let euc = eval_tensor_distance(DistanceMetric::Euclidean, &a, &b);
         if let Value::Double(v) = euc {
             assert!((v - std::f64::consts::SQRT_2).abs() < 1e-12);
@@ -791,19 +859,32 @@ mod tests {
             let a: Arc<[f32]> = (0..dim).map(|_| random(&mut seed) as f32).collect();
             let b: Arc<[f64]> = (0..dim).map(|_| random(&mut seed)).collect();
             let wide: Arc<[f64]> = a.iter().map(|&x| f64::from(x)).collect();
-            let (a, b, wide) = (Value::Tensor(Tensor::F32(a)), Value::Tensor(Tensor::F64(b)), Value::Tensor(Tensor::F64(wide)));
+            let (a, b, wide) = (
+                Value::Tensor(Tensor::F32(a)),
+                Value::Tensor(Tensor::F64(b)),
+                Value::Tensor(Tensor::F64(wide)),
+            );
             for metric in METRICS {
                 let expected = eval_tensor_distance(metric, &wide, &b);
                 assert!(matches!(expected, Value::Double(_)));
-                let (Value::Double(x), Value::Double(y)) = (&expected, eval_tensor_distance(metric, &a, &b)) else {
+                let (Value::Double(x), Value::Double(y)) =
+                    (&expected, eval_tensor_distance(metric, &a, &b))
+                else {
                     panic!("{metric}: expected a number");
                 };
                 assert!((x - y).abs() < 1e-12, "{metric}");
-                assert_eq!(eval_tensor_distance(metric, &b, &a), Value::Double(y), "{metric} is symmetric");
+                assert_eq!(
+                    eval_tensor_distance(metric, &b, &a),
+                    Value::Double(y),
+                    "{metric} is symmetric"
+                );
             }
         }
         let a = Value::Tensor(Tensor::F32(Arc::from([1.0f32, 2.0])));
         let b = Value::Tensor(Tensor::F64(Arc::from([1.0f64, 2.0, 3.0])));
-        assert_eq!(eval_tensor_distance(DistanceMetric::Euclidean, &a, &b), Value::Null);
+        assert_eq!(
+            eval_tensor_distance(DistanceMetric::Euclidean, &a, &b),
+            Value::Null
+        );
     }
 }

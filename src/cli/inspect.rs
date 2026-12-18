@@ -61,7 +61,11 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     if check_only {
         let problems = db.check_integrity()?;
         if problems.is_empty() {
-            println!("OK: {} ({} pages) passed every structural check", db_path.display(), total_pages);
+            println!(
+                "OK: {} ({} pages) passed every structural check",
+                db_path.display(),
+                total_pages
+            );
             return Ok(());
         }
         for p in &problems {

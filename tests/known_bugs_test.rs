@@ -247,7 +247,8 @@ fn t1_tensor_rollback_restores_reused_free_slot() {
     let db = Database::create(dir.path()).unwrap();
     db.execute("INSERT (A :T {v: tensor([1.0, 0.0])}), (B :T {v: tensor([1.0, 0.0])}), (C :T {v: tensor([1.0, 0.0])})")
         .unwrap();
-    db.execute("MATCH (?n :T) WHERE ?n == B DETACH DELETE ?n").unwrap();
+    db.execute("MATCH (?n :T) WHERE ?n == B DETACH DELETE ?n")
+        .unwrap();
 
     let mut tx = db.begin_write().unwrap();
     tx.execute("INSERT (D :T {v: tensor([0.6, 0.8])})").unwrap();
@@ -257,7 +258,11 @@ fn t1_tensor_rollback_restores_reused_free_slot() {
     let c = db.catalog();
     let key = c.get_key_id("v");
     let store = c
-        .get_tensor_store(key, tucodb::catalog::TensorType::new(TensorDType::F32, 2), false)
+        .get_tensor_store(
+            key,
+            tucodb::catalog::TensorType::new(TensorDType::F32, 2),
+            false,
+        )
         .unwrap()
         .unwrap();
     let q = QueryTensor::new(tensor(&[0.6, 0.8]));
@@ -269,12 +274,9 @@ fn t1_tensor_rollback_restores_reused_free_slot() {
     db.execute("INSERT (E :T {v: tensor([0.0, 1.0])}), (F :T {v: tensor([0.0, -1.0])})")
         .unwrap();
     assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
-    let rows = db
-        .query("MATCH (?n :T) RETURN ?n.v ORDER BY ?n")
-        .unwrap();
+    let rows = db.query("MATCH (?n :T) RETURN ?n.v ORDER BY ?n").unwrap();
     assert_eq!(rows.rows().len(), 4);
 }
-
 
 // ---------------------------------------------------------------------------------------------
 // Catalog / values
@@ -300,20 +302,30 @@ fn c4_nan_grouping_equality_and_sort_order() {
     assert_eq!(nan, other_nan, "Eq must be reflexive for NaN");
     assert_eq!(hash_of(&nan), hash_of(&other_nan));
     assert_ne!(nan, Value::Double(0.0));
-    assert_ne!(Value::Int(1), Value::Double(1.0), "grouping equality stays type-strict");
+    assert_ne!(
+        Value::Int(1),
+        Value::Double(1.0),
+        "grouping equality stays type-strict"
+    );
     // MQL `==` is IEEE, also inside lists.
     assert!(!nan.query_eq(&nan));
     assert!(!Value::List(vec![nan.clone()]).query_eq(&Value::List(vec![nan.clone()])));
-    assert!(Value::List(vec![Value::Double(-0.0)]).query_eq(&Value::List(vec![Value::Double(0.0)])));
+    assert!(
+        Value::List(vec![Value::Double(-0.0)]).query_eq(&Value::List(vec![Value::Double(0.0)]))
+    );
     assert!(!Value::List(vec![Value::Int(1)]).query_eq(&Value::List(vec![Value::Double(1.0)])));
     assert_eq!(nan.partial_cmp(&Value::Int(1)), None);
     // Sorting: numbers < NaN == NaN < Bool.
-    assert_eq!(nan.sort_cmp(&Value::Double(f64::INFINITY)), Ordering::Greater);
+    assert_eq!(
+        nan.sort_cmp(&Value::Double(f64::INFINITY)),
+        Ordering::Greater
+    );
     assert_eq!(Value::Int(i64::MAX).sort_cmp(&nan), Ordering::Less);
     assert_eq!(nan.sort_cmp(&other_nan), Ordering::Equal);
     assert_eq!(nan.sort_cmp(&Value::Bool(false)), Ordering::Less);
     assert_eq!(
-        Value::List(vec![Value::Int(1), nan.clone()]).sort_cmp(&Value::List(vec![Value::Int(1), Value::Int(5)])),
+        Value::List(vec![Value::Int(1), nan.clone()])
+            .sort_cmp(&Value::List(vec![Value::Int(1), Value::Int(5)])),
         Ordering::Greater
     );
 }
@@ -342,8 +354,10 @@ fn t2_text_index_doc_counts_stay_exact() {
     db.catalog()
         .insert_node_property(node("D1"), body, &Value::string("apple crumble"))
         .unwrap();
-    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#).unwrap();
-    db.execute(r#"CREATE TEXT INDEX "t" WITH { property: "body" }"#).unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#)
+        .unwrap();
+    db.execute(r#"CREATE TEXT INDEX "t" WITH { property: "body" }"#)
+        .unwrap();
     let bm25 = db.catalog().get_bm25_index("b").unwrap().1;
     let text = db.catalog().get_text_index("t").unwrap().1;
     let df = |term: &str| {
@@ -368,8 +382,13 @@ fn t2_text_index_doc_counts_stay_exact() {
     db.catalog()
         .insert_node_property(node("D2"), body, &Value::string("apple fritter"))
         .unwrap();
-    db.execute("MATCH (?n :Doc) WHERE ?n == D2 REMOVE ?n.body").unwrap();
-    assert_eq!(df("apple"), (1, 1), "removing an unindexed value decremented df");
+    db.execute("MATCH (?n :Doc) WHERE ?n == D2 REMOVE ?n.body")
+        .unwrap();
+    assert_eq!(
+        df("apple"),
+        (1, 1),
+        "removing an unindexed value decremented df"
+    );
     assert_eq!(df("tart"), (0, 0));
 }
 
@@ -419,7 +438,9 @@ fn q5_var_used_before_match_variants() {
 
     // 2. Another node ?c allocated between WHERE ?b and MATCH (?b) shifts binding_id_pos.
     let res = db
-        .query("MATCH (?a :Dist) WHERE ?b IS NULL MATCH (?c :Dist) MATCH (?b :Dist) RETURN ?a, ?b, ?c")
+        .query(
+            "MATCH (?a :Dist) WHERE ?b IS NULL MATCH (?c :Dist) MATCH (?b :Dist) RETURN ?a, ?b, ?c",
+        )
         .unwrap();
     assert_eq!(res.len(), 64);
 
@@ -442,7 +463,9 @@ fn q5_var_used_before_match_variants() {
         .unwrap();
     assert_eq!(res.len(), 16);
     assert!(
-        res.rows().iter().all(|r| !matches!(r.get(1), Some(Value::Null) | None)),
+        res.rows()
+            .iter()
+            .all(|r| !matches!(r.get(1), Some(Value::Null) | None)),
         "expected ?b.k to be fetched from bound ?b after MATCH"
     );
 
@@ -478,15 +501,24 @@ fn c2_datetime_set_same_instant_other_form_or_tz() {
     let s2 = db
         .execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.t = DATETIME("2000-01-01T00:00:00Z")"#)
         .unwrap();
-    assert_eq!(s2.properties_set, 1, "date -> datetime at same instant must update");
+    assert_eq!(
+        s2.properties_set, 1,
+        "date -> datetime at same instant must update"
+    );
     let s3 = db
         .execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.t = DATETIME("2000-01-01T01:00:00+01:00")"#)
         .unwrap();
-    assert_eq!(s3.properties_set, 1, "timezone-only change at same instant must update");
+    assert_eq!(
+        s3.properties_set, 1,
+        "timezone-only change at same instant must update"
+    );
     let s4 = db
         .execute(r#"MATCH (?n) WHERE ?n == N1 SET ?n.t = DATETIME("2000-01-01T01:00:00+01:00")"#)
         .unwrap();
-    assert_eq!(s4.properties_set, 0, "identical stored datetime must still be a no-op");
+    assert_eq!(
+        s4.properties_set, 0,
+        "identical stored datetime must still be a no-op"
+    );
 
     let val = db
         .query("MATCH (?n) WHERE ?n == N1 RETURN ?n.t")
@@ -785,7 +817,10 @@ fn e5_operators_cancel_mid_scan() {
         scan.begin(&mut ctx).unwrap();
         assert!(scan.next(&mut ctx).unwrap());
         ctx.request_interruption();
-        assert!(matches!(scan.next(&mut ctx), Err(DatabaseError::Interrupted)));
+        assert!(matches!(
+            scan.next(&mut ctx),
+            Err(DatabaseError::Interrupted)
+        ));
 
         let mut node_ctx = vm.create_context(db.catalog().clone());
         let mut node_scan = NodeScan::new(db.catalog().node_name.clone(), n.clone(), false);
@@ -799,13 +834,20 @@ fn e5_operators_cancel_mid_scan() {
 
         let mut bgp_ctx = vm.create_context(db.catalog().clone());
         let mut bgp = BGPIter::new(
-            Box::new(NodeScan::new(db.catalog().node_name.clone(), n.clone(), false)),
+            Box::new(NodeScan::new(
+                db.catalog().node_name.clone(),
+                n.clone(),
+                false,
+            )),
             vec![n],
         );
         bgp.begin(&mut bgp_ctx).unwrap();
         assert!(bgp.next(&mut bgp_ctx).unwrap());
         bgp_ctx.request_interruption();
-        assert!(matches!(bgp.next(&mut bgp_ctx), Err(DatabaseError::Interrupted)));
+        assert!(matches!(
+            bgp.next(&mut bgp_ctx),
+            Err(DatabaseError::Interrupted)
+        ));
     }
 
     // 6. End-to-end: pre-cancelled selective query via Database::query_with_cancel fails cleanly.
@@ -881,12 +923,8 @@ fn t7_bm25_search_cancels_mid_scan() {
             steps: Arc::clone(&steps),
             cancel: Arc::clone(&cancel),
         };
-        let res = maxscore_top_k_with_cancel(
-            vec![cursor],
-            usize::MAX,
-            &EntityFilter::All,
-            Some(&cancel),
-        );
+        let res =
+            maxscore_top_k_with_cancel(vec![cursor], usize::MAX, &EntityFilter::All, Some(&cancel));
         assert!(matches!(res, Err(DatabaseError::Interrupted)));
         assert_eq!(steps.load(Ordering::Relaxed), 5);
     }
@@ -949,14 +987,22 @@ fn c4_nan_in_queries() {
     // y is NaN for odd x and x itself for even x (NaN round-trips through storage).
     db.execute_with_params("MATCH (?v :V) WHERE ?v.x % 2 == 1 SET ?v.y = $nan", &p)
         .unwrap();
-    db.execute("MATCH (?v :V) WHERE ?v.x % 2 == 0 SET ?v.y = ?v.x").unwrap();
+    db.execute("MATCH (?v :V) WHERE ?v.x % 2 == 0 SET ?v.y = ?v.x")
+        .unwrap();
     let base = "MATCH (?v :V) LET ?y = ?v.y";
     let mut distinct = rows(&format!("{base} RETURN DISTINCT ?y"));
     distinct.sort();
     assert_eq!(distinct, ["[Double(NaN)]", "[Int(2)]", "[Int(4)]"]);
     let mut grouped = rows(&format!("{base} GROUP BY ?y RETURN ?y, COUNT(*) AS ?c"));
     grouped.sort();
-    assert_eq!(grouped, ["[Double(NaN), Int(2)]", "[Int(2), Int(1)]", "[Int(4), Int(1)]"]);
+    assert_eq!(
+        grouped,
+        [
+            "[Double(NaN), Int(2)]",
+            "[Int(2), Int(1)]",
+            "[Int(4), Int(1)]"
+        ]
+    );
     assert_eq!(
         rows(&format!("{base} RETURN ?y ORDER BY ?y")),
         ["[Int(2)]", "[Int(4)]", "[Double(NaN)]", "[Double(NaN)]"]
@@ -966,10 +1012,21 @@ fn c4_nan_in_queries() {
         ["[Double(NaN)]", "[Double(NaN)]", "[Int(4)]", "[Int(2)]"]
     );
     // Top-k (ORDER BY + LIMIT) uses the same order.
-    assert_eq!(rows(&format!("{base} RETURN ?y ORDER BY ?y DESC LIMIT 1")), ["[Double(NaN)]"]);
-    assert_eq!(rows(&format!("{base} RETURN ?y ORDER BY ?y LIMIT 1")), ["[Int(2)]"]);
+    assert_eq!(
+        rows(&format!("{base} RETURN ?y ORDER BY ?y DESC LIMIT 1")),
+        ["[Double(NaN)]"]
+    );
+    assert_eq!(
+        rows(&format!("{base} RETURN ?y ORDER BY ?y LIMIT 1")),
+        ["[Int(2)]"]
+    );
     // `==` stays IEEE.
-    assert!(rows(&format!("{base} WHERE ?y == ?y AND ?v.x % 2 == 1 RETURN ?v")).is_empty());
+    assert!(
+        rows(&format!(
+            "{base} WHERE ?y == ?y AND ?v.x % 2 == 1 RETURN ?v"
+        ))
+        .is_empty()
+    );
     assert!(rows(&format!("{base} WHERE ?y == $nan RETURN ?v")).is_empty());
 }
 
@@ -998,7 +1055,12 @@ fn c6_inline_string_with_trailing_nul_round_trips() {
 #[test]
 fn c6_trailing_nul_strings_are_distinct_values() {
     let (dir, db) = import(&format!("{}S0 :S s:\"a\"\n", filler_graph()));
-    for (name, v) in [("S1", "a\0"), ("S2", "\0"), ("S3", "a\0\0"), ("S4", "abcdefgh\0")] {
+    for (name, v) in [
+        ("S1", "a\0"),
+        ("S2", "\0"),
+        ("S3", "a\0\0"),
+        ("S4", "abcdefgh\0"),
+    ] {
         db.execute_with_params(
             &format!("INSERT ({name} :S {{s: $v}})"),
             &Params::new().set("v", v),
@@ -1021,14 +1083,23 @@ fn c6_trailing_nul_strings_are_distinct_values() {
         let all = names("MATCH (?x :S) RETURN ?x.s", &p);
         assert_eq!(
             all,
-            ["String(\"\\0\")", "String(\"a\")", "String(\"a\\0\")", "String(\"a\\0\\0\")", "String(\"abcdefgh\\0\")"],
+            [
+                "String(\"\\0\")",
+                "String(\"a\")",
+                "String(\"a\\0\")",
+                "String(\"a\\0\\0\")",
+                "String(\"abcdefgh\\0\")"
+            ],
             "values must round-trip exactly"
         );
         let q = |cond: &str| format!("MATCH (?x :S) WHERE {cond} RETURN ?x.s");
         let n = |cond: &str, params: &Params| names(&q(cond), params).len();
         // Equality, via literal and parameter, is exact.
         assert_eq!(names(&q("?x.s == \"a\0\""), &p), ["String(\"a\\0\")"]);
-        assert_eq!(names(&q("?x.s == $v"), &Params::new().set("v", "a")), ["String(\"a\")"]);
+        assert_eq!(
+            names(&q("?x.s == $v"), &Params::new().set("v", "a")),
+            ["String(\"a\")"]
+        );
         assert_eq!(n("?x.s == \"abcdefgh\0\"", &p), 1);
         assert_eq!(n("?x.s == \"abcdefgh\"", &p), 0);
         // Range bounds ending in NUL: "\0" < "a" < "a\0" < "a\0\0" < "abcdefgh\0".
@@ -1135,7 +1206,10 @@ fn i3_import_long_label_name_does_not_panic() {
     let qm = format!("A :\"{}\"\n{}", "x".repeat(5000), filler_graph());
     let res = try_import(&qm);
     assert!(res.is_ok(), "import panicked on a 5000-byte label name");
-    assert!(res.unwrap().is_ok(), "an over-long label is a line error, not a failed import");
+    assert!(
+        res.unwrap().is_ok(),
+        "an over-long label is a line error, not a failed import"
+    );
 }
 
 #[test]
@@ -1171,7 +1245,10 @@ fn i3_label_and_key_names_are_limited_to_255_bytes() {
     }
     let count = |q: &str| db.query(q).unwrap().rows().len();
     // 255-byte names work.
-    assert_eq!(count(&format!("MATCH (?n :{ok}) WHERE ?n.{ok} == 1 RETURN ?n")), 1);
+    assert_eq!(
+        count(&format!("MATCH (?n :{ok}) WHERE ?n.{ok} == 1 RETURN ?n")),
+        1
+    );
     assert_eq!(count(&format!("MATCH (?n :{ok_utf8}) RETURN ?n")), 1);
     // What came before the bad name on its line is kept (N3, N4, N5 with :Good); the rest is not.
     assert_eq!(count("MATCH (?n :Good) RETURN ?n"), 3);
@@ -1186,17 +1263,31 @@ fn i3_label_and_key_names_are_limited_to_255_bytes() {
         format!("MATCH (?n :Good) SET ?n.{long} = 1"),
         format!("MATCH (?n :Good) SET ?n :{long_utf8}"),
     ] {
-        let err = db.execute(&stmt).err().map(|e| e.to_string()).unwrap_or_default();
+        let err = db
+            .execute(&stmt)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
         assert!(err.contains("limited to 255 bytes"), "{stmt}: {err}");
     }
-    db.execute(&format!("INSERT (X3 :{ok} {{{ok}: 2}})")).unwrap();
+    db.execute(&format!("INSERT (X3 :{ok} {{{ok}: 2}})"))
+        .unwrap();
     assert_eq!(count(&format!("MATCH (?n :{ok}) RETURN ?n")), 2);
     // The rejected INSERT created nothing.
-    let err = db.query("MATCH (?n) WHERE ?n == X1 RETURN ?n").err().unwrap();
+    let err = db
+        .query("MATCH (?n) WHERE ?n == X1 RETURN ?n")
+        .err()
+        .unwrap();
     assert!(err.to_string().contains("'X1' not found"), "{err}");
     drop(db);
     let db = Database::open(dir.path()).unwrap();
-    assert_eq!(db.query(&format!("MATCH (?n :{ok}) RETURN ?n")).unwrap().rows().len(), 2);
+    assert_eq!(
+        db.query(&format!("MATCH (?n :{ok}) RETURN ?n"))
+            .unwrap()
+            .rows()
+            .len(),
+        2
+    );
 }
 
 /// I4: one invalid UTF-8 byte aborts the whole import (no line skip, no line number).
@@ -1242,10 +1333,18 @@ fn i4_invalid_utf8_lines_are_warned_and_skipped() {
         let dir = TempDir::new().unwrap();
         let summary = tucodb::BulkImporter::new(ImportConfig::default())
             .unwrap()
-            .import_from_reader_with_chunk_size(&mut std::io::Cursor::new(&input), dir.path(), chunk)
+            .import_from_reader_with_chunk_size(
+                &mut std::io::Cursor::new(&input),
+                dir.path(),
+                chunk,
+            )
             .unwrap_or_else(|e| panic!("chunk {chunk}: import failed: {e}"));
         let lines: Vec<String> = summary.error_messages.clone();
-        assert_eq!(lines.len(), expected_lines.len(), "chunk {chunk}: {lines:?}");
+        assert_eq!(
+            lines.len(),
+            expected_lines.len(),
+            "chunk {chunk}: {lines:?}"
+        );
         for (msg, line) in lines.iter().zip(expected_lines) {
             assert!(
                 msg.starts_with(&format!("Line {line}: Invalid UTF-8")),
@@ -1254,8 +1353,17 @@ fn i4_invalid_utf8_lines_are_warned_and_skipped() {
         }
         let db = Database::open(dir.path()).unwrap();
         let mut rows: Vec<String> = Vec::new();
-        for q in ["MATCH (?n :P) RETURN ?n, ?n.name", "MATCH (?a)-[?e :R]->(?b) RETURN ?a, ?b"] {
-            rows.extend(db.query(q).unwrap().rows().iter().map(|r| format!("{:?}", r.values())));
+        for q in [
+            "MATCH (?n :P) RETURN ?n, ?n.name",
+            "MATCH (?a)-[?e :R]->(?b) RETURN ?a, ?b",
+        ] {
+            rows.extend(
+                db.query(q)
+                    .unwrap()
+                    .rows()
+                    .iter()
+                    .map(|r| format!("{:?}", r.values())),
+            );
         }
         rows.sort();
         snapshots.push((chunk, rows, summary.node_count, summary.edge_count));
@@ -1307,7 +1415,9 @@ fn i6_reimport_into_existing_database_is_rejected() {
     }
     drop(db);
     std::fs::rename(&saved, &journal).unwrap();
-    let db_len = std::fs::metadata(dir.path().join("graph.db")).unwrap().len();
+    let db_len = std::fs::metadata(dir.path().join("graph.db"))
+        .unwrap()
+        .len();
 
     let mut new_qm = String::new();
     for i in 0..300 {
@@ -1326,14 +1436,29 @@ fn i6_reimport_into_existing_database_is_rejected() {
     // Nothing was touched: the old database (and its journal) are as they were.
     assert!(journal.exists());
     assert_eq!(
-        std::fs::metadata(dir.path().join("graph.db")).unwrap().len(),
+        std::fs::metadata(dir.path().join("graph.db"))
+            .unwrap()
+            .len(),
         db_len
     );
     let db = Database::open_with_config(dir.path(), cfg()).unwrap();
     let rows = db.query("MATCH (?n :Old) RETURN ?n").unwrap();
-    let names: Vec<String> = rows.rows().iter().map(|r| format!("{:?}", r.values())).collect();
-    assert_eq!(names.len(), 1, "journal rollback should leave only OLD1: {names:?}");
-    assert!(db.query("MATCH (?n :Fresh0) RETURN ?n").unwrap().rows().is_empty());
+    let names: Vec<String> = rows
+        .rows()
+        .iter()
+        .map(|r| format!("{:?}", r.values()))
+        .collect();
+    assert_eq!(
+        names.len(),
+        1,
+        "journal rollback should leave only OLD1: {names:?}"
+    );
+    assert!(
+        db.query("MATCH (?n :Fresh0) RETURN ?n")
+            .unwrap()
+            .rows()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1362,7 +1487,10 @@ fn i6_import_rejects_leftover_journal() {
         let Err(err) = Database::create(dir.path()) else {
             panic!("{leftover}: create should fail");
         };
-        assert!(err.to_string().contains("already contains one"), "{leftover}: {err}");
+        assert!(
+            err.to_string().contains("already contains one"),
+            "{leftover}: {err}"
+        );
     }
     // Unrelated files do not count as a database.
     let dir = TempDir::new().unwrap();
@@ -1417,13 +1545,20 @@ fn i6_failed_import_leaves_target_reusable() {
     // 2. Into an existing empty folder: it is empty again, and a retry succeeds.
     let dir = TempDir::new().unwrap();
     bad_import(dir.path());
-    assert!(entries(dir.path()).is_empty(), "left behind: {:?}", entries(dir.path()));
+    assert!(
+        entries(dir.path()).is_empty(),
+        "left behind: {:?}",
+        entries(dir.path())
+    );
     tucodb::BulkImporter::new(ImportConfig::default())
         .unwrap()
         .import_from_str(&good, dir.path())
         .unwrap();
     let db = Database::open(dir.path()).unwrap();
-    assert_eq!(db.query("MATCH (?t :Vec) RETURN ?t").unwrap().rows().len(), 1);
+    assert_eq!(
+        db.query("MATCH (?t :Vec) RETURN ?t").unwrap().rows().len(),
+        1
+    );
     drop(db);
 
     // 3. Into an existing empty graph.db file: the file stays, emptied.
@@ -1445,7 +1580,10 @@ fn i6_import_refuses_locked_target() {
         .unwrap()
         .import_from_str(&filler_graph(), dir.path())
         .unwrap_err();
-    assert!(matches!(err, tucodb::DatabaseError::DatabaseLocked(_)), "{err}");
+    assert!(
+        matches!(err, tucodb::DatabaseError::DatabaseLocked(_)),
+        "{err}"
+    );
     drop(holder);
     assert_eq!(std::fs::metadata(&db_file).unwrap().len(), 0);
 }
@@ -1463,7 +1601,10 @@ fn i9_import_skips_utf8_bom() {
 /// stray character, reported readably and without internal page details.
 #[test]
 fn i9_bom_only_skipped_at_start_and_warnings_are_clean() {
-    let input = format!("\u{feff}A :P\nB :P\n\u{feff}C :P\n%bad :P\n{}", filler_graph());
+    let input = format!(
+        "\u{feff}A :P\nB :P\n\u{feff}C :P\n%bad :P\n{}",
+        filler_graph()
+    );
     for chunk in [1usize, 3, 4, 64, 1 << 20] {
         let dir = TempDir::new().unwrap();
         let summary = tucodb::BulkImporter::new(ImportConfig::default())
@@ -1477,13 +1618,18 @@ fn i9_bom_only_skipped_at_start_and_warnings_are_clean() {
         assert_eq!(
             summary.error_messages,
             vec![
-                "Line 3: Unexpected character '\\u{feff}' where a node name was expected".to_string(),
+                "Line 3: Unexpected character '\\u{feff}' where a node name was expected"
+                    .to_string(),
                 "Line 4: Unexpected character '%' where a node name was expected".to_string(),
             ],
             "chunk {chunk}"
         );
         let db = Database::open(dir.path()).unwrap();
-        assert_eq!(db.query("MATCH (?n :P) RETURN ?n").unwrap().rows().len(), 2, "chunk {chunk}");
+        assert_eq!(
+            db.query("MATCH (?n :P) RETURN ?n").unwrap().rows().len(),
+            2,
+            "chunk {chunk}"
+        );
     }
     // A file that is only a BOM imports as empty.
     let dir = TempDir::new().unwrap();

@@ -58,7 +58,10 @@ fn torn_page_in_transaction_is_refused_then_restored_by_rollback() {
         bm.commit_write_tx(pid.graph_id),
         Err(DatabaseError::TornPage(_))
     ));
-    assert!(on_disk(&file, pid).iter().all(|&b| b == GOOD), "torn bytes reached disk");
+    assert!(
+        on_disk(&file, pid).iter().all(|&b| b == GOOD),
+        "torn bytes reached disk"
+    );
 
     bm.rollback_write_tx(pid.graph_id).unwrap();
     let page = bm.get_page(pid).unwrap();
@@ -78,7 +81,10 @@ fn torn_page_outside_transaction_is_never_written_and_reread_on_access() {
     panic_while_writing(&bm, pid);
 
     assert!(matches!(bm.flush_all(), Err(DatabaseError::TornPage(_))));
-    assert!(on_disk(&file, pid).iter().all(|&b| b == GOOD), "torn bytes reached disk");
+    assert!(
+        on_disk(&file, pid).iter().all(|&b| b == GOOD),
+        "torn bytes reached disk"
+    );
 
     // Next access drops the torn in-memory change and re-reads the page.
     let page = bm.get_page(pid).unwrap();

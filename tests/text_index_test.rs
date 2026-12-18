@@ -90,13 +90,25 @@ fn test_paged_trie_stress_splits_long_strings_and_utf8() {
     let espan_pref = trie.search("espan", SearchType::Prefix, 1).unwrap();
     let espana_id = trie.find_exact("españa").unwrap().unwrap().0;
     let espanol_id = trie.find_exact("español").unwrap().unwrap().0;
-    assert!(espan_pref.iter().any(|m| m.trie_id == espana_id && m.errors == 1));
-    assert!(espan_pref.iter().any(|m| m.trie_id == espanol_id && m.errors == 1));
+    assert!(
+        espan_pref
+            .iter()
+            .any(|m| m.trie_id == espana_id && m.errors == 1)
+    );
+    assert!(
+        espan_pref
+            .iter()
+            .any(|m| m.trie_id == espanol_id && m.errors == 1)
+    );
 
     // Decrement doc_count to 0 hides terminal from search
     let santo_id = trie.find_exact("santo").unwrap().unwrap().0;
     assert_eq!(trie.decrement_doc_count("santo").unwrap(), Some(santo_id));
-    assert!(trie.search("santo", SearchType::Match, 0).unwrap().is_empty());
+    assert!(
+        trie.search("santo", SearchType::Match, 0)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(trie.search("san", SearchType::Prefix, 0).unwrap().len(), 4);
 }
 
@@ -228,7 +240,9 @@ fn test_mql_user_example_query_and_spanish_normalization() {
 
     // Verify Ñ -> ñ (preserved, NOT collapsed to 'n') and ÁÉÍÓÚ -> aeiou
     let res_ñ = db
-        .query(r#"CALL TEXT_SEARCH("name_idx", "ÑUÑOA", "match") YIELD ?object, ?match RETURN ?match"#)
+        .query(
+            r#"CALL TEXT_SEARCH("name_idx", "ÑUÑOA", "match") YIELD ?object, ?match RETURN ?match"#,
+        )
         .unwrap();
     assert_eq!(res_ñ.len(), 1);
     assert_eq!(
@@ -277,9 +291,18 @@ fn test_mql_user_example_query_and_spanish_normalization() {
     // SHOW TEXT INDEX lists the index
     let shown = db.query("SHOW TEXT INDEX").unwrap();
     assert_eq!(shown.len(), 1);
-    assert_eq!(shown.rows()[0].get_by_name("name"), Some(&Value::String(Arc::from("name_idx"))));
-    assert_eq!(shown.rows()[0].get_by_name("target"), Some(&Value::String(Arc::from("node"))));
-    assert_eq!(shown.rows()[0].get_by_name("property"), Some(&Value::String(Arc::from("name"))));
+    assert_eq!(
+        shown.rows()[0].get_by_name("name"),
+        Some(&Value::String(Arc::from("name_idx")))
+    );
+    assert_eq!(
+        shown.rows()[0].get_by_name("target"),
+        Some(&Value::String(Arc::from("node")))
+    );
+    assert_eq!(
+        shown.rows()[0].get_by_name("property"),
+        Some(&Value::String(Arc::from("name")))
+    );
     assert_eq!(
         shown.rows()[0].get_by_name("normalization"),
         Some(&Value::String(Arc::from("nfkdCasefold")))
@@ -332,14 +355,19 @@ fn test_edge_property_text_index_and_live_mutations() {
         .unwrap();
     assert_eq!(res.len(), 1);
     assert_eq!(res.rows()[0].get(0), Some(&Value::String(Arc::from("Ana"))));
-    assert_eq!(res.rows()[0].get(1), Some(&Value::String(Arc::from("Luis"))));
+    assert_eq!(
+        res.rows()[0].get(1),
+        Some(&Value::String(Arc::from("Luis")))
+    );
 
     // Live edge property update: change note and verify old token disappears and new token appears
     db.execute(r#"MATCH (N1)-[?e :Knows]->(N2) SET ?e.note = "Colega de proyecto""#)
         .unwrap();
 
     let old_res = db
-        .query(r#"CALL TEXT_SEARCH("edge_note_idx", "amig", "prefix") YIELD ?object RETURN ?object"#)
+        .query(
+            r#"CALL TEXT_SEARCH("edge_note_idx", "amig", "prefix") YIELD ?object RETURN ?object"#,
+        )
         .unwrap();
     assert_eq!(old_res.len(), 0);
 
@@ -355,9 +383,12 @@ fn test_edge_property_text_index_and_live_mutations() {
     );
 
     // Delete edge removes it from index
-    db.execute(r#"MATCH (N1)-[?e :Knows]->(N2) DELETE ?e"#).unwrap();
+    db.execute(r#"MATCH (N1)-[?e :Knows]->(N2) DELETE ?e"#)
+        .unwrap();
     let after_del = db
-        .query(r#"CALL TEXT_SEARCH("edge_note_idx", "colega", "match") YIELD ?object RETURN ?object"#)
+        .query(
+            r#"CALL TEXT_SEARCH("edge_note_idx", "colega", "match") YIELD ?object RETURN ?object"#,
+        )
         .unwrap();
     assert_eq!(after_del.len(), 0);
 }
@@ -376,12 +407,16 @@ fn test_live_node_sync_persistence_rollback_and_drop_reclamation() {
             "city_idx",
             IndexTarget::NodeProperty,
             "name",
-            TextIndexConfig::new(NormalizeType::NfkdCasefold, TokenizeType::WhitespaceSplitPunctuation),
+            TextIndexConfig::new(
+                NormalizeType::NfkdCasefold,
+                TokenizeType::WhitespaceSplitPunctuation,
+            ),
         )
         .unwrap();
 
         // Incremental INSERT after index exists
-        db.execute(r#"INSERT (N3 :City {name: "Valdivia"})"#).unwrap();
+        db.execute(r#"INSERT (N3 :City {name: "Valdivia"})"#)
+            .unwrap();
 
         let hits = db
             .text_search("city_idx", "val", SearchType::Prefix, 0)
@@ -391,9 +426,12 @@ fn test_live_node_sync_persistence_rollback_and_drop_reclamation() {
         // Uncommitted transaction rollback must NOT pollute the text index
         {
             let mut tx = db.begin_write().unwrap();
-            tx.execute(r#"INSERT (N4 :City {name: "Vallenar"})"#).unwrap();
+            tx.execute(r#"INSERT (N4 :City {name: "Vallenar"})"#)
+                .unwrap();
             let mid_hits = tx
-                .query(r#"CALL TEXT_SEARCH("city_idx", "val", "prefix") YIELD ?object RETURN ?object"#)
+                .query(
+                    r#"CALL TEXT_SEARCH("city_idx", "val", "prefix") YIELD ?object RETURN ?object"#,
+                )
                 .unwrap();
             assert_eq!(mid_hits.len(), 3);
             tx.rollback().unwrap();
@@ -434,7 +472,8 @@ fn test_live_node_sync_persistence_rollback_and_drop_reclamation() {
         );
 
         // Live hook was auto-attached on open: inserting after reopen updates index!
-        db.execute(r#"INSERT (N5 :City {name: "Antofagasta"})"#).unwrap();
+        db.execute(r#"INSERT (N5 :City {name: "Antofagasta"})"#)
+            .unwrap();
         let anto = db
             .text_search("city_idx", "antof", SearchType::Prefix, 0)
             .unwrap();

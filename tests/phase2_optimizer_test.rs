@@ -4,11 +4,9 @@ use tucodb::{Database, DatabaseConfig, ImportConfig, Params, Value};
 
 fn create_test_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     db.execute(
         r#"INSERT
@@ -47,7 +45,9 @@ fn test_top_k_fusion_and_distinct_guard() {
     );
 
     let res = db
-        .query("MATCH (?p :Person) ORDER BY ?p.age DESC, ?p.name ASC RETURN ?p.name, ?p.age LIMIT 3")
+        .query(
+            "MATCH (?p :Person) ORDER BY ?p.age DESC, ?p.name ASC RETURN ?p.name, ?p.age LIMIT 3",
+        )
         .unwrap();
     let got: Vec<(String, i64)> = res
         .rows()
@@ -371,7 +371,10 @@ fn test_datetime_range_pushdown_nodes_edges_timezones_and_null_safety() {
         Value::DateTime(tucodb::DateTime::parse_date("2027-01-01").unwrap()),
     );
     let q6 = "MATCH (?a)-[?e :Next]->(?b) WHERE ?e.on >= $lo AND ?e.on < $hi ORDER BY ?a.name ASC RETURN ?a.name, ?b.name";
-    let plan6 = db.explain_with_params(q6, &params, false).unwrap().to_string();
+    let plan6 = db
+        .explain_with_params(q6, &params, false)
+        .unwrap()
+        .to_string();
     assert!(
         plan6.contains("key_value_edge [DateTime]"),
         "Expected DateTime edge range scan:\n{}",

@@ -34,9 +34,7 @@ impl TokenizeType {
             "wsSplitPunc" | "WHITESPACE_SPLIT_PUNCTUATION" => {
                 Some(Self::WhitespaceSplitPunctuation)
             }
-            "wsRmPunc" | "WHITESPACE_REMOVE_PUNCTUATION" => {
-                Some(Self::WhitespaceRemovePunctuation)
-            }
+            "wsRmPunc" | "WHITESPACE_REMOVE_PUNCTUATION" => Some(Self::WhitespaceRemovePunctuation),
             "wsKeepPunc" | "WHITESPACE_KEEP_PUNCTUATION" => Some(Self::WhitespaceKeepPunctuation),
             _ => None,
         }
@@ -167,7 +165,10 @@ mod tests {
     #[test]
     fn test_all_tokenizers() {
         let s = "Spider-Man 3 (2007)";
-        assert_eq!(TokenizeType::Identity.tokenize(s), vec!["Spider-Man 3 (2007)"]);
+        assert_eq!(
+            TokenizeType::Identity.tokenize(s),
+            vec!["Spider-Man 3 (2007)"]
+        );
         assert_eq!(
             TokenizeType::WhitespaceSplitPunctuation.tokenize(s),
             vec!["Spider", "Man", "3", "2007"]

@@ -10,9 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{
-    Array, AsyncTask, JsObjectValue, Object, Unknown,
-};
+use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object, Unknown};
 use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
 use tucodb::{
@@ -313,9 +311,9 @@ impl Row {
     /// Accesses a value by column name (accepts with or without leading `?`).
     #[napi]
     pub fn get<'env>(&self, env: &'env Env, name: String) -> Result<Unknown<'env>> {
-        let idx = self.find_column(&name).ok_or_else(|| {
-            Error::new(Status::InvalidArg, format!("Unknown column '{}'", name))
-        })?;
+        let idx = self
+            .find_column(&name)
+            .ok_or_else(|| Error::new(Status::InvalidArg, format!("Unknown column '{}'", name)))?;
         self.values[idx].to_js(env)
     }
 
@@ -466,9 +464,7 @@ impl TimeoutGuard {
         std::thread::spawn(move || {
             let (lock, cvar) = &*done_bg;
             let guard = lock.lock().unwrap();
-            let (guard, wait_res) = cvar
-                .wait_timeout_while(guard, duration, |d| !*d)
-                .unwrap();
+            let (guard, wait_res) = cvar.wait_timeout_while(guard, duration, |d| !*d).unwrap();
             if !*guard && wait_res.timed_out() {
                 timed_out_bg.store(true, Ordering::Relaxed);
                 cancel_token.store(true, Ordering::Relaxed);
@@ -583,7 +579,12 @@ impl Task for AsyncQueryTask {
             Some(ms) => Some(TimeoutGuard::start(ms, Arc::clone(&self.cancel_flag))?),
             None => None,
         };
-        let res = run_resolved_query(&self.db, &self.mql, &self.params, Arc::clone(&self.cancel_flag));
+        let res = run_resolved_query(
+            &self.db,
+            &self.mql,
+            &self.params,
+            Arc::clone(&self.cancel_flag),
+        );
         let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
         res.map_err(|err| map_cancel_napi_err(err, timed_out))
     }
@@ -610,9 +611,9 @@ impl Task for AsyncExecuteTask {
             Some(ms) => Some(TimeoutGuard::start(ms, Arc::clone(&self.cancel_flag))?),
             None => None,
         };
-        let res = self
-            .db
-            .execute_with_cancel(&self.mql, &self.params, Arc::clone(&self.cancel_flag));
+        let res =
+            self.db
+                .execute_with_cancel(&self.mql, &self.params, Arc::clone(&self.cancel_flag));
         let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
         res.map_err(|err| map_cancel_napi_err(err, timed_out))
     }
@@ -913,7 +914,11 @@ pub struct JsWriteTransaction {
 impl JsWriteTransaction {
     /// Executes an MQL update statement inside this transaction without committing yet.
     #[napi]
-    pub fn execute(&mut self, mql: String, params: Option<Object<'_>>) -> Result<JsMutationSummary> {
+    pub fn execute(
+        &mut self,
+        mql: String,
+        params: Option<Object<'_>>,
+    ) -> Result<JsMutationSummary> {
         let rust_params = match params {
             Some(ref obj) => js_object_to_params(obj)?,
             None => Params::new(),
@@ -1051,10 +1056,12 @@ impl JsDatabase {
     }
 
     fn active_db(&self) -> Result<Arc<Database>> {
-        self.inner
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or_else(|| Error::new(Status::GenericFailure, "[ERR_TUCODB_CLOSED] Database is closed"))
+        self.inner.as_ref().map(Arc::clone).ok_or_else(|| {
+            Error::new(
+                Status::GenericFailure,
+                "[ERR_TUCODB_CLOSED] Database is closed",
+            )
+        })
     }
 }
 
@@ -1373,9 +1380,12 @@ pub fn import_file(
     options: Option<ImportOptions>,
 ) -> Result<JsImportSummary> {
     let config = to_import_config(options);
-    let (summary, total_secs) =
-        run_import_file(&PathBuf::from(input_path), &PathBuf::from(output_path), config)
-            .map_err(to_napi_err)?;
+    let (summary, total_secs) = run_import_file(
+        &PathBuf::from(input_path),
+        &PathBuf::from(output_path),
+        config,
+    )
+    .map_err(to_napi_err)?;
     Ok(JsImportSummary::from_rust(summary, total_secs))
 }
 

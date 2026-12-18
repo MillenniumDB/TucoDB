@@ -187,7 +187,9 @@ fn parse_args(args: &[String], no_color_env: bool) -> Result<Option<Config>, Str
             "-j" | "--jobs" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    return Err(format!("Error: '{arg}' requires a positive integer argument"));
+                    return Err(format!(
+                        "Error: '{arg}' requires a positive integer argument"
+                    ));
                 };
                 cfg.jobs = parse_jobs_value(val)?;
             }
@@ -204,7 +206,9 @@ fn parse_args(args: &[String], no_color_env: bool) -> Result<Option<Config>, Str
             }
             _ => {
                 if let Some(prev) = &cfg.filter {
-                    return Err(format!("Error: Multiple filters provided ('{prev}' and '{arg}')"));
+                    return Err(format!(
+                        "Error: Multiple filters provided ('{prev}' and '{arg}')"
+                    ));
                 }
                 cfg.filter = Some(arg.to_string());
             }
@@ -218,13 +222,18 @@ fn parse_args(args: &[String], no_color_env: bool) -> Result<Option<Config>, Str
 fn parse_jobs_value(raw: &str) -> Result<usize, String> {
     match raw.parse::<usize>() {
         Ok(n) if n > 0 => Ok(n),
-        _ => Err(format!("Error: Invalid jobs value '{raw}' (expected positive integer)")),
+        _ => Err(format!(
+            "Error: Invalid jobs value '{raw}' (expected positive integer)"
+        )),
     }
 }
 
 fn resolve_root_dir() -> PathBuf {
     if let Ok(exe) = env::current_exe()
-        && let Some(candidate) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent())
+        && let Some(candidate) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
         && candidate.join("Cargo.toml").is_file()
     {
         return candidate.to_path_buf();
@@ -481,9 +490,19 @@ fn write_diff_snippet(
             }
         }
 
-        let exp_start = if exp_len == 0 { exp_before } else { exp_before + 1 };
-        let act_start = if act_len == 0 { act_before } else { act_before + 1 };
-        lines.push(format!("@@ -{exp_start},{exp_len} +{act_start},{act_len} @@"));
+        let exp_start = if exp_len == 0 {
+            exp_before
+        } else {
+            exp_before + 1
+        };
+        let act_start = if act_len == 0 {
+            act_before
+        } else {
+            act_before + 1
+        };
+        lines.push(format!(
+            "@@ -{exp_start},{exp_len} +{act_start},{act_len} @@"
+        ));
 
         for &(op, idx) in &ops[start..end] {
             match op {
@@ -496,7 +515,11 @@ fn write_diff_snippet(
 
     for (count, line) in lines.iter().enumerate() {
         if count >= DIFF_MAX_LINES {
-            let _ = writeln!(out, "      {}... (diff truncated){}", colors.dim, colors.reset);
+            let _ = writeln!(
+                out,
+                "      {}... (diff truncated){}",
+                colors.dim, colors.reset
+            );
             break;
         }
         if line.starts_with("---") || line.starts_with("+++") || line.starts_with("@@") {
@@ -622,7 +645,13 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             c.bold_red, c.reset
         );
         for line in import_combined.lines() {
-            let _ = writeln!(out, "        {}{}{}", c.red, line.trim_end_matches('\r'), c.reset);
+            let _ = writeln!(
+                out,
+                "        {}{}{}",
+                c.red,
+                line.trim_end_matches('\r'),
+                c.reset
+            );
         }
         return Some(DatasetResult {
             name: ds_name,
@@ -727,7 +756,11 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                         "  {}FAIL{}  pre/{rel} {}[pre]{}",
                         c.bold_red, c.reset, c.dim, c.reset
                     );
-                    let _ = writeln!(out, "        {}Failed to invoke tucodb: {e}{}", c.red, c.reset);
+                    let _ = writeln!(
+                        out,
+                        "        {}Failed to invoke tucodb: {e}{}",
+                        c.red, c.reset
+                    );
                     return Some(DatasetResult {
                         name: ds_name,
                         total: ds_total,
@@ -754,11 +787,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             String::new()
         };
 
-        let candidates = [
-            format!("{stem}.csv"),
-            rel.clone(),
-            stem.to_string(),
-        ];
+        let candidates = [format!("{stem}.csv"), rel.clone(), stem.to_string()];
         let found = candidates.into_iter().find_map(|cand| {
             let p = results_dir.join(&cand);
             if p.is_file() { Some((p, cand)) } else { None }
@@ -790,7 +819,11 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                 ds_failed += 1;
                 ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
                 let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
-                let _ = writeln!(out, "        {}Failed to invoke tucodb: {e}{}", c.red, c.reset);
+                let _ = writeln!(
+                    out,
+                    "        {}Failed to invoke tucodb: {e}{}",
+                    c.red, c.reset
+                );
                 continue;
             }
         };
@@ -800,7 +833,11 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             ds_failed += 1;
             ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
             let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
-            let _ = writeln!(out, "        {}Query exited with code {rc}:{}", c.red, c.reset);
+            let _ = writeln!(
+                out,
+                "        {}Query exited with code {rc}:{}",
+                c.red, c.reset
+            );
             for line in String::from_utf8_lossy(&query_out.stderr).lines() {
                 let _ = writeln!(
                     out,
@@ -841,7 +878,11 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
             let _ = writeln!(out, "        {}CSV header mismatch:{}", c.red, c.reset);
             let _ = writeln!(out, "        {}- expected: {exp_header}{}", c.red, c.reset);
-            let _ = writeln!(out, "        {}+ actual:   {act_header}{}", c.green, c.reset);
+            let _ = writeln!(
+                out,
+                "        {}+ actual:   {act_header}{}",
+                c.green, c.reset
+            );
             continue;
         }
 
@@ -921,7 +962,11 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                     "  {}FAIL{}  errors/{rel} {}[error]{}",
                     c.bold_red, c.reset, c.dim, c.reset
                 );
-                let _ = writeln!(out, "        {}Failed to invoke tucodb: {e}{}", c.red, c.reset);
+                let _ = writeln!(
+                    out,
+                    "        {}Failed to invoke tucodb: {e}{}",
+                    c.red, c.reset
+                );
                 continue;
             }
         };
@@ -1030,7 +1075,9 @@ fn run() -> i32 {
     let prebuilt = env::var_os("TUCODB_RUNNER_PREBUILT").is_some_and(|v| v == "1");
     if cfg.do_build && !prebuilt {
         let mut build_cmd = Command::new("cargo");
-        build_cmd.current_dir(&root_dir).args(["build", "--bin", "tucodb"]);
+        build_cmd
+            .current_dir(&root_dir)
+            .args(["build", "--bin", "tucodb"]);
         if cfg.profile == Profile::Release {
             build_cmd.arg("--release");
         }
@@ -1218,9 +1265,15 @@ fn run() -> i32 {
     for res in &results {
         let graph_name = format!("{}/db.qm", res.name);
         let (status_str, fai_color) = if res.failed == 0 && res.total > 0 {
-            (format!("{}PASS{}", colors.bold_green, colors.reset), colors.dim)
+            (
+                format!("{}PASS{}", colors.bold_green, colors.reset),
+                colors.dim,
+            )
         } else if res.total == 0 {
-            (format!("{}EMPTY{}", colors.yellow, colors.reset), colors.dim)
+            (
+                format!("{}EMPTY{}", colors.yellow, colors.reset),
+                colors.dim,
+            )
         } else {
             (
                 format!("{}FAIL{}", colors.bold_red, colors.reset),
@@ -1304,8 +1357,14 @@ mod tests {
 
     #[test]
     fn strip_query_extensions() {
-        assert_eq!(strip_query_ext("basic/all_persons.mql"), "basic/all_persons");
-        assert_eq!(strip_query_ext("ordering/top.ordered.mql"), "ordering/top.ordered");
+        assert_eq!(
+            strip_query_ext("basic/all_persons.mql"),
+            "basic/all_persons"
+        );
+        assert_eq!(
+            strip_query_ext("ordering/top.ordered.mql"),
+            "ordering/top.ordered"
+        );
         assert_eq!(strip_query_ext("q.query"), "q");
         assert_eq!(strip_query_ext("q.rq"), "q");
         assert_eq!(strip_query_ext("q.sql"), "q");
@@ -1333,10 +1392,17 @@ mod tests {
 
     #[test]
     fn parse_cli_args_variants() {
-        let args: Vec<String> = ["--release", "--no-build", "--failures-only", "-j", "4", "family"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let args: Vec<String> = [
+            "--release",
+            "--no-build",
+            "--failures-only",
+            "-j",
+            "4",
+            "family",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let cfg = parse_args(&args, false).unwrap().unwrap();
         assert_eq!(cfg.profile, Profile::Release);
         assert!(!cfg.do_build);
@@ -1350,7 +1416,14 @@ mod tests {
         let exp = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         let act = vec!["a".to_string(), "x".to_string(), "c".to_string()];
         let mut buf = String::new();
-        write_diff_snippet(&mut buf, &exp, &act, "expected", "actual", &Colors::new(false));
+        write_diff_snippet(
+            &mut buf,
+            &exp,
+            &act,
+            "expected",
+            "actual",
+            &Colors::new(false),
+        );
         assert!(buf.contains("--- expected"));
         assert!(buf.contains("+++ actual"));
         assert!(buf.contains("-b"));

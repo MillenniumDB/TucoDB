@@ -74,11 +74,9 @@ impl SecondaryIndex for MockSecondaryIndex {
 #[test]
 fn test_insert_get_or_create_anonymous_and_typed_node_names() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // 1. Standalone INSERT with named nodes + edge
     let s1 = db
@@ -111,7 +109,10 @@ fn test_insert_get_or_create_anonymous_and_typed_node_names() {
     );
     assert_eq!(
         alice.rows()[0].get_by_name("lbls"),
-        Some(&Value::List(vec![Value::from("Admin"), Value::from("Person")]))
+        Some(&Value::List(vec![
+            Value::from("Admin"),
+            Value::from("Person")
+        ]))
     );
 
     // 3. Anonymous nodes auto-generate `_n<id>` and connect properly in chained edges
@@ -125,8 +126,14 @@ fn test_insert_get_or_create_anonymous_and_typed_node_names() {
         .query("MATCH (?a :Anon)-[:Linked]->(?b :Anon) RETURN ?a.tag AS ?l, ?b.tag AS ?r")
         .unwrap();
     assert_eq!(anon_edge.len(), 1);
-    assert_eq!(anon_edge.rows()[0].get_by_name("l"), Some(&Value::from("left")));
-    assert_eq!(anon_edge.rows()[0].get_by_name("r"), Some(&Value::from("right")));
+    assert_eq!(
+        anon_edge.rows()[0].get_by_name("l"),
+        Some(&Value::from("left"))
+    );
+    assert_eq!(
+        anon_edge.rows()[0].get_by_name("r"),
+        Some(&Value::from("right"))
+    );
 
     // 4. Typed node names (HEX, UUID, _n<uint64>, quoted string)
     db.execute(
@@ -134,7 +141,9 @@ fn test_insert_get_or_create_anonymous_and_typed_node_names() {
     )
     .unwrap();
     assert_eq!(
-        db.query("MATCH (0xfacade :HexNode) RETURN 0xfacade").unwrap().len(),
+        db.query("MATCH (0xfacade :HexNode) RETURN 0xfacade")
+            .unwrap()
+            .len(),
         1
     );
     assert_eq!(
@@ -144,7 +153,9 @@ fn test_insert_get_or_create_anonymous_and_typed_node_names() {
         1
     );
     assert_eq!(
-        db.query("MATCH (_n999 :UintNode) RETURN _n999").unwrap().len(),
+        db.query("MATCH (_n999 :UintNode) RETURN _n999")
+            .unwrap()
+            .len(),
         1
     );
     assert_eq!(
@@ -160,11 +171,9 @@ fn test_insert_get_or_create_anonymous_and_typed_node_names() {
 #[test]
 fn test_set_remove_params_and_halloween_safety() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     let mut meta = BTreeMap::new();
     meta.insert("tier".to_string(), Value::from("gold"));
@@ -259,11 +268,9 @@ fn test_set_remove_params_and_halloween_safety() {
 #[test]
 fn test_delete_edge_constraint_detach_delete_and_self_loops() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // Build graph with outgoing, incoming, AND self-loop edges on N1
     db.execute(
@@ -277,15 +284,16 @@ fn test_delete_edge_constraint_detach_delete_and_self_loops() {
     assert_eq!(db.stats().unwrap().edge_count, 3);
 
     // 1. Plain DELETE on a node with incident edges must fail with NodeHasEdges AND roll back!
-    let err = db.execute(
-        r#"MATCH (?p :Person {name: "Alice"}) SET ?p.marked = true DELETE ?p"#,
-    );
+    let err = db.execute(r#"MATCH (?p :Person {name: "Alice"}) SET ?p.marked = true DELETE ?p"#);
     assert!(matches!(err, Err(DatabaseError::NodeHasEdges(_))));
     // Verify SET ?p.marked = true was atomically rolled back!
     let check_rollback = db
         .query("MATCH (?p :Person {name: \"Alice\"}) RETURN ?p.marked AS ?m")
         .unwrap();
-    assert_eq!(check_rollback.rows()[0].get_by_name("m"), Some(&Value::Null));
+    assert_eq!(
+        check_rollback.rows()[0].get_by_name("m"),
+        Some(&Value::Null)
+    );
     assert_eq!(db.stats().unwrap().node_count, 2);
     assert_eq!(db.stats().unwrap().edge_count, 3);
 
@@ -332,26 +340,33 @@ fn test_delete_edge_constraint_detach_delete_and_self_loops() {
 #[test]
 fn test_secondary_index_mutation_hooks_on_commit_and_rollback() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     let hook = Arc::new(MockSecondaryIndex::new("mock_name_trie"));
     db.attach_index_hook(hook.clone());
 
     // 1. Committed mutation emits exact events + on_commit
-    db.execute(r#"INSERT (N1 :Person {name: "Alice"}), (N2 :Person {name: "Bob"}), (N1)-[:Knows]->(N2)"#)
+    db.execute(
+        r#"INSERT (N1 :Person {name: "Alice"}), (N2 :Person {name: "Bob"}), (N1)-[:Knows]->(N2)"#,
+    )
+    .unwrap();
+    db.execute(r#"MATCH (?p :Person {name: "Alice"}) SET ?p.name = "Alicia""#)
         .unwrap();
-    db.execute(r#"MATCH (?p :Person {name: "Alice"}) SET ?p.name = "Alicia""#).unwrap();
 
     assert_eq!(*hook.commits.lock().unwrap(), 2);
     assert_eq!(*hook.rollbacks.lock().unwrap(), 0);
     {
         let evs = hook.events.lock().unwrap();
-        assert!(evs.iter().any(|e| matches!(e, MutationEvent::NodeCreated { .. })));
-        assert!(evs.iter().any(|e| matches!(e, MutationEvent::EdgeCreated { .. })));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, MutationEvent::NodeCreated { .. }))
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, MutationEvent::EdgeCreated { .. }))
+        );
         assert!(evs.iter().any(|e| matches!(
             e,
             MutationEvent::NodePropertySet { key, old_value: Some(old), new_value, .. }
@@ -362,7 +377,8 @@ fn test_secondary_index_mutation_hooks_on_commit_and_rollback() {
     // 2. Rolled-back transaction calls on_rollback
     {
         let mut tx = db.begin_write().unwrap();
-        tx.execute(r#"INSERT (N3 :Person {name: "Ghost"})"#).unwrap();
+        tx.execute(r#"INSERT (N3 :Person {name: "Ghost"})"#)
+            .unwrap();
         tx.rollback().unwrap();
     }
     assert_eq!(*hook.rollbacks.lock().unwrap(), 1);
@@ -373,10 +389,22 @@ fn test_secondary_index_mutation_hooks_on_commit_and_rollback() {
         .unwrap();
     {
         let evs = hook.events.lock().unwrap();
-        assert!(evs.iter().any(|e| matches!(e, MutationEvent::EdgeDeleted { .. })));
-        assert!(evs.iter().any(|e| matches!(e, MutationEvent::NodeLabelRemoved { .. })));
-        assert!(evs.iter().any(|e| matches!(e, MutationEvent::NodePropertyRemoved { .. })));
-        assert!(evs.iter().any(|e| matches!(e, MutationEvent::NodeDeleted { .. })));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, MutationEvent::EdgeDeleted { .. }))
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, MutationEvent::NodeLabelRemoved { .. }))
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, MutationEvent::NodePropertyRemoved { .. }))
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, MutationEvent::NodeDeleted { .. }))
+        );
     }
 
     check_all_14_trees(db.catalog());
@@ -385,11 +413,9 @@ fn test_secondary_index_mutation_hooks_on_commit_and_rollback() {
 #[test]
 fn test_direct_delete_by_node_name_and_edge_id() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // Insert named, typed, and connected nodes
     db.execute(
@@ -468,9 +494,7 @@ fn test_direct_delete_by_node_name_and_edge_id() {
         Some(Value::Edge(e)) => e.id,
         other => panic!("Expected Edge value, got {:?}", other),
     };
-    let s_mixed = db
-        .execute(&format!("DELETE _e{}, A1, A2", eid))
-        .unwrap();
+    let s_mixed = db.execute(&format!("DELETE _e{}, A1, A2", eid)).unwrap();
     assert_eq!(s_mixed.edges_deleted, 1);
     assert_eq!(s_mixed.nodes_deleted, 2);
     assert_eq!(db.stats().unwrap().node_count, 0);
@@ -485,11 +509,9 @@ fn test_direct_delete_by_node_name_and_edge_id() {
 
 fn fresh_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
     db.execute(
         r#"INSERT (H :Hub), (T1 :T), (T2 :T), (T3 :T),
            (H)-[:E {w: 1}]->(T1), (H)-[:E {w: 2}]->(T2), (T3)-[:E {w: 3}]->(H)"#,
@@ -545,7 +567,8 @@ fn test_insert_onto_node_deleted_in_same_statement_errors_and_rolls_back() {
         let (_tmp, db) = fresh_db();
         let err = db.execute(stmt).unwrap_err();
         assert!(
-            err.to_string().contains("deleted earlier in this statement"),
+            err.to_string()
+                .contains("deleted earlier in this statement"),
             "{stmt}: {err}"
         );
         // Rolled back: the hub and its edges are intact, no ghost label was written.
@@ -589,10 +612,22 @@ fn test_catalog_mutations_on_deleted_entities_return_entity_not_found() {
     };
     not_found(catalog.add_node_label(hub, "X").map(|_| ()));
     not_found(catalog.remove_node_label(hub, "Hub").map(|_| ()));
-    not_found(catalog.set_node_property(hub, "k", &Value::Int(1)).map(|_| ()));
-    not_found(catalog.set_node_property(hub, "k", &Value::Null).map(|_| ()));
+    not_found(
+        catalog
+            .set_node_property(hub, "k", &Value::Int(1))
+            .map(|_| ()),
+    );
+    not_found(
+        catalog
+            .set_node_property(hub, "k", &Value::Null)
+            .map(|_| ()),
+    );
     not_found(catalog.remove_node_property(hub, "k").map(|_| ()));
-    not_found(catalog.set_edge_property(edge, "w", &Value::Int(1)).map(|_| ()));
+    not_found(
+        catalog
+            .set_edge_property(edge, "w", &Value::Int(1))
+            .map(|_| ()),
+    );
     not_found(catalog.remove_edge_property(edge, "w").map(|_| ()));
     tx.execute("INSERT (OK :Fine)").unwrap();
     tx.commit().unwrap();

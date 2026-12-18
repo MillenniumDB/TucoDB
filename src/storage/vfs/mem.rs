@@ -337,7 +337,10 @@ impl MemFile {
 
     pub(crate) fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         let start = usize::try_from(offset).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "offset exceeds addressable memory")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "offset exceeds addressable memory",
+            )
         })?;
         let end = start.checked_add(buf.len()).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "read range overflows usize")
@@ -356,7 +359,10 @@ impl MemFile {
     pub(crate) fn write_all_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
         self.check_writable()?;
         let start = usize::try_from(offset).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "offset exceeds addressable memory")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "offset exceeds addressable memory",
+            )
         })?;
         let end = start.checked_add(buf.len()).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "write range overflows usize")
@@ -380,7 +386,10 @@ impl MemFile {
     pub(crate) fn set_len(&self, len: u64) -> io::Result<()> {
         self.check_writable()?;
         let new_len = usize::try_from(len).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "length exceeds addressable memory")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "length exceeds addressable memory",
+            )
         })?;
         lock_inode(&self.inode).data.resize(new_len, 0);
         Ok(())
@@ -391,7 +400,10 @@ impl MemFile {
     }
 
     pub(crate) fn try_lock(&self, shared: bool) -> Result<(), FileLockError> {
-        let mut held = self.lock_mode.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self
+            .lock_mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let desired = if shared {
             LockMode::Shared
         } else {
@@ -435,7 +447,10 @@ impl MemFile {
 
 impl Drop for MemFile {
     fn drop(&mut self) {
-        let mode = *self.lock_mode.lock().unwrap_or_else(PoisonError::into_inner);
+        let mode = *self
+            .lock_mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(mode) = mode {
             let mut inode = lock_inode(&self.inode);
             match mode {

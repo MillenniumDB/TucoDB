@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Number, Value as JsonValue, json};
 use tucodb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
 use tucodb::catalog::tensor::validate_tensor;
 use tucodb::{
@@ -9,8 +11,6 @@ use tucodb::{
     MutationSummary, NodeId, NodeName, Params, ResolvedNode, ResolvedPath, ResolvedValue,
     SchemaSummary, Tensor, TensorDType, Value,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Number, Value as JsonValue, json};
 
 use crate::error::ApiError;
 
@@ -74,9 +74,7 @@ fn encode_typed(val: &ResolvedValue) -> JsonValue {
         ResolvedValue::Edge(id) => json!({ "$t": "edge", "id": id }),
         ResolvedValue::Label(s) => json!({ "$t": "label", "v": s.as_ref() }),
         ResolvedValue::Key(s) => json!({ "$t": "key", "v": s.as_ref() }),
-        ResolvedValue::List(items) => {
-            JsonValue::Array(items.iter().map(encode_typed).collect())
-        }
+        ResolvedValue::List(items) => JsonValue::Array(items.iter().map(encode_typed).collect()),
         ResolvedValue::Dict(map) => {
             let mut obj = Map::with_capacity(map.len());
             for (k, v) in map {
@@ -164,9 +162,7 @@ fn encode_plain(val: &ResolvedValue) -> JsonValue {
         ResolvedValue::DateTime(dt) => JsonValue::String(dt.to_iso_string()),
         ResolvedValue::Node(n) => JsonValue::String(n.name.to_string()),
         ResolvedValue::Edge(id) => JsonValue::String(format!("_e{id}")),
-        ResolvedValue::List(items) => {
-            JsonValue::Array(items.iter().map(encode_plain).collect())
-        }
+        ResolvedValue::List(items) => JsonValue::Array(items.iter().map(encode_plain).collect()),
         ResolvedValue::Dict(map) => {
             let mut obj = Map::with_capacity(map.len());
             for (k, v) in map {
@@ -377,10 +373,7 @@ fn decode_tagged_param(
     }
 }
 
-fn decode_tensor_param(
-    param_name: &str,
-    obj: &Map<String, JsonValue>,
-) -> Result<Value, ApiError> {
+fn decode_tensor_param(param_name: &str, obj: &Map<String, JsonValue>) -> Result<Value, ApiError> {
     let invalid = |msg: String| {
         ApiError::bad_request(
             "INVALID_PARAMETER",
@@ -406,10 +399,7 @@ fn decode_tensor_param(
                     )));
                 }
                 let (chunks, _) = bytes.as_chunks::<4>();
-                let vals: Vec<f32> = chunks
-                    .iter()
-                    .map(|c| f32::from_le_bytes(*c))
-                    .collect();
+                let vals: Vec<f32> = chunks.iter().map(|c| f32::from_le_bytes(*c)).collect();
                 validate_tensor::<f32>(&vals)
                     .map(Tensor::F32)
                     .map_err(invalid)?
@@ -422,10 +412,7 @@ fn decode_tensor_param(
                     )));
                 }
                 let (chunks, _) = bytes.as_chunks::<8>();
-                let vals: Vec<f64> = chunks
-                    .iter()
-                    .map(|c| f64::from_le_bytes(*c))
-                    .collect();
+                let vals: Vec<f64> = chunks.iter().map(|c| f64::from_le_bytes(*c)).collect();
                 validate_tensor::<f64>(&vals)
                     .map(Tensor::F64)
                     .map_err(invalid)?

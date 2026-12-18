@@ -102,7 +102,10 @@ impl VarManager {
     /// `Edge`, `Label`), its type and `binding_id_pos` are upgraded in place so `BindingId`
     /// has space for it.
     pub fn get_or_create_var(&mut self, name: &str, var_type: VarType) -> Var {
-        if let Some(v) = self.vars[self.scope_start..].iter_mut().find(|v| v.name == name) {
+        if let Some(v) = self.vars[self.scope_start..]
+            .iter_mut()
+            .find(|v| v.name == name)
+        {
             if matches!(var_type, VarType::Node | VarType::Edge)
                 && let Some(i) = self.undecided_entities.iter().position(|&id| id == v.id)
             {

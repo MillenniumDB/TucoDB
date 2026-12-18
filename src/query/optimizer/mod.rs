@@ -21,20 +21,20 @@ use crate::query::executor::binding_iter::{
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, ConstantExpr, DivExpr, EditDistanceExpr, EditDistanceMetric,
     EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LenExpr, LtExpr, LteExpr, ModExpr, MulExpr,
-    NormalizeExpr, NormalizeForm, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr,
-    RegexExpr, StrExpr, SubExpr, TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg,
-    VarExpr, compile_regex,
+    NormalizeExpr, NormalizeForm, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, RegexExpr,
+    StrExpr, SubExpr, TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg, VarExpr,
+    compile_regex,
 };
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::logical::op::Op;
 use crate::query::logical::pattern::VarOr;
 pub use crate::query::optimizer::join_order::{GreedyOptimizer, LeapfrogOptimizer};
 pub use crate::query::optimizer::plan::Plan;
+use crate::query::optimizer::plans::property_eq::equality_value_ranges;
 use crate::query::optimizer::plans::{
     DisjointNodePlan, EdgePlan, EdgePropertyPlan, EdgePropertyRangePlan, NodeLabelPlan,
     NodePropertyPlan, NodePropertyRangePlan, PathPlan, TensorExactPlan,
 };
-use crate::query::optimizer::plans::property_eq::equality_value_ranges;
 pub use crate::query::optimizer::rewriter::rewrite_logical_plan;
 use crate::query::params::Params;
 use crate::query::procedures::Run;
@@ -131,7 +131,11 @@ impl Optimizer {
     }
 
     /// Runs logical rewrites with `params` and then builds the physical iterator pipeline.
-    pub fn optimize_with_params(&mut self, op: &Op, params: &Params) -> Result<Box<dyn BindingIter>> {
+    pub fn optimize_with_params(
+        &mut self,
+        op: &Op,
+        params: &Params,
+    ) -> Result<Box<dyn BindingIter>> {
         let rewritten = rewrite_logical_plan(op.clone(), params);
         let prev_ref = self.referenced_anon_vars.take();
         let prev_path_usage = self.path_var_usage.take();
@@ -176,7 +180,10 @@ impl Optimizer {
 
     pub fn request_property(&mut self, var: Var, key: &str) -> Var {
         let prop_var = self.get_or_create_property_var(var.clone(), key);
-        if self.assigned_properties.insert((var.clone(), key.to_string())) {
+        if self
+            .assigned_properties
+            .insert((var.clone(), key.to_string()))
+        {
             self.pending_properties.push(PropertyRequest::new(
                 var,
                 key.to_string(),
@@ -342,17 +349,13 @@ impl Optimizer {
                 // Zero-materialization fast path: if one or both sides are tensor property accesses,
                 // evaluate directly against the tensor stores without allocating 12KB+ Vecs.
                 let lhs_tensor_prop = match lhs.as_ref() {
-                    LogicalExpr::Property { var, key }
-                        if self.catalog.is_tensor_key(key) =>
-                    {
+                    LogicalExpr::Property { var, key } if self.catalog.is_tensor_key(key) => {
                         Some((var.clone(), key.clone()))
                     }
                     _ => None,
                 };
                 let rhs_tensor_prop = match rhs.as_ref() {
-                    LogicalExpr::Property { var, key }
-                        if self.catalog.is_tensor_key(key) =>
-                    {
+                    LogicalExpr::Property { var, key } if self.catalog.is_tensor_key(key) => {
                         Some((var.clone(), key.clone()))
                     }
                     _ => None,
@@ -428,10 +431,7 @@ impl Optimizer {
                     }
                     _ => {
                         let pat_expr = self.lower_expr(pattern)?;
-                        let fl_expr = flags
-                            .as_deref()
-                            .map(|f| self.lower_expr(f))
-                            .transpose()?;
+                        let fl_expr = flags.as_deref().map(|f| self.lower_expr(f)).transpose()?;
                         Ok(Box::new(RegexExpr::dynamic(text_expr, pat_expr, fl_expr)))
                     }
                 }
@@ -1293,11 +1293,20 @@ impl Optimizer {
         // 1. Extract (inner_op, dist_var_opt, metric, lhs, rhs)
         let (inner_op, dist_var, metric, lhs, rhs) = match (child_op, &items[0]) {
             (
-                Op::Let { op: inner, bindings },
+                Op::Let {
+                    op: inner,
+                    bindings,
+                },
                 LogicalExpr::Var(order_var),
             ) if bindings.len() == 1 && &bindings[0].0 == order_var => {
                 if let LogicalExpr::TensorDistance { metric, lhs, rhs } = &bindings[0].1 {
-                    (inner.as_ref(), Some(order_var.clone()), *metric, lhs.as_ref(), rhs.as_ref())
+                    (
+                        inner.as_ref(),
+                        Some(order_var.clone()),
+                        *metric,
+                        lhs.as_ref(),
+                        rhs.as_ref(),
+                    )
                 } else {
                     return Ok(None);
                 }
@@ -1311,18 +1320,14 @@ impl Optimizer {
         // 2. Extract optional pre-MATCH LET bindings + single-node BGP
         let (pre_let_bindings, bgp) = match inner_op {
             Op::BasicGraphPattern(bgp) => (&[][..], bgp),
-            Op::Sequence(ops) if ops.len() == 2 => {
-                match (&ops[0], &ops[1]) {
-                    (
-                        Op::Let {
-                            op: unit,
-                            bindings,
-                        },
-                        Op::BasicGraphPattern(bgp),
-                    ) if matches!(unit.as_ref(), Op::UnitTable) => (bindings.as_slice(), bgp),
-                    _ => return Ok(None),
+            Op::Sequence(ops) if ops.len() == 2 => match (&ops[0], &ops[1]) {
+                (Op::Let { op: unit, bindings }, Op::BasicGraphPattern(bgp))
+                    if matches!(unit.as_ref(), Op::UnitTable) =>
+                {
+                    (bindings.as_slice(), bgp)
                 }
-            }
+                _ => return Ok(None),
+            },
             _ => return Ok(None),
         };
 
@@ -1630,9 +1635,7 @@ impl Optimizer {
                         criteria.push((labels_var, *asc));
                     }
                 }
-                LogicalExpr::Properties(inner)
-                    if matches!(inner.as_ref(), LogicalExpr::Var(_)) =>
-                {
+                LogicalExpr::Properties(inner) if matches!(inner.as_ref(), LogicalExpr::Var(_)) => {
                     if let LogicalExpr::Var(v) = inner.as_ref() {
                         let props_var = self.request_entity_properties(v.clone());
                         criteria.push((props_var, *asc));
@@ -1651,8 +1654,10 @@ impl Optimizer {
         combined_evals.extend(eval_exprs);
         let mut child_with_props = self.apply_pending_properties(child);
         if !combined_evals.is_empty() {
-            child_with_props =
-                self.wrap_iter(Box::new(ExprEvaluator::new(child_with_props, combined_evals)));
+            child_with_props = self.wrap_iter(Box::new(ExprEvaluator::new(
+                child_with_props,
+                combined_evals,
+            )));
         }
         Ok((child_with_props, criteria))
     }

@@ -129,10 +129,7 @@ fn test_sortable_numeric_value_encoding_and_btree_order() {
 
     let temps: Vec<i64> = catalog
         .key_value_node
-        .get_range(
-            &tucodb::Record::new(min_kvn),
-            &tucodb::Record::new(max_kvn),
-        )
+        .get_range(&tucodb::Record::new(min_kvn), &tucodb::Record::new(max_kvn))
         .unwrap()
         .map(|r| {
             let rec = r.unwrap();
@@ -176,11 +173,9 @@ fn test_secondary_index_registry_persistence_and_continuation_pages() {
     let path = dir.path().to_path_buf();
 
     {
-        let db = Database::create_with_config(
-            &path,
-            DatabaseConfig::default().with_buffer_pool_mb(4),
-        )
-        .unwrap();
+        let db =
+            Database::create_with_config(&path, DatabaseConfig::default().with_buffer_pool_mb(4))
+                .unwrap();
 
         let idx1 = db
             .register_secondary_index(
@@ -248,11 +243,9 @@ fn test_secondary_index_registry_persistence_and_continuation_pages() {
 
     // Reopen and verify full round-trip across Page 0 + continuation pages
     {
-        let db = Database::open_with_config(
-            &path,
-            DatabaseConfig::default().with_buffer_pool_mb(4),
-        )
-        .unwrap();
+        let db =
+            Database::open_with_config(&path, DatabaseConfig::default().with_buffer_pool_mb(4))
+                .unwrap();
 
         let stats = db.stats().unwrap();
         assert_eq!(stats.secondary_index_count, 41);
@@ -268,7 +261,9 @@ fn test_secondary_index_registry_persistence_and_continuation_pages() {
 
         assert!(db.secondary_index("docs_trie").is_none());
 
-        let vec39 = db.secondary_index("vec_idx_39").expect("vec_idx_39 missing");
+        let vec39 = db
+            .secondary_index("vec_idx_39")
+            .expect("vec_idx_39 missing");
         assert_eq!(vec39.root_page, 239);
         assert_eq!(vec39.config, vec![0xAB; 128]);
 
@@ -287,7 +282,10 @@ fn test_secondary_index_registry_persistence_and_continuation_pages() {
 
 #[test]
 fn test_embedded_database_queries_params_streaming_and_explain() {
-    assert_eq!(DatabaseConfig::default().buffer_pool_bytes, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES);
+    assert_eq!(
+        DatabaseConfig::default().buffer_pool_bytes,
+        DEFAULT_EMBEDDED_BUFFER_POOL_BYTES
+    );
 
     let qm = r#"
         N1 :Person name:"Alice Wonderland" age:30
@@ -324,7 +322,10 @@ fn test_embedded_database_queries_params_streaming_and_explain() {
 
     assert_eq!(res.columns(), &["?name", "?boosted"]);
     assert_eq!(res.len(), 2);
-    assert_eq!(res.rows()[0].get_by_name("name"), Some(&Value::from("Diana")));
+    assert_eq!(
+        res.rows()[0].get_by_name("name"),
+        Some(&Value::from("Diana"))
+    );
     assert_eq!(res.rows()[0].get_by_name("?boosted"), Some(&Value::Int(40)));
     assert_eq!(res.rows()[1].get(0), Some(&Value::from("Charlie")));
     assert_eq!(res.rows()[1].get(1), Some(&Value::Int(50)));
@@ -338,7 +339,10 @@ fn test_embedded_database_queries_params_streaming_and_explain() {
         )
         .unwrap();
     assert_eq!(res_inline.len(), 1);
-    assert_eq!(res_inline.rows()[0].get_by_name("age"), Some(&Value::Int(30)));
+    assert_eq!(
+        res_inline.rows()[0].get_by_name("age"),
+        Some(&Value::Int(30))
+    );
 
     // 3. Missing parameter fails fast with typed MissingParameter error
     let err = db.query("MATCH (?p :Person) WHERE ?p.age >= $missing RETURN ?p");
@@ -390,10 +394,8 @@ fn test_file_locking_read_only_mode_and_atomic_cancellation() {
         .unwrap();
 
         // Second RW opener on the same file must be rejected by OS file lock
-        let second = Database::open_with_config(
-            &path,
-            DatabaseConfig::default().with_buffer_pool_mb(2),
-        );
+        let second =
+            Database::open_with_config(&path, DatabaseConfig::default().with_buffer_pool_mb(2));
         assert!(matches!(second, Err(DatabaseError::DatabaseLocked(_))));
 
         // Cancellation via shared AtomicBool interrupts streaming before/during scan
@@ -463,10 +465,7 @@ fn test_database_import_from_file_streams_and_queries() {
         .query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?a.name, ?b.name")
         .unwrap();
     assert_eq!(res.len(), 1);
-    assert_eq!(
-        res.rows()[0].get(0),
-        Some(&Value::from("Alice Wonderland"))
-    );
+    assert_eq!(res.rows()[0].get(0), Some(&Value::from("Alice Wonderland")));
     assert_eq!(res.rows()[0].get(1), Some(&Value::from("Bob")));
 }
 

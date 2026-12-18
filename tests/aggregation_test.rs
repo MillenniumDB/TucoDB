@@ -4,11 +4,9 @@ use tucodb::{Database, DatabaseConfig, Value};
 
 fn create_agg_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     db.execute(
         r#"INSERT
@@ -88,7 +86,10 @@ fn test_group_by_having_aggregates_and_order_by_alias() {
     );
     let res_having = db.query(q_having).unwrap();
     assert_eq!(res_having.len(), 1);
-    assert_eq!(res_having.rows()[0].values()[0], Value::String("NYC".into()));
+    assert_eq!(
+        res_having.rows()[0].values()[0],
+        Value::String("NYC".into())
+    );
     assert_eq!(res_having.rows()[0].values()[1], Value::Int(100));
 }
 
@@ -228,11 +229,9 @@ fn test_having_global_without_group_by() {
 #[test]
 fn test_count_distinct_star() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // Diamond: A -> B -> D and A -> C -> D produces two 2-hop paths with identical (?a, ?d)
     db.execute(
@@ -347,11 +346,9 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
 
     // 1. End-to-end SUM(DISTINCT) and AVG(DISTINCT) + non-numeric skip
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
     db.execute(
         r#"INSERT
             (N1 :Item {v: 10}),
@@ -376,7 +373,9 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
 
     // All non-numeric -> SUM and AVG return Null
     let non_num = db
-        .query(r#"MATCH (?i :Item) WHERE ?i.v == "skip_me" RETURN SUM(?i.v) AS ?s, AVG(?i.v) AS ?a"#)
+        .query(
+            r#"MATCH (?i :Item) WHERE ?i.v == "skip_me" RETURN SUM(?i.v) AS ?s, AVG(?i.v) AS ?a"#,
+        )
         .unwrap();
     assert_eq!(non_num.rows()[0].values()[0], Value::Null);
     assert_eq!(non_num.rows()[0].values()[1], Value::Null);
@@ -389,11 +388,17 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
         idx: usize,
     }
     impl BindingIter for VecIter {
-        fn begin(&mut self, _ctx: &mut tucodb::query::context::ExecutionContext) -> tucodb::error::Result<()> {
+        fn begin(
+            &mut self,
+            _ctx: &mut tucodb::query::context::ExecutionContext,
+        ) -> tucodb::error::Result<()> {
             self.idx = 0;
             Ok(())
         }
-        fn next(&mut self, ctx: &mut tucodb::query::context::ExecutionContext) -> tucodb::error::Result<bool> {
+        fn next(
+            &mut self,
+            ctx: &mut tucodb::query::context::ExecutionContext,
+        ) -> tucodb::error::Result<bool> {
             if self.idx < self.vals.len() {
                 ctx.binding.set(&self.var, self.vals[self.idx].clone());
                 self.idx += 1;

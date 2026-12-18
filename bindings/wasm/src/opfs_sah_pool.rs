@@ -115,10 +115,10 @@ fn slot_filename(index: u32) -> String {
 #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
 mod wasm_impl {
     use super::*;
+    use js_sys::Reflect;
     use std::collections::{BTreeMap, BTreeSet};
     use std::fmt;
     use std::sync::{Mutex, MutexGuard, PoisonError};
-    use js_sys::Reflect;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
@@ -277,9 +277,7 @@ mod wasm_impl {
             let min_capacity = min_capacity.max(4);
 
             let worker: WorkerGlobalScope = js_sys::global().dyn_into().map_err(|_| {
-                io_err(
-                    "OPFS SyncAccessHandle pool is only available inside a Dedicated Web Worker",
-                )
+                io_err("OPFS SyncAccessHandle pool is only available inside a Dedicated Web Worker")
             })?;
             let storage = worker.navigator().storage();
             // WebKit rejects `getDirectory()` with a generic `UnknownError` in private browsing
@@ -316,10 +314,8 @@ mod wasm_impl {
                 let create = idx < min_capacity;
                 let file_opts = FileSystemGetFileOptions::new();
                 file_opts.set_create(create);
-                let file_res = JsFuture::from(
-                    pool_dir.get_file_handle_with_options(&name, &file_opts),
-                )
-                .await;
+                let file_res =
+                    JsFuture::from(pool_dir.get_file_handle_with_options(&name, &file_opts)).await;
                 let file_handle: FileSystemFileHandle = match file_res {
                     Ok(v) => v.unchecked_into(),
                     Err(e) if !create && is_not_found_err(&e) => break,
@@ -337,8 +333,7 @@ mod wasm_impl {
                     as u64;
                 let mut hdr = [0u8; SAH_HEADER_SIZE as usize];
                 let decoded_path = if raw_size >= SAH_HEADER_SIZE
-                    && read_raw(&sah, &mut hdr, 0)
-                        .map_err(|e| io_err(e.to_string()))?
+                    && read_raw(&sah, &mut hdr, 0).map_err(|e| io_err(e.to_string()))?
                         == SAH_HEADER_SIZE as usize
                 {
                     decode_header(&hdr).flatten()
@@ -356,8 +351,7 @@ mod wasm_impl {
                         // Initialize/reset invalid, empty, or duplicate slot cleanly.
                         sah.truncate_with_f64(SAH_HEADER_SIZE as f64)
                             .map_err(|e| io_err(format!("truncate failed: {:?}", e)))?;
-                        write_header_and_flush(&sah, None)
-                            .map_err(|e| io_err(e.to_string()))?;
+                        write_header_and_flush(&sah, None).map_err(|e| io_err(e.to_string()))?;
                         free_slots.push(slot_id);
                     }
                 }
@@ -410,11 +404,10 @@ mod wasm_impl {
                 let name = slot_filename(start_idx + offset);
                 let file_opts = FileSystemGetFileOptions::new();
                 file_opts.set_create(true);
-                let file_handle: FileSystemFileHandle = JsFuture::from(
-                    pool_dir.get_file_handle_with_options(&name, &file_opts),
-                )
-                .await?
-                .unchecked_into();
+                let file_handle: FileSystemFileHandle =
+                    JsFuture::from(pool_dir.get_file_handle_with_options(&name, &file_opts))
+                        .await?
+                        .unchecked_into();
                 let sah: FileSystemSyncAccessHandle =
                     JsFuture::from(file_handle.create_sync_access_handle())
                         .await?
@@ -779,9 +772,7 @@ mod wasm_impl {
                 ));
             };
             let sah = &st.slots[slot_id].handle.0;
-            let raw = sah
-                .get_size()
-                .map_err(|e| js_to_io_err("getSize", e))? as u64;
+            let raw = sah.get_size().map_err(|e| js_to_io_err("getSize", e))? as u64;
             let len = raw.saturating_sub(SAH_HEADER_SIZE) as usize;
             let mut out = vec![0u8; len];
             if len > 0 {
@@ -1156,7 +1147,10 @@ mod tests {
     #[test]
     fn sah_header_roundtrip_and_corruption_detection() {
         let mut encoded = encode_header(Some("/db/graph.db")).unwrap();
-        assert_eq!(decode_header(&encoded), Some(Some(PathBuf::from("/db/graph.db"))));
+        assert_eq!(
+            decode_header(&encoded),
+            Some(Some(PathBuf::from("/db/graph.db")))
+        );
 
         let empty = encode_header(None).unwrap();
         assert_eq!(decode_header(&empty), Some(None));

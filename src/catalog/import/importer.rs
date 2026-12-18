@@ -137,19 +137,17 @@ use crate::catalog::import::lexer::{Lexer, Token};
 use crate::catalog::node_name::NodeName;
 use crate::catalog::stats::{StatType, TensorStoreHeader, TensorTypes, check_name_len};
 use crate::catalog::strings::hash64;
-use crate::catalog::tensor::{
-    TensorType, parse_tensor_args, string_tensor_syntax_error,
-};
+use crate::catalog::tensor::{TensorType, parse_tensor_args, string_tensor_syntax_error};
 use crate::catalog::value::{DateTime, Decimal, Value, ValueDiskType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::Record;
 use crate::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
-use crate::storage::file::{FileLockError, existing_database_reason, resolve_graph_paths_in};
-use crate::storage::page::PAGE_SIZE;
 use crate::storage::extent::{
     self, DIR_ENTRIES_PER_PAGE, DIR_ENTRY_SIZE, EXTENT_CAP_PAGES, ExtentEntry, NO_FREE_SLOT,
     SLOT_RECORD_SIZE, encode_alive_record, encode_free_record,
 };
+use crate::storage::file::{FileLockError, existing_database_reason, resolve_graph_paths_in};
+use crate::storage::page::PAGE_SIZE;
 use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 
 /// Sequential `std::io::Write` adapter over a [`DbFile`] using positioned writes so buffered
@@ -191,7 +189,12 @@ struct BulkTensorWriter {
 }
 
 /// The two spill files of `(key_id, ty, is_edge)` in `graph_dir`.
-fn tensor_spill_paths(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> [PathBuf; 2] {
+fn tensor_spill_paths(
+    graph_dir: &Path,
+    key_id: u32,
+    ty: TensorType,
+    is_edge: bool,
+) -> [PathBuf; 2] {
     let kind = if is_edge { "edge" } else { "node" };
     let tag = format!("k{key_id}_{}_{kind}", ty.file_tag());
     [
@@ -226,7 +229,8 @@ impl BulkTensorWriter {
             DatabaseError::QueryExecution("Tensor slot count overflow during bulk import".into())
         })?;
         self.vec_writer.write_all(raw_bytes)?;
-        self.rec_writer.write_all(&encode_alive_record(entity_id, norm))?;
+        self.rec_writer
+            .write_all(&encode_alive_record(entity_id, norm))?;
         Ok(slot_id)
     }
 
@@ -258,7 +262,8 @@ fn write_tensor_extents(
     let mut copy_buf = vec![0u8; 1 << 20];
     while slot < n {
         let remaining = n - slot;
-        let need = ((remaining as u64 * s as u64).div_ceil(PAGE_SIZE as u64) as u32).min(EXTENT_CAP_PAGES);
+        let need =
+            ((remaining as u64 * s as u64).div_ceil(PAGE_SIZE as u64) as u32).min(EXTENT_CAP_PAGES);
         let data_pages = extent::data_pages(s, need);
         let capacity = extent::capacity(s, data_pages);
         let used = capacity.min(remaining);
@@ -323,7 +328,13 @@ fn write_tensor_extents(
         out.write_all(&buf)?;
         page += 1;
     }
-    Ok((TensorStoreHeader { next_slot: slot, dir_root }, page))
+    Ok((
+        TensorStoreHeader {
+            next_slot: slot,
+            dir_root,
+        },
+        page,
+    ))
 }
 
 /// Configuration options for bulk import.
@@ -523,11 +534,7 @@ impl BulkImporter {
             Err(FileLockError::Io(e)) => return Err(DatabaseError::Io(e)),
         }
         let db_len = db_file.len()?;
-        if let Some(reason) = existing_database_reason(
-            &self.vfs,
-            &db_file_path,
-            db_len,
-        )? {
+        if let Some(reason) = existing_database_reason(&self.vfs, &db_file_path, db_len)? {
             return Err(DatabaseError::ImportTargetExists(db_file_path, reason));
         }
         self.output.claimed = true;
@@ -790,7 +797,13 @@ impl BulkImporter {
         drop(ext_store);
         drop(chunk);
 
-        self.finish_import_after_parse(db_writer, external_writer, read_secs, bytes_read, parse_secs)
+        self.finish_import_after_parse(
+            db_writer,
+            external_writer,
+            read_secs,
+            bytes_read,
+            parse_secs,
+        )
     }
 
     fn finish_import_after_parse(
@@ -1087,7 +1100,10 @@ impl BulkImporter {
             let tw = self.tensor_writers.remove(&class).unwrap();
             let n = tw.slot_count;
             let (vecs, recs) = tw.into_files()?;
-            let mut discarded = self.discarded_tensor_slots.remove(&class).unwrap_or_default();
+            let mut discarded = self
+                .discarded_tensor_slots
+                .remove(&class)
+                .unwrap_or_default();
             discarded.sort_unstable();
             discarded.dedup();
             let s = ty.dtype.byte_len(ty.dim as usize);
@@ -1135,7 +1151,8 @@ impl BulkImporter {
         // Durable before it is reported (S11): the contents of `graph.db`, its directory entry,
         // and the folders the import created.
         let files = vec![self.output.db_file_path.clone()];
-        self.vfs.make_new_files_durable(&files, &self.output.new_dirs)?;
+        self.vfs
+            .make_new_files_durable(&files, &self.output.new_dirs)?;
         timings.finalize_secs = t_finalize.elapsed().as_secs_f64();
 
         let final_file_size = db_file.len()?;
@@ -1323,7 +1340,9 @@ impl BulkImporter {
                 // ones (a BOM, control characters) show up in the warning.
                 let mut chars = msg.chars();
                 let msg = match (chars.next(), chars.next()) {
-                    (Some(c), None) => format!("Unexpected character {c:?} where a node name was expected"),
+                    (Some(c), None) => {
+                        format!("Unexpected character {c:?} where a node name was expected")
+                    }
                     _ => msg,
                 };
                 Err(DatabaseError::InvalidNodeFormat(
@@ -1383,16 +1402,16 @@ impl BulkImporter {
             let line = lexer.current_line();
 
             // Line starts with first node identifier
-            let first_node_rec =
-                match self.encode_node_token(tok, ext_bytes2id, writer, ext_writer) {
-                    Ok(r) => r,
-                    Err(DatabaseError::InvalidNodeFormat(_, msg)) => {
-                        self.record_parse_error(line, msg);
-                        lexer.skip_to_endline();
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
+            let first_node_rec = match self.encode_node_token(tok, ext_bytes2id, writer, ext_writer)
+            {
+                Ok(r) => r,
+                Err(DatabaseError::InvalidNodeFormat(_, msg)) => {
+                    self.record_parse_error(line, msg);
+                    lexer.skip_to_endline();
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
 
             let next_tok = match lexer.next_token() {
                 Some(t) => t,
@@ -1423,20 +1442,16 @@ impl BulkImporter {
                     }
                 };
 
-                let second_node_rec = match self.encode_node_token(
-                    second_tok,
-                    ext_bytes2id,
-                    writer,
-                    ext_writer,
-                ) {
-                    Ok(r) => r,
-                    Err(DatabaseError::InvalidNodeFormat(_, msg)) => {
-                        self.record_parse_error(line, msg);
-                        lexer.skip_to_endline();
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
+                let second_node_rec =
+                    match self.encode_node_token(second_tok, ext_bytes2id, writer, ext_writer) {
+                        Ok(r) => r,
+                        Err(DatabaseError::InvalidNodeFormat(_, msg)) => {
+                            self.record_parse_error(line, msg);
+                            lexer.skip_to_endline();
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
 
                 // Expect colon
                 match lexer.next_token() {
@@ -1446,7 +1461,10 @@ impl BulkImporter {
                         continue;
                     }
                     None => {
-                        self.record_parse_error(line, "Unexpected EOF: expected ':' and edge label");
+                        self.record_parse_error(
+                            line,
+                            "Unexpected EOF: expected ':' and edge label",
+                        );
                         break;
                     }
                     Some(other) => {
@@ -1468,7 +1486,10 @@ impl BulkImporter {
                         continue;
                     }
                     None => {
-                        self.record_parse_error(line, "Unexpected EOF: expected edge label after ':'");
+                        self.record_parse_error(
+                            line,
+                            "Unexpected EOF: expected edge label after ':'",
+                        );
                         break;
                     }
                     Some(other) => {
@@ -2321,7 +2342,10 @@ fn parse_nested_value(
     depth: usize,
 ) -> std::result::Result<Value, ParseValueError> {
     if depth > MAX_PARSE_DEPTH {
-        return Err(ParseValueError::new(false, "maximum nesting depth exceeded"));
+        return Err(ParseValueError::new(
+            false,
+            "maximum nesting depth exceeded",
+        ));
     }
     match tok {
         Token::Integer(v) => Ok(Value::Int(v)),
@@ -2352,22 +2376,31 @@ fn parse_nested_value(
                 Ok(Value::string(&value))
             }
         }
-        Token::Tensor(args) => parse_tensor_args(args).map(Value::Tensor).map_err(|msg| {
-            ParseValueError::new(false, format!("invalid tensor literal: {}", msg))
-        }),
+        Token::Tensor(args) => parse_tensor_args(args)
+            .map(Value::Tensor)
+            .map_err(|msg| ParseValueError::new(false, format!("invalid tensor literal: {}", msg))),
         Token::LBracket => Ok(Value::List(parse_list_value(lexer, depth + 1)?)),
         Token::LBrace => Ok(Value::Dict(parse_dict_value(lexer, depth + 1)?)),
         Token::Identifier(s) => Err(ParseValueError::new(
             false,
-            format!("expected quoted string or literal value, found unquoted identifier '{}'", s),
+            format!(
+                "expected quoted string or literal value, found unquoted identifier '{}'",
+                s
+            ),
         )),
         Token::HexId(s) => Err(ParseValueError::new(
             false,
-            format!("expected quoted string or literal value, found bare hex literal '{}'", s),
+            format!(
+                "expected quoted string or literal value, found bare hex literal '{}'",
+                s
+            ),
         )),
         Token::Uuid(s) => Err(ParseValueError::new(
             false,
-            format!("expected quoted string or literal value, found bare UUID '{}'", s),
+            format!(
+                "expected quoted string or literal value, found bare UUID '{}'",
+                s
+            ),
         )),
         Token::Invalid(msg) => Err(ParseValueError::new(false, msg)),
         Token::Endline => Err(ParseValueError::new(true, "unexpected end of line")),
@@ -2383,13 +2416,19 @@ fn parse_list_value(
     depth: usize,
 ) -> std::result::Result<Vec<Value>, ParseValueError> {
     if depth > MAX_PARSE_DEPTH {
-        return Err(ParseValueError::new(false, "maximum nesting depth exceeded"));
+        return Err(ParseValueError::new(
+            false,
+            "maximum nesting depth exceeded",
+        ));
     }
     let mut elems = Vec::new();
     let mut tok = match lexer.next_token() {
         Some(Token::RBracket) => return Ok(elems),
         Some(Token::Endline) | None => {
-            return Err(ParseValueError::new(true, "unterminated list (expected ']')"));
+            return Err(ParseValueError::new(
+                true,
+                "unterminated list (expected ']')",
+            ));
         }
         Some(t) => t,
     };
@@ -2410,7 +2449,10 @@ fn parse_list_value(
             }
             Some(Token::RBracket) => return Ok(elems),
             Some(Token::Endline) | None => {
-                return Err(ParseValueError::new(true, "unterminated list (expected ']')"));
+                return Err(ParseValueError::new(
+                    true,
+                    "unterminated list (expected ']')",
+                ));
             }
             Some(other) => {
                 return Err(ParseValueError::new(
@@ -2427,13 +2469,19 @@ fn parse_dict_value(
     depth: usize,
 ) -> std::result::Result<BTreeMap<String, Value>, ParseValueError> {
     if depth > MAX_PARSE_DEPTH {
-        return Err(ParseValueError::new(false, "maximum nesting depth exceeded"));
+        return Err(ParseValueError::new(
+            false,
+            "maximum nesting depth exceeded",
+        ));
     }
     let mut map = BTreeMap::new();
     let mut key_tok = match lexer.next_token() {
         Some(Token::RBrace) => return Ok(map),
         Some(Token::Endline) | None => {
-            return Err(ParseValueError::new(true, "unterminated dict (expected '}')"));
+            return Err(ParseValueError::new(
+                true,
+                "unterminated dict (expected '}')",
+            ));
         }
         Some(t) => t,
     };
@@ -2495,7 +2543,10 @@ fn parse_dict_value(
             }
             Some(Token::RBrace) => return Ok(map),
             Some(Token::Endline) | None => {
-                return Err(ParseValueError::new(true, "unterminated dict (expected '}')"));
+                return Err(ParseValueError::new(
+                    true,
+                    "unterminated dict (expected '}')",
+                ));
             }
             Some(other) => {
                 return Err(ParseValueError::new(
@@ -2525,8 +2576,16 @@ mod durability_tests {
             .import_from_str("N1 :N v:1 e:tensor([1.0, 2.0])\nN1 -> N1 :E\n", &graph_dir)
             .unwrap();
         let synced = OS_DIR_SYNCS.with(|d| d.borrow().clone());
-        for dir in [graph_dir.clone(), tmp.path().join("a"), tmp.path().to_path_buf()] {
-            assert!(synced.contains(&dir), "{} not synced: {synced:?}", dir.display());
+        for dir in [
+            graph_dir.clone(),
+            tmp.path().join("a"),
+            tmp.path().to_path_buf(),
+        ] {
+            assert!(
+                synced.contains(&dir),
+                "{} not synced: {synced:?}",
+                dir.display()
+            );
         }
     }
 }

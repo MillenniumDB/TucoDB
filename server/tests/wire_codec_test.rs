@@ -8,11 +8,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use serde_json::Value as JsonValue;
 use tucodb::{
-    DateTime, Decimal, NodeName, ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue, Tensor,
+    DateTime, Decimal, NodeName, ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue,
+    Tensor,
 };
 use tucodb_server::codec::{OutputFormat, encode_resolved_value};
-use serde_json::Value as JsonValue;
 
 fn node(id: u64, name: NodeName) -> ResolvedValue {
     ResolvedValue::Node(Arc::new(ResolvedNode { id, name }))
@@ -46,8 +47,8 @@ fn value_for(name: &str) -> ResolvedValue {
         "node_uuid" => node(
             11,
             NodeName::Uuid([
-                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc,
-                0xdd, 0xee, 0xff,
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff,
             ]),
         ),
         "edge" => ResolvedValue::Edge(5),

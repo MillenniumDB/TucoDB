@@ -235,7 +235,9 @@ fn test_bulk_import_multi_pass_external_sort_matches_in_memory() {
     .unwrap();
     let mut mem_importer = BulkImporter::new(ImportConfig::default()).unwrap();
 
-    let disk_summary = disk_importer.import_from_str(&input, &db_disk_path).unwrap();
+    let disk_summary = disk_importer
+        .import_from_str(&input, &db_disk_path)
+        .unwrap();
     let mem_summary = mem_importer.import_from_str(&input, &db_mem_path).unwrap();
 
     assert_eq!(disk_summary.node_count, mem_summary.node_count);
@@ -468,7 +470,11 @@ _n18446744073709551615 :UintNode val:2
         Some(NodeName::string("MY NAME"))
     );
     assert_eq!(
-        catalog.get_node_name_typed(my_name).unwrap().unwrap().to_string(),
+        catalog
+            .get_node_name_typed(my_name)
+            .unwrap()
+            .unwrap()
+            .to_string(),
         "\"MY NAME\""
     );
 
@@ -482,13 +488,22 @@ _n18446744073709551615 :UintNode val:2
     );
 
     // 2. uint64 (_n<u64>): stored inline as ValueDiskType::Uint64, distinct from quoted "_n1"
-    let u0 = catalog.get_node_by_uint64(0).unwrap().expect("_n0 must exist");
-    let u1 = catalog.get_node_by_uint64(1).unwrap().expect("_n1 must exist");
+    let u0 = catalog
+        .get_node_by_uint64(0)
+        .unwrap()
+        .expect("_n0 must exist");
+    let u1 = catalog
+        .get_node_by_uint64(1)
+        .unwrap()
+        .expect("_n1 must exist");
     let umax = catalog
         .get_node_by_uint64(u64::MAX)
         .unwrap()
         .expect("_n(u64::MAX) must exist");
-    let str_n1 = catalog.get_node("_n1").unwrap().expect("\"_n1\" must exist");
+    let str_n1 = catalog
+        .get_node("_n1")
+        .unwrap()
+        .expect("\"_n1\" must exist");
     assert_ne!(u1, str_n1);
 
     let u1_rec = get_raw_name_rec(u1);
@@ -498,10 +513,7 @@ _n18446744073709551615 :UintNode val:2
         catalog.get_node_name_typed(u1).unwrap(),
         Some(NodeName::Uint64(1))
     );
-    assert_eq!(
-        catalog.get_node_name(u1).unwrap(),
-        Some(Value::from("_n1"))
-    );
+    assert_eq!(catalog.get_node_name(u1).unwrap(), Some(Value::from("_n1")));
     assert_eq!(
         catalog.get_node_name_typed(u0).unwrap(),
         Some(NodeName::Uint64(0))
@@ -530,7 +542,12 @@ _n18446744073709551615 :UintNode val:2
     );
     assert_eq!(
         catalog.get_node_labels(hex_facade).unwrap(),
-        vec!["HexInl", "HexInlLongZeroNorm", "HexInlSame", "HexInlZeroNorm"]
+        vec![
+            "HexInl",
+            "HexInlLongZeroNorm",
+            "HexInlSame",
+            "HexInlZeroNorm"
+        ]
     );
     let facade_rec = get_raw_name_rec(hex_facade);
     assert_eq!(
@@ -746,16 +763,31 @@ E1 -> E2 :BEFORE at: datetime("2026-12-04T09:14:00.500Z") on: date("2026-12-04")
 
     let props1 = catalog.get_node_properties(e1).unwrap();
     assert_eq!(props1["key1"].to_string(), "date(\"2026-12-04\")");
-    assert_eq!(props1["key1"].get_datetime().unwrap().kind(), DateTimeType::Date);
+    assert_eq!(
+        props1["key1"].get_datetime().unwrap().kind(),
+        DateTimeType::Date
+    );
     assert_eq!(props1["key2"].to_string(), "time(\"09:00:00\")");
-    assert_eq!(props1["key2"].get_datetime().unwrap().kind(), DateTimeType::Time);
-    assert_eq!(props1["key3"].to_string(), "datetime(\"2002-05-30T09:00:00\")");
-    assert_eq!(props1["key3"].get_datetime().unwrap().kind(), DateTimeType::DateTime);
+    assert_eq!(
+        props1["key2"].get_datetime().unwrap().kind(),
+        DateTimeType::Time
+    );
+    assert_eq!(
+        props1["key3"].to_string(),
+        "datetime(\"2002-05-30T09:00:00\")"
+    );
+    assert_eq!(
+        props1["key3"].get_datetime().unwrap().kind(),
+        DateTimeType::DateTime
+    );
 
     let props2 = catalog.get_node_properties(e2).unwrap();
     assert_eq!(props2["key1"].to_string(), "date(\"2026-12-04Z\")");
     assert_eq!(props2["key2"].to_string(), "time(\"09:14:00.500Z\")");
-    assert_eq!(props2["key3"].to_string(), "datetime(\"2026-12-04T09:14:00.500Z\")");
+    assert_eq!(
+        props2["key3"].to_string(),
+        "datetime(\"2026-12-04T09:14:00.500Z\")"
+    );
 
     let props3 = catalog.get_node_properties(e3).unwrap();
     assert_eq!(
@@ -978,7 +1010,11 @@ fn test_bulk_import_from_file_matches_str_and_handles_missing_file() {
     let missing_in = tmp_dir.path().join("does_not_exist.qm");
     let untouched_out = tmp_dir.path().join("should_not_be_created.db");
     let mut imp_missing = BulkImporter::new(ImportConfig::default()).unwrap();
-    assert!(imp_missing.import_from_file(&missing_in, &untouched_out).is_err());
+    assert!(
+        imp_missing
+            .import_from_file(&missing_in, &untouched_out)
+            .is_err()
+    );
     assert!(!untouched_out.exists());
 }
 
@@ -987,9 +1023,9 @@ fn test_bulk_import_from_file_matches_str_and_handles_missing_file() {
 // ---------------------------------------------------------------------------------------------
 
 mod repeated_properties_last_value_wins {
+    use tempfile::TempDir;
     use tucodb::catalog::import::ImportConfig;
     use tucodb::{Database, DatabaseConfig, Value};
-    use tempfile::TempDir;
 
     const QM: &str = r#"
 A :P k:1 name:"first name, external string"
@@ -1074,7 +1110,10 @@ D -> C :E w:9
             );
             assert_eq!(
                 rows(&db, "MATCH (?x)-[?e :E]->(?y) RETURN ?e.w, ?e.tag"),
-                vec![vec![Value::Int(3), s("x")], vec![Value::Int(9), Value::Null]],
+                vec![
+                    vec![Value::Int(3), s("x")],
+                    vec![Value::Int(9), Value::Null]
+                ],
                 "{label}"
             );
 
@@ -1113,7 +1152,9 @@ LIMIT 10"#,
                 .unwrap();
             assert_eq!(
                 a.rows()[0].get(0),
-                Some(&Value::Tensor(tucodb::Tensor::F32(vec![0.6f32, 0.8].into()))),
+                Some(&Value::Tensor(tucodb::Tensor::F32(
+                    vec![0.6f32, 0.8].into()
+                ))),
                 "{label}"
             );
 
@@ -1121,7 +1162,11 @@ LIMIT 10"#,
             use tucodb::storage::tensor_store::SlotState;
             let kid = db.catalog().get_key_id("v");
             let ty = db.catalog().tensor_types(kid)[0].ty;
-            let store = db.catalog().get_tensor_store(kid, ty, false).unwrap().unwrap();
+            let store = db
+                .catalog()
+                .get_tensor_store(kid, ty, false)
+                .unwrap()
+                .unwrap();
             assert_eq!(store.slot_state(0).unwrap(), SlotState::Free, "{label}");
             db.execute(r#"INSERT (C :P {v: tensor([1.0, 1.0])})"#)
                 .unwrap();

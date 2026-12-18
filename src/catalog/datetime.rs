@@ -323,7 +323,8 @@ impl DateTime {
     /// Formats the inner XSD lexical string (without `date("...")` / `datetime("...")` wrapper).
     pub fn to_iso_string(&self) -> String {
         let mut s = String::with_capacity(32);
-        self.write_iso(&mut s).expect("writing to String cannot fail");
+        self.write_iso(&mut s)
+            .expect("writing to String cannot fail");
         s
     }
 
@@ -627,7 +628,8 @@ fn parse_time_prefix(input: &str) -> Result<(ParsedTime, &str), String> {
         return Err(format!("Expected hh:mm:ss format in '{}'", input));
     }
 
-    let hour = parse_two_digits(&bytes[0..2]).map_err(|_| format!("Invalid hour in '{}'", input))?;
+    let hour =
+        parse_two_digits(&bytes[0..2]).map_err(|_| format!("Invalid hour in '{}'", input))?;
     let minute =
         parse_two_digits(&bytes[3..5]).map_err(|_| format!("Invalid minute in '{}'", input))?;
     let second =
@@ -790,14 +792,8 @@ mod tests {
                 "2026-12-04T09:14:00.123456-03:00",
                 "datetime(\"2026-12-04T09:14:00.123-03:00\")",
             ),
-            (
-                "2026-12-31T24:00:00Z",
-                "datetime(\"2027-01-01T00:00:00Z\")",
-            ),
-            (
-                "2024-02-28T24:00:00",
-                "datetime(\"2024-02-29T00:00:00\")",
-            ),
+            ("2026-12-31T24:00:00Z", "datetime(\"2027-01-01T00:00:00Z\")"),
+            ("2024-02-28T24:00:00", "datetime(\"2024-02-29T00:00:00\")"),
             (
                 "-0001-12-31T23:59:59.999Z",
                 "datetime(\"-0001-12-31T23:59:59.999Z\")",

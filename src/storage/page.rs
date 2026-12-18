@@ -68,7 +68,10 @@ impl PageGuard {
     /// Acquires shared read access to the 4096-byte page contents.
     #[inline]
     pub fn read(&self) -> RwLockReadGuard<'_, [u8; PAGE_SIZE]> {
-        self.frame.data.read().unwrap_or_else(PoisonError::into_inner)
+        self.frame
+            .data
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Acquires exclusive write access to the 4096-byte page contents,

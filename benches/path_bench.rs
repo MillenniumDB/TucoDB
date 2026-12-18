@@ -127,7 +127,9 @@ fn parse_cli() -> CliConfig {
                     .parse()
                     .expect("invalid --pool-mb")
             }
-            "--save" => cfg.save_path = Some(PathBuf::from(args.next().expect("--save needs path"))),
+            "--save" => {
+                cfg.save_path = Some(PathBuf::from(args.next().expect("--save needs path")))
+            }
             "--compare" => {
                 cfg.compare_path = Some(PathBuf::from(args.next().expect("--compare needs path")))
             }
@@ -317,7 +319,10 @@ fn ensure_benchmark_db(db_dir: &Path, regen: bool, hub_degree: usize) -> Result<
 
         w.flush()?;
     }
-    println!("Generated .qm in {:.2}s. Running BulkImporter...", gen_start.elapsed().as_secs_f64());
+    println!(
+        "Generated .qm in {:.2}s. Running BulkImporter...",
+        gen_start.elapsed().as_secs_f64()
+    );
 
     let import_start = Instant::now();
     let mut importer = BulkImporter::new(ImportConfig::default())?;
@@ -826,7 +831,10 @@ fn main() -> Result<()> {
         ),
     ];
 
-    println!("\n=== Part A: End-to-End MQL RPQ Queries (200k nodes, ~1.3M edges, pool={} MB) ===", cfg.pool_mb);
+    println!(
+        "\n=== Part A: End-to-End MQL RPQ Queries (200k nodes, ~1.3M edges, pool={} MB) ===",
+        cfg.pool_mb
+    );
     println!(
         "{:<42} {:>10} {:>10} {:>10} {:>12}",
         "Benchmark", "Median", "Min", "Max", "Result"
@@ -931,7 +939,9 @@ fn main() -> Result<()> {
         }
     }
 
-    println!("\n=== Part B: A/B Head-to-Head (Pre-Bundle-1+2 Baseline vs Bundle 1+2 Optimized) ===");
+    println!(
+        "\n=== Part B: A/B Head-to-Head (Pre-Bundle-1+2 Baseline vs Bundle 1+2 Optimized) ==="
+    );
     println!(
         "{:<40} {:>12} {:>12} {:>10} {:>10}",
         "Workload", "Baseline", "Optimized", "Speedup", "Check"
@@ -1023,7 +1033,10 @@ fn main() -> Result<()> {
         let (o_med, _, _, o_hits) = measure_median(cfg.warmup, cfg.iters, || {
             run_optimized_check_batch(&catalog, &dfa_knows, &single_pair)
         })?;
-        assert_eq!(b_hit as usize, o_hits, "Mismatch on ab_check_unreachable_50k");
+        assert_eq!(
+            b_hit as usize, o_hits,
+            "Mismatch on ab_check_unreachable_50k"
+        );
         let o_ms = o_med.as_secs_f64() * 1000.0;
         let cmp = compare_map
             .get("ab_check_unreachable_50k")
@@ -1114,7 +1127,8 @@ fn main() -> Result<()> {
             Ok(total)
         })?;
         let (m_med, _, _, m_cnt) = measure_median(cfg.warmup, cfg.iters, || {
-            let mut kernel = MsBfsKernel::new(PathIndexProvider::new(catalog.clone()), dfa_knows.clone());
+            let mut kernel =
+                MsBfsKernel::new(PathIndexProvider::new(catalog.clone()), dfa_knows.clone());
             let ctx = ExecutionContext::new(catalog.clone(), 16, 2);
             kernel.start_batch(&src_ids)?;
             let mut total = 0usize;
@@ -1401,9 +1415,8 @@ fn main() -> Result<()> {
                         .with_read_only(true)
                         .with_buffer_pool_mb(cfg.pool_mb),
                 )?;
-                let res = fresh.query(
-                    "MATCH (H0)=[ANY SHORTEST ?p :Knows+]=>(T_far) RETURN COUNT(?p)",
-                )?;
+                let res = fresh
+                    .query("MATCH (H0)=[ANY SHORTEST ?p :Knows+]=>(T_far) RETURN COUNT(?p)")?;
                 let cnt = res
                     .rows()
                     .first()
@@ -1548,7 +1561,11 @@ fn main() -> Result<()> {
             out.push_str(&format!("{k}\t{v:.4}\n"));
         }
         fs::write(path, out)?;
-        println!("\nSaved {} benchmark medians to {}", saved_rows.len(), path.display());
+        println!(
+            "\nSaved {} benchmark medians to {}",
+            saved_rows.len(),
+            path.display()
+        );
     }
 
     Ok(())

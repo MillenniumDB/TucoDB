@@ -22,11 +22,18 @@ pub fn existing_database_reason(
             .unwrap_or_else(|| p.display().to_string())
     };
     if db_len > 0 {
-        return Ok(Some(format!("{} is {} bytes", file_name(db_file_path), db_len)));
+        return Ok(Some(format!(
+            "{} is {} bytes",
+            file_name(db_file_path),
+            db_len
+        )));
     }
     let journal = crate::storage::journal::journal_path_for(db_file_path);
     if vfs.exists(&journal) {
-        return Ok(Some(format!("rollback journal {} exists", file_name(&journal))));
+        return Ok(Some(format!(
+            "rollback journal {} exists",
+            file_name(&journal)
+        )));
     }
     Ok(None)
 }
@@ -330,10 +337,18 @@ mod tests {
 
         // Exclusive lock blocks both another exclusive lock and a shared lock.
         {
-            let f1 = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            let f1 = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap();
             try_lock_file(&f1, false).unwrap();
 
-            let f2 = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            let f2 = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap();
             assert!(matches!(
                 try_lock_file(&f2, false),
                 Err(FileLockError::WouldBlock)
@@ -354,7 +369,11 @@ mod tests {
             let r2 = OpenOptions::new().read(true).open(path).unwrap();
             try_lock_file(&r2, true).unwrap();
 
-            let w = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            let w = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap();
             assert!(matches!(
                 try_lock_file(&w, false),
                 Err(FileLockError::WouldBlock)
@@ -362,7 +381,11 @@ mod tests {
         }
 
         // After all shared locks drop, exclusive lock succeeds again.
-        let w = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let w = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
         try_lock_file(&w, false).unwrap();
     }
 
@@ -373,10 +396,18 @@ mod tests {
         let tmp = NamedTempFile::new().unwrap();
         let path = tmp.path();
         std::fs::write(path, [7u8; 8192]).unwrap();
-        let owner = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let owner = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
         try_lock_file(&owner, false).unwrap();
 
-        let other = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let other = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
         let mut buf = [0u8; 4096];
         other.read_exact_at(&mut buf, 4096).unwrap();
         assert_eq!(buf, [7u8; 4096]);
@@ -392,15 +423,37 @@ mod tests {
         let tmp = NamedTempFile::new().unwrap();
         let path = tmp.path();
         {
-            let whole = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            let whole = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap();
             whole.try_lock().unwrap();
-            let f = OpenOptions::new().read(true).write(true).open(path).unwrap();
-            assert!(matches!(try_lock_file(&f, false), Err(FileLockError::WouldBlock)));
-            assert!(matches!(try_lock_file(&f, true), Err(FileLockError::WouldBlock)));
+            let f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap();
+            assert!(matches!(
+                try_lock_file(&f, false),
+                Err(FileLockError::WouldBlock)
+            ));
+            assert!(matches!(
+                try_lock_file(&f, true),
+                Err(FileLockError::WouldBlock)
+            ));
         }
-        let f = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
         try_lock_file(&f, false).unwrap();
-        let whole = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let whole = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
         assert!(whole.try_lock().is_err());
         assert!(whole.try_lock_shared().is_err());
     }

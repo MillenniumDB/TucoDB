@@ -28,10 +28,10 @@ use crate::storage::buffer_manager::{
 };
 use crate::storage::file::{existing_database_reason, resolve_graph_paths_in};
 use crate::storage::lock::lock_recover;
-use crate::storage::vfs::Vfs;
 use crate::storage::text_search::{
     SearchType, TextIndexBuildSummary, TextIndexConfig, TextSearchHit,
 };
+use crate::storage::vfs::Vfs;
 
 /// Configuration for opening or creating an embedded `Database` instance.
 #[derive(Debug, Clone)]
@@ -187,9 +187,10 @@ impl Row {
     /// Accesses a value by column name (accepts with or without a leading `?`).
     pub fn get_by_name(&self, name: &str) -> Option<&Value> {
         let stripped = name.strip_prefix('?').unwrap_or(name);
-        self.columns.iter().position(|col| {
-            col == name || col.strip_prefix('?').unwrap_or(col) == stripped
-        }).and_then(|idx| self.values.get(idx))
+        self.columns
+            .iter()
+            .position(|col| col == name || col.strip_prefix('?').unwrap_or(col) == stripped)
+            .and_then(|idx| self.values.get(idx))
     }
 }
 
@@ -399,7 +400,10 @@ impl RwGate {
         }
         #[cfg(not(target_arch = "wasm32"))]
         while guard.writer_thread.is_some() {
-            guard = self.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            guard = self
+                .cvar
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
         }
         #[cfg(target_arch = "wasm32")]
         if guard.writer_thread.is_some() {
@@ -425,7 +429,10 @@ impl RwGate {
         }
         #[cfg(not(target_arch = "wasm32"))]
         while guard.writer_thread.is_some() {
-            guard = gate.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            guard = gate
+                .cvar
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
         }
         #[cfg(target_arch = "wasm32")]
         if guard.writer_thread.is_some() {
@@ -451,7 +458,10 @@ impl RwGate {
         }
         #[cfg(not(target_arch = "wasm32"))]
         while guard.writer_thread.is_some() {
-            guard = self.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            guard = self
+                .cvar
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
         }
         #[cfg(target_arch = "wasm32")]
         if guard.writer_thread.is_some() {
@@ -480,7 +490,10 @@ impl RwGate {
         }
         #[cfg(not(target_arch = "wasm32"))]
         while guard.writer_thread.is_some() || guard.readers > 0 {
-            guard = gate.cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            guard = gate
+                .cvar
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
         }
         #[cfg(target_arch = "wasm32")]
         if guard.writer_thread.is_some() || guard.readers > 0 {
@@ -581,9 +594,13 @@ impl Database {
             )));
         }
 
-        let buffer_manager = BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
-        let graph_id =
-            buffer_manager.register_graph_with_options(&db_file, config.read_only, config.lock_file)?;
+        let buffer_manager =
+            BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
+        let graph_id = buffer_manager.register_graph_with_options(
+            &db_file,
+            config.read_only,
+            config.lock_file,
+        )?;
         let catalog = Arc::new(GraphCatalog::open(buffer_manager.clone(), graph_id)?);
 
         Ok(Self {
@@ -625,7 +642,8 @@ impl Database {
         let new_dirs = config.vfs.missing_dirs(&graph_dir);
         config.vfs.create_dir_all(&graph_dir)?;
 
-        let buffer_manager = BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
+        let buffer_manager =
+            BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
         let graph_id =
             buffer_manager.register_graph_with_options(&db_file, false, config.lock_file)?;
         let catalog = Arc::new(GraphCatalog::create(buffer_manager.clone(), graph_id)?);
@@ -634,7 +652,9 @@ impl Database {
         // folders created above, durable too. Without this a power loss can take the whole new
         // database away, including transactions it committed (each commit syncs only the
         // database's own folder).
-        config.vfs.make_new_files_durable(std::slice::from_ref(&db_file), &new_dirs)?;
+        config
+            .vfs
+            .make_new_files_durable(std::slice::from_ref(&db_file), &new_dirs)?;
 
         Ok(Self {
             path: path.as_ref().to_path_buf(),
@@ -861,10 +881,7 @@ impl Database {
 
     /// Registers a named secondary index in the catalog, durably: the metadata is written in
     /// its own write transaction, so it is committed when this returns `Ok` (S13).
-    pub fn register_secondary_index(
-        &self,
-        meta: SecondaryIndexMeta,
-    ) -> Result<SecondaryIndexMeta> {
+    pub fn register_secondary_index(&self, meta: SecondaryIndexMeta) -> Result<SecondaryIndexMeta> {
         if self.config.read_only {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -1156,7 +1173,11 @@ impl Database {
             .map_err(DatabaseError::ParseError)?;
         let parse_time = parse_start.elapsed();
 
-        if let Op::Explain { op: inner_op, analyze } = op {
+        if let Op::Explain {
+            op: inner_op,
+            analyze,
+        } = op
+        {
             for param_name in inner_op.get_all_params() {
                 if !params.contains(&param_name) {
                     return Err(DatabaseError::MissingParameter(param_name));
@@ -1296,8 +1317,7 @@ impl Database {
             self.catalog.prepare_tensor_commit()?;
             self.catalog.save_stats()?;
             self.catalog.notify_hooks_commit()?;
-            self.buffer_manager
-                .commit_write_tx(self.catalog.graph_id)?;
+            self.buffer_manager.commit_write_tx(self.catalog.graph_id)?;
             self.catalog.finish_tensor_commit();
             Ok(())
         })();
@@ -1619,7 +1639,10 @@ mod commit_point_tests {
         FAIL_REMOVE.with(|f| f.set(false));
         res.unwrap();
         let journal = crate::storage::journal::journal_path_for(&dir.path().join("graph.db"));
-        assert!(journal.exists(), "the test needs the journal to be left behind");
+        assert!(
+            journal.exists(),
+            "the test needs the journal to be left behind"
+        );
         drop(db);
         let db = Database::open(dir.path()).unwrap();
         assert_eq!(value_of_v(&db), Value::Int(2));
@@ -1633,7 +1656,10 @@ mod commit_point_tests {
         let db = Database::create(dir.path()).unwrap();
         db.execute("INSERT (N1 :N {v: 1})").unwrap();
         FAIL_COMMIT.with(|f| f.set(true));
-        assert!(db.flush().is_err(), "flush must go through the journal's commit point");
+        assert!(
+            db.flush().is_err(),
+            "flush must go through the journal's commit point"
+        );
         FAIL_COMMIT.with(|f| f.set(false));
         db.flush().unwrap();
         let journal = crate::storage::journal::journal_path_for(&dir.path().join("graph.db"));
@@ -1685,9 +1711,9 @@ mod sim_fs_tests {
     /// record is removed by the next transaction, and by recovery.
     #[test]
     fn commit_survives_journal_reappearing() {
+        use crate::storage::journal::tests::FAIL_DIR_SYNC;
         use crate::storage::journal::{COMMIT_RECORD_SIZE, journal_path_for};
         use crate::storage::page::PAGE_SIZE;
-        use crate::storage::journal::tests::FAIL_DIR_SYNC;
         let fs = SimFs::new();
         let path = Path::new("/g/graph.db");
         let db = Database::create_with_config(path, config(&fs)).unwrap();
@@ -1700,12 +1726,27 @@ mod sim_fs_tests {
 
         // Power loss now: the journal's deletion was never synced, so it comes back.
         let image = fs.crash_image(CrashPolicy::DropAll);
-        assert!(image.file_paths().contains(&journal_path_for(path)), "the journal is back");
+        assert!(
+            image.file_paths().contains(&journal_path_for(path)),
+            "the journal is back"
+        );
         let reopened = Database::open_with_config(path, config(&image)).unwrap();
-        assert_eq!(value_of_v(&reopened), Value::Int(2), "the reported commit was rolled back");
+        assert_eq!(
+            value_of_v(&reopened),
+            Value::Int(2),
+            "the reported commit was rolled back"
+        );
         let len = fs.contents(path).unwrap().len();
-        assert_eq!(len % PAGE_SIZE, COMMIT_RECORD_SIZE, "a commit record follows the pages");
-        assert_eq!(image.contents(path).unwrap().len() % PAGE_SIZE, 0, "recovery removed the record");
+        assert_eq!(
+            len % PAGE_SIZE,
+            COMMIT_RECORD_SIZE,
+            "a commit record follows the pages"
+        );
+        assert_eq!(
+            image.contents(path).unwrap().len() % PAGE_SIZE,
+            0,
+            "recovery removed the record"
+        );
         assert!(!image.file_paths().contains(&journal_path_for(path)));
         drop(reopened);
 

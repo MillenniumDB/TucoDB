@@ -15,13 +15,14 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::catalog::stats::{CatalogStats, TensorStoreHeader, TensorTypeMeta};
 use crate::catalog::tensor::{
-    DistanceMetric, QueryTensor, Tensor, TensorDType, TensorElement, TensorSlice, TensorType, compute_metric,
+    DistanceMetric, QueryTensor, Tensor, TensorDType, TensorElement, TensorSlice, TensorType,
+    compute_metric,
 };
 use crate::error::{DatabaseError, Result};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::extent::{
-    self, DIR_ENTRIES_PER_PAGE, DIR_ENTRY_SIZE, EXTENT_CAP_PAGES, ExtentEntry, FreeExtents, NO_FREE_SLOT,
-    SLOT_RECORD_SIZE, SlotRecord,
+    self, DIR_ENTRIES_PER_PAGE, DIR_ENTRY_SIZE, EXTENT_CAP_PAGES, ExtentEntry, FreeExtents,
+    NO_FREE_SLOT, SLOT_RECORD_SIZE, SlotRecord,
 };
 use crate::storage::lock::{lock_recover, write_recover};
 use crate::storage::page::{PAGE_SIZE, PageId};
@@ -104,7 +105,11 @@ pub struct ExtentAllocator {
 
 impl ExtentAllocator {
     pub fn new(graph_id: u32, bm: Arc<BufferManager>, free: FreeExtents) -> Self {
-        Self { graph_id, bm, free: Mutex::new(free) }
+        Self {
+            graph_id,
+            bm,
+            free: Mutex::new(free),
+        }
     }
 
     /// `len` consecutive pages: the smallest free run that has them, else a free run that ends
@@ -227,7 +232,10 @@ impl TensorStore {
         is_edge: bool,
         read_only: bool,
     ) -> Result<Self> {
-        let TensorStoreHeader { next_slot, dir_root } = meta.store(is_edge);
+        let TensorStoreHeader {
+            next_slot,
+            dir_root,
+        } = meta.store(is_edge);
         let store = Self {
             key_id: meta.key_id,
             is_edge,
@@ -260,15 +268,23 @@ impl TensorStore {
             let next = u32::from_le_bytes(data[0..4].try_into().unwrap());
             let count = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
             if count > DIR_ENTRIES_PER_PAGE {
-                return Err(store.corrupt(format!("tensor directory page {page} has {count} entries")));
+                return Err(
+                    store.corrupt(format!("tensor directory page {page} has {count} entries"))
+                );
             }
             for i in 0..count {
                 let (_, off) = extent::dir_entry_position(i);
-                st.entries.push(ExtentEntry::decode(&data[off..off + DIR_ENTRY_SIZE]));
+                st.entries
+                    .push(ExtentEntry::decode(&data[off..off + DIR_ENTRY_SIZE]));
             }
             page = next;
         }
-        let StoreState { entries, with_free, live_extents, .. } = &mut *st;
+        let StoreState {
+            entries,
+            with_free,
+            live_extents,
+            ..
+        } = &mut *st;
         for (i, e) in entries.iter().enumerate() {
             if !e.is_released() {
                 if e.free_head != NO_FREE_SLOT {
@@ -321,7 +337,11 @@ impl TensorStore {
     /// The live extents, in slot order.
     pub fn extents(&self) -> Vec<ExtentEntry> {
         let st = self.state.lock().unwrap();
-        st.entries.iter().filter(|e| !e.is_released()).copied().collect()
+        st.entries
+            .iter()
+            .filter(|e| !e.is_released())
+            .copied()
+            .collect()
     }
 
     /// The first page of the extent directory, and every page of it.
@@ -341,14 +361,23 @@ impl TensorStore {
 
     fn read_record(&self, e: &ExtentEntry, local: u32) -> Result<[u8; SLOT_RECORD_SIZE]> {
         let (page, off) = extent::record_position(local);
-        let guard = self.bm.get_page(PageId::new(self.graph_id, e.start_page + page))?;
+        let guard = self
+            .bm
+            .get_page(PageId::new(self.graph_id, e.start_page + page))?;
         let data = guard.read();
         Ok(data[off..off + SLOT_RECORD_SIZE].try_into().unwrap())
     }
 
-    fn write_record(&self, e: &ExtentEntry, local: u32, rec: &[u8; SLOT_RECORD_SIZE]) -> Result<()> {
+    fn write_record(
+        &self,
+        e: &ExtentEntry,
+        local: u32,
+        rec: &[u8; SLOT_RECORD_SIZE],
+    ) -> Result<()> {
         let (page, off) = extent::record_position(local);
-        let guard = self.bm.get_page(PageId::new(self.graph_id, e.start_page + page))?;
+        let guard = self
+            .bm
+            .get_page(PageId::new(self.graph_id, e.start_page + page))?;
         guard.write()[off..off + SLOT_RECORD_SIZE].copy_from_slice(rec);
         Ok(())
     }
@@ -357,7 +386,9 @@ impl TensorStore {
     fn read_records(&self, e: &ExtentEntry) -> Result<Vec<u8>> {
         let mut out = vec![0u8; e.capacity as usize * SLOT_RECORD_SIZE];
         for (p, chunk) in out.chunks_mut(PAGE_SIZE).enumerate() {
-            let guard = self.bm.get_page(PageId::new(self.graph_id, e.start_page + p as u32))?;
+            let guard = self
+                .bm
+                .get_page(PageId::new(self.graph_id, e.start_page + p as u32))?;
             chunk.copy_from_slice(&guard.read()[..chunk.len()]);
         }
         Ok(out)
@@ -365,7 +396,9 @@ impl TensorStore {
 
     fn write_dir_entry(&self, st: &StoreState, idx: usize) -> Result<()> {
         let (p, off) = extent::dir_entry_position(idx);
-        let guard = self.bm.get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
+        let guard = self
+            .bm
+            .get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
         guard.write()[off..off + DIR_ENTRY_SIZE].copy_from_slice(&st.entries[idx].encode());
         Ok(())
     }
@@ -383,7 +416,9 @@ impl TensorStore {
             st.dir_pages.push(page.page_number());
         }
         st.entries.push(e);
-        let guard = self.bm.get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
+        let guard = self
+            .bm
+            .get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
         let count = (idx % DIR_ENTRIES_PER_PAGE + 1) as u32;
         guard.write()[4..8].copy_from_slice(&count.to_le_bytes());
         drop(guard);
@@ -398,9 +433,9 @@ impl TensorStore {
         let capacity = extent::capacity(s, data_pages);
         let header_pages = extent::header_pages(capacity);
         let first_slot = st.next_slot;
-        let next_slot = first_slot
-            .checked_add(capacity)
-            .ok_or_else(|| DatabaseError::QueryExecution("Tensor store slot count overflow".into()))?;
+        let next_slot = first_slot.checked_add(capacity).ok_or_else(|| {
+            DatabaseError::QueryExecution("Tensor store slot count overflow".into())
+        })?;
         let start = self.extents.allocate(header_pages + data_pages)?;
         // Vector pages are written directly: no cached frame may shadow or overwrite them.
         self.bm.discard_pages(
@@ -414,14 +449,26 @@ impl TensorStore {
             let first = p * extent::RECORDS_PER_PAGE as u32;
             let last = (first + extent::RECORDS_PER_PAGE as u32).min(capacity);
             for local in first..last {
-                let next = if local + 1 < capacity { local + 1 } else { NO_FREE_SLOT };
+                let next = if local + 1 < capacity {
+                    local + 1
+                } else {
+                    NO_FREE_SLOT
+                };
                 let off = (local - first) as usize * SLOT_RECORD_SIZE;
-                data[off..off + SLOT_RECORD_SIZE].copy_from_slice(&extent::encode_free_record(next));
+                data[off..off + SLOT_RECORD_SIZE]
+                    .copy_from_slice(&extent::encode_free_record(next));
             }
         }
         let idx = self.push_dir_entry(
             st,
-            ExtentEntry { first_slot, start_page: start, data_pages, capacity, alive: 0, free_head: 0 },
+            ExtentEntry {
+                first_slot,
+                start_page: start,
+                data_pages,
+                capacity,
+                alive: 0,
+                free_head: 0,
+            },
         )?;
         st.next_slot = next_slot;
         st.with_free.insert(idx);
@@ -459,7 +506,8 @@ impl TensorStore {
                 )));
             }
         };
-        self.bm.write_direct(self.graph_id, &raw_bytes, self.vector_offset(&e, local))?;
+        self.bm
+            .write_direct(self.graph_id, &raw_bytes, self.vector_offset(&e, local))?;
         self.write_record(&e, local, &extent::encode_alive_record(entity_id, norm))?;
         let entry = &mut st.entries[idx];
         entry.free_head = next;
@@ -491,7 +539,10 @@ impl TensorStore {
             .ok_or_else(|| self.corrupt(format!("slot {slot_id} is in no extent")))?;
         let e = st.entries[idx];
         let local = slot_id - e.first_slot;
-        if !matches!(extent::decode_record(&self.read_record(&e, local)?), SlotRecord::Alive { .. }) {
+        if !matches!(
+            extent::decode_record(&self.read_record(&e, local)?),
+            SlotRecord::Alive { .. }
+        ) {
             return Err(self.corrupt(format!("freeing slot {slot_id}, which holds no tensor")));
         }
         let entry = &mut st.entries[idx];
@@ -525,7 +576,10 @@ impl TensorStore {
     }
 
     fn header_of(st: &StoreState) -> TensorStoreHeader {
-        TensorStoreHeader { next_slot: st.next_slot, dir_root: st.dir_pages.first().copied().unwrap_or(0) }
+        TensorStoreHeader {
+            next_slot: st.next_slot,
+            dir_root: st.dir_pages.first().copied().unwrap_or(0),
+        }
     }
 
     /// The header to persist in the catalog, without applying deferred frees.
@@ -546,20 +600,30 @@ impl TensorStore {
             let st = self.state.lock().unwrap();
             match extent::find_extent(&st.entries, slot_id) {
                 Some(i) if !st.entries[i].is_released() => st.entries[i],
-                _ => return Ok(SlotState::Corrupt(format!("slot {slot_id} is in no extent"))),
+                _ => {
+                    return Ok(SlotState::Corrupt(format!(
+                        "slot {slot_id} is in no extent"
+                    )));
+                }
             }
         };
-        Ok(match extent::decode_record(&self.read_record(&e, slot_id - e.first_slot)?) {
-            SlotRecord::Alive { entity_id, .. } => SlotState::Alive(entity_id),
-            SlotRecord::Free(_) => SlotState::Free,
-            SlotRecord::Corrupt(f) => SlotState::Corrupt(format!("slot {slot_id} has flag {f}")),
-        })
+        Ok(
+            match extent::decode_record(&self.read_record(&e, slot_id - e.first_slot)?) {
+                SlotRecord::Alive { entity_id, .. } => SlotState::Alive(entity_id),
+                SlotRecord::Free(_) => SlotState::Free,
+                SlotRecord::Corrupt(f) => {
+                    SlotState::Corrupt(format!("slot {slot_id} has flag {f}"))
+                }
+            },
+        )
     }
 
     /// The raw record of `slot_id`, which must be in a live extent.
     pub fn slot_record(&self, slot_id: u32) -> Result<SlotRecord> {
         let e = self.extent_of(slot_id)?;
-        Ok(extent::decode_record(&self.read_record(&e, slot_id - e.first_slot)?))
+        Ok(extent::decode_record(
+            &self.read_record(&e, slot_id - e.first_slot)?,
+        ))
     }
 
     /// The extent of `slot_id`.
@@ -581,7 +645,8 @@ impl TensorStore {
         };
         scratch.with_borrow_mut(|buf| {
             let dim = self.dim as usize;
-            self.bm.with_file(self.graph_id, |file| buf.read(file, dim, offset))??;
+            self.bm
+                .with_file(self.graph_id, |file| buf.read(file, dim, offset))??;
             Ok(f(buf.tensor_at(0, dim)))
         })
     }
@@ -639,7 +704,11 @@ impl TensorStore {
     fn snapshot(&self) -> (Vec<ExtentEntry>, HashSet<u32>) {
         let st = self.state.lock().unwrap();
         (
-            st.entries.iter().filter(|e| !e.is_released()).copied().collect(),
+            st.entries
+                .iter()
+                .filter(|e| !e.is_released())
+                .copied()
+                .collect(),
             st.deferred_frees.clone(),
         )
     }
@@ -673,7 +742,8 @@ impl TensorStore {
             if let Some(run) = runs.last_mut() {
                 let last = run.extents.last().unwrap();
                 let span = e.start_page + e.total_pages() - run.extents[0].start_page;
-                if last.start_page + last.total_pages() == e.start_page && span <= EXTENT_CAP_PAGES {
+                if last.start_page + last.total_pages() == e.start_page && span <= EXTENT_CAP_PAGES
+                {
                     run.extents.push(e);
                     continue;
                 }
@@ -757,8 +827,10 @@ impl TensorStore {
                 for e in &run.extents {
                     let records = self.read_records(e)?;
                     let page_off = (e.first_data_page() - base_page) as u64 * PAGE_SIZE as u64;
-                    for (local, rec) in records.as_chunks::<SLOT_RECORD_SIZE>().0.iter().enumerate() {
-                        if !deferred.is_empty() && deferred.contains(&(e.first_slot + local as u32)) {
+                    for (local, rec) in records.as_chunks::<SLOT_RECORD_SIZE>().0.iter().enumerate()
+                    {
+                        if !deferred.is_empty() && deferred.contains(&(e.first_slot + local as u32))
+                        {
                             continue;
                         }
                         let Some((eid, norm)) = extent::decode_alive(rec) else {
@@ -779,14 +851,24 @@ impl TensorStore {
                 let len = end_byte as usize / elem;
                 match &own_file {
                     Some(f) => buf.read(f, len, offset)?,
-                    None => self.bm.with_file(self.graph_id, |f| buf.read(f, len, offset))??,
+                    None => self
+                        .bm
+                        .with_file(self.graph_id, |f| buf.read(f, len, offset))??,
                 }
                 for &(start, entity_id, norm) in &candidates {
                     let tensor = buf.tensor_at(start, dim);
                     if let Some(score) =
                         compute_metric(metric, query.as_slice(), query.norm(), tensor, norm)
                     {
-                        push_bounded(&mut heap, HeapItem { score, entity_id, ascending }, top_n);
+                        push_bounded(
+                            &mut heap,
+                            HeapItem {
+                                score,
+                                entity_id,
+                                ascending,
+                            },
+                            top_n,
+                        );
                     }
                 }
             }
@@ -850,7 +932,11 @@ pub fn top_k_scan(
         hits.extend(store.parallel_top_k_scan(metric, query, top_n, ascending, &entity_filter)?);
     }
     if stores.len() > 1 {
-        let item = |&(score, entity_id): &(f64, u64)| HeapItem { score, entity_id, ascending };
+        let item = |&(score, entity_id): &(f64, u64)| HeapItem {
+            score,
+            entity_id,
+            ascending,
+        };
         hits.sort_by_key(item);
         hits.truncate(top_n);
     }
@@ -873,7 +959,11 @@ impl TensorStoreManager {
     pub fn new(bm: Arc<BufferManager>, graph_id: u32, read_only: bool) -> Self {
         Self {
             graph_id,
-            extents: Arc::new(ExtentAllocator::new(graph_id, bm.clone(), FreeExtents::default())),
+            extents: Arc::new(ExtentAllocator::new(
+                graph_id,
+                bm.clone(),
+                FreeExtents::default(),
+            )),
             bm,
             read_only,
             stores: RwLock::new(HashMap::new()),
@@ -889,12 +979,25 @@ impl TensorStoreManager {
     }
 
     /// Returns an already-open store for `(key_id, ty, is_edge)` if one exists.
-    pub fn get_store(&self, key_id: u32, ty: TensorType, is_edge: bool) -> Option<Arc<TensorStore>> {
-        self.stores.read().unwrap().get(&(key_id, ty, is_edge)).cloned()
+    pub fn get_store(
+        &self,
+        key_id: u32,
+        ty: TensorType,
+        is_edge: bool,
+    ) -> Option<Arc<TensorStore>> {
+        self.stores
+            .read()
+            .unwrap()
+            .get(&(key_id, ty, is_edge))
+            .cloned()
     }
 
     /// Gets or lazily opens the node or edge store of `meta`.
-    pub fn get_or_open_store(&self, meta: &TensorTypeMeta, is_edge: bool) -> Result<Arc<TensorStore>> {
+    pub fn get_or_open_store(
+        &self,
+        meta: &TensorTypeMeta,
+        is_edge: bool,
+    ) -> Result<Arc<TensorStore>> {
         let id = (meta.key_id, meta.ty, is_edge);
         if let Some(existing) = self.get_store(id.0, id.1, id.2) {
             return Ok(existing);
@@ -1121,10 +1224,15 @@ mod tests {
         let s = f.store();
         for slot in [1u32, 999, 19_999] {
             assert_eq!(s.slot_state(slot).unwrap(), SlotState::Alive(slot as u64));
-            assert_eq!(s.read_tensor(slot).unwrap(), t([slot as f32, -(slot as f32), 0.5]));
+            assert_eq!(
+                s.read_tensor(slot).unwrap(),
+                t([slot as f32, -(slot as f32), 0.5])
+            );
         }
         assert_eq!(s.slot_state(0).unwrap(), SlotState::Free);
-        let ids = s.collect_valid_entity_ids(DistanceMetric::Euclidean).unwrap();
+        let ids = s
+            .collect_valid_entity_ids(DistanceMetric::Euclidean)
+            .unwrap();
         assert_eq!(ids.len(), n as usize / 2);
     }
 
@@ -1181,7 +1289,8 @@ mod tests {
             free_head: NO_FREE_SLOT,
         };
         // 1 header page each.
-        let runs = TensorStore::scan_runs(vec![e(10, 9), e(20, 19), e(40, 39), e(200, 9), e(210, 250)]);
+        let runs =
+            TensorStore::scan_runs(vec![e(10, 9), e(20, 19), e(40, 39), e(200, 9), e(210, 250)]);
         let sizes: Vec<usize> = runs.iter().map(|r| r.extents.len()).collect();
         assert_eq!(sizes, [3, 1, 1]);
     }

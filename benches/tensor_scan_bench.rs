@@ -8,10 +8,10 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use tucodb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor};
-use tucodb::catalog::TensorType;
 use tucodb::Database;
 use tucodb::TensorDType;
+use tucodb::catalog::TensorType;
+use tucodb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor};
 
 const ROUNDS: usize = 15;
 const TOP_K: usize = 10;
@@ -29,18 +29,16 @@ impl Rng {
 
     fn tensor(&mut self, dtype: TensorDType, dim: usize) -> Tensor {
         match dtype {
-            TensorDType::F32 => {
-                Tensor::F32((0..dim).map(|_| self.next() as f32).collect())
-            }
-            TensorDType::F64 => {
-                Tensor::F64((0..dim).map(|_| self.next()).collect())
-            }
+            TensorDType::F32 => Tensor::F32((0..dim).map(|_| self.next() as f32).collect()),
+            TensorDType::F64 => Tensor::F64((0..dim).map(|_| self.next()).collect()),
         }
     }
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1).filter_map(|a| a.parse::<usize>().ok());
+    let mut args = std::env::args()
+        .skip(1)
+        .filter_map(|a| a.parse::<usize>().ok());
     let vectors = args.next().unwrap_or(100_000);
     let dim = args.next().unwrap_or(768);
 
@@ -48,11 +46,19 @@ fn main() {
         let dir = tempfile::TempDir::new().unwrap();
         let db = Database::create(dir.path()).unwrap();
         let catalog = db.catalog();
-        let meta = catalog.stats.write().unwrap().tensor_types.find_or_add(0, TensorType::new(dtype, dim as u32)).unwrap();
+        let meta = catalog
+            .stats
+            .write()
+            .unwrap()
+            .tensor_types
+            .find_or_add(0, TensorType::new(dtype, dim as u32))
+            .unwrap();
         let store = catalog.tensors.get_or_open_store(&meta, false).unwrap();
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         for entity in 0..vectors {
-            store.put_tensor(entity as u64, &rng.tensor(dtype, dim)).unwrap();
+            store
+                .put_tensor(entity as u64, &rng.tensor(dtype, dim))
+                .unwrap();
         }
         println!("{vectors} x {}", meta.ty);
 

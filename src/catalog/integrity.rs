@@ -22,8 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::catalog::graph_catalog::GraphCatalog;
 use crate::catalog::header::{
-    OFFSET_FIRST_STR_PAGE, OFFSET_GC_PAGE, OFFSET_LAST_STR_PAGE, OFFSET_NEXT_CATALOG_PAGE,
-    read_u32,
+    OFFSET_FIRST_STR_PAGE, OFFSET_GC_PAGE, OFFSET_LAST_STR_PAGE, OFFSET_NEXT_CATALOG_PAGE, read_u32,
 };
 use crate::catalog::stats::IndexKind;
 use crate::catalog::strings::decode_chain_end;
@@ -41,8 +40,10 @@ struct Pages {
 impl Pages {
     fn claim(&mut self, page: u32, owner: &str) {
         if page >= self.count {
-            self.problems
-                .push(format!("{owner} uses page {page}, past the end of the file ({} pages)", self.count));
+            self.problems.push(format!(
+                "{owner} uses page {page}, past the end of the file ({} pages)",
+                self.count
+            ));
         } else if let Some(prev) = self.owner.insert(page, owner.to_string()) {
             self.problems
                 .push(format!("page {page} belongs to both {prev} and {owner}"));
@@ -51,7 +52,11 @@ impl Pages {
 }
 
 fn records<const N: usize>(tree: &BPlusTree<N>) -> Result<Vec<[u8; N]>> {
-    Ok(tree.all_records()?.into_iter().map(|r| *r.as_bytes()).collect())
+    Ok(tree
+        .all_records()?
+        .into_iter()
+        .map(|r| *r.as_bytes())
+        .collect())
 }
 
 /// The facts of `tree`, each rebuilt by `f` into a canonical byte order.
@@ -104,16 +109,30 @@ impl GraphCatalog {
             }};
         }
         let counts = verify_trees!(
-            node_name, name_node, node_label, label_node, node_key_value, key_value_node,
-            edge_key_value, key_value_edge, edge_from_to_label, from_to_label_edge,
-            to_label_from_edge, label_from_to_edge, label_to_from_edge, ext2id
+            node_name,
+            name_node,
+            node_label,
+            label_node,
+            node_key_value,
+            key_value_node,
+            edge_key_value,
+            key_value_edge,
+            edge_from_to_label,
+            from_to_label_edge,
+            to_label_from_edge,
+            label_from_to_edge,
+            label_to_from_edge,
+            ext2id
         );
         // Reading records out of broken trees would only add noise: compare them only when
         // every tree is sound. The page checks below run either way.
         let indexes = if problems.is_empty() {
             self.check_records(&counts, &mut problems)?
         } else {
-            let stats = self.stats.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let stats = self
+                .stats
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             stats.secondary_indexes.values().cloned().collect()
         };
         self.check_pages(page_count, pages, indexes, &mut problems)?;
@@ -164,37 +183,63 @@ impl GraphCatalog {
         pair(
             "edge_from_to_label/from_to_label_edge",
             edges.clone(),
-            facts(&self.from_to_label_edge, |r| cat(&[&r[16..22], &r[0..6], &r[6..12], &r[12..16]]))?,
+            facts(&self.from_to_label_edge, |r| {
+                cat(&[&r[16..22], &r[0..6], &r[6..12], &r[12..16]])
+            })?,
         );
         pair(
             "edge_from_to_label/to_label_from_edge",
             edges.clone(),
-            facts(&self.to_label_from_edge, |r| cat(&[&r[16..22], &r[10..16], &r[0..6], &r[6..10]]))?,
+            facts(&self.to_label_from_edge, |r| {
+                cat(&[&r[16..22], &r[10..16], &r[0..6], &r[6..10]])
+            })?,
         );
         pair(
             "edge_from_to_label/label_from_to_edge",
             edges.clone(),
-            facts(&self.label_from_to_edge, |r| cat(&[&r[16..22], &r[4..10], &r[10..16], &r[0..4]]))?,
+            facts(&self.label_from_to_edge, |r| {
+                cat(&[&r[16..22], &r[4..10], &r[10..16], &r[0..4]])
+            })?,
         );
         pair(
             "edge_from_to_label/label_to_from_edge",
             edges.clone(),
-            facts(&self.label_to_from_edge, |r| cat(&[&r[16..22], &r[10..16], &r[4..10], &r[0..4]]))?,
+            facts(&self.label_to_from_edge, |r| {
+                cat(&[&r[16..22], &r[10..16], &r[4..10], &r[0..4]])
+            })?,
         );
 
         // ---- stats ----
-        let stats = self.stats.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stats = self
+            .stats
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let distinct = |set: &BTreeSet<Vec<u8>>, range: std::ops::Range<usize>| {
-            set.iter().map(|r| r[range.clone()].to_vec()).collect::<BTreeSet<_>>().len() as u64
+            set.iter()
+                .map(|r| r[range.clone()].to_vec())
+                .collect::<BTreeSet<_>>()
+                .len() as u64
         };
         let node_keys = facts(&self.node_key_value, |r| r.to_vec())?;
         let edge_keys = facts(&self.edge_key_value, |r| r.to_vec())?;
         let globals = [
             ("node_count", stats.node_count, counts["node_name"]),
             ("edge_count", stats.edge_count, counts["edge_from_to_label"]),
-            ("node_label_count", stats.node_label_count, counts["node_label"]),
-            ("node_key_count", stats.node_key_count, distinct(&node_keys, 0..10)),
-            ("edge_key_count", stats.edge_key_count, distinct(&edge_keys, 0..10)),
+            (
+                "node_label_count",
+                stats.node_label_count,
+                counts["node_label"],
+            ),
+            (
+                "node_key_count",
+                stats.node_key_count,
+                distinct(&node_keys, 0..10),
+            ),
+            (
+                "edge_key_count",
+                stats.edge_key_count,
+                distinct(&edge_keys, 0..10),
+            ),
         ];
         for (what, stored, found) in globals {
             if stored != found {
@@ -208,19 +253,28 @@ impl GraphCatalog {
         }
         let mut label_edges: BTreeMap<[u8; 4], u64> = BTreeMap::new();
         for r in &edges {
-            *label_edges.entry(r[18..22].try_into().unwrap()).or_default() += 1;
+            *label_edges
+                .entry(r[18..22].try_into().unwrap())
+                .or_default() += 1;
         }
         let per_key = |set: &BTreeSet<Vec<u8>>| {
             let mut m: BTreeMap<[u8; 4], BTreeSet<Vec<u8>>> = BTreeMap::new();
             for r in set {
-                m.entry(r[6..10].try_into().unwrap()).or_default().insert(r[0..6].to_vec());
+                m.entry(r[6..10].try_into().unwrap())
+                    .or_default()
+                    .insert(r[0..6].to_vec());
             }
-            m.into_iter().map(|(k, v)| (k, v.len() as u64)).collect::<BTreeMap<_, _>>()
+            m.into_iter()
+                .map(|(k, v)| (k, v.len() as u64))
+                .collect::<BTreeMap<_, _>>()
         };
         let (key_nodes, key_edges) = (per_key(&node_keys), per_key(&edge_keys));
         for (name, info) in &stats.labels {
             let id = info.id.to_be_bytes();
-            let (n, e) = (label_nodes.remove(&id).unwrap_or(0), label_edges.remove(&id).unwrap_or(0));
+            let (n, e) = (
+                label_nodes.remove(&id).unwrap_or(0),
+                label_edges.remove(&id).unwrap_or(0),
+            );
             if (info.node_count, info.edge_count) != (n, e) {
                 problems.push(format!(
                     "label {name:?}: stats count {} nodes and {} edges, the trees hold {n} and {e}",
@@ -242,7 +296,10 @@ impl GraphCatalog {
             }
         }
         for (id, n) in label_nodes.iter().chain(label_edges.iter()) {
-            problems.push(format!("{n} records use label ID {} that the stats do not name", u32::from_be_bytes(*id)));
+            problems.push(format!(
+                "{n} records use label ID {} that the stats do not name",
+                u32::from_be_bytes(*id)
+            ));
         }
         let tensor_types: Vec<_> = stats.tensor_types.values().copied().collect();
         let indexes = stats.secondary_indexes.values().cloned().collect();
@@ -273,7 +330,9 @@ impl GraphCatalog {
             if let Some((ty, _)) = Value::decode_tensor_record(&Record::<9>::from_slice(&r[10..19]))
                 && !known.contains(&(key_id, ty))
             {
-                problems.push(format!("tensor key {key_id}: a record references unknown type {ty}"));
+                problems.push(format!(
+                    "tensor key {key_id}: a record references unknown type {ty}"
+                ));
             }
         }
 
@@ -293,25 +352,39 @@ impl GraphCatalog {
                     if r[6..10] != key {
                         continue;
                     }
-                    let slot = match Value::decode_tensor_record(&Record::<9>::from_slice(&r[10..19])) {
-                        Some((ty, slot)) if ty == meta.ty => slot,
-                        _ => continue,
-                    };
-                    let entity = r[0..6].iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
+                    let slot =
+                        match Value::decode_tensor_record(&Record::<9>::from_slice(&r[10..19])) {
+                            Some((ty, slot)) if ty == meta.ty => slot,
+                            _ => continue,
+                        };
+                    let entity = r[0..6]
+                        .iter()
+                        .fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
                     if let Some(other) = referenced.insert(slot, entity) {
-                        problems.push(format!("{what}: slot {slot} is referenced by entities {other} and {entity}"));
+                        problems.push(format!(
+                            "{what}: slot {slot} is referenced by entities {other} and {entity}"
+                        ));
                     }
                 }
                 if count == 0 && referenced.is_empty() {
                     continue;
                 }
-                let Some(store) = self.get_tensor_store(KeyId::new(meta.key_id, self.graph_id), meta.ty, is_edge)? else {
-                    problems.push(format!("{what}: slots are referenced, but the store has none"));
+                let Some(store) = self.get_tensor_store(
+                    KeyId::new(meta.key_id, self.graph_id),
+                    meta.ty,
+                    is_edge,
+                )?
+                else {
+                    problems.push(format!(
+                        "{what}: slots are referenced, but the store has none"
+                    ));
                     continue;
                 };
                 for (&slot, &entity) in &referenced {
                     if slot >= count {
-                        problems.push(format!("{what}: slot {slot} is referenced but the store has {count} slots"));
+                        problems.push(format!(
+                            "{what}: slot {slot} is referenced but the store has {count} slots"
+                        ));
                         continue;
                     }
                     match store.slot_state(slot) {
@@ -336,20 +409,28 @@ impl GraphCatalog {
                     while local != crate::storage::extent::NO_FREE_SLOT {
                         let slot = e.first_slot + local;
                         if local >= e.capacity {
-                            problems.push(format!("{what}: the free chain of {range} reaches local slot {local}"));
+                            problems.push(format!(
+                                "{what}: the free chain of {range} reaches local slot {local}"
+                            ));
                             break;
                         }
                         if !free.insert(slot) {
-                            problems.push(format!("{what}: the free chain of {range} has a cycle at slot {slot}"));
+                            problems.push(format!(
+                                "{what}: the free chain of {range} has a cycle at slot {slot}"
+                            ));
                             break;
                         }
                         if referenced.contains_key(&slot) {
-                            problems.push(format!("{what}: slot {slot} is on the free chain but referenced"));
+                            problems.push(format!(
+                                "{what}: slot {slot} is on the free chain but referenced"
+                            ));
                         }
                         match store.slot_record(slot) {
                             Ok(crate::storage::extent::SlotRecord::Free(next)) => local = next,
                             Ok(rec) => {
-                                problems.push(format!("{what}: slot {slot} is on the free chain but is {rec:?}"));
+                                problems.push(format!(
+                                    "{what}: slot {slot} is on the free chain but is {rec:?}"
+                                ));
                                 break;
                             }
                             Err(err) => {
@@ -371,11 +452,15 @@ impl GraphCatalog {
                         .filter(|s| !referenced.contains_key(s) && !free.contains(s))
                         .count();
                     if leaked > 0 {
-                        problems.push(format!("{what}: {leaked} slots of {range} are neither referenced nor free"));
+                        problems.push(format!(
+                            "{what}: {leaked} slots of {range} are neither referenced nor free"
+                        ));
                     }
                 }
                 if prev_end > count {
-                    problems.push(format!("{what}: extents reach slot {prev_end}, past {count}"));
+                    problems.push(format!(
+                        "{what}: extents reach slot {prev_end}, past {count}"
+                    ));
                 }
             }
         }
@@ -386,8 +471,14 @@ impl GraphCatalog {
     fn claim_tensor_pages(&self, pages: &mut Pages, problems: &mut Vec<String>) {
         use crate::catalog::ids::KeyId;
         let (metas, free) = {
-            let stats = self.stats.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-            (stats.tensor_types.values().copied().collect::<Vec<_>>(), stats.free_extents.clone())
+            let stats = self
+                .stats
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                stats.tensor_types.values().copied().collect::<Vec<_>>(),
+                stats.free_extents.clone(),
+            )
         };
         for meta in metas {
             for is_edge in [false, true] {
@@ -400,7 +491,11 @@ impl GraphCatalog {
                     meta.ty,
                     if is_edge { "edges" } else { "nodes" }
                 );
-                match self.get_tensor_store(KeyId::new(meta.key_id, self.graph_id), meta.ty, is_edge) {
+                match self.get_tensor_store(
+                    KeyId::new(meta.key_id, self.graph_id),
+                    meta.ty,
+                    is_edge,
+                ) {
                     Ok(Some(store)) => {
                         for p in store.directory_pages() {
                             pages.claim(p, &format!("{owner} directory"));
@@ -432,7 +527,9 @@ impl GraphCatalog {
         problems: &mut Vec<String>,
     ) -> Result<()> {
         let read = |p: u32, off: usize| -> Result<u32> {
-            let page = self.buffer_manager.get_page(PageId::new(self.graph_id, p))?;
+            let page = self
+                .buffer_manager
+                .get_page(PageId::new(self.graph_id, p))?;
             let data = page.read();
             Ok(read_u32(&*data, off))
         };
@@ -444,16 +541,23 @@ impl GraphCatalog {
             steps += 1;
         }
         if next != 0 {
-            problems.push(format!("the stats chain reaches page {next}, past the end or in a cycle"));
+            problems.push(format!(
+                "the stats chain reaches page {next}, past the end or in a cycle"
+            ));
         }
 
-        let (first_str, last_str) = (read(0, OFFSET_FIRST_STR_PAGE)?, read(0, OFFSET_LAST_STR_PAGE)?);
+        let (first_str, last_str) = (
+            read(0, OFFSET_FIRST_STR_PAGE)?,
+            read(0, OFFSET_LAST_STR_PAGE)?,
+        );
         if first_str != 0 {
             let mut p = first_str;
             let mut steps = 0;
             loop {
                 if p >= page_count || steps > page_count {
-                    problems.push(format!("the string chain reaches page {p}, past the end or in a cycle"));
+                    problems.push(format!(
+                        "the string chain reaches page {p}, past the end or in a cycle"
+                    ));
                     break;
                 }
                 pages.claim(p, "the string chain");
@@ -470,7 +574,9 @@ impl GraphCatalog {
                 steps += 1;
             }
         } else if last_str != 0 {
-            problems.push(format!("no first string page, but last string page {last_str}"));
+            problems.push(format!(
+                "no first string page, but last string page {last_str}"
+            ));
         }
 
         for meta in indexes {
@@ -508,7 +614,9 @@ impl GraphCatalog {
         let mut p = read(0, OFFSET_GC_PAGE)?;
         while p != 0 {
             if p >= page_count {
-                problems.push(format!("the free list reaches page {p}, past the end of the file"));
+                problems.push(format!(
+                    "the free list reaches page {p}, past the end of the file"
+                ));
                 break;
             }
             if !free.insert(p) {
@@ -551,8 +659,10 @@ mod tests {
             .map(|i| format!("(N{i} :N {{v: {i}, s: \"word{} common\"}})", i % 7))
             .collect();
         db.execute(&format!("INSERT {}", nodes.join(", "))).unwrap();
-        db.execute("INSERT (N0)-[:E {w: 1}]->(N1), (N1)-[:E]->(N2)").unwrap();
-        db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "s" }"#).unwrap();
+        db.execute("INSERT (N0)-[:E {w: 1}]->(N1), (N1)-[:E]->(N2)")
+            .unwrap();
+        db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "s" }"#)
+            .unwrap();
         assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
         (dir, db)
     }
@@ -588,7 +698,10 @@ mod tests {
         let c = db.catalog();
         let page = c.node_name.collect_all_pages().unwrap()[1];
         c.page_allocator.free_page(page, &c.catalog_root).unwrap();
-        assert_reports(&db, &format!("page {page} is free but belongs to tree node_name"));
+        assert_reports(
+            &db,
+            &format!("page {page} is free but belongs to tree node_name"),
+        );
     }
 
     #[test]
@@ -606,7 +719,10 @@ mod tests {
         let leaves = c.node_key_value.verify().unwrap().leaves;
         assert!(leaves.len() >= 3, "a multi-leaf tree");
         // The first leaf skips the second.
-        let g = c.buffer_manager.get_page(PageId::new(c.graph_id, leaves[0])).unwrap();
+        let g = c
+            .buffer_manager
+            .get_page(PageId::new(c.graph_id, leaves[0]))
+            .unwrap();
         g.write()[4..8].copy_from_slice(&leaves[2].to_le_bytes());
         assert_reports(&db, "but the next leaf in key order is");
     }
@@ -618,11 +734,14 @@ mod tests {
             db.execute(&format!(r#"INSERT (T{i} :T {{e: tensor([{i}.0, 1.0])}})"#))
                 .unwrap();
         }
-        db.execute(r#"INSERT (T0)-[:R {w: tensor([1.0, 2.0], FLOAT64)}]->(T1)"#).unwrap();
+        db.execute(r#"INSERT (T0)-[:R {w: tensor([1.0, 2.0], FLOAT64)}]->(T1)"#)
+            .unwrap();
         db.execute(r#"MATCH (?n :T) WHERE ?n == T2 SET ?n.e = tensor([9.0, 9.0])"#)
             .unwrap();
-        db.execute("MATCH (?n :T) WHERE ?n == T3 DETACH DELETE ?n").unwrap();
-        db.execute(r#"INSERT (T9 :T {e: tensor([7.0, 7.0])})"#).unwrap();
+        db.execute("MATCH (?n :T) WHERE ?n == T3 DETACH DELETE ?n")
+            .unwrap();
+        db.execute(r#"INSERT (T9 :T {e: tensor([7.0, 7.0])})"#)
+            .unwrap();
         (dir, db)
     }
 
@@ -637,7 +756,10 @@ mod tests {
         let (_d, db) = tensor_db();
         let c = db.catalog();
         let key = c.get_key_id("e");
-        let store = c.get_tensor_store(key, TensorType::new(TensorDType::F32, 2), false).unwrap().unwrap();
+        let store = c
+            .get_tensor_store(key, TensorType::new(TensorDType::F32, 2), false)
+            .unwrap()
+            .unwrap();
         store.free_slot(0).unwrap(); // Outside a transaction: freed at once.
         assert_reports(&db, "is referenced by entity");
     }
@@ -645,10 +767,18 @@ mod tests {
     #[test]
     fn detects_a_free_slot_of_a_second_type() {
         let (_d, db) = tensor_db();
-        db.execute("INSERT (T10 :T {e: tensor([7.0, 7.0, 7.0])})").unwrap();
+        db.execute("INSERT (T10 :T {e: tensor([7.0, 7.0, 7.0])})")
+            .unwrap();
         assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
         let c = db.catalog();
-        let store = c.get_tensor_store(c.get_key_id("e"), TensorType::new(TensorDType::F32, 3), false).unwrap().unwrap();
+        let store = c
+            .get_tensor_store(
+                c.get_key_id("e"),
+                TensorType::new(TensorDType::F32, 3),
+                false,
+            )
+            .unwrap()
+            .unwrap();
         store.free_slot(0).unwrap();
         assert_reports(&db, "FLOAT32[3] (nodes): slot 0 is referenced by entity");
     }

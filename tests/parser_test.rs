@@ -495,14 +495,8 @@ fn test_return_star_includes_referenced_properties() {
         "MATCH (?x)->(?y) WHERE ?x.name == 'Joe' AND ?y.age > 20 AND ?x.name != 'Bob' RETURN *",
         &["x", "y", "x.name", "y.age"],
     );
-    assert_proj(
-        "MATCH (?x) ORDER BY ?x.age DESC RETURN *",
-        &["x", "x.age"],
-    );
-    assert_proj(
-        "MATCH (?x) RETURN * ORDER BY ?x.age DESC",
-        &["x", "x.age"],
-    );
+    assert_proj("MATCH (?x) ORDER BY ?x.age DESC RETURN *", &["x", "x.age"]);
+    assert_proj("MATCH (?x) RETURN * ORDER BY ?x.age DESC", &["x", "x.age"]);
     assert_proj(
         "MATCH (?x) WHERE ?x.name == 'Joe' ORDER BY ?x.age DESC RETURN *",
         &["x", "x.name", "x.age"],
@@ -549,7 +543,10 @@ N2->N3 :Knows
         tucodb::query::logical::op::Op::Return { projection, .. } => {
             let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
             assert_eq!(names, vec!["x", "x.name"]);
-            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+            projection
+                .iter()
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
         }
         other => panic!("Expected Op::Return, got {:?}", other),
     };
@@ -583,7 +580,10 @@ N2->N3 :Knows
         tucodb::query::logical::op::Op::Return { projection, .. } => {
             let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
             assert_eq!(names, vec!["x", "y", "z"]);
-            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+            projection
+                .iter()
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
         }
         other => panic!("Expected Op::Return, got {:?}", other),
     };
@@ -646,7 +646,10 @@ N2->N1 :HasResident
     let proj_vars = match &op {
         tucodb::query::logical::op::Op::Return { projection, .. } => {
             assert_eq!(projection.len(), 2);
-            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+            projection
+                .iter()
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
         }
         other => panic!("Expected Op::Return, got {:?}", other),
     };
@@ -743,12 +746,12 @@ N1->N3 :Mentions
     let proj_vars = match &op {
         tucodb::query::logical::op::Op::Return { projection, .. } => {
             let headers: Vec<String> = projection.iter().map(|(_, v)| format!("{}", v)).collect();
-            assert_eq!(
-                headers,
-                vec!["?x", "?y", "?.LABELS(?x)", "?.LABELS(?y)"]
-            );
+            assert_eq!(headers, vec!["?x", "?y", "?.LABELS(?x)", "?.LABELS(?y)"]);
             assert!(projection.iter().all(|(_, v)| !v.is_anonymous()));
-            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+            projection
+                .iter()
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
         }
         other => panic!("Expected Op::Return, got {:?}", other),
     };
@@ -902,7 +905,10 @@ N1->C1 :LivesIn
                 headers,
                 vec!["?x", "?e", "?y", "?.LABELS(?e)", "?.LABELS(?x)"]
             );
-            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+            projection
+                .iter()
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
         }
         other => panic!("Expected Op::Return, got {:?}", other),
     };
@@ -945,9 +951,10 @@ N1->C1 :LivesIn
     .expect("query parsing failed");
 
     let proj_vars3 = match &op3 {
-        tucodb::query::logical::op::Op::Return { projection, .. } => {
-            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
-        }
+        tucodb::query::logical::op::Op::Return { projection, .. } => projection
+            .iter()
+            .map(|(_, v)| v.clone())
+            .collect::<Vec<_>>(),
         other => panic!("Expected Op::Return, got {:?}", other),
     };
 
@@ -995,9 +1002,10 @@ N1->N3 :Owns
     .expect("query parsing failed");
 
     let proj_vars = match &op {
-        tucodb::query::logical::op::Op::Return { projection, .. } => {
-            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
-        }
+        tucodb::query::logical::op::Op::Return { projection, .. } => projection
+            .iter()
+            .map(|(_, v)| v.clone())
+            .collect::<Vec<_>>(),
         other => panic!("Expected Op::Return, got {:?}", other),
     };
 
@@ -1061,7 +1069,10 @@ N1->N3 :Owns
                     "?.PROPERTIES(?e)",
                 ]
             );
-            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
+            projection
+                .iter()
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
         }
         other => panic!("Expected Op::Return, got {:?}", other),
     };
@@ -1103,9 +1114,10 @@ N1->N3 :Owns
     .expect("query parsing failed");
 
     let proj_vars3 = match &op3 {
-        tucodb::query::logical::op::Op::Return { projection, .. } => {
-            projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
-        }
+        tucodb::query::logical::op::Op::Return { projection, .. } => projection
+            .iter()
+            .map(|(_, v)| v.clone())
+            .collect::<Vec<_>>(),
         other => panic!("Expected Op::Return, got {:?}", other),
     };
 
@@ -1186,7 +1198,8 @@ _n42 -> _n100 :LINKS
 
     // 3. Unknown _n999 fails cleanly
     let mut var_mgr3 = VarManager::new();
-    let err = parse_query_with_catalog("MATCH (_n999) RETURN _n999", &mut var_mgr3, catalog.clone());
+    let err =
+        parse_query_with_catalog("MATCH (_n999) RETURN _n999", &mut var_mgr3, catalog.clone());
     assert!(err.is_err());
 
     // 4. Overflow (> u64::MAX) gives explicit u64::MAX error in both MATCH and WHERE
@@ -1321,8 +1334,12 @@ f47ac10b-58cc-4372-a567-0e02b2c3d479 -> 00000000-0000-0000-0000-000000000001 :LI
     );
     let mut vm5 = VarManager::new();
     assert!(
-        parse_query_with_catalog("MATCH (0xDEADBEEF) RETURN 0xDEADBEEF", &mut vm5, catalog.clone())
-            .is_err()
+        parse_query_with_catalog(
+            "MATCH (0xDEADBEEF) RETURN 0xDEADBEEF",
+            &mut vm5,
+            catalog.clone()
+        )
+        .is_err()
     );
     let mut vm6 = VarManager::new();
     assert!(
@@ -1532,7 +1549,10 @@ fn test_parse_direct_delete_targets() {
                 UpdateAction::Delete { targets, detach } => {
                     assert!(*detach);
                     assert_eq!(targets.len(), 9);
-                    assert_eq!(targets[0], DeleteTarget::Node(NodeName::String("X1".into())));
+                    assert_eq!(
+                        targets[0],
+                        DeleteTarget::Node(NodeName::String("X1".into()))
+                    );
                     assert_eq!(targets[1], DeleteTarget::Edge(123));
                     assert_eq!(targets[2], DeleteTarget::Node(NodeName::Uint64(42)));
                     assert_eq!(
@@ -1589,8 +1609,16 @@ fn test_parse_direct_delete_targets() {
 fn test_integer_literal_out_of_range_reports_range_and_position() {
     let (catalog, _guard) = setup_db();
     for (query, literal, col) in [
-        ("MATCH (?p :Person) RETURN ?p LIMIT 9223372036854775808", "9223372036854775808", 36),
-        ("RETURN 99999999999999999999 AS ?x", "99999999999999999999", 8),
+        (
+            "MATCH (?p :Person) RETURN ?p LIMIT 9223372036854775808",
+            "9223372036854775808",
+            36,
+        ),
+        (
+            "RETURN 99999999999999999999 AS ?x",
+            "99999999999999999999",
+            8,
+        ),
     ] {
         let mut var_mgr = VarManager::new();
         let err = parse_query_with_catalog(query, &mut var_mgr, catalog.clone()).unwrap_err();
@@ -1694,8 +1722,10 @@ fn test_regex_and_raw_strings_execution() {
     assert_eq!(no_return_rows.rows().len(), 1);
 
     let date_rows = rows_of(
-        db.query(r#"MATCH (?x :Doc) WHERE REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i") RETURN ?x.key"#)
-            .unwrap(),
+        db.query(
+            r#"MATCH (?x :Doc) WHERE REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i") RETURN ?x.key"#,
+        )
+        .unwrap(),
     );
     assert_eq!(date_rows, vec![vec![Value::string("2026-12-13")]]);
 
@@ -1779,9 +1809,7 @@ fn test_regex_and_raw_strings_execution() {
     assert_eq!(quoted_rows, vec![vec![Value::string("2026-1-5")]]);
 
     // Dynamic $param for pattern and flags
-    let params = Params::new()
-        .set("pat", r"^abcd-\d{2}")
-        .set("flags", "i");
+    let params = Params::new().set("pat", r"^abcd-\d{2}").set("flags", "i");
     let param_rows = rows_of(
         db.query_with_params(
             "MATCH (?x :Doc) WHERE REGEX(?x.key, $pat, $flags) RETURN ?x.key",
@@ -2340,7 +2368,10 @@ fn test_parse_describe_ast_and_errors() {
             "DESCRIBE LABELS LIMIT N1",
             "Expected non-negative integer after LIMIT",
         ),
-        ("DESCRIBE LABELS LIMIT 9223372036854775808 N1", "out of range"),
+        (
+            "DESCRIBE LABELS LIMIT 9223372036854775808 N1",
+            "out of range",
+        ),
         ("DESCRIBE ?x", "Expected fixed node or edge identifier"),
         ("DESCRIBE N1 N2", "Unexpected trailing token"),
         ("DESCRIBE _n99999999999999999999999", "exceeds u64::MAX"),
@@ -2676,10 +2707,7 @@ fn test_match_describe_pipeline() {
             "MATCH (?p :Person) DESCRIBE ?missing",
             "is not bound in the query",
         ),
-        (
-            "MATCH (?p :Person) DESCRIBE A",
-            "Expected variable",
-        ),
+        ("MATCH (?p :Person) DESCRIBE A", "Expected variable"),
         (
             "MATCH (?p :Person) DESCRIBE ?p UNION MATCH (?q :Company) DESCRIBE ?q",
             "must end with a RETURN clause",
@@ -2705,12 +2733,20 @@ fn test_parse_show_indexes() {
         "show indexes",
     ] {
         let mut var_mgr = VarManager::new();
-        let op = parse_query(q, &mut var_mgr).unwrap_or_else(|e| panic!("failed to parse '{q}': {e}"));
+        let op =
+            parse_query(q, &mut var_mgr).unwrap_or_else(|e| panic!("failed to parse '{q}': {e}"));
         match op {
             tucodb::query::logical::op::Op::ShowIndexes { headers, out_vars } => {
                 assert_eq!(
                     headers,
-                    vec!["?name", "?type", "?target", "?property", "?options", "?stats"]
+                    vec![
+                        "?name",
+                        "?type",
+                        "?target",
+                        "?property",
+                        "?options",
+                        "?stats"
+                    ]
                 );
                 assert_eq!(out_vars.len(), 6);
             }

@@ -1,9 +1,7 @@
 use std::sync::Arc;
 use tempfile::{NamedTempFile, TempDir};
 
-use tucodb::{
-    BPlusTree, BufferManager, Database, Params, Record, Tensor, Value,
-};
+use tucodb::{BPlusTree, BufferManager, Database, Params, Record, Tensor, Value};
 
 // A folder of its own per test.
 fn temp_db() -> (TempDir, Database) {
@@ -76,7 +74,11 @@ fn test_bulk_load_into_buffer_manager_multilevel_and_seek() {
     let (tree, stats) =
         BPlusTree::<14>::bulk_load_into_buffer_manager(bm.clone(), gid, records).unwrap();
     tree.check().unwrap();
-    assert!(stats.leaf_pages_count > 30, "leaf_pages={}", stats.leaf_pages_count);
+    assert!(
+        stats.leaf_pages_count > 30,
+        "leaf_pages={}",
+        stats.leaf_pages_count
+    );
 
     // Verify exact count and seek() accuracy
     let mut min_b = [0u8; 14];
@@ -279,7 +281,9 @@ fn test_bm25_spanish_stopwords_and_live_tx_rollback() {
 
     // Query of only Spanish stopwords returns 0 hits
     let stop_only = db
-        .query(r#"CALL BM25_SEARCH("es_idx", "el para también y los") YIELD ?object RETURN ?object"#)
+        .query(
+            r#"CALL BM25_SEARCH("es_idx", "el para también y los") YIELD ?object RETURN ?object"#,
+        )
         .unwrap();
     assert_eq!(stop_only.len(), 0);
 
@@ -442,7 +446,10 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
     assert_eq!(col_strings(&from_node, 0)[0], "P1");
 
     // 5. Validation errors: dimension mismatch & invalid fusion
-    let bad_params = Params::new().set("qvec", Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, 0.0]))));
+    let bad_params = Params::new().set(
+        "qvec",
+        Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, 0.0]))),
+    );
     let err = db
         .query_with_params(
             r#"CALL HYBRID_SEARCH("paper_bm25", "graph", "emb", $qvec)
@@ -496,24 +503,31 @@ fn t6_score_entities_matches_search() {
                   (D3 :Doc {body: "cooking pasta"}), (D4 :Doc {body: "rust rust rust and a much longer body of text"})"#,
     )
     .unwrap();
-    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body", stopwords: "en" }"#).unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body", stopwords: "en" }"#)
+        .unwrap();
     let (_, idx) = db.catalog().get_bm25_index("b").unwrap();
-    let hits = idx.search_top_k("rust graph", 10, None, None, &EntityFilter::All).unwrap();
+    let hits = idx
+        .search_top_k("rust graph", 10, None, None, &EntityFilter::All)
+        .unwrap();
     assert_eq!(hits.len(), 3);
     let mut ids: Vec<u64> = hits.iter().map(|h| h.entity_id).collect();
     let non_match = (0..4u64).find(|id| !ids.contains(id)).unwrap();
     ids.push(non_match);
     let scores = idx.score_entities("rust graph", &ids, None, None).unwrap();
     for h in &hits {
-        assert!((scores[&h.entity_id] - h.score).abs() < 1e-12, "{h:?} vs {:?}", scores.get(&h.entity_id));
+        assert!(
+            (scores[&h.entity_id] - h.score).abs() < 1e-12,
+            "{h:?} vs {:?}",
+            scores.get(&h.entity_id)
+        );
     }
     assert!(!scores.contains_key(&non_match));
 }
 
 #[test]
 fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
-    use tucodb::catalog::{IndexKind, IndexTarget, SecondaryIndexMeta};
     use std::collections::BTreeMap;
+    use tucodb::catalog::{IndexKind, IndexTarget, SecondaryIndexMeta};
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("show_indexes.db");
@@ -525,7 +539,14 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
         let empty = db.query("SHOW INDEX").unwrap();
         assert_eq!(
             empty.columns(),
-            &["?name", "?type", "?target", "?property", "?options", "?stats"]
+            &[
+                "?name",
+                "?type",
+                "?target",
+                "?property",
+                "?options",
+                "?stats"
+            ]
         );
         assert_eq!(empty.len(), 0);
 
@@ -627,7 +648,10 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
 
         // Row 2: note_edge_text (TEXT on edge)
         let r2 = &res.rows()[2];
-        assert_eq!(r2.get_by_name("name"), Some(&Value::string("note_edge_text")));
+        assert_eq!(
+            r2.get_by_name("name"),
+            Some(&Value::string("note_edge_text"))
+        );
         assert_eq!(r2.get_by_name("type"), Some(&Value::string("TEXT")));
         assert_eq!(r2.get_by_name("target"), Some(&Value::string("edge")));
         assert_eq!(r2.get_by_name("property"), Some(&Value::string("note")));
@@ -651,8 +675,14 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
         assert_eq!(r3.get_by_name("name"), Some(&Value::string("custom_hnsw")));
         assert_eq!(r3.get_by_name("type"), Some(&Value::string("VECTOR_HNSW")));
         assert_eq!(r3.get_by_name("target"), Some(&Value::string("node")));
-        assert_eq!(r3.get_by_name("property"), Some(&Value::string("embedding")));
-        assert_eq!(r3.get_by_name("options"), Some(&Value::Dict(BTreeMap::new())));
+        assert_eq!(
+            r3.get_by_name("property"),
+            Some(&Value::string("embedding"))
+        );
+        assert_eq!(
+            r3.get_by_name("options"),
+            Some(&Value::Dict(BTreeMap::new()))
+        );
         assert_eq!(r3.get_by_name("stats"), Some(&Value::Dict(BTreeMap::new())));
 
         // 3. Live stats reflect subsequent mutations
@@ -737,14 +767,22 @@ fn test_hybrid_search_cosine_similarity_metric() {
 
     for (rd, rs) in by_dist.rows().iter().zip(by_sim.rows().iter()) {
         assert_eq!(rd.get(0), rs.get(0));
-        let (Value::Double(sd), Value::Double(ss)) = (rd.get(1).unwrap(), rs.get(1).unwrap()) else {
+        let (Value::Double(sd), Value::Double(ss)) = (rd.get(1).unwrap(), rs.get(1).unwrap())
+        else {
             panic!("expected Double scores");
         };
-        assert!((sd - ss).abs() < 1e-12, "fused score mismatch: {sd} vs {ss}");
+        assert!(
+            (sd - ss).abs() < 1e-12,
+            "fused score mismatch: {sd} vs {ss}"
+        );
 
-        let (Value::Double(dd), Value::Double(ds)) = (rd.get(2).unwrap(), rs.get(2).unwrap()) else {
+        let (Value::Double(dd), Value::Double(ds)) = (rd.get(2).unwrap(), rs.get(2).unwrap())
+        else {
             panic!("expected Double dense_scores");
         };
-        assert!(((1.0 - dd) - ds).abs() < 1e-12, "dense_score mismatch: dist={dd}, sim={ds}");
+        assert!(
+            ((1.0 - dd) - ds).abs() < 1e-12,
+            "dense_score mismatch: dist={dd}, sim={ds}"
+        );
     }
 }

@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-use tucodb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, Tensor, TensorDType, TensorType, parse_tensor};
+use tucodb::catalog::{
+    BulkImporter, ImportConfig, MAX_TENSOR_DIM, Tensor, TensorDType, TensorType, parse_tensor,
+};
 use tucodb::storage::MAIN_DB_FILENAME;
 use tucodb::{Database, DatabaseConfig, Params, Value};
 
@@ -45,13 +47,21 @@ art101811->art101813 :CITES embedding:tensor([0.0, 1.0, 0.0, 0.0])
 
     let db = Database::open(&graph_dir).unwrap();
     let emb_kid = db.catalog().get_key_id("embedding");
-    let (f32x4, f64x3) = (TensorType::new(TensorDType::F32, 4), TensorType::new(TensorDType::F64, 3));
+    let (f32x4, f64x3) = (
+        TensorType::new(TensorDType::F32, 4),
+        TensorType::new(TensorDType::F64, 3),
+    );
     assert_eq!(alive(&db, "embedding", f32x4, false), 5);
     assert_eq!(alive(&db, "embedding", f32x4, true), 2);
     assert_eq!(alive(&db, "coords", f64x3, false), 4);
     // Edges don't use `coords`: no edge store.
     let coords_kid = db.catalog().get_key_id("coords");
-    assert!(db.catalog().get_tensor_store(coords_kid, f64x3, true).unwrap().is_none());
+    assert!(
+        db.catalog()
+            .get_tensor_store(coords_kid, f64x3, true)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(db.catalog().tensor_types(emb_kid)[0].ty, f32x4);
     assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
 
@@ -85,7 +95,16 @@ LIMIT 5
             other => panic!("Expected node, got {:?}", other),
         })
         .collect();
-    assert_eq!(names, vec!["art101811", "art101812", "art101813", "art101814", "art101815"]);
+    assert_eq!(
+        names,
+        vec![
+            "art101811",
+            "art101812",
+            "art101813",
+            "art101814",
+            "art101815"
+        ]
+    );
 
     // Distances: 0.0, ~0.02, 1.0, ..., null (zero vector) last
     assert_eq!(res.rows()[4].get(1), Some(&Value::Null));
@@ -128,13 +147,19 @@ RETURN
         .query(r#"MATCH (?a :AcademicArticle {embedding: tensor([-1.0, -0.0, 0.0, 0.0])}) RETURN ?a.title AS ?t"#)
         .unwrap();
     assert_eq!(exact_inline.len(), 1);
-    assert_eq!(exact_inline.rows()[0].get(0), Some(&Value::from("Opposite")));
+    assert_eq!(
+        exact_inline.rows()[0].get(0),
+        Some(&Value::from("Opposite"))
+    );
 
     let exact_where = db
         .query(r#"MATCH (?a :AcademicArticle) WHERE ?a.embedding == tensor([0.0, 1.0, 0.0, 0.0]) RETURN ?a.title AS ?t"#)
         .unwrap();
     assert_eq!(exact_where.len(), 1);
-    assert_eq!(exact_where.rows()[0].get(0), Some(&Value::from("Orthogonal")));
+    assert_eq!(
+        exact_where.rows()[0].get(0),
+        Some(&Value::from("Orthogonal"))
+    );
 
     // Edge tensor distance & exact edge lookup
     let edge_res = db
@@ -178,7 +203,12 @@ fn test_invalid_tensors_are_refused_by_import_and_crud() {
         let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
         let path = tmp.path().join(name);
         let summary = imp.import_from_str(qm, &path).unwrap();
-        assert_eq!(summary.error_messages.len(), 1, "{name}: {:?}", summary.error_messages);
+        assert_eq!(
+            summary.error_messages.len(),
+            1,
+            "{name}: {:?}",
+            summary.error_messages
+        );
         let msg = &summary.error_messages[0];
         assert!(
             msg.starts_with(&format!("Line {line}: ")) && msg.contains(needle),
@@ -199,7 +229,10 @@ fn test_invalid_tensors_are_refused_by_import_and_crud() {
     {
         let db = import_warn(&format!("bad_val{i}"), bad, 1, "literal for key 'emb'");
         assert_eq!(emb_count(&db, "MATCH (?n :A) RETURN ?n"), 1, "{bad}");
-        assert_eq!(emb_count(&db, "MATCH (?n :A) WHERE ?n.emb IS NOT NULL RETURN ?n"), 0);
+        assert_eq!(
+            emb_count(&db, "MATCH (?n :A) WHERE ?n.emb IS NOT NULL RETURN ?n"),
+            0
+        );
     }
 
     // 2. Runtime CRUD enforces the exact same rules
@@ -210,16 +243,24 @@ fn test_invalid_tensors_are_refused_by_import_and_crud() {
 
     // Non-finite via programmatic Params
     let mut params = Params::new();
-    params.insert("bad", Value::Tensor(Tensor::F32(Arc::from(vec![1.0, f32::NAN, 3.0]))));
-    assert!(db
-        .execute_with_params("MATCH (?n) WHERE ?n == N1 SET ?n.emb = $bad", &params)
-        .is_err());
+    params.insert(
+        "bad",
+        Value::Tensor(Tensor::F32(Arc::from(vec![1.0, f32::NAN, 3.0]))),
+    );
+    assert!(
+        db.execute_with_params("MATCH (?n) WHERE ?n == N1 SET ?n.emb = $bad", &params)
+            .is_err()
+    );
 
     // Original committed value must remain completely intact after all rejected updates!
-    let res = db.query("MATCH (?n) WHERE ?n == N1 RETURN ?n.emb AS ?e").unwrap();
+    let res = db
+        .query("MATCH (?n) WHERE ?n == N1 RETURN ?n.emb AS ?e")
+        .unwrap();
     assert_eq!(
         res.rows()[0].get(0),
-        Some(&Value::Tensor(Tensor::F32(parse_tensor("[1.0, 2.0, 3.0]").unwrap())))
+        Some(&Value::Tensor(Tensor::F32(
+            parse_tensor("[1.0, 2.0, 3.0]").unwrap()
+        )))
     );
 }
 
@@ -271,15 +312,22 @@ LIMIT 1
             .unwrap();
         assert_eq!(
             n1_val.rows()[0].get(0),
-            Some(&Value::Tensor(Tensor::F32(parse_tensor("[1.0, 0.0, 0.0]").unwrap())))
+            Some(&Value::Tensor(Tensor::F32(
+                parse_tensor("[1.0, 0.0, 0.0]").unwrap()
+            )))
         );
 
         // Delete N2 (slot 1), commit, then insert N4 -> must reuse the freed slot.
         use tucodb::storage::tensor_store::SlotState;
-        db.execute(r#"MATCH (?n) WHERE ?n == N2 DELETE ?n"#).unwrap();
+        db.execute(r#"MATCH (?n) WHERE ?n == N2 DELETE ?n"#)
+            .unwrap();
         let kid = db.catalog().get_key_id("emb");
         let ty = db.catalog().tensor_types(kid)[0].ty;
-        let store = db.catalog().get_tensor_store(kid, ty, false).unwrap().unwrap();
+        let store = db
+            .catalog()
+            .get_tensor_store(kid, ty, false)
+            .unwrap()
+            .unwrap();
         assert_eq!(store.slot_state(1).unwrap(), SlotState::Free);
 
         db.execute(r#"INSERT (N4 :Item {emb: tensor([0.0, 0.0, 1.0])})"#)
@@ -390,11 +438,9 @@ LIMIT 2
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
     importer.import_from_str(&qm, &par_dir).unwrap();
 
-    let db_par = Database::open_with_config(
-        &par_dir,
-        DatabaseConfig::default().with_buffer_pool_mb(8),
-    )
-    .unwrap();
+    let db_par =
+        Database::open_with_config(&par_dir, DatabaseConfig::default().with_buffer_pool_mb(8))
+            .unwrap();
     let top5 = db_par
         .query(
             r#"
@@ -424,8 +470,8 @@ LIMIT 5
 // ---------------------------------------------------------------------------------------------
 
 mod reused_free_slot_transactions {
-    use tucodb::{Database, Value};
     use tempfile::TempDir;
+    use tucodb::{Database, Value};
 
     /// Reusing a freed slot and replacing it again in the same transaction: the slot ends up
     /// free after commit (its vector was written in this transaction, so nothing committed
@@ -434,14 +480,20 @@ mod reused_free_slot_transactions {
     fn reuse_then_replace_in_same_transaction_commits_consistently() {
         let tmp = TempDir::new().unwrap();
         let db = Database::create(tmp.path().join("g")).unwrap();
-        db.execute(r#"INSERT (A :I {emb: tensor([1.0, 0.0])}), (B :I {emb: tensor([0.0, 1.0])})"#).unwrap();
-        db.execute("MATCH (?n) WHERE ?n == B DETACH DELETE ?n").unwrap();
+        db.execute(r#"INSERT (A :I {emb: tensor([1.0, 0.0])}), (B :I {emb: tensor([0.0, 1.0])})"#)
+            .unwrap();
+        db.execute("MATCH (?n) WHERE ?n == B DETACH DELETE ?n")
+            .unwrap();
         let mut tx = db.begin_write().unwrap();
-        tx.execute(r#"INSERT (C :I {emb: tensor([0.6, 0.8])})"#).unwrap();
-        tx.execute(r#"MATCH (?n) WHERE ?n == C SET ?n.emb = tensor([0.0, -1.0])"#).unwrap();
+        tx.execute(r#"INSERT (C :I {emb: tensor([0.6, 0.8])})"#)
+            .unwrap();
+        tx.execute(r#"MATCH (?n) WHERE ?n == C SET ?n.emb = tensor([0.0, -1.0])"#)
+            .unwrap();
         tx.commit().unwrap();
         assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
-        let rows = db.query("MATCH (?n :I) RETURN ?n.emb AS ?e ORDER BY ?n").unwrap();
+        let rows = db
+            .query("MATCH (?n :I) RETURN ?n.emb AS ?e ORDER BY ?n")
+            .unwrap();
         assert_eq!(rows.len(), 2);
     }
 
@@ -518,7 +570,8 @@ fn t5_nan_dot_product_does_not_pin_the_top_k() {
     )
     .unwrap();
     for _ in 0..40 {
-        db.execute(r#"INSERT (:Other {e: tensor([0.0, 1.0], FLOAT64)})"#).unwrap();
+        db.execute(r#"INSERT (:Other {e: tensor([0.0, 1.0], FLOAT64)})"#)
+            .unwrap();
     }
     let names = |q: &str| -> Vec<String> {
         db.query(q)
@@ -532,15 +585,29 @@ fn t5_nan_dot_product_does_not_pin_the_top_k() {
         "LET ?q = Q MATCH (?d :T) LET ?s = DOT_PRODUCT(?q.e, ?d.e) ORDER BY ?s DESC RETURN ?d.e, ?s LIMIT 2",
     );
     assert_eq!(top.len(), 2);
-    assert!(top.iter().all(|t| !t.contains("1e308")), "the overflowing vector ranked first: {top:?}");
+    assert!(
+        top.iter().all(|t| !t.contains("1e308")),
+        "the overflowing vector ranked first: {top:?}"
+    );
 
     let r = db
         .query("MATCH (?a :Q), (?b :T) WHERE ?b.e == ?b.e RETURN DOT_PRODUCT(?a.e, ?b.e) AS ?s ORDER BY ?s DESC")
         .unwrap();
-    let scores: Vec<Value> = r.rows().iter().map(|row| row.get(0).unwrap().clone()).collect();
+    let scores: Vec<Value> = r
+        .rows()
+        .iter()
+        .map(|row| row.get(0).unwrap().clone())
+        .collect();
     assert_eq!(scores.len(), 3);
-    assert_eq!(scores[2], Value::Null, "NaN is a null score, sorted last: {scores:?}");
-    assert!(matches!(scores[0], Value::Double(v) if v == 1e308), "{scores:?}");
+    assert_eq!(
+        scores[2],
+        Value::Null,
+        "NaN is a null score, sorted last: {scores:?}"
+    );
+    assert!(
+        matches!(scores[0], Value::Double(v) if v == 1e308),
+        "{scores:?}"
+    );
 }
 
 #[test]
@@ -577,7 +644,11 @@ LIMIT 6
     );
     let res = db.query(topk_desc).unwrap();
     assert_eq!(res.len(), 6);
-    let scores: Vec<Value> = res.rows().iter().map(|r| r.get(1).unwrap().clone()).collect();
+    let scores: Vec<Value> = res
+        .rows()
+        .iter()
+        .map(|r| r.get(1).unwrap().clone())
+        .collect();
     assert_eq!(
         scores,
         vec![
@@ -599,7 +670,11 @@ RETURN ?a, ?sim
 LIMIT 3 OFFSET 1
 "#;
     let res_asc = db.query(topk_asc).unwrap();
-    let scores_asc: Vec<Value> = res_asc.rows().iter().map(|r| r.get(1).unwrap().clone()).collect();
+    let scores_asc: Vec<Value> = res_asc
+        .rows()
+        .iter()
+        .map(|r| r.get(1).unwrap().clone())
+        .collect();
     assert_eq!(
         scores_asc,
         vec![Value::Double(0.0), Value::Double(1.0), Value::Double(1.0)]
@@ -686,30 +761,47 @@ fn tensor_list_syntax() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("g");
     let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
-    let summary = imp.import_from_str(
-        "Q1 :Q a:tensor([1, -2.5]) b:TENSOR( [0.1, 2] , double ) l:[tensor([1.0, 2.0])] t:1\n",
-        &path,
-    )
-    .unwrap();
+    let summary = imp
+        .import_from_str(
+            "Q1 :Q a:tensor([1, -2.5]) b:TENSOR( [0.1, 2] , double ) l:[tensor([1.0, 2.0])] t:1\n",
+            &path,
+        )
+        .unwrap();
     assert_eq!(summary.error_messages, Vec::<String>::new());
     let db = Database::open(&path).unwrap();
-    db.execute("INSERT (Q2 :Q {a: tensor([1, -2.5]), b: Tensor (\n[0.1,\n 2],\nF64), t: 2})").unwrap();
+    db.execute("INSERT (Q2 :Q {a: tensor([1, -2.5]), b: Tensor (\n[0.1,\n 2],\nF64), t: 2})")
+        .unwrap();
 
     for t in [1, 2] {
-        let rows = db.query(&format!("MATCH (?q :Q {{t: {t}}}) RETURN ?q.a AS ?a, ?q.b AS ?b")).unwrap();
+        let rows = db
+            .query(&format!(
+                "MATCH (?q :Q {{t: {t}}}) RETURN ?q.a AS ?a, ?q.b AS ?b"
+            ))
+            .unwrap();
         let a = rows.rows()[0].get(0).unwrap();
         let b = rows.rows()[0].get(1).unwrap();
-        assert_eq!(*a, Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, -2.5]))));
+        assert_eq!(
+            *a,
+            Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, -2.5])))
+        );
         assert_eq!(*b, Value::Tensor(Tensor::F64(Arc::from(vec![0.1f64, 2.0]))));
         assert_eq!(a.to_string(), "tensor([1.0, -2.5], FLOAT32)");
         assert_eq!(b.to_string(), "tensor([0.1, 2.0], FLOAT64)");
-        let found = db.query(&format!("MATCH (?q :Q) WHERE ?q.b == {b} RETURN ?q")).unwrap();
+        let found = db
+            .query(&format!("MATCH (?q :Q) WHERE ?q.b == {b} RETURN ?q"))
+            .unwrap();
         assert_eq!(found.rows().len(), 2);
     }
 
     // `tensor` is not a reserved word.
     db.execute("INSERT (tensor :tensor {tensor: 1})").unwrap();
-    assert_eq!(db.query("MATCH (?n :tensor) WHERE ?n == tensor RETURN ?n.tensor").unwrap().rows().len(), 1);
+    assert_eq!(
+        db.query("MATCH (?n :tensor) WHERE ?n == tensor RETURN ?n.tensor")
+            .unwrap()
+            .rows()
+            .len(),
+        1
+    );
 }
 
 /// The string form is refused with a hint everywhere. In an import it must not fall back to
@@ -719,26 +811,54 @@ fn tensor_string_syntax_is_refused() {
     let tmp = TempDir::new().unwrap();
     let db = Database::create(tmp.path().join("g")).unwrap();
     for (old, hint) in [
-        (r#"tensorFloat("[1.0, 2.0]")"#, "tensor([1.0, 2.0], FLOAT32)"),
-        (r#"tensorDouble("[1.0, 2.0]")"#, "tensor([1.0, 2.0], FLOAT64)"),
+        (
+            r#"tensorFloat("[1.0, 2.0]")"#,
+            "tensor([1.0, 2.0], FLOAT32)",
+        ),
+        (
+            r#"tensorDouble("[1.0, 2.0]")"#,
+            "tensor([1.0, 2.0], FLOAT64)",
+        ),
         (r#"tensor("[1.0, 2.0]")"#, "tensor([1.0, 2.0], FLOAT32)"),
     ] {
-        for q in [format!("INSERT (N1 :N {{e: {old}}})"), format!("MATCH (?n) SET ?n.e = {old}")] {
+        for q in [
+            format!("INSERT (N1 :N {{e: {old}}})"),
+            format!("MATCH (?n) SET ?n.e = {old}"),
+        ] {
             let err = db.execute(&q).unwrap_err().to_string();
             assert!(err.contains(hint), "{q}: {err}");
         }
-        for (i, value) in [old.to_string(), format!("[{old}]")].into_iter().enumerate() {
+        for (i, value) in [old.to_string(), format!("[{old}]")]
+            .into_iter()
+            .enumerate()
+        {
             let path = tmp.path().join(format!("{}_{i}", old.len()));
             let mut imp = BulkImporter::new(ImportConfig::default()).unwrap();
-            let summary = imp.import_from_str(&format!("N1 :N e:{value}\n"), &path).unwrap();
-            assert!(summary.error_messages.iter().any(|e| e.contains(hint)), "{value}: {:?}", summary.error_messages);
+            let summary = imp
+                .import_from_str(&format!("N1 :N e:{value}\n"), &path)
+                .unwrap();
+            assert!(
+                summary.error_messages.iter().any(|e| e.contains(hint)),
+                "{value}: {:?}",
+                summary.error_messages
+            );
             let imported = Database::open(&path).unwrap();
-            let rows = imported.query("MATCH (?n :N) WHERE ?n.e IS NOT NULL RETURN ?n").unwrap();
+            let rows = imported
+                .query("MATCH (?n :N) WHERE ?n.e IS NOT NULL RETURN ?n")
+                .unwrap();
             assert!(rows.rows().is_empty(), "{value} was stored");
         }
     }
-    for bad in ["tensor([1.0, 2.0], FLOAT)", "tensor([1.0, 2.0], INT7)", "tensor([1.0, 2.0]", "tensor([1.0, ?x])"] {
-        assert!(db.execute(&format!("INSERT (N1 :N {{e: {bad}}})")).is_err(), "{bad}");
+    for bad in [
+        "tensor([1.0, 2.0], FLOAT)",
+        "tensor([1.0, 2.0], INT7)",
+        "tensor([1.0, 2.0]",
+        "tensor([1.0, ?x])",
+    ] {
+        assert!(
+            db.execute(&format!("INSERT (N1 :N {{e: {bad}}})")).is_err(),
+            "{bad}"
+        );
     }
 }
 
@@ -749,12 +869,9 @@ fn tensor_string_syntax_is_refused() {
 mod several_types {
     use std::path::Path;
 
-    use tucodb::catalog::{MAX_TENSOR_TYPES, TensorType, TensorTypes};
-    use tucodb::{
-        Database, DatabaseConfig, FormatVersion, ImportConfig, TensorDType,
-        Value,
-    };
     use tempfile::TempDir;
+    use tucodb::catalog::{MAX_TENSOR_TYPES, TensorType, TensorTypes};
+    use tucodb::{Database, DatabaseConfig, FormatVersion, ImportConfig, TensorDType, Value};
 
     /// `(type[dim], node tensors, edge tensors)` of every tensor type of `key`.
     fn types(db: &Database, key: &str) -> Vec<(String, u32, u32)> {
@@ -762,7 +879,13 @@ mod several_types {
         catalog
             .tensor_types(catalog.get_key_id(key))
             .iter()
-            .map(|s| (s.ty.to_string(), super::alive(db, key, s.ty, false), super::alive(db, key, s.ty, true)))
+            .map(|s| {
+                (
+                    s.ty.to_string(),
+                    super::alive(db, key, s.ty, false),
+                    super::alive(db, key, s.ty, true),
+                )
+            })
             .collect()
     }
 
@@ -774,7 +897,13 @@ mod several_types {
         for meta in catalog.tensor_types(kid) {
             for is_edge in [false, true] {
                 if let Some(store) = catalog.get_tensor_store(kid, meta.ty, is_edge).unwrap() {
-                    out.push(store.extents().iter().map(|e| (e.start_page, e.capacity)).collect());
+                    out.push(
+                        store
+                            .extents()
+                            .iter()
+                            .map(|e| (e.start_page, e.capacity))
+                            .collect(),
+                    );
                 }
             }
         }
@@ -783,7 +912,10 @@ mod several_types {
 
     fn rows(db: &Database, q: &str) -> Vec<String> {
         let res = db.query(q).unwrap();
-        res.rows().iter().map(|r| format!("{:?} {:?}", r.get(0), r.get(1))).collect()
+        res.rows()
+            .iter()
+            .map(|r| format!("{:?} {:?}", r.get(0), r.get(1)))
+            .collect()
     }
 
     fn value(db: &Database, node: &str) -> String {
@@ -841,7 +973,11 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
                 ("FLOAT32[4]", 0, 1),
                 ("FLOAT64[2]", 1, 0),
             ];
-            assert_eq!(types(&db, "e"), expected.map(|(s, n, e)| (s.to_string(), n, e)), "{kind}");
+            assert_eq!(
+                types(&db, "e"),
+                expected.map(|(s, n, e)| (s.to_string(), n, e)),
+                "{kind}"
+            );
             assert_eq!(value(&db, "B"), "tensor([1.0, 0.0, 0.0], FLOAT32)");
             assert_eq!(value(&db, "C"), "tensor([1.0, 0.0], FLOAT64)");
 
@@ -856,7 +992,13 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
                 assert_eq!(rows(&db, &names), rows(&db, &want), "{kind} {lit}");
                 assert_eq!(rows(&db, &names).len(), 1);
             }
-            assert!(rows(&db, "MATCH (?n :T) WHERE ?n.e == tensor([1.0, 0.0, 0.0], FLOAT64) RETURN ?n").is_empty());
+            assert!(
+                rows(
+                    &db,
+                    "MATCH (?n :T) WHERE ?n.e == tensor([1.0, 0.0, 0.0], FLOAT64) RETURN ?n"
+                )
+                .is_empty()
+            );
         }
     }
 
@@ -880,10 +1022,17 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
                     );
                     let all = rows(&db, &q);
                     assert_eq!(all.len(), 5);
-                    assert_eq!(all.iter().filter(|r| r.contains("Double")).count(), scored, "{q}");
+                    assert_eq!(
+                        all.iter().filter(|r| r.contains("Double")).count(),
+                        scored,
+                        "{q}"
+                    );
                     for k in 1..=5 {
                         let top = format!("{q} LIMIT {k}");
-                        assert!(format!("{:?}", db.explain(&top, false).unwrap()).contains("TensorTopKScan"));
+                        assert!(
+                            format!("{:?}", db.explain(&top, false).unwrap())
+                                .contains("TensorTopKScan")
+                        );
                         assert_eq!(rows(&db, &top), all[..k], "{top}");
                     }
                 }
@@ -891,7 +1040,11 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         }
         // The query tensor is itself a property, of another type than the first one.
         let q = "LET ?b = B MATCH (?n :T) LET ?d = EUCLIDEAN_DISTANCE(?b.e, ?n.e) ORDER BY ?d DESC RETURN ?n, ?d LIMIT 1";
-        assert!(rows(&db, q)[0].contains("Double(0.0)"), "{:?}", rows(&db, q));
+        assert!(
+            rows(&db, q)[0].contains("Double(0.0)"),
+            "{:?}",
+            rows(&db, q)
+        );
     }
 
     /// A scan with several workers returns the same hits and exact scores as scoring every
@@ -917,7 +1070,13 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         let mut stores = Vec::new();
         let mut tensors = Vec::new();
         for (i, dtype) in [TensorDType::F32, TensorDType::F64].into_iter().enumerate() {
-            let meta = catalog.stats.write().unwrap().tensor_types.find_or_add(1, TensorType::new(dtype, DIM as u32)).unwrap();
+            let meta = catalog
+                .stats
+                .write()
+                .unwrap()
+                .tensor_types
+                .find_or_add(1, TensorType::new(dtype, DIM as u32))
+                .unwrap();
             let store = catalog.tensors.get_or_open_store(&meta, false).unwrap();
             for n in 0..PER_STORE {
                 // Unrelated to `base`, nearly equal to it, or zero.
@@ -929,7 +1088,9 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
                     TensorDType::F64 => Value::Tensor(Tensor::F64(v.collect())),
                 };
                 let entity = n * 2 + i as u64;
-                store.put_tensor(entity, value.as_tensor().unwrap()).unwrap();
+                store
+                    .put_tensor(entity, value.as_tensor().unwrap())
+                    .unwrap();
                 tensors.push((entity, value));
             }
             stores.push(store);
@@ -977,12 +1138,19 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         let dir = tmp.path().join("g");
         let db = import(&dir, QM);
         let set = |db: &Database, node: &str, t: &str| {
-            db.execute(&format!("MATCH (?n) WHERE ?n == {node} SET ?n.e = {t}")).unwrap();
+            db.execute(&format!("MATCH (?n) WHERE ?n == {node} SET ?n.e = {t}"))
+                .unwrap();
             check(db);
         };
         set(&db, "A", "tensor([7.0, 8.0, 9.0])");
         assert_eq!(value(&db, "A"), "tensor([7.0, 8.0, 9.0], FLOAT32)");
-        assert!(rows(&db, "MATCH (?n :T) WHERE ?n.e == tensor([1.0, 0.0]) RETURN ?n").is_empty());
+        assert!(
+            rows(
+                &db,
+                "MATCH (?n :T) WHERE ?n.e == tensor([1.0, 0.0]) RETURN ?n"
+            )
+            .is_empty()
+        );
         let before = extents(&db, "e");
 
         // A's old FLOAT32[2] slot is reused, and so is its FLOAT32[3] one after removing it.
@@ -994,12 +1162,15 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
 
         // There and back within one transaction.
         let mut tx = db.begin_write().unwrap();
-        tx.execute("MATCH (?n) WHERE ?n == E SET ?n.e = tensor([1.0, 1.0], FLOAT64)").unwrap();
-        tx.execute("MATCH (?n) WHERE ?n == E SET ?n.e = tensor([2.0, 2.0])").unwrap();
+        tx.execute("MATCH (?n) WHERE ?n == E SET ?n.e = tensor([1.0, 1.0], FLOAT64)")
+            .unwrap();
+        tx.execute("MATCH (?n) WHERE ?n == E SET ?n.e = tensor([2.0, 2.0])")
+            .unwrap();
         tx.commit().unwrap();
         check(&db);
         // Edges have their own stores.
-        db.execute("MATCH (?a)-[?r :R]->(?b) SET ?r.e = tensor([1.0, 2.0])").unwrap();
+        db.execute("MATCH (?a)-[?r :R]->(?b) SET ?r.e = tensor([1.0, 2.0])")
+            .unwrap();
         check(&db);
         drop(db);
         let db = Database::open(&dir).unwrap();
@@ -1031,13 +1202,24 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             check(&db);
             assert_eq!(value(&db, "B"), "tensor([1.0, 0.0], FLOAT32)");
             assert_eq!(value(&db, "C"), Value::Int(42).to_string());
-            for (lit, n) in [("42", 1), (r#""graph text""#, 1), ("tensor([1.0, 0.0])", 1), ("tensor([5.0, 5.0])", 0)] {
-                assert_eq!(rows(&db, &format!("MATCH (?n :T) WHERE ?n.e == {lit} RETURN ?n")).len(), n, "{lit}");
+            for (lit, n) in [
+                ("42", 1),
+                (r#""graph text""#, 1),
+                ("tensor([1.0, 0.0])", 1),
+                ("tensor([5.0, 5.0])", 0),
+            ] {
+                assert_eq!(
+                    rows(&db, &format!("MATCH (?n :T) WHERE ?n.e == {lit} RETURN ?n")).len(),
+                    n,
+                    "{lit}"
+                );
             }
 
             // Only tensors have a distance, in the scan and in the plain evaluation.
             for dir in ["ASC", "DESC"] {
-                let q = format!("MATCH (?n :T) LET ?d = COSINE_DISTANCE(?n.e, tensor([1.0, 0.0])) ORDER BY ?d {dir} RETURN ?d, ?d IS NULL AS ?x");
+                let q = format!(
+                    "MATCH (?n :T) LET ?d = COSINE_DISTANCE(?n.e, tensor([1.0, 0.0])) ORDER BY ?d {dir} RETURN ?d, ?d IS NULL AS ?x"
+                );
                 let all = rows(&db, &q);
                 assert_eq!(all.iter().filter(|r| r.contains("Double")).count(), 2);
                 for k in 1..=6 {
@@ -1046,12 +1228,22 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             }
 
             // Text indexes skip the tensors, before and after changes of type.
-            db.execute(r#"CREATE BM25 INDEX "i" WITH { property: "e" }"#).unwrap();
-            let hits = || rows(&db, r#"CALL BM25_SEARCH("i", "graph") YIELD ?object RETURN ?object"#).len();
+            db.execute(r#"CREATE BM25 INDEX "i" WITH { property: "e" }"#)
+                .unwrap();
+            let hits = || {
+                rows(
+                    &db,
+                    r#"CALL BM25_SEARCH("i", "graph") YIELD ?object RETURN ?object"#,
+                )
+                .len()
+            };
             assert_eq!(hits(), 1);
-            db.execute("MATCH (?n) WHERE ?n == A SET ?n.e = tensor([3.0, 4.0])").unwrap();
-            db.execute(r#"MATCH (?n) WHERE ?n == B SET ?n.e = "graph one""#).unwrap();
-            db.execute(r#"MATCH (?n) WHERE ?n == D SET ?n.e = "graph two""#).unwrap();
+            db.execute("MATCH (?n) WHERE ?n == A SET ?n.e = tensor([3.0, 4.0])")
+                .unwrap();
+            db.execute(r#"MATCH (?n) WHERE ?n == B SET ?n.e = "graph one""#)
+                .unwrap();
+            db.execute(r#"MATCH (?n) WHERE ?n == D SET ?n.e = "graph two""#)
+                .unwrap();
             assert_eq!(hits(), 2);
             check(&db);
             // B or D left a free slot behind.
@@ -1077,7 +1269,8 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         let pages_before = pages();
 
         let mut tx = db.begin_write().unwrap();
-        tx.execute("MATCH (?n) WHERE ?n == A SET ?n.e = tensor([1.0, 2.0, 3.0])").unwrap();
+        tx.execute("MATCH (?n) WHERE ?n == A SET ?n.e = tensor([1.0, 2.0, 3.0])")
+            .unwrap();
         assert_eq!(super::alive(&db, "e", f32x3, false), 1);
         assert!(pages() > pages_before, "the new type got an extent");
         tx.rollback().unwrap();
@@ -1087,7 +1280,8 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         assert_eq!(value(&db, "A"), "tensor([1.0, 2.0], FLOAT32)");
         assert_eq!(pages(), pages_before, "the extent went with the rollback");
 
-        db.execute("INSERT (B :T {e: tensor([4.0, 5.0], FLOAT64)})").unwrap();
+        db.execute("INSERT (B :T {e: tensor([4.0, 5.0], FLOAT64)})")
+            .unwrap();
         check(&db);
         assert_eq!(types(&db, "e")[1].0, "FLOAT64[2]");
         assert_eq!(value(&db, "B"), "tensor([4.0, 5.0], FLOAT64)");
@@ -1098,7 +1292,8 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         let tmp = TempDir::new().unwrap();
         let db = Database::create(tmp.path().join("g")).unwrap();
         db.execute(r#"INSERT (A :D {b: "graph db", e: tensor([1.0, 0.0])}), (B :D {b: "graph db", e: tensor([1.0, 0.0, 0.0])}), (C :D {b: "graph db", e: tensor([0.0, 1.0, 0.0])})"#).unwrap();
-        db.execute(r#"CREATE BM25 INDEX "i" WITH { property: "b" }"#).unwrap();
+        db.execute(r#"CREATE BM25 INDEX "i" WITH { property: "b" }"#)
+            .unwrap();
         let search = |fusion: &str, t: &str| {
             db.query(&format!(
                 r#"CALL HYBRID_SEARCH("i", "graph", "e", {t}, fusion="{fusion}") YIELD ?object, ?score RETURN ?object == A AS ?a, ?object == B AS ?b ORDER BY ?score DESC"#
@@ -1115,10 +1310,19 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             ] {
                 let res = search(fusion, t).unwrap();
                 assert_eq!(res.len(), 3, "{fusion} {t}");
-                assert_eq!(res.rows()[0].get(column), Some(&Value::Bool(true)), "{fusion} {t}");
+                assert_eq!(
+                    res.rows()[0].get(column),
+                    Some(&Value::Bool(true)),
+                    "{fusion} {t}"
+                );
             }
-            let err = search(fusion, "tensor([1.0, 0.0, 0.0, 0.0])").unwrap_err().to_string();
-            assert!(err.contains("FLOAT32[4]") && err.contains("(FLOAT32[2], FLOAT32[3])"), "{err}");
+            let err = search(fusion, "tensor([1.0, 0.0, 0.0, 0.0])")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("FLOAT32[4]") && err.contains("(FLOAT32[2], FLOAT32[3])"),
+                "{err}"
+            );
         }
     }
 
@@ -1138,7 +1342,10 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
     fn tensors_keep_the_format_version() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path().join("g");
-        Database::create(&dir).unwrap().execute("INSERT (A :T {e: tensor([3.0, 4.0])})").unwrap();
+        Database::create(&dir)
+            .unwrap()
+            .execute("INSERT (A :T {e: tensor([3.0, 4.0])})")
+            .unwrap();
         let db = Database::open(&dir).unwrap();
         assert_eq!(db.format_version(), FormatVersion::new(1, 0, 0));
         assert_eq!(value(&db, "A"), "tensor([3.0, 4.0], FLOAT32)");
@@ -1154,8 +1361,9 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         let path = dir.join("graph.db");
         let mut bytes = std::fs::read(&path).unwrap();
         let entry = [5, 0, 0, 0, 0, 0, 2, 0, 0, 0];
-        let at: Vec<usize> =
-            (0..bytes.len() - entry.len()).filter(|&i| bytes[i..i + entry.len()] == entry).collect();
+        let at: Vec<usize> = (0..bytes.len() - entry.len())
+            .filter(|&i| bytes[i..i + entry.len()] == entry)
+            .collect();
         assert_eq!(at.len(), 1);
         bytes[at[0]] = 4;
         std::fs::write(&path, &bytes).unwrap();
@@ -1174,7 +1382,10 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
             types.find_or_add(7, f32x(2 + i)).unwrap();
         }
         let err = types.find_or_add(7, f64x2).unwrap_err();
-        assert!(err.contains("at most 256") && err.contains("FLOAT64[2]"), "{err}");
+        assert!(
+            err.contains("at most 256") && err.contains("FLOAT64[2]"),
+            "{err}"
+        );
         // Known types and other keys still work.
         assert!(types.find_or_add(7, f32x(257)).is_ok());
         assert!(types.find_or_add(8, f64x2).is_ok());
@@ -1191,12 +1402,19 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
                 let rec = Value::encode_tensor(ty, 0xAABB_CCDD, 7);
                 assert_eq!(Value::decode_tensor_record(&rec), Some((ty, 7)));
                 let d = ((dim - 1) as u16).to_be_bytes();
-                assert_eq!(rec.as_bytes()[..], [tag, d[0], d[1], 0xAA, 0xBB, 0, 0, 0, 7]);
+                assert_eq!(
+                    rec.as_bytes()[..],
+                    [tag, d[0], d[1], 0xAA, 0xBB, 0, 0, 0, 7]
+                );
             }
         }
         let tmp = TempDir::new().unwrap();
         let db = Database::create(tmp.path().join("g")).unwrap();
-        db.execute(&format!("INSERT (A :T {{e: tensor({:?})}})", vec![1.0; 65_536])).unwrap();
+        db.execute(&format!(
+            "INSERT (A :T {{e: tensor({:?})}})",
+            vec![1.0; 65_536]
+        ))
+        .unwrap();
         check(&db);
         assert_eq!(types(&db, "e"), [("FLOAT32[65536]".to_string(), 1, 0)]);
     }
@@ -1206,14 +1424,21 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
     fn many_types_survive_reopening() {
         let tmp = TempDir::new().unwrap();
         let lit = |d: usize| format!("tensor({:?})", vec![1.0; d]);
-        let qm: String = (2..258).map(|d| format!("N{d} :T e:{}\n", lit(d))).collect();
+        let qm: String = (2..258)
+            .map(|d| format!("N{d} :T e:{}\n", lit(d)))
+            .collect();
         let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
         drop(import(&a, &qm));
         {
             let db = Database::create(&b).unwrap();
-            let parts: Vec<String> = (2..258).map(|d| format!("(N{d} :T {{e: {}}})", lit(d))).collect();
+            let parts: Vec<String> = (2..258)
+                .map(|d| format!("(N{d} :T {{e: {}}})", lit(d)))
+                .collect();
             db.execute(&format!("INSERT {}", parts.join(", "))).unwrap();
-            assert!(db.execute(&format!("INSERT (X :T {{e: {}}})", lit(300))).is_err());
+            assert!(
+                db.execute(&format!("INSERT (X :T {{e: {}}})", lit(300)))
+                    .is_err()
+            );
         }
         for dir in [a, b] {
             let db = Database::open(&dir).unwrap();
@@ -1232,10 +1457,10 @@ mod embedding_sized {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::path::Path;
 
+    use tempfile::TempDir;
     use tucodb::catalog::tensor::{DistanceMetric, eval_tensor_distance};
     use tucodb::catalog::{Tensor, TensorDType, TensorType};
     use tucodb::{Database, DatabaseConfig, ImportConfig, Params, QueryResult, Value};
-    use tempfile::TempDir;
 
     const DIM: usize = 768;
     const METRICS: [DistanceMetric; 5] = [
@@ -1340,7 +1565,13 @@ mod embedding_sized {
     #[test]
     fn stored_bytes_and_hashes_do_not_change() {
         let long: Vec<f64> = (0..DIM as u32)
-            .map(|i| if i % 10 == 3 { -0.0 } else { (f64::from(i * 37 % 101) - 50.0) / 7.0 })
+            .map(|i| {
+                if i % 10 == 3 {
+                    -0.0
+                } else {
+                    (f64::from(i * 37 % 101) - 50.0) / 7.0
+                }
+            })
             .collect();
         let tmp = TempDir::new().unwrap();
         for (n, (dtype, v, hash)) in [
@@ -1353,10 +1584,18 @@ mod embedding_sized {
         .enumerate()
         {
             let value = tensor(dtype, &v);
-            assert_eq!(value.as_tensor().unwrap().as_slice().hash32(), hash, "{dtype} {}", v.len());
+            assert_eq!(
+                value.as_tensor().unwrap().as_slice().hash32(),
+                hash,
+                "{dtype} {}",
+                v.len()
+            );
             // `-0.0` is stored as `0.0`.
             let bytes: Vec<u8> = match dtype {
-                TensorDType::F32 => v.iter().flat_map(|&x| (x as f32 + 0.0).to_le_bytes()).collect(),
+                TensorDType::F32 => v
+                    .iter()
+                    .flat_map(|&x| (x as f32 + 0.0).to_le_bytes())
+                    .collect(),
                 TensorDType::F64 => v.iter().flat_map(|&x| (x + 0.0).to_le_bytes()).collect(),
             };
             let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -1366,12 +1605,15 @@ mod embedding_sized {
                 let params = params([("e", value.clone())]);
                 let db = if kind == "insert" {
                     let db = Database::create(&dir).unwrap();
-                    db.execute_with_params("INSERT (A :T {e: $e})", &params).unwrap();
+                    db.execute_with_params("INSERT (A :T {e: $e})", &params)
+                        .unwrap();
                     db
                 } else {
                     let qm = format!("A :T e:{value}\n");
                     let config = DatabaseConfig::default();
-                    Database::import_from_str(&qm, &dir, ImportConfig::default(), config).unwrap().0
+                    Database::import_from_str(&qm, &dir, ImportConfig::default(), config)
+                        .unwrap()
+                        .0
                 };
                 let key = db.catalog().get_key_id("e");
                 let found = db
@@ -1379,7 +1621,11 @@ mod embedding_sized {
                     .unwrap();
                 assert_eq!(found.rows()[0].get(0), Some(&value), "{kind} {dtype}");
                 let ty = TensorType::new(dtype, v.len() as u32);
-                let store = db.catalog().get_tensor_store(key, ty, false).unwrap().unwrap();
+                let store = db
+                    .catalog()
+                    .get_tensor_store(key, ty, false)
+                    .unwrap()
+                    .unwrap();
                 let extent = store.extents()[0];
                 drop(store);
                 drop(db);
@@ -1387,11 +1633,17 @@ mod embedding_sized {
                 // Slot 0: its vector at the first vector page, its record at the first header page.
                 let file = std::fs::read(dir.join("graph.db")).unwrap();
                 let at = extent.first_data_page() as usize * 4096;
-                assert!(file[at..at + bytes.len()] == bytes, "{kind} {dtype}: other vector bytes");
+                assert!(
+                    file[at..at + bytes.len()] == bytes,
+                    "{kind} {dtype}: other vector bytes"
+                );
                 let rec = &file[extent.start_page as usize * 4096..][..16];
                 assert_eq!(rec[6], 1, "{kind} {dtype}: slot 0 is alive");
                 let stored = f64::from_le_bytes(rec[8..16].try_into().unwrap());
-                assert!((stored - norm).abs() < 1e-6 * norm, "{kind} {dtype}: norm {stored}, {norm}");
+                assert!(
+                    (stored - norm).abs() < 1e-6 * norm,
+                    "{kind} {dtype}: norm {stored}, {norm}"
+                );
             }
         }
     }
@@ -1449,7 +1701,11 @@ mod embedding_sized {
         };
         for dtype in [TensorDType::F32, TensorDType::F64] {
             let params = params([("q", tensor(dtype, &rng.vector(DIM, 1.0)))]);
-            for metric in [DistanceMetric::Cosine, DistanceMetric::Euclidean, DistanceMetric::DotProduct] {
+            for metric in [
+                DistanceMetric::Cosine,
+                DistanceMetric::Euclidean,
+                DistanceMetric::DotProduct,
+            ] {
                 for (label, nodes) in [("", 3200), (":Common", 1920), (":Rare", 87)] {
                     for order in ["ASC", "DESC"] {
                         let q = format!(
@@ -1473,7 +1729,10 @@ mod embedding_sized {
                             assert!(scores(&got) == scores(want), "{top} ({dtype} query)");
                             let mut seen = HashSet::new();
                             for row in &got {
-                                assert!(score_of[&row[0]] == row[1] && seen.insert(&row[0]), "{top}: {row:?}");
+                                assert!(
+                                    score_of[&row[0]] == row[1] && seen.insert(&row[0]),
+                                    "{top}: {row:?}"
+                                );
                             }
                         }
                     }
@@ -1501,7 +1760,9 @@ mod embedding_sized {
                 assert_eq!(got.len(), 25);
                 for (row, (distance, i)) in got.rows().iter().zip(want) {
                     assert_eq!(row.get(0), Some(&Value::Int(i)));
-                    let Some(&Value::Double(d)) = row.get(1) else { panic!("{row:?}") };
+                    let Some(&Value::Double(d)) = row.get(1) else {
+                        panic!("{row:?}")
+                    };
                     assert!((d - distance).abs() < 1e-9, "{d} {distance}");
                 }
             }
@@ -1515,17 +1776,27 @@ mod embedding_sized {
         let mut tx = db.begin_write().unwrap();
         for i in 0..2700 {
             let e = tensor(TensorDType::F32, &rng.vector(DIM, 1.0));
-            tx.execute_with_params("INSERT (:T {i: $i, e: $e})", &insert_params(i, Some(e.clone()))).unwrap();
+            tx.execute_with_params(
+                "INSERT (:T {i: $i, e: $e})",
+                &insert_params(i, Some(e.clone())),
+            )
+            .unwrap();
             model.insert(i as i64, e);
         }
         tx.commit().unwrap();
         // Leave free slots behind for the next transaction to reuse.
-        db.execute("MATCH (?n :T) WHERE ?n.i < 100 DETACH DELETE ?n").unwrap();
+        db.execute("MATCH (?n :T) WHERE ?n.i < 100 DETACH DELETE ?n")
+            .unwrap();
         model.retain(|&i, _| i >= 100);
 
         // Larger vectors are farther away, so the changes below dominate the results.
-        let queries = [tensor(TensorDType::F32, &rng.vector(DIM, 0.1)), tensor(TensorDType::F64, &rng.vector(DIM, 0.1))];
-        check(&model, &queries, &|q, p| db.query_with_params(q, p).unwrap());
+        let queries = [
+            tensor(TensorDType::F32, &rng.vector(DIM, 0.1)),
+            tensor(TensorDType::F64, &rng.vector(DIM, 0.1)),
+        ];
+        check(&model, &queries, &|q, p| {
+            db.query_with_params(q, p).unwrap()
+        });
 
         let before = model.clone();
         for commit in [false, true] {
@@ -1533,22 +1804,41 @@ mod embedding_sized {
             model = before.clone();
             // New nodes: the first 100 go to free slots, the others to the end of the file.
             for i in 3000..3200 {
-                let e = tensor(TensorDType::F32, &rng.vector(DIM, if i % 20 == 0 { 2.0 } else { 1.0 }));
-                tx.execute_with_params("INSERT (:T {i: $i, e: $e})", &insert_params(i, Some(e.clone()))).unwrap();
+                let e = tensor(
+                    TensorDType::F32,
+                    &rng.vector(DIM, if i % 20 == 0 { 2.0 } else { 1.0 }),
+                );
+                tx.execute_with_params(
+                    "INSERT (:T {i: $i, e: $e})",
+                    &insert_params(i, Some(e.clone())),
+                )
+                .unwrap();
                 model.insert(i as i64, e);
             }
             for i in (150..2700).step_by(250) {
                 let e = tensor(TensorDType::F32, &rng.vector(DIM, 3.0));
-                tx.execute_with_params("MATCH (?n :T) WHERE ?n.i == $i SET ?n.e = $e", &insert_params(i, Some(e.clone()))).unwrap();
+                tx.execute_with_params(
+                    "MATCH (?n :T) WHERE ?n.i == $i SET ?n.e = $e",
+                    &insert_params(i, Some(e.clone())),
+                )
+                .unwrap();
                 model.insert(i as i64, e);
             }
-            check(&model, &queries, &|q, p| tx.query_with_params(q, p).unwrap());
+            check(&model, &queries, &|q, p| {
+                tx.query_with_params(q, p).unwrap()
+            });
             // Delete some of the nearest results, new and old.
             for i in [3000, 3040, 3180, 150, 400, 1650] {
-                tx.execute_with_params("MATCH (?n :T) WHERE ?n.i == $i DETACH DELETE ?n", &insert_params(i, None)).unwrap();
+                tx.execute_with_params(
+                    "MATCH (?n :T) WHERE ?n.i == $i DETACH DELETE ?n",
+                    &insert_params(i, None),
+                )
+                .unwrap();
                 model.remove(&(i as i64));
             }
-            check(&model, &queries, &|q, p| tx.query_with_params(q, p).unwrap());
+            check(&model, &queries, &|q, p| {
+                tx.query_with_params(q, p).unwrap()
+            });
 
             if commit {
                 tx.commit().unwrap();
@@ -1556,11 +1846,15 @@ mod embedding_sized {
                 tx.rollback().unwrap();
                 model = before.clone();
             }
-            check(&model, &queries, &|q, p| db.query_with_params(q, p).unwrap());
+            check(&model, &queries, &|q, p| {
+                db.query_with_params(q, p).unwrap()
+            });
             assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
         }
         drop(db);
         let db = Database::open(&dir).unwrap();
-        check(&model, &queries, &|q, p| db.query_with_params(q, p).unwrap());
+        check(&model, &queries, &|q, p| {
+            db.query_with_params(q, p).unwrap()
+        });
     }
 }

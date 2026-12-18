@@ -109,7 +109,8 @@ impl Scenario {
         let fs = SimFs::new();
         let db = Database::create_with_config(DB_PATH, self.config(&fs)).unwrap();
         for step in &self.setup {
-            step.run(&db).unwrap_or_else(|e| panic!("{}: setup {step:?}: {e}", self.name));
+            step.run(&db)
+                .unwrap_or_else(|e| panic!("{}: setup {step:?}: {e}", self.name));
         }
         drop(db);
         fs.make_durable();
@@ -134,7 +135,9 @@ pub(crate) fn dump(db: &Database) -> String {
             catalog.get_node_properties(id).unwrap()
         ));
     }
-    let edges = db.query("MATCH (?a)-[?e]->(?b) RETURN ?a, ?e, ?b").expect("edge scan");
+    let edges = db
+        .query("MATCH (?a)-[?e]->(?b) RETURN ?a, ?e, ?b")
+        .expect("edge scan");
     for row in edges.rows() {
         let v = row.values();
         let (Value::Node(a), Value::Edge(e), Value::Node(b)) = (&v[0], &v[1], &v[2]) else {
@@ -149,7 +152,10 @@ pub(crate) fn dump(db: &Database) -> String {
         ));
     }
     for meta in db.secondary_indexes() {
-        lines.push(format!("I {} {:?} {:?} {}", meta.name, meta.kind, meta.target, meta.key_or_label));
+        lines.push(format!(
+            "I {} {:?} {:?} {}",
+            meta.name, meta.kind, meta.target, meta.key_or_label
+        ));
     }
     lines.sort();
     let mut out = String::new();
@@ -168,21 +174,42 @@ pub(crate) fn check_integrity(db: &Database) -> std::result::Result<(), String> 
     }
     let stats = db.stats().map_err(|e| e.to_string())?;
     let catalog = db.catalog();
-    let nodes = db.query("MATCH (?n) RETURN ?n").map_err(|e| e.to_string())?;
+    let nodes = db
+        .query("MATCH (?n) RETURN ?n")
+        .map_err(|e| e.to_string())?;
     let edges = db
         .query("MATCH (?a)-[?e]->(?b) RETURN ?e")
         .map_err(|e| e.to_string())?;
     let (mut labels, mut node_keys, mut edge_keys) = (0u64, 0u64, 0u64);
     for row in nodes.rows() {
-        let Value::Node(id) = row.values()[0] else { unreachable!() };
-        labels += catalog.get_node_labels(id).map_err(|e| e.to_string())?.len() as u64;
-        node_keys += catalog.get_node_properties(id).map_err(|e| e.to_string())?.len() as u64;
+        let Value::Node(id) = row.values()[0] else {
+            unreachable!()
+        };
+        labels += catalog
+            .get_node_labels(id)
+            .map_err(|e| e.to_string())?
+            .len() as u64;
+        node_keys += catalog
+            .get_node_properties(id)
+            .map_err(|e| e.to_string())?
+            .len() as u64;
     }
     for row in edges.rows() {
-        let Value::Edge(id) = row.values()[0] else { unreachable!() };
-        edge_keys += catalog.get_edge_properties(id).map_err(|e| e.to_string())?.len() as u64;
+        let Value::Edge(id) = row.values()[0] else {
+            unreachable!()
+        };
+        edge_keys += catalog
+            .get_edge_properties(id)
+            .map_err(|e| e.to_string())?
+            .len() as u64;
     }
-    let found = (nodes.len() as u64, edges.len() as u64, labels, node_keys, edge_keys);
+    let found = (
+        nodes.len() as u64,
+        edges.len() as u64,
+        labels,
+        node_keys,
+        edge_keys,
+    );
     let stored = (
         stats.node_count,
         stats.edge_count,
@@ -335,7 +362,11 @@ fn oracle(sc: &Scenario) -> (Vec<String>, u64) {
     };
     // The crash-free run itself must survive power loss right after its last step.
     for policy in [CrashPolicy::DropAll, CrashPolicy::KeepAll] {
-        let got = reopen_and_check(sc, &fs.crash_image(policy), &format!("no crash, {policy:?}"));
+        let got = reopen_and_check(
+            sc,
+            &fs.crash_image(policy),
+            &format!("no crash, {policy:?}"),
+        );
         assert_eq!(
             got,
             states[sc.steps.len()],
@@ -364,11 +395,15 @@ pub(crate) fn crash_test(sc: &Scenario, opts: &CrashOptions) {
         let allowed: Vec<usize> = (run.acked..=(run.acked + 1).min(sc.steps.len())).collect();
 
         for policy in CrashPolicy::all(n) {
-            let ctx = format!("crash at op {n}/{total_ops} after {} steps, {policy:?}", run.acked);
+            let ctx = format!(
+                "crash at op {n}/{total_ops} after {} steps, {policy:?}",
+                run.acked
+            );
             let image = fs.crash_image(policy);
             let first = reopen_and_check(sc, &image.crash_image(CrashPolicy::KeepAll), &ctx);
             if !allowed.iter().any(|&i| states[i] == first) {
-                let matches: Vec<usize> = (0..states.len()).filter(|&i| states[i] == first).collect();
+                let matches: Vec<usize> =
+                    (0..states.len()).filter(|&i| states[i] == first).collect();
                 panic!(
                     "{}: {ctx}: reopened graph matches no allowed state {allowed:?} \
                      (it matches states {matches:?})\n--- got ---\n{first}{}",
@@ -387,13 +422,21 @@ pub(crate) fn crash_test(sc: &Scenario, opts: &CrashOptions) {
                 let probe = image.crash_image(CrashPolicy::KeepAll);
                 probe.set_crash_at(Some(probe.ops() + m));
                 drop(sc.open(&probe));
-                for nested in [CrashPolicy::DropAll, CrashPolicy::KeepAll, CrashPolicy::Torn(m)] {
+                for nested in [
+                    CrashPolicy::DropAll,
+                    CrashPolicy::KeepAll,
+                    CrashPolicy::Torn(m),
+                ] {
                     let again = reopen_and_check(
                         sc,
                         &probe.crash_image(nested),
                         &format!("{ctx}, then crash in recovery at op {m}, {nested:?}"),
                     );
-                    assert_eq!(again, first, "{}: {ctx}: recovery is not idempotent", sc.name);
+                    assert_eq!(
+                        again, first,
+                        "{}: {ctx}: recovery is not idempotent",
+                        sc.name
+                    );
                 }
             }
         }
@@ -415,19 +458,40 @@ pub(crate) fn error_injection_test(sc: &Scenario, opts: &CrashOptions) {
         let expected = &states[run.acked];
         let graph_id = db.catalog().graph_id;
         if db.buffer_manager().check_usable(graph_id).is_ok() {
-            assert_eq!(&dump(&db), expected, "{}: {ctx}: memory differs from the results", sc.name);
+            assert_eq!(
+                &dump(&db),
+                expected,
+                "{}: {ctx}: memory differs from the results",
+                sc.name
+            );
         } else {
             // A rollback failed: the handle must refuse everything until a reopen.
-            assert!(db.query("MATCH (?n) RETURN ?n").is_err(), "{}: {ctx}: poisoned handle served a query", sc.name);
-            assert!(db.execute("INSERT (Poison :P)").is_err(), "{}: {ctx}: poisoned handle wrote", sc.name);
-            assert!(db.begin_write().is_err(), "{}: {ctx}: poisoned handle began a transaction", sc.name);
+            assert!(
+                db.query("MATCH (?n) RETURN ?n").is_err(),
+                "{}: {ctx}: poisoned handle served a query",
+                sc.name
+            );
+            assert!(
+                db.execute("INSERT (Poison :P)").is_err(),
+                "{}: {ctx}: poisoned handle wrote",
+                sc.name
+            );
+            assert!(
+                db.begin_write().is_err(),
+                "{}: {ctx}: poisoned handle began a transaction",
+                sc.name
+            );
         }
         drop(db);
         // A crash right after: the process (the OS keeps everything written) or the power
         // (nothing unsynced survives). Either way the acknowledged steps must be there.
         for policy in [CrashPolicy::KeepAll, CrashPolicy::DropAll] {
             let got = reopen_and_check(sc, &fs.crash_image(policy), &format!("{ctx}, {policy:?}"));
-            assert_eq!(&got, expected, "{}: {ctx}, {policy:?}: reopen differs from the results", sc.name);
+            assert_eq!(
+                &got, expected,
+                "{}: {ctx}, {policy:?}: reopen differs from the results",
+                sc.name
+            );
         }
     }
 }
@@ -489,7 +553,10 @@ fn flush_wide_schema() -> Scenario {
         steps: vec![
             exec(format!("INSERT (W1 :Wide {{{}}})", wide_props("k", 300, 1))),
             Step::Flush,
-            exec(format!("INSERT (W2 :Wide2 {{{}}})", wide_props("m", 300, 2))),
+            exec(format!(
+                "INSERT (W2 :Wide2 {{{}}})",
+                wide_props("m", 300, 2)
+            )),
             Step::Flush,
         ],
     }
@@ -530,7 +597,13 @@ fn index_registry() -> Scenario {
 /// Text and BM25 indexes kept in sync by updates, a string spanning pages, an index dropped.
 fn search_indexes() -> Scenario {
     let docs: Vec<String> = (0..40)
-        .map(|i| format!("(D{i} :Doc {{k: {}, body: \"doc {i} apple {} words\"}})", i % 3, ["pie", "tart", "jam"][i % 3]))
+        .map(|i| {
+            format!(
+                "(D{i} :Doc {{k: {}, body: \"doc {i} apple {} words\"}})",
+                i % 3,
+                ["pie", "tart", "jam"][i % 3]
+            )
+        })
         .collect();
     Scenario {
         name: "search_indexes",
@@ -540,7 +613,10 @@ fn search_indexes() -> Scenario {
             exec(r#"CREATE TEXT INDEX "t" WITH { property: "body" }"#),
             exec(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#),
             exec(r#"MATCH (?n :Doc) WHERE ?n.k == 0 SET ?n.body = "banana bread""#),
-            exec(format!(r#"INSERT (Big :Doc {{body: "{}"}})"#, "long text ".repeat(900))),
+            exec(format!(
+                r#"INSERT (Big :Doc {{body: "{}"}})"#,
+                "long text ".repeat(900)
+            )),
             exec(r#"MATCH (?n :Doc) WHERE ?n.k == 2 DETACH DELETE ?n"#),
             exec(r#"DROP TEXT INDEX "t""#),
             exec(r#"INSERT (D99 :Doc {body: "apple pie again"})"#),
@@ -562,7 +638,9 @@ fn errors_search_indexes() {
 /// committed free slots, a rolled-back transaction, edge tensors.
 fn tensors() -> Scenario {
     let t = |x: usize| format!(r#"tensor([{x}.0, 1.0, 2.0])"#);
-    let nodes: Vec<String> = (0..12).map(|i| format!("(T{i} :T {{e: {}}})", t(i))).collect();
+    let nodes: Vec<String> = (0..12)
+        .map(|i| format!("(T{i} :T {{e: {}}})", t(i)))
+        .collect();
     Scenario {
         name: "tensors",
         pool_bytes: POOL_DEFAULT,
@@ -571,9 +649,15 @@ fn tensors() -> Scenario {
             // Free slots (committed free list), then reuse them.
             exec("MATCH (?n :T) WHERE ?n.e == tensor([3.0, 1.0, 2.0]) DETACH DELETE ?n"),
             exec(format!("MATCH (?n :T) WHERE ?n == T4 SET ?n.e = {}", t(40))),
-            exec(format!("INSERT (U1 :T {{e: {}}}), (U2 :T {{e: {}}})", t(50), t(51))),
+            exec(format!(
+                "INSERT (U1 :T {{e: {}}}), (U2 :T {{e: {}}})",
+                t(50),
+                t(51)
+            )),
             // A new key: new extents and directory pages; and an edge tensor.
-            exec(r#"INSERT (V1 :V {d: tensor([1.0, 2.0], FLOAT64)}), (V1)-[:R {w: tensor([3.0, 4.0], FLOAT64)}]->(T0)"#),
+            exec(
+                r#"INSERT (V1 :V {d: tensor([1.0, 2.0], FLOAT64)}), (V1)-[:R {w: tensor([3.0, 4.0], FLOAT64)}]->(T0)"#,
+            ),
             Step::RolledBack(vec![
                 format!("MATCH (?n :T) WHERE ?n == T5 SET ?n.e = {}", t(55)),
                 "MATCH (?n :T) WHERE ?n == T6 DETACH DELETE ?n".into(),
@@ -640,10 +724,6 @@ fn errors_flush_wide_schema() {
     error_injection_test(&flush_wide_schema(), &CrashOptions::default());
 }
 
-
-
-
-
 // ---- randomized scenarios ----
 
 /// SplitMix64, for reproducible random scenarios.
@@ -679,7 +759,11 @@ fn random_statement(rng: &mut Rng, next_name: &mut usize) -> String {
                 *next_name += 1;
                 let mut props = vec![format!("v: {}", rng.below(10))];
                 if rng.chance(50) {
-                    let len = if rng.chance(15) { 3000 } else { 1 + rng.below(20) };
+                    let len = if rng.chance(15) {
+                        3000
+                    } else {
+                        1 + rng.below(20)
+                    };
                     props.push(format!("s: \"{}\"", "w".repeat(len)));
                 }
                 if rng.chance(40) {
@@ -706,9 +790,18 @@ fn random_statement(rng: &mut Rng, next_name: &mut usize) -> String {
             rng.below(9),
             ["])", ", 9.0])", "], FLOAT64)"][rng.below(3)]
         ),
-        4 => format!("MATCH (?n :{label}) WHERE ?n.v == {} REMOVE ?n.s", rng.below(10)),
-        5 => format!("MATCH (?n :{label}) WHERE ?n.v == {} DETACH DELETE ?n", rng.below(10)),
-        _ => format!("MATCH (?a :{label})-[?e :L]->(?b) WHERE ?e.w == {} DELETE ?e", rng.below(5)),
+        4 => format!(
+            "MATCH (?n :{label}) WHERE ?n.v == {} REMOVE ?n.s",
+            rng.below(10)
+        ),
+        5 => format!(
+            "MATCH (?n :{label}) WHERE ?n.v == {} DETACH DELETE ?n",
+            rng.below(10)
+        ),
+        _ => format!(
+            "MATCH (?a :{label})-[?e :L]->(?b) WHERE ?e.w == {} DELETE ?e",
+            rng.below(5)
+        ),
     }
 }
 
@@ -722,8 +815,16 @@ fn random_scenario(seed: u64) -> Scenario {
     let mut text_index = false;
     for _ in 0..14 {
         let step = match rng.below(10) {
-            0 => Step::Tx((0..2 + rng.below(3)).map(|_| random_statement(&mut rng, &mut next_name)).collect()),
-            1 => Step::RolledBack((0..1 + rng.below(3)).map(|_| random_statement(&mut rng, &mut next_name)).collect()),
+            0 => Step::Tx(
+                (0..2 + rng.below(3))
+                    .map(|_| random_statement(&mut rng, &mut next_name))
+                    .collect(),
+            ),
+            1 => Step::RolledBack(
+                (0..1 + rng.below(3))
+                    .map(|_| random_statement(&mut rng, &mut next_name))
+                    .collect(),
+            ),
             2 if rng.chance(30) => Step::Flush,
             3 if rng.chance(40) => {
                 text_index = !text_index;
@@ -739,7 +840,11 @@ fn random_scenario(seed: u64) -> Scenario {
     }
     Scenario {
         name: "random",
-        pool_bytes: if seed % 3 == 2 { POOL_TINY } else { POOL_DEFAULT },
+        pool_bytes: if seed % 3 == 2 {
+            POOL_TINY
+        } else {
+            POOL_DEFAULT
+        },
         setup,
         steps,
     }
@@ -748,7 +853,10 @@ fn random_scenario(seed: u64) -> Scenario {
 /// Seeds to run: `CRASH_SIM_SEEDS=<n>` runs seeds `0..n` (default 2), and
 /// `CRASH_SIM_SEED=<s>` runs only seed `s` (to reproduce a failure).
 fn seeds() -> Vec<u64> {
-    if let Some(s) = std::env::var("CRASH_SIM_SEED").ok().and_then(|v| v.parse().ok()) {
+    if let Some(s) = std::env::var("CRASH_SIM_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
         return vec![s];
     }
     let n = std::env::var("CRASH_SIM_SEEDS")
@@ -771,4 +879,3 @@ fn crash_random_scenarios() {
         error_injection_test(&sc, &opts);
     }
 }
-

@@ -13,8 +13,7 @@ use crate::storage::buffer_manager::BufferManager;
 use crate::storage::page::{PageGuard, PageId};
 use crate::storage::sparse_search::cursor::{
     BptBm25Cursor, EntityFilter, MAX_ENTITY_ID, bm25_idf, bm25_tf_norm, decode_bm25_posting,
-    encode_bm25_posting,
-    maxscore_top_k_with_cancel,
+    encode_bm25_posting, maxscore_top_k_with_cancel,
 };
 use crate::storage::sparse_search::stopwords::StopwordList;
 use crate::storage::text_search::normalize::NormalizeType;
@@ -434,10 +433,8 @@ impl Bm25Index {
         };
 
         let trie = PagedTrie::open(buffer_manager.clone(), graph_id, trie_page)?;
-        let postings = BPlusTree::<14>::open(
-            buffer_manager.clone(),
-            PageId::new(graph_id, postings_root),
-        );
+        let postings =
+            BPlusTree::<14>::open(buffer_manager.clone(), PageId::new(graph_id, postings_root));
         let term_stats = BPlusTree::<8>::open(
             buffer_manager.clone(),
             PageId::new(graph_id, term_stats_root),

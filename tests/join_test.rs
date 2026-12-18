@@ -22,29 +22,49 @@ fn test_bpt_iter_seek_same_leaf_and_cross_leaf() {
         tree.insert(&Record::new(key)).unwrap();
     }
 
-    let mut it = tree.get_range(&Record::zero(), &Record::max_value()).unwrap();
+    let mut it = tree
+        .get_range(&Record::zero(), &Record::max_value())
+        .unwrap();
     // Initial peek should be 0
-    assert_eq!(u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()), 0);
+    assert_eq!(
+        u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()),
+        0
+    );
 
     // Same-leaf exact hit
     it.seek(&Record::new(10u64.to_be_bytes())).unwrap();
-    assert_eq!(u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()), 10);
+    assert_eq!(
+        u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()),
+        10
+    );
 
     // Same-leaf miss -> next greater key (12)
     it.seek(&Record::new(11u64.to_be_bytes())).unwrap();
-    assert_eq!(u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()), 12);
+    assert_eq!(
+        u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()),
+        12
+    );
 
     // Cross-leaf seek deep into the tree (exact hit)
     it.seek(&Record::new(2000u64.to_be_bytes())).unwrap();
-    assert_eq!(u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()), 2000);
+    assert_eq!(
+        u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()),
+        2000
+    );
     // Advance one record via next()
     let rec = it.next().unwrap().unwrap();
     assert_eq!(u64::from_be_bytes(*rec.as_bytes()), 2000);
-    assert_eq!(u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()), 2002);
+    assert_eq!(
+        u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()),
+        2002
+    );
 
     // Cross-leaf seek miss near the end -> 2998
     it.seek(&Record::new(2997u64.to_be_bytes())).unwrap();
-    assert_eq!(u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()), 2998);
+    assert_eq!(
+        u64::from_be_bytes(*it.peek().unwrap().unwrap().as_bytes()),
+        2998
+    );
 
     // Seek past max -> exhausted
     it.seek(&Record::new(2999u64.to_be_bytes())).unwrap();
@@ -55,11 +75,9 @@ fn test_bpt_iter_seek_same_leaf_and_cross_leaf() {
 #[test]
 fn test_leapfrog_triejoin_triangles_cliques_and_explain_analyze() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // Build a 4-clique (N1..N4 all mutually connected in ascending order + extra noise edges)
     db.execute(
@@ -89,12 +107,14 @@ fn test_leapfrog_triejoin_triangles_cliques_and_explain_analyze() {
     let got: BTreeSet<(String, String, String)> = res
         .into_rows()
         .into_iter()
-        .map(|r| match (r.get(0).unwrap(), r.get(1).unwrap(), r.get(2).unwrap()) {
-            (Value::String(a), Value::String(b), Value::String(c)) => {
-                (a.to_string(), b.to_string(), c.to_string())
-            }
-            other => panic!("Unexpected: {:?}", other),
-        })
+        .map(
+            |r| match (r.get(0).unwrap(), r.get(1).unwrap(), r.get(2).unwrap()) {
+                (Value::String(a), Value::String(b), Value::String(c)) => {
+                    (a.to_string(), b.to_string(), c.to_string())
+                }
+                other => panic!("Unexpected: {:?}", other),
+            },
+        )
         .collect();
     let expected: BTreeSet<(String, String, String)> = [
         ("N1", "N2", "N3"),
@@ -136,11 +156,9 @@ fn test_leapfrog_triejoin_triangles_cliques_and_explain_analyze() {
 #[test]
 fn test_hash_join_property_equijoin_and_null_and_int_double() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     db.execute(
         r#"INSERT
@@ -171,7 +189,10 @@ fn test_hash_join_property_equijoin_and_null_and_int_double() {
         rows,
         vec![
             vec![Value::String("Alice".into()), Value::String("Book".into())],
-            vec![Value::String("Carol".into()), Value::String("NullItem".into())],
+            vec![
+                Value::String("Carol".into()),
+                Value::String("NullItem".into())
+            ],
         ]
     );
 }
@@ -215,11 +236,9 @@ impl BindingIter for VecBindingIter {
 #[test]
 fn test_hash_join_direct_all_four_modes() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     let mut vm = VarManager::new();
     let lk = vm.create_var("lk", VarType::Variant);
@@ -314,7 +333,10 @@ fn test_hash_join_direct_all_four_modes() {
         .into_iter()
         .map(|(l, _)| l)
         .collect();
-    assert_eq!(semi, vec![Value::String("L1".into()), Value::String("LN".into())]);
+    assert_eq!(
+        semi,
+        vec![Value::String("L1".into()), Value::String("LN".into())]
+    );
 
     // Anti: L2 and LNaN
     let anti: Vec<Value> = run_mode(HashJoinKind::Anti)
@@ -330,11 +352,9 @@ fn test_hash_join_direct_all_four_modes() {
 #[test]
 fn test_edge_self_loop_same_source_and_target_var() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     db.execute(
         r#"INSERT

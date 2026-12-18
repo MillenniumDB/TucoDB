@@ -15,10 +15,10 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tempfile::TempDir;
 use tucodb::{
     BPlusTree, BufferManager, Database, DatabaseConfig, ImportConfig, Params, Record, Tensor, Value,
 };
-use tempfile::TempDir;
 
 struct BenchConfig {
     scale: usize,
@@ -143,12 +143,7 @@ fn should_run(cfg: &BenchConfig, name: &str) -> bool {
     }
 }
 
-fn run_bench<F>(
-    name: &'static str,
-    detail: impl Into<String>,
-    iters: usize,
-    mut f: F,
-) -> BenchStats
+fn run_bench<F>(name: &'static str, detail: impl Into<String>, iters: usize, mut f: F) -> BenchStats
 where
     F: FnMut() -> usize,
 {
@@ -372,12 +367,7 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
     let want_dense = should_run(cfg, "dense_vector_top10");
     let want_hybrid = should_run(cfg, "hybrid_search_rrf_top10");
 
-    if !(want_triangle
-        || want_dt_range
-        || want_str_range
-        || want_bm25
-        || want_dense
-        || want_hybrid)
+    if !(want_triangle || want_dt_range || want_str_range || want_bm25 || want_dense || want_hybrid)
     {
         return;
     }
@@ -506,7 +496,10 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
         );
         let stats = run_bench(
             "hybrid_search_rrf_top10",
-            format!("{} docs, BM25 + {}d cosine RRF", summary.node_count, cfg.dim),
+            format!(
+                "{} docs, BM25 + {}d cosine RRF",
+                summary.node_count, cfg.dim
+            ),
             cfg.iters,
             || db.query(&q).unwrap().len(),
         );

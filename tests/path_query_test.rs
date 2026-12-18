@@ -6,11 +6,9 @@ use tucodb::{Database, DatabaseConfig, Value};
 
 fn create_graph_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // Diamond + chain + cycle + multi-label edges:
     //   N1 --Knows--> N2 --Knows--> N4 --Knows--> N5
@@ -323,11 +321,9 @@ fn test_unfixed_composite_direction_selection_and_nullable() {
 #[test]
 fn test_all_shortest_dag_multi_diamond_and_multi_final_and_empty_optional() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // 3 chained diamonds: S -> {A1, A2} -> M1 -> {B1, B2} -> M2 -> {C1, C2} -> T (2^3 = 8 shortest walks)
     db.execute(
@@ -460,11 +456,9 @@ fn test_path_value_edge_labels_directions_str_and_multi_path_vars() {
 #[test]
 fn test_gql_trails_simple_acyclic_semantics() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // Figure-8 graph on A with two cycles A->B->A and A->C->A, plus branch A->D and C->D:
     //   A -> B -> A
@@ -504,10 +498,7 @@ fn test_gql_trails_simple_acyclic_semantics() {
     );
     assert_eq!(
         paths_of("MATCH (A)=[ALL SIMPLE ?p :E+]=>(A) RETURN STR(?p)"),
-        vec![
-            "(A)-[:E]->(B)-[:E]->(A)",
-            "(A)-[:E]->(C)-[:E]->(A)",
-        ]
+        vec!["(A)-[:E]->(B)-[:E]->(A)", "(A)-[:E]->(C)-[:E]->(A)",]
     );
     assert_eq!(
         paths_of("MATCH (A)=[ALL TRAILS ?p :E+]=>(A) RETURN STR(?p)"),
@@ -544,17 +535,15 @@ fn test_gql_trails_simple_acyclic_semantics() {
     );
 
     // 3. Enum (1 bound endpoint) for ALL SIMPLE & ALL TRAILS & standalone restrictor shorthand
-    let enum_simple_to_a = paths_of(
-        "MATCH (A)=[ALL SIMPLE ?p :E+]=>(?t) WHERE ?t == A RETURN STR(?p)",
-    );
+    let enum_simple_to_a =
+        paths_of("MATCH (A)=[ALL SIMPLE ?p :E+]=>(?t) WHERE ?t == A RETURN STR(?p)");
     assert_eq!(
         enum_simple_to_a,
         vec!["(A)-[:E]->(B)-[:E]->(A)", "(A)-[:E]->(C)-[:E]->(A)"]
     );
 
-    let enum_acyclic_to_a = paths_of(
-        "MATCH (A)=[ACYCLIC ?p :E+]=>(?t) WHERE ?t == A RETURN STR(?p)",
-    );
+    let enum_acyclic_to_a =
+        paths_of("MATCH (A)=[ACYCLIC ?p :E+]=>(?t) WHERE ?t == A RETURN STR(?p)");
     assert!(enum_acyclic_to_a.is_empty());
 
     // 4. SHORTEST k and SHORTEST k GROUPS on TRAILS (both Check and Enum)
@@ -581,11 +570,9 @@ fn test_gql_trails_simple_acyclic_semantics() {
 #[test]
 fn test_gql_shortest_k_and_groups_walks_and_errors() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     // Multi-length DAG + cycle:
     //   S -> T                       (len 1: 1 walk)
@@ -622,15 +609,36 @@ fn test_gql_shortest_k_and_groups_walks_and_errors() {
     //   len 1: 1 walk
     //   len 2: 2 walks (M1, M2)
     //   len 3: 2 walks (X1->Y1, C->S->T)
-    assert_eq!(lens_of("MATCH (S)=[SHORTEST 1 WALKS ?p :E+]=>(T) RETURN ?p"), vec![1]);
-    assert_eq!(lens_of("MATCH (S)=[SHORTEST 2 WALKS ?p :E+]=>(T) RETURN ?p"), vec![1, 2]);
-    assert_eq!(lens_of("MATCH (S)=[SHORTEST 3 WALKS ?p :E+]=>(T) RETURN ?p"), vec![1, 2, 2]);
-    assert_eq!(lens_of("MATCH (S)=[SHORTEST 4 WALK ?p :E+]=>(T) RETURN ?p"), vec![1, 2, 2, 3]);
-    assert_eq!(lens_of("MATCH (S)=[SHORTEST 5 WALKS ?p :E+]=>(T) RETURN ?p"), vec![1, 2, 2, 3, 3]);
+    assert_eq!(
+        lens_of("MATCH (S)=[SHORTEST 1 WALKS ?p :E+]=>(T) RETURN ?p"),
+        vec![1]
+    );
+    assert_eq!(
+        lens_of("MATCH (S)=[SHORTEST 2 WALKS ?p :E+]=>(T) RETURN ?p"),
+        vec![1, 2]
+    );
+    assert_eq!(
+        lens_of("MATCH (S)=[SHORTEST 3 WALKS ?p :E+]=>(T) RETURN ?p"),
+        vec![1, 2, 2]
+    );
+    assert_eq!(
+        lens_of("MATCH (S)=[SHORTEST 4 WALK ?p :E+]=>(T) RETURN ?p"),
+        vec![1, 2, 2, 3]
+    );
+    assert_eq!(
+        lens_of("MATCH (S)=[SHORTEST 5 WALKS ?p :E+]=>(T) RETURN ?p"),
+        vec![1, 2, 2, 3, 3]
+    );
 
     // Groups Check mode:
-    assert_eq!(lens_of("MATCH (S)=[SHORTEST 1 GROUPS WALKS ?p :E+]=>(T) RETURN ?p"), vec![1]);
-    assert_eq!(lens_of("MATCH (S)=[SHORTEST 2 GROUPS WALKS ?p :E+]=>(T) RETURN ?p"), vec![1, 2, 2]);
+    assert_eq!(
+        lens_of("MATCH (S)=[SHORTEST 1 GROUPS WALKS ?p :E+]=>(T) RETURN ?p"),
+        vec![1]
+    );
+    assert_eq!(
+        lens_of("MATCH (S)=[SHORTEST 2 GROUPS WALKS ?p :E+]=>(T) RETURN ?p"),
+        vec![1, 2, 2]
+    );
     assert_eq!(
         lens_of("MATCH (S)=[SHORTEST 3 GROUPS WALKS ?p :E+]=>(T) RETURN ?p"),
         vec![1, 2, 2, 3, 3]
@@ -1056,10 +1064,7 @@ fn verify_pair_against_oracle(
             }
         }
         OracleSelector::All => {
-            assert_eq!(
-                actual_set, oracle_set,
-                "[{label_ctx}] ALL mismatch"
-            );
+            assert_eq!(actual_set, oracle_set, "[{label_ctx}] ALL mismatch");
         }
         OracleSelector::AllShortest => {
             assert_eq!(
@@ -1077,8 +1082,11 @@ fn verify_pair_against_oracle(
             if expected_count == 0 {
                 return;
             }
-            let expected_lens: Vec<usize> =
-                oracle.iter().take(expected_count).map(|(l, _)| *l).collect();
+            let expected_lens: Vec<usize> = oracle
+                .iter()
+                .take(expected_count)
+                .map(|(l, _)| *l)
+                .collect();
             let max_allowed_len = *expected_lens.last().unwrap();
 
             // Map path string -> length from oracle
@@ -1273,11 +1281,9 @@ fn query_unfixed_paths(
 
 fn build_db_from_spec(nodes: &[&str], edges: &[OracleEdge]) -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
     let mut parts: Vec<String> = nodes.iter().map(|n| format!("({n} :Node)")).collect();
     for e in edges {
         parts.push(format!("({})-[:{}]->({})", e.from, e.label, e.to));
@@ -1292,10 +1298,30 @@ fn test_matrix_line_subgraph_all_semantics_check_and_enum() {
     // Pure line: L1 -> L2 -> L3 -> L4 -> L5
     let nodes = ["L1", "L2", "L3", "L4", "L5"];
     let edges = vec![
-        OracleEdge { id: 0, from: "L1", label: "L", to: "L2" },
-        OracleEdge { id: 1, from: "L2", label: "L", to: "L3" },
-        OracleEdge { id: 2, from: "L3", label: "L", to: "L4" },
-        OracleEdge { id: 3, from: "L4", label: "L", to: "L5" },
+        OracleEdge {
+            id: 0,
+            from: "L1",
+            label: "L",
+            to: "L2",
+        },
+        OracleEdge {
+            id: 1,
+            from: "L2",
+            label: "L",
+            to: "L3",
+        },
+        OracleEdge {
+            id: 2,
+            from: "L3",
+            label: "L",
+            to: "L4",
+        },
+        OracleEdge {
+            id: 3,
+            from: "L4",
+            label: "L",
+            to: "L5",
+        },
     ];
     let (_tmp, db) = build_db_from_spec(&nodes, &edges);
 
@@ -1318,7 +1344,10 @@ fn test_matrix_line_subgraph_all_semantics_check_and_enum() {
         ] {
             for &s in &nodes {
                 for &t in &nodes {
-                    let graph = OracleGraph { nodes: &nodes, edges: &edges };
+                    let graph = OracleGraph {
+                        nodes: &nodes,
+                        edges: &edges,
+                    };
                     let paths = oracle_paths_between(&graph, dfa, r, s, t, 12, 4);
                     oracle_cache.insert((r as u8, s, t), paths);
                 }
@@ -1407,7 +1436,10 @@ fn test_matrix_line_subgraph_all_semantics_check_and_enum() {
         .collect();
     assert_eq!(
         endpoint_only,
-        ["L2", "L3", "L4", "L5"].into_iter().map(String::from).collect()
+        ["L2", "L3", "L4", "L5"]
+            .into_iter()
+            .map(String::from)
+            .collect()
     );
 
     // Explicit sanity check: on `(:L | ^:L)+` from L1 to L1,
@@ -1431,22 +1463,85 @@ fn test_matrix_chained_diamonds_all_semantics_check_and_enum() {
     // Yielding 2 paths D1->D4 (len 2), 4 paths D1->D7 (len 4), 8 paths D1->D10 (len 6).
     let nodes = ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"];
     let edges = vec![
-        OracleEdge { id: 0, from: "D1", label: "D", to: "D2" },
-        OracleEdge { id: 1, from: "D1", label: "D", to: "D3" },
-        OracleEdge { id: 2, from: "D2", label: "D", to: "D4" },
-        OracleEdge { id: 3, from: "D3", label: "D", to: "D4" },
-        OracleEdge { id: 4, from: "D4", label: "D", to: "D5" },
-        OracleEdge { id: 5, from: "D4", label: "D", to: "D6" },
-        OracleEdge { id: 6, from: "D5", label: "D", to: "D7" },
-        OracleEdge { id: 7, from: "D6", label: "D", to: "D7" },
-        OracleEdge { id: 8, from: "D7", label: "D", to: "D8" },
-        OracleEdge { id: 9, from: "D7", label: "D", to: "D9" },
-        OracleEdge { id: 10, from: "D8", label: "D", to: "D10" },
-        OracleEdge { id: 11, from: "D9", label: "D", to: "D10" },
+        OracleEdge {
+            id: 0,
+            from: "D1",
+            label: "D",
+            to: "D2",
+        },
+        OracleEdge {
+            id: 1,
+            from: "D1",
+            label: "D",
+            to: "D3",
+        },
+        OracleEdge {
+            id: 2,
+            from: "D2",
+            label: "D",
+            to: "D4",
+        },
+        OracleEdge {
+            id: 3,
+            from: "D3",
+            label: "D",
+            to: "D4",
+        },
+        OracleEdge {
+            id: 4,
+            from: "D4",
+            label: "D",
+            to: "D5",
+        },
+        OracleEdge {
+            id: 5,
+            from: "D4",
+            label: "D",
+            to: "D6",
+        },
+        OracleEdge {
+            id: 6,
+            from: "D5",
+            label: "D",
+            to: "D7",
+        },
+        OracleEdge {
+            id: 7,
+            from: "D6",
+            label: "D",
+            to: "D7",
+        },
+        OracleEdge {
+            id: 8,
+            from: "D7",
+            label: "D",
+            to: "D8",
+        },
+        OracleEdge {
+            id: 9,
+            from: "D7",
+            label: "D",
+            to: "D9",
+        },
+        OracleEdge {
+            id: 10,
+            from: "D8",
+            label: "D",
+            to: "D10",
+        },
+        OracleEdge {
+            id: 11,
+            from: "D9",
+            label: "D",
+            to: "D10",
+        },
     ];
     let (_tmp, db) = build_db_from_spec(&nodes, &edges);
 
-    let patterns = [(":D+", OracleDfa::plus("D")), ("^:D+", OracleDfa::inv_plus("D"))];
+    let patterns = [
+        (":D+", OracleDfa::plus("D")),
+        ("^:D+", OracleDfa::inv_plus("D")),
+    ];
     let modes = all_gql_semantic_modes();
 
     for (rpq, dfa) in &patterns {
@@ -1459,7 +1554,10 @@ fn test_matrix_chained_diamonds_all_semantics_check_and_enum() {
         ] {
             for &s in &nodes {
                 for &t in &nodes {
-                    let graph = OracleGraph { nodes: &nodes, edges: &edges };
+                    let graph = OracleGraph {
+                        nodes: &nodes,
+                        edges: &edges,
+                    };
                     let paths = oracle_paths_between(&graph, dfa, r, s, t, 12, 4);
                     oracle_cache.insert((r as u8, s, t), paths);
                 }
@@ -1467,12 +1565,32 @@ fn test_matrix_chained_diamonds_all_semantics_check_and_enum() {
         }
 
         let check_pairs = if *rpq == ":D+" {
-            [("D1", "D10"), ("D1", "D7"), ("D1", "D4"), ("D4", "D10"), ("D10", "D1")]
+            [
+                ("D1", "D10"),
+                ("D1", "D7"),
+                ("D1", "D4"),
+                ("D4", "D10"),
+                ("D10", "D1"),
+            ]
         } else {
-            [("D10", "D1"), ("D10", "D4"), ("D7", "D1"), ("D1", "D10"), ("D4", "D4")]
+            [
+                ("D10", "D1"),
+                ("D10", "D4"),
+                ("D7", "D1"),
+                ("D1", "D10"),
+                ("D4", "D4"),
+            ]
         };
-        let fwd_sources = if *rpq == ":D+" { ["D1", "D4"] } else { ["D10", "D7"] };
-        let rev_targets = if *rpq == ":D+" { ["D10", "D7"] } else { ["D1", "D4"] };
+        let fwd_sources = if *rpq == ":D+" {
+            ["D1", "D4"]
+        } else {
+            ["D10", "D7"]
+        };
+        let rev_targets = if *rpq == ":D+" {
+            ["D10", "D7"]
+        } else {
+            ["D1", "D4"]
+        };
 
         for (mode_str, selector, restrictor) in &modes {
             // 1. Check mode
@@ -1571,20 +1689,90 @@ fn test_matrix_cyclic_diamonds_and_figure8_all_semantics_check_and_enum() {
     //   WALKS = infinite (2@len3, 4@len4, 6@len5, 12@len6, ...)
     let nodes = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"];
     let edges = vec![
-        OracleEdge { id: 0, from: "C1", label: "C", to: "C2" },
-        OracleEdge { id: 1, from: "C1", label: "C", to: "C3" },
-        OracleEdge { id: 2, from: "C2", label: "C", to: "C4" },
-        OracleEdge { id: 3, from: "C3", label: "C", to: "C4" },
-        OracleEdge { id: 4, from: "C1", label: "C", to: "C4" },
-        OracleEdge { id: 5, from: "C2", label: "C", to: "C1" },
-        OracleEdge { id: 6, from: "C3", label: "C", to: "C1" },
-        OracleEdge { id: 7, from: "C4", label: "C", to: "C5" },
-        OracleEdge { id: 8, from: "C4", label: "C", to: "C6" },
-        OracleEdge { id: 9, from: "C5", label: "C", to: "C7" },
-        OracleEdge { id: 10, from: "C6", label: "C", to: "C7" },
-        OracleEdge { id: 11, from: "C4", label: "C", to: "C8" },
-        OracleEdge { id: 12, from: "C8", label: "C", to: "C4" },
-        OracleEdge { id: 13, from: "C4", label: "Alt", to: "C5" },
+        OracleEdge {
+            id: 0,
+            from: "C1",
+            label: "C",
+            to: "C2",
+        },
+        OracleEdge {
+            id: 1,
+            from: "C1",
+            label: "C",
+            to: "C3",
+        },
+        OracleEdge {
+            id: 2,
+            from: "C2",
+            label: "C",
+            to: "C4",
+        },
+        OracleEdge {
+            id: 3,
+            from: "C3",
+            label: "C",
+            to: "C4",
+        },
+        OracleEdge {
+            id: 4,
+            from: "C1",
+            label: "C",
+            to: "C4",
+        },
+        OracleEdge {
+            id: 5,
+            from: "C2",
+            label: "C",
+            to: "C1",
+        },
+        OracleEdge {
+            id: 6,
+            from: "C3",
+            label: "C",
+            to: "C1",
+        },
+        OracleEdge {
+            id: 7,
+            from: "C4",
+            label: "C",
+            to: "C5",
+        },
+        OracleEdge {
+            id: 8,
+            from: "C4",
+            label: "C",
+            to: "C6",
+        },
+        OracleEdge {
+            id: 9,
+            from: "C5",
+            label: "C",
+            to: "C7",
+        },
+        OracleEdge {
+            id: 10,
+            from: "C6",
+            label: "C",
+            to: "C7",
+        },
+        OracleEdge {
+            id: 11,
+            from: "C4",
+            label: "C",
+            to: "C8",
+        },
+        OracleEdge {
+            id: 12,
+            from: "C8",
+            label: "C",
+            to: "C4",
+        },
+        OracleEdge {
+            id: 13,
+            from: "C4",
+            label: "Alt",
+            to: "C5",
+        },
     ];
     let (_tmp, db) = build_db_from_spec(&nodes, &edges);
 
@@ -1592,7 +1780,10 @@ fn test_matrix_cyclic_diamonds_and_figure8_all_semantics_check_and_enum() {
         (":C+", OracleDfa::plus("C")),
         (":C*", OracleDfa::star("C")),
         ("(:C | :Alt)+", OracleDfa::alt_plus("C", "Alt")),
-        (":C / (:C | :Alt)+", OracleDfa::seq_then_alt_plus("C", "C", "Alt")),
+        (
+            ":C / (:C | :Alt)+",
+            OracleDfa::seq_then_alt_plus("C", "C", "Alt"),
+        ),
     ];
 
     let modes = all_gql_semantic_modes();
@@ -1607,7 +1798,10 @@ fn test_matrix_cyclic_diamonds_and_figure8_all_semantics_check_and_enum() {
         ] {
             for &s in &nodes {
                 for &t in &nodes {
-                    let graph = OracleGraph { nodes: &nodes, edges: &edges };
+                    let graph = OracleGraph {
+                        nodes: &nodes,
+                        edges: &edges,
+                    };
                     let paths = oracle_paths_between(&graph, dfa, r, s, t, 12, 4);
                     oracle_cache.insert((r as u8, s, t), paths);
                 }
@@ -1667,9 +1861,18 @@ fn test_matrix_cyclic_diamonds_and_figure8_all_semantics_check_and_enum() {
     }
 
     // Verify strict semantic separation on C1 -> C1 and C1 -> C7 (proving non-degeneracy)
-    assert_eq!(query_check_paths(&db, "C1", "ALL ACYCLIC", ":C+", "C1").len(), 0);
-    assert_eq!(query_check_paths(&db, "C1", "ALL SIMPLE", ":C+", "C1").len(), 2);
-    assert_eq!(query_check_paths(&db, "C1", "ALL TRAILS", ":C+", "C1").len(), 4);
+    assert_eq!(
+        query_check_paths(&db, "C1", "ALL ACYCLIC", ":C+", "C1").len(),
+        0
+    );
+    assert_eq!(
+        query_check_paths(&db, "C1", "ALL SIMPLE", ":C+", "C1").len(),
+        2
+    );
+    assert_eq!(
+        query_check_paths(&db, "C1", "ALL TRAILS", ":C+", "C1").len(),
+        4
+    );
     assert_eq!(
         query_check_paths(&db, "C1", "SHORTEST 2 GROUPS WALKS", ":C+", "C1").len(),
         6 // 2 of len 2 + 4 of len 4
@@ -1678,9 +1881,18 @@ fn test_matrix_cyclic_diamonds_and_figure8_all_semantics_check_and_enum() {
         query_check_paths(&db, "C1", "SHORTEST 2 GROUPS TRAILS", ":C+", "C1").len(),
         4 // 2 of len 2 + 2 of len 4
     );
-    assert_eq!(query_check_paths(&db, "C1", "ALL ACYCLIC", ":C+", "C7").len(), 6);
-    assert_eq!(query_check_paths(&db, "C1", "ALL SIMPLE", ":C+", "C7").len(), 6);
-    assert_eq!(query_check_paths(&db, "C1", "ALL TRAILS", ":C+", "C7").len(), 36);
+    assert_eq!(
+        query_check_paths(&db, "C1", "ALL ACYCLIC", ":C+", "C7").len(),
+        6
+    );
+    assert_eq!(
+        query_check_paths(&db, "C1", "ALL SIMPLE", ":C+", "C7").len(),
+        6
+    );
+    assert_eq!(
+        query_check_paths(&db, "C1", "ALL TRAILS", ":C+", "C7").len(),
+        36
+    );
     assert_eq!(
         query_check_paths(&db, "C1", "SHORTEST 3 GROUPS TRAILS", ":C+", "C7").len(),
         12 // 2@len3 + 4@len4 + 6@len5
@@ -1706,7 +1918,10 @@ fn test_matrix_cyclic_diamonds_and_figure8_all_semantics_check_and_enum() {
         ] {
             for &s in &nodes {
                 for &t in &nodes {
-                    let graph = OracleGraph { nodes: &nodes, edges: &edges };
+                    let graph = OracleGraph {
+                        nodes: &nodes,
+                        edges: &edges,
+                    };
                     let paths = oracle_paths_between(&graph, &dfa, r, s, t, 6, 3);
                     oracle_cache.insert((r as u8, s, t), paths);
                 }
@@ -1743,10 +1958,30 @@ fn test_matrix_self_loop_and_asymmetric_cycle_all_semantics() {
     // 1-hop self-loop on S1 + asymmetric 2-label cycle S1 -[:P]-> S2 -[:Q]-> S1 + exit S1 -[:P]-> S3
     let nodes = ["S1", "S2", "S3"];
     let edges = vec![
-        OracleEdge { id: 0, from: "S1", label: "P", to: "S1" },
-        OracleEdge { id: 1, from: "S1", label: "P", to: "S2" },
-        OracleEdge { id: 2, from: "S2", label: "Q", to: "S1" },
-        OracleEdge { id: 3, from: "S1", label: "P", to: "S3" },
+        OracleEdge {
+            id: 0,
+            from: "S1",
+            label: "P",
+            to: "S1",
+        },
+        OracleEdge {
+            id: 1,
+            from: "S1",
+            label: "P",
+            to: "S2",
+        },
+        OracleEdge {
+            id: 2,
+            from: "S2",
+            label: "Q",
+            to: "S1",
+        },
+        OracleEdge {
+            id: 3,
+            from: "S1",
+            label: "P",
+            to: "S3",
+        },
     ];
     let (_tmp, db) = build_db_from_spec(&nodes, &edges);
 
@@ -1778,7 +2013,10 @@ fn test_matrix_self_loop_and_asymmetric_cycle_all_semantics() {
         ] {
             for &s in &nodes {
                 for &t in &nodes {
-                    let graph = OracleGraph { nodes: &nodes, edges: &edges };
+                    let graph = OracleGraph {
+                        nodes: &nodes,
+                        edges: &edges,
+                    };
                     let paths = oracle_paths_between(&graph, dfa, r, s, t, 12, 4);
                     oracle_cache.insert((r as u8, s, t), paths);
                 }
@@ -1833,13 +2071,31 @@ fn test_matrix_self_loop_and_asymmetric_cycle_all_semantics() {
     }
 
     // Explicit sanity checks on 1-hop self-loop S1 -[:P]-> S1 and exit S1 -[:P]-> S3:
-    assert_eq!(query_check_paths(&db, "S1", "ALL ACYCLIC", ":P+", "S1").len(), 0);
-    assert_eq!(query_check_paths(&db, "S1", "ALL SIMPLE", ":P+", "S1"), vec!["(S1)-[:P]->(S1)"]);
-    assert_eq!(query_check_paths(&db, "S1", "ALL TRAILS", ":P+", "S1"), vec!["(S1)-[:P]->(S1)"]);
-    assert_eq!(query_check_paths(&db, "S1", "SHORTEST 3 WALKS", ":P+", "S1").len(), 3);
+    assert_eq!(
+        query_check_paths(&db, "S1", "ALL ACYCLIC", ":P+", "S1").len(),
+        0
+    );
+    assert_eq!(
+        query_check_paths(&db, "S1", "ALL SIMPLE", ":P+", "S1"),
+        vec!["(S1)-[:P]->(S1)"]
+    );
+    assert_eq!(
+        query_check_paths(&db, "S1", "ALL TRAILS", ":P+", "S1"),
+        vec!["(S1)-[:P]->(S1)"]
+    );
+    assert_eq!(
+        query_check_paths(&db, "S1", "SHORTEST 3 WALKS", ":P+", "S1").len(),
+        3
+    );
     // S1 -> S3 along :P+: SIMPLE/ACYCLIC = [S1->S3], TRAILS = [S1->S3, S1->S1->S3]
-    assert_eq!(query_check_paths(&db, "S1", "ALL SIMPLE", ":P+", "S3").len(), 1);
-    assert_eq!(query_check_paths(&db, "S1", "ALL TRAILS", ":P+", "S3").len(), 2);
+    assert_eq!(
+        query_check_paths(&db, "S1", "ALL SIMPLE", ":P+", "S3").len(),
+        1
+    );
+    assert_eq!(
+        query_check_paths(&db, "S1", "ALL TRAILS", ":P+", "S3").len(),
+        2
+    );
 }
 
 #[test]
@@ -1852,11 +2108,9 @@ fn test_dense_bitset_sorted_cursor_single_label_and_hub_skew() {
     // - Parallel-edge deduplication (duplicate H0 -[:E]-> M0)
     // - Reusable scratch buffers across multi-probe joins
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
 
     let mut stmts = vec![
         "(H0 :Hub)".to_string(),
@@ -1891,7 +2145,10 @@ fn test_dense_bitset_sorted_cursor_single_label_and_hub_skew() {
 
     // 1. Single-label Enum (with path & endpoint-only) crossing DenseBitSet promotion (>350 nodes)
     let explain_enum = db
-        .explain("MATCH (H0)=[ANY SHORTEST ?p :E+]=>(?t) RETURN ?t, ?p", false)
+        .explain(
+            "MATCH (H0)=[ANY SHORTEST ?p :E+]=>(?t) RETURN ?t, ?p",
+            false,
+        )
         .unwrap()
         .to_string();
     assert!(
@@ -2309,7 +2566,12 @@ fn format_graph_path_with_edge_ids(db: &Database, path: &tucodb::GraphPath) -> S
     out
 }
 
-fn assert_rpq_matches_oracle_dfa(db: &Database, rpq_str: &str, oracle_dfa: &OracleDfa, labels: &[&'static str]) {
+fn assert_rpq_matches_oracle_dfa(
+    db: &Database,
+    rpq_str: &str,
+    oracle_dfa: &OracleDfa,
+    labels: &[&'static str],
+) {
     let mut var_mgr = tucodb::query::VarManager::new();
     let op = tucodb::query::parse_query_with_catalog(
         &format!("MATCH (S)=[{rpq_str}]=>(T) RETURN 1"),
@@ -2363,7 +2625,9 @@ fn assert_rpq_matches_oracle_dfa(db: &Database, rpq_str: &str, oracle_dfa: &Orac
                 for &(name, lid, inv) in syms {
                     word_ids.push((lid, inv));
                     word_names.push((name, inv));
-                    check_words(compiled, oracle, syms, word_ids, word_names, max_len, rpq_str);
+                    check_words(
+                        compiled, oracle, syms, word_ids, word_names, max_len, rpq_str,
+                    );
                     word_ids.pop();
                     word_names.pop();
                 }
@@ -2392,22 +2656,102 @@ fn test_nonsimple_and_nontrail_shortest_walks_strict_hierarchy() {
         "S", "T", "C1", "C2", "C3", "C4", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8",
     ];
     let edges_a = vec![
-        OracleEdge { id: 0, from: "S", label: "E", to: "S" },
-        OracleEdge { id: 1, from: "S", label: "E", to: "T" },
-        OracleEdge { id: 2, from: "S", label: "E", to: "C1" },
-        OracleEdge { id: 3, from: "C1", label: "E", to: "C2" },
-        OracleEdge { id: 4, from: "C2", label: "E", to: "C3" },
-        OracleEdge { id: 5, from: "C3", label: "E", to: "C4" },
-        OracleEdge { id: 6, from: "C4", label: "E", to: "S" },
-        OracleEdge { id: 7, from: "S", label: "E", to: "P1" },
-        OracleEdge { id: 8, from: "P1", label: "E", to: "P2" },
-        OracleEdge { id: 9, from: "P2", label: "E", to: "P3" },
-        OracleEdge { id: 10, from: "P3", label: "E", to: "P4" },
-        OracleEdge { id: 11, from: "P4", label: "E", to: "P5" },
-        OracleEdge { id: 12, from: "P5", label: "E", to: "P6" },
-        OracleEdge { id: 13, from: "P6", label: "E", to: "P7" },
-        OracleEdge { id: 14, from: "P7", label: "E", to: "P8" },
-        OracleEdge { id: 15, from: "P8", label: "E", to: "T" },
+        OracleEdge {
+            id: 0,
+            from: "S",
+            label: "E",
+            to: "S",
+        },
+        OracleEdge {
+            id: 1,
+            from: "S",
+            label: "E",
+            to: "T",
+        },
+        OracleEdge {
+            id: 2,
+            from: "S",
+            label: "E",
+            to: "C1",
+        },
+        OracleEdge {
+            id: 3,
+            from: "C1",
+            label: "E",
+            to: "C2",
+        },
+        OracleEdge {
+            id: 4,
+            from: "C2",
+            label: "E",
+            to: "C3",
+        },
+        OracleEdge {
+            id: 5,
+            from: "C3",
+            label: "E",
+            to: "C4",
+        },
+        OracleEdge {
+            id: 6,
+            from: "C4",
+            label: "E",
+            to: "S",
+        },
+        OracleEdge {
+            id: 7,
+            from: "S",
+            label: "E",
+            to: "P1",
+        },
+        OracleEdge {
+            id: 8,
+            from: "P1",
+            label: "E",
+            to: "P2",
+        },
+        OracleEdge {
+            id: 9,
+            from: "P2",
+            label: "E",
+            to: "P3",
+        },
+        OracleEdge {
+            id: 10,
+            from: "P3",
+            label: "E",
+            to: "P4",
+        },
+        OracleEdge {
+            id: 11,
+            from: "P4",
+            label: "E",
+            to: "P5",
+        },
+        OracleEdge {
+            id: 12,
+            from: "P5",
+            label: "E",
+            to: "P6",
+        },
+        OracleEdge {
+            id: 13,
+            from: "P6",
+            label: "E",
+            to: "P7",
+        },
+        OracleEdge {
+            id: 14,
+            from: "P7",
+            label: "E",
+            to: "P8",
+        },
+        OracleEdge {
+            id: 15,
+            from: "P8",
+            label: "E",
+            to: "T",
+        },
     ];
     let (_tmp_a, db_a) = build_db_from_spec(&nodes_a, &edges_a);
     let rpq_mod3 = "(:E / :E / :E)+";
@@ -2425,10 +2769,22 @@ fn test_nonsimple_and_nontrail_shortest_walks_strict_hierarchy() {
         })
     };
 
-    assert_eq!(shortest_len(&db_a, "S", "ALL SHORTEST WALKS", rpq_mod3, "T"), Some(3));
-    assert_eq!(shortest_len(&db_a, "S", "ALL SHORTEST TRAILS", rpq_mod3, "T"), Some(6));
-    assert_eq!(shortest_len(&db_a, "S", "ALL SHORTEST SIMPLE", rpq_mod3, "T"), Some(9));
-    assert_eq!(shortest_len(&db_a, "S", "ALL SHORTEST ACYCLIC", rpq_mod3, "T"), Some(9));
+    assert_eq!(
+        shortest_len(&db_a, "S", "ALL SHORTEST WALKS", rpq_mod3, "T"),
+        Some(3)
+    );
+    assert_eq!(
+        shortest_len(&db_a, "S", "ALL SHORTEST TRAILS", rpq_mod3, "T"),
+        Some(6)
+    );
+    assert_eq!(
+        shortest_len(&db_a, "S", "ALL SHORTEST SIMPLE", rpq_mod3, "T"),
+        Some(9)
+    );
+    assert_eq!(
+        shortest_len(&db_a, "S", "ALL SHORTEST ACYCLIC", rpq_mod3, "T"),
+        Some(9)
+    );
 
     let modes = all_gql_semantic_modes();
     let mut oracle_a = std::collections::HashMap::new();
@@ -2440,8 +2796,14 @@ fn test_nonsimple_and_nontrail_shortest_walks_strict_hierarchy() {
     ] {
         for &s in &nodes_a {
             for &t in &nodes_a {
-                let g = OracleGraph { nodes: &nodes_a, edges: &edges_a };
-                oracle_a.insert((r as u8, s, t), oracle_paths_between(&g, &dfa_mod3, r, s, t, 12, 4));
+                let g = OracleGraph {
+                    nodes: &nodes_a,
+                    edges: &edges_a,
+                };
+                oracle_a.insert(
+                    (r as u8, s, t),
+                    oracle_paths_between(&g, &dfa_mod3, r, s, t, 12, 4),
+                );
             }
         }
     }
@@ -2486,23 +2848,108 @@ fn test_nonsimple_and_nontrail_shortest_walks_strict_hierarchy() {
         "S", "T", "U", "A", "B", "P1", "P2", "P3", "P4", "Q1", "Q2", "Q3", "Q4", "Q5",
     ];
     let edges_b = vec![
-        OracleEdge { id: 0, from: "S", label: "E", to: "T" },
-        OracleEdge { id: 1, from: "A", label: "E", to: "U" },
-        OracleEdge { id: 2, from: "U", label: "E", to: "A" },
-        OracleEdge { id: 3, from: "S", label: "E", to: "A" },
-        OracleEdge { id: 4, from: "A", label: "E", to: "B" },
-        OracleEdge { id: 5, from: "B", label: "E", to: "S" },
-        OracleEdge { id: 6, from: "S", label: "E", to: "P1" },
-        OracleEdge { id: 7, from: "P1", label: "E", to: "P2" },
-        OracleEdge { id: 8, from: "P2", label: "E", to: "P3" },
-        OracleEdge { id: 9, from: "P3", label: "E", to: "P4" },
-        OracleEdge { id: 10, from: "P4", label: "E", to: "T" },
-        OracleEdge { id: 11, from: "S", label: "E", to: "Q1" },
-        OracleEdge { id: 12, from: "Q1", label: "E", to: "Q2" },
-        OracleEdge { id: 13, from: "Q2", label: "E", to: "Q3" },
-        OracleEdge { id: 14, from: "Q3", label: "E", to: "Q4" },
-        OracleEdge { id: 15, from: "Q4", label: "E", to: "Q5" },
-        OracleEdge { id: 16, from: "Q5", label: "E", to: "S" },
+        OracleEdge {
+            id: 0,
+            from: "S",
+            label: "E",
+            to: "T",
+        },
+        OracleEdge {
+            id: 1,
+            from: "A",
+            label: "E",
+            to: "U",
+        },
+        OracleEdge {
+            id: 2,
+            from: "U",
+            label: "E",
+            to: "A",
+        },
+        OracleEdge {
+            id: 3,
+            from: "S",
+            label: "E",
+            to: "A",
+        },
+        OracleEdge {
+            id: 4,
+            from: "A",
+            label: "E",
+            to: "B",
+        },
+        OracleEdge {
+            id: 5,
+            from: "B",
+            label: "E",
+            to: "S",
+        },
+        OracleEdge {
+            id: 6,
+            from: "S",
+            label: "E",
+            to: "P1",
+        },
+        OracleEdge {
+            id: 7,
+            from: "P1",
+            label: "E",
+            to: "P2",
+        },
+        OracleEdge {
+            id: 8,
+            from: "P2",
+            label: "E",
+            to: "P3",
+        },
+        OracleEdge {
+            id: 9,
+            from: "P3",
+            label: "E",
+            to: "P4",
+        },
+        OracleEdge {
+            id: 10,
+            from: "P4",
+            label: "E",
+            to: "T",
+        },
+        OracleEdge {
+            id: 11,
+            from: "S",
+            label: "E",
+            to: "Q1",
+        },
+        OracleEdge {
+            id: 12,
+            from: "Q1",
+            label: "E",
+            to: "Q2",
+        },
+        OracleEdge {
+            id: 13,
+            from: "Q2",
+            label: "E",
+            to: "Q3",
+        },
+        OracleEdge {
+            id: 14,
+            from: "Q3",
+            label: "E",
+            to: "Q4",
+        },
+        OracleEdge {
+            id: 15,
+            from: "Q4",
+            label: "E",
+            to: "Q5",
+        },
+        OracleEdge {
+            id: 16,
+            from: "Q5",
+            label: "E",
+            to: "S",
+        },
     ];
     let (_tmp_b, db_b) = build_db_from_spec(&nodes_b, &edges_b);
     let rpq_ge3 = "(:E | ^:E){3,}";
@@ -2513,16 +2960,40 @@ fn test_nonsimple_and_nontrail_shortest_walks_strict_hierarchy() {
     assert_rpq_matches_oracle_dfa(&db_b, rpq_ge4, &dfa_ge4, &["E"]);
 
     // S -> T along (:E | ^:E){3,}: WALKS=3 (S->T<-S->T), TRAILS=4 (S->A->B->S->T), SIMPLE=5, ACYCLIC=5
-    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST WALKS", rpq_ge3, "T"), Some(3));
-    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST TRAILS", rpq_ge3, "T"), Some(4));
-    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST SIMPLE", rpq_ge3, "T"), Some(5));
-    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST ACYCLIC", rpq_ge3, "T"), Some(5));
+    assert_eq!(
+        shortest_len(&db_b, "S", "ALL SHORTEST WALKS", rpq_ge3, "T"),
+        Some(3)
+    );
+    assert_eq!(
+        shortest_len(&db_b, "S", "ALL SHORTEST TRAILS", rpq_ge3, "T"),
+        Some(4)
+    );
+    assert_eq!(
+        shortest_len(&db_b, "S", "ALL SHORTEST SIMPLE", rpq_ge3, "T"),
+        Some(5)
+    );
+    assert_eq!(
+        shortest_len(&db_b, "S", "ALL SHORTEST ACYCLIC", rpq_ge3, "T"),
+        Some(5)
+    );
 
     // S -> S along (:E | ^:E){4,}: WALKS=4, TRAILS=5 (2-cycle + 3-cycle), SIMPLE=6 (6-cycle), ACYCLIC=None
-    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST WALKS", rpq_ge4, "S"), Some(4));
-    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST TRAILS", rpq_ge4, "S"), Some(5));
-    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST SIMPLE", rpq_ge4, "S"), Some(6));
-    assert_eq!(shortest_len(&db_b, "S", "ALL SHORTEST ACYCLIC", rpq_ge4, "S"), None);
+    assert_eq!(
+        shortest_len(&db_b, "S", "ALL SHORTEST WALKS", rpq_ge4, "S"),
+        Some(4)
+    );
+    assert_eq!(
+        shortest_len(&db_b, "S", "ALL SHORTEST TRAILS", rpq_ge4, "S"),
+        Some(5)
+    );
+    assert_eq!(
+        shortest_len(&db_b, "S", "ALL SHORTEST SIMPLE", rpq_ge4, "S"),
+        Some(6)
+    );
+    assert_eq!(
+        shortest_len(&db_b, "S", "ALL SHORTEST ACYCLIC", rpq_ge4, "S"),
+        None
+    );
 
     for (rpq, dfa) in [(rpq_ge3, &dfa_ge3), (rpq_ge4, &dfa_ge4)] {
         let mut oracle_b = std::collections::HashMap::new();
@@ -2534,8 +3005,14 @@ fn test_nonsimple_and_nontrail_shortest_walks_strict_hierarchy() {
         ] {
             for &s in &nodes_b {
                 for &t in &nodes_b {
-                    let g = OracleGraph { nodes: &nodes_b, edges: &edges_b };
-                    oracle_b.insert((r as u8, s, t), oracle_paths_between(&g, dfa, r, s, t, 12, 4));
+                    let g = OracleGraph {
+                        nodes: &nodes_b,
+                        edges: &edges_b,
+                    };
+                    oracle_b.insert(
+                        (r as u8, s, t),
+                        oracle_paths_between(&g, dfa, r, s, t, 12, 4),
+                    );
                 }
             }
         }
@@ -2579,20 +3056,82 @@ fn test_nonsimple_nontrail_backtrack_bowtie_and_oscillation_all_semantics() {
     //   1. Edge-backtrack gadget: X -[:A]-> Y, X -[:B]-> Z, Y -[:B]-> W, X -[:C]-> T
     //   2. Bowtie/lollipop gadget: S -[:A]-> M, M -[:B]-> L, L -[:C]-> M, M -[:D]-> T2
     //   3. DFA-state-revisit cycle gadget: P0 -[:A]-> P1, P1 -[:B]-> P0, P0 -[:C]-> P2, P1 -[:C]-> P3
-    let nodes = ["X", "Y", "Z", "W", "T", "S", "M", "L", "T2", "P0", "P1", "P2", "P3"];
+    let nodes = [
+        "X", "Y", "Z", "W", "T", "S", "M", "L", "T2", "P0", "P1", "P2", "P3",
+    ];
     let edges = vec![
-        OracleEdge { id: 0, from: "X", label: "A", to: "Y" },
-        OracleEdge { id: 1, from: "X", label: "B", to: "Z" },
-        OracleEdge { id: 2, from: "Y", label: "B", to: "W" },
-        OracleEdge { id: 3, from: "X", label: "C", to: "T" },
-        OracleEdge { id: 4, from: "S", label: "A", to: "M" },
-        OracleEdge { id: 5, from: "M", label: "B", to: "L" },
-        OracleEdge { id: 6, from: "L", label: "C", to: "M" },
-        OracleEdge { id: 7, from: "M", label: "D", to: "T2" },
-        OracleEdge { id: 8, from: "P0", label: "A", to: "P1" },
-        OracleEdge { id: 9, from: "P1", label: "B", to: "P0" },
-        OracleEdge { id: 10, from: "P0", label: "C", to: "P2" },
-        OracleEdge { id: 11, from: "P1", label: "C", to: "P3" },
+        OracleEdge {
+            id: 0,
+            from: "X",
+            label: "A",
+            to: "Y",
+        },
+        OracleEdge {
+            id: 1,
+            from: "X",
+            label: "B",
+            to: "Z",
+        },
+        OracleEdge {
+            id: 2,
+            from: "Y",
+            label: "B",
+            to: "W",
+        },
+        OracleEdge {
+            id: 3,
+            from: "X",
+            label: "C",
+            to: "T",
+        },
+        OracleEdge {
+            id: 4,
+            from: "S",
+            label: "A",
+            to: "M",
+        },
+        OracleEdge {
+            id: 5,
+            from: "M",
+            label: "B",
+            to: "L",
+        },
+        OracleEdge {
+            id: 6,
+            from: "L",
+            label: "C",
+            to: "M",
+        },
+        OracleEdge {
+            id: 7,
+            from: "M",
+            label: "D",
+            to: "T2",
+        },
+        OracleEdge {
+            id: 8,
+            from: "P0",
+            label: "A",
+            to: "P1",
+        },
+        OracleEdge {
+            id: 9,
+            from: "P1",
+            label: "B",
+            to: "P0",
+        },
+        OracleEdge {
+            id: 10,
+            from: "P0",
+            label: "C",
+            to: "P2",
+        },
+        OracleEdge {
+            id: 11,
+            from: "P1",
+            label: "C",
+            to: "P3",
+        },
     ];
     let (_tmp, db) = build_db_from_spec(&nodes, &edges);
 
@@ -2650,8 +3189,14 @@ fn test_nonsimple_nontrail_backtrack_bowtie_and_oscillation_all_semantics() {
         ] {
             for &s in &nodes {
                 for &t in &nodes {
-                    let g = OracleGraph { nodes: &nodes, edges: &edges };
-                    oracle_cache.insert((r as u8, s, t), oracle_paths_between(&g, dfa, r, s, t, 12, 4));
+                    let g = OracleGraph {
+                        nodes: &nodes,
+                        edges: &edges,
+                    };
+                    oracle_cache.insert(
+                        (r as u8, s, t),
+                        oracle_paths_between(&g, dfa, r, s, t, 12, 4),
+                    );
                 }
             }
         }
@@ -2718,7 +3263,13 @@ fn test_nonsimple_nontrail_backtrack_bowtie_and_oscillation_all_semantics() {
     );
     assert!(query_check_paths(&db, "X", "ALL TRAILS", ":A / ^:A / :B", "Z").is_empty());
     assert_eq!(
-        query_check_paths(&db, "X", "ALL SHORTEST WALKS", ":A / :B / ^:B / ^:A / :C", "T"),
+        query_check_paths(
+            &db,
+            "X",
+            "ALL SHORTEST WALKS",
+            ":A / :B / ^:B / ^:A / :C",
+            "T"
+        ),
         vec!["(X)-[:A]->(Y)-[:B]->(W)<-[:B]-(Y)<-[:A]-(X)-[:C]->(T)"]
     );
     assert!(query_check_paths(&db, "S", "ALL SIMPLE", ":A / :B / :C / :D", "T2").is_empty());
@@ -2741,15 +3292,35 @@ fn test_simple_vs_trails_incomparability_selfloop_bidir_and_parallel_same_label(
     {
         let nodes = ["A", "B", "C"];
         let edges = vec![
-            OracleEdge { id: 0, from: "A", label: "E", to: "B" },
-            OracleEdge { id: 1, from: "B", label: "E", to: "A" },
-            OracleEdge { id: 2, from: "A", label: "E", to: "C" },
+            OracleEdge {
+                id: 0,
+                from: "A",
+                label: "E",
+                to: "B",
+            },
+            OracleEdge {
+                id: 1,
+                from: "B",
+                label: "E",
+                to: "A",
+            },
+            OracleEdge {
+                id: 2,
+                from: "A",
+                label: "E",
+                to: "C",
+            },
         ];
         // Wait: A->B->A is a 2-cycle with 2 distinct edges, so use isolated edge D->F for pure 1-edge backtrack!
         let mut all_nodes = nodes.to_vec();
         all_nodes.extend(["D", "F"]);
         let mut all_edges = edges;
-        all_edges.push(OracleEdge { id: 3, from: "D", label: "E", to: "F" });
+        all_edges.push(OracleEdge {
+            id: 3,
+            from: "D",
+            label: "E",
+            to: "F",
+        });
         let (_tmp, db) = build_db_from_spec(&all_nodes, &all_edges);
 
         // D -> F -> D: SIMPLE allows (1 path), TRAILS & ACYCLIC return 0
@@ -2782,7 +3353,12 @@ fn test_simple_vs_trails_incomparability_selfloop_bidir_and_parallel_same_label(
     // 2. Bidirectional single self-loop U -[:S]-> U
     {
         let nodes = ["U"];
-        let edges = vec![OracleEdge { id: 0, from: "U", label: "S", to: "U" }];
+        let edges = vec![OracleEdge {
+            id: 0,
+            from: "U",
+            label: "S",
+            to: "U",
+        }];
         let (_tmp, db) = build_db_from_spec(&nodes, &edges);
 
         let dfa_single = OracleDfa::bidir_single("S");
@@ -2796,7 +3372,10 @@ fn test_simple_vs_trails_incomparability_selfloop_bidir_and_parallel_same_label(
                 OracleRestrictor::Simple,
                 OracleRestrictor::Acyclic,
             ] {
-                let g = OracleGraph { nodes: &nodes, edges: &edges };
+                let g = OracleGraph {
+                    nodes: &nodes,
+                    edges: &edges,
+                };
                 let oracle = oracle_paths_between(&g, dfa, r, "U", "U", 12, 4);
                 for (mode_str, selector, r2) in &modes {
                     if *r2 != r {
@@ -2837,9 +3416,18 @@ fn test_simple_vs_trails_incomparability_selfloop_bidir_and_parallel_same_label(
             }
         }
 
-        assert_eq!(query_check_paths(&db, "U", "ALL TRAILS", "(:S | ^:S)+", "U").len(), 2);
-        assert_eq!(query_check_paths(&db, "U", "ALL SIMPLE", "(:S | ^:S)+", "U").len(), 2);
-        assert_eq!(query_check_paths(&db, "U", "ALL ACYCLIC", "(:S | ^:S)+", "U").len(), 0);
+        assert_eq!(
+            query_check_paths(&db, "U", "ALL TRAILS", "(:S | ^:S)+", "U").len(),
+            2
+        );
+        assert_eq!(
+            query_check_paths(&db, "U", "ALL SIMPLE", "(:S | ^:S)+", "U").len(),
+            2
+        );
+        assert_eq!(
+            query_check_paths(&db, "U", "ALL ACYCLIC", "(:S | ^:S)+", "U").len(),
+            0
+        );
         assert_eq!(
             query_check_paths(&db, "U", "SHORTEST 2 GROUPS WALKS", "(:S | ^:S)+", "U").len(),
             6
@@ -2850,25 +3438,42 @@ fn test_simple_vs_trails_incomparability_selfloop_bidir_and_parallel_same_label(
     {
         let nodes = ["P1", "P2", "P3"];
         let edges = vec![
-            OracleEdge { id: 0, from: "P1", label: "Par", to: "P2" },
-            OracleEdge { id: 1, from: "P1", label: "Par", to: "P2" },
-            OracleEdge { id: 2, from: "P2", label: "Par", to: "P3" },
+            OracleEdge {
+                id: 0,
+                from: "P1",
+                label: "Par",
+                to: "P2",
+            },
+            OracleEdge {
+                id: 1,
+                from: "P1",
+                label: "Par",
+                to: "P2",
+            },
+            OracleEdge {
+                id: 2,
+                from: "P2",
+                label: "Par",
+                to: "P3",
+            },
         ];
         let (_tmp, db) = build_db_from_spec(&nodes, &edges);
 
         // Verify distinct EdgeIds exist in DB (0, 1, 2)
-        let eid_rows = db
-            .query("MATCH (P1)-[?e :Par]->(P2) RETURN ?e")
-            .unwrap();
+        let eid_rows = db.query("MATCH (P1)-[?e :Par]->(P2) RETURN ?e").unwrap();
         assert_eq!(eid_rows.len(), 2);
 
         // ANY / ANY SHORTEST WALKS returns 1 path
         assert_eq!(
-            db.query("MATCH (P1)=[ANY WALKS ?p :Par+]=>(P2) RETURN ?p").unwrap().len(),
+            db.query("MATCH (P1)=[ANY WALKS ?p :Par+]=>(P2) RETURN ?p")
+                .unwrap()
+                .len(),
             1
         );
         assert_eq!(
-            db.query("MATCH (P1)=[ANY SHORTEST WALKS ?p :Par+]=>(P2) RETURN ?p").unwrap().len(),
+            db.query("MATCH (P1)=[ANY SHORTEST WALKS ?p :Par+]=>(P2) RETURN ?p")
+                .unwrap()
+                .len(),
             1
         );
 
@@ -2909,21 +3514,19 @@ fn test_simple_vs_trails_incomparability_selfloop_bidir_and_parallel_same_label(
 
         // Full edge-ID-aware oracle check across all 39 modes on `(:Par | ^:Par)+`
         let dfa_bidir = OracleDfa::bidir_plus("Par");
-        let g = OracleGraph { nodes: &nodes, edges: &edges };
+        let g = OracleGraph {
+            nodes: &nodes,
+            edges: &edges,
+        };
         let modes = all_gql_semantic_modes();
         for (mode_str, selector, restrictor) in &modes {
             for &(s, t) in &[("P1", "P1"), ("P1", "P2"), ("P1", "P3")] {
-                let oracle = oracle_paths_between_with_edge_ids(
-                    &g,
-                    &dfa_bidir,
-                    *restrictor,
-                    s,
-                    t,
-                    12,
-                    4,
-                );
+                let oracle =
+                    oracle_paths_between_with_edge_ids(&g, &dfa_bidir, *restrictor, s, t, 12, 4);
                 let actual: Vec<String> = db
-                    .query(&format!("MATCH ({s})=[{mode_str} ?p (:Par | ^:Par)+]=>({t}) RETURN ?p"))
+                    .query(&format!(
+                        "MATCH ({s})=[{mode_str} ?p (:Par | ^:Par)+]=>({t}) RETURN ?p"
+                    ))
                     .unwrap()
                     .into_rows()
                     .into_iter()
@@ -2949,10 +3552,30 @@ fn test_rpq_automaton_quantifiers_inverted_groups_and_multi_final_hub_skew() {
     {
         let nodes = ["N1", "N2", "N3", "N4", "ISO"];
         let edges = vec![
-            OracleEdge { id: 0, from: "N1", label: "A", to: "N2" },
-            OracleEdge { id: 1, from: "N2", label: "B", to: "N3" },
-            OracleEdge { id: 2, from: "N3", label: "A", to: "N4" },
-            OracleEdge { id: 3, from: "N2", label: "C", to: "N1" },
+            OracleEdge {
+                id: 0,
+                from: "N1",
+                label: "A",
+                to: "N2",
+            },
+            OracleEdge {
+                id: 1,
+                from: "N2",
+                label: "B",
+                to: "N3",
+            },
+            OracleEdge {
+                id: 2,
+                from: "N3",
+                label: "A",
+                to: "N4",
+            },
+            OracleEdge {
+                id: 3,
+                from: "N2",
+                label: "C",
+                to: "N1",
+            },
         ];
         let (_tmp, db) = build_db_from_spec(&nodes, &edges);
 
@@ -2966,14 +3589,38 @@ fn test_rpq_automaton_quantifiers_inverted_groups_and_multi_final_hub_skew() {
             ("^(:A / ^:C / :A)", "^:A / :C / ^:A"),
         ];
         for (inv_rpq, manual_rpq) in pairs {
-            for mode in ["ANY SHORTEST WALKS", "ALL SHORTEST WALKS", "ALL TRAILS", "SHORTEST 3 WALKS"] {
-                let q1 = format!("MATCH (?s)=[{mode} ?p {inv_rpq}]=>(?t) RETURN STR(?s), STR(?t), STR(?p)");
-                let q2 = format!("MATCH (?s)=[{mode} ?p {manual_rpq}]=>(?t) RETURN STR(?s), STR(?t), STR(?p)");
-                let mut r1: Vec<String> = db.query(&q1).unwrap().into_rows().into_iter().map(|r| format!("{:?}", r.values())).collect();
-                let mut r2: Vec<String> = db.query(&q2).unwrap().into_rows().into_iter().map(|r| format!("{:?}", r.values())).collect();
+            for mode in [
+                "ANY SHORTEST WALKS",
+                "ALL SHORTEST WALKS",
+                "ALL TRAILS",
+                "SHORTEST 3 WALKS",
+            ] {
+                let q1 = format!(
+                    "MATCH (?s)=[{mode} ?p {inv_rpq}]=>(?t) RETURN STR(?s), STR(?t), STR(?p)"
+                );
+                let q2 = format!(
+                    "MATCH (?s)=[{mode} ?p {manual_rpq}]=>(?t) RETURN STR(?s), STR(?t), STR(?p)"
+                );
+                let mut r1: Vec<String> = db
+                    .query(&q1)
+                    .unwrap()
+                    .into_rows()
+                    .into_iter()
+                    .map(|r| format!("{:?}", r.values()))
+                    .collect();
+                let mut r2: Vec<String> = db
+                    .query(&q2)
+                    .unwrap()
+                    .into_rows()
+                    .into_iter()
+                    .map(|r| format!("{:?}", r.values()))
+                    .collect();
                 r1.sort();
                 r2.sort();
-                assert_eq!(r1, r2, "Mismatch between `{inv_rpq}` and `{manual_rpq}` in {mode}");
+                assert_eq!(
+                    r1, r2,
+                    "Mismatch between `{inv_rpq}` and `{manual_rpq}` in {mode}"
+                );
             }
         }
 
@@ -3107,7 +3754,8 @@ fn test_rpq_automaton_quantifiers_inverted_groups_and_multi_final_hub_skew() {
         }
         db.execute(&format!("INSERT {}", stmts.join(", "))).unwrap();
 
-        let q_check = "MATCH (A)=[ALL SHORTEST WALKS ?p :Common / ^:Common / :Rare]=>(C) RETURN STR(?p)";
+        let q_check =
+            "MATCH (A)=[ALL SHORTEST WALKS ?p :Common / ^:Common / :Rare]=>(C) RETURN STR(?p)";
         let explain = db.explain(q_check, false).unwrap().to_string();
         assert!(
             explain.contains("PathAllShortestCheck"),
@@ -3117,11 +3765,14 @@ fn test_rpq_automaton_quantifiers_inverted_groups_and_multi_final_hub_skew() {
         assert_eq!(res.len(), 1);
         assert_eq!(
             res.rows()[0].get(0),
-            Some(&Value::string("(A)-[:Common]->(B)<-[:Common]-(A)-[:Rare]->(C)"))
+            Some(&Value::string(
+                "(A)-[:Common]->(B)<-[:Common]-(A)-[:Rare]->(C)"
+            ))
         );
 
         // Unfixed reverse `(?s)=[ALL TRAILS ?p :Common+ / :Rare]=>(?t)`
-        let q_unfixed = "MATCH (?s)=[ALL TRAILS ?p :Common+ / :Rare]=>(?t) RETURN STR(?s), STR(?t), STR(?p)";
+        let q_unfixed =
+            "MATCH (?s)=[ALL TRAILS ?p :Common+ / :Rare]=>(?t) RETURN STR(?s), STR(?t), STR(?p)";
         let explain_unf = db.explain(q_unfixed, false).unwrap().to_string();
         assert!(
             explain_unf.contains("UnfixedComposite") && explain_unf.contains("reverse"),
@@ -3135,7 +3786,10 @@ fn test_rpq_automaton_quantifiers_inverted_groups_and_multi_final_hub_skew() {
                 Value::String(s) => s.to_string(),
                 other => panic!("Expected string, got {other:?}"),
             };
-            assert!(p_str.ends_with("-[:Common]->(A)-[:Rare]->(C)"), "got {p_str}");
+            assert!(
+                p_str.ends_with("-[:Common]->(A)-[:Rare]->(C)"),
+                "got {p_str}"
+            );
         }
     }
 }
@@ -3150,17 +3804,47 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
             DatabaseConfig::default().with_buffer_pool_mb(4),
         )
         .unwrap();
-        assert_eq!(db.query("MATCH (?s)=[:E*]=>(?t) RETURN ?s, ?t").unwrap().len(), 0);
-        assert_eq!(db.query("MATCH (?s)=[:NoSuch*]=>(?t) RETURN ?s, ?t").unwrap().len(), 0);
-        assert_eq!(db.query("MATCH (?s)=[:E+]=>(?t) RETURN ?s, ?t").unwrap().len(), 0);
+        assert_eq!(
+            db.query("MATCH (?s)=[:E*]=>(?t) RETURN ?s, ?t")
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            db.query("MATCH (?s)=[:NoSuch*]=>(?t) RETURN ?s, ?t")
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            db.query("MATCH (?s)=[:E+]=>(?t) RETURN ?s, ?t")
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     // 2. Isolated node, same endpoint variable, endpoint-only parity, MQL clauses & re-entrancy
     let nodes = ["A", "B", "C", "ISO"];
     let edges = vec![
-        OracleEdge { id: 0, from: "A", label: "E", to: "B" },
-        OracleEdge { id: 1, from: "B", label: "E", to: "A" },
-        OracleEdge { id: 2, from: "A", label: "E", to: "C" },
+        OracleEdge {
+            id: 0,
+            from: "A",
+            label: "E",
+            to: "B",
+        },
+        OracleEdge {
+            id: 1,
+            from: "B",
+            label: "E",
+            to: "A",
+        },
+        OracleEdge {
+            id: 2,
+            from: "A",
+            label: "E",
+            to: "C",
+        },
     ];
     let (_tmp, db) = build_db_from_spec(&nodes, &edges);
 
@@ -3169,9 +3853,16 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
     // Isolated node on nullable vs non-nullable across ALL 39 mode configs
     for (mode_str, _, _) in &modes {
         let star_iso = query_check_paths(&db, "ISO", mode_str, ":E*", "ISO");
-        assert_eq!(star_iso, vec!["(ISO)"], "Failed nullable ISO for {mode_str}");
+        assert_eq!(
+            star_iso,
+            vec!["(ISO)"],
+            "Failed nullable ISO for {mode_str}"
+        );
         let plus_iso = query_check_paths(&db, "ISO", mode_str, ":E+", "ISO");
-        assert!(plus_iso.is_empty(), "Failed non-nullable ISO for {mode_str}");
+        assert!(
+            plus_iso.is_empty(),
+            "Failed non-nullable ISO for {mode_str}"
+        );
     }
 
     // Same endpoint variable `(?x)=[MODE ?p RPQ]=>(?x)` (both unfixed and pre-bound)
@@ -3180,7 +3871,10 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
             if matches!(selector, OracleSelector::ShortestK(10)) {
                 continue;
             }
-            let g = OracleGraph { nodes: &nodes, edges: &edges };
+            let g = OracleGraph {
+                nodes: &nodes,
+                edges: &edges,
+            };
             let dfa = match rpq {
                 ":E+" => OracleDfa::plus("E"),
                 ":E*" => OracleDfa::star("E"),
@@ -3252,7 +3946,9 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
             })
             .collect();
         let mut with_p: Vec<String> = db
-            .query(&format!("MATCH (A)=[{mode_str} ?p :E+]=>(?t) RETURN STR(?t)"))
+            .query(&format!(
+                "MATCH (A)=[{mode_str} ?p :E+]=>(?t) RETURN STR(?t)"
+            ))
             .unwrap()
             .into_rows()
             .into_iter()
@@ -3263,7 +3959,10 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
             .collect();
         ep_only.sort();
         with_p.sort();
-        assert_eq!(ep_only, with_p, "Endpoint-only parity failed for {mode_str}");
+        assert_eq!(
+            ep_only, with_p,
+            "Endpoint-only parity failed for {mode_str}"
+        );
     }
 
     // SHORTEST 1 == ANY SHORTEST and SHORTEST 1 GROUPS == ALL SHORTEST across all 4 restrictors
@@ -3337,8 +4036,18 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
         .query("MATCH (?x :Node) RETURN ?x UNION MATCH (A)=[?x :E+]=>(B) RETURN ?x")
         .unwrap();
     assert_eq!(mixed.len(), node_count + 1);
-    assert!(mixed.rows().iter().any(|r| matches!(r.get(0), Some(Value::Path(_)))));
-    assert!(mixed.rows().iter().all(|r| !matches!(r.get(0), Some(Value::Null))));
+    assert!(
+        mixed
+            .rows()
+            .iter()
+            .any(|r| matches!(r.get(0), Some(Value::Path(_))))
+    );
+    assert!(
+        mixed
+            .rows()
+            .iter()
+            .all(|r| !matches!(r.get(0), Some(Value::Null)))
+    );
 
     // Negative error tests: path variable collisions, duplicate path vars, invalid bounds
     for bad in [
@@ -3364,11 +4073,9 @@ fn test_path_materialization_elision_correctness() {
     //   S -> M2 -> T
     //   ISO (disconnected)
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
     db.execute(
         "INSERT (S :N), (M1 :N), (M2 :N), (T :N), (ISO :N), \
          (S)-[:E]->(M1), (M1)-[:E]->(T), (S)-[:E]->(M2), (M2)-[:E]->(T)",
@@ -3376,7 +4083,9 @@ fn test_path_materialization_elision_correctness() {
     .unwrap();
 
     let single_int = |q: &str| -> i64 {
-        let res = db.query(q).unwrap_or_else(|e| panic!("Query failed: {q}: {e}"));
+        let res = db
+            .query(q)
+            .unwrap_or_else(|e| panic!("Query failed: {q}: {e}"));
         assert_eq!(res.len(), 1, "Expected 1 row for: {q}");
         match res.rows()[0].get(0) {
             Some(Value::Int(i)) => *i,
@@ -3385,18 +4094,45 @@ fn test_path_materialization_elision_correctness() {
     };
 
     // 1. Existence-only COUNT(?p) across Enum & Check & multi-path selectors
-    assert_eq!(single_int("MATCH (S)=[ANY SHORTEST ?p :E+]=>(?t) RETURN COUNT(?p)"), 3);
-    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(?t) RETURN COUNT(?p)"), 4);
-    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN COUNT(?p)"), 2);
-    assert_eq!(single_int("MATCH (S)=[SHORTEST 2 WALKS ?p :E+]=>(T) RETURN COUNT(?p)"), 2);
-    assert_eq!(single_int("MATCH (S)=[ALL TRAILS ?p :E+]=>(T) RETURN COUNT(?p)"), 2);
-    assert_eq!(single_int("MATCH (S)=[ANY SHORTEST ?p :E+]=>(ISO) RETURN COUNT(?p)"), 0);
+    assert_eq!(
+        single_int("MATCH (S)=[ANY SHORTEST ?p :E+]=>(?t) RETURN COUNT(?p)"),
+        3
+    );
+    assert_eq!(
+        single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(?t) RETURN COUNT(?p)"),
+        4
+    );
+    assert_eq!(
+        single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN COUNT(?p)"),
+        2
+    );
+    assert_eq!(
+        single_int("MATCH (S)=[SHORTEST 2 WALKS ?p :E+]=>(T) RETURN COUNT(?p)"),
+        2
+    );
+    assert_eq!(
+        single_int("MATCH (S)=[ALL TRAILS ?p :E+]=>(T) RETURN COUNT(?p)"),
+        2
+    );
+    assert_eq!(
+        single_int("MATCH (S)=[ANY SHORTEST ?p :E+]=>(ISO) RETURN COUNT(?p)"),
+        0
+    );
 
     // 2. COUNT(DISTINCT ?p) and COUNT(DISTINCT *) MUST still materialize distinct GraphPaths!
     //    If ?p were wrongly replaced by a constant sentinel, COUNT(DISTINCT ?p) would return 1 instead of 2.
-    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN COUNT(DISTINCT ?p)"), 2);
-    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(?t) RETURN COUNT(DISTINCT ?p)"), 4);
-    assert_eq!(single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN COUNT(DISTINCT *)"), 2);
+    assert_eq!(
+        single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN COUNT(DISTINCT ?p)"),
+        2
+    );
+    assert_eq!(
+        single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(?t) RETURN COUNT(DISTINCT ?p)"),
+        4
+    );
+    assert_eq!(
+        single_int("MATCH (S)=[ALL SHORTEST ?p :E+]=>(T) RETURN COUNT(DISTINCT *)"),
+        2
+    );
 
     // 3. OPTIONAL + existence-only consumers: matched => non-null, unmatched => Null!
     assert_eq!(
@@ -3416,9 +4152,7 @@ fn test_path_materialization_elision_correctness() {
         2 // T and ISO
     );
     assert_eq!(
-        single_int(
-            "MATCH (?x :N) OPTIONAL { (?x)=[ANY SHORTEST ?p :E+]=>(ISO) } RETURN COUNT(?p)"
-        ),
+        single_int("MATCH (?x :N) OPTIONAL { (?x)=[ANY SHORTEST ?p :E+]=>(ISO) } RETURN COUNT(?p)"),
         0
     );
 
@@ -3464,11 +4198,9 @@ fn test_restricted_check_co_reachability_and_fallback() {
     //    P0 -[:A]-> P3 -[:A]-> P4 -[:B]-> P5 -[:C]-> P2 (valid ACYCLIC len 4 under :A+ / :B / :C!)
     // 3. Dead-end clique trap attached to P0 (K4) that cannot reach P2 or DEAD.
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
     db.execute(
         "INSERT (L1 :N), (L2 :N), (L3 :N), (DEAD :N), \
          (L1)-[:E]->(L2), (L2)-[:E]->(L3), (L3)-[:E]->(L1), \
@@ -3493,19 +4225,35 @@ fn test_restricted_check_co_reachability_and_fallback() {
     // (b) ANY ACYCLIC / ANY SIMPLE on (:A+ / :B / :C) from P0 to P2:
     //     Shortest walk is len 3 (P0->P1->P0->P2, repeats P0!), invalid for both ACYCLIC & SIMPLE.
     //     Must fall back to Stage 3, prune the cyclic trap K4, and find the len-4 acyclic path!
-    for mode in ["ANY ACYCLIC", "ANY SIMPLE", "ALL SHORTEST ACYCLIC", "ALL SHORTEST SIMPLE"] {
+    for mode in [
+        "ANY ACYCLIC",
+        "ANY SIMPLE",
+        "ALL SHORTEST ACYCLIC",
+        "ALL SHORTEST SIMPLE",
+    ] {
         let q = format!("MATCH (P0)=[{mode} ?p :A+ / :B / :C]=>(P2) RETURN LEN(?p), STR(?p)");
         let res = db.query(&q).unwrap();
         assert_eq!(res.len(), 1, "Expected 1 path for {mode}");
-        assert_eq!(res.rows()[0].get(0), Some(&Value::Int(4)), "Expected len 4 for {mode}");
+        assert_eq!(
+            res.rows()[0].get(0),
+            Some(&Value::Int(4)),
+            "Expected len 4 for {mode}"
+        );
         assert_eq!(
             res.rows()[0].get(1),
-            Some(&Value::string("(P0)-[:A]->(P3)-[:A]->(P4)-[:B]->(P5)-[:C]->(P2)"))
+            Some(&Value::string(
+                "(P0)-[:A]->(P3)-[:A]->(P4)-[:B]->(P5)-[:C]->(P2)"
+            ))
         );
     }
 
     // (c) Unreachable bounded restricted checks into DEAD (even with cyclic trap K4 attached!)
-    for mode in ["ANY SIMPLE", "ALL TRAILS", "ANY ACYCLIC", "ALL SHORTEST TRAILS"] {
+    for mode in [
+        "ANY SIMPLE",
+        "ALL TRAILS",
+        "ANY ACYCLIC",
+        "ALL SHORTEST TRAILS",
+    ] {
         let q = format!("MATCH (P0)=[{mode} ?p :A{{1,8}}]=>(DEAD) RETURN COUNT(?p)");
         let res = db.query(&q).unwrap();
         assert_eq!(res.rows()[0].get(0), Some(&Value::Int(0)));
@@ -3522,11 +4270,9 @@ fn test_restricted_check_co_reachability_and_fallback() {
 #[test]
 fn test_csr_cache_lazy_promotion_and_acid_invalidation() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(8),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(8))
+            .unwrap();
 
     // Create a 120-node component N0..N119 with ~720 :Knows edges (incl. parallel edges on N0->N1)
     // plus an isolated node U0.
@@ -3615,7 +4361,8 @@ fn test_csr_cache_lazy_promotion_and_acid_invalidation() {
     }
     assert!(csr_cache.cached_count() >= 1);
 
-    db.execute("MATCH (N0)-[?e :Knows]->(U0) DELETE ?e").unwrap();
+    db.execute("MATCH (N0)-[?e :Knows]->(U0) DELETE ?e")
+        .unwrap();
     let after_delete = db
         .query("MATCH (N0)=[ANY SHORTEST ?p :Knows+]=>(U0) RETURN COUNT(?p)")
         .unwrap();
@@ -3642,11 +4389,9 @@ fn test_ms_bfs_join_and_unfixed_correctness() {
     // 140 nodes (> 2 full 64-wide MS-BFS batches!) across two components + isolated nodes +
     // duplicate lhs sources via two groups pointing to the same starting node.
     let tmp = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        tmp.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(8),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(8))
+            .unwrap();
 
     let mut parts = Vec::new();
     // 70-node cyclic ring R0..R69 (:Src + :E) + alternating (:A / :B)
@@ -3762,7 +4507,11 @@ fn test_ms_bfs_join_and_unfixed_correctness() {
         let ms_rows = db.query(ms_q).unwrap().len();
         let ref_rows = db.query(ref_q).unwrap().len();
         assert_eq!(ms_rows, ref_rows, "Row count mismatch for {ms_q}");
-        assert_eq!(pair_set(ms_q), pair_set(ref_q), "Pair set mismatch for {ms_q}");
+        assert_eq!(
+            pair_set(ms_q),
+            pair_set(ref_q),
+            "Pair set mismatch for {ms_q}"
+        );
     }
 
     // 2. Duplicate lhs sources (G1->D0, G2->D0, G1->R0, G2->R0) preserve exact multiplicity & lhs vars
@@ -3800,6 +4549,7 @@ fn test_ms_bfs_join_and_unfixed_correctness() {
 
 #[test]
 fn test_opt10_degree_flip_1hop_and_wide_alt_fusion() {
+    use tucodb::query::context::ExecutionContext;
     use tucodb::query::executor::binding_id_iter::BindingIdIter;
     use tucodb::query::executor::binding_id_iter::paths::{
         AnyWalksBfsEnum, PathIndexProvider, RpqDfa,
@@ -3807,7 +4557,6 @@ fn test_opt10_degree_flip_1hop_and_wide_alt_fusion() {
     use tucodb::query::logical::path::PathExpr;
     use tucodb::query::logical::pattern::VarOr;
     use tucodb::query::var::{Var, VarType};
-    use tucodb::query::context::ExecutionContext;
 
     let dir = tempfile::tempdir().unwrap();
     let db = Database::create_with_config(
@@ -4007,8 +4756,10 @@ fn test_opt10_degree_flip_1hop_and_wide_alt_fusion() {
             Some("(H0)-[:A]->(X1)-[:B]->(Y1)-[:C]->(T_seq)")
         );
         assert_eq!(
-            single_str("MATCH (T_seq)=[ALL SHORTEST ACYCLIC ?p ^:C / ^:B / ^:A]=>(H0) RETURN STR(?p)")
-                .as_deref(),
+            single_str(
+                "MATCH (T_seq)=[ALL SHORTEST ACYCLIC ?p ^:C / ^:B / ^:A]=>(H0) RETURN STR(?p)"
+            )
+            .as_deref(),
             Some("(T_seq)<-[:C]-(Y1)<-[:B]-(X1)<-[:A]-(H0)")
         );
     }

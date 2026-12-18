@@ -165,28 +165,28 @@ impl BindingExpr for RegexExpr {
                 };
                 let text_val = self.text.eval(ctx)?;
 
-                    let Value::String(pat_str) = &*pat_val else {
-                        return Ok(Cow::Owned(Value::Null));
-                    };
-                    let pat_str: &str = pat_str.as_ref();
-                    let flags_str: &str = match &flags_val {
-                        None => "",
-                        Some(v) => match &**v {
-                            Value::String(s) => s.as_ref(),
-                            _ => return Ok(Cow::Owned(Value::Null)),
-                        },
-                    };
+                let Value::String(pat_str) = &*pat_val else {
+                    return Ok(Cow::Owned(Value::Null));
+                };
+                let pat_str: &str = pat_str.as_ref();
+                let flags_str: &str = match &flags_val {
+                    None => "",
+                    Some(v) => match &**v {
+                        Value::String(s) => s.as_ref(),
+                        _ => return Ok(Cow::Owned(Value::Null)),
+                    },
+                };
 
-                    let mut guard = cache.lock().unwrap();
-                    let hit = matches!(
-                        guard.as_ref(),
-                        Some((p, f, _)) if p == pat_str && f == flags_str
-                    );
-                    if !hit {
-                        let compiled = compile_regex(pat_str, flags_str)
-                            .map_err(DatabaseError::QueryExecution)?;
-                        *guard = Some((pat_str.to_string(), flags_str.to_string(), compiled));
-                    }
+                let mut guard = cache.lock().unwrap();
+                let hit = matches!(
+                    guard.as_ref(),
+                    Some((p, f, _)) if p == pat_str && f == flags_str
+                );
+                if !hit {
+                    let compiled =
+                        compile_regex(pat_str, flags_str).map_err(DatabaseError::QueryExecution)?;
+                    *guard = Some((pat_str.to_string(), flags_str.to_string(), compiled));
+                }
                 let Some((_, _, regex)) = guard.as_ref() else {
                     unreachable!()
                 };

@@ -111,10 +111,7 @@ impl BindingIter for ShowIndexesIter {
                             "indexed_elements".to_string(),
                             u64_to_value_int(indexed_elements),
                         );
-                        stats.insert(
-                            "total_tokens".to_string(),
-                            u64_to_value_int(total_tokens),
-                        );
+                        stats.insert("total_tokens".to_string(), u64_to_value_int(total_tokens));
                     }
                 }
                 IndexKind::VectorHnsw | IndexKind::VectorIvf | IndexKind::PropertyBTree => {}

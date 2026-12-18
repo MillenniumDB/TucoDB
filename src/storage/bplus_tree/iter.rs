@@ -742,7 +742,12 @@ impl<const N: usize> BptIter<N> {
         {
             let idx = {
                 let data = leaf.page.read();
-                leaf.search_index_from_buf(&*data, self.current_pos, target, &mut self.current_record)
+                leaf.search_index_from_buf(
+                    &*data,
+                    self.current_pos,
+                    target,
+                    &mut self.current_record,
+                )
             };
             self.current_pos = idx;
             if idx < leaf.value_count as usize {
@@ -841,7 +846,12 @@ impl<const N: usize> BptIter<N> {
         {
             let idx = {
                 let data = leaf.page.read();
-                leaf.search_index_from_buf(&*data, self.current_pos, target, &mut self.current_record)
+                leaf.search_index_from_buf(
+                    &*data,
+                    self.current_pos,
+                    target,
+                    &mut self.current_record,
+                )
             };
             self.current_pos = idx;
             if idx < leaf.value_count as usize {
@@ -1081,12 +1091,9 @@ impl<'a, const N: usize> PinnedLeafScanner<'a, N> {
         {
             return None;
         }
-        let idx = self.leaf.search_index_from_buf(
-            &*self.data,
-            *self.pos,
-            target,
-            self.current_record,
-        );
+        let idx =
+            self.leaf
+                .search_index_from_buf(&*self.data, *self.pos, target, self.current_record);
         *self.pos = idx;
         if idx < self.leaf.value_count as usize {
             if *self.current_record <= self.max {

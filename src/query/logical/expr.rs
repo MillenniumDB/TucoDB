@@ -43,7 +43,10 @@ impl fmt::Display for AggregateKind {
 pub enum LogicalExpr {
     Var(Var),
     Param(String),
-    Property { var: Var, key: String },
+    Property {
+        var: Var,
+        key: String,
+    },
     Labels(Box<LogicalExpr>),
     Properties(Box<LogicalExpr>),
     Str(Box<LogicalExpr>),
@@ -112,11 +115,7 @@ impl LogicalExpr {
             }
             Self::Var(_) | Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_properties(out),
-            Self::Labels(e)
-            | Self::Properties(e)
-            | Self::Str(e)
-            | Self::Len(e)
-            | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_properties(out)
             }
             Self::Aggregate { expr, .. } => {
@@ -261,11 +260,7 @@ impl LogicalExpr {
             }
             Self::Var(_) | Self::Property { .. } | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_params(out),
-            Self::Labels(e)
-            | Self::Properties(e)
-            | Self::Str(e)
-            | Self::Len(e)
-            | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_params(out)
             }
             Self::Aggregate { expr, .. } => {
@@ -325,11 +320,7 @@ impl LogicalExpr {
             }
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_referenced_vars(out),
-            Self::Labels(e)
-            | Self::Properties(e)
-            | Self::Str(e)
-            | Self::Len(e)
-            | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_vars(out)
             }
             Self::Aggregate { expr, .. } => {
@@ -387,11 +378,7 @@ impl LogicalExpr {
             Self::Var(v) | Self::Property { var: v, .. } => var_mgr.refresh_var(v),
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.refresh_vars(var_mgr),
-            Self::Labels(e)
-            | Self::Properties(e)
-            | Self::Str(e)
-            | Self::Len(e)
-            | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
                 e.refresh_vars(var_mgr)
             }
             Self::Aggregate { expr, .. } => {

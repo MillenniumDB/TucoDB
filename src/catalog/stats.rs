@@ -112,9 +112,15 @@ impl TensorTypeMeta {
     /// The header of the node or edge store.
     pub fn store(&self, is_edge: bool) -> TensorStoreHeader {
         if is_edge {
-            TensorStoreHeader { next_slot: self.edge_next_slot, dir_root: self.edge_dir_root }
+            TensorStoreHeader {
+                next_slot: self.edge_next_slot,
+                dir_root: self.edge_dir_root,
+            }
         } else {
-            TensorStoreHeader { next_slot: self.node_next_slot, dir_root: self.node_dir_root }
+            TensorStoreHeader {
+                next_slot: self.node_next_slot,
+                dir_root: self.node_dir_root,
+            }
         }
     }
 
@@ -788,8 +794,18 @@ impl CatalogStats {
         for meta in indexes {
             let name_bytes = meta.name.as_bytes();
             let key_bytes = meta.key_or_label.as_bytes();
-            let item_size =
-                1 + 2 + name_bytes.len() + 4 + 1 + 1 + 2 + key_bytes.len() + 4 + 4 + 2 + meta.config.len();
+            let item_size = 1
+                + 2
+                + name_bytes.len()
+                + 4
+                + 1
+                + 1
+                + 2
+                + key_bytes.len()
+                + 4
+                + 4
+                + 2
+                + meta.config.len();
             advance_page(&mut current_page, &mut current_offset, item_size)?;
 
             {
@@ -841,7 +857,11 @@ impl CatalogStats {
         }
 
         for (start, len) in self.free_extents.iter() {
-            advance_page(&mut current_page, &mut current_offset, FREE_EXTENT_ENTRY_LEN)?;
+            advance_page(
+                &mut current_page,
+                &mut current_offset,
+                FREE_EXTENT_ENTRY_LEN,
+            )?;
             let mut data = current_page.write();
             data[current_offset] = StatType::FreeExtent as u8;
             write_u32(&mut *data, current_offset + 1, start);

@@ -467,10 +467,7 @@ pub fn run_explain_with_params(
 
 /// Parses and explains an MQL query string (with or without a leading `EXPLAIN [ANALYZE]` prefix).
 /// If the query starts with `EXPLAIN` or `EXPLAIN ANALYZE`, that mode is used; otherwise defaults to `analyze = false`.
-pub fn explain_query(
-    catalog: Arc<GraphCatalog>,
-    query_str: &str,
-) -> Result<ExplainReport, String> {
+pub fn explain_query(catalog: Arc<GraphCatalog>, query_str: &str) -> Result<ExplainReport, String> {
     let mut var_mgr = VarManager::new();
     let parse_start = Instant::now();
     let op = parse_query_with_catalog(query_str, &mut var_mgr, catalog.clone())?;

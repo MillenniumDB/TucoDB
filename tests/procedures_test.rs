@@ -148,7 +148,10 @@ fn call_takes_arguments_by_position_or_name() {
             "HYBRID_SEARCH dense_query must be a tensor, got NULL",
         ),
     ] {
-        let err = db.query_with_params(query, &params).unwrap_err().to_string();
+        let err = db
+            .query_with_params(query, &params)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains(expected), "{query}: {err}");
     }
 }

@@ -105,7 +105,12 @@ impl GraphPath {
     }
 
     /// Appends the formatted path to `out` (see [`Self::format_with_cache`]).
-    pub fn write_with_cache(&self, out: &mut String, catalog: &GraphCatalog, cache: &mut NameCache) {
+    pub fn write_with_cache(
+        &self,
+        out: &mut String,
+        catalog: &GraphCatalog,
+        cache: &mut NameCache,
+    ) {
         out.push('(');
         out.push_str(cache.node_name(self.start, catalog));
         out.push(')');
@@ -192,7 +197,9 @@ impl NameCache {
         if self.nodes.len() >= Self::MAX_NODES {
             self.nodes.clear();
         }
-        self.nodes.entry(nid.id).or_insert(rendered.into_boxed_str())
+        self.nodes
+            .entry(nid.id)
+            .or_insert(rendered.into_boxed_str())
     }
 
     /// Returns the rendered name of `label_id`.
@@ -222,9 +229,17 @@ impl fmt::Display for GraphPath {
         write!(f, "(_n{})", self.start.id)?;
         for step in &self.steps {
             if step.inverse {
-                write!(f, "<-[:Label({})]-(_n{})", step.label_id.id, step.node_id.id)?;
+                write!(
+                    f,
+                    "<-[:Label({})]-(_n{})",
+                    step.label_id.id, step.node_id.id
+                )?;
             } else {
-                write!(f, "-[:Label({})]->(_n{})", step.label_id.id, step.node_id.id)?;
+                write!(
+                    f,
+                    "-[:Label({})]->(_n{})",
+                    step.label_id.id, step.node_id.id
+                )?;
             }
         }
         Ok(())

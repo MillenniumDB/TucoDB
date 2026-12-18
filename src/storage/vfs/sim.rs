@@ -127,7 +127,10 @@ impl State {
         self.entries
             .iter()
             .find(|(_, e)| **e == Entry::File(ino))
-            .map_or_else(|| format!("<removed inode {ino}>"), |(p, _)| p.display().to_string())
+            .map_or_else(
+                || format!("<removed inode {ino}>"),
+                |(p, _)| p.display().to_string(),
+            )
     }
 }
 
@@ -296,7 +299,8 @@ impl SimFs {
                 }
             }
             if matches!(policy, CrashPolicy::Torn(_)) && !dropped_writes.is_empty() {
-                let (offset, bytes) = dropped_writes[rng.below(dropped_writes.len() as u64) as usize];
+                let (offset, bytes) =
+                    dropped_writes[rng.below(dropped_writes.len() as u64) as usize];
                 // Apply the write sector by sector (sectors aligned to absolute offsets),
                 // keeping each one with probability 1/2.
                 let end = offset + bytes.len() as u64;
@@ -370,7 +374,11 @@ impl SimFs {
     }
 
     fn alive(st: &State) -> io::Result<()> {
-        if st.crashed { Err(crashed_error()) } else { Ok(()) }
+        if st.crashed {
+            Err(crashed_error())
+        } else {
+            Ok(())
+        }
     }
 
     fn check_parent(st: &State, path: &Path) -> io::Result<()> {
@@ -449,7 +457,10 @@ impl SimFs {
         match st.entries.get(path) {
             Some(Entry::File(ino)) => Ok(st.inodes[*ino].current.len() as u64),
             Some(Entry::Dir) => Ok(0),
-            None => Err(io::Error::new(io::ErrorKind::NotFound, "simulated: not found")),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "simulated: not found",
+            )),
         }
     }
 
@@ -458,7 +469,10 @@ impl SimFs {
         Self::alive(&st)?;
         match st.entries.get(path) {
             Some(Entry::File(ino)) => Ok(st.inodes[*ino].current.clone()),
-            _ => Err(io::Error::new(io::ErrorKind::NotFound, "simulated: no file")),
+            _ => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "simulated: no file",
+            )),
         }
     }
 
@@ -472,7 +486,10 @@ impl SimFs {
                 st.pending_dir.push(DirOp::Remove(path.to_path_buf()));
                 Ok(())
             }
-            _ => Err(io::Error::new(io::ErrorKind::NotFound, "simulated: no file")),
+            _ => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "simulated: no file",
+            )),
         }
     }
 
@@ -488,7 +505,8 @@ impl SimFs {
         for a in missing {
             Self::mutate(&mut st, |_| format!("mkdir {}", a.display()))?;
             st.entries.insert(a.to_path_buf(), Entry::Dir);
-            st.pending_dir.push(DirOp::Create(a.to_path_buf(), Entry::Dir));
+            st.pending_dir
+                .push(DirOp::Create(a.to_path_buf(), Entry::Dir));
         }
         match st.entries.get(dir) {
             Some(Entry::File(_)) => Err(io::Error::new(
@@ -644,8 +662,18 @@ mod tests {
         fs.sync_dir(&p("/d")).unwrap();
         f.write_all_at(b"new", 0).unwrap();
 
-        assert_eq!(fs.crash_image(CrashPolicy::DropAll).contents(&p("/d/f")).unwrap(), b"old");
-        assert_eq!(fs.crash_image(CrashPolicy::KeepAll).contents(&p("/d/f")).unwrap(), b"new");
+        assert_eq!(
+            fs.crash_image(CrashPolicy::DropAll)
+                .contents(&p("/d/f"))
+                .unwrap(),
+            b"old"
+        );
+        assert_eq!(
+            fs.crash_image(CrashPolicy::KeepAll)
+                .contents(&p("/d/f"))
+                .unwrap(),
+            b"new"
+        );
     }
 
     #[test]
@@ -654,9 +682,18 @@ mod tests {
         let f = fs.open(&p("/d/f"), true, false, true).unwrap();
         f.write_all_at(b"data", 0).unwrap();
         f.sync().unwrap();
-        assert!(fs.crash_image(CrashPolicy::DropAll).contents(&p("/d/f")).is_none());
+        assert!(
+            fs.crash_image(CrashPolicy::DropAll)
+                .contents(&p("/d/f"))
+                .is_none()
+        );
         fs.sync_dir(&p("/d")).unwrap();
-        assert_eq!(fs.crash_image(CrashPolicy::DropAll).contents(&p("/d/f")).unwrap(), b"data");
+        assert_eq!(
+            fs.crash_image(CrashPolicy::DropAll)
+                .contents(&p("/d/f"))
+                .unwrap(),
+            b"data"
+        );
     }
 
     #[test]
@@ -672,10 +709,23 @@ mod tests {
         // The handle still works, and syncing it changes what a resurrected entry holds.
         f.write_all_at(b"v2", 0).unwrap();
         f.sync().unwrap();
-        assert_eq!(fs.crash_image(CrashPolicy::DropAll).contents(&p("/d/f")).unwrap(), b"v2");
-        assert!(fs.crash_image(CrashPolicy::KeepAll).contents(&p("/d/f")).is_none());
+        assert_eq!(
+            fs.crash_image(CrashPolicy::DropAll)
+                .contents(&p("/d/f"))
+                .unwrap(),
+            b"v2"
+        );
+        assert!(
+            fs.crash_image(CrashPolicy::KeepAll)
+                .contents(&p("/d/f"))
+                .is_none()
+        );
         fs.sync_dir(&p("/d")).unwrap();
-        assert!(fs.crash_image(CrashPolicy::DropAll).contents(&p("/d/f")).is_none());
+        assert!(
+            fs.crash_image(CrashPolicy::DropAll)
+                .contents(&p("/d/f"))
+                .is_none()
+        );
     }
 
     #[test]
@@ -689,7 +739,10 @@ mod tests {
 
         let mut seen_mixed = false;
         for seed in 0..64 {
-            let data = fs.crash_image(CrashPolicy::Torn(seed)).contents(&p("/d/f")).unwrap();
+            let data = fs
+                .crash_image(CrashPolicy::Torn(seed))
+                .contents(&p("/d/f"))
+                .unwrap();
             assert_eq!(data.len(), 2048);
             let sectors: Vec<u8> = data
                 .chunks(SECTOR_SIZE as usize)
@@ -713,8 +766,14 @@ mod tests {
             f.write_all_at(&[i], u64::from(i) - 1).unwrap();
         }
         for seed in 0..32 {
-            let data = fs.crash_image(CrashPolicy::Prefix(seed)).contents(&p("/d/f")).unwrap();
-            assert!(data.iter().enumerate().all(|(i, &b)| b == i as u8 + 1), "{data:?}");
+            let data = fs
+                .crash_image(CrashPolicy::Prefix(seed))
+                .contents(&p("/d/f"))
+                .unwrap();
+            assert!(
+                data.iter().enumerate().all(|(i, &b)| b == i as u8 + 1),
+                "{data:?}"
+            );
         }
     }
 
@@ -729,7 +788,11 @@ mod tests {
         assert!(fs.is_crashed());
         assert!(f.sync().is_err());
         assert!(f.len().is_err());
-        assert_eq!(fs.contents(&p("/d/f")).unwrap(), b"a", "the crashing write was applied");
+        assert_eq!(
+            fs.contents(&p("/d/f")).unwrap(),
+            b"a",
+            "the crashing write was applied"
+        );
     }
 
     #[test]
@@ -767,7 +830,10 @@ mod tests {
         assert!(fs.open(&p("/missing/f"), true, false, true).is_err());
         fs.create_dir_all(&p("/a/b")).unwrap();
         assert!(fs.open(&p("/a/b/f"), true, false, true).is_ok());
-        assert_eq!(fs.read_dir_names(&p("/a/b")).unwrap(), vec![OsString::from("f")]);
+        assert_eq!(
+            fs.read_dir_names(&p("/a/b")).unwrap(),
+            vec![OsString::from("f")]
+        );
         // New directories are entries too: lost without a sync of their parent.
         assert!(!fs.crash_image(CrashPolicy::DropAll).exists(&p("/a")));
     }

@@ -11,9 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use pyo3::exceptions::{
-    PyIndexError, PyKeyError, PyTimeoutError, PyTypeError, PyValueError,
-};
+use pyo3::exceptions::{PyIndexError, PyKeyError, PyTimeoutError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList};
 use tucodb::{
@@ -250,9 +248,7 @@ impl TimeoutGuard {
         std::thread::spawn(move || {
             let (lock, cvar) = &*done_bg;
             let guard = lock.lock().unwrap();
-            let (guard, wait_res) = cvar
-                .wait_timeout_while(guard, duration, |d| !*d)
-                .unwrap();
+            let (guard, wait_res) = cvar.wait_timeout_while(guard, duration, |d| !*d).unwrap();
             if !*guard && wait_res.timed_out() {
                 timed_out_bg.store(true, Ordering::Relaxed);
                 cancel_token.store(true, Ordering::Relaxed);

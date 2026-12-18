@@ -1,8 +1,8 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use tucodb::DatabaseError;
 use serde::Serialize;
+use tucodb::DatabaseError;
 
 /// Uniform HTTP JSON error payload returned by all `/v1/*` endpoints.
 #[derive(Debug, Clone, Serialize)]
@@ -100,10 +100,10 @@ impl ApiError {
                 }
             }
             DatabaseError::QueryExecution(_) => Self::bad_request("QUERY_EXECUTION", msg),
-            DatabaseError::BufferPoolFull => {
-                Self::service_unavailable("BUFFER_POOL_FULL", msg)
-            }
-            DatabaseError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied => {
+            DatabaseError::BufferPoolFull => Self::service_unavailable("BUFFER_POOL_FULL", msg),
+            DatabaseError::Io(ref io_err)
+                if io_err.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
                 Self::forbidden("READ_ONLY", msg)
             }
             DatabaseError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {

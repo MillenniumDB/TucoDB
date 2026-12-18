@@ -550,13 +550,29 @@ date_node :Event at:dateTime("2023-10-29T18:00:00Z")
         assert_eq!(one("+3e2"), Token::Double(300.0));
         assert_eq!(one("9223372036854775807"), Token::Integer(i64::MAX));
         assert_eq!(one("-9223372036854775808"), Token::Integer(i64::MIN));
-        for big in ["9223372036854775808", "-9223372036854775809", "+99999999999999999999"] {
-            assert!(is_invalid(&one(big), "out of range ("), "{big}: {:?}", one(big));
+        for big in [
+            "9223372036854775808",
+            "-9223372036854775809",
+            "+99999999999999999999",
+        ] {
+            assert!(
+                is_invalid(&one(big), "out of range ("),
+                "{big}: {:?}",
+                one(big)
+            );
         }
         for inf in ["1E400", "-1e400", "1e999999"] {
-            assert!(is_invalid(&one(inf), "out of range for a Double"), "{inf}: {:?}", one(inf));
+            assert!(
+                is_invalid(&one(inf), "out of range for a Double"),
+                "{inf}: {:?}",
+                one(inf)
+            );
         }
-        assert_eq!(one("1e-400"), Token::Double(0.0), "underflow rounds to zero");
+        assert_eq!(
+            one("1e-400"),
+            Token::Double(0.0),
+            "underflow rounds to zero"
+        );
         assert_eq!(one("1E308"), Token::Double(1e308));
         // A lone `+` is still not a value.
         assert!(matches!(one("+"), Token::Invalid(_)));

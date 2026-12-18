@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use tucodb::{Params, ValueResolver};
 use serde_json::{Map, Value as JsonValue, json};
+use tucodb::{Params, ValueResolver};
 
 use crate::auth::AuthIdentity;
 use crate::codec::{OutputFormat, SchemaSummaryDto, decode_params, encode_resolved_value};
@@ -240,7 +240,11 @@ impl McpServer {
         JsonValue::Array(tools)
     }
 
-    fn tools_call(&self, params: &JsonValue, identity: &AuthIdentity) -> Result<JsonValue, JsonValue> {
+    fn tools_call(
+        &self,
+        params: &JsonValue,
+        identity: &AuthIdentity,
+    ) -> Result<JsonValue, JsonValue> {
         let name = params
             .get("name")
             .and_then(JsonValue::as_str)
@@ -252,8 +256,12 @@ impl McpServer {
             .unwrap_or(&empty);
 
         match self.call_tool(name, args, identity) {
-            Ok(text) => Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": false })),
-            Err(message) => Ok(json!({ "content": [{ "type": "text", "text": message }], "isError": true })),
+            Ok(text) => {
+                Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": false }))
+            }
+            Err(message) => {
+                Ok(json!({ "content": [{ "type": "text", "text": message }], "isError": true }))
+            }
         }
     }
 
@@ -283,14 +291,16 @@ impl McpServer {
                 self.require_read(identity, db_name)?;
                 let db = self.manager.get(db_name).map_err(|e| e.message)?;
                 let schema = db.schema_summary().map_err(|e| e.to_string())?;
-                serde_json::to_string_pretty(&SchemaSummaryDto::from(schema)).map_err(|e| e.to_string())
+                serde_json::to_string_pretty(&SchemaSummaryDto::from(schema))
+                    .map_err(|e| e.to_string())
             }
             "query" => {
                 self.require_read(identity, db_name)?;
                 let mql = require_str(args, "mql")?;
                 let params = decode_params(args.get("params").and_then(JsonValue::as_object))
                     .map_err(|e| e.message)?;
-                let timeout = self.effective_timeout(args.get("timeout_ms").and_then(JsonValue::as_u64));
+                let timeout =
+                    self.effective_timeout(args.get("timeout_ms").and_then(JsonValue::as_u64));
                 let db = self.manager.get(db_name).map_err(|e| e.message)?;
                 let (columns, rows) = run_query(&db, mql, &params, timeout)?;
                 serde_json::to_string_pretty(&json!({ "columns": columns, "rows": rows }))
@@ -301,9 +311,14 @@ impl McpServer {
                 let mql = require_str(args, "mql")?;
                 let params = decode_params(args.get("params").and_then(JsonValue::as_object))
                     .map_err(|e| e.message)?;
-                let analyze = args.get("analyze").and_then(JsonValue::as_bool).unwrap_or(false);
+                let analyze = args
+                    .get("analyze")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false);
                 let db = self.manager.get(db_name).map_err(|e| e.message)?;
-                let report = db.explain_with_params(mql, &params, analyze).map_err(|e| e.to_string())?;
+                let report = db
+                    .explain_with_params(mql, &params, analyze)
+                    .map_err(|e| e.to_string())?;
                 Ok(report.to_string())
             }
             "bm25_search" => {
@@ -320,7 +335,10 @@ impl McpServer {
                 if let Some(label) = args.get("label").and_then(JsonValue::as_str) {
                     mql = format!(
                         "CALL BM25_SEARCH({}, {}, {}, label={}) YIELD ?object, ?score RETURN ?object, ?score",
-                        mql_string(index), mql_string(query), limit, mql_string(label)
+                        mql_string(index),
+                        mql_string(query),
+                        limit,
+                        mql_string(label)
                     );
                 }
                 self.run_search(db_name, &mql, args)
@@ -336,21 +354,42 @@ impl McpServer {
                     .ok_or_else(|| "hybrid_search requires 'dense_query' array".to_string())?;
                 let nums: Vec<String> = dense_query
                     .iter()
-                    .map(|v| v.as_f64().map(|f| f.to_string()).ok_or_else(|| "dense_query must be numbers".to_string()))
+                    .map(|v| {
+                        v.as_f64()
+                            .map(|f| f.to_string())
+                            .ok_or_else(|| "dense_query must be numbers".to_string())
+                    })
                     .collect::<Result<_, _>>()?;
                 let limit = args.get("limit").and_then(JsonValue::as_u64).unwrap_or(10);
-                let metric = args.get("dense_metric").and_then(JsonValue::as_str).unwrap_or("cosine");
-                let fusion = args.get("fusion").and_then(JsonValue::as_str).unwrap_or("rrf");
+                let metric = args
+                    .get("dense_metric")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("cosine");
+                let fusion = args
+                    .get("fusion")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("rrf");
                 let mut mql = format!(
                     "CALL HYBRID_SEARCH(sparse_index={}, sparse_query={}, dense_property={}, dense_query=tensor([{}]), dense_metric={}, fusion={}, limit={}) YIELD ?object, ?score RETURN ?object, ?score",
-                    mql_string(sparse_index), mql_string(sparse_query), mql_string(dense_property),
-                    nums.join(", "), mql_string(metric), mql_string(fusion), limit
+                    mql_string(sparse_index),
+                    mql_string(sparse_query),
+                    mql_string(dense_property),
+                    nums.join(", "),
+                    mql_string(metric),
+                    mql_string(fusion),
+                    limit
                 );
                 if let Some(label) = args.get("label").and_then(JsonValue::as_str) {
                     mql = format!(
                         "CALL HYBRID_SEARCH(sparse_index={}, sparse_query={}, dense_property={}, dense_query=tensor([{}]), dense_metric={}, fusion={}, limit={}, label={}) YIELD ?object, ?score RETURN ?object, ?score",
-                        mql_string(sparse_index), mql_string(sparse_query), mql_string(dense_property),
-                        nums.join(", "), mql_string(metric), mql_string(fusion), limit, mql_string(label)
+                        mql_string(sparse_index),
+                        mql_string(sparse_query),
+                        mql_string(dense_property),
+                        nums.join(", "),
+                        mql_string(metric),
+                        mql_string(fusion),
+                        limit,
+                        mql_string(label)
                     );
                 }
                 self.run_search(db_name, &mql, args)
@@ -365,11 +404,14 @@ impl McpServer {
                 let mql = require_str(args, "mql")?;
                 let params = decode_params(args.get("params").and_then(JsonValue::as_object))
                     .map_err(|e| e.message)?;
-                let timeout = self.effective_timeout(args.get("timeout_ms").and_then(JsonValue::as_u64));
+                let timeout =
+                    self.effective_timeout(args.get("timeout_ms").and_then(JsonValue::as_u64));
                 let db = self.manager.get(db_name).map_err(|e| e.message)?;
                 let cancel = Arc::new(AtomicBool::new(false));
                 let guard = TimeoutGuard::start(timeout, Arc::clone(&cancel));
-                let summary = db.execute_with_cancel(mql, &params, cancel).map_err(|e| e.to_string())?;
+                let summary = db
+                    .execute_with_cancel(mql, &params, cancel)
+                    .map_err(|e| e.to_string())?;
                 drop(guard);
                 serde_json::to_string_pretty(&crate::codec::MutationSummaryDto::from(summary))
                     .map_err(|e| e.to_string())
@@ -387,14 +429,17 @@ impl McpServer {
         let timeout = self.effective_timeout(args.get("timeout_ms").and_then(JsonValue::as_u64));
         let db = self.manager.get(db_name).map_err(|e| e.message)?;
         let (columns, rows) = run_query(&db, mql, &Params::new(), timeout)?;
-        serde_json::to_string_pretty(&json!({ "columns": columns, "rows": rows })).map_err(|e| e.to_string())
+        serde_json::to_string_pretty(&json!({ "columns": columns, "rows": rows }))
+            .map_err(|e| e.to_string())
     }
 
     fn require_read(&self, identity: &AuthIdentity, db_name: &str) -> Result<(), String> {
         if identity.can_read_graph(db_name) {
             Ok(())
         } else {
-            Err(format!("Token is not authorized to read graph '{db_name}'."))
+            Err(format!(
+                "Token is not authorized to read graph '{db_name}'."
+            ))
         }
     }
 }
@@ -421,7 +466,9 @@ fn run_query(
     let mut resolver = ValueResolver::new(db.catalog());
     let mut rows = Vec::with_capacity(result.len());
     for row in result.into_rows() {
-        let resolved = resolver.resolve_vec(row.into_values()).map_err(|e| e.to_string())?;
+        let resolved = resolver
+            .resolve_vec(row.into_values())
+            .map_err(|e| e.to_string())?;
         rows.push(
             resolved
                 .iter()

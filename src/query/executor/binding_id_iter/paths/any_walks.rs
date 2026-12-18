@@ -99,7 +99,8 @@ impl<const MATERIALIZE_PATH: bool> SingleLabelAnyWalksEnum<MATERIALIZE_PATH> {
     #[inline]
     fn write_end_and_path_id(&self, reached_id: u64, state_idx: u32, ctx: &mut ExecutionContext) {
         let b6 = NodeId::new(reached_id, ctx.graph_id).to_6_bytes();
-        ctx.binding_id.write_bytes::<6>(self.end.binding_id_pos, &b6);
+        ctx.binding_id
+            .write_bytes::<6>(self.end.binding_id_pos, &b6);
 
         if MATERIALIZE_PATH && let Some(pv) = &self.path_var {
             if let PathArena::Chain { active_idx, .. } = ctx.path_store.slot_mut(pv.id) {
@@ -425,7 +426,8 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool>
     #[inline]
     fn write_end_and_path_id(&self, reached_id: u64, state_idx: u32, ctx: &mut ExecutionContext) {
         let b6 = NodeId::new(reached_id, ctx.graph_id).to_6_bytes();
-        ctx.binding_id.write_bytes::<6>(self.end.binding_id_pos, &b6);
+        ctx.binding_id
+            .write_bytes::<6>(self.end.binding_id_pos, &b6);
 
         if MATERIALIZE_PATH && let Some(pv) = &self.path_var {
             if let PathArena::Chain { active_idx, .. } = ctx.path_store.slot_mut(pv.id) {
@@ -659,12 +661,10 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool> BindingIdIter
             if self.cursor.is_none() {
                 let first_u = self.cur_level[self.run_start].node_id;
                 let last_u = self.cur_level[self.run_end - 1].node_id;
-                self.cursor = Some(self.provider.sorted_label_cursor(
-                    t.label_id,
-                    t.inverse,
-                    first_u,
-                    last_u,
-                )?);
+                self.cursor = Some(
+                    self.provider
+                        .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?,
+                );
             }
 
             let cursor = self.cursor.as_mut().unwrap();
@@ -961,8 +961,7 @@ impl AnyWalksBfsCheck {
             if expand_fwd {
                 self.next_frontier_entry.clear();
                 if self.fwd_frontier_entry.len() >= 2 {
-                    self.fwd_frontier_entry
-                        .sort_unstable_by_key(|e| e.node_id);
+                    self.fwd_frontier_entry.sort_unstable_by_key(|e| e.node_id);
                 }
                 let first_u = self.fwd_frontier_entry[0].node_id;
                 let last_u = self.fwd_frontier_entry[self.fwd_frontier_entry.len() - 1].node_id;
@@ -1018,17 +1017,13 @@ impl AnyWalksBfsCheck {
                 self.next_frontier_entry.clear();
                 let bwd_inv = !slc.inverse;
                 if self.bwd_frontier_entry.len() >= 2 {
-                    self.bwd_frontier_entry
-                        .sort_unstable_by_key(|e| e.node_id);
+                    self.bwd_frontier_entry.sort_unstable_by_key(|e| e.node_id);
                 }
                 let first_u = self.bwd_frontier_entry[0].node_id;
                 let last_u = self.bwd_frontier_entry[self.bwd_frontier_entry.len() - 1].node_id;
-                let mut cursor = self.provider.sorted_label_cursor(
-                    slc.label_id,
-                    bwd_inv,
-                    first_u,
-                    last_u,
-                )?;
+                let mut cursor =
+                    self.provider
+                        .sorted_label_cursor(slc.label_id, bwd_inv, first_u, last_u)?;
                 let fwd_nodes = &self.fwd_nodes;
                 let bwd_nodes = &mut self.bwd_nodes;
                 let next_frontier = &mut self.next_frontier_entry;
@@ -1171,12 +1166,9 @@ impl AnyWalksBfsCheck {
                 }
                 let first_u = self.bwd_frontier_u64[0];
                 let last_u = self.bwd_frontier_u64[self.bwd_frontier_u64.len() - 1];
-                let mut cursor = self.provider.sorted_label_cursor(
-                    slc.label_id,
-                    bwd_inv,
-                    first_u,
-                    last_u,
-                )?;
+                let mut cursor =
+                    self.provider
+                        .sorted_label_cursor(slc.label_id, bwd_inv, first_u, last_u)?;
                 let fwd_nodes = &self.fwd_nodes;
                 let bwd_nodes = &mut self.bwd_nodes;
                 let next_frontier = &mut self.next_frontier_u64;
@@ -1238,10 +1230,8 @@ impl AnyWalksBfsCheck {
 
         let mut fwd_deg: u64 = 0;
         for t in &self.dfa.from_to_connections[self.dfa.start_state as usize] {
-            fwd_deg = fwd_deg.saturating_add(
-                self.provider
-                    .degree_hint(start_id, t.label_id, t.inverse)?,
-            );
+            fwd_deg =
+                fwd_deg.saturating_add(self.provider.degree_hint(start_id, t.label_id, t.inverse)?);
         }
         if fwd_deg == 0 {
             return Ok(false);
@@ -1250,10 +1240,8 @@ impl AnyWalksBfsCheck {
         for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
             if is_acc {
                 for t in &self.dfa.reverse_connections[s] {
-                    bwd_deg = bwd_deg.saturating_add(
-                        self.provider
-                            .degree_hint(end_id, t.label_id, t.inverse)?,
-                    );
+                    bwd_deg = bwd_deg
+                        .saturating_add(self.provider.degree_hint(end_id, t.label_id, t.inverse)?);
                 }
             }
         }
@@ -1263,9 +1251,9 @@ impl AnyWalksBfsCheck {
         if fwd_deg >= 64 && bwd_deg >= 64 {
             for t in &self.dfa.from_to_connections[self.dfa.start_state as usize] {
                 if self.dfa.is_final_state[t.to as usize]
-                    && let Some(edge_id) =
-                        self.provider
-                            .find_direct_edge(start_id, end_id, t.label_id, t.inverse)?
+                    && let Some(edge_id) = self
+                        .provider
+                        .find_direct_edge(start_id, end_id, t.label_id, t.inverse)?
                 {
                     ctx.path_store.reset_bidirectional(slot, self.reversed);
                     if let PathArena::Bidirectional {
@@ -1366,12 +1354,9 @@ impl AnyWalksBfsCheck {
                     let last_u = run[run.len() - 1].node_id;
 
                     for t in &self.dfa.from_to_connections[s as usize] {
-                        let mut cursor = self.provider.sorted_label_cursor(
-                            t.label_id,
-                            t.inverse,
-                            first_u,
-                            last_u,
-                        )?;
+                        let mut cursor = self
+                            .provider
+                            .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                         let fwd_visited = &mut self.fwd_visited;
                         let bwd_visited = &self.bwd_visited;
                         let next_frontier = &mut self.next_frontier_entry;
@@ -1435,12 +1420,9 @@ impl AnyWalksBfsCheck {
                     let last_u = run[run.len() - 1].node_id;
 
                     for t in &self.dfa.reverse_connections[s as usize] {
-                        let mut cursor = self.provider.sorted_label_cursor(
-                            t.label_id,
-                            t.inverse,
-                            first_u,
-                            last_u,
-                        )?;
+                        let mut cursor = self
+                            .provider
+                            .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                         let fwd_visited = &self.fwd_visited;
                         let bwd_visited = &mut self.bwd_visited;
                         let next_frontier = &mut self.next_frontier_entry;
@@ -1502,10 +1484,8 @@ impl AnyWalksBfsCheck {
 
         let mut fwd_deg: u64 = 0;
         for t in &self.dfa.from_to_connections[self.dfa.start_state as usize] {
-            fwd_deg = fwd_deg.saturating_add(
-                self.provider
-                    .degree_hint(start_id, t.label_id, t.inverse)?,
-            );
+            fwd_deg =
+                fwd_deg.saturating_add(self.provider.degree_hint(start_id, t.label_id, t.inverse)?);
         }
         if fwd_deg == 0 {
             return Ok(false);
@@ -1514,10 +1494,8 @@ impl AnyWalksBfsCheck {
         for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
             if is_acc {
                 for t in &self.dfa.reverse_connections[s] {
-                    bwd_deg = bwd_deg.saturating_add(
-                        self.provider
-                            .degree_hint(end_id, t.label_id, t.inverse)?,
-                    );
+                    bwd_deg = bwd_deg
+                        .saturating_add(self.provider.degree_hint(end_id, t.label_id, t.inverse)?);
                 }
             }
         }
@@ -1567,8 +1545,7 @@ impl AnyWalksBfsCheck {
             if expand_fwd {
                 self.next_frontier_st.clear();
                 if self.fwd_frontier_st.len() >= 2 {
-                    self.fwd_frontier_st
-                        .sort_unstable_by_key(|&(u, s)| (s, u));
+                    self.fwd_frontier_st.sort_unstable_by_key(|&(u, s)| (s, u));
                 }
 
                 let mut pos = 0;
@@ -1584,12 +1561,9 @@ impl AnyWalksBfsCheck {
                     let last_u = run[run.len() - 1].0;
 
                     for t in &self.dfa.from_to_connections[s as usize] {
-                        let mut cursor = self.provider.sorted_label_cursor(
-                            t.label_id,
-                            t.inverse,
-                            first_u,
-                            last_u,
-                        )?;
+                        let mut cursor = self
+                            .provider
+                            .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                         let fwd_visited = &mut self.fwd_visited;
                         let bwd_visited = &self.bwd_visited;
                         let next_frontier = &mut self.next_frontier_st;
@@ -1616,8 +1590,7 @@ impl AnyWalksBfsCheck {
             } else {
                 self.next_frontier_st.clear();
                 if self.bwd_frontier_st.len() >= 2 {
-                    self.bwd_frontier_st
-                        .sort_unstable_by_key(|&(u, s)| (s, u));
+                    self.bwd_frontier_st.sort_unstable_by_key(|&(u, s)| (s, u));
                 }
 
                 let mut pos = 0;
@@ -1633,12 +1606,9 @@ impl AnyWalksBfsCheck {
                     let last_u = run[run.len() - 1].0;
 
                     for t in &self.dfa.reverse_connections[s as usize] {
-                        let mut cursor = self.provider.sorted_label_cursor(
-                            t.label_id,
-                            t.inverse,
-                            first_u,
-                            last_u,
-                        )?;
+                        let mut cursor = self
+                            .provider
+                            .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                         let fwd_visited = &self.fwd_visited;
                         let bwd_visited = &mut self.bwd_visited;
                         let next_frontier = &mut self.next_frontier_st;

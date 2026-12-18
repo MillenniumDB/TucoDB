@@ -1,9 +1,7 @@
 use std::cmp::min;
 use std::sync::{Arc, Mutex};
 
-use crate::catalog::header::{
-    OFFSET_FIRST_STR_PAGE, OFFSET_LAST_STR_PAGE, read_u32, write_u32,
-};
+use crate::catalog::header::{OFFSET_FIRST_STR_PAGE, OFFSET_LAST_STR_PAGE, read_u32, write_u32};
 use crate::catalog::page_allocator::PageAllocator;
 use crate::error::{DatabaseError, Result};
 use crate::storage::bplus_tree::{BPlusTree, Record};
@@ -140,10 +138,9 @@ impl StringManager {
             }
             None if slot == 0 => self.scan_chain(first_page, last_page)?,
             None => {
-                return Err(self.corrupted(
-                    last_page,
-                    format!("Last string page links to page {slot}"),
-                ));
+                return Err(
+                    self.corrupted(last_page, format!("Last string page links to page {slot}"))
+                );
             }
         };
         Ok(WriteCursor {

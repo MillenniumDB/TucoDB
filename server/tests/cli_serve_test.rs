@@ -2,8 +2,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
-use tucodb::Database;
 use tempfile::TempDir;
+use tucodb::Database;
 
 fn server_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_tucodb-server"))
@@ -163,7 +163,10 @@ fn test_cli_serve_single_db_remote_query_repl_and_clean_sigterm_unlock() {
     // 5. Graceful SIGTERM releases the OS lock cleanly
     let status = srv.stop_gracefully();
     #[cfg(unix)]
-    assert!(status.success(), "Expected clean exit 0 on SIGTERM, got {status}");
+    assert!(
+        status.success(),
+        "Expected clean exit 0 on SIGTERM, got {status}"
+    );
 
     let reopened = Database::open(&db_path).expect("Database lock must be released after SIGTERM");
     assert_eq!(reopened.stats().unwrap().node_count, 2);
@@ -182,7 +185,10 @@ fn test_cli_serve_delegation_and_multi_db_token_query() {
     let cli = cli_bin();
 
     // Verify `tucodb serve --help` delegates to sibling `tucodb-server`
-    let help = Command::new(&cli).args(["serve", "--help"]).output().unwrap();
+    let help = Command::new(&cli)
+        .args(["serve", "--help"])
+        .output()
+        .unwrap();
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stderr).contains("--data-dir"));
 

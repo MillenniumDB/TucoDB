@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use tucodb::{Database, DatabaseConfig};
-use tucodb_server::{ServerConfig, start_server_multi, start_server_single};
 use serde_json::{Value as JsonValue, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tucodb::{Database, DatabaseConfig};
+use tucodb_server::{ServerConfig, start_server_multi, start_server_single};
 
 struct HttpResponse {
     status: u16,
@@ -266,7 +266,12 @@ async fn test_single_db_crud_typed_values_tensors_explain_and_shutdown_unlocks()
     )
     .await;
     assert_eq!(explain.status, 200);
-    assert!(explain.json()["text"].as_str().unwrap().contains("Physical Plan"));
+    assert!(
+        explain.json()["text"]
+            .as_str()
+            .unwrap()
+            .contains("Physical Plan")
+    );
     assert_eq!(explain.json()["report"]["analyze"], true);
 
     let flush = json_req(addr, "POST", "/v1/flush", None, Some(json!({}))).await;
@@ -459,14 +464,24 @@ async fn test_ndjson_streaming_and_disconnect_releases_read_permit() {
 async fn test_multi_db_lifecycle_import_snapshot_and_scoped_tokens() {
     let data_dir = TempDir::new().unwrap();
     let cfg = ephemeral_cfg().with_admin_token("super-secret-admin");
-    let srv = start_server_multi(data_dir.path().to_path_buf(), DatabaseConfig::default(), cfg)
-        .await
-        .unwrap();
+    let srv = start_server_multi(
+        data_dir.path().to_path_buf(),
+        DatabaseConfig::default(),
+        cfg,
+    )
+    .await
+    .unwrap();
     let addr = srv.addr();
 
     // Missing auth rejected on protected routes, allowed on /v1/health
-    assert_eq!(json_req(addr, "GET", "/v1/health", None, None).await.status, 200);
-    assert_eq!(json_req(addr, "GET", "/v1/dbs", None, None).await.status, 401);
+    assert_eq!(
+        json_req(addr, "GET", "/v1/health", None, None).await.status,
+        200
+    );
+    assert_eq!(
+        json_req(addr, "GET", "/v1/dbs", None, None).await.status,
+        401
+    );
     assert_eq!(
         json_req(addr, "GET", "/v1/dbs", Some("wrong-token"), None)
             .await
@@ -528,10 +543,7 @@ async fn test_multi_db_lifecycle_import_snapshot_and_scoped_tokens() {
         addr,
         "POST",
         "/v1/dbs/g2/import",
-        &[
-            ("Authorization", auth_hdr),
-            ("Content-Type", "text/plain"),
-        ],
+        &[("Authorization", auth_hdr), ("Content-Type", "text/plain")],
         qm,
     )
     .await;
@@ -712,8 +724,14 @@ async fn test_multi_db_lifecycle_import_snapshot_and_scoped_tokens() {
     )
     .await
     .unwrap();
-    let stats_after_restart =
-        json_req(srv2.addr(), "GET", "/v1/dbs/g2/stats", Some(&rw_secret), None).await;
+    let stats_after_restart = json_req(
+        srv2.addr(),
+        "GET",
+        "/v1/dbs/g2/stats",
+        Some(&rw_secret),
+        None,
+    )
+    .await;
     assert_eq!(stats_after_restart.status, 200);
     assert_eq!(stats_after_restart.json()["node_count"], 3);
     srv2.shutdown().await;

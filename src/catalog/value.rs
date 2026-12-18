@@ -440,10 +440,7 @@ impl Value {
         if cursor.remaining() != 0 {
             return Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
-                format!(
-                    "Trailing {} bytes in serialized list",
-                    cursor.remaining()
-                ),
+                format!("Trailing {} bytes in serialized list", cursor.remaining()),
             ));
         }
         Ok(Self::List(list))
@@ -648,7 +645,9 @@ impl Value {
                     None => Ok(None),
                 }
             }
-            _ => self.to_record(|_| unreachable!("inline value does not allocate external bytes")).map(Some),
+            _ => self
+                .to_record(|_| unreachable!("inline value does not allocate external bytes"))
+                .map(Some),
         }
     }
 
@@ -783,7 +782,8 @@ impl Value {
             ValueDiskType::TensorF32 | ValueDiskType::TensorF64 => {
                 Err(DatabaseError::InvalidNodeFormat(
                     PageId::unassigned(),
-                    "Tensor records must be decoded via GraphCatalog with (key_id, entity_kind)".into(),
+                    "Tensor records must be decoded via GraphCatalog with (key_id, entity_kind)"
+                        .into(),
                 ))
             }
         }

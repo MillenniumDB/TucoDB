@@ -18,11 +18,9 @@ use tucodb::{Database, DatabaseConfig, Params, Value};
 
 fn create_db(insert_mql: &str) -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();
-    let db = Database::create_with_config(
-        dir.path(),
-        DatabaseConfig::default().with_buffer_pool_mb(4),
-    )
-    .unwrap();
+    let db =
+        Database::create_with_config(dir.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
     db.execute(insert_mql).unwrap();
     (dir, db)
 }
@@ -35,11 +33,9 @@ fn p2_deep_acyclic_rpq_max_finite_hops_does_not_stack_overflow() {
     let db_dir = dir.path().join("db");
     fs::create_dir_all(&db_dir).unwrap();
     {
-        let db = Database::create_with_config(
-            &db_dir,
-            DatabaseConfig::default().with_buffer_pool_mb(4),
-        )
-        .unwrap();
+        let db =
+            Database::create_with_config(&db_dir, DatabaseConfig::default().with_buffer_pool_mb(4))
+                .unwrap();
         db.execute("INSERT (N1 :Node), (N2 :Node), (N1)-[:A]->(N2), (N2)-[:B]->(N1)")
             .unwrap();
     }
@@ -109,7 +105,11 @@ fn p6_nested_path_value_in_list_property_is_rejected_or_preserved() {
         "MATCH (?a :Node) WHERE STR(?a) == \"A\" SET ?a.in_dict = $p",
         &Params::new().set(
             "p",
-            Value::Dict([("p".to_string(), Value::List(vec![path_val]))].into_iter().collect()),
+            Value::Dict(
+                [("p".to_string(), Value::List(vec![path_val]))]
+                    .into_iter()
+                    .collect(),
+            ),
         ),
     );
     assert!(in_dict.is_err(), "Value::Path nested in a Dict must error");

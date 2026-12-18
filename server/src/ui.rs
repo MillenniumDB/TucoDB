@@ -4,10 +4,10 @@
 //! `include_bytes!`. The UI talks exclusively to the public `/v1/*` REST API using the browser
 //! `fetch` client (`@tucodb/client`); it holds no server-side state.
 
+use axum::Router;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
-use axum::Router;
 
 const INDEX_HTML: &[u8] = include_bytes!("../../ui/dist/index.html");
 const APP_JS: &[u8] = include_bytes!("../../ui/dist/app.js");

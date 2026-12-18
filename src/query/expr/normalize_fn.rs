@@ -155,10 +155,7 @@ fn ascii_fold(input: &str) -> String {
 
 #[derive(Debug)]
 enum NormalizeMode {
-    Fixed {
-        form: NormalizeForm,
-        explicit: bool,
-    },
+    Fixed { form: NormalizeForm, explicit: bool },
     Dynamic(Box<dyn BindingExpr>),
 }
 
@@ -235,12 +232,27 @@ mod tests {
         assert_eq!(NormalizeForm::parse("NFD"), Ok(NormalizeForm::Nfd));
         assert_eq!(NormalizeForm::parse("nfkc"), Ok(NormalizeForm::Nfkc));
         assert_eq!(NormalizeForm::parse("NFKD"), Ok(NormalizeForm::Nfkd));
-        assert_eq!(NormalizeForm::parse("nfc_casefold"), Ok(NormalizeForm::NfcCasefold));
-        assert_eq!(NormalizeForm::parse("NFD-CASEFOLD"), Ok(NormalizeForm::NfdCasefold));
-        assert_eq!(NormalizeForm::parse("NFKC_CASEFOLD"), Ok(NormalizeForm::NfkcCasefold));
-        assert_eq!(NormalizeForm::parse("nfkd_casefold"), Ok(NormalizeForm::NfkdCasefold));
+        assert_eq!(
+            NormalizeForm::parse("nfc_casefold"),
+            Ok(NormalizeForm::NfcCasefold)
+        );
+        assert_eq!(
+            NormalizeForm::parse("NFD-CASEFOLD"),
+            Ok(NormalizeForm::NfdCasefold)
+        );
+        assert_eq!(
+            NormalizeForm::parse("NFKC_CASEFOLD"),
+            Ok(NormalizeForm::NfkcCasefold)
+        );
+        assert_eq!(
+            NormalizeForm::parse("nfkd_casefold"),
+            Ok(NormalizeForm::NfkdCasefold)
+        );
         assert_eq!(NormalizeForm::parse("search"), Ok(NormalizeForm::Search));
-        assert_eq!(NormalizeForm::parse("ascii_fold"), Ok(NormalizeForm::AsciiFold));
+        assert_eq!(
+            NormalizeForm::parse("ascii_fold"),
+            Ok(NormalizeForm::AsciiFold)
+        );
         assert!(NormalizeForm::parse("unknown").is_err());
     }
 
@@ -269,12 +281,18 @@ mod tests {
         assert_eq!(NormalizeForm::NfkcCasefold.apply("Café"), "café");
         assert_eq!(NormalizeForm::NfkdCasefold.apply("ﬁLE²"), "file2");
         assert_eq!(NormalizeForm::NfkdCasefold.apply("Café"), "cafe\u{0301}");
-        assert_eq!(NormalizeForm::NfkdCasefold.apply("Cafe\u{0301}"), "cafe\u{0301}");
+        assert_eq!(
+            NormalizeForm::NfkdCasefold.apply("Cafe\u{0301}"),
+            "cafe\u{0301}"
+        );
 
         // Full casefold: German ß -> ss, Greek final sigma ς -> σ
         assert_eq!(NormalizeForm::NfcCasefold.apply("Straße"), "strasse");
         assert_eq!(NormalizeForm::NfkdCasefold.apply("STRAẞE"), "strasse");
-        assert_eq!(NormalizeForm::NfcCasefold.apply("ΟΣ"), NormalizeForm::NfcCasefold.apply("ος"));
+        assert_eq!(
+            NormalizeForm::NfcCasefold.apply("ΟΣ"),
+            NormalizeForm::NfcCasefold.apply("ος")
+        );
 
         // SEARCH matches TucoDB's TEXT/BM25 index normalizer (strips accents, keeps ñ)
         assert_eq!(NormalizeForm::Search.apply("San José"), "san jose");

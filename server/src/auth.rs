@@ -64,9 +64,7 @@ impl AuthIdentity {
     pub fn can_read_graph(&self, db_name: &str) -> bool {
         match self {
             Self::Unauthenticated | Self::BootstrapAdmin => true,
-            Self::Scoped(m) => {
-                m.role == TokenRole::Admin || graph_allowed(&m.graphs, db_name)
-            }
+            Self::Scoped(m) => m.role == TokenRole::Admin || graph_allowed(&m.graphs, db_name),
         }
     }
 

@@ -446,7 +446,8 @@ impl RpqDfa {
 
         // 5. Sort transitions per state by shortest distance from `t.to` to any accepting state
         //    (ties broken deterministically by `(label_id, inverse, to)`).
-        let dist_to_final = Self::compute_dist_to_final(num_parts, &is_final_state, &from_to_connections);
+        let dist_to_final =
+            Self::compute_dist_to_final(num_parts, &is_final_state, &from_to_connections);
         for conns in &mut from_to_connections {
             conns.sort_by_key(|t| (dist_to_final[t.to as usize], t.label_id, t.inverse, t.to));
         }
@@ -500,11 +501,7 @@ impl RpqDfa {
         {
             let t0 = self.from_to_connections[0][0];
             let t1 = self.from_to_connections[1][0];
-            if t0.to == 1
-                && t1.to == 1
-                && t0.label_id == t1.label_id
-                && t0.inverse == t1.inverse
-            {
+            if t0.to == 1 && t1.to == 1 && t0.label_id == t1.label_id && t0.inverse == t1.inverse {
                 return Some(SingleLabelClosure {
                     label_id: t0.label_id,
                     inverse: t0.inverse,
@@ -646,9 +643,17 @@ mod tests {
     fn nth_from_end_is_a(n: u32) -> PathExpr {
         let ab = || PathExpr::Alt(vec![lbl("A"), lbl("B")]);
         PathExpr::Seq(vec![
-            PathExpr::Repeat { inner: Box::new(ab()), min: 0, max: None },
+            PathExpr::Repeat {
+                inner: Box::new(ab()),
+                min: 0,
+                max: None,
+            },
             lbl("A"),
-            PathExpr::Repeat { inner: Box::new(ab()), min: n, max: Some(n) },
+            PathExpr::Repeat {
+                inner: Box::new(ab()),
+                min: n,
+                max: Some(n),
+            },
         ])
     }
 
@@ -657,13 +662,20 @@ mod tests {
         let dfa = RpqDfa::try_compile_with(&nth_from_end_is_a(15), test_resolver)
             .unwrap()
             .unwrap();
-        assert!(dfa.total_states > u16::MAX as u32, "{} states", dfa.total_states);
+        assert!(
+            dfa.total_states > u16::MAX as u32,
+            "{} states",
+            dfa.total_states
+        );
     }
 
     #[test]
     fn test_too_many_states_is_an_error() {
         let err = RpqDfa::try_compile_with(&nth_from_end_is_a(20), test_resolver).unwrap_err();
-        assert!(err.to_string().contains("path pattern is too complex"), "{err}");
+        assert!(
+            err.to_string().contains("path pattern is too complex"),
+            "{err}"
+        );
     }
 
     #[test]

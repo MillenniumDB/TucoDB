@@ -129,8 +129,12 @@ impl BindingIter for TextSearchScan {
             match slot.as_str() {
                 "object" => {
                     let val = match item.target {
-                        IndexTarget::NodeProperty => Value::Node(NodeId::new(item.hit.entity_id, gid)),
-                        IndexTarget::EdgeProperty => Value::Edge(EdgeId::new(item.hit.entity_id, gid)),
+                        IndexTarget::NodeProperty => {
+                            Value::Node(NodeId::new(item.hit.entity_id, gid))
+                        }
+                        IndexTarget::EdgeProperty => {
+                            Value::Edge(EdgeId::new(item.hit.entity_id, gid))
+                        }
                         _ => Value::Null,
                     };
                     ctx.binding.set(var, val);

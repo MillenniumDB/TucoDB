@@ -13,7 +13,9 @@ use pyo3::types::{
 
 use tucodb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
 use tucodb::catalog::tensor::{TensorElement, validate_tensor};
-use tucodb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value};
+use tucodb::{
+    DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value,
+};
 
 /// 1D floating-point embedding tensor (`f32` or `f64`).
 ///
@@ -42,7 +44,6 @@ impl PyTensor {
             buf_format: CString::new(fmt).expect("static format string has no NUL"),
         }
     }
-
 }
 
 #[pymethods]
@@ -78,8 +79,10 @@ impl PyTensor {
             )));
         }
 
-        let numbers: Vec<f64> =
-            values.try_iter()?.map(|v| v?.extract::<f64>()).collect::<PyResult<_>>()?;
+        let numbers: Vec<f64> = values
+            .try_iter()?
+            .map(|v| v?.extract::<f64>())
+            .collect::<PyResult<_>>()?;
         Tensor::from_numbers(&numbers, dtype.unwrap_or(TensorDType::F32))
             .map(Self::from_data)
             .map_err(PyValueError::new_err)
@@ -289,9 +292,7 @@ impl ResolvedValue {
                 kwargs.set_item("bytes", PyBytes::new(py, bytes))?;
                 uuid_cls.call((), Some(&kwargs))?.unbind()
             }
-            Self::Edge(id) => PyString::new(py, &format!("_e{}", id))
-                .into_any()
-                .unbind(),
+            Self::Edge(id) => PyString::new(py, &format!("_e{}", id)).into_any().unbind(),
             Self::List(items) => {
                 let mut py_items = Vec::with_capacity(items.len());
                 for item in items {
@@ -363,10 +364,7 @@ fn datetime_to_py(py: Python<'_>, dt: DateTime) -> PyResult<Py<PyAny>> {
             if !(1..=9999).contains(&year) || tz_obj.is_some() {
                 return Ok(PyString::new(py, &dt.to_iso_string()).into_any().unbind());
             }
-            Ok(dt_mod
-                .getattr("date")?
-                .call1((year, month, day))?
-                .unbind())
+            Ok(dt_mod.getattr("date")?.call1((year, month, day))?.unbind())
         }
         DateTimeType::DateTime => {
             let (year, month, day) = dt.date_components().unwrap();
@@ -376,12 +374,25 @@ fn datetime_to_py(py: Python<'_>, dt: DateTime) -> PyResult<Py<PyAny>> {
             let (hour, minute, second, ms) = dt.time_components().unwrap();
             let microsecond = (ms as u32) * 1000;
             let obj = match tz_obj {
-                Some(tz) => dt_mod
-                    .getattr("datetime")?
-                    .call1((year, month, day, hour, minute, second, microsecond, tz))?,
-                None => dt_mod
-                    .getattr("datetime")?
-                    .call1((year, month, day, hour, minute, second, microsecond))?,
+                Some(tz) => dt_mod.getattr("datetime")?.call1((
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                    second,
+                    microsecond,
+                    tz,
+                ))?,
+                None => dt_mod.getattr("datetime")?.call1((
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                    second,
+                    microsecond,
+                ))?,
             };
             Ok(obj.unbind())
         }
@@ -389,9 +400,11 @@ fn datetime_to_py(py: Python<'_>, dt: DateTime) -> PyResult<Py<PyAny>> {
             let (hour, minute, second, ms) = dt.time_components().unwrap();
             let microsecond = (ms as u32) * 1000;
             let obj = match tz_obj {
-                Some(tz) => dt_mod
-                    .getattr("time")?
-                    .call1((hour, minute, second, microsecond, tz))?,
+                Some(tz) => {
+                    dt_mod
+                        .getattr("time")?
+                        .call1((hour, minute, second, microsecond, tz))?
+                }
                 None => dt_mod
                     .getattr("time")?
                     .call1((hour, minute, second, microsecond))?,
@@ -405,9 +418,9 @@ fn datetime_to_py(py: Python<'_>, dt: DateTime) -> PyResult<Py<PyAny>> {
 pub fn py_dict_to_params(dict: &Bound<'_, PyDict>) -> PyResult<Params> {
     let mut params = Params::new();
     for (k, v) in dict.iter() {
-        let key: String = k.extract().map_err(|_| {
-            PyTypeError::new_err("Query parameter keys must be strings")
-        })?;
+        let key: String = k
+            .extract()
+            .map_err(|_| PyTypeError::new_err("Query parameter keys must be strings"))?;
         let val = py_to_engine_value(&v)?;
         params.insert(key, val);
     }
@@ -511,14 +524,8 @@ pub fn py_to_engine_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         let second: u8 = obj.getattr("second")?.extract()?;
         let microsecond: u32 = obj.getattr("microsecond")?.extract()?;
         let tz_min = extract_tz_minutes(obj)?;
-        let dt = DateTime::new_time(
-            hour,
-            minute,
-            second,
-            (microsecond / 1000) as u16,
-            tz_min,
-        )
-        .map_err(PyValueError::new_err)?;
+        let dt = DateTime::new_time(hour, minute, second, (microsecond / 1000) as u16, tz_min)
+            .map_err(PyValueError::new_err)?;
         return Ok(Value::DateTime(dt));
     }
 
@@ -592,8 +599,12 @@ fn tensor_elements<T: Element + TensorElement>(
 ) -> PyResult<Option<Arc<[T]>>> {
     match buf.dimensions() {
         0 => Ok(None),
-        1 => validate_tensor(&buf.to_vec(py)?).map(Some).map_err(PyValueError::new_err),
-        n => Err(PyValueError::new_err(format!("A tensor needs a 1D array, got {n}D"))),
+        1 => validate_tensor(&buf.to_vec(py)?)
+            .map(Some)
+            .map_err(PyValueError::new_err),
+        n => Err(PyValueError::new_err(format!(
+            "A tensor needs a 1D array, got {n}D"
+        ))),
     }
 }
 

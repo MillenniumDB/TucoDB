@@ -305,7 +305,12 @@ impl<'a> CellFormatter<'a> {
             }
             (OutputFormat::Csv, Value::String(s)) => buf.push_str(s),
             (_, Value::List(_)) | (_, Value::Dict(_)) => {
-                buf.push_str(&format_nested_value(val, self.catalog, self.format, &mut self.names));
+                buf.push_str(&format_nested_value(
+                    val,
+                    self.catalog,
+                    self.format,
+                    &mut self.names,
+                ));
             }
             (_, Value::Path(p)) => p.write_with_cache(buf, self.catalog, &mut self.names),
             (OutputFormat::Table, Value::Tensor(t)) => buf.push_str(&t.summary()),
@@ -369,7 +374,8 @@ fn execute_query(
 ) -> Result<(), DatabaseError> {
     let start = Instant::now();
     let cancel_guard = ctrl_c::ActiveQueryCancel::begin();
-    let output = db.execute_statement_with_cancel(query_str, &Params::new(), cancel_guard.token())?;
+    let output =
+        db.execute_statement_with_cancel(query_str, &Params::new(), cancel_guard.token())?;
 
     match output {
         StatementOutput::Explain(report) => {
@@ -568,16 +574,15 @@ pub fn print_usage(prog: &str) {
     eprintln!();
     eprintln!("  2. Interactive query shell (REPL):");
     eprintln!("     {} query [OPTIONS] <graph_folder>", prog);
-    eprintln!(
-        "     {} query --url http://127.0.0.1:7687 [OPTIONS]",
-        prog
-    );
+    eprintln!("     {} query --url http://127.0.0.1:7687 [OPTIONS]", prog);
     eprintln!();
     eprintln!("Options:");
     eprintln!("  --csv                  Output results in CSV format");
     eprintln!("  --format <table|csv>   Output format (default: table)");
     eprintln!("  -f, --file <path>      Read query from file");
-    eprintln!("  --url <http://...>     Connect to a remote tucodb-server instead of a local folder");
+    eprintln!(
+        "  --url <http://...>     Connect to a remote tucodb-server instead of a local folder"
+    );
     eprintln!("  --db <name>            Remote database name (default: default)");
     eprintln!("  --token <bearer>       Bearer token for remote auth (or env TUCODB_TOKEN)");
     eprintln!("  --timeout-ms <ms>      Per-request timeout for remote queries");
@@ -632,9 +637,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut read_only = false;
     let mut remote_url: Option<String> = None;
     let mut remote_db = String::from("default");
-    let mut remote_token: Option<String> = env::var("TUCODB_TOKEN")
-        .ok()
-        .filter(|s| !s.is_empty());
+    let mut remote_token: Option<String> = env::var("TUCODB_TOKEN").ok().filter(|s| !s.is_empty());
     let mut remote_timeout_ms: Option<u64> = None;
     let mut positional: Vec<String> = Vec::new();
 
@@ -923,8 +926,8 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tucodb::Tensor;
     use std::io::Cursor;
+    use tucodb::Tensor;
 
     /// Tables shorten long tensors, also inside lists; CSV never loses elements.
     #[test]
@@ -932,7 +935,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::create(dir.path().join("g")).unwrap();
         let show = |v: &Value, f| CellFormatter::new(db.catalog(), f).format_cell(v);
-        let tensor = |n: usize| Value::Tensor(Tensor::F32((0..n).map(|i| i as f32 / 2.0).collect()));
+        let tensor =
+            |n: usize| Value::Tensor(Tensor::F32((0..n).map(|i| i as f32 / 2.0).collect()));
 
         let full8 = "tensor([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5], FLOAT32)";
         assert_eq!(show(&tensor(8), OutputFormat::Table), full8);

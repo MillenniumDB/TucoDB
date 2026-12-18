@@ -135,7 +135,10 @@ mod tests {
         assert_eq!(cmp_int_f64(5, 5.0), Some(Ordering::Equal));
         assert_eq!(cmp_int_f64(5, 5.5), Some(Ordering::Less));
         assert_eq!(cmp_int_f64(-5, -5.5), Some(Ordering::Greater));
-        assert_eq!(cmp_int_f64(9_007_199_254_740_993, 9_007_199_254_740_992.0), Some(Ordering::Greater));
+        assert_eq!(
+            cmp_int_f64(9_007_199_254_740_993, 9_007_199_254_740_992.0),
+            Some(Ordering::Greater)
+        );
         assert_eq!(cmp_int_f64(i64::MAX, TWO_POW_63), Some(Ordering::Less));
         assert_eq!(cmp_int_f64(i64::MIN, -TWO_POW_63), Some(Ordering::Equal));
         assert_eq!(cmp_int_f64(0, f64::NAN), None);

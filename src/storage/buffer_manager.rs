@@ -12,9 +12,9 @@ use crate::storage::journal::{
     ActiveJournal, CommitOutcome, journal_path_for, read_commit_record, recover_journal_file,
     settle_commit_record, write_commit_record,
 };
-use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 use crate::storage::lock::{lock_recover, read_recover, write_recover};
 use crate::storage::page::{PAGE_SIZE, PageGuard, PageId};
+use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 
 pub const DEFAULT_PAGE_POOL_SIZE_BYTES: usize = 1024 * 1024 * 1024; // 1 GB
 /// Default buffer pool size tailored for embedded Rust, Python, and JS/TS usage
@@ -203,10 +203,7 @@ impl BufferManager {
             frames,
             state: Mutex::new(BufferManagerState {
                 clock: 0,
-                page_map: HashMap::with_capacity_and_hasher(
-                    num_pages.min(256),
-                    PageIdBuildHasher,
-                ),
+                page_map: HashMap::with_capacity_and_hasher(num_pages.min(256), PageIdBuildHasher),
                 db_page_counts: Vec::new(),
                 poisoned: Vec::new(),
             }),
@@ -398,7 +395,11 @@ impl BufferManager {
     /// Every free-list operation ([`Self::allocate_page`], `PageAllocator`) goes through this
     /// method, [`Self::push_free_page`] or [`Self::free_page_count`], under one lock (S9): two
     /// paths under separate locks could pop the same page twice.
-    pub fn pop_free_page(self: &Arc<Self>, graph_id: u32, catalog_root: &PageGuard) -> Result<PageGuard> {
+    pub fn pop_free_page(
+        self: &Arc<Self>,
+        graph_id: u32,
+        catalog_root: &PageGuard,
+    ) -> Result<PageGuard> {
         let _gc_guard = lock_recover(&self.gc_lock);
         let free_head = {
             let data = catalog_root.read();
@@ -425,7 +426,12 @@ impl BufferManager {
 
     /// Pushes `page_number` onto the catalog free list rooted in `catalog_root`, zeroing it
     /// except for the link. The caller ensures it is not Page 0.
-    pub fn push_free_page(self: &Arc<Self>, graph_id: u32, page_number: u32, catalog_root: &PageGuard) -> Result<()> {
+    pub fn push_free_page(
+        self: &Arc<Self>,
+        graph_id: u32,
+        page_number: u32,
+        catalog_root: &PageGuard,
+    ) -> Result<()> {
         let _gc_guard = lock_recover(&self.gc_lock);
         let current_head = {
             let root_data = catalog_root.read();
@@ -445,7 +451,11 @@ impl BufferManager {
     }
 
     /// Counts the pages on the catalog free list rooted in `catalog_root`; fails on a cycle.
-    pub fn free_page_count(self: &Arc<Self>, graph_id: u32, catalog_root: &PageGuard) -> Result<u32> {
+    pub fn free_page_count(
+        self: &Arc<Self>,
+        graph_id: u32,
+        catalog_root: &PageGuard,
+    ) -> Result<u32> {
         let _gc_guard = lock_recover(&self.gc_lock);
         let mut head = {
             let data = catalog_root.read();
@@ -844,9 +854,9 @@ impl BufferManager {
         if at_end.is_some_and(|p| p != count) {
             return Ok(None);
         }
-        let new_count = count.checked_add(n).ok_or_else(|| {
-            DatabaseError::Io(io::Error::other("database page count overflow"))
-        })?;
+        let new_count = count
+            .checked_add(n)
+            .ok_or_else(|| DatabaseError::Io(io::Error::other("database page count overflow")))?;
         {
             let files = read_recover(&self.files);
             let entry = &files[graph_id as usize];
@@ -1129,7 +1139,8 @@ impl BufferManager {
                 return None;
             }
             let page_id = *read_recover(&frame.page_id);
-            (!page_id.is_unassigned() && page_id.graph_id == graph_id).then_some(page_id.page_number)
+            (!page_id.is_unassigned() && page_id.graph_id == graph_id)
+                .then_some(page_id.page_number)
         })
     }
 
@@ -1262,15 +1273,27 @@ mod tests {
         bm.begin_write_tx(g).unwrap();
         assert_eq!(bm.reserve_pages(g, 3, None).unwrap(), Some(1));
         assert_eq!(bm.page_count(g).unwrap(), 4);
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), 4 * PAGE_SIZE as u64);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            4 * PAGE_SIZE as u64
+        );
         // Reserved pages read as zeros through the pool too.
-        assert!(bm.get_page(PageId::new(g, 3)).unwrap().read().iter().all(|&b| b == 0));
+        assert!(
+            bm.get_page(PageId::new(g, 3))
+                .unwrap()
+                .read()
+                .iter()
+                .all(|&b| b == 0)
+        );
         assert_eq!(bm.reserve_pages(g, 1, Some(3)).unwrap(), None);
         assert_eq!(bm.reserve_pages(g, 1, Some(4)).unwrap(), Some(4));
 
-        bm.write_direct(g, &[9u8; 10], 2 * PAGE_SIZE as u64 + 5).unwrap();
+        bm.write_direct(g, &[9u8; 10], 2 * PAGE_SIZE as u64 + 5)
+            .unwrap();
         let mut buf = [0u8; 10];
-        bm.with_file(g, |f| f.read_exact_at(&mut buf, 2 * PAGE_SIZE as u64 + 5)).unwrap().unwrap();
+        bm.with_file(g, |f| f.read_exact_at(&mut buf, 2 * PAGE_SIZE as u64 + 5))
+            .unwrap()
+            .unwrap();
         assert_eq!(buf, [9u8; 10]);
 
         // A cached (even dirty) frame over a page that takes direct writes is dropped.
@@ -1321,6 +1344,9 @@ mod tests {
         bm.flush_all().unwrap();
 
         let on_disk = std::fs::read(tmp.path()).unwrap();
-        assert_eq!(on_disk[0], 2, "the change made during the first flush was lost");
+        assert_eq!(
+            on_disk[0], 2,
+            "the change made during the first flush was lost"
+        );
     }
 }

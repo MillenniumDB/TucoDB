@@ -244,7 +244,8 @@ impl RemoteClient {
         json.push('}');
 
         let path = format!("{}/v1/dbs/{}/query/stream", self.base_path, self.database);
-        let (status, body_reader) = self.open_post_stream(&path, json.as_bytes(), Arc::clone(&cancel_token))?;
+        let (status, body_reader) =
+            self.open_post_stream(&path, json.as_bytes(), Arc::clone(&cancel_token))?;
 
         if !(200..300).contains(&status) {
             let raw = read_all_cancellable(body_reader, &cancel_token)?;
@@ -459,7 +460,8 @@ impl RemoteClient {
         }
 
         let leftover = header_buf[header_end + 4..].to_vec();
-        let reader = HttpBodyReader::new(stream, leftover, is_chunked, content_length, cancel_token);
+        let reader =
+            HttpBodyReader::new(stream, leftover, is_chunked, content_length, cancel_token);
         Ok((status, reader))
     }
 }
@@ -557,7 +559,10 @@ impl HttpBodyReader {
         let mut tmp = [0u8; 8192];
         loop {
             if self.cancel_token.load(Ordering::Relaxed) {
-                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "cancelled"));
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "cancelled",
+                ));
             }
             match self.stream.read(&mut tmp) {
                 Ok(n) => {
@@ -614,7 +619,10 @@ impl HttpBodyReader {
 impl Read for HttpBodyReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.cancel_token.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "cancelled"));
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "cancelled",
+            ));
         }
         if out.is_empty() {
             return Ok(0);
@@ -967,9 +975,7 @@ fn parse_json_cancellable(
 impl<'a> JsonParser<'a> {
     fn check_cancel(&mut self) -> Result<(), DatabaseError> {
         self.steps = self.steps.wrapping_add(1);
-        if (self.steps & 0x3FF) == 0
-            && self.cancel.is_some_and(|c| c.load(Ordering::Relaxed))
-        {
+        if (self.steps & 0x3FF) == 0 && self.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err(DatabaseError::Interrupted);
         }
         Ok(())
@@ -1000,7 +1006,10 @@ impl<'a> JsonParser<'a> {
             Some(b'[') => self.parse_array(),
             Some(b'{') => self.parse_object(),
             Some(b'-' | b'0'..=b'9') => self.parse_number(),
-            Some(c) => Err(self.err(format!("unexpected byte '{}' at offset {}", c as char, self.pos))),
+            Some(c) => Err(self.err(format!(
+                "unexpected byte '{}' at offset {}",
+                c as char, self.pos
+            ))),
             None => Err(self.err("unexpected end of JSON input")),
         }
     }
@@ -1062,7 +1071,9 @@ impl<'a> JsonParser<'a> {
                                 out.push(ch);
                             }
                         }
-                        other => return Err(self.err(format!("invalid escape '\\{}'", other as char))),
+                        other => {
+                            return Err(self.err(format!("invalid escape '\\{}'", other as char)));
+                        }
                     }
                 }
                 _ => {

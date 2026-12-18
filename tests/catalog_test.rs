@@ -390,8 +390,8 @@ fn test_node_name_encoding_and_catalog_roundtrip() {
 
 #[test]
 fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
-    use tucodb::catalog::DateTimeType;
     use std::collections::BTreeMap;
+    use tucodb::catalog::DateTimeType;
 
     let d_plain = DateTime::parse_date("2026-12-04").unwrap();
     let d_tz = DateTime::parse_date("2026-12-04-03:00").unwrap();
@@ -470,8 +470,8 @@ fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
 // ---------------------------------------------------------------------------------------------
 
 mod string_store_append_cursor {
-    use tucodb::{Database, DatabaseConfig, ImportConfig, PAGE_SIZE};
     use tempfile::TempDir;
+    use tucodb::{Database, DatabaseConfig, ImportConfig, PAGE_SIZE};
 
     const LAST_STR_PAGE_OFFSET: usize = 72;
 
@@ -647,16 +647,31 @@ fn c7_graph_references_round_trip_as_themselves() {
     use tucodb::Database;
     let dir = tempfile::TempDir::new().unwrap();
     let db = Database::create(dir.path()).unwrap();
-    db.execute("INSERT (A :N {v: 1}), (B :N {v: 2}), (A)-[:E {w: 1}]->(B)").unwrap();
-    db.execute("MATCH (?a :N), (?b :N) WHERE ?a.v == 1 AND ?b.v == 2 SET ?a.ref = ?b").unwrap();
-    db.execute("MATCH (?a)-[?e :E]->(?b) SET ?a.eref = ?e").unwrap();
+    db.execute("INSERT (A :N {v: 1}), (B :N {v: 2}), (A)-[:E {w: 1}]->(B)")
+        .unwrap();
+    db.execute("MATCH (?a :N), (?b :N) WHERE ?a.v == 1 AND ?b.v == 2 SET ?a.ref = ?b")
+        .unwrap();
+    db.execute("MATCH (?a)-[?e :E]->(?b) SET ?a.eref = ?e")
+        .unwrap();
 
     let check = |db: &Database| {
-        let r = db.query("MATCH (?a :N) WHERE ?a.v == 1 RETURN ?a.ref, ?a.eref").unwrap();
+        let r = db
+            .query("MATCH (?a :N) WHERE ?a.v == 1 RETURN ?a.ref, ?a.eref")
+            .unwrap();
         let row = r.rows()[0].values();
-        assert!(matches!(row[0], Value::Node(_)), "node reference read back as {:?}", row[0]);
-        assert!(matches!(row[1], Value::Edge(_)), "edge reference read back as {:?}", row[1]);
-        let r = db.query("MATCH (?a :N), (?b :N) WHERE ?a.ref == ?b RETURN ?b.v").unwrap();
+        assert!(
+            matches!(row[0], Value::Node(_)),
+            "node reference read back as {:?}",
+            row[0]
+        );
+        assert!(
+            matches!(row[1], Value::Edge(_)),
+            "edge reference read back as {:?}",
+            row[1]
+        );
+        let r = db
+            .query("MATCH (?a :N), (?b :N) WHERE ?a.ref == ?b RETURN ?b.v")
+            .unwrap();
         assert_eq!(r.rows().len(), 1);
         assert_eq!(r.rows()[0].values()[0], Value::Int(2));
     };
@@ -682,8 +697,14 @@ fn c7_reference_records() {
     for (v, r) in values.iter().zip(&records) {
         assert_eq!(&Value::from_record(r, get).unwrap(), v);
     }
-    assert!(records[0].as_bytes() < records[1].as_bytes(), "records sort by id");
-    assert_ne!(Value::Int(7).to_record(none).unwrap().as_bytes(), records[0].as_bytes());
+    assert!(
+        records[0].as_bytes() < records[1].as_bytes(),
+        "records sort by id"
+    );
+    assert_ne!(
+        Value::Int(7).to_record(none).unwrap().as_bytes(),
+        records[0].as_bytes()
+    );
 }
 
 /// C8: lists that are equal under `==` (`-0.0 == 0.0`, all NaNs equal) encode to the same
@@ -719,8 +740,13 @@ fn c10_empty_blob_is_refused() {
     let graph_id = buffer_manager.register_graph(temp_file.path()).unwrap();
     let catalog = GraphCatalog::create(buffer_manager.clone(), graph_id).unwrap();
     assert!(catalog.put_ext_bytes(&[]).is_err());
-    let off = catalog.put_ext_bytes(b"a blob after the refused one").unwrap();
-    assert_eq!(catalog.get_ext_bytes(off).unwrap(), b"a blob after the refused one");
+    let off = catalog
+        .put_ext_bytes(b"a blob after the refused one")
+        .unwrap();
+    assert_eq!(
+        catalog.get_ext_bytes(off).unwrap(),
+        b"a blob after the refused one"
+    );
 }
 
 #[test]

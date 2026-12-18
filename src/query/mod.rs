@@ -37,9 +37,9 @@ pub use logical::{
     AggregateKind, AggregateSpec, DeleteTarget, DerivedExpr, DescribeFlag, DescribeFlagKind,
     DescribeTarget, EdgePattern, EdgeProperty, InsertNodeTarget, LogicalExpr, NodeLabel,
     NodeProperty, Op, OpBasicGraphPattern, PathExpr, PathMode, PathPattern, PathRestrictor,
-    PathSelector, UpdateAction, VarOr,
-    log_add, log_and, log_eq, log_gt, log_gte, log_labels, log_len, log_lt, log_lte, log_neq,
-    log_not, log_or, log_param, log_prop, log_properties, log_regex, log_sub, log_val, log_var,
+    PathSelector, UpdateAction, VarOr, log_add, log_and, log_eq, log_gt, log_gte, log_labels,
+    log_len, log_lt, log_lte, log_neq, log_not, log_or, log_param, log_prop, log_properties,
+    log_regex, log_sub, log_val, log_var,
 };
 pub use optimizer::{GreedyOptimizer, LeapfrogOptimizer, Optimizer, Plan, rewrite_logical_plan};
 pub use params::Params;

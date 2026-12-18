@@ -2,8 +2,8 @@ use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Component, Path};
 
-use tucodb::{Database, DatabaseError};
 use tar::{Archive, Builder, EntryType};
+use tucodb::{Database, DatabaseError};
 
 use crate::error::ApiError;
 
@@ -77,9 +77,9 @@ pub fn extract_snapshot_tar(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), Api
     })?;
 
     let mut archive = Archive::new(Cursor::new(tar_bytes));
-    let entries = archive
-        .entries()
-        .map_err(|e| ApiError::bad_request("INVALID_SNAPSHOT", format!("Invalid tar archive: {e}")))?;
+    let entries = archive.entries().map_err(|e| {
+        ApiError::bad_request("INVALID_SNAPSHOT", format!("Invalid tar archive: {e}"))
+    })?;
 
     let mut saw_graph_db = false;
     let mut total_bytes: u64 = 0;
@@ -99,7 +99,9 @@ pub fn extract_snapshot_tar(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), Api
 
         let rel_path = entry
             .path()
-            .map_err(|e| ApiError::bad_request("INVALID_SNAPSHOT", format!("Invalid entry path: {e}")))?
+            .map_err(|e| {
+                ApiError::bad_request("INVALID_SNAPSHOT", format!("Invalid entry path: {e}"))
+            })?
             .into_owned();
 
         let mut comps = rel_path.components();
