@@ -1,0 +1,74 @@
+/* HupaluDB UI design tokens.
+   One theme with a light and a dark version. Components use only these variables.
+   The page follows the system setting; js/theme.js sets data-theme="light|dark" once the user flips the toggle. */
+
+:root {
+  color-scheme: light dark;
+
+  /* Hues. Every colour below derives from these four numbers. */
+  --ah: 58;    /* accent hue (oklch) */
+  --ac: 0.16;  /* accent chroma */
+  --nh: 60;    /* neutral hue */
+  --nc: 0.014; /* neutral tint strength */
+
+  /* Surfaces: bg is the page, s0..s3 step up for sidebar, panels, hover and active. */
+  --bg:      light-dark(oklch(0.95 calc(var(--nc) * 1.3) var(--nh)), oklch(0.155 var(--nc) var(--nh)));
+  --s0:      light-dark(oklch(0.97 var(--nc) var(--nh)),             oklch(0.18 var(--nc) var(--nh)));
+  --s1:      light-dark(oklch(0.995 calc(var(--nc) * 0.5) var(--nh)), oklch(0.198 var(--nc) var(--nh)));
+  --s2:      light-dark(oklch(0.955 var(--nc) var(--nh)),            oklch(0.24 var(--nc) var(--nh)));
+  --s3:      light-dark(oklch(0.92 var(--nc) var(--nh)),             oklch(0.29 var(--nc) var(--nh)));
+  --code-bg: light-dark(oklch(0.985 calc(var(--nc) * 0.6) var(--nh)), oklch(0.175 var(--nc) var(--nh)));
+  --line:    light-dark(oklch(0.9 var(--nc) var(--nh)),              oklch(0.275 var(--nc) var(--nh)));
+  --line-2:  light-dark(oklch(0.83 var(--nc) var(--nh)),             oklch(0.36 var(--nc) var(--nh)));
+
+  /* Text: primary, secondary, muted. */
+  --tx:  light-dark(oklch(0.22 var(--nc) var(--nh)), oklch(0.95 calc(var(--nc) * 0.6) var(--nh)));
+  --tx2: light-dark(oklch(0.43 var(--nc) var(--nh)), oklch(0.76 var(--nc) var(--nh)));
+  --tx3: light-dark(oklch(0.6 var(--nc) var(--nh)),  oklch(0.57 var(--nc) var(--nh)));
+
+  /* Accent. acc-tx is text drawn on top of the accent. */
+  --acc:      light-dark(oklch(0.6 var(--ac) var(--ah)),  oklch(0.76 var(--ac) var(--ah)));
+  --acc-2:    light-dark(oklch(0.53 var(--ac) var(--ah)), oklch(0.84 var(--ac) var(--ah)));
+  --acc-tx:   light-dark(oklch(0.99 0 0),                 oklch(0.18 calc(var(--ac) * 0.3) var(--ah)));
+  --acc-soft: light-dark(oklch(0.6 var(--ac) var(--ah) / 0.12), oklch(0.76 var(--ac) var(--ah) / 0.14));
+  --acc-line: light-dark(oklch(0.6 var(--ac) var(--ah) / 0.4),  oklch(0.76 var(--ac) var(--ah) / 0.45));
+
+  /* Status. */
+  --ok:   light-dark(oklch(0.6 0.15 150), oklch(0.78 0.15 150));
+  --bad:  light-dark(oklch(0.58 0.19 25), oklch(0.7 0.17 25));
+  --warn: light-dark(oklch(0.7 0.15 75),  oklch(0.82 0.14 85));
+
+  /* MQL syntax: hue offsets from the accent, so the palette always matches it. */
+  --syn-kw:   light-dark(oklch(0.52 0.15 var(--ah)),               oklch(0.8 0.13 var(--ah)));
+  --syn-var:  light-dark(oklch(0.52 0.15 calc(var(--ah) + 140)),   oklch(0.8 0.13 calc(var(--ah) + 140)));
+  --syn-lab:  light-dark(oklch(0.52 0.15 calc(var(--ah) + 205)),   oklch(0.8 0.13 calc(var(--ah) + 205)));
+  --syn-fn:   light-dark(oklch(0.52 0.15 calc(var(--ah) + 265)),   oklch(0.8 0.13 calc(var(--ah) + 265)));
+  --syn-num:  light-dark(oklch(0.52 0.15 calc(var(--ah) + 320)),   oklch(0.8 0.13 calc(var(--ah) + 320)));
+  --syn-str:  light-dark(oklch(0.52 0.15 calc(var(--ah) + 95)),    oklch(0.8 0.13 calc(var(--ah) + 95)));
+
+  /* Elevation. */
+  --shadow-c: light-dark(oklch(0.3 0.02 var(--nh) / 0.3), oklch(0 0 0 / 0.7));
+  --shadow: 0 10px 28px -14px var(--shadow-c);
+  --pop-shadow: 0 18px 50px -12px var(--shadow-c), 0 0 0 1px var(--line-2);
+
+  /* Type. */
+  --font-ui: "Manrope", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --fs: 13px;
+  --fs-code: 13px;
+
+  /* Shape and spacing. */
+  --r1: 4px;
+  --r2: 7px;
+  --r3: 11px;
+  --r4: 16px;
+  --pad: 10px;
+  --ctl-h: 30px;
+  --row-h: 28px;
+
+  /* Motion. */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"]  { color-scheme: dark; }

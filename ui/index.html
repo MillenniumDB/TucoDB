@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HupaluDB</title>
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/base.css">
+  <style>
+    /* M0 placeholder only; replaced by the app shell in M1. */
+    main { min-height: 100%; display: grid; place-items: center; text-align: center; padding: 24px; }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    h1 b { color: var(--acc); }
+    p { margin: 4px 0; color: var(--tx2); }
+    button { margin-top: 12px; padding: 8px 14px; border-radius: var(--r2); background: var(--acc); color: var(--acc-tx); font-weight: 650; }
+  </style>
+</head>
+<body>
+  <main>
+    <div>
+      <h1>hupalu<b>db</b></h1>
+      <p id="engine">Loading engine…</p>
+      <button id="toggle-theme" type="button">Toggle theme</button>
+      <p>Theme: <span id="theme-name">system</span></p>
+    </div>
+  </main>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

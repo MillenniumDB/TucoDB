@@ -31,6 +31,10 @@ package-lock.json
 /bindings/wasm/dist/
 /bindings/wasm/pkg/
 
+# Browser playground: generated copy of the WASM build, and the local design prototype (removed after M1)
+/ui/vendor/hupaludb/
+/ui/prototype/
+
 # Claude Code: settings.json is shared, the rest is personal
 *.local.json
 CLAUDE.local.md

@@ -20,6 +20,7 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | HTTP Server & Remote CLI | `server/`, `src/cli/remote.rs` | `docs/server_and_client_plan.md` | `cargo build --bin hupaludb && cargo test -q -p hupaludb-server` |
 | Search, Tensors & Hybrid | `src/storage/text_index/`, `src/storage/sparse_search/`, `src/storage/tensor_store.rs` | `docs/search_architecture.md`, `docs/search_user_guide.md` | `cargo test -q --test bm25_hybrid_test --test text_index_test --test tensor_test` |
 | Python & Node Bindings | `bindings/python/`, `bindings/node/` | `README.md` | `pytest bindings/python/tests` / `npm test` (in `bindings/node`) |
+| Browser Playground UI | `ui/` | `docs/ui_plan.md`, `ui/README.md` | `node ui/scripts/vendor-wasm.mjs && node ui/scripts/serve.mjs` (no build step; Playwright tests arrive in M8) |
 | WebAssembly Bindings | `bindings/wasm/`, `src/storage/vfs/mem.rs`, `src/platform/` | `bindings/wasm/README.md` | `npm test` & `npm run test:browser` (in `bindings/wasm`) |
 | E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `./scripts/run-tests.sh --no-color --failures-only [FILTER]` |
 
