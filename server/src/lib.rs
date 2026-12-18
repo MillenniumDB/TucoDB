@@ -13,9 +13,6 @@ pub mod snapshot;
 pub mod state;
 pub mod stream;
 
-#[cfg(feature = "ui")]
-pub mod ui;
-
 #[cfg(feature = "mcp")]
 pub mod mcp;
 

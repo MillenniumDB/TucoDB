@@ -45,11 +45,9 @@ rust-db/
 │   │   ├── stream.rs           # NDJSON streaming bridge with disconnect cancellation
 │   │   ├── snapshot.rs         # Consistent read-permit snapshot export/import (.tar/bundle)
 │   │   ├── mcp.rs              # Optional MCP server adapter (#[cfg(feature = "mcp")])
-│   │   ├── ui.rs               # Embedded static Admin UI assets (#[cfg(feature = "ui")])
 │   │   └── error.rs            # DatabaseError -> HTTP status + machine error code
 │   └── tests/
 │       └── http_api_test.rs    # End-to-end HTTP integration tests (ephemeral port 0)
-├── ui/                         # Optional lightweight Admin UI SPA (built & embedded via `ui` feature)
 ├── bindings/
 │   ├── python/
 │   │   ├── Cargo.toml          # optional `server` feature -> depends on hupaludb-server
@@ -348,6 +346,8 @@ When `bindings/python` compiles with the `hupaludb-server` Rust crate embedded:
 ---
 
 ## 7. Embedded Admin UI (`/ui`)
+
+> **Removed.** The Admin UI, the server's `ui` feature, `--ui` and `hupaludb ui` were removed in favour of the WebAssembly browser playground in `ui/` ([ui_plan.md](ui_plan.md)). Serving the playground from the server, with a remote connection, is on that plan's backlog. This section and Phases 6a–6b are kept as history.
 
 Provide an optional, self-contained web studio inspired by **PocketBase / Qdrant Dashboard / Neo4j Browser** (rather than a heavy enterprise pgAdmin clone).
 

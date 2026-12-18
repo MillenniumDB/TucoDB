@@ -11,7 +11,7 @@ An embedded property graph database engine written in Rust. We have a custom gra
 - **RPQs** - We support regular path queries with different semanantics inspired in **GQL** (`[ALL|ANY|ANY SHORTEST|ALL SHORTEST|K SHORTEST|K SHORTEST GROUPS][WALKS|TRAILS|SIMPLE|ACYCLIC]`).
 - **Vector search** — Vector properties stored inside `graph.db`, with distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
 - **Full-text, BM25 & hybrid search** — paged Trie text search (`CREATE TEXT INDEX` / `CALL TEXT_SEARCH`), Okapi BM25 inverted index (`CREATE BM25 INDEX` / `CALL BM25_SEARCH`), and concurrent sparse + dense `CALL HYBRID_SEARCH` with `rrf`, `linear`, and `dbsf` fusion.
-- **Optional client/server layer** — A lean HTTP/JSON + NDJSON streaming server (multi-graph management, scoped API tokens, online snapshots, query timeouts, disconnect cancellation), zero-dependency remote clients for Python TypeScript/browsers, a Python-embedded server, a self-contained Admin UI, and a built-in MCP server for AI agents.
+- **Optional client/server layer** — A lean HTTP/JSON + NDJSON streaming server (multi-graph management, scoped API tokens, online snapshots, query timeouts, disconnect cancellation), zero-dependency remote clients for Python TypeScript/browsers, a Python-embedded server, and a built-in MCP server for AI agents.
 
 ## Prerequisites
 
@@ -176,21 +176,9 @@ with hupaludb.open("my_graph") as db:
         ...
 ```
 
-### 7. Browser Admin UI (`hupaludb ui`)
+### 7. Browser playground (`ui/`, in progress)
 
-A self-contained web studio (MQL editor with table/JSON/graph/plan views and schema autocomplete, graph & schema manager, scoped-token management) is embedded behind the `ui` Cargo feature. Build the UI assets, then the server with the feature:
-
-```bash
-(cd ui && npm install && npm run build)
-cargo build --release -p hupaludb-server --features ui --bin hupaludb-server
-./target/release/hupaludb-server --ui family --port 7687   # open http://127.0.0.1:7687/ui
-```
-
-Or open a read-only graph directly in your browser (binds an ephemeral loopback port):
-
-```bash
-./target/release/hupaludb ui family
-```
+A static web playground that runs the engine in the page through WebAssembly: open or import a database, or create one in memory, then write and run MQL and inspect results, plans and metadata. No server and no build step. Plan and status: [docs/ui_plan.md](docs/ui_plan.md); dev loop: [ui/README.md](ui/README.md).
 
 ### 8. MCP server for AI agents (`hupaludb mcp`)
 
@@ -251,10 +239,6 @@ npm run test:browser  # Playwright E2E against a live hupaludb-server
 cd bindings/wasm
 npm install && npm run build:release && npm run typecheck && npm test
 npm run test:browser  # Playwright E2E (OPFS persistence, Web Locks, COOP/COEP)
-
-# Admin UI (vanilla TS SPA bundled into the server's `ui` feature)
-cd ui
-npm install && npm run typecheck && npm run build && npm test  # Playwright E2E
 ```
 
 ### Python examples ([`import_example.py`](bindings/python/examples/import_example.py), [`crud_and_tx_example.py`](bindings/python/examples/crud_and_tx_example.py), [`streaming_and_cancel_example.py`](bindings/python/examples/streaming_and_cancel_example.py))
@@ -367,15 +351,14 @@ cargo bench --bench engine_bench -- --scale 20000 --iters 20 --filter hybrid
 cargo bench --bench tensor_scan_bench
 ```
 
-### Server, remote clients, Admin UI & MCP
+### Server, remote clients & MCP
 
 ```bash
 # HTTP server crate (core API, CLI serve, wire-codec conformance)
 cargo build --bin hupaludb && cargo test -p hupaludb-server
 
-# Optional features: Admin UI (`ui`) and MCP (`mcp`)
+# Optional feature: MCP (`mcp`)
 cargo test -p hupaludb-server --features mcp --test mcp_test
-(cd ui && npm install && npm run build && npm test)          # needs the ui-feature server binary
 
 # Remote clients (each spawns a live hupaludb-server)
 pytest bindings/python/tests                                  # includes test_client.py
@@ -415,10 +398,10 @@ hupaludb/
 │   ├── storage/          # File I/O, BufferManager, PageGuard, B+Trees, Trie, BM25, Tensor store
 │   ├── catalog/          # GraphCatalog, IDs, values, strings, stats, bulk importer
 │   ├── query/            # MQL lexer/parser, logical AST, join optimizer, physical iterators
-│   ├── cli/              # Unified `hupaludb` CLI subcommands (import, query, inspect, serve, ui, mcp)
+│   ├── cli/              # Unified `hupaludb` CLI subcommands (import, query, inspect, serve, mcp)
 │   └── main.rs           # `hupaludb` CLI entrypoint
-├── server/               # Optional HTTP/JSON + NDJSON server crate & `hupaludb-server` binary (ui/mcp features)
-├── ui/                   # Embedded Admin UI SPA (vanilla TS, bundled into the server `ui` feature)
+├── server/               # Optional HTTP/JSON + NDJSON server crate & `hupaludb-server` binary (mcp feature)
+├── ui/                   # Browser playground: static, no build step, engine via WebAssembly
 ├── bindings/
 │   ├── python/           # Python embedded bindings + remote client + embedded server (PyO3 / maturin)
 │   ├── node/             # Node.js / TypeScript embedded bindings (napi-rs)

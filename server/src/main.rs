@@ -30,7 +30,6 @@ fn print_usage(prog: &str) {
     eprintln!("  --max-timeout-ms <ms>      Maximum query timeout in ms (default: 300000)");
     eprintln!("  --max-concurrent <n>       Maximum concurrent query/mutation workers");
     eprintln!("  --cors-origin <origin>     Allowed CORS origin (repeatable; use '*' for any)");
-    eprintln!("  --ui                       Serve the embedded Admin UI at /ui (requires the 'ui' feature)");
     eprintln!("  --allow-writes             Enable the MCP execute (write) tool (requires the 'mcp' feature)");
     eprintln!("  -h, --help                 Show this help message");
     eprintln!();
@@ -53,7 +52,6 @@ struct CliArgs {
     max_timeout_ms: Option<u64>,
     max_concurrent: Option<usize>,
     cors_origins: Vec<String>,
-    serve_ui: bool,
     allow_writes: bool,
 }
 
@@ -73,7 +71,6 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
     let mut max_timeout_ms: Option<u64> = None;
     let mut max_concurrent: Option<usize> = None;
     let mut cors_origins: Vec<String> = Vec::new();
-    let mut serve_ui = false;
     let mut allow_writes = false;
 
     let mut i = 0;
@@ -159,7 +156,6 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
             "--cors-origin" => {
                 cors_origins.push(next_val("--cors-origin", &mut i)?);
             }
-            "--ui" => serve_ui = true,
             "--allow-writes" => allow_writes = true,
             other if other.starts_with('-') => {
                 return Err(format!("Unknown option '{other}'"));
@@ -198,7 +194,6 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
         max_timeout_ms,
         max_concurrent,
         cors_origins,
-        serve_ui,
         allow_writes,
     })
 }
@@ -252,11 +247,7 @@ async fn main() {
         .with_bind_addr(SocketAddr::new(cli.host, cli.port))
         .with_allow_unauthenticated(cli.allow_unauthenticated)
         .with_cors_origins(cli.cors_origins)
-        .with_serve_ui(cli.serve_ui)
         .with_mcp_allow_writes(cli.allow_writes);
-    if cli.serve_ui && !cfg!(feature = "ui") {
-        eprintln!("warning: --ui requested but this binary was built without the 'ui' feature; /ui will not be served");
-    }
     if let Some(token) = cli.admin_token {
         server_cfg = server_cfg.with_admin_token(token);
     }

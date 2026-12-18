@@ -1,7 +1,7 @@
 # @hupaludb/client
 
 Zero-dependency, `fetch`-based TypeScript client for a remote [HupaluDB](https://github.com/MillenniumDB/HupaluDB)
-server. Works identically in **Node.js >= 18** and **browsers**, and is reused by the embedded Admin UI.
+server. Works identically in **Node.js >= 18** and **browsers**.
 
 It mirrors the embedded bindings' API, so switching from embedded to remote is close to changing
 `open(path)` to `connect(url)`.

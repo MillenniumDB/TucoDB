@@ -73,12 +73,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .layer(DefaultBodyLimit::max(json_limit));
 
     let router = Router::new().merge(api_routes).merge(upload_routes);
-    #[cfg(feature = "ui")]
-    let router = if state.config.serve_ui {
-        router.merge(crate::ui::router())
-    } else {
-        router
-    };
     #[cfg(feature = "mcp")]
     let router = router.route("/mcp", post(mcp_endpoint));
     if state.config.cors_origins.is_empty() {

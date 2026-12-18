@@ -21,9 +21,6 @@ tokio-stream = "0.1"
 
 [features]
 default = []
-# Embeds the built Admin UI assets (ui/dist) and serves them at /ui. Build the UI first
-# (`npm run build` in ui/), then compile with `--features ui`.
-ui = []
 # Built-in Model Context Protocol server: stdio (`hupaludb mcp`) and Streamable HTTP (`/mcp`).
 mcp = []
 

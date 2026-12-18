@@ -42,8 +42,6 @@ pub struct ServerConfig {
     /// embedding a server around an already-open `Database` whose owner controls durability:
     /// flushing acquires the exclusive write gate and would block on an owner-held write tx.
     pub flush_on_shutdown: bool,
-    /// Serve the embedded Admin UI at `/ui` (only effective when compiled with the `ui` feature).
-    pub serve_ui: bool,
     /// Allow the MCP `execute` (write) tool. MCP is read-only by default (`mcp` feature).
     pub mcp_allow_writes: bool,
 }
@@ -65,7 +63,6 @@ impl Default for ServerConfig {
             cors_origins: Vec::new(),
             shutdown_grace: Duration::from_secs(5),
             flush_on_shutdown: true,
-            serve_ui: false,
             mcp_allow_writes: false,
         }
     }
@@ -109,11 +106,6 @@ impl ServerConfig {
 
     pub fn with_flush_on_shutdown(mut self, flush: bool) -> Self {
         self.flush_on_shutdown = flush;
-        self
-    }
-
-    pub fn with_serve_ui(mut self, serve: bool) -> Self {
-        self.serve_ui = serve;
         self
     }
 
