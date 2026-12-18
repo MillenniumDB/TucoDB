@@ -5,7 +5,7 @@ use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
 #[cfg(feature = "os-fs")]
 use std::io::BufReader;
-use std::io::{self, BufRead, BufWriter, Write};
+use std::io::{self, BufRead, BufWriter, Read, Write};
 use std::ops::BitXor;
 use std::path::{Path, PathBuf};
 
@@ -135,7 +135,7 @@ use crate::catalog::import::disk_vector::DiskVector;
 use crate::catalog::import::external_writer::ExternalWriter;
 use crate::catalog::import::lexer::{Lexer, Token};
 use crate::catalog::node_name::NodeName;
-use crate::catalog::stats::{StatType, TensorTypes, check_name_len};
+use crate::catalog::stats::{StatType, TensorStoreHeader, TensorTypes, check_name_len};
 use crate::catalog::strings::hash64;
 use crate::catalog::tensor::{
     TensorType, parse_tensor_args, string_tensor_syntax_error,
@@ -146,8 +146,9 @@ use crate::storage::bplus_tree::Record;
 use crate::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
 use crate::storage::file::{FileLockError, existing_database_reason, resolve_graph_paths_in};
 use crate::storage::page::PAGE_SIZE;
-use crate::storage::tensor_store::{
-    META_RECORD_SIZE, encode_alive_meta, encode_free_meta, tensor_meta_path, tensor_vec_path,
+use crate::storage::extent::{
+    self, DIR_ENTRIES_PER_PAGE, DIR_ENTRY_SIZE, EXTENT_CAP_PAGES, ExtentEntry, NO_FREE_SLOT,
+    SLOT_RECORD_SIZE, encode_alive_record, encode_free_record,
 };
 use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 
@@ -180,10 +181,23 @@ impl Write for DbFileWriter {
     }
 }
 
+/// Spills the tensors of one class during parsing, in slot order, to two temporary files next
+/// to `graph.db`: the vector bytes and the slot records. They are laid out as extents in
+/// `graph.db` after the B+trees, then removed.
 struct BulkTensorWriter {
     vec_writer: BufWriter<DbFileWriter>,
-    meta_writer: BufWriter<DbFileWriter>,
+    rec_writer: BufWriter<DbFileWriter>,
     slot_count: u32,
+}
+
+/// The two spill files of `(key_id, ty, is_edge)` in `graph_dir`.
+fn tensor_spill_paths(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> [PathBuf; 2] {
+    let kind = if is_edge { "edge" } else { "node" };
+    let tag = format!("k{key_id}_{}_{kind}", ty.file_tag());
+    [
+        graph_dir.join(format!(".import-tensor-{tag}.vec")),
+        graph_dir.join(format!(".import-tensor-{tag}.rec")),
+    ]
 }
 
 /// The 2-byte sort prefix of an external string (zero-padded: external strings may be shorter
@@ -196,18 +210,12 @@ fn ext_prefix(bytes: &[u8]) -> [u8; 2] {
 }
 
 impl BulkTensorWriter {
-    fn create(vfs: &Vfs, graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> Result<Self> {
-        let vec_file = vfs.open(
-            &tensor_vec_path(graph_dir, key_id, ty, is_edge),
-            OpenMode::CreateTruncate,
-        )?;
-        let meta_file = vfs.open(
-            &tensor_meta_path(graph_dir, key_id, ty, is_edge),
-            OpenMode::CreateTruncate,
-        )?;
+    fn create(vfs: &Vfs, paths: &[PathBuf; 2]) -> Result<Self> {
+        let vec_file = vfs.open(&paths[0], OpenMode::CreateTruncate)?;
+        let rec_file = vfs.open(&paths[1], OpenMode::CreateTruncate)?;
         Ok(Self {
             vec_writer: BufWriter::with_capacity(256 * 1024, DbFileWriter::new(vec_file)),
-            meta_writer: BufWriter::with_capacity(64 * 1024, DbFileWriter::new(meta_file)),
+            rec_writer: BufWriter::with_capacity(64 * 1024, DbFileWriter::new(rec_file)),
             slot_count: 0,
         })
     }
@@ -218,16 +226,104 @@ impl BulkTensorWriter {
             DatabaseError::QueryExecution("Tensor slot count overflow during bulk import".into())
         })?;
         self.vec_writer.write_all(raw_bytes)?;
-        self.meta_writer
-            .write_all(&encode_alive_meta(entity_id, norm))?;
+        self.rec_writer.write_all(&encode_alive_record(entity_id, norm))?;
         Ok(slot_id)
     }
 
-    fn finish(&mut self) -> Result<()> {
-        self.vec_writer.flush()?;
-        self.meta_writer.flush()?;
-        Ok(())
+    /// Flushes the spill files and returns them (vectors, records) for reading back.
+    fn into_files(self) -> Result<(DbFile, DbFile)> {
+        let take = |w: BufWriter<DbFileWriter>| -> Result<DbFile> {
+            Ok(w.into_inner().map_err(|e| e.into_error())?.into_file())
+        };
+        Ok((take(self.vec_writer)?, take(self.rec_writer)?))
     }
+}
+
+/// Writes the tensors of one class, spilled by a [`BulkTensorWriter`] (`n` slots in `vecs` and
+/// `recs`), as consecutive extents of up to [`EXTENT_CAP_PAGES`] vector pages starting at page
+/// `page`, followed by its directory pages. `discarded` (sorted) are slots whose property was
+/// overwritten later in the input: they are written as free. Returns the store header and the
+/// next page.
+fn write_tensor_extents(
+    out: &mut impl Write,
+    mut page: u32,
+    s: usize,
+    n: u32,
+    vecs: &DbFile,
+    recs: &DbFile,
+    discarded: &[u32],
+) -> Result<(TensorStoreHeader, u32)> {
+    let mut entries: Vec<ExtentEntry> = Vec::new();
+    let mut slot = 0u32;
+    let mut copy_buf = vec![0u8; 1 << 20];
+    while slot < n {
+        let remaining = n - slot;
+        let need = ((remaining as u64 * s as u64).div_ceil(PAGE_SIZE as u64) as u32).min(EXTENT_CAP_PAGES);
+        let data_pages = extent::data_pages(s, need);
+        let capacity = extent::capacity(s, data_pages);
+        let used = capacity.min(remaining);
+        let header_pages = extent::header_pages(capacity);
+
+        let mut header = vec![0u8; header_pages as usize * PAGE_SIZE];
+        recs.read_exact_at(
+            &mut header[..used as usize * SLOT_RECORD_SIZE],
+            slot as u64 * SLOT_RECORD_SIZE as u64,
+        )?;
+        // Free slots, in order: the discarded ones of this extent, then the unused tail.
+        let lo = discarded.partition_point(|&d| d < slot);
+        let hi = discarded.partition_point(|&d| d < slot + used);
+        let free: Vec<u32> = discarded[lo..hi]
+            .iter()
+            .map(|&d| d - slot)
+            .chain(used..capacity)
+            .collect();
+        for (i, &local) in free.iter().enumerate() {
+            let next = free.get(i + 1).copied().unwrap_or(NO_FREE_SLOT);
+            let off = local as usize * SLOT_RECORD_SIZE;
+            header[off..off + SLOT_RECORD_SIZE].copy_from_slice(&encode_free_record(next));
+        }
+        out.write_all(&header)?;
+
+        let mut left = used as u64 * s as u64;
+        let mut src = slot as u64 * s as u64;
+        while left > 0 {
+            let len = left.min(copy_buf.len() as u64) as usize;
+            vecs.read_exact_at(&mut copy_buf[..len], src)?;
+            out.write_all(&copy_buf[..len])?;
+            (src, left) = (src + len as u64, left - len as u64);
+        }
+        let pad = data_pages as u64 * PAGE_SIZE as u64 - used as u64 * s as u64;
+        io::copy(&mut io::repeat(0).take(pad), out)?;
+
+        entries.push(ExtentEntry {
+            first_slot: slot,
+            start_page: page,
+            data_pages,
+            capacity,
+            alive: used - (hi - lo) as u32,
+            free_head: free.first().copied().unwrap_or(NO_FREE_SLOT),
+        });
+        page += header_pages + data_pages;
+        slot = slot.checked_add(capacity).ok_or_else(|| {
+            DatabaseError::QueryExecution("Tensor slot count overflow during bulk import".into())
+        })?;
+    }
+
+    let dir_root = if entries.is_empty() { 0 } else { page };
+    let chunks: Vec<&[ExtentEntry]> = entries.chunks(DIR_ENTRIES_PER_PAGE).collect();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let mut buf = [0u8; PAGE_SIZE];
+        let next = if i + 1 < chunks.len() { page + 1 } else { 0 };
+        buf[0..4].copy_from_slice(&next.to_le_bytes());
+        buf[4..8].copy_from_slice(&(chunk.len() as u32).to_le_bytes());
+        for (j, e) in chunk.iter().enumerate() {
+            let (_, off) = extent::dir_entry_position(j);
+            buf[off..off + DIR_ENTRY_SIZE].copy_from_slice(&e.encode());
+        }
+        out.write_all(&buf)?;
+        page += 1;
+    }
+    Ok((TensorStoreHeader { next_slot: slot, dir_root }, page))
 }
 
 /// Configuration options for bulk import.
@@ -332,7 +428,8 @@ struct ImportOutput {
     created_dir: bool,
     /// The folders this import created, outermost first (synced at the end, S11).
     new_dirs: Vec<PathBuf>,
-    sidecars: Vec<PathBuf>,
+    /// Temporary tensor spill files, removed when the import ends either way.
+    spill_files: Vec<PathBuf>,
 }
 
 impl BulkImporter {
@@ -428,7 +525,6 @@ impl BulkImporter {
         let db_len = db_file.len()?;
         if let Some(reason) = existing_database_reason(
             &self.vfs,
-            &self.graph_dir,
             &db_file_path,
             db_len,
         )? {
@@ -466,7 +562,7 @@ impl BulkImporter {
         if !out.claimed {
             return;
         }
-        for path in &out.sidecars {
+        for path in &out.spill_files {
             let _ = self.vfs.remove_file(path);
         }
         if out.db_file_preexisted {
@@ -706,15 +802,6 @@ impl BulkImporter {
         mut parse_secs: f64,
     ) -> Result<ImportSummary> {
         let t_flush = Instant::now();
-        // Flush sidecar tensor writers and record final slot counts
-        for (&(key_id, ty, is_edge), tw) in &mut self.tensor_writers {
-            tw.finish()?;
-            if let Some(meta) = self.tensor_types.get_mut(key_id, ty) {
-                let (_, free_head) = meta.slots(is_edge);
-                meta.set_slots(is_edge, (tw.slot_count, free_head));
-            }
-        }
-        self.tensor_writers.clear();
 
         let (first_str_page, last_str_page) = external_writer.finish(&mut db_writer)?;
         parse_secs += t_flush.elapsed().as_secs_f64();
@@ -852,7 +939,6 @@ impl BulkImporter {
             self.note_discarded_property(rec, false);
         }
         self.node_key_count = self.node_key_value.len();
-        self.free_discarded_tensor_slots()?;
         let bpt_node_key_value = r_nkv.root_page_number;
         current_page += r_nkv.total_pages;
         record_tree("node_key_value", s, w, r_nkv.total_pages);
@@ -992,8 +1078,31 @@ impl BulkImporter {
         current_page += r_ltfe.total_pages;
         record_tree("label_to_from_edge", s, w, r_ltfe.total_pages);
 
-        // Phase 4: Flush buffered writes and finalize Catalog Page 0 + Dictionary Continuation Pages
+        // Tensors: each class's spilled vectors become extents, then the spill files go.
         let t_finalize = Instant::now();
+        let mut classes: Vec<_> = self.tensor_writers.keys().copied().collect();
+        classes.sort();
+        for class in classes {
+            let (key_id, ty, is_edge) = class;
+            let tw = self.tensor_writers.remove(&class).unwrap();
+            let n = tw.slot_count;
+            let (vecs, recs) = tw.into_files()?;
+            let mut discarded = self.discarded_tensor_slots.remove(&class).unwrap_or_default();
+            discarded.sort_unstable();
+            discarded.dedup();
+            let s = ty.dtype.byte_len(ty.dim as usize);
+            let (header, next_page) =
+                write_tensor_extents(&mut db_writer, current_page, s, n, &vecs, &recs, &discarded)?;
+            current_page = next_page;
+            if let Some(meta) = self.tensor_types.get_mut(key_id, ty) {
+                meta.set_store(is_edge, header);
+            }
+        }
+        for path in std::mem::take(&mut self.output.spill_files) {
+            self.vfs.remove_file(&path)?;
+        }
+
+        // Phase 4: Flush buffered writes and finalize Catalog Page 0 + Dictionary Continuation Pages
         let db_file = db_writer
             .into_inner()
             .map_err(|e| e.into_error())?
@@ -1023,10 +1132,9 @@ impl BulkImporter {
             current_page,
         )?;
 
-        // Durable before it is reported (S11): the contents of `graph.db` and the tensor
-        // sidecars, their directory entries, and the folders the import created.
-        let mut files = vec![self.output.db_file_path.clone()];
-        files.extend(self.output.sidecars.iter().cloned());
+        // Durable before it is reported (S11): the contents of `graph.db`, its directory entry,
+        // and the folders the import created.
+        let files = vec![self.output.db_file_path.clone()];
         self.vfs.make_new_files_durable(&files, &self.output.new_dirs)?;
         timings.finalize_secs = t_finalize.elapsed().as_secs_f64();
 
@@ -1241,31 +1349,6 @@ impl BulkImporter {
                 .or_default()
                 .push(slot_id);
         }
-    }
-
-    /// Marks discarded tensor slots FREE in their `.meta` sidecars and links them into each
-    /// store's free list (persisted via `TensorTypeMeta`).
-    fn free_discarded_tensor_slots(&mut self) -> Result<()> {
-        for ((key_id, ty, is_edge), slots) in self.discarded_tensor_slots.drain() {
-            let Some(meta) = self.tensor_types.get_mut(key_id, ty) else {
-                continue;
-            };
-            let meta_file = self.vfs.open(
-                &tensor_meta_path(&self.graph_dir, key_id, ty, is_edge),
-                OpenMode::ReadWrite,
-            )?;
-            let (slot_count, mut head) = meta.slots(is_edge);
-            for slot_id in slots {
-                meta_file.write_all_at(
-                    &encode_free_meta(head),
-                    (slot_id as u64) * (META_RECORD_SIZE as u64),
-                )?;
-                head = slot_id;
-            }
-            meta.set_slots(is_edge, (slot_count, head));
-            meta_file.sync_all()?;
-        }
-        Ok(())
     }
 
     /// Records a line error and skips the rest of the line.
@@ -1818,9 +1901,9 @@ impl BulkImporter {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     let dir = &self.graph_dir;
-                    self.output.sidecars.push(tensor_vec_path(dir, key_id, ty, is_edge));
-                    self.output.sidecars.push(tensor_meta_path(dir, key_id, ty, is_edge));
-                    e.insert(BulkTensorWriter::create(&self.vfs, dir, key_id, ty, is_edge)?)
+                    let paths = tensor_spill_paths(dir, key_id, ty, is_edge);
+                    self.output.spill_files.extend(paths.iter().cloned());
+                    e.insert(BulkTensorWriter::create(&self.vfs, &paths)?)
                 }
             };
             let slot_id = tw.append(entity_id, &raw_bytes, norm)?;

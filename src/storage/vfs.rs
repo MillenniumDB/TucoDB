@@ -1,7 +1,7 @@
 //! The storage engine's file layer.
 //!
-//! Every file the engine opens after creation (the main `.db` file, the rollback journal and the
-//! tensor sidecars) goes through a [`Vfs`] and the [`DbFile`] handles it returns, never through
+//! Every file the engine opens after creation (the main `.db` file and the rollback journal)
+//! goes through a [`Vfs`] and the [`DbFile`] handles it returns, never through
 //! `std::fs` directly.
 //!
 //! Built-in backends:
@@ -535,7 +535,7 @@ pub(crate) mod tests {
         let new_dirs = vfs.missing_dirs(dir);
         assert_eq!(new_dirs, [PathBuf::from("/data/a"), PathBuf::from("/data/a/b")]);
         vfs.create_dir_all(dir).unwrap();
-        let files = [dir.join("graph.db"), dir.join("tensor_k0_node.vec")];
+        let files = [dir.join("graph.db"), dir.join("other.bin")];
         for (i, f) in files.iter().enumerate() {
             vfs.open(f, OpenMode::ReadWriteCreate).unwrap().write_all_at(&[i as u8 + 1; 64], 0).unwrap();
         }

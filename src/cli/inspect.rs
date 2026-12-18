@@ -126,13 +126,19 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
                 .get(meta.key_id as usize)
                 .cloned()
                 .unwrap_or_else(|| format!("<key:{}>", meta.key_id));
+            // `(tensors, extents)` of the node or edge store.
+            let count = |is_edge: bool| -> hupaludb::Result<(u32, usize)> {
+                if meta.store(is_edge).next_slot == 0 {
+                    return Ok((0, 0));
+                }
+                let extents = catalog.tensors.get_or_open_store(meta, is_edge)?.extents();
+                let live: Vec<_> = extents.iter().filter(|e| !e.is_released()).collect();
+                Ok((live.iter().map(|e| e.alive).sum(), live.len()))
+            };
+            let ((nodes, node_extents), (edges, edge_extents)) = (count(false)?, count(true)?);
             println!(
-                "  [{}] \"{}\" -> {} (node_slots: {}, edge_slots: {})",
-                meta.key_id,
-                kname,
-                meta.ty,
-                meta.node_slot_count,
-                meta.edge_slot_count
+                "  [{}] \"{}\" -> {} (nodes: {} in {} extents, edges: {} in {} extents)",
+                meta.key_id, kname, meta.ty, nodes, node_extents, edges, edge_extents
             );
         }
     }

@@ -1117,14 +1117,16 @@ LIMIT 10"#,
                 "{label}"
             );
 
-            // The overwritten slot is on the free list and gets reused before appending.
+            // The overwritten slot (0) is first on the free list and gets reused.
+            use hupaludb::storage::tensor_store::SlotState;
             let kid = db.catalog().get_key_id("v");
-            let slots = db.catalog().tensor_types(kid)[0].node_slot_count;
+            let ty = db.catalog().tensor_types(kid)[0].ty;
+            let store = db.catalog().get_tensor_store(kid, ty, false).unwrap().unwrap();
+            assert_eq!(store.slot_state(0).unwrap(), SlotState::Free, "{label}");
             db.execute(r#"INSERT (C :P {v: tensor([1.0, 1.0])})"#)
                 .unwrap();
-            assert_eq!(
-                db.catalog().tensor_types(kid)[0].node_slot_count,
-                slots,
+            assert!(
+                matches!(store.slot_state(0).unwrap(), SlotState::Alive(_)),
                 "{label}: freed slot should be reused"
             );
             assert_eq!(top(&db).len(), 3, "{label}");

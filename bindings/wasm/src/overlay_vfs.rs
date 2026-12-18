@@ -8,8 +8,8 @@
 //!   [`ReadOnlySource`] (e.g. `FileReaderSync` on a local OS `File`, or a future HTTP Range / S3
 //!   bucket reader).
 //! - **Copy-on-Write mode** (`writable = true`): reads come straight from the [`ReadOnlySource`],
-//!   while modified 4 KB pages and newly created auxiliary files (rollback journal, new tensor
-//!   sidecars) live in an in-memory overlay without duplicating the multi-GB base file.
+//!   while modified 4 KB pages and newly created auxiliary files (the rollback journal)
+//!   live in an in-memory overlay without duplicating the multi-GB base file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -291,12 +291,11 @@ pub struct CowOverlayVfs {
 }
 
 impl CowOverlayVfs {
-    /// Creates a VFS mounting multiple [`ReadOnlySource`] base files (e.g. `/db/graph.db` and
-    /// tensor sidecars `/db/tensor_k0_f32x3_node.vec`, `/db/tensor_k0_f32x3_node.meta`).
+    /// Creates a VFS mounting one or more [`ReadOnlySource`] base files (e.g. `/db/graph.db`).
     ///
     /// - `writable = false`: pure zero-copy read-only VFS (rejects any write / create / delete).
     /// - `writable = true`: instant zero-copy open with in-memory 4 KB Copy-On-Write overlay for
-    ///   modifications and auxiliary files (rollback journal, newly created sidecars).
+    ///   modifications and auxiliary files (the rollback journal).
     pub fn from_sources<I>(sources: I, writable: bool) -> Arc<Self>
     where
         I: IntoIterator<Item = (PathBuf, Arc<dyn ReadOnlySource>)>,
@@ -976,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn cow_overlay_mounts_tensor_sidecars_and_supports_vector_queries_and_updates() {
+    fn cow_overlay_mounts_tensors_and_supports_vector_queries_and_updates() {
         let mem = MemFs::new();
         let seed_cfg = DatabaseConfig::default().with_vfs(Vfs::Memory(Arc::clone(&mem)));
         let seed = Database::create_with_config("/tseed", seed_cfg).unwrap();
@@ -989,13 +988,10 @@ mod tests {
         drop(seed);
 
         let snap = mem.snapshot_dir("/tseed").unwrap();
-        assert!(
-            snap.iter().any(|(n, _)| n.ends_with(".vec"))
-                && snap.iter().any(|(n, _)| n.ends_with(".meta")),
-            "expected tensor .vec and .meta sidecars in snapshot"
-        );
+        let names: Vec<&str> = snap.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["graph.db"], "tensors live inside graph.db");
 
-        // Mount graph.db + tensor sidecars into CowOverlayVfs::from_sources
+        // Mount graph.db (tensors included) into CowOverlayVfs::from_sources
         let sources: Vec<(PathBuf, Arc<dyn ReadOnlySource>)> = snap
             .into_iter()
             .map(|(name, bytes)| {
@@ -1011,7 +1007,7 @@ mod tests {
             .with_vfs(Vfs::Custom(Arc::new(CowOverlayBackend::new(Arc::clone(&vfs)))));
         let db = Database::open_with_config("/tdir", cfg).unwrap();
 
-        // Read existing tensor from sidecar zero-copy (0 dirty pages)
+        // Read existing tensors zero-copy (0 dirty pages)
         let r1 = db
             .query(
                 r#"MATCH (?d :Doc)

@@ -415,7 +415,7 @@ impl WasmMemFs {
             .collect()
     }
 
-    /// Snapshots all files in `dir` (e.g., `graph.db` and any tensor sidecars) as a plain JS
+    /// Snapshots all files in `dir` (e.g., `graph.db`) as a plain JS
     /// object `{ [fileName]: Uint8Array }`.
     #[wasm_bindgen(js_name = "snapshotDir")]
     pub fn snapshot_dir(&self, dir: &str) -> Result<JsValue, JsValue> {
@@ -1088,7 +1088,7 @@ impl WasmDatabase {
     }
 
     /// Opens a directory of browser `File`/`Blob` objects (`{ [fileName]: File | Blob }`, e.g.
-    /// `graph.db` + `tensor_k0_f32x3_node.vec` + `tensor_k0_f32x3_node.meta`) directly inside a Dedicated Web
+    /// `graph.db`) directly inside a Dedicated Web
     /// Worker via `FileReaderSync` with zero upfront copy into RAM or OPFS.
     #[wasm_bindgen(js_name = "openBlobDir")]
     pub fn open_blob_dir(

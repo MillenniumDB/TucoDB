@@ -11,6 +11,7 @@ use crate::catalog::page_allocator::PageAllocator;
 use crate::catalog::tensor::{TensorDType, TensorType};
 use crate::error::{DatabaseError, Result};
 use crate::storage::buffer_manager::BufferManager;
+use crate::storage::extent::FreeExtents;
 use crate::storage::page::{PageGuard, PageId};
 
 #[repr(u8)]
@@ -24,6 +25,8 @@ pub enum StatType {
     OldTensorKey = 4,
     /// One tensor type of a property key.
     TensorType = 5,
+    /// A free run of pages that once held a tensor extent.
+    FreeExtent = 6,
 }
 
 impl TryFrom<u8> for StatType {
@@ -36,6 +39,7 @@ impl TryFrom<u8> for StatType {
             3 => Ok(Self::SecondaryIndex),
             4 => Ok(Self::OldTensorKey),
             5 => Ok(Self::TensorType),
+            6 => Ok(Self::FreeExtent),
             other => Err(DatabaseError::InvalidNodeFormat(
                 PageId::unassigned(),
                 format!("Unknown StatType: {}", other),
@@ -43,9 +47,6 @@ impl TryFrom<u8> for StatType {
         }
     }
 }
-
-/// Sentinel indicating no free slots remain in a tensor sidecar store.
-pub const NO_FREE_TENSOR_SLOT: u32 = u32::MAX;
 
 /// Longest label or property key name, in UTF-8 bytes. Names are stored in catalog pages,
 /// where one entry must fit in a single page.
@@ -68,54 +69,62 @@ pub fn check_name_len(kind: &str, name: &str) -> std::result::Result<(), String>
     ))
 }
 
-/// Most tensor types one property key can have. Each has its own files, so this keeps a mistake in
-/// the data from creating thousands of them.
+/// Most tensor types one property key can have. Each has its own extents, so this keeps a
+/// mistake in the data from creating thousands of them.
 pub const MAX_TENSOR_TYPES: usize = 256;
 
-/// Persistent metadata of one [`TensorType`] of a property key, which has its own `node` and
-/// `edge` sidecar stores.
+/// Persistent metadata of one [`TensorType`] of a property key, which has a `node` and an
+/// `edge` tensor store. A store is a list of extents, kept in a directory page chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TensorTypeMeta {
     pub key_id: u32,
     pub ty: TensorType,
-    pub node_slot_count: u32,
-    pub node_free_head: u32,
-    pub edge_slot_count: u32,
-    pub edge_free_head: u32,
+    pub node_next_slot: u32,
+    pub node_dir_root: u32,
+    pub edge_next_slot: u32,
+    pub edge_dir_root: u32,
+}
+
+/// The persistent state of one tensor store: one past its last slot id, and the first page of
+/// its extent directory (0 if it has none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TensorStoreHeader {
+    pub next_slot: u32,
+    pub dir_root: u32,
 }
 
 impl TensorTypeMeta {
     /// Size of a catalog page entry: `type: u8, key_id: u32, dtype: u8, dim: u32`, then the node
-    /// and edge slot counts and free heads (`u32` each).
+    /// and edge next slots and directory roots (`u32` each).
     pub(crate) const ENTRY_LEN: usize = 1 + 4 + 1 + 5 * 4;
 
     pub fn new(key_id: u32, ty: TensorType) -> Self {
         Self {
             key_id,
             ty,
-            node_slot_count: 0,
-            node_free_head: NO_FREE_TENSOR_SLOT,
-            edge_slot_count: 0,
-            edge_free_head: NO_FREE_TENSOR_SLOT,
+            node_next_slot: 0,
+            node_dir_root: 0,
+            edge_next_slot: 0,
+            edge_dir_root: 0,
         }
     }
 
-    /// `(slot_count, free_head)` of the node or edge store.
-    pub fn slots(&self, is_edge: bool) -> (u32, u32) {
+    /// The header of the node or edge store.
+    pub fn store(&self, is_edge: bool) -> TensorStoreHeader {
         if is_edge {
-            (self.edge_slot_count, self.edge_free_head)
+            TensorStoreHeader { next_slot: self.edge_next_slot, dir_root: self.edge_dir_root }
         } else {
-            (self.node_slot_count, self.node_free_head)
+            TensorStoreHeader { next_slot: self.node_next_slot, dir_root: self.node_dir_root }
         }
     }
 
-    pub fn set_slots(&mut self, is_edge: bool, (slot_count, free_head): (u32, u32)) {
+    pub fn set_store(&mut self, is_edge: bool, h: TensorStoreHeader) {
         if is_edge {
-            self.edge_slot_count = slot_count;
-            self.edge_free_head = free_head;
+            self.edge_next_slot = h.next_slot;
+            self.edge_dir_root = h.dir_root;
         } else {
-            self.node_slot_count = slot_count;
-            self.node_free_head = free_head;
+            self.node_next_slot = h.next_slot;
+            self.node_dir_root = h.dir_root;
         }
     }
 
@@ -127,10 +136,10 @@ impl TensorTypeMeta {
         out[5] = self.ty.dtype as u8;
         for (i, v) in [
             self.ty.dim,
-            self.node_slot_count,
-            self.node_free_head,
-            self.edge_slot_count,
-            self.edge_free_head,
+            self.node_next_slot,
+            self.node_dir_root,
+            self.edge_next_slot,
+            self.edge_dir_root,
         ]
         .into_iter()
         .enumerate()
@@ -145,13 +154,16 @@ impl TensorTypeMeta {
         Ok(Self {
             key_id: read_u32(data, 1),
             ty: TensorType::new(TensorDType::try_from(data[5])?, field(0)),
-            node_slot_count: field(1),
-            node_free_head: field(2),
-            edge_slot_count: field(3),
-            edge_free_head: field(4),
+            node_next_slot: field(1),
+            node_dir_root: field(2),
+            edge_next_slot: field(3),
+            edge_dir_root: field(4),
         })
     }
 }
+
+/// Size of a free-extent catalog entry: `type: u8, start: u32, len: u32`.
+const FREE_EXTENT_ENTRY_LEN: usize = 1 + 4 + 4;
 
 /// The tensor types of every property key that stores tensors.
 #[derive(Debug, Clone, Default)]
@@ -372,6 +384,8 @@ pub struct CatalogStats {
     pub secondary_indexes: HashMap<String, SecondaryIndexMeta>,
     pub next_index_id: u32,
     pub tensor_types: TensorTypes,
+    /// Free runs of pages that held tensor extents, shared by every tensor store.
+    pub free_extents: FreeExtents,
 }
 
 impl Default for CatalogStats {
@@ -397,6 +411,7 @@ impl CatalogStats {
             secondary_indexes: HashMap::new(),
             next_index_id: 1,
             tensor_types: TensorTypes::default(),
+            free_extents: FreeExtents::default(),
         }
     }
 
@@ -593,6 +608,18 @@ impl CatalogStats {
                             })?;
                         stats.tensor_types.insert(TensorTypeMeta::decode(entry)?);
                         current_offset += TensorTypeMeta::ENTRY_LEN;
+                    }
+                    StatType::FreeExtent => {
+                        if current_offset + FREE_EXTENT_ENTRY_LEN > OFFSET_NEXT_CATALOG_PAGE {
+                            return Err(DatabaseError::InvalidNodeFormat(
+                                page.page_id(),
+                                "Truncated free extent entry in catalog page".into(),
+                            ));
+                        }
+                        let start = read_u32(&*data, current_offset + 1);
+                        let len = read_u32(&*data, current_offset + 5);
+                        stats.free_extents.insert(start, len);
+                        current_offset += FREE_EXTENT_ENTRY_LEN;
                     }
                     StatType::PageEnd => unreachable!(),
                 }
@@ -811,6 +838,15 @@ impl CatalogStats {
             current_page.write()[current_offset..current_offset + entry.len()]
                 .copy_from_slice(&entry);
             current_offset += entry.len();
+        }
+
+        for (start, len) in self.free_extents.iter() {
+            advance_page(&mut current_page, &mut current_offset, FREE_EXTENT_ENTRY_LEN)?;
+            let mut data = current_page.write();
+            data[current_offset] = StatType::FreeExtent as u8;
+            write_u32(&mut *data, current_offset + 1, start);
+            write_u32(&mut *data, current_offset + 5, len);
+            current_offset += FREE_EXTENT_ENTRY_LEN;
         }
 
         // Finalize last page with PageEnd and next_page = 0

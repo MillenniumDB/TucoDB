@@ -22,7 +22,7 @@ use crate::storage::page::{PageGuard, PageId};
 use crate::storage::sparse_search::{
     Bm25BuildSummary, Bm25Config, Bm25Index, Bm25IndexHook, Bm25SearchHit, EntityFilter,
 };
-use crate::storage::tensor_store::{TensorFileStore, TensorStoreManager};
+use crate::storage::tensor_store::{TensorStore, TensorStoreManager};
 use crate::storage::text_search::{
     SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig, TextIndexHook, TextSearchHit,
 };
@@ -219,9 +219,8 @@ impl GraphCatalog {
             buffer_manager.clone(),
             page_allocator.clone(),
         ));
-        let graph_dir = buffer_manager.graph_dir(graph_id)?;
         let read_only = buffer_manager.is_read_only(graph_id)?;
-        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.vfs().clone(), graph_dir, read_only));
+        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.clone(), graph_id, read_only));
         buffer_manager.enable_catalog_free_list(graph_id);
 
         Ok(Self {
@@ -351,10 +350,9 @@ impl GraphCatalog {
             page_allocator.clone(),
         ));
         let stats = CatalogStats::load_from_pages(graph_id, &catalog_root, &buffer_manager)?;
-        let graph_dir = buffer_manager.graph_dir(graph_id)?;
         let read_only = buffer_manager.is_read_only(graph_id)?;
-        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.vfs().clone(), graph_dir, read_only));
-        tensors.sync_from_stats(&stats)?;
+        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.clone(), graph_id, read_only));
+        tensors.sync_from_stats(&stats);
         buffer_manager.enable_catalog_free_list(graph_id);
 
         let catalog = Self {
@@ -570,31 +568,21 @@ impl GraphCatalog {
             .map_or(0, |info| info.edge_count)
     }
 
-    // ==================== Tensor Sidecar Lifecycle & Helpers ====================
+    // ==================== Tensor Store Lifecycle & Helpers ====================
 
-    /// Begins a write transaction on all open tensor sidecar stores.
+    /// Begins a write transaction on all open tensor stores.
     pub fn begin_tensor_tx(&self) {
         self.tensors.begin_tx();
     }
 
-    /// Prepares tensor sidecar stores for commit: applies deferred frees, fsyncs `.vec`/`.meta`,
-    /// and copies updated slot counts & free heads into `self.stats` prior to `save_stats()`.
-    ///
-    /// The before-images of committed `.meta` records about to change are logged in the
-    /// `.db` journal; the records themselves are written by [`Self::apply_tensor_commit`].
+    /// Prepares tensor stores for commit: applies deferred frees (journaled page writes) and
+    /// copies the store headers and free extent list into `self.stats` before `save_stats()`.
     pub fn prepare_tensor_commit(&self) -> Result<()> {
         let mut stats = self.stats.write().unwrap();
-        let mut log = |undo| self.buffer_manager.journal_sidecar(self.graph_id, &undo);
-        self.tensors.prepare_commit(&mut stats, &mut log)
+        self.tensors.prepare_commit(&mut stats)
     }
 
-    /// Writes the planned `.meta` changes and syncs the sidecars; called by the commit between
-    /// the journal sync and the commit point.
-    pub fn apply_tensor_commit(&self) -> Result<()> {
-        self.tensors.apply_commit()
-    }
-
-    /// Finalizes tensor sidecar state after `.db` has atomically committed.
+    /// Finalizes tensor store state after `.db` has atomically committed.
     pub fn finish_tensor_commit(&self) {
         self.tensors.finish_commit();
     }
@@ -613,19 +601,19 @@ impl GraphCatalog {
         key_id.is_valid() && self.stats.read().unwrap().tensor_types.has_key(key_id.id)
     }
 
-    /// Returns the open `TensorFileStore` of one type of `key_id` if any vectors exist for it.
+    /// Returns the open `TensorStore` of one type of `key_id` if any vectors exist for it.
     pub fn get_tensor_store(
         &self,
         key_id: KeyId,
         ty: TensorType,
         is_edge: bool,
-    ) -> Result<Option<Arc<TensorFileStore>>> {
+    ) -> Result<Option<Arc<TensorStore>>> {
         if let Some(store) = self.tensors.get_store(key_id.id, ty, is_edge) {
             return Ok(Some(store));
         }
         let meta = self.stats.read().unwrap().tensor_types.get(key_id.id, ty).copied();
         match meta {
-            Some(meta) if meta.slots(is_edge).0 > 0 => {
+            Some(meta) if meta.store(is_edge).next_slot > 0 => {
                 Ok(Some(self.tensors.get_or_open_store(&meta, is_edge)?))
             }
             _ => Ok(None),
@@ -639,7 +627,7 @@ impl GraphCatalog {
         key_id: KeyId,
         dim: usize,
         is_edge: bool,
-    ) -> Result<Vec<Arc<TensorFileStore>>> {
+    ) -> Result<Vec<Arc<TensorStore>>> {
         let mut stores = Vec::new();
         for meta in self.tensor_types(key_id) {
             if meta.ty.dim as usize == dim
@@ -657,10 +645,10 @@ impl GraphCatalog {
         key_id: KeyId,
         ty: TensorType,
         is_edge: bool,
-    ) -> Result<Arc<TensorFileStore>> {
+    ) -> Result<Arc<TensorStore>> {
         self.get_tensor_store(key_id, ty, is_edge)?.ok_or_else(|| {
             DatabaseError::CorruptedDatabase(
-                self.tensors.graph_dir().to_path_buf(),
+                self.buffer_manager.graph_path(self.graph_id).unwrap_or_default(),
                 format!(
                     "Missing tensor store for key_id {} type {} (is_edge={})",
                     key_id.id, ty, is_edge
@@ -692,7 +680,7 @@ impl GraphCatalog {
         entity_id: u64,
         key_id: KeyId,
         is_edge: bool,
-    ) -> Result<Option<(Arc<TensorFileStore>, u32)>> {
+    ) -> Result<Option<(Arc<TensorStore>, u32)>> {
         if !key_id.is_valid() {
             return Ok(None);
         }
@@ -844,8 +832,7 @@ impl GraphCatalog {
     pub fn reload_in_memory_state(&self) -> Result<()> {
         let fresh_stats =
             CatalogStats::load_from_pages(self.graph_id, &self.catalog_root, &self.buffer_manager)?;
-        self.tensors.rollback_from_stats(&fresh_stats)?;
-        self.tensors.sync_from_stats(&fresh_stats)?;
+        self.tensors.rollback_from_stats(&fresh_stats);
         *write_recover(&self.stats) = fresh_stats;
         self.strings.reload_from_catalog(&self.catalog_root)?;
         self.sync_text_indexes_from_stats()?;

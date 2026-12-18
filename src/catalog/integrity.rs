@@ -13,9 +13,10 @@
 //!   string page, a tree page, a secondary index page) or is on the free list; the free list
 //!   has no cycle, no out-of-range page and no page that is also in use.
 //! - **Text and BM25 indexes:** each term's document frequency equals its posting count (T2).
-//! - **Tensor sidecars:** every tensor a property references is in range and ALIVE in `.meta`
-//!   for that entity; the free chain from the stored head holds only FREE records, no cycle
-//!   and no referenced slot; every slot below the stored count is referenced or free.
+//! - **Tensor stores:** every tensor a property references is in a live extent and ALIVE for
+//!   that entity; each extent's free chain holds only FREE records, no cycle and no referenced
+//!   slot; its alive count is right and every slot is referenced or free. Extent, directory
+//!   and free extent pages count as owned in the page accounting.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -278,7 +279,7 @@ impl GraphCatalog {
 
         for meta in tensor_types {
             for is_edge in [false, true] {
-                let (count, head) = meta.slots(is_edge);
+                let count = meta.store(is_edge).next_slot;
                 let what = format!(
                     "tensor key {} {} ({})",
                     meta.key_id,
@@ -305,7 +306,7 @@ impl GraphCatalog {
                     continue;
                 }
                 let Some(store) = self.get_tensor_store(KeyId::new(meta.key_id, self.graph_id), meta.ty, is_edge)? else {
-                    problems.push(format!("{what}: {count} slots, but no sidecar files"));
+                    problems.push(format!("{what}: slots are referenced, but the store has none"));
                     continue;
                 };
                 for (&slot, &entity) in &referenced {
@@ -321,41 +322,105 @@ impl GraphCatalog {
                         Err(e) => problems.push(format!("{what}: slot {slot}: {e}")),
                     }
                 }
-                let mut free = BTreeSet::new();
-                let mut p = head;
-                while p != crate::catalog::stats::NO_FREE_TENSOR_SLOT {
-                    if p >= count {
-                        problems.push(format!("{what}: the free chain reaches slot {p}, past {count} slots"));
-                        break;
+                // Each live extent: its free chain holds only free records, without a cycle or a
+                // referenced slot; its alive count is right; every slot is referenced or free.
+                let mut prev_end = 0;
+                for e in store.extents() {
+                    let range = format!("slots {}..{}", e.first_slot, e.end_slot());
+                    if e.first_slot < prev_end {
+                        problems.push(format!("{what}: extent of {range} overlaps the one before"));
                     }
-                    if !free.insert(p) {
-                        problems.push(format!("{what}: the free chain has a cycle at slot {p}"));
-                        break;
-                    }
-                    if referenced.contains_key(&p) {
-                        problems.push(format!("{what}: slot {p} is on the free chain but referenced"));
-                    }
-                    match store.slot_state(p) {
-                        Ok(SlotState::Free(next)) => p = next,
-                        Ok(state) => {
-                            problems.push(format!("{what}: slot {p} is on the free chain but is {state:?}"));
+                    prev_end = e.end_slot();
+                    let mut free = BTreeSet::new();
+                    let mut local = e.free_head;
+                    while local != crate::storage::extent::NO_FREE_SLOT {
+                        let slot = e.first_slot + local;
+                        if local >= e.capacity {
+                            problems.push(format!("{what}: the free chain of {range} reaches local slot {local}"));
                             break;
                         }
-                        Err(e) => {
-                            problems.push(format!("{what}: slot {p}: {e}"));
+                        if !free.insert(slot) {
+                            problems.push(format!("{what}: the free chain of {range} has a cycle at slot {slot}"));
                             break;
                         }
+                        if referenced.contains_key(&slot) {
+                            problems.push(format!("{what}: slot {slot} is on the free chain but referenced"));
+                        }
+                        match store.slot_record(slot) {
+                            Ok(crate::storage::extent::SlotRecord::Free(next)) => local = next,
+                            Ok(rec) => {
+                                problems.push(format!("{what}: slot {slot} is on the free chain but is {rec:?}"));
+                                break;
+                            }
+                            Err(err) => {
+                                problems.push(format!("{what}: slot {slot}: {err}"));
+                                break;
+                            }
+                        }
+                    }
+                    let alive = (e.first_slot..e.end_slot())
+                        .filter(|s| referenced.contains_key(s))
+                        .count() as u32;
+                    if alive != e.alive {
+                        problems.push(format!(
+                            "{what}: the extent of {range} counts {} tensors, {alive} are referenced",
+                            e.alive
+                        ));
+                    }
+                    let leaked = (e.first_slot..e.end_slot())
+                        .filter(|s| !referenced.contains_key(s) && !free.contains(s))
+                        .count();
+                    if leaked > 0 {
+                        problems.push(format!("{what}: {leaked} slots of {range} are neither referenced nor free"));
                     }
                 }
-                let leaked = (0..count)
-                    .filter(|s| !referenced.contains_key(s) && !free.contains(s))
-                    .count();
-                if leaked > 0 {
-                    problems.push(format!("{what}: {leaked} slots are neither referenced nor free"));
+                if prev_end > count {
+                    problems.push(format!("{what}: extents reach slot {prev_end}, past {count}"));
                 }
             }
         }
         Ok(())
+    }
+
+    /// Claims the pages of tensor extents and directories, and the free extents.
+    fn claim_tensor_pages(&self, pages: &mut Pages, problems: &mut Vec<String>) {
+        use crate::catalog::ids::KeyId;
+        let (metas, free) = {
+            let stats = self.stats.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (stats.tensor_types.values().copied().collect::<Vec<_>>(), stats.free_extents.clone())
+        };
+        for meta in metas {
+            for is_edge in [false, true] {
+                if meta.store(is_edge).next_slot == 0 {
+                    continue;
+                }
+                let owner = format!(
+                    "tensor key {} {} ({})",
+                    meta.key_id,
+                    meta.ty,
+                    if is_edge { "edges" } else { "nodes" }
+                );
+                match self.get_tensor_store(KeyId::new(meta.key_id, self.graph_id), meta.ty, is_edge) {
+                    Ok(Some(store)) => {
+                        for p in store.directory_pages() {
+                            pages.claim(p, &format!("{owner} directory"));
+                        }
+                        for e in store.extents() {
+                            for p in e.start_page..e.start_page + e.total_pages() {
+                                pages.claim(p, &owner);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => problems.push(format!("{owner}: {e}")),
+                }
+            }
+        }
+        for (start, len) in free.iter() {
+            for p in start..start + len {
+                pages.claim(p, "the free tensor extents");
+            }
+        }
     }
 
     /// Stats chain, string chain, index pages, free list, and leaked pages.
@@ -436,6 +501,8 @@ impl GraphCatalog {
                 None => problems.push(format!("{owner} is registered but not loaded")),
             }
         }
+
+        self.claim_tensor_pages(&mut pages, problems);
 
         let mut free = BTreeSet::new();
         let mut p = read(0, OFFSET_GC_PAGE)?;
@@ -571,7 +638,7 @@ mod tests {
         let c = db.catalog();
         let key = c.get_key_id("e");
         let store = c.get_tensor_store(key, TensorType::new(TensorDType::F32, 2), false).unwrap().unwrap();
-        store.free_slot(0).unwrap(); // Outside a transaction: written straight to `.meta`.
+        store.free_slot(0).unwrap(); // Outside a transaction: freed at once.
         assert_reports(&db, "is referenced by entity");
     }
 

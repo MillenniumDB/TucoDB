@@ -648,7 +648,7 @@ export function attachWorkerHost(
           }
           try {
             const pool = await ensureOpfsPool();
-            // Reserve room for graph.db + potential tensor .vec/.meta sidecars.
+            // Reserve room for graph.db, its journal and the tensor spill files of the import.
             if (pool.freeCount < 8) {
               await pool.replenish(12);
             }

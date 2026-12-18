@@ -1,5 +1,6 @@
 pub mod bplus_tree;
 pub mod buffer_manager;
+pub mod extent;
 pub mod file;
 pub mod journal;
 pub mod lock;
@@ -18,9 +19,7 @@ pub use sparse_search::{
     Bm25BuildSummary, Bm25Config, Bm25Index, Bm25IndexHook, Bm25SearchHit, DEFAULT_BM25_B,
     DEFAULT_BM25_K1, EntityFilter, PostingCursor, PostingPayload, StopwordList,
 };
-pub use tensor_store::{
-    META_RECORD_SIZE, TensorFileStore, TensorStoreManager, tensor_meta_path, tensor_vec_path,
-};
+pub use tensor_store::{TensorStore, TensorStoreManager};
 pub use text_search::{
     NormalizeType, PagedTrie, SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig,
     TextIndexHook, TextSearchHit, TokenizeType,

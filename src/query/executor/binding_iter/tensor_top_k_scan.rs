@@ -12,7 +12,7 @@ use crate::query::explain::PlanNode;
 use crate::query::expr::{BindingExpr, TensorQueryArg};
 use crate::query::var::Var;
 use crate::storage::bplus_tree::Record;
-use crate::storage::tensor_store::{TensorFileStore, top_k_scan};
+use crate::storage::tensor_store::{TensorStore, top_k_scan};
 
 #[derive(Debug, Clone, Copy)]
 struct LocalHeapItem {
@@ -222,7 +222,7 @@ impl TensorTopKScan {
     }
 
     /// Entities with a tensor in `stores` that has a distance.
-    fn valid_entity_ids(&self, stores: &[Arc<TensorFileStore>]) -> Result<Vec<u64>> {
+    fn valid_entity_ids(&self, stores: &[Arc<TensorStore>]) -> Result<Vec<u64>> {
         let mut ids = Vec::new();
         for store in stores {
             ids.extend(store.collect_valid_entity_ids(self.metric)?);
@@ -232,7 +232,7 @@ impl TensorTopKScan {
 
     fn scan_labeled_non_null(
         &self,
-        stores: &[Arc<TensorFileStore>],
+        stores: &[Arc<TensorStore>],
         query_tensor: &QueryTensor,
         candidates: &[u64],
         top_n: usize,

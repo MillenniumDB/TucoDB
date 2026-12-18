@@ -29,6 +29,10 @@ We have a B+tree where the key is a array of N bytes, and the value is empty. Al
 
 B+tree pointer structure limits the maximum size of a graph file to be  $2^{31} * 4096 B = 8TB$.
 
+### 4. Tensor Extents
+
+Tensor vectors live in **extents**: runs of consecutive pages that belong to one tensor class (key, node|edge, dtype, dim). An extent is `[header pages: 16-byte slot records][vector pages: packed vectors that cross page boundaries]`. Each class also has a chain of **extent directory** pages. Header and directory pages are ordinary pool pages (cached and journaled). Vector pages bypass the pool: `BufferManager::write_direct` / `with_file` read and write them in place, and `discard_pages` drops any frame cached over a new extent. `BufferManager::reserve_pages` grows the file for a new extent (or extends a free run at its end) after syncing the journal. Extents whose tensors are all freed become **free extents**, kept in the catalog and reused only for extents, never mixed with the page free list. Details: `docs/search_architecture.md` §5.1.
+
 ---
 
 ## 2. Identifier & Component Specifications

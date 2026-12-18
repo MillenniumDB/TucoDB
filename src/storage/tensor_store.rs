@@ -1,33 +1,35 @@
+//! Tensor stores: the vectors of one class (key, node|edge, dtype, dim), kept in extents
+//! inside the `.db` (see [`crate::storage::extent`]).
+//!
+//! Slot records (header pages) and the extent directory go through the buffer pool, so the
+//! rollback journal covers them like any other page. Vector bytes are read and written directly
+//! on the `.db` file: a write only ever goes to a slot no committed state refers to (a free slot,
+//! or one of a new extent), so it needs no undo. That is also why a slot freed inside a write
+//! transaction is only put back on its free list at commit.
+
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::catalog::stats::{CatalogStats, NO_FREE_TENSOR_SLOT, TensorTypeMeta};
+use crate::catalog::stats::{CatalogStats, TensorStoreHeader, TensorTypeMeta};
 use crate::catalog::tensor::{
     DistanceMetric, QueryTensor, Tensor, TensorDType, TensorElement, TensorSlice, TensorType, compute_metric,
 };
 use crate::error::{DatabaseError, Result};
-use crate::storage::journal::SidecarUndo;
-use crate::storage::vfs::{DbFile, OpenMode, Vfs};
+use crate::storage::buffer_manager::BufferManager;
+use crate::storage::extent::{
+    self, DIR_ENTRIES_PER_PAGE, DIR_ENTRY_SIZE, EXTENT_CAP_PAGES, ExtentEntry, FreeExtents, NO_FREE_SLOT,
+    SLOT_RECORD_SIZE, SlotRecord,
+};
 use crate::storage::lock::{lock_recover, write_recover};
+use crate::storage::page::{PAGE_SIZE, PageId};
+use crate::storage::vfs::{DbFile, OpenMode};
 
-/// Fixed byte size of each slot entry in a `.meta` sidecar file:
-/// `[0..6]: entity_id (BE u48)`, `[6]: flags (1=alive, 0=free)`, `[7]: reserved`,
-/// `[8..16]: norm (f64 LE) when alive, or [next_free: u32 LE, 0u32] when free`.
-pub const META_RECORD_SIZE: usize = 16;
-
-const FLAG_FREE: u8 = 0;
-const FLAG_ALIVE: u8 = 1;
-
-/// How much of `.vec` a scan worker reads at a time.
-const SCAN_CHUNK_BYTES: usize = 1024 * 1024;
-
-/// Minimum slot count before spawning worker threads for parallel scanning.
+/// Minimum number of vectors before spawning worker threads for parallel scanning.
 #[cfg(not(target_arch = "wasm32"))]
-const PARALLEL_SCAN_THRESHOLD: u32 = 2048;
+const PARALLEL_SCAN_THRESHOLD: u64 = 2048;
 
 thread_local! {
     /// Reused by single-vector reads, one per datatype.
@@ -35,7 +37,7 @@ thread_local! {
     static SCRATCH_F64: RefCell<ElementBuf> = const { RefCell::new(ElementBuf::F64(Vec::new())) };
 }
 
-/// Tensor elements read from a `.vec` file.
+/// Tensor elements read from vector pages.
 enum ElementBuf {
     F32(Vec<f32>),
     F64(Vec<f64>),
@@ -71,151 +73,103 @@ impl ElementBuf {
         }
     }
 
-    /// The `idx`-th tensor of `dim` elements.
+    /// The `dim` elements starting at element `start`.
     #[inline]
-    fn tensor(&self, idx: usize, dim: usize) -> TensorSlice<'_> {
+    fn tensor_at(&self, start: usize, dim: usize) -> TensorSlice<'_> {
         match self {
-            Self::F32(v) => TensorSlice::F32(&v[idx * dim..(idx + 1) * dim]),
-            Self::F64(v) => TensorSlice::F64(&v[idx * dim..(idx + 1) * dim]),
+            Self::F32(v) => TensorSlice::F32(&v[start..start + dim]),
+            Self::F64(v) => TensorSlice::F64(&v[start..start + dim]),
         }
     }
 }
 
-fn sidecar_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool, ext: &str) -> PathBuf {
-    let kind = if is_edge { "edge" } else { "node" };
-    graph_dir.join(format!("tensor_k{key_id}_{}_{kind}.{ext}", ty.file_tag()))
-}
-
-/// Returns the `.vec` sidecar path for `(key_id, ty, is_edge)` inside `graph_dir`.
-pub fn tensor_vec_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> PathBuf {
-    sidecar_path(graph_dir, key_id, ty, is_edge, "vec")
-}
-
-/// Returns the `.meta` sidecar path for `(key_id, ty, is_edge)` inside `graph_dir`.
-pub fn tensor_meta_path(graph_dir: &Path, key_id: u32, ty: TensorType, is_edge: bool) -> PathBuf {
-    sidecar_path(graph_dir, key_id, ty, is_edge, "meta")
-}
-
-/// Whether `file_name` is a tensor sidecar (`tensor_k<id>_<type>_<node|edge>.<vec|meta>`), or one
-/// of the old tensor format, which had no `<type>`.
-pub fn is_tensor_sidecar_name(file_name: &str) -> bool {
-    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let Some((key_id, mut rest)) = file_name
-        .strip_prefix("tensor_k")
-        .and_then(|r| r.split_once('_'))
-    else {
-        return false;
-    };
-    if let Some((ty, r)) = rest.split_once('_') {
-        if !ty.split_once('x').is_some_and(|(dtype, dim)| !dtype.is_empty() && is_number(dim)) {
-            return false;
-        }
-        rest = r;
-    }
-    is_number(key_id) && matches!(rest, "node.vec" | "node.meta" | "edge.vec" | "edge.meta")
-}
-
-#[inline]
-pub fn encode_alive_meta(entity_id: u64, norm: f64) -> [u8; META_RECORD_SIZE] {
-    let mut rec = [0u8; META_RECORD_SIZE];
-    rec[0] = ((entity_id >> 40) & 0xFF) as u8;
-    rec[1] = ((entity_id >> 32) & 0xFF) as u8;
-    rec[2] = ((entity_id >> 24) & 0xFF) as u8;
-    rec[3] = ((entity_id >> 16) & 0xFF) as u8;
-    rec[4] = ((entity_id >> 8) & 0xFF) as u8;
-    rec[5] = (entity_id & 0xFF) as u8;
-    rec[6] = FLAG_ALIVE;
-    rec[7] = 0;
-    rec[8..16].copy_from_slice(&norm.to_le_bytes());
-    rec
-}
-
-#[inline]
-pub fn encode_free_meta(next_free: u32) -> [u8; META_RECORD_SIZE] {
-    let mut rec = [0u8; META_RECORD_SIZE];
-    rec[6] = FLAG_FREE;
-    rec[8..12].copy_from_slice(&next_free.to_le_bytes());
-    rec
-}
-
-#[inline]
-fn decode_entity_id_6(bytes: &[u8]) -> u64 {
-    ((bytes[0] as u64) << 40)
-        | ((bytes[1] as u64) << 32)
-        | ((bytes[2] as u64) << 24)
-        | ((bytes[3] as u64) << 16)
-        | ((bytes[4] as u64) << 8)
-        | (bytes[5] as u64)
-}
-
-#[inline]
-fn decode_meta_record(rec: &[u8]) -> Option<(u64, f64)> {
-    if rec[6] != FLAG_ALIVE {
-        return None;
-    }
-    let entity_id = decode_entity_id_6(&rec[0..6]);
-    let norm = f64::from_le_bytes(rec[8..16].try_into().unwrap());
-    Some((entity_id, norm))
-}
-
-#[inline]
-fn decode_free_next(rec: &[u8]) -> u32 {
-    u32::from_le_bytes(rec[8..12].try_into().unwrap())
-}
-
-#[derive(Debug)]
-struct StoreRuntimeState {
-    slot_count: u32,
-    free_head: u32,
-    committed_slot_count: u32,
-    committed_free_head: u32,
-    tx_active: bool,
-    /// Committed slots replaced/deleted in the current write transaction (not overwritten until commit).
-    deferred_frees: HashSet<u32>,
-    /// ALIVE `.meta` records for committed free slots reused in the current write transaction.
-    /// They are kept in memory (overlaying `.meta` for readers) and written in `prepare_commit`,
-    /// because overwriting a committed free-list record in place would corrupt the committed
-    /// free list on rollback or crash.
-    pending_alive: HashMap<u32, [u8; META_RECORD_SIZE]>,
-    /// Original 16-byte `.meta` snapshots of committed slots overwritten at commit (reused free
-    /// slots and deferred frees), restored by an in-memory rollback. Crash recovery uses the
-    /// copies logged in the `.db` journal instead.
-    meta_undo: Vec<(u32, [u8; META_RECORD_SIZE])>,
-    /// `.meta` writes planned by `prepare_commit`, in order, for `apply_commit`.
-    planned_meta: Vec<(u32, [u8; META_RECORD_SIZE])>,
-    dirty: bool,
-    /// The sidecar files were created by this handle and their directory entries are not yet
-    /// known to be durable.
-    created_files: bool,
-}
-
-/// A slot's `.meta` record, as [`TensorFileStore::slot_state`] reads it.
+/// A slot's record, as [`TensorStore::slot_state`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlotState {
     /// Holds the tensor of this entity (`NodeId.id` or `EdgeId.id`).
     Alive(u64),
-    /// On the free list; the next free slot.
-    Free(u32),
-    /// Unreadable as either.
+    /// On its extent's free list.
+    Free,
+    /// Unreadable as either, or in no extent.
     Corrupt(String),
 }
 
-/// Sidecar `.vec` + `.meta` storage for one `(key_id, ty, is_edge)` tensor collection.
+/// The free runs of extent pages of one graph, shared by all its tensor stores.
 #[derive(Debug)]
-pub struct TensorFileStore {
+pub struct ExtentAllocator {
+    graph_id: u32,
+    bm: Arc<BufferManager>,
+    free: Mutex<FreeExtents>,
+}
+
+impl ExtentAllocator {
+    pub fn new(graph_id: u32, bm: Arc<BufferManager>, free: FreeExtents) -> Self {
+        Self { graph_id, bm, free: Mutex::new(free) }
+    }
+
+    /// `len` consecutive pages: the smallest free run that has them, else a free run that ends
+    /// at the end of the file, extended, else new pages at the end of the file.
+    fn allocate(&self, len: u32) -> Result<u32> {
+        let mut free = lock_recover(&self.free);
+        if let Some(start) = free.take(len) {
+            return Ok(start);
+        }
+        let end = self.bm.page_count(self.graph_id)?;
+        if let Some((start, have)) = free.take_tail(end) {
+            match self.bm.reserve_pages(self.graph_id, len - have, Some(end)) {
+                Ok(Some(_)) => return Ok(start),
+                Ok(None) => free.insert(start, have),
+                Err(e) => {
+                    free.insert(start, have);
+                    return Err(e);
+                }
+            }
+        }
+        let start = self.bm.reserve_pages(self.graph_id, len, None)?;
+        Ok(start.expect("an unconditional reservation always succeeds"))
+    }
+
+    fn release(&self, start: u32, len: u32) {
+        lock_recover(&self.free).insert(start, len);
+    }
+
+    /// The free runs, to persist.
+    pub fn snapshot(&self) -> FreeExtents {
+        lock_recover(&self.free).clone()
+    }
+
+    fn reset(&self, free: FreeExtents) {
+        *lock_recover(&self.free) = free;
+    }
+}
+
+#[derive(Debug)]
+struct StoreState {
+    /// The directory, in slot order; released extents stay, with `start_page == 0`.
+    entries: Vec<ExtentEntry>,
+    /// The directory's page chain.
+    dir_pages: Vec<u32>,
+    next_slot: u32,
+    /// Indexes of live extents with a free slot.
+    with_free: BTreeSet<usize>,
+    live_extents: usize,
+    tx_active: bool,
+    /// Committed slots replaced or deleted in the current write transaction, freed at commit.
+    deferred_frees: HashSet<u32>,
+}
+
+/// The vectors of one `(key_id, ty, is_edge)` class.
+#[derive(Debug)]
+pub struct TensorStore {
     pub key_id: u32,
     pub is_edge: bool,
     pub dtype: TensorDType,
     pub dim: u32,
-    pub vec_path: PathBuf,
-    pub meta_path: PathBuf,
-    vfs: Vfs,
-    /// `vec_path`, independent of the working directory: scan workers open it again.
-    vec_reopen_path: PathBuf,
-    vec_file: DbFile,
-    meta_file: DbFile,
+    graph_id: u32,
+    bm: Arc<BufferManager>,
+    extents: Arc<ExtentAllocator>,
     read_only: bool,
-    state: Mutex<StoreRuntimeState>,
+    state: Mutex<StoreState>,
 }
 
 /// Heap element for bounded TopK selection during parallel tensor scans.
@@ -252,88 +206,106 @@ impl Ord for HeapItem {
     }
 }
 
-impl TensorFileStore {
-    /// [`Self::open_or_create_on`] the operating system's file system.
-    #[cfg(feature = "os-fs")]
-    pub fn open_or_create(
-        graph_dir: &Path,
-        meta: &TensorTypeMeta,
-        is_edge: bool,
-        read_only: bool,
-    ) -> Result<Self> {
-        Self::open_or_create_on(&Vfs::Os, graph_dir, meta, is_edge, read_only)
+/// Live extents that sit next to each other on disk, read with one direct read.
+struct ScanRun {
+    extents: Vec<ExtentEntry>,
+}
+
+impl ScanRun {
+    fn first_data_page(&self) -> u32 {
+        self.extents[0].first_data_page()
     }
+}
 
-    /// Opens (creating if missing, unless `read_only`) the node or edge `.vec` and `.meta`
-    /// sidecars of `meta` in `graph_dir` on `vfs`.
-    pub fn open_or_create_on(
-        vfs: &Vfs,
-        graph_dir: &Path,
+impl TensorStore {
+    /// Opens the node or edge store of `meta`, reading its extent directory.
+    pub fn open(
+        bm: Arc<BufferManager>,
+        graph_id: u32,
+        extents: Arc<ExtentAllocator>,
         meta: &TensorTypeMeta,
         is_edge: bool,
         read_only: bool,
     ) -> Result<Self> {
-        let &TensorTypeMeta { key_id, ty, .. } = meta;
-        let TensorType { dtype, dim } = ty;
-        let (slot_count, free_head) = meta.slots(is_edge);
-        let vec_path = tensor_vec_path(graph_dir, key_id, ty, is_edge);
-        let meta_path = tensor_meta_path(graph_dir, key_id, ty, is_edge);
-
-        let mode = if read_only {
-            OpenMode::Read
-        } else {
-            OpenMode::ReadWriteCreate
-        };
-        let open_file = |p: &Path| -> Result<DbFile> { Ok(vfs.open(p, mode)?) };
-
-        let created_files = !read_only && !(vfs.exists(&vec_path) && vfs.exists(&meta_path));
-        let vec_file = open_file(&vec_path)?;
-        let meta_file = open_file(&meta_path)?;
-
-        // Crash recovery: if a previous uncommitted write appended slots before crashing,
-        // truncate `.vec` and `.meta` back to the committed `slot_count` from `.db`.
-        let expected_vec_bytes = (slot_count as u64) * (dtype.byte_len(dim as usize) as u64);
-        let expected_meta_bytes = (slot_count as u64) * (META_RECORD_SIZE as u64);
-
-        if !read_only {
-            if vec_file.len()? > expected_vec_bytes {
-                vec_file.set_len(expected_vec_bytes)?;
-            }
-            if meta_file.len()? > expected_meta_bytes {
-                meta_file.set_len(expected_meta_bytes)?;
-            }
-        }
-
-        Ok(Self {
-            key_id,
+        let TensorStoreHeader { next_slot, dir_root } = meta.store(is_edge);
+        let store = Self {
+            key_id: meta.key_id,
             is_edge,
-            dtype,
-            dim,
-            vfs: vfs.clone(),
-            vec_reopen_path: match vfs {
-                #[cfg(feature = "os-fs")]
-                Vfs::Os => std::path::absolute(&vec_path)?,
-                _ => vec_path.clone(),
-            },
-            vec_path,
-            meta_path,
-            vec_file,
-            meta_file,
+            dtype: meta.ty.dtype,
+            dim: meta.ty.dim,
+            graph_id,
+            bm,
+            extents,
             read_only,
-            state: Mutex::new(StoreRuntimeState {
-                slot_count,
-                free_head,
-                committed_slot_count: slot_count,
-                committed_free_head: free_head,
+            state: Mutex::new(StoreState {
+                entries: Vec::new(),
+                dir_pages: Vec::new(),
+                next_slot,
+                with_free: BTreeSet::new(),
+                live_extents: 0,
                 tx_active: false,
                 deferred_frees: HashSet::new(),
-                pending_alive: HashMap::new(),
-                meta_undo: Vec::new(),
-                planned_meta: Vec::new(),
-                dirty: false,
-                created_files,
             }),
-        })
+        };
+        let mut st = store.state.lock().unwrap();
+        let page_count = store.bm.page_count(graph_id)?;
+        let mut page = dir_root;
+        while page != 0 {
+            if page >= page_count || st.dir_pages.len() > page_count as usize {
+                return Err(store.corrupt(format!("bad tensor directory page {page}")));
+            }
+            st.dir_pages.push(page);
+            let guard = store.bm.get_page(PageId::new(graph_id, page))?;
+            let data = guard.read();
+            let next = u32::from_le_bytes(data[0..4].try_into().unwrap());
+            let count = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+            if count > DIR_ENTRIES_PER_PAGE {
+                return Err(store.corrupt(format!("tensor directory page {page} has {count} entries")));
+            }
+            for i in 0..count {
+                let (_, off) = extent::dir_entry_position(i);
+                st.entries.push(ExtentEntry::decode(&data[off..off + DIR_ENTRY_SIZE]));
+            }
+            page = next;
+        }
+        let StoreState { entries, with_free, live_extents, .. } = &mut *st;
+        for (i, e) in entries.iter().enumerate() {
+            if !e.is_released() {
+                if e.free_head != NO_FREE_SLOT {
+                    with_free.insert(i);
+                }
+                *live_extents += 1;
+            }
+        }
+        if st.entries.last().is_some_and(|e| e.end_slot() > next_slot) {
+            return Err(store.corrupt("tensor directory goes past the store's last slot".into()));
+        }
+        drop(st);
+        Ok(store)
+    }
+
+    fn corrupt(&self, msg: String) -> DatabaseError {
+        let path = self.bm.graph_path(self.graph_id).unwrap_or_default();
+        DatabaseError::CorruptedDatabase(
+            path,
+            format!(
+                "tensor key {} {}[{}] ({}): {msg}",
+                self.key_id,
+                self.dtype,
+                self.dim,
+                if self.is_edge { "edges" } else { "nodes" }
+            ),
+        )
+    }
+
+    fn check_writable(&self) -> Result<()> {
+        if self.read_only {
+            return Err(DatabaseError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Cannot write tensors to a read-only database",
+            )));
+        }
+        Ok(())
     }
 
     #[inline]
@@ -341,36 +313,127 @@ impl TensorFileStore {
         self.dtype.byte_len(self.dim as usize)
     }
 
+    /// One past the last slot id handed out.
     pub fn slot_count(&self) -> u32 {
-        self.state.lock().unwrap().slot_count
+        self.state.lock().unwrap().next_slot
+    }
+
+    /// The live extents, in slot order.
+    pub fn extents(&self) -> Vec<ExtentEntry> {
+        let st = self.state.lock().unwrap();
+        st.entries.iter().filter(|e| !e.is_released()).copied().collect()
+    }
+
+    /// The first page of the extent directory, and every page of it.
+    pub fn directory_pages(&self) -> Vec<u32> {
+        self.state.lock().unwrap().dir_pages.clone()
     }
 
     pub fn begin_tx(&self) {
         let mut st = self.state.lock().unwrap();
         st.tx_active = true;
-        st.committed_slot_count = st.slot_count;
-        st.committed_free_head = st.free_head;
         st.deferred_frees.clear();
-        st.pending_alive.clear();
-        st.meta_undo.clear();
-        st.planned_meta.clear();
     }
 
-    /// Writes a validated tensor into an available (or appended) slot and returns
+    fn vector_offset(&self, e: &ExtentEntry, local: u32) -> u64 {
+        e.first_data_page() as u64 * PAGE_SIZE as u64 + local as u64 * self.vector_byte_len() as u64
+    }
+
+    fn read_record(&self, e: &ExtentEntry, local: u32) -> Result<[u8; SLOT_RECORD_SIZE]> {
+        let (page, off) = extent::record_position(local);
+        let guard = self.bm.get_page(PageId::new(self.graph_id, e.start_page + page))?;
+        let data = guard.read();
+        Ok(data[off..off + SLOT_RECORD_SIZE].try_into().unwrap())
+    }
+
+    fn write_record(&self, e: &ExtentEntry, local: u32, rec: &[u8; SLOT_RECORD_SIZE]) -> Result<()> {
+        let (page, off) = extent::record_position(local);
+        let guard = self.bm.get_page(PageId::new(self.graph_id, e.start_page + page))?;
+        guard.write()[off..off + SLOT_RECORD_SIZE].copy_from_slice(rec);
+        Ok(())
+    }
+
+    /// The slot records of `e`, read through the pool.
+    fn read_records(&self, e: &ExtentEntry) -> Result<Vec<u8>> {
+        let mut out = vec![0u8; e.capacity as usize * SLOT_RECORD_SIZE];
+        for (p, chunk) in out.chunks_mut(PAGE_SIZE).enumerate() {
+            let guard = self.bm.get_page(PageId::new(self.graph_id, e.start_page + p as u32))?;
+            chunk.copy_from_slice(&guard.read()[..chunk.len()]);
+        }
+        Ok(out)
+    }
+
+    fn write_dir_entry(&self, st: &StoreState, idx: usize) -> Result<()> {
+        let (p, off) = extent::dir_entry_position(idx);
+        let guard = self.bm.get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
+        guard.write()[off..off + DIR_ENTRY_SIZE].copy_from_slice(&st.entries[idx].encode());
+        Ok(())
+    }
+
+    /// Appends `e` to the directory, adding a page to the chain if the last one is full.
+    fn push_dir_entry(&self, st: &mut StoreState, e: ExtentEntry) -> Result<usize> {
+        let idx = st.entries.len();
+        let (p, _) = extent::dir_entry_position(idx);
+        if p == st.dir_pages.len() {
+            let page = self.bm.allocate_page(self.graph_id)?;
+            if let Some(&last) = st.dir_pages.last() {
+                let prev = self.bm.get_page(PageId::new(self.graph_id, last))?;
+                prev.write()[0..4].copy_from_slice(&page.page_number().to_le_bytes());
+            }
+            st.dir_pages.push(page.page_number());
+        }
+        st.entries.push(e);
+        let guard = self.bm.get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
+        let count = (idx % DIR_ENTRIES_PER_PAGE + 1) as u32;
+        guard.write()[4..8].copy_from_slice(&count.to_le_bytes());
+        drop(guard);
+        self.write_dir_entry(st, idx)?;
+        Ok(idx)
+    }
+
+    /// Allocates a new extent, its slots all free, and returns its index.
+    fn new_extent(&self, st: &mut StoreState) -> Result<usize> {
+        let s = self.vector_byte_len();
+        let data_pages = extent::data_pages(s, extent::growth_target(st.live_extents));
+        let capacity = extent::capacity(s, data_pages);
+        let header_pages = extent::header_pages(capacity);
+        let first_slot = st.next_slot;
+        let next_slot = first_slot
+            .checked_add(capacity)
+            .ok_or_else(|| DatabaseError::QueryExecution("Tensor store slot count overflow".into()))?;
+        let start = self.extents.allocate(header_pages + data_pages)?;
+        // Vector pages are written directly: no cached frame may shadow or overwrite them.
+        self.bm.discard_pages(
+            self.graph_id,
+            start + header_pages..start + header_pages + data_pages,
+        )?;
+        for p in 0..header_pages {
+            let guard = self.bm.get_page(PageId::new(self.graph_id, start + p))?;
+            let mut data = guard.write();
+            data.fill(0);
+            let first = p * extent::RECORDS_PER_PAGE as u32;
+            let last = (first + extent::RECORDS_PER_PAGE as u32).min(capacity);
+            for local in first..last {
+                let next = if local + 1 < capacity { local + 1 } else { NO_FREE_SLOT };
+                let off = (local - first) as usize * SLOT_RECORD_SIZE;
+                data[off..off + SLOT_RECORD_SIZE].copy_from_slice(&extent::encode_free_record(next));
+            }
+        }
+        let idx = self.push_dir_entry(
+            st,
+            ExtentEntry { first_slot, start_page: start, data_pages, capacity, alive: 0, free_head: 0 },
+        )?;
+        st.next_slot = next_slot;
+        st.with_free.insert(idx);
+        st.live_extents += 1;
+        Ok(idx)
+    }
+
+    /// Writes a validated tensor into a free slot (of a new extent if none is free) and returns
     /// `(slot_id, hash32)`. A tensor it replaces is freed separately, with [`Self::free_slot`] on
     /// the store that holds it, which may be another one.
-    pub fn put_tensor(
-        &self,
-        entity_id: u64,
-        tensor: &Tensor,
-    ) -> Result<(u32, u32)> {
-        if self.read_only {
-            return Err(DatabaseError::Io(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Cannot write tensors to a read-only database",
-            )));
-        }
-
+    pub fn put_tensor(&self, entity_id: u64, tensor: &Tensor) -> Result<(u32, u32)> {
+        self.check_writable()?;
         if tensor.tensor_type() != TensorType::new(self.dtype, self.dim) {
             return Err(DatabaseError::SchemaError(format!(
                 "Tensor value does not match store schema (expected {}[{}])",
@@ -381,246 +444,145 @@ impl TensorFileStore {
         let (raw_bytes, norm, h32) = (tensor.to_bytes(), tensor.norm(), tensor.hash32());
 
         let mut st = self.state.lock().unwrap();
-
-        // Allocate a free slot (its vector bytes are safe to overwrite because no committed row
-        // points to it) or append a new slot at the tail.
-        let mut reused_free_slot = false;
-        let slot_id = if st.free_head != NO_FREE_TENSOR_SLOT {
-            let reused = st.free_head;
-            let mut prev_meta = [0u8; META_RECORD_SIZE];
-            self.meta_file
-                .read_exact_at(&mut prev_meta, (reused as u64) * (META_RECORD_SIZE as u64))?;
-            if prev_meta[6] != FLAG_FREE {
-                return Err(DatabaseError::CorruptedDatabase(
-                    self.meta_path.clone(),
-                    format!("Tensor free-list slot {reused} is not marked free"),
-                ));
-            }
-            st.free_head = decode_free_next(&prev_meta);
-            reused_free_slot = true;
-            reused
-        } else {
-            let next = st.slot_count;
-            st.slot_count = st.slot_count.checked_add(1).ok_or_else(|| {
-                DatabaseError::QueryExecution("Tensor store slot count overflow".into())
-            })?;
-            next
+        let idx = match st.with_free.first() {
+            Some(&idx) => idx,
+            None => self.new_extent(&mut st)?,
         };
-
-        let vec_offset = (slot_id as u64) * (self.vector_byte_len() as u64);
-        let meta_offset = (slot_id as u64) * (META_RECORD_SIZE as u64);
-        let meta_rec = encode_alive_meta(entity_id, norm);
-
-        self.vec_file.write_all_at(&raw_bytes, vec_offset)?;
-        if reused_free_slot && st.tx_active {
-            // Keep the committed FREE record (and its next-free link) on disk until commit.
-            st.pending_alive.insert(slot_id, meta_rec);
-        } else {
-            self.meta_file.write_all_at(&meta_rec, meta_offset)?;
+        let e = st.entries[idx];
+        let local = e.free_head;
+        let next = match extent::decode_record(&self.read_record(&e, local)?) {
+            SlotRecord::Free(next) => next,
+            _ => {
+                return Err(self.corrupt(format!(
+                    "free-list slot {} is not marked free",
+                    e.first_slot + local
+                )));
+            }
+        };
+        self.bm.write_direct(self.graph_id, &raw_bytes, self.vector_offset(&e, local))?;
+        self.write_record(&e, local, &extent::encode_alive_record(entity_id, norm))?;
+        let entry = &mut st.entries[idx];
+        entry.free_head = next;
+        entry.alive += 1;
+        if next == NO_FREE_SLOT {
+            st.with_free.remove(&idx);
         }
-        st.dirty = true;
-
-        Ok((slot_id, h32))
+        self.write_dir_entry(&st, idx)?;
+        Ok((e.first_slot + local, h32))
     }
 
-    /// Marks `slot_id` for reclamation (deferred until commit if a write transaction is active).
+    /// Frees `slot_id`: at commit if a write transaction is active (its vector must survive a
+    /// rollback), at once otherwise.
     pub fn free_slot(&self, slot_id: u32) -> Result<()> {
-        if self.read_only {
-            return Err(DatabaseError::Io(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Cannot free tensor slot in a read-only database",
-            )));
-        }
-
+        self.check_writable()?;
         let mut st = self.state.lock().unwrap();
         if st.tx_active {
             st.deferred_frees.insert(slot_id);
+            Ok(())
         } else {
-            let free_rec = encode_free_meta(st.free_head);
-            self.meta_file
-                .write_all_at(&free_rec, (slot_id as u64) * (META_RECORD_SIZE as u64))?;
-            st.free_head = slot_id;
-            st.dirty = true;
+            self.apply_free(&mut st, slot_id)
         }
-        Ok(())
     }
 
-    /// First half of a commit. Plans the `.meta` writes that touch committed slots (reused free
-    /// slots become ALIVE, deferred frees join the free list) without writing them, and passes
-    /// `log` their before-images and the files' committed lengths, for the `.db` journal.
-    /// Returns `(slot_count, free_head)` to be persisted in `.db`'s catalog. The writes happen
-    /// in [`Self::apply_commit`], after the journal is synced: a committed record is never
-    /// overwritten before its undo is durable.
-    pub fn prepare_commit(
-        &self,
-        log: &mut dyn FnMut(SidecarUndo) -> Result<()>,
-    ) -> Result<(u32, u32)> {
-        let mut st = self.state.lock().unwrap();
-        let committed = st.committed_slot_count;
-        let touches_files =
-            st.dirty || !st.pending_alive.is_empty() || !st.deferred_frees.is_empty();
-        if !touches_files {
-            return Ok((st.slot_count, st.free_head));
+    /// Puts `slot_id` on its extent's free list; releases the extent if it is then empty.
+    fn apply_free(&self, st: &mut StoreState, slot_id: u32) -> Result<()> {
+        let idx = extent::find_extent(&st.entries, slot_id)
+            .filter(|&i| !st.entries[i].is_released())
+            .ok_or_else(|| self.corrupt(format!("slot {slot_id} is in no extent")))?;
+        let e = st.entries[idx];
+        let local = slot_id - e.first_slot;
+        if !matches!(extent::decode_record(&self.read_record(&e, local)?), SlotRecord::Alive { .. }) {
+            return Err(self.corrupt(format!("freeing slot {slot_id}, which holds no tensor")));
         }
-        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let (vec_name, meta_name) = (name(&self.vec_path), name(&self.meta_path));
-        log(SidecarUndo::Length {
-            file: vec_name,
-            len: (committed as u64) * (self.vector_byte_len() as u64),
-        })?;
-        log(SidecarUndo::Length {
-            file: meta_name.clone(),
-            len: (committed as u64) * (META_RECORD_SIZE as u64),
-        })?;
+        let entry = &mut st.entries[idx];
+        entry.alive -= 1;
+        if entry.alive == 0 {
+            // Empty: the whole run goes back to the shared list; its slot ids are retired.
+            let (start, len) = (entry.start_page, entry.total_pages());
+            entry.start_page = 0;
+            entry.free_head = NO_FREE_SLOT;
+            st.with_free.remove(&idx);
+            st.live_extents -= 1;
+            self.extents.release(start, len);
+        } else {
+            self.write_record(&e, local, &extent::encode_free_record(e.free_head))?;
+            entry.free_head = local;
+            st.with_free.insert(idx);
+        }
+        self.write_dir_entry(st, idx)
+    }
 
-        // Reused free slots first, so a deferred free of the same slot (reused, then replaced
-        // or deleted in this transaction) comes later and wins.
-        let mut pending: Vec<(u32, [u8; META_RECORD_SIZE])> = st.pending_alive.drain().collect();
-        pending.sort_unstable_by_key(|(slot, _)| *slot);
-        let mut deferred: Vec<u32> = st.deferred_frees.iter().copied().collect();
+    /// First half of a commit: frees the slots deferred by the transaction (header and
+    /// directory pages, journaled) and returns the header to persist in the catalog.
+    pub fn prepare_commit(&self) -> Result<TensorStoreHeader> {
+        let mut st = self.state.lock().unwrap();
+        let mut deferred: Vec<u32> = st.deferred_frees.drain().collect();
         deferred.sort_unstable();
-        let mut planned = Vec::with_capacity(pending.len() + deferred.len());
-        planned.extend(pending);
-        for slot_id in deferred {
-            planned.push((slot_id, encode_free_meta(st.free_head)));
-            st.free_head = slot_id;
+        for slot in deferred {
+            self.apply_free(&mut st, slot)?;
         }
-
-        let mut logged = HashSet::new();
-        for &(slot_id, _) in &planned {
-            if slot_id >= committed || !logged.insert(slot_id) {
-                continue; // Appended in this transaction (undone by truncation), or logged.
-            }
-            let meta_offset = (slot_id as u64) * (META_RECORD_SIZE as u64);
-            let mut old_meta = [0u8; META_RECORD_SIZE];
-            self.meta_file.read_exact_at(&mut old_meta, meta_offset)?;
-            log(SidecarUndo::Bytes {
-                file: meta_name.clone(),
-                offset: meta_offset,
-                bytes: old_meta.to_vec(),
-            })?;
-            st.meta_undo.push((slot_id, old_meta));
-        }
-        st.dirty |= !planned.is_empty();
-        st.planned_meta = planned;
-        Ok((st.slot_count, st.free_head))
+        Ok(Self::header_of(&st))
     }
 
-    /// [`Self::prepare_commit`] and [`Self::apply_commit`] at once, with no journal: the
-    /// `.meta` changes are not crash safe. For tests and tools that run outside a `.db`
-    /// transaction.
-    pub fn prepare_and_apply_without_journal(&self) -> Result<(u32, u32)> {
-        let header = self.prepare_commit(&mut |_| Ok(()))?;
-        self.apply_commit()?;
-        Ok(header)
+    fn header_of(st: &StoreState) -> TensorStoreHeader {
+        TensorStoreHeader { next_slot: st.next_slot, dir_root: st.dir_pages.first().copied().unwrap_or(0) }
     }
 
-    /// Second half of a commit, once the journal holding the undo is synced: writes the planned
-    /// `.meta` records and syncs `.vec` and `.meta`. Returns whether the files were created by
-    /// this handle (their directory entries then need a sync before the commit point).
-    pub fn apply_commit(&self) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
-        for (slot_id, rec) in std::mem::take(&mut st.planned_meta) {
-            self.meta_file
-                .write_all_at(&rec, (slot_id as u64) * (META_RECORD_SIZE as u64))?;
-        }
-        if st.dirty {
-            self.vec_file.sync_all()?;
-            self.meta_file.sync_all()?;
-            st.dirty = false;
-        }
-        Ok(std::mem::take(&mut st.created_files))
+    /// The header to persist in the catalog, without applying deferred frees.
+    pub fn current_header(&self) -> TensorStoreHeader {
+        Self::header_of(&self.state.lock().unwrap())
     }
 
-    /// Finalizes commit after `.db` has atomically committed.
+    /// Finalizes a commit after the `.db` has committed.
     pub fn finish_commit(&self) {
         let mut st = self.state.lock().unwrap();
-        st.committed_slot_count = st.slot_count;
-        st.committed_free_head = st.free_head;
         st.deferred_frees.clear();
-        st.pending_alive.clear();
-        st.meta_undo.clear();
-        st.planned_meta.clear();
         st.tx_active = false;
     }
 
-    /// Returns current `(slot_count, free_head)` for non-transactional stats syncing.
-    pub fn current_header(&self) -> (u32, u32) {
-        let st = self.state.lock().unwrap();
-        (st.slot_count, st.free_head)
-    }
-
-    /// Rolls back sidecar files to `(committed_slot_count, committed_free_head)`.
-    pub fn rollback_to(&self, committed_slot_count: u32, committed_free_head: u32) -> Result<()> {
-        let mut st = lock_recover(&self.state);
-        if !self.read_only {
-            for (slot_id, old_meta) in st.meta_undo.drain(..).rev() {
-                if slot_id < committed_slot_count {
-                    let meta_offset = (slot_id as u64) * (META_RECORD_SIZE as u64);
-                    self.meta_file.write_all_at(&old_meta, meta_offset)?;
-                }
-            }
-            let expected_vec =
-                (committed_slot_count as u64) * (self.vector_byte_len() as u64);
-            let expected_meta = (committed_slot_count as u64) * (META_RECORD_SIZE as u64);
-            if self.vec_file.len()? != expected_vec {
-                self.vec_file.set_len(expected_vec)?;
-            }
-            if self.meta_file.len()? != expected_meta {
-                self.meta_file.set_len(expected_meta)?;
-            }
-        }
-        st.slot_count = committed_slot_count;
-        st.free_head = committed_free_head;
-        st.committed_slot_count = committed_slot_count;
-        st.committed_free_head = committed_free_head;
-        st.deferred_frees.clear();
-        st.pending_alive.clear();
-        st.meta_undo.clear();
-        st.planned_meta.clear();
-        st.tx_active = false;
-        st.dirty = false;
-        Ok(())
-    }
-
-    /// The on-disk state of `slot_id` in `.meta` (for integrity checks), and whether `.vec`
-    /// is long enough to hold it.
+    /// The state of `slot_id`, for integrity checks.
     pub fn slot_state(&self, slot_id: u32) -> Result<SlotState> {
-        let mut meta = [0u8; META_RECORD_SIZE];
-        self.meta_file
-            .read_exact_at(&mut meta, (slot_id as u64) * (META_RECORD_SIZE as u64))?;
-        let vec_end = (slot_id as u64 + 1) * (self.vector_byte_len() as u64);
-        if self.vec_file.len()? < vec_end {
-            return Ok(SlotState::Corrupt(format!("`.vec` ends before slot {slot_id}")));
-        }
-        Ok(match meta[6] {
-            FLAG_ALIVE => SlotState::Alive(decode_entity_id_6(&meta[0..6])),
-            FLAG_FREE => SlotState::Free(decode_free_next(&meta)),
-            f => SlotState::Corrupt(format!("slot {slot_id} has flag {f}")),
+        let e = {
+            let st = self.state.lock().unwrap();
+            match extent::find_extent(&st.entries, slot_id) {
+                Some(i) if !st.entries[i].is_released() => st.entries[i],
+                _ => return Ok(SlotState::Corrupt(format!("slot {slot_id} is in no extent"))),
+            }
+        };
+        Ok(match extent::decode_record(&self.read_record(&e, slot_id - e.first_slot)?) {
+            SlotRecord::Alive { entity_id, .. } => SlotState::Alive(entity_id),
+            SlotRecord::Free(_) => SlotState::Free,
+            SlotRecord::Corrupt(f) => SlotState::Corrupt(format!("slot {slot_id} has flag {f}")),
         })
     }
 
-    /// Reads the effective `.meta` record of `slot_id`, including uncommitted reused slots.
-    fn read_meta(&self, slot_id: u32) -> Result<[u8; META_RECORD_SIZE]> {
-        if let Some(rec) = self.state.lock().unwrap().pending_alive.get(&slot_id) {
-            return Ok(*rec);
-        }
-        let mut meta = [0u8; META_RECORD_SIZE];
-        self.meta_file
-            .read_exact_at(&mut meta, (slot_id as u64) * (META_RECORD_SIZE as u64))?;
-        Ok(meta)
+    /// The raw record of `slot_id`, which must be in a live extent.
+    pub fn slot_record(&self, slot_id: u32) -> Result<SlotRecord> {
+        let e = self.extent_of(slot_id)?;
+        Ok(extent::decode_record(&self.read_record(&e, slot_id - e.first_slot)?))
+    }
+
+    /// The extent of `slot_id`.
+    fn extent_of(&self, slot_id: u32) -> Result<ExtentEntry> {
+        let st = self.state.lock().unwrap();
+        extent::find_extent(&st.entries, slot_id)
+            .map(|i| st.entries[i])
+            .filter(|e| !e.is_released())
+            .ok_or_else(|| self.corrupt(format!("slot {slot_id} is in no extent")))
     }
 
     /// Calls `f` with the tensor at `slot_id`, read into a buffer that is reused between calls.
     fn with_tensor<R>(&self, slot_id: u32, f: impl FnOnce(TensorSlice) -> R) -> Result<R> {
+        let e = self.extent_of(slot_id)?;
+        let offset = self.vector_offset(&e, slot_id - e.first_slot);
         let scratch = match self.dtype {
             TensorDType::F32 => &SCRATCH_F32,
             TensorDType::F64 => &SCRATCH_F64,
         };
         scratch.with_borrow_mut(|buf| {
             let dim = self.dim as usize;
-            buf.read(&self.vec_file, dim, (slot_id as u64) * (self.vector_byte_len() as u64))?;
-            Ok(f(buf.tensor(0, dim)))
+            self.bm.with_file(self.graph_id, |file| buf.read(file, dim, offset))??;
+            Ok(f(buf.tensor_at(0, dim)))
         })
     }
 
@@ -653,8 +615,10 @@ impl TensorFileStore {
             if query.norm() == 0.0 {
                 return Ok(None);
             }
-            let meta = self.read_meta(slot_id)?;
-            let Some((_, slot_norm)) = decode_meta_record(&meta) else {
+            let e = self.extent_of(slot_id)?;
+            let Some((_, slot_norm)) =
+                extent::decode_alive(&self.read_record(&e, slot_id - e.first_slot)?)
+            else {
                 return Ok(None);
             };
             if slot_norm == 0.0 {
@@ -670,43 +634,53 @@ impl TensorFileStore {
         })
     }
 
+    /// The live extents and the slots freed in the current transaction (which readers no
+    /// longer see).
+    fn snapshot(&self) -> (Vec<ExtentEntry>, HashSet<u32>) {
+        let st = self.state.lock().unwrap();
+        (
+            st.entries.iter().filter(|e| !e.is_released()).copied().collect(),
+            st.deferred_frees.clone(),
+        )
+    }
+
     /// Collects entity IDs that currently have an ALIVE slot producing a non-NULL distance
     /// for `metric` (all ALIVE slots, excluding zero-norm vectors for cosine metrics).
     pub fn collect_valid_entity_ids(&self, metric: DistanceMetric) -> Result<Vec<u64>> {
-        let (slot_count, deferred_frees, pending_alive) = {
-            let st = self.state.lock().unwrap();
-            (
-                st.slot_count,
-                st.deferred_frees.clone(),
-                st.pending_alive.clone(),
-            )
-        };
-        if slot_count == 0 {
-            return Ok(Vec::new());
-        }
-
-        let meta_len = (slot_count as usize) * META_RECORD_SIZE;
-        let mut meta_bytes = vec![0u8; meta_len];
-        self.meta_file.read_exact_at(&mut meta_bytes, 0)?;
-        for (slot, rec) in &pending_alive {
-            let off = (*slot as usize) * META_RECORD_SIZE;
-            meta_bytes[off..off + META_RECORD_SIZE].copy_from_slice(rec);
-        }
-
-        let mut ids = Vec::with_capacity(slot_count as usize);
-        for s in 0..slot_count {
-            if !deferred_frees.is_empty() && deferred_frees.contains(&s) {
-                continue;
-            }
-            let off = (s as usize) * META_RECORD_SIZE;
-            if let Some((eid, norm)) =
-                decode_meta_record(&meta_bytes[off..off + META_RECORD_SIZE])
-                && !(metric.requires_norm() && norm == 0.0)
-            {
-                ids.push(eid);
+        let (extents, deferred) = self.snapshot();
+        let mut ids = Vec::new();
+        for e in &extents {
+            let records = self.read_records(e)?;
+            for (local, rec) in records.as_chunks::<SLOT_RECORD_SIZE>().0.iter().enumerate() {
+                if !deferred.is_empty() && deferred.contains(&(e.first_slot + local as u32)) {
+                    continue;
+                }
+                if let Some((eid, norm)) = extent::decode_alive(rec)
+                    && !(metric.requires_norm() && norm == 0.0)
+                {
+                    ids.push(eid);
+                }
             }
         }
         Ok(ids)
+    }
+
+    /// Groups `extents` into runs of extents that follow each other on disk, each spanning at
+    /// most [`EXTENT_CAP_PAGES`] pages unless one extent alone is bigger: a scan's units of work.
+    fn scan_runs(extents: Vec<ExtentEntry>) -> Vec<ScanRun> {
+        let mut runs: Vec<ScanRun> = Vec::new();
+        for e in extents {
+            if let Some(run) = runs.last_mut() {
+                let last = run.extents.last().unwrap();
+                let span = e.start_page + e.total_pages() - run.extents[0].start_page;
+                if last.start_page + last.total_pages() == e.start_page && span <= EXTENT_CAP_PAGES {
+                    run.extents.push(e);
+                    continue;
+                }
+            }
+            runs.push(ScanRun { extents: vec![e] });
+        }
+        runs
     }
 
     /// Returns up to `top_n` `(score, entity_id)` pairs sorted in the requested order
@@ -729,29 +703,15 @@ impl TensorFileStore {
             return Ok(Vec::new());
         }
 
-        let (slot_count, deferred_frees, pending_alive) = {
-            let st = self.state.lock().unwrap();
-            (
-                st.slot_count,
-                st.deferred_frees.clone(),
-                st.pending_alive.clone(),
-            )
-        };
-        if slot_count == 0 {
+        let (extents, deferred) = self.snapshot();
+        if extents.is_empty() {
             return Ok(Vec::new());
         }
-
-        // Read the compact `.meta` array once (16 bytes/slot -> 1.6 MB for 100K slots).
-        let meta_len = (slot_count as usize) * META_RECORD_SIZE;
-        let mut meta_bytes = vec![0u8; meta_len];
-        self.meta_file.read_exact_at(&mut meta_bytes, 0)?;
-        for (slot, rec) in &pending_alive {
-            let off = (*slot as usize) * META_RECORD_SIZE;
-            meta_bytes[off..off + META_RECORD_SIZE].copy_from_slice(rec);
-        }
+        let alive: u64 = extents.iter().map(|e| e.alive as u64).sum();
+        let runs = Self::scan_runs(extents);
 
         #[cfg(not(target_arch = "wasm32"))]
-        let num_threads = if slot_count < PARALLEL_SCAN_THRESHOLD {
+        let num_threads = if alive < PARALLEL_SCAN_THRESHOLD {
             1
         } else {
             std::thread::available_parallelism()
@@ -760,54 +720,69 @@ impl TensorFileStore {
                 .min(16)
         };
         #[cfg(target_arch = "wasm32")]
-        let num_threads = 1usize;
+        let num_threads = {
+            let _ = alive;
+            1usize
+        };
+        let num_threads = num_threads.min(runs.len());
 
         let dim = self.dim as usize;
-        let stride = self.vector_byte_len();
-        let slots_per_chunk = (SCAN_CHUNK_BYTES / stride).max(1) as u32;
-        let num_threads = num_threads.min(slot_count.div_ceil(slots_per_chunk) as usize);
+        let elem = self.dtype.elem_size();
+        let db_path = self.bm.graph_path(self.graph_id)?;
 
-        // `(entity, norm)` of a slot that can be in the result.
-        let candidate = |slot: u32| -> Option<(u64, f64)> {
-            if !deferred_frees.is_empty() && deferred_frees.contains(&slot) {
-                return None;
-            }
-            let off = (slot as usize) * META_RECORD_SIZE;
-            let (eid, norm) = decode_meta_record(&meta_bytes[off..off + META_RECORD_SIZE])?;
-            ((norm != 0.0 || !metric.requires_norm()) && entity_filter(eid)).then_some((eid, norm))
-        };
-
-        // Workers take the next chunk when they finish one, so that a slow one delays nobody.
-        let next_chunk = AtomicU32::new(0);
+        // Workers take the next run when they finish one, so that a slow one delays nobody.
+        let next_run = AtomicUsize::new(0);
         let worker = || -> Result<Vec<HeapItem>> {
             // Reads through one handle can wait for each other (they do on Windows), so each worker
-            // opens its own. If that fails, the shared one works too.
+            // opens its own. If that fails, the shared one works too. The probe catches a lock that
+            // blocks other handles (the engine locks only a byte past the data; see `try_lock_file`).
             let own_file = (num_threads > 1)
-                .then(|| self.vfs.open(&self.vec_reopen_path, OpenMode::Read).ok())
-                .flatten();
-            let file = own_file.as_ref().unwrap_or(&self.vec_file);
+                .then(|| self.bm.vfs().open(&db_path, OpenMode::Read).ok())
+                .flatten()
+                .filter(|f: &DbFile| f.read_exact_at(&mut [0u8; 1], 0).is_ok());
             let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n.min(1024) + 1);
             let mut buf = ElementBuf::new(self.dtype);
+            let mut candidates: Vec<(usize, u64, f64)> = Vec::new();
 
             loop {
-                let chunk = next_chunk.fetch_add(1, AtomicOrdering::Relaxed);
-                let Some(start) = chunk.checked_mul(slots_per_chunk).filter(|&s| s < slot_count)
-                else {
+                let i = next_run.fetch_add(1, AtomicOrdering::Relaxed);
+                let Some(run) = runs.get(i) else {
                     break;
                 };
-                let end = start.saturating_add(slots_per_chunk).min(slot_count);
-                // Skip the read if no slot of the chunk is alive and matches the filter.
-                let Some(first) = (start..end).find(|&s| candidate(s).is_some()) else {
+                // `(element offset in the read, entity, norm)` of the slots that can be in the
+                // result; the read is skipped if there are none.
+                candidates.clear();
+                let base_page = run.first_data_page();
+                let mut end_byte = 0u64;
+                for e in &run.extents {
+                    let records = self.read_records(e)?;
+                    let page_off = (e.first_data_page() - base_page) as u64 * PAGE_SIZE as u64;
+                    for (local, rec) in records.as_chunks::<SLOT_RECORD_SIZE>().0.iter().enumerate() {
+                        if !deferred.is_empty() && deferred.contains(&(e.first_slot + local as u32)) {
+                            continue;
+                        }
+                        let Some((eid, norm)) = extent::decode_alive(rec) else {
+                            continue;
+                        };
+                        if (norm == 0.0 && metric.requires_norm()) || !entity_filter(eid) {
+                            continue;
+                        }
+                        let byte = page_off + (local * dim * elem) as u64;
+                        candidates.push(((byte as usize) / elem, eid, norm));
+                        end_byte = end_byte.max(byte + (dim * elem) as u64);
+                    }
+                }
+                if candidates.is_empty() {
                     continue;
-                };
-                buf.read(file, (end - first) as usize * dim, (first as u64) * (stride as u64))?;
-
-                for slot in first..end {
-                    let Some((entity_id, norm)) = candidate(slot) else {
-                        continue;
-                    };
-                    let tensor = buf.tensor((slot - first) as usize, dim);
-
+                }
+                let offset = base_page as u64 * PAGE_SIZE as u64;
+                let len = end_byte as usize / elem;
+                match &own_file {
+                    Some(f) => buf.read(f, len, offset)?,
+                    None => self.bm.with_file(self.graph_id, |f| buf.read(f, len, offset))??,
+                }
+                for &(start, entity_id, norm) in &candidates {
+                    let tensor = buf.tensor_at(start, dim);
                     if let Some(score) =
                         compute_metric(metric, query.as_slice(), query.norm(), tensor, norm)
                     {
@@ -860,10 +835,10 @@ fn push_bounded(heap: &mut BinaryHeap<HeapItem>, item: HeapItem, top_n: usize) {
     }
 }
 
-/// [`TensorFileStore::parallel_top_k_scan`] over several stores: the ones of a key with the
+/// [`TensorStore::parallel_top_k_scan`] over several stores: the ones of a key with the
 /// dimension of the query, which hold different datatypes.
 pub fn top_k_scan(
-    stores: &[Arc<TensorFileStore>],
+    stores: &[Arc<TensorStore>],
     metric: DistanceMetric,
     query: &QueryTensor,
     top_n: usize,
@@ -882,68 +857,44 @@ pub fn top_k_scan(
     Ok(hits)
 }
 
-/// Manages all open sidecar `TensorFileStore`s for a single `GraphCatalog`.
+/// Manages all open `TensorStore`s of a single `GraphCatalog`.
 #[derive(Debug)]
 pub struct TensorStoreManager {
-    vfs: Vfs,
-    graph_dir: PathBuf,
+    graph_id: u32,
+    bm: Arc<BufferManager>,
     read_only: bool,
+    extents: Arc<ExtentAllocator>,
     /// By `(key_id, ty, is_edge)`.
-    stores: RwLock<HashMap<(u32, TensorType, bool), Arc<TensorFileStore>>>,
+    stores: RwLock<HashMap<(u32, TensorType, bool), Arc<TensorStore>>>,
     tx_active: Mutex<bool>,
 }
 
 impl TensorStoreManager {
-    pub fn new(vfs: Vfs, graph_dir: PathBuf, read_only: bool) -> Self {
+    pub fn new(bm: Arc<BufferManager>, graph_id: u32, read_only: bool) -> Self {
         Self {
-            vfs,
-            graph_dir,
+            graph_id,
+            extents: Arc::new(ExtentAllocator::new(graph_id, bm.clone(), FreeExtents::default())),
+            bm,
             read_only,
             stores: RwLock::new(HashMap::new()),
             tx_active: Mutex::new(false),
         }
     }
 
-    pub fn graph_dir(&self) -> &Path {
-        &self.graph_dir
-    }
-
-    /// Opens existing sidecar stores declared in `stats` and truncates any uncommitted tail
-    /// leftover from a prior crash.
-    pub fn sync_from_stats(&self, stats: &CatalogStats) -> Result<()> {
-        let mut map = write_recover(&self.stores);
-        map.clear();
-
-        for meta in stats.tensor_types.values() {
-            let (key_id, ty) = (meta.key_id, meta.ty);
-            for is_edge in [false, true] {
-                let vec_path = tensor_vec_path(&self.graph_dir, key_id, ty, is_edge);
-                if meta.slots(is_edge).0 > 0 || self.vfs.exists(&vec_path) {
-                    let store = TensorFileStore::open_or_create_on(
-                        &self.vfs,
-                        &self.graph_dir,
-                        meta,
-                        is_edge,
-                        self.read_only,
-                    )?;
-                    map.insert((key_id, ty, is_edge), Arc::new(store));
-                }
-            }
-        }
-        Ok(())
+    /// Forgets every open store (they reopen lazily from the catalog) and takes the free
+    /// extent list of `stats`.
+    pub fn sync_from_stats(&self, stats: &CatalogStats) {
+        write_recover(&self.stores).clear();
+        self.extents.reset(stats.free_extents.clone());
     }
 
     /// Returns an already-open store for `(key_id, ty, is_edge)` if one exists.
-    pub fn get_store(&self, key_id: u32, ty: TensorType, is_edge: bool) -> Option<Arc<TensorFileStore>> {
+    pub fn get_store(&self, key_id: u32, ty: TensorType, is_edge: bool) -> Option<Arc<TensorStore>> {
         self.stores.read().unwrap().get(&(key_id, ty, is_edge)).cloned()
     }
 
-    /// Gets or lazily opens/creates the node or edge sidecar store of `meta`.
-    pub fn get_or_open_store(
-        &self,
-        meta: &TensorTypeMeta,
-        is_edge: bool,
-    ) -> Result<Arc<TensorFileStore>> {
+    /// Gets or lazily opens the node or edge store of `meta`.
+    pub fn get_or_open_store(&self, meta: &TensorTypeMeta, is_edge: bool) -> Result<Arc<TensorStore>> {
         let id = (meta.key_id, meta.ty, is_edge);
         if let Some(existing) = self.get_store(id.0, id.1, id.2) {
             return Ok(existing);
@@ -954,9 +905,10 @@ impl TensorStoreManager {
             return Ok(existing.clone());
         }
 
-        let store = Arc::new(TensorFileStore::open_or_create_on(
-            &self.vfs,
-            &self.graph_dir,
+        let store = Arc::new(TensorStore::open(
+            self.bm.clone(),
+            self.graph_id,
+            self.extents.clone(),
             meta,
             is_edge,
             self.read_only,
@@ -977,50 +929,29 @@ impl TensorStoreManager {
         }
     }
 
-    /// Prepares all open tensor stores for atomic commit: applies deferred frees, syncs `.vec`/`.meta`
-    /// to disk, and updates `stats.tensor_types` with the new slot counts and free heads.
-    pub fn prepare_commit(
-        &self,
-        stats: &mut CatalogStats,
-        log: &mut dyn FnMut(SidecarUndo) -> Result<()>,
-    ) -> Result<()> {
+    /// Applies every store's deferred frees and copies the store headers and the free extent
+    /// list into `stats`, before they are saved.
+    pub fn prepare_commit(&self, stats: &mut CatalogStats) -> Result<()> {
         let map = self.stores.read().unwrap();
         for (&(key_id, ty, is_edge), store) in map.iter() {
-            let slots = store.prepare_commit(log)?;
+            let header = store.prepare_commit()?;
             if let Some(meta) = stats.tensor_types.get_mut(key_id, ty) {
-                meta.set_slots(is_edge, slots);
+                meta.set_store(is_edge, header);
             }
         }
+        stats.free_extents = self.extents.snapshot();
         Ok(())
     }
 
-    /// Updates `stats.tensor_types` headers from open stores (for non-transactional flushes).
+    /// Copies the store headers and the free extent list into `stats`.
     pub fn sync_headers_to_stats(&self, stats: &mut CatalogStats) {
         let map = self.stores.read().unwrap();
         for (&(key_id, ty, is_edge), store) in map.iter() {
             if let Some(meta) = stats.tensor_types.get_mut(key_id, ty) {
-                meta.set_slots(is_edge, store.current_header());
+                meta.set_store(is_edge, store.current_header());
             }
         }
-    }
-
-    /// Writes and syncs every store's planned `.meta` changes ([`TensorFileStore::apply_commit`])
-    /// and makes newly created sidecar files' directory entries durable. Runs after the `.db`
-    /// journal is synced and before the commit point.
-    pub fn apply_commit(&self) -> Result<()> {
-        let map = self.stores.read().unwrap();
-        let mut created = false;
-        for store in map.values() {
-            created |= store.apply_commit()?;
-        }
-        if created {
-            // Defensive: the commit point's own directory sync (after deleting the journal,
-            // which lives in the same directory) also makes these entries durable. This keeps
-            // that true if sidecars ever move. It costs one sync, only on commits that create
-            // a tensor key.
-            self.vfs.sync_dir(&self.graph_dir)?;
-        }
-        Ok(())
+        stats.free_extents = self.extents.snapshot();
     }
 
     /// Finalizes commit after `.db` has atomically committed.
@@ -1032,63 +963,226 @@ impl TensorStoreManager {
         *self.tx_active.lock().unwrap() = false;
     }
 
-    /// Rolls back all open tensor stores to the state persisted in `fresh_stats` (after `.db` rollback),
-    /// removing any sidecar files created solely inside the rolled-back transaction.
-    pub fn rollback_from_stats(&self, fresh_stats: &CatalogStats) -> Result<()> {
-        let mut map = write_recover(&self.stores);
-        let mut to_remove_files: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut keep: HashSet<(u32, TensorType, bool)> = HashSet::new();
-
-        for (&(key_id, ty, is_edge), store) in map.iter() {
-            let (committed_count, committed_free) = fresh_stats
-                .tensor_types
-                .get(key_id, ty)
-                .map_or((0, NO_FREE_TENSOR_SLOT), |meta| meta.slots(is_edge));
-            store.rollback_to(committed_count, committed_free)?;
-            if committed_count == 0 {
-                to_remove_files.push((store.vec_path.clone(), store.meta_path.clone()));
-            } else {
-                keep.insert((key_id, ty, is_edge));
-            }
-        }
-
-        map.retain(|k, _| keep.contains(k));
-        drop(map);
-
-        if !self.read_only {
-            for (vp, mp) in to_remove_files {
-                let _ = self.vfs.remove_file(&vp);
-                let _ = self.vfs.remove_file(&mp);
-            }
-        }
-
+    /// After a `.db` rollback: forgets the open stores, whose pages the rollback restored, and
+    /// takes the committed free extent list of `fresh_stats`.
+    pub fn rollback_from_stats(&self, fresh_stats: &CatalogStats) {
+        self.sync_from_stats(fresh_stats);
         *lock_recover(&self.tx_active) = false;
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::tensor::QueryTensor;
+    use crate::storage::vfs::{MemFs, Vfs};
+
+    const F32X3: TensorType = TensorType::new(TensorDType::F32, 3);
+
+    struct Fixture {
+        bm: Arc<BufferManager>,
+        g: u32,
+        mgr: TensorStoreManager,
+        stats: CatalogStats,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let vfs = Vfs::Memory(MemFs::new());
+            let bm = BufferManager::with_page_count_and_vfs(64, vfs).unwrap();
+            let g = bm.register_graph("/g.db").unwrap();
+            bm.append_page(g).unwrap(); // page 0, as the catalog root would be
+            bm.flush_graph(g).unwrap();
+            let mut stats = CatalogStats::new();
+            stats.tensor_types.find_or_add(1, F32X3).unwrap();
+            let mgr = TensorStoreManager::new(bm.clone(), g, false);
+            Self { bm, g, mgr, stats }
+        }
+
+        fn store(&self) -> Arc<TensorStore> {
+            let meta = *self.stats.tensor_types.get(1, F32X3).unwrap();
+            self.mgr.get_or_open_store(&meta, false).unwrap()
+        }
+
+        fn begin(&self) {
+            self.bm.begin_write_tx(self.g).unwrap();
+            self.mgr.begin_tx();
+        }
+
+        fn commit(&mut self) {
+            self.mgr.prepare_commit(&mut self.stats).unwrap();
+            self.bm.commit_write_tx(self.g).unwrap();
+            self.mgr.finish_commit();
+        }
+
+        /// The catalog state a rollback goes back to.
+        fn snapshot(&self) -> CatalogStats {
+            let mut s = CatalogStats::new();
+            s.tensor_types = self.stats.tensor_types.clone();
+            s.free_extents = self.stats.free_extents.clone();
+            s
+        }
+
+        fn rollback(&mut self, committed: CatalogStats) {
+            self.bm.rollback_write_tx(self.g).unwrap();
+            self.mgr.rollback_from_stats(&committed);
+            self.stats = committed;
+        }
+    }
+
+    fn t(v: [f32; 3]) -> Tensor {
+        Tensor::from_numbers(&v.map(f64::from), TensorDType::F32).unwrap()
+    }
 
     #[test]
-    fn sidecar_names() {
-        for ty in [TensorType::new(TensorDType::F32, 3), TensorType::new(TensorDType::F64, 65_536)] {
-            for is_edge in [false, true] {
-                for path in [
-                    tensor_vec_path(Path::new("g"), 12, ty, is_edge),
-                    tensor_meta_path(Path::new("g"), 12, ty, is_edge),
-                ] {
-                    let name = path.file_name().unwrap().to_str().unwrap().to_string();
-                    assert!(is_tensor_sidecar_name(&name), "{name}");
-                }
-            }
+    fn put_read_free_reuse_and_release() {
+        let mut f = Fixture::new();
+        f.begin();
+        let s = f.store();
+        let (a, _) = s.put_tensor(10, &t([1.0, 2.0, 3.0])).unwrap();
+        let (b, _) = s.put_tensor(11, &t([4.0, 5.0, 6.0])).unwrap();
+        assert_eq!((a, b), (0, 1));
+        assert_eq!(s.read_tensor(b).unwrap(), t([4.0, 5.0, 6.0]));
+        assert_eq!(s.slot_state(a).unwrap(), SlotState::Alive(10));
+        // Freed in a transaction: still alive until commit, and not reused meanwhile.
+        s.free_slot(a).unwrap();
+        assert_eq!(s.slot_state(a).unwrap(), SlotState::Alive(10));
+        let (c, _) = s.put_tensor(12, &t([7.0, 8.0, 9.0])).unwrap();
+        assert_eq!(c, 2);
+        f.commit();
+        assert_eq!(s.slot_state(a).unwrap(), SlotState::Free);
+        assert!(f.stats.free_extents.is_empty());
+
+        // Reused after the commit.
+        f.begin();
+        assert_eq!(s.put_tensor(13, &t([0.0, 0.0, 1.0])).unwrap().0, a);
+        // Free all three: the extent is released to the shared list.
+        for slot in [a, b, c] {
+            s.free_slot(slot).unwrap();
         }
-        let f32x3 = TensorType::new(TensorDType::F32, 3);
-        assert_eq!(tensor_vec_path(Path::new(""), 5, f32x3, false), Path::new("tensor_k5_f32x3_node.vec"));
-        assert!(is_tensor_sidecar_name("tensor_k5_node.vec"), "old format");
-        for name in ["tensor_k5_f32_node.vec", "tensor_k5_x3_node.vec", "tensor_k5_f32x_node.vec", "tensor_k_f32x3_node.vec", "tensor_k5_f32x3.vec", "tensor_k5_f32x3_node.txt"] {
-            assert!(!is_tensor_sidecar_name(name), "{name}");
+        f.commit();
+        assert!(s.extents().is_empty());
+        let data = extent::data_pages(12, 8);
+        let total = extent::header_pages(extent::capacity(12, data)) + data;
+        assert_eq!(f.stats.free_extents.total_pages(), total as u64);
+
+        // A new extent takes the free run back; slot ids are never reused.
+        f.begin();
+        let (d, _) = s.put_tensor(14, &t([1.0, 1.0, 1.0])).unwrap();
+        assert!(d >= extent::capacity(12, extent::data_pages(12, 8)));
+        f.commit();
+        assert!(f.stats.free_extents.is_empty());
+        assert_eq!(s.read_tensor(d).unwrap(), t([1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn rollback_restores_and_reopen_reads_directory() {
+        let mut f = Fixture::new();
+        f.begin();
+        let s = f.store();
+        let (a, _) = s.put_tensor(1, &t([1.0, 0.0, 0.0])).unwrap();
+        f.commit();
+        let committed = f.snapshot();
+        let pages = f.bm.page_count(f.g).unwrap();
+
+        f.begin();
+        let s = f.store();
+        s.free_slot(a).unwrap();
+        // Enough tensors to need more extents.
+        for i in 0..4000u64 {
+            s.put_tensor(100 + i, &t([i as f32, 1.0, 2.0])).unwrap();
         }
+        assert!(s.extents().len() > 1);
+        f.rollback(committed);
+        assert_eq!(f.bm.page_count(f.g).unwrap(), pages);
+
+        let s = f.store();
+        assert_eq!(s.extents().len(), 1);
+        assert_eq!(s.slot_state(a).unwrap(), SlotState::Alive(1));
+        assert_eq!(s.read_tensor(a).unwrap(), t([1.0, 0.0, 0.0]));
+        assert_eq!(s.put_tensor(2, &t([2.0, 0.0, 0.0])).unwrap().0, a + 1);
+    }
+
+    #[test]
+    fn many_extents_and_directory_pages_survive_reopen() {
+        let mut f = Fixture::new();
+        f.begin();
+        let s = f.store();
+        let n = 20_000u64;
+        for i in 0..n {
+            s.put_tensor(i, &t([i as f32, -(i as f32), 0.5])).unwrap();
+        }
+        // Delete every other one, then commit and reopen from the catalog alone.
+        for slot in (0..n as u32).step_by(2) {
+            s.free_slot(slot).unwrap();
+        }
+        f.commit();
+        f.mgr.sync_from_stats(&f.stats);
+        let s = f.store();
+        for slot in [1u32, 999, 19_999] {
+            assert_eq!(s.slot_state(slot).unwrap(), SlotState::Alive(slot as u64));
+            assert_eq!(s.read_tensor(slot).unwrap(), t([slot as f32, -(slot as f32), 0.5]));
+        }
+        assert_eq!(s.slot_state(0).unwrap(), SlotState::Free);
+        let ids = s.collect_valid_entity_ids(DistanceMetric::Euclidean).unwrap();
+        assert_eq!(ids.len(), n as usize / 2);
+    }
+
+    #[test]
+    fn scan_matches_brute_force() {
+        let mut f = Fixture::new();
+        f.begin();
+        let s = f.store();
+        let n = 5_000u64;
+        let vec_of = |i: u64| [(i % 97) as f32, (i % 13) as f32 - 6.0, (i / 50) as f32];
+        for i in 0..n {
+            s.put_tensor(i, &t(vec_of(i))).unwrap();
+        }
+        // Deferred frees are invisible to the scan.
+        for slot in (0..n as u32).step_by(3) {
+            s.free_slot(slot).unwrap();
+        }
+        let q = QueryTensor::new(t([3.0, -1.0, 7.0]));
+        let filter = |id: u64| !id.is_multiple_of(5);
+        let got = s
+            .parallel_top_k_scan(DistanceMetric::Euclidean, &q, 25, true, filter)
+            .unwrap();
+
+        let mut want: Vec<(f64, u64)> = (0..n)
+            .filter(|&i| i % 3 != 0 && filter(i))
+            .map(|i| {
+                let v = vec_of(i);
+                let d = v
+                    .iter()
+                    .zip([3.0f32, -1.0, 7.0])
+                    .map(|(a, b)| ((a - b) as f64).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                (d, i)
+            })
+            .collect();
+        want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        want.truncate(25);
+        assert_eq!(got.len(), 25);
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g.0 - w.0).abs() < 1e-9 && g.1 == w.1, "{got:?}\n{want:?}");
+        }
+        f.commit();
+    }
+
+    #[test]
+    fn runs_merge_adjacent_extents_up_to_the_cap() {
+        let e = |start_page, data_pages| ExtentEntry {
+            first_slot: 0,
+            start_page,
+            data_pages,
+            capacity: 10,
+            alive: 1,
+            free_head: NO_FREE_SLOT,
+        };
+        // 1 header page each.
+        let runs = TensorStore::scan_runs(vec![e(10, 9), e(20, 19), e(40, 39), e(200, 9), e(210, 250)]);
+        let sizes: Vec<usize> = runs.iter().map(|r| r.extents.len()).collect();
+        assert_eq!(sizes, [3, 1, 1]);
     }
 }

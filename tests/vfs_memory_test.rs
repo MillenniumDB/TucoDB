@@ -101,11 +101,10 @@ fn memory_vfs_snapshot_export_and_reload_with_tensors_and_search_indexes() {
         assert!(db.check_integrity().unwrap().is_empty());
     }
 
-    // Export all files in `/search_db` (graph.db + tensor_k*_node.{vec,meta})
+    // Export all files in `/search_db`: graph.db alone, tensors included.
     let snapshot = mem1.snapshot_dir("/search_db").unwrap();
     assert!(snapshot.iter().any(|(name, _)| name == "graph.db"));
-    assert!(snapshot.iter().any(|(name, _)| name.ends_with(".vec")));
-    assert!(snapshot.iter().any(|(name, _)| name.ends_with(".meta")));
+    assert_eq!(snapshot.len(), 1);
 
     // Load snapshot into a brand-new MemFs at a different virtual directory
     let mem2 = MemFs::new();

@@ -8,7 +8,7 @@ An embedded property graph database engine written in Rust (edition 2024) with A
 - **Compressed B+Trees & extensible catalog** — Fixed-width `Record<N>` B+Trees with byte-level prefix compression, order-preserving numeric key encoding, linked leaf range iterators across 14 property-graph indexes, and a persistent secondary-index registry + `SecondaryIndex` mutation hooks.
 - **Fast bottom-up bulk importer** — Ingests Quad Model (`.qm`) graph files into a compact `.db` file without random page splits.
 - **MQL query & update engine** — Lexer & Pratt expression parser, logical rewriter (`TopK` fusion, numeric range pushdown, `SemiJoin`/`AntiJoin`, `HashJoin`), worst-case optimal Leapfrog Triejoin (`BptIter::seek()`) with greedy join-order fallback, and pull-based physical iterators supporting `MATCH`, `OPTIONAL { ... }`, `EXISTS` / `NOT EXISTS`, `UNION [ALL]`, `GROUP BY` / `HAVING` / aggregates, MillenniumDB MQL regular path queries (`=[...]=>(?b)` with Bidirectional BFS & `ALL SHORTEST`), `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
-- **Tensors & exact vector search** — Compact `FLOAT32` / `FLOAT64` tensor properties stored in transaction-safe `.vec` / `.meta` sidecar files with zero-materialization distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
+- **Tensors & exact vector search** — Compact `FLOAT32` / `FLOAT64` tensor properties stored inside the single `.db` file in transaction-safe extents, with zero-materialization distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
 - **Full-text, BM25 & hybrid search** — ACID-journaled paged Trie text search (`CREATE TEXT INDEX` / `CALL TEXT_SEARCH`), Okapi BM25 inverted index (`CREATE BM25 INDEX` / `CALL BM25_SEARCH`), and concurrent sparse + dense `CALL HYBRID_SEARCH` with `rrf`, `linear`, and `dbsf` fusion.
 - **Embedded Rust API, Python & Node.js bindings, and unified CLI** — `Database` / `WriteTransaction` / `RowStream` Rust facade with thread-safe cancellation, native Python (`PyO3` / `maturin`) and Node.js/TypeScript (`napi-rs`) bindings, plus the `hupaludb` CLI (`import`, `query`, `inspect`).
 
@@ -64,7 +64,7 @@ View format version, catalog statistics, label/property dictionaries, and index 
 cargo run --release -- inspect family
 ```
 
-Run a full structural integrity check across all B+Trees, paired indexes, statistics, page ownership, free list, search indexes, and tensor sidecars:
+Run a full structural integrity check across all B+Trees, paired indexes, statistics, page ownership, free list, search indexes, and tensor extents:
 
 ```bash
 cargo run --release -- inspect --check family
@@ -215,11 +215,10 @@ console.log(res.toObjects());
 
 A HupaluDB database is stored as a self-contained folder containing:
 
-- `graph.db` — primary paged storage file (catalog header, 14 graph B+Trees, external string store, free list, text & BM25 indexes).
+- `graph.db` — primary paged storage file (catalog header, 14 graph B+Trees, external string store, free list, text & BM25 indexes, tensors).
 - `graph.db-journal` — transient rollback journal present only during active write transactions or before crash recovery.
-- `tensor_k<id>_<type>_{node,edge}.{vec,meta}` (such as `tensor_k5_f32x3_node.vec`) — sidecar files created automatically when tensor properties are stored.
 
-To back up or move a database safely, close any open write handles (ensuring no `graph.db-journal` remains) and copy the **entire graph folder** together so `graph.db` and any tensor sidecars stay consistent. You can verify a copy at any time with `hupaludb inspect --check <folder>`.
+To back up or move a database safely, close any open write handles (ensuring no `graph.db-journal` remains) and copy the **entire graph folder**. Tensors live inside `graph.db`. You can verify a copy at any time with `hupaludb inspect --check <folder>`.
 
 ### Beta status & known limitations (`0.1.0`)
 
@@ -304,7 +303,7 @@ hupaludb/
 | [docs/query_execution.md](docs/query_execution.md) | MQL query pipeline, CLI guide, and supported syntax |
 | [docs/expressions.md](docs/expressions.md) | MQL expression grammar, operators, type semantics, and built-in functions |
 | [docs/leapfrog_triejoin.md](docs/leapfrog_triejoin.md) | Leapfrog Triejoin (WCOJ) architecture, MillenniumDB comparison, and correctness proof |
-| [docs/search_architecture.md](docs/search_architecture.md) | Paged Trie text index, BM25 sparse index, Tensor sidecar store, and Hybrid Search internals |
+| [docs/search_architecture.md](docs/search_architecture.md) | Paged Trie text index, BM25 sparse index, tensor extent store, and Hybrid Search internals |
 | [docs/search_user_guide.md](docs/search_user_guide.md) | End-to-end guide for `CREATE TEXT/BM25 INDEX`, `CALL TEXT_SEARCH` / `BM25_SEARCH` / `HYBRID_SEARCH`, and vector top-K |
 | [docs/roadmap_pending.md](docs/roadmap_pending.md) | Completed milestones, pending roadmap, and deferred optimizer/engine refinements |
 

@@ -570,7 +570,7 @@ impl Database {
 
         let (graph_dir, db_file) = resolve_graph_paths_in(&config.vfs, path.as_ref());
         let db_len = config.vfs.file_len(&db_file).unwrap_or(0);
-        if let Some(reason) = existing_database_reason(&config.vfs, &graph_dir, &db_file, db_len)? {
+        if let Some(reason) = existing_database_reason(&config.vfs, &db_file, db_len)? {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
@@ -1152,7 +1152,7 @@ impl Database {
             self.catalog.save_stats()?;
             self.catalog.notify_hooks_commit()?;
             self.buffer_manager
-                .commit_write_tx_with(self.catalog.graph_id, || self.catalog.apply_tensor_commit())?;
+                .commit_write_tx(self.catalog.graph_id)?;
             self.catalog.finish_tensor_commit();
             Ok(())
         })();

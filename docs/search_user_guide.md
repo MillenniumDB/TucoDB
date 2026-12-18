@@ -342,4 +342,4 @@ RETURN ?paper.title, ?author.name, ?score
 ## 6. Live Updates & Transactions
 
 - **Automatic synchronization:** Both Text Indexes and BM25 Indexes stay up to date automatically on `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
-- **ACID rollback:** Index creations, drops, and incremental updates participate in write transactions. If a transaction rolls back or crashes before commit, index state and dense vector sidecars roll back atomically with the graph.
+- **ACID rollback:** Index creations, drops, and incremental updates participate in write transactions. If a transaction rolls back or crashes before commit, index state and dense vectors roll back atomically with the graph.

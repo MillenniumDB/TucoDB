@@ -26,10 +26,10 @@ export type ParamValue =
 
 export type Params = Record<string, ParamValue>;
 
-/** Mapping of database folder file names (`graph.db`, `tensor_k*_*.vec`, `tensor_k*_*.meta`) to bytes. */
+/** Mapping of database folder file names (`graph.db`) to bytes. */
 export type GraphBundle = Record<string, Uint8Array>;
 
-/** Plain mapping of file names (`graph.db`, `tensor_k*_*_node.vec`, ...) to browser `File`/`Blob` handles. */
+/** Plain mapping of file names (`graph.db`) to browser `File`/`Blob` handles. */
 export type GraphFileMap = Record<string, Blob>;
 
 /** Accepted input for `openFromFiles()`: a `{ [name]: Blob }` map, `FileList`, or `File[]`. */

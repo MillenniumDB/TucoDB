@@ -32,7 +32,7 @@ Because durability operates at the **4 KB page layer** inside [`BufferManager`](
 
 `hupaludb` uses a **Page-Level Rollback Journal** ([`src/storage/journal.rs`](../src/storage/journal.rs)) modeled on SQLite's classic rollback journal:
 
-* **At rest, the database is a single `.db` file.** The sidecar journal (`<db_path>-journal`) exists only while a write transaction is in flight.
+* **At rest, the database is a single `.db` file**, tensors included. The rollback journal (`<db_path>-journal`) exists only while a write transaction is in flight.
 * **Commit point (`ActiveJournal::commit`).** Once every page of the transaction is synced to `.db`:
   1. The journal's header is overwritten with zeros, without a sync.
   2. The file is closed and deleted, and the directory synced. That delete is the commit point.
@@ -52,7 +52,7 @@ Because durability operates at the **4 KB page layer** inside [`BufferManager`](
 ```text
 +-------------------------------------------------------------------+
 | HEADER (32 Bytes)                                                 |
-|   [0..8]   magic               = b"RDBJRNL2" (v1 still recovered) |
+|   [0..8]   magic               = b"RDBJRNL3" (v1 still recovered) |
 |   [8..12]  original_page_count = u32 (LE)                         |
 |   [12..16] page_size           = u32 (LE, 4096)                   |
 |   [16..24] nonce               = u64 (LE, unique per tx)          |
@@ -65,18 +65,11 @@ Because durability operates at the **4 KB page layer** inside [`BufferManager`](
 +-------------------------------------------------------------------+
 | PAGE RECORD 1 (4108 Bytes) ...                                    |
 +-------------------------------------------------------------------+
-| SIDECAR RECORD (variable, interleaved with page records)          |
-|   [0..4]   marker              = u32::MAX (LE)                    |
-|   [4..12]  record_checksum     = u64 (LE, FNV-1a(nonce||len||body))|
-|   [12..16] body_len            = u32 (LE)                         |
-|   body: kind u8 (1 = bytes, 2 = length), name_len u16, file name, |
-|         value u64 (offset or length), [before-image bytes]        |
-+-------------------------------------------------------------------+
 ```
 
-**Sidecar records** carry the undo for the tensor `.vec`/`.meta` files next to the `.db` file, so the `.db` commit point covers them too. A `bytes` record holds the before-image of a committed `.meta` record about to be overwritten; a `length` record holds a sidecar's length before the transaction. Recovery (and rollback) applies them in journal order as it reads them, then truncates each file to its logged length (removing it if the length is 0, a file the transaction created) and syncs it, all before deleting the journal. Version 1 journals (page records only) are still recovered, so a hot journal left by an older build survives an upgrade.
+The journal holds page records only. Tensors live inside the `.db` (see `docs/search_architecture.md` §5.1): their header and directory pages are journaled like any page, vector bytes are written only into slots no committed state refers to, and the extents a transaction adds lie past `original_page_count`, so recovery truncates them away. Version 1 journals (also page records only) are still recovered.
 
-**Recovery streams the journal.** `recover_journal_file` reads it in 64-record windows (about 263 KB) and applies each record as it goes, so its memory does not grow with the transaction (S8). Only one entry per sidecar file is kept until the end. A sidecar record longer than 64 KB is treated as a torn tail.
+**Recovery streams the journal.** `recover_journal_file` reads it in 64-record windows (about 263 KB) and applies each record as it goes, so its memory does not grow with the transaction (S8).
 
 Mixing a per-transaction `nonce` into every record checksum guarantees that stale tail bytes or partially written records from a power loss are never mistaken for valid before-images.
 
