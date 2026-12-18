@@ -1,17 +1,17 @@
 # HupaluDB
 
-An embedded property graph database engine written in Rust (edition 2024) with ACID transactions, bottom-up B+Tree bulk importing, full-text/BM25 search, vector/tensor hybrid search, and **MQL** — a custom Cypher-inspired graph query language with SPARQL influences (from [MillenniumDB](https://github.com/MillenniumDB/MillenniumDB)).
+An embedded property graph database engine written in Rust. We have a custom graph query language **MQL** (from [MillenniumDB](https://github.com/MillenniumDB/MillenniumDB)) — Cypher-inspired with SPARQL influences. This project started as an experiment, I ported using AI a C++ version of MillenniumDB embedded I was working on, results were so good I decided to Vibe Code an entire new db in Rust, so most of this repository code has been written by AI.
 
-## Features
+## Main Features
 
-- **Paged storage & ACID transactions** — 4 KB pages in `graph.db` managed by a thread-safe `BufferManager` with Clock page replacement, RAII `PageGuard` pinning, OS file locking, format version enforcement, unified free-page reclamation (`OFFSET_GC_PAGE`), and a page-level rollback journal (`graph.db-journal`) with automatic crash recovery and `check_integrity()` verification.
-- **Compressed B+Trees & extensible catalog** — Fixed-width `Record<N>` B+Trees with byte-level prefix compression, order-preserving numeric key encoding, linked leaf range iterators across 14 property-graph indexes, and a persistent secondary-index registry + `SecondaryIndex` mutation hooks.
-- **Fast bottom-up bulk importer** — Ingests Quad Model (`.qm`) graph files into a compact `.db` file without random page splits.
-- **MQL query & update engine** — Lexer & Pratt expression parser, logical rewriter (`TopK` fusion, numeric range pushdown, `SemiJoin`/`AntiJoin`, `HashJoin`), worst-case optimal Leapfrog Triejoin (`BptIter::seek()`) with greedy join-order fallback, and pull-based physical iterators supporting `MATCH`, `OPTIONAL { ... }`, `EXISTS` / `NOT EXISTS`, `UNION [ALL]`, `GROUP BY` / `HAVING` / aggregates, MillenniumDB MQL regular path queries (`=[...]=>(?b)` with Bidirectional BFS & `ALL SHORTEST`), `WHERE`, `ORDER BY`, `RETURN`, `DISTINCT`, `LIMIT`, `OFFSET`, `$param` query parameters, `EXPLAIN [ANALYZE]`, and transactional `INSERT`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
-- **Tensors & exact vector search** — Compact `FLOAT32` / `FLOAT64` tensor properties stored in transaction-safe `.vec` / `.meta` sidecar files with zero-materialization distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
-- **Full-text, BM25 & hybrid search** — ACID-journaled paged Trie text search (`CREATE TEXT INDEX` / `CALL TEXT_SEARCH`), Okapi BM25 inverted index (`CREATE BM25 INDEX` / `CALL BM25_SEARCH`), and concurrent sparse + dense `CALL HYBRID_SEARCH` with `rrf`, `linear`, and `dbsf` fusion.
-- **Embedded Rust API, Python & Node.js bindings, and unified CLI** — `Database` / `WriteTransaction` / `RowStream` Rust facade with thread-safe cancellation, native Python (`PyO3` / `maturin`) and Node.js/TypeScript (`napi-rs`) bindings, plus the `hupaludb` CLI (`import`, `query`, `inspect`, `serve`, `ui`, `mcp`).
-- **Optional client/server layer** — A lean `hupaludb-server` HTTP/JSON + NDJSON streaming server (multi-graph management, scoped API tokens, online snapshots, query timeouts, disconnect cancellation), zero-dependency remote clients for Python (`hupaludb.connect`) and TypeScript/browsers (`@hupaludb/client`), a Python-embedded server (`hupaludb.Server` / `hupaludb serve`), a self-contained browser Admin UI (`/ui`, `hupaludb ui`), and a built-in MCP server for AI agents (`hupaludb mcp`, `/mcp`). The core crate stays dependency-light and WASM-safe; all HTTP/async dependencies live in `server/`.
+- **Embedded** - We provide Python, JavaScript and WebAssembly bindings.
+- **Disk storage** — Main data structure consists of B+trees with pages of 4 KB, byte compression in leafs. We have redundant B+Tree permutations to have efficient range scans.
+- **Concurrency** — Pages are managed by a thread-safe `BufferManager`. We support many reads at a time, but a write transaction requires exclusive locks (no reads while writing). We use a journal file for crash recovery.
+- **WCO Join** - Similar to MillenniumDB, we have an implementation of `LeapfrogTrieJoin` (Worst-Case Optimal) using our B+Trees.
+- **RPQs** - We support regular path queries with different semanantics inspired in **GQL** (`[ALL|ANY|ANY SHORTEST|ALL SHORTEST|K SHORTEST|K SHORTEST GROUPS][WALKS|TRAILS|SIMPLE|ACYCLIC]`).
+- **Vector search** — Vector properties with distance functions (`COSINE_DISTANCE`, `EUCLIDEAN_DISTANCE`, `MANHATTAN_DISTANCE`, `DOT_PRODUCT`) and multi-threaded `TensorTopKScan` with adaptive label filtering.
+- **Full-text, BM25 & hybrid search** — paged Trie text search (`CREATE TEXT INDEX` / `CALL TEXT_SEARCH`), Okapi BM25 inverted index (`CREATE BM25 INDEX` / `CALL BM25_SEARCH`), and concurrent sparse + dense `CALL HYBRID_SEARCH` with `rrf`, `linear`, and `dbsf` fusion.
+- **Optional client/server layer** — A lean HTTP/JSON + NDJSON streaming server (multi-graph management, scoped API tokens, online snapshots, query timeouts, disconnect cancellation), zero-dependency remote clients for Python TypeScript/browsers, a Python-embedded server, a self-contained Admin UI, and a built-in MCP server for AI agents.
 
 ## Prerequisites
 
