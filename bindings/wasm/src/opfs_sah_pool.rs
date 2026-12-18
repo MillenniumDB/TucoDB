@@ -144,16 +144,18 @@ mod wasm_impl {
         }
     }
 
-    fn js_to_io_err(ctx: &str, err: JsValue) -> io::Error {
-        let msg = err
-            .as_string()
+    fn js_message(err: &JsValue) -> String {
+        err.as_string()
             .or_else(|| {
-                Reflect::get(&err, &JsValue::from_str("message"))
+                Reflect::get(err, &JsValue::from_str("message"))
                     .ok()
                     .and_then(|v| v.as_string())
             })
-            .unwrap_or_else(|| format!("{:?}", err));
-        io::Error::other(format!("OPFS {}: {}", ctx, msg))
+            .unwrap_or_else(|| format!("{:?}", err))
+    }
+
+    fn js_to_io_err(ctx: &str, err: JsValue) -> io::Error {
+        io::Error::other(format!("OPFS {}: {}", ctx, js_message(&err)))
     }
 
     fn is_not_found_err(err: &JsValue) -> bool {
@@ -280,8 +282,17 @@ mod wasm_impl {
                 )
             })?;
             let storage = worker.navigator().storage();
+            // WebKit rejects `getDirectory()` with a generic `UnknownError` in private browsing
+            // (and in Playwright's default, ephemeral WebKit contexts).
             let root_dir: FileSystemDirectoryHandle = JsFuture::from(storage.get_directory())
-                .await?
+                .await
+                .map_err(|e| {
+                    io_err(format!(
+                        "OPFS is not available in this browser context (Safari blocks it in \
+                         private browsing): {}",
+                        js_message(&e)
+                    ))
+                })?
                 .unchecked_into();
 
             let dir_opts = FileSystemGetDirectoryOptions::new();

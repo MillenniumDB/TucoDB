@@ -40,7 +40,7 @@ def _server_bin() -> Path:
     name = "tucodb-server.exe" if Path("target/debug/tucodb-server.exe").exists() else "tucodb-server"
     binary = REPO_ROOT / "target" / "debug" / name
     if not binary.exists():
-        subprocess.run(["cargo", "build", "--bin", "tucodb-server"], cwd=REPO_ROOT, check=True)
+        subprocess.run(["cargo", "build", "-p", "tucodb-server"], cwd=REPO_ROOT, check=True)
     return binary
 
 

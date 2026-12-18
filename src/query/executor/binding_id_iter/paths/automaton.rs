@@ -532,33 +532,38 @@ impl RpqDfa {
     /// `:E{1,3}`), or `None` if the DFA contains a cycle (unbounded Kleene `*` / `+`).
     pub fn max_finite_hops(&self) -> Option<u32> {
         let n = self.total_states as usize;
+        let adj = &self.from_to_connections;
         // 0 = unvisited, 1 = visiting (on stack), 2 = done
         let mut color = vec![0u8; n];
         let mut memo = vec![0u32; n];
 
-        fn dfs(
-            u: usize,
-            adj: &[Vec<RpqTransition>],
-            color: &mut [u8],
-            memo: &mut [u32],
-        ) -> Option<u32> {
-            match color[u] {
-                1 => return None, // back-edge => cycle
-                2 => return Some(memo[u]),
-                _ => {}
+        // Iterative DFS: a long acyclic pattern (`:A / :B / ...` with thousands of steps) is as
+        // deep as it is long, which would overflow the call stack (1 MiB on Windows).
+        // Each frame is (state, index of the next transition to visit).
+        let start = self.start_state as usize;
+        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+        color[start] = 1;
+        while let Some(&mut (u, ref mut next)) = stack.last_mut() {
+            if let Some(t) = adj[u].get(*next) {
+                *next += 1;
+                let v = t.to as usize;
+                match color[v] {
+                    1 => return None, // back-edge => cycle
+                    2 => memo[u] = memo[u].max(memo[v].saturating_add(1)),
+                    _ => {
+                        color[v] = 1;
+                        stack.push((v, 0));
+                    }
+                }
+            } else {
+                color[u] = 2;
+                stack.pop();
+                if let Some(&(parent, _)) = stack.last() {
+                    memo[parent] = memo[parent].max(memo[u].saturating_add(1));
+                }
             }
-            color[u] = 1;
-            let mut best = 0u32;
-            for t in &adj[u] {
-                let child = dfs(t.to as usize, adj, color, memo)?;
-                best = best.max(child.saturating_add(1));
-            }
-            color[u] = 2;
-            memo[u] = best;
-            Some(best)
         }
-
-        dfs(self.start_state as usize, &self.from_to_connections, &mut color, &mut memo)
+        Some(memo[start])
     }
 
     fn compute_dist_to_final(

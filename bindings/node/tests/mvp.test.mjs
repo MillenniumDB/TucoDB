@@ -132,15 +132,14 @@ test("tensor params, roundtrip, and queryAsync", async () => {
 
     const res = db.query(query, { q, k: 3 });
     assert.equal(res.length, 3);
-    // art15 has a zero-norm embedding -> NULL cosine distance, which sorts first in ASC.
-    assert.equal(res.at(0).get("a"), "art15");
-    assert.equal(res.at(0).get("d"), null);
-    assert.equal(res.at(1).get("a"), "art101811");
-    assert.ok(Math.abs(res.at(1).get("d")) < 1e-6);
-    assert.equal(res.at(2).get("a"), "art01");
+    // art15 has a zero-norm embedding -> NULL cosine distance, which ORDER BY sorts last.
+    assert.equal(res.at(0).get("a"), "art101811");
+    assert.ok(Math.abs(res.at(0).get("d")) < 1e-6);
+    assert.equal(res.at(1).get("a"), "art01");
+    assert.equal(res.at(2).get("a"), "art02");
 
     // Returned embedding is a Tensor and round-trips directly into $q
-    const emb = res.at(1).get("a.embedding");
+    const emb = res.at(0).get("a.embedding");
     assert.ok(emb instanceof Tensor);
     assert.equal(emb.dtype, "FLOAT32");
     assert.equal(emb.dim, 8);
@@ -149,7 +148,7 @@ test("tensor params, roundtrip, and queryAsync", async () => {
     const resAsync = await db.queryAsync(query, { q: emb, k: 3 });
     assert.deepEqual(
       [...resAsync].map((r) => r.get("a")),
-      ["art15", "art101811", "art01"]
+      ["art101811", "art01", "art02"]
     );
 
     // Float64Array parameter for f64 tensor properties (filter out articles without `metrics`)
