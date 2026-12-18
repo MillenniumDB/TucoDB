@@ -1,4 +1,10 @@
-# TucoDB
+
+<div align="center">
+  <picture>
+    <img src="docs/images/logo.jpeg" alt="TucoDB logo">
+  </picture>
+</div>
+
 
 TucoDB is an embedded property graph database written in Rust. You query it with **MQL**, the
 query language of [MillenniumDB](https://github.com/MillenniumDB/MillenniumDB): Cypher-style
