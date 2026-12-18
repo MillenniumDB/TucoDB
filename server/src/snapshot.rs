@@ -25,6 +25,10 @@ pub fn export_snapshot_tar(db: &Database, graph_dir: &Path) -> Result<Vec<u8>, A
         let mut buf = Vec::new();
         {
             let mut builder = Builder::new(&mut buf);
+            // `tar` writes files with holes as `GNUSparse` entries by default (on Linux, where it
+            // can detect them, and `graph.db` has holes). Store plain regular files instead: the
+            // import below only accepts those, and every `tar` tool reads them.
+            builder.sparse(false);
             let mut entries: Vec<(String, std::path::PathBuf)> = Vec::new();
             for entry in fs::read_dir(graph_dir)? {
                 let entry = entry?;
@@ -159,4 +163,44 @@ pub fn extract_snapshot_tar(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), Api
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tucodb::DatabaseConfig;
+
+    /// A `graph.db` with a hole must still export as a regular entry and restore byte for byte.
+    #[test]
+    fn snapshot_of_sparse_graph_file_round_trips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let db = Database::create_with_config(&src, DatabaseConfig::default()).unwrap();
+        db.execute("INSERT (A :Person {name: \"Ada\"})").unwrap();
+        db.flush().unwrap();
+
+        // Leave a 4 MiB hole at the end of the file, as unwritten extents do.
+        let graph_db = src.join("graph.db");
+        let len = fs::metadata(&graph_db).unwrap().len();
+        File::options()
+            .write(true)
+            .open(&graph_db)
+            .unwrap()
+            .set_len(len + (4 << 20))
+            .unwrap();
+
+        let tar_bytes = export_snapshot_tar(&db, &src).unwrap();
+        let mut archive = Archive::new(Cursor::new(&tar_bytes));
+        for entry in archive.entries().unwrap() {
+            let entry = entry.unwrap();
+            assert_eq!(entry.header().entry_type(), EntryType::Regular);
+        }
+
+        let dest = tmp.path().join("dest");
+        extract_snapshot_tar(&tar_bytes, &dest).unwrap();
+        assert_eq!(
+            fs::read(dest.join("graph.db")).unwrap(),
+            fs::read(&graph_db).unwrap()
+        );
+    }
 }

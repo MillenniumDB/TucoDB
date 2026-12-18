@@ -48,6 +48,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust test suites
         run: cargo test --locked
+      # `cargo test` covers only the default workspace member; the server's CLI tests also use
+      # the `tucodb` binary that the step above builds.
+      - name: Run server test suites
+        run: cargo test --locked -p tucodb-server --features mcp
       - name: Run E2E MQL integration tests (Unix)
         if: runner.os != 'Windows'
         run: ./scripts/run-tests.sh --no-color --failures-only
@@ -82,7 +86,7 @@ jobs:
             source .venv/bin/activate
           fi
           python -m pip install --upgrade pip
-          pip install maturin pytest
+          pip install maturin pytest numpy
           maturin develop --manifest-path bindings/python/Cargo.toml
           pytest -v bindings/python/tests
 
