@@ -1168,6 +1168,8 @@ impl Optimizer {
                 branches,
                 out_vars,
                 all,
+                limit,
+                offset,
                 ..
             } => {
                 let mut compiled = Vec::with_capacity(branches.len());
@@ -1190,13 +1192,17 @@ impl Optimizer {
                     compiled.push((b_iter, branch_vars.clone()));
                 }
 
-                let union_iter: Box<dyn BindingIter> =
+                let mut current: Box<dyn BindingIter> =
                     self.wrap_iter(Box::new(UnionIter::new(compiled, out_vars.clone())));
-                if *all {
-                    Ok(union_iter)
-                } else {
-                    Ok(self.wrap_iter(Box::new(DistinctHash::new(union_iter, out_vars.clone()))))
+                if !*all {
+                    current = self.wrap_iter(Box::new(DistinctHash::new(current, out_vars.clone())));
                 }
+                if offset.is_some() || limit.is_some() {
+                    let off = offset.unwrap_or(0).try_into().unwrap_or(usize::MAX);
+                    let lim = limit.unwrap_or(u64::MAX).try_into().unwrap_or(usize::MAX);
+                    current = self.wrap_iter(Box::new(Slice::new(current, off, lim)));
+                }
+                Ok(current)
             }
             Op::UnitTable => Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new()))),
             Op::Explain { op, .. } => self.optimize_inner(op),
@@ -1523,10 +1529,6 @@ impl Optimizer {
         let total_nodes = self.catalog.node_count_estimation();
         let nodes_with_key = self.catalog.nodes_with_key_count(key_id);
         if total_nodes == 0 || nodes_with_key == 0 {
-            return Ok(None);
-        }
-        // For ASC, Value::Null sorts before all non-null values; skip index scan if any node lacks key.
-        if asc && nodes_with_key < total_nodes {
             return Ok(None);
         }
         // For unbounded ORDER BY, avoid N random node_label point probes when labels are selective.

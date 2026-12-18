@@ -1,0 +1,4 @@
+// A LIMIT inside an earlier branch only limits that branch (1 NYC row + 3 LA rows).
+MATCH (?p :Person) WHERE ?p.city == "NYC" RETURN "x" AS ?v LIMIT 1
+UNION ALL
+MATCH (?p :Person) WHERE ?p.city == "LA" RETURN "x" AS ?v

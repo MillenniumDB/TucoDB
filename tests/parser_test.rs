@@ -1519,14 +1519,14 @@ fn test_parse_direct_delete_targets() {
 
     let mut vm = VarManager::new();
     let op = parse_query(
-        r#"DETACH DELETE X1, _e123, _n42, "spaced node", 0xCAFE, 550e8400-e29b-41d4-a716-446655440000, _email, _node1, ?v"#,
+        r#"MATCH (?v) DETACH DELETE X1, _e123, _n42, "spaced node", 0xCAFE, 550e8400-e29b-41d4-a716-446655440000, _email, _node1, ?v"#,
         &mut vm,
     )
     .expect("Failed to parse direct DELETE targets");
 
     match op {
         Op::Update { input, actions } => {
-            assert!(input.is_none());
+            assert!(input.is_some());
             assert_eq!(actions.len(), 1);
             match &actions[0] {
                 UpdateAction::Delete { targets, detach } => {
@@ -1565,6 +1565,11 @@ fn test_parse_direct_delete_targets() {
         }
         other => panic!("Expected Op::Update, got {:?}", other),
     }
+
+    // A variable target must be bound by the query (here nothing binds ?v).
+    let mut vm_unbound = VarManager::new();
+    let err = parse_query("DETACH DELETE X1, ?v", &mut vm_unbound).unwrap_err();
+    assert!(err.contains("?v in DELETE is not bound"), "{err}");
 
     for bad_q in [
         "DELETE 123",
@@ -1943,9 +1948,9 @@ fn test_edit_distance_metrics_params_and_group_by() {
     assert_eq!(
         grp_rows,
         vec![
-            vec![Value::Null, Value::Int(2)],   // "ca" and "abc" (length != 6)
             vec![Value::Int(0), Value::Int(1)], // "MARHTA"
             vec![Value::Int(2), Value::Int(1)], // "MARTHA"
+            vec![Value::Null, Value::Int(2)],   // "ca" and "abc" (length != 6), null sorts last
         ]
     );
 }
@@ -2072,8 +2077,8 @@ fn test_str_function_all_value_types_and_composition() {
     assert_eq!(
         grp,
         vec![
-            vec![Value::Null, Value::Int(3)],
             vec![Value::string("true"), Value::Int(1)],
+            vec![Value::Null, Value::Int(3)], // null sorts last
         ]
     );
 }

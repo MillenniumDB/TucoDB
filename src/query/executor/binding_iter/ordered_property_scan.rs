@@ -14,9 +14,9 @@ enum OrderedCursor {
     Desc(BptRevIter<19>),
     /// Fallback when `DESC` scan exhausts non-null entries before reaching `offset + limit`
     /// on a sparse property (emits remaining matching nodes with `Value::Null`).
-    DescNullTail(BptIter<10>),
+    NullTail(BptIter<10>),
     /// Fallback when `DESC` has no labels and needs to emit `Null` nodes from `node_name`.
-    DescNullAllNodes(BptIter<15>),
+    NullAllNodes(BptIter<15>),
     Fallback,
     Done,
 }
@@ -36,11 +36,11 @@ enum ScanPath {
 /// Automatically verifies at `begin()` time that:
 /// 1. All records under `key_id` share a single order-preserving disk tag
 ///    (`Integer`, `Double` finite, `DateTime`, or `StrInl`), and
-/// 2. `Null` ordering semantics are preserved (`ASC` requires all nodes to have `key_id`;
-///    `DESC` emits non-null values first and streams any missing `Null` nodes only if needed).
+/// 2. `Null` sorts last in both directions: the scan emits the indexed values first and then
+///    streams the nodes that lack `key_id` (as `Null`) only if the limit isn't reached yet.
 ///
-/// Whenever preconditions do not hold (e.g., `StrExt`, mixed `Int`+`Double`, or `ASC` with
-/// missing properties), it delegates seamlessly to its `fallback` (`TopK` / `OrderBy`) child.
+/// Whenever preconditions do not hold (e.g., `StrExt`, mixed `Int`+`Double`), it delegates
+/// seamlessly to its `fallback` (`TopK` / `OrderBy`) child.
 pub struct OrderedPropertyScan {
     catalog: Arc<GraphCatalog>,
     node_var: Var,
@@ -56,7 +56,7 @@ pub struct OrderedPropertyScan {
     cursor: OrderedCursor,
     skipped: usize,
     emitted: usize,
-    sparse_desc: bool,
+    sparse: bool,
     path: ScanPath,
 }
 
@@ -102,7 +102,7 @@ impl OrderedPropertyScan {
             cursor: OrderedCursor::Done,
             skipped: 0,
             emitted: 0,
-            sparse_desc: false,
+            sparse: false,
             path: ScanPath::NotStarted,
         }
     }
@@ -157,7 +157,7 @@ impl OrderedPropertyScan {
             .is_some())
     }
 
-    fn start_desc_null_tail(&mut self) -> Result<()> {
+    fn start_null_tail(&mut self) -> Result<()> {
         if let Some(&first_lbl) = self.required_labels.first() {
             let lb = first_lbl.to_4_bytes();
             let mut min_b = [0x00u8; 10];
@@ -168,13 +168,13 @@ impl OrderedPropertyScan {
                 .catalog
                 .label_node
                 .get_range(&Record::new(min_b), &Record::new(max_b))?;
-            self.cursor = OrderedCursor::DescNullTail(it);
+            self.cursor = OrderedCursor::NullTail(it);
         } else {
             let it = self
                 .catalog
                 .node_name
                 .get_range(&Record::zero(), &Record::max_value())?;
-            self.cursor = OrderedCursor::DescNullAllNodes(it);
+            self.cursor = OrderedCursor::NullAllNodes(it);
         }
         Ok(())
     }
@@ -184,7 +184,7 @@ impl BindingIter for OrderedPropertyScan {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         self.skipped = 0;
         self.emitted = 0;
-        self.sparse_desc = false;
+        self.sparse = false;
 
         if self.limit == 0 {
             self.cursor = OrderedCursor::Done;
@@ -194,12 +194,6 @@ impl BindingIter for OrderedPropertyScan {
 
         let total_nodes = self.catalog.node_count_estimation();
         let nodes_with_key = self.catalog.nodes_with_key_count(self.key_id);
-
-        // In MQL's Value::partial_cmp, `Null < everything`. For ASC, Null sorts first, so
-        // only use the index scan when every node in the database has `key_id`.
-        if self.ascending && nodes_with_key < total_nodes {
-            return self.fall_back(ctx, "ASC with nodes missing the key");
-        }
 
         // Skip checking any label that covers every node in the database
         self.check_labels.clear();
@@ -255,7 +249,8 @@ impl BindingIter for OrderedPropertyScan {
             }
         }
 
-        self.sparse_desc = !self.ascending && nodes_with_key < total_nodes;
+        // `ORDER BY` puts `Null` last in both directions: nodes missing the key follow the values.
+        self.sparse = nodes_with_key < total_nodes;
         self.path = ScanPath::Index;
         self.cursor = if self.ascending {
             OrderedCursor::Asc(self.catalog.key_value_node.get_range(&kmin, &kmax)?)
@@ -284,19 +279,25 @@ impl BindingIter for OrderedPropertyScan {
                 OrderedCursor::Asc(it) => match it.next() {
                     Some(Ok(rec)) => Step::ValueRow(rec),
                     Some(Err(e)) => return Err(e),
-                    None => Step::Done,
-                },
-                OrderedCursor::Desc(it) => match it.next_record()? {
-                    Some(rec) => Step::ValueRow(rec),
                     None => {
-                        if self.sparse_desc {
+                        if self.sparse {
                             Step::SwitchToNullTail
                         } else {
                             Step::Done
                         }
                     }
                 },
-                OrderedCursor::DescNullTail(it) => match it.next() {
+                OrderedCursor::Desc(it) => match it.next_record()? {
+                    Some(rec) => Step::ValueRow(rec),
+                    None => {
+                        if self.sparse {
+                            Step::SwitchToNullTail
+                        } else {
+                            Step::Done
+                        }
+                    }
+                },
+                OrderedCursor::NullTail(it) => match it.next() {
                     Some(Ok(rec)) => {
                         let mut nb = [0u8; 6];
                         nb.copy_from_slice(&rec[4..10]);
@@ -305,7 +306,7 @@ impl BindingIter for OrderedPropertyScan {
                     Some(Err(e)) => return Err(e),
                     None => Step::Done,
                 },
-                OrderedCursor::DescNullAllNodes(it) => match it.next() {
+                OrderedCursor::NullAllNodes(it) => match it.next() {
                     Some(Ok(rec)) => {
                         let mut nb = [0u8; 6];
                         nb.copy_from_slice(&rec[0..6]);
@@ -353,8 +354,8 @@ impl BindingIter for OrderedPropertyScan {
                     return Ok(true);
                 }
                 Step::SwitchToNullTail => {
-                    self.sparse_desc = false;
-                    self.start_desc_null_tail()?;
+                    self.sparse = false;
+                    self.start_null_tail()?;
                 }
                 Step::Done => {
                     self.cursor = OrderedCursor::Done;

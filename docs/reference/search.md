@@ -179,7 +179,7 @@ RETURN ?object.title, ?score
 
 Write a vector as `tensor([1.0, 2.0])`, with an optional datatype: `FLOAT32` (default, alias `F32`) or `FLOAT64` (aliases `F64`, `DOUBLE`), as in `tensor([1.0, 2.0], FLOAT64)`. Names are case-insensitive, and the elements must be number literals. The dimension is the length of the list, in `[2, 65536]`. On bulk import, a line that has a malformed tensor literal (bad number, NaN/Inf, dimension out of range), is skipped with a warning. At runtime, `INSERT`/`SET` reject such values with an error.
 
-Tensors under one key can differ in element type and dimension (up to 256 combinations per key), for example while moving to another embedding model, and the key can hold other values too. A distance is only defined between tensors of the same dimension, and is `NULL` otherwise. `FLOAT32` and `FLOAT64` tensors can be compared: the `FLOAT32` elements are converted to `FLOAT64`, so `0.1` in one is not exactly `0.1` in the other. The operator `==` still requires the same datatype. `NULL` sorts first in ascending order, so add `WHERE ?d IS NOT NULL` to an ascending nearest-neighbor query on such a key, or on one that some nodes lack. With that filter the query computes every distance row by row instead of using the parallel scan; similarity metrics sorted with `DESC` need no filter. `HYBRID_SEARCH` ignores tensors of other dimensions than its query, and fails if the property has none of the query's dimension.
+Tensors under one key can differ in element type and dimension (up to 256 combinations per key), for example while moving to another embedding model, and the key can hold other values too. A distance is only defined between tensors of the same dimension, and is `NULL` otherwise. `FLOAT32` and `FLOAT64` tensors can be compared: the `FLOAT32` elements are converted to `FLOAT64`, so `0.1` in one is not exactly `0.1` in the other. The operator `==` still requires the same datatype. `ORDER BY` puts `NULL` last in both directions, so nodes without a comparable tensor only fill the end of a nearest-neighbor result when there aren't enough scored nodes. `HYBRID_SEARCH` ignores tensors of other dimensions than its query, and fails if the property has none of the query's dimension.
 
 **In `.qm` bulk import:**
 ```text
@@ -209,7 +209,7 @@ INSERT (P3 :AcademicArticle {
 
 To get automatic multi-threaded Top-K vector scanning (and label pre-filtering), write your query as a single-node `MATCH` with `ORDER BY <metric>(...) LIMIT k`.
 
-> **Nodes without the vector come first.** A node that matches the pattern but has no value for the vector property has a `null` distance, and `null` sorts before every number. Give the vector to every node with that label, or filter with `WHERE ?dist IS NOT NULL` (which, for now, runs the query without the fast scan).
+> **Nodes without the vector come last.** A node that matches the pattern but has no value for the vector property has a `null` distance, and `ORDER BY` puts `null` after every number in both directions. They only appear when `LIMIT` is larger than the number of nodes that have the vector; filter with `WHERE ?dist IS NOT NULL` to leave them out entirely.
 
 ```mql
 // Nearest neighbors to a query vector (literal or $param)

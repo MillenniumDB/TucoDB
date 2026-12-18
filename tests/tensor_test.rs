@@ -56,14 +56,14 @@ art101811->art101813 :CITES embedding:tensor([0.0, 1.0, 0.0, 0.0])
     assert_eq!(db.check_integrity().unwrap(), Vec::<String>::new());
 
     // Run the exact user similarity query (art101815 has a zero vector -> NULL cosine distance,
-    // which sorts first in ASC, matching the no-LIMIT ORDER BY prefix).
+    // which sorts last, after every scored article).
     let mql = r#"
 LET ?fixedArticle = art101811
 MATCH (?similarArticle :AcademicArticle)
 LET ?distance = COSINE_DISTANCE(?fixedArticle.embedding, ?similarArticle.embedding)
 ORDER BY ?distance
 RETURN ?similarArticle, ?distance
-LIMIT 4
+LIMIT 5
 "#;
 
     // Confirm optimizer uses TensorTopKScan
@@ -76,7 +76,7 @@ LIMIT 4
     );
 
     let res = db.query(mql).unwrap();
-    assert_eq!(res.len(), 4);
+    assert_eq!(res.len(), 5);
     let names: Vec<String> = res
         .rows()
         .iter()
@@ -85,19 +85,19 @@ LIMIT 4
             other => panic!("Expected node, got {:?}", other),
         })
         .collect();
-    assert_eq!(names, vec!["art101815", "art101811", "art101812", "art101813"]);
+    assert_eq!(names, vec!["art101811", "art101812", "art101813", "art101814", "art101815"]);
 
-    // Distances: null (zero vector), 0.0, ~0.02, 1.0
-    assert_eq!(res.rows()[0].get(1), Some(&Value::Null));
-    let d0 = match res.rows()[1].get(1).unwrap() {
+    // Distances: 0.0, ~0.02, 1.0, ..., null (zero vector) last
+    assert_eq!(res.rows()[4].get(1), Some(&Value::Null));
+    let d0 = match res.rows()[0].get(1).unwrap() {
         Value::Double(v) => *v,
         other => panic!("Expected double, got {:?}", other),
     };
-    let d1 = match res.rows()[2].get(1).unwrap() {
+    let d1 = match res.rows()[1].get(1).unwrap() {
         Value::Double(v) => *v,
         other => panic!("Expected double, got {:?}", other),
     };
-    let d2 = match res.rows()[3].get(1).unwrap() {
+    let d2 = match res.rows()[2].get(1).unwrap() {
         Value::Double(v) => *v,
         other => panic!("Expected double, got {:?}", other),
     };
@@ -590,7 +590,7 @@ LIMIT 6
         ]
     );
 
-    // 2. Top-K fast path with ASC ordering (NULLs first, then -1.0) + OFFSET
+    // 2. Top-K fast path with ASC ordering (-1.0 first, NULLs last) + OFFSET
     let topk_asc = r#"
 MATCH (?a :Article)
 LET ?sim = cosine_similarity(?a.emb, tensor([1.0, 0.0, 0.0, 0.0]))
@@ -602,7 +602,7 @@ LIMIT 3 OFFSET 1
     let scores_asc: Vec<Value> = res_asc.rows().iter().map(|r| r.get(1).unwrap().clone()).collect();
     assert_eq!(
         scores_asc,
-        vec![Value::Null, Value::Double(-1.0), Value::Double(0.0)]
+        vec![Value::Double(0.0), Value::Double(1.0), Value::Double(1.0)]
     );
 
     // 3. Zero-norm query vector yields NULL for every row

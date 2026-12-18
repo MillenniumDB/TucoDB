@@ -506,7 +506,7 @@ RETURN ?i, ?i.note == null AS ?no_note
     - `Node`, `Edge`, `Label`, `Key`, `List`, `Dict`: ordered by internal ID / element-wise / sorted key-value order.
   - **Mixed numeric (`Int`, `Double`, `Decimal`):** Compares numerically (so `10 <= 10.0` and `10 >= 10.0` are both `true`, `-5 < -1.5` is `true`, and `decimal("4.5") < 5`), consistently with `==`. `Int` vs `Double` and `Int` vs `Decimal` are exact; `Decimal` vs `Double` converts the Decimal to `f64`. `ORDER BY` uses the same order, so mixed numeric values sort on one scale.
   - **`NaN`:** Unordered in comparisons: `NaN < x`, `NaN > x`, `NaN <= NaN` are all `false`. `ORDER BY` (and `ORDER BY ... LIMIT`) still needs a total order, so it sorts `NaN` after every other number and before booleans, all `NaN`s equal; `DESC` reverses this.
-  - **`Null` ordering:** `Null` is strictly smaller than every non-`Null` value (`null < -100`, `null < false`, and `null <= ""` are all `true`).
+  - **`Null` ordering:** `Null` is strictly smaller than every non-`Null` value (`null < -100`, `null < false`, and `null <= ""` are all `true`). This applies to comparison operators only: `ORDER BY` sorts `Null` last in both directions.
   - **Other cross-type comparisons:** Ordered by variant type rank:
     `Null (0) < Int (1) < Double (2) < Decimal (3) < Bool (4) < DateTime (5) < String (6) < Node (7) < Edge (8) < Label (9) < Key (10) < List (11) < Dict (12)`.
 

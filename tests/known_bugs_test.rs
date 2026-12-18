@@ -601,10 +601,10 @@ fn e3_tensor_top_k_preserves_null_distances() {
     let full_asc = dists(
         "LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d RETURN ?s, ?d",
     );
-    // 2 nulls (TZ, TC) first, then TQ(0), TA, TB
+    // TQ(0), TA, TB, then the 2 nulls (TZ, TC) last
     assert_eq!(full_asc.len(), 5);
-    assert_eq!(full_asc[0], None);
-    assert_eq!(full_asc[1], None);
+    assert_eq!(full_asc[3], None);
+    assert_eq!(full_asc[4], None);
     for lim in 1..=5 {
         let got = dists(&format!(
             "LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT {lim}"

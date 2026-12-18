@@ -676,7 +676,8 @@ fn test_ordered_property_scan_asc_desc_offset_sparse_nulls_and_fallback() {
             other => panic!("Unexpected: {:?}", other),
         })
         .collect();
-    assert_eq!(asc_scores, vec![None, None, Some(10), Some(20)]);
+    // Null sorts last in both directions.
+    assert_eq!(asc_scores, vec![Some(10), Some(20), Some(30), None]);
 
     let desc_scores: Vec<Option<i64>> = db_s
         .query("MATCH (?d :Doc) ORDER BY ?d.score DESC RETURN ?d.score LIMIT 5")

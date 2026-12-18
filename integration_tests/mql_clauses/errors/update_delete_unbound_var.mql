@@ -1,0 +1,2 @@
+// DELETE on a variable nothing binds used to succeed silently.
+MATCH (?p :Person) WHERE ?p.name == "Alice" DETACH DELETE ?gone

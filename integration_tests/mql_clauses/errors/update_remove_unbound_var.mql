@@ -1,0 +1,2 @@
+// REMOVE on a variable nothing binds used to succeed silently.
+MATCH (?p :Person) REMOVE ?x.age

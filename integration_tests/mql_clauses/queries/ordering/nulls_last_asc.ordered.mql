@@ -1,0 +1,2 @@
+// ORDER BY puts null last in ASC: Grace has no age.
+MATCH (?p :Person) WHERE ?p.city == "LA" ORDER BY ?p.age ASC RETURN ?p.name, ?p.age

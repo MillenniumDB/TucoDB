@@ -271,6 +271,13 @@ impl<'a> QueryParser<'a> {
             ));
         }
 
+        // `LIMIT` / `OFFSET` after the last `RETURN` apply to the whole union, not to the last
+        // branch. A `LIMIT` inside an earlier branch can only belong to that branch.
+        let (union_limit, union_offset) = match branches_raw.last_mut() {
+            Some(Op::Return { limit, offset, .. }) => (limit.take(), offset.take()),
+            _ => (None, None),
+        };
+
         let mut branches: Vec<(Op, Vec<Var>)> = Vec::with_capacity(branches_raw.len());
         let mut expected_headers: Option<Vec<String>> = None;
 
@@ -327,6 +334,8 @@ impl<'a> QueryParser<'a> {
             out_vars,
             headers,
             all: all_flag.unwrap_or(false),
+            limit: union_limit,
+            offset: union_offset,
         })
     }
 
@@ -1333,6 +1342,7 @@ impl<'a> QueryParser<'a> {
             } else {
                 None
             };
+            check_update_targets_bound(input.as_ref(), &actions)?;
             return Ok(Op::update(input, actions));
         }
 
@@ -3822,6 +3832,66 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
                 || flags.as_deref().is_some_and(expr_has_aggregate)
         }
     }
+}
+
+/// Rejects `SET`, `REMOVE` and `DELETE` on a variable that nothing binds: it would match no row
+/// and silently do nothing. A target must come from the query before the update clauses (`MATCH`,
+/// `OPTIONAL`, `LET`, `CALL ... YIELD`, ...) or from an `INSERT` in the same statement.
+fn check_update_targets_bound(input: Option<&Op>, actions: &[UpdateAction]) -> Result<(), String> {
+    let mut bound: HashSet<String> = input
+        .map(|op| op.get_all_vars().into_iter().map(|v| v.name).collect())
+        .unwrap_or_default();
+    for action in actions {
+        match action {
+            UpdateAction::InsertNode {
+                target: InsertNodeTarget::Var(v),
+                ..
+            } => {
+                bound.insert(v.name.clone());
+            }
+            UpdateAction::InsertEdge {
+                from, to, edge_var, ..
+            } => {
+                for t in [from, to] {
+                    if let InsertNodeTarget::Var(v) = t {
+                        bound.insert(v.name.clone());
+                    }
+                }
+                if let Some(v) = edge_var {
+                    bound.insert(v.name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    let check = |clause: &str, v: &Var| {
+        if bound.contains(&v.name) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Variable ?{} in {clause} is not bound: it must come from MATCH, LET or INSERT",
+                v.name
+            ))
+        }
+    };
+    for action in actions {
+        match action {
+            UpdateAction::SetProperty { target, .. } | UpdateAction::SetLabel { target, .. } => {
+                check("SET", target)?
+            }
+            UpdateAction::RemoveProperty { target, .. }
+            | UpdateAction::RemoveLabel { target, .. } => check("REMOVE", target)?,
+            UpdateAction::Delete { targets, .. } => {
+                for t in targets {
+                    if let DeleteTarget::Var(v) = t {
+                        check("DELETE", v)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Validates that within each query branch:

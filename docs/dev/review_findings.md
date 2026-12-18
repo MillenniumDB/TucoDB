@@ -401,7 +401,7 @@ Where the correct behaviour was a judgement call, the expected output records th
 **E3. Tensor top-k fast path drops NULL distances** · `binding_iter/tensor_top_k_scan.rs:200-218, 297` · Medium · Reproduced
 - **Effect:** results depend on whether LIMIT is present (without LIMIT, NULL sorts first). A dim/dtype mismatch or a zero-norm query returns 0 rows.
 - **Test:** `known_bugs_query/tensor_topk_null_distance.ordered`.
-- **Status: ✅ FIXED.** `TensorTopKScan` now preserves NULL-distance candidates (missing tensor property, zero-norm vector under cosine, or invalid/mismatched/zero-norm query tensor), ordering NULLs first in `ASC` and last in `DESC` to match the exact prefix of no-`LIMIT` `ORDER BY`. `integration_tests/tensors/results/cosine_top_k.ordered.csv` and `tests/tensor_test.rs` (which previously asserted the old fast-path omission of the zero-norm article) were updated to match `ORDER BY` semantics.
+- **Status: ✅ FIXED.** `TensorTopKScan` now preserves NULL-distance candidates (missing tensor property, zero-norm vector under cosine, or invalid/mismatched/zero-norm query tensor), ordering NULLs last (in both `ASC` and `DESC`, like `ORDER BY`) to match the exact prefix of no-`LIMIT` `ORDER BY`. `integration_tests/tensors/results/cosine_top_k.ordered.csv` and `tests/tensor_test.rs` (which previously asserted the old fast-path omission of the zero-norm article) were updated to match `ORDER BY` semantics.
   - **Tests:** `known_bugs_query/tensor_topk_null_distance.ordered` and `e3_tensor_top_k_preserves_null_distances` in `tests/known_bugs_test.rs`.
 
 **E4. `OrderedPropertyScan::explain()` hides its runtime fallback** · `ordered_property_scan.rs:360-373` · Low/Medium · Reproduced by the reviewer
@@ -588,7 +588,7 @@ Where the correct behaviour was a choice, the tests assume the following. Adjust
 | `known_bugs_import/dup_*` | Import is last-write-wins, matching the runtime `SET`. |
 | `known_bugs_query/int_add_overflow` | Int overflow promotes to Double, consistent with `SUM` in `docs/reference/expressions.md`. Returning null or an error would need a different expected file. |
 | `known_bugs_query/var_used_before_match` | The later `MATCH` binds `?b` normally, giving a 16-row cross product. If you choose to reject the query, move it to `errors/`. |
-| `known_bugs_query/tensor_topk_null_distance` | The LIMIT result must equal the prefix of the no-LIMIT result (NULL first in ASC). |
+| `known_bugs_query/tensor_topk_null_distance` | The LIMIT result must equal the prefix of the no-LIMIT result (NULL last). |
 | `e1_…` | SET on an edge deleted in the same statement is skipped silently, as SET on a deleted node already is. |
 | `e2_…` | Either rejecting the statement or creating a fresh node is accepted; writing onto the deleted ID is not. |
 | `s3_…` | A writer must block while a `RowStream` is open (reader/writer gate, no MVCC). |

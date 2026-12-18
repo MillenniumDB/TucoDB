@@ -1,2 +1,3 @@
-// E3 (fixed): the tensor top-k fast path dropped null distances; without LIMIT, null sorts first (TC).
-LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 2
+// E3 (fixed): the tensor top-k fast path dropped null distances. Null sorts last, so the limit
+// reaches past the scored nodes to the one without a vector (TC).
+LET ?f = TQ MATCH (?s :Art) LET ?d = COSINE_DISTANCE(?f.e, ?s.e) ORDER BY ?d RETURN ?s, ?d LIMIT 4

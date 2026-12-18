@@ -120,7 +120,8 @@ LIMIT 2 OFFSET 1
 - `RETURN DISTINCT` removes duplicate rows.
 - `RETURN *` returns every named variable and every property the query mentions.
 - `ORDER BY` with `LIMIT` keeps only the top rows instead of sorting everything.
-- `null` sorts before every other value, so it comes first with `ASC` and last with `DESC`.
+- `null` sorts after every other value, with both `ASC` and `DESC`. (In comparisons such as
+  `?x < 5`, `null` is still smaller than every value; see [expressions](expressions.md).)
   Filter it out (`WHERE ?x IS NOT NULL`) if you don't want it.
 
 A query without `MATCH` evaluates its expressions once: `RETURN 1 + 2 AS ?x`.
@@ -179,6 +180,16 @@ can mean different things in different branches:
 MATCH (?a)-[:Inspired]->(?b) RETURN ?b
 UNION
 MATCH (?a)-[:Knows]->(?b) RETURN ?b
+```
+
+`LIMIT` and `OFFSET` after the last `RETURN` apply to the combined rows (after `UNION` removes
+duplicates). A `LIMIT` inside an earlier branch only limits that branch:
+
+```text
+MATCH (?a)-[:Inspired]->(?b) RETURN ?b LIMIT 1
+UNION ALL
+MATCH (?a)-[:Knows]->(?b) RETURN ?b
+LIMIT 10
 ```
 
 ## Path queries
@@ -257,7 +268,9 @@ SET ?p.born = 1936, ?p :Engineer       // set a property, add a label
 REMOVE ?p.tmp, ?p :Draft               // remove a property, remove a label
 ```
 
-`SET ?p.k = null` also removes the property.
+`SET ?p.k = null` also removes the property. The variable that `SET`, `REMOVE` or `DELETE` changes
+must be bound by the query (`MATCH`, `OPTIONAL`, `LET`, ...) or by an `INSERT` in the same
+statement; otherwise the statement is rejected.
 
 ```text
 MATCH (?p :Person {name: "Margaret Hamilton"}) DELETE ?p          // fails if the node has edges

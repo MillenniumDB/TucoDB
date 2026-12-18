@@ -160,6 +160,10 @@ pub enum Op {
         out_vars: Vec<Var>,
         headers: Vec<String>,
         all: bool,
+        /// `LIMIT` / `OFFSET` written after the last branch's `RETURN`: they apply to the
+        /// combined result, after duplicates are removed (`UNION`) or not (`UNION ALL`).
+        limit: Option<u64>,
+        offset: Option<u64>,
     },
     UnitTable,
     Explain {
@@ -1277,8 +1281,21 @@ impl Op {
                 right.print_indent(f, indent + 2)?;
                 writeln!(f, "{})", pad)
             }
-            Self::Union { branches, all, .. } => {
-                writeln!(f, "{}OpUnion({}", pad, if *all { "ALL" } else { "DISTINCT" })?;
+            Self::Union {
+                branches,
+                all,
+                limit,
+                offset,
+                ..
+            } => {
+                write!(f, "{}OpUnion({}", pad, if *all { "ALL" } else { "DISTINCT" })?;
+                if let Some(l) = limit {
+                    write!(f, " LIMIT {l}")?;
+                }
+                if let Some(o) = offset {
+                    write!(f, " OFFSET {o}")?;
+                }
+                writeln!(f)?;
                 for (branch, _) in branches {
                     branch.print_indent(f, indent + 2)?;
                 }

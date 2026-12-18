@@ -1,0 +1,5 @@
+// LIMIT after the last RETURN applies to the whole union (4 NYC rows + 3 LA rows -> 5).
+MATCH (?p :Person) WHERE ?p.city == "NYC" RETURN "x" AS ?v
+UNION ALL
+MATCH (?p :Person) WHERE ?p.city == "LA" RETURN "x" AS ?v
+LIMIT 5

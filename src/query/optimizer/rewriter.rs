@@ -118,6 +118,8 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
             out_vars,
             headers,
             all,
+            limit,
+            offset,
         } => Op::Union {
             branches: branches
                 .into_iter()
@@ -126,6 +128,8 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
             out_vars,
             headers,
             all,
+            limit,
+            offset,
         },
         Op::OrderBy {
             op: child,

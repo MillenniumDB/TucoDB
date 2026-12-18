@@ -65,13 +65,29 @@ pub(crate) fn string_prefix_u64(bytes: &[u8]) -> u64 {
     u64::from_be_bytes(buf)
 }
 
+/// Compares two sort keys for `ORDER BY` in direction `asc`. `null` sorts after every other
+/// value in both directions, so a top-K (e.g. by vector distance or similarity) never returns
+/// rows that lack the key ahead of rows that have it.
+#[inline]
+pub(crate) fn order_cmp(a: &Value, b: &Value, asc: bool) -> Ordering {
+    match (a.is_null(), b.is_null()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            let ord = a.sort_cmp(b);
+            if asc { ord } else { ord.reverse() }
+        }
+    }
+}
+
 /// Compares two row slices according to `(var_id, ascending)` criteria.
 #[inline]
 pub(crate) fn cmp_rows(a: &[Value], b: &[Value], criteria: &[(usize, bool)]) -> Ordering {
     for &(var_id, asc) in criteria {
-        let ord = a[var_id].sort_cmp(&b[var_id]);
+        let ord = order_cmp(&a[var_id], &b[var_id], asc);
         if ord != Ordering::Equal {
-            return if asc { ord } else { ord.reverse() };
+            return ord;
         }
     }
     Ordering::Equal
@@ -245,8 +261,7 @@ impl BindingIter for OrderBy {
                     }
                     let va = &arena[ia as usize * width + key_id];
                     let vb = &arena[ib as usize * width + key_id];
-                    let ord = va.sort_cmp(vb);
-                    if asc { ord } else { ord.reverse() }
+                    order_cmp(va, vb, asc)
                 });
                 self.order = keyed.into_iter().map(|(_, idx)| idx).collect();
             }
