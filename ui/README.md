@@ -20,21 +20,38 @@ Building the WASM package needs the toolchain listed in [`bindings/wasm/README.m
 
 `serve.mjs --isolated` sends the COOP/COEP headers that let the engine cancel a query mid-flight. Leave it off to test what GitHub Pages users get.
 
+The other third-party files (dockview, fonts) are committed. To upgrade one, change its version in `ui/scripts/vendor.mjs`, run `node ui/scripts/vendor.mjs` (needs npm) and commit the result.
+
 ## Layout
 
 ```
 ui/
-  index.html        page shell
+  index.html          page shell: rail, sidebar, tab area, status bar, settings drawer
   css/
-    tokens.css      the theme: every colour, size and font, light and dark
-    base.css        reset and page defaults
+    tokens.css        the theme: every colour, size and font, light and dark
+    fonts.css         @font-face for the vendored fonts
+    base.css          reset and page defaults
+    components.css    buttons, menus, tabs, inputs, sections, empty states, toast
+    layout.css        app grid, rail, sidebar, splitters, drawer, Home and Query views
+    dock.css          dockview theme mapped to the tokens, and our tab look
   js/
-    main.js         entry point
-    theme.js        light/dark toggle, follows the system until the user picks one
-  vendor/           third-party files, one pinned file each (tucodb/ is generated and gitignored)
-  scripts/          vendor-wasm.mjs, serve.mjs
-  tests/            Playwright smoke tests (M8)
+    main.js           entry point
+    actions.js        named commands shared by buttons, menus and shortcuts
+    dom.js            h() and the component builders
+    icons.js          Lucide icons
+    settings.js       user settings and remembered sizes (localStorage)
+    theme.js          system / light / dark
+    shell/            frame (rail, sidebar width), sidebar, dock and tab, drawer, keys, split
+    views/            one module per tab type: home.js, query.js
+  vendor/
+    dockview/         dockview-core ESM build, its CSS and license
+    fonts/            Manrope and JetBrains Mono (woff2) and their licenses
+    tucodb/           the WASM engine, generated and gitignored
+  scripts/            vendor.mjs, vendor-wasm.mjs, serve.mjs
+  tests/              Playwright smoke tests (M8)
 ```
+
+To add a tab type, write `js/views/<name>.js` exporting `create(params) -> { element, dispose? }` and add it to `VIEWS` in `js/shell/dock.js`.
 
 ## Rules
 

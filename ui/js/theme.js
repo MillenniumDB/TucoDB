@@ -1,37 +1,52 @@
-// Light/dark theme. The page follows the system setting until the user picks one;
-// the choice is stored in localStorage and applied as <html data-theme="...">.
+// Light/dark theme. The page follows the system setting until the user picks one; the choice is
+// stored in localStorage and applied as <html data-theme="...">. tokens.css does the rest.
 
 const KEY = "tucodb-ui:theme";
 const media = matchMedia("(prefers-color-scheme: dark)");
+const listeners = new Set();
 
-function stored() {
+/** What the user chose: "system", "light" or "dark". */
+export function themeChoice() {
   try {
     const value = localStorage.getItem(KEY);
-    return value === "light" || value === "dark" ? value : null;
+    return value === "light" || value === "dark" ? value : "system";
   } catch {
-    return null;
+    return "system";
   }
 }
 
 /** The theme in effect right now: "light" or "dark". */
 export function currentTheme() {
-  return stored() ?? (media.matches ? "dark" : "light");
+  const choice = themeChoice();
+  return choice === "system" ? (media.matches ? "dark" : "light") : choice;
 }
 
-/** Apply a stored choice, if any. Without one, CSS follows the system. */
-export function initTheme() {
-  const value = stored();
-  if (value) document.documentElement.dataset.theme = value;
-}
-
-/** Switch to the other theme and remember it. Returns the new theme. */
-export function toggleTheme() {
-  const next = currentTheme() === "dark" ? "light" : "dark";
-  document.documentElement.dataset.theme = next;
+/** Set "system", "light" or "dark". */
+export function setTheme(choice) {
   try {
-    localStorage.setItem(KEY, next);
+    if (choice === "system") localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY, choice);
   } catch {
-    // Storage can be unavailable (private mode); the choice then lasts for this page only.
+    // Storage unavailable: the choice lasts for this page only.
   }
-  return next;
+  apply(choice);
 }
+
+/** Switch to the opposite of what is showing now. */
+export function toggleTheme() {
+  setTheme(currentTheme() === "dark" ? "light" : "dark");
+}
+
+/** Call fn() whenever the theme in effect may have changed. */
+export function onThemeChange(fn) {
+  listeners.add(fn);
+}
+
+function apply(choice) {
+  if (choice === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = choice;
+  for (const fn of listeners) fn();
+}
+
+apply(themeChoice());
+media.addEventListener("change", () => { for (const fn of listeners) fn(); });

@@ -9,14 +9,42 @@ body {
   background: var(--bg);
   color: var(--tx);
   -webkit-font-smoothing: antialiased;
+  overflow: auto; /* the app has a minimum size; below it the page scrolls */
 }
 
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
-code, kbd, pre { font-family: var(--font-mono); }
+code, pre, .mono { font-family: var(--font-mono); }
+
+kbd {
+  font: 500 10.5px var(--font-mono);
+  padding: 1px 5px;
+  border-radius: var(--r1);
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  color: var(--tx2);
+  background: var(--s2);
+}
+
+.ic {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 
 ::selection { background: var(--acc-soft); }
 :focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; border-radius: var(--r1); }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--s3); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+[hidden] { display: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }

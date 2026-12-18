@@ -28,7 +28,7 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 | Persistence (OPFS) | After v1. Databases live in memory for the page's lifetime. |
 | Tests | Playwright smoke tests in M8, not per milestone. |
 | Delivery | One branch, `ui-playground`, one commit per milestone, with review after each. |
-| `ui/prototype/` | Design reference only, never committed. Deleted once M1 lands. |
+| `ui/prototype/` | Design reference only, never committed. Deleted in M1. |
 | Out of scope | Graph view (shown disabled in the rail) and charts. |
 
 ### Resolved conflicts in the roadmap feedback
@@ -51,16 +51,16 @@ Work stops after each milestone for review.
 Done when `ui/index.html` shows an empty page in the theme, and one command puts the WASM build in `ui/vendor`.
 
 ### M1 App shell & components
-- [ ] `base.css`, `components.css`, `layout.css` from the prototype; Manrope and JetBrains Mono vendored
-- [ ] `dom.js`: `h()` plus button, tabs, panel, menu, segmented control, badge
-- [ ] `icons.js`: the Lucide icons in use, with the license header
-- [ ] Rail: placeholder logo, Query workspace, Graph view (disabled), Settings, light/dark toggle
-- [ ] Explorer sidebar shell with collapsible sections
-- [ ] dockview-core vendored; Home tab pinned first, new and close tabs
-- [ ] Resizable sidebar and editor/results split, snap to collapse, sizes remembered
-- [ ] Settings drawer: theme and engine settings
-- [ ] Shortcuts: Ctrl+B, Ctrl+comma, Alt+N, Esc
-- [ ] Delete `ui/prototype/`
+- [x] `base.css`, `components.css`, `layout.css` from the prototype; Manrope and JetBrains Mono vendored
+- [x] `dom.js`: `h()` plus button, tabs, collapsible section, menu, segmented control, badge, empty state, toast
+- [x] `icons.js`: the Lucide icons in use, with the license header
+- [x] Rail: placeholder logo, Query workspace, Graph view (disabled), Settings, light/dark toggle
+- [x] Explorer sidebar shell with collapsible sections
+- [x] dockview-core vendored; Home tab pinned first, new and close tabs
+- [x] Resizable sidebar and editor/results split, snap to collapse, sizes remembered
+- [x] Settings drawer: theme and engine settings
+- [x] Shortcuts: Ctrl+B, Ctrl+comma, Alt+N, Esc
+- [x] Delete `ui/prototype/`
 
 Done when it matches the prototype side by side, is usable from 920px wide and scrolls below that, and no JS file is over about 300 lines.
 

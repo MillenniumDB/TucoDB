@@ -3,27 +3,50 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TucoDB</title>
+  <title>TucoDB Playground</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="stylesheet" href="css/fonts.css">
   <link rel="stylesheet" href="css/tokens.css">
   <link rel="stylesheet" href="css/base.css">
-  <style>
-    /* M0 placeholder only; replaced by the app shell in M1. */
-    main { min-height: 100%; display: grid; place-items: center; text-align: center; padding: 24px; }
-    h1 { margin: 0 0 8px; font-size: 28px; }
-    h1 b { color: var(--acc); }
-    p { margin: 4px 0; color: var(--tx2); }
-    button { margin-top: 12px; padding: 8px 14px; border-radius: var(--r2); background: var(--acc); color: var(--acc-tx); font-weight: 650; }
-  </style>
+  <link rel="stylesheet" href="vendor/dockview/dockview.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/layout.css">
+  <link rel="stylesheet" href="css/dock.css">
+  <!-- Apply the stored theme before first paint, so there is no flash. -->
+  <script>
+    try { const t = localStorage.getItem("tucodb-ui:theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}
+  </script>
+  <script type="module" src="js/main.js"></script>
 </head>
 <body>
-  <main>
-    <div>
-      <h1>tuco<b>db</b></h1>
-      <p id="engine">Loading engine…</p>
-      <button id="toggle-theme" type="button">Toggle theme</button>
-      <p>Theme: <span id="theme-name">system</span></p>
-    </div>
-  </main>
-  <script type="module" src="js/main.js"></script>
+  <!-- Placeholder logo, replaced when the real one is ready. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="logo" viewBox="0 0 32 32">
+      <rect x="2" y="2" width="28" height="28" rx="9" fill="var(--acc)"/>
+      <text x="16" y="21.5" text-anchor="middle" font-family="Manrope, sans-serif" font-weight="800" font-size="15" fill="var(--acc-tx)">T</text>
+    </symbol>
+  </svg>
+
+  <div class="app" id="app">
+    <nav class="rail" aria-label="Main">
+      <svg class="logo" role="img" aria-label="TucoDB"><use href="#logo"/></svg>
+      <button class="rail-btn" data-act="toggleSidebar" aria-pressed="true" data-tip="Query workspace (Ctrl+B)" aria-label="Query workspace"><i data-ic="terminal"></i></button>
+      <button class="rail-btn" aria-disabled="true" data-tip="Graph view · coming soon" aria-label="Graph view, coming soon"><i data-ic="graph"></i><span class="soon">soon</span></button>
+      <div class="rail-spacer"></div>
+      <button class="rail-btn" data-act="openSettings" data-tip="Settings (Ctrl+,)" aria-label="Settings"><i data-ic="settings"></i></button>
+      <button class="rail-btn" data-act="toggleTheme"></button>
+    </nav>
+
+    <aside class="side panel" id="side" aria-label="Explorer"></aside>
+
+    <div class="vsplit" id="vsplit" role="separator" aria-orientation="vertical" title="Drag to resize · double-click to reset"></div>
+
+    <main class="main panel">
+      <div class="dock dockview-theme-tuco" id="dock"></div>
+      <footer class="status" id="status"></footer>
+    </main>
+  </div>
+
+  <aside class="drawer" id="drawer" aria-label="Settings" inert></aside>
 </body>
 </html>

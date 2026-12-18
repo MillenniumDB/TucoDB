@@ -1,0 +1,78 @@
+/* dockview theme: maps dockview's variables to our tokens. light-dark() tokens make one class
+   cover both themes. Vendored dockview styles: ../vendor/dockview/dockview.css */
+
+.dockview-theme-tuco {
+  --dv-paneview-active-outline-color: var(--acc);
+  --dv-tabs-and-actions-container-font-size: var(--fs);
+  --dv-tabs-and-actions-container-height: calc(var(--ctl-h) + 8px);
+  --dv-drag-over-background-color: var(--acc-soft);
+  --dv-drag-over-border-color: var(--acc-line);
+  --dv-edge-dock-indicator-color: var(--acc);
+  --dv-edge-drop-strip-size: 8px;
+  --dv-tabs-container-scrollbar-color: var(--s3);
+  --dv-icon-hover-background-color: var(--s2);
+  --dv-floating-box-shadow: var(--pop-shadow);
+  --dv-floating-border: 1px solid var(--line-2);
+  --dv-overlay-z-index: 999;
+  --dv-tab-font-size: inherit;
+  --dv-border-radius: 0px;
+  --dv-tab-margin: 0;
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--acc);
+  --dv-active-sash-transition-duration: 0.1s;
+  --dv-active-sash-transition-delay: 0.3s;
+  --dv-spacing-padding: 0px;
+  --dv-tab-border-radius: 0px;
+  --dv-sash-border-radius: 0px;
+  --dv-dropdown-border-radius: var(--r2);
+  --dv-tab-close-icon-size: inherit;
+  --dv-floating-group-border: none;
+  --dv-drag-over-border: none;
+  --dv-floating-group-dragging-opacity: 0.5;
+  --dv-floating-titlebar-height: 22px;
+  --dv-floating-titlebar-background-color: var(--s0);
+  --dv-floating-titlebar-border-bottom: var(--dv-floating-border);
+  --dv-tab-group-line-height: 2px;
+  --dv-tab-group-line-opacity: 0.6;
+
+  --dv-group-view-background-color: var(--s1);
+  --dv-tabs-and-actions-container-background-color: var(--s0);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--acc);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--acc-soft);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-tab-divider-color: transparent;
+  --dv-activegroup-visiblepanel-tab-color: var(--acc-tx);
+  --dv-activegroup-hiddenpanel-tab-color: var(--tx2);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--acc);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--tx3);
+  --dv-separator-border: var(--line);
+  --dv-paneview-header-border-color: var(--line);
+}
+
+/* Pill tabs, centred in a slim strip. Only the active tab is filled, with the accent; the rest
+   are plain text until hovered. In split layouts the unfocused pane's tab gets a soft tint. */
+.dockview-theme-tuco .dv-tabs-and-actions-container {
+  padding: 0 4px; align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.dockview-theme-tuco .dv-tabs-container { gap: 2px; align-items: center; height: 100%; }
+.dockview-theme-tuco .dv-groupview-header-left,
+.dockview-theme-tuco .dv-groupview-header-right { display: flex; align-items: center; height: 100%; padding: 0 2px; }
+.dockview-theme-tuco .dv-tab {
+  height: var(--ctl-h); padding: 0; border-radius: var(--r2);
+  transition: background .15s, color .15s;
+}
+.dockview-theme-tuco .dv-groupview > .dv-tabs-and-actions-container .dv-tabs-container > .dv-tab.dv-inactive-tab:hover { background: var(--s2); color: var(--tx); }
+.dockview-theme-tuco .dv-groupview.dv-active-group .dv-tab.dv-active-tab { box-shadow: 0 4px 12px -6px var(--acc); }
+
+/* Our tab renderer (js/shell/tab.js) */
+.tab { position: relative; height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 5px 0 10px; white-space: nowrap; font-weight: 550; }
+.tab .ic { width: 14px; height: 14px; }
+.tab.pinned { padding-right: 10px; }
+.tab .x { width: 18px; height: 18px; display: grid; place-items: center; border-radius: var(--r1); color: inherit; opacity: 0; }
+.tab .x .ic { width: 12px; height: 12px; }
+.dv-tab:hover .tab .x, .dv-active-tab .tab .x, .tab.dirty .x { opacity: .75; }
+.tab .x:hover { opacity: 1; background: color-mix(in oklch, currentColor 18%, transparent); }
+.tab.dirty:not(:hover) .x .ic { display: none; }
+.tab.dirty:not(:hover) .x::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }

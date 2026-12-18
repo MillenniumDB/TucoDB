@@ -66,6 +66,12 @@
   --ctl-h: 30px;
   --row-h: 28px;
 
+  /* Layout. --side-w and --editor-h are overridden at runtime by the splitters. */
+  --rail-w: 56px;
+  --side-w: 288px;
+  --editor-h: 250px;
+  --status-h: 26px;
+
   /* Motion. */
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
