@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    AUTHORIZATION, CONTENT_TYPE, ORIGIN,
+    AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, ORIGIN,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -81,14 +81,46 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     };
     #[cfg(feature = "mcp")]
     let router = router.route("/mcp", post(mcp_endpoint));
-    if state.config.cors_origins.is_empty() {
-        router.with_state(state)
+    let router = if state.config.cors_origins.is_empty() {
+        router
     } else {
         let cors_state = Arc::clone(&state);
-        router
-            .layer(middleware::from_fn_with_state(cors_state, cors_middleware))
-            .with_state(state)
-    }
+        router.layer(middleware::from_fn_with_state(cors_state, cors_middleware))
+    };
+    // Outermost, so it also covers 404/405 responses and CORS preflights.
+    router
+        .layer(middleware::from_fn_with_state(json_limit, read_small_body))
+        .with_state(state)
+}
+
+/// Reads a small request body completely before the request is routed.
+///
+/// Several handlers (`flush`, `check-integrity`, `DELETE` routes) and early error responses never
+/// read the body. With `Connection: close`, closing a socket that still holds unread request
+/// bytes makes the kernel send a TCP RST instead of a FIN, and a client that hasn't read the
+/// response yet gets `ECONNRESET` and loses it. Reading the body first means the server never
+/// closes with unread data. Only bodies with a `Content-Length` up to the JSON body limit are
+/// read here; larger ones (imports, snapshot restores) are read by their handlers.
+async fn read_small_body(State(limit): State<usize>, req: Request, next: Next) -> Response {
+    let declared = req
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
+    let req = match declared {
+        Some(len) if len > 0 && len <= limit => {
+            let (parts, body) = req.into_parts();
+            match axum::body::to_bytes(body, len).await {
+                Ok(bytes) => Request::from_parts(parts, axum::body::Body::from(bytes)),
+                Err(_) => {
+                    return ApiError::bad_request("INVALID_INPUT", "could not read the request body")
+                        .into_response();
+                }
+            }
+        }
+        _ => req,
+    };
+    next.run(req).await
 }
 
 async fn cors_middleware(

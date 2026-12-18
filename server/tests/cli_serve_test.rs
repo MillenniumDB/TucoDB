@@ -253,12 +253,14 @@ fn test_cli_remote_query_sigint_cancels_client_and_server_promptly() {
     let srv = RunningServer::spawn(&["--port", "0", db_path.to_str().unwrap()]);
     let cli = cli_bin();
 
-    // Launch a huge Cartesian query (40.96M rows) via `tucodb query --url`
-    let query_child = Command::new(&cli)
+    // Launch a huge Cartesian query (40.96M rows) via `tucodb query --url`. CSV output is
+    // flushed batch by batch, so its first line proves the query is streaming.
+    let mut query_child = Command::new(&cli)
         .args([
             "query",
             "--url",
             &srv.url,
+            "--csv",
             "MATCH (?a :T), (?b :T), (?c :T), (?d :T) RETURN ?a.idx",
         ])
         .stdout(Stdio::piped())
@@ -266,14 +268,23 @@ fn test_cli_remote_query_sigint_cancels_client_and_server_promptly() {
         .spawn()
         .unwrap();
 
-    // Give it time to connect and start streaming, then send SIGINT (Ctrl+C).
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    // Wait until rows are streaming: by then the CLI has installed its Ctrl+C handler. A fixed
+    // sleep raced with process startup under load, and an early SIGINT killed the CLI before
+    // the handler existed (no exit code 130).
+    let mut stdout = BufReader::new(query_child.stdout.take().unwrap());
+    let mut first_line = String::new();
+    stdout.read_line(&mut first_line).unwrap();
+    assert_eq!(first_line, "?a.idx\n", "query did not start streaming");
+    // Keep draining stdout so the CLI never blocks on a full pipe.
+    let drain = std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
+
     let start = std::time::Instant::now();
     let pid = query_child.id().to_string();
     let _ = Command::new("kill").args(["-INT", &pid]).status();
 
     let out = query_child.wait_with_output().unwrap();
     let cancel_elapsed = start.elapsed();
+    let _ = drain.join();
     assert!(
         cancel_elapsed < std::time::Duration::from_secs(3),
         "Ctrl+C took too long ({cancel_elapsed:?})"
