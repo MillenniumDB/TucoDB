@@ -831,7 +831,7 @@ impl CatalogStats {
             current_offset += item_size;
         }
 
-        // Write tensor types & sidecar store metadata sorted by (key_id, type)
+        // Write tensor types & tensor store headers sorted by (key_id, type)
         for meta in self.tensor_types.values() {
             let entry = meta.encode();
             advance_page(&mut current_page, &mut current_offset, entry.len())?;

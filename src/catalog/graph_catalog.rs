@@ -620,6 +620,16 @@ impl GraphCatalog {
         }
     }
 
+    /// How many nodes (or edges) hold a tensor of `meta`'s type under its key. Reads the
+    /// store's directory, which holds an alive count per extent.
+    pub fn tensor_count(&self, meta: &TensorTypeMeta, is_edge: bool) -> Result<u32> {
+        if meta.store(is_edge).next_slot == 0 {
+            return Ok(0);
+        }
+        let store = self.tensors.get_or_open_store(meta, is_edge)?;
+        Ok(store.extents().iter().filter(|e| !e.is_released()).map(|e| e.alive).sum())
+    }
+
     /// The stores of `key_id` whose tensors have `dim` elements: at most one per datatype. These
     /// are the tensors that can be compared with one of that dimension.
     pub fn tensor_stores_of_dim(
@@ -658,7 +668,7 @@ impl GraphCatalog {
     }
 
     /// Decodes a 9-byte property value record belonging to `(key_id, is_edge)`,
-    /// automatically loading tensor values from the sibling tensor sidecar file.
+    /// automatically loading tensor values from the tensor store of their type.
     pub fn decode_property_value(
         &self,
         key_id: KeyId,
@@ -710,7 +720,7 @@ impl GraphCatalog {
         Ok(None)
     }
 
-    /// Encodes `value` into a 9-byte record, storing tensors in the sidecar of their type.
+    /// Encodes `value` into a 9-byte record, storing tensors in the store of their type.
     ///
     /// Tensors and other values can share a key: each record says which it is. Rules enforced:
     /// - A key can have tensors of several types (datatype and dimension), up to `MAX_TENSOR_TYPES`.
@@ -764,7 +774,7 @@ impl GraphCatalog {
 
     /// Finds all entity IDs (`NodeId.id` or `EdgeId.id`) whose property `key_id` equals `target`
     /// tensor value, using the hash prefix in `key_value_node` / `key_value_edge` followed
-    /// by exact element-wise verification against the sidecar `.vec` file.
+    /// by exact element-wise verification against the stored vector.
     pub fn find_entities_with_tensor_property(
         &self,
         key_id: KeyId,
@@ -825,7 +835,7 @@ impl GraphCatalog {
     }
 
     /// Reloads in-memory catalog metadata (`CatalogStats`, `StringManager` write cursor,
-    /// and tensor sidecar stores) from Page 0. Called automatically after rolling back a write tx.
+    /// and tensor stores) from Page 0. Called automatically after rolling back a write tx.
     ///
     /// Runs after rollback, possibly while a panic unwinds, so locks whose state it replaces
     /// wholesale are taken with poison recovery instead of `unwrap`.

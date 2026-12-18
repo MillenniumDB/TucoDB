@@ -14,7 +14,10 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { version = "0.24", features = ["abi3-py311"] }
 hupaludb = { path = "../.." }
+hupaludb-server = { path = "../../server", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
 
 [features]
-default = []
+default = ["server"]
+server = ["dep:hupaludb-server", "dep:tokio"]
 extension-module = ["pyo3/extension-module"]

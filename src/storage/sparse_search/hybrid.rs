@@ -3,10 +3,6 @@ use std::fmt;
 
 use crate::catalog::tensor::DistanceMetric;
 
-pub const DEFAULT_HYBRID_LIMIT: usize = 10;
-pub const DEFAULT_HYBRID_ALPHA: f64 = 0.5;
-pub const DEFAULT_HYBRID_RRF_K: f64 = 60.0;
-pub const DEFAULT_HYBRID_OVERSAMPLE: usize = 4;
 pub const MIN_HYBRID_CANDIDATES: usize = 100;
 
 /// Fusion algorithm combining sparse (BM25) and dense (tensor) rankings.

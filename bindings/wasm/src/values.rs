@@ -1,11 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
 use hupaludb::catalog::tensor::validate_tensor;
-use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, Value};
+use hupaludb::{
+    DateTime, DateTimeType, Decimal, EdgeId, GraphCatalog, NodeId, NodeName, Params, Tensor, Value,
+};
 use js_sys::{
-    Array, BigInt, Date as JsDate, Float32Array, Float64Array, Object, Reflect, Uint8Array,
+    Array, BigInt, Date as JsDate, Float32Array, Float64Array, Map, Object, Reflect,
+    Uint8Array,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
@@ -15,8 +18,8 @@ use crate::errors::invalid_arg;
 const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MIN_SAFE_INT: i64 = -9_007_199_254_740_991;
 
-// The class is written in TypeScript because the main-thread client, which never loads the WASM
-// module, uses it too. `pkg/` and `dist/` are published side by side.
+// The classes are written in TypeScript because the main-thread client, which never loads the WASM
+// module, uses them too. `pkg/` and `dist/` are published side by side.
 #[wasm_bindgen(raw_module = "../dist/types.js")]
 extern "C" {
     #[wasm_bindgen(js_name = "Tensor")]
@@ -28,15 +31,63 @@ extern "C" {
     /// The typed array inside, not a copy.
     #[wasm_bindgen(method, getter, js_name = "_data")]
     fn data(this: &JsTensor) -> JsValue;
+
+    #[wasm_bindgen(js_name = "GraphNode")]
+    type JsGraphNode;
+
+    #[wasm_bindgen(constructor, js_class = "GraphNode")]
+    fn new(id: f64, name: &JsValue) -> JsGraphNode;
+
+    #[wasm_bindgen(method, getter)]
+    fn id(this: &JsGraphNode) -> JsValue;
+
+    #[wasm_bindgen(js_name = "GraphEdge")]
+    type JsGraphEdge;
+
+    #[wasm_bindgen(constructor, js_class = "GraphEdge")]
+    fn new(id: f64) -> JsGraphEdge;
+
+    #[wasm_bindgen(method, getter)]
+    fn id(this: &JsGraphEdge) -> JsValue;
+
+    #[wasm_bindgen(js_name = "GraphPath")]
+    type JsGraphPath;
+
+    #[wasm_bindgen(constructor, js_class = "GraphPath")]
+    fn new(nodes: &Array, steps: &Array) -> JsGraphPath;
 }
 
-/// How [`ResolvedValue::to_js`] returns tensors.
+/// How [`ResolvedValue::to_js`] returns tensors and graph objects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TensorOutput {
-    /// As the `Tensor` class.
+pub enum JsOutput {
+    /// As the `Tensor`, `GraphNode`, `GraphEdge` and `GraphPath` classes.
     Class,
-    /// As typed arrays, which can cross a Worker boundary without a copy.
-    TypedArray,
+    /// In the form that crosses a Worker boundary, where classes would be lost: tensors as typed
+    /// arrays, and graph objects as a `Map` with one entry (see `fromWire` in `js/protocol.ts`).
+    /// No other value is a `Map`, so they cannot be confused with a dict.
+    Wire,
+}
+
+/// A node with its name resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedNode {
+    id: u64,
+    /// A `String`, `HexBytes` or `Uuid`.
+    name: ResolvedValue,
+}
+
+/// One step of a path: the edge from `nodes[i]` to `nodes[i + 1]`, or back if `inverse`.
+#[derive(Debug, Clone, PartialEq)]
+struct ResolvedStep {
+    edge_id: u64,
+    label: String,
+    inverse: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedPath {
+    nodes: Vec<Arc<ResolvedNode>>,
+    steps: Vec<ResolvedStep>,
 }
 
 /// Self-contained query result value with graph entity IDs already resolved via `GraphCatalog`.
@@ -51,65 +102,177 @@ pub enum ResolvedValue {
     String(Arc<str>),
     HexBytes(Vec<u8>),
     Uuid([u8; 16]),
+    Node(Arc<ResolvedNode>),
     Edge(u64),
+    Path(Box<ResolvedPath>),
     List(Vec<ResolvedValue>),
     Dict(BTreeMap<String, ResolvedValue>),
     Tensor(Tensor),
 }
 
-impl ResolvedValue {
-    /// Resolves a raw engine [`Value`] using `catalog` (resolving `NodeId` to its typed
-    /// [`NodeName`], plus `LabelId`/`KeyId` names recursively through lists and dicts).
-    pub fn from_engine_value(value: Value, catalog: &GraphCatalog) -> hupaludb::Result<Self> {
+/// Resolves engine [`Value`]s: names of nodes, labels and keys.
+///
+/// Remembers the nodes it has seen, so it must not outlive the statement or batch it is used for.
+pub struct ValueResolver<'a> {
+    catalog: &'a GraphCatalog,
+    nodes: HashMap<u64, Arc<ResolvedNode>>,
+}
+
+impl<'a> ValueResolver<'a> {
+    pub fn new(catalog: &'a GraphCatalog) -> Self {
+        Self {
+            catalog,
+            nodes: HashMap::new(),
+        }
+    }
+
+    pub fn resolve(&mut self, value: Value) -> hupaludb::Result<ResolvedValue> {
         Ok(match value {
-            Value::Null => Self::Null,
-            Value::Int(i) => Self::Int(i),
-            Value::Double(f) => Self::Double(f),
-            Value::Decimal(d) => Self::Decimal(d),
-            Value::Bool(b) => Self::Bool(b),
-            Value::DateTime(dt) => Self::DateTime(dt),
-            Value::String(s) => Self::String(s),
-            Value::Node(nid) => match catalog.get_node_name_typed(nid)? {
-                Some(NodeName::String(s)) => Self::String(Arc::from(s)),
-                Some(NodeName::Uint64(n)) => Self::String(Arc::from(format!("_n{}", n))),
-                Some(NodeName::Hex(bytes)) => Self::HexBytes(bytes),
-                Some(NodeName::Uuid(bytes)) => Self::Uuid(bytes),
-                None => Self::String(Arc::from(format!("_n{}", nid.id))),
-            },
-            Value::Edge(eid) => Self::Edge(eid.id),
-            Value::Label(lid) => {
-                let name = catalog
-                    .get_label_name(lid)
-                    .unwrap_or_else(|| format!("Label({})", lid.id));
-                Self::String(Arc::from(name))
-            }
+            Value::Null => ResolvedValue::Null,
+            Value::Int(i) => ResolvedValue::Int(i),
+            Value::Double(f) => ResolvedValue::Double(f),
+            Value::Decimal(d) => ResolvedValue::Decimal(d),
+            Value::Bool(b) => ResolvedValue::Bool(b),
+            Value::DateTime(dt) => ResolvedValue::DateTime(dt),
+            Value::String(s) => ResolvedValue::String(s),
+            Value::Node(nid) => ResolvedValue::Node(self.node(nid)?),
+            Value::Edge(eid) => ResolvedValue::Edge(eid.id),
+            Value::Label(lid) => ResolvedValue::String(Arc::from(self.label(lid))),
             Value::Key(kid) => {
-                let name = catalog
+                let name = self
+                    .catalog
                     .get_key_name(kid)
                     .unwrap_or_else(|| format!("Key({})", kid.id));
-                Self::String(Arc::from(name))
+                ResolvedValue::String(Arc::from(name))
             }
-            Value::List(items) => {
-                let mut resolved = Vec::with_capacity(items.len());
-                for item in items {
-                    resolved.push(Self::from_engine_value(item, catalog)?);
-                }
-                Self::List(resolved)
+            Value::List(items) => ResolvedValue::List(
+                items
+                    .into_iter()
+                    .map(|item| self.resolve(item))
+                    .collect::<hupaludb::Result<_>>()?,
+            ),
+            Value::Dict(map) => ResolvedValue::Dict(
+                map.into_iter()
+                    .map(|(k, v)| Ok((k, self.resolve(v)?)))
+                    .collect::<hupaludb::Result<_>>()?,
+            ),
+            Value::Tensor(t) => ResolvedValue::Tensor(t),
+            Value::Path(p) => {
+                let nodes = p.nodes().map(|n| self.node(n)).collect::<hupaludb::Result<_>>()?;
+                let steps = p
+                    .steps
+                    .iter()
+                    .map(|step| ResolvedStep {
+                        edge_id: step.edge_id.id,
+                        label: self.label(step.label_id),
+                        inverse: step.inverse,
+                    })
+                    .collect();
+                ResolvedValue::Path(Box::new(ResolvedPath { nodes, steps }))
             }
-            Value::Dict(map) => {
-                let mut resolved = BTreeMap::new();
-                for (k, v) in map {
-                    resolved.insert(k, Self::from_engine_value(v, catalog)?);
-                }
-                Self::Dict(resolved)
-            }
-            Value::Tensor(t) => Self::Tensor(t),
-            Value::Path(p) => Self::String(Arc::from(p.format_with_catalog(catalog))),
         })
     }
 
+    fn node(&mut self, nid: NodeId) -> hupaludb::Result<Arc<ResolvedNode>> {
+        if let Some(node) = self.nodes.get(&nid.id) {
+            return Ok(Arc::clone(node));
+        }
+        let name = match self.catalog.get_node_name_typed(nid)? {
+            Some(NodeName::String(s)) => ResolvedValue::String(Arc::from(s)),
+            Some(NodeName::Uint64(n)) => ResolvedValue::String(Arc::from(format!("_n{}", n))),
+            Some(NodeName::Hex(bytes)) => ResolvedValue::HexBytes(bytes),
+            Some(NodeName::Uuid(bytes)) => ResolvedValue::Uuid(bytes),
+            None => ResolvedValue::String(Arc::from(format!("_n{}", nid.id))),
+        };
+        let node = Arc::new(ResolvedNode { id: nid.id, name });
+        self.nodes.insert(nid.id, Arc::clone(&node));
+        Ok(node)
+    }
+
+    fn label(&self, label: hupaludb::LabelId) -> String {
+        self.catalog
+            .get_label_name(label)
+            .unwrap_or_else(|| format!("Label({})", label.id))
+    }
+}
+
+/// A graph object in [`JsOutput::Wire`] form: `Map { tag => fields }`.
+fn wire_object(tag: &str, fields: &[JsValue]) -> JsValue {
+    let map = Map::new();
+    map.set(&JsValue::from_str(tag), &fields.iter().collect::<Array>());
+    map.into()
+}
+
+impl ResolvedNode {
+    fn to_js(&self, output: JsOutput) -> Result<JsValue, JsValue> {
+        // Ids have 48 bits, so they are exact as a number.
+        let name = self.name.to_js(output)?;
+        Ok(match output {
+            JsOutput::Class => JsGraphNode::new(self.id as f64, &name).into(),
+            JsOutput::Wire => wire_object("node", &[JsValue::from_f64(self.id as f64), name]),
+        })
+    }
+}
+
+fn edge_to_js(id: u64, output: JsOutput) -> JsValue {
+    match output {
+        JsOutput::Class => JsGraphEdge::new(id as f64).into(),
+        JsOutput::Wire => wire_object("edge", &[JsValue::from_f64(id as f64)]),
+    }
+}
+
+impl ResolvedPath {
+    fn to_js(&self, output: JsOutput) -> Result<JsValue, JsValue> {
+        let nodes = Array::new();
+        for node in &self.nodes {
+            nodes.push(&node.to_js(output)?);
+        }
+        let steps = Array::new();
+        for (i, step) in self.steps.iter().enumerate() {
+            let label = JsValue::from_str(&step.label);
+            let js_step: JsValue = match output {
+                JsOutput::Class => {
+                    let (here, next) = (nodes.get(i as u32), nodes.get(i as u32 + 1));
+                    let (from, to) = if step.inverse { (next, here) } else { (here, next) };
+                    let obj = Object::new();
+                    Reflect::set(&obj, &"edge".into(), &edge_to_js(step.edge_id, output))?;
+                    Reflect::set(&obj, &"label".into(), &label)?;
+                    Reflect::set(&obj, &"from".into(), &from)?;
+                    Reflect::set(&obj, &"to".into(), &to)?;
+                    obj.into()
+                }
+                JsOutput::Wire => {
+                    let edge_id = JsValue::from_f64(step.edge_id as f64);
+                    Array::of3(&edge_id, &label, &JsValue::from_bool(step.inverse)).into()
+                }
+            };
+            steps.push(&js_step);
+        }
+        Ok(match output {
+            JsOutput::Class => JsGraphPath::new(&nodes, &steps).into(),
+            JsOutput::Wire => wire_object("path", &[nodes.into(), steps.into()]),
+        })
+    }
+
+    /// Text such as `(a)-[:KNOWS]->(b)<-[:LIKES]-(c)`, the same as `GraphPath.toString()` in JS.
+    fn format(&self) -> String {
+        let mut out = format!("({})", self.nodes[0].name.format_cell());
+        for (step, ends) in self.steps.iter().zip(self.nodes.windows(2)) {
+            let next = ends[1].name.format_cell();
+            // A loop has no direction to show.
+            if step.inverse && ends[0].id != ends[1].id {
+                out.push_str(&format!("<-[:{}]-({})", step.label, next));
+            } else {
+                out.push_str(&format!("-[:{}]->({})", step.label, next));
+            }
+        }
+        out
+    }
+}
+
+impl ResolvedValue {
     /// Converts this resolved value into a native JavaScript value.
-    pub fn to_js(&self, tensors: TensorOutput) -> Result<JsValue, JsValue> {
+    pub fn to_js(&self, output: JsOutput) -> Result<JsValue, JsValue> {
         Ok(match self {
             Self::Null => JsValue::NULL,
             Self::Int(i) => i64_to_js(*i),
@@ -121,18 +284,20 @@ impl ResolvedValue {
             Self::String(s) => JsValue::from_str(s),
             Self::HexBytes(bytes) => Uint8Array::from(bytes.as_slice()).into(),
             Self::Uuid(bytes) => JsValue::from_str(&format_uuid_bytes(bytes)),
-            Self::Edge(id) => JsValue::from_str(&format!("_e{}", id)),
+            Self::Node(node) => node.to_js(output)?,
+            Self::Edge(id) => edge_to_js(*id, output),
+            Self::Path(path) => path.to_js(output)?,
             Self::List(items) => {
                 let arr = Array::new_with_length(items.len() as u32);
                 for (i, item) in items.iter().enumerate() {
-                    arr.set(i as u32, item.to_js(tensors)?);
+                    arr.set(i as u32, item.to_js(output)?);
                 }
                 arr.into()
             }
             Self::Dict(map) => {
                 let obj = Object::new();
                 for (k, v) in map {
-                    Reflect::set(&obj, &JsValue::from_str(k), &v.to_js(tensors)?)?;
+                    Reflect::set(&obj, &JsValue::from_str(k), &v.to_js(output)?)?;
                 }
                 obj.into()
             }
@@ -141,9 +306,9 @@ impl ResolvedValue {
                     Tensor::F32(v) => Float32Array::from(v.as_ref()).into(),
                     Tensor::F64(v) => Float64Array::from(v.as_ref()).into(),
                 };
-                match tensors {
-                    TensorOutput::Class => JsTensor::new(&data).into(),
-                    TensorOutput::TypedArray => data,
+                match output {
+                    JsOutput::Class => JsTensor::new(&data).into(),
+                    JsOutput::Wire => data,
                 }
             }
         })
@@ -161,7 +326,9 @@ impl ResolvedValue {
             Self::String(s) => s.to_string(),
             Self::HexBytes(bytes) => format_hex_bytes(bytes),
             Self::Uuid(bytes) => format_uuid_bytes(bytes),
+            Self::Node(node) => node.name.format_cell(),
             Self::Edge(id) => format!("_e{}", id),
+            Self::Path(path) => path.format(),
             Self::List(items) => {
                 let parts: Vec<String> = items.iter().map(Self::format_nested).collect();
                 format!("[{}]", parts.join(", "))
@@ -263,7 +430,8 @@ fn epoch_ms_to_datetime(epoch_ms: f64) -> Result<DateTime, JsValue> {
 }
 
 /// Converts an optional JS plain object (`Record<string, Value>`) into MQL [`Params`].
-pub fn js_value_to_params(val: &JsValue) -> Result<Params, JsValue> {
+/// `graph_id` is the graph that nodes and edges refer to.
+pub fn js_value_to_params(val: &JsValue, graph_id: u32) -> Result<Params, JsValue> {
     if val.is_undefined() || val.is_null() {
         return Ok(Params::new());
     }
@@ -279,13 +447,36 @@ pub fn js_value_to_params(val: &JsValue) -> Result<Params, JsValue> {
             continue;
         };
         let prop = Reflect::get(&obj, &key_js)?;
-        params.insert(key, js_to_engine_value(&prop)?);
+        params.insert(key, js_to_engine_value(&prop, graph_id)?);
     }
     Ok(params)
 }
 
+/// Checks the id of a node or edge parameter.
+fn js_to_entity_id(id: &JsValue) -> Result<u64, JsValue> {
+    id.as_f64()
+        .filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= NodeId::MAX_ID as f64)
+        .map(|n| n as u64)
+        .ok_or_else(|| invalid_arg("Invalid node or edge id: expected a non-negative integer"))
+}
+
+/// Converts a node or edge in [`JsOutput::Wire`] form. Only the id, its first field, is used.
+fn wire_object_to_engine_value(map: &Map, graph_id: u32) -> Result<Value, JsValue> {
+    let id = |tag: &str| -> Option<JsValue> {
+        let fields = map.get(&JsValue::from_str(tag));
+        Array::is_array(&fields).then(|| Array::from(&fields).get(0))
+    };
+    if let Some(id) = id("node") {
+        Ok(Value::Node(NodeId::new(js_to_entity_id(&id)?, graph_id)))
+    } else if let Some(id) = id("edge") {
+        Ok(Value::Edge(EdgeId::new(js_to_entity_id(&id)?, graph_id)))
+    } else {
+        Err(invalid_arg("A Map cannot be a parameter: use a plain object"))
+    }
+}
+
 /// Converts a JS value into an engine [`Value`] for `$param` bindings.
-pub fn js_to_engine_value(val: &JsValue) -> Result<Value, JsValue> {
+pub fn js_to_engine_value(val: &JsValue, graph_id: u32) -> Result<Value, JsValue> {
     if val.is_undefined() || val.is_null() {
         return Ok(Value::Null);
     }
@@ -313,7 +504,23 @@ pub fn js_to_engine_value(val: &JsValue) -> Result<Value, JsValue> {
     }
     if val.is_object() {
         if let Some(tensor) = val.dyn_ref::<JsTensor>() {
-            return js_to_engine_value(&tensor.data());
+            return js_to_engine_value(&tensor.data(), graph_id);
+        }
+        if let Some(node) = val.dyn_ref::<JsGraphNode>() {
+            let id = js_to_entity_id(&node.id())?;
+            return Ok(Value::Node(NodeId::new(id, graph_id)));
+        }
+        if let Some(edge) = val.dyn_ref::<JsGraphEdge>() {
+            let id = js_to_entity_id(&edge.id())?;
+            return Ok(Value::Edge(EdgeId::new(id, graph_id)));
+        }
+        if val.is_instance_of::<JsGraphPath>() {
+            return Err(invalid_arg(
+                "A GraphPath cannot be a parameter: use its nodes or edges",
+            ));
+        }
+        if let Some(map) = val.dyn_ref::<Map>() {
+            return wire_object_to_engine_value(map, graph_id);
         }
         if val.is_instance_of::<Float32Array>() {
             let ta: Float32Array = val.clone().unchecked_into();
@@ -335,7 +542,7 @@ pub fn js_to_engine_value(val: &JsValue) -> Result<Value, JsValue> {
             let len = arr.length();
             let mut out = Vec::with_capacity(len as usize);
             for i in 0..len {
-                out.push(js_to_engine_value(&arr.get(i))?);
+                out.push(js_to_engine_value(&arr.get(i), graph_id)?);
             }
             return Ok(Value::List(out));
         }
@@ -352,11 +559,11 @@ pub fn js_to_engine_value(val: &JsValue) -> Result<Value, JsValue> {
                 continue;
             };
             let prop = Reflect::get(&obj, &key_js)?;
-            out.insert(key, js_to_engine_value(&prop)?);
+            out.insert(key, js_to_engine_value(&prop, graph_id)?);
         }
         return Ok(Value::Dict(out));
     }
     Err(invalid_arg(
-        "Unsupported parameter type. Supported types: null, boolean, number, bigint, string, Array, plain object, Date, Tensor, Float32Array, Float64Array.",
+        "Unsupported parameter type. Supported types: null, boolean, number, bigint, string, Array, plain object, Date, Tensor, Float32Array, Float64Array, GraphNode, GraphEdge.",
     ))
 }

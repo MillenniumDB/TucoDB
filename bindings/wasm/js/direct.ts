@@ -22,7 +22,14 @@ export {
   WasmWriteTransaction,
 } from "../pkg/hupaludb_wasm.js";
 
-export { Tensor, type TensorDType } from "./types.js";
+export {
+  GraphEdge,
+  GraphNode,
+  GraphPath,
+  Tensor,
+  type GraphPathStep,
+  type TensorDType,
+} from "./types.js";
 export { attachWorkerHost } from "./worker_host.js";
 export type {
   WasmBindingsModule,

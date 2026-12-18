@@ -1,0 +1,53 @@
+{
+  "name": "@hupaludb/client",
+  "version": "0.1.0",
+  "description": "Zero-dependency fetch-based TypeScript client for a remote HupaluDB server (Node.js >= 18 and browsers)",
+  "license": "GPL-2.0-only",
+  "type": "module",
+  "homepage": "https://github.com/MillenniumDB/HupaluDB#readme",
+  "bugs": {
+    "url": "https://github.com/MillenniumDB/HupaluDB/issues"
+  },
+  "keywords": [
+    "graph-database",
+    "database",
+    "mql",
+    "vector-search",
+    "bm25",
+    "client"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MillenniumDB/HupaluDB.git",
+    "directory": "bindings/client-ts"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pretest": "npm run build",
+    "test": "node --test tests/client.test.mjs tests/golden.test.mjs",
+    "test:browser": "npm run build && node --test tests/browser.e2e.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "playwright": "^1.51.0",
+    "typescript": "^5.7.0"
+  }
+}

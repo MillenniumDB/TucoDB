@@ -1,5 +1,5 @@
-CALL HYBRID_SEARCH({
-    sparse: { index: "paper_bm25", query: "graph" },
-    dense:  { query: tensor([1.0, 0.0, 0.0, 0.0]) }
-}) YIELD ?object
+CALL HYBRID_SEARCH(
+    sparse_index="paper_bm25", sparse_query="graph",
+    dense_query=tensor([1.0, 0.0, 0.0, 0.0])
+) YIELD ?object
 RETURN ?object

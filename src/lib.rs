@@ -9,12 +9,14 @@ pub use catalog::{
     BulkImporter, CURRENT_FORMAT_VERSION, Catalog, CatalogStats, DateTime, DateTimeType, Decimal,
     DeleteEdgeOutcome, DeleteNodeOutcome, EdgeId, FormatVersion, GraphCatalog, GraphPath,
     ImportConfig, ImportSummary, IndexKind, IndexTarget, KeyId, LabelId, MutationEvent, NodeId,
-    NodeName, PageAllocator, PathStep, PropertyChange, SecondaryIndex, SecondaryIndexMeta,
-    StatInfo, StatType, StringManager, Tensor, TensorDType, Value, ValueDiskType,
+    NodeName, PageAllocator, PathStep, PropertyChange, ResolvedNode, ResolvedPath,
+    ResolvedPathStep, ResolvedValue, SecondaryIndex, SecondaryIndexMeta, StatInfo, StatType,
+    StringManager, Tensor, TensorDType, Value, ValueDiskType, ValueResolver,
 };
 pub use db::{
-    Database, DatabaseConfig, DatabaseStats, OwnedWriteTransaction, QueryResult, Row, RowStream,
-    StatementOutput, WriteTransaction,
+    Database, DatabaseConfig, DatabaseStats, LabelSchema, OwnedWriteTransaction, PropertyKeySchema,
+    QueryResult, Row, RowStream, SchemaSummary, StatementOutput, TensorPropertySchema,
+    WriteTransaction,
 };
 pub use error::{DatabaseError, Result};
 pub use query::explain::ExplainReport;

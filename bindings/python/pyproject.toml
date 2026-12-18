@@ -23,6 +23,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.scripts]
+hupaludb = "hupaludb._cli:main"
+
 [project.urls]
 Homepage = "https://github.com/MillenniumDB/HupaluDB"
 Repository = "https://github.com/MillenniumDB/HupaluDB"

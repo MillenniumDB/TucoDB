@@ -133,11 +133,11 @@ fn memory_vfs_snapshot_export_and_reload_with_tensors_and_search_indexes() {
     hp.insert("qvec", Value::Tensor(Tensor::F32(Arc::from([0.9f32, 0.1, 0.0]))));
     let hybrid_res = db2
         .query_with_params(
-            r#"CALL HYBRID_SEARCH({
-                sparse: { index: "doc_title_bm25", query: "graph" },
-                dense:  { property: "emb", query: $qvec, metric: "cosine" },
-                limit: 2
-            }) YIELD ?object, ?score
+            r#"CALL HYBRID_SEARCH(
+                sparse_index="doc_title_bm25", sparse_query="graph",
+                dense_property="emb", dense_query=$qvec, dense_metric="cosine",
+                limit=2
+            ) YIELD ?object, ?score
             RETURN ?object.title, ?score"#,
             &hp,
         )

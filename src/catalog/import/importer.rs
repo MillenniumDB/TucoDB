@@ -439,7 +439,7 @@ impl BulkImporter {
         Self::new_with_vfs(config, Vfs::default())
     }
 
-    /// Creates a new `BulkImporter` that writes the database and any tensor sidecars onto `vfs`.
+    /// Creates a new `BulkImporter` that writes the database (and its temporary tensor spill files) onto `vfs`.
     pub fn new_with_vfs(config: ImportConfig, vfs: Vfs) -> Result<Self> {
         let (node_name, node_label, node_key_value, edge_key_value, from_to_label_edge, ext2id) =
             if let Some(temp_dir) = &config.temp_dir {
@@ -497,7 +497,7 @@ impl BulkImporter {
 
     /// Opens `graph.db` for a fresh import. Imports only go into a new or empty target: the
     /// file is locked for the whole import (like an open database) and must be empty, with no
-    /// leftover rollback journal or tensor sidecars, so nothing from an older database survives.
+    /// leftover rollback journal, so nothing from an older database survives.
     fn init_db_writer<P: AsRef<Path>>(&mut self, db_path: P) -> Result<BufWriter<DbFileWriter>> {
         let (graph_dir, db_file_path) = resolve_graph_paths_in(&self.vfs, db_path.as_ref());
         let created_dir = !self.vfs.exists(&graph_dir);
@@ -556,7 +556,7 @@ impl BulkImporter {
     }
 
     fn discard_partial_import(&mut self) {
-        // Close sidecar handles before deleting the files.
+        // Close spill-file handles before deleting the files.
         self.tensor_writers.clear();
         let out = std::mem::take(&mut self.output);
         if !out.claimed {
@@ -1339,7 +1339,7 @@ impl BulkImporter {
     }
 
     /// Records a `(Entity, Key, Value)` tuple that lost to a later value for the same
-    /// (entity, key). Only tensor values need follow-up: their sidecar slot must be freed.
+    /// (entity, key). Only tensor values need follow-up: their tensor slot must be freed.
     fn note_discarded_property(&mut self, rec: &[u8; 19], is_edge: bool) {
         let value = Record::new(rec[10..19].try_into().unwrap());
         if let Some((ty, slot_id)) = Value::decode_tensor_record(&value) {
@@ -1872,7 +1872,7 @@ impl BulkImporter {
             return Ok(None);
         }
 
-        // Tensor literals go to the sidecar files
+        // Tensor literals go to the spill files, laid out as extents later
         if let Token::Tensor(args) = tok {
             // Bad literals and too many types are line errors, like any other bad
             // value: the rest of the line is skipped and the import goes on.
@@ -2513,7 +2513,7 @@ mod durability_tests {
     use crate::storage::vfs::tests::OS_DIR_SYNCS;
 
     /// S11: an import syncs its files and directories before reporting success: the graph
-    /// folder (new entries `graph.db` and the sidecars) and the parent of every folder it
+    /// folder (new entry `graph.db`) and the parent of every folder it
     /// created. Before, nothing was synced, not even `graph.db`'s contents.
     #[test]
     fn import_syncs_new_folders() {

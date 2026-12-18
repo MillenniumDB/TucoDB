@@ -1,9 +1,9 @@
-CALL HYBRID_SEARCH({
-    sparse: { index: "paper_bm25", query: "bm25 hybrid graph" },
-    dense:  { property: "emb", query: tensor([1.0, 0.0, 0.0, 0.0]), metric: "dot_product" },
-    fusion: "dbsf",
-    alpha: 0.5,
-    limit: 3,
-    label: "Published"
-}) YIELD ?object, ?score
+CALL HYBRID_SEARCH(
+    sparse_index="paper_bm25", sparse_query="bm25 hybrid graph",
+    dense_property="emb", dense_query=tensor([1.0, 0.0, 0.0, 0.0]), dense_metric="dot_product",
+    fusion="dbsf",
+    alpha=0.5,
+    limit=3,
+    label="Published"
+) YIELD ?object, ?score
 RETURN ?object.title

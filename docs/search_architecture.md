@@ -208,7 +208,7 @@ Files: [`src/catalog/tensor.rs`](../src/catalog/tensor.rs), [`src/storage/tensor
 Files: [`src/storage/sparse_search/hybrid.rs`](../src/storage/sparse_search/hybrid.rs), [`src/query/executor/binding_iter/hybrid_search_scan.rs`](../src/query/executor/binding_iter/hybrid_search_scan.rs).
 
 ### 6.1 Execution Pipeline (`HybridSearchScan::begin`)
-1. Evaluates all dynamic expressions (`sparse.*`, `dense.*`, `fusion`, `alpha`, `rrf_k`, `oversample`, `limit`, `labels`) against the current `ExecutionContext` (supporting `$params` and upstream `LET`/`MATCH` variables).
+1. Evaluates all dynamic expressions (`sparse_*`, `dense_*`, `fusion`, `alpha`, `rrf_k`, `oversample`, `limit`, `labels`) against the current `ExecutionContext` (supporting `$params` and upstream `LET`/`MATCH` variables).
 2. Resolves `bm25_idx` and checks `is_edge = (bm25_meta.target == IndexTarget::EdgeProperty)` so the dense side always opens the matching node or edge `TensorStore` (preventing node/edge ID collisions). Opens the stores with the `query_tensor`'s dimension, and fails if the property has tensors but none of that dimension.
 3. Resolves any label filter **once** via `resolve_entity_filter` (intersecting `label_node` for nodes or `label_from_to_edge` for edges) into a shared `EntityFilter`.
 4. Computes `candidate_k = max(limit * oversample, MIN_HYBRID_CANDIDATES (100))` and executes the sparse branch (`Bm25Index::search_top_k`) and dense branch (`run_dense_top_k`) concurrently inside `std::thread::scope`.
@@ -221,10 +221,11 @@ Files: [`src/storage/sparse_search/hybrid.rs`](../src/storage/sparse_search/hybr
    - Final sort: `(score DESC, entity_id ASC)`, truncated to `limit`.
 
 ### 6.2 Parser & Optimizer Conventions for `CALL` Procedures
-- **Typed AST (`ProcedureCall` in [`src/query/logical/op.rs`](../src/query/logical/op.rs)):** `Op::Call { call: ProcedureCall, yield_vars }` holds strongly typed variants (`TextSearch`, `Bm25Search`, `HybridSearch`) with a single `visit_exprs` helper so `collect_params`, `collect_properties`, and `collect_derived_exprs` never miss nested expressions.
-- **Structured options parsing ([`src/query/parser/mod.rs`](../src/query/parser/mod.rs)):** `ExprParser` does not currently have general dict-literal expressions; `{ ... }` option blocks for `BM25_SEARCH` and `HYBRID_SEARCH` are parsed directly in `QueryParser` with `parse_option_key` (which explicitly handles reserved keyword tokens like `TokenKind::Limit` → `"limit"`!) and each value parsed by `ExprParser`.
+- **One list of procedures ([`src/query/procedures/mod.rs`](../src/query/procedures/mod.rs)):** each `Procedure` declares its name, arguments (`Arg`: name, type, required, optional or with a default), columns and the function or iterator that runs it. Adding one doesn't touch the parser or the planner.
+- **Arguments ([`src/query/procedures/args.rs`](../src/query/procedures/args.rs)):** the parser reads positional values and then `name=value` ones, without knowing the procedure. `name=` can't start an expression, because equality is `==`. `CallArgs::bind` matches them with the declaration while parsing (unknown, repeated and missing names). `CallArgs::evaluate` checks value types when the call runs, because `$params` and `?x.key` have no value before. An argument is `required`, has a fixed `default`, or is `optional`: then the procedure gets `None` if the query leaves it out, and decides (`k1` and `b` come from the index). `NULL` is a type error for all of them.
+- **`Op::Call { args: CallArgs, yield_vars }`:** `CallArgs::exprs` walks every argument expression, so `collect_params`, `collect_properties`, and `collect_derived_exprs` never miss one.
 - **Downstream `MATCH` compatibility:** The `"object"` yield slot **must** be allocated with `VarType::Node` (reserving 6 bytes in `BindingId`) so downstream `MATCH` patterns joined via `IndexNestedLoopJoin` can probe `NodeId`/`EdgeId` without `BindingId` overlap.
-- **Upstream `LET` compatibility:** `Op::Sequence` flushes `apply_pending_properties` onto the left child before `IndexNestedLoopJoin`, so `LET ?seed = P1 CALL HYBRID_SEARCH({ ..., dense: { property: "emb", query: ?seed.emb } })` automatically materializes `?seed.emb` before `HybridSearchScan::begin`.
+- **Upstream `LET` compatibility:** `Op::Sequence` flushes `apply_pending_properties` onto the left child before `IndexNestedLoopJoin`, so `LET ?seed = P1 CALL HYBRID_SEARCH(..., dense_property="emb", dense_query=?seed.emb)` automatically materializes `?seed.emb` before `HybridSearchScan::begin`.
 
 ---
 

@@ -4,6 +4,7 @@ use std::fmt;
 use crate::query::logical::expr::{AggregateKind, DerivedExpr, LogicalExpr};
 use crate::query::logical::pattern::OpBasicGraphPattern;
 use crate::query::logical::update::UpdateAction;
+use crate::query::procedures::CallArgs;
 use crate::query::var::{Var, VarManager};
 
 /// Section selector in a `DESCRIBE` query.
@@ -92,191 +93,6 @@ pub struct AggregateSpec {
     pub target_var: Var,
 }
 
-/// Supported built-in MQL procedures invoked via `CALL <name>(...) YIELD ...`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ProcedureKind {
-    TextSearch,
-    Bm25Search,
-    HybridSearch,
-}
-
-impl fmt::Display for ProcedureKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TextSearch => write!(f, "TEXT_SEARCH"),
-            Self::Bm25Search => write!(f, "BM25_SEARCH"),
-            Self::HybridSearch => write!(f, "HYBRID_SEARCH"),
-        }
-    }
-}
-
-/// Arguments for `CALL HYBRID_SEARCH(...)`, boxed inside [`ProcedureCall`] to keep the enum small.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HybridSearchCall {
-    pub sparse_index: LogicalExpr,
-    pub sparse_query: LogicalExpr,
-    pub sparse_k1: Option<LogicalExpr>,
-    pub sparse_b: Option<LogicalExpr>,
-    pub dense_property: LogicalExpr,
-    pub dense_query: LogicalExpr,
-    pub dense_metric: Option<LogicalExpr>,
-    pub fusion: Option<LogicalExpr>,
-    pub alpha: Option<LogicalExpr>,
-    pub rrf_k: Option<LogicalExpr>,
-    pub oversample: Option<LogicalExpr>,
-    pub limit: Option<LogicalExpr>,
-    pub labels: Vec<LogicalExpr>,
-}
-
-/// Arguments for `CALL BM25_SEARCH(...)`, boxed inside [`ProcedureCall`] to keep the enum small.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Bm25SearchCall {
-    pub index_name: LogicalExpr,
-    pub query: LogicalExpr,
-    pub limit: Option<LogicalExpr>,
-    pub k1: Option<LogicalExpr>,
-    pub b: Option<LogicalExpr>,
-    pub labels: Vec<LogicalExpr>,
-}
-
-/// Typed logical arguments for built-in MQL `CALL` procedures.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ProcedureCall {
-    TextSearch {
-        args: Vec<LogicalExpr>,
-    },
-    Bm25Search(Box<Bm25SearchCall>),
-    HybridSearch(Box<HybridSearchCall>),
-}
-
-impl ProcedureCall {
-    pub fn kind(&self) -> ProcedureKind {
-        match self {
-            Self::TextSearch { .. } => ProcedureKind::TextSearch,
-            Self::Bm25Search(_) => ProcedureKind::Bm25Search,
-            Self::HybridSearch(_) => ProcedureKind::HybridSearch,
-        }
-    }
-
-    pub fn visit_exprs(&self, f: &mut impl FnMut(&LogicalExpr)) {
-        match self {
-            Self::TextSearch { args } => {
-                for arg in args {
-                    f(arg);
-                }
-            }
-            Self::Bm25Search(args) => {
-                f(&args.index_name);
-                f(&args.query);
-                if let Some(e) = &args.limit {
-                    f(e);
-                }
-                if let Some(e) = &args.k1 {
-                    f(e);
-                }
-                if let Some(e) = &args.b {
-                    f(e);
-                }
-                for e in &args.labels {
-                    f(e);
-                }
-            }
-            Self::HybridSearch(args) => {
-                f(&args.sparse_index);
-                f(&args.sparse_query);
-                if let Some(e) = &args.sparse_k1 {
-                    f(e);
-                }
-                if let Some(e) = &args.sparse_b {
-                    f(e);
-                }
-                f(&args.dense_property);
-                f(&args.dense_query);
-                if let Some(e) = &args.dense_metric {
-                    f(e);
-                }
-                if let Some(e) = &args.fusion {
-                    f(e);
-                }
-                if let Some(e) = &args.alpha {
-                    f(e);
-                }
-                if let Some(e) = &args.rrf_k {
-                    f(e);
-                }
-                if let Some(e) = &args.oversample {
-                    f(e);
-                }
-                if let Some(e) = &args.limit {
-                    f(e);
-                }
-                for e in &args.labels {
-                    f(e);
-                }
-            }
-        }
-    }
-
-    pub fn visit_exprs_mut(&mut self, f: &mut impl FnMut(&mut LogicalExpr)) {
-        match self {
-            Self::TextSearch { args } => {
-                for arg in args {
-                    f(arg);
-                }
-            }
-            Self::Bm25Search(args) => {
-                f(&mut args.index_name);
-                f(&mut args.query);
-                if let Some(e) = &mut args.limit {
-                    f(e);
-                }
-                if let Some(e) = &mut args.k1 {
-                    f(e);
-                }
-                if let Some(e) = &mut args.b {
-                    f(e);
-                }
-                for e in &mut args.labels {
-                    f(e);
-                }
-            }
-            Self::HybridSearch(args) => {
-                f(&mut args.sparse_index);
-                f(&mut args.sparse_query);
-                if let Some(e) = &mut args.sparse_k1 {
-                    f(e);
-                }
-                if let Some(e) = &mut args.sparse_b {
-                    f(e);
-                }
-                f(&mut args.dense_property);
-                f(&mut args.dense_query);
-                if let Some(e) = &mut args.dense_metric {
-                    f(e);
-                }
-                if let Some(e) = &mut args.fusion {
-                    f(e);
-                }
-                if let Some(e) = &mut args.alpha {
-                    f(e);
-                }
-                if let Some(e) = &mut args.rrf_k {
-                    f(e);
-                }
-                if let Some(e) = &mut args.oversample {
-                    f(e);
-                }
-                if let Some(e) = &mut args.limit {
-                    f(e);
-                }
-                for e in &mut args.labels {
-                    f(e);
-                }
-            }
-        }
-    }
-}
-
 /// Logical query operator corresponding to the C++ MQL `Op` AST interface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -355,7 +171,7 @@ pub enum Op {
         actions: Vec<UpdateAction>,
     },
     Call {
-        call: ProcedureCall,
+        args: CallArgs<LogicalExpr>,
         /// Pairs of `(canonical_output_name, target_var)`, e.g. `("object", ?object)`.
         yield_vars: Vec<(String, Var)>,
     },
@@ -607,8 +423,10 @@ impl Op {
                     action.refresh_vars(var_mgr);
                 }
             }
-            Self::Call { call, yield_vars } => {
-                call.visit_exprs_mut(&mut |arg| arg.refresh_vars(var_mgr));
+            Self::Call { args, yield_vars } => {
+                for arg in args.exprs_mut() {
+                    arg.refresh_vars(var_mgr);
+                }
                 for (_, v) in yield_vars {
                     var_mgr.refresh_var(v);
                 }
@@ -754,8 +572,10 @@ impl Op {
                     action.collect_params(out);
                 }
             }
-            Self::Call { call, .. } => {
-                call.visit_exprs(&mut |arg| arg.collect_params(out));
+            Self::Call { args, .. } => {
+                for arg in args.exprs() {
+                    arg.collect_params(out);
+                }
             }
             Self::ShowIndexes { .. }
             | Self::ShowTextIndexes { .. }
@@ -855,8 +675,10 @@ impl Op {
                     op.collect_derived_exprs(out);
                 }
             }
-            Self::Call { call, .. } => {
-                call.visit_exprs(&mut |arg| arg.collect_derived_exprs(out));
+            Self::Call { args, .. } => {
+                for arg in args.exprs() {
+                    arg.collect_derived_exprs(out);
+                }
             }
             Self::ShowIndexes { .. }
             | Self::ShowTextIndexes { .. }
@@ -962,8 +784,10 @@ impl Op {
                     action.collect_properties(out);
                 }
             }
-            Self::Call { call, .. } => {
-                call.visit_exprs(&mut |arg| arg.collect_properties(out));
+            Self::Call { args, .. } => {
+                for arg in args.exprs() {
+                    arg.collect_properties(out);
+                }
             }
             Self::ShowIndexes { .. }
             | Self::ShowTextIndexes { .. }
@@ -1222,8 +1046,10 @@ impl Op {
                     op.collect_referenced_vars(out);
                 }
             }
-            Self::Call { call, yield_vars } => {
-                call.visit_exprs(&mut |arg| arg.collect_vars(out));
+            Self::Call { args, yield_vars } => {
+                for arg in args.exprs() {
+                    arg.collect_vars(out);
+                }
                 for (_, v) in yield_vars {
                     out.insert(v.clone());
                 }
@@ -1479,35 +1305,8 @@ impl Op {
                 }
                 writeln!(f, "{})", pad)
             }
-            Self::Call { call, yield_vars } => {
-                write!(f, "{}OpCall({}(", pad, call.kind())?;
-                match call {
-                    ProcedureCall::TextSearch { args } => {
-                        for (i, arg) in args.iter().enumerate() {
-                            if i > 0 {
-                                write!(f, ", ")?;
-                            }
-                            write!(f, "{}", arg)?;
-                        }
-                    }
-                    ProcedureCall::Bm25Search(args) => {
-                        write!(f, "{}, {}", args.index_name, args.query)?;
-                        if let Some(lim) = &args.limit {
-                            write!(f, ", {}", lim)?;
-                        }
-                    }
-                    ProcedureCall::HybridSearch(args) => {
-                        write!(
-                            f,
-                            "sparse=({}, {}), dense=({}, {})",
-                            args.sparse_index,
-                            args.sparse_query,
-                            args.dense_property,
-                            args.dense_query
-                        )?;
-                    }
-                }
-                write!(f, ") -> [")?;
+            Self::Call { args, yield_vars } => {
+                write!(f, "{}OpCall({} -> [", pad, args)?;
                 for (i, (slot, var)) in yield_vars.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;

@@ -5,7 +5,7 @@ use hupaludb::{
     BPlusTree, BufferManager, Database, Params, Record, Tensor, Value,
 };
 
-// A folder of its own: tensor sidecars are written next to `graph.db`.
+// A folder of its own per test.
 fn temp_db() -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();
     let db = Database::create(dir.path()).unwrap();
@@ -367,15 +367,15 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
     // 1. Default RRF with shared label filter :Published -> P5 excluded, P1 ranks #1 (strong in both!)
     let rrf = db
         .query_with_params(
-            r#"CALL HYBRID_SEARCH({
-                sparse: { index: "paper_bm25", query: "bm25 hybrid graph" },
-                dense:  { property: "emb", query: $qvec, metric: "cosine" },
-                fusion: "rrf",
-                alpha: 0.5,
-                rrf_k: 60,
-                limit: 4,
-                label: "Published"
-            }) YIELD ?object, ?score, ?sparse_score, ?dense_score
+            r#"CALL HYBRID_SEARCH(
+                sparse_index="paper_bm25", sparse_query="bm25 hybrid graph",
+                dense_property="emb", dense_query=$qvec, dense_metric="cosine",
+                fusion="rrf",
+                alpha=0.5,
+                rrf_k=60,
+                limit=4,
+                label="Published"
+            ) YIELD ?object, ?score, ?sparse_score, ?dense_score
             RETURN ?object.title, ?score, ?sparse_score, ?dense_score"#,
             &params,
         )
@@ -395,14 +395,14 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
     // 2. Linear fusion with min-max normalization + dense backfill
     let linear = db
         .query_with_params(
-            r#"CALL HYBRID_SEARCH({
-                sparse: { index: "paper_bm25", query: "bm25 hybrid graph" },
-                dense:  { property: "emb", query: $qvec, metric: "cosine" },
-                fusion: "linear",
-                alpha: 0.5,
-                limit: 4,
-                labels: ["Paper", "Published"]
-            }) YIELD ?object, ?score
+            r#"CALL HYBRID_SEARCH(
+                sparse_index="paper_bm25", sparse_query="bm25 hybrid graph",
+                dense_property="emb", dense_query=$qvec, dense_metric="cosine",
+                fusion="linear",
+                alpha=0.5,
+                limit=4,
+                labels=["Paper", "Published"]
+            ) YIELD ?object, ?score
             RETURN ?object.title, ?score"#,
             &params,
         )
@@ -412,14 +412,14 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
     // 3. DBSF fusion with dot_product metric
     let dbsf = db
         .query_with_params(
-            r#"CALL HYBRID_SEARCH({
-                sparse: { index: "paper_bm25", query: "bm25 hybrid graph" },
-                dense:  { property: "emb", query: $qvec, metric: "dot_product" },
-                fusion: "dbsf",
-                alpha: 0.5,
-                limit: 4,
-                label: "Published"
-            }) YIELD ?object, ?score
+            r#"CALL HYBRID_SEARCH(
+                sparse_index="paper_bm25", sparse_query="bm25 hybrid graph",
+                dense_property="emb", dense_query=$qvec, dense_metric="dot_product",
+                fusion="dbsf",
+                alpha=0.5,
+                limit=4,
+                label="Published"
+            ) YIELD ?object, ?score
             RETURN ?object.title, ?score"#,
             &params,
         )
@@ -430,12 +430,12 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
     let from_node = db
         .query(
             r#"LET ?seed = P1
-               CALL HYBRID_SEARCH({
-                   sparse: { index: "paper_bm25", query: "bm25 hybrid" },
-                   dense:  { property: "emb", query: ?seed.emb, metric: "euclidean" },
-                   limit: 2,
-                   label: "Published"
-               }) YIELD ?object, ?score
+               CALL HYBRID_SEARCH(
+                   sparse_index="paper_bm25", sparse_query="bm25 hybrid",
+                   dense_property="emb", dense_query=?seed.emb, dense_metric="euclidean",
+                   limit=2,
+                   label="Published"
+               ) YIELD ?object, ?score
                RETURN ?object.title"#,
         )
         .unwrap();
@@ -443,16 +443,15 @@ fn test_hybrid_search_rrf_linear_backfill_dbsf_and_filters() {
 
     // 5. Validation errors: dimension mismatch & invalid fusion
     let bad_params = Params::new().set("qvec", Value::Tensor(Tensor::F32(Arc::from(vec![1.0f32, 0.0]))));
-    assert!(
-        db.query_with_params(
-            r#"CALL HYBRID_SEARCH({
-                sparse: { index: "paper_bm25", query: "graph" },
-                dense:  { property: "emb", query: $qvec }
-            }) YIELD ?object RETURN ?object"#,
+    let err = db
+        .query_with_params(
+            r#"CALL HYBRID_SEARCH("paper_bm25", "graph", "emb", $qvec)
+               YIELD ?object RETURN ?object"#,
             &bad_params,
         )
-        .is_err()
-    );
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("does not match the dimension"), "{err}");
 }
 
 /// T4: with `normalization: "identity"`, stopwords are still removed whatever their case
@@ -719,13 +718,13 @@ fn test_hybrid_search_cosine_similarity_metric() {
 
     let run = |metric: &str| {
         db.query(&format!(
-            r#"CALL HYBRID_SEARCH({{
-                sparse: {{ index: "body_bm25", query: "graph" }},
-                dense: {{ property: "emb", query: tensor([1.0, 0.0, 0.0]), metric: "{metric}" }},
-                fusion: "linear",
-                alpha: 0.5,
-                limit: 4
-            }}) YIELD ?object, ?score, ?dense_score
+            r#"CALL HYBRID_SEARCH(
+                sparse_index="body_bm25", sparse_query="graph",
+                dense_property="emb", dense_query=tensor([1.0, 0.0, 0.0]), dense_metric="{metric}",
+                fusion="linear",
+                alpha=0.5,
+                limit=4
+            ) YIELD ?object, ?score, ?dense_score
             RETURN ?object, ?score, ?dense_score"#
         ))
         .unwrap()

@@ -192,11 +192,11 @@ d1->d2 :CITES
 
         const hybrid = (
           await db.query(
-            `CALL HYBRID_SEARCH({
-              sparse: { index: "doc_bm25", query: "graph" },
-              dense:  { property: "emb", query: $qvec, metric: "cosine" },
-              limit: 2
-            }) YIELD ?object, ?score
+            `CALL HYBRID_SEARCH(
+              sparse_index="doc_bm25", sparse_query="graph",
+              dense_property="emb", dense_query=$qvec, dense_metric="cosine",
+              limit=2
+            ) YIELD ?object, ?score
             RETURN ?object.title, ?score`,
             { qvec: new Tensor([0.95, 0.05, 0]) },
           )

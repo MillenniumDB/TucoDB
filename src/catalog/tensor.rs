@@ -90,7 +90,7 @@ impl fmt::Display for TensorDType {
     }
 }
 
-/// Datatype and dimension of a tensor. Each type of a property key has its own sidecar files.
+/// Datatype and dimension of a tensor. Each type of a property key has its own tensor stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TensorType {
     pub dtype: TensorDType,
@@ -103,7 +103,7 @@ impl TensorType {
         Self { dtype, dim }
     }
 
-    /// The name used in sidecar file names, such as `f32x3`.
+    /// A short name, such as `f32x3` (used in import spill file names).
     pub fn file_tag(self) -> String {
         let dtype = match self.dtype {
             TensorDType::F32 => "f32",

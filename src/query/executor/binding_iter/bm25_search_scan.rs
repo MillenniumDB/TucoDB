@@ -9,6 +9,7 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
 use crate::query::explain::PlanNode;
 use crate::query::expr::BindingExpr;
+use crate::query::procedures::CallArgs;
 use crate::query::var::Var;
 use crate::storage::bplus_tree::Record;
 use crate::storage::sparse_search::{Bm25Config, Bm25SearchHit, EntityFilter};
@@ -83,52 +84,22 @@ pub(crate) fn intersect_sorted_u64(a: &[u64], b: &[u64]) -> Vec<u64> {
     out
 }
 
-/// Evaluates label filter expressions and builds a shared [`EntityFilter`].
+/// Builds a shared [`EntityFilter`] for entities that have all of `labels`.
 ///
 /// Returns `Ok(None)` if any required label does not exist or the label intersection is empty
 /// (callers should short-circuit to 0 results).
 pub(crate) fn resolve_entity_filter(
     ctx: &ExecutionContext,
     target: IndexTarget,
-    label_exprs: &[Box<dyn BindingExpr>],
+    labels: &[&str],
 ) -> Result<Option<EntityFilter>> {
-    if label_exprs.is_empty() {
-        return Ok(Some(EntityFilter::All));
-    }
-
-    let mut label_ids = Vec::with_capacity(label_exprs.len());
-    for expr in label_exprs {
-        match expr.eval(ctx)?.as_ref() {
-            Value::String(s) => {
-                let lid = ctx.catalog.get_label_id(s);
-                if !lid.is_valid() {
-                    return Ok(None);
-                }
-                label_ids.push(lid);
-            }
-            Value::List(items) => {
-                for item in items {
-                    let Value::String(s) = item else {
-                        return Err(DatabaseError::QueryExecution(format!(
-                            "Label filter list must contain strings, got {:?}",
-                            item
-                        )));
-                    };
-                    let lid = ctx.catalog.get_label_id(s);
-                    if !lid.is_valid() {
-                        return Ok(None);
-                    }
-                    label_ids.push(lid);
-                }
-            }
-            Value::Null => {}
-            other => {
-                return Err(DatabaseError::QueryExecution(format!(
-                    "Label filter must be a string or list of strings, got {:?}",
-                    other
-                )));
-            }
+    let mut label_ids = Vec::with_capacity(labels.len());
+    for label in labels {
+        let lid = ctx.catalog.get_label_id(label);
+        if !lid.is_valid() {
+            return Ok(None);
         }
+        label_ids.push(lid);
     }
 
     if label_ids.is_empty() {
@@ -179,12 +150,7 @@ struct ResolvedBm25Hit {
 /// Physical Volcano iterator for `CALL BM25_SEARCH(...) YIELD ...`.
 #[derive(Debug)]
 pub struct Bm25SearchScan {
-    index_name: Box<dyn BindingExpr>,
-    query: Box<dyn BindingExpr>,
-    limit: Option<Box<dyn BindingExpr>>,
-    k1: Option<Box<dyn BindingExpr>>,
-    b: Option<Box<dyn BindingExpr>>,
-    labels: Vec<Box<dyn BindingExpr>>,
+    args: CallArgs<Box<dyn BindingExpr>>,
     /// Pairs of `(canonical_slot_name, target_var)`: `"object"`, `"score"`, `"match"`.
     yield_vars: Vec<(String, Var)>,
     results: Vec<ResolvedBm25Hit>,
@@ -192,64 +158,13 @@ pub struct Bm25SearchScan {
 }
 
 impl Bm25SearchScan {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        index_name: Box<dyn BindingExpr>,
-        query: Box<dyn BindingExpr>,
-        limit: Option<Box<dyn BindingExpr>>,
-        k1: Option<Box<dyn BindingExpr>>,
-        b: Option<Box<dyn BindingExpr>>,
-        labels: Vec<Box<dyn BindingExpr>>,
-        yield_vars: Vec<(String, Var)>,
-    ) -> Self {
+    pub fn new(args: CallArgs<Box<dyn BindingExpr>>, yield_vars: Vec<(String, Var)>) -> Self {
         Self {
-            index_name,
-            query,
-            limit,
-            k1,
-            b,
-            labels,
+            args,
             yield_vars,
             results: Vec::new(),
             cursor: 0,
         }
-    }
-}
-
-pub(crate) fn eval_optional_f64(
-    expr: &Option<Box<dyn BindingExpr>>,
-    ctx: &ExecutionContext,
-    name: &str,
-) -> Result<Option<f64>> {
-    let Some(e) = expr else {
-        return Ok(None);
-    };
-    match e.eval(ctx)?.as_ref() {
-        Value::Double(v) => Ok(Some(*v)),
-        Value::Int(v) => Ok(Some(*v as f64)),
-        Value::Null => Ok(None),
-        other => Err(DatabaseError::QueryExecution(format!(
-            "Option \"{}\" must be a number, got {:?}",
-            name, other
-        ))),
-    }
-}
-
-pub(crate) fn eval_optional_usize(
-    expr: &Option<Box<dyn BindingExpr>>,
-    ctx: &ExecutionContext,
-    name: &str,
-) -> Result<Option<usize>> {
-    let Some(e) = expr else {
-        return Ok(None);
-    };
-    match e.eval(ctx)?.as_ref() {
-        Value::Int(v) if *v >= 0 => Ok(Some(*v as usize)),
-        Value::Null => Ok(None),
-        other => Err(DatabaseError::QueryExecution(format!(
-            "Option \"{}\" must be a non-negative integer, got {:?}",
-            name, other
-        ))),
     }
 }
 
@@ -259,52 +174,29 @@ impl BindingIter for Bm25SearchScan {
         self.results.clear();
         self.cursor = 0;
 
-        let index_name = match self.index_name.eval(ctx)?.as_ref() {
-            Value::String(s) => s.to_string(),
-            Value::Null => return Ok(()),
-            other => {
-                return Err(DatabaseError::QueryExecution(format!(
-                    "BM25_SEARCH index_name must be a string, got {:?}",
-                    other
-                )));
-            }
-        };
-
-        let query = match self.query.eval(ctx)?.as_ref() {
-            Value::String(s) => s.to_string(),
-            Value::Null => return Ok(()),
-            other => {
-                return Err(DatabaseError::QueryExecution(format!(
-                    "BM25_SEARCH query must be a string, got {:?}",
-                    other
-                )));
-            }
-        };
-
-        let top_k = eval_optional_usize(&self.limit, ctx, "limit")?.unwrap_or(usize::MAX);
+        let args = self.args.evaluate(ctx)?;
+        let index_name = args.string("index_name");
+        let top_k = args.opt_uint("limit").unwrap_or(usize::MAX);
         if top_k == 0 {
             return Ok(());
         }
 
-        let k1 = eval_optional_f64(&self.k1, ctx, "k1")?;
-        let b = eval_optional_f64(&self.b, ctx, "b")?;
-
-        let Some((meta, idx)) = ctx.catalog.get_bm25_index(&index_name) else {
+        let Some((meta, idx)) = ctx.catalog.get_bm25_index(index_name) else {
             return Err(DatabaseError::QueryExecution(format!(
                 "BM25 index \"{}\" does not exist",
                 index_name
             )));
         };
 
-        let Some(filter) = resolve_entity_filter(ctx, meta.target, &self.labels)? else {
+        let Some(filter) = resolve_entity_filter(ctx, meta.target, &args.strings("labels"))? else {
             return Ok(());
         };
 
         let hits = idx.search_top_k_with_cancel(
-            &query,
+            args.string("query"),
             top_k,
-            k1,
-            b,
+            args.opt_number("k1"),
+            args.opt_number("b"),
             &filter,
             Some(ctx.interruption_requested.as_ref()),
         )?;

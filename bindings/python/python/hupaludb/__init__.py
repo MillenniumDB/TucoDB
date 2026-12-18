@@ -26,6 +26,25 @@ from ._hupaludb import (
     open_or_create,
 )
 
+# The embedded server is present when the extension is built with the (default-on) `server` feature.
+try:
+    from ._hupaludb import Server, serve
+except ImportError:  # pragma: no cover - built without the server feature
+    Server = None
+    serve = None
+from .client import (
+    RemoteBatchTx,
+    RemoteCancelToken,
+    RemoteDatabase,
+    RemoteDatabaseStats,
+    RemoteExplainReport,
+    RemoteMutationSummary,
+    RemoteQueryResult,
+    RemoteRow,
+    RemoteRowStream,
+    connect,
+)
+
 __version__ = "0.1.0"
 
 __all__ = [
@@ -55,4 +74,16 @@ __all__ = [
     "import_stdin",
     "open",
     "open_or_create",
+    "Server",
+    "serve",
+    "connect",
+    "RemoteBatchTx",
+    "RemoteCancelToken",
+    "RemoteDatabase",
+    "RemoteDatabaseStats",
+    "RemoteExplainReport",
+    "RemoteMutationSummary",
+    "RemoteQueryResult",
+    "RemoteRow",
+    "RemoteRowStream",
 ]

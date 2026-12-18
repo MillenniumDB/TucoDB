@@ -20,10 +20,14 @@ export {
   openFromFiles,
   openOrCreate,
   type ClientOptions,
+  type RunResult,
 } from "./client.js";
 
 export {
   CancelToken,
+  GraphEdge,
+  GraphNode,
+  GraphPath,
   HupaluError,
   QueryResult,
   Row,
@@ -37,6 +41,7 @@ export {
   type GraphBundle,
   type GraphFileMap,
   type GraphFilesInput,
+  type GraphPathStep,
   type ImportQmOptions,
   type ImportSummary,
   type MutationSummary,
@@ -46,6 +51,7 @@ export {
   type Params,
   type QueryOptions,
   type QueryValue,
+  type StatementResult,
   type StorageMode,
   type StreamOptions,
   type TensorDType,

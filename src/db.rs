@@ -9,7 +9,7 @@ use std::thread::ThreadId;
 
 use crate::catalog::{
     BulkImporter, FormatVersion, GraphCatalog, ImportConfig, ImportSummary, IndexTarget, NodeId,
-    NodeName, SecondaryIndex, SecondaryIndexMeta, Value,
+    NodeName, SecondaryIndex, SecondaryIndexMeta, TensorDType, Value,
 };
 use crate::error::{DatabaseError, Result};
 use crate::platform::time::Instant;
@@ -99,6 +99,48 @@ pub struct DatabaseStats {
     pub key_count: usize,
     pub secondary_index_count: usize,
     pub page_count: u32,
+}
+
+/// Summary of a label's dictionary entry and entity counts in [`SchemaSummary`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelSchema {
+    pub id: u32,
+    pub name: String,
+    pub node_count: u64,
+    pub edge_count: u64,
+}
+
+/// Summary of a property key's dictionary entry and entity counts in [`SchemaSummary`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropertyKeySchema {
+    pub id: u32,
+    pub name: String,
+    pub node_count: u64,
+    pub edge_count: u64,
+}
+
+/// Summary of a tensor property type in [`SchemaSummary`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TensorPropertySchema {
+    pub key_id: u32,
+    pub key_name: String,
+    pub dtype: TensorDType,
+    pub dim: u32,
+    /// Nodes that hold a tensor of this type under this key.
+    pub node_count: u32,
+    /// Edges that hold a tensor of this type under this key.
+    pub edge_count: u32,
+}
+
+/// Consistent snapshot of a graph's schema, dictionaries, tensor types, and secondary indexes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaSummary {
+    pub format_version: FormatVersion,
+    pub stats: DatabaseStats,
+    pub labels: Vec<LabelSchema>,
+    pub property_keys: Vec<PropertyKeySchema>,
+    pub tensors: Vec<TensorPropertySchema>,
+    pub secondary_indexes: Vec<SecondaryIndexMeta>,
 }
 
 /// A single materialized result row from an MQL query.
@@ -714,6 +756,84 @@ impl Database {
         })
     }
 
+    /// Returns a deterministic snapshot of the graph's schema: format version, high-level stats,
+    /// labels, property keys, tensor property types, and registered secondary indexes.
+    pub fn schema_summary(&self) -> Result<SchemaSummary> {
+        let _guard = self.rw_gate.acquire_read()?;
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
+        let stats = self.catalog.stats.read().unwrap();
+        let page_count = self.buffer_manager.page_count(self.catalog.graph_id)?;
+
+        let db_stats = DatabaseStats {
+            node_count: stats.node_count,
+            edge_count: stats.edge_count,
+            node_label_count: stats.node_label_count,
+            node_key_count: stats.node_key_count,
+            edge_key_count: stats.edge_key_count,
+            label_count: stats.labels.len(),
+            key_count: stats.keys.len(),
+            secondary_index_count: stats.secondary_indexes.len(),
+            page_count,
+        };
+
+        let mut labels: Vec<LabelSchema> = stats
+            .labels
+            .iter()
+            .map(|(name, info)| LabelSchema {
+                id: info.id,
+                name: name.clone(),
+                node_count: info.node_count,
+                edge_count: info.edge_count,
+            })
+            .collect();
+        labels.sort_by_key(|l| l.id);
+
+        let mut property_keys: Vec<PropertyKeySchema> = stats
+            .keys
+            .iter()
+            .map(|(name, info)| PropertyKeySchema {
+                id: info.id,
+                name: name.clone(),
+                node_count: info.node_count,
+                edge_count: info.edge_count,
+            })
+            .collect();
+        property_keys.sort_by_key(|k| k.id);
+
+        let tensors: Vec<TensorPropertySchema> = stats
+            .tensor_types
+            .values()
+            .map(|meta| {
+                let key_name = stats
+                    .keys_vec
+                    .get(meta.key_id as usize)
+                    .cloned()
+                    .unwrap_or_else(|| format!("<key:{}>", meta.key_id));
+                Ok(TensorPropertySchema {
+                    key_id: meta.key_id,
+                    key_name,
+                    dtype: meta.ty.dtype,
+                    dim: meta.ty.dim,
+                    node_count: self.catalog.tensor_count(meta, false)?,
+                    edge_count: self.catalog.tensor_count(meta, true)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+
+        let mut secondary_indexes: Vec<SecondaryIndexMeta> =
+            stats.secondary_indexes.values().cloned().collect();
+        secondary_indexes.sort_by_key(|m| m.id);
+
+        Ok(SchemaSummary {
+            format_version: self.catalog.format_version(),
+            stats: db_stats,
+            labels,
+            property_keys,
+            tensors,
+            secondary_indexes,
+        })
+    }
+
     /// Checks the structure of the whole database file: every B+tree, the agreement of
     /// paired trees, the stored statistics, the ownership of every page and the free list, and
     /// the text and BM25 indexes' document frequencies. Returns the problems found, empty when
@@ -722,6 +842,14 @@ impl Database {
         let _guard = self.rw_gate.acquire_read()?;
         self.buffer_manager.check_usable(self.catalog.graph_id)?;
         self.catalog.check_integrity()
+    }
+
+    /// Executes `f` while holding a shared read permit, preventing concurrent writers from
+    /// modifying the database files while allowing concurrent readers to proceed.
+    pub fn with_read_lock<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let _guard = self.rw_gate.acquire_read()?;
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
+        f()
     }
 
     /// Resolves a `NodeId` to its typed [`NodeName`] (useful for displaying or exporting nodes).
@@ -1007,6 +1135,18 @@ impl Database {
         params: &Params,
         cancel_token: Arc<AtomicBool>,
     ) -> Result<StatementOutput> {
+        self.execute_statement_with_cancel_and_hook(mql, params, cancel_token, None)
+    }
+
+    /// Like [`Self::execute_statement_with_cancel`], with an optional external [`InterruptHook`]
+    /// for read queries and updates.
+    pub fn execute_statement_with_cancel_and_hook(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel_token: Arc<AtomicBool>,
+        interrupt_hook: Option<InterruptHook>,
+    ) -> Result<StatementOutput> {
         let permit = RwGate::acquire_read_owned(&self.rw_gate)?;
         self.buffer_manager.check_usable(self.catalog.graph_id)?;
 
@@ -1037,7 +1177,8 @@ impl Database {
         if matches!(op, Op::Update { .. }) {
             // Release the read permit before acquiring the exclusive write permit.
             drop(permit);
-            let summary = self.execute_with_cancel(mql, params, cancel_token)?;
+            let summary =
+                self.execute_with_cancel_and_hook(mql, params, cancel_token, interrupt_hook)?;
             return Ok(StatementOutput::Update(summary));
         }
 
@@ -1056,7 +1197,7 @@ impl Database {
             .with_params(Arc::new(params.clone()))
             .with_cancel_token(cancel_token);
 
-        Ok(StatementOutput::Query(RowStream {
+        let mut stream = RowStream {
             columns: Arc::from(col_names),
             proj_vars,
             plan: Some(plan),
@@ -1064,7 +1205,11 @@ impl Database {
             started: false,
             finished: false,
             _read_permit: Some(permit),
-        }))
+        };
+        if interrupt_hook.is_some() {
+            stream.set_interrupt_hook(interrupt_hook);
+        }
+        Ok(StatementOutput::Query(stream))
     }
 
     /// Generates an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query without parameters.

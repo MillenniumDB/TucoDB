@@ -7,6 +7,7 @@ pub mod logical;
 pub mod optimizer;
 pub mod params;
 pub mod parser;
+pub mod procedures;
 pub mod var;
 
 pub use builder::PlanBuilder;

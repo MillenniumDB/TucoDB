@@ -296,7 +296,7 @@ enum CachedQuery {
 }
 
 /// Zero-materialization tensor distance expression when at least one operand is an entity property
-/// (`?entity.key`) stored in a sidecar tensor store: avoids allocating a full `Vec<f32>`/`Vec<f64>`
+/// (`?entity.key`) stored in a tensor store: avoids allocating a full `Vec<f32>`/`Vec<f64>`
 /// for every scanned row and caches the query-side tensor when its source hasn't changed.
 #[derive(Debug)]
 pub struct TensorPropDistanceExpr {

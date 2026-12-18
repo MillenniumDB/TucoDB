@@ -19,7 +19,7 @@ use hupaludb::platform::time::Instant;
 use hupaludb::{
     BulkImporter, Database, DatabaseConfig, DatabaseStats, ExplainReport, GraphCatalog,
     ImportConfig, ImportSummary, InterruptHook, MemFs, MutationSummary, OwnedWriteTransaction,
-    QueryResult as EngineQueryResult, RowStream as EngineRowStream, Vfs,
+    QueryResult as EngineQueryResult, RowStream as EngineRowStream, StatementOutput, Vfs,
 };
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
@@ -27,9 +27,7 @@ use wasm_bindgen::prelude::*;
 use crate::errors::{invalid_arg, io_err, make_coded_err, to_js_err};
 use crate::opfs_sah_pool::{OpfsSahPoolBackend, OpfsSahPoolVfs};
 use crate::table::format_ascii_table;
-use crate::values::{
-    ResolvedValue, TensorOutput, js_value_to_params,
-};
+use crate::values::{JsOutput, ResolvedValue, ValueResolver, js_value_to_params};
 
 const DEFAULT_BATCH_SIZE: u32 = 1024;
 
@@ -340,14 +338,12 @@ fn extract_bundle_entries(files: &JsValue) -> Result<Vec<(String, Vec<u8>)>, JsV
 
 fn resolve_engine_row(
     row: hupaludb::Row,
-    catalog: &GraphCatalog,
+    resolver: &mut ValueResolver<'_>,
 ) -> hupaludb::Result<Vec<ResolvedValue>> {
-    let raw_vals = row.into_values();
-    let mut resolved = Vec::with_capacity(raw_vals.len());
-    for val in raw_vals {
-        resolved.push(ResolvedValue::from_engine_value(val, catalog)?);
-    }
-    Ok(resolved)
+    row.into_values()
+        .into_iter()
+        .map(|val| resolver.resolve(val))
+        .collect()
 }
 
 fn resolve_engine_result(
@@ -355,20 +351,21 @@ fn resolve_engine_result(
     catalog: &GraphCatalog,
 ) -> hupaludb::Result<WasmQueryResult> {
     let columns: Arc<[String]> = Arc::from(result.columns());
+    let mut resolver = ValueResolver::new(catalog);
     let mut rows = Vec::with_capacity(result.len());
     for row in result.into_rows() {
-        rows.push(resolve_engine_row(row, catalog)?);
+        rows.push(resolve_engine_row(row, &mut resolver)?);
     }
     Ok(WasmQueryResult { columns, rows })
 }
 
 fn row_values_to_js_array(
     values: &[ResolvedValue],
-    tensors: TensorOutput,
+    output: JsOutput,
 ) -> Result<Array, JsValue> {
     let arr = Array::new_with_length(values.len() as u32);
     for (i, val) in values.iter().enumerate() {
-        arr.set(i as u32, val.to_js(tensors)?);
+        arr.set(i as u32, val.to_js(output)?);
     }
     Ok(arr)
 }
@@ -599,18 +596,18 @@ impl WasmRow {
 
     pub fn at(&self, index: i32) -> Result<JsValue, JsValue> {
         let i = self.resolve_index(index)?;
-        self.values[i].to_js(TensorOutput::Class)
+        self.values[i].to_js(JsOutput::Class)
     }
 
     pub fn get(&self, name: &str) -> Result<JsValue, JsValue> {
         let idx = self
             .find_column(name)
             .ok_or_else(|| invalid_arg(format!("Unknown column '{}'", name)))?;
-        self.values[idx].to_js(TensorOutput::Class)
+        self.values[idx].to_js(JsOutput::Class)
     }
 
     pub fn values(&self) -> Result<Array, JsValue> {
-        row_values_to_js_array(&self.values, TensorOutput::Class)
+        row_values_to_js_array(&self.values, JsOutput::Class)
     }
 
     #[wasm_bindgen(js_name = "toObject")]
@@ -618,7 +615,7 @@ impl WasmRow {
         let strip = strip_prefix.unwrap_or(true);
         let obj = Object::new();
         for (col, val) in self.columns.iter().zip(self.values.iter()) {
-            set_prop(&obj, column_key(col, strip), val.to_js(TensorOutput::Class)?)?;
+            set_prop(&obj, column_key(col, strip), val.to_js(JsOutput::Class)?)?;
         }
         Ok(obj)
     }
@@ -680,12 +677,12 @@ impl WasmQueryResult {
     }
 
     /// Returns all rows as a compact JS `Array<Array<QueryValue>>` for efficient Worker RPC transfer.
-    /// Tensors are typed arrays here, not `Tensor` objects.
+    /// Tensors and graph objects are in wire form (see [`JsOutput::Wire`]), not classes.
     #[wasm_bindgen(js_name = "toRawRows")]
     pub fn to_raw_rows(&self) -> Result<Array, JsValue> {
         let arr = Array::new_with_length(self.rows.len() as u32);
         for (i, row) in self.rows.iter().enumerate() {
-            arr.set(i as u32, row_values_to_js_array(row, TensorOutput::TypedArray)?.into());
+            arr.set(i as u32, row_values_to_js_array(row, JsOutput::Wire)?.into());
         }
         Ok(arr)
     }
@@ -697,7 +694,7 @@ impl WasmQueryResult {
         for (idx, row) in self.rows.iter().enumerate() {
             let obj = Object::new();
             for (col, val) in self.columns.iter().zip(row.iter()) {
-                set_prop(&obj, column_key(col, strip), val.to_js(TensorOutput::Class)?)?;
+                set_prop(&obj, column_key(col, strip), val.to_js(JsOutput::Class)?)?;
             }
             arr.set(idx as u32, obj.into());
         }
@@ -725,16 +722,29 @@ pub struct WasmRowStream {
 }
 
 impl WasmRowStream {
+    fn new(stream: EngineRowStream, cancel_flag: Arc<AtomicBool>, db: &Database) -> Self {
+        Self {
+            columns: Arc::from(stream.columns()),
+            cancel_flag,
+            inner: Some(StreamInner {
+                stream,
+                catalog: Arc::clone(db.catalog()),
+            }),
+        }
+    }
+
     fn pull_batch_resolved(&mut self, max_rows: usize) -> Result<Vec<Vec<ResolvedValue>>, JsValue> {
         let Some(state) = self.inner.as_mut() else {
             return Ok(Vec::new());
         };
 
+        let catalog = Arc::clone(&state.catalog);
+        let mut resolver = ValueResolver::new(&catalog);
         let mut batch = Vec::with_capacity(max_rows.min(1024));
         let mut exhausted = false;
         for _ in 0..max_rows {
             match state.stream.next_row() {
-                Ok(Some(row)) => match resolve_engine_row(row, &state.catalog) {
+                Ok(Some(row)) => match resolve_engine_row(row, &mut resolver) {
                     Ok(vals) => batch.push(vals),
                     Err(err) => {
                         self.inner = None;
@@ -805,8 +815,8 @@ impl WasmRowStream {
     }
 
     /// Pulls up to `size` rows (default: 1024) as a compact JS `Array<Array<QueryValue>>` for
-    /// Worker RPC streaming without intermediate `WasmRow` allocations. Tensors are typed arrays here, not
-    /// `Tensor` objects.
+    /// Worker RPC streaming without intermediate `WasmRow` allocations. Tensors and graph objects are
+    /// in wire form (see [`JsOutput::Wire`]), not classes.
     #[wasm_bindgen(js_name = "nextRawBatch")]
     pub fn next_raw_batch(&mut self, size: Option<u32>) -> Result<Array, JsValue> {
         let max_rows = size.unwrap_or(DEFAULT_BATCH_SIZE);
@@ -816,7 +826,7 @@ impl WasmRowStream {
         let batch = self.pull_batch_resolved(max_rows as usize)?;
         let arr = Array::new_with_length(batch.len() as u32);
         for (i, vals) in batch.into_iter().enumerate() {
-            arr.set(i as u32, row_values_to_js_array(&vals, TensorOutput::TypedArray)?.into());
+            arr.set(i as u32, row_values_to_js_array(&vals, JsOutput::Wire)?.into());
         }
         Ok(arr)
     }
@@ -830,12 +840,13 @@ impl WasmRowStream {
             });
         };
 
+        let mut resolver = ValueResolver::new(&state.catalog);
         let mut rows = Vec::new();
         loop {
             match state.stream.next_row() {
-                Ok(Some(row)) => rows.push(
-                    resolve_engine_row(row, &state.catalog).map_err(to_js_err)?,
-                ),
+                Ok(Some(row)) => {
+                    rows.push(resolve_engine_row(row, &mut resolver).map_err(to_js_err)?);
+                }
                 Ok(None) => break,
                 Err(err) => return Err(to_js_err(err)),
             }
@@ -888,7 +899,7 @@ impl WasmWriteTransaction {
                 "Write transaction is already closed (committed or rolled back)",
             )
         })?;
-        let parsed_params = js_value_to_params(&params)?;
+        let parsed_params = js_value_to_params(&params, tx.catalog().graph_id)?;
         let hook = extract_interrupt_hook(&options)?;
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let summary = tx
@@ -904,7 +915,7 @@ impl WasmWriteTransaction {
                 "Write transaction is already closed (committed or rolled back)",
             )
         })?;
-        let parsed_params = js_value_to_params(&params)?;
+        let parsed_params = js_value_to_params(&params, tx.catalog().graph_id)?;
         let result = tx.query_with_params(mql, &parsed_params).map_err(to_js_err)?;
         resolve_engine_result(result, tx.catalog()).map_err(to_js_err)
     }
@@ -1205,7 +1216,7 @@ impl WasmDatabase {
         options: JsValue,
     ) -> Result<WasmQueryResult, JsValue> {
         let db = self.require_db()?;
-        let parsed_params = js_value_to_params(&params)?;
+        let parsed_params = js_value_to_params(&params, db.catalog().graph_id)?;
         let hook = extract_interrupt_hook(&options)?;
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let mut stream = db
@@ -1227,7 +1238,7 @@ impl WasmDatabase {
         options: JsValue,
     ) -> Result<WasmRowStream, JsValue> {
         let db = self.require_db()?;
-        let parsed_params = js_value_to_params(&params)?;
+        let parsed_params = js_value_to_params(&params, db.catalog().graph_id)?;
         let hook = extract_interrupt_hook(&options)?;
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let mut stream = db
@@ -1236,15 +1247,40 @@ impl WasmDatabase {
         if hook.is_some() {
             stream.set_interrupt_hook(hook);
         }
-        let columns: Arc<[String]> = Arc::from(stream.columns());
-        Ok(WasmRowStream {
-            columns,
-            cancel_flag,
-            inner: Some(StreamInner {
-                stream,
-                catalog: Arc::clone(db.catalog()),
-            }),
-        })
+        Ok(WasmRowStream::new(stream, cancel_flag, db))
+    }
+
+    /// Runs any MQL statement. Returns `{ kind: "rows", stream }` with a [`WasmRowStream`],
+    /// `{ kind: "update", summary }` once the update is committed, or `{ kind: "explain", report }`.
+    pub fn run(&self, mql: &str, params: JsValue, options: JsValue) -> Result<Object, JsValue> {
+        let db = self.require_db()?;
+        let parsed_params = js_value_to_params(&params, db.catalog().graph_id)?;
+        let hook = extract_interrupt_hook(&options)?;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let output = db
+            .execute_statement_with_cancel_and_hook(
+                mql,
+                &parsed_params,
+                Arc::clone(&cancel_flag),
+                hook,
+            )
+            .map_err(to_js_err)?;
+        let (kind, key, value) = match output {
+            StatementOutput::Query(stream) => {
+                let stream = WasmRowStream::new(stream, cancel_flag, db);
+                ("rows", "stream", stream.into())
+            }
+            StatementOutput::Update(summary) => {
+                ("update", "summary", mutation_summary_to_js(summary)?)
+            }
+            StatementOutput::Explain(report) => {
+                ("explain", "report", explain_report_to_js(*report)?)
+            }
+        };
+        let obj = Object::new();
+        set_prop(&obj, "kind", kind.into())?;
+        set_prop(&obj, key, value)?;
+        Ok(obj)
     }
 
     /// Executes an auto-committed MQL update statement (`INSERT`, `SET`, `REMOVE`, `DELETE`, DDL).
@@ -1255,7 +1291,7 @@ impl WasmDatabase {
         options: JsValue,
     ) -> Result<JsValue, JsValue> {
         let db = self.require_db()?;
-        let parsed_params = js_value_to_params(&params)?;
+        let parsed_params = js_value_to_params(&params, db.catalog().graph_id)?;
         let hook = extract_interrupt_hook(&options)?;
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let summary = db
@@ -1297,7 +1333,7 @@ impl WasmDatabase {
         analyze: Option<bool>,
     ) -> Result<JsValue, JsValue> {
         let db = self.require_db()?;
-        let parsed_params = js_value_to_params(&params)?;
+        let parsed_params = js_value_to_params(&params, db.catalog().graph_id)?;
         let report = db
             .explain_with_params(mql, &parsed_params, analyze.unwrap_or(false))
             .map_err(to_js_err)?;

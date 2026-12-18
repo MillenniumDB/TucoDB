@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>HupaluDB TS client browser harness</title>
+  </head>
+  <body>
+    <script type="module">
+      import { connect, Tensor } from "/dist/index.js";
+
+      const params = new URLSearchParams(location.search);
+      const api = params.get("api");
+      const token = params.get("token");
+
+      async function run() {
+        const db = connect(api, { database: "g", authToken: token });
+        await db.ready();
+
+        const res = await db.query(
+          "MATCH (?p :Person) WHERE ?p.name == $name RETURN ?p.name, ?p.big, ?p.emb",
+          { name: "Ada" },
+        );
+        const row = res.at(0);
+        const emb = row.get("p.emb");
+
+        const names = [];
+        for await (const r of db.queryStream("MATCH (?p :Person) RETURN ?p.name")) {
+          names.push(r.get("p.name"));
+        }
+
+        const summary = await db.execute('INSERT (BrowserNode :FromBrowser {name: "b"})');
+        await db.execute("MATCH (?n :FromBrowser) DELETE ?n");
+
+        return {
+          ok: true,
+          name: row.get("p.name"),
+          big: row.get("p.big").toString(),
+          embIsTensor: emb instanceof Tensor,
+          emb: emb.toArray(),
+          streamed: names.sort(),
+          created: summary.nodesCreated,
+        };
+      }
+
+      run()
+        .then((result) => {
+          window.__result = result;
+        })
+        .catch((err) => {
+          window.__result = { ok: false, error: String(err && err.stack ? err.stack : err) };
+        });
+    </script>
+  </body>
+</html>

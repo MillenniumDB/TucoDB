@@ -57,8 +57,7 @@
     "test": "node --test tests/direct.test.mjs tests/client_rpc.test.mjs",
     "test:browser": "node --test tests/browser.e2e.mjs",
     "test:browser:firefox": "PLAYWRIGHT_BROWSER=firefox node --test tests/browser.e2e.mjs",
-    "test:browser:webkit": "PLAYWRIGHT_BROWSER=webkit node --test tests/browser.e2e.mjs",
-    "playground": "node scripts/serve-playground.mjs"
+    "test:browser:webkit": "PLAYWRIGHT_BROWSER=webkit node --test tests/browser.e2e.mjs"
   },
   "devDependencies": {
     "playwright": "^1.51.0",

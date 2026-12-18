@@ -1,10 +1,12 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use tempfile::{NamedTempFile, TempDir};
 
 use hupaludb::{
     DEFAULT_EMBEDDED_BUFFER_POOL_BYTES, Database, DatabaseConfig, DatabaseError, Decimal,
-    ImportConfig, IndexKind, IndexTarget, Params, RowStream, SecondaryIndexMeta, Value,
+    ImportConfig, IndexKind, IndexTarget, NodeName, OwnedWriteTransaction, Params, ResolvedValue,
+    RowStream, SchemaSummary, SecondaryIndexMeta, Tensor, TensorDType, Value, ValueResolver,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -13,7 +15,10 @@ fn assert_send<T: Send>() {}
 #[test]
 fn test_embedded_types_are_ffi_thread_safe() {
     assert_send_sync::<Database>();
+    assert_send_sync::<SchemaSummary>();
+    assert_send_sync::<ResolvedValue>();
     assert_send::<RowStream>();
+    assert_send::<OwnedWriteTransaction>();
 }
 
 #[test]
@@ -463,4 +468,180 @@ fn test_database_import_from_file_streams_and_queries() {
         Some(&Value::from("Alice Wonderland"))
     );
     assert_eq!(res.rows()[0].get(1), Some(&Value::from("Bob")));
+}
+
+#[test]
+fn test_arc_database_concurrent_access_and_lock_release_on_last_drop() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(Database::create(dir.path()).unwrap());
+    db.execute(r#"INSERT (N1 :Person {name: "Ada", score: 0})"#)
+        .unwrap();
+
+    // Another handle cannot open the locked DB read-write while Arc<Database> is alive.
+    assert!(matches!(
+        Database::open(dir.path()),
+        Err(DatabaseError::DatabaseLocked(_))
+    ));
+
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let db_clone = Arc::clone(&db);
+        handles.push(std::thread::spawn(move || {
+            let mut tx = db_clone.begin_write_owned().unwrap();
+            let q = format!(r#"INSERT (W{i} :Worker {{idx: {i}}})"#);
+            tx.execute(&q).unwrap();
+            tx.commit().unwrap();
+        }));
+    }
+    for _ in 0..4 {
+        let db_clone = Arc::clone(&db);
+        handles.push(std::thread::spawn(move || {
+            let res = db_clone.query("MATCH (?p :Person) RETURN ?p.name").unwrap();
+            assert_eq!(res.len(), 1);
+            assert_eq!(res.rows()[0].get(0), Some(&Value::from("Ada")));
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let workers = db.query("MATCH (?w :Worker) RETURN ?w").unwrap();
+    assert_eq!(workers.len(), 4);
+
+    // Dropping a cloned Arc does NOT release the lock while another Arc remains alive.
+    let extra = Arc::clone(&db);
+    drop(db);
+    assert!(matches!(
+        Database::open(dir.path()),
+        Err(DatabaseError::DatabaseLocked(_))
+    ));
+
+    // Dropping the final Arc releases the OS lock cleanly so reopening succeeds immediately.
+    drop(extra);
+    let reopened = Database::open(dir.path()).unwrap();
+    assert_eq!(
+        reopened
+            .query("MATCH (?w :Worker) RETURN ?w")
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn test_database_schema_summary_covers_labels_keys_tensors_and_indexes() {
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+
+    let mut params = Params::new();
+    params.insert(
+        "emb",
+        Value::Tensor(Tensor::from_numbers(&[1.0, 0.0, 0.0, 0.0], TensorDType::F32).unwrap()),
+    );
+    db.execute_with_params(
+        r#"INSERT (N1 :Person {name: "Ada", bio: "graph database", emb: $emb}),
+                  (N2 :Person {name: "Alan", bio: "turing machine"}),
+                  (N1)-[:KNOWS {since: 1940}]->(N2)"#,
+        &params,
+    )
+    .unwrap();
+    db.execute(r#"CREATE TEXT INDEX "person_name_txt" WITH { property: "name" }"#)
+        .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "person_bio_bm25" WITH { property: "bio" }"#)
+        .unwrap();
+
+    let schema = db.schema_summary().unwrap();
+    assert_eq!(schema.format_version, db.format_version());
+    assert_eq!(schema.stats, db.stats().unwrap());
+    assert_eq!(schema.stats.node_count, 2);
+    assert_eq!(schema.stats.edge_count, 1);
+
+    let label_names: Vec<&str> = schema.labels.iter().map(|l| l.name.as_str()).collect();
+    assert!(label_names.contains(&"Person"));
+    assert!(label_names.contains(&"KNOWS"));
+    let person = schema.labels.iter().find(|l| l.name == "Person").unwrap();
+    assert_eq!(person.node_count, 2);
+    assert_eq!(person.edge_count, 0);
+    let knows = schema.labels.iter().find(|l| l.name == "KNOWS").unwrap();
+    assert_eq!(knows.node_count, 0);
+    assert_eq!(knows.edge_count, 1);
+
+    let key_names: Vec<&str> = schema
+        .property_keys
+        .iter()
+        .map(|k| k.name.as_str())
+        .collect();
+    for expected in ["name", "bio", "emb", "since"] {
+        assert!(key_names.contains(&expected), "missing key {expected}");
+    }
+
+    assert_eq!(schema.tensors.len(), 1);
+    assert_eq!(schema.tensors[0].key_name, "emb");
+    assert_eq!(schema.tensors[0].dtype, TensorDType::F32);
+    assert_eq!(schema.tensors[0].dim, 4);
+    assert_eq!(schema.tensors[0].node_count, 1);
+    assert_eq!(schema.tensors[0].edge_count, 0);
+
+    assert_eq!(schema.secondary_indexes.len(), 2);
+    assert_eq!(schema.secondary_indexes[0].name, "person_name_txt");
+    assert_eq!(schema.secondary_indexes[0].kind, IndexKind::TextTrie);
+    assert_eq!(schema.secondary_indexes[1].name, "person_bio_bm25");
+    assert_eq!(schema.secondary_indexes[1].kind, IndexKind::Bm25);
+}
+
+#[test]
+fn test_value_resolver_resolves_nodes_edges_paths_and_tensors() {
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path()).unwrap();
+
+    let mut params = Params::new();
+    let emb = Tensor::from_numbers(&[0.25, 0.75], TensorDType::F32).unwrap();
+    params.insert("emb", Value::Tensor(emb.clone()));
+    db.execute_with_params(
+        r#"INSERT (N1 :Person {name: "Ada", emb: $emb}),
+                  (0xCAFE :HexNode),
+                  (f47ac10b-58cc-4372-a567-0e02b2c3d479 :UuidNode),
+                  (N1)-[:LINK]->(0xCAFE),
+                  (0xCAFE)-[:LINK]->(f47ac10b-58cc-4372-a567-0e02b2c3d479)"#,
+        &params,
+    )
+    .unwrap();
+
+    let res = db
+        .query("MATCH (?src :Person)=[ANY SHORTEST ?p :LINK+]=>(?dst :UuidNode) RETURN ?src, ?dst, ?p, ?src.emb")
+        .unwrap();
+    assert_eq!(res.len(), 1);
+
+    let mut resolver = ValueResolver::new(db.catalog());
+    let resolved = resolver.resolve_slice(res.rows()[0].values()).unwrap();
+
+    match &resolved[0] {
+        ResolvedValue::Node(n) => assert_eq!(n.name, NodeName::String("N1".into())),
+        other => panic!("expected Node, got {other:?}"),
+    }
+    match &resolved[1] {
+        ResolvedValue::Node(n) => assert_eq!(
+            n.name,
+            NodeName::uuid_from_str("f47ac10b-58cc-4372-a567-0e02b2c3d479").unwrap()
+        ),
+        other => panic!("expected UUID Node, got {other:?}"),
+    }
+    match &resolved[2] {
+        ResolvedValue::Path(path) => {
+            assert_eq!(path.nodes.len(), 3);
+            assert_eq!(path.nodes[0].name, NodeName::String("N1".into()));
+            assert_eq!(path.nodes[1].name, NodeName::Hex(vec![0xCA, 0xFE]));
+            assert_eq!(
+                path.nodes[2].name,
+                NodeName::uuid_from_str("f47ac10b-58cc-4372-a567-0e02b2c3d479").unwrap()
+            );
+            assert_eq!(path.steps.len(), 2);
+            assert_eq!(path.steps[0].label.as_ref(), "LINK");
+            assert!(!path.steps[0].inverse);
+            assert_eq!(path.steps[1].label.as_ref(), "LINK");
+            assert!(!path.steps[1].inverse);
+        }
+        other => panic!("expected Path, got {other:?}"),
+    }
+    assert_eq!(resolved[3], ResolvedValue::Tensor(emb));
 }

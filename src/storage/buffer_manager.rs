@@ -148,7 +148,7 @@ struct FileEntry {
 }
 
 pub struct BufferManager {
-    /// The file system every graph file, journal and tensor sidecar is opened on.
+    /// The file system every graph file and journal is opened on.
     vfs: Vfs,
     page_pool_size: usize,
     /// Lazily allocated 4 KB frames so opening a database with a large configured pool cap

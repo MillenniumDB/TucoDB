@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "bindings/python", "bindings/node", "bindings/wasm", "scripts"]
+members = [".", "server", "bindings/python", "bindings/node", "bindings/wasm", "scripts"]
 default-members = ["."]
 
 [workspace.package]
