@@ -1,4 +1,4 @@
-//! Finding S2 (see `docs/review_findings.md`): fixed; kept as a regression test.
+//! Finding S2 (see `docs/dev/review_findings.md`): fixed; kept as a regression test.
 //!
 //! Kept in its own test binary because the bug aborts the process: the split panics while
 //! holding a page write lock, the lock is poisoned, and `BufferManager::drop` then panics inside
@@ -10,8 +10,8 @@
 
 use tempfile::NamedTempFile;
 
-use hupaludb::storage::bplus_tree::{BPlusTree, Record};
-use hupaludb::storage::buffer_manager::BufferManager;
+use tucodb::storage::bplus_tree::{BPlusTree, Record};
+use tucodb::storage::buffer_manager::BufferManager;
 
 #[test]
 fn s2_leaf_split_after_delete_does_not_panic() {

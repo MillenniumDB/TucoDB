@@ -92,9 +92,19 @@ impl BindingIter for BGPIter {
 
         // Synchronize correlated input variables from `ctx.binding` into `ctx.binding_id`.
         // If any input variable is Null (e.g. from an earlier OPTIONAL) or has a mismatched type,
-        // short-circuit so we never probe NodeId(0).
+        // short-circuit so we never probe NodeId(0). A node position never matches an edge value
+        // (e.g. `LET ?x = ?e MATCH (?x)-...`) and vice versa: both are 6-byte IDs, so copying one
+        // into the other's slot would alias unrelated entities (P4).
         for var in &self.input_vars {
             match ctx.binding.get(var) {
+                Value::Node(_) if var.var_type == VarType::Edge => {
+                    self.empty_due_to_null = true;
+                    return Ok(());
+                }
+                Value::Edge(_) if var.var_type == VarType::Node => {
+                    self.empty_due_to_null = true;
+                    return Ok(());
+                }
                 Value::Node(nid) => {
                     ctx.binding_id
                         .write_bytes::<6>(var.binding_id_pos, &nid.to_6_bytes());
@@ -173,7 +183,9 @@ impl BindingIter for BGPIter {
 
     fn assign_nulls(&mut self, ctx: &mut ExecutionContext) {
         self.child.assign_nulls(ctx);
-        for var in &self.vars {
+        // Input variables were bound outside this pattern (e.g. by an earlier OPTIONAL): an
+        // unmatched pattern must not erase them (P5b).
+        for var in self.vars.iter().filter(|v| !self.input_vars.contains(v)) {
             ctx.binding.set(var, Value::Null);
         }
     }

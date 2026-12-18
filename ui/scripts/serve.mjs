@@ -54,5 +54,5 @@ createServer((req, res) => {
   res.writeHead(200, headers);
   createReadStream(file).pipe(res);
 }).listen(port, "127.0.0.1", () => {
-  console.log(`HupaluDB UI at http://127.0.0.1:${port}/${isolated ? " (cross-origin isolated)" : ""}`);
+  console.log(`TucoDB UI at http://127.0.0.1:${port}/${isolated ? " (cross-origin isolated)" : ""}`);
 });

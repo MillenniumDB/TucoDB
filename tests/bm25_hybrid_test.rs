@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use tempfile::{NamedTempFile, TempDir};
 
-use hupaludb::{
+use tucodb::{
     BPlusTree, BufferManager, Database, Params, Record, Tensor, Value,
 };
 
@@ -12,7 +12,7 @@ fn temp_db() -> (TempDir, Database) {
     (dir, db)
 }
 
-fn col_strings(res: &hupaludb::QueryResult, col: usize) -> Vec<String> {
+fn col_strings(res: &tucodb::QueryResult, col: usize) -> Vec<String> {
     res.rows()
         .iter()
         .map(|r| match r.get(col).unwrap() {
@@ -22,7 +22,7 @@ fn col_strings(res: &hupaludb::QueryResult, col: usize) -> Vec<String> {
         .collect()
 }
 
-fn col_doubles(res: &hupaludb::QueryResult, col: usize) -> Vec<f64> {
+fn col_doubles(res: &tucodb::QueryResult, col: usize) -> Vec<f64> {
     res.rows()
         .iter()
         .map(|r| match r.get(col).unwrap() {
@@ -489,7 +489,7 @@ fn t4_identity_index_removes_stopwords() {
 /// the scores `search_top_k` gives, and nothing for documents that match no query term.
 #[test]
 fn t6_score_entities_matches_search() {
-    use hupaludb::storage::sparse_search::EntityFilter;
+    use tucodb::storage::sparse_search::EntityFilter;
     let (_dir, db) = temp_db();
     db.execute(
         r#"INSERT (D1 :Doc {body: "rust graph engine"}), (D2 :Doc {body: "graph graph theory"}),
@@ -512,7 +512,7 @@ fn t6_score_entities_matches_search() {
 
 #[test]
 fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
-    use hupaludb::catalog::{IndexKind, IndexTarget, SecondaryIndexMeta};
+    use tucodb::catalog::{IndexKind, IndexTarget, SecondaryIndexMeta};
     use std::collections::BTreeMap;
 
     let dir = tempfile::tempdir().unwrap();

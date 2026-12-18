@@ -30,14 +30,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hupaludb::query::context::ExecutionContext;
-use hupaludb::query::executor::binding::Binding;
-use hupaludb::query::executor::binding_iter::{BindingIter, OrderBy, TopK};
-use hupaludb::query::explain::PlanNode;
-use hupaludb::query::optimizer::Optimizer;
-use hupaludb::query::parser::parse_query_with_params;
-use hupaludb::query::var::{Var, VarManager, VarType};
-use hupaludb::{
+use tucodb::query::context::ExecutionContext;
+use tucodb::query::executor::binding::Binding;
+use tucodb::query::executor::binding_iter::{BindingIter, OrderBy, TopK};
+use tucodb::query::explain::PlanNode;
+use tucodb::query::optimizer::Optimizer;
+use tucodb::query::parser::parse_query_with_params;
+use tucodb::query::var::{Var, VarManager, VarType};
+use tucodb::{
     BufferPoolStats, BulkImporter, Database, DatabaseConfig, DateTime, GraphCatalog, ImportConfig,
     Params, Result, Value,
 };
@@ -776,7 +776,7 @@ fn run_e2e_case(db: &Database, case: &E2eCase, cfg: &CliConfig) -> Result<CaseRe
     let params = Params::new();
     let mut var_mgr = VarManager::new();
     let op = parse_query_with_params(case.query, &mut var_mgr, db.catalog().clone(), &params)
-        .map_err(hupaludb::DatabaseError::ParseError)?;
+        .map_err(tucodb::DatabaseError::ParseError)?;
     let mut optimizer = Optimizer::new(db.catalog().clone(), var_mgr);
     let plan = optimizer.optimize_with_params(&op, &params)?;
     let plan_tree = plan.explain();

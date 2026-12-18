@@ -44,18 +44,18 @@ if [[ "$SHOW_HELP" -eq 1 ]]; then
         build_runner_only || exit $?
         RUNNER_BIN="$(find_runner)"
     fi
-    HUPALUDB_RUNNER_PREBUILT=1 exec "$RUNNER_BIN" "$@"
+    TUCODB_RUNNER_PREBUILT=1 exec "$RUNNER_BIN" "$@"
 fi
 
 if [[ "$DO_BUILD" -eq 1 ]]; then
-    build_args=(build -p hupaludb -p run-integration-tests --bin hupaludb --bin run-integration-tests)
+    build_args=(build -p tucodb -p run-integration-tests --bin tucodb --bin run-integration-tests)
     if [[ "$PROFILE" == "release" ]]; then
         build_args+=(--release)
     fi
     if [[ "$FAILURES_ONLY" -eq 1 ]]; then
         build_args+=(--quiet)
     else
-        printf 'Building hupaludb (%s)...\n' "$PROFILE"
+        printf 'Building tucodb (%s)...\n' "$PROFILE"
     fi
     (cd "$ROOT_DIR" && cargo "${build_args[@]}") || exit $?
     RUNNER_BIN="$(find_runner)"
@@ -69,4 +69,4 @@ if [[ -z "$RUNNER_BIN" ]]; then
     exit 1
 fi
 
-HUPALUDB_RUNNER_PREBUILT=1 exec "$RUNNER_BIN" "$@"
+TUCODB_RUNNER_PREBUILT=1 exec "$RUNNER_BIN" "$@"

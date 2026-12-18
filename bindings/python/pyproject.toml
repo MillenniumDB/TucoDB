@@ -3,7 +3,7 @@ requires = ["maturin>=1.7,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "hupaludb"
+name = "tucodb"
 version = "0.1.0"
 description = "Embedded property graph database with MQL, full-text/BM25, and vector/tensor search"
 readme = "README.md"
@@ -13,7 +13,7 @@ keywords = ["graph-database", "database", "embedded", "mql", "vector-search", "b
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
+    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -24,17 +24,17 @@ classifiers = [
 dependencies = []
 
 [project.scripts]
-hupaludb = "hupaludb._cli:main"
+tucodb = "tucodb._cli:main"
 
 [project.urls]
-Homepage = "https://github.com/MillenniumDB/HupaluDB"
-Repository = "https://github.com/MillenniumDB/HupaluDB"
-Issues = "https://github.com/MillenniumDB/HupaluDB/issues"
+Homepage = "https://github.com/MillenniumDB/TucoDB"
+Repository = "https://github.com/MillenniumDB/TucoDB"
+Issues = "https://github.com/MillenniumDB/TucoDB/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
 [tool.maturin]
 python-source = "python"
-module-name = "hupaludb._hupaludb"
+module-name = "tucodb._tucodb"
 features = ["extension-module"]

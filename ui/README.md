@@ -1,15 +1,15 @@
-# HupaluDB browser playground
+# TucoDB browser playground
 
-A static web playground that runs HupaluDB in the page through WebAssembly. No framework, no bundler, no `npm install`: the browser loads the files here as they are.
+A static web playground that runs TucoDB in the page through WebAssembly. No framework, no bundler, no `npm install`: the browser loads the files here as they are.
 
-Plan, decisions and milestones: [`docs/ui_plan.md`](../docs/ui_plan.md).
+Plan, decisions and milestones: [`docs/dev/ui_plan.md`](../docs/dev/ui_plan.md).
 
 ## Dev loop
 
 From the repository root:
 
 ```bash
-# Once, and again whenever the engine changes: build the WASM package and copy it into ui/vendor/hupaludb.
+# Once, and again whenever the engine changes: build the WASM package and copy it into ui/vendor/tucodb.
 node ui/scripts/vendor-wasm.mjs --build
 
 # Serve ui/ and open the printed URL. Edit any file and reload.
@@ -31,7 +31,7 @@ ui/
   js/
     main.js         entry point
     theme.js        light/dark toggle, follows the system until the user picks one
-  vendor/           third-party files, one pinned file each (hupaludb/ is generated and gitignored)
+  vendor/           third-party files, one pinned file each (tucodb/ is generated and gitignored)
   scripts/          vendor-wasm.mjs, serve.mjs
   tests/            Playwright smoke tests (M8)
 ```

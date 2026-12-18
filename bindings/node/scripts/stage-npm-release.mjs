@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const nodeDir = path.resolve(__dirname, "..");
 
+// Prebuilt addons are published as scoped packages (@tucodb/node-<triple>) so the `tucodb` npm
+// org owns their names. index.cjs loads the one matching the current platform.
+const PLATFORM_SCOPE = "@tucodb";
+
 const PLATFORMS = [
   { triple: "linux-x64-gnu", os: ["linux"], cpu: ["x64"], libc: ["glibc"] },
   { triple: "linux-arm64-gnu", os: ["linux"], cpu: ["arm64"], libc: ["glibc"] },
@@ -37,14 +41,15 @@ const basePkg = JSON.parse(readFileSync(path.join(nodeDir, "package.json"), "utf
 const optionalDependencies = {};
 
 for (const plat of PLATFORMS) {
-  const binaryName = `hupaludb.${plat.triple}.node`;
+  const binaryName = `tucodb.${plat.triple}.node`;
   const srcBinary = path.join(artifactsDir, binaryName);
   if (!existsSync(srcBinary)) {
     throw new Error(`Missing built native addon: ${srcBinary}`);
   }
 
-  const pkgName = `hupaludb-${plat.triple}`;
-  const pkgDir = path.join(outDir, "platforms", pkgName);
+  const pkgName = `${PLATFORM_SCOPE}/node-${plat.triple}`;
+  // One folder per platform (not per package name, which contains a "/").
+  const pkgDir = path.join(outDir, "platforms", plat.triple);
   mkdirSync(pkgDir, { recursive: true });
 
   copyFileSync(srcBinary, path.join(pkgDir, binaryName));
@@ -53,7 +58,7 @@ for (const plat of PLATFORMS) {
   const platPkg = {
     name: pkgName,
     version: basePkg.version,
-    description: `Prebuilt ${plat.triple} native addon for HupaluDB`,
+    description: `Prebuilt ${plat.triple} native addon for TucoDB`,
     license: basePkg.license,
     homepage: basePkg.homepage,
     bugs: basePkg.bugs,
@@ -64,6 +69,7 @@ for (const plat of PLATFORMS) {
     main: `./${binaryName}`,
     files: [binaryName, "LICENSE"],
     engines: basePkg.engines,
+    publishConfig: { access: "public" },
   };
 
   writeFileSync(

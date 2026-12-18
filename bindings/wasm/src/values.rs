@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
-use hupaludb::catalog::tensor::validate_tensor;
-use hupaludb::{
+use tucodb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
+use tucodb::catalog::tensor::validate_tensor;
+use tucodb::{
     DateTime, DateTimeType, Decimal, EdgeId, GraphCatalog, NodeId, NodeName, Params, Tensor, Value,
 };
 use js_sys::{
@@ -126,7 +126,7 @@ impl<'a> ValueResolver<'a> {
         }
     }
 
-    pub fn resolve(&mut self, value: Value) -> hupaludb::Result<ResolvedValue> {
+    pub fn resolve(&mut self, value: Value) -> tucodb::Result<ResolvedValue> {
         Ok(match value {
             Value::Null => ResolvedValue::Null,
             Value::Int(i) => ResolvedValue::Int(i),
@@ -149,16 +149,16 @@ impl<'a> ValueResolver<'a> {
                 items
                     .into_iter()
                     .map(|item| self.resolve(item))
-                    .collect::<hupaludb::Result<_>>()?,
+                    .collect::<tucodb::Result<_>>()?,
             ),
             Value::Dict(map) => ResolvedValue::Dict(
                 map.into_iter()
                     .map(|(k, v)| Ok((k, self.resolve(v)?)))
-                    .collect::<hupaludb::Result<_>>()?,
+                    .collect::<tucodb::Result<_>>()?,
             ),
             Value::Tensor(t) => ResolvedValue::Tensor(t),
             Value::Path(p) => {
-                let nodes = p.nodes().map(|n| self.node(n)).collect::<hupaludb::Result<_>>()?;
+                let nodes = p.nodes().map(|n| self.node(n)).collect::<tucodb::Result<_>>()?;
                 let steps = p
                     .steps
                     .iter()
@@ -173,7 +173,7 @@ impl<'a> ValueResolver<'a> {
         })
     }
 
-    fn node(&mut self, nid: NodeId) -> hupaludb::Result<Arc<ResolvedNode>> {
+    fn node(&mut self, nid: NodeId) -> tucodb::Result<Arc<ResolvedNode>> {
         if let Some(node) = self.nodes.get(&nid.id) {
             return Ok(Arc::clone(node));
         }
@@ -189,7 +189,7 @@ impl<'a> ValueResolver<'a> {
         Ok(node)
     }
 
-    fn label(&self, label: hupaludb::LabelId) -> String {
+    fn label(&self, label: tucodb::LabelId) -> String {
         self.catalog
             .get_label_name(label)
             .unwrap_or_else(|| format!("Label({})", label.id))

@@ -123,7 +123,7 @@ export interface QueryOptions {
   /**
    * When `SharedArrayBuffer` is unavailable (page is not cross-origin isolated) and `timeoutMs`
    * expires while a synchronous query is running in the Worker, terminate the Worker to avoid
-   * hanging forever (the client will reject with `ERR_HUPALUDB_TIMEOUT`). Default: `false`.
+   * hanging forever (the client will reject with `ERR_TUCODB_TIMEOUT`). Default: `false`.
    */
   terminateOnTimeout?: boolean;
 }
@@ -182,14 +182,14 @@ export type StatementResult =
   | { readonly kind: "update"; readonly summary: MutationSummary }
   | { readonly kind: "explain"; readonly report: ExplainReport };
 
-/** Error thrown by HupaluDB WASM operations with a structured `code` (`ERR_HUPALUDB_*`). */
-export class HupaluError extends Error {
+/** Error thrown by TucoDB WASM operations with a structured `code` (`ERR_TUCODB_*`). */
+export class TucoError extends Error {
   readonly code: string;
 
   constructor(code: string, message: string) {
     const formatted = message.startsWith(`[${code}]`) ? message : `[${code}] ${message}`;
     super(formatted);
-    this.name = "HupaluError";
+    this.name = "TucoError";
     this.code = code;
   }
 }
@@ -239,8 +239,8 @@ const MAX_TENSOR_DIM = 65_536;
 /** Longer tensors are shortened in tables and `console.log`. */
 const MAX_SUMMARY_ELEMS = 8;
 
-function tensorError(message: string): HupaluError {
-  return new HupaluError("ERR_HUPALUDB_PARAMETER", message);
+function tensorError(message: string): TucoError {
+  return new TucoError("ERR_TUCODB_PARAMETER", message);
 }
 
 function parseTensorDType(name: string): "FLOAT32" | "FLOAT64" {
@@ -549,7 +549,7 @@ export class Row implements Iterable<QueryValue> {
   at(index: number): QueryValue {
     const resolved = index < 0 ? this.#values.length + index : index;
     if (resolved < 0 || resolved >= this.#values.length) {
-      throw new HupaluError("ERR_HUPALUDB_PARAMETER", "Row index out of range");
+      throw new TucoError("ERR_TUCODB_PARAMETER", "Row index out of range");
     }
     return this.#values[resolved]!;
   }
@@ -561,7 +561,7 @@ export class Row implements Iterable<QueryValue> {
       (col) => col === name || (col.startsWith("?") ? col.slice(1) : col) === stripped,
     );
     if (idx === -1) {
-      throw new HupaluError("ERR_HUPALUDB_PARAMETER", `Unknown column '${name}'`);
+      throw new TucoError("ERR_TUCODB_PARAMETER", `Unknown column '${name}'`);
     }
     return this.#values[idx]!;
   }
@@ -613,7 +613,7 @@ export class QueryResult implements Iterable<Row> {
   at(index: number): Row {
     const resolved = index < 0 ? this.#rows.length + index : index;
     if (resolved < 0 || resolved >= this.#rows.length) {
-      throw new HupaluError("ERR_HUPALUDB_PARAMETER", "QueryResult index out of range");
+      throw new TucoError("ERR_TUCODB_PARAMETER", "QueryResult index out of range");
     }
     return new Row(this.#columns, this.#rows[resolved]!);
   }

@@ -8,11 +8,11 @@ use std::time::Instant;
 use std::collections::HashMap;
 use std::env;
 
-use hupaludb::catalog::{GraphCatalog, NameCache, Value};
-use hupaludb::query::params::Params;
-use hupaludb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
-use hupaludb::storage::resolve_existing_graph_folder;
-use hupaludb::{Database, DatabaseConfig, DatabaseError, StatementOutput};
+use tucodb::catalog::{GraphCatalog, NameCache, Value};
+use tucodb::query::params::Params;
+use tucodb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
+use tucodb::storage::resolve_existing_graph_folder;
+use tucodb::{Database, DatabaseConfig, DatabaseError, StatementOutput};
 
 use crate::cli::remote::{RemoteClient, RemoteOutcome, format_remote_cell};
 
@@ -577,9 +577,9 @@ pub fn print_usage(prog: &str) {
     eprintln!("  --csv                  Output results in CSV format");
     eprintln!("  --format <table|csv>   Output format (default: table)");
     eprintln!("  -f, --file <path>      Read query from file");
-    eprintln!("  --url <http://...>     Connect to a remote hupaludb-server instead of a local folder");
+    eprintln!("  --url <http://...>     Connect to a remote tucodb-server instead of a local folder");
     eprintln!("  --db <name>            Remote database name (default: default)");
-    eprintln!("  --token <bearer>       Bearer token for remote auth (or env HUPALUDB_TOKEN)");
+    eprintln!("  --token <bearer>       Bearer token for remote auth (or env TUCODB_TOKEN)");
     eprintln!("  --timeout-ms <ms>      Per-request timeout for remote queries");
     eprintln!("  --read-only            Open local database in read-only mode (shared OS lock)");
     eprintln!(
@@ -632,7 +632,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut read_only = false;
     let mut remote_url: Option<String> = None;
     let mut remote_db = String::from("default");
-    let mut remote_token: Option<String> = env::var("HUPALUDB_TOKEN")
+    let mut remote_token: Option<String> = env::var("TUCODB_TOKEN")
         .ok()
         .filter(|s| !s.is_empty());
     let mut remote_timeout_ms: Option<u64> = None;
@@ -819,7 +819,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 
     // Otherwise, start interactive REPL
     println!("========================================================");
-    println!(" HupaluDB MQL Shell");
+    println!(" TucoDB MQL Shell");
     println!(" Connected to database: {}", display_target);
     println!(" Type your query and press Enter.");
     #[cfg(target_os = "linux")]
@@ -849,7 +849,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             {
                 if let Some(editor) = line_editor.as_mut() {
-                    match editor.read_line("hupaludb> ") {
+                    match editor.read_line("tucodb> ") {
                         Ok(crate::cli::line_editor::LineRead::Line(line)) => ReplInput::Line(line),
                         Ok(crate::cli::line_editor::LineRead::Interrupted) => continue,
                         Ok(crate::cli::line_editor::LineRead::Eof) => ReplInput::Eof {
@@ -857,14 +857,14 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
                         },
                         Err(_) => {
                             line_editor = None;
-                            print!("hupaludb> ");
+                            print!("tucodb> ");
                             io::stdout().flush()?;
                             let mut reader = stdin.lock();
                             read_repl_line(&mut reader, is_terminal)?
                         }
                     }
                 } else {
-                    print!("hupaludb> ");
+                    print!("tucodb> ");
                     io::stdout().flush()?;
                     let mut reader = stdin.lock();
                     read_repl_line(&mut reader, is_terminal)?
@@ -872,7 +872,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             }
             #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             {
-                print!("hupaludb> ");
+                print!("tucodb> ");
                 io::stdout().flush()?;
                 let mut reader = stdin.lock();
                 read_repl_line(&mut reader, is_terminal)?
@@ -923,7 +923,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hupaludb::Tensor;
+    use tucodb::Tensor;
     use std::io::Cursor;
 
     /// Tables shorten long tensors, also inside lists; CSV never loses elements.

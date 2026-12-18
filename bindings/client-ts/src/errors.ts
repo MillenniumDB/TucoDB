@@ -1,7 +1,7 @@
-/** Base class for all HupaluDB client errors. `code` carries the server's machine error code. */
+/** Base class for all TucoDB client errors. `code` carries the server's machine error code. */
 export class DatabaseError extends Error {
   readonly code: string;
-  constructor(message: string, code = "ERR_HUPALUDB") {
+  constructor(message: string, code = "ERR_TUCODB") {
     super(message);
     this.name = new.target.name;
     this.code = code;
@@ -48,5 +48,5 @@ export function raiseApiError(status: number, body: string): never {
   }
   if (!message) message = `HTTP ${status}`;
   const Ctor = CODE_TO_ERROR[code] ?? DatabaseError;
-  throw new Ctor(message, code || "ERR_HUPALUDB");
+  throw new Ctor(message, code || "ERR_TUCODB");
 }

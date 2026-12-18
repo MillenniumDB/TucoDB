@@ -11,9 +11,9 @@ use pyo3::types::{
     PyAny, PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyMemoryView, PyString, PyTuple,
 };
 
-use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
-use hupaludb::catalog::tensor::{TensorElement, validate_tensor};
-use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value};
+use tucodb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
+use tucodb::catalog::tensor::{TensorElement, validate_tensor};
+use tucodb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value};
 
 /// 1D floating-point embedding tensor (`f32` or `f64`).
 ///
@@ -220,7 +220,7 @@ pub enum ResolvedValue {
 impl ResolvedValue {
     /// Resolves a raw engine [`Value`] using `catalog` (resolving `NodeId` to its typed
     /// [`NodeName`], plus `LabelId`/`KeyId` names recursively through lists and dicts).
-    pub fn from_engine_value(value: Value, catalog: &GraphCatalog) -> hupaludb::Result<Self> {
+    pub fn from_engine_value(value: Value, catalog: &GraphCatalog) -> tucodb::Result<Self> {
         Ok(match value {
             Value::Null => Self::Null,
             Value::Int(i) => Self::Int(i),

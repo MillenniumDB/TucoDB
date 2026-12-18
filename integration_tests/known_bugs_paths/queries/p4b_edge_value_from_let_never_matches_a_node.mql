@@ -1,0 +1,6 @@
+// P4 (fixed): an edge copied into ?x by LET was read as a node ID in the next MATCH. A node
+// position now never matches an edge value: expected no rows.
+MATCH (EA)-[?e :PE]->(EB)
+LET ?x = ?e
+MATCH (?x)=[ANY SHORTEST ?p :PE+]=>(?t)
+RETURN STR(?t), ?p

@@ -1,4 +1,4 @@
-// Copies the @hupaludb/wasm build into ui/vendor/hupaludb, keeping its dist/ and pkg/ folders
+// Copies the @tucodb/wasm build into ui/vendor/tucodb, keeping its dist/ and pkg/ folders
 // side by side: the client loads worker.js next to itself, and the engine through ../pkg/.
 //
 //   node ui/scripts/vendor-wasm.mjs            copy the existing build
@@ -11,12 +11,12 @@ import { fileURLToPath } from "node:url";
 
 const ui = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const wasm = path.resolve(ui, "..", "bindings", "wasm");
-const out = path.join(ui, "vendor", "hupaludb");
+const out = path.join(ui, "vendor", "tucodb");
 
 // Only what the browser loads: no type declarations, no TypeScript sources.
 const wanted = {
   dist: (f) => f.endsWith(".js") || f.endsWith(".js.map"),
-  pkg: (f) => f === "hupaludb_wasm.js" || f === "hupaludb_wasm_bg.wasm",
+  pkg: (f) => f === "tucodb_wasm.js" || f === "tucodb_wasm_bg.wasm",
 };
 
 if (process.argv.includes("--build")) {
@@ -29,8 +29,9 @@ if (process.argv.includes("--build")) {
 }
 
 for (const dir of Object.keys(wanted)) {
-  if (!existsSync(path.join(wasm, dir))) {
-    console.error(`Missing bindings/wasm/${dir}/. Build the WASM package first:`);
+  const from = path.join(wasm, dir);
+  if (!existsSync(from) || !readdirSync(from).some(wanted[dir])) {
+    console.error(`bindings/wasm/${dir}/ is missing or out of date. Build the WASM package first:`);
     console.error("  node ui/scripts/vendor-wasm.mjs --build");
     process.exit(1);
   }

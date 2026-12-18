@@ -1,6 +1,6 @@
 use tempfile::TempDir;
 
-use hupaludb::{Database, DatabaseConfig, DatabaseError, Value};
+use tucodb::{Database, DatabaseConfig, DatabaseError, Value};
 
 fn create_social_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();

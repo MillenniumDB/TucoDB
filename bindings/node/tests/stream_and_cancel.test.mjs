@@ -15,7 +15,7 @@ let tempRoot;
 let itemsDbDir;
 
 before(() => {
-  tempRoot = mkdtempSync(path.join(tmpdir(), "hupaludb-node-stream-test-"));
+  tempRoot = mkdtempSync(path.join(tmpdir(), "tucodb-node-stream-test-"));
   const qmFile = path.join(tempRoot, "items.qm");
   const lines = [];
   for (let i = 0; i < 600; i += 1) {
@@ -89,11 +89,11 @@ test("CancelToken and AbortSignal cancel queries and streams cleanly", async () 
 
     assert.throws(
       () => db.query("MATCH (?i :Item) RETURN ?i", undefined, { cancelToken: tok }),
-      /ERR_HUPALUDB_INTERRUPTED/
+      /ERR_TUCODB_INTERRUPTED/
     );
     await assert.rejects(
       db.queryAsync("MATCH (?i :Item) RETURN ?i", undefined, { cancelToken: tok }),
-      /ERR_HUPALUDB_INTERRUPTED/
+      /ERR_TUCODB_INTERRUPTED/
     );
 
     // 2. Pre-aborted AbortSignal
@@ -101,7 +101,7 @@ test("CancelToken and AbortSignal cancel queries and streams cleanly", async () 
     ac1.abort();
     await assert.rejects(
       db.queryAsync("MATCH (?i :Item) RETURN ?i", undefined, { signal: ac1.signal }),
-      /ERR_HUPALUDB_INTERRUPTED/
+      /ERR_TUCODB_INTERRUPTED/
     );
 
     // 3. Mid-stream AbortSignal cancellation during async iteration
@@ -119,7 +119,7 @@ test("CancelToken and AbortSignal cancel queries and streams cleanly", async () 
           ac2.abort();
         }
       }
-    }, /ERR_HUPALUDB_INTERRUPTED/);
+    }, /ERR_TUCODB_INTERRUPTED/);
     assert.equal(seen, 12);
     assert.equal(stream.isCancelled, true);
     stream.close();
@@ -141,23 +141,23 @@ test("timeoutMs enforces deadlines on query, queryAsync, queryStream, execute, e
 
     assert.throws(
       () => db.query("MATCH (?n) RETURN ?n", undefined, { timeoutMs: 0 }),
-      /ERR_HUPALUDB_TIMEOUT/
+      /ERR_TUCODB_TIMEOUT/
     );
     await assert.rejects(
       db.queryAsync("MATCH (?n) RETURN ?n", undefined, { timeoutMs: 0 }),
-      /ERR_HUPALUDB_TIMEOUT/
+      /ERR_TUCODB_TIMEOUT/
     );
     assert.throws(() => {
       const s = db.queryStream("MATCH (?n) RETURN ?n", undefined, { timeoutMs: 0 });
       s.collect();
-    }, /ERR_HUPALUDB_TIMEOUT/);
+    }, /ERR_TUCODB_TIMEOUT/);
     assert.throws(
       () => db.execute('INSERT (N3 :Item {name: "Three"})', undefined, { timeoutMs: 0 }),
-      /ERR_HUPALUDB_TIMEOUT/
+      /ERR_TUCODB_TIMEOUT/
     );
     await assert.rejects(
       db.executeAsync('INSERT (N4 :Item {name: "Four"})', undefined, { timeoutMs: 0 }),
-      /ERR_HUPALUDB_TIMEOUT/
+      /ERR_TUCODB_TIMEOUT/
     );
 
     // Neither N3 nor N4 should have been persisted

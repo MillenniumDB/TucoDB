@@ -1,12 +1,12 @@
 {
-  "name": "@hupaludb/client",
+  "name": "@tucodb/client",
   "version": "0.1.0",
-  "description": "Zero-dependency fetch-based TypeScript client for a remote HupaluDB server (Node.js >= 18 and browsers)",
-  "license": "GPL-2.0-only",
+  "description": "Zero-dependency fetch-based TypeScript client for a remote TucoDB server (Node.js >= 18 and browsers)",
+  "license": "MIT",
   "type": "module",
-  "homepage": "https://github.com/MillenniumDB/HupaluDB#readme",
+  "homepage": "https://github.com/MillenniumDB/TucoDB#readme",
   "bugs": {
-    "url": "https://github.com/MillenniumDB/HupaluDB/issues"
+    "url": "https://github.com/MillenniumDB/TucoDB/issues"
   },
   "keywords": [
     "graph-database",
@@ -18,7 +18,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/MillenniumDB/HupaluDB.git",
+    "url": "https://github.com/MillenniumDB/TucoDB.git",
     "directory": "bindings/client-ts"
   },
   "main": "./dist/index.js",

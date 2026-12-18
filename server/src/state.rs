@@ -15,7 +15,7 @@ pub const DEFAULT_MAX_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_MAX_JSON_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
 
-/// Configuration for launching a HupaluDB HTTP server instance.
+/// Configuration for launching a TucoDB HTTP server instance.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// Address and port to bind (defaults to `127.0.0.1:7687`). Use port `0` for an ephemeral port.

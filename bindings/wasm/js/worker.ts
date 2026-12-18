@@ -1,5 +1,5 @@
 /**
- * Browser Dedicated Web Worker entrypoint for `@hupaludb/wasm`.
+ * Browser Dedicated Web Worker entrypoint for `@tucodb/wasm`.
  *
  * Spawned automatically by `createClient()` / `open()` / `create()` on the main thread via:
  *   `new Worker(new URL("./worker.js", import.meta.url), { type: "module" })`

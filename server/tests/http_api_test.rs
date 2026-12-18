@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use hupaludb::{Database, DatabaseConfig};
-use hupaludb_server::{ServerConfig, start_server_multi, start_server_single};
+use tucodb::{Database, DatabaseConfig};
+use tucodb_server::{ServerConfig, start_server_multi, start_server_single};
 use serde_json::{Value as JsonValue, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -848,6 +848,51 @@ async fn test_query_timeout_enforced() {
     .await
     .expect("Write stalled after non-streaming client disconnected");
     assert_eq!(write_ok.status, 200);
+
+    srv.shutdown().await;
+}
+
+/// Sends a JSON body to routes whose handlers never read it. The server must not close the
+/// connection with unread request bytes: the kernel then answers with a TCP RST instead of a FIN,
+/// throws away the response that hasn't been sent yet, and the client gets `ECONNRESET`. This was
+/// the cause of rare failures in the test above. A large body makes the race certain: the server
+/// can't have read all of it by the time it would close.
+#[tokio::test]
+async fn test_unread_request_body_does_not_reset_connection() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(Database::create(dir.path()).unwrap());
+    let srv = start_server_single(db, ephemeral_cfg()).await.unwrap();
+    let addr = srv.addr();
+
+    // `{` + 512 KiB of spaces + `}`: valid JSON, well under the default JSON body limit.
+    let body = format!("{{{}}}", " ".repeat(512 * 1024));
+    for (path, expected) in [
+        ("/v1/flush", 200),
+        ("/v1/check-integrity", 200),
+        ("/v1/no-such-route", 404),
+    ] {
+        for _ in 0..5 {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            // The write can fail if the server closed early; the read below decides.
+            let _ = stream.write_all(body.as_bytes()).await;
+
+            let mut raw = Vec::new();
+            let read = stream.read_to_end(&mut raw).await;
+            assert!(read.is_ok(), "POST {path}: connection reset: {read:?}");
+            let text = String::from_utf8_lossy(&raw);
+            let status_line = text.lines().next().unwrap_or_default();
+            assert!(
+                status_line.contains(&format!(" {expected} ")),
+                "POST {path}: unexpected response {status_line:?}"
+            );
+        }
+    }
 
     srv.shutdown().await;
 }

@@ -16,7 +16,7 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList};
-use hupaludb::{
+use tucodb::{
     BulkImporter, Database, DatabaseConfig, DatabaseError as RustDatabaseError, DatabaseStats,
     ExplainReport, GraphCatalog, ImportConfig, ImportSummary, MutationSummary,
     OwnedWriteTransaction, Params, QueryResult, RowStream as EngineRowStream,
@@ -199,9 +199,9 @@ impl PyQueryResult {
 type ResolvedQueryOutput = (Arc<[String]>, Vec<Vec<ResolvedValue>>);
 
 fn resolve_engine_row(
-    row: hupaludb::Row,
+    row: tucodb::Row,
     catalog: &GraphCatalog,
-) -> hupaludb::Result<Vec<ResolvedValue>> {
+) -> tucodb::Result<Vec<ResolvedValue>> {
     let raw_vals = row.into_values();
     let mut resolved = Vec::with_capacity(raw_vals.len());
     for val in raw_vals {
@@ -213,7 +213,7 @@ fn resolve_engine_row(
 fn resolve_query_result(
     result: QueryResult,
     catalog: &GraphCatalog,
-) -> hupaludb::Result<ResolvedQueryOutput> {
+) -> tucodb::Result<ResolvedQueryOutput> {
     let columns: Arc<[String]> = Arc::from(result.columns());
     let mut rows = Vec::with_capacity(result.len());
     for row in result.into_rows() {
@@ -835,7 +835,7 @@ impl PyWriteTransaction {
 
 /// Embedded property graph database handle.
 ///
-/// Supports context-manager usage (`with hupaludb.open(path) as db:`) and explicit `db.close()`.
+/// Supports context-manager usage (`with tucodb.open(path) as db:`) and explicit `db.close()`.
 #[pyclass(name = "Database")]
 pub struct PyDatabase {
     path: PathBuf,
@@ -1307,7 +1307,7 @@ fn import_file(
 
     let config = make_import_config(temp_dir, mem_limit_tuples);
     let (summary, total_secs) = py
-        .allow_threads(move || -> hupaludb::Result<(ImportSummary, f64)> {
+        .allow_threads(move || -> tucodb::Result<(ImportSummary, f64)> {
             let start = Instant::now();
             let mut importer = BulkImporter::new(config)?;
             let summary = importer.import_from_file(&input_path, &output_path)?;
@@ -1330,7 +1330,7 @@ fn import_stdin(
 ) -> PyResult<PyImportSummary> {
     let config = make_import_config(temp_dir, mem_limit_tuples);
     let (summary, total_secs) = py
-        .allow_threads(move || -> hupaludb::Result<(ImportSummary, f64)> {
+        .allow_threads(move || -> tucodb::Result<(ImportSummary, f64)> {
             let start = Instant::now();
             let stdin = io::stdin();
             let mut reader = BufReader::with_capacity(4 * 1024 * 1024, stdin.lock());
@@ -1345,7 +1345,7 @@ fn import_stdin(
 
 /// Validates a non-empty query string? Not needed; exposed for testing only if wanted.
 #[pymodule]
-fn _hupaludb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _tucodb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_exceptions(py, m)?;
     m.add_class::<PyCancelToken>()?;
     m.add_class::<PyDatabase>()?;

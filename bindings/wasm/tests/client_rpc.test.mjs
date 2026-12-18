@@ -10,13 +10,13 @@ import {
   GraphEdge,
   GraphNode,
   GraphPath,
-  HupaluError,
+  TucoError,
   Tensor,
 } from "../dist/index.js";
 import { attachWorkerHost } from "../dist/direct.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const wasmPath = path.resolve(__dirname, "..", "pkg", "hupaludb_wasm_bg.wasm");
+const wasmPath = path.resolve(__dirname, "..", "pkg", "tucodb_wasm_bg.wasm");
 const wasmBytes = readFileSync(wasmPath);
 
 async function makeTestClient(extraClientOptions = {}, extraHostOptions = {}) {
@@ -26,7 +26,7 @@ async function makeTestClient(extraClientOptions = {}, extraHostOptions = {}) {
 
   const detachHost = attachWorkerHost(port2, {
     loadWasm: async () => {
-      const mod = await import("../pkg/hupaludb_wasm.js");
+      const mod = await import("../pkg/tucodb_wasm.js");
       mod.initSync({ module: wasmBytes });
       return mod;
     },
@@ -193,7 +193,7 @@ test("async client RPC: CancelToken, AbortSignal, timeoutMs, and single-file ope
     tok.cancel();
     await assert.rejects(
       db.query("MATCH (?x :X) RETURN ?x.v", undefined, { cancelToken: tok }),
-      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_INTERRUPTED",
+      (err) => err instanceof TucoError && err.code === "ERR_TUCODB_INTERRUPTED",
     );
 
     // Pre-aborted AbortSignal
@@ -201,13 +201,13 @@ test("async client RPC: CancelToken, AbortSignal, timeoutMs, and single-file ope
     ac.abort();
     await assert.rejects(
       db.query("MATCH (?x :X) RETURN ?x.v", undefined, { signal: ac.signal }),
-      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_INTERRUPTED",
+      (err) => err instanceof TucoError && err.code === "ERR_TUCODB_INTERRUPTED",
     );
 
     // Immediate timeoutMs: 0
     await assert.rejects(
       db.query("MATCH (?x :X) RETURN ?x.v", undefined, { timeoutMs: 0 }),
-      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_TIMEOUT",
+      (err) => err instanceof TucoError && err.code === "ERR_TUCODB_TIMEOUT",
     );
 
     // Export single-file .db and reload via openFromBytes
@@ -259,10 +259,10 @@ p1->p2 :CITES
     assert.deepEqual(Object.keys(bundle), ["graph.db"]);
     await db.close();
 
-    // Importing again into the same populated path must fail with ERR_HUPALUDB_EXISTS
+    // Importing again into the same populated path must fail with ERR_TUCODB_EXISTS
     await assert.rejects(
       client.importQm(qm, "/imported_papers", { storage: "memory" }),
-      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_EXISTS",
+      (err) => err instanceof TucoError && err.code === "ERR_TUCODB_EXISTS",
     );
   } finally {
     await teardown();
@@ -277,11 +277,11 @@ test("async client RPC: memory advisory lock enforces single writer / multi read
 
     await assert.rejects(
       client.open("/locked_rpc.db", { storage: "memory", lockFile: true }),
-      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_LOCKED",
+      (err) => err instanceof TucoError && err.code === "ERR_TUCODB_LOCKED",
     );
     await assert.rejects(
       client.open("/locked_rpc.db", { storage: "memory", readOnly: true, lockFile: true }),
-      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_LOCKED",
+      (err) => err instanceof TucoError && err.code === "ERR_TUCODB_LOCKED",
     );
 
     await writer.close();
@@ -301,7 +301,7 @@ test("async client RPC: memory advisory lock enforces single writer / multi read
 
     await assert.rejects(
       client.open("/locked_rpc.db", { storage: "memory", lockFile: true }),
-      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_LOCKED",
+      (err) => err instanceof TucoError && err.code === "ERR_TUCODB_LOCKED",
     );
 
     await r1.close();
@@ -384,7 +384,7 @@ test("async client RPC: graph objects cross the worker boundary in both directio
     assert.deepEqual(back.toObjects()[0], { n: a, list: [e, { deep: a }], dict: { node: [1, "x"] } });
     await assert.rejects(
       db.query("RETURN $p", { p }),
-      (err) => err instanceof HupaluError && err.code === "ERR_HUPALUDB_PARAMETER",
+      (err) => err instanceof TucoError && err.code === "ERR_TUCODB_PARAMETER",
     );
     await db.close();
   } finally {
@@ -421,12 +421,12 @@ test("async client RPC: run() returns rows to consume, update summaries and plan
     assert.equal(plan.kind, "explain");
     assert.equal(plan.report.resultRows, 3);
 
-    await assert.rejects(db.run("NOT MQL"), (err) => err.code === "ERR_HUPALUDB_PARSE");
+    await assert.rejects(db.run("NOT MQL"), (err) => err.code === "ERR_TUCODB_PARSE");
     const token = new CancelToken();
     token.cancel();
     await assert.rejects(
       db.run(insert, undefined, { cancelToken: token }),
-      (err) => err.code === "ERR_HUPALUDB_INTERRUPTED",
+      (err) => err.code === "ERR_TUCODB_INTERRUPTED",
     );
     await db.close();
   } finally {

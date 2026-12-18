@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use hupaludb::{Database, Params, ValueResolver};
+use tucodb::{Database, Params, ValueResolver};
 use serde_json::{Value as JsonValue, json};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
@@ -45,7 +45,7 @@ impl Stream for CancelOnDropStream {
 /// Spawns an NDJSON streaming query driven entirely within a single `spawn_blocking` task.
 ///
 /// Driving `RowStream` to completion/drop inside its owning blocking thread guarantees we uphold
-/// HupaluDB's `RwGate` invariant (an open `RowStream`'s `ThreadId` is never returned to Tokio's
+/// TucoDB's `RwGate` invariant (an open `RowStream`'s `ThreadId` is never returned to Tokio's
 /// blocking pool while still holding an `OwnedReadPermit`).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_ndjson_query_stream(

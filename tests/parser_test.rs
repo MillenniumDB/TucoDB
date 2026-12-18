@@ -1,12 +1,12 @@
 use std::sync::Arc;
 use tempfile::TempDir;
 
-use hupaludb::catalog::import::{BulkImporter, ImportConfig};
-use hupaludb::catalog::{GraphCatalog, Value};
-use hupaludb::query::optimizer::Optimizer;
-use hupaludb::query::var::VarManager;
-use hupaludb::query::{parse_query, parse_query_with_catalog};
-use hupaludb::storage::buffer_manager::BufferManager;
+use tucodb::catalog::import::{BulkImporter, ImportConfig};
+use tucodb::catalog::{GraphCatalog, Value};
+use tucodb::query::optimizer::Optimizer;
+use tucodb::query::var::VarManager;
+use tucodb::query::{parse_query, parse_query_with_catalog};
+use tucodb::storage::buffer_manager::BufferManager;
 
 const SAMPLE_GRAPH: &str = r#"
 N1 :Person age:10 name:"John Doe"
@@ -439,7 +439,7 @@ fn test_return_star_excludes_anonymous_vars() {
     let op = parse_query(query, &mut var_mgr).expect("query parsing failed");
 
     match op {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
             assert_eq!(names, vec!["x", "y", "z"]);
         }
@@ -452,7 +452,7 @@ fn test_return_star_excludes_anonymous_vars() {
     let op2 = parse_query(query2, &mut var_mgr2).expect("query parsing failed");
 
     match op2 {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
             assert_eq!(names, vec!["x", "z"]);
         }
@@ -465,7 +465,7 @@ fn test_return_star_excludes_anonymous_vars() {
     let op3 = parse_query(query3, &mut var_mgr3).expect("query parsing failed");
 
     match op3 {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
             assert_eq!(names, vec!["x", "y"]);
         }
@@ -479,7 +479,7 @@ fn test_return_star_includes_referenced_properties() {
         let mut var_mgr = VarManager::new();
         let op = parse_query(query, &mut var_mgr).expect("query parsing failed");
         match op {
-            hupaludb::query::logical::op::Op::Return { projection, .. } => {
+            tucodb::query::logical::op::Op::Return { projection, .. } => {
                 let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
                 assert_eq!(names, expected, "Failed for query: {}", query);
             }
@@ -546,7 +546,7 @@ N2->N3 :Knows
     .expect("query parsing failed");
 
     let proj_vars = match &op {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
             assert_eq!(names, vec!["x", "x.name"]);
             projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
@@ -580,7 +580,7 @@ N2->N3 :Knows
     .expect("query parsing failed");
 
     let proj_vars2 = match &op2 {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             let names: Vec<&str> = projection.iter().map(|(_, v)| v.name.as_str()).collect();
             assert_eq!(names, vec!["x", "y", "z"]);
             projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
@@ -644,7 +644,7 @@ N2->N1 :HasResident
     .expect("query parsing failed");
 
     let proj_vars = match &op {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             assert_eq!(projection.len(), 2);
             projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
         }
@@ -688,7 +688,7 @@ N2->N1 :HasResident
     )
     .expect("query parsing failed");
     let lbl_var = match &op2 {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             assert_eq!(projection.len(), 1);
             projection[0].1.clone()
         }
@@ -741,7 +741,7 @@ N1->N3 :Mentions
     .expect("query parsing failed");
 
     let proj_vars = match &op {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             let headers: Vec<String> = projection.iter().map(|(_, v)| format!("{}", v)).collect();
             assert_eq!(
                 headers,
@@ -799,7 +799,7 @@ fn test_return_star_includes_labels_and_deduplicates() {
         let mut var_mgr = VarManager::new();
         let op = parse_query(query, &mut var_mgr).expect("query parsing failed");
         match op {
-            hupaludb::query::logical::op::Op::Return { projection, .. } => {
+            tucodb::query::logical::op::Op::Return { projection, .. } => {
                 let headers: Vec<String> =
                     projection.iter().map(|(_, v)| format!("{}", v)).collect();
                 assert_eq!(headers, expected, "Failed for query: {}", query);
@@ -859,7 +859,7 @@ N1->C1 :LivesIn
     .expect("query parsing failed");
 
     let l_var = match &op {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             assert_eq!(projection.len(), 1);
             assert_eq!(format!("{}", projection[0].1), "?l");
             projection[0].1.clone()
@@ -896,7 +896,7 @@ N1->C1 :LivesIn
     .expect("query parsing failed");
 
     let proj_vars2 = match &op2 {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             let headers: Vec<String> = projection.iter().map(|(_, v)| format!("{}", v)).collect();
             assert_eq!(
                 headers,
@@ -945,7 +945,7 @@ N1->C1 :LivesIn
     .expect("query parsing failed");
 
     let proj_vars3 = match &op3 {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
         }
         other => panic!("Expected Op::Return, got {:?}", other),
@@ -995,7 +995,7 @@ N1->N3 :Owns
     .expect("query parsing failed");
 
     let proj_vars = match &op {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
         }
         other => panic!("Expected Op::Return, got {:?}", other),
@@ -1048,7 +1048,7 @@ N1->N3 :Owns
     .expect("query parsing failed");
 
     let proj_vars2 = match &op2 {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             let headers: Vec<String> = projection.iter().map(|(_, v)| format!("{}", v)).collect();
             assert_eq!(
                 headers,
@@ -1103,7 +1103,7 @@ N1->N3 :Owns
     .expect("query parsing failed");
 
     let proj_vars3 = match &op3 {
-        hupaludb::query::logical::op::Op::Return { projection, .. } => {
+        tucodb::query::logical::op::Op::Return { projection, .. } => {
             projection.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()
         }
         other => panic!("Expected Op::Return, got {:?}", other),
@@ -1337,7 +1337,7 @@ f47ac10b-58cc-4372-a567-0e02b2c3d479 -> 00000000-0000-0000-0000-000000000001 :LI
 
 #[test]
 fn test_temporal_queries_end_to_end() {
-    use hupaludb::catalog::DateTime;
+    use tucodb::catalog::DateTime;
 
     let input = r#"
 E1 :Event date: date("1999-05-15") at: time("08:30:00")
@@ -1514,19 +1514,19 @@ E1 -> E5 :FOLLOWED_BY on: date("2000-01-01")
 
 #[test]
 fn test_parse_direct_delete_targets() {
-    use hupaludb::query::Op;
-    use hupaludb::{DeleteTarget, NodeName, UpdateAction};
+    use tucodb::query::Op;
+    use tucodb::{DeleteTarget, NodeName, UpdateAction};
 
     let mut vm = VarManager::new();
     let op = parse_query(
-        r#"DETACH DELETE X1, _e123, _n42, "spaced node", 0xCAFE, 550e8400-e29b-41d4-a716-446655440000, _email, _node1, ?v"#,
+        r#"MATCH (?v) DETACH DELETE X1, _e123, _n42, "spaced node", 0xCAFE, 550e8400-e29b-41d4-a716-446655440000, _email, _node1, ?v"#,
         &mut vm,
     )
     .expect("Failed to parse direct DELETE targets");
 
     match op {
         Op::Update { input, actions } => {
-            assert!(input.is_none());
+            assert!(input.is_some());
             assert_eq!(actions.len(), 1);
             match &actions[0] {
                 UpdateAction::Delete { targets, detach } => {
@@ -1565,6 +1565,11 @@ fn test_parse_direct_delete_targets() {
         }
         other => panic!("Expected Op::Update, got {:?}", other),
     }
+
+    // A variable target must be bound by the query (here nothing binds ?v).
+    let mut vm_unbound = VarManager::new();
+    let err = parse_query("DETACH DELETE X1, ?v", &mut vm_unbound).unwrap_err();
+    assert!(err.contains("?v in DELETE is not bound"), "{err}");
 
     for bad_q in [
         "DELETE 123",
@@ -1663,7 +1668,7 @@ fn test_parser_rejects_excessive_nesting_depth() {
 
 #[test]
 fn test_regex_and_raw_strings_execution() {
-    use hupaludb::{Database, Params, QueryResult};
+    use tucodb::{Database, Params, QueryResult};
 
     let rows_of = |res: QueryResult| -> Vec<Vec<Value>> {
         res.rows().iter().map(|r| r.values().to_vec()).collect()
@@ -1845,7 +1850,7 @@ fn test_regex_and_raw_strings_execution() {
 
 #[test]
 fn test_edit_distance_metrics_params_and_group_by() {
-    use hupaludb::{Database, Params, QueryResult};
+    use tucodb::{Database, Params, QueryResult};
 
     let rows_of = |res: QueryResult| -> Vec<Vec<Value>> {
         res.rows().iter().map(|r| r.values().to_vec()).collect()
@@ -1943,16 +1948,16 @@ fn test_edit_distance_metrics_params_and_group_by() {
     assert_eq!(
         grp_rows,
         vec![
-            vec![Value::Null, Value::Int(2)],   // "ca" and "abc" (length != 6)
             vec![Value::Int(0), Value::Int(1)], // "MARHTA"
             vec![Value::Int(2), Value::Int(1)], // "MARTHA"
+            vec![Value::Null, Value::Int(2)],   // "ca" and "abc" (length != 6), null sorts last
         ]
     );
 }
 
 #[test]
 fn test_str_function_all_value_types_and_composition() {
-    use hupaludb::{Database, Params, QueryResult};
+    use tucodb::{Database, Params, QueryResult};
 
     let rows_of = |res: QueryResult| -> Vec<Vec<Value>> {
         res.rows().iter().map(|r| r.values().to_vec()).collect()
@@ -2072,15 +2077,15 @@ fn test_str_function_all_value_types_and_composition() {
     assert_eq!(
         grp,
         vec![
-            vec![Value::Null, Value::Int(3)],
             vec![Value::string("true"), Value::Int(1)],
+            vec![Value::Null, Value::Int(3)], // null sorts last
         ]
     );
 }
 
 #[test]
 fn test_normalize_function_all_forms_and_params() {
-    use hupaludb::{Database, Params, QueryResult};
+    use tucodb::{Database, Params, QueryResult};
 
     let rows_of = |res: QueryResult| -> Vec<Vec<Value>> {
         res.rows().iter().map(|r| r.values().to_vec()).collect()
@@ -2212,7 +2217,7 @@ fn test_normalize_function_all_forms_and_params() {
 
 #[test]
 fn test_parse_describe_ast_and_errors() {
-    use hupaludb::query::{DescribeFlag, DescribeFlagKind, DescribeTarget, Op};
+    use tucodb::query::{DescribeFlag, DescribeFlagKind, DescribeTarget, Op};
 
     // No flags -> defaults to all 4 sections unlimited
     let mut vm = VarManager::new();
@@ -2353,7 +2358,7 @@ fn test_parse_describe_ast_and_errors() {
 #[test]
 fn test_describe_execution() {
     use std::collections::BTreeMap;
-    use hupaludb::{Database, Params};
+    use tucodb::{Database, Params};
 
     let dir = TempDir::new().unwrap();
     let db = Database::create(dir.path()).unwrap();
@@ -2547,7 +2552,7 @@ fn test_describe_execution() {
 #[test]
 fn test_match_describe_pipeline() {
     use std::collections::BTreeMap;
-    use hupaludb::{Database, Params};
+    use tucodb::{Database, Params};
 
     let dir = TempDir::new().unwrap();
     let db = Database::create(dir.path()).unwrap();
@@ -2702,7 +2707,7 @@ fn test_parse_show_indexes() {
         let mut var_mgr = VarManager::new();
         let op = parse_query(q, &mut var_mgr).unwrap_or_else(|e| panic!("failed to parse '{q}': {e}"));
         match op {
-            hupaludb::query::logical::op::Op::ShowIndexes { headers, out_vars } => {
+            tucodb::query::logical::op::Op::ShowIndexes { headers, out_vars } => {
                 assert_eq!(
                     headers,
                     vec!["?name", "?type", "?target", "?property", "?options", "?stats"]
@@ -2721,11 +2726,11 @@ fn test_parse_show_indexes() {
         let mut var_mgr = VarManager::new();
         let op = parse_query(q, &mut var_mgr).unwrap();
         match op {
-            hupaludb::query::logical::op::Op::Explain { op: inner, analyze } => {
+            tucodb::query::logical::op::Op::Explain { op: inner, analyze } => {
                 assert_eq!(analyze, expected_analyze);
                 assert!(matches!(
                     *inner,
-                    hupaludb::query::logical::op::Op::ShowIndexes { .. }
+                    tucodb::query::logical::op::Op::ShowIndexes { .. }
                 ));
             }
             other => panic!("Expected Op::Explain for '{q}', got {:?}", other),

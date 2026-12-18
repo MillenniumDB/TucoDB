@@ -1,5 +1,5 @@
 [package]
-name = "hupaludb_wasm"
+name = "tucodb_wasm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 console_error_panic_hook = { version = "0.1", optional = true }
-hupaludb = { path = "../..", default-features = false }
+tucodb = { path = "../..", default-features = false }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

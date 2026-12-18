@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hupaludb::{FileBackend, OpenMode, VfsBackend};
+use tucodb::{FileBackend, OpenMode, VfsBackend};
 use wasm_bindgen::JsValue;
 
 /// Page-aligned header reserved at byte 0 of every pooled OPFS slot file so payload offsets

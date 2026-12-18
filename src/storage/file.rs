@@ -82,7 +82,7 @@ pub fn resolve_graph_paths(path: &Path) -> (PathBuf, PathBuf) {
     }
 }
 
-/// Resolves a graph folder path strictly for CLI tools (`hupaludb query`, `hupaludb inspect`).
+/// Resolves a graph folder path strictly for CLI tools (`tucodb query`, `tucodb inspect`).
 /// Requires `folder` to be an existing directory containing `graph.db`.
 #[cfg(feature = "os-fs")]
 pub fn resolve_existing_graph_folder(folder: &Path) -> io::Result<PathBuf> {

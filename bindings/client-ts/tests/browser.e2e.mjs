@@ -29,7 +29,7 @@ const MIME = {
 };
 
 function serverBin() {
-  const name = process.platform === "win32" ? "hupaludb-server.exe" : "hupaludb-server";
+  const name = process.platform === "win32" ? "tucodb-server.exe" : "tucodb-server";
   return path.join(REPO_ROOT, "target", "debug", name);
 }
 
@@ -90,7 +90,7 @@ let staticUrl;
 let browser;
 
 before(async () => {
-  tempRoot = mkdtempSync(path.join(tmpdir(), "hupaludb-ts-browser-"));
+  tempRoot = mkdtempSync(path.join(tmpdir(), "tucodb-ts-browser-"));
   const spawned = await spawnServer(path.join(tempRoot, "data"));
   apiProc = spawned.child;
   apiUrl = spawned.url;

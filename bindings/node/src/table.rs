@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use crate::values::ResolvedValue;
 
-/// Formats query results as an ASCII table matching the `hupaludb` CLI and Python bindings.
+/// Formats query results as an ASCII table matching the `tucodb` CLI and Python bindings.
 pub fn format_ascii_table(columns: &[String], rows: &[Vec<ResolvedValue>]) -> String {
     if columns.is_empty() {
         return "(Empty result set)".to_string();

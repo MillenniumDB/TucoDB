@@ -1,8 +1,8 @@
 use tempfile::NamedTempFile;
 
-use hupaludb::catalog::{Catalog, DateTime, Decimal, EdgeId, GraphCatalog, NodeId, Value};
-use hupaludb::storage::bplus_tree::Record;
-use hupaludb::storage::buffer_manager::BufferManager;
+use tucodb::catalog::{Catalog, DateTime, Decimal, EdgeId, GraphCatalog, NodeId, Value};
+use tucodb::storage::bplus_tree::Record;
+use tucodb::storage::buffer_manager::BufferManager;
 
 #[test]
 fn test_create_and_reopen_graph_catalog() {
@@ -314,7 +314,7 @@ fn test_value_encoding_and_ordering() {
 
 #[test]
 fn test_node_name_encoding_and_catalog_roundtrip() {
-    use hupaludb::catalog::NodeName;
+    use tucodb::catalog::NodeName;
 
     let temp_file = NamedTempFile::new().unwrap();
     let bm = BufferManager::with_page_count(100).unwrap();
@@ -390,7 +390,7 @@ fn test_node_name_encoding_and_catalog_roundtrip() {
 
 #[test]
 fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
-    use hupaludb::catalog::DateTimeType;
+    use tucodb::catalog::DateTimeType;
     use std::collections::BTreeMap;
 
     let d_plain = DateTime::parse_date("2026-12-04").unwrap();
@@ -466,11 +466,11 @@ fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// String store append cursor (finding C1 in docs/review_findings.md)
+// String store append cursor (finding C1 in docs/dev/review_findings.md)
 // ---------------------------------------------------------------------------------------------
 
 mod string_store_append_cursor {
-    use hupaludb::{Database, DatabaseConfig, ImportConfig, PAGE_SIZE};
+    use tucodb::{Database, DatabaseConfig, ImportConfig, PAGE_SIZE};
     use tempfile::TempDir;
 
     const LAST_STR_PAGE_OFFSET: usize = 72;
@@ -498,7 +498,7 @@ mod string_store_append_cursor {
             .unwrap();
         assert_eq!(rows.len(), 1);
         match rows.rows()[0].get(0).unwrap() {
-            hupaludb::Value::String(s) => s.to_string(),
+            tucodb::Value::String(s) => s.to_string(),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -644,7 +644,7 @@ mod string_store_append_cursor {
 /// compares equal to the object it references.
 #[test]
 fn c7_graph_references_round_trip_as_themselves() {
-    use hupaludb::Database;
+    use tucodb::Database;
     let dir = tempfile::TempDir::new().unwrap();
     let db = Database::create(dir.path()).unwrap();
     db.execute("INSERT (A :N {v: 1}), (B :N {v: 2}), (A)-[:E {w: 1}]->(B)").unwrap();
@@ -668,9 +668,9 @@ fn c7_graph_references_round_trip_as_themselves() {
 /// C7: the 9-byte records of graph references keep their type and sort by id.
 #[test]
 fn c7_reference_records() {
-    use hupaludb::catalog::{KeyId, LabelId};
-    let none = |_: &[u8]| -> hupaludb::error::Result<u64> { unreachable!() };
-    let get = |_: u64| -> hupaludb::error::Result<Vec<u8>> { unreachable!() };
+    use tucodb::catalog::{KeyId, LabelId};
+    let none = |_: &[u8]| -> tucodb::error::Result<u64> { unreachable!() };
+    let get = |_: u64| -> tucodb::error::Result<Vec<u8>> { unreachable!() };
     let values = [
         Value::Node(NodeId::new(7, 0)),
         Value::Node(NodeId::new(300, 0)),
@@ -725,7 +725,7 @@ fn c10_empty_blob_is_refused() {
 
 #[test]
 fn format_version_compatibility_rules() {
-    use hupaludb::FormatVersion;
+    use tucodb::FormatVersion;
 
     let supported = FormatVersion::new(1, 2, 0);
     assert_eq!(supported.to_string(), "1.2.0");
@@ -746,7 +746,7 @@ fn format_version_compatibility_rules() {
 fn open_validates_on_disk_format_version_and_magic() {
     use std::fs::OpenOptions;
     use std::io::{Seek, SeekFrom, Write};
-    use hupaludb::{
+    use tucodb::{
         CURRENT_FORMAT_VERSION, Database, DatabaseConfig, DatabaseError, FormatVersion,
         ImportConfig,
     };

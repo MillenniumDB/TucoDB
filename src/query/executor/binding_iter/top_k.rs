@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
 use crate::query::executor::binding_iter::order_by::{
-    FastKeyKind, cmp_rows, encode_fast_key, radix_sort_u64_pairs,
+    FastKeyKind, cmp_rows, encode_fast_key, order_cmp, radix_sort_u64_pairs,
 };
 use crate::query::explain::{OperatorKind, PlanNode};
 use crate::query::var::Var;
@@ -118,14 +118,7 @@ impl TopK {
             let replace = match &best {
                 None => true,
                 Some(cur_best) => match single_key {
-                    Some((k, asc)) => {
-                        let ord = incoming[k].sort_cmp(&cur_best[k]);
-                        if asc {
-                            ord == Ordering::Less
-                        } else {
-                            ord == Ordering::Greater
-                        }
-                    }
+                    Some((k, asc)) => order_cmp(&incoming[k], &cur_best[k], asc) == Ordering::Less,
                     None => cmp_rows(incoming, cur_best, criteria_ids) == Ordering::Less,
                 },
             };
@@ -167,14 +160,7 @@ impl TopK {
 
             // Compare incoming directly against worst root BEFORE any allocation or clone!
             let is_better = match single_key {
-                Some((k, asc)) => {
-                    let ord = incoming[k].sort_cmp(&heap[0][k]);
-                    if asc {
-                        ord == Ordering::Less
-                    } else {
-                        ord == Ordering::Greater
-                    }
-                }
+                Some((k, asc)) => order_cmp(&incoming[k], &heap[0][k], asc) == Ordering::Less,
                 None => cmp_rows(incoming, &heap[0], criteria_ids) == Ordering::Less,
             };
 

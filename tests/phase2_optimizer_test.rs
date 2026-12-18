@@ -1,6 +1,6 @@
 use tempfile::TempDir;
 
-use hupaludb::{Database, DatabaseConfig, ImportConfig, Params, Value};
+use tucodb::{Database, DatabaseConfig, ImportConfig, Params, Value};
 
 fn create_test_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
@@ -364,11 +364,11 @@ fn test_datetime_range_pushdown_nodes_edges_timezones_and_null_safety() {
     let mut params = Params::new();
     params.insert(
         "lo",
-        Value::DateTime(hupaludb::DateTime::parse_date("2026-01-01").unwrap()),
+        Value::DateTime(tucodb::DateTime::parse_date("2026-01-01").unwrap()),
     );
     params.insert(
         "hi",
-        Value::DateTime(hupaludb::DateTime::parse_date("2027-01-01").unwrap()),
+        Value::DateTime(tucodb::DateTime::parse_date("2027-01-01").unwrap()),
     );
     let q6 = "MATCH (?a)-[?e :Next]->(?b) WHERE ?e.on >= $lo AND ?e.on < $hi ORDER BY ?a.name ASC RETURN ?a.name, ?b.name";
     let plan6 = db.explain_with_params(q6, &params, false).unwrap().to_string();
@@ -676,7 +676,8 @@ fn test_ordered_property_scan_asc_desc_offset_sparse_nulls_and_fallback() {
             other => panic!("Unexpected: {:?}", other),
         })
         .collect();
-    assert_eq!(asc_scores, vec![None, None, Some(10), Some(20)]);
+    // Null sorts last in both directions.
+    assert_eq!(asc_scores, vec![Some(10), Some(20), Some(30), None]);
 
     let desc_scores: Vec<Option<i64>> = db_s
         .query("MATCH (?d :Doc) ORDER BY ?d.score DESC RETURN ?d.score LIMIT 5")

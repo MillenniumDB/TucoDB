@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use hupaludb::{Database, DatabaseConfig, ImportConfig, ImportSummary};
+use tucodb::{Database, DatabaseConfig, ImportConfig, ImportSummary};
 use serde::Serialize;
 
 use crate::error::ApiError;

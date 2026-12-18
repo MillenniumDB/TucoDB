@@ -65,6 +65,11 @@ impl Column {
         self
     }
 
+    /// Whether the column holds a node or an edge (which one depends on the call).
+    pub const fn is_entity(&self) -> bool {
+        self.is_entity
+    }
+
     pub fn var_type(&self) -> VarType {
         if self.is_entity {
             VarType::Node

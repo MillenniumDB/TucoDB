@@ -1,7 +1,7 @@
 // Light/dark theme. The page follows the system setting until the user picks one;
 // the choice is stored in localStorage and applied as <html data-theme="...">.
 
-const KEY = "hupalu-ui:theme";
+const KEY = "tucodb-ui:theme";
 const media = matchMedia("(prefers-color-scheme: dark)");
 
 function stored() {

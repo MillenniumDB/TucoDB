@@ -1,0 +1,2 @@
+// ORDER BY puts null last in DESC too.
+MATCH (?p :Person) WHERE ?p.city == "LA" ORDER BY ?p.age DESC RETURN ?p.name, ?p.age

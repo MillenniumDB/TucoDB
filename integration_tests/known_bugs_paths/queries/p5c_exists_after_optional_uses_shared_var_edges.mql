@@ -1,0 +1,5 @@
+// P5c (fixed) with plain edges.
+MATCH (?x :QStart)
+OPTIONAL { (?x)-[:QKnows]->(?y) }
+WHERE EXISTS { (?y)-[:QFollows]->(?z) }
+RETURN STR(?x), STR(?y)

@@ -16,9 +16,9 @@ function platformTriple() {
 function loadNativeBinding() {
   const triple = platformTriple();
   const localCandidates = [
-    path.join(__dirname, "hupaludb.node"),
-    path.join(__dirname, `hupaludb.${triple}.node`),
-    path.join(__dirname, `hupaludb.${process.platform}-${process.arch}.node`),
+    path.join(__dirname, "tucodb.node"),
+    path.join(__dirname, `tucodb.${triple}.node`),
+    path.join(__dirname, `tucodb.${process.platform}-${process.arch}.node`),
   ];
 
   for (const candidate of localCandidates) {
@@ -27,7 +27,7 @@ function loadNativeBinding() {
     }
   }
 
-  const pkgName = `hupaludb-${triple}`;
+  const pkgName = `@tucodb/node-${triple}`;
   try {
     return require(pkgName);
   } catch (err) {
@@ -37,7 +37,7 @@ function loadNativeBinding() {
   }
 
   throw new Error(
-    `Could not find native HupaluDB addon for ${triple} (checked local hupaludb.node and optional package "${pkgName}"). ` +
+    `Could not find native TucoDB addon for ${triple} (checked local tucodb.node and optional package "${pkgName}"). ` +
       "If building from source, run `npm run build` inside bindings/node first."
   );
 }
@@ -61,7 +61,7 @@ const {
 } = native;
 
 const INSPECT = Symbol.for("nodejs.util.inspect.custom");
-const SIGNAL_CLEANUP = Symbol("hupaludb.signalCleanup");
+const SIGNAL_CLEANUP = Symbol("tucodb.signalCleanup");
 
 function bindQueryOptions(options) {
   if (!options) {
@@ -179,7 +179,7 @@ if (!RowStream.prototype[Symbol.iterator]) {
         if (batch.length === 0) break;
         for (const row of batch) {
           if (this.isCancelled) {
-            throw new Error("[ERR_HUPALUDB_INTERRUPTED] Query execution interrupted");
+            throw new Error("[ERR_TUCODB_INTERRUPTED] Query execution interrupted");
           }
           yield row;
         }
@@ -198,7 +198,7 @@ if (!RowStream.prototype[Symbol.asyncIterator]) {
         if (batch.length === 0) break;
         for (const row of batch) {
           if (this.isCancelled) {
-            throw new Error("[ERR_HUPALUDB_INTERRUPTED] Query execution interrupted");
+            throw new Error("[ERR_TUCODB_INTERRUPTED] Query execution interrupted");
           }
           yield row;
         }

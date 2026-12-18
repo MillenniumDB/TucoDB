@@ -10,7 +10,7 @@ import type {
   StatementResult,
   StorageMode,
 } from "./types.js";
-import { HupaluError } from "./types.js";
+import { TucoError } from "./types.js";
 import {
   collectTransferables,
   onPortMessage,
@@ -124,7 +124,7 @@ export interface WasmDatabaseHandle {
 }
 
 export interface WorkerHostOptions {
-  /** Custom loader returning the initialized `wasm-bindgen` module (defaults to dynamic import of `../pkg/hupaludb_wasm.js`). */
+  /** Custom loader returning the initialized `wasm-bindgen` module (defaults to dynamic import of `../pkg/tucodb_wasm.js`). */
   loadWasm?: (wasmUrl?: string) => Promise<WasmBindingsModule>;
   /** Optional Web Locks adapter override (defaults to `globalThis.navigator?.locks`). */
   locks?: WebLockManagerLike | null;
@@ -197,8 +197,8 @@ async function acquireWebLock(
         (lock) => {
           if (lock === null) {
             rejectAcquire(
-              new HupaluError(
-                "ERR_HUPALUDB_LOCKED",
+              new TucoError(
+                "ERR_TUCODB_LOCKED",
                 `Database '${lockName}' is locked by another tab or worker`,
               ),
             );
@@ -215,13 +215,13 @@ async function acquireWebLock(
 
 async function defaultLoadWasm(wasmUrl?: string): Promise<WasmBindingsModule> {
   // Dynamic import keeps the host independent of bundler asset transforms until runtime.
-  const mod = (await import("../pkg/hupaludb_wasm.js")) as unknown as WasmBindingsModule;
+  const mod = (await import("../pkg/tucodb_wasm.js")) as unknown as WasmBindingsModule;
   await mod.default(wasmUrl ? { module_or_path: wasmUrl } : undefined);
   return mod;
 }
 
 /**
- * Attaches the HupaluDB Worker RPC host to any `MessagePortLike` (a Browser Dedicated Worker
+ * Attaches the TucoDB Worker RPC host to any `MessagePortLike` (a Browser Dedicated Worker
  * global scope, a `MessagePort`, or a Node.js `worker_threads` port).
  *
  * Returns a cleanup function that detaches listeners and closes all handles.
@@ -239,7 +239,7 @@ export function attachWorkerHost(
   let wasm: WasmBindingsModule | null = null;
   let memFs: WasmMemFsHandle | null = null;
   let opfsPool: WasmOpfsPoolHandle | null = null;
-  let opfsPoolDir = "hupaludb";
+  let opfsPoolDir = "tucodb";
   let opfsPoolCapacity = 16;
 
   let nextHandleId = 1;
@@ -249,7 +249,7 @@ export function attachWorkerHost(
 
   function requireWasm(): WasmBindingsModule {
     if (!wasm) {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Worker WASM module has not been initialized");
+      throw new TucoError("ERR_TUCODB_IO", "Worker WASM module has not been initialized");
     }
     return wasm;
   }
@@ -275,8 +275,8 @@ export function attachWorkerHost(
             ? String((err as { message: unknown }).message)
             : String(err);
         if (name === "NoModificationAllowedError" || msg.includes("NoModificationAllowedError")) {
-          throw new HupaluError(
-            "ERR_HUPALUDB_LOCKED",
+          throw new TucoError(
+            "ERR_TUCODB_LOCKED",
             `OPFS storage pool '${opfsPoolDir}' is currently locked by another open tab or worker`,
           );
         }
@@ -306,7 +306,7 @@ export function attachWorkerHost(
   function requireDb(dbId: number): DbEntry {
     const entry = databases.get(dbId);
     if (!entry) {
-      throw new HupaluError("ERR_HUPALUDB_IO", `Database handle ${dbId} is closed or invalid`);
+      throw new TucoError("ERR_TUCODB_IO", `Database handle ${dbId} is closed or invalid`);
     }
     return entry;
   }
@@ -396,7 +396,7 @@ export function attachWorkerHost(
         if (lockFile) {
           releaseLock = await acquireWebLock(
             locks,
-            `hupaludb:${opfsPoolDir}:${graphDir}`,
+            `tucodb:${opfsPoolDir}:${graphDir}`,
             readOnly,
           );
         }
@@ -525,8 +525,8 @@ export function attachWorkerHost(
           }
         } else {
           if (req.file.size > 512 * 1024 * 1024) {
-            throw new HupaluError(
-              "ERR_HUPALUDB_IO",
+            throw new TucoError(
+              "ERR_TUCODB_IO",
               `Database file (${(req.file.size / (1024 * 1024)).toFixed(1)} MB) is too large for in-memory storage; use storage: "blob" or "opfs"`,
             );
           }
@@ -543,7 +543,7 @@ export function attachWorkerHost(
         const { graphDir } = resolveGraphDir(req.path);
         const entries = Object.entries(req.files);
         if (entries.length === 0) {
-          throw new HupaluError("ERR_HUPALUDB_IO", "openFromFiles requires at least graph.db");
+          throw new TucoError("ERR_TUCODB_IO", "openFromFiles requires at least graph.db");
         }
         if (storage === "blob") {
           const mod = requireWasm();
@@ -601,8 +601,8 @@ export function attachWorkerHost(
         } else {
           const totalBytes = entries.reduce((sum, [, blob]) => sum + blob.size, 0);
           if (totalBytes > 512 * 1024 * 1024) {
-            throw new HupaluError(
-              "ERR_HUPALUDB_IO",
+            throw new TucoError(
+              "ERR_TUCODB_IO",
               `Database folder (${(totalBytes / (1024 * 1024)).toFixed(1)} MB) is too large for in-memory storage; use storage: "blob" or "opfs"`,
             );
           }
@@ -648,7 +648,7 @@ export function attachWorkerHost(
           if (lockFile) {
             releaseLock = await acquireWebLock(
               locks,
-              `hupaludb:${opfsPoolDir}:${graphDir}`,
+              `tucodb:${opfsPoolDir}:${graphDir}`,
               false,
             );
           }
@@ -799,8 +799,8 @@ export function attachWorkerHost(
       case "txExecute": {
         const t = transactions.get(req.txId);
         if (!t) {
-          throw new HupaluError(
-            "ERR_HUPALUDB_QUERY",
+          throw new TucoError(
+            "ERR_TUCODB_QUERY",
             "Write transaction is already closed (committed or rolled back)",
           );
         }
@@ -812,8 +812,8 @@ export function attachWorkerHost(
       case "txQuery": {
         const t = transactions.get(req.txId);
         if (!t) {
-          throw new HupaluError(
-            "ERR_HUPALUDB_QUERY",
+          throw new TucoError(
+            "ERR_TUCODB_QUERY",
             "Write transaction is already closed (committed or rolled back)",
           );
         }
@@ -828,8 +828,8 @@ export function attachWorkerHost(
       case "txCommit": {
         const t = transactions.get(req.txId);
         if (!t) {
-          throw new HupaluError(
-            "ERR_HUPALUDB_QUERY",
+          throw new TucoError(
+            "ERR_TUCODB_QUERY",
             "Write transaction is already closed (committed or rolled back)",
           );
         }

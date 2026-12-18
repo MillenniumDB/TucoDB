@@ -18,7 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hupaludb::{FileBackend, FileLockError, OpenMode, VfsBackend};
+use tucodb::{FileBackend, FileLockError, OpenMode, VfsBackend};
 
 const OVERLAY_PAGE_SIZE: usize = 4096;
 const OVERLAY_PAGE_SIZE_U64: u64 = OVERLAY_PAGE_SIZE as u64;
@@ -870,7 +870,7 @@ pub use blob_wasm::BlobReadOnlySource;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hupaludb::{Database, DatabaseConfig, MemFs, Vfs};
+    use tucodb::{Database, DatabaseConfig, MemFs, Vfs};
 
     #[derive(Debug)]
     struct VecReadOnlySource(Vec<u8>);

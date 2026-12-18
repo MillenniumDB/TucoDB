@@ -11,6 +11,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Docker Hub repository for the server image. Override with the DOCKERHUB_IMAGE repository variable.
+  DOCKER_IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'tucodb/tucodb' }}
 
 jobs:
   verify-version:
@@ -38,9 +40,9 @@ jobs:
           pyproj = tomllib.loads(Path("bindings/python/pyproject.toml").read_text(encoding="utf-8"))
           py_ver = pyproj["project"]["version"]
 
-          init_text = Path("bindings/python/python/hupaludb/__init__.py").read_text(encoding="utf-8")
+          init_text = Path("bindings/python/python/tucodb/__init__.py").read_text(encoding="utf-8")
           m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
-          assert m, "__version__ missing in bindings/python/python/hupaludb/__init__.py"
+          assert m, "__version__ missing in bindings/python/python/tucodb/__init__.py"
           py_init_ver = m.group(1)
 
           node_pkg = json.loads(Path("bindings/node/package.json").read_text(encoding="utf-8"))
@@ -85,8 +87,11 @@ jobs:
               out.write(f"is_prerelease={is_pre}\n")
           PY
 
-  build-cli:
-    name: Build CLI (${{ matrix.target }})
+  # Standalone CLI and server binaries are not distributed during the beta: users install through
+  # pip, npm, Docker or `cargo install`. This job only checks that both binaries still build on
+  # every platform; nothing is packaged or uploaded.
+  check-cli:
+    name: Check CLI & Server Build (${{ matrix.target }})
     needs: verify-version
     runs-on: ${{ matrix.os }}
     strategy:
@@ -95,19 +100,14 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            archive: tar.gz
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            archive: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-            archive: tar.gz
           - os: macos-latest
             target: x86_64-apple-darwin
-            archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            archive: zip
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -116,41 +116,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: cli-${{ matrix.target }}
-      - name: Build release CLI binary
-        run: cargo build --release --locked --bin hupaludb --target ${{ matrix.target }}
-      - name: Package CLI archive (Unix)
-        if: matrix.archive == 'tar.gz'
-        shell: bash
-        run: |
-          VER="${{ needs.verify-version.outputs.version }}"
-          STAGE="hupaludb-${VER}-${{ matrix.target }}"
-          mkdir -p "dist-cli/${STAGE}"
-          cp "target/${{ matrix.target }}/release/hupaludb" "dist-cli/${STAGE}/hupaludb"
-          cp LICENSE README.md "dist-cli/${STAGE}/"
-          (cd dist-cli && tar -czf "${STAGE}.tar.gz" "${STAGE}")
-          rm -rf "dist-cli/${STAGE}"
-          if command -v sha256sum >/dev/null 2>&1; then
-            (cd dist-cli && sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
-          else
-            (cd dist-cli && shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256")
-          fi
-      - name: Package CLI archive (Windows)
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        run: |
-          $ver = "${{ needs.verify-version.outputs.version }}"
-          $stage = "hupaludb-$ver-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path "dist-cli\$stage" | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\hupaludb.exe" "dist-cli\$stage\hupaludb.exe"
-          Copy-Item LICENSE, README.md "dist-cli\$stage\"
-          Compress-Archive -Path "dist-cli\$stage" -DestinationPath "dist-cli\$stage.zip"
-          Remove-Item -Recurse -Force "dist-cli\$stage"
-          $hash = (Get-FileHash "dist-cli\$stage.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $stage.zip`n" | Set-Content -NoNewline -Encoding utf8NoBOM "dist-cli\$stage.zip.sha256"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cli-${{ matrix.target }}
-          path: dist-cli/*
+      - name: Build CLI
+        run: cargo build --release --locked --bin tucodb --target ${{ matrix.target }}
+      - name: Build server (with MCP)
+        run: cargo build --release --locked -p tucodb-server --features mcp --bin tucodb-server --target ${{ matrix.target }}
 
   build-python-wheels:
     name: Build Python Wheel (${{ matrix.target }})
@@ -217,9 +186,11 @@ jobs:
         include:
           - os: ubuntu-latest
             rust_target: x86_64-unknown-linux-gnu
+            glibc: "2.17"
             triple: linux-x64-gnu
           - os: ubuntu-24.04-arm
             rust_target: aarch64-unknown-linux-gnu
+            glibc: "2.17"
             triple: linux-arm64-gnu
           - os: macos-latest
             rust_target: aarch64-apple-darwin
@@ -238,6 +209,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: node-${{ matrix.rust_target }}
+      - uses: actions/setup-python@v5
+        if: matrix.glibc
+        with:
+          python-version: "3.12"
+      - name: Install cargo-zigbuild and Zig
+        if: matrix.glibc
+        run: python -m pip install cargo-zigbuild==0.25.0 ziglang==0.17.0
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -246,11 +224,12 @@ jobs:
           node bindings/node/scripts/build.mjs
           --release
           --target ${{ matrix.rust_target }}
-          --out dist-node/hupaludb.${{ matrix.triple }}.node
+          ${{ matrix.glibc && format('--glibc {0}', matrix.glibc) || '' }}
+          --out dist-node/tucodb.${{ matrix.triple }}.node
       - uses: actions/upload-artifact@v4
         with:
           name: node-${{ matrix.triple }}
-          path: dist-node/hupaludb.${{ matrix.triple }}.node
+          path: dist-node/tucodb.${{ matrix.triple }}.node
 
   stage-npm:
     name: Stage & Validate npm Packages
@@ -320,7 +299,7 @@ jobs:
           npm run test:browser
           npm run test:browser:firefox
           npm run test:browser:webkit
-      - name: Stage @hupaludb/wasm npm package
+      - name: Stage @tucodb/wasm npm package
         shell: bash
         run: |
           mkdir -p wasm-release
@@ -332,16 +311,74 @@ jobs:
           name: wasm-release-staged
           path: wasm-release
 
+  # Builds the server image natively for each architecture. On a tag with Docker Hub credentials
+  # (secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN) it pushes each image by digest for
+  # publish-docker to combine; otherwise it only checks that the image builds.
+  build-docker:
+    name: Build Docker Image (${{ matrix.platform }})
+    needs: verify-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux/amd64
+          - os: ubuntu-24.04-arm
+            platform: linux/arm64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decide whether to push
+        id: check
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* && -n "${DOCKERHUB_TOKEN}" ]]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "pair=$(echo '${{ matrix.platform }}' | tr '/' '-')" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: steps.check.outputs.push == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: ${{ steps.check.outputs.push == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.DOCKER_IMAGE) || 'type=cacheonly' }}
+      - name: Export digest
+        if: steps.check.outputs.push == 'true'
+        shell: bash
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+      - uses: actions/upload-artifact@v4
+        if: steps.check.outputs.push == 'true'
+        with:
+          name: docker-digest-${{ steps.check.outputs.pair }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
   github-release:
     name: Create GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     needs:
       - verify-version
-      - build-cli
+      - check-cli
       - build-python-wheels
       - build-python-sdist
       - build-node-addons
       - build-wasm
+      - build-docker
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -353,8 +390,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-assets
-          find release-artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.whl' -o -name '*.node' \) -exec cp {} release-assets/ \;
-          find release-artifacts -type f -name '*.sha256' -exec cat {} + | sort -k2 > release-assets/SHA256SUMS.txt
+          find release-artifacts -type f \( -name '*.tar.gz' -o -name '*.whl' -o -name '*.node' \) -exec cp {} release-assets/ \;
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets/
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -387,6 +424,9 @@ jobs:
           fi
           cargo publish --locked
 
+  # Uses PyPI Trusted Publishing (OIDC): no token is stored. PyPI must list this repository,
+  # the workflow `release.yml` and the environment `pypi` as a trusted publisher of `tucodb`,
+  # and the repository needs a GitHub environment named `pypi`.
   publish-pypi:
     name: Publish to PyPI
     if: startsWith(github.ref, 'refs/tags/v')
@@ -396,6 +436,12 @@ jobs:
       - build-python-sdist
       - github-release
     runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/tucodb
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -406,23 +452,11 @@ jobs:
         with:
           name: python-sdist
           path: dist-pypi
-      - name: Check PyPI token availability
-        id: check-token
-        env:
-          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
-        shell: bash
-        run: |
-          if [[ -z "${PYPI_API_TOKEN}" ]]; then
-            echo "PYPI_API_TOKEN secret not set; skipping PyPI publish."
-            echo "has_token=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_token=true" >> "$GITHUB_OUTPUT"
-          fi
+      - name: List distributions
+        run: ls -l dist-pypi
       - name: Upload wheels and sdist to PyPI
-        if: steps.check-token.outputs.has_token == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
           packages-dir: dist-pypi
 
   publish-npm:
@@ -465,7 +499,56 @@ jobs:
             echo "Publishing $(basename "$dir")..."
             (cd "$dir" && npm publish --access public "${TAG_ARGS[@]}")
           done
-          echo "Publishing main hupaludb package..."
+          echo "Publishing main tucodb package..."
           (cd npm-release/main && npm publish --access public "${TAG_ARGS[@]}")
-          echo "Publishing @hupaludb/wasm package..."
+          echo "Publishing @tucodb/wasm package..."
           (cd wasm-release && npm publish --access public "${TAG_ARGS[@]}")
+
+  publish-docker:
+    name: Publish to Docker Hub
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - verify-version
+      - build-docker
+      - github-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Docker Hub credentials
+        id: check-token
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "${DOCKERHUB_TOKEN}" ]]; then
+            echo "DOCKERHUB_TOKEN secret not set; skipping Docker Hub publish."
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.check-token.outputs.has_token == 'true'
+        with:
+          pattern: docker-digest-*
+          path: /tmp/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+        if: steps.check-token.outputs.has_token == 'true'
+      - uses: docker/login-action@v3
+        if: steps.check-token.outputs.has_token == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Create multi-arch tags
+        if: steps.check-token.outputs.has_token == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify-version.outputs.version }}
+          IS_PRERELEASE: ${{ needs.verify-version.outputs.is_prerelease }}
+        working-directory: /tmp/digests
+        run: |
+          TAGS=(-t "${DOCKER_IMAGE}:${VERSION}")
+          if [[ "${IS_PRERELEASE}" != "true" ]]; then
+            TAGS+=(-t "${DOCKER_IMAGE}:latest")
+          fi
+          docker buildx imagetools create "${TAGS[@]}" $(printf "${DOCKER_IMAGE}@sha256:%s " *)
+          docker buildx imagetools inspect "${DOCKER_IMAGE}:${VERSION}"

@@ -35,14 +35,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hupaludb::query::executor::binding_id_iter::paths::{
+use tucodb::query::executor::binding_id_iter::paths::{
     AnyWalksBfsCheck, MsBfsKernel, RESTRICT_TRAILS, RestrictedBfsEnum, SingleLabelAnyWalksEnum,
 };
-use hupaludb::query::executor::{BindingIdIter, PathIndexProvider, RpqDfa};
-use hupaludb::query::logical::path::{PathExpr, PathSelector};
-use hupaludb::query::logical::pattern::VarOr;
-use hupaludb::query::var::{Var, VarType};
-use hupaludb::{
+use tucodb::query::executor::{BindingIdIter, PathIndexProvider, RpqDfa};
+use tucodb::query::logical::path::{PathExpr, PathSelector};
+use tucodb::query::logical::pattern::VarOr;
+use tucodb::query::var::{Var, VarType};
+use tucodb::{
     BulkImporter, Database, DatabaseConfig, ExecutionContext, GraphCatalog, ImportConfig, LabelId,
     NodeId, Result, Value,
 };
@@ -1267,7 +1267,7 @@ fn main() -> Result<()> {
         .unwrap();
         let (med, _, _, cnt) = measure_median(cfg.warmup, cfg.iters, || {
             let end_var = Var::new(0, "?t", VarType::Node, 0);
-            let mut it = hupaludb::query::executor::binding_id_iter::paths::AnyWalksBfsEnum::<
+            let mut it = tucodb::query::executor::binding_id_iter::paths::AnyWalksBfsEnum::<
                 false,
                 false,
             >::new(

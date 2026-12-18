@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use hupaludb::DatabaseError;
+use tucodb::DatabaseError;
 use serde::Serialize;
 
 /// Uniform HTTP JSON error payload returned by all `/v1/*` endpoints.

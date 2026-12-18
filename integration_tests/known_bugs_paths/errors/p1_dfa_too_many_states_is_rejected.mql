@@ -1,0 +1,4 @@
+// P1: a pattern whose automaton would need more than 2^18 states (here about 2^21) is rejected
+// with "path pattern is too complex" instead of using up memory.
+MATCH (D1)=[ANY SHORTEST ?p :C / ((:A | :B)* / :A / (:A | :B){20})]=>(D2)
+RETURN ?p

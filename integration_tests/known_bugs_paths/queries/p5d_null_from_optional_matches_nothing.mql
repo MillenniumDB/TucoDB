@@ -1,0 +1,6 @@
+// P5: a variable left null by an OPTIONAL matches nothing in a later OPTIONAL. Q5 has no :QKnows
+// path, so its ?y is null, and its own :QFollows edge must not fill ?z.
+MATCH (?x :Q)
+OPTIONAL { (?x)=[ANY SHORTEST ?p :QKnows+]=>(?y) }
+OPTIONAL { (?y)=[ANY SHORTEST ?q :QFollows+]=>(?z) }
+RETURN STR(?x), STR(?y), STR(?z)

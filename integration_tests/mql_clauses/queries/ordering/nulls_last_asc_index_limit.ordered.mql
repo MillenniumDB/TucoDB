@@ -1,0 +1,3 @@
+// Index-ordered scan with LIMIT: 14 people have an age, so rows 14 and 15 are the oldest and
+// Grace (no age, sorted last).
+MATCH (?p :Person) ORDER BY ?p.age ASC RETURN ?p.name, ?p.age LIMIT 2 OFFSET 13

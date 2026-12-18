@@ -1,19 +1,28 @@
-# `@hupaludb/wasm` — HupaluDB for Browsers & WebAssembly
+# `@tucodb/wasm` — TucoDB for Browsers & WebAssembly
 
-Browser-safe WebAssembly bindings for **HupaluDB**, an embedded property graph database engine with MQL queries, ACID rollback-journaled transactions, full-text & BM25 search, and dense vector / hybrid search.
+Browser-safe WebAssembly bindings for **TucoDB**, an embedded property graph database engine with MQL queries, ACID rollback-journaled transactions, full-text & BM25 search, and dense vector / hybrid search.
+
+## Install
+
+```bash
+npm install @tucodb/wasm
+```
+
+> **Not on npm yet.** Until the first release, build it from source; see
+> [Building from Source](#building-from-source).
 
 ## Architecture (Main-Thread Safe by Default)
 
-- **Main-thread client (`@hupaludb/wasm`)**: 100% `async` (`Promise` / `AsyncIterable`). Automatically spawns a Dedicated Web Worker so queries, indexing, and I/O never freeze UI rendering or input.
+- **Main-thread client (`@tucodb/wasm`)**: 100% `async` (`Promise` / `AsyncIterable`). Automatically spawns a Dedicated Web Worker so queries, indexing, and I/O never freeze UI rendering or input.
 - **Persistent OPFS storage**: Uses a synchronous OPFS `FileSystemSyncAccessHandle` pool inside the Dedicated Worker (no `COOP`/`COEP` headers required, no Asyncify overhead) plus browser **Web Locks API** (`navigator.locks`) for multi-tab shared/exclusive locking.
 - **In-memory storage & snapshots**: Works everywhere (including Private Browsing and edge runtimes) with zero-copy `exportBundle()` / `openFromBundle()` / `openFromBytes()` for `graph.db` (tensors included).
 - **Cooperative cancellation**: Supports `AbortSignal`, `CancelToken`, and `timeoutMs`. Automatically upgrades to mid-query `SharedArrayBuffer` cancellation (`Atomics.store` / `Atomics.load`) when the page is cross-origin isolated, and falls back cleanly to batched stream cancellation (plus optional `terminateOnTimeout`) otherwise.
-- **Direct Worker entrypoint (`@hupaludb/wasm/worker`)**: Exposes synchronous `WasmDatabase`, `WasmMemFs`, `WasmOpfsPool`, and `attachWorkerHost` for custom Workers, Service Workers, Deno, Bun, Cloudflare Workers, or Node.js.
+- **Direct Worker entrypoint (`@tucodb/wasm/worker`)**: Exposes synchronous `WasmDatabase`, `WasmMemFs`, `WasmOpfsPool`, and `attachWorkerHost` for custom Workers, Service Workers, Deno, Bun, Cloudflare Workers, or Node.js.
 
 ## Quick Start (Browser Main Thread)
 
 ```ts
-import { openOrCreate, Tensor } from "@hupaludb/wasm";
+import { openOrCreate, Tensor } from "@tucodb/wasm";
 
 // Runs in a Dedicated Web Worker; persists in OPFS automatically when available.
 await using db = await openOrCreate("/graphs/demo");
@@ -75,7 +84,7 @@ Rows are loaded as you read them: one by one as above, all with `await result.co
 ## Tensors
 
 ```ts
-import { Tensor } from "@hupaludb/wasm";
+import { Tensor } from "@tucodb/wasm";
 
 new Tensor([1, 0]);                   // FLOAT32, like tensor([1.0, 0.0]) in MQL
 new Tensor([1, 0], "FLOAT64");        // the names of MQL: FLOAT32, F32, FLOAT64, F64, DOUBLE
@@ -87,14 +96,14 @@ t.toTypedArray(); t.toArray();        // Float32Array / Float64Array, or number[
 
 It is the same class as in the Node.js package, and queries return it. A `Float32Array` or `Float64Array` can also be a query parameter as it is. A plain array is a list value, not a tensor, so distances to it are `NULL`: wrap it in `new Tensor(...)`.
 
-`toRawRows()` and `nextRawBatch()` of `@hupaludb/wasm/worker` return tensors as typed arrays, which can be transferred between threads without a copy. Nodes, edges and paths are `Map`s there, in an internal format.
+`toRawRows()` and `nextRawBatch()` of `@tucodb/wasm/worker` return tensors as typed arrays, which can be transferred between threads without a copy. Nodes, edges and paths are `Map`s there, in an internal format.
 
 ## Nodes, edges and paths
 
 Queries return them as `GraphNode`, `GraphEdge` and `GraphPath`:
 
 ```ts
-import { GraphEdge, GraphNode, GraphPath } from "@hupaludb/wasm";
+import { GraphEdge, GraphNode, GraphPath } from "@tucodb/wasm";
 
 node.id; node.name;     // 5, "alice"
 edge.id;                // 12
@@ -116,13 +125,13 @@ Ids are only valid in the database they came from.
 ## Custom Bundler / CDN Configuration (Vite, Webpack 5, Next.js)
 
 ```ts
-import { createClient } from "@hupaludb/wasm";
+import { createClient } from "@tucodb/wasm";
 
 const client = await createClient({
   // Optional overrides when hosting assets on a CDN or custom bundler path:
   workerUrl: new URL("./worker.js", import.meta.url),
-  wasmUrl: new URL("./hupaludb_wasm_bg.wasm", import.meta.url),
-  opfsPoolDir: "my-app-hupaludb",
+  wasmUrl: new URL("./tucodb_wasm_bg.wasm", import.meta.url),
+  opfsPoolDir: "my-app-tucodb",
   opfsPoolCapacity: 16,
 });
 
@@ -152,3 +161,14 @@ npm run test:browser
 npm run test:browser:firefox
 npm run test:browser:webkit
 ```
+
+## Documentation
+
+- [MQL reference](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/mql.md)
+- [Search: text, BM25, vector and hybrid](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/search.md)
+- [Importing data](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/importing-data.md) (`importQm` takes the same `.qm` format)
+- [All documentation](https://github.com/MillenniumDB/TucoDB/blob/master/docs/README.md)
+
+## License
+
+MIT. See [LICENSE](https://github.com/MillenniumDB/TucoDB/blob/master/LICENSE).

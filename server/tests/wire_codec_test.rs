@@ -8,10 +8,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use hupaludb::{
+use tucodb::{
     DateTime, Decimal, NodeName, ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue, Tensor,
 };
-use hupaludb_server::codec::{OutputFormat, encode_resolved_value};
+use tucodb_server::codec::{OutputFormat, encode_resolved_value};
 use serde_json::Value as JsonValue;
 
 fn node(id: u64, name: NodeName) -> ResolvedValue {

@@ -1,5 +1,5 @@
 /**
- * Browser-safe, 100%-async Main-Thread SDK for HupaluDB WASM.
+ * Browser-safe, 100%-async Main-Thread SDK for TucoDB WASM.
  *
  * All database execution and OPFS persistence run inside a Dedicated Web Worker so the
  * browser main thread never blocks.
@@ -7,7 +7,7 @@
 export {
   AsyncRowStream,
   Database,
-  HupaluClient,
+  TucoClient,
   WriteTransaction,
   create,
   createClient,
@@ -28,7 +28,7 @@ export {
   GraphEdge,
   GraphNode,
   GraphPath,
-  HupaluError,
+  TucoError,
   QueryResult,
   Row,
   Tensor,

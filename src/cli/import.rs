@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
-use hupaludb::catalog::import::{BulkImporter, ImportConfig};
+use tucodb::catalog::import::{BulkImporter, ImportConfig};
 
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");

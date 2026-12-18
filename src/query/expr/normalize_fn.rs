@@ -22,7 +22,7 @@ pub enum NormalizeForm {
     NfkcCasefold,
     #[default]
     NfkdCasefold,
-    /// Accent-stripping + case-folding matching HupaluDB's `TEXT` / `BM25` indexes (preserves `ñ`).
+    /// Accent-stripping + case-folding matching TucoDB's `TEXT` / `BM25` indexes (preserves `ñ`).
     Search,
     /// Full NFKD + combining-mark stripping + case-folding (folds all diacritics including `ñ` -> `n`).
     AsciiFold,
@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(NormalizeForm::NfkdCasefold.apply("STRAẞE"), "strasse");
         assert_eq!(NormalizeForm::NfcCasefold.apply("ΟΣ"), NormalizeForm::NfcCasefold.apply("ος"));
 
-        // SEARCH matches HupaluDB's TEXT/BM25 index normalizer (strips accents, keeps ñ)
+        // SEARCH matches TucoDB's TEXT/BM25 index normalizer (strips accents, keeps ñ)
         assert_eq!(NormalizeForm::Search.apply("San José"), "san jose");
         assert_eq!(NormalizeForm::Search.apply("ESPAÑA"), "españa");
         assert_eq!(NormalizeForm::Search.apply("ESPAN\u{0303}A"), "españa");

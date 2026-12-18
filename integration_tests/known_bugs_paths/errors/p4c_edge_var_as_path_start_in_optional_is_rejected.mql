@@ -1,0 +1,4 @@
+// P4 (fixed): same as p4a inside OPTIONAL.
+MATCH (EA)-[?e :PE]->(EB)
+OPTIONAL { (?e)=[ANY SHORTEST ?p :PE+]=>(?t) }
+RETURN STR(?t), ?p

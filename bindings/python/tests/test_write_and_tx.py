@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-import hupaludb
+import tucodb
 
 
 def test_create_open_or_create_execute_and_stats(tmp_path: Path) -> None:
     db_dir = tmp_path / "app_graph"
 
-    with hupaludb.create(db_dir, buffer_pool_mb=8) as db:
+    with tucodb.create(db_dir, buffer_pool_mb=8) as db:
         assert not db.read_only
         assert not db.is_closed
         initial = db.stats()
@@ -24,7 +24,7 @@ def test_create_open_or_create_execute_and_stats(tmp_path: Path) -> None:
             {
                 "n1": "Alice",
                 "a1": 30,
-                "e1": hupaludb.Tensor([1.0, 0.0, 0.0, 0.0]),
+                "e1": tucodb.Tensor([1.0, 0.0, 0.0, 0.0]),
                 "n2": "Bob",
                 "a2": 25,
             },
@@ -55,10 +55,10 @@ def test_create_open_or_create_execute_and_stats(tmp_path: Path) -> None:
 
     # Creating again over an existing non-empty database must fail
     with pytest.raises(OSError):
-        hupaludb.create(db_dir)
+        tucodb.create(db_dir)
 
     # open_or_create reopens the existing database cleanly
-    with hupaludb.open_or_create(db_dir, buffer_pool_mb=8) as db:
+    with tucodb.open_or_create(db_dir, buffer_pool_mb=8) as db:
         rows = db.query(
             "MATCH (?a :Person)-[:KNOWS]->(?b :Person) "
             "RETURN ?a.name AS ?from, ?a.age AS ?age, ?b.name AS ?to, ?b.age AS ?b_age"
@@ -76,7 +76,7 @@ def test_create_open_or_create_execute_and_stats(tmp_path: Path) -> None:
 def test_write_tx_commit_rollback_and_reentrancy(tmp_path: Path) -> None:
     db_dir = tmp_path / "tx_graph"
 
-    with hupaludb.open_or_create(db_dir, buffer_pool_mb=8) as db:
+    with tucodb.open_or_create(db_dir, buffer_pool_mb=8) as db:
         # 1. Context manager auto-commits on clean exit
         with db.write_tx() as tx:
             assert tx.is_active
@@ -88,13 +88,13 @@ def test_write_tx_commit_rollback_and_reentrancy(tmp_path: Path) -> None:
             assert [r["name"] for r in inside] == ["Alpha", "Beta"]
 
             # Same-thread db.query/execute must raise instead of deadlocking
-            with pytest.raises(hupaludb.QueryError):
+            with pytest.raises(tucodb.QueryError):
                 db.query("MATCH (?i :Item) RETURN ?i")
-            with pytest.raises(hupaludb.QueryError):
+            with pytest.raises(tucodb.QueryError):
                 db.execute('INSERT (N_BAD :Item {name: "Bad"})')
 
         assert not tx.is_active
-        with pytest.raises(hupaludb.DatabaseError):
+        with pytest.raises(tucodb.DatabaseError):
             tx.execute('INSERT (N3 :Item {name: "AfterCommit"})')
 
         # 2. Context manager rolls back automatically when an exception is raised
@@ -122,7 +122,7 @@ def test_write_tx_commit_rollback_and_reentrancy(tmp_path: Path) -> None:
 def test_readonly_rejects_mutations_and_supports_explain(tmp_path: Path) -> None:
     db_dir = tmp_path / "ro_graph"
 
-    with hupaludb.create(db_dir, buffer_pool_mb=8) as db:
+    with tucodb.create(db_dir, buffer_pool_mb=8) as db:
         db.execute(
             'INSERT (D1 :Doc {body: "rust graph database engine"}), '
             '(D2 :Doc {body: "python bindings for vector search"})'
@@ -131,7 +131,7 @@ def test_readonly_rejects_mutations_and_supports_explain(tmp_path: Path) -> None
         assert s_idx.indexes_created == 1
         assert db.stats().secondary_index_count == 1
 
-    with hupaludb.open(db_dir, read_only=True, buffer_pool_mb=8) as ro:
+    with tucodb.open(db_dir, read_only=True, buffer_pool_mb=8) as ro:
         with pytest.raises(PermissionError):
             ro.execute('INSERT (D3 :Doc {body: "forbidden"})')
         with pytest.raises(PermissionError):
@@ -160,7 +160,7 @@ def test_readonly_rejects_mutations_and_supports_explain(tmp_path: Path) -> None
         assert analyzed.result_rows == 2
         assert analyzed.total_time_ms >= 0.0
 
-    with hupaludb.open(db_dir, buffer_pool_mb=8) as rw:
+    with tucodb.open(db_dir, buffer_pool_mb=8) as rw:
         s_drop = rw.execute('DROP BM25 INDEX "docs_bm25"')
         assert s_drop.indexes_dropped == 1
         assert rw.stats().secondary_index_count == 0

@@ -1,6 +1,6 @@
 use tempfile::TempDir;
 
-use hupaludb::{Database, DatabaseConfig, Value};
+use tucodb::{Database, DatabaseConfig, Value};
 
 fn create_agg_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
@@ -338,12 +338,12 @@ fn test_group_by_return_star() {
 
 #[test]
 fn test_distinct_sum_avg_and_nan_decimal_semantics() {
-    use hupaludb::catalog::Decimal;
-    use hupaludb::query::executor::binding::Binding;
-    use hupaludb::query::executor::binding_iter::{BindingIter, HashGroupBy, PhysicalAggregate};
-    use hupaludb::query::expr::VarExpr;
-    use hupaludb::query::logical::AggregateKind;
-    use hupaludb::query::var::{Var, VarManager, VarType};
+    use tucodb::catalog::Decimal;
+    use tucodb::query::executor::binding::Binding;
+    use tucodb::query::executor::binding_iter::{BindingIter, HashGroupBy, PhysicalAggregate};
+    use tucodb::query::expr::VarExpr;
+    use tucodb::query::logical::AggregateKind;
+    use tucodb::query::var::{Var, VarManager, VarType};
 
     // 1. End-to-end SUM(DISTINCT) and AVG(DISTINCT) + non-numeric skip
     let tmp = TempDir::new().unwrap();
@@ -389,11 +389,11 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
         idx: usize,
     }
     impl BindingIter for VecIter {
-        fn begin(&mut self, _ctx: &mut hupaludb::query::context::ExecutionContext) -> hupaludb::error::Result<()> {
+        fn begin(&mut self, _ctx: &mut tucodb::query::context::ExecutionContext) -> tucodb::error::Result<()> {
             self.idx = 0;
             Ok(())
         }
-        fn next(&mut self, ctx: &mut hupaludb::query::context::ExecutionContext) -> hupaludb::error::Result<bool> {
+        fn next(&mut self, ctx: &mut tucodb::query::context::ExecutionContext) -> tucodb::error::Result<bool> {
             if self.idx < self.vals.len() {
                 ctx.binding.set(&self.var, self.vals[self.idx].clone());
                 self.idx += 1;
@@ -402,11 +402,11 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
                 Ok(false)
             }
         }
-        fn assign_nulls(&mut self, ctx: &mut hupaludb::query::context::ExecutionContext) {
+        fn assign_nulls(&mut self, ctx: &mut tucodb::query::context::ExecutionContext) {
             ctx.binding.set(&self.var, Value::Null);
         }
-        fn explain(&self) -> hupaludb::query::explain::PlanNode {
-            hupaludb::query::explain::PlanNode::new("VecIter")
+        fn explain(&self) -> tucodb::query::explain::PlanNode {
+            tucodb::query::explain::PlanNode::new("VecIter")
         }
     }
 

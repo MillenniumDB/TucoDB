@@ -1,5 +1,5 @@
 [package]
-name = "hupaludb_node"
+name = "tucodb_node"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,13 +8,13 @@ repository.workspace = true
 publish = false
 
 [lib]
-name = "hupaludb_node"
+name = "tucodb_node"
 crate-type = ["cdylib"]
 
 [dependencies]
 napi = { version = "3", default-features = false, features = ["napi8"] }
 napi-derive = "3"
-hupaludb = { path = "../.." }
+tucodb = { path = "../.." }
 
 [build-dependencies]
 napi-build = "2"

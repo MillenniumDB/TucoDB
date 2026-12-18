@@ -14,7 +14,7 @@ import type {
   StatementResult,
   StorageMode,
 } from "./types.js";
-import { GraphEdge, GraphNode, GraphPath, HupaluError, Tensor } from "./types.js";
+import { GraphEdge, GraphNode, GraphPath, TucoError, Tensor } from "./types.js";
 
 /** Minimal message-passing port implemented by Web Workers, `MessagePort`, and Node `worker_threads`. */
 export interface MessagePortLike {
@@ -134,8 +134,8 @@ export function toWire(value: unknown): unknown {
   if (value instanceof GraphNode) return new Map([["node", [value.id]]]);
   if (value instanceof GraphEdge) return new Map([["edge", [value.id]]]);
   if (value instanceof GraphPath) {
-    throw new HupaluError(
-      "ERR_HUPALUDB_PARAMETER",
+    throw new TucoError(
+      "ERR_TUCODB_PARAMETER",
       "A GraphPath cannot be a parameter: use its nodes or edges",
     );
   }
@@ -181,7 +181,7 @@ function graphObjectFromWire(map: Map<string, unknown[]>): GraphNode | GraphEdge
       return new GraphPath(nodes, steps);
     }
     default:
-      throw new HupaluError("ERR_HUPALUDB", `Unknown graph object '${kind}' from the Worker`);
+      throw new TucoError("ERR_TUCODB", `Unknown graph object '${kind}' from the Worker`);
   }
 }
 
@@ -193,13 +193,13 @@ export function serializeError(err: unknown): SerializedError {
     if (typeof e.code === "string" && e.code.length > 0) {
       return { code: e.code, message };
     }
-    const match = /^\[(ERR_HUPALUDB[A-Z0-9_]*)\]\s*/.exec(message);
+    const match = /^\[(ERR_TUCODB[A-Z0-9_]*)\]\s*/.exec(message);
     if (match) {
       return { code: match[1]!, message };
     }
-    return { code: "ERR_HUPALUDB", message };
+    return { code: "ERR_TUCODB", message };
   }
-  return { code: "ERR_HUPALUDB", message: String(err) };
+  return { code: "ERR_TUCODB", message: String(err) };
 }
 
 /** Attaches a message listener uniformly across Browser `Worker`/`MessagePort` and Node `worker_threads`. */

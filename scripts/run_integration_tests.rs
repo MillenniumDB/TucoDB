@@ -84,7 +84,7 @@ struct Config {
 }
 
 struct RunContext {
-    hupaludb_bin: PathBuf,
+    tucodb_bin: PathBuf,
     db_out_dir: PathBuf,
     failures_only: bool,
     filter: Option<String>,
@@ -113,7 +113,7 @@ impl TempDirGuard {
             .unwrap_or(0);
 
         for attempt in 0u32..1000 {
-            let candidate = base.join(format!("hupaludb-itests-{pid}-{nanos}-{attempt}"));
+            let candidate = base.join(format!("tucodb-itests-{pid}-{nanos}-{attempt}"));
             match fs::create_dir(&candidate) {
                 Ok(()) => return Ok(Self { path: candidate }),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -581,7 +581,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
         let _ = fs::remove_dir_all(&db_dir);
     }
 
-    let import_res = Command::new(&ctx.hupaludb_bin)
+    let import_res = Command::new(&ctx.tucodb_bin)
         .arg("import")
         .arg(&db_qm)
         .arg(&db_dir)
@@ -593,7 +593,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
             let _ = writeln!(
                 out,
-                "  {}FAIL{}  Failed to invoke hupaludb import for {ds_name}/db.qm: {e}",
+                "  {}FAIL{}  Failed to invoke tucodb import for {ds_name}/db.qm: {e}",
                 c.bold_red, c.reset
             );
             return Some(DatasetResult {
@@ -663,7 +663,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             );
             let _ = writeln!(
                 out,
-                "        {}Could not determine imported node/edge counts from hupaludb import output{}",
+                "        {}Could not determine imported node/edge counts from tucodb import output{}",
                 c.red, c.reset
             );
         }
@@ -674,7 +674,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
         let pre_files = collect_files_recursive(&pre_dir).unwrap_or_default();
         for rel in pre_files {
             let pre_path = pre_dir.join(&rel);
-            let output = Command::new(&ctx.hupaludb_bin)
+            let output = Command::new(&ctx.tucodb_bin)
                 .args(["query", "--csv", "--file"])
                 .arg(&pre_path)
                 .arg(&db_dir)
@@ -727,7 +727,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                         "  {}FAIL{}  pre/{rel} {}[pre]{}",
                         c.bold_red, c.reset, c.dim, c.reset
                     );
-                    let _ = writeln!(out, "        {}Failed to invoke hupaludb: {e}{}", c.red, c.reset);
+                    let _ = writeln!(out, "        {}Failed to invoke tucodb: {e}{}", c.red, c.reset);
                     return Some(DatasetResult {
                         name: ds_name,
                         total: ds_total,
@@ -778,7 +778,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
 
         matched_results.insert(matched_rel);
 
-        let query_res = Command::new(&ctx.hupaludb_bin)
+        let query_res = Command::new(&ctx.tucodb_bin)
             .args(["query", "--csv", "--file"])
             .arg(&query_path)
             .arg(&db_dir)
@@ -790,7 +790,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                 ds_failed += 1;
                 ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
                 let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
-                let _ = writeln!(out, "        {}Failed to invoke hupaludb: {e}{}", c.red, c.reset);
+                let _ = writeln!(out, "        {}Failed to invoke tucodb: {e}{}", c.red, c.reset);
                 continue;
             }
         };
@@ -905,7 +905,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
     for rel in &error_files {
         ds_total += 1;
         let err_query_path = errors_dir.join(rel);
-        let err_res = Command::new(&ctx.hupaludb_bin)
+        let err_res = Command::new(&ctx.tucodb_bin)
             .args(["query", "--csv", "--file"])
             .arg(&err_query_path)
             .arg(&db_dir)
@@ -921,7 +921,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                     "  {}FAIL{}  errors/{rel} {}[error]{}",
                     c.bold_red, c.reset, c.dim, c.reset
                 );
-                let _ = writeln!(out, "        {}Failed to invoke hupaludb: {e}{}", c.red, c.reset);
+                let _ = writeln!(out, "        {}Failed to invoke tucodb: {e}{}", c.red, c.reset);
                 continue;
             }
         };
@@ -990,9 +990,9 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
     })
 }
 
-fn find_hupaludb_binary(target_dir: &Path, profile: Profile) -> Option<PathBuf> {
+fn find_tucodb_binary(target_dir: &Path, profile: Profile) -> Option<PathBuf> {
     let bin_dir = target_dir.join(profile.as_str());
-    for name in ["hupaludb.exe", "hupaludb"] {
+    for name in ["tucodb.exe", "tucodb"] {
         let p = bin_dir.join(name);
         if p.is_file() {
             return Some(p);
@@ -1027,10 +1027,10 @@ fn run() -> i32 {
         _ => root_dir.join("integration_tests"),
     };
 
-    let prebuilt = env::var_os("HUPALUDB_RUNNER_PREBUILT").is_some_and(|v| v == "1");
+    let prebuilt = env::var_os("TUCODB_RUNNER_PREBUILT").is_some_and(|v| v == "1");
     if cfg.do_build && !prebuilt {
         let mut build_cmd = Command::new("cargo");
-        build_cmd.current_dir(&root_dir).args(["build", "--bin", "hupaludb"]);
+        build_cmd.current_dir(&root_dir).args(["build", "--bin", "tucodb"]);
         if cfg.profile == Profile::Release {
             build_cmd.arg("--release");
         }
@@ -1038,7 +1038,7 @@ fn run() -> i32 {
             build_cmd.arg("--quiet");
         } else {
             println!(
-                "{}Building hupaludb ({})...{}",
+                "{}Building tucodb ({})...{}",
                 colors.dim,
                 cfg.profile.as_str(),
                 colors.reset
@@ -1062,9 +1062,9 @@ fn run() -> i32 {
         }
     }
 
-    let Some(hupaludb_bin) = find_hupaludb_binary(&target_dir, cfg.profile) else {
+    let Some(tucodb_bin) = find_tucodb_binary(&target_dir, cfg.profile) else {
         eprintln!(
-            "{}Error: hupaludb binary not found in {}{}",
+            "{}Error: tucodb binary not found in {}{}",
             colors.bold_red,
             target_dir.join(cfg.profile.as_str()).display(),
             colors.reset
@@ -1138,13 +1138,13 @@ fn run() -> i32 {
 
     if !cfg.failures_only {
         println!(
-            "\n{}=== HupaluDB Integration Test Suite ==={}",
+            "\n{}=== TucoDB Integration Test Suite ==={}",
             colors.bold, colors.reset
         );
     }
 
     let ctx = RunContext {
-        hupaludb_bin,
+        tucodb_bin,
         db_out_dir: db_out_dir.clone(),
         failures_only: cfg.failures_only,
         filter: cfg.filter.clone(),

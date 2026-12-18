@@ -17,7 +17,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const wasmBytes = readFileSync(
-  path.resolve(__dirname, "..", "pkg", "hupaludb_wasm_bg.wasm"),
+  path.resolve(__dirname, "..", "pkg", "tucodb_wasm_bg.wasm"),
 );
 initSync({ module: wasmBytes });
 
@@ -95,7 +95,7 @@ test("direct WASM: SharedArrayBuffer Int32Array cancelFlag interrupts execution"
 
     assert.throws(
       () => db.query("MATCH (?n :N) RETURN ?n.id", undefined, { cancelFlag: flag }),
-      (err) => err && err.code === "ERR_HUPALUDB_INTERRUPTED",
+      (err) => err && err.code === "ERR_TUCODB_INTERRUPTED",
     );
   } finally {
     db.close();
@@ -333,7 +333,7 @@ test("run: rows, updates and EXPLAIN, with cancelFlag", () => {
 
     const cancelFlag = new Int32Array(new SharedArrayBuffer(4));
     cancelFlag[0] = 1;
-    const interrupted = (err) => err.code === "ERR_HUPALUDB_INTERRUPTED";
+    const interrupted = (err) => err.code === "ERR_TUCODB_INTERRUPTED";
     const set = "MATCH (?n :N) SET ?n.i = 2";
     assert.throws(() => db.run(set, undefined, { cancelFlag }), interrupted);
     const { stream } = db.run("MATCH (?n :N) RETURN ?n.i", undefined, { cancelFlag });

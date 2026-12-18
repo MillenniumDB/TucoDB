@@ -1,0 +1,6 @@
+// P5b (fixed): when the second OPTIONAL had no match at all, it reset ?y (bound by the first
+// OPTIONAL) to null.
+MATCH (?x :QStart)
+OPTIONAL { (?x)=[ANY SHORTEST ?p :QKnows+]=>(?y) }
+OPTIONAL { (?y)=[ANY SHORTEST ?q :QNone+]=>(?z) }
+RETURN STR(?x), STR(?y), STR(?z)

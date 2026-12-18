@@ -1,0 +1,5 @@
+// OFFSET after the last RETURN skips rows of the whole union (7 rows - 5 -> 2).
+MATCH (?p :Person) WHERE ?p.city == "NYC" RETURN "x" AS ?v
+UNION ALL
+MATCH (?p :Person) WHERE ?p.city == "LA" RETURN "x" AS ?v
+OFFSET 5

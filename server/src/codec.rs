@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
-use hupaludb::catalog::tensor::validate_tensor;
-use hupaludb::{
+use tucodb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
+use tucodb::catalog::tensor::validate_tensor;
+use tucodb::{
     DatabaseStats, DateTime, DateTimeType, Decimal, EdgeId, ExplainReport, ImportSummary,
     MutationSummary, NodeId, NodeName, Params, ResolvedNode, ResolvedPath, ResolvedValue,
     SchemaSummary, Tensor, TensorDType, Value,
@@ -21,7 +21,7 @@ const MIN_JS_SAFE_INT: i64 = -9_007_199_254_740_991;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
-    /// Lossless tagged JSON representation preserving every HupaluDB type (default for clients).
+    /// Lossless tagged JSON representation preserving every TucoDB type (default for clients).
     #[default]
     Typed,
     /// Human-friendly plain JSON (convenient for `curl` and ad-hoc inspection).
@@ -216,7 +216,7 @@ fn encode_plain(val: &ResolvedValue) -> JsonValue {
     }
 }
 
-/// Decodes an optional JSON params map into HupaluDB [`Params`].
+/// Decodes an optional JSON params map into TucoDB [`Params`].
 pub fn decode_params(params: Option<&Map<String, JsonValue>>) -> Result<Params, ApiError> {
     let mut out = Params::new();
     let Some(map) = params else {

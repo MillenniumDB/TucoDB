@@ -1,5 +1,5 @@
 [package]
-name = "hupaludb_py"
+name = "tucodb_py"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,16 +8,16 @@ repository.workspace = true
 publish = false
 
 [lib]
-name = "_hupaludb"
+name = "_tucodb"
 crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = { version = "0.24", features = ["abi3-py311"] }
-hupaludb = { path = "../.." }
-hupaludb-server = { path = "../../server", optional = true }
+tucodb = { path = "../.." }
+tucodb-server = { path = "../../server", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
 
 [features]
 default = ["server"]
-server = ["dep:hupaludb-server", "dep:tokio"]
+server = ["dep:tucodb-server", "dep:tokio"]
 extension-module = ["pyo3/extension-module"]

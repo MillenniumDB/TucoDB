@@ -1,0 +1,2 @@
+// SET on a variable nothing binds used to succeed silently and change nothing.
+MATCH (?p :Person) WHERE ?p.name == "Alice" SET ?x.flag = true

@@ -3,14 +3,14 @@ use std::process::Command;
 
 use tempfile::tempdir;
 
-const CLI_BIN: &str = env!("CARGO_BIN_EXE_hupaludb");
+const CLI_BIN: &str = env!("CARGO_BIN_EXE_tucodb");
 
 #[test]
 fn test_cli_help_and_version() {
     let help = Command::new(CLI_BIN)
         .arg("--help")
         .output()
-        .expect("failed to run hupaludb --help");
+        .expect("failed to run tucodb --help");
     assert!(help.status.success());
     let stderr = String::from_utf8_lossy(&help.stderr);
     assert!(stderr.contains("import"));
@@ -20,10 +20,10 @@ fn test_cli_help_and_version() {
     let version = Command::new(CLI_BIN)
         .arg("--version")
         .output()
-        .expect("failed to run hupaludb --version");
+        .expect("failed to run tucodb --version");
     assert!(version.status.success());
     let stdout = String::from_utf8_lossy(&version.stdout);
-    assert!(stdout.contains(&format!("hupaludb {}", env!("CARGO_PKG_VERSION"))));
+    assert!(stdout.contains(&format!("tucodb {}", env!("CARGO_PKG_VERSION"))));
 
     for sub in ["import", "query", "inspect"] {
         let sub_help = Command::new(CLI_BIN)
@@ -44,13 +44,13 @@ fn test_cli_help_and_version() {
 fn test_cli_unknown_or_missing_command_fails() {
     let missing = Command::new(CLI_BIN)
         .output()
-        .expect("failed to run hupaludb");
+        .expect("failed to run tucodb");
     assert!(!missing.status.success());
 
     let unknown = Command::new(CLI_BIN)
         .arg("nonexistent")
         .output()
-        .expect("failed to run hupaludb nonexistent");
+        .expect("failed to run tucodb nonexistent");
     assert!(!unknown.status.success());
     let stderr = String::from_utf8_lossy(&unknown.stderr);
     assert!(stderr.contains("Unknown command 'nonexistent'"));
@@ -78,11 +78,11 @@ fn test_cli_import_inspect_and_query_roundtrip() {
     )
     .unwrap();
 
-    // 1. hupaludb import
+    // 1. tucodb import
     let import_out = Command::new(CLI_BIN)
         .args(["import", qm_path.to_str().unwrap(), db_dir.to_str().unwrap()])
         .output()
-        .expect("failed to run hupaludb import");
+        .expect("failed to run tucodb import");
     assert!(
         import_out.status.success(),
         "import failed: {}",
@@ -92,11 +92,11 @@ fn test_cli_import_inspect_and_query_roundtrip() {
     assert!(import_stdout.contains("Nodes imported:        2"));
     assert!(import_stdout.contains("Edges imported:        1"));
 
-    // 2. hupaludb inspect
+    // 2. tucodb inspect
     let inspect_out = Command::new(CLI_BIN)
         .args(["inspect", db_dir.to_str().unwrap()])
         .output()
-        .expect("failed to run hupaludb inspect");
+        .expect("failed to run tucodb inspect");
     assert!(
         inspect_out.status.success(),
         "inspect failed: {}",
@@ -109,7 +109,7 @@ fn test_cli_import_inspect_and_query_roundtrip() {
     assert!(inspect_stdout.contains("Person"));
     assert!(inspect_stdout.contains("Knows"));
 
-    // 3. hupaludb query (inline table output)
+    // 3. tucodb query (inline table output)
     let query_out = Command::new(CLI_BIN)
         .args([
             "query",
@@ -117,7 +117,7 @@ fn test_cli_import_inspect_and_query_roundtrip() {
             "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name, ?b.name",
         ])
         .output()
-        .expect("failed to run hupaludb query");
+        .expect("failed to run tucodb query");
     assert!(
         query_out.status.success(),
         "query failed: {}",
@@ -127,7 +127,7 @@ fn test_cli_import_inspect_and_query_roundtrip() {
     assert!(query_stdout.contains("\"Alice\""));
     assert!(query_stdout.contains("\"Bob\""));
 
-    // 4. hupaludb query --csv --file
+    // 4. tucodb query --csv --file
     let csv_out = Command::new(CLI_BIN)
         .args([
             "query",
@@ -137,7 +137,7 @@ fn test_cli_import_inspect_and_query_roundtrip() {
             db_dir.to_str().unwrap(),
         ])
         .output()
-        .expect("failed to run hupaludb query --csv --file");
+        .expect("failed to run tucodb query --csv --file");
     assert!(
         csv_out.status.success(),
         "query --csv --file failed: {}",
@@ -166,7 +166,7 @@ fn test_cli_import_prints_line_warnings_to_stderr() {
     let import_out = Command::new(CLI_BIN)
         .args(["import", qm_path.to_str().unwrap(), db_dir.to_str().unwrap()])
         .output()
-        .expect("failed to run hupaludb import");
+        .expect("failed to run tucodb import");
     assert!(import_out.status.success());
 
     let stderr = String::from_utf8_lossy(&import_out.stderr);
@@ -213,7 +213,7 @@ fn test_cli_import_from_stdin_dash_and_piped() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("failed to spawn hupaludb import");
+            .expect("failed to spawn tucodb import");
 
         child
             .stdin
@@ -269,7 +269,7 @@ fn test_cli_inspect_check() {
 
 #[test]
 fn test_cli_query_and_inspect_respect_os_file_locks() {
-    use hupaludb::{Database, DatabaseConfig};
+    use tucodb::{Database, DatabaseConfig};
 
     let dir = tempdir().unwrap();
     let qm = dir.path().join("g.qm");

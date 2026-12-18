@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use hupaludb::DatabaseError;
+use tucodb::DatabaseError;
 
-/// Parsed HTTP target for `hupaludb query --url ...`.
+/// Parsed HTTP target for `tucodb query --url ...`.
 #[derive(Debug, Clone)]
 pub struct RemoteClient {
     host_header: String,
@@ -98,7 +98,7 @@ impl RemoteRowStream {
     }
 }
 
-/// Result of executing a single MQL statement against a remote `hupaludb-server`.
+/// Result of executing a single MQL statement against a remote `tucodb-server`.
 pub enum RemoteOutcome {
     Query(RemoteRowStream),
     Update {

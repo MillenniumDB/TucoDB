@@ -2,7 +2,7 @@
 /target/
 *.pdb
 
-# HupaluDB databases: graph file, rollback journal and tensor sidecars
+# TucoDB databases: graph file, rollback journal and tensor sidecars
 *.db
 *.db-journal
 tensor_k*.vec
@@ -32,7 +32,7 @@ package-lock.json
 /bindings/wasm/pkg/
 
 # Browser playground: generated copy of the WASM build, and the local design prototype (removed after M1)
-/ui/vendor/hupaludb/
+/ui/vendor/tucodb/
 /ui/prototype/
 
 # Claude Code: settings.json is shared, the rest is personal

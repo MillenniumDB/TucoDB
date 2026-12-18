@@ -8,9 +8,9 @@ use napi::bindgen_prelude::{
 use napi::{Env, Error, JsDate, JsValue, Result as NapiResult, Status, ValueType};
 use napi_derive::napi;
 
-use hupaludb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
-use hupaludb::catalog::tensor::validate_tensor;
-use hupaludb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value};
+use tucodb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
+use tucodb::catalog::tensor::validate_tensor;
+use tucodb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value};
 
 const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MIN_SAFE_INT: i64 = -9_007_199_254_740_991;
@@ -136,7 +136,7 @@ pub enum ResolvedValue {
 impl ResolvedValue {
     /// Resolves a raw engine [`Value`] using `catalog` (resolving `NodeId` to its typed
     /// [`NodeName`], plus `LabelId`/`KeyId` names recursively through lists and dicts).
-    pub fn from_engine_value(value: Value, catalog: &GraphCatalog) -> hupaludb::Result<Self> {
+    pub fn from_engine_value(value: Value, catalog: &GraphCatalog) -> tucodb::Result<Self> {
         Ok(match value {
             Value::Null => Self::Null,
             Value::Int(i) => Self::Int(i),

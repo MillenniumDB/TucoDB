@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use tempfile::{NamedTempFile, TempDir};
 
-use hupaludb::query::executor::binding_iter::{HashJoin, HashJoinKind};
-use hupaludb::query::{Binding, BindingIter, ExecutionContext, Var, VarManager, VarType};
-use hupaludb::storage::bplus_tree::{BPlusTree, Record};
-use hupaludb::storage::buffer_manager::BufferManager;
-use hupaludb::{Database, DatabaseConfig, Value};
+use tucodb::query::executor::binding_iter::{HashJoin, HashJoinKind};
+use tucodb::query::{Binding, BindingIter, ExecutionContext, Var, VarManager, VarType};
+use tucodb::storage::bplus_tree::{BPlusTree, Record};
+use tucodb::storage::buffer_manager::BufferManager;
+use tucodb::{Database, DatabaseConfig, Value};
 
 #[test]
 fn test_bpt_iter_seek_same_leaf_and_cross_leaf() {
@@ -189,12 +189,12 @@ impl VecBindingIter {
 }
 
 impl BindingIter for VecBindingIter {
-    fn begin(&mut self, _ctx: &mut ExecutionContext) -> hupaludb::error::Result<()> {
+    fn begin(&mut self, _ctx: &mut ExecutionContext) -> tucodb::error::Result<()> {
         self.idx = 0;
         Ok(())
     }
 
-    fn next(&mut self, ctx: &mut ExecutionContext) -> hupaludb::error::Result<bool> {
+    fn next(&mut self, ctx: &mut ExecutionContext) -> tucodb::error::Result<bool> {
         if self.idx >= self.rows.len() {
             return Ok(false);
         }
@@ -207,8 +207,8 @@ impl BindingIter for VecBindingIter {
 
     fn assign_nulls(&mut self, _ctx: &mut ExecutionContext) {}
 
-    fn explain(&self) -> hupaludb::query::PlanNode {
-        hupaludb::query::PlanNode::new("VecIter")
+    fn explain(&self) -> tucodb::query::PlanNode {
+        tucodb::query::PlanNode::new("VecIter")
     }
 }
 

@@ -1,11 +1,11 @@
 {
-  "name": "hupaludb",
+  "name": "tucodb",
   "version": "0.1.0",
   "description": "Embedded property graph database with MQL, full-text/BM25, and vector/tensor search for Node.js and TypeScript",
-  "license": "GPL-2.0-only",
-  "homepage": "https://github.com/MillenniumDB/HupaluDB#readme",
+  "license": "MIT",
+  "homepage": "https://github.com/MillenniumDB/TucoDB#readme",
   "bugs": {
-    "url": "https://github.com/MillenniumDB/HupaluDB/issues"
+    "url": "https://github.com/MillenniumDB/TucoDB/issues"
   },
   "keywords": [
     "graph-database",
@@ -17,7 +17,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/MillenniumDB/HupaluDB.git",
+    "url": "https://github.com/MillenniumDB/TucoDB.git",
     "directory": "bindings/node"
   },
   "main": "./index.cjs",

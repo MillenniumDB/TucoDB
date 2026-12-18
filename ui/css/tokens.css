@@ -1,4 +1,4 @@
-/* HupaluDB UI design tokens.
+/* TucoDB UI design tokens.
    One theme with a light and a dark version. Components use only these variables.
    The page follows the system setting; js/theme.js sets data-theme="light|dark" once the user flips the toggle. */
 

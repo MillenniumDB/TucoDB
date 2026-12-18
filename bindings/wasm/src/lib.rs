@@ -1,4 +1,4 @@
-//! Low-level `wasm-bindgen` bindings for HupaluDB.
+//! Low-level `wasm-bindgen` bindings for TucoDB.
 //!
 //! Designed to run synchronously inside a Dedicated Web Worker (with either persistent OPFS
 //! storage via [`WasmOpfsPool`] or ephemeral/snapshot storage via [`WasmMemFs`]), or directly
@@ -15,8 +15,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hupaludb::platform::time::Instant;
-use hupaludb::{
+use tucodb::platform::time::Instant;
+use tucodb::{
     BulkImporter, Database, DatabaseConfig, DatabaseStats, ExplainReport, GraphCatalog,
     ImportConfig, ImportSummary, InterruptHook, MemFs, MutationSummary, OwnedWriteTransaction,
     QueryResult as EngineQueryResult, RowStream as EngineRowStream, StatementOutput, Vfs,
@@ -32,7 +32,7 @@ use crate::values::{JsOutput, ResolvedValue, ValueResolver, js_value_to_params};
 const DEFAULT_BATCH_SIZE: u32 = 1024;
 
 /// Automatically invoked when the WASM module is instantiated. Installs panic formatting and
-/// wires JS `performance.now()` / `Date.now()` into `hupaludb::platform::time`.
+/// wires JS `performance.now()` / `Date.now()` into `tucodb::platform::time`.
 #[wasm_bindgen(start)]
 pub fn init_wasm() {
     #[cfg(feature = "console_error_panic_hook")]
@@ -337,9 +337,9 @@ fn extract_bundle_entries(files: &JsValue) -> Result<Vec<(String, Vec<u8>)>, JsV
 }
 
 fn resolve_engine_row(
-    row: hupaludb::Row,
+    row: tucodb::Row,
     resolver: &mut ValueResolver<'_>,
-) -> hupaludb::Result<Vec<ResolvedValue>> {
+) -> tucodb::Result<Vec<ResolvedValue>> {
     row.into_values()
         .into_iter()
         .map(|val| resolver.resolve(val))
@@ -349,7 +349,7 @@ fn resolve_engine_row(
 fn resolve_engine_result(
     result: EngineQueryResult,
     catalog: &GraphCatalog,
-) -> hupaludb::Result<WasmQueryResult> {
+) -> tucodb::Result<WasmQueryResult> {
     let columns: Arc<[String]> = Arc::from(result.columns());
     let mut resolver = ValueResolver::new(catalog);
     let mut rows = Vec::with_capacity(result.len());
@@ -457,7 +457,7 @@ impl WasmOpfsPool {
         pool_dir: Option<String>,
         capacity: Option<u32>,
     ) -> Result<WasmOpfsPool, JsValue> {
-        let dir = pool_dir.unwrap_or_else(|| "hupaludb".to_string());
+        let dir = pool_dir.unwrap_or_else(|| "tucodb".to_string());
         let cap = capacity.unwrap_or(16);
         let pool = OpfsSahPoolVfs::open(&dir, cap).await?;
         Ok(Self { pool })
@@ -873,7 +873,7 @@ impl WasmRowStream {
 // Explicit ACID Write Transaction
 // ---------------------------------------------------------------------------
 
-/// Exclusive ACID write transaction backed by HupaluDB's page-level rollback journal.
+/// Exclusive ACID write transaction backed by TucoDB's page-level rollback journal.
 /// Automatically rolls back if dropped without calling `commit()`.
 #[wasm_bindgen]
 pub struct WasmWriteTransaction {
@@ -895,7 +895,7 @@ impl WasmWriteTransaction {
     ) -> Result<JsValue, JsValue> {
         let tx = self.tx.as_mut().ok_or_else(|| {
             make_coded_err(
-                "ERR_HUPALUDB_QUERY",
+                "ERR_TUCODB_QUERY",
                 "Write transaction is already closed (committed or rolled back)",
             )
         })?;
@@ -911,7 +911,7 @@ impl WasmWriteTransaction {
     pub fn query(&self, mql: &str, params: JsValue) -> Result<WasmQueryResult, JsValue> {
         let tx = self.tx.as_ref().ok_or_else(|| {
             make_coded_err(
-                "ERR_HUPALUDB_QUERY",
+                "ERR_TUCODB_QUERY",
                 "Write transaction is already closed (committed or rolled back)",
             )
         })?;
@@ -923,7 +923,7 @@ impl WasmWriteTransaction {
     pub fn commit(&mut self) -> Result<(), JsValue> {
         let tx = self.tx.take().ok_or_else(|| {
             make_coded_err(
-                "ERR_HUPALUDB_QUERY",
+                "ERR_TUCODB_QUERY",
                 "Write transaction is already closed (committed or rolled back)",
             )
         })?;
@@ -933,7 +933,7 @@ impl WasmWriteTransaction {
     pub fn rollback(&mut self) -> Result<(), JsValue> {
         let tx = self.tx.take().ok_or_else(|| {
             make_coded_err(
-                "ERR_HUPALUDB_QUERY",
+                "ERR_TUCODB_QUERY",
                 "Write transaction is already closed (committed or rolled back)",
             )
         })?;
@@ -997,7 +997,7 @@ impl WasmDatabase {
     fn require_db(&self) -> Result<&Arc<Database>, JsValue> {
         self.inner
             .as_ref()
-            .ok_or_else(|| make_coded_err("ERR_HUPALUDB_IO", "Database handle is closed"))
+            .ok_or_else(|| make_coded_err("ERR_TUCODB_IO", "Database handle is closed"))
     }
 }
 

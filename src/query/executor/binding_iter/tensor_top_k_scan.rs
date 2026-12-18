@@ -71,7 +71,7 @@ pub struct TensorTopKScan {
 }
 
 enum EntitySet {
-    Bitset { words: Vec<u64>, distinct: usize },
+    Bitset { words: Vec<u64> },
     Hash(HashSet<u64>),
 }
 
@@ -80,26 +80,13 @@ impl EntitySet {
         let max_id = ids.iter().copied().max().unwrap_or(0);
         if max_id < 16_777_216 {
             let mut words = vec![0u64; (max_id as usize / 64) + 1];
-            let mut distinct = 0usize;
             for &id in ids {
-                let idx = (id as usize) >> 6;
-                let mask = 1u64 << (id & 63);
-                if (words[idx] & mask) == 0 {
-                    words[idx] |= mask;
-                    distinct += 1;
-                }
+                words[(id as usize) >> 6] |= 1u64 << (id & 63);
             }
-            Self::Bitset { words, distinct }
+            Self::Bitset { words }
         } else {
             let set: HashSet<u64> = ids.iter().copied().collect();
             Self::Hash(set)
-        }
-    }
-
-    fn distinct_len(&self) -> usize {
-        match self {
-            Self::Bitset { distinct, .. } => *distinct,
-            Self::Hash(set) => set.len(),
         }
     }
 
@@ -354,46 +341,24 @@ impl BindingIter for TensorTopKScan {
             return Ok(());
         };
 
-        // 4. Combine NULL-distance candidates (first in ASC, last in DESC) with scored hits.
+        // 4. Scored hits first, then NULL-distance candidates (nodes without a vector of this
+        //    dimension) to fill the rest: `ORDER BY` puts `null` last in both directions.
         let raw_hits: Vec<(Option<f64>, u64)> = if label_ids.is_empty() {
-            if self.ascending {
+            let non_null =
+                top_k_scan(&stores, self.metric, &query_tensor, top_n, self.ascending, |_| true)?;
+            let rem = top_n.saturating_sub(non_null.len());
+            let null_ids = if rem > 0 {
                 let valid_ids = self.valid_entity_ids(&stores)?;
                 let valid_set = EntitySet::from_ids(&valid_ids);
-                let null_ids = if (valid_set.distinct_len() as u64)
-                    >= ctx.catalog.node_count_estimation()
-                {
-                    Vec::new()
-                } else {
-                    Self::collect_all_node_ids_up_to(ctx, top_n, Some(&valid_set))?
-                };
-                let rem = top_n.saturating_sub(null_ids.len());
-                let non_null = if rem > 0 {
-                    top_k_scan(&stores, self.metric, &query_tensor, rem, true, |_| true)?
-                } else {
-                    Vec::new()
-                };
-                null_ids
-                    .into_iter()
-                    .map(|nid| (None, nid))
-                    .chain(non_null.into_iter().map(|(s, nid)| (Some(s), nid)))
-                    .collect()
+                Self::collect_all_node_ids_up_to(ctx, rem, Some(&valid_set))?
             } else {
-                let non_null =
-                    top_k_scan(&stores, self.metric, &query_tensor, top_n, false, |_| true)?;
-                let rem = top_n.saturating_sub(non_null.len());
-                let null_ids = if rem > 0 {
-                    let valid_ids = self.valid_entity_ids(&stores)?;
-                    let valid_set = EntitySet::from_ids(&valid_ids);
-                    Self::collect_all_node_ids_up_to(ctx, rem, Some(&valid_set))?
-                } else {
-                    Vec::new()
-                };
-                non_null
-                    .into_iter()
-                    .map(|(s, nid)| (Some(s), nid))
-                    .chain(null_ids.into_iter().map(|nid| (None, nid)))
-                    .collect()
-            }
+                Vec::new()
+            };
+            non_null
+                .into_iter()
+                .map(|(s, nid)| (Some(s), nid))
+                .chain(null_ids.into_iter().map(|nid| (None, nid)))
+                .collect()
         } else {
             let mut candidates = Self::collect_label_node_ids(ctx, label_ids[0])?;
             for &lid in &label_ids[1..] {
@@ -421,73 +386,30 @@ impl BindingIter for TensorTopKScan {
                         && let Some(score) =
                             node_store.distance_to_slot(slot_id, self.metric, &query_tensor)?
                     {
-                        let heap_cap = if self.ascending {
-                            top_n.saturating_sub(null_ids.len())
-                        } else {
-                            top_n
+                        let item = LocalHeapItem {
+                            score,
+                            entity_id: nid,
+                            ascending: self.ascending,
                         };
-                        if heap_cap > 0 {
-                            let item = LocalHeapItem {
-                                score,
-                                entity_id: nid,
-                                ascending: self.ascending,
-                            };
-                            if heap.len() < heap_cap {
-                                heap.push(item);
-                            } else if let Some(&worst) = heap.peek()
-                                && item < worst
-                            {
-                                heap.pop();
-                                heap.push(item);
-                            }
+                        if heap.len() < top_n {
+                            heap.push(item);
+                        } else if let Some(&worst) = heap.peek()
+                            && item < worst
+                        {
+                            heap.pop();
+                            heap.push(item);
                         }
                     } else if null_ids.len() < top_n {
                         null_ids.push(nid);
-                        if self.ascending {
-                            let heap_cap = top_n.saturating_sub(null_ids.len());
-                            while heap.len() > heap_cap {
-                                heap.pop();
-                            }
-                            if heap_cap == 0 {
-                                break;
-                            }
-                        }
                     }
                 }
                 let mut items = heap.into_vec();
                 items.sort();
-                if self.ascending {
-                    null_ids
-                        .into_iter()
-                        .map(|nid| (None, nid))
-                        .chain(items.into_iter().map(|it| (Some(it.score), it.entity_id)))
-                        .collect()
-                } else {
-                    let rem = top_n.saturating_sub(items.len());
-                    items
-                        .into_iter()
-                        .map(|it| (Some(it.score), it.entity_id))
-                        .chain(null_ids.into_iter().take(rem).map(|nid| (None, nid)))
-                        .collect()
-                }
-            } else if self.ascending {
-                let valid_ids = self.valid_entity_ids(&stores)?;
-                let valid_set = EntitySet::from_ids(&valid_ids);
-                let mut null_ids = Vec::new();
-                for &nid in &candidates {
-                    if !valid_set.contains(nid) {
-                        null_ids.push(nid);
-                        if null_ids.len() >= top_n {
-                            break;
-                        }
-                    }
-                }
-                let rem = top_n.saturating_sub(null_ids.len());
-                let non_null = self.scan_labeled_non_null(&stores, &query_tensor, &candidates, rem)?;
-                null_ids
+                let rem = top_n.saturating_sub(items.len());
+                items
                     .into_iter()
-                    .map(|nid| (None, nid))
-                    .chain(non_null.into_iter().map(|(s, nid)| (Some(s), nid)))
+                    .map(|it| (Some(it.score), it.entity_id))
+                    .chain(null_ids.into_iter().take(rem).map(|nid| (None, nid)))
                     .collect()
             } else {
                 let non_null =
