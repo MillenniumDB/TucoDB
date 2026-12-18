@@ -54,13 +54,13 @@ impl PathPlan {
         path_var: Option<Var>,
         mode: PathMode,
         expr: PathExpr,
-    ) -> Self {
+    ) -> Result<Self> {
         let from_assigned = !from.is_var();
         let to_assigned = !to.is_var();
         let mode = mode.canonicalize();
-        let dfa = RpqDfa::compile(&expr, &catalog);
+        let dfa = RpqDfa::try_compile(&expr, &catalog)?;
         let dfa_inv = if dfa.is_some() {
-            RpqDfa::compile(&expr.invert(), &catalog)
+            RpqDfa::try_compile(&expr.invert(), &catalog)?
         } else {
             None
         };
@@ -75,7 +75,7 @@ impl PathPlan {
             }
             None => (0.0, Some(0)),
         };
-        Self {
+        Ok(Self {
             catalog,
             from,
             to,
@@ -89,7 +89,7 @@ impl PathPlan {
             dfa_edge_count,
             max_finite_hops,
             materialize_path: true,
-        }
+        })
     }
 
     /// Configures whether the physical path iterator must record/populate path steps in

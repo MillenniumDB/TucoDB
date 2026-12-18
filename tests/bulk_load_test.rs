@@ -2,10 +2,10 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use tempfile::NamedTempFile;
 
-use hupaludb::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
-use hupaludb::storage::bplus_tree::{BPlusTree, Record};
-use hupaludb::storage::buffer_manager::BufferManager;
-use hupaludb::storage::page::{PAGE_SIZE, PageId};
+use tucodb::storage::bplus_tree::bulk_load::{DictCountStat, NoStat};
+use tucodb::storage::bplus_tree::{BPlusTree, Record};
+use tucodb::storage::buffer_manager::BufferManager;
+use tucodb::storage::page::{PAGE_SIZE, PageId};
 
 #[test]
 fn test_bulk_load_empty() {

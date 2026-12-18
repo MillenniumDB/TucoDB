@@ -1,4 +1,4 @@
-//! Crash-consistency tests on the simulated file system (`docs/crash_simulator_plan.md` §4).
+//! Crash-consistency tests on the simulated file system (`docs/dev/crash_simulator_plan.md` §4).
 //!
 //! A scenario is a database created by setup steps (made durable before the run), then a
 //! list of steps. The harness first runs the steps without a crash; this oracle records a

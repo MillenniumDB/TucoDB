@@ -1,17 +1,17 @@
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use hupaludb::DatabaseError as RustDatabaseError;
+use tucodb::DatabaseError as RustDatabaseError;
 
-create_exception!(_hupaludb, DatabaseError, PyException);
-create_exception!(_hupaludb, ParseError, DatabaseError);
-create_exception!(_hupaludb, QueryError, DatabaseError);
-create_exception!(_hupaludb, QueryCancelledError, DatabaseError);
-create_exception!(_hupaludb, ParameterError, DatabaseError);
-create_exception!(_hupaludb, DatabaseLockedError, DatabaseError);
-create_exception!(_hupaludb, CorruptedDatabaseError, DatabaseError);
-create_exception!(_hupaludb, IncompatibleFormatError, DatabaseError);
-create_exception!(_hupaludb, NeedsRecoveryError, DatabaseError);
+create_exception!(_tucodb, DatabaseError, PyException);
+create_exception!(_tucodb, ParseError, DatabaseError);
+create_exception!(_tucodb, QueryError, DatabaseError);
+create_exception!(_tucodb, QueryCancelledError, DatabaseError);
+create_exception!(_tucodb, ParameterError, DatabaseError);
+create_exception!(_tucodb, DatabaseLockedError, DatabaseError);
+create_exception!(_tucodb, CorruptedDatabaseError, DatabaseError);
+create_exception!(_tucodb, IncompatibleFormatError, DatabaseError);
+create_exception!(_tucodb, NeedsRecoveryError, DatabaseError);
 
 pub fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DatabaseError", py.get_type::<DatabaseError>())?;

@@ -1,18 +1,18 @@
 //! Built-in Model Context Protocol (MCP) adapter (compiled only with the `mcp` feature).
 //!
-//! A thin JSON-RPC 2.0 layer exposing HupaluDB tools (`list_databases`, `get_schema`, `query`,
+//! A thin JSON-RPC 2.0 layer exposing TucoDB tools (`list_databases`, `get_schema`, `query`,
 //! `explain`, `bm25_search`, `hybrid_search`, and a gated `execute`) for GraphRAG / AI-agent
 //! workflows. Read-only by default; `execute` is exposed only when `allow_writes` is set.
 //!
-//! Two transports share [`McpServer::handle`]: stdio (`hupaludb mcp <db_dir>`) and Streamable HTTP
-//! (`POST /mcp` on `hupaludb-server`, using scoped bearer tokens).
+//! Two transports share [`McpServer::handle`]: stdio (`tucodb mcp <db_dir>`) and Streamable HTTP
+//! (`POST /mcp` on `tucodb-server`, using scoped bearer tokens).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use hupaludb::{Params, ValueResolver};
+use tucodb::{Params, ValueResolver};
 use serde_json::{Map, Value as JsonValue, json};
 
 use crate::auth::AuthIdentity;
@@ -21,7 +21,7 @@ use crate::db_manager::{DEFAULT_DB_NAME, DatabaseManager};
 
 const SUPPORTED_PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 const LATEST_PROTOCOL: &str = "2025-06-18";
-const SERVER_NAME: &str = "hupaludb-mcp";
+const SERVER_NAME: &str = "tucodb-mcp";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Watchdog that flips a cancel token after a timeout and exits early when dropped.
@@ -400,7 +400,7 @@ impl McpServer {
 }
 
 fn run_query(
-    db: &hupaludb::Database,
+    db: &tucodb::Database,
     mql: &str,
     params: &Params,
     timeout: Duration,

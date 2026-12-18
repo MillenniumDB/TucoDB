@@ -1,8 +1,8 @@
 use tempfile::NamedTempFile;
 
-use hupaludb::storage::bplus_tree::BPlusTree;
-use hupaludb::storage::bplus_tree::Record;
-use hupaludb::storage::buffer_manager::BufferManager;
+use tucodb::storage::bplus_tree::BPlusTree;
+use tucodb::storage::bplus_tree::Record;
+use tucodb::storage::buffer_manager::BufferManager;
 
 #[test]
 fn test_bplus_tree_basic_insert_and_duplicate() {

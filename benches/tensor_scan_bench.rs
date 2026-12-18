@@ -8,10 +8,10 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor};
-use hupaludb::catalog::TensorType;
-use hupaludb::Database;
-use hupaludb::TensorDType;
+use tucodb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor};
+use tucodb::catalog::TensorType;
+use tucodb::Database;
+use tucodb::TensorDType;
 
 const ROUNDS: usize = 15;
 const TOP_K: usize = 10;

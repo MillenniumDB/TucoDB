@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hupaludb::{
+use tucodb::{
     Database, DatabaseConfig, DatabaseError, DbFile, FileBackend, FileLockError, MemFs, OpenMode,
     Params, Tensor, Value, Vfs, VfsBackend,
 };
@@ -376,7 +376,7 @@ fn interrupt_hook_cancels_query_stream_and_update() {
 
 #[test]
 fn memory_vfs_bulk_import_from_str_with_tensors_and_integrity() {
-    use hupaludb::ImportConfig;
+    use tucodb::ImportConfig;
 
     let mem = MemFs::new();
     let qm = r#"

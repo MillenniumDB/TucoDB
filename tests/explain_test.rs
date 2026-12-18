@@ -2,14 +2,14 @@ use std::process::Command;
 use std::sync::Arc;
 use tempfile::TempDir;
 
-use hupaludb::catalog::GraphCatalog;
-use hupaludb::catalog::import::{BulkImporter, ImportConfig};
-use hupaludb::query::explain::{PlanNode, explain_query};
-use hupaludb::query::logical::op::Op;
-use hupaludb::query::parse_query;
-use hupaludb::query::var::VarManager;
-use hupaludb::storage::MAIN_DB_FILENAME;
-use hupaludb::storage::buffer_manager::BufferManager;
+use tucodb::catalog::GraphCatalog;
+use tucodb::catalog::import::{BulkImporter, ImportConfig};
+use tucodb::query::explain::{PlanNode, explain_query};
+use tucodb::query::logical::op::Op;
+use tucodb::query::parse_query;
+use tucodb::query::var::VarManager;
+use tucodb::storage::MAIN_DB_FILENAME;
+use tucodb::storage::buffer_manager::BufferManager;
 
 const TEST_GRAPH: &str = r#"
 N1 :Person age:10 name:"John Doe"
@@ -313,7 +313,7 @@ fn test_explain_analyze_buffer_pool_cold_vs_warm() {
 fn test_query_cli_explain_and_explain_analyze() {
     let (_catalog, db_temp) = setup_db();
     let db_path = db_temp.path().to_str().unwrap();
-    let bin = env!("CARGO_BIN_EXE_hupaludb");
+    let bin = env!("CARGO_BIN_EXE_tucodb");
 
     // EXPLAIN via CLI
     let out = Command::new(bin)
@@ -323,7 +323,7 @@ fn test_query_cli_explain_and_explain_analyze() {
             "EXPLAIN MATCH (?p :Person) RETURN ?p, ?p.age",
         ])
         .output()
-        .expect("Failed to execute hupaludb binary");
+        .expect("Failed to execute tucodb binary");
     assert!(
         out.status.success(),
         "CLI EXPLAIN failed: {}",
@@ -342,7 +342,7 @@ fn test_query_cli_explain_and_explain_analyze() {
             "EXPLAIN ANALYZE MATCH (?h :Person)-[?e :Married]->(?w :Person) WHERE ?h.age >= 50 ORDER BY ?h.age DESC RETURN ?h, ?w, ?h.age LIMIT 2",
         ])
         .output()
-        .expect("Failed to execute hupaludb binary");
+        .expect("Failed to execute tucodb binary");
     assert!(
         out2.status.success(),
         "CLI EXPLAIN ANALYZE failed: {}",
@@ -398,7 +398,7 @@ fn test_explain_range_pushdown_covers_other_types() {
 /// analyzed scan says which path ran and why, so the fallback's work is not hidden in it.
 #[test]
 fn test_explain_analyze_shows_ordered_scan_fallback() {
-    use hupaludb::{Database, DatabaseConfig};
+    use tucodb::{Database, DatabaseConfig};
     let dir = TempDir::new().unwrap();
     let qm = "N1 :Item rank:30 mix:10\nN2 :Item rank:10 mix:2.5\nN3 :Item rank:50 mix:50\nN4 :Item rank:20 mix:15.5\n";
     let (db, _) = Database::import_from_str(

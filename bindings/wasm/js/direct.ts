@@ -1,5 +1,5 @@
 /**
- * Secondary `@hupaludb/wasm/worker` entrypoint exposing direct synchronous WASM handles
+ * Secondary `@tucodb/wasm/worker` entrypoint exposing direct synchronous WASM handles
  * (`WasmDatabase`, `WasmMemFs`, `WasmOpfsPool`, `WasmRowStream`, `WasmWriteTransaction`) and
  * `attachWorkerHost` for:
  *
@@ -8,7 +8,7 @@
  * - Node.js direct WASM usage or custom RPC transports
  *
  * Avoid calling synchronous query methods on the browser UI main thread — use the default
- * async `@hupaludb/wasm` client entrypoint instead.
+ * async `@tucodb/wasm` client entrypoint instead.
  */
 export {
   default as initWasm,
@@ -20,7 +20,7 @@ export {
   WasmRow,
   WasmRowStream,
   WasmWriteTransaction,
-} from "../pkg/hupaludb_wasm.js";
+} from "../pkg/tucodb_wasm.js";
 
 export {
   GraphEdge,

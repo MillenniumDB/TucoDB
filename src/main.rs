@@ -8,7 +8,7 @@ use std::process::Stdio;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn print_usage(prog: &str) {
-    eprintln!("hupaludb {} — HupaluDB property graph database CLI", VERSION);
+    eprintln!("tucodb {} — TucoDB property graph database CLI", VERSION);
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  {} <command> [OPTIONS] [ARGS]", prog);
@@ -17,9 +17,9 @@ fn print_usage(prog: &str) {
     eprintln!("  import    Bulk import a Quad Model (.qm) file into a graph folder");
     eprintln!("  query     Execute an MQL query or launch the interactive REPL (local or --url)");
     eprintln!("  inspect   Inspect graph statistics, dictionaries, and B+Tree contents");
-    eprintln!("  serve     Launch the HupaluDB HTTP/JSON server (delegates to hupaludb-server)");
-    eprintln!("  ui        Open a read-only graph in the browser Admin UI (delegates to hupaludb-server)");
-    eprintln!("  mcp       Run the stdio MCP server for AI agents (delegates to hupaludb-server)");
+    eprintln!("  serve     Launch the TucoDB HTTP/JSON server (delegates to tucodb-server)");
+    eprintln!("  ui        Open a read-only graph in the browser Admin UI (delegates to tucodb-server)");
+    eprintln!("  mcp       Run the stdio MCP server for AI agents (delegates to tucodb-server)");
     eprintln!("  help      Show help for a command");
     eprintln!();
     eprintln!("Options:");
@@ -41,7 +41,7 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
-    let prog = args.first().map(String::as_str).unwrap_or("hupaludb");
+    let prog = args.first().map(String::as_str).unwrap_or("tucodb");
 
     let Some(cmd) = args.get(1).map(String::as_str) else {
         print_usage(prog);
@@ -82,7 +82,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         "-V" | "--version" => {
-            println!("hupaludb {}", VERSION);
+            println!("tucodb {}", VERSION);
             Ok(())
         }
         other => {
@@ -96,9 +96,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 fn run_serve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let bin_name = if cfg!(windows) {
-        "hupaludb-server.exe"
+        "tucodb-server.exe"
     } else {
-        "hupaludb-server"
+        "tucodb-server"
     };
 
     let candidate = env::current_exe()
@@ -119,9 +119,9 @@ fn run_serve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 bin_name,
                 env::current_exe()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|_| "hupaludb".into())
+                    .unwrap_or_else(|_| "tucodb".into())
             );
-            eprintln!("Build it with: cargo build --release -p hupaludb-server");
+            eprintln!("Build it with: cargo build --release -p tucodb-server");
             process::exit(1);
         }
         Err(e) => return Err(Box::new(e)),
@@ -135,9 +135,9 @@ fn run_serve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
 fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let bin_name = if cfg!(windows) {
-        "hupaludb-server.exe"
+        "tucodb-server.exe"
     } else {
-        "hupaludb-server"
+        "tucodb-server"
     };
     let candidate = env::current_exe()
         .ok()
@@ -155,7 +155,7 @@ fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("Error: Could not find '{bin_name}' next to the CLI or on PATH.");
-            eprintln!("Build it with: cargo build -p hupaludb-server --features mcp --bin hupaludb-server");
+            eprintln!("Build it with: cargo build -p tucodb-server --features mcp --bin tucodb-server");
             process::exit(1);
         }
         Err(e) => return Err(Box::new(e)),
@@ -171,8 +171,8 @@ fn print_ui_usage(prog: &str) {
     eprintln!();
     eprintln!("Opens a graph read-only in the embedded browser Admin UI.");
     eprintln!("Binds to 127.0.0.1 (default port 0 = ephemeral), prints the URL, and opens /ui.");
-    eprintln!("Requires hupaludb-server built with the 'ui' feature:");
-    eprintln!("  cargo build -p hupaludb-server --features ui --bin hupaludb-server");
+    eprintln!("Requires tucodb-server built with the 'ui' feature:");
+    eprintln!("  cargo build -p tucodb-server --features ui --bin tucodb-server");
 }
 
 fn open_browser(url: &str) {
@@ -190,7 +190,7 @@ fn open_browser(url: &str) {
 
 fn run_ui(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        print_ui_usage("hupaludb");
+        print_ui_usage("tucodb");
         return Ok(());
     }
 
@@ -218,12 +218,12 @@ fn run_ui(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         i += 1;
     }
-    let db_dir = db_dir.ok_or("Usage: hupaludb ui <db_dir> [--port <port>]")?;
+    let db_dir = db_dir.ok_or("Usage: tucodb ui <db_dir> [--port <port>]")?;
 
     let bin_name = if cfg!(windows) {
-        "hupaludb-server.exe"
+        "tucodb-server.exe"
     } else {
-        "hupaludb-server"
+        "tucodb-server"
     };
     let candidate = env::current_exe()
         .ok()
@@ -243,7 +243,7 @@ fn run_ui(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("Error: Could not find '{bin_name}' next to the CLI or on PATH.");
-            eprintln!("Build it with: cargo build -p hupaludb-server --features ui --bin hupaludb-server");
+            eprintln!("Build it with: cargo build -p tucodb-server --features ui --bin tucodb-server");
             process::exit(1);
         }
         Err(e) => return Err(Box::new(e)),
@@ -258,7 +258,7 @@ fn run_ui(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .find(|t| t.starts_with("http://"))
         .ok_or_else(|| format!("Could not parse server URL from banner: '{line}'"))?;
     let ui_url = format!("{url}/ui");
-    println!("HupaluDB UI listening on {ui_url} (read-only)");
+    println!("TucoDB UI listening on {ui_url} (read-only)");
     open_browser(&ui_url);
 
     let status = child.wait()?;

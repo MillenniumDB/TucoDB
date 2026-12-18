@@ -7,7 +7,7 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(root, "dist");
 mkdirSync(dist, { recursive: true });
 
-// Bundle the SPA together with the @hupaludb/client source into a single self-contained ESM file.
+// Bundle the SPA together with the @tucodb/client source into a single self-contained ESM file.
 await build({
   entryPoints: [path.join(root, "src", "main.ts")],
   bundle: true,

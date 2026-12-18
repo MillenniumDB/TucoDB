@@ -704,7 +704,7 @@ impl Optimizer {
                             path.path_var.clone(),
                             path.mode,
                             path.expr.clone(),
-                        )
+                        )?
                         .with_materialize_path(materialize_path),
                     ));
                 }
@@ -1056,6 +1056,10 @@ impl Optimizer {
                     .collect();
 
                 let right_iter = self.optimize_scoped_subplan(right)?;
+                // Variables bound by this OPTIONAL (possibly to null) are inputs for whatever
+                // follows: a sibling OPTIONAL or an EXISTS must join on them, not rebind them (P5).
+                // A null input makes the dependent pattern match nothing.
+                self.safe_assigned_vars.extend(right_only_vars.iter().cloned());
                 Ok(self.wrap_iter(Box::new(IndexLeftOuterJoin::new(
                     left_iter,
                     right_iter,

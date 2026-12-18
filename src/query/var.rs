@@ -79,6 +79,15 @@ pub struct VarManager {
     vars: Vec<Var>,
     next_id: usize,
     next_binding_id_pos: usize,
+    /// Name lookups only see `vars[scope_start..]`. Each `UNION` branch starts a new scope, so
+    /// the same name in two branches gets two independent variables (each with its own type).
+    scope_start: usize,
+    /// Name of the first variable used both as a node and as an edge, if any. Such a pattern can
+    /// never match, and reading one as the other would alias unrelated IDs (P4).
+    node_edge_conflict: Option<String>,
+    /// IDs of entity variables whose kind isn't known yet (a `CALL ... YIELD` column can hold
+    /// nodes or edges). They take the kind of their first node or edge pattern position.
+    undecided_entities: Vec<usize>,
 }
 
 impl VarManager {
@@ -93,7 +102,22 @@ impl VarManager {
     /// `Edge`, `Label`), its type and `binding_id_pos` are upgraded in place so `BindingId`
     /// has space for it.
     pub fn get_or_create_var(&mut self, name: &str, var_type: VarType) -> Var {
-        if let Some(v) = self.vars.iter_mut().find(|v| v.name == name) {
+        if let Some(v) = self.vars[self.scope_start..].iter_mut().find(|v| v.name == name) {
+            if matches!(var_type, VarType::Node | VarType::Edge)
+                && let Some(i) = self.undecided_entities.iter().position(|&id| id == v.id)
+            {
+                // Node and edge slots are both 6 bytes, so the slot stays where it is.
+                self.undecided_entities.swap_remove(i);
+                v.var_type = var_type;
+                return v.clone();
+            }
+            if matches!(
+                (v.var_type, var_type),
+                (VarType::Node, VarType::Edge) | (VarType::Edge, VarType::Node)
+            ) && self.node_edge_conflict.is_none()
+            {
+                self.node_edge_conflict = Some(name.to_string());
+            }
             if v.var_type.size() == 0 && var_type.size() > 0 {
                 v.var_type = var_type;
                 v.binding_id_pos = self.next_binding_id_pos;
@@ -109,6 +133,35 @@ impl VarManager {
             return v.clone();
         }
         self.create_var(name, var_type)
+    }
+
+    /// Starts a new name scope: variables created so far keep their IDs and `BindingId` slots, but
+    /// [`VarManager::get_or_create_var`] no longer finds them by name. Used between `UNION`
+    /// branches.
+    pub fn begin_scope(&mut self) {
+        self.scope_start = self.vars.len();
+    }
+
+    /// Looks up or creates a variable for an entity that may be a node or an edge (a procedure's
+    /// `YIELD` column). A new one reserves a node-sized slot and takes the kind of its first node
+    /// or edge pattern position.
+    pub fn get_or_create_entity_var(&mut self, name: &str) -> Var {
+        let existed = self.vars[self.scope_start..].iter().any(|v| v.name == name);
+        let var = self.get_or_create_var(name, VarType::Node);
+        if !existed {
+            self.undecided_entities.push(var.id);
+        }
+        var
+    }
+
+    /// Returns (and clears) the first variable that was used both as a node and as an edge.
+    pub fn take_node_edge_conflict(&mut self) -> Option<String> {
+        self.node_edge_conflict.take()
+    }
+
+    /// Makes every variable visible to name lookups again.
+    pub fn end_scope(&mut self) {
+        self.scope_start = 0;
     }
 
     /// Updates `var` in place with the canonical `Var` stored for `var.id`, if present.

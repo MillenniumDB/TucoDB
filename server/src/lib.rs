@@ -1,7 +1,7 @@
-//! HTTP/JSON server wrapper for HupaluDB.
+//! HTTP/JSON server wrapper for TucoDB.
 //!
 //! Exposes a multi-graph (`--data-dir`) or single-graph HTTP/JSON + NDJSON streaming API over
-//! HupaluDB's embedded [`Database`], with scoped API token authentication, online `.tar`
+//! TucoDB's embedded [`Database`], with scoped API token authentication, online `.tar`
 //! snapshots, disconnect-driven query cancellation, and graceful lock-releasing shutdown.
 
 pub mod auth;
@@ -23,7 +23,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hupaludb::{Database, DatabaseConfig};
+use tucodb::{Database, DatabaseConfig};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -34,7 +34,7 @@ pub use db_manager::{DEFAULT_DB_NAME, DatabaseEntry, DatabaseManager, validate_d
 pub use error::ApiError;
 pub use state::{AppState, DEFAULT_PORT, ServerConfig};
 
-/// Handle to a running background HupaluDB HTTP server.
+/// Handle to a running background TucoDB HTTP server.
 pub struct ServerHandle {
     addr: SocketAddr,
     state: Arc<AppState>,
@@ -85,7 +85,7 @@ impl ServerHandle {
 
 use std::time::Duration;
 
-/// Starts a HupaluDB HTTP server in single-database mode wrapping an already-opened [`Arc<Database>`].
+/// Starts a TucoDB HTTP server in single-database mode wrapping an already-opened [`Arc<Database>`].
 pub async fn start_server_single(
     db: Arc<Database>,
     config: ServerConfig,
@@ -95,7 +95,7 @@ pub async fn start_server_single(
     start_server_with_parts(manager, tokens, config).await
 }
 
-/// Starts a HupaluDB HTTP server in multi-database (`--data-dir`) mode.
+/// Starts a TucoDB HTTP server in multi-database (`--data-dir`) mode.
 pub async fn start_server_multi(
     data_dir: PathBuf,
     db_config: DatabaseConfig,

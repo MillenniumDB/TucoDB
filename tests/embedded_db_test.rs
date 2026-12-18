@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use tempfile::{NamedTempFile, TempDir};
 
-use hupaludb::{
+use tucodb::{
     DEFAULT_EMBEDDED_BUFFER_POOL_BYTES, Database, DatabaseConfig, DatabaseError, Decimal,
     ImportConfig, IndexKind, IndexTarget, NodeName, OwnedWriteTransaction, Params, ResolvedValue,
     RowStream, SchemaSummary, SecondaryIndexMeta, Tensor, TensorDType, Value, ValueResolver,
@@ -130,13 +130,13 @@ fn test_sortable_numeric_value_encoding_and_btree_order() {
     let temps: Vec<i64> = catalog
         .key_value_node
         .get_range(
-            &hupaludb::Record::new(min_kvn),
-            &hupaludb::Record::new(max_kvn),
+            &tucodb::Record::new(min_kvn),
+            &tucodb::Record::new(max_kvn),
         )
         .unwrap()
         .map(|r| {
             let rec = r.unwrap();
-            let val_rec = hupaludb::Record::<9>::from_slice(&rec[4..13]);
+            let val_rec = tucodb::Record::<9>::from_slice(&rec[4..13]);
             match Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off)).unwrap() {
                 Value::Int(i) => i,
                 other => panic!("Expected Int, got {:?}", other),
@@ -154,13 +154,13 @@ fn test_sortable_numeric_value_encoding_and_btree_order() {
     let scores: Vec<f64> = catalog
         .key_value_node
         .get_range(
-            &hupaludb::Record::new(min_score),
-            &hupaludb::Record::new(max_score),
+            &tucodb::Record::new(min_score),
+            &tucodb::Record::new(max_score),
         )
         .unwrap()
         .map(|r| {
             let rec = r.unwrap();
-            let val_rec = hupaludb::Record::<9>::from_slice(&rec[4..13]);
+            let val_rec = tucodb::Record::<9>::from_slice(&rec[4..13]);
             match Value::from_record(&val_rec, |off| catalog.get_ext_bytes(off)).unwrap() {
                 Value::Double(d) => d,
                 other => panic!("Expected Double, got {:?}", other),

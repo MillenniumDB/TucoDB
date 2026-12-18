@@ -1,9 +1,9 @@
 use tempfile::{NamedTempFile, TempDir};
 
-use hupaludb::catalog::import::{BulkImporter, ImportConfig};
-use hupaludb::catalog::{GraphCatalog, NodeName, Value, ValueDiskType};
-use hupaludb::storage::bplus_tree::Record;
-use hupaludb::storage::buffer_manager::BufferManager;
+use tucodb::catalog::import::{BulkImporter, ImportConfig};
+use tucodb::catalog::{GraphCatalog, NodeName, Value, ValueDiskType};
+use tucodb::storage::bplus_tree::Record;
+use tucodb::storage::buffer_manager::BufferManager;
 
 #[test]
 fn test_end_to_end_bulk_import_and_catalog_open() {
@@ -429,7 +429,7 @@ _n18446744073709551615 :UintNode val:2
     let catalog = GraphCatalog::open(bm, gid).unwrap();
 
     // Helper to read raw 9-byte NodeNameID record from node_name B+Tree
-    let get_raw_name_rec = |nid: hupaludb::NodeId| -> Record<9> {
+    let get_raw_name_rec = |nid: tucodb::NodeId| -> Record<9> {
         let nb = nid.to_6_bytes();
         let mut min_r = [0u8; 15];
         min_r[0..6].copy_from_slice(&nb);
@@ -718,7 +718,7 @@ AnotherValid :Ok
 
 #[test]
 fn test_bulk_import_temporal_values_inline_and_nested() {
-    use hupaludb::catalog::{DateTime, DateTimeType};
+    use tucodb::catalog::{DateTime, DateTimeType};
 
     let input = r#"
 E1 :Event key1: date("2026-12-04") key2:time("09:00:00") key3:datetime("2002-05-30T09:00:00")
@@ -775,7 +775,7 @@ E1 -> E2 :BEFORE at: datetime("2026-12-04T09:14:00.500Z") on: date("2026-12-04")
 
     // Check edge properties
     let edge_props = catalog
-        .get_edge_properties(hupaludb::catalog::EdgeId::new(0, gid))
+        .get_edge_properties(tucodb::catalog::EdgeId::new(0, gid))
         .unwrap();
     assert_eq!(
         edge_props["at"].to_string(),
@@ -871,7 +871,7 @@ fn test_bulk_import_warns_and_ignores_from_error_to_eol() {
 
     // Line 11 kept edge :LINK with since:2020, ignored note and extra
     let edge_props = catalog
-        .get_edge_properties(hupaludb::catalog::EdgeId::new(0, gid))
+        .get_edge_properties(tucodb::catalog::EdgeId::new(0, gid))
         .unwrap();
     assert_eq!(edge_props.len(), 1);
     assert_eq!(edge_props.get("since"), Some(&Value::Int(2020)));
@@ -987,8 +987,8 @@ fn test_bulk_import_from_file_matches_str_and_handles_missing_file() {
 // ---------------------------------------------------------------------------------------------
 
 mod repeated_properties_last_value_wins {
-    use hupaludb::catalog::import::ImportConfig;
-    use hupaludb::{Database, DatabaseConfig, Value};
+    use tucodb::catalog::import::ImportConfig;
+    use tucodb::{Database, DatabaseConfig, Value};
     use tempfile::TempDir;
 
     const QM: &str = r#"
@@ -1113,12 +1113,12 @@ LIMIT 10"#,
                 .unwrap();
             assert_eq!(
                 a.rows()[0].get(0),
-                Some(&Value::Tensor(hupaludb::Tensor::F32(vec![0.6f32, 0.8].into()))),
+                Some(&Value::Tensor(tucodb::Tensor::F32(vec![0.6f32, 0.8].into()))),
                 "{label}"
             );
 
             // The overwritten slot (0) is first on the free list and gets reused.
-            use hupaludb::storage::tensor_store::SlotState;
+            use tucodb::storage::tensor_store::SlotState;
             let kid = db.catalog().get_key_id("v");
             let ty = db.catalog().tensor_types(kid)[0].ty;
             let store = db.catalog().get_tensor_store(kid, ty, false).unwrap().unwrap();

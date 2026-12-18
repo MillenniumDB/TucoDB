@@ -1,13 +1,13 @@
 //! MCP protocol tests (compiled only with the `mcp` feature). Run with:
-//! `cargo test -p hupaludb-server --features mcp --test mcp_test`
+//! `cargo test -p tucodb-server --features mcp --test mcp_test`
 #![cfg(feature = "mcp")]
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use hupaludb::Database;
-use hupaludb_server::{ServerConfig, start_server_single};
+use tucodb::Database;
+use tucodb_server::{ServerConfig, start_server_single};
 use serde_json::{Value as JsonValue, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,7 +21,7 @@ CREATE BM25 INDEX "paper_bm25" WITH {
 "#;
 
 fn seed(db: &Database) {
-    use hupaludb::{Params, Tensor, Value};
+    use tucodb::{Params, Tensor, Value};
     let papers = [
         ("P1", "graph database indexing", "the bm25 and sparse inverted postings", [1.0f32, 0.0, 0.0, 0.0]),
         ("P2", "vector search", "dense embeddings and graphs", [0.0, 1.0, 0.0, 0.0]),
@@ -45,7 +45,7 @@ fn ephemeral_cfg() -> ServerConfig {
     ServerConfig::default().with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
 }
 
-async fn seeded_server() -> (TempDir, hupaludb_server::ServerHandle) {
+async fn seeded_server() -> (TempDir, tucodb_server::ServerHandle) {
     let dir = TempDir::new().unwrap();
     let db = Database::create(dir.path()).unwrap();
     seed(&db);
@@ -111,7 +111,7 @@ async fn test_initialize_and_tools_list() {
     assert_eq!(status, 200);
     let resp: JsonValue = serde_json::from_str(&body).unwrap();
     assert_eq!(resp["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(resp["result"]["serverInfo"]["name"], "hupaludb-mcp");
+    assert_eq!(resp["result"]["serverInfo"]["name"], "tucodb-mcp");
     assert!(resp["result"]["capabilities"]["tools"].is_object());
 
     let (status, body) = http_post(addr, "/mcp", &rpc("tools/list", json!({}), 2)).await;
@@ -224,7 +224,7 @@ async fn test_stdio_transport() {
     seed(&db);
     drop(db);
 
-    let bin = env!("CARGO_BIN_EXE_hupaludb-server");
+    let bin = env!("CARGO_BIN_EXE_tucodb-server");
     let mut child = Command::new(bin)
         .args(["mcp", dir.path().to_str().unwrap()])
         .stdin(Stdio::piped())

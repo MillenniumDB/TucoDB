@@ -28,7 +28,7 @@ let browser;
 
 function spawnServer(dbDir) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin("hupaludb-server"), ["--ui", "--port", "0", dbDir]);
+    const child = spawn(bin("tucodb-server"), ["--ui", "--port", "0", dbDir]);
     let line = "";
     const onData = (chunk) => {
       line += chunk.toString();
@@ -47,11 +47,11 @@ function spawnServer(dbDir) {
 }
 
 before(async () => {
-  tempRoot = mkdtempSync(path.join(tmpdir(), "hupaludb-ui-"));
+  tempRoot = mkdtempSync(path.join(tmpdir(), "tucodb-ui-"));
   const dbDir = path.join(tempRoot, "g");
   const qmFile = path.join(tempRoot, "data.qm");
   writeFileSync(qmFile, QM);
-  execFileSync(bin("hupaludb"), ["import", qmFile, dbDir], { stdio: "ignore" });
+  execFileSync(bin("tucodb"), ["import", qmFile, dbDir], { stdio: "ignore" });
 
   const spawned = await spawnServer(dbDir);
   proc = spawned.child;
@@ -59,7 +59,7 @@ before(async () => {
 
   // The server must be built with the `ui` feature.
   const resp = await fetch(`${url}/ui`);
-  assert.equal(resp.status, 200, "server not serving /ui — build with `cargo build -p hupaludb-server --features ui`");
+  assert.equal(resp.status, 200, "server not serving /ui — build with `cargo build -p tucodb-server --features ui`");
 
   browser = await chromium.launch();
 });

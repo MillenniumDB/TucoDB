@@ -1,0 +1,6 @@
+// P5a (fixed): the second OPTIONAL ignored ?y bound by the first one and overwrote it with Q5 (the
+// only :QFollows source). Neither Q2 nor Q4 has a :QFollows path, so ?z is null.
+MATCH (?x :QStart)
+OPTIONAL { (?x)=[ANY SHORTEST ?p :QKnows+]=>(?y) }
+OPTIONAL { (?y)=[ANY SHORTEST ?q :QFollows+]=>(?z) }
+RETURN STR(?x), STR(?y), STR(?z)

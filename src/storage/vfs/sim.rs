@@ -1,4 +1,4 @@
-//! An in-memory file system for crash testing (`docs/crash_simulator_plan.md` §3).
+//! An in-memory file system for crash testing (`docs/dev/crash_simulator_plan.md` §3).
 //!
 //! It models what survives a crash under strict POSIX rules:
 //! - File contents are durable only once the file is synced (`sync_data` / `sync_all`).

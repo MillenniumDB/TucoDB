@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Component, Path};
 
-use hupaludb::{Database, DatabaseError};
+use tucodb::{Database, DatabaseError};
 use tar::{Archive, Builder, EntryType};
 
 use crate::error::ApiError;

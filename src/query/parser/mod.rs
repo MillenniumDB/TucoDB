@@ -196,15 +196,28 @@ impl<'a> QueryParser<'a> {
             }
 
             let mut inner = self.parse_union_or_query()?;
+            self.check_node_edge_conflict()?;
             inner.refresh_vars(self.var_mgr);
             validate_path_vars(&inner)?;
             return Ok(Op::explain(inner, analyze));
         }
 
         let mut op = self.parse_union_or_query()?;
+        self.check_node_edge_conflict()?;
         op.refresh_vars(self.var_mgr);
         validate_path_vars(&op)?;
         Ok(op)
+    }
+
+    /// Rejects a variable used both as a node and as an edge (`(?e)` and `-[?e]->`): it can never
+    /// match, and the engine would otherwise read the edge ID as a node ID.
+    fn check_node_edge_conflict(&mut self) -> Result<(), String> {
+        match self.var_mgr.take_node_edge_conflict() {
+            Some(name) => Err(format!(
+                "Variable ?{name} cannot be used both as a node and as an edge"
+            )),
+            None => Ok(()),
+        }
     }
 
     fn parse_union_or_query(&mut self) -> Result<Op, String> {
@@ -240,7 +253,11 @@ impl<'a> QueryParser<'a> {
                 return Err("Cannot mix UNION and UNION ALL in the same query".to_string());
             }
             all_flag = Some(is_all);
-            branches_raw.push(self.parse_query_body()?);
+            // Each branch is an independent query: `?x` in one branch is not `?x` in another.
+            self.var_mgr.begin_scope();
+            let branch = self.parse_query_body();
+            self.var_mgr.end_scope();
+            branches_raw.push(branch?);
         }
 
         if *self.peek_kind() == TokenKind::Semicolon {
@@ -1062,9 +1079,11 @@ impl<'a> QueryParser<'a> {
             .resolve_yield(yields)?
             .into_iter()
             .map(|(column, var_name)| {
-                let var = self
-                    .var_mgr
-                    .get_or_create_var(&var_name, column.var_type());
+                let var = if column.is_entity() {
+                    self.var_mgr.get_or_create_entity_var(&var_name)
+                } else {
+                    self.var_mgr.get_or_create_var(&var_name, column.var_type())
+                };
                 (column.name.to_string(), var)
             })
             .collect();
@@ -3810,7 +3829,7 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
 ///    `OPTIONAL`, or `EXISTS` subqueries).
 /// 2. No path variable `?p` is also used as a node/edge/non-path pattern variable.
 ///
-/// `UNION` branches are validated independently (while still rejecting cross-branch type clashes).
+/// `UNION` branches are validated independently: each has its own variables.
 fn validate_path_vars(op: &Op) -> Result<(), String> {
     if let Op::Union { branches, .. } = op {
         for (branch_op, _) in branches {

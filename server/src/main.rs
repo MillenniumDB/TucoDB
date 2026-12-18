@@ -5,13 +5,13 @@ use std::process;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hupaludb::{Database, DatabaseConfig};
-use hupaludb_server::{DEFAULT_PORT, ServerConfig, start_server_multi, start_server_single};
+use tucodb::{Database, DatabaseConfig};
+use tucodb_server::{DEFAULT_PORT, ServerConfig, start_server_multi, start_server_single};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn print_usage(prog: &str) {
-    eprintln!("hupaludb-server {} — HupaluDB HTTP/JSON server", VERSION);
+    eprintln!("tucodb-server {} — TucoDB HTTP/JSON server", VERSION);
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  {} [OPTIONS] <graph_folder>", prog);
@@ -24,7 +24,7 @@ fn print_usage(prog: &str) {
     eprintln!("  --read-only                Open database(s) in read-only mode");
     eprintln!("  --create-if-missing        Create the graph folder if it does not exist (single mode)");
     eprintln!("  --buffer-pool-mb <MB>      Page buffer pool size per database in MB (default: 64)");
-    eprintln!("  --admin-token <token>      Bootstrap admin bearer token (or env HUPALUDB_ADMIN_TOKEN)");
+    eprintln!("  --admin-token <token>      Bootstrap admin bearer token (or env TUCODB_ADMIN_TOKEN)");
     eprintln!("  --allow-unauthenticated    Allow binding to non-loopback without auth enabled");
     eprintln!("  --timeout-ms <ms>          Default query timeout in ms (default: 30000)");
     eprintln!("  --max-timeout-ms <ms>      Maximum query timeout in ms (default: 300000)");
@@ -65,7 +65,7 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
     let mut read_only = false;
     let mut create_if_missing = false;
     let mut buffer_pool_mb: Option<usize> = None;
-    let mut admin_token: Option<String> = env::var("HUPALUDB_ADMIN_TOKEN")
+    let mut admin_token: Option<String> = env::var("TUCODB_ADMIN_TOKEN")
         .ok()
         .filter(|s| !s.is_empty());
     let mut allow_unauthenticated = false;
@@ -92,7 +92,7 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
                 process::exit(0);
             }
             "-V" | "--version" => {
-                println!("hupaludb-server {VERSION}");
+                println!("tucodb-server {VERSION}");
                 process::exit(0);
             }
             "--data-dir" => {
@@ -226,7 +226,7 @@ async fn main() {
     let prog = raw_args
         .first()
         .map(String::as_str)
-        .unwrap_or("hupaludb-server");
+        .unwrap_or("tucodb-server");
 
     if raw_args.get(1).map(String::as_str) == Some("mcp") {
         run_mcp_stdio(&raw_args[2..]);
@@ -302,7 +302,7 @@ async fn main() {
     };
 
     println!(
-        "HupaluDB server {} listening on {} (mode={}, read_only={}, auth={})",
+        "TucoDB server {} listening on {} (mode={}, read_only={}, auth={})",
         VERSION,
         handle.url(),
         handle.state().db_manager.mode_name(),
@@ -311,14 +311,14 @@ async fn main() {
     );
 
     wait_for_shutdown_signal().await;
-    eprintln!("Shutting down HupaluDB server...");
+    eprintln!("Shutting down TucoDB server...");
     handle.shutdown().await;
 }
 
 #[cfg(feature = "mcp")]
 fn run_mcp_stdio(args: &[String]) {
-    use hupaludb_server::DatabaseManager;
-    use hupaludb_server::mcp::{McpServer, run_stdio};
+    use tucodb_server::DatabaseManager;
+    use tucodb_server::mcp::{McpServer, run_stdio};
     use std::time::Duration;
 
     let mut graph_folder: Option<PathBuf> = None;
@@ -344,7 +344,7 @@ fn run_mcp_stdio(args: &[String]) {
                 buffer_pool_mb = args.get(i).and_then(|v| v.parse().ok());
             }
             "-h" | "--help" => {
-                eprintln!("Usage: hupaludb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes] [--read-only]");
+                eprintln!("Usage: tucodb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes] [--read-only]");
                 return;
             }
             other if other.starts_with('-') => {
@@ -371,7 +371,7 @@ fn run_mcp_stdio(args: &[String]) {
         }
     } else {
         let path = graph_folder.unwrap_or_else(|| {
-            eprintln!("Usage: hupaludb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes]");
+            eprintln!("Usage: tucodb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes]");
             process::exit(1);
         });
         match Database::open_with_config(&path, db_config) {
@@ -398,6 +398,6 @@ fn run_mcp_stdio(args: &[String]) {
 #[cfg(not(feature = "mcp"))]
 fn run_mcp_stdio(_args: &[String]) {
     eprintln!("Error: this binary was built without the 'mcp' feature.");
-    eprintln!("Rebuild with: cargo build -p hupaludb-server --features mcp --bin hupaludb-server");
+    eprintln!("Rebuild with: cargo build -p tucodb-server --features mcp --bin tucodb-server");
     process::exit(1);
 }

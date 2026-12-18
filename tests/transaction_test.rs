@@ -3,8 +3,8 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use hupaludb::storage::journal::journal_path_for;
-use hupaludb::{
+use tucodb::storage::journal::journal_path_for;
+use tucodb::{
     Database, DatabaseConfig, DatabaseError, GraphCatalog, IndexKind, IndexTarget,
     SecondaryIndexMeta, Value,
 };

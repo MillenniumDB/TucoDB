@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use tempfile::TempDir;
 
-use hupaludb::{Database, DatabaseConfig, Value};
+use tucodb::{Database, DatabaseConfig, Value};
 
 fn create_graph_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
@@ -2291,7 +2291,7 @@ fn oracle_paths_between_with_edge_ids(
     results
 }
 
-fn format_graph_path_with_edge_ids(db: &Database, path: &hupaludb::GraphPath) -> String {
+fn format_graph_path_with_edge_ids(db: &Database, path: &tucodb::GraphPath) -> String {
     use std::fmt::Write as _;
     let catalog = db.catalog();
     let mut out = String::new();
@@ -2310,18 +2310,18 @@ fn format_graph_path_with_edge_ids(db: &Database, path: &hupaludb::GraphPath) ->
 }
 
 fn assert_rpq_matches_oracle_dfa(db: &Database, rpq_str: &str, oracle_dfa: &OracleDfa, labels: &[&'static str]) {
-    let mut var_mgr = hupaludb::query::VarManager::new();
-    let op = hupaludb::query::parse_query_with_catalog(
+    let mut var_mgr = tucodb::query::VarManager::new();
+    let op = tucodb::query::parse_query_with_catalog(
         &format!("MATCH (S)=[{rpq_str}]=>(T) RETURN 1"),
         &mut var_mgr,
         db.catalog().clone(),
     );
     // Extract PathExpr directly if parse succeeded; verify word equivalence up to len 4.
-    if let Ok(hupaludb::query::Op::Return { op: inner, .. }) = op
-        && let hupaludb::query::Op::BasicGraphPattern(bgp) = *inner
+    if let Ok(tucodb::query::Op::Return { op: inner, .. }) = op
+        && let tucodb::query::Op::BasicGraphPattern(bgp) = *inner
     {
         let expr = &bgp.paths[0].expr;
-        let compiled = hupaludb::query::RpqDfa::compile(expr, db.catalog()).unwrap();
+        let compiled = tucodb::query::RpqDfa::compile(expr, db.catalog()).unwrap();
         let mut syms = Vec::new();
         for &l in labels {
             let lid = db.catalog().get_label_id(l);
@@ -2330,10 +2330,10 @@ fn assert_rpq_matches_oracle_dfa(db: &Database, rpq_str: &str, oracle_dfa: &Orac
         }
 
         fn check_words(
-            compiled: &hupaludb::query::RpqDfa,
+            compiled: &tucodb::query::RpqDfa,
             oracle: &OracleDfa,
-            syms: &[(&'static str, hupaludb::LabelId, bool)],
-            word_ids: &mut Vec<(hupaludb::LabelId, bool)>,
+            syms: &[(&'static str, tucodb::LabelId, bool)],
+            word_ids: &mut Vec<(tucodb::LabelId, bool)>,
             word_names: &mut Vec<(&'static str, bool)>,
             max_len: usize,
             rpq_str: &str,
@@ -3331,6 +3331,15 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
         .unwrap();
     assert_eq!(union_res.len(), 2);
 
+    // e) Each UNION branch has its own variables: `?x` may be a node in one and a path in another
+    let node_count = db.query("MATCH (?x :Node) RETURN ?x").unwrap().len();
+    let mixed = db
+        .query("MATCH (?x :Node) RETURN ?x UNION MATCH (A)=[?x :E+]=>(B) RETURN ?x")
+        .unwrap();
+    assert_eq!(mixed.len(), node_count + 1);
+    assert!(mixed.rows().iter().any(|r| matches!(r.get(0), Some(Value::Path(_)))));
+    assert!(mixed.rows().iter().all(|r| !matches!(r.get(0), Some(Value::Null))));
+
     // Negative error tests: path variable collisions, duplicate path vars, invalid bounds
     for bad in [
         "MATCH (A)=[?p :E+]=>(B), (B)=[?p :E+]=>(C) RETURN ?p",
@@ -3340,7 +3349,6 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
         "MATCH (A)=[?p :E+]=>(?p) RETURN ?p",
         "MATCH (A)=[?p :E+]=>(B), (?p :Node) RETURN ?p",
         "MATCH (A)-[?p :E]->(B), (A)=[?p :E+]=>(B) RETURN ?p",
-        "MATCH (?x :Node) RETURN ?x UNION MATCH (A)=[?x :E+]=>(B) RETURN ?x",
         "MATCH (A)=[:E{3,2}]=>(B) RETURN 1",
         "MATCH (A)=[:E{4294967296}]=>(B) RETURN 1",
         "MATCH (A)=[:E{1,99999999}]=>(B) RETURN 1",
@@ -3765,7 +3773,7 @@ fn test_ms_bfs_join_and_unfixed_correctness() {
         .query("MATCH (?g :Grp)-[:Has]->(?a), (?a)=[ANY SHORTEST ?p :E{1,4}]=>(?b) RETURN STR(?g), STR(?a), STR(?b), STR(?p)")
         .unwrap();
     assert_eq!(dup_ms.len(), dup_ref.len());
-    let to_triples = |res: hupaludb::QueryResult| -> BTreeSet<(String, String, String)> {
+    let to_triples = |res: tucodb::QueryResult| -> BTreeSet<(String, String, String)> {
         res.into_rows()
             .into_iter()
             .map(|r| {
@@ -3792,14 +3800,14 @@ fn test_ms_bfs_join_and_unfixed_correctness() {
 
 #[test]
 fn test_opt10_degree_flip_1hop_and_wide_alt_fusion() {
-    use hupaludb::query::executor::binding_id_iter::BindingIdIter;
-    use hupaludb::query::executor::binding_id_iter::paths::{
+    use tucodb::query::executor::binding_id_iter::BindingIdIter;
+    use tucodb::query::executor::binding_id_iter::paths::{
         AnyWalksBfsEnum, PathIndexProvider, RpqDfa,
     };
-    use hupaludb::query::logical::path::PathExpr;
-    use hupaludb::query::logical::pattern::VarOr;
-    use hupaludb::query::var::{Var, VarType};
-    use hupaludb::query::context::ExecutionContext;
+    use tucodb::query::logical::path::PathExpr;
+    use tucodb::query::logical::pattern::VarOr;
+    use tucodb::query::var::{Var, VarType};
+    use tucodb::query::context::ExecutionContext;
 
     let dir = tempfile::tempdir().unwrap();
     let db = Database::create_with_config(

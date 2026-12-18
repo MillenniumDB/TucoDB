@@ -1,0 +1,45 @@
+EA :ENode
+EB :ENode
+EC :ENode
+EA->EB :PE
+EB->EC :PE
+D1 :DfaNode
+D2 :DfaNode
+D1->D2 :C
+D2->D2 :A
+D2->D2 :B
+U1 :UNode name:"U1"
+U2 :UNode name:"U2"
+UP1 :UPerson name:"UP1"
+UP2 :UPerson name:"UP2"
+U1->U2 :UE
+Q1 :Q :QStart
+Q2 :Q
+Q3 :Q :QStart
+Q4 :Q
+Q5 :Q
+Q6 :Q
+Q1->Q2 :QKnows
+Q3->Q4 :QKnows
+Q5->Q6 :QFollows
+F1 :Filler
+F2 :Filler
+F3 :Filler
+F4 :Filler
+F5 :Filler
+F6 :Filler
+F7 :Filler
+F8 :Filler
+F1->F2 :FE
+F2->F3 :FE
+F3->F4 :FE
+F4->F5 :FE
+F5->F6 :FE
+F6->F7 :FE
+F7->F8 :FE
+F8->F1 :FE
+F1->F3 :FE
+F2->F4 :FE
+F3->F5 :FE
+F4->F6 :FE
+F5->F7 :FE

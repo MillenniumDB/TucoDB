@@ -2,7 +2,7 @@
 /target/
 *.pdb
 
-# HupaluDB databases: graph file, rollback journal and tensor sidecars
+# TucoDB databases: graph file, rollback journal and tensor sidecars
 *.db
 *.db-journal
 tensor_k*.vec

@@ -1,9 +1,9 @@
-//! Installs a browser/JS-backed clock into `hupaludb::platform::time` on `wasm32` builds so
+//! Installs a browser/JS-backed clock into `tucodb::platform::time` on `wasm32` builds so
 //! `EXPLAIN ANALYZE` timings and rollback journal nonces use real `performance.now()` / `Date.now()`.
 
 #[cfg(target_arch = "wasm32")]
 pub fn install_js_clock() {
-    use hupaludb::platform::time::{WasmClock, install_wasm_clock};
+    use tucodb::platform::time::{WasmClock, install_wasm_clock};
     use js_sys::{Date, Reflect};
     use wasm_bindgen::{JsCast, JsValue};
     use web_sys::Performance;

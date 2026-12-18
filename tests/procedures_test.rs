@@ -1,6 +1,6 @@
 use tempfile::TempDir;
 
-use hupaludb::{Database, Params, QueryResult, Value};
+use tucodb::{Database, Params, QueryResult, Value};
 
 fn graph() -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();

@@ -1,0 +1,159 @@
+# Contributing to TucoDB
+
+This page explains how to build everything from source, run the tests, and find your way around
+the repository. To learn how the engine works, start with [docs/internals](docs/README.md#internals-how-the-engine-works).
+
+## Prerequisites
+
+- **Rust 1.89 or newer** (edition 2024).
+- For the Python package: **Python 3.11+**, `maturin` and `pytest`.
+- For the Node.js package, the TypeScript client and the admin UI: **Node.js 18+** (20+ for
+  WebAssembly).
+- For WebAssembly: `rustup target add wasm32-unknown-unknown`, a `wasm-bindgen-cli` with the same
+  version as the `wasm-bindgen` crate in `Cargo.lock`, and optionally `wasm-opt` (binaryen).
+- For browser tests: Playwright browsers (`npx playwright install chromium`).
+
+## Build
+
+```bash
+cargo build --release                                       # the tucodb CLI and library
+cargo build --release -p tucodb -p tucodb-server --bins # also the server
+(cd ui && npm install && npm run build)                     # admin UI assets, needed for --features ui
+cargo build --release -p tucodb-server --features ui,mcp  # server with the admin UI and MCP
+```
+
+The bindings are built from their own folders; see the "Development" section of each package
+README ([Python](bindings/python/README.md#development), [Node.js](bindings/node/README.md#development),
+[WebAssembly](bindings/wasm/README.md#building-from-source), [TypeScript client](bindings/client-ts/README.md#develop)).
+
+While working, `cargo check --message-format=short` is the fastest feedback loop. Before
+sending a change, make sure `cargo clippy --all-targets -- -D warnings` is clean.
+
+## Tests
+
+### Rust
+
+```bash
+cargo test                          # every suite
+cargo test -q --test parser_test    # one suite (see tests/)
+```
+
+[AGENTS.md](AGENTS.md) maps each part of the code to its test suites.
+
+### End-to-end MQL tests
+
+`integration_tests/<dataset>/` holds a `db.qm` dataset (at least 20 nodes and 20 edges), MQL
+queries under `queries/` with their expected CSV output under `results/`, and queries that must
+fail cleanly under `errors/`. The runner imports each dataset and checks every query:
+
+```bash
+./scripts/run-tests.sh --no-color --failures-only          # Linux, macOS, Git Bash
+scripts\run-tests.cmd --no-color --failures-only           # Windows cmd / PowerShell
+./scripts/run-tests.sh --no-color --failures-only family   # only paths containing "family"
+```
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--release` | Build and test release binaries |
+| `--no-build` | Skip `cargo build` (when only test files changed) |
+| `--failures-only`, `-q` | Only print failures and the summary |
+| `--no-color` | No ANSI colours |
+| `--keep-dbs` | Keep the imported databases in `target/integration_dbs/` |
+| `-j, --jobs <N>` | How many datasets to run at once (default: CPU cores) |
+| `[FILTER]` | Only datasets or query paths that contain this text |
+
+The `integration_tests/known_bugs_*` datasets hold reproductions of known bugs that are still
+open.
+
+### Server, clients, UI and bindings
+
+```bash
+cargo build --bin tucodb && cargo test -p tucodb-server             # server
+cargo test -p tucodb-server --features mcp --test mcp_test            # MCP
+(cd ui && npm install && npm run build && npm test)                     # admin UI (Playwright)
+pytest bindings/python/tests                                            # Python, incl. the remote client
+(cd bindings/node && npm install && npm run build && npm test)          # Node.js
+(cd bindings/client-ts && npm install && npm test)                      # TypeScript client
+(cd bindings/wasm && npm install && npm run build:release && npm test)  # WebAssembly
+(cd bindings/wasm && npm run test:browser)                              # WebAssembly in a real browser
+```
+
+Several of these start a real `tucodb-server` or use the `tucodb` CLI from `target/debug`,
+so build those first.
+
+### Benchmarks
+
+```bash
+cargo bench --bench engine_bench                                        # B+tree, joins, ranges, BM25, vectors, hybrid
+cargo bench --bench engine_bench -- --scale 20000 --iters 20 --filter hybrid
+cargo bench --bench tensor_scan_bench                                   # exact vector top-k, 100,000 × 768
+cargo bench --bench order_by_bench                                      # ORDER BY / top-k (--save / --compare)
+cargo bench --bench leapfrog_bench
+cargo bench --bench path_bench
+```
+
+## Repository layout
+
+```text
+src/
+  storage/          files, buffer manager, B+trees, text and BM25 indexes, vector store, journal
+  catalog/          ids, values, strings, dictionaries, statistics, bulk importer (import/)
+  query/            lexer and parser, logical plans, optimizer, executor, CALL procedures
+  cli/              the tucodb subcommands
+  db.rs             the embedded Database API
+server/             tucodb-server: HTTP API, auth, snapshots, admin UI (ui feature), MCP (mcp feature)
+ui/                 admin UI single-page app (TypeScript), embedded by the server
+bindings/
+  python/           PyO3 package: embedded database, remote client, embedded server
+  node/             napi-rs addon
+  wasm/             wasm-bindgen package for browsers (Web Worker + OPFS)
+  client-ts/        @tucodb/client remote client
+tests/              Rust test suites
+integration_tests/  end-to-end datasets, queries and expected results
+benches/            benchmarks
+scripts/            integration test runner
+docs/               guides, references, internals and development notes
+```
+
+## Documentation
+
+- User guides go in `docs/guides/` or in a package's README. A package README is the page that
+  PyPI and npm show, so it uses absolute GitHub links.
+- Language and API references go in `docs/reference/`, and explanations of how the code works in
+  `docs/internals/`.
+- Plans and audits go in `docs/dev/`.
+- Keep the main README short: it should point to the guides.
+- Test the commands and code samples you write against a current build.
+
+## Releasing
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`. The version must be the same in
+`Cargo.toml`, `bindings/python/pyproject.toml`, `bindings/python/python/tucodb/__init__.py`,
+`bindings/node/package.json` and `bindings/wasm/package.json`. The workflow:
+
+- checks that `tucodb` and `tucodb-server` (with `ui,mcp`) build on Linux, macOS and Windows.
+  Standalone binaries are not distributed during the beta;
+- attaches the Python wheels and sdist, the Node addons and a `SHA256SUMS.txt` to a GitHub
+  release. Linux Node addons are linked against glibc 2.17 with
+  [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (locally:
+  `node bindings/node/scripts/build.mjs --release --target x86_64-unknown-linux-gnu --glibc 2.17`);
+  the Python wheels get the same floor from manylinux2014;
+- publishes to crates.io, PyPI, npm (`tucodb`, its prebuilt addons `@tucodb/node-<platform>`, and
+  `@tucodb/wasm`) and Docker Hub, for each registry
+  whose credentials are set. PyPI uses Trusted Publishing: no secret, but the job runs in the GitHub
+  environment `pypi`, which must exist and match the trusted publisher configured on PyPI. The
+  npm and crates.io tokens are the repository secrets `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN`;
+  Docker Hub uses `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, and the image name `tucodb/tucodb` can be changed with the repository
+  variable `DOCKERHUB_IMAGE`. The image is built natively for x86-64 and ARM64 and published as
+  `<version>`, plus `latest` for non-prerelease versions.
+
+It does not publish `@tucodb/client` yet.
+
+CI (`.github/workflows/ci.yml`) also runs on `v*` tags or when started by hand. It doesn't run on
+pull requests.
+
+## Rules
+
+- Never commit generated `*.db` files.
+- Don't run `cargo fmt` on the whole repository. The code isn't rustfmt-formatted, and it would
+  rewrite most files.

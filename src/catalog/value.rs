@@ -575,11 +575,13 @@ impl Value {
                 bytes[1..9].copy_from_slice(&(k.id as u64).to_be_bytes());
             }
             Self::List(elems) => {
+                Self::reject_nested_path(self)?;
                 let encoded = Self::encode_list_bytes(elems);
                 let offset = put_ext_fn(&encoded)?;
                 return Ok(Self::encode_list_ext(offset));
             }
             Self::Dict(map) => {
+                Self::reject_nested_path(self)?;
                 let encoded = Self::encode_dict_bytes(map);
                 let offset = put_ext_fn(&encoded)?;
                 return Ok(Self::encode_dict_ext(offset));
@@ -596,6 +598,26 @@ impl Value {
             }
         }
         Ok(Record::new(bytes))
+    }
+
+    /// Paths can't be stored as properties, not even inside a list or dictionary: the nested
+    /// encoding would only keep their display string, with internal IDs (P6).
+    fn reject_nested_path(value: &Value) -> Result<()> {
+        fn has_path(v: &Value) -> bool {
+            match v {
+                Value::Path(_) => true,
+                Value::List(elems) => elems.iter().any(has_path),
+                Value::Dict(map) => map.values().any(has_path),
+                _ => false,
+            }
+        }
+        if has_path(value) {
+            return Err(DatabaseError::QueryExecution(
+                "Path values cannot be stored as graph properties, not even inside a list or dictionary"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Encodes this value into a 9-byte lookup record without allocating external storage.

@@ -22,7 +22,7 @@ function formatNested(value: QueryValue): string {
   return typeof value === "string" ? `"${value}"` : formatCell(value);
 }
 
-/** Formats a result set as an ASCII table matching the `hupaludb` CLI / bindings style. */
+/** Formats a result set as an ASCII table matching the `tucodb` CLI / bindings style. */
 export function formatTable(columns: string[], rows: QueryValue[][]): string {
   if (columns.length === 0) return "(Empty result set)";
   const formatted = rows.map((row) => row.map(formatCell));

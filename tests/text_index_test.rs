@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use tempfile::{NamedTempFile, TempDir};
 
-use hupaludb::{
+use tucodb::{
     BufferManager, Database, IndexTarget, NormalizeType, PagedTrie, Params, SearchType,
     TextIndexConfig, TokenizeType, Value,
 };

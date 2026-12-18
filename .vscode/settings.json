@@ -1,4 +1,11 @@
 {
   "files.eol": "\n",
-  "files.insertFinalNewline": true
+  "files.insertFinalNewline": true,
+  "cSpell.words": [
+    "hnsw",
+    "sparql",
+    "triejoin",
+    "tuco",
+    "tucodb"
+  ]
 }

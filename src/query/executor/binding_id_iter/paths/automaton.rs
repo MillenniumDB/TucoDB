@@ -2,7 +2,14 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::catalog::GraphCatalog;
 use crate::catalog::ids::LabelId;
+use crate::error::{DatabaseError, Result};
 use crate::query::logical::path::PathExpr;
+
+/// Largest number of DFA states a path pattern may compile to. Subset construction can grow
+/// exponentially (each extra `{n}` repetition of an alternation doubles it), so a larger pattern
+/// is rejected with an error instead of exhausting memory. Path search stores the state in 31
+/// bits (see `ChainNode`), so this must stay below `1 << 31`.
+pub const MAX_DFA_STATES: usize = 1 << 18;
 
 /// A single directed, edge-labeled transition in a compiled [`RpqDfa`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -213,22 +220,44 @@ impl ThompsonNfa {
 
 impl RpqDfa {
     /// Compiles `expr` into a minimized, co-reachable [`RpqDfa`] against `catalog`.
-    /// Returns `None` if no path can ever match (empty language).
-    pub fn compile(expr: &PathExpr, catalog: &GraphCatalog) -> Option<Self> {
-        Self::compile_with(expr, |label| {
+    /// Returns `Ok(None)` if no path can ever match (empty language), and an error if the
+    /// pattern needs more than [`MAX_DFA_STATES`] states.
+    pub fn try_compile(expr: &PathExpr, catalog: &GraphCatalog) -> Result<Option<Self>> {
+        Self::try_compile_with(expr, |label| {
             let lid = catalog.get_label_id(label);
             lid.is_valid().then_some(lid)
         })
     }
 
-    /// Compiles `expr` using a custom label resolver (useful for unit tests without a catalog).
+    /// Like [`RpqDfa::try_compile`], returning `None` for an empty language.
+    ///
+    /// # Panics
+    /// If the pattern needs more than [`MAX_DFA_STATES`] states.
+    pub fn compile(expr: &PathExpr, catalog: &GraphCatalog) -> Option<Self> {
+        Self::try_compile(expr, catalog).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Like [`RpqDfa::try_compile_with`], returning `None` for an empty language.
+    ///
+    /// # Panics
+    /// If the pattern needs more than [`MAX_DFA_STATES`] states.
     pub fn compile_with<F>(expr: &PathExpr, resolve_label: F) -> Option<Self>
+    where
+        F: Fn(&str) -> Option<LabelId>,
+    {
+        Self::try_compile_with(expr, resolve_label).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Compiles `expr` using a custom label resolver (useful for unit tests without a catalog).
+    pub fn try_compile_with<F>(expr: &PathExpr, resolve_label: F) -> Result<Option<Self>>
     where
         F: Fn(&str) -> Option<LabelId>,
     {
         // 1. Classical Thompson NFA construction
         let mut nfa = ThompsonNfa::new();
-        let (nfa_start, nfa_accept) = nfa.compile_with(expr, &resolve_label)?;
+        let Some((nfa_start, nfa_accept)) = nfa.compile_with(expr, &resolve_label) else {
+            return Ok(None);
+        };
 
         // Collect sorted unique alphabet of symbols occurring in the NFA
         let mut alphabet_set: BTreeSet<Symbol> = BTreeSet::new();
@@ -276,6 +305,12 @@ impl RpqDfa {
                     existing
                 } else {
                     let id = dfa_sets.len();
+                    if id >= MAX_DFA_STATES {
+                        return Err(DatabaseError::QueryExecution(format!(
+                            "path pattern is too complex: it needs more than {MAX_DFA_STATES} \
+                             automaton states (simplify repetitions such as {{n}} over alternations)"
+                        )));
+                    }
                     dfa_final.push(next_set.binary_search(&nfa_accept).is_ok());
                     set_to_id.insert(next_set.clone(), id);
                     dfa_sets.push(next_set);
@@ -312,7 +347,7 @@ impl RpqDfa {
             }
         }
         if !alive[0] {
-            return None;
+            return Ok(None);
         }
 
         let mut old_to_live: Vec<Option<usize>> = vec![None; n_raw];
@@ -429,14 +464,14 @@ impl RpqDfa {
             }
         }
 
-        Some(Self {
+        Ok(Some(Self {
             start_state: 0,
             total_states: num_parts as u32,
             total_final_states,
             is_final_state,
             from_to_connections,
             reverse_connections,
-        })
+        }))
     }
 
     /// Detects if this minimized DFA is a pure single-label transitive closure (`:L+`, `:L*`,
@@ -599,6 +634,31 @@ mod tests {
             label: s.to_string(),
             inverse: true,
         }
+    }
+
+    /// `(A|B)* / A / (A|B){n}`: "the (n+1)-th symbol from the end is A". Its minimal DFA has
+    /// `2^(n+1)` states, so it exercises large state counts.
+    fn nth_from_end_is_a(n: u32) -> PathExpr {
+        let ab = || PathExpr::Alt(vec![lbl("A"), lbl("B")]);
+        PathExpr::Seq(vec![
+            PathExpr::Repeat { inner: Box::new(ab()), min: 0, max: None },
+            lbl("A"),
+            PathExpr::Repeat { inner: Box::new(ab()), min: n, max: Some(n) },
+        ])
+    }
+
+    #[test]
+    fn test_more_than_u16_states_compiles() {
+        let dfa = RpqDfa::try_compile_with(&nth_from_end_is_a(15), test_resolver)
+            .unwrap()
+            .unwrap();
+        assert!(dfa.total_states > u16::MAX as u32, "{} states", dfa.total_states);
+    }
+
+    #[test]
+    fn test_too_many_states_is_an_error() {
+        let err = RpqDfa::try_compile_with(&nth_from_end_is_a(20), test_resolver).unwrap_err();
+        assert!(err.to_string().contains("path pattern is too complex"), "{err}");
     }
 
     #[test]

@@ -36,7 +36,7 @@ function columnKey(col: string, stripPrefix: boolean): string {
 function findColumn(columns: string[], name: string): number {
   const stripped = name.startsWith("?") ? name.slice(1) : name;
   const idx = columns.findIndex((c) => c === name || (c.startsWith("?") && c.slice(1) === stripped));
-  if (idx < 0) throw new DatabaseError(`Unknown column '${name}'`, "ERR_HUPALUDB_COLUMN");
+  if (idx < 0) throw new DatabaseError(`Unknown column '${name}'`, "ERR_TUCODB_COLUMN");
   return idx;
 }
 
@@ -323,7 +323,7 @@ export class RowStream implements AsyncIterable<Row>, Disposable {
       return new QueryCancelledError("Query cancelled", "CANCELLED");
     }
     if (e instanceof DatabaseError) return e;
-    return new ConnectionError(`Stream failed: ${String(e)}`, "ERR_HUPALUDB_CONNECTION");
+    return new ConnectionError(`Stream failed: ${String(e)}`, "ERR_TUCODB_CONNECTION");
   }
 
   async *[Symbol.asyncIterator](): AsyncIterableIterator<Row> {
@@ -454,7 +454,7 @@ interface RequestOptions {
   contentType?: string;
 }
 
-/** Remote graph handle backed by a HupaluDB HTTP server (API parity with the embedded `Database`). */
+/** Remote graph handle backed by a TucoDB HTTP server (API parity with the embedded `Database`). */
 export class RemoteDatabase implements Disposable {
   private readonly _scheme: string;
   private readonly _host: string;
@@ -477,7 +477,7 @@ export class RemoteDatabase implements Disposable {
     this._port = parsed.port ? Number(parsed.port) : this._scheme === "https" ? 443 : 80;
     this._database = options.database ?? "default";
     const envToken = (globalThis as { process?: { env?: Record<string, string> } }).process?.env
-      ?.HUPALUDB_TOKEN;
+      ?.TUCODB_TOKEN;
     this._token = options.authToken ?? envToken;
     this._timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this._ready = this._checkHealth();
@@ -513,12 +513,12 @@ export class RemoteDatabase implements Disposable {
       info = (await resp.json()) as Record<string, unknown>;
     } catch (e) {
       if (e instanceof DatabaseError) throw e;
-      throw new ConnectionError(`Cannot reach HupaluDB server at ${this._url()}: ${String(e)}`);
+      throw new ConnectionError(`Cannot reach TucoDB server at ${this._url()}: ${String(e)}`);
     }
     if (info.protocol !== PROTOCOL_VERSION) {
       throw new DatabaseError(
         `Unsupported server protocol ${String(info.protocol)} (client speaks ${PROTOCOL_VERSION})`,
-        "ERR_HUPALUDB_PROTOCOL",
+        "ERR_TUCODB_PROTOCOL",
       );
     }
     this._readOnly = Boolean(info.read_only);
@@ -548,7 +548,7 @@ export class RemoteDatabase implements Disposable {
     if (e instanceof DOMException && e.name === "AbortError") {
       return new QueryTimeoutError("Request timed out", "TIMEOUT");
     }
-    return new ConnectionError(`Request failed: ${String(e)}`, "ERR_HUPALUDB_CONNECTION");
+    return new ConnectionError(`Request failed: ${String(e)}`, "ERR_TUCODB_CONNECTION");
   }
 
   private async _request(
@@ -807,7 +807,7 @@ export class RemoteDatabase implements Disposable {
   }
 }
 
-/** Connects to a remote HupaluDB server (remote counterpart of the embedded `open`). */
+/** Connects to a remote TucoDB server (remote counterpart of the embedded `open`). */
 export function connect(url: string, options: ConnectOptions = {}): RemoteDatabase {
   return new RemoteDatabase(url, options);
 }

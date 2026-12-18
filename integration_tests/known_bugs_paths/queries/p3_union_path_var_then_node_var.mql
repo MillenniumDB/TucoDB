@@ -1,0 +1,5 @@
+// P3 (fixed): UNION branches shared one variable table, so ?x (a path in the first branch) turned
+// the second branch's nodes into null. Each branch now has its own variables.
+MATCH (U1)=[ANY SHORTEST ?x :UE+]=>(U2) RETURN ?x
+UNION ALL
+MATCH (?x :UPerson) RETURN ?x

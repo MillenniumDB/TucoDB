@@ -6,8 +6,8 @@ import {
   GraphEdge,
   GraphNode,
   GraphPath,
-  HupaluClient,
-  HupaluError,
+  TucoClient,
+  TucoError,
   importQm,
   importQmAndOpen,
   open,
@@ -30,7 +30,7 @@ import {
 } from "../dist/index.js";
 
 async function _typecheckDemo(): Promise<void> {
-  const client: HupaluClient = await createClient({
+  const client: TucoClient = await createClient({
     opfsPoolDir: "demo",
     opfsPoolCapacity: 16,
   });
@@ -103,7 +103,7 @@ async function _typecheckDemo(): Promise<void> {
     "/g",
     _impOpts,
   );
-  const _err: HupaluError = new HupaluError("ERR_HUPALUDB", "test");
+  const _err: TucoError = new TucoError("ERR_TUCODB", "test");
   void [_d1, _d2, _d3, _d4, _d5, _impSum, _impOpen, _err];
 }
 

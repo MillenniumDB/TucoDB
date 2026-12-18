@@ -1,0 +1,5 @@
+// P1 (fixed): path search stored the DFA state in 16 bits, so a pattern whose automaton has more
+// than 65,535 states panicked in debug builds and silently truncated states in release builds.
+// This one has 2^17 states; the shortest match is :C followed by 16 more edges.
+MATCH (D1)=[ANY SHORTEST ?p :C / ((:A | :B)* / :A / (:A | :B){15})]=>(D2)
+RETURN LEN(?p) AS ?len

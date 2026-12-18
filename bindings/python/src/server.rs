@@ -1,6 +1,6 @@
-//! Embedded HTTP server for the Python bindings (`hupaludb.Server` / `hupaludb.serve`).
+//! Embedded HTTP server for the Python bindings (`tucodb.Server` / `tucodb.serve`).
 //!
-//! Runs `hupaludb-server` on a dedicated OS thread owning a Tokio runtime, so the GIL is released
+//! Runs `tucodb-server` on a dedicated OS thread owning a Tokio runtime, so the GIL is released
 //! while serving. A server can either own a database opened from a path, or share an already-open
 //! [`crate::PyDatabase`] handle (zero lock conflicts: both hold an `Arc<Database>`).
 
@@ -14,8 +14,8 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
 
-use hupaludb::{Database, DatabaseConfig};
-use hupaludb_server::{ServerConfig, start_server_multi, start_server_single};
+use tucodb::{Database, DatabaseConfig};
+use tucodb_server::{ServerConfig, start_server_multi, start_server_single};
 use tokio::sync::oneshot;
 
 use crate::PyDatabase;
@@ -69,9 +69,9 @@ fn build_config(
     Ok((cfg, SocketAddr::new(ip, port)))
 }
 
-/// A running embedded HupaluDB HTTP server.
+/// A running embedded TucoDB HTTP server.
 ///
-/// Use as a context manager (`with hupaludb.Server(path, port=0) as srv:`) or call `srv.stop()`.
+/// Use as a context manager (`with tucodb.Server(path, port=0) as srv:`) or call `srv.stop()`.
 /// Shutdown cancels in-flight queries, releases database handles, and (for server-owned databases)
 /// flushes dirty pages and releases OS file locks before returning.
 ///
@@ -388,7 +388,7 @@ pub fn serve(
         data_dir,
     )?;
     eprintln!(
-        "HupaluDB server listening on {} (read_only={})",
+        "TucoDB server listening on {} (read_only={})",
         server.url, server.read_only
     );
     let result = loop {

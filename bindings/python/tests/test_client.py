@@ -1,6 +1,6 @@
-"""End-to-end tests for the stdlib-only remote client (``hupaludb.connect``).
+"""End-to-end tests for the stdlib-only remote client (``tucodb.connect``).
 
-Runs the same scenarios against a live ``hupaludb-server`` and the embedded engine and asserts
+Runs the same scenarios against a live ``tucodb-server`` and the embedded engine and asserts
 identical results, plus admin/token/snapshot helpers, error mapping, streaming cancellation, and
 conformance to the shared golden wire fixture.
 """
@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-import hupaludb
-from hupaludb import client as client_mod
+import tucodb
+from tucodb import client as client_mod
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -37,17 +37,17 @@ ADMIN_TOKEN = "test-admin-token"
 
 
 def _server_bin() -> Path:
-    name = "hupaludb-server.exe" if Path("target/debug/hupaludb-server.exe").exists() else "hupaludb-server"
+    name = "tucodb-server.exe" if Path("target/debug/tucodb-server.exe").exists() else "tucodb-server"
     binary = REPO_ROOT / "target" / "debug" / name
     if not binary.exists():
-        subprocess.run(["cargo", "build", "--bin", "hupaludb-server"], cwd=REPO_ROOT, check=True)
+        subprocess.run(["cargo", "build", "--bin", "tucodb-server"], cwd=REPO_ROOT, check=True)
     return binary
 
 
 def _import_qm(qm_text: str, out_dir: Path) -> Path:
     qm_file = out_dir.parent / f"{out_dir.name}.qm"
     qm_file.write_text(qm_text, encoding="utf-8")
-    hupaludb.import_file(qm_file, out_dir)
+    tucodb.import_file(qm_file, out_dir)
     return out_dir
 
 
@@ -74,21 +74,21 @@ def server(tmp_path_factory: pytest.TempPathFactory):
 
 
 @pytest.fixture(scope="module")
-def admin(server: str) -> hupaludb.RemoteDatabase:
-    with hupaludb.connect(server, auth_token=ADMIN_TOKEN) as db:
+def admin(server: str) -> tucodb.RemoteDatabase:
+    with tucodb.connect(server, auth_token=ADMIN_TOKEN) as db:
         yield db
 
 
 @pytest.fixture(scope="module")
-def graph(admin: hupaludb.RemoteDatabase, tmp_path_factory: pytest.TempPathFactory) -> str:
+def graph(admin: tucodb.RemoteDatabase, tmp_path_factory: pytest.TempPathFactory) -> str:
     name = "g"
     admin.import_qm(name, QM.encode("utf-8"))
     return name
 
 
 @pytest.fixture(scope="module")
-def remote(server: str, graph: str) -> hupaludb.RemoteDatabase:
-    with hupaludb.connect(server, database=graph, auth_token=ADMIN_TOKEN) as db:
+def remote(server: str, graph: str) -> tucodb.RemoteDatabase:
+    with tucodb.connect(server, database=graph, auth_token=ADMIN_TOKEN) as db:
         yield db
 
 
@@ -148,10 +148,10 @@ def test_golden_fixture_decode() -> None:
         elif name == "list":
             assert got[0] == 1 and got[1] == "two" and math.isnan(got[2])
         elif name == "tensor_f32":
-            assert isinstance(got, hupaludb.Tensor)
+            assert isinstance(got, tucodb.Tensor)
             assert got.dtype == "FLOAT32" and got.to_list() == [1.0, 0.5, -0.25]
         elif name == "tensor_f64":
-            assert isinstance(got, hupaludb.Tensor)
+            assert isinstance(got, tucodb.Tensor)
             assert got.dtype == "FLOAT64" and got.to_list() == [2.0, 4.0]
         else:
             assert got == expected[name], f"{name}: {got!r} != {expected[name]!r}"
@@ -159,8 +159,8 @@ def test_golden_fixture_decode() -> None:
 
 def test_protocol_mismatch_fails_fast(server: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_mod, "_PROTOCOL_VERSION", 999)
-    with pytest.raises(hupaludb.DatabaseError, match="protocol"):
-        hupaludb.connect(server, auth_token=ADMIN_TOKEN)
+    with pytest.raises(tucodb.DatabaseError, match="protocol"):
+        tucodb.connect(server, auth_token=ADMIN_TOKEN)
 
 
 # --- Query parity with the embedded engine ---
@@ -178,7 +178,7 @@ def test_protocol_mismatch_fails_fast(server: str, monkeypatch: pytest.MonkeyPat
     ],
 )
 def test_query_parity(mql: str, remote, embedded_path: Path) -> None:
-    with hupaludb.open(embedded_path, read_only=True) as emb:
+    with tucodb.open(embedded_path, read_only=True) as emb:
         emb_res = emb.query(mql)
         rem_res = remote.query(mql)
         assert rem_res.columns == emb_res.columns
@@ -191,7 +191,7 @@ def test_query_parity(mql: str, remote, embedded_path: Path) -> None:
 
 def test_param_query_parity(remote, embedded_path: Path) -> None:
     mql = "MATCH (?p :Person) WHERE ?p.age >= $min RETURN ?p.name AS ?name, ?p.age AS ?age"
-    with hupaludb.open(embedded_path, read_only=True) as emb:
+    with tucodb.open(embedded_path, read_only=True) as emb:
         emb_res = emb.query(mql, {"min": 40})
         rem_res = remote.query(mql, {"min": 40})
         assert _sorted_dicts(rem_res, "name") == _sorted_dicts(emb_res, "name")
@@ -199,8 +199,8 @@ def test_param_query_parity(remote, embedded_path: Path) -> None:
 
 def test_rich_param_roundtrip_parity(remote, embedded_path: Path) -> None:
     params = {
-        "e32": hupaludb.Tensor([1.0, 0.5, -0.25]),
-        "e64": hupaludb.Tensor([2.0, 4.0], dtype="FLOAT64"),
+        "e32": tucodb.Tensor([1.0, 0.5, -0.25]),
+        "e64": tucodb.Tensor([2.0, 4.0], dtype="FLOAT64"),
         "dec": decimal.Decimal("123.45"),
         "dt": datetime.date(1815, 12, 10),
         "big": 9007199254740999,
@@ -211,7 +211,7 @@ def test_rich_param_roundtrip_parity(remote, embedded_path: Path) -> None:
         "big: $big, meta: $meta})"
     )
     read = "MATCH (?z :Rich) RETURN ?z.emb32, ?z.emb64, ?z.price, ?z.born, ?z.big, ?z.meta"
-    with hupaludb.open(embedded_path) as emb:
+    with tucodb.open(embedded_path) as emb:
         emb.execute(insert, params)
         emb_row = emb.query(read)[0]
         remote.execute(insert, params)
@@ -227,7 +227,7 @@ def test_rich_param_roundtrip_parity(remote, embedded_path: Path) -> None:
 
 def test_stream_parity(remote, embedded_path: Path) -> None:
     mql = "MATCH (?p :Person) RETURN ?p.name, ?p.age"
-    with hupaludb.open(embedded_path, read_only=True) as emb:
+    with tucodb.open(embedded_path, read_only=True) as emb:
         emb_rows = sorted([tuple(r) for r in emb.query_stream(mql)], key=repr)
         with remote.query_stream(mql, batch_size=1) as stream:
             assert stream.columns == ["?p.name", "?p.age"]
@@ -249,7 +249,7 @@ def test_stream_cancel_releases_lock(server: str, admin, tmp_path: Path) -> None
     name = "streamg"
     qm = "".join(f'N{i} :Item idx:{i}\n' for i in range(2000))
     admin.import_qm(name, qm.encode())
-    with hupaludb.connect(server, database=name, auth_token=ADMIN_TOKEN) as db:
+    with tucodb.connect(server, database=name, auth_token=ADMIN_TOKEN) as db:
         stream = db.query_stream("MATCH (?i :Item) RETURN ?i.idx", batch_size=8)
         next(stream)
         stream.cancel()
@@ -260,7 +260,7 @@ def test_stream_cancel_releases_lock(server: str, admin, tmp_path: Path) -> None
             try:
                 db.execute("INSERT (Z :Item {idx: -1})")
                 break
-            except hupaludb.DatabaseError:
+            except tucodb.DatabaseError:
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(0.05)
@@ -270,13 +270,13 @@ def test_cancel_token_cancels_query(server: str, admin) -> None:
     name = "cancelg"
     qm = "".join(f'N{i} :Item idx:{i}\n' for i in range(3000))
     admin.import_qm(name, qm.encode())
-    with hupaludb.connect(server, database=name, auth_token=ADMIN_TOKEN) as db:
-        token = hupaludb.RemoteCancelToken()
+    with tucodb.connect(server, database=name, auth_token=ADMIN_TOKEN) as db:
+        token = tucodb.RemoteCancelToken()
         stream = db.query_stream("MATCH (?i :Item) RETURN ?i.idx", cancel_token=token, batch_size=1)
         next(stream)
         token.cancel()
         assert token.is_cancelled
-        with pytest.raises(hupaludb.QueryCancelledError):
+        with pytest.raises(tucodb.QueryCancelledError):
             next(stream)
         assert stream.is_closed
 
@@ -301,7 +301,7 @@ def test_batch_tx_commit(remote) -> None:
         tx.query("MATCH (?b :Batch) RETURN ?b.name")
     assert not tx.is_active
     assert len(tx.results) == 3
-    assert isinstance(tx.results[2], hupaludb.RemoteQueryResult)
+    assert isinstance(tx.results[2], tucodb.RemoteQueryResult)
     assert len(tx.results[2]) == 2
     res = remote.query("MATCH (?b :Batch) RETURN ?b.name")
     assert len(res) == 2
@@ -331,7 +331,7 @@ def test_batch_tx_manual_rollback(remote) -> None:
 
 def test_explain(remote) -> None:
     report = remote.explain("MATCH (?p :Person) RETURN ?p.name")
-    assert isinstance(report, hupaludb.RemoteExplainReport)
+    assert isinstance(report, tucodb.RemoteExplainReport)
     assert report.text
     assert not report.analyze
     analyzed = remote.explain("MATCH (?p :Person) RETURN ?p.name", analyze=True)
@@ -353,24 +353,24 @@ def test_schema(remote) -> None:
 
 
 def test_parse_error(remote) -> None:
-    with pytest.raises(hupaludb.ParseError):
+    with pytest.raises(tucodb.ParseError):
         remote.query("MATCH (?p :Person) RETURN")
 
 
 def test_missing_parameter(remote) -> None:
-    with pytest.raises(hupaludb.ParameterError):
+    with pytest.raises(tucodb.ParameterError):
         remote.query("MATCH (?p :Person) WHERE ?p.age >= $min RETURN ?p", {})
 
 
 def test_unknown_graph(server: str) -> None:
-    with hupaludb.connect(server, database="does_not_exist", auth_token=ADMIN_TOKEN) as db:
-        with pytest.raises(hupaludb.DatabaseError):
+    with tucodb.connect(server, database="does_not_exist", auth_token=ADMIN_TOKEN) as db:
+        with pytest.raises(tucodb.DatabaseError):
             db.query("MATCH (?p) RETURN ?p")
 
 
 def test_connection_refused() -> None:
     with pytest.raises(ConnectionError):
-        hupaludb.connect("http://127.0.0.1:1", timeout_ms=500)
+        tucodb.connect("http://127.0.0.1:1", timeout_ms=500)
 
 
 # --- Admin helpers, tokens, snapshots ---
@@ -390,12 +390,12 @@ def test_scoped_tokens(server: str, admin, graph: str) -> None:
     token = minted["token"]
     token_id = minted["id"]
     assert token_id in {t["id"] for t in admin.list_tokens()}
-    with hupaludb.connect(server, database=graph, auth_token=token) as ro:
+    with tucodb.connect(server, database=graph, auth_token=token) as ro:
         assert len(ro.query("MATCH (?p :Person) RETURN ?p")) >= 1
         with pytest.raises(PermissionError):
             ro.execute('INSERT (Q :Denied {name: "q"})')
     admin.revoke_token(token_id)
-    with hupaludb.connect(server, database=graph, auth_token=token) as revoked:
+    with tucodb.connect(server, database=graph, auth_token=token) as revoked:
         with pytest.raises(PermissionError):
             revoked.query("MATCH (?p :Person) RETURN ?p")
 
@@ -404,7 +404,7 @@ def test_snapshot_roundtrip(admin, graph: str) -> None:
     data = admin.download_snapshot(graph)
     assert data[:1] != b""  # non-empty tar
     admin.upload_snapshot("restored", data)
-    with hupaludb.connect(admin.url, database="restored", auth_token=ADMIN_TOKEN) as db:
+    with tucodb.connect(admin.url, database="restored", auth_token=ADMIN_TOKEN) as db:
         res = db.query("MATCH (?p :Person) RETURN ?p.name")
         assert len(res) == 2
     admin.delete_database("restored")

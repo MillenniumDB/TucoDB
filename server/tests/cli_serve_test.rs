@@ -2,25 +2,25 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
-use hupaludb::Database;
+use tucodb::Database;
 use tempfile::TempDir;
 
 fn server_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_hupaludb-server"))
+    PathBuf::from(env!("CARGO_BIN_EXE_tucodb-server"))
 }
 
 fn cli_bin() -> PathBuf {
     let srv = server_bin();
     let dir = srv.parent().expect("server binary has parent dir");
     let name = if cfg!(windows) {
-        "hupaludb.exe"
+        "tucodb.exe"
     } else {
-        "hupaludb"
+        "tucodb"
     };
     let candidate = dir.join(name);
     assert!(
         candidate.is_file(),
-        "Expected '{}' next to '{}'; build with `cargo build --bin hupaludb` first",
+        "Expected '{}' next to '{}'; build with `cargo build --bin tucodb` first",
         candidate.display(),
         srv.display()
     );
@@ -39,14 +39,14 @@ impl RunningServer {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("failed to spawn hupaludb-server");
+            .expect("failed to spawn tucodb-server");
 
         let stdout = child.stdout.take().expect("captured stdout");
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
         reader
             .read_line(&mut line)
-            .expect("failed to read startup line from hupaludb-server");
+            .expect("failed to read startup line from tucodb-server");
 
         let url = line
             .split_whitespace()
@@ -88,7 +88,7 @@ fn test_cli_serve_single_db_remote_query_repl_and_clean_sigterm_unlock() {
     let srv = RunningServer::spawn(&["--port", "0", "--create-if-missing", db_str]);
     let cli = cli_bin();
 
-    // 1. Remote INSERT via `hupaludb query --url`
+    // 1. Remote INSERT via `tucodb query --url`
     let ins = Command::new(&cli)
         .args([
             "query",
@@ -157,7 +157,7 @@ fn test_cli_serve_single_db_remote_query_repl_and_clean_sigterm_unlock() {
         String::from_utf8_lossy(&repl_out.stderr)
     );
     let repl_stdout = String::from_utf8_lossy(&repl_out.stdout);
-    assert!(repl_stdout.contains("HupaluDB MQL Shell"));
+    assert!(repl_stdout.contains("TucoDB MQL Shell"));
     assert!(repl_stdout.contains("| 2"));
 
     // 5. Graceful SIGTERM releases the OS lock cleanly
@@ -181,7 +181,7 @@ fn test_cli_serve_delegation_and_multi_db_token_query() {
 
     let cli = cli_bin();
 
-    // Verify `hupaludb serve --help` delegates to sibling `hupaludb-server`
+    // Verify `tucodb serve --help` delegates to sibling `tucodb-server`
     let help = Command::new(&cli).args(["serve", "--help"]).output().unwrap();
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stderr).contains("--data-dir"));
@@ -253,7 +253,7 @@ fn test_cli_remote_query_sigint_cancels_client_and_server_promptly() {
     let srv = RunningServer::spawn(&["--port", "0", db_path.to_str().unwrap()]);
     let cli = cli_bin();
 
-    // Launch a huge Cartesian query (40.96M rows) via `hupaludb query --url`
+    // Launch a huge Cartesian query (40.96M rows) via `tucodb query --url`
     let query_child = Command::new(&cli)
         .args([
             "query",

@@ -24,12 +24,12 @@ jobs:
           components: clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: Run Clippy (hupaludb)
+      - name: Run Clippy (tucodb)
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Run Clippy (hupaludb wasm32)
+      - name: Run Clippy (tucodb wasm32)
         run: cargo clippy --locked --target wasm32-unknown-unknown --lib --no-default-features -- -D warnings
-      - name: Run Clippy (hupaludb_wasm wasm32)
-        run: cargo clippy --locked -p hupaludb_wasm --target wasm32-unknown-unknown -- -D warnings
+      - name: Run Clippy (tucodb_wasm wasm32)
+        run: cargo clippy --locked -p tucodb_wasm --target wasm32-unknown-unknown -- -D warnings
       - name: Run Clippy (integration test runner)
         run: cargo clippy --locked -p run-integration-tests --all-targets -- -D warnings
       - name: Verify crate packaging
@@ -71,7 +71,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Build CLI binary for test fixtures
-        run: cargo build --locked --bin hupaludb
+        run: cargo build --locked --bin tucodb
       - name: Build and test Python bindings
         shell: bash
         run: |
@@ -101,7 +101,7 @@ jobs:
         with:
           node-version: "20"
       - name: Build CLI binary for test fixtures
-        run: cargo build --locked --bin hupaludb
+        run: cargo build --locked --bin tucodb
       - name: Install Node devDependencies
         working-directory: bindings/node
         run: npm install
@@ -143,7 +143,7 @@ jobs:
         working-directory: bindings/wasm
         run: npm run typecheck
       - name: Run Rust WASM unit tests
-        run: cargo test --locked -p hupaludb_wasm
+        run: cargo test --locked -p tucodb_wasm
       - name: Run Node direct & Worker RPC WASM tests
         working-directory: bindings/wasm
         run: npm test

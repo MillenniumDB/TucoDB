@@ -1,0 +1,6 @@
+// P5c (fixed): EXISTS after OPTIONAL treated ?y as unbound and checked whether any :QFollows path
+// existed in the graph. Neither Q2 nor Q4 has one: expected no rows.
+MATCH (?x :QStart)
+OPTIONAL { (?x)=[ANY SHORTEST ?p :QKnows+]=>(?y) }
+WHERE EXISTS { (?y)=[ANY SHORTEST ?q :QFollows+]=>(?z) }
+RETURN STR(?x), STR(?y)

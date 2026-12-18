@@ -6,11 +6,11 @@ default-members = ["."]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-license = "GPL-2.0-only"
-repository = "https://github.com/MillenniumDB/HupaluDB"
+license = "MIT"
+repository = "https://github.com/MillenniumDB/TucoDB"
 
 [package]
-name = "hupaludb"
+name = "tucodb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,7 +20,7 @@ description = "Embedded property graph database engine with MQL, full-text/BM25,
 readme = "README.md"
 keywords = ["graph-database", "database", "embedded", "mql", "vector-search"]
 categories = ["database-implementations"]
-default-run = "hupaludb"
+default-run = "tucodb"
 exclude = [
     "integration_tests/",
     "bindings/",
@@ -35,7 +35,7 @@ exclude = [
 ]
 
 [[bin]]
-name = "hupaludb"
+name = "tucodb"
 path = "src/main.rs"
 required-features = ["bulk-import"]
 

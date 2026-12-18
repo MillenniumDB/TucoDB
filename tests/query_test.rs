@@ -1,17 +1,17 @@
 use std::sync::Arc;
 use tempfile::TempDir;
 
-use hupaludb::catalog::import::{BulkImporter, ImportConfig};
-use hupaludb::catalog::{GraphCatalog, Value};
-use hupaludb::query::builder::PlanBuilder;
-use hupaludb::query::expr::{gte, lt, val, var as expr_var};
-use hupaludb::query::var::VarType;
-use hupaludb::query::{
+use tucodb::catalog::import::{BulkImporter, ImportConfig};
+use tucodb::catalog::{GraphCatalog, Value};
+use tucodb::query::builder::PlanBuilder;
+use tucodb::query::expr::{gte, lt, val, var as expr_var};
+use tucodb::query::var::VarType;
+use tucodb::query::{
     AssignRange, BGPIter, BindingIdIter, BindingIter, DistinctHash, ExecutionContext,
     IndexNestedLoopJoin, IndexNestedLoopJoinId, IndexScan, InputVar, NodeScan, OrderBy, OutputVar,
     PropertyRequest, SingleResultBindingIter, Slice, Term, Var,
 };
-use hupaludb::storage::buffer_manager::BufferManager;
+use tucodb::storage::buffer_manager::BufferManager;
 
 const SAMPLE_GRAPH: &str = r#"
 N1 :Person age:10 name:"John Doe"
@@ -577,7 +577,7 @@ N3->N1 :Knows
         ],
     );
     let rhs_bgp = BGPIter::new(Box::new(rhs_scan), vec![to_var.clone()]);
-    let rhs_props = hupaludb::query::AssignProperties::new(
+    let rhs_props = tucodb::query::AssignProperties::new(
         Box::new(rhs_bgp),
         vec![PropertyRequest::new(
             to_var.clone(),

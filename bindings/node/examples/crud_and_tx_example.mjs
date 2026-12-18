@@ -105,7 +105,7 @@ const userTarget = process.argv[2];
 if (userTarget) {
   await runDemo(userTarget);
 } else {
-  const tmpRoot = mkdtempSync(path.join(tmpdir(), "hupaludb-node-crud-"));
+  const tmpRoot = mkdtempSync(path.join(tmpdir(), "tucodb-node-crud-"));
   try {
     await runDemo(path.join(tmpRoot, "demo_graph"));
   } finally {

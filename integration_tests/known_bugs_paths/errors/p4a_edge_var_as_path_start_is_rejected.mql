@@ -1,0 +1,5 @@
+// P4 (fixed): an edge variable used as a path start was read as a node ID (edge _eN as node _nN),
+// inventing paths. A variable used both as an edge and as a node is now a parse error.
+// EA and its edges come first in db.qm so that edge _e0 would alias node _n0 (EA), which has paths.
+MATCH (EA)-[?e :PE]->(EB), (?e)=[ANY SHORTEST ?p :PE+]=>(?t)
+RETURN STR(?t), ?p

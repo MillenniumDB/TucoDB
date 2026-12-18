@@ -1,12 +1,12 @@
 {
-  "name": "@hupaludb/wasm",
+  "name": "@tucodb/wasm",
   "version": "0.1.0",
-  "description": "Browser-safe WebAssembly bindings for HupaluDB (Dedicated Web Worker + OPFS persistence + MQL, BM25, and vector/hybrid search)",
-  "license": "GPL-2.0-only",
+  "description": "Browser-safe WebAssembly bindings for TucoDB (Dedicated Web Worker + OPFS persistence + MQL, BM25, and vector/hybrid search)",
+  "license": "MIT",
   "type": "module",
-  "homepage": "https://github.com/MillenniumDB/HupaluDB#readme",
+  "homepage": "https://github.com/MillenniumDB/TucoDB#readme",
   "bugs": {
-    "url": "https://github.com/MillenniumDB/HupaluDB/issues"
+    "url": "https://github.com/MillenniumDB/TucoDB/issues"
   },
   "keywords": [
     "graph-database",
@@ -21,7 +21,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/MillenniumDB/HupaluDB.git",
+    "url": "https://github.com/MillenniumDB/TucoDB.git",
     "directory": "bindings/wasm"
   },
   "main": "./dist/index.js",
@@ -39,7 +39,7 @@
     "./worker-entry": {
       "import": "./dist/worker.js"
     },
-    "./wasm": "./pkg/hupaludb_wasm_bg.wasm"
+    "./wasm": "./pkg/tucodb_wasm_bg.wasm"
   },
   "files": [
     "dist/",

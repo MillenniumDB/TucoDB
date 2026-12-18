@@ -12,23 +12,23 @@ import sys
 import tempfile
 from pathlib import Path
 
-import hupaludb
+import tucodb
 
 
 def run_demo(db_dir: Path) -> None:
     print(f"Creating embedded graph database at: {db_dir}")
 
     # 1. Create a brand-new empty graph database and insert nodes with $params + tensors
-    with hupaludb.create(db_dir) as db:
+    with tucodb.create(db_dir) as db:
         s1 = db.execute(
             "INSERT "
             '(N1 :Article {title: $t1, body: "Graph databases and vector search", emb: $e1}), '
             '(N2 :Article {title: $t2, body: "ACID transactions with rollback journals", emb: $e2})',
             {
                 "t1": "Vector Graphs",
-                "e1": hupaludb.Tensor([1.0, 0.0, 0.0, 0.0]),
+                "e1": tucodb.Tensor([1.0, 0.0, 0.0, 0.0]),
                 "t2": "Transactional Storage",
-                "e2": hupaludb.Tensor([0.0, 1.0, 0.0, 0.0]),
+                "e2": tucodb.Tensor([0.0, 1.0, 0.0, 0.0]),
             },
         )
         print("Initial insert:", s1)
@@ -81,7 +81,7 @@ def run_demo(db_dir: Path) -> None:
         print(report)
 
     # 6. Re-open with `open_or_create` to verify durability and rollback isolation
-    with hupaludb.open_or_create(db_dir) as db:
+    with tucodb.open_or_create(db_dir) as db:
         titles = [
             row["title"]
             for row in db.query("MATCH (?a :Article) ORDER BY ?a.title RETURN ?a.title AS ?title")
@@ -95,7 +95,7 @@ def main() -> None:
         target = Path(sys.argv[1])
         run_demo(target)
     else:
-        tmp_dir = Path(tempfile.mkdtemp(prefix="hupaludb_py_crud_"))
+        tmp_dir = Path(tempfile.mkdtemp(prefix="tucodb_py_crud_"))
         try:
             run_demo(tmp_dir / "demo_graph")
         finally:

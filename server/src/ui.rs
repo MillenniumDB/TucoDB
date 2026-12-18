@@ -2,7 +2,7 @@
 //!
 //! The static SPA assets are built by `npm run build` in `ui/` and embedded at compile time via
 //! `include_bytes!`. The UI talks exclusively to the public `/v1/*` REST API using the browser
-//! `fetch` client (`@hupaludb/client`); it holds no server-side state.
+//! `fetch` client (`@tucodb/client`); it holds no server-side state.
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};

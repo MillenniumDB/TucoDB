@@ -1,0 +1,5 @@
+// P3 (fixed): the same UNION with the branches swapped was rejected with "Variable ?x cannot be
+// used as both a path variable and a non-path variable".
+MATCH (?x :UPerson) RETURN ?x
+UNION ALL
+MATCH (U1)=[ANY SHORTEST ?x :UE+]=>(U2) RETURN ?x

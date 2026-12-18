@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
 
-use hupaludb::error::Result;
-use hupaludb::{
+use tucodb::error::Result;
+use tucodb::{
     Database, DatabaseConfig, DatabaseError, GraphCatalog, IndexKind, IndexTarget, MutationEvent,
     Params, SecondaryIndex, SecondaryIndexMeta, Value,
 };

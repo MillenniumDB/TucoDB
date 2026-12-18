@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-use hupaludb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, Tensor, TensorDType, TensorType, parse_tensor};
-use hupaludb::storage::MAIN_DB_FILENAME;
-use hupaludb::{Database, DatabaseConfig, Params, Value};
+use tucodb::catalog::{BulkImporter, ImportConfig, MAX_TENSOR_DIM, Tensor, TensorDType, TensorType, parse_tensor};
+use tucodb::storage::MAIN_DB_FILENAME;
+use tucodb::{Database, DatabaseConfig, Params, Value};
 
 /// Tensors alive in the `ty` store of `key` (nodes or edges); 0 if it has none.
 fn alive(db: &Database, key: &str, ty: TensorType, is_edge: bool) -> u32 {
@@ -275,7 +275,7 @@ LIMIT 1
         );
 
         // Delete N2 (slot 1), commit, then insert N4 -> must reuse the freed slot.
-        use hupaludb::storage::tensor_store::SlotState;
+        use tucodb::storage::tensor_store::SlotState;
         db.execute(r#"MATCH (?n) WHERE ?n == N2 DELETE ?n"#).unwrap();
         let kid = db.catalog().get_key_id("emb");
         let ty = db.catalog().tensor_types(kid)[0].ty;
@@ -420,11 +420,11 @@ LIMIT 5
 }
 
 // ---------------------------------------------------------------------------------------------
-// Reused free slots inside write transactions (finding T1 in docs/review_findings.md)
+// Reused free slots inside write transactions (finding T1 in docs/dev/review_findings.md)
 // ---------------------------------------------------------------------------------------------
 
 mod reused_free_slot_transactions {
-    use hupaludb::{Database, Value};
+    use tucodb::{Database, Value};
     use tempfile::TempDir;
 
     /// Reusing a freed slot and replacing it again in the same transaction: the slot ends up
@@ -749,8 +749,8 @@ fn tensor_string_syntax_is_refused() {
 mod several_types {
     use std::path::Path;
 
-    use hupaludb::catalog::{MAX_TENSOR_TYPES, TensorType, TensorTypes};
-    use hupaludb::{
+    use tucodb::catalog::{MAX_TENSOR_TYPES, TensorType, TensorTypes};
+    use tucodb::{
         Database, DatabaseConfig, FormatVersion, ImportConfig, TensorDType,
         Value,
     };
@@ -898,8 +898,8 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
     /// tensor, including for tensors that are almost equal.
     #[test]
     fn parallel_scan_matches_scoring_every_tensor() {
-        use hupaludb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor, eval_tensor_distance};
-        use hupaludb::storage::tensor_store::top_k_scan;
+        use tucodb::catalog::tensor::{DistanceMetric, QueryTensor, Tensor, eval_tensor_distance};
+        use tucodb::storage::tensor_store::top_k_scan;
 
         const DIM: usize = 768;
         const PER_STORE: u64 = 2500;
@@ -1232,9 +1232,9 @@ mod embedding_sized {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::path::Path;
 
-    use hupaludb::catalog::tensor::{DistanceMetric, eval_tensor_distance};
-    use hupaludb::catalog::{Tensor, TensorDType, TensorType};
-    use hupaludb::{Database, DatabaseConfig, ImportConfig, Params, QueryResult, Value};
+    use tucodb::catalog::tensor::{DistanceMetric, eval_tensor_distance};
+    use tucodb::catalog::{Tensor, TensorDType, TensorType};
+    use tucodb::{Database, DatabaseConfig, ImportConfig, Params, QueryResult, Value};
     use tempfile::TempDir;
 
     const DIM: usize = 768;

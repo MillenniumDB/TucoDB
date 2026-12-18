@@ -1,0 +1,5 @@
+// P5a (fixed) with plain edges instead of paths: the bug was in sibling OPTIONALs in general.
+MATCH (?x :QStart)
+OPTIONAL { (?x)-[:QKnows]->(?y) }
+OPTIONAL { (?y)-[:QFollows]->(?z) }
+RETURN STR(?x), STR(?y), STR(?z)

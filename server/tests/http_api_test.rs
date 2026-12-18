@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use hupaludb::{Database, DatabaseConfig};
-use hupaludb_server::{ServerConfig, start_server_multi, start_server_single};
+use tucodb::{Database, DatabaseConfig};
+use tucodb_server::{ServerConfig, start_server_multi, start_server_single};
 use serde_json::{Value as JsonValue, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

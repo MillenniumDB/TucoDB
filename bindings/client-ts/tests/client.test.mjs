@@ -32,7 +32,7 @@ N2 -> 123e4567-e89b-12d3-a456-426614174000 :LINK
 `;
 
 function serverBin() {
-  const name = process.platform === "win32" ? "hupaludb-server.exe" : "hupaludb-server";
+  const name = process.platform === "win32" ? "tucodb-server.exe" : "tucodb-server";
   return path.join(REPO_ROOT, "target", "debug", name);
 }
 
@@ -70,7 +70,7 @@ function spawnServer(dataDir) {
 }
 
 before(async () => {
-  tempRoot = mkdtempSync(path.join(tmpdir(), "hupaludb-ts-"));
+  tempRoot = mkdtempSync(path.join(tmpdir(), "tucodb-ts-"));
   const dataDir = path.join(tempRoot, "data");
   const spawned = await spawnServer(dataDir);
   proc = spawned.child;

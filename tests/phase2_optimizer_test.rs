@@ -1,6 +1,6 @@
 use tempfile::TempDir;
 
-use hupaludb::{Database, DatabaseConfig, ImportConfig, Params, Value};
+use tucodb::{Database, DatabaseConfig, ImportConfig, Params, Value};
 
 fn create_test_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
@@ -364,11 +364,11 @@ fn test_datetime_range_pushdown_nodes_edges_timezones_and_null_safety() {
     let mut params = Params::new();
     params.insert(
         "lo",
-        Value::DateTime(hupaludb::DateTime::parse_date("2026-01-01").unwrap()),
+        Value::DateTime(tucodb::DateTime::parse_date("2026-01-01").unwrap()),
     );
     params.insert(
         "hi",
-        Value::DateTime(hupaludb::DateTime::parse_date("2027-01-01").unwrap()),
+        Value::DateTime(tucodb::DateTime::parse_date("2027-01-01").unwrap()),
     );
     let q6 = "MATCH (?a)-[?e :Next]->(?b) WHERE ?e.on >= $lo AND ?e.on < $hi ORDER BY ?a.name ASC RETURN ?a.name, ?b.name";
     let plan6 = db.explain_with_params(q6, &params, false).unwrap().to_string();

@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::process;
 
-use hupaludb::catalog::NodeName;
-use hupaludb::catalog::ids::{EdgeId, KeyId, NodeId};
-use hupaludb::storage::bplus_tree::Record;
-use hupaludb::storage::resolve_existing_graph_folder;
-use hupaludb::{Database, DatabaseConfig, PAGE_SIZE};
+use tucodb::catalog::NodeName;
+use tucodb::catalog::ids::{EdgeId, KeyId, NodeId};
+use tucodb::storage::bplus_tree::Record;
+use tucodb::storage::resolve_existing_graph_folder;
+use tucodb::{Database, DatabaseConfig, PAGE_SIZE};
 
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
@@ -127,7 +127,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
                 .cloned()
                 .unwrap_or_else(|| format!("<key:{}>", meta.key_id));
             // `(tensors, extents)` of the node or edge store.
-            let count = |is_edge: bool| -> hupaludb::Result<(u32, usize)> {
+            let count = |is_edge: bool| -> tucodb::Result<(u32, usize)> {
                 if meta.store(is_edge).next_slot == 0 {
                     return Ok((0, 0));
                 }

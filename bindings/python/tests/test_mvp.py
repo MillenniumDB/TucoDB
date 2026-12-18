@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import hupaludb
+import tucodb
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -16,24 +16,24 @@ def _import_dataset(dataset_name: str, out_dir: Path) -> Path:
     qm_path = REPO_ROOT / "integration_tests" / dataset_name / "db.qm"
     assert qm_path.exists(), f"Missing dataset fixture: {qm_path}"
 
-    hupaludb_bin = REPO_ROOT / "target" / "debug" / "hupaludb.exe"
-    if not hupaludb_bin.exists():
-        hupaludb_bin = REPO_ROOT / "target" / "debug" / "hupaludb"
-    if not hupaludb_bin.exists():
+    tucodb_bin = REPO_ROOT / "target" / "debug" / "tucodb.exe"
+    if not tucodb_bin.exists():
+        tucodb_bin = REPO_ROOT / "target" / "debug" / "tucodb"
+    if not tucodb_bin.exists():
         subprocess.run(
-            ["cargo", "build", "--bin", "hupaludb"],
+            ["cargo", "build", "--bin", "tucodb"],
             cwd=REPO_ROOT,
             check=True,
         )
-        hupaludb_bin = REPO_ROOT / "target" / "debug" / (
-            "hupaludb.exe"
-            if (REPO_ROOT / "target" / "debug" / "hupaludb.exe").exists()
-            else "hupaludb"
+        tucodb_bin = REPO_ROOT / "target" / "debug" / (
+            "tucodb.exe"
+            if (REPO_ROOT / "target" / "debug" / "tucodb.exe").exists()
+            else "tucodb"
         )
 
     db_dir = out_dir / dataset_name
     subprocess.run(
-        [str(hupaludb_bin), "import", str(qm_path), str(db_dir)],
+        [str(tucodb_bin), "import", str(qm_path), str(db_dir)],
         cwd=REPO_ROOT,
         check=True,
     )
@@ -51,7 +51,7 @@ def node_names_db_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def test_open_query_and_print(tensors_db_path: Path) -> None:
-    with hupaludb.open(tensors_db_path, read_only=True) as db:
+    with tucodb.open(tensors_db_path, read_only=True) as db:
         assert not db.is_closed
         assert db.read_only is True
 
@@ -85,12 +85,12 @@ def test_open_query_and_print(tensors_db_path: Path) -> None:
         assert "(1 row)" in table
 
     assert db.is_closed
-    with pytest.raises(hupaludb.DatabaseError):
+    with pytest.raises(tucodb.DatabaseError):
         db.query("MATCH (?a :AcademicArticle) RETURN ?a")
 
 
 def test_resolved_node_name_types(node_names_db_path: Path) -> None:
-    with hupaludb.open(node_names_db_path, read_only=True) as db:
+    with tucodb.open(node_names_db_path, read_only=True) as db:
         res = db.query("MATCH (?n) RETURN ?n")
         values = [row[0] for row in res]
 
@@ -112,13 +112,13 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
         "LIMIT $k"
     )
 
-    # 1. Using hupaludb.Tensor
-    q_tensor = hupaludb.Tensor([4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    # 1. Using tucodb.Tensor
+    q_tensor = tucodb.Tensor([4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     assert q_tensor.dtype == "FLOAT32"
     assert q_tensor.dim == 8
     assert len(q_tensor) == 8
 
-    with hupaludb.open(tensors_db_path, read_only=True) as db:
+    with tucodb.open(tensors_db_path, read_only=True) as db:
         res = db.query(query, {"q": q_tensor, "k": 3})
         assert len(res) == 3
         # art15 has a zero-norm embedding -> NULL cosine distance, which sorts first in ASC.
@@ -130,7 +130,7 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
 
         # Returned embedding is a Tensor implementing Python's buffer protocol
         emb = res[1]["a.embedding"]
-        assert isinstance(emb, hupaludb.Tensor)
+        assert isinstance(emb, tucodb.Tensor)
         assert emb.dtype == "FLOAT32"
         assert emb.to_list() == [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
@@ -164,7 +164,7 @@ def test_tensor_param_queries_and_roundtrip(tensors_db_path: Path) -> None:
 
 
 def test_tensor_constructor() -> None:
-    Tensor = hupaludb.Tensor
+    Tensor = tucodb.Tensor
     t = Tensor([1, 0.1])
     assert (t.dtype, t.dim) == ("FLOAT32", 2)
     assert t.to_list() == [1.0, pytest.approx(0.1)]
@@ -200,9 +200,9 @@ def test_tensor_constructor() -> None:
 
 
 def test_tensor_text() -> None:
-    assert str(hupaludb.Tensor([1, 0.5])) == "tensor([1.0, 0.5], FLOAT32)"
-    assert repr(hupaludb.Tensor([1, 0.5], "F64")) == "Tensor([1.0, 0.5], FLOAT64)"
-    long = hupaludb.Tensor([0.5] * 768)
+    assert str(tucodb.Tensor([1, 0.5])) == "tensor([1.0, 0.5], FLOAT32)"
+    assert repr(tucodb.Tensor([1, 0.5], "F64")) == "Tensor([1.0, 0.5], FLOAT64)"
+    long = tucodb.Tensor([0.5] * 768)
     assert repr(long) == "Tensor([0.5, 0.5, 0.5, ...], FLOAT32) (768 values)"
     assert str(long).count("0.5") == 768
 
@@ -222,37 +222,37 @@ def test_tensor_numpy(tensors_db_path: Path) -> None:
     for dtype, name in [("float32", "FLOAT32"), ("float64", "FLOAT64")]:
         arr = np.linspace(-1, 1, 768, dtype=dtype)
         for source in [arr, np.stack([arr, arr], axis=1)[:, 0], TorchLike(arr)]:
-            t = hupaludb.Tensor(source)
+            t = tucodb.Tensor(source)
             assert t.dtype == name
             back = t.to_numpy()
             assert back.dtype == dtype
             assert np.array_equal(back, arr)
             assert not back.flags.writeable
 
-    with hupaludb.open(tensors_db_path, read_only=True) as db:
+    with tucodb.open(tensors_db_path, read_only=True) as db:
         query = "MATCH (?a :AcademicArticle {name: $q}) RETURN ?a"
         for bad in [np.arange(3), np.ones(3, "float16"), TorchLike(np.arange(3))]:
             with pytest.raises(TypeError, match="convert it to float32 or float64"):
-                hupaludb.Tensor(bad)
+                tucodb.Tensor(bad)
             with pytest.raises(TypeError, match="convert it to float32 or float64"):
                 db.query(query, {"q": bad})
         with pytest.raises(ValueError, match="1D array, got 2D"):
-            hupaludb.Tensor(np.ones((2, 2)))
+            tucodb.Tensor(np.ones((2, 2)))
 
         res = db.query("RETURN $q AS ?q", {"q": TorchLike(np.ones(3))})
-        assert res[0]["q"] == hupaludb.Tensor([1, 1, 1], "FLOAT64")
+        assert res[0]["q"] == tucodb.Tensor([1, 1, 1], "FLOAT64")
         assert "tensor([1.0, 1.0, 1.0], FLOAT64)" in str(res)
 
 
 def test_errors_and_validation(tensors_db_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        hupaludb.open(tensors_db_path / "does_not_exist.db")
+        tucodb.open(tensors_db_path / "does_not_exist.db")
 
-    with hupaludb.open(tensors_db_path, read_only=True) as db:
-        with pytest.raises(hupaludb.ParseError):
+    with tucodb.open(tensors_db_path, read_only=True) as db:
+        with pytest.raises(tucodb.ParseError):
             db.query("MATCH ??? INVALID")
 
-        with pytest.raises(hupaludb.ParameterError):
+        with pytest.raises(tucodb.ParameterError):
             db.query("MATCH (?a :AcademicArticle) WHERE ?a.title == $missing RETURN ?a")
 
 
@@ -270,14 +270,14 @@ def test_import_file_and_stdin(tmp_path: Path) -> None:
 
     # 1. Direct file import
     file_db = tmp_path / "from_file"
-    summary = hupaludb.import_file(qm_path, file_db)
+    summary = tucodb.import_file(qm_path, file_db)
     assert summary.node_count == 3
     assert summary.edge_count == 1
     assert summary.parsing_errors == 1
     assert summary.error_messages[0].startswith("Line 3: ")
     assert summary.total_secs >= 0.0
 
-    with hupaludb.open(file_db, read_only=True) as db:
+    with tucodb.open(file_db, read_only=True) as db:
         res = db.query(
             "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name AS ?a, ?b.name AS ?b"
         )
@@ -287,12 +287,12 @@ def test_import_file_and_stdin(tmp_path: Path) -> None:
     for mode, script in [
         (
             "stdin",
-            "import sys, hupaludb; s = hupaludb.import_stdin(sys.argv[1]); "
+            "import sys, tucodb; s = tucodb.import_stdin(sys.argv[1]); "
             "assert (s.node_count, s.edge_count, s.parsing_errors) == (3, 1, 1)",
         ),
         (
             "dash",
-            "import sys, hupaludb; s = hupaludb.import_file('-', sys.argv[1]); "
+            "import sys, tucodb; s = tucodb.import_file('-', sys.argv[1]); "
             "assert (s.node_count, s.edge_count, s.parsing_errors) == (3, 1, 1)",
         ),
     ]:
@@ -304,7 +304,7 @@ def test_import_file_and_stdin(tmp_path: Path) -> None:
             check=True,
         )
         assert b"Warning: line 3:" in proc.stderr
-        with hupaludb.open(out_dir, read_only=True) as db:
+        with tucodb.open(out_dir, read_only=True) as db:
             res = db.query(
                 "MATCH (?a :Person)-[:Knows]->(?b :Person) RETURN ?a.name AS ?a, ?b.name AS ?b"
             )

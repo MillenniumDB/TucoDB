@@ -14,13 +14,21 @@ pub const NO_EDGE: u32 = u32::MAX;
 
 const U48_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 const INV_BIT_U64: u64 = 1u64 << 63;
+/// DFA states use 31 bits: the low 16 in the top of `node_and_state`, the high 15 in bits 48..63
+/// of `edge_and_inv` (bit 63 is the inverse flag).
+const STATE_LO_BITS: u32 = 16;
+const STATE_HI_MASK: u64 = 0x7FFF;
+const MAX_CHAIN_STATE: u32 = (1 << 31) - 1;
+const _: () = assert!(
+    crate::query::executor::binding_id_iter::paths::automaton::MAX_DFA_STATES <= MAX_CHAIN_STATE as usize
+);
 const INV_BIT_U32: u32 = 1u32 << 31;
 
 /// Compact 24-byte search node in a parent-pointer path arena (down from 40 bytes).
 ///
-/// Packs 48-bit `node_id` + 16-bit `dfa_state` into `node_and_state`, 48-bit `edge_id` + 1-bit
-/// `inverse` into `edge_and_inv`, and raw `label_id: u32` (graph_id is supplied lazily at
-/// materialization time) alongside `parent: u32`.
+/// Packs 48-bit `node_id` and the low 16 bits of `dfa_state` into `node_and_state`, 48-bit
+/// `edge_id`, the high 15 bits of `dfa_state` and 1-bit `inverse` into `edge_and_inv`, and raw
+/// `label_id: u32` (graph_id is supplied lazily at materialization time) alongside `parent: u32`.
 #[derive(Debug, Clone, Copy)]
 pub struct ChainNode {
     node_and_state: u64,
@@ -43,10 +51,12 @@ impl ChainNode {
     ) -> Self {
         debug_assert!(node_id <= U48_MASK);
         debug_assert!(edge_id <= U48_MASK);
-        debug_assert!(dfa_state <= u16::MAX as u32);
+        debug_assert!(dfa_state <= MAX_CHAIN_STATE, "DFA state {dfa_state} does not fit in ChainNode");
         Self {
-            node_and_state: (node_id & U48_MASK) | ((dfa_state as u64) << 48),
-            edge_and_inv: (edge_id & U48_MASK) | if inverse { INV_BIT_U64 } else { 0 },
+            node_and_state: (node_id & U48_MASK) | (((dfa_state & 0xFFFF) as u64) << 48),
+            edge_and_inv: (edge_id & U48_MASK)
+                | (((dfa_state >> STATE_LO_BITS) as u64 & STATE_HI_MASK) << 48)
+                | if inverse { INV_BIT_U64 } else { 0 },
             label_id: label_id.id,
             parent,
         }
@@ -55,10 +65,10 @@ impl ChainNode {
     #[inline]
     pub fn root(node_id: u64, dfa_state: u32) -> Self {
         debug_assert!(node_id <= U48_MASK);
-        debug_assert!(dfa_state <= u16::MAX as u32);
+        debug_assert!(dfa_state <= MAX_CHAIN_STATE, "DFA state {dfa_state} does not fit in ChainNode");
         Self {
-            node_and_state: (node_id & U48_MASK) | ((dfa_state as u64) << 48),
-            edge_and_inv: 0,
+            node_and_state: (node_id & U48_MASK) | (((dfa_state & 0xFFFF) as u64) << 48),
+            edge_and_inv: ((dfa_state >> STATE_LO_BITS) as u64 & STATE_HI_MASK) << 48,
             label_id: 0,
             parent: NO_NODE,
         }
@@ -71,7 +81,9 @@ impl ChainNode {
 
     #[inline]
     pub const fn dfa_state(self) -> u32 {
-        (self.node_and_state >> 48) as u32
+        let lo = (self.node_and_state >> 48) as u32;
+        let hi = ((self.edge_and_inv >> 48) & STATE_HI_MASK) as u32;
+        (hi << STATE_LO_BITS) | lo
     }
 
     #[inline]
@@ -603,6 +615,25 @@ impl PathStore {
         match arena.materialize(graph_id) {
             Some(path) => Value::Path(Arc::new(path)),
             None => Value::Null,
+        }
+    }
+}
+
+#[cfg(test)]
+mod chain_node_tests {
+    use super::*;
+
+    #[test]
+    fn dfa_state_round_trips_beyond_16_bits() {
+        for state in [0, 1, 0xFFFF, 0x1_0000, 0x1_2345, MAX_CHAIN_STATE] {
+            for inverse in [false, true] {
+                let n = ChainNode::new(U48_MASK, U48_MASK, LabelId::new(7, 0), inverse, state, 3);
+                assert_eq!(n.dfa_state(), state);
+                assert_eq!(n.inverse(), inverse);
+                assert_eq!(n.node_id(), U48_MASK);
+                assert_eq!(n.edge_id(), U48_MASK);
+                assert_eq!(ChainNode::root(42, state).dfa_state(), state);
+            }
         }
     }
 }

@@ -14,8 +14,8 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
 
 const state = {
-  token: sessionStorage.getItem("hupaludb.token") ?? "",
-  database: sessionStorage.getItem("hupaludb.database") ?? "default",
+  token: sessionStorage.getItem("tucodb.token") ?? "",
+  database: sessionStorage.getItem("tucodb.database") ?? "default",
   client: null as RemoteDatabase | null,
   readOnly: false,
   authEnabled: false,
@@ -151,16 +151,16 @@ function parseParams(): Params | undefined {
 }
 
 function pushHistory(mql: string): void {
-  const hist: string[] = JSON.parse(sessionStorage.getItem("hupaludb.history") ?? "[]");
+  const hist: string[] = JSON.parse(sessionStorage.getItem("tucodb.history") ?? "[]");
   const next = [mql, ...hist.filter((h) => h !== mql)].slice(0, 30);
-  sessionStorage.setItem("hupaludb.history", JSON.stringify(next));
+  sessionStorage.setItem("tucodb.history", JSON.stringify(next));
   renderHistory();
 }
 
 function renderHistory(): void {
   const ul = $("history");
   ul.innerHTML = "";
-  const hist: string[] = JSON.parse(sessionStorage.getItem("hupaludb.history") ?? "[]");
+  const hist: string[] = JSON.parse(sessionStorage.getItem("tucodb.history") ?? "[]");
   for (const mql of hist) {
     const li = document.createElement("li");
     li.textContent = mql;
@@ -310,7 +310,7 @@ async function refreshSchemaCache(): Promise<void> {
 
 function selectDatabase(name: string): void {
   state.database = name;
-  sessionStorage.setItem("hupaludb.database", name);
+  sessionStorage.setItem("tucodb.database", name);
   resetClient();
   void refreshDbSelector();
   void refreshGraphs();
@@ -497,7 +497,7 @@ function wire(): void {
   $("token-btn").onclick = promptToken;
   $("token-save").onclick = () => {
     state.token = $<HTMLInputElement>("token-input").value.trim();
-    sessionStorage.setItem("hupaludb.token", state.token);
+    sessionStorage.setItem("tucodb.token", state.token);
     resetClient();
     void init();
   };

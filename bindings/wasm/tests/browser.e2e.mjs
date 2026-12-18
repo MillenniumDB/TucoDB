@@ -104,7 +104,7 @@ async function openHarness(context, { coi = false } = {}) {
   await page.goto(`${baseUrl}${prefix}/tests/browser_harness.html`, {
     waitUntil: "networkidle",
   });
-  await page.waitForFunction(() => window.__hupaludbReady === true);
+  await page.waitForFunction(() => window.__tucodbReady === true);
   return { page, pageErrors };
 }
 
@@ -115,7 +115,7 @@ test(`[${browserName}] OPFS persistence across full page reload (with tensors, t
     const poolDir = `e2e_persist_${Date.now()}`;
 
     const beforeReload = await page.evaluate(async (dir) => {
-      const { createClient, Tensor } = window.hupaludb;
+      const { createClient, Tensor } = window.tucodb;
       const client = await createClient({ opfsPoolDir: dir, opfsPoolCapacity: 16 });
       try {
         if (!client.opfsSupported) {
@@ -173,10 +173,10 @@ d1->d2 :CITES
 
     // Completely reload the browser page (destroys Worker & WASM linear memory)
     await page.reload({ waitUntil: "networkidle" });
-    await page.waitForFunction(() => window.__hupaludbReady === true);
+    await page.waitForFunction(() => window.__tucodbReady === true);
 
     const afterReload = await page.evaluate(async (dir) => {
-      const { createClient, Tensor } = window.hupaludb;
+      const { createClient, Tensor } = window.tucodb;
       const client = await createClient({ opfsPoolDir: dir, opfsPoolCapacity: 16 });
       try {
         const db = await client.open("/persist_graph", { storage: "opfs" });
@@ -231,7 +231,7 @@ test(`[${browserName}] main thread stays responsive during heavy Worker bulk imp
     const { page, pageErrors } = await openHarness(context, { coi: false });
 
     const metrics = await page.evaluate(async () => {
-      const { createClient } = window.hupaludb;
+      const { createClient } = window.tucodb;
       const client = await createClient();
       try {
         // Build a non-trivial .qm graph (1000 nodes, 3000 edges, 16d embeddings)
@@ -305,15 +305,15 @@ test(`[${browserName}] multi-tab Web Locks enforce exclusive OPFS access and cle
 
     // Tab 1 creates and holds `/shared_db` open in OPFS
     await tab1.evaluate(async (dir) => {
-      const { createClient } = window.hupaludb;
+      const { createClient } = window.tucodb;
       window.__c1 = await createClient({ opfsPoolDir: dir });
       window.__db1 = await window.__c1.create("/shared_db", { storage: "opfs", lockFile: true });
       await window.__db1.execute('INSERT (a :Note {text: "from tab 1"})');
     }, poolDir);
 
-    // Tab 2 attempting to open `/shared_db` concurrently must reject with ERR_HUPALUDB_LOCKED
+    // Tab 2 attempting to open `/shared_db` concurrently must reject with ERR_TUCODB_LOCKED
     const lockedCode = await tab2.evaluate(async (dir) => {
-      const { createClient } = window.hupaludb;
+      const { createClient } = window.tucodb;
       window.__c2 = await createClient({ opfsPoolDir: dir });
       try {
         await window.__c2.open("/shared_db", { storage: "opfs", lockFile: true });
@@ -322,7 +322,7 @@ test(`[${browserName}] multi-tab Web Locks enforce exclusive OPFS access and cle
         return err.code ?? err.message;
       }
     }, poolDir);
-    assert.equal(lockedCode, "ERR_HUPALUDB_LOCKED");
+    assert.equal(lockedCode, "ERR_TUCODB_LOCKED");
 
     // Tab 1 closes the DB (without closing the tab or client!) — releases Web Lock & idle OPFS pool
     await tab1.evaluate(async () => {
@@ -357,7 +357,7 @@ test(`[${browserName}] COOP/COEP enables true mid-flight SharedArrayBuffer cance
     const { page, pageErrors } = await openHarness(context, { coi: true });
 
     const res = await page.evaluate(async () => {
-      const { createClient, CancelToken } = window.hupaludb;
+      const { createClient, CancelToken } = window.tucodb;
       const client = await createClient();
       try {
         // 60 nodes -> 60^4 = 12,960,000 cartesian combinations (~multi-second scan in WASM)
@@ -503,11 +503,11 @@ test(`[${browserName}] COOP/COEP enables true mid-flight SharedArrayBuffer cance
 
     assert.equal(res.crossOriginIsolated, true);
     assert.equal(res.sabSupported, true);
-    assert.equal(res.preCancelCode, "ERR_HUPALUDB_INTERRUPTED");
-    assert.equal(res.zeroTimeoutCode, "ERR_HUPALUDB_TIMEOUT");
+    assert.equal(res.preCancelCode, "ERR_TUCODB_INTERRUPTED");
+    assert.equal(res.zeroTimeoutCode, "ERR_TUCODB_TIMEOUT");
 
     assert.equal(res.tokSettledBeforeCancel, false, "query finished before CancelToken fired");
-    assert.equal(res.tokCode, "ERR_HUPALUDB_INTERRUPTED");
+    assert.equal(res.tokCode, "ERR_TUCODB_INTERRUPTED");
     assert.ok(
       res.tokStopLatencyMs < 1000,
       `expected fast SAB stop latency, got ${res.tokStopLatencyMs.toFixed(1)}ms`,
@@ -515,20 +515,20 @@ test(`[${browserName}] COOP/COEP enables true mid-flight SharedArrayBuffer cance
     assert.equal(res.countAfterTok, 60);
 
     assert.equal(res.abortSettledBefore, false, "query finished before AbortController fired");
-    assert.equal(res.abortCode, "ERR_HUPALUDB_INTERRUPTED");
+    assert.equal(res.abortCode, "ERR_TUCODB_INTERRUPTED");
     assert.ok(
       res.abortStopLatencyMs < 1000,
       `expected fast AbortSignal stop latency, got ${res.abortStopLatencyMs.toFixed(1)}ms`,
     );
 
-    assert.equal(res.timeoutCode, "ERR_HUPALUDB_TIMEOUT");
+    assert.equal(res.timeoutCode, "ERR_TUCODB_TIMEOUT");
     assert.ok(
       res.timeoutElapsedMs < 1500,
       `expected mid-flight timeoutMs to stop promptly, got ${res.timeoutElapsedMs.toFixed(1)}ms`,
     );
 
     assert.equal(res.streamSettledBefore, false, "stream batch finished before CancelToken fired");
-    assert.equal(res.streamCode, "ERR_HUPALUDB_INTERRUPTED");
+    assert.equal(res.streamCode, "ERR_TUCODB_INTERRUPTED");
     assert.ok(
       res.streamStopLatencyMs < 1000,
       `expected fast stream cancel latency, got ${res.streamStopLatencyMs.toFixed(1)}ms`,
@@ -547,7 +547,7 @@ test(`[${browserName}] non-COI mid-flight terminateOnTimeout terminates hung Wor
     const { page, pageErrors } = await openHarness(context, { coi: false });
 
     const res = await page.evaluate(async () => {
-      const { createClient } = window.hupaludb;
+      const { createClient } = window.tucodb;
       const client = await createClient();
       const lines = [];
       for (let i = 0; i < 60; i += 1) {
@@ -592,7 +592,7 @@ test(`[${browserName}] non-COI mid-flight terminateOnTimeout terminates hung Wor
 
     assert.equal(res.crossOriginIsolated, false);
     assert.equal(res.sabSupported, false);
-    assert.equal(res.timeoutCode, "ERR_HUPALUDB_TIMEOUT");
+    assert.equal(res.timeoutCode, "ERR_TUCODB_TIMEOUT");
     assert.equal(res.clientClosedAfterTerminate, true);
     assert.ok(
       res.elapsedMs < 1000,
@@ -611,7 +611,7 @@ test(`[${browserName}] zero-copy BlobVfs (read-only) and CowOverlayVfs (writes +
     const { page, pageErrors } = await openHarness(context, { coi: false });
 
     const res = await page.evaluate(async () => {
-      const { createClient } = window.hupaludb;
+      const { createClient } = window.tucodb;
       const client = await createClient();
       try {
         // Seed a small database in memory and export its raw graph.db bytes into a browser File
@@ -717,7 +717,7 @@ test(`[${browserName}] zero-copy openFromFiles mounts graph.db with tensors for 
     const { page, pageErrors } = await openHarness(context, { coi: false });
 
     const res = await page.evaluate(async () => {
-      const { createClient, Tensor } = window.hupaludb;
+      const { createClient, Tensor } = window.tucodb;
       const client = await createClient();
       try {
         // Seed a graph with dense float32 tensors and export all folder files (graph.db alone)

@@ -18,7 +18,7 @@ import type {
   StorageMode,
   StreamOptions,
 } from "./types.js";
-import { HupaluError, QueryResult, Row } from "./types.js";
+import { TucoError, QueryResult, Row } from "./types.js";
 import {
   fromWire,
   onPortError,
@@ -41,9 +41,9 @@ export interface ClientOptions {
   worker?: MessagePortLike;
   /** Override URL of the Dedicated Worker script (default: `new URL("./worker.js", import.meta.url)`). */
   workerUrl?: string | URL;
-  /** Override URL of the `.wasm` binary (default: resolved relative to `hupaludb_wasm.js`). */
+  /** Override URL of the `.wasm` binary (default: resolved relative to `tucodb_wasm.js`). */
   wasmUrl?: string | URL;
-  /** OPFS directory name for the `FileSystemSyncAccessHandle` pool (default: `"hupaludb"`). */
+  /** OPFS directory name for the `FileSystemSyncAccessHandle` pool (default: `"tucodb"`). */
   opfsPoolDir?: string;
   /** Initial number of pre-opened OPFS sync handles (default: `16`). */
   opfsPoolCapacity?: number;
@@ -80,8 +80,8 @@ function createCancelControl(
   const timeoutMs = options?.timeoutMs;
   if (timeoutMs !== undefined) {
     if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
-      throw new HupaluError(
-        "ERR_HUPALUDB_PARAMETER",
+      throw new TucoError(
+        "ERR_TUCODB_PARAMETER",
         "timeoutMs must be a finite non-negative number",
       );
     }
@@ -104,11 +104,11 @@ function createCancelControl(
 
   if (timeoutMs === 0) {
     trigger(true);
-    throw new HupaluError("ERR_HUPALUDB_TIMEOUT", "Query timed out");
+    throw new TucoError("ERR_TUCODB_TIMEOUT", "Query timed out");
   }
   if (options?.signal?.aborted || options?.cancelToken?.isCancelled) {
     trigger(false);
-    throw new HupaluError("ERR_HUPALUDB_INTERRUPTED", "Query execution interrupted");
+    throw new TucoError("ERR_TUCODB_INTERRUPTED", "Query execution interrupted");
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -142,14 +142,14 @@ function createCancelControl(
 }
 
 function remapCancelError(err: unknown, ctrl: CancelControl): Error {
-  if (err instanceof HupaluError) {
-    if (err.code === "ERR_HUPALUDB_INTERRUPTED" && ctrl.isTimedOut()) {
-      return new HupaluError("ERR_HUPALUDB_TIMEOUT", "Query timed out");
+  if (err instanceof TucoError) {
+    if (err.code === "ERR_TUCODB_INTERRUPTED" && ctrl.isTimedOut()) {
+      return new TucoError("ERR_TUCODB_TIMEOUT", "Query timed out");
     }
     return err;
   }
   if (err instanceof Error) return err;
-  return new HupaluError("ERR_HUPALUDB", String(err));
+  return new TucoError("ERR_TUCODB", String(err));
 }
 
 function normalizeGraphFiles(input: GraphFilesInput): GraphFileMap {
@@ -162,7 +162,7 @@ function normalizeGraphFiles(input: GraphFilesInput): GraphFileMap {
   if (!isFileListOrArray) {
     const map = input as GraphFileMap;
     if (Object.keys(map).length === 0) {
-      throw new HupaluError("ERR_HUPALUDB_IO", "openFromFiles requires at least graph.db");
+      throw new TucoError("ERR_TUCODB_IO", "openFromFiles requires at least graph.db");
     }
     return map;
   }
@@ -190,8 +190,8 @@ function normalizeGraphFiles(input: GraphFilesInput): GraphFileMap {
     out["graph.db"] = fallbackDb;
   }
   if (!out["graph.db"]) {
-    throw new HupaluError(
-      "ERR_HUPALUDB_IO",
+    throw new TucoError(
+      "ERR_TUCODB_IO",
       "No graph.db file found in the selected folder/files",
     );
   }
@@ -199,11 +199,11 @@ function normalizeGraphFiles(input: GraphFilesInput): GraphFileMap {
 }
 
 /**
- * Main-thread RPC client owning a Dedicated Web Worker running HupaluDB WASM.
+ * Main-thread RPC client owning a Dedicated Web Worker running TucoDB WASM.
  *
  * All operations execute off the browser main thread so UI rendering and input remain responsive.
  */
-export class HupaluClient implements AsyncDisposable {
+export class TucoClient implements AsyncDisposable {
   readonly #port: MessagePortLike;
   readonly #ownsPort: boolean;
   readonly #pending = new Map<number, PendingCall>();
@@ -230,7 +230,7 @@ export class HupaluClient implements AsyncDisposable {
       if (msg.ok) {
         call.resolve(msg.result);
       } else {
-        call.reject(new HupaluError(msg.error.code, msg.error.message));
+        call.reject(new TucoError(msg.error.code, msg.error.message));
       }
     });
 
@@ -239,7 +239,7 @@ export class HupaluClient implements AsyncDisposable {
         ev && typeof ev === "object" && "message" in ev && typeof ev.message === "string"
           ? ev.message
           : String(ev);
-      this.#rejectAll(new HupaluError("ERR_HUPALUDB_IO", `Worker error: ${msg}`));
+      this.#rejectAll(new TucoError("ERR_TUCODB_IO", `Worker error: ${msg}`));
     });
 
     this.#finalizer =
@@ -257,17 +257,17 @@ export class HupaluClient implements AsyncDisposable {
         : null;
   }
 
-  /** Spawns (or attaches to) a Dedicated Web Worker and initializes HupaluDB WASM inside it. */
-  static async create(options: ClientOptions = {}): Promise<HupaluClient> {
+  /** Spawns (or attaches to) a Dedicated Web Worker and initializes TucoDB WASM inside it. */
+  static async create(options: ClientOptions = {}): Promise<TucoClient> {
     let port: MessagePortLike;
     let ownsPort = false;
     if (options.worker) {
       port = options.worker;
     } else {
       if (typeof Worker === "undefined") {
-        throw new HupaluError(
-          "ERR_HUPALUDB_IO",
-          "Global Web Worker API is unavailable in this runtime. Pass `options.worker` or import `@hupaludb/wasm/worker` for direct synchronous usage.",
+        throw new TucoError(
+          "ERR_TUCODB_IO",
+          "Global Web Worker API is unavailable in this runtime. Pass `options.worker` or import `@tucodb/wasm/worker` for direct synchronous usage.",
         );
       }
       // Bundlers only find the Worker file if `new URL(...)` is written inside `new Worker(...)`.
@@ -278,7 +278,7 @@ export class HupaluClient implements AsyncDisposable {
       ownsPort = true;
     }
 
-    const client = new HupaluClient(port, ownsPort);
+    const client = new TucoClient(port, ownsPort);
     try {
       const initRes = await client._call({
         op: "init",
@@ -327,7 +327,7 @@ export class HupaluClient implements AsyncDisposable {
   /** @internal */
   _call(reqWithoutId: WorkerRequestBody, transfer?: Transferable[]): Promise<WorkerResponsePayload> {
     if (this.#closed) {
-      return Promise.reject(new HupaluError("ERR_HUPALUDB_IO", "HupaluClient is closed"));
+      return Promise.reject(new TucoError("ERR_TUCODB_IO", "TucoClient is closed"));
     }
     const id = this.#nextReqId++;
     return new Promise<WorkerResponsePayload>((resolve, reject) => {
@@ -345,7 +345,7 @@ export class HupaluClient implements AsyncDisposable {
       } catch (err) {
         this.#pending.delete(id);
         reject(
-          err instanceof Error ? err : new HupaluError("ERR_HUPALUDB_IO", String(err)),
+          err instanceof Error ? err : new TucoError("ERR_TUCODB_IO", String(err)),
         );
       }
     });
@@ -356,7 +356,7 @@ export class HupaluClient implements AsyncDisposable {
     this.#closed = true;
     this.#detachMsg();
     this.#detachErr();
-    this.#rejectAll(new HupaluError("ERR_HUPALUDB_TIMEOUT", "Query timed out (worker terminated)"));
+    this.#rejectAll(new TucoError("ERR_TUCODB_TIMEOUT", "Query timed out (worker terminated)"));
     if (this.#ownsPort) {
       void this.#port.terminate?.();
     }
@@ -382,14 +382,14 @@ export class HupaluClient implements AsyncDisposable {
   /** Open an existing database at `path` inside the Worker's OPFS or Memory VFS. */
   async open(path: string, options?: OpenOptions): Promise<Database> {
     const res = await this._call({ op: "open", mode: "open", path, options });
-    if (res.op !== "open") throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected open response");
+    if (res.op !== "open") throw new TucoError("ERR_TUCODB_IO", "Unexpected open response");
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
 
   /** Create and initialize a new empty database at `path`. */
   async create(path: string, options?: CreateOptions): Promise<Database> {
     const res = await this._call({ op: "open", mode: "create", path, options });
-    if (res.op !== "open") throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected create response");
+    if (res.op !== "open") throw new TucoError("ERR_TUCODB_IO", "Unexpected create response");
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
 
@@ -397,7 +397,7 @@ export class HupaluClient implements AsyncDisposable {
   async openOrCreate(path: string, options?: CreateOptions): Promise<Database> {
     const res = await this._call({ op: "open", mode: "openOrCreate", path, options });
     if (res.op !== "open") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openOrCreate response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected openOrCreate response");
     }
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
@@ -410,7 +410,7 @@ export class HupaluClient implements AsyncDisposable {
   ): Promise<Database> {
     const res = await this._call({ op: "openFromBytes", path, bytes, options });
     if (res.op !== "open") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openFromBytes response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected openFromBytes response");
     }
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
@@ -425,7 +425,7 @@ export class HupaluClient implements AsyncDisposable {
   async openFromFile(path: string, file: Blob, options?: OpenFileOptions): Promise<Database> {
     const res = await this._call({ op: "openFromFile", path, file, options });
     if (res.op !== "open") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openFromFile response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected openFromFile response");
     }
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
@@ -447,7 +447,7 @@ export class HupaluClient implements AsyncDisposable {
     const fileMap = normalizeGraphFiles(files);
     const res = await this._call({ op: "openFromFiles", path, files: fileMap, options });
     if (res.op !== "open") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openFromFiles response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected openFromFiles response");
     }
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
@@ -460,7 +460,7 @@ export class HupaluClient implements AsyncDisposable {
   ): Promise<Database> {
     const res = await this._call({ op: "openFromBundle", path, bundle, options });
     if (res.op !== "open") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected openFromBundle response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected openFromBundle response");
     }
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
@@ -473,7 +473,7 @@ export class HupaluClient implements AsyncDisposable {
   ): Promise<ImportSummary> {
     const res = await this._call({ op: "importQm", qmText, path, options });
     if (res.op !== "importQm") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected importQm response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected importQm response");
     }
     return res.summary;
   }
@@ -504,7 +504,7 @@ export class HupaluClient implements AsyncDisposable {
       this.#closed = true;
       this.#detachMsg();
       this.#detachErr();
-      this.#rejectAll(new HupaluError("ERR_HUPALUDB_IO", "HupaluClient closed"));
+      this.#rejectAll(new TucoError("ERR_TUCODB_IO", "TucoClient closed"));
       if (this.#ownsPort) {
         await this.#port.terminate?.();
       }
@@ -525,7 +525,7 @@ export class HupaluClient implements AsyncDisposable {
 export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
   /** Tells it apart from the other results of `Database.run()`. */
   readonly kind = "rows";
-  readonly #client: HupaluClient;
+  readonly #client: TucoClient;
   readonly #streamId: number;
   readonly #columns: readonly string[];
   readonly #batchSize: number;
@@ -538,7 +538,7 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
 
   /** @internal */
   constructor(
-    client: HupaluClient,
+    client: TucoClient,
     streamId: number,
     columns: readonly string[],
     batchSize: number,
@@ -583,7 +583,7 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
 
   async nextBatch(size: number = this.#batchSize): Promise<Row[]> {
     if (size < 1 || !Number.isInteger(size)) {
-      throw new HupaluError("ERR_HUPALUDB_PARAMETER", "Batch size must be a positive integer");
+      throw new TucoError("ERR_TUCODB_PARAMETER", "Batch size must be a positive integer");
     }
     if (this.#closed) return [];
     const out: Row[] = [];
@@ -602,7 +602,7 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
         batchSize: size - out.length,
       });
       if (res.op !== "streamNextBatch") {
-        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected streamNextBatch response");
+        throw new TucoError("ERR_TUCODB_IO", "Unexpected streamNextBatch response");
       }
       for (const vals of res.rows) {
         out.push(new Row(this.#columns, vals));
@@ -631,7 +631,7 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
       const res = await this.#client._call({ op: "streamCollect", streamId: this.#streamId });
       this.#markClosed();
       if (res.op !== "query") {
-        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected streamCollect response");
+        throw new TucoError("ERR_TUCODB_IO", "Unexpected streamCollect response");
       }
       for (const r of res.rows) rows.push(r);
       return new QueryResult(this.#columns, rows);
@@ -696,13 +696,13 @@ export type RunResult = AsyncRowStream | StatementResult;
  * Automatically rolls back on `Symbol.asyncDispose` (or GC) if not committed.
  */
 export class WriteTransaction implements AsyncDisposable {
-  readonly #client: HupaluClient;
+  readonly #client: TucoClient;
   readonly #txId: number;
   readonly #cleanupToken = {};
   #active = true;
 
   /** @internal */
-  constructor(client: HupaluClient, txId: number) {
+  constructor(client: TucoClient, txId: number) {
     this.#client = client;
     this.#txId = txId;
     client._registerCleanup(this, { kind: "tx", txId }, this.#cleanupToken);
@@ -718,8 +718,8 @@ export class WriteTransaction implements AsyncDisposable {
     options?: QueryOptions,
   ): Promise<MutationSummary> {
     if (!this.#active) {
-      throw new HupaluError(
-        "ERR_HUPALUDB_QUERY",
+      throw new TucoError(
+        "ERR_TUCODB_QUERY",
         "Write transaction is already closed (committed or rolled back)",
       );
     }
@@ -733,7 +733,7 @@ export class WriteTransaction implements AsyncDisposable {
         cancelFlag: ctrl.cancelFlag,
       });
       if (res.op !== "execute") {
-        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected txExecute response");
+        throw new TucoError("ERR_TUCODB_IO", "Unexpected txExecute response");
       }
       return res.summary;
     } catch (err) {
@@ -745,22 +745,22 @@ export class WriteTransaction implements AsyncDisposable {
 
   async query(mql: string, params?: Params): Promise<QueryResult> {
     if (!this.#active) {
-      throw new HupaluError(
-        "ERR_HUPALUDB_QUERY",
+      throw new TucoError(
+        "ERR_TUCODB_QUERY",
         "Write transaction is already closed (committed or rolled back)",
       );
     }
     const res = await this.#client._call({ op: "txQuery", txId: this.#txId, mql, params });
     if (res.op !== "query") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected txQuery response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected txQuery response");
     }
     return new QueryResult(res.columns, res.rows);
   }
 
   async commit(): Promise<void> {
     if (!this.#active) {
-      throw new HupaluError(
-        "ERR_HUPALUDB_QUERY",
+      throw new TucoError(
+        "ERR_TUCODB_QUERY",
         "Write transaction is already closed (committed or rolled back)",
       );
     }
@@ -784,12 +784,12 @@ export class WriteTransaction implements AsyncDisposable {
 }
 
 /**
- * Main-thread async handle to a HupaluDB database running inside a Dedicated Web Worker.
+ * Main-thread async handle to a TucoDB database running inside a Dedicated Web Worker.
  *
  * Every method returns a `Promise` so the browser UI thread is never blocked.
  */
 export class Database implements AsyncDisposable {
-  readonly #client: HupaluClient;
+  readonly #client: TucoClient;
   readonly #dbId: number;
   readonly #path: string;
   readonly #readOnly: boolean;
@@ -799,7 +799,7 @@ export class Database implements AsyncDisposable {
 
   /** @internal */
   constructor(
-    client: HupaluClient,
+    client: TucoClient,
     dbId: number,
     path: string,
     readOnly: boolean,
@@ -831,7 +831,7 @@ export class Database implements AsyncDisposable {
 
   #ensureOpen(): void {
     if (this.#closed) {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Database handle is closed");
+      throw new TucoError("ERR_TUCODB_IO", "Database handle is closed");
     }
   }
 
@@ -852,7 +852,7 @@ export class Database implements AsyncDisposable {
         cancelFlag: ctrl.cancelFlag,
       });
       if (res.op !== "query") {
-        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected query response");
+        throw new TucoError("ERR_TUCODB_IO", "Unexpected query response");
       }
       return new QueryResult(res.columns, res.rows);
     } catch (err) {
@@ -891,7 +891,7 @@ export class Database implements AsyncDisposable {
     this.#ensureOpen();
     const batchSize = options?.batchSize ?? DEFAULT_STREAM_BATCH_SIZE;
     if (batchSize < 1 || !Number.isInteger(batchSize)) {
-      throw new HupaluError("ERR_HUPALUDB_PARAMETER", "batchSize must be a positive integer");
+      throw new TucoError("ERR_TUCODB_PARAMETER", "batchSize must be a positive integer");
     }
 
     let openedStreamId: number | null = null;
@@ -918,7 +918,7 @@ export class Database implements AsyncDisposable {
         return res.result;
       }
       if (res.op !== "openStream") {
-        throw new HupaluError("ERR_HUPALUDB_IO", `Unexpected ${op} response`);
+        throw new TucoError("ERR_TUCODB_IO", `Unexpected ${op} response`);
       }
       openedStreamId = res.streamId;
       if (ctrl.isCancelled()) {
@@ -952,7 +952,7 @@ export class Database implements AsyncDisposable {
         cancelFlag: ctrl.cancelFlag,
       });
       if (res.op !== "execute") {
-        throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected execute response");
+        throw new TucoError("ERR_TUCODB_IO", "Unexpected execute response");
       }
       return res.summary;
     } catch (err) {
@@ -967,7 +967,7 @@ export class Database implements AsyncDisposable {
     this.#ensureOpen();
     const res = await this.#client._call({ op: "beginWrite", dbId: this.#dbId });
     if (res.op !== "beginWrite") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected beginWrite response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected beginWrite response");
     }
     return new WriteTransaction(this.#client, res.txId);
   }
@@ -1007,7 +1007,7 @@ export class Database implements AsyncDisposable {
     this.#ensureOpen();
     const res = await this.#client._call({ op: "stats", dbId: this.#dbId });
     if (res.op !== "stats") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected stats response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected stats response");
     }
     return res.stats;
   }
@@ -1017,7 +1017,7 @@ export class Database implements AsyncDisposable {
     this.#ensureOpen();
     const res = await this.#client._call({ op: "checkIntegrity", dbId: this.#dbId });
     if (res.op !== "checkIntegrity") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected checkIntegrity response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected checkIntegrity response");
     }
     return res.problems;
   }
@@ -1037,7 +1037,7 @@ export class Database implements AsyncDisposable {
       analyze: options?.analyze,
     });
     if (res.op !== "explain") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected explain response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected explain response");
     }
     return res.report;
   }
@@ -1050,7 +1050,7 @@ export class Database implements AsyncDisposable {
     this.#ensureOpen();
     const res = await this.#client._call({ op: "exportBundle", dbId: this.#dbId });
     if (res.op !== "exportBundle") {
-      throw new HupaluError("ERR_HUPALUDB_IO", "Unexpected exportBundle response");
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected exportBundle response");
     }
     return res.bundle;
   }
@@ -1068,24 +1068,24 @@ export class Database implements AsyncDisposable {
   }
 }
 
-/** Create a dedicated `HupaluClient` backed by its own Web Worker. */
-export async function createClient(options?: ClientOptions): Promise<HupaluClient> {
-  return HupaluClient.create(options);
+/** Create a dedicated `TucoClient` backed by its own Web Worker. */
+export async function createClient(options?: ClientOptions): Promise<TucoClient> {
+  return TucoClient.create(options);
 }
 
 // Default lazily-initialized shared browser Worker client for top-level `open`/`create` helpers.
-let defaultClientPromise: Promise<HupaluClient> | null = null;
+let defaultClientPromise: Promise<TucoClient> | null = null;
 
-async function getDefaultClient(): Promise<HupaluClient> {
+async function getDefaultClient(): Promise<TucoClient> {
   if (!defaultClientPromise) {
-    defaultClientPromise = HupaluClient.create().catch((err) => {
+    defaultClientPromise = TucoClient.create().catch((err) => {
       defaultClientPromise = null;
       throw err;
     });
   }
   const client = await defaultClientPromise;
   if (client.isClosed) {
-    defaultClientPromise = HupaluClient.create();
+    defaultClientPromise = TucoClient.create();
     return defaultClientPromise;
   }
   return client;

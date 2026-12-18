@@ -43,7 +43,7 @@ export interface AbortSignalLike {
 export interface ConnectOptions {
   /** Graph name to operate on (default: `"default"`, the single-graph alias). */
   database?: string;
-  /** Bearer token for authentication (falls back to `process.env.HUPALUDB_TOKEN` in Node). */
+  /** Bearer token for authentication (falls back to `process.env.TUCODB_TOKEN` in Node). */
   authToken?: string;
   /** Default per-request timeout in milliseconds (default: 30000). */
   timeoutMs?: number;

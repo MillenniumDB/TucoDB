@@ -27,10 +27,10 @@ let tensorsDbPath;
 let nodeNamesDbPath;
 
 function resolveRustDbBin() {
-  const exe = process.platform === "win32" ? "hupaludb.exe" : "hupaludb";
+  const exe = process.platform === "win32" ? "tucodb.exe" : "tucodb";
   const binPath = path.join(REPO_ROOT, "target", "debug", exe);
   if (!existsSync(binPath)) {
-    execFileSync("cargo", ["build", "--bin", "hupaludb"], {
+    execFileSync("cargo", ["build", "--bin", "tucodb"], {
       cwd: REPO_ROOT,
       stdio: "inherit",
     });
@@ -49,7 +49,7 @@ function importDataset(datasetName, outRoot) {
 }
 
 before(() => {
-  tempRoot = mkdtempSync(path.join(tmpdir(), "hupaludb-node-"));
+  tempRoot = mkdtempSync(path.join(tmpdir(), "tucodb-node-"));
   tensorsDbPath = importDataset("tensors", tempRoot);
   nodeNamesDbPath = importDataset("node_names", tempRoot);
 });
@@ -211,14 +211,14 @@ test("Tensor constructor and conversions", () => {
 });
 
 test("errors and parameter validation", () => {
-  assert.throws(() => open(path.join(tensorsDbPath, "does_not_exist.db")), /ERR_HUPALUDB_IO/);
+  assert.throws(() => open(path.join(tensorsDbPath, "does_not_exist.db")), /ERR_TUCODB_IO/);
 
   const db = open(tensorsDbPath, { readOnly: true });
   try {
-    assert.throws(() => db.query("MATCH ??? INVALID"), /ERR_HUPALUDB_PARSE/);
+    assert.throws(() => db.query("MATCH ??? INVALID"), /ERR_TUCODB_PARSE/);
     assert.throws(
       () => db.query("MATCH (?a :AcademicArticle) WHERE ?a.title == $missing RETURN ?a"),
-      /ERR_HUPALUDB_PARAMETER/
+      /ERR_TUCODB_PARAMETER/
     );
     assert.throws(
       () =>

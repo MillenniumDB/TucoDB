@@ -1,4 +1,4 @@
-//! Repeatable zero-dependency benchmark harness for `hupaludb` covering:
+//! Repeatable zero-dependency benchmark harness for `tucodb` covering:
 //! - B+Tree `seek()` (small-stride galloping/sibling-leaf vs. multi-leaf skips)
 //! - Leapfrog Triejoin cyclic triangle queries
 //! - Indexed `DateTime` & `String` range pushdown scans
@@ -15,7 +15,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hupaludb::{
+use tucodb::{
     BPlusTree, BufferManager, Database, DatabaseConfig, ImportConfig, Params, Record, Tensor, Value,
 };
 use tempfile::TempDir;
@@ -521,7 +521,7 @@ fn format_ms(d: Duration) -> String {
 fn main() {
     let cfg = parse_args();
     println!(
-        "hupaludb engine_bench (scale={}, iters={}, dim={})",
+        "tucodb engine_bench (scale={}, iters={}, dim={})",
         cfg.scale, cfg.iters, cfg.dim
     );
 

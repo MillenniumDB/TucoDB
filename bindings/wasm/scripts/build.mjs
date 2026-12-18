@@ -29,7 +29,7 @@ const profile = release ? "release" : "debug";
 const cargoArgs = [
   "build",
   "-p",
-  "hupaludb_wasm",
+  "tucodb_wasm",
   "--target",
   "wasm32-unknown-unknown",
 ];
@@ -49,7 +49,7 @@ if (release) {
   );
 }
 
-console.log(`Building hupaludb_wasm (${profile}) for wasm32-unknown-unknown...`);
+console.log(`Building tucodb_wasm (${profile}) for wasm32-unknown-unknown...`);
 execFileSync("cargo", cargoArgs, { cwd: repoRoot, stdio: "inherit" });
 
 const wasmArtifact = path.join(
@@ -57,7 +57,7 @@ const wasmArtifact = path.join(
   "target",
   "wasm32-unknown-unknown",
   profile,
-  "hupaludb_wasm.wasm",
+  "tucodb_wasm.wasm",
 );
 const pkgDir = path.join(wasmDir, "pkg");
 mkdirSync(pkgDir, { recursive: true });
@@ -69,7 +69,7 @@ const bindgenArgs = [
   "--out-dir",
   pkgDir,
   "--out-name",
-  "hupaludb_wasm",
+  "tucodb_wasm",
 ];
 if (release) {
   bindgenArgs.push("--remove-name-section", "--remove-producers-section");
@@ -77,7 +77,7 @@ if (release) {
 bindgenArgs.push(wasmArtifact);
 execFileSync("wasm-bindgen", bindgenArgs, { cwd: repoRoot, stdio: "inherit" });
 
-const generatedWasm = path.join(pkgDir, "hupaludb_wasm_bg.wasm");
+const generatedWasm = path.join(pkgDir, "tucodb_wasm_bg.wasm");
 if (release && runWasmOpt) {
   const probe = spawnSync("wasm-opt", ["--version"], { stdio: "ignore" });
   if (probe.status === 0) {
@@ -119,4 +119,4 @@ const rawBytes = statSync(generatedWasm).size;
 const gzipBytes = gzipSync(readFileSync(generatedWasm), { level: 9 }).length;
 const sizeKb = (rawBytes / 1024).toFixed(1);
 const gzipKb = (gzipBytes / 1024).toFixed(1);
-console.log(`Built @hupaludb/wasm (${sizeKb} KB raw / ${gzipKb} KB gzip wasm) in ${wasmDir}`);
+console.log(`Built @tucodb/wasm (${sizeKb} KB raw / ${gzipKb} KB gzip wasm) in ${wasmDir}`);
