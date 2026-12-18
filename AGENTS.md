@@ -26,6 +26,7 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 ## Token-Efficient Build & Test Workflow
 
 - **Fast compile loop:** Use `cargo check --message-format=short` while iterating across files, and keep `cargo clippy --all-targets -- -D warnings` clean before finishing.
+- **Formatting:** Always run `cargo fmt --all` after changing Rust code and before committing. CI runs `cargo fmt --all --check` and fails on any difference.
 - **Targeted tests first:** Run the specific `cargo test -q --test <suite>` for your subsystem before running the full `cargo test -q`.
 - **Integration tests:** In Bash, including Git Bash on Windows, invoke the runner as `./scripts/run-tests.sh`. Use `scripts\run-tests.cmd` only from PowerShell or cmd. Write the prefix exactly like that, with no shell wrappers or `$(...)` substitutions, so prefix-based command allowlists always match. Always pass `--no-color --failures-only`, plus a `FILTER` substring (dataset or query path) and `--no-build` when iterating on fixtures without Rust changes.
 - **Automatic `Stop` hook:** On Windows, agents that read `.agents/hooks.json` automatically run the integration tests when files under `src/` have uncommitted changes since the last green run. Claude Code does not read that file, so run the integration tests yourself before finishing changes to `src/`.

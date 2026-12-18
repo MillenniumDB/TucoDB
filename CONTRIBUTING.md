@@ -27,7 +27,8 @@ README ([Python](bindings/python/README.md#development), [Node.js](bindings/node
 [WebAssembly](bindings/wasm/README.md#building-from-source), [TypeScript client](bindings/client-ts/README.md#develop)).
 
 While working, `cargo check --message-format=short` is the fastest feedback loop. Before
-sending a change, make sure `cargo clippy --all-targets -- -D warnings` is clean.
+sending a change, run `cargo fmt --all` and make sure `cargo clippy --all-targets -- -D warnings`
+is clean. CI fails if `cargo fmt --all --check` reports any difference.
 
 ## Tests
 
@@ -155,5 +156,6 @@ pull requests.
 ## Rules
 
 - Never commit generated `*.db` files.
-- Don't run `cargo fmt` on the whole repository. The code isn't rustfmt-formatted, and it would
-  rewrite most files.
+- Format Rust code with `cargo fmt --all` (default rustfmt settings) before every commit.
+- A commit that only reformats code goes in `.git-blame-ignore-revs`, so `git blame` skips it.
+  To use the file locally: `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
