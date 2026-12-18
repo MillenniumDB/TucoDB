@@ -104,15 +104,12 @@ if (release && runWasmOpt) {
 }
 
 if (runTsc) {
-  const localTsc = path.join(
-    wasmDir,
-    "node_modules",
-    ".bin",
-    process.platform === "win32" ? "tsc.cmd" : "tsc",
-  );
-  const tscBin = existsSync(localTsc) ? localTsc : "tsc";
+  // Run TypeScript's JS entry point with this Node: on Windows, Node refuses to spawn the
+  // `node_modules/.bin/tsc.cmd` shim without a shell (EINVAL).
+  const localTsc = path.join(wasmDir, "node_modules", "typescript", "bin", "tsc");
+  const [tscBin, tscPrefix] = existsSync(localTsc) ? [process.execPath, [localTsc]] : ["tsc", []];
   console.log("Compiling TypeScript SDK (js/ -> dist/)...");
-  execFileSync(tscBin, ["-p", path.join(wasmDir, "tsconfig.json")], {
+  execFileSync(tscBin, [...tscPrefix, "-p", path.join(wasmDir, "tsconfig.json")], {
     cwd: wasmDir,
     stdio: "inherit",
   });
