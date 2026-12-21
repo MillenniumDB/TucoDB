@@ -10,6 +10,9 @@
 //   db.name (yours to change), db.storage   "memory" or "file" (changes to a file stay in this tab)
 //   const res = await db.run(text, { timeoutMs, batchSize, signal });
 //     res.kind === "rows"     res.columns, await res.next(n) -> { rows: value[][], done }, await res.close()
+//                             The stream may stay open between batches. A write to the same database
+//                             closes it first (the engine allows no write while one is open): then
+//                             res.evicted is true and res.onEvict() is called.
 //     res.kind === "update"   res.summary   (already committed)
 //     res.kind === "explain"  res.report    ({ text, totalTimeMs, ... })
 //   await db.close(); await conn.close();
@@ -109,31 +112,61 @@ async function start() {
   };
 }
 
+// The engine refuses a write while a result stream is open on the same database.
+const STREAM_BLOCKS_WRITE = /stream is still open/i;
+
 function database(client, db, name, storage) {
+  const open = new Set(); // result streams not yet exhausted or closed
+
+  async function start(text, { timeoutMs, batchSize, signal }) {
+    try {
+      return await db.run(text, undefined, { timeoutMs: timeoutMs || undefined, batchSize, signal });
+    } catch (err) {
+      if (!STREAM_BLOCKS_WRITE.test(err?.message ?? "") || !open.size) throw wrap(err, client);
+    }
+    // A write: close the open results on this database (their views say why), then try again.
+    await Promise.all([...open].map((s) => s.evict()));
+    try {
+      return await db.run(text, undefined, { timeoutMs: timeoutMs || undefined, batchSize, signal });
+    } catch (err) {
+      throw wrap(err, client);
+    }
+  }
+
   return {
     name,
     storage,
-    async run(text, { timeoutMs, batchSize, signal } = {}) {
-      let res;
-      try {
-        res = await db.run(text, undefined, { timeoutMs: timeoutMs || undefined, batchSize, signal });
-      } catch (err) {
-        throw wrap(err, client);
-      }
+    async run(text, options = {}) {
+      const res = await start(text, options);
       if (res.kind !== "rows") return res;
-      return {
+      const stream = {
         kind: "rows",
         columns: res.columns,
+        evicted: false,
+        /** Called once if a write closes this stream early. */
+        onEvict: null,
         async next(n) {
           try {
             const rows = (await res.nextBatch(n)).map((r) => r.values());
+            if (res.isClosed) open.delete(stream);
             return { rows, done: res.isClosed };
           } catch (err) {
+            open.delete(stream);
             throw wrap(err, client);
           }
         },
-        close: () => res.close(),
+        async close() {
+          open.delete(stream);
+          await res.close();
+        },
+        async evict() {
+          stream.evicted = true;
+          await stream.close().catch(() => {});
+          stream.onEvict?.();
+        },
       };
+      if (!res.isClosed) open.add(stream);
+      return stream;
     },
     close: () => db.close(),
   };

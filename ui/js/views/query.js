@@ -1,6 +1,6 @@
 // Query tab: toolbar, editor on top, results below, with a resizable split between them.
 // Run sends the editor text (or the selection) to the tab's database; Stop cancels it.
-// The plain table is replaced by the grid in M4, and the plan text by a plan view in M5.
+// Rows show in the grid (result-grid.js); the plan text becomes a plan view in M5.
 
 import * as dbs from "../dbs.js";
 import { button, h, menu, toast } from "../dom.js";
@@ -9,15 +9,16 @@ import { duration, mutationSummary, plural } from "../format.js";
 import { icon } from "../icons.js";
 import * as settings from "../settings.js";
 import { splitter } from "../shell/split.js";
+import { createResultSet } from "./result-set.js";
 import { createResults } from "./results.js";
 
 const EDITOR_MIN = 60;
 const RESULTS_MIN = 90; // dragging the split closer than this to the bottom collapses the results
-const TABLE_CAP = 1000; // rows the plain table shows, until the grid (M4) scrolls through all of them
 const STUCK_MS = 3000; // after Stop or the timeout, wait this long before offering a force stop
 
 export function create() {
-  let job = null; // the running query: { controller, start, stoppedAt, stuck }
+  let set = null;   // the last run (result-set.js): set.running while a step of it is loading
+  let stuck = false; // the force-stop offer is showing
 
   const runBtn = button({ label: "Run", icon: "play", variant: "primary", title: "Run (Ctrl+Enter)", onClick: () => run() });
   const stopBtn = button({ label: "Stop", icon: "stop", variant: "danger", title: "Stop (Esc)", disabled: true, onClick: () => stop() });
@@ -68,7 +69,7 @@ export function create() {
 
   /** mode: "run", "explain" or "analyze" (EXPLAIN ANALYZE). A query that already starts with EXPLAIN runs as written. */
   async function run(mode = "run") {
-    if (job) return;
+    if (set?.running) return;
     const db = target();
     if (!db) {
       toast("No database yet: import data or start an empty one first", "info");
@@ -82,81 +83,82 @@ export function create() {
     if (mode !== "run" && !/^EXPLAIN\b/i.test(text)) text = `${mode === "analyze" ? "EXPLAIN ANALYZE" : "EXPLAIN"} ${text}`;
     if (view.classList.contains("res-collapsed")) setCollapsed(false);
 
-    job = { controller: new AbortController(), start: performance.now() };
-    const { signal } = job.controller;
+    set?.close(); // the previous result frees its stream
+    stuck = false;
+    const current = createResultSet(db, text, {
+      batchSize: settings.get("batchSize"),
+      cap: settings.get("maxRows"),
+      timeoutMs: settings.get("timeoutSec") * 1000,
+    });
+    set = current;
+    // Stop, the timer and Run follow whichever step is loading: the first batch, or one fetched
+    // later while scrolling.
+    current.onChange(() => { if (set === current && current.running !== running) setRunning(current.running); });
     setRunning(true);
     results.running();
+    await current.start();
+    if (set !== current) return; // another run replaced it
+    report(current);
+    let logged = current.state;
+    current.onChange(() => {
+      if (!current.ended || current.state === logged) return;
+      logged = current.state;
+      results.log(rowsLog(current));
+    });
+  }
 
-    const rows = [];
-    let res = null;
-    let columns = [];
-    try {
-      const batchSize = settings.get("batchSize");
-      res = await db.run(text, { timeoutMs: settings.get("timeoutSec") * 1000, batchSize, signal });
-
-      if (res.kind === "rows") {
-        columns = res.columns;
-        const cap = Math.min(TABLE_CAP, settings.get("maxRows"));
-        let done = false;
-        while (!done && rows.length < cap) {
-          const batch = await res.next(Math.min(batchSize, cap - rows.length));
-          for (const r of batch.rows) rows.push(r);
-          done = batch.done || batch.rows.length === 0;
-        }
-        const ms = elapsed();
-        results.rows(columns, rows, done ? null : `Showing the first ${plural(rows.length, "row")}. The full results grid arrives in M4.`);
-        results.log({ status: "ok", text: `${plural(rows.length, "row")}${done ? "" : ", more not loaded"}`, ms });
-      } else if (res.kind === "update") {
-        dbs.schemaChanged(db);
-        results.update(res.summary);
-        results.log({ status: "ok", text: mutationSummary(res.summary), ms: elapsed() });
-      } else {
-        // The engine reports a parse/optimize/execute split only for EXPLAIN.
-        const r = res.report;
-        const split = [`parse ${duration(r.parseTimeMs)}`, `optimize ${duration(r.optimizeTimeMs)}`,
-          r.executionTimeMs != null && `execute ${duration(r.executionTimeMs)}`].filter(Boolean).join(", ");
-        results.explain(r);
-        results.log({ status: "ok", text: `Plan ready: ${split}`, ms: elapsed() });
-      }
-    } catch (err) {
-      const ms = elapsed();
-      if (err.cancelled || err.timedOut) {
-        const why = err.code === "ERR_UI_TERMINATED" ? "Force stopped, the engine was restarted"
-          : err.timedOut ? `Timed out after ${settings.get("timeoutSec")} s` : "Stopped";
-        results.stopped(columns, rows, why);
-        results.log({ status: "warn", text: rows.length ? `${why} after ${plural(rows.length, "row")}` : why, ms });
-      } else {
-        results.error(err);
-        results.log({ status: "bad", text: err.message.split("\n")[0], ms });
-      }
-    } finally {
-      if (res?.kind === "rows") await res.close().catch(() => {});
-      setRunning(false);
-      job = null;
+  /** Show what the first step of a run gave, and log it in Messages. */
+  function report(s) {
+    const ms = s.activeMs;
+    if (s.state === "failed") {
+      results.error(s.error);
+      results.log({ status: "bad", text: s.error.message.split("\n")[0], ms });
+    } else if (s.kind === "update") {
+      dbs.schemaChanged(s.db);
+      results.update(s.summary);
+      results.log({ status: "ok", text: mutationSummary(s.summary), ms });
+    } else if (s.kind === "explain") {
+      // The engine reports a parse/optimize/execute split only for EXPLAIN.
+      const r = s.report;
+      const split = [`parse ${duration(r.parseTimeMs)}`, `optimize ${duration(r.optimizeTimeMs)}`,
+        r.executionTimeMs != null && `execute ${duration(r.executionTimeMs)}`].filter(Boolean).join(", ");
+      results.explain(r);
+      results.log({ status: "ok", text: `Plan ready: ${split}`, ms });
+    } else if (!s.rows.length && (s.state === "stopped" || s.state === "timedout")) {
+      results.stopped(whyStopped(s));
+      results.log({ status: "warn", text: whyStopped(s), ms });
+    } else {
+      results.rows(s);
+      results.log(rowsLog(s));
     }
   }
 
+  const whyStopped = (s) => (s.state === "timedout" ? `Timed out after ${settings.get("timeoutSec")} s` : "Stopped");
+
+  function rowsLog(s) {
+    const n = plural(s.rows.length, "row");
+    const text = {
+      more: `${n}, more as you scroll`,
+      done: n,
+      capped: `${n}, stopped at the max rows setting`,
+      evicted: `${n}, the rest closed by a write to ${s.db.name}`,
+    }[s.state] ?? `${whyStopped(s)} after ${n}`;
+    return { status: s.state === "more" || s.state === "done" ? "ok" : "warn", text, ms: s.activeMs };
+  }
+
   function stop() {
-    if (!job || job.controller.signal.aborted) return false;
-    job.controller.abort();
-    job.stoppedAt = performance.now();
+    if (!set?.running || !set.stop()) return false;
     stopBtn.disabled = true;
     timerText.textContent = "Stopping…";
     return true;
   }
 
-  function elapsed() {
-    return performance.now() - job.start;
-  }
-
   // Without cross-origin isolation, Stop and the timeout only act between batches. If one has
   // not ended the query a few seconds later, offer to restart the engine instead.
   function watchdog() {
-    if (job.stuck || dbs.connection()?.cancelMidQuery !== false) return;
-    const timeoutMs = settings.get("timeoutSec") * 1000;
-    const now = performance.now();
-    if ((job.stoppedAt && now - job.stoppedAt > STUCK_MS) || (timeoutMs && elapsed() > timeoutMs + STUCK_MS)) {
-      job.stuck = true;
+    if (stuck || !set?.stoppedAt || dbs.connection()?.cancelMidQuery !== false) return;
+    if (performance.now() - set.stoppedAt > STUCK_MS) {
+      stuck = true;
       results.stuck(() => {
         dbs.restartEngine();
         toast("Engine restarted: the in-memory databases were dropped", "info");
@@ -171,18 +173,20 @@ export function create() {
   }
 
   let tick = 0;
+  let running = false;
   function setRunning(on) {
+    running = on;
     setRunEnabled(!on && !!target());
     stopBtn.disabled = !on;
     timer.classList.toggle("running", on);
     clearInterval(tick);
     if (on) {
       tick = setInterval(() => {
-        if (!job.stoppedAt) timerText.textContent = duration(elapsed());
+        if (!set.stoppedAt) timerText.textContent = duration(set.elapsed());
         watchdog();
       }, 100);
     }
-    timerText.textContent = duration(elapsed());
+    timerText.textContent = duration(set.elapsed());
   }
 
   function copy() {
@@ -209,7 +213,7 @@ export function create() {
       "-",
       { icon: "upload", label: "Import data…", act: "toggleImport" },
     ]);
-    if (!job) setRunEnabled(!!db);
+    if (!set?.running) setRunEnabled(!!db);
     runBtn.title = db ? "Run (Ctrl+Enter)" : "Import data or start an empty database to run queries";
   }
   showDb();
@@ -256,7 +260,7 @@ export function create() {
     stop,
     onShow: () => ed.focus(),
     dispose() {
-      stop();
+      set?.close(); // frees an open result stream too
       ed.destroy();
       offDbs();
       offSettings();

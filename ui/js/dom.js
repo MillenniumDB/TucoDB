@@ -108,7 +108,9 @@ export function contextMenu(e, items) {
   closeMenus();
   const list = h("div", { class: "menu", role: "menu" });
   const wrap = h("div", { class: "menu-wrap open ctx" }, list);
-  list.append(...menuItems(items, () => wrap.remove()));
+  const back = e.currentTarget instanceof HTMLElement && e.currentTarget.tabIndex >= 0 ? e.currentTarget : document.activeElement;
+  // After a choice, keys go back to where they were (the grid, a list item).
+  list.append(...menuItems(items, () => { wrap.remove(); back?.focus?.({ preventScroll: true }); }));
   document.body.append(wrap);
   const at = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : (() => {
     const r = e.currentTarget.getBoundingClientRect();

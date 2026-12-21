@@ -1,0 +1,53 @@
+/* Results grid (js/views/grid.js) and the pane around it (js/views/result-grid.js). */
+
+.rg { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.rg-bar { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--tx2); }
+.rg-bar .spinner { width: 12px; height: 12px; }
+.rg-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.rg-status.warn { color: var(--warn); }
+.rg-matches { font: 500 11.5px var(--font-mono); color: var(--tx3); white-space: nowrap; }
+.rg-filter { width: 210px; flex: none; }
+.rg-filter .input { height: 26px; font-size: 12px; }
+.rg-main { flex: 1; min-height: 0; display: flex; }
+
+/* ---------- Grid ---------- */
+.grid { position: relative; flex: 1; min-width: 0; font: var(--fs-code) var(--font-mono); }
+.grid-scroll { position: absolute; inset: 0; overflow: auto; outline: 0; }
+.grid-inner { position: relative; min-width: 100%; }
+.grid-head, .gr { display: grid; grid-template-columns: var(--tpl); height: var(--row-h); }
+.grid-rows { position: absolute; top: var(--row-h); left: 0; width: 100%; will-change: transform; }
+.gr[hidden] { display: none; }
+
+.gc {
+  position: relative; min-width: 0; padding: 0 10px; line-height: calc(var(--row-h) - 1px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); cursor: default; user-select: none;
+}
+.gr:hover .gc:not(.rn) { background-color: var(--s1); }
+
+/* Header: sticky on top, the # corner on top of everything */
+.grid-head { position: sticky; top: 0; z-index: 3; }
+.grid-head .gc { background: var(--s1); font: 650 12px/calc(var(--row-h) - 1px) var(--font-ui); color: var(--tx2); border-bottom-color: var(--line-2); padding-right: 14px; }
+.grid-head .gc.num { text-align: right; }
+.grid-head .grip { position: absolute; top: 0; right: -4px; z-index: 1; width: 8px; height: 100%; cursor: col-resize; }
+.grid-head .grip:hover, .grid-head .grip:active { background: linear-gradient(to right, transparent 3px, var(--acc) 3px, var(--acc) 5px, transparent 5px); }
+
+/* Row numbers: sticky on the left */
+.gc.rn { position: sticky; left: 0; z-index: 1; padding: 0 8px; background: var(--s1); color: var(--tx3); text-align: right; font-size: 11.5px; }
+.grid-head .gc.rn { z-index: 4; }
+
+/* Numbers: right-aligned, with a bar for their size in the column */
+.gc.num {
+  text-align: right;
+  background-image: linear-gradient(to left, color-mix(in oklch, var(--syn-num) 13%, transparent) var(--bar, 0%), transparent var(--bar, 0%));
+  background-size: calc(100% - 4px) calc(100% - 8px); background-position: 2px 4px; background-repeat: no-repeat;
+}
+
+/* The selected cell */
+.gc.sel { box-shadow: inset 0 0 0 2px var(--acc); background-color: var(--acc-soft) !important; }
+
+/* ---------- Detail panel ---------- */
+.rg-detail { flex: none; width: 340px; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--s1); }
+.rg-detail-head { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--line); }
+.rg-detail-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12.5px var(--font-mono); }
+.rg-detail-body { flex: 1; margin: 0; padding: 12px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: var(--fs-code)/1.6 var(--font-mono); text-align: left !important; }

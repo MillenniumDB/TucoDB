@@ -1,11 +1,10 @@
 // Results area of a query tab: Results, Plan and Messages, each in its own pane.
-// The table is a plain one, capped in rows, until the virtualized grid arrives (M4).
+// Rows go to the grid (result-grid.js); the plan is text until the plan view (M5).
 
 import { button, empty, h, notice, tabs } from "../dom.js";
 import { icon } from "../icons.js";
-import { clock, duration, formatValue, mutationSummary, plural } from "../format.js";
-
-const CELL_TITLE_MAX = 2000; // longer values are cut in the hover tooltip
+import { clock, duration, mutationSummary } from "../format.js";
+import { createResultGrid } from "./result-grid.js";
 
 /** headExtra: elements added at the right of the tab bar (the collapse button). */
 export function createResults({ headExtra = [] } = {}) {
@@ -35,8 +34,13 @@ export function createResults({ headExtra = [] } = {}) {
     for (const [key, pane] of Object.entries(panes)) pane.hidden = key !== id;
   }
 
+  const grid = createResultGrid();
+  let offSet = null; // stops following the result set shown before
+
   function setTable(...children) {
+    if (!children.includes(grid.el)) { offSet?.(); offSet = null; grid.dispose(); }
     panes.table.replaceChildren(...children.filter(Boolean));
+    panes.table.classList.toggle("has-grid", children.includes(grid.el));
     show("table");
   }
 
@@ -62,22 +66,26 @@ export function createResults({ headExtra = [] } = {}) {
       }), empty({ icon: "clock", title: "Running…", big: true }));
     },
 
-    /** The query was stopped or timed out; rows holds what arrived before. */
-    stopped(columns, rows, why) {
-      bar.setBadge("table", rows.length.toLocaleString("en-US"));
-      setTable(notice({ variant: "warn", text: rows.length ? `${why} after ${plural(rows.length, "row")}.` : `${why}.` }),
-        rows.length > 0 && table(columns, rows));
+    /** The query was stopped or timed out before any row arrived. */
+    stopped(why) {
+      bar.setBadge("table", "0");
+      setTable(notice({ variant: "warn", text: `${why}.` }));
     },
 
-    /** columns: names; rows: value arrays; note: a line shown above the table, or null. */
-    rows(columns, rows, note) {
-      bar.setBadge("table", rows.length.toLocaleString("en-US"));
-      if (!columns.length) {
+    /** A rows result (result-set.js): the grid shows it and follows it as more rows load. */
+    rows(set) {
+      offSet?.();
+      const badge = () => bar.setBadge("table", `${set.rows.length.toLocaleString("en-US")}${set.state === "more" ? "+" : ""}`);
+      badge();
+      offSet = set.onChange(badge);
+      if (!set.columns.length) {
         setTable(empty({ icon: "check", title: "Done", text: "The query returns no columns.", big: true }));
-        return;
+      } else if (!set.rows.length && set.state === "done") {
+        setTable(empty({ icon: "table", title: "No rows", text: "The query ran and matched nothing.", big: true }));
+      } else {
+        setTable(grid.el);
+        grid.show(set);
       }
-      setTable(note && notice({ variant: "info", text: note }),
-        rows.length ? table(columns, rows) : empty({ icon: "table", title: "No rows", text: "The query ran and matched nothing.", big: true }));
     },
 
     update(summary) {
@@ -114,15 +122,4 @@ function errorTitle(err) {
   if (err.code === "ERR_UI_NO_ENGINE") return "Engine not found";
   if (err.code?.includes("PARSE") || err.code?.includes("SYNTAX")) return "Syntax error";
   return "Query failed";
-}
-
-function table(columns, rows) {
-  return h("table", { class: "tbl" },
-    h("thead", {}, h("tr", {}, h("th", { class: "rn", text: "#" }), columns.map((c) => h("th", { text: c })))),
-    h("tbody", {}, rows.map((row, i) => h("tr", {}, h("td", { class: "rn", text: String(i + 1) }), row.map(cell)))));
-}
-
-function cell(value) {
-  const { text, kind } = formatValue(value);
-  return h("td", { class: `v-${kind}`, text, title: text.length > 40 ? text.slice(0, CELL_TITLE_MAX) : null });
 }

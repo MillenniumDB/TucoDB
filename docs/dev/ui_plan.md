@@ -93,16 +93,23 @@ Done when colours match the prototype and switching tabs never loses text or und
 Explain and Explain analyze also work from the Run menu and the toolbar since M3. Their plan is shown as text in the Plan tab until the plan view (M5).
 
 ### M4 Results grid
-- [ ] Fixed row height, sticky header and row numbers, only visible rows in the DOM
-- [ ] Fetch the next batch while scrolling
-- [ ] Stop at the max-rows setting with a clear notice
-- [ ] Render every value type: node, edge, path, tensor, list, dict, null
-- [ ] Detail panel for long or nested values
-- [ ] Copy a cell or row; CSV export that streams all rows
-- [ ] Filter the loaded rows
-- [ ] Numbers right-aligned with in-cell bars
+- [x] Fixed row height, sticky header and row numbers, only visible rows in the DOM
+- [x] Fetch the next batch while scrolling
+- [x] Stop at the max-rows setting with a clear notice
+- [x] Render every value type: node, edge, path, tensor, list, dict, null
+- [x] Detail panel for long or nested values
+- [x] Copy a cell or row; CSV export that streams all rows
+- [x] Filter the loaded rows
+- [x] Numbers right-aligned with in-cell bars
 
 Done when 1,000,000 rows scroll smoothly and memory stays bounded at the cap.
+
+How it works:
+- **Batches on demand.** The first batch shows at once and the stream stays open; the grid asks for the next batch as you near the last loaded row, until the rows run out or reach the max rows setting.
+- **Timeout.** The engine client times a stream from when it opens, so a result left open while you read would time out. The UI times only the steps that run (opening, fetching a batch) and adds them up.
+- **Writes.** The engine refuses a write while a result stream is open on the same database (reads and other databases are fine). `conn/local.js` then closes the open results on that database and retries the write; those results keep their rows and say a write closed the rest.
+- **CSV export** writes every row: from memory if the result is complete, else by running the query again (a query that returns rows never writes) and streaming it to the file. Chrome and Edge write straight to disk through a save dialog; other browsers gather the file in memory first.
+- **Measured** with 1,000,000 rows (family cross product): 17 s to load by jumping to the end, 32 rows in the DOM, about 210 MB of heap, 60 fps median while scrolling. Results taller than 15,000,000 px scroll scaled, so the scrollbar keeps working past browser height limits.
 
 ### M5 Explain, analyze & messages
 - [ ] Explain and Explain analyze from the Run menu and the toolbar

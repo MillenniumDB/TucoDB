@@ -47,7 +47,7 @@ ui/
     conn/local.js     the engine in a Web Worker; the only module that imports vendor/tucodb
     editor/           CodeMirror setup and theme (editor.js), MQL highlighting and completions (mql.js)
     shell/            frame (rail, sidebar width), sidebar and its database list, dock and tab, settings drawer, import drawer and its review list, keys, split, status
-    views/            one module per tab type (home.js, query.js), plus results.js inside query tabs
+    views/            one module per tab type (home.js, query.js); inside query tabs: results.js (Results, Plan, Messages), result-set.js (one run: loads batches on demand, timeout), result-grid.js (status bar, filter, detail panel), grid.js (the virtual grid), export.js (CSV)
   vendor/
     codemirror/       CodeMirror 6 bundled into one ESM file, and its license
     dockview/         dockview-core ESM build, its CSS and license

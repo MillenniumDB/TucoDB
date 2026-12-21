@@ -18,6 +18,24 @@ export function formatValue(v) {
   return { text: String(v), kind };
 }
 
+/**
+ * A value as plain JSON data, for copying and the detail panel: nodes and edges become their MQL
+ * names, paths their text, tensors arrays of numbers, dates ISO strings, bytes hex.
+ */
+export function plainValue(v) {
+  if (v == null || typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v ?? null;
+  if (typeof v === "bigint") return Number.isSafeInteger(Number(v)) ? Number(v) : String(v);
+  if (Array.isArray(v)) return v.map(plainValue);
+  if (isPlainObject(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plainValue(x)]));
+  if (v instanceof Date) return v.toISOString();
+  if (v instanceof Uint8Array) return `0x${[...v].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  if (v.constructor?.name === "Tensor") return [...v];
+  return String(v);
+}
+
+/** The text a cell copies: strings as they are, everything else as shown. */
+export const copyText = (v) => (typeof v === "string" ? v : formatValue(v).text);
+
 /** A value nested in a list or dict: strings get quotes so "1" and 1 look different. */
 function inner(v) {
   if (typeof v === "string") return JSON.stringify(v);
@@ -27,6 +45,7 @@ function inner(v) {
 }
 
 function isPlainObject(v) {
+  if (v === null || typeof v !== "object") return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
 }
