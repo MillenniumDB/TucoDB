@@ -9,6 +9,7 @@ import {
   syntaxHighlighting, tags as t, toggleComment,
 } from "../../vendor/codemirror/codemirror.js";
 import { mql, mqlCompletions } from "./mql.js";
+import { findBar } from "./search.js";
 
 const highlight = HighlightStyle.define([
   { tag: t.keyword, color: "var(--syn-kw)", fontWeight: "600" },
@@ -49,9 +50,11 @@ const theme = EditorView.theme({
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--acc-soft)", color: "var(--tx)" },
   ".cm-completionDetail": { color: "var(--tx3)", fontStyle: "normal", marginLeft: "1em", fontFamily: "var(--font-ui)", fontSize: "11px" },
   ".cm-completionMatchedText": { textDecoration: "none", color: "var(--acc)", fontWeight: "600" },
-  ".cm-panels": { backgroundColor: "var(--s0)", color: "var(--tx)", borderColor: "var(--line)" },
-  ".cm-panels input, .cm-panels button": { fontFamily: "var(--font-ui)" },
-  ".cm-searchMatch": { backgroundColor: "color-mix(in oklch, var(--warn) 30%, transparent)" },
+  // The find bar (search.js) sits in the top panel and styles itself with our classes.
+  ".cm-panels": { backgroundColor: "var(--s0)", color: "var(--tx)" },
+  ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
+  ".cm-searchMatch": { backgroundColor: "color-mix(in oklch, var(--warn) 28%, transparent)", borderRadius: "2px" },
+  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "color-mix(in oklch, var(--acc) 38%, transparent)" },
 });
 
 /**
@@ -83,7 +86,7 @@ export function createEditor(parent, { doc = "", placeholder: hint, onRun, schem
           ...defaultKeymap, ...searchKeymap, ...historyKeymap,
           indentWithTab,
         ]),
-        mql, syntaxHighlighting(highlight), theme,
+        findBar, mql, syntaxHighlighting(highlight), theme,
         hint ? placeholder(hint) : [],
         EditorView.contentAttributes.of({ "aria-label": "MQL editor", spellcheck: "false" }),
       ],

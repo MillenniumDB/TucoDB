@@ -71,7 +71,8 @@ export { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLi
 export { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } from "@codemirror/commands";
 export { StreamLanguage, HighlightStyle, syntaxHighlighting, bracketMatching, indentOnInput } from "@codemirror/language";
 export { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, startCompletion } from "@codemirror/autocomplete";
-export { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+export { search, searchKeymap, highlightSelectionMatches, SearchQuery, setSearchQuery, getSearchQuery,
+  findNext, findPrevious, selectMatches, replaceNext, replaceAll, closeSearchPanel } from "@codemirror/search";
 export { tags } from "@lezer/highlight";
 `,
 };

@@ -47,7 +47,7 @@ export function create() {
 
   const editor = h("div", { class: "editor" });
   const ed = createEditor(editor, {
-    placeholder: "Write MQL here, then press Ctrl+Enter.   MATCH (?n) RETURN ?n LIMIT 10",
+    placeholder: "MATCH (?n) RETURN ?n LIMIT 100",
     onRun: (mode) => run(mode),
     schema: () => (target() ? dbs.schema(target()) : Promise.resolve(null)),
   });

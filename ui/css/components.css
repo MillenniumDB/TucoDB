@@ -34,6 +34,27 @@
 @keyframes ping { 0% { box-shadow: 0 0 0 0 var(--acc-line); } 70%, 100% { box-shadow: 0 0 0 8px transparent; } }
 @media (prefers-reduced-motion: reduce) { .btn.ping::after { animation: none; box-shadow: 0 0 0 2px var(--acc-line); } }
 
+/* Toggle button (on/off), e.g. match case in the find bar */
+.btn.toggle { min-width: calc(var(--ctl-h) - 6px); justify-content: center; padding: 0 5px; }
+.btn.toggle[aria-pressed="true"] { background: var(--acc-soft); color: var(--acc); box-shadow: inset 0 0 0 1px var(--acc-line); }
+.btn.toggle.word { text-decoration: underline; text-underline-offset: 3px; }
+.btn.mono, .btn.toggle.mono { font-family: var(--font-mono); }
+
+.input.sm { height: calc(var(--ctl-h) - 4px); font-size: .95em; }
+.input.bad, .input.bad:focus { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 15%, transparent); }
+
+/* Find bar (editor, Ctrl+F) */
+.find-bar { display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; font-family: var(--font-ui); }
+.find-row { display: flex; align-items: center; gap: 4px; }
+.find-row .input { width: 240px; font-family: var(--font-mono); }
+.find-row[hidden] { display: none; }
+.find-row:last-child .input { margin-left: calc(var(--ctl-h) - 6px + 4px); } /* line up under Find, past the chevron */
+.find-toggles { display: flex; gap: 2px; margin: 0 4px; }
+.find-count { min-width: 52px; padding: 0 6px; font: 500 11.5px var(--font-mono); color: var(--tx3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.find-count.none { color: var(--bad); }
+.find-bar .expand .ic { transition: transform .15s var(--ease); }
+.find-bar .expand.open .ic { transform: rotate(90deg); }
+
 /* "or" between two alternatives */
 .or-sep { display: flex; align-items: center; gap: 12px; margin: 16px 0; font-size: 12px; color: var(--tx3); }
 .or-sep::before, .or-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
