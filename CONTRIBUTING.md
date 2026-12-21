@@ -154,6 +154,38 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`. The version must be the
 CI (`.github/workflows/ci.yml`) also runs on `v*` tags or when started by hand. It doesn't run on
 pull requests.
 
+### Self-hosted macOS runner (one-time setup)
+
+`build-macos` defaults to an Apple Silicon self-hosted runner (`[self-hosted, macOS, ARM64]`) so
+releases don't wait on GitHub's hosted macOS queue.
+
+1. **Prerequisites on the Mac:** Xcode Command Line Tools (`xcode-select --install`) and `rustup`
+   (`https://rustup.rs`). Node.js, Python, and `maturin` are installed automatically by the
+   workflow.
+2. **Register the runner:** open **Settings → Actions → Runners → New self-hosted runner** on
+   GitHub, pick **macOS** and **ARM64**, and run the download and `./config.sh` commands inside a
+   dedicated folder (e.g. `~/actions-runner`). Accept the default labels (`self-hosted`, `macOS`,
+   `ARM64`), and skip installing it as a background service.
+
+### Release checklist
+
+1. **Dry-run:** start `./run.sh` inside `~/actions-runner` on the Mac until it prints
+   `Listening for Jobs`, then run **Actions → Release → Run workflow** (`workflow_dispatch`) on
+   `master` (leave `use_hosted_macos` unchecked; check it only if you want GitHub's `macos-latest`
+   instead). Stop `./run.sh` with `Ctrl+C` once the dry-run succeeds.
+2. **Prepare the version:** ensure the version matches across all 6 manifests listed above, and
+   replace `Unreleased` with the release date in `CHANGELOG.md`. Commit and push to `master`.
+3. **Publish:** start `./run.sh` on the Mac, then tag and push:
+
+   ```bash
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+4. **Stop the runner:** press `Ctrl+C` on the Mac once `build-macos` (or the release workflow)
+   finishes. Because `release.yml` only triggers on `v*` tags and manual runs, external PRs cannot
+   execute on the self-hosted runner.
+
 ## Rules
 
 - Never commit generated `*.db` files.
