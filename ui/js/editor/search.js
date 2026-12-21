@@ -77,7 +77,7 @@ function createPanel(view) {
     reBtn.setAttribute("aria-pressed", String(query.regexp));
   }
 
-  /** "2/5", "?/5", "No results", "Bad regex", or nothing while the field is empty. */
+  /** "2/5", "5", "No results", "Bad regex", or nothing while the field is empty. */
   function recount(state) {
     const query = getSearchQuery(state);
     findField.classList.toggle("bad", !!query.search && !query.valid);
@@ -94,8 +94,8 @@ function createPanel(view) {
       if (m.value.from === sel.from && m.value.to === sel.to) current = n;
     }
     const total = `${n}${n >= COUNT_MAX ? "+" : ""}`;
-    // "2/5", or "?/5" when the cursor is not on a match.
-    count.textContent = n === 0 ? "No results" : `${current || "?"}/${total}`;
+    // "2/5" on a match; just the total ("5") when the cursor is not on one.
+    count.textContent = n === 0 ? "No results" : current ? `${current}/${total}` : total;
     count.classList.toggle("none", n === 0);
   }
 
