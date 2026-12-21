@@ -44,7 +44,7 @@ pub struct DatabaseConfig {
     /// Acquire an OS-level file lock (`try_lock` / `try_lock_shared`) to prevent concurrent writers
     /// across processes from corrupting the single `.db` file. Defaults to `true`.
     pub lock_file: bool,
-    /// The virtual file system backing this database (defaults to [`Vfs::Os`] when the `os-fs`
+    /// The virtual file system backing this database (defaults to `Vfs::Os` when the `os-fs`
     /// feature is enabled, or [`Vfs::Memory`] otherwise).
     pub vfs: Vfs,
 }

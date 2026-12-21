@@ -26,12 +26,17 @@ exclude = [
     "bindings/",
     "docs/",
     "scripts/",
+    "ui/",
     ".agents/",
+    ".claude/",
     ".github/",
     ".vscode/",
     ".editorconfig",
+    ".git-blame-ignore-revs",
     ".gitattributes",
     "AGENTS.md",
+    "CONTRIBUTING.md",
+    "Dockerfile",
 ]
 
 [[bin]]

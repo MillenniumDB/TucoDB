@@ -1125,7 +1125,7 @@ impl BufferManager {
 
     /// Flushes all dirty pages belonging to `graph_id` to disk and syncs that file.
     ///
-    /// Torn frames (see [`Self::repair_torn_frame_locked`]) are skipped, never written; the other
+    /// Torn frames (see `Self::repair_torn_frame_locked`) are skipped, never written; the other
     /// pages are still flushed and synced, then `TornPage` is returned.
     pub fn flush_graph(&self, graph_id: u32) -> Result<()> {
         self.flush_frames(Some(graph_id))

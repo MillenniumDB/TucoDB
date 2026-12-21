@@ -17,14 +17,6 @@ Requires Python **3.11 or newer**.
 pip install tucodb
 ```
 
-> **Not on PyPI yet.** Until the first release, build it from a clone of the repository. This
-> needs Rust 1.89+ and [maturin](https://www.maturin.rs):
->
-> ```bash
-> pip install maturin
-> maturin develop --release --manifest-path bindings/python/Cargo.toml   # into the active virtualenv
-> ```
-
 ## Embedded database
 
 ```python

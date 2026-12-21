@@ -53,7 +53,7 @@ pub fn read_size(bytes: &[u8]) -> (usize, usize) {
 /// `STR_CHAIN_END_TAG | append_offset` instead of a page number: the byte offset within that page
 /// where the next blob will be written. Without it the append position cannot be recovered when
 /// the last page is a continuation of a multi-page blob (it then starts with payload bytes, not a
-/// length prefix). Legacy files store `0` there and are handled by [`StringManager::scan_chain`].
+/// length prefix). Legacy files store `0` there and are handled by `StringManager::scan_chain`.
 pub const STR_CHAIN_END_TAG: u32 = 0x8000_0000;
 
 /// Encodes the end-of-chain marker for the last string page.

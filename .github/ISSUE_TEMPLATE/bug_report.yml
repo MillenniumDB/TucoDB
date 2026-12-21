@@ -1,0 +1,75 @@
+name: Bug report
+description: Report a bug, wrong query result, crash, or packaging issue in TucoDB
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping test the TucoDB beta! Please share enough detail to reproduce the issue.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Interface / binding
+      options:
+        - CLI (`tucodb`)
+        - Rust crate (`tucodb`)
+        - Python (`tucodb`)
+        - Node.js (`tucodb`)
+        - Browser / WebAssembly (`@tucodb/wasm`)
+        - HTTP server / Docker (`tucodb-server`)
+        - TypeScript client (`@tucodb/client`)
+        - Admin UI / MCP
+        - Documentation
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: TucoDB version
+      placeholder: "e.g. 0.1.0 or commit SHA"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and runtime
+      placeholder: "e.g. Ubuntu 24.04 x86_64, Python 3.12 / Node 20 / Chrome 135"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug, error message, or wrong result.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Include a small `.qm` snippet, MQL query, or code sample that reproduces the issue.
+      placeholder: |
+        Dataset (.qm):
+        ```text
+        A :Person name:"Ada"
+        ```
+
+        Query (MQL):
+        ```text
+        MATCH (?p :Person) RETURN ?p.name
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: false

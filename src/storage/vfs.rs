@@ -5,12 +5,12 @@
 //! `std::fs` directly.
 //!
 //! Built-in backends:
-//! - [`Vfs::Os`] (requires the default `os-fs` feature): direct pass-through to `std::fs`.
+//! - `Vfs::Os` (requires the default `os-fs` feature): direct pass-through to `std::fs`.
 //! - [`Vfs::Memory`]: lean in-memory file system ([`MemFs`]), suitable for WASM, ephemeral graphs,
 //!   and snapshot import/export.
 //! - [`Vfs::Custom`]: pluggable trait-based backend ([`VfsBackend`] / [`FileBackend`]), e.g. for
 //!   browser OPFS `FileSystemSyncAccessHandle` pools.
-//! - [`Vfs::Sim`] (test builds and the `crash-sim` feature): simulated crash-testing file system.
+//! - `Vfs::Sim` (test builds and the `crash-sim` feature): simulated crash-testing file system.
 
 use std::ffi::OsString;
 #[cfg(feature = "os-fs")]

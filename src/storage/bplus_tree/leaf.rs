@@ -39,8 +39,8 @@ pub struct SearchLeafWithParent<const N: usize> {
 /// - [0..4]: `value_count: u32` (little-endian)
 /// - [4..8]: `next_leaf: u32` (little-endian, page number of next leaf, 0 if none)
 /// - [8..8+bitset_bytes]: `redundant_bitset: BitSet<N>`
-/// - [redundant_bytes]: `redundant_count = bitset.count_ones()` bytes
-/// - [records]: `value_count * (N - redundant_count)` bytes
+/// - `[redundant_bytes]`: `redundant_count = bitset.count_ones()` bytes
+/// - `[records]`: `value_count * (N - redundant_count)` bytes
 #[derive(Clone)]
 pub struct BPlusTreeLeaf<const N: usize> {
     pub(crate) page: PageGuard,
@@ -529,7 +529,7 @@ impl<const N: usize> BPlusTreeLeaf<N> {
         }
     }
 
-    /// Decodes and returns the full Record<N> at `pos`.
+    /// Decodes and returns the full `Record<N>` at `pos`.
     pub fn get_record(&self, data: &[u8], pos: usize) -> Record<N> {
         let mut out = Record::zero();
         self.set_redundant_record(data, &mut out);

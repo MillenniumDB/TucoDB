@@ -130,7 +130,7 @@ docs/               guides, references, internals and development notes
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`. The version must be the same in
 `Cargo.toml`, `bindings/python/pyproject.toml`, `bindings/python/python/tucodb/__init__.py`,
-`bindings/node/package.json` and `bindings/wasm/package.json`. The workflow:
+`bindings/node/package.json`, `bindings/wasm/package.json` and `bindings/client-ts/package.json`. The workflow:
 
 - checks that `tucodb` and `tucodb-server` (with `ui,mcp`) build on Linux, macOS and Windows.
   Standalone binaries are not distributed during the beta;
@@ -139,16 +139,14 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`. The version must be the
   [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (locally:
   `node bindings/node/scripts/build.mjs --release --target x86_64-unknown-linux-gnu --glibc 2.17`);
   the Python wheels get the same floor from manylinux2014;
-- publishes to crates.io, PyPI, npm (`tucodb`, its prebuilt addons `@tucodb/node-<platform>`, and
-  `@tucodb/wasm`) and Docker Hub, for each registry
+- publishes to crates.io, PyPI, npm (`tucodb`, its prebuilt addons `@tucodb/node-<platform>`,
+  `@tucodb/wasm` and `@tucodb/client`) and Docker Hub, for each registry
   whose credentials are set. PyPI uses Trusted Publishing: no secret, but the job runs in the GitHub
   environment `pypi`, which must exist and match the trusted publisher configured on PyPI. The
   npm and crates.io tokens are the repository secrets `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN`;
   Docker Hub uses `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, and the image name `tucodb/tucodb` can be changed with the repository
   variable `DOCKERHUB_IMAGE`. The image is built natively for x86-64 and ARM64 and published as
   `<version>`, plus `latest` for non-prerelease versions.
-
-It does not publish `@tucodb/client` yet.
 
 CI (`.github/workflows/ci.yml`) also runs on `v*` tags or when started by hand. It doesn't run on
 pull requests.

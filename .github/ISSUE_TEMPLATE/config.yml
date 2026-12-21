@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://github.com/MillenniumDB/TucoDB/blob/master/docs/README.md
+    about: Guides, MQL reference, HTTP API reference, and engine internals

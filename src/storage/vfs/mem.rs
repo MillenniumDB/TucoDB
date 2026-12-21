@@ -1,6 +1,6 @@
 //! Lean in-memory virtual file system for `Vfs::Memory`.
 //!
-//! Unlike [`super::sim::SimFs`] (which duplicates every file and records every operation to model
+//! Unlike `super::sim::SimFs` (which duplicates every file and records every operation to model
 //! power-loss crashes), `MemFs` keeps a single mutable byte buffer per file behind an `Arc`, so
 //! removed files (such as committed rollback journals) reclaim their memory immediately once all
 //! open handles drop. It also enforces shared/exclusive advisory locks matching OS `flock`

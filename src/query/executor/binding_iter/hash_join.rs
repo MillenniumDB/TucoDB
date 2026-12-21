@@ -22,7 +22,7 @@ pub enum HashJoinKind {
 /// Supports arbitrary `(left_key, right_key)` equi-join pairs (including property-value joins
 /// such as `?a.city == ?b.city`). Pairs match when every key pair is `==`: null matches null,
 /// NaN matches nothing, numbers match across types. The table is keyed by a coarser hash key
-/// (see [`HashJoin::extract_key`]) and each candidate in a bucket is confirmed with `==`.
+/// (see `HashJoin::extract_key`) and each candidate in a bucket is confirmed with `==`.
 #[derive(Debug)]
 pub struct HashJoin {
     left: Box<dyn BindingIter>,

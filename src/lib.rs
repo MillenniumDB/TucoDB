@@ -1,3 +1,62 @@
+//! Embedded property graph database engine with MQL queries, ACID transactions,
+//! full-text/BM25 search, and exact vector/hybrid search.
+//!
+//! Most users should start with [`Database`], [`Params`], [`WriteTransaction`],
+//! [`RowStream`], [`Value`], and [`Tensor`].
+//!
+//! # Quick Start
+//!
+//! ```no_run
+//! use tucodb::{Database, Params, Value};
+//!
+//! fn main() -> tucodb::Result<()> {
+//!     let db = Database::open_or_create("my_graph")?;
+//!
+//!     // Auto-committed parameterized write.
+//!     db.execute_with_params(
+//!         "INSERT (Ada :Person {name: $name, born: $born})",
+//!         &Params::new().set("name", "Ada Lovelace").set("born", 1815_i64),
+//!     )?;
+//!
+//!     // Multi-statement ACID write transaction (rolls back on drop if not committed).
+//!     {
+//!         let mut tx = db.begin_write()?;
+//!         tx.execute(
+//!             r#"INSERT (Alan :Person {name: "Alan Turing", born: 1912}), (Ada)-[:Inspired]->(Alan)"#,
+//!         )?;
+//!         tx.commit()?;
+//!     }
+//!
+//!     // Parameterized read query.
+//!     let result = db.query_with_params(
+//!         "MATCH (?p :Person) WHERE ?p.born > $year RETURN ?p, ?p.name AS ?name",
+//!         &Params::new().set("year", 1900_i64),
+//!     )?;
+//!     for row in result.iter() {
+//!         if let Some(Value::Node(id)) = row.get_by_name("?p") {
+//!             println!("{:?} {:?}", db.node_name(*id)?, row.get_by_name("?name"));
+//!         }
+//!     }
+//!
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # Cargo Features
+//!
+//! | Feature | Default | Description |
+//! | :--- | :--- | :--- |
+//! | `os-fs` | yes | OS filesystem backend (`Vfs::Os`), file locking, and `Database::import_from_file`. |
+//! | `bulk-import` | yes | On-disk external-sort spillover (`tempfile`) for large bulk imports (enables `os-fs`). |
+//! | `crash-sim` | no | Simulated filesystem for crash-consistency testing. |
+//!
+//! Compile with `default-features = false` for `wasm32-unknown-unknown` or custom [`Vfs`] backends.
+//!
+//! # Modules
+//!
+//! The high-level embedded API lives in [`db`]. The [`catalog`], [`query`], and [`storage`]
+//! modules expose lower-level engine internals whose APIs may change before `1.0`.
+
 pub mod catalog;
 pub mod db;
 pub mod error;

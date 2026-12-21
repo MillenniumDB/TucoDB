@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest an MQL feature, binding improvement, or optimization
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the use case or limitation you ran into.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Share any API, MQL syntax, or CLI design ideas if you have them.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links, dataset scale, or alternatives you considered.
+    validations:
+      required: false

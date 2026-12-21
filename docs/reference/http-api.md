@@ -26,7 +26,7 @@ The `/v1` JSON API of `tucodb-server`. To run the server, see the [server guide]
 | `GET /v1/dbs/{name}/snapshot` | `admin` | Flush + hold read permit briefly to stream a consistent graph snapshot (`graph.db`, tensors included) | `application/x-tar` stream |
 | `POST /v1/dbs/{name}/snapshot` | `admin` | Restore/upload a graph snapshot into a new graph | `{ "name": "...", "restored": true }` |
 | `GET /v1/tokens` | `admin` | List token metadata (ID, label, role, graphs, created_at — never secrets) | `{ "tokens": [...] }` |
-| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["family"] }`) | `{ "id": "tok_...", "token": "hdb_...", ... }` (the token is shown only once) |
+| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["family"] }`) | `{ "id": "tok_...", "token": "tdb_...", ... }` (the token is shown only once) |
 | `DELETE /v1/tokens/{id}` | `admin` | Revoke a token immediately | `{ "id": "...", "revoked": true }` |
 
 ### Each database (`/v1/dbs/{name}/...`, or `/v1/...` in single-database mode)

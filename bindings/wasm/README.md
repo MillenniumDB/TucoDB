@@ -8,9 +8,6 @@ Browser-safe WebAssembly bindings for **TucoDB**, an embedded property graph dat
 npm install @tucodb/wasm
 ```
 
-> **Not on npm yet.** Until the first release, build it from source; see
-> [Building from Source](#building-from-source).
-
 ## Architecture (Main-Thread Safe by Default)
 
 - **Main-thread client (`@tucodb/wasm`)**: 100% `async` (`Promise` / `AsyncIterable`). Automatically spawns a Dedicated Web Worker so queries, indexing, and I/O never freeze UI rendering or input.

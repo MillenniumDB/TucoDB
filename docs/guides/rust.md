@@ -5,14 +5,18 @@ folder.
 
 ## Install
 
-The crate isn't on crates.io yet. Until it is, use it from Git:
+You need Rust **1.89 or newer**.
+
+```bash
+cargo add tucodb
+```
+
+Or add it to `Cargo.toml`:
 
 ```toml
 [dependencies]
-tucodb = { git = "https://github.com/MillenniumDB/TucoDB" }
+tucodb = "0.1"
 ```
-
-Once it's published, this will become `cargo add tucodb`. You need Rust **1.89 or newer**.
 
 ### Cargo features
 

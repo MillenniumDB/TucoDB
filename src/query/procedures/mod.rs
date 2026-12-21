@@ -1,6 +1,6 @@
 //! Every procedure that MQL can run with `CALL <name>(...) [YIELD ...]`.
 //!
-//! A procedure declares its name, arguments and columns in [`PROCEDURES`]. Parsing, matching
+//! A procedure declares its name, arguments and columns in `PROCEDURES`. Parsing, matching
 //! arguments by position or name, and checking their types work from that declaration, so adding
 //! a procedure means adding one entry and the function it runs.
 

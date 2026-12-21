@@ -9,13 +9,11 @@ It mirrors the embedded bindings' API, so switching from embedded to remote is c
 
 ## Install
 
-> **Not on npm yet.** This package isn't published, and the release workflow doesn't publish it
-> yet either. Build it from a clone of the repository and install it from the folder:
->
-> ```bash
-> cd bindings/client-ts && npm install && npm run build
-> cd /your/project && npm install /path/to/TucoDB/bindings/client-ts
-> ```
+Requires Node.js **18 or newer** (or any modern browser with `fetch`).
+
+```bash
+npm install @tucodb/client
+```
 
 ```ts
 import { connect, Tensor } from "@tucodb/client";

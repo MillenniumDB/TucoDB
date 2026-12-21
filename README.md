@@ -47,10 +47,10 @@ Pick the guide for how you want to use TucoDB:
 | Run it as a **server** (HTTP API, Docker, admin UI, MCP) | [Server guide](docs/guides/server.md) |
 | Talk to a server from **TypeScript / the browser** | [TypeScript client](bindings/client-ts/README.md) |
 
-> **Not published yet.** The first release will put TucoDB on PyPI (`pip install tucodb`),
-> npm (`tucodb`, `@tucodb/wasm`), crates.io (`tucodb`) and Docker Hub (`tucodb/tucodb`). There
-> are no standalone downloads during the beta. Until then, each guide explains how to build from
-> source.
+> **Installation.** TucoDB is distributed on PyPI (`pip install tucodb`), npm (`tucodb`,
+> `@tucodb/wasm`, `@tucodb/client`), crates.io (`tucodb`) and Docker Hub (`tucodb/tucodb`).
+> Standalone CLI/server binary downloads are not provided during the beta; install the CLI with
+> `cargo install tucodb` or use the Docker image.
 
 ## Learn MQL
 

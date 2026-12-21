@@ -15,17 +15,6 @@ Requires Node.js **18 or newer**.
 npm install tucodb
 ```
 
-> **Not on npm yet.** Until the first release, build it from a clone of the repository. This
-> needs Rust 1.89+:
->
-> ```bash
-> cd bindings/node
-> npm install
-> npm run build:release        # builds the native addon
-> ```
->
-> Then install it into your project with `npm install /path/to/TucoDB/bindings/node`.
-
 ## Example
 
 ```js

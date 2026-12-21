@@ -136,7 +136,7 @@ In `--data-dir` mode, graph operations are scoped under `/v1/dbs/{name}/...`. In
 | `GET /v1/dbs/{name}/snapshot` | `admin` | Flush + hold read permit briefly to stream a consistent graph snapshot (`graph.db`) | `application/x-tar` (or bundle) stream |
 | `POST /v1/dbs/{name}/snapshot` | `admin` | Restore/upload a graph snapshot into a new graph | `{ "name": "...", "restored": true }` |
 | `GET /v1/tokens` | `admin` | List token metadata (ID, label, role, graphs, created_at — never secrets) | `{ "tokens": [...] }` |
-| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["family"] }`) | `{ "id": "...", "token": "hdb_..." }` *(shown once)* |
+| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["family"] }`) | `{ "id": "...", "token": "tdb_..." }` *(shown once)* |
 | `DELETE /v1/tokens/{id}` | `admin` | Revoke a token immediately | `{ "id": "...", "revoked": true }` |
 
 #### Per-Graph Query & Data Endpoints (`/v1/dbs/{name}/...` or `/v1/...` for `default`)

@@ -30,7 +30,7 @@ fn resolve_endpoint(target: &VarOr<NodeId>, ctx: &ExecutionContext) -> u64 {
 ///
 /// Compared to the general DFA enumerator:
 /// - No `RpqDfa` transition table indirection (holds `(label_id, inverse)` directly).
-/// - No `dfa_state` in frontier or `visited` — uses an adaptive 1-bit-per-node [`NodeVisitedSet`].
+/// - No `dfa_state` in frontier or `visited` — uses an adaptive 1-bit-per-node `NodeVisitedSet`.
 /// - Every newly discovered node is immediately a shortest-path solution (no `is_final_state`
 ///   or `reached_final` checks).
 /// - Sorts each BFS level by `node_id` and streams lazily through a single [`SortedLabelCursor`]
@@ -339,7 +339,7 @@ struct BfsLevelEntry {
 /// - Sorts each BFS level by `(dfa_state, node_id)` and sweeps each `(dfa_state, transition)` run
 ///   through a single [`SortedLabelCursor`] for leaf-page locality without root-to-leaf descents.
 /// - Pauses mid-cursor and resumes on the next `next()` call (`LIMIT k` short-circuits immediately).
-/// - Uses adaptive dense-bitset [`ProductVisitedSet`] / [`NodeVisitedSet`] for cache-resident BFS.
+/// - Uses adaptive dense-bitset `ProductVisitedSet` / `NodeVisitedSet` for cache-resident BFS.
 /// - Compile-time `MULTIPLE_FINAL == false` skips `reached_final` because the DFA has a single
 ///   accepting state and `visited` already guarantees each `(node, final_state)` is hit once.
 /// - Compile-time `MATERIALIZE_PATH == false` allocates no path arena at all (endpoint-only BFS).
@@ -761,7 +761,7 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool> BindingIdIter
 /// `end` endpoints are bound.
 ///
 /// Optimizations:
-/// - Adaptive dense-bitset [`ProductVisitedSet`] / [`NodeVisitedSet`] with dirty-word clearing.
+/// - Adaptive dense-bitset `ProductVisitedSet` / `NodeVisitedSet` with dirty-word clearing.
 /// - Single-label fast path (`:L+`, `:L*`, `^:L+`, `^:L*`) eliminating DFA state tracking.
 /// - Edge-work-balanced frontier selection (`edges_scanned + frontier_len`) to resist power-law hubs.
 /// - Sorted-frontier B+Tree leapfrog seeking ([`SortedLabelCursor`]) for leaf-page locality.

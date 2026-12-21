@@ -18,10 +18,8 @@ Cargo, or run it from the Docker image.
 You need Rust **1.89 or newer** ([rustup.rs](https://rustup.rs)).
 
 ```bash
-cargo install --git https://github.com/MillenniumDB/TucoDB tucodb   # puts `tucodb` in ~/.cargo/bin
+cargo install tucodb           # puts `tucodb` in ~/.cargo/bin
 ```
-
-Once TucoDB is on crates.io, this becomes `cargo install tucodb`.
 
 To work from a clone instead:
 

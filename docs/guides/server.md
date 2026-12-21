@@ -84,7 +84,7 @@ With an admin token, every request except `GET /v1/health` must send
 curl -X POST http://127.0.0.1:7687/v1/tokens \
   -H "Authorization: Bearer change-me" -H "Content-Type: application/json" \
   -d '{"label": "dashboard", "role": "read-only", "graphs": ["people"]}'
-# {"id":"tok_…","token":"hdb_…", …}   the token is shown only once
+# {"id":"tok_…","token":"tdb_…", …}   the token is shown only once
 ```
 
 `graphs` limits the token to the listed databases. Revoke a token with
@@ -190,9 +190,6 @@ the MCP server, for x86-64 and ARM64. By default it runs the server in `--data-d
 ```bash
 docker run -p 7687:7687 -v tucodb-data:/data -e TUCODB_ADMIN_TOKEN=change-me tucodb/tucodb
 ```
-
-> **Not on Docker Hub yet.** Until the first release, build the image from a clone of the
-> repository: `docker build -t tucodb/tucodb .`
 
 The server listens on `0.0.0.0` inside the container, so it won't start without an admin token
 (or `--allow-unauthenticated`). Arguments after the image name replace the defaults. For example,

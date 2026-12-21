@@ -32,8 +32,16 @@ jobs:
         run: cargo clippy --locked --target wasm32-unknown-unknown --lib --no-default-features -- -D warnings
       - name: Run Clippy (tucodb_wasm wasm32)
         run: cargo clippy --locked -p tucodb_wasm --target wasm32-unknown-unknown -- -D warnings
+      - name: Run Clippy (tucodb-server)
+        run: cargo clippy --locked -p tucodb-server --all-targets --features mcp -- -D warnings
       - name: Run Clippy (integration test runner)
         run: cargo clippy --locked -p run-integration-tests --all-targets -- -D warnings
+      - name: Check rustdoc (default and no-default features)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --no-deps --lib
+          cargo doc --locked --no-deps --lib --no-default-features
       - name: Verify crate packaging
         run: cargo package --locked --no-verify
 
@@ -165,3 +173,38 @@ jobs:
       - name: Run Playwright Browser E2E tests (WebKit)
         working-directory: bindings/wasm
         run: npm run test:browser:webkit
+
+  client-ts-and-ui:
+    name: TypeScript Client & Admin UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install and build Admin UI assets
+        working-directory: ui
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm install && npm run typecheck && npm run build
+      - name: Build CLI and server (with Admin UI)
+        run: |
+          cargo build --locked --bin tucodb
+          cargo build --locked -p tucodb-server --features ui --bin tucodb-server
+      - name: Install, build, and test @tucodb/client (Node)
+        working-directory: bindings/client-ts
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm install && npm run build && npm run typecheck && npm test
+      - name: Run @tucodb/client Playwright E2E test (Chromium)
+        working-directory: bindings/client-ts
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
+      - name: Run Admin UI Playwright E2E tests (Chromium)
+        working-directory: ui
+        run: |
+          npx playwright install chromium
+          npm test

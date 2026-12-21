@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Check version consistency across Rust, Python, Node, WASM, and tag
+      - name: Check version consistency across Rust, Python, Node, WASM, client-ts, and tag
         id: check
         shell: bash
         run: |
@@ -51,6 +51,9 @@ jobs:
           wasm_pkg = json.loads(Path("bindings/wasm/package.json").read_text(encoding="utf-8"))
           wasm_ver = wasm_pkg["version"]
 
+          client_ts_pkg = json.loads(Path("bindings/client-ts/package.json").read_text(encoding="utf-8"))
+          client_ts_ver = client_ts_pkg["version"]
+
           # Normalize semver prerelease (e.g. 0.1.0-beta.1) to PEP 440 (0.1.0b1) for Python check
           def to_pep440(v: str) -> str:
               v = re.sub(r"-alpha\.(\d+)$", r"a\1", v)
@@ -64,6 +67,8 @@ jobs:
               errors.append(f"Node version ({node_ver}) != Cargo.toml ({rust_ver})")
           if wasm_ver != rust_ver:
               errors.append(f"WASM version ({wasm_ver}) != Cargo.toml ({rust_ver})")
+          if client_ts_ver != rust_ver:
+              errors.append(f"client-ts version ({client_ts_ver}) != Cargo.toml ({rust_ver})")
           if py_ver != expected_py:
               errors.append(f"pyproject.toml version ({py_ver}) != expected ({expected_py})")
           if py_init_ver != expected_py:
@@ -320,6 +325,44 @@ jobs:
           name: wasm-release-staged
           path: wasm-release
 
+  build-client-ts:
+    name: Build & Verify @tucodb/client Package
+    needs: verify-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build tucodb-server for client tests
+        run: cargo build --locked -p tucodb-server --bin tucodb-server
+      - name: Install client-ts devDependencies
+        working-directory: bindings/client-ts
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm install
+      - name: Build, typecheck, and run Node tests
+        working-directory: bindings/client-ts
+        run: npm run build && npm run typecheck && npm test
+      - name: Run Playwright browser E2E test (Chromium)
+        working-directory: bindings/client-ts
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
+      - name: Stage @tucodb/client npm package
+        shell: bash
+        run: |
+          mkdir -p client-ts-release
+          cp bindings/client-ts/package.json bindings/client-ts/LICENSE bindings/client-ts/README.md client-ts-release/
+          cp -r bindings/client-ts/dist client-ts-release/
+          (cd client-ts-release && npm pack --dry-run)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-ts-release-staged
+          path: client-ts-release
+
   # Builds the server image natively for each architecture. On a tag with Docker Hub credentials
   # (secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN) it pushes each image by digest for
   # publish-docker to combine; otherwise it only checks that the image builds.
@@ -386,7 +429,9 @@ jobs:
       - build-python-wheels
       - build-python-sdist
       - build-node-addons
+      - stage-npm
       - build-wasm
+      - build-client-ts
       - build-docker
     runs-on: ubuntu-latest
     permissions:
@@ -475,6 +520,7 @@ jobs:
       - verify-version
       - stage-npm
       - build-wasm
+      - build-client-ts
       - github-release
     runs-on: ubuntu-latest
     steps:
@@ -490,7 +536,11 @@ jobs:
         with:
           name: wasm-release-staged
           path: wasm-release
-      - name: Publish Node and WASM packages to npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-ts-release-staged
+          path: client-ts-release
+      - name: Publish Node, WASM, and client packages to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           IS_PRERELEASE: ${{ needs.verify-version.outputs.is_prerelease }}
@@ -512,6 +562,8 @@ jobs:
           (cd npm-release/main && npm publish --access public "${TAG_ARGS[@]}")
           echo "Publishing @tucodb/wasm package..."
           (cd wasm-release && npm publish --access public "${TAG_ARGS[@]}")
+          echo "Publishing @tucodb/client package..."
+          (cd client-ts-release && npm publish --access public "${TAG_ARGS[@]}")
 
   publish-docker:
     name: Publish to Docker Hub

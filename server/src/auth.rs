@@ -227,7 +227,7 @@ impl TokenStore {
         };
 
         let id = format!("tok_{}", random_b64_token(12)?);
-        let secret = format!("hdb_{}", random_b64_token(32)?);
+        let secret = format!("tdb_{}", random_b64_token(32)?);
         let hash_hex = encode_hex(&sha256_bytes(&secret));
         let created_at_unix_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
