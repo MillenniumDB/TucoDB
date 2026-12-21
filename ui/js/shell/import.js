@@ -1,43 +1,69 @@
-// Import data drawer: drop or pick .db and .qm files. Opened by the upload button in the Explorer
-// and by the Home cards.
+// Import data drawer. Opened by the upload button in the Explorer, the Home card and the
+// "Import data…" item of each tab's database chip, or by dropping files anywhere on the page.
+//
+// Two steps: first pick files (or ask for an empty database), then review the list, name each
+// database and import (shell/import-list.js).
 
 import * as actions from "../actions.js";
-import { button, drawer, dropZone, h } from "../dom.js";
-import { ACCEPT, FORMATS, handleFiles } from "../files.js";
+import { button, drawer, dropZone, h, toast } from "../dom.js";
+import { ACCEPT, FORMATS } from "../files.js";
 import { icon } from "../icons.js";
+import { createImportList } from "./import-list.js";
 
 export function initImport() {
-  const panel = drawer({
-    title: "Import data",
-    toggles: '[data-act="toggleImport"]',
-    body: [
-      dropZone({
-        big: true,
-        title: ["Drag and drop files here, or ", h("b", { text: "select files" })],
-        label: "Drag and drop files here, or select files",
-        lines: [
-          ["Supported formats: ", h("code", { text: ".qm" }), " and ", h("code", { text: ".db" })],
-          `Max file size: ${FORMATS.map((f) => `${f.label} for ${f.ext}`).join(", ")}`,
-        ],
-        accept: ACCEPT,
-        onFiles: (files) => { panel.close(); handleFiles(files); },
-      }),
-      h("div", { class: "or-sep", text: "or" }),
-      button({ label: "Start with an empty database", icon: "zap", class: "btn outline block", onClick: () => {
-        panel.close();
-        actions.run("newMemory");
-      } }),
-      h("p", { class: "drawer-note", text: "Files are read in this browser tab and never uploaded. Databases live in memory until you close the tab." }),
-    ],
+  const list = createImportList({ onChange: () => show(), onDone: () => { panel.close(); list.reset(); } });
+
+  const pick = h("div", {},
+    dropZone({
+      big: true,
+      title: ["Drag and drop files here, or ", h("b", { text: "select files" })],
+      label: "Drag and drop files here, or select files",
+      lines: [
+        ["Supported formats: ", h("code", { text: ".qm" }), " and ", h("code", { text: ".db" })],
+        `Max file size: ${FORMATS.map((f) => `${f.label} for ${f.ext}`).join(", ")}`,
+      ],
+      accept: ACCEPT,
+      onFiles: (files) => list.addFiles(files),
+    }),
+    h("div", { class: "or-sep", text: "or" }),
+    button({ label: "Start with an empty database", icon: "zap", class: "btn outline block", onClick: () => list.addEmpty() }));
+
+  const note = h("p", { class: "drawer-note", text: "Files are read in this browser tab and never uploaded. Databases live in memory until you close the tab." });
+  const panel = drawer({ title: "Import data", toggles: '[data-act="toggleImport"]', body: [pick, list.el, note], foot: list.foot });
+  const footEl = panel.el.querySelector(".drawer-foot");
+
+  // The review list replaces the picker while it has rows; the drop zone comes back when it empties.
+  function show() {
+    pick.hidden = list.active;
+    list.el.hidden = !list.active;
+    footEl.hidden = !list.active;
+  }
+  show();
+
+  // Files dropped on the open drawer join the list (the drop zone handles its own drops first).
+  panel.el.addEventListener("dragover", (e) => e.preventDefault());
+  panel.el.addEventListener("drop", (e) => {
+    if (e.defaultPrevented || !e.dataTransfer?.files.length) return;
+    e.preventDefault();
+    if (!list.addFiles([...e.dataTransfer.files])) toast("Wait for the current import to finish", "alert");
   });
 
-  actions.register("openImport", panel.open);
-  actions.register("toggleImport", panel.toggle);
-  initPageDrop(panel);
+  // A finished import is cleared once it is out of sight, so the next open starts fresh.
+  const open = () => {
+    if (list.phase === "finished") list.reset();
+    panel.open();
+  };
+  actions.register("openImport", open);
+  actions.register("toggleImport", () => (panel.el.classList.contains("on") ? panel.close() : open()));
+
+  initPageDrop((files) => {
+    open();
+    if (!list.addFiles(files)) toast("Wait for the current import to finish", "alert");
+  });
 }
 
-/** Files dragged anywhere over the page: a full-window target appears, and dropping imports them. */
-function initPageDrop(panel) {
+/** Files dragged anywhere over the page: a full-window target appears, and dropping adds them. */
+function initPageDrop(onFiles) {
   const overlay = h("div", { class: "page-drop", "aria-hidden": "true" },
     h("div", {}, icon("upload"), h("b", { text: "Drop to import" }), h("span", { text: ".db and .qm files" })));
   document.body.append(overlay);
@@ -57,9 +83,6 @@ function initPageDrop(panel) {
     e.preventDefault(); // never let the browser navigate to the file
     const wasOn = overlay.classList.contains("on");
     hide();
-    if (wasOn && e.dataTransfer.files.length) {
-      panel.close();
-      handleFiles([...e.dataTransfer.files]);
-    }
+    if (wasOn && e.dataTransfer.files.length) onFiles([...e.dataTransfer.files]);
   });
 }

@@ -80,12 +80,7 @@ export function tabs({ items, active, onChange }) {
 export function menu(trigger, items, { align } = {}) {
   const list = h("div", { class: `menu ${align ?? ""}`.trim(), role: "menu" });
   const wrap = h("div", { class: "menu-wrap" }, trigger, list);
-  wrap.setItems = (next) => list.replaceChildren(...next.map((it) => it === "-" ? h("hr") : h("button", {
-    type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
-    disabled: it.disabled, data: it.act ? { act: it.act } : null,
-    onClick: () => { wrap.classList.remove("open"); it.onClick?.(); },
-  }, it.icon && icon(it.icon), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }),
-    it.checked && icon("check", "tick"))));
+  wrap.setItems = (next) => list.replaceChildren(...menuItems(next, () => wrap.classList.remove("open")));
   wrap.setItems(items);
   trigger.setAttribute("aria-haspopup", "menu");
   trigger.addEventListener("click", (e) => {
@@ -97,10 +92,63 @@ export function menu(trigger, items, { align } = {}) {
   return wrap;
 }
 
+/** Menu entries: { icon, label, hint, kbd, act, checked, disabled, danger, onClick } or "-". */
+function menuItems(items, close) {
+  return items.map((it) => it === "-" ? h("hr") : h("button", {
+    type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
+    class: it.danger ? "danger" : null, disabled: it.disabled, data: it.act ? { act: it.act } : null,
+    onClick: () => { close(); it.onClick?.(); },
+  }, it.icon && icon(it.icon), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }),
+    it.checked && icon("check", "tick")));
+}
+
+/** A menu at the pointer, for a right click (or at the element, for the context-menu key). */
+export function contextMenu(e, items) {
+  e.preventDefault();
+  closeMenus();
+  const list = h("div", { class: "menu", role: "menu" });
+  const wrap = h("div", { class: "menu-wrap open ctx" }, list);
+  list.append(...menuItems(items, () => wrap.remove()));
+  document.body.append(wrap);
+  const at = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : (() => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { x: r.left + 24, y: r.bottom };
+  })();
+  // Keep it on screen.
+  const { width, height } = list.getBoundingClientRect();
+  wrap.style.left = `${Math.min(at.x, innerWidth - width - 8)}px`;
+  wrap.style.top = `${Math.min(at.y, innerHeight - height - 8)}px`;
+  list.querySelector("button:not([disabled])")?.focus();
+}
+
 export function closeMenus() {
-  document.querySelectorAll(".menu-wrap.open").forEach((w) => w.classList.remove("open"));
+  document.querySelectorAll(".menu-wrap.open").forEach((w) => (w.classList.contains("ctx") ? w.remove() : w.classList.remove("open")));
 }
 document.addEventListener("click", closeMenus);
+document.addEventListener("contextmenu", (e) => { if (!e.target.closest(".menu-wrap.ctx")) closeMenus(); }, true);
+window.addEventListener("blur", closeMenus);
+
+/**
+ * Ask before something that cannot be undone. Resolves true on confirm, false on cancel or Esc.
+ * danger: the confirm button is red.
+ */
+export function confirmDialog({ title, text, confirm = "OK", danger }) {
+  return new Promise((resolve) => {
+    const ok = button({ label: confirm, variant: danger ? "danger" : "primary" });
+    const cancel = button({ label: "Cancel", class: "btn outline" });
+    const dlg = h("dialog", { class: "dialog", "aria-label": title },
+      h("h2", { text: title }), text && h("p", { text }), h("div", { class: "dialog-foot" }, cancel, ok));
+    const done = (value) => { dlg.close(); dlg.remove(); resolve(value); };
+    ok.addEventListener("click", () => done(true));
+    cancel.addEventListener("click", () => done(false));
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(false); }); // Esc
+    dlg.addEventListener("keydown", (e) => e.stopPropagation()); // keep Esc from the global shortcuts
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) done(false); }); // the backdrop
+    document.body.append(dlg);
+    dlg.showModal();
+    cancel.focus(); // the safe choice by default
+  });
+}
 
 /** Collapsible sidebar section. Returns { el, body, setCount(n) }. */
 export function section({ title, open = true, actions = [], body = [] }) {

@@ -275,3 +275,69 @@ details.sec > summary .btn { margin: -4px -4px -4px 0; }
 .msg.warn .ic { color: var(--warn); }
 .msg .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg .took { font: 500 11.5px var(--font-mono); color: var(--tx3); font-variant-numeric: tabular-nums; }
+
+/* ---------- Import list (Import data drawer, shell/import-list.js) ---------- */
+.imp { margin-top: 10px; }
+.imp-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.imp-head b { font-weight: 650; }
+.imp-add { display: flex; gap: 2px; margin: 6px 0 0 -4px; }
+.imp-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r3); background: var(--s0); overflow: hidden; }
+.imp-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 8px 10px 12px; }
+.imp-row + .imp-row { border-top: 1px solid var(--line); }
+.imp-kind {
+  flex: none; width: 34px; height: 22px; margin-top: 3px; display: grid; place-items: center; border-radius: var(--r1);
+  font: 650 10px var(--font-mono); letter-spacing: .04em; background: var(--s2); color: var(--tx2);
+}
+.imp-kind.qm { background: var(--acc-soft); color: var(--acc); }
+.imp-kind.empty { background: color-mix(in oklch, var(--ok) 14%, transparent); color: var(--ok); }
+.imp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.imp-name { width: 100%; font: 13px var(--font-mono); }
+.imp-name[readonly] { border-color: transparent; background: transparent; padding-left: 0; box-shadow: none; font-weight: 600; }
+.imp-msg { font-size: 11.5px; color: var(--tx3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-row.bad .imp-name { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 12%, transparent); }
+.imp-row.bad .imp-msg { color: var(--bad); }
+.imp-row[data-state="failed"] .imp-msg { color: var(--bad); white-space: normal; }
+.imp-row[data-state="warn"] .imp-msg { color: var(--warn); }
+.imp-row[data-state="done"] .imp-msg { color: var(--tx2); }
+.imp-status { flex: none; display: grid; place-items: center; width: 24px; height: 28px; }
+.imp-status:empty { display: none; }
+.imp-status .ic { width: 16px; height: 16px; }
+.imp-row[data-state="done"] .imp-status .ic { color: var(--ok); }
+.imp-row[data-state="warn"] .imp-status .ic { color: var(--warn); }
+.imp-row[data-state="failed"] .imp-status .ic { color: var(--bad); }
+.imp-rejected {
+  display: flex; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: var(--r2);
+  border: 1px solid color-mix(in oklch, var(--warn) 40%, transparent); background: color-mix(in oklch, var(--warn) 8%, var(--s1));
+  font-size: 12px; color: var(--tx2);
+}
+.imp-rejected > .ic { flex: none; width: 15px; height: 15px; margin-top: 1px; color: var(--warn); }
+.imp-rejected > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.imp-rejected b { color: var(--tx); font-weight: 650; }
+.imp-foot { display: flex; align-items: center; gap: 8px; width: 100%; }
+.drawer-foot .imp-foot .btn { flex: none; min-width: 92px; }
+.imp-foot-note { flex: 1; font-size: 12px; color: var(--tx3); }
+.imp-foot:not(:has(.imp-foot-note:not([hidden]))) { justify-content: flex-end; }
+
+/* ---------- Context menu and confirm dialog (dom.js) ---------- */
+.menu-wrap.ctx { position: fixed; z-index: 80; display: block; }
+.menu-wrap.ctx > .menu { position: static; display: block; margin: 0; }
+.menu button.danger, .menu button.danger .ic { color: var(--bad); }
+.menu button.danger:hover { background: color-mix(in oklch, var(--bad) 12%, transparent); }
+
+.dialog {
+  width: min(400px, calc(100vw - 32px)); padding: 20px 20px 16px; border: 1px solid var(--line); border-radius: var(--r4);
+  background: var(--s1); color: var(--tx); box-shadow: var(--pop-shadow); animation: pop .16s var(--ease);
+}
+.dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+.dialog h2 { margin: 0 0 8px; font: 700 15px var(--font-ui); }
+.dialog p { margin: 0; color: var(--tx2); line-height: 1.5; }
+.dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.dialog-foot .btn { min-width: 84px; justify-content: center; }
+.dialog .btn.danger { background: var(--bad); color: oklch(1 0 0); box-shadow: 0 4px 14px -6px var(--bad); }
+.dialog .btn.danger:hover { background: color-mix(in oklch, var(--bad) 88%, black); }
+
+/* Inline rename in a list (Explorer) */
+.list .item.editing { padding-top: 3px; padding-bottom: 3px; background: none; }
+.list .item.editing .input { flex: 1; height: 24px; padding: 0 6px; font: 12.5px var(--font-mono); }
+.list .item.editing.bad .input { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 12%, transparent); }
+.list .item-error { margin: 0 8px 4px 26px; font-size: 11px; color: var(--bad); }

@@ -7,7 +7,7 @@
 //   const db = await conn.openFile(name, file)          a .db File, read on demand, never copied
 //   const { db, summary } = await conn.importQm(name, file)   a .qm File built into a memory database
 //     summary: { nodeCount, edgeCount, parsingErrors, errorMessages, totalSecs, ... }
-//   db.name, db.storage                 "memory" or "file" (changes to a file stay in this tab)
+//   db.name (yours to change), db.storage   "memory" or "file" (changes to a file stay in this tab)
 //   const res = await db.run(text, { timeoutMs, batchSize, signal });
 //     res.kind === "rows"     res.columns, await res.next(n) -> { rows: value[][], done }, await res.close()
 //     res.kind === "update"   res.summary   (already committed)
@@ -40,6 +40,10 @@ function wrap(err, client) {
   return new ConnError(code, message);
 }
 
+// Where each database lives inside the engine. Not its name: names can change, paths cannot.
+let pathCount = 0;
+const nextPath = () => `/db-${++pathCount}`;
+
 let pending = null;
 
 /** The shared connection, started on first use. */
@@ -71,13 +75,13 @@ async function start() {
     cancelMidQuery: client.sabSupported,
     async createMemory(name) {
       try {
-        return database(client, await client.create(`/${name}`, { storage: "memory" }), name, "memory");
+        return database(client, await client.create(nextPath(), { storage: "memory" }), name, "memory");
       } catch (err) {
         throw wrap(err, client);
       }
     },
     async openFile(name, file) {
-      const path = `/${name}/graph.db`;
+      const path = `${nextPath()}/graph.db`;
       try {
         // "blob": the worker reads pages straight from the File; writes go to an overlay in memory.
         return database(client, await client.openFromFile(path, file, { storage: "blob" }), name, "file");
@@ -90,7 +94,7 @@ async function start() {
     async importQm(name, file) {
       try {
         const text = await file.text();
-        const { db, summary } = await client.importQmAndOpen(text, `/${name}`, { storage: "memory" });
+        const { db, summary } = await client.importQmAndOpen(text, nextPath(), { storage: "memory" });
         return { db: database(client, db, name, "memory"), summary };
       } catch (err) {
         throw wrap(err, client);

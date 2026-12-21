@@ -26,7 +26,8 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 | Fonts | Manrope (interface) and JetBrains Mono (code), vendored as `woff2`. |
 | Appearance settings | Theme only: light or dark, following the system on first run. No accent or density options for users. |
 | Persistence (OPFS) | After v1. Databases live in memory for the page's lifetime. |
-| Bringing in data | One "Import data" drawer (upload button in the Explorer, Home cards) with a drop zone for `.db` and `.qm` files. The Explorer has no drop zone of its own. |
+| Bringing in data | One "Import data" drawer (upload button in the Explorer, the Home card, the tab chip menu, or files dropped anywhere on the page). Picking files first lists them for review: each becomes a database whose name can be changed, an empty database can be added to the list, and Import loads them one by one with a status per row. The Explorer has no drop zone of its own. |
+| Database names | Letters, digits, `-`, `_` and `.`, up to 64 characters, unique ignoring case among loaded databases and the review list. Defaults come from the file name (`family`, then `family-2`). Right-click a database in the Explorer (or F2 / Delete) to rename or delete it; delete asks first. |
 | No database loaded | Nothing is created behind the user's back. Run is disabled, the Explorer says there are no databases, and its upload button pings until one is loaded. |
 | Target database | Each query tab has a chip listing every loaded database, then a divider and "Import data…" (it toggles the same drawer as the upload button). A tab follows the Explorer's current database until a database is picked in its chip. |
 | File size limits | `.db` up to 2 GB: it opens lazily from the `File` and never has to fit in WebAssembly memory. `.qm` up to 256 MB: it is read whole into a string (Chrome caps strings near 512 MB) and then built into an in-memory database. Set in `js/files.js`. |

@@ -5,7 +5,6 @@ import { connect } from "./conn/local.js";
 
 const loaded = [];
 let current = null;
-let memoryCount = 0;
 let conn = null;
 const listeners = new Set();
 
@@ -30,66 +29,94 @@ export function setCurrent(db) {
   changed();
 }
 
-function add(db) {
-  loaded.push(db);
-  current = db;
-  changed();
-  return db;
-}
+// ---------- Names ----------
+// A name is how users tell databases apart, so two may not share one, ignoring case.
 
-/** Create an empty in-memory database and make it current. */
-export async function newMemory() {
-  conn = await connect();
-  let name;
-  do name = `memory-${++memoryCount}`; while (taken(name));
-  return add(await conn.createMemory(name));
-}
+const NAME_MAX = 64;
+const loading = []; // { kind, file?, name } being opened, imported or created right now
+const key = (name) => name.trim().toLowerCase();
 
-// ---------- Files: .db opens in place, .qm is imported ----------
-
-const loading = []; // { name, file, kind: "db" | "qm" } still being opened or imported
-
-/** Files being opened or imported right now, for the Explorer to show. */
-export const pending = () => [...loading];
-
-const taken = (name) => loaded.some((d) => d.name === name) || loading.some((l) => l.name === name);
-
-/** "movies" from movies.qm; "movies-2" when that name is in use. */
-function nameFor(file) {
-  const base = file.name.replace(/\.(db|qm)$/i, "").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "data";
-  let name = base;
-  for (let i = 2; taken(name); i++) name = `${base}-${i}`;
-  return name;
+/** Every name in use: loaded databases and ones still loading, minus `except` (a db being renamed). */
+function namesInUse(except) {
+  return [...loaded.filter((d) => d !== except), ...loading].map((d) => key(d.name));
 }
 
 /**
- * Open .db files and import .qm files, one after another; each becomes current when ready.
- * report(file, result) is called once per file with { db, summary? } or { error }.
+ * Why `name` cannot be used, or null if it can. `others` are names claimed elsewhere (the other
+ * rows of the import list); `except` is the database being renamed.
  */
-export async function openFiles(files, report) {
-  const jobs = files.map((file) => ({ file, kind: file.name.toLowerCase().endsWith(".qm") ? "qm" : "db", name: "" }));
-  for (const job of jobs) {
-    job.name = nameFor(job.file);
-    loading.push(job);
-  }
+export function nameError(name, { others = [], except } = {}) {
+  const n = name.trim();
+  if (!n) return "Name is required";
+  if (n.length > NAME_MAX) return `At most ${NAME_MAX} characters`;
+  if (!/^[\w.-]+$/.test(n)) return "Use letters, digits, - _ .";
+  if (namesInUse(except).includes(key(n))) return `A database named ${n} is already loaded`;
+  if (others.map(key).includes(key(n))) return "Another database in this list has this name";
+  return null;
+}
+
+/** A free name close to `base`: "family", else "family-2", "family-3"... `others` count as taken. */
+export function suggestName(base, others = []) {
+  const clean = base.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, NAME_MAX - 4) || "data";
+  const used = new Set([...namesInUse(), ...others.map(key)]);
+  let name = clean;
+  for (let i = 2; used.has(key(name)); i++) name = `${clean}-${i}`;
+  return name;
+}
+
+/** The default name for a file: movies.qm -> "movies". */
+export const baseName = (file) => file.name.replace(/\.(db|qm)$/i, "");
+
+export function rename(db, name) {
+  const error = nameError(name, { except: db });
+  if (error) throw new Error(error);
+  db.name = name.trim();
   changed();
-  for (const job of jobs) {
-    try {
-      conn = await connect();
-      if (job.kind === "db") {
-        const db = await conn.openFile(job.name, job.file);
-        loading.splice(loading.indexOf(job), 1);
-        report(job.file, { db: add(db) });
-      } else {
-        const { db, summary } = await conn.importQm(job.name, job.file);
-        loading.splice(loading.indexOf(job), 1);
-        report(job.file, { db: add(db), summary });
-      }
-    } catch (error) {
-      loading.splice(loading.indexOf(job), 1);
-      changed();
-      report(job.file, { error });
-    }
+}
+
+// ---------- Loading and removing ----------
+
+/** Databases being opened, imported or created right now, for the Explorer to show. */
+export const pending = () => [...loading];
+
+/**
+ * Bring one database in and make it current. job: { kind: "db" | "qm" | "empty", file?, name }.
+ * Resolves to { db, summary? } (summary for .qm imports); throws ConnError if it fails.
+ */
+export async function load(job) {
+  const error = nameError(job.name);
+  if (error) throw new Error(error);
+  const entry = { ...job, name: job.name.trim() };
+  loading.push(entry);
+  changed();
+  try {
+    conn = await connect();
+    let result;
+    if (entry.kind === "qm") result = await conn.importQm(entry.name, entry.file);
+    else if (entry.kind === "db") result = { db: await conn.openFile(entry.name, entry.file) };
+    else result = { db: await conn.createMemory(entry.name) };
+    result.db.source = entry.file?.name ?? null; // the file it came from, for messages
+    loaded.push(result.db);
+    current = result.db;
+    return result;
+  } finally {
+    loading.splice(loading.indexOf(entry), 1);
+    changed();
+  }
+}
+
+/** Close db and forget it. Tabs that ran against it fall back to the current database. */
+export async function remove(db) {
+  const i = loaded.indexOf(db);
+  if (i < 0) return;
+  loaded.splice(i, 1);
+  schemas.delete(db);
+  if (current === db) current = loaded[Math.min(i, loaded.length - 1)] ?? null;
+  changed();
+  try {
+    await db.close();
+  } catch {
+    // Already gone with a restarted engine: nothing left to free.
   }
 }
 

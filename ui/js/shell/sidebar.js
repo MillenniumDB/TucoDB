@@ -2,8 +2,9 @@
 // later milestones fill each section through the handles this returns.
 
 import * as dbs from "../dbs.js";
-import { badge, button, empty, h, section } from "../dom.js";
+import { button, empty, h, section } from "../dom.js";
 import { icon } from "../icons.js";
+import { initDbList } from "./db-list.js";
 
 export function initSidebar() {
   const side = document.getElementById("side");
@@ -15,25 +16,11 @@ export function initSidebar() {
   const noDbs = empty({ icon: "db", text: "No databases yet. Import data or start an empty one." });
   const databases = section({ title: "Databases", body: [dbList, noDbs] });
 
-  // Click a database to run new queries against it.
-  const drawDbs = () => {
-    const current = dbs.getCurrent();
-    const loaded = dbs.all();
-    const pending = dbs.pending();
-    databases.setCount(loaded.length || null);
-    noDbs.hidden = loaded.length + pending.length > 0;
-    importBtn.classList.toggle("ping", !loaded.length && !pending.length); // nothing to query yet: point at the way in
-    dbList.replaceChildren(
-      ...loaded.map((db) => h("button", {
-        type: "button", class: "item", "aria-current": db === current ? "true" : null,
-        title: db === current ? "Queries run here" : "Run queries here", onClick: () => dbs.setCurrent(db),
-      }, icon("db"), h("span", { class: "grow", text: db.name }), badge(db.storage))),
-      ...pending.map((job) => h("div", { class: "item loading", title: job.file.name },
-        h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "grow", text: job.name }),
-        h("span", { class: "muted", text: job.kind === "qm" ? "Importing…" : "Opening…" }))));
-  };
-  drawDbs();
-  dbs.onChange(drawDbs);
+  initDbList(dbList, (isEmpty) => {
+    databases.setCount(dbs.all().length || null);
+    noDbs.hidden = !isEmpty;
+    importBtn.classList.toggle("ping", isEmpty); // nothing to query yet: point at the way in
+  });
   const schema = section({ title: "Schema", body: empty({ icon: "tree", text: "Open a database to see its labels, edge types and properties." }) });
   const history = section({ title: "History", open: false, body: empty({ icon: "history", text: "Queries you run appear here." }) });
   const snippets = section({ title: "Snippets", open: false, body: empty({ icon: "bookmark", text: "Save a query to reuse it later." }) });
