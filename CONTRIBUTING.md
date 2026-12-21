@@ -135,6 +135,9 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`. The version must be the
 - builds and packages `tucodb` and `tucodb-server` (with `ui,mcp`) for Linux (linked against
   glibc 2.17 with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)), macOS and
   Windows as `.tar.gz`/`.zip` archives;
+- builds all macOS (`arm64` and `x86_64`) CLI/server archives, Node addons and Python wheels on
+  a self-hosted Apple Silicon runner (`[self-hosted, macOS, ARM64]`; pass `use_hosted_macos=true`
+  on manual `workflow_dispatch` to use GitHub's `macos-latest` instead);
 - attaches those CLI/server archives, the Python wheels and sdist, the Node addons and a
   `SHA256SUMS.txt` to a GitHub release. Linux Node addons use the same glibc 2.17 floor
   (locally: `node bindings/node/scripts/build.mjs --release --target x86_64-unknown-linux-gnu --glibc 2.17`),
