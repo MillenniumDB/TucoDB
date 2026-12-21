@@ -4,7 +4,7 @@ const KEY = "tucodb-ui:settings";
 
 export const DEFAULTS = {
   maxRows: 1_000_000, // rows kept in memory for one result
-  batchSize: 1000,    // rows fetched per batch
+  batchSize: 4096,    // rows fetched per batch
   timeoutSec: 30,     // query timeout, 0 = none
   sideWidth: 288,
   sideCollapsed: false,
@@ -14,9 +14,18 @@ export const DEFAULTS = {
 
 let values = { ...DEFAULTS };
 try {
-  values = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+  const stored = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+  // Before 4096, every setting was saved, so the old default of 1000 would stick forever.
+  if (stored.batchSize === 1000) delete stored.batchSize;
+  values = { ...DEFAULTS, ...stored };
 } catch {
   // Unreadable or unavailable storage: start from the defaults.
+}
+
+/** Only what differs from the defaults is saved, so a changed default reaches everyone. */
+function save() {
+  const changed = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== DEFAULTS[k]));
+  localStorage.setItem(KEY, JSON.stringify(changed));
 }
 
 const listeners = new Set();
@@ -29,7 +38,7 @@ export function set(key, value) {
   if (values[key] === value) return;
   values[key] = value;
   try {
-    localStorage.setItem(KEY, JSON.stringify(values));
+    save();
   } catch {
     // Storage unavailable (private mode): keep the value for this page only.
   }
