@@ -156,8 +156,10 @@ pull requests.
 
 ### Self-hosted macOS runner (one-time setup)
 
-`build-macos` defaults to an Apple Silicon self-hosted runner (`[self-hosted, macOS, ARM64]`) so
-releases don't wait on GitHub's hosted macOS queue.
+Both `build-macos` in `release.yml` and `test-macos` in `ci.yml` default to an Apple Silicon
+self-hosted runner (`[self-hosted, macOS, ARM64]`) so releases and CI don't wait on GitHub's hosted
+macOS queue. Pass `use_hosted_macos=true` on manual `workflow_dispatch` to run on `macos-latest`
+instead.
 
 1. **Prerequisites on the Mac:** Xcode Command Line Tools (`xcode-select --install`) and `rustup`
    (`https://rustup.rs`). Node.js, Python, and `maturin` are installed automatically by the
@@ -182,9 +184,9 @@ releases don't wait on GitHub's hosted macOS queue.
    git push origin v0.1.0
    ```
 
-4. **Stop the runner:** press `Ctrl+C` on the Mac once `build-macos` (or the release workflow)
-   finishes. Because `release.yml` only triggers on `v*` tags and manual runs, external PRs cannot
-   execute on the self-hosted runner.
+4. **Stop the runner:** press `Ctrl+C` on the Mac once both `build-macos` (Release) and `test-macos`
+   (CI) finish. Because `release.yml` and `ci.yml` only trigger on `v*` tags and manual runs,
+   external PRs cannot execute on the self-hosted runner.
 
 ## Rules
 
