@@ -41,8 +41,11 @@ ui/
     icons.js          Lucide icons
     settings.js       user settings and remembered sizes (localStorage)
     theme.js          system / light / dark
-    shell/            frame (rail, sidebar width), sidebar, dock and tab, drawer, keys, split
-    views/            one module per tab type: home.js, query.js
+    format.js         text for values, durations and update summaries
+    dbs.js            the loaded databases and the current one
+    conn/local.js     the engine in a Web Worker; the only module that imports vendor/tucodb
+    shell/            frame (rail, sidebar width), sidebar, dock and tab, drawer, keys, split, status
+    views/            one module per tab type (home.js, query.js), plus results.js inside query tabs
   vendor/
     dockview/         dockview-core ESM build, its CSS and license
     fonts/            Manrope and JetBrains Mono (woff2) and their licenses

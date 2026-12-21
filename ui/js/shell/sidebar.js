@@ -2,7 +2,8 @@
 // later milestones fill each section through the handles this returns.
 
 import * as actions from "../actions.js";
-import { button, empty, h, menu, section } from "../dom.js";
+import * as dbs from "../dbs.js";
+import { badge, button, empty, h, menu, section } from "../dom.js";
 import { icon } from "../icons.js";
 
 export function initSidebar() {
@@ -14,13 +15,27 @@ export function initSidebar() {
     { icon: "upload", label: "Import QM…", hint: "Bulk-load nodes and edges", onClick: () => actions.run("importQm") },
   ], { align: "right" });
 
+  const dbList = h("div", { class: "list" });
   const databases = section({
     title: "Databases",
-    body: h("div", { class: "drop" },
+    body: [dbList, h("div", { class: "drop" },
       icon("upload"),
       h("div", {}, "Drop a ", h("code", { text: ".db" }), " or ", h("code", { text: ".qm" }), " file here"),
-      h("div", {}, "or ", h("b", { role: "button", tabindex: 0, onClick: () => actions.run("openDb") }, "browse"))),
+      h("div", {}, "or ", h("b", { role: "button", tabindex: 0, onClick: () => actions.run("openDb") }, "browse")))],
   });
+
+  // Click a database to run new queries against it.
+  const drawDbs = () => {
+    const current = dbs.getCurrent();
+    const loaded = dbs.all();
+    databases.setCount(loaded.length || null);
+    dbList.replaceChildren(...loaded.map((db) => h("button", {
+      type: "button", class: "item", "aria-current": db === current ? "true" : null,
+      title: db === current ? "Queries run here" : "Run queries here", onClick: () => dbs.setCurrent(db),
+    }, icon("db"), h("span", { class: "grow", text: db.name }), badge("memory"))));
+  };
+  drawDbs();
+  dbs.onChange(drawDbs);
   const schema = section({ title: "Schema", body: empty({ icon: "tree", text: "Open a database to see its labels, edge types and properties." }) });
   const history = section({ title: "History", open: false, body: empty({ icon: "history", text: "Queries you run appear here." }) });
   const snippets = section({ title: "Snippets", open: false, body: empty({ icon: "bookmark", text: "Save a query to reuse it later." }) });

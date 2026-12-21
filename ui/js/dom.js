@@ -110,6 +110,18 @@ export function empty({ icon: name, title, text, big }) {
   return h("div", { class: big ? "empty big" : "empty" }, name && icon(name), title && h("b", { text: title }), text && h("span", { text }));
 }
 
+/**
+ * Inline notice, such as a query error. variant: "bad" | "warn" | "ok" | "info";
+ * detail is shown as code; actions are buttons placed under the text.
+ */
+export function notice({ variant = "info", icon: name, title, text, detail, actions }) {
+  const icons = { bad: "alert", warn: "ban", ok: "check", info: "info" };
+  return h("div", { class: `notice ${variant}`, role: variant === "bad" ? "alert" : "status" },
+    icon(name ?? icons[variant]),
+    h("div", {}, title && h("b", { text: title }), text && h("span", { text }), detail && h("pre", { text: detail }),
+      actions?.length && h("div", { class: "notice-actions" }, actions)));
+}
+
 let toastTimer;
 /** Short confirmation at the bottom of the screen. */
 export function toast(message, name = "check") {

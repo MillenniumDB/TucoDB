@@ -20,10 +20,15 @@ class ViewRenderer {
   init({ params, api }) {
     this.instance = this.view.create(params, api);
     this.element.append(this.instance.element);
+    instances.set(api.id, this.instance);
+    this.id = api.id;
   }
   onShow() { this.instance?.onShow?.(); }
   onHide() { this.instance?.onHide?.(); }
-  dispose() { this.instance?.dispose?.(); }
+  dispose() {
+    instances.delete(this.id);
+    this.instance?.dispose?.();
+  }
 }
 
 // "+" after the tabs of every group.
@@ -37,6 +42,13 @@ class AddTabAction {
 
 let dock;
 let counter = 0;
+const instances = new Map(); // panel id -> view instance
+
+/** The view instance of the active tab, if it has the method `name`. */
+function activeWith(name) {
+  const instance = instances.get(dock.activePanel?.id);
+  return typeof instance?.[name] === "function" ? instance : null;
+}
 
 export function initDock() {
   dock = createDockview(document.getElementById("dock"), {
@@ -63,6 +75,9 @@ export function initDock() {
 
   actions.register("newQuery", () => newQuery());
   actions.register("goHome", () => dock.getPanel(HOME)?.api.setActive());
+  // Return whether a tab handled it, so the key is left alone otherwise.
+  actions.register("runQuery", () => !!activeWith("run")?.run());
+  actions.register("stopQuery", () => !!activeWith("stop")?.stop());
   return dock;
 }
 

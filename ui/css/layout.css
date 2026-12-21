@@ -135,3 +135,8 @@
 .query-view.res-collapsed .results { flex: none; }
 .query-view.res-collapsed .res-body, .query-view.res-collapsed .hsplit { display: none; }
 .query-view.res-collapsed .collapse-btn .ic { transform: rotate(180deg); }
+.timer.running { color: var(--acc); }
+.res-body > .pane { min-height: 100%; display: flex; flex-direction: column; align-items: flex-start; }
+.res-body > .pane > :not(.tbl) { align-self: stretch; }
+.res-body > .pane > .empty.big { flex: 1; height: auto; }
+.plan-text { margin: 0; padding: 12px 16px; font: var(--fs-code)/1.6 var(--font-mono); color: var(--tx); white-space: pre; }

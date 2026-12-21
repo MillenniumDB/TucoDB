@@ -1,0 +1,69 @@
+// Text for values, durations and counts. Shared by the results table, messages and status bar.
+
+/** A query value as { text, kind }. kind picks the cell style: null, num, str, bool, node, list, ... */
+export function formatValue(v) {
+  if (v == null) return { text: "null", kind: "null" };
+  switch (typeof v) {
+    case "string": return { text: v, kind: "str" };
+    case "number":
+    case "bigint": return { text: String(v), kind: "num" };
+    case "boolean": return { text: String(v), kind: "bool" };
+  }
+  if (Array.isArray(v)) return { text: inner(v), kind: "list" };
+  if (isPlainObject(v)) return { text: inner(v), kind: "dict" };
+  if (v instanceof Date) return { text: v.toISOString(), kind: "date" };
+  if (v instanceof Uint8Array) return { text: `bytes(${v.length})`, kind: "bytes" };
+  // GraphNode, GraphEdge, GraphPath and Tensor print themselves.
+  const kind = { GraphNode: "node", GraphEdge: "edge", GraphPath: "path", Tensor: "tensor" }[v.constructor?.name] ?? "other";
+  return { text: String(v), kind };
+}
+
+/** A value nested in a list or dict: strings get quotes so "1" and 1 look different. */
+function inner(v) {
+  if (typeof v === "string") return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(inner).join(", ")}]`;
+  if (isPlainObject(v)) return `{${Object.entries(v).map(([k, x]) => `${k}: ${inner(x)}`).join(", ")}}`;
+  return formatValue(v).text;
+}
+
+function isPlainObject(v) {
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+/** 0.4 ms, 12 ms, 1.24 s, 2m 05s. */
+export function duration(ms) {
+  if (ms < 1) return `${ms.toFixed(1)} ms`;
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
+
+/** "1 row", "1,234 rows". */
+export function plural(n, word) {
+  return `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+}
+
+const SUMMARY = [
+  ["nodesCreated", "node", "created"], ["nodesDeleted", "node", "deleted"],
+  ["edgesCreated", "edge", "created"], ["edgesDeleted", "edge", "deleted"],
+  ["labelsAdded", "label", "added"], ["labelsRemoved", "label", "removed"],
+  ["propertiesSet", "property", "set"], ["propertiesRemoved", "property", "removed"],
+  ["indexesCreated", "index", "created"], ["indexesDropped", "index", "dropped"],
+];
+const PLURALS = { property: "properties", index: "indexes" };
+
+/** "2 nodes created, 1 edge created", or "No changes". */
+export function mutationSummary(summary) {
+  const parts = SUMMARY.filter(([key]) => summary[key] > 0).map(([key, word, verb]) => {
+    const n = summary[key];
+    return `${n.toLocaleString("en-US")} ${n === 1 ? word : PLURALS[word] ?? word + "s"} ${verb}`;
+  });
+  return parts.length ? parts.join(", ") : "No changes";
+}
+
+/** 14:03:27 */
+export function clock(date = new Date()) {
+  return date.toLocaleTimeString("en-GB", { hour12: false });
+}

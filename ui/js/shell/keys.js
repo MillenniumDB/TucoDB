@@ -12,9 +12,11 @@ export function initKeys() {
     if (mod && !e.shiftKey && !e.altKey && key === "b") action = "toggleSidebar";
     else if (mod && !e.altKey && key === ",") action = "openSettings";
     else if (e.altKey && !mod && e.code === "KeyN") action = "newQuery"; // code, so it works on any layout
+    else if (mod && !e.shiftKey && !e.altKey && key === "enter") action = "runQuery";
     else if (key === "escape") {
-      closeMenus();
-      if (actions.run("closeSettings")) e.preventDefault();
+      // Esc closes the innermost thing: a menu, then the settings drawer, then stops the query.
+      if (document.querySelector(".menu-wrap.open")) closeMenus();
+      else if (actions.run("closeSettings") || actions.run("stopQuery")) e.preventDefault();
       return;
     }
 

@@ -132,3 +132,59 @@ details.sec > summary .btn { margin: -4px -4px -4px 0; }
 }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 .toast .ic { color: var(--acc); }
+
+/* ---------- Notices (inline errors and notes) ---------- */
+.notice {
+  display: flex; gap: 10px; margin: 10px; padding: 10px 12px;
+  border-radius: var(--r2); border: 1px solid var(--line); background: var(--s0); color: var(--tx2);
+}
+.notice > .ic { flex: none; width: 16px; height: 16px; margin-top: 1px; }
+.notice > div { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.notice b { color: var(--tx); font-weight: 650; }
+.notice pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: var(--fs-code)/1.55 var(--font-mono); color: var(--tx); }
+.notice.bad { border-color: color-mix(in oklch, var(--bad) 40%, transparent); background: color-mix(in oklch, var(--bad) 8%, var(--s1)); }
+.notice.bad > .ic { color: var(--bad); }
+.notice.warn > .ic { color: var(--warn); }
+.notice.ok > .ic { color: var(--ok); }
+.notice-actions { display: flex; gap: 6px; margin-top: 4px; }
+.notice.warn { border-color: color-mix(in oklch, var(--warn) 40%, transparent); }
+.notice.info > .ic { color: var(--acc); }
+
+/* ---------- Lists (sidebar items) ---------- */
+.list { display: flex; flex-direction: column; gap: 1px; }
+.list .item {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px 5px 26px;
+  border-radius: var(--r2); color: var(--tx2); text-align: left;
+}
+.list .item .ic { width: 14px; height: 14px; color: var(--tx3); }
+.list .item:hover { background: var(--s2); color: var(--tx); }
+.list .item[aria-current="true"] { background: var(--acc-soft); color: var(--tx); }
+.list .item[aria-current="true"] .ic { color: var(--acc); }
+
+/* ---------- Plain results table (replaced by the grid in M4) ---------- */
+.tbl { border-collapse: separate; border-spacing: 0; font: var(--fs-code) var(--font-mono); }
+.tbl th, .tbl td {
+  height: var(--row-h); max-width: 420px; padding: 0 12px; text-align: left; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line);
+}
+.tbl th { position: sticky; top: 0; z-index: 1; background: var(--s0); font: 650 12px var(--font-ui); color: var(--tx2); }
+.tbl .rn { position: sticky; left: 0; background: var(--s0); color: var(--tx3); text-align: right; font-size: 11px; }
+.tbl th.rn { z-index: 2; }
+.tbl tbody tr:hover td { background: var(--s2); }
+.v-null { color: var(--tx3); font-style: italic; }
+.v-num { color: var(--syn-num); text-align: right !important; font-variant-numeric: tabular-nums; }
+.v-str { color: var(--tx); }
+.v-bool { color: var(--syn-kw); }
+.v-node, .v-edge, .v-path { color: var(--syn-lab); }
+.v-list, .v-dict, .v-tensor { color: var(--syn-fn); }
+
+/* ---------- Messages ---------- */
+.msgs { display: flex; flex-direction: column; }
+.msg { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid var(--line); color: var(--tx2); }
+.msg .ic { flex: none; width: 14px; height: 14px; }
+.msg time { font: 500 11.5px var(--font-mono); color: var(--tx3); }
+.msg.ok .ic { color: var(--ok); }
+.msg.bad .ic { color: var(--bad); }
+.msg.warn .ic { color: var(--warn); }
+.msg .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .took { font: 500 11.5px var(--font-mono); color: var(--tx3); font-variant-numeric: tabular-nums; }

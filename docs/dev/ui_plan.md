@@ -65,13 +65,15 @@ Done when `ui/index.html` shows an empty page in the theme, and one command puts
 Done when it matches the prototype side by side, is usable from 920px wide and scrolls below that, and no JS file is over about 300 lines.
 
 ### M2 Engine & first query
-- [ ] `conn/local.js`: create, run, cancel, close, behind the interface `remote.js` will reuse
-- [ ] Run and Stop wired to the engine, with the timeout from Settings
-- [ ] Total query time; a parse/plan/exec split only if the engine reports it
-- [ ] Errors shown inline and logged in Messages
-- [ ] A plain table for rows until M4
+- [x] `conn/local.js`: create, run, cancel, close, behind the interface `remote.js` will reuse
+- [x] Run and Stop wired to the engine, with the timeout from Settings
+- [x] Total query time; a parse/plan/exec split only if the engine reports it (it does for `EXPLAIN` only)
+- [x] Errors shown inline and logged in Messages
+- [x] A plain table for rows until M4 (first 1,000 rows)
 
 Done when INSERT then MATCH in a fresh in-memory database shows rows, and Stop cancels a long query while the page stays responsive.
+
+Stop without cross-origin isolation: the engine checks for cancellation between batches only, so a query that does all its work in one batch (an aggregate over a large cross product, say) keeps running. The page stays responsive. Three seconds after Stop or the timeout, the tab offers **Force stop**, which restarts the engine and drops every in-memory database. With `serve.mjs --isolated`, Stop returns within milliseconds.
 
 ### M3 Editor
 - [ ] `scripts/vendor.mjs` bundles pinned CodeMirror 6 into `vendor/codemirror.js`
