@@ -207,11 +207,11 @@ export function closeDrawer() {
 
 let toastTimer;
 /** Short confirmation at the bottom of the screen. */
-export function toast(message, name = "check") {
+export function toast(message, name = "check", ms = 1800) {
   let el = document.querySelector(".toast");
   if (!el) document.body.append(el = h("div", { class: "toast", role: "status" }));
   el.replaceChildren(icon(name), message);
   el.classList.add("on");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("on"), 1800);
+  toastTimer = setTimeout(() => el.classList.remove("on"), ms);
 }

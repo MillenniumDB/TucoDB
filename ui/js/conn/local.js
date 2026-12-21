@@ -4,7 +4,10 @@
 //   const conn = await connect();
 //   conn.cancelMidQuery                 true when Stop interrupts a batch that is running
 //   const db = await conn.createMemory(name);
-//   db.name, db.storage                 "memory", later "file"
+//   const db = await conn.openFile(name, file)          a .db File, read on demand, never copied
+//   const { db, summary } = await conn.importQm(name, file)   a .qm File built into a memory database
+//     summary: { nodeCount, edgeCount, parsingErrors, errorMessages, totalSecs, ... }
+//   db.name, db.storage                 "memory" or "file" (changes to a file stay in this tab)
 //   const res = await db.run(text, { timeoutMs, batchSize, signal });
 //     res.kind === "rows"     res.columns, await res.next(n) -> { rows: value[][], done }, await res.close()
 //     res.kind === "update"   res.summary   (already committed)
@@ -68,7 +71,27 @@ async function start() {
     cancelMidQuery: client.sabSupported,
     async createMemory(name) {
       try {
-        return database(client, await client.create(`/${name}`, { storage: "memory" }), name);
+        return database(client, await client.create(`/${name}`, { storage: "memory" }), name, "memory");
+      } catch (err) {
+        throw wrap(err, client);
+      }
+    },
+    async openFile(name, file) {
+      const path = `/${name}/graph.db`;
+      try {
+        // "blob": the worker reads pages straight from the File; writes go to an overlay in memory.
+        return database(client, await client.openFromFile(path, file, { storage: "blob" }), name, "file");
+      } catch (err) {
+        const e = wrap(err, client);
+        e.message = e.message.replaceAll(path, file.name); // the user knows the file, not our path
+        throw e;
+      }
+    },
+    async importQm(name, file) {
+      try {
+        const text = await file.text();
+        const { db, summary } = await client.importQmAndOpen(text, `/${name}`, { storage: "memory" });
+        return { db: database(client, db, name, "memory"), summary };
       } catch (err) {
         throw wrap(err, client);
       }
@@ -82,10 +105,10 @@ async function start() {
   };
 }
 
-function database(client, db, name) {
+function database(client, db, name, storage) {
   return {
     name,
-    storage: "memory",
+    storage,
     async run(text, { timeoutMs, batchSize, signal } = {}) {
       let res;
       try {

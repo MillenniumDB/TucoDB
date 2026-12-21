@@ -237,6 +237,16 @@ details.sec > summary .btn { margin: -4px -4px -4px 0; }
 .list .item:hover { background: var(--s2); color: var(--tx); }
 .list .item[aria-current="true"] { background: var(--acc-soft); color: var(--tx); }
 .list .item[aria-current="true"] .ic { color: var(--acc); }
+.list .item.loading, .list .item.loading:hover { background: none; color: var(--tx3); cursor: default; }
+.list .item .muted { font-size: 11px; color: var(--tx3); }
+
+/* Small spinner, the size of a list icon */
+.spinner {
+  flex: none; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--acc); animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 
 /* ---------- Plain results table (replaced by the grid in M4) ---------- */
 .tbl { border-collapse: separate; border-spacing: 0; font: var(--fs-code) var(--font-mono); }

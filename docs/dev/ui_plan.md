@@ -113,11 +113,14 @@ Done when 1,000,000 rows scroll smoothly and memory stays bounded at the cap.
 Done when plans for a sample of integration-test queries render correctly.
 
 ### M6 Databases & metadata
-- [ ] New in-memory database
-- [ ] Open a `.db` file from a button, or dropped anywhere on the page
+
+Bringing data in was done before M4, so the grid could be built against real data. The rest of M6 follows M5.
+
+- [x] New in-memory database
+- [x] Open a `.db` file from a button, or dropped anywhere on the page (opened as `"blob"`: pages are read from the `File` on demand, and changes stay in an in-memory overlay)
 - [ ] Streaming `.qm` import in `bindings/wasm`: today `importQm` takes the whole file as one string (`import_qm_memory(qm_text: &str)`), which caps it near Chrome's ~512 MB string limit and holds the text in memory next to the database being built. Read the `File` in chunks inside the worker (as `.db` files already are) and feed the engine's streaming `import_from_reader`, then raise the `.qm` limit in `js/files.js` to match
-- [ ] Import a QM file with progress and a summary
-- [ ] Several databases loaded at once (each tab picking its target landed early, in M2)
+- [ ] Import a QM file with progress and a summary (the summary is done: nodes, edges, time, skipped lines; progress waits for streaming import, and until then the Explorer shows a spinner)
+- [x] Several databases loaded at once (each tab picking its target landed early, in M2); a name in use gets a suffix (`family-2`)
 - [ ] Export a bundle or the `.db` file
 - [ ] Schema tree: labels, edge types, properties, indexes with counts
 - [ ] Click a label or edge type to open a starter query

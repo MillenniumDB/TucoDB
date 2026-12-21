@@ -14,7 +14,7 @@ export function initStatus() {
     const db = dbs.getCurrent();
     const count = dbs.all().length;
     database.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }),
-      db ? `${db.name} · in memory${count > 1 ? ` · ${count} loaded` : ""}` : "No database");
+      db ? `${db.name} · ${db.storage === "file" ? "file" : "in memory"}${count > 1 ? ` · ${count} loaded` : ""}` : "No database");
 
     // Before the engine starts, guess from the page; after, ask the connection.
     const conn = dbs.connection();

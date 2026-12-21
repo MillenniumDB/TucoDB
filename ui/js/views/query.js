@@ -204,7 +204,7 @@ export function create() {
     dbChip.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }), db ? db.name : "No database", icon("chevD"));
     dbMenu.setItems([
       ...(loaded.length
-        ? loaded.map((d) => ({ icon: "db", label: d.name, hint: "In memory", checked: d === db, onClick: () => { picked = d; showDb(); } }))
+        ? loaded.map((d) => ({ icon: "db", label: d.name, hint: d.storage === "file" ? "File" : "In memory", checked: d === db, onClick: () => { picked = d; showDb(); } }))
         : [{ icon: "db", label: "No databases loaded", disabled: true }]),
       "-",
       { icon: "upload", label: "Import data…", act: "toggleImport" },

@@ -30,15 +30,67 @@ export function setCurrent(db) {
   changed();
 }
 
-/** Create an empty in-memory database and make it current. */
-export async function newMemory() {
-  conn = await connect();
-  memoryCount += 1;
-  const db = await conn.createMemory(`memory-${memoryCount}`);
+function add(db) {
   loaded.push(db);
   current = db;
   changed();
   return db;
+}
+
+/** Create an empty in-memory database and make it current. */
+export async function newMemory() {
+  conn = await connect();
+  let name;
+  do name = `memory-${++memoryCount}`; while (taken(name));
+  return add(await conn.createMemory(name));
+}
+
+// ---------- Files: .db opens in place, .qm is imported ----------
+
+const loading = []; // { name, file, kind: "db" | "qm" } still being opened or imported
+
+/** Files being opened or imported right now, for the Explorer to show. */
+export const pending = () => [...loading];
+
+const taken = (name) => loaded.some((d) => d.name === name) || loading.some((l) => l.name === name);
+
+/** "movies" from movies.qm; "movies-2" when that name is in use. */
+function nameFor(file) {
+  const base = file.name.replace(/\.(db|qm)$/i, "").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "data";
+  let name = base;
+  for (let i = 2; taken(name); i++) name = `${base}-${i}`;
+  return name;
+}
+
+/**
+ * Open .db files and import .qm files, one after another; each becomes current when ready.
+ * report(file, result) is called once per file with { db, summary? } or { error }.
+ */
+export async function openFiles(files, report) {
+  const jobs = files.map((file) => ({ file, kind: file.name.toLowerCase().endsWith(".qm") ? "qm" : "db", name: "" }));
+  for (const job of jobs) {
+    job.name = nameFor(job.file);
+    loading.push(job);
+  }
+  changed();
+  for (const job of jobs) {
+    try {
+      conn = await connect();
+      if (job.kind === "db") {
+        const db = await conn.openFile(job.name, job.file);
+        loading.splice(loading.indexOf(job), 1);
+        report(job.file, { db: add(db) });
+      } else {
+        const { db, summary } = await conn.importQm(job.name, job.file);
+        loading.splice(loading.indexOf(job), 1);
+        report(job.file, { db: add(db), summary });
+      }
+    } catch (error) {
+      loading.splice(loading.indexOf(job), 1);
+      changed();
+      report(job.file, { error });
+    }
+  }
 }
 
 // ---------- Schema: labels and property keys, for completions now and the schema tree in M6 ----------
@@ -91,6 +143,7 @@ export function restartEngine() {
   conn?.terminate();
   conn = null;
   loaded.length = 0;
+  loading.length = 0;
   current = null;
   changed();
 }

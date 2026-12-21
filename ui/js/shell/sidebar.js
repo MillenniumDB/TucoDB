@@ -19,13 +19,18 @@ export function initSidebar() {
   const drawDbs = () => {
     const current = dbs.getCurrent();
     const loaded = dbs.all();
+    const pending = dbs.pending();
     databases.setCount(loaded.length || null);
-    noDbs.hidden = loaded.length > 0;
-    importBtn.classList.toggle("ping", !loaded.length); // nothing to query yet: point at the way in
-    dbList.replaceChildren(...loaded.map((db) => h("button", {
-      type: "button", class: "item", "aria-current": db === current ? "true" : null,
-      title: db === current ? "Queries run here" : "Run queries here", onClick: () => dbs.setCurrent(db),
-    }, icon("db"), h("span", { class: "grow", text: db.name }), badge("memory"))));
+    noDbs.hidden = loaded.length + pending.length > 0;
+    importBtn.classList.toggle("ping", !loaded.length && !pending.length); // nothing to query yet: point at the way in
+    dbList.replaceChildren(
+      ...loaded.map((db) => h("button", {
+        type: "button", class: "item", "aria-current": db === current ? "true" : null,
+        title: db === current ? "Queries run here" : "Run queries here", onClick: () => dbs.setCurrent(db),
+      }, icon("db"), h("span", { class: "grow", text: db.name }), badge(db.storage))),
+      ...pending.map((job) => h("div", { class: "item loading", title: job.file.name },
+        h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "grow", text: job.name }),
+        h("span", { class: "muted", text: job.kind === "qm" ? "Importing…" : "Opening…" }))));
   };
   drawDbs();
   dbs.onChange(drawDbs);

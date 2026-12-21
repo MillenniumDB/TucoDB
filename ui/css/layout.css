@@ -93,6 +93,21 @@
 }
 .scrim.on { opacity: 1; visibility: visible; }
 
+/* Files dragged over the page (shell/import.js) */
+.page-drop {
+  position: fixed; inset: 0; z-index: 95; display: grid; place-items: center; padding: 18px;
+  background: var(--scrim); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px);
+  opacity: 0; visibility: hidden; transition: opacity .2s var(--ease), visibility .2s;
+}
+.page-drop.on { opacity: 1; visibility: visible; }
+.page-drop > div {
+  width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  border: 2px dashed var(--acc-line); border-radius: var(--r3); background: color-mix(in oklch, var(--acc) 6%, transparent);
+  color: var(--tx2); pointer-events: none;
+}
+.page-drop .ic { width: 34px; height: 34px; color: var(--acc); }
+.page-drop b { font-size: 1.3em; color: var(--tx); }
+
 .app { transform-origin: left center; transition: grid-template-columns .25s var(--ease), transform .35s var(--ease); }
 body.drawer-open .app { transform: scale(.985); }
 .app.dragging { transition: none; }
