@@ -22,6 +22,12 @@
 .btn.danger { background: color-mix(in oklch, var(--bad) 16%, transparent); color: var(--bad); font-weight: 600; }
 .btn.outline { border: 1px solid var(--line-2); }
 .btn kbd { margin-left: 2px; }
+.btn.block { width: 100%; justify-content: center; height: calc(var(--ctl-h) + 6px); font-weight: 600; color: var(--tx); }
+.btn.block .ic { color: var(--acc); }
+
+/* "or" between two alternatives */
+.or-sep { display: flex; align-items: center; gap: 12px; margin: 16px 0; font-size: 12px; color: var(--tx3); }
+.or-sep::before, .or-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 
 .split-btn { display: inline-flex; }
 .split-btn > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }

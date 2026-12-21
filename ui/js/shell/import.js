@@ -21,12 +21,13 @@ export function initImport() {
         accept: ACCEPT,
         onFiles: (files) => { panel.close(); handleFiles(files); },
       }),
-      h("p", { class: "drawer-note", text: "Files are read in this browser tab and never uploaded." }),
+      h("div", { class: "or-sep", text: "or" }),
+      button({ label: "Start with an empty database", icon: "zap", class: "btn outline block", onClick: () => {
+        panel.close();
+        actions.run("newMemory");
+      } }),
+      h("p", { class: "drawer-note", text: "Files are read in this browser tab and never uploaded. Databases live in memory until you close the tab." }),
     ],
-    foot: button({ label: "New empty in-memory database", icon: "zap", variant: "outline", onClick: () => {
-      panel.close();
-      actions.run("newMemory");
-    } }),
   });
 
   for (const name of ["openImport", "openDb", "importQm"]) actions.register(name, panel.open);
