@@ -296,9 +296,18 @@ jobs:
         if: runner.environment != 'self-hosted'
         with:
           key: macos-all
-      - uses: actions/setup-python@v5
+      # actions/setup-python hardcodes /Users/runner/hostedtoolcache on macOS and fails on
+      # self-hosted runners under any other user; uv installs standalone Python cleanly.
+      - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.11"
+          enable-cache: false
+      - name: Install Python 3.11
+        shell: bash
+        run: |
+          uv python install 3.11
+          PY_BIN="$(uv python find 3.11)"
+          echo "$(dirname "${PY_BIN}")" >> "$GITHUB_PATH"
+          "${PY_BIN}" --version
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -339,14 +348,14 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         with:
           target: aarch64-apple-darwin
-          args: --release --locked --out dist-wheels --manifest-path bindings/python/Cargo.toml
+          args: --release --locked -i python3.11 --out dist-wheels --manifest-path bindings/python/Cargo.toml
       - name: Build macOS Python wheel (x64)
         uses: PyO3/maturin-action@v1
         env:
           MACOSX_DEPLOYMENT_TARGET: "10.15"
         with:
           target: x86_64-apple-darwin
-          args: --release --locked --out dist-wheels --manifest-path bindings/python/Cargo.toml
+          args: --release --locked -i python3.11 --out dist-wheels --manifest-path bindings/python/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:
           name: cli-macos
