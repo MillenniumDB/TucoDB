@@ -1,6 +1,6 @@
 // Find and replace widget for the editor (Ctrl+F), built from our components instead of
 // CodeMirror's default panel. A small card floating at the editor's top right:
-//   › [Find ········· Aa ab .*]  2 of 5  ↑ ↓ ×
+//   › [Find ········· Aa ab .*]  2/5  ↑ ↓ ×
 //     [Replace ···············]  ⇄ ⇉            (the second row opens with ›)
 
 import {
@@ -77,12 +77,12 @@ function createPanel(view) {
     reBtn.setAttribute("aria-pressed", String(query.regexp));
   }
 
-  /** "3 of 12", "No results", or nothing while the field is empty. */
+  /** "2/5", "?/5", "No results", "Bad regex", or nothing while the field is empty. */
   function recount(state) {
     const query = getSearchQuery(state);
     findField.classList.toggle("bad", !!query.search && !query.valid);
     if (!query.search || !query.valid) {
-      count.textContent = query.search ? "Invalid pattern" : "";
+      count.textContent = query.search ? "Bad regex" : "";
       return;
     }
     const sel = state.selection.main;
@@ -94,7 +94,8 @@ function createPanel(view) {
       if (m.value.from === sel.from && m.value.to === sel.to) current = n;
     }
     const total = `${n}${n >= COUNT_MAX ? "+" : ""}`;
-    count.textContent = n === 0 ? "No results" : current ? `${current} of ${total}` : `${total} result${n === 1 ? "" : "s"}`;
+    // "2/5", or "?/5" when the cursor is not on a match.
+    count.textContent = n === 0 ? "No results" : `${current || "?"}/${total}`;
     count.classList.toggle("none", n === 0);
   }
 

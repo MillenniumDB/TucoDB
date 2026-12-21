@@ -70,7 +70,8 @@
 .find-opt.word { text-decoration: underline; text-underline-offset: 2px; }
 .find-opt.re { font-family: var(--font-mono); }
 
-.find-count { min-width: 64px; padding: 0 4px; font: 500 11.5px var(--font-mono); color: var(--tx3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Fixed width, sized for its longest text ("No results", "999/999+"), so the buttons never shift. */
+.find-count { flex: none; box-sizing: content-box; width: 10ch; padding: 0 4px; text-align: center; overflow: hidden; font: 500 11.5px var(--font-mono); color: var(--tx3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .find-count.none { color: var(--bad); }
 
 /* "or" between two alternatives */
