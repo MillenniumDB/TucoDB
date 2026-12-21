@@ -20,7 +20,7 @@ Building the WASM package needs the toolchain listed in [`bindings/wasm/README.m
 
 `serve.mjs --isolated` sends the COOP/COEP headers that let the engine cancel a query mid-flight. Leave it off to test what GitHub Pages users get.
 
-The other third-party files (dockview, fonts) are committed. To upgrade one, change its version in `ui/scripts/vendor.mjs`, run `node ui/scripts/vendor.mjs` (needs npm) and commit the result.
+The other third-party files (CodeMirror, dockview, fonts) are committed. CodeMirror is bundled with esbuild into one file; the exports the UI may use are listed in `vendor.mjs`. To upgrade one, change its version in `ui/scripts/vendor.mjs`, run `node ui/scripts/vendor.mjs` (needs npm) and commit the result.
 
 ## Layout
 
@@ -45,9 +45,11 @@ ui/
     dbs.js            the loaded databases and the current one
     files.js          accepted file types and their size limits
     conn/local.js     the engine in a Web Worker; the only module that imports vendor/tucodb
+    editor/           CodeMirror setup and theme (editor.js), MQL highlighting and completions (mql.js)
     shell/            frame (rail, sidebar width), sidebar, dock and tab, settings drawer, import drawer, keys, split, status
     views/            one module per tab type (home.js, query.js), plus results.js inside query tabs
   vendor/
+    codemirror/       CodeMirror 6 bundled into one ESM file, and its license
     dockview/         dockview-core ESM build, its CSS and license
     fonts/            Manrope and JetBrains Mono (woff2) and their licenses
     tucodb/           the WASM engine, generated and gitignored

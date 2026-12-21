@@ -18,7 +18,7 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 | Topic | Decision |
 | :--- | :--- |
 | Hosting | Static site only. Local mode through WASM (`js/conn/local.js`). `remote.js` and serving `ui/` from `tucodb-server` come later. |
-| Editor | CodeMirror 6, bundled once from pinned versions into `vendor/codemirror.js`. |
+| Editor | CodeMirror 6, bundled once from pinned versions into `vendor/codemirror/codemirror.js`. |
 | Results table | Our own virtualization: fixed row height, only visible rows in the DOM, batches via `nextBatch()`. Max rows kept in memory is a setting, default 1,000,000. |
 | Tabs and panes | dockview-core, vendored. Home tab pinned first and not closable. |
 | Split panes | Our own (sidebar width, editor/results split), with snap to collapse. |
@@ -80,14 +80,16 @@ Done when INSERT then MATCH in a fresh in-memory database shows rows, and Stop c
 Stop without cross-origin isolation: the engine checks for cancellation between batches only, so a query that does all its work in one batch (an aggregate over a large cross product, say) keeps running. The page stays responsive. Three seconds after Stop or the timeout, the tab offers **Force stop**, which restarts the engine and drops every in-memory database. With `serve.mjs --isolated`, Stop returns within milliseconds.
 
 ### M3 Editor
-- [ ] `scripts/vendor.mjs` bundles pinned CodeMirror 6 into `vendor/codemirror.js`
-- [ ] MQL highlighting: keywords, `?variables`, `:labels`, strings, numbers, `//` comments
-- [ ] Editor theme follows light/dark
-- [ ] Ctrl+Enter runs; Ctrl+Shift+Enter runs explain analyze; a selection runs on its own
-- [ ] Each tab keeps its own text, cursor and undo history
-- [ ] Autocomplete of labels, edge types and properties from the schema
+- [x] `scripts/vendor.mjs` bundles pinned CodeMirror 6 into `vendor/codemirror/codemirror.js` (esbuild, 369 KB minified)
+- [x] MQL highlighting: keywords, `?variables`, `:labels`, strings, numbers, `//` comments (also `$params`, functions, raw strings)
+- [x] Editor theme follows light/dark
+- [x] Ctrl+Enter runs; Ctrl+Shift+Enter runs explain analyze; a selection runs on its own
+- [x] Each tab keeps its own text, cursor and undo history
+- [x] Autocomplete of labels, edge types and properties from the schema (`CALL NODE_LABELS()`, `EDGE_LABELS()`, `PROPERTY_KEYS()`, reloaded after each write), plus keywords, functions and the query's `?variables`
 
 Done when colours match the prototype and switching tabs never loses text or undo history.
+
+Explain and Explain analyze also work from the Run menu and the toolbar since M3. Their plan is shown as text in the Plan tab until the plan view (M5).
 
 ### M4 Results grid
 - [ ] Fixed row height, sticky header and row numbers, only visible rows in the DOM

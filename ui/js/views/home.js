@@ -15,6 +15,8 @@ export const SHORTCUTS = [
   ["Run query", ["Ctrl", "Enter"]],
   ["Explain analyze", ["Ctrl", "Shift", "Enter"]],
   ["Stop query", ["Esc"]],
+  ["Suggestions", ["Ctrl", "Space"]],
+  ["Comment line", ["Ctrl", "/"]],
   ["New query tab", ["Alt", "N"]],
   ["Toggle sidebar", ["Ctrl", "B"]],
   ["Settings", ["Ctrl", ","]],

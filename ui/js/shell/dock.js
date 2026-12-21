@@ -78,6 +78,7 @@ export function initDock() {
   actions.register("goHome", () => dock.getPanel(HOME)?.api.setActive());
   // Return whether a tab handled it, so the key is left alone otherwise.
   actions.register("runQuery", () => !!activeWith("run")?.run());
+  actions.register("analyzeQuery", () => !!activeWith("run")?.run("analyze"));
   actions.register("stopQuery", () => !!activeWith("stop")?.stop());
   return dock;
 }

@@ -51,8 +51,56 @@ const PACKAGES = [
   },
 ];
 
+// CodeMirror is many small packages that import each other, so it is bundled into one ESM file.
+// ENTRY lists everything the UI imports from it; add an export here before using it.
+const CODEMIRROR = {
+  versions: {
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/search": "6.7.3",
+    "@lezer/highlight": "1.2.5",
+  },
+  esbuild: "0.28.2",
+  entry: `
+export { EditorState, EditorSelection, Compartment, Prec } from "@codemirror/state";
+export { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection,
+  dropCursor, placeholder, highlightSpecialChars, rectangularSelection, crosshairCursor } from "@codemirror/view";
+export { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } from "@codemirror/commands";
+export { StreamLanguage, HighlightStyle, syntaxHighlighting, bracketMatching, indentOnInput } from "@codemirror/language";
+export { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, startCompletion } from "@codemirror/autocomplete";
+export { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+export { tags } from "@lezer/highlight";
+`,
+};
+
+function bundleCodemirror(tmp) {
+  const dir = path.join(tmp, "codemirror");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "package.json"), JSON.stringify({
+    private: true,
+    dependencies: { ...CODEMIRROR.versions, esbuild: CODEMIRROR.esbuild },
+  }));
+  writeFileSync(path.join(dir, "entry.js"), CODEMIRROR.entry);
+  execSync("npm install --silent --no-audit --no-fund", { cwd: dir, stdio: "inherit", shell: true });
+
+  const out = path.join(vendor, "codemirror");
+  mkdirSync(out, { recursive: true });
+  execSync(`npx esbuild entry.js --bundle --format=esm --minify --legal-comments=none --outfile="${path.join(out, "codemirror.js")}"`,
+    { cwd: dir, stdio: "inherit", shell: true });
+  const banner = `// CodeMirror 6, bundled by ui/scripts/vendor.mjs. MIT license: see LICENSE next to this file.\n// ${
+    Object.entries(CODEMIRROR.versions).map(([n, v]) => `${n}@${v}`).join(" ")}\n`;
+  const file = path.join(out, "codemirror.js");
+  writeFileSync(file, banner + readFileSync(file, "utf8"));
+  copyFileSync(path.join(dir, "node_modules/@codemirror/view/LICENSE"), path.join(out, "LICENSE"));
+  console.log("codemirror -> ui/vendor/codemirror");
+}
+
 const tmp = mkdtempSync(path.join(tmpdir(), "tucodb-vendor-"));
 try {
+  bundleCodemirror(tmp);
   for (const pkg of PACKAGES) {
     const spec = `${pkg.name}@${pkg.version}`;
     const tgz = execSync(`npm pack ${spec} --silent`, { cwd: tmp, shell: true }).toString().trim().split("\n").pop();

@@ -1,9 +1,10 @@
 // Query tab: toolbar, editor on top, results below, with a resizable split between them.
-// Run sends the editor text (or the selection) to the current database; Stop cancels it.
-// The textarea is replaced by CodeMirror in M3, and the plain table by the grid in M4.
+// Run sends the editor text (or the selection) to the tab's database; Stop cancels it.
+// The plain table is replaced by the grid in M4, and the plan text by a plan view in M5.
 
 import * as dbs from "../dbs.js";
 import { button, h, menu, toast } from "../dom.js";
+import { createEditor } from "../editor/editor.js";
 import { duration, mutationSummary, plural } from "../format.js";
 import { icon } from "../icons.js";
 import * as settings from "../settings.js";
@@ -13,7 +14,6 @@ import { createResults } from "./results.js";
 const EDITOR_MIN = 60;
 const RESULTS_MIN = 90; // dragging the split closer than this to the bottom collapses the results
 const TABLE_CAP = 1000; // rows the plain table shows, until the grid (M4) scrolls through all of them
-const LATER = "Arrives with the plan view (M5)";
 const STUCK_MS = 3000; // after Stop or the timeout, wait this long before offering a force stop
 
 export function create() {
@@ -24,9 +24,11 @@ export function create() {
   const runOptsBtn = button({ icon: "chevD", variant: "primary", title: "Run options" });
   const runMenu = menu(runOptsBtn, [
     { icon: "play", label: "Run", kbd: "Ctrl ↵", onClick: () => run() },
-    { icon: "tree", label: "Explain", hint: LATER, disabled: true },
-    { icon: "gauge", label: "Explain analyze", kbd: "Ctrl ⇧ ↵", hint: LATER, disabled: true },
+    { icon: "tree", label: "Explain", hint: "The plan, without running", onClick: () => run("explain") },
+    { icon: "gauge", label: "Explain analyze", hint: "Runs it and times each step", kbd: "Ctrl ⇧ ↵", onClick: () => run("analyze") },
   ]);
+  const explainBtn = button({ label: "Explain", icon: "tree", size: "sm", title: "Explain: the plan, without running", onClick: () => run("explain") });
+  const analyzeBtn = button({ label: "Analyze", icon: "gauge", size: "sm", title: "Explain analyze (Ctrl+Shift+Enter)", onClick: () => run("analyze") });
   const timerText = h("span", { text: "—" });
   const timer = h("span", { class: "timer", title: "Total query time" }, icon("clock"), timerText);
   const dbChip = h("button", { type: "button", class: "chip", title: "Database this tab runs against" });
@@ -38,21 +40,17 @@ export function create() {
     h("div", { class: "sep" }),
     dbMenu,
     h("div", { class: "grow" }),
-    button({ label: "Explain", icon: "tree", size: "sm", title: LATER, disabled: true }),
-    button({ label: "Analyze", icon: "gauge", size: "sm", title: LATER, disabled: true }),
+    explainBtn, analyzeBtn,
     h("div", { class: "sep" }),
     button({ icon: "bookmark", size: "sm", title: "Save as snippet (M7)", disabled: true }),
     button({ icon: "copy", size: "sm", title: "Copy query", onClick: copy }));
 
-  const textarea = h("textarea", { spellcheck: "false", "aria-label": "MQL editor", placeholder: "// Write MQL here, then press Ctrl+Enter\nMATCH (?n) RETURN ?n LIMIT 10" });
-  textarea.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation(); // the global shortcut would run it a second time
-      run();
-    }
+  const editor = h("div", { class: "editor" });
+  const ed = createEditor(editor, {
+    placeholder: "Write MQL here, then press Ctrl+Enter.   MATCH (?n) RETURN ?n LIMIT 10",
+    onRun: (mode) => run(mode),
+    schema: () => (target() ? dbs.schema(target()) : Promise.resolve(null)),
   });
-  const editor = h("div", { class: "editor" }, textarea);
 
   const collapseBtn = button({ icon: "chevD", size: "sm", class: "btn sm icon collapse-btn", title: "Collapse results", onClick: () => setCollapsed(!view.classList.contains("res-collapsed")) });
   const results = createResults({ headExtra: [collapseBtn] });
@@ -64,23 +62,24 @@ export function create() {
 
   /** The selection if there is one, else the whole text. */
   function queryText() {
-    const { selectionStart: a, selectionEnd: b, value } = textarea;
-    const selected = value.slice(a, b);
-    return (selected.trim() ? selected : value).trim();
+    const selected = ed.selection();
+    return (selected.trim() ? selected : ed.text()).trim();
   }
 
-  async function run() {
+  /** mode: "run", "explain" or "analyze" (EXPLAIN ANALYZE). A query that already starts with EXPLAIN runs as written. */
+  async function run(mode = "run") {
     if (job) return;
     const db = target();
     if (!db) {
       toast("No database yet: import data or start an empty one first", "info");
       return;
     }
-    const text = queryText();
+    let text = queryText();
     if (!text) {
       toast("Nothing to run: write a query first", "info");
       return;
     }
+    if (mode !== "run" && !/^EXPLAIN\b/i.test(text)) text = `${mode === "analyze" ? "EXPLAIN ANALYZE" : "EXPLAIN"} ${text}`;
     if (view.classList.contains("res-collapsed")) setCollapsed(false);
 
     job = { controller: new AbortController(), start: performance.now() };
@@ -108,6 +107,7 @@ export function create() {
         results.rows(columns, rows, done ? null : `Showing the first ${plural(rows.length, "row")}. The full results grid arrives in M4.`);
         results.log({ status: "ok", text: `${plural(rows.length, "row")}${done ? "" : ", more not loaded"}`, ms });
       } else if (res.kind === "update") {
+        dbs.schemaChanged(db);
         results.update(res.summary);
         results.log({ status: "ok", text: mutationSummary(res.summary), ms: elapsed() });
       } else {
@@ -166,8 +166,7 @@ export function create() {
 
   /** Run and its options dropdown are usable together, or not at all. */
   function setRunEnabled(enabled) {
-    runBtn.disabled = !enabled;
-    runOptsBtn.disabled = !enabled;
+    for (const b of [runBtn, runOptsBtn, explainBtn, analyzeBtn]) b.disabled = !enabled;
     if (!enabled) runMenu.classList.remove("open");
   }
 
@@ -187,7 +186,7 @@ export function create() {
   }
 
   function copy() {
-    navigator.clipboard.writeText(textarea.value).then(() => toast("Query copied"), () => toast("Copy failed", "info"));
+    navigator.clipboard.writeText(ed.text()).then(() => toast("Query copied"), () => toast("Copy failed", "info"));
   }
 
   // ---------- Target database ----------
@@ -255,9 +254,10 @@ export function create() {
     element: view,
     run,
     stop,
-    onShow: () => textarea.focus(),
+    onShow: () => ed.focus(),
     dispose() {
       stop();
+      ed.destroy();
       offDbs();
       offSettings();
     },
