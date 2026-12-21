@@ -122,6 +122,72 @@ export function notice({ variant = "info", icon: name, title, text, detail, acti
       actions?.length && h("div", { class: "notice-actions" }, actions)));
 }
 
+/**
+ * File drop zone: the whole zone opens the file picker, and files can be dropped on it.
+ * title: text or nodes; label: accessible name when title is not plain text; lines: text under the title; accept: e.g. ".db,.qm"; onFiles(File[]).
+ */
+export function dropZone({ title, label, lines = [], accept, big, onFiles }) {
+  const input = h("input", { type: "file", multiple: true, accept, hidden: true,
+    onChange: () => { if (input.files.length) onFiles([...input.files]); input.value = ""; } });
+  const el = h("div", { class: big ? "drop big" : "drop", role: "button", tabindex: 0, "aria-label": label ?? title,
+    onClick: () => input.click(),
+    onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } },
+    onDragover: (e) => { e.preventDefault(); el.classList.add("over"); },
+    onDragleave: (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove("over"); },
+    onDrop: (e) => { e.preventDefault(); el.classList.remove("over"); if (e.dataTransfer.files.length) onFiles([...e.dataTransfer.files]); },
+  }, icon("upload"), h("div", { class: "drop-title" }, title), lines.map((l) => h("small", {}, l)), input);
+  return el;
+}
+
+let openDrawer = null;
+
+/**
+ * Side drawer over the page (Settings, Import data). Only one is open at a time; Esc and a click
+ * outside close it. toggles: selector of the buttons that open it, so clicking them again closes it.
+ * Returns { el, open, close, toggle }.
+ */
+export function drawer({ title, body, foot, toggles }) {
+  const closeBtn = button({ icon: "x", title: "Close (Esc)" });
+  const el = h("aside", { class: "drawer", "aria-label": title, inert: true },
+    h("div", { class: "drawer-head" }, h("h2", { text: title }), closeBtn),
+    h("div", { class: "drawer-body" }, body),
+    foot && h("div", { class: "drawer-foot" }, foot));
+  document.body.append(el);
+
+  let opener = null;
+  const api = {
+    el,
+    open() {
+      if (openDrawer === api) return;
+      openDrawer?.close();
+      opener = document.activeElement;
+      openDrawer = api;
+      el.inert = false;
+      el.classList.add("on");
+      closeBtn.focus();
+    },
+    close() {
+      if (openDrawer !== api) return false;
+      openDrawer = null;
+      el.classList.remove("on");
+      el.inert = true;
+      opener?.focus?.();
+      return true;
+    },
+    toggle: () => (openDrawer === api ? api.close() : api.open()),
+  };
+  closeBtn.addEventListener("click", api.close);
+  document.addEventListener("pointerdown", (e) => {
+    if (openDrawer === api && !el.contains(e.target) && !(toggles && e.target.closest(toggles))) api.close();
+  });
+  return api;
+}
+
+/** Close whichever drawer is open. Returns whether one was. */
+export function closeDrawer() {
+  return openDrawer?.close() ?? false;
+}
+
 let toastTimer;
 /** Short confirmation at the bottom of the screen. */
 export function toast(message, name = "check") {

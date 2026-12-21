@@ -1,27 +1,27 @@
 // Explorer sidebar: databases, schema, history and snippets. M1 builds the empty shell;
 // later milestones fill each section through the handles this returns.
 
-import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
-import { badge, button, empty, h, menu, section } from "../dom.js";
+import { badge, button, dropZone, empty, h, section } from "../dom.js";
+import { ACCEPT, handleFiles } from "../files.js";
 import { icon } from "../icons.js";
 
 export function initSidebar() {
   const side = document.getElementById("side");
 
-  const addMenu = menu(button({ icon: "plus", size: "sm", title: "Add database" }), [
-    { icon: "zap", label: "New in-memory database", hint: "Empty, lives in this tab", onClick: () => actions.run("newMemory") },
-    { icon: "folder", label: "Open .db file…", hint: "Read locally, never uploaded", onClick: () => actions.run("openDb") },
-    { icon: "upload", label: "Import QM…", hint: "Bulk-load nodes and edges", onClick: () => actions.run("importQm") },
-  ], { align: "right" });
+  // data-act: frame.js runs the action on click, and the drawer knows it as its toggle.
+  const importBtn = button({ icon: "upload", size: "sm", title: "Import data", data: { act: "toggleImport" } });
 
   const dbList = h("div", { class: "list" });
   const databases = section({
     title: "Databases",
-    body: [dbList, h("div", { class: "drop" },
-      icon("upload"),
-      h("div", {}, "Drop a ", h("code", { text: ".db" }), " or ", h("code", { text: ".qm" }), " file here"),
-      h("div", {}, "or ", h("b", { role: "button", tabindex: 0, onClick: () => actions.run("openDb") }, "browse")))],
+    body: [dbList, dropZone({
+      title: ["Drop a ", h("code", { text: ".db" }), " or ", h("code", { text: ".qm" }), " file here"],
+      label: "Drop a .db or .qm file here, or click to select one",
+      lines: ["or click to browse"],
+      accept: ACCEPT,
+      onFiles: handleFiles,
+    })],
   });
 
   // Click a database to run new queries against it.
@@ -41,7 +41,7 @@ export function initSidebar() {
   const snippets = section({ title: "Snippets", open: false, body: empty({ icon: "bookmark", text: "Save a query to reuse it later." }) });
 
   side.append(
-    h("div", { class: "side-head" }, h("h2", { text: "Explorer" }), addMenu),
+    h("div", { class: "side-head" }, h("h2", { text: "Explorer" }), importBtn),
     h("div", { class: "side-search" },
       h("label", { class: "input-ic" }, icon("search"), h("input", { class: "input", type: "search", placeholder: "Filter", "aria-label": "Filter explorer" }))),
     h("div", { class: "side-scroll" }, databases.el, schema.el, history.el, snippets.el),

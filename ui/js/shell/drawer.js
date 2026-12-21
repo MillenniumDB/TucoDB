@@ -1,7 +1,7 @@
 // Settings drawer: theme, plus the engine settings that later milestones read from settings.js.
 
 import * as actions from "../actions.js";
-import { button, h, segmented, toast } from "../dom.js";
+import { button, drawer, h, segmented, toast } from "../dom.js";
 import * as settings from "../settings.js";
 import { onThemeChange, setTheme, themeChoice } from "../theme.js";
 
@@ -15,8 +15,6 @@ const NUMBERS = [
 ];
 
 export function initDrawer() {
-  const drawer = document.getElementById("drawer");
-
   const theme = segmented({
     label: "Theme",
     value: themeChoice(),
@@ -44,41 +42,21 @@ export function initDrawer() {
     return h("div", { class: "field" }, h("label", { for: input.id, text: f.label }), input, h("small", { text: f.help }));
   });
 
-  drawer.append(
-    h("div", { class: "drawer-head" }, h("h2", { text: "Settings" }), button({ icon: "x", title: "Close (Esc)", onClick: close })),
-    h("div", { class: "drawer-body" },
+  const panel = drawer({
+    title: "Settings",
+    toggles: '[data-act="openSettings"]',
+    body: [
       h("div", { class: "dsec", text: "Appearance" }),
       h("div", { class: "field" }, h("label", { text: "Theme" }), theme),
       h("div", { class: "dsec", text: "Engine" }),
-      fields),
-    h("div", { class: "drawer-foot" },
-      button({ label: "Reset engine settings", icon: "undo", variant: "outline", onClick: () => {
-        settings.resetEngine();
-        for (const f of NUMBERS) inputs[f.key].value = settings.get(f.key);
-        toast("Engine settings reset");
-      } })),
-  );
-
-  let opener = null;
-  function open() {
-    opener = document.activeElement;
-    drawer.inert = false;
-    drawer.classList.add("on");
-    drawer.querySelector(".drawer-head .btn").focus();
-  }
-  function close() {
-    if (!drawer.classList.contains("on")) return false;
-    drawer.classList.remove("on");
-    drawer.inert = true;
-    opener?.focus?.();
-    return true;
-  }
-
-  actions.register("openSettings", () => (drawer.classList.contains("on") ? close() : open()));
-  actions.register("closeSettings", close);
-
-  // Clicking outside closes it.
-  document.addEventListener("pointerdown", (e) => {
-    if (drawer.classList.contains("on") && !drawer.contains(e.target) && !e.target.closest('[data-act="openSettings"]')) close();
+      fields,
+    ],
+    foot: button({ label: "Reset engine settings", icon: "undo", variant: "outline", onClick: () => {
+      settings.resetEngine();
+      for (const f of NUMBERS) inputs[f.key].value = settings.get(f.key);
+      toast("Engine settings reset");
+    } }),
   });
+
+  actions.register("openSettings", panel.toggle);
 }

@@ -26,6 +26,8 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 | Fonts | Manrope (interface) and JetBrains Mono (code), vendored as `woff2`. |
 | Appearance settings | Theme only: light or dark, following the system on first run. No accent or density options for users. |
 | Persistence (OPFS) | After v1. Databases live in memory for the page's lifetime. |
+| Bringing in data | One "Import data" drawer (upload button in the Explorer, Home cards) with a drop zone for `.db` and `.qm` files. The sidebar drop zone is clickable as a whole. |
+| File size limits | `.db` up to 2 GB: it opens lazily from the `File` and never has to fit in WebAssembly memory. `.qm` up to 256 MB: it is read whole into a string (Chrome caps strings near 512 MB) and then built into an in-memory database. Set in `js/files.js`. |
 | Tests | Playwright smoke tests in M8, not per milestone. |
 | Delivery | One branch, `ui-playground`, one commit per milestone, with review after each. |
 | `ui/prototype/` | Design reference only, never committed. Deleted in M1. |

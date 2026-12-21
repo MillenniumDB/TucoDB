@@ -45,12 +45,8 @@
 .side-head h2 { flex: 1; margin: 0; font: 650 11px var(--font-ui); letter-spacing: .09em; text-transform: uppercase; color: var(--tx3); }
 .side-search { padding: 2px 10px 8px; }
 .side-scroll { flex: 1; overflow: auto; padding: 0 6px 10px; }
-.drop {
-  margin: 6px 8px 2px; padding: 14px; text-align: center; font-size: 12px; color: var(--tx3);
-  border: 1.5px dashed var(--line-2); border-radius: var(--r3); transition: .2s;
-}
-.drop .ic { width: 20px; height: 20px; margin-bottom: 4px; color: var(--tx2); }
-.drop b { color: var(--acc); font-weight: 600; cursor: pointer; }
+.side .drop { margin: 6px 8px 2px; }
+.drawer-note { margin: 12px 2px 0; font-size: 12px; color: var(--tx3); }
 
 /* ---------- Splitters ---------- */
 /* The vertical one is the 1px line between sidebar and main, with a wider invisible grab area.

@@ -7,6 +7,7 @@ import { hydrateIcons } from "./icons.js";
 import { initDock } from "./shell/dock.js";
 import { initDrawer } from "./shell/drawer.js";
 import { initFrame } from "./shell/frame.js";
+import { initImport } from "./shell/import.js";
 import { initKeys } from "./shell/keys.js";
 import { initSidebar } from "./shell/sidebar.js";
 import { initStatus } from "./shell/status.js";
@@ -15,6 +16,7 @@ hydrateIcons();
 initFrame();
 initSidebar();
 initDrawer();
+initImport();
 initDock();
 initKeys();
 initStatus();
@@ -27,8 +29,3 @@ actions.register("newMemory", async () => {
     toast(err.message, "alert");
   }
 });
-
-// Opening and importing files arrive in M6.
-for (const name of ["openDb", "importQm"]) {
-  actions.register(name, () => toast("Coming soon: opening and importing files arrive in M6", "info"));
-}
