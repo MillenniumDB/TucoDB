@@ -122,6 +122,7 @@ body.drawer-open .app { transform: scale(.985); }
 .hero p { margin: 0; color: var(--tx2); font-size: 1.08em; }
 .h3 { display: flex; align-items: center; gap: 8px; margin: 30px 0 12px; font: 650 11px var(--font-ui); letter-spacing: .09em; text-transform: uppercase; color: var(--tx3); }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+.cards.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .card {
   position: relative; overflow: hidden; padding: 16px; text-align: left;
   border-radius: var(--r3); border: 1px solid var(--line); background: var(--s1);

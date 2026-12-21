@@ -50,9 +50,12 @@ const theme = EditorView.theme({
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--acc-soft)", color: "var(--tx)" },
   ".cm-completionDetail": { color: "var(--tx3)", fontStyle: "normal", marginLeft: "1em", fontFamily: "var(--font-ui)", fontSize: "11px" },
   ".cm-completionMatchedText": { textDecoration: "none", color: "var(--acc)", fontWeight: "600" },
-  // The find bar (search.js) sits in the top panel and styles itself with our classes.
-  ".cm-panels": { backgroundColor: "var(--s0)", color: "var(--tx)" },
-  ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
+  // The find widget (search.js) is CodeMirror's top panel, lifted out of the flow to float at the
+  // top right over the text; it styles itself with our classes.
+  ".cm-panels": { backgroundColor: "transparent", color: "var(--tx)" },
+  ".cm-panels.cm-panels-top": {
+    position: "absolute", top: "8px", right: "14px", left: "auto", zIndex: "20", border: "none",
+  },
   ".cm-searchMatch": { backgroundColor: "color-mix(in oklch, var(--warn) 28%, transparent)", borderRadius: "2px" },
   ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "color-mix(in oklch, var(--acc) 38%, transparent)" },
 });

@@ -1,54 +1,59 @@
-// Find and replace bar for the editor (Ctrl+F), built from our components instead of
-// CodeMirror's default panel:  [Find] Aa ab .*  3 of 12  ↑ ↓ All  ⌄  ×   and, when opened, [Replace] Replace All
+// Find and replace widget for the editor (Ctrl+F), built from our components instead of
+// CodeMirror's default panel. A small card floating at the editor's top right:
+//   › [Find ········· Aa ab .*]  2 of 5  ↑ ↓ ×
+//     [Replace ···············]  ⇄ ⇉            (the second row opens with ›)
 
 import {
   SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, replaceAll, replaceNext, search,
   selectMatches, setSearchQuery,
 } from "../../vendor/codemirror/codemirror.js";
 import { button, h } from "../dom.js";
+import { icon } from "../icons.js";
 
 const COUNT_MAX = 999; // counting stops here, shown as "999+"
 
 export const findBar = search({ top: true, createPanel });
 
 function createPanel(view) {
-  const field = (label) => h("input", { class: "input sm", type: "text", placeholder: label, "aria-label": label, spellcheck: "false" });
-  const find = field("Find");
-  find.setAttribute("main-field", "true"); // CodeMirror focuses it when the bar opens
-  const replace = field("Replace");
+  const input = (label) => h("input", { type: "text", placeholder: label, "aria-label": label, spellcheck: "false" });
+  const find = input("Find");
+  find.setAttribute("main-field", "true"); // CodeMirror focuses it when the widget opens
+  const replace = input("Replace");
 
   const toggle = (text, title, cls) => {
-    const b = button({ label: text, size: "sm", title, class: `btn sm toggle ${cls ?? ""}`, "aria-pressed": "false",
-      onClick: () => { b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true")); commit(); } });
+    const b = h("button", { type: "button", class: `find-opt ${cls ?? ""}`.trim(), title, "aria-label": title, "aria-pressed": "false", text,
+      onClick: () => { b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true")); commit(); find.focus(); } });
     return b;
   };
   const caseBtn = toggle("Aa", "Match case");
   const wordBtn = toggle("ab", "Whole word", "word");
-  const reBtn = toggle(".*", "Regular expression", "mono");
+  const reBtn = toggle(".*", "Regular expression", "re");
   const pressed = (b) => b.getAttribute("aria-pressed") === "true";
 
+  const findField = h("label", { class: "find-field" }, find, caseBtn, wordBtn, reBtn);
   const count = h("span", { class: "find-count", "aria-live": "polite" });
-  const replaceRow = h("div", { class: "find-row", hidden: true }, replace,
-    button({ label: "Replace", size: "sm", title: "Replace this match (Enter)", onClick: () => replaceNext(view) }),
-    button({ label: "All", size: "sm", title: "Replace all (Ctrl+Alt+Enter)", onClick: () => replaceAll(view) }));
-  const expand = button({ icon: "chevR", size: "sm", title: "Show replace", class: "btn sm icon expand", onClick: () => {
-    replaceRow.hidden = !replaceRow.hidden;
-    expand.classList.toggle("open", !replaceRow.hidden);
-    expand.title = replaceRow.hidden ? "Show replace" : "Hide replace";
-    (replaceRow.hidden ? find : replace).focus();
-  } });
+  const tool = (name, title, onClick) => button({ icon: name, size: "sm", title, onClick });
+
+  const replaceRow = h("div", { class: "find-row", hidden: true },
+    h("label", { class: "find-field" }, replace),
+    tool("replace", "Replace (Enter)", () => replaceNext(view)),
+    tool("replaceAll", "Replace all (Ctrl+Alt+Enter)", () => replaceAll(view)));
+  const expand = h("button", { type: "button", class: "find-expand", title: "Toggle replace", "aria-label": "Toggle replace", "aria-expanded": "false",
+    onClick: () => {
+      replaceRow.hidden = !replaceRow.hidden;
+      expand.setAttribute("aria-expanded", String(!replaceRow.hidden));
+      (replaceRow.hidden ? find : replace).focus();
+    } }, icon("chevR"));
 
   const dom = h("div", { class: "find-bar" },
-    h("div", { class: "find-row" },
-      expand, find,
-      h("div", { class: "find-toggles" }, caseBtn, wordBtn, reBtn),
-      count,
-      button({ icon: "arrowUp", size: "sm", title: "Previous match (Shift+Enter)", onClick: () => findPrevious(view) }),
-      button({ icon: "arrowDown", size: "sm", title: "Next match (Enter)", onClick: () => findNext(view) }),
-      button({ label: "All", size: "sm", title: "Select all matches (Alt+Enter)", onClick: () => selectMatches(view) }),
-      h("div", { class: "grow" }),
-      button({ icon: "x", size: "sm", title: "Close (Esc)", onClick: close })),
-    replaceRow);
+    expand,
+    h("div", { class: "find-rows" },
+      h("div", { class: "find-row" },
+        findField, count,
+        tool("arrowUp", "Previous match (Shift+Enter)", () => findPrevious(view)),
+        tool("arrowDown", "Next match (Enter)", () => findNext(view)),
+        tool("x", "Close (Esc)", close)),
+      replaceRow));
 
   function close() {
     closeSearchPanel(view);
@@ -75,7 +80,7 @@ function createPanel(view) {
   /** "3 of 12", "No results", or nothing while the field is empty. */
   function recount(state) {
     const query = getSearchQuery(state);
-    find.classList.toggle("bad", !!query.search && !query.valid);
+    findField.classList.toggle("bad", !!query.search && !query.valid);
     if (!query.search || !query.valid) {
       count.textContent = query.search ? "Invalid pattern" : "";
       return;
@@ -88,7 +93,8 @@ function createPanel(view) {
       n += 1;
       if (m.value.from === sel.from && m.value.to === sel.to) current = n;
     }
-    count.textContent = n === 0 ? "No results" : `${current ? `${current} of ` : ""}${n}${n >= COUNT_MAX ? "+" : ""}`;
+    const total = `${n}${n >= COUNT_MAX ? "+" : ""}`;
+    count.textContent = n === 0 ? "No results" : current ? `${current} of ${total}` : `${total} result${n === 1 ? "" : "s"}`;
     count.classList.toggle("none", n === 0);
   }
 

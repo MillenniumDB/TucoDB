@@ -126,7 +126,7 @@ Done when plans for a sample of integration-test queries render correctly.
 Done when a real `.db` opens and can be queried, and a QM file from `integration_tests` imports and shows its schema.
 
 ### M7 Home, history & snippets
-- [ ] Home tab: quick actions, loaded databases, example queries, shortcuts
+- [ ] Home tab: quick actions (New query, Import data), example queries, shortcuts. Loaded databases live in the Explorer only
 - [ ] History in `localStorage`: query, time, rows, status; click to reopen
 - [ ] Snippets: save, rename, delete, open
 - [ ] Sidebar filter across schema, history and snippets

@@ -30,6 +30,6 @@ export function initImport() {
     ],
   });
 
-  for (const name of ["openImport", "openDb", "importQm"]) actions.register(name, panel.open);
+  actions.register("openImport", panel.open);
   actions.register("toggleImport", panel.toggle);
 }
