@@ -342,20 +342,17 @@ jobs:
         run: |
           MACOSX_DEPLOYMENT_TARGET=11.0 node bindings/node/scripts/build.mjs --release --target aarch64-apple-darwin --out dist-node/tucodb.darwin-arm64.node
           MACOSX_DEPLOYMENT_TARGET=10.15 node bindings/node/scripts/build.mjs --release --target x86_64-apple-darwin --out dist-node/tucodb.darwin-x64.node
-      - name: Build macOS Python wheel (arm64)
-        uses: PyO3/maturin-action@v1
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-        with:
-          target: aarch64-apple-darwin
-          args: --release --locked -i python3.11 --out dist-wheels --manifest-path bindings/python/Cargo.toml
-      - name: Build macOS Python wheel (x64)
-        uses: PyO3/maturin-action@v1
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "10.15"
-        with:
-          target: x86_64-apple-darwin
-          args: --release --locked -i python3.11 --out dist-wheels --manifest-path bindings/python/Cargo.toml
+      - name: Build macOS Python wheels (arm64 + x64)
+        shell: bash
+        run: |
+          PY_BIN="$(uv python find 3.11)"
+          MACOSX_DEPLOYMENT_TARGET=11.0 uvx --from 'maturin>=1.7,<2.0' maturin build \
+            --release --locked -i "${PY_BIN}" --target aarch64-apple-darwin \
+            --out dist-wheels --manifest-path bindings/python/Cargo.toml
+          MACOSX_DEPLOYMENT_TARGET=10.15 uvx --from 'maturin>=1.7,<2.0' maturin build \
+            --release --locked -i "${PY_BIN}" --target x86_64-apple-darwin \
+            --out dist-wheels --manifest-path bindings/python/Cargo.toml
+          ls -lh dist-wheels/
       - uses: actions/upload-artifact@v4
         with:
           name: cli-macos
