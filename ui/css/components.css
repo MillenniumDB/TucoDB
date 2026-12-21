@@ -25,6 +25,15 @@
 .btn.block { width: 100%; justify-content: center; height: calc(var(--ctl-h) + 6px); font-weight: 600; color: var(--tx); }
 .btn.block .ic { color: var(--acc); }
 
+/* Ping: a button that is the next step pulses a ring and wears the accent until used. */
+.btn.ping { position: relative; color: var(--acc); background: var(--acc-soft); }
+.btn.ping::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 0 0 var(--acc); animation: ping 1.8s var(--ease) infinite;
+}
+@keyframes ping { 0% { box-shadow: 0 0 0 0 var(--acc-line); } 70%, 100% { box-shadow: 0 0 0 8px transparent; } }
+@media (prefers-reduced-motion: reduce) { .btn.ping::after { animation: none; box-shadow: 0 0 0 2px var(--acc-line); } }
+
 /* "or" between two alternatives */
 .or-sep { display: flex; align-items: center; gap: 12px; margin: 16px 0; font-size: 12px; color: var(--tx3); }
 .or-sep::before, .or-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
@@ -105,6 +114,9 @@
 .menu button[disabled] { opacity: .45; pointer-events: none; }
 .menu button small { display: block; font-size: 11px; color: var(--tx3); }
 .menu button kbd { margin-left: auto; }
+.menu button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.menu button .tick { color: var(--acc); }
+.menu button[aria-checked="true"] { color: var(--tx); }
 .menu hr { border: 0; height: 1px; margin: 4px 2px; background: var(--line); }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 

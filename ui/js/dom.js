@@ -71,16 +71,22 @@ export function tabs({ items, active, onChange }) {
 }
 
 /**
- * Dropdown menu attached to a trigger button. items: [{ icon, label, hint, kbd, onClick, disabled }] or "-".
- * align: "right" opens towards the left.
+ * Dropdown menu attached to a trigger button.
+ * items: [{ icon, label, hint, kbd, onClick, act, checked, disabled }] or "-". act names an action
+ * that frame.js runs on click (data-act), the same as any other button for it. checked marks the
+ * chosen item of a list. align: "right" opens towards the left.
+ * Returns the wrapper element, with .setItems(items) to rebuild the list.
  */
 export function menu(trigger, items, { align } = {}) {
-  const list = h("div", { class: `menu ${align ?? ""}`.trim(), role: "menu" },
-    items.map((it) => it === "-" ? h("hr") : h("button", {
-      type: "button", role: "menuitem", disabled: it.disabled,
-      onClick: () => { wrap.classList.remove("open"); it.onClick?.(); },
-    }, it.icon && icon(it.icon), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }))));
+  const list = h("div", { class: `menu ${align ?? ""}`.trim(), role: "menu" });
   const wrap = h("div", { class: "menu-wrap" }, trigger, list);
+  wrap.setItems = (next) => list.replaceChildren(...next.map((it) => it === "-" ? h("hr") : h("button", {
+    type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
+    disabled: it.disabled, data: it.act ? { act: it.act } : null,
+    onClick: () => { wrap.classList.remove("open"); it.onClick?.(); },
+  }, it.icon && icon(it.icon), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }),
+    it.checked && icon("check", "tick"))));
+  wrap.setItems(items);
   trigger.setAttribute("aria-haspopup", "menu");
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();

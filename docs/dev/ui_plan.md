@@ -27,6 +27,8 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 | Appearance settings | Theme only: light or dark, following the system on first run. No accent or density options for users. |
 | Persistence (OPFS) | After v1. Databases live in memory for the page's lifetime. |
 | Bringing in data | One "Import data" drawer (upload button in the Explorer, Home cards) with a drop zone for `.db` and `.qm` files. The Explorer has no drop zone of its own. |
+| No database loaded | Nothing is created behind the user's back. Run is disabled, the Explorer says there are no databases, and its upload button pings until one is loaded. |
+| Target database | Each query tab has a chip listing every loaded database, then a divider and "Import data…" (it toggles the same drawer as the upload button). A tab follows the Explorer's current database until a database is picked in its chip. |
 | File size limits | `.db` up to 2 GB: it opens lazily from the `File` and never has to fit in WebAssembly memory. `.qm` up to 256 MB: it is read whole into a string (Chrome caps strings near 512 MB) and then built into an in-memory database. Set in `js/files.js`. |
 | Tests | Playwright smoke tests in M8, not per milestone. |
 | Delivery | One branch, `ui-playground`, one commit per milestone, with review after each. |
@@ -113,7 +115,7 @@ Done when plans for a sample of integration-test queries render correctly.
 - [ ] Open a `.db` file from a button, or dropped anywhere on the page
 - [ ] Streaming `.qm` import in `bindings/wasm`: today `importQm` takes the whole file as one string (`import_qm_memory(qm_text: &str)`), which caps it near Chrome's ~512 MB string limit and holds the text in memory next to the database being built. Read the `File` in chunks inside the worker (as `.db` files already are) and feed the engine's streaming `import_from_reader`, then raise the `.qm` limit in `js/files.js` to match
 - [ ] Import a QM file with progress and a summary
-- [ ] Several databases loaded at once; each tab picks its target
+- [ ] Several databases loaded at once (each tab picking its target landed early, in M2)
 - [ ] Export a bundle or the `.db` file
 - [ ] Schema tree: labels, edge types, properties, indexes with counts
 - [ ] Click a label or edge type to open a starter query

@@ -59,10 +59,15 @@
 .dockview-theme-tuco .dv-tabs-container { gap: 2px; align-items: center; height: 100%; }
 .dockview-theme-tuco .dv-groupview-header-left,
 .dockview-theme-tuco .dv-groupview-header-right { display: flex; align-items: center; height: 100%; padding: 0 2px; }
+/* The "+" sits after the tabs: give it room so it doesn't read as part of the last tab. */
+.dockview-theme-tuco .dv-groupview-header-left { padding-left: 8px; }
 .dockview-theme-tuco .dv-tab {
   height: var(--ctl-h); padding: 0; border-radius: var(--r2);
-  transition: background .15s, color .15s;
+  transition: background .15s, color .15s, box-shadow .15s;
 }
+/* Inactive tabs keep a hairline outline, so each reads as a tab and not loose text. */
+.dockview-theme-tuco .dv-tab.dv-inactive-tab { background: var(--s1); box-shadow: inset 0 0 0 1px var(--line); }
+.dockview-theme-tuco .dv-tab.dv-inactive-tab:hover { box-shadow: inset 0 0 0 1px var(--line-2); }
 .dockview-theme-tuco .dv-groupview > .dv-tabs-and-actions-container .dv-tabs-container > .dv-tab.dv-inactive-tab:hover { background: var(--s2); color: var(--tx); }
 .dockview-theme-tuco .dv-groupview.dv-active-group .dv-tab.dv-active-tab { box-shadow: 0 4px 12px -6px var(--acc); }
 

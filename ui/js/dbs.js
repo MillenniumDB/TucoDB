@@ -49,8 +49,3 @@ export function restartEngine() {
   current = null;
   changed();
 }
-
-/** The current database, creating an in-memory one if none is loaded yet. */
-export async function ensureCurrent() {
-  return current ?? newMemory();
-}

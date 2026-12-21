@@ -12,7 +12,7 @@ export function initSidebar() {
   const importBtn = button({ icon: "upload", size: "sm", title: "Import data", data: { act: "toggleImport" } });
 
   const dbList = h("div", { class: "list" });
-  const noDbs = empty({ icon: "db", text: "No databases yet. Run a query to start an in-memory one, or import data." });
+  const noDbs = empty({ icon: "db", text: "No databases yet. Import data or start an empty one." });
   const databases = section({ title: "Databases", body: [dbList, noDbs] });
 
   // Click a database to run new queries against it.
@@ -21,6 +21,7 @@ export function initSidebar() {
     const loaded = dbs.all();
     databases.setCount(loaded.length || null);
     noDbs.hidden = loaded.length > 0;
+    importBtn.classList.toggle("ping", !loaded.length); // nothing to query yet: point at the way in
     dbList.replaceChildren(...loaded.map((db) => h("button", {
       type: "button", class: "item", "aria-current": db === current ? "true" : null,
       title: db === current ? "Queries run here" : "Run queries here", onClick: () => dbs.setCurrent(db),

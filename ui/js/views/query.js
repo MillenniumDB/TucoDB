@@ -28,13 +28,14 @@ export function create() {
   ]);
   const timerText = h("span", { text: "—" });
   const timer = h("span", { class: "timer", title: "Total query time" }, icon("clock"), timerText);
-  const dbChip = h("button", { type: "button", class: "chip", title: "Target database (picking one arrives in M6)", disabled: true });
+  const dbChip = h("button", { type: "button", class: "chip", title: "Database this tab runs against" });
+  const dbMenu = menu(dbChip, []);
 
   const toolbar = h("div", { class: "toolbar" },
     h("div", { class: "split-btn" }, runBtn, runMenu),
     stopBtn, timer,
     h("div", { class: "sep" }),
-    dbChip,
+    dbMenu,
     h("div", { class: "grow" }),
     button({ label: "Explain", icon: "tree", size: "sm", title: LATER, disabled: true }),
     button({ label: "Analyze", icon: "gauge", size: "sm", title: LATER, disabled: true }),
@@ -69,6 +70,11 @@ export function create() {
 
   async function run() {
     if (job) return;
+    const db = target();
+    if (!db) {
+      toast("No database yet: import data or start an empty one first", "info");
+      return;
+    }
     const text = queryText();
     if (!text) {
       toast("Nothing to run: write a query first", "info");
@@ -85,7 +91,6 @@ export function create() {
     let res = null;
     let columns = [];
     try {
-      const db = await dbs.ensureCurrent();
       const batchSize = settings.get("batchSize");
       res = await db.run(text, { timeoutMs: settings.get("timeoutSec") * 1000, batchSize, signal });
 
@@ -160,7 +165,7 @@ export function create() {
 
   let tick = 0;
   function setRunning(on) {
-    runBtn.disabled = on;
+    runBtn.disabled = on || !target();
     stopBtn.disabled = !on;
     timer.classList.toggle("running", on);
     clearInterval(tick);
@@ -179,9 +184,26 @@ export function create() {
 
   // ---------- Target database ----------
 
+  // A tab runs against the database picked in its chip; until one is picked (or if the picked one
+  // is gone), it follows the current database chosen in the Explorer.
+  let picked = null;
+  function target() {
+    return picked && dbs.all().includes(picked) ? picked : dbs.getCurrent();
+  }
+
   function showDb() {
-    const db = dbs.getCurrent();
-    dbChip.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }), db ? db.name : "New in-memory on run", icon("chevD"));
+    const db = target();
+    const loaded = dbs.all();
+    dbChip.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }), db ? db.name : "No database", icon("chevD"));
+    dbMenu.setItems([
+      ...(loaded.length
+        ? loaded.map((d) => ({ icon: "db", label: d.name, hint: "In memory", checked: d === db, onClick: () => { picked = d; showDb(); } }))
+        : [{ icon: "db", label: "No databases loaded", disabled: true }]),
+      "-",
+      { icon: "upload", label: "Import data…", act: "toggleImport" },
+    ]);
+    if (!job) runBtn.disabled = !db;
+    runBtn.title = db ? "Run (Ctrl+Enter)" : "Import data or start an empty database to run queries";
   }
   showDb();
   const offDbs = dbs.onChange(showDb);
