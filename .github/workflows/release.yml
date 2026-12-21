@@ -583,7 +583,20 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: release-artifacts
+          pattern: cli-*
+          path: release-artifacts/cli
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: release-artifacts/wheels
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-sdist
+          path: release-artifacts/sdist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          path: release-artifacts/node
       - name: Collect release assets and checksums
         shell: bash
         run: |
