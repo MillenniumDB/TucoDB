@@ -26,7 +26,7 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 | Fonts | Manrope (interface) and JetBrains Mono (code), vendored as `woff2`. |
 | Appearance settings | Theme only: light or dark, following the system on first run. No accent or density options for users. |
 | Persistence (OPFS) | After v1. Databases live in memory for the page's lifetime. |
-| Bringing in data | One "Import data" drawer (upload button in the Explorer, Home cards) with a drop zone for `.db` and `.qm` files. The sidebar drop zone is clickable as a whole. |
+| Bringing in data | One "Import data" drawer (upload button in the Explorer, Home cards) with a drop zone for `.db` and `.qm` files. The Explorer has no drop zone of its own. |
 | File size limits | `.db` up to 2 GB: it opens lazily from the `File` and never has to fit in WebAssembly memory. `.qm` up to 256 MB: it is read whole into a string (Chrome caps strings near 512 MB) and then built into an in-memory database. Set in `js/files.js`. |
 | Tests | Playwright smoke tests in M8, not per milestone. |
 | Delivery | One branch, `ui-playground`, one commit per milestone, with review after each. |
@@ -111,6 +111,7 @@ Done when plans for a sample of integration-test queries render correctly.
 ### M6 Databases & metadata
 - [ ] New in-memory database
 - [ ] Open a `.db` file from a button, or dropped anywhere on the page
+- [ ] Streaming `.qm` import in `bindings/wasm`: today `importQm` takes the whole file as one string (`import_qm_memory(qm_text: &str)`), which caps it near Chrome's ~512 MB string limit and holds the text in memory next to the database being built. Read the `File` in chunks inside the worker (as `.db` files already are) and feed the engine's streaming `import_from_reader`, then raise the `.qm` limit in `js/files.js` to match
 - [ ] Import a QM file with progress and a summary
 - [ ] Several databases loaded at once; each tab picks its target
 - [ ] Export a bundle or the `.db` file

@@ -2,8 +2,7 @@
 // later milestones fill each section through the handles this returns.
 
 import * as dbs from "../dbs.js";
-import { badge, button, dropZone, empty, h, section } from "../dom.js";
-import { ACCEPT, handleFiles } from "../files.js";
+import { badge, button, empty, h, section } from "../dom.js";
 import { icon } from "../icons.js";
 
 export function initSidebar() {
@@ -13,22 +12,15 @@ export function initSidebar() {
   const importBtn = button({ icon: "upload", size: "sm", title: "Import data", data: { act: "toggleImport" } });
 
   const dbList = h("div", { class: "list" });
-  const databases = section({
-    title: "Databases",
-    body: [dbList, dropZone({
-      title: ["Drop a ", h("code", { text: ".db" }), " or ", h("code", { text: ".qm" }), " file here"],
-      label: "Drop a .db or .qm file here, or click to select one",
-      lines: ["or click to browse"],
-      accept: ACCEPT,
-      onFiles: handleFiles,
-    })],
-  });
+  const noDbs = empty({ icon: "db", text: "No databases yet. Run a query to start an in-memory one, or import data." });
+  const databases = section({ title: "Databases", body: [dbList, noDbs] });
 
   // Click a database to run new queries against it.
   const drawDbs = () => {
     const current = dbs.getCurrent();
     const loaded = dbs.all();
     databases.setCount(loaded.length || null);
+    noDbs.hidden = loaded.length > 0;
     dbList.replaceChildren(...loaded.map((db) => h("button", {
       type: "button", class: "item", "aria-current": db === current ? "true" : null,
       title: db === current ? "Queries run here" : "Run queries here", onClick: () => dbs.setCurrent(db),
