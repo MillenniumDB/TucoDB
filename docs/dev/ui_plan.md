@@ -111,6 +111,10 @@ How it works:
 - **CSV export** writes every row: from memory if the result is complete, else by running the query again (a query that returns rows never writes) and streaming it to the file. Chrome and Edge write straight to disk through a save dialog; other browsers gather the file in memory first.
 - **Measured** with 1,000,000 rows (family cross product): 17 s to load by jumping to the end, 32 rows in the DOM, about 210 MB of heap, 60 fps median while scrolling. Results taller than 15,000,000 px scroll scaled, so the scrollbar keeps working past browser height limits.
 
+Open after review (next session):
+- [ ] Resize a column by dragging its edge anywhere in the grid, not only in the header
+- [ ] One place to choose the database (today: the Explorer and the tab chip). Proposal under discussion: the tab chip decides, the Explorer follows the active tab
+
 ### M5 Explain, analyze & messages
 - [ ] Explain and Explain analyze from the Run menu and the toolbar
 - [ ] Plan view: operator tree; with analyze, rows, time and share bars
@@ -159,3 +163,4 @@ Done when CI is green and the public URL works in Chrome, Firefox and Safari.
 - Databases survive a reload (OPFS)
 - `conn/remote.js` for `tucodb-server`, and serving `ui/` from the server
 - Graph view
+- Paths in the grid: a richer look than the plain `(a)-[:R]->(b)` text (chips for nodes and edges, or a small inline diagram)
