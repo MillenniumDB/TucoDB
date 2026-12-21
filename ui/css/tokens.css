@@ -53,6 +53,7 @@
 
   /* Overlays: the scrim dims the page behind a drawer; glass is a drawer's translucent surface. */
   --scrim: light-dark(oklch(0.3 0.03 var(--nh) / 0.2), oklch(0.05 0.01 var(--nh) / 0.55));
+  --backdrop-blur: 1.5px; /* behind drawers, dialogs and the drop overlay: a hint of depth, the page stays readable */
   --glass: light-dark(oklch(0.99 calc(var(--nc) * 0.6) var(--nh) / 0.76), oklch(0.2 var(--nc) var(--nh) / 0.74));
 
   /* Type. */

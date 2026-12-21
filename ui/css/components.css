@@ -328,7 +328,7 @@ details.sec > summary .btn { margin: -4px -4px -4px 0; }
   width: min(400px, calc(100vw - 32px)); padding: 20px 20px 16px; border: 1px solid var(--line); border-radius: var(--r4);
   background: var(--s1); color: var(--tx); box-shadow: var(--pop-shadow); animation: pop .16s var(--ease);
 }
-.dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+.dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(var(--backdrop-blur)); backdrop-filter: blur(var(--backdrop-blur)); }
 .dialog h2 { margin: 0 0 8px; font: 700 15px var(--font-ui); }
 .dialog p { margin: 0; color: var(--tx2); line-height: 1.5; }
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
