@@ -7,7 +7,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before `1
 file format may change in minor releases; incompatible databases are rejected on open rather than
 silently misread.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-21
 
 Initial public beta release of TucoDB.
 
