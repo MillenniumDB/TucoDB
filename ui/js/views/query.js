@@ -21,7 +21,8 @@ export function create() {
 
   const runBtn = button({ label: "Run", icon: "play", variant: "primary", title: "Run (Ctrl+Enter)", onClick: () => run() });
   const stopBtn = button({ label: "Stop", icon: "stop", variant: "danger", title: "Stop (Esc)", disabled: true, onClick: () => stop() });
-  const runMenu = menu(button({ icon: "chevD", variant: "primary", title: "Run options" }), [
+  const runOptsBtn = button({ icon: "chevD", variant: "primary", title: "Run options" });
+  const runMenu = menu(runOptsBtn, [
     { icon: "play", label: "Run", kbd: "Ctrl ↵", onClick: () => run() },
     { icon: "tree", label: "Explain", hint: LATER, disabled: true },
     { icon: "gauge", label: "Explain analyze", kbd: "Ctrl ⇧ ↵", hint: LATER, disabled: true },
@@ -163,9 +164,16 @@ export function create() {
     }
   }
 
+  /** Run and its options dropdown are usable together, or not at all. */
+  function setRunEnabled(enabled) {
+    runBtn.disabled = !enabled;
+    runOptsBtn.disabled = !enabled;
+    if (!enabled) runMenu.classList.remove("open");
+  }
+
   let tick = 0;
   function setRunning(on) {
-    runBtn.disabled = on || !target();
+    setRunEnabled(!on && !!target());
     stopBtn.disabled = !on;
     timer.classList.toggle("running", on);
     clearInterval(tick);
@@ -202,7 +210,7 @@ export function create() {
       "-",
       { icon: "upload", label: "Import data…", act: "toggleImport" },
     ]);
-    if (!job) runBtn.disabled = !db;
+    if (!job) setRunEnabled(!!db);
     runBtn.title = db ? "Run (Ctrl+Enter)" : "Import data or start an empty database to run queries";
   }
   showDb();

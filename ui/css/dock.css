@@ -57,10 +57,10 @@
   border-bottom: 1px solid var(--line);
 }
 .dockview-theme-tuco .dv-tabs-container { gap: 2px; align-items: center; height: 100%; }
-.dockview-theme-tuco .dv-groupview-header-left,
-.dockview-theme-tuco .dv-groupview-header-right { display: flex; align-items: center; height: 100%; padding: 0 2px; }
+.dockview-theme-tuco .dv-left-actions-container,
+.dockview-theme-tuco .dv-right-actions-container { display: flex; align-items: center; height: 100%; padding: 0 2px; }
 /* The "+" sits after the tabs: give it room so it doesn't read as part of the last tab. */
-.dockview-theme-tuco .dv-groupview-header-left { padding-left: 8px; }
+.dockview-theme-tuco .dv-left-actions-container { padding-left: 8px; }
 .dockview-theme-tuco .dv-tab {
   height: var(--ctl-h); padding: 0; border-radius: var(--r2);
   transition: background .15s, color .15s, box-shadow .15s;
