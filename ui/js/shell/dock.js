@@ -34,7 +34,8 @@ class ViewRenderer {
 // "+" after the tabs of every group.
 class AddTabAction {
   constructor(group) {
-    this.element = button({ icon: "plus", size: "sm", title: "New query (Alt+N)", onClick: () => newQuery(group) });
+    // Full control size, so it is as easy to hit as a tab.
+    this.element = button({ icon: "plus", title: "New query (Alt+N)", class: "btn icon add-tab", onClick: () => newQuery(group) });
   }
   init() {}
   dispose() {}

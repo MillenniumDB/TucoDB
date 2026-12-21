@@ -73,14 +73,37 @@
 .status span { display: inline-flex; align-items: center; gap: 6px; }
 .status .ic { width: 13px; height: 13px; }
 
-/* ---------- Settings drawer ---------- */
+/* ---------- Drawers (Settings, Import data) ---------- */
+/* Glass sheet: the drawer is translucent and blurs what is behind it. The page behind sinks back a
+   little, dims and blurs, with a soft accent glow from the drawer's side. */
 .drawer {
   position: fixed; top: 8px; right: 8px; bottom: 8px; z-index: 60; width: 360px;
   display: flex; flex-direction: column;
-  border-radius: var(--r4); background: var(--s1); box-shadow: var(--pop-shadow);
+  border-radius: var(--r4); background: var(--glass); box-shadow: var(--pop-shadow);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6); backdrop-filter: blur(28px) saturate(1.6);
   transform: translateX(calc(100% + 24px)); transition: transform .3s var(--ease);
 }
 .drawer.on { transform: none; }
+
+.scrim {
+  position: fixed; inset: 0; z-index: 55;
+  background: radial-gradient(90% 120% at 100% 50%, color-mix(in oklch, var(--acc) 14%, transparent), transparent 65%), var(--scrim);
+  -webkit-backdrop-filter: blur(5px) saturate(.85); backdrop-filter: blur(5px) saturate(.85);
+  opacity: 0; visibility: hidden; transition: opacity .3s var(--ease), visibility .3s;
+}
+.scrim.on { opacity: 1; visibility: visible; }
+
+.app { transform-origin: left center; transition: grid-template-columns .25s var(--ease), transform .35s var(--ease); }
+body.drawer-open .app { transform: scale(.985); }
+.app.dragging { transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  body.drawer-open .app { transform: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .drawer { background: var(--s1); backdrop-filter: none; }
+  .scrim { backdrop-filter: none; }
+}
 .drawer-head { display: flex; align-items: center; gap: 10px; padding: 14px 12px 10px 18px; border-bottom: 1px solid var(--line); }
 .drawer-head h2 { flex: 1; margin: 0; font: 700 16px var(--font-ui); }
 .drawer-body { flex: 1; overflow: auto; padding: 6px 18px 18px; }

@@ -170,6 +170,7 @@ export function drawer({ title, body, foot, toggles }) {
       openDrawer = api;
       el.inert = false;
       el.classList.add("on");
+      setBackdrop(true);
       closeBtn.focus();
     },
     close() {
@@ -177,6 +178,7 @@ export function drawer({ title, body, foot, toggles }) {
       openDrawer = null;
       el.classList.remove("on");
       el.inert = true;
+      setBackdrop(false);
       opener?.focus?.();
       return true;
     },
@@ -187,6 +189,15 @@ export function drawer({ title, body, foot, toggles }) {
     if (openDrawer === api && !el.contains(e.target) && !(toggles && e.target.closest(toggles))) api.close();
   });
   return api;
+}
+
+// One scrim behind every drawer: it dims and blurs the page, and a click on it closes the drawer
+// (through the outside-click check above). body.drawer-open lets the app sink back a little.
+let scrim = null;
+function setBackdrop(on) {
+  scrim ??= document.body.appendChild(h("div", { class: "scrim", "aria-hidden": "true" }));
+  scrim.classList.toggle("on", on);
+  document.body.classList.toggle("drawer-open", on);
 }
 
 /** Close whichever drawer is open. Returns whether one was. */
