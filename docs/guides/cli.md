@@ -10,8 +10,16 @@ databases. It works on a **graph folder**: a directory that holds one database.
 
 ## Install
 
-During the beta there are no prebuilt downloads of the command-line tool. Install it with
-Cargo, or run it from the Docker image.
+### Prebuilt binaries
+
+Download the archive for your platform from
+[GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) (Linux x86-64/ARM64,
+macOS Apple Silicon/Intel, Windows x86-64). Each archive contains both `tucodb` and
+`tucodb-server` (built with the Admin UI and MCP server), so `tucodb serve`, `tucodb ui` and
+`tucodb mcp` work out of the box once extracted to a folder on your `PATH`.
+
+> **macOS note:** Beta binaries are unsigned. If Gatekeeper blocks them on first run, clear the
+> quarantine flag on the extracted folder: `xattr -dr com.apple.quarantine tucodb-*`.
 
 ### With Cargo
 
@@ -50,6 +58,10 @@ this way: replace `tucodb` with the whole `docker run … tucodb/tucodb` prefix.
 > `tucodb --version`.
 
 ## A five-minute tour
+
+> **Want a larger ready-made graph?** The repository includes
+> [examples/demo.qm](../../examples/demo.qm) (people, papers, topics, abstracts and embeddings)
+> ready for `tucodb import examples/demo.qm demo` and `tucodb ui demo`.
 
 ### 1. Write some data
 

@@ -17,9 +17,9 @@ the repository. To learn how the engine works, start with [docs/internals](docs/
 
 ```bash
 cargo build --release                                       # the tucodb CLI and library
-cargo build --release -p tucodb -p tucodb-server --bins # also the server
+cargo build --release -p tucodb -p tucodb-server --bins     # also the server
 (cd ui && npm install && npm run build)                     # admin UI assets, needed for --features ui
-cargo build --release -p tucodb-server --features ui,mcp  # server with the admin UI and MCP
+cargo build --release -p tucodb-server --features ui,mcp    # server with the admin UI and MCP
 ```
 
 The bindings are built from their own folders; see the "Development" section of each package
@@ -69,8 +69,8 @@ open.
 ### Server, clients, UI and bindings
 
 ```bash
-cargo build --bin tucodb && cargo test -p tucodb-server             # server
-cargo test -p tucodb-server --features mcp --test mcp_test            # MCP
+cargo build --bin tucodb && cargo test -p tucodb-server                 # server
+cargo test -p tucodb-server --features mcp --test mcp_test              # MCP
 (cd ui && npm install && npm run build && npm test)                     # admin UI (Playwright)
 pytest bindings/python/tests                                            # Python, incl. the remote client
 (cd bindings/node && npm install && npm run build && npm test)          # Node.js
@@ -132,13 +132,13 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`. The version must be the
 `Cargo.toml`, `bindings/python/pyproject.toml`, `bindings/python/python/tucodb/__init__.py`,
 `bindings/node/package.json`, `bindings/wasm/package.json` and `bindings/client-ts/package.json`. The workflow:
 
-- checks that `tucodb` and `tucodb-server` (with `ui,mcp`) build on Linux, macOS and Windows.
-  Standalone binaries are not distributed during the beta;
-- attaches the Python wheels and sdist, the Node addons and a `SHA256SUMS.txt` to a GitHub
-  release. Linux Node addons are linked against glibc 2.17 with
-  [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (locally:
-  `node bindings/node/scripts/build.mjs --release --target x86_64-unknown-linux-gnu --glibc 2.17`);
-  the Python wheels get the same floor from manylinux2014;
+- builds and packages `tucodb` and `tucodb-server` (with `ui,mcp`) for Linux (linked against
+  glibc 2.17 with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)), macOS and
+  Windows as `.tar.gz`/`.zip` archives;
+- attaches those CLI/server archives, the Python wheels and sdist, the Node addons and a
+  `SHA256SUMS.txt` to a GitHub release. Linux Node addons use the same glibc 2.17 floor
+  (locally: `node bindings/node/scripts/build.mjs --release --target x86_64-unknown-linux-gnu --glibc 2.17`),
+  and the Python wheels get it from manylinux2014;
 - publishes to crates.io, PyPI, npm (`tucodb`, its prebuilt addons `@tucodb/node-<platform>`,
   `@tucodb/wasm` and `@tucodb/client`) and Docker Hub, for each registry
   whose credentials are set. PyPI uses Trusted Publishing: no secret, but the job runs in the GitHub

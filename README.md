@@ -33,6 +33,58 @@ ORDER BY ?p.name
 - **Optional server:** an HTTP/JSON server with remote clients, a browser admin UI and an
   MCP server for AI agents.
 
+## Try it in 60 seconds
+
+**Python** (embedded, no server needed):
+
+```bash
+pip install tucodb
+```
+
+```python
+import tucodb
+
+with tucodb.open_or_create("demo") as db:
+    db.execute(
+        """
+        INSERT
+          (Ada :Person {name: "Ada Lovelace"}),
+          (Alan :Person {name: "Alan Turing"}),
+          (P1 :Paper {title: "Graph Joins", body: "leapfrog triejoin for cyclic graphs", emb: $v1}),
+          (P2 :Paper {title: "Hybrid Search", body: "bm25 full text and vector search", emb: $v2}),
+          (Ada)-[:Inspired]->(Alan),
+          (Alan)-[:Wrote]->(P1),
+          (P2)-[:Cites]->(P1)
+        """,
+        {"v1": tucodb.Tensor([1.0, 0.2]), "v2": tucodb.Tensor([0.3, 1.0])},
+    )
+    db.execute('CREATE BM25 INDEX "paper_bm25" WITH { property: "body", stopwords: "en" }')
+
+    # Shortest path query
+    for row in db.query("MATCH (Ada)=[ANY SHORTEST ?p (:Inspired | :Wrote)+]=>(?doc :Paper) RETURN ?doc.title, ?p"):
+        print(row["doc.title"], "->", row["p"])
+
+    # Hybrid BM25 + vector search
+    for row in db.query(
+        """
+        CALL HYBRID_SEARCH(
+          sparse_index="paper_bm25", sparse_query="bm25 vector search",
+          dense_property="emb", dense_query=$q, dense_metric="cosine", limit=2
+        ) YIELD ?object, ?score
+        RETURN ?object.title, ?score
+        """,
+        {"q": tucodb.Tensor([0.2, 1.0])},
+    ):
+        print(row["object.title"], round(row["score"], 4))
+```
+
+**Command line & Admin UI** (using the bundled sample dataset [examples/demo.qm](examples/demo.qm)):
+
+```bash
+tucodb import examples/demo.qm demo
+tucodb ui demo              # opens the browser Admin UI on http://127.0.0.1:7687/ui
+```
+
 ## Get started
 
 Pick the guide for how you want to use TucoDB:
@@ -48,9 +100,9 @@ Pick the guide for how you want to use TucoDB:
 | Talk to a server from **TypeScript / the browser** | [TypeScript client](bindings/client-ts/README.md) |
 
 > **Installation.** TucoDB is distributed on PyPI (`pip install tucodb`), npm (`tucodb`,
-> `@tucodb/wasm`, `@tucodb/client`), crates.io (`tucodb`) and Docker Hub (`tucodb/tucodb`).
-> Standalone CLI/server binary downloads are not provided during the beta; install the CLI with
-> `cargo install tucodb` or use the Docker image.
+> `@tucodb/wasm`, `@tucodb/client`), crates.io (`tucodb`), Docker Hub (`tucodb/tucodb`), and
+> [GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) (prebuilt `tucodb` and
+> `tucodb-server` archives for Linux, macOS, and Windows).
 
 ## Learn MQL
 

@@ -17,8 +17,12 @@ server also offers a browser admin UI and an MCP server for AI agents.
 
 ## Install
 
-The easiest way to run the server is the [Docker image](#docker), which includes the admin UI
-and the MCP server.
+The easiest ways to run the server are:
+
+- **Prebuilt binaries:** download the archive for your platform from
+  [GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) — it includes both `tucodb`
+  and `tucodb-server` with the admin UI and MCP server built in.
+- **Docker:** use the [Docker image](#docker), which also includes the admin UI and MCP server.
 
 To build it yourself, you need Rust 1.89 or newer:
 

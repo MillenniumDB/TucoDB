@@ -92,11 +92,8 @@ jobs:
               out.write(f"is_prerelease={is_pre}\n")
           PY
 
-  # Standalone CLI and server binaries are not distributed during the beta: users install through
-  # pip, npm, Docker or `cargo install`. This job only checks that both binaries still build on
-  # every platform; nothing is packaged or uploaded.
-  check-cli:
-    name: Check CLI & Server Build (${{ matrix.target }})
+  build-cli:
+    name: Build CLI & Server (${{ matrix.target }})
     needs: verify-version
     runs-on: ${{ matrix.os }}
     strategy:
@@ -105,14 +102,21 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            glibc: "2.17"
+            archive: tar.gz
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            glibc: "2.17"
+            archive: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
+            archive: tar.gz
           - os: macos-latest
             target: x86_64-apple-darwin
+            archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            archive: zip
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -121,6 +125,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: cli-${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        if: matrix.glibc
+        with:
+          python-version: "3.12"
+      - name: Install cargo-zigbuild and Zig
+        if: matrix.glibc
+        run: python -m pip install cargo-zigbuild==0.25.0 ziglang==0.17.0
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -130,10 +141,44 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm install && npm run build
-      - name: Build CLI
-        run: cargo build --release --locked --bin tucodb --target ${{ matrix.target }}
-      - name: Build server (with Admin UI and MCP)
-        run: cargo build --release --locked -p tucodb-server --features ui,mcp --bin tucodb-server --target ${{ matrix.target }}
+      - name: Build CLI and server (Linux glibc ${{ matrix.glibc }})
+        if: matrix.glibc
+        run: |
+          cargo zigbuild --release --locked --bin tucodb --target ${{ matrix.target }}.${{ matrix.glibc }}
+          cargo zigbuild --release --locked -p tucodb-server --features ui,mcp --bin tucodb-server --target ${{ matrix.target }}.${{ matrix.glibc }}
+      - name: Build CLI and server
+        if: "!matrix.glibc"
+        run: |
+          cargo build --release --locked --bin tucodb --target ${{ matrix.target }}
+          cargo build --release --locked -p tucodb-server --features ui,mcp --bin tucodb-server --target ${{ matrix.target }}
+      - name: Package release archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify-version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          PKG="tucodb-v${VERSION}-${TARGET}"
+          mkdir -p "dist-stage/${PKG}" dist-cli
+          cp "target/${TARGET}/release/tucodb" "target/${TARGET}/release/tucodb-server" LICENSE README.md "dist-stage/${PKG}/"
+          tar -czf "dist-cli/${PKG}.tar.gz" -C dist-stage "${PKG}"
+          ls -lh "dist-cli/${PKG}.tar.gz"
+      - name: Package release archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify-version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $pkg = "tucodb-v$env:VERSION-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path "dist-stage\$pkg", "dist-cli" | Out-Null
+          Copy-Item "target\$env:TARGET\release\tucodb.exe", "target\$env:TARGET\release\tucodb-server.exe", "LICENSE", "README.md" "dist-stage\$pkg\"
+          Compress-Archive -Path "dist-stage\$pkg" -DestinationPath "dist-cli\$pkg.zip"
+          Get-Item "dist-cli\$pkg.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist-cli/*
 
   build-python-wheels:
     name: Build Python Wheel (${{ matrix.target }})
@@ -425,7 +470,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs:
       - verify-version
-      - check-cli
+      - build-cli
       - build-python-wheels
       - build-python-sdist
       - build-node-addons
@@ -444,7 +489,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-assets
-          find release-artifacts -type f \( -name '*.tar.gz' -o -name '*.whl' -o -name '*.node' \) -exec cp {} release-assets/ \;
+          find release-artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.whl' -o -name '*.node' \) -exec cp {} release-assets/ \;
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets/
       - name: Publish GitHub Release
