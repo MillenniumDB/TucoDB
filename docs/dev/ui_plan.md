@@ -116,10 +116,11 @@ After review:
 - [x] One place to choose the database: the tab decides, the Explorer follows the active tab (see Target database above)
 
 ### M5 Explain, analyze & messages
-- [x] Explain and Explain analyze from the Run menu and the toolbar (since M3); a plain Explain offers "Run Explain analyze"
-- [x] Plan view: operator tree (collapsible, guide lines per level). With analyze: rows, estimate, self time with a share bar, total; without: estimate and cost with a bar. Summary: rows, total time and a parse / optimize / execute split
+- [x] Explain and Explain analyze from the Run menu and the toolbar (since M3); a plain Explain says "Estimates only. Analyze runs the query and shows actual rows and times", with Analyze as a link
+- [x] Plan view: operator tree (guide lines per level; click a row or use the arrows to collapse, like a file tree; hover for a card with the full arguments and every stat). With analyze: rows, estimate, self time with a share bar, total; without: estimate and cost with a bar. Summary: rows, total time and a parse / optimize / execute split
 - [x] Highlight the slowest operator (by self time); "Slowest: X" in the summary jumps to it. Estimates off by 10x or more (and at least 10 rows) are flagged
 - [x] Tree or Text toggle (remembered); if a plan can't be read as a tree it is shown as text with a note
+- [x] Times under the engine's 0.1 ms resolution read "<0.1 ms", muted, with no bar. If the whole execution took under 1 ms, the bars show rows instead of time and there is no "slowest"
 - [x] Messages tab: OK, error and cancelled entries with timestamps, the duration and the first line of the query (all of it on hover); Clear
 - [x] Plan text only from the engine: parsed in the UI (`views/plan-parse.js`). The text format is regular (`ExplainReport`'s `Display` in `src/query/explain.rs`), so no engine change was needed. If that format changes, the parser falls back to Text
 

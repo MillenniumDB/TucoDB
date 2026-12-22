@@ -2,7 +2,7 @@
 
 .plan { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .plan-bar { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--line); }
-.plan-sum { display: flex; align-items: center; gap: 12px; min-width: 0; font-size: 12px; color: var(--tx2); }
+.plan-sum { flex: 0 1 auto; display: flex; align-items: center; gap: 12px; min-width: 0; font-size: 12px; color: var(--tx2); }
 .plan-big { font: 650 13px var(--font-ui); color: var(--tx); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .plan-note { margin: 10px 14px 0; font-size: 12px; color: var(--warn); }
 .plan-body { flex: 1; min-height: 0; overflow: auto; }
@@ -20,12 +20,13 @@
 .plan-legend > span { background: none !important; }
 
 /* The operator tree: a grid of rows, operator first, numbers after */
-.plan-tree { min-width: 720px; font-size: 12.5px; }
+.plan-tree { position: relative; min-width: 720px; font-size: 12.5px; }
 .plan-row {
-  display: grid; grid-template-columns: minmax(280px, 1fr) 90px 90px 170px 90px; align-items: center;
+  display: grid; grid-template-columns: minmax(280px, 1fr) 110px 170px; align-items: center;
   min-height: 30px; padding: 0 12px 0 6px; border-bottom: 1px solid var(--line);
 }
-.plan-tree:not(:has(.plan-head > span:nth-child(4))) .plan-row { grid-template-columns: minmax(280px, 1fr) 110px 150px; }
+.plan-tree.analyze .plan-row { grid-template-columns: minmax(280px, 1fr) 90px 90px 170px 90px; }
+.plan-tree.fast .plan-row { grid-template-columns: minmax(280px, 1fr) 170px 90px 90px 90px; }
 .plan-head { position: sticky; top: 0; z-index: 1; min-height: 28px; background: var(--s1); font: 650 11px var(--font-ui); letter-spacing: .04em; text-transform: uppercase; color: var(--tx3); }
 .plan-head > span:not(:first-child) { text-align: right; }
 .plan-head > span:first-child { padding-left: 26px; }
@@ -46,7 +47,8 @@ button.plan-caret:hover { background: var(--s2); color: var(--tx); }
 .plan-caret.open .ic { transform: rotate(90deg); }
 
 .plan-num { text-align: right; font: 12px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--tx2); white-space: nowrap; }
-.plan-num.miss { color: var(--warn); text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+.plan-num.miss { color: var(--warn); text-decoration: underline dotted; text-underline-offset: 3px; }
+.plan-num.tiny { color: var(--tx3); font-weight: 400 !important; }
 .plan-time { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .plan-share { width: 80px; height: 6px; border-radius: 99px; background: var(--s2); overflow: hidden; }
 .plan-share i { display: block; height: 100%; background: var(--acc); border-radius: inherit; }
@@ -68,3 +70,29 @@ button.plan-caret:hover { background: var(--s2); color: var(--tx); }
 .plan-slow:hover { background: color-mix(in oklch, var(--acc) 22%, transparent); }
 .plan-slow .ic { width: 13px; height: 13px; color: var(--acc); }
 .plan-slow b { font: 600 12px var(--font-mono); color: var(--acc); }
+
+/* Rows: click a branch to collapse it; the keyboard cursor shows only when using the keyboard */
+.plan-rows { outline: none; }
+.plan-rows .plan-row { scroll-margin-top: 28px; user-select: none; }
+.plan-row.branch { cursor: pointer; }
+.plan-rows:focus-visible .plan-row[aria-selected=true] { box-shadow: inset 2px 0 0 var(--acc); background: var(--s1); }
+.plan-rows:focus-visible .plan-row.hot[aria-selected=true] { background: var(--acc-soft); }
+
+/* Hover card: full arguments and every stat of one operator */
+.plan-card {
+  position: absolute; z-index: 3; max-width: min(560px, calc(100% - 40px)); padding: 10px 12px;
+  border: 1px solid var(--line-2); border-radius: var(--r2); background: var(--s0); box-shadow: var(--pop-shadow);
+  pointer-events: none; display: flex; flex-direction: column; gap: 6px;
+}
+.plan-card > b { font: 600 12.5px var(--font-mono); color: var(--syn-kw); }
+.plan-card > code { font: 12px/1.5 var(--font-mono); color: var(--tx2); white-space: pre-wrap; word-break: break-word; }
+.plan-card dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; margin: 2px 0 0; font-size: 12px; }
+.plan-card dt { color: var(--tx3); }
+.plan-card dd { margin: 0; font: 12px var(--font-mono); color: var(--tx); font-variant-numeric: tabular-nums; }
+
+/* "Estimates only. Analyze runs the query…" and other notes in the summary */
+.plan-hint { color: var(--tx3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-link { padding: 0; color: var(--acc); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.plan-link:hover { color: var(--acc-2); }
+.plan-bar > .seg { flex: none; }
+.plan-bar > .grow { flex: 1 0 0; }
