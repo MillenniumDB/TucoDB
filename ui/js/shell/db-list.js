@@ -45,11 +45,9 @@ export function initDbList(list, onEmpty) {
     // Like every row: a new tab that runs its query (here the default one, every edge) right away.
     const runQuery = () => actions.run("openQueryOn", db, { run: true });
     return treeRow({
-      // The icon says where it lives: a file opened from disk, or a database in memory.
-      id: `db:${db.name}`, depth: 0, icon: db.storage === "file" ? "file" : "memory", name: db.name, kind: "db",
-      title: db.storage === "file"
-        ? `${db.name}: opened from ${db.source ?? "a .db file"} (changes stay in this tab)`
-        : `${db.name}: in memory (gone when the page closes)`,
+      // The icon says the kind (a file opened from disk, or a database in memory); the grey text
+      // says where it lives (the file's name, or "memory").
+      id: `db:${db.name}`, depth: 0, kind: "db", name: db.name, ...where(db),
       expanded: open,
       onToggle: () => { if (open) expanded.delete(db); else expanded.add(db); draw(); },
       onOpen: runQuery, action: { icon: "play", label: "Run a query on it" },
@@ -69,7 +67,7 @@ export function initDbList(list, onEmpty) {
 
   function startRename(db) {
     const input = h("input", { class: "input", type: "text", value: db.name, spellcheck: "false", "aria-label": `Rename ${db.name}` });
-    const row = h("div", { class: "item editing" }, icon(db.storage === "file" ? "file" : "memory"), input);
+    const row = h("div", { class: "item editing" }, icon(where(db).icon), input);
     const error = h("div", { class: "item-error", hidden: true });
     editing = { db, row, error };
 
@@ -112,4 +110,14 @@ export function initDbList(list, onEmpty) {
 
   draw();
   dbs.onChange(draw);
+}
+
+/** Icon, grey text and tooltip for where a database lives: File or In memory. */
+function where(db) {
+  if (db.storage === "file") {
+    const file = db.source ?? "a .db file";
+    return { icon: "file", meta: db.source ?? "file", title: `${db.name} · File\nOpened from ${file}. Your file is never changed; edits stay in this tab.` };
+  }
+  const from = db.source ? `Imported from ${db.source}. ` : "";
+  return { icon: "db", meta: "memory", title: `${db.name} · In memory\n${from}Lives only in this tab: gone when the page closes.` };
 }

@@ -42,7 +42,7 @@ export function createImportList({ onChange, onDone }) {
   function makeRow(kind, file) {
     const others = rows.map((r) => r.input.value);
     const input = h("input", { class: "input sm imp-name", type: "text", spellcheck: "false", "aria-label": "Database name",
-      value: dbs.suggestName(file ? dbs.baseName(file) : "memory", others) });
+      value: dbs.suggestName(file ? dbs.baseName(file) : "scratch", others) });
     const row = { kind, file, input, state: "ready" };
     row.msg = h("small", { class: "imp-msg" });
     row.status = h("span", { class: "imp-status" });
