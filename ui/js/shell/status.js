@@ -1,4 +1,4 @@
-// Status bar: the current database, and whether Stop interrupts a query mid-batch.
+// Status bar: the active tab's database (on Home, how many are loaded), and whether Stop interrupts a query mid-batch.
 
 import * as dbs from "../dbs.js";
 import { h } from "../dom.js";
@@ -14,7 +14,8 @@ export function initStatus() {
     const db = dbs.getCurrent();
     const count = dbs.all().length;
     database.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }),
-      db ? `${db.name} · ${db.storage === "file" ? "file" : "in memory"}${count > 1 ? ` · ${count} loaded` : ""}` : "No database");
+      db ? `${db.name} · ${db.storage === "file" ? "file" : "in memory"}${count > 1 ? ` · ${count} loaded` : ""}`
+        : count ? `${count} database${count > 1 ? "s" : ""} loaded` : "No database");
 
     // Before the engine starts, guess from the page; after, ask the connection.
     const conn = dbs.connection();

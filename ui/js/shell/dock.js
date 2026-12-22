@@ -77,12 +77,13 @@ export function initDock() {
 
   actions.register("newQuery", () => newQuery());
   actions.register("goHome", () => dock.getPanel(HOME)?.api.setActive());
-  // A database chosen in the Explorer: the active query tab runs against it, or a new one if
-  // no query tab is active (Home is).
-  actions.register("useDb", (db) => {
-    dbs.setCurrent(db);
-    if (!activeWith("run")) newQuery();
-  });
+  // Double-clicking a database in the Explorer opens a new query tab on it.
+  actions.register("openQueryOn", (db) => newQuery(undefined, db));
+
+  // The status bar shows the database of the active tab (none on Home).
+  const syncDb = () => dbs.setCurrent(instances.get(dock.activePanel?.id)?.db?.() ?? null);
+  dock.onDidActivePanelChange(syncDb);
+  dock.onDidAddPanel(syncDb);
   // Return whether a tab handled it, so the key is left alone otherwise.
   actions.register("runQuery", () => !!activeWith("run")?.run());
   actions.register("analyzeQuery", () => !!activeWith("run")?.run("analyze"));
@@ -90,14 +91,15 @@ export function initDock() {
   return dock;
 }
 
-function newQuery(group) {
+/** A new query tab in `group` (default: the active one), on `db` (default: the active tab's). */
+function newQuery(group, db) {
   counter += 1;
   const target = group ?? dock.activeGroup;
   dock.addPanel({
     id: `query-${counter}`,
     component: "query",
     title: `Query ${counter}`,
-    params: { icon: "terminal" },
+    params: { icon: "terminal", db },
     position: target ? { referenceGroup: target } : undefined,
   });
 }

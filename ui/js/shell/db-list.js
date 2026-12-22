@@ -1,5 +1,5 @@
-// The Databases section of the Explorer. It highlights the database of the active tab; click one
-// to run the active tab against it (or open a new tab on it from Home);
+// The Databases section of the Explorer: a list, not a selection (each tab picks its own database).
+// Double-click a database (or Enter) to open a new query tab on it;
 // right-click (or the context-menu key) for Rename and Delete. F2 renames, Delete deletes.
 
 import * as actions from "../actions.js";
@@ -14,30 +14,32 @@ export function initDbList(list, onEmpty) {
   let editing = null; // { db, row, error } while a name is being edited
 
   function draw() {
-    const current = dbs.getCurrent();
     const loaded = dbs.all();
     const pending = dbs.pending();
     if (editing && !loaded.includes(editing.db)) editing = null; // deleted meanwhile
     onEmpty(!loaded.length && !pending.length);
     list.replaceChildren(
-      ...loaded.flatMap((db) => (editing?.db === db ? [editing.row, editing.error] : [item(db, db === current)])),
+      ...loaded.flatMap((db) => (editing?.db === db ? [editing.row, editing.error] : [item(db)])),
       ...pending.map((job) => h("div", { class: "item loading", title: job.file?.name ?? null },
         h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "grow", text: job.name }),
         h("span", { class: "muted", text: LOADING[job.kind] }))));
   }
 
-  function item(db, isCurrent) {
+  function item(db) {
     const el = h("button", {
-      type: "button", class: "item", "aria-current": isCurrent ? "true" : null,
-      title: isCurrent ? "The active tab runs here" : "Run the active tab here",
-      onClick: () => actions.run("useDb", db),
+      type: "button", class: "item",
+      title: "Double-click to open a query on it",
+      onDblclick: () => actions.run("openQueryOn", db),
       onContextmenu: (e) => contextMenu(e, [
+        { icon: "terminal", label: "New query", kbd: "Enter", onClick: () => actions.run("openQueryOn", db) },
+        "-",
         { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) },
         "-",
         { icon: "trash", label: "Delete", kbd: "Del", danger: true, onClick: () => remove(db) },
       ]),
       onKeydown: (e) => {
-        if (e.key === "F2") { e.preventDefault(); startRename(db); }
+        if (e.key === "Enter") { e.preventDefault(); actions.run("openQueryOn", db); }
+        else if (e.key === "F2") { e.preventDefault(); startRename(db); }
         else if (e.key === "Delete") { e.preventDefault(); remove(db); }
       },
     }, icon("db"), h("span", { class: "grow", text: db.name }), badge(db.storage));

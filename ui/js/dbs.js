@@ -1,4 +1,4 @@
-// Databases loaded in this page, and the one new queries run against.
+// Databases loaded in this page, and which one the active tab runs against (for the status bar).
 // Views read them here and redraw on onChange; only this module talks to the connection.
 
 import { connect } from "./conn/local.js";
@@ -12,7 +12,7 @@ function changed() {
   for (const fn of listeners) fn();
 }
 
-/** Call fn() whenever the list or the current database changes. Returns an unsubscribe function. */
+/** Call fn() whenever the list or the active tab's database changes. Returns an unsubscribe function. */
 export function onChange(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
@@ -23,6 +23,7 @@ export const getCurrent = () => current;
 /** The connection once started, else null: tells views whether Stop is instant. */
 export const connection = () => conn;
 
+/** Set by the dock when the active tab, or the active tab's database, changes. */
 export function setCurrent(db) {
   if (current === db) return;
   current = db;
@@ -80,7 +81,7 @@ export function rename(db, name) {
 export const pending = () => [...loading];
 
 /**
- * Bring one database in and make it current. job: { kind: "db" | "qm" | "empty", file?, name }.
+ * Bring one database in. job: { kind: "db" | "qm" | "empty", file?, name }.
  * Resolves to { db, summary? } (summary for .qm imports); throws ConnError if it fails.
  */
 export async function load(job) {
@@ -97,7 +98,6 @@ export async function load(job) {
     else result = { db: await conn.createMemory(entry.name) };
     result.db.source = entry.file?.name ?? null; // the file it came from, for messages
     loaded.push(result.db);
-    current = result.db;
     return result;
   } finally {
     loading.splice(loading.indexOf(entry), 1);
@@ -105,13 +105,13 @@ export async function load(job) {
   }
 }
 
-/** Close db and forget it. Tabs that ran against it fall back to the current database. */
+/** Close db and forget it. Tabs that ran against it are left with no database until one is loaded. */
 export async function remove(db) {
   const i = loaded.indexOf(db);
   if (i < 0) return;
   loaded.splice(i, 1);
   schemas.delete(db);
-  if (current === db) current = loaded[Math.min(i, loaded.length - 1)] ?? null;
+  if (current === db) current = null;
   changed();
   try {
     await db.close();

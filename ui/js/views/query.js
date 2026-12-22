@@ -1,6 +1,6 @@
 // Query tab: toolbar, editor on top, results below, with a resizable split between them.
 // Run sends the editor text (or the selection) to the tab's database; Stop cancels it.
-// Rows show in the grid (result-grid.js); the plan text becomes a plan view in M5.
+// Rows show in the grid (result-grid.js), plans in the plan view (plan.js).
 
 import * as dbs from "../dbs.js";
 import { button, h, menu, toast } from "../dom.js";
@@ -19,7 +19,7 @@ const EDITOR_MIN = 60;
 const RESULTS_MIN = 90; // dragging the split closer than this to the bottom collapses the results
 const STUCK_MS = 3000; // after Stop or the timeout, wait this long before offering a force stop
 
-export function create() {
+export function create(params = {}, api = null) {
   let set = null;   // the last run (result-set.js): set.running while a step of it is loading
   let stuck = false; // the force-stop offer is showing
 
@@ -203,22 +203,25 @@ export function create() {
 
   // ---------- Target database ----------
 
-  // Each tab runs against its own database, shown in its chip. The Explorer highlights the one of
-  // the active tab (dbs "current"): activating a tab sets it, and while a tab is active, choosing
-  // a database in the Explorer (or importing one) sets the tab's.
-  let mine = dbs.getCurrent(); // a new tab starts on the database of the tab you were in
-  let active = false;
+  // Each tab runs against its own database, picked in its chip; tabs never change each other's.
+  // A new tab starts on params.db (opened from the Explorer) or on the active tab's database. A tab
+  // with no database (none loaded yet, or its own was deleted) takes the next one that is loaded.
+  let mine = params.db ?? dbs.getCurrent();
+  let known = new Set(dbs.all());
   const target = () => (mine && dbs.all().includes(mine) ? mine : null);
 
   function pick(db) {
     mine = db;
-    if (active) dbs.setCurrent(db); // redraws through onChange
-    else showDb();
+    showDb();
+    if (api?.isActive) dbs.setCurrent(db); // the status bar follows the active tab
   }
 
   function onDbsChange() {
-    if (active && dbs.getCurrent() !== target()) mine = dbs.getCurrent();
-    showDb();
+    const now = dbs.all();
+    const fresh = now.find((d) => !known.has(d));
+    known = new Set(now);
+    if (!target() && fresh) pick(fresh);
+    else showDb();
   }
 
   function showDb() {
@@ -277,15 +280,9 @@ export function create() {
     element: view,
     run,
     stop,
-    onShow() {
-      active = true;
-      if (target()) dbs.setCurrent(target());
-      else onDbsChange();
-      ed.focus();
-    },
-    onHide() {
-      active = false;
-    },
+    /** The database this tab runs against, or null. */
+    db: target,
+    onShow: () => ed.focus(),
     dispose() {
       set?.close(); // frees an open result stream too
       ed.destroy();
