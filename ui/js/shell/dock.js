@@ -3,6 +3,7 @@
 
 import { createDockview } from "../../vendor/dockview/dockview-core.js";
 import * as actions from "../actions.js";
+import * as dbs from "../dbs.js";
 import { button } from "../dom.js";
 import * as home from "../views/home.js";
 import * as query from "../views/query.js";
@@ -76,6 +77,12 @@ export function initDock() {
 
   actions.register("newQuery", () => newQuery());
   actions.register("goHome", () => dock.getPanel(HOME)?.api.setActive());
+  // A database chosen in the Explorer: the active query tab runs against it, or a new one if
+  // no query tab is active (Home is).
+  actions.register("useDb", (db) => {
+    dbs.setCurrent(db);
+    if (!activeWith("run")) newQuery();
+  });
   // Return whether a tab handled it, so the key is left alone otherwise.
   actions.register("runQuery", () => !!activeWith("run")?.run());
   actions.register("analyzeQuery", () => !!activeWith("run")?.run("analyze"));

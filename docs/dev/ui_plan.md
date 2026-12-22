@@ -29,7 +29,7 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 | Bringing in data | One "Import data" drawer (upload button in the Explorer, the Home card, the tab chip menu, or files dropped anywhere on the page). Picking files first lists them for review: each becomes a database whose name can be changed, an empty database can be added to the list, and Import loads them one by one with a status per row. The Explorer has no drop zone of its own. |
 | Database names | Letters, digits, `-`, `_` and `.`, up to 64 characters, unique ignoring case among loaded databases and the review list. Defaults come from the file name (`family`, then `family-2`). Right-click a database in the Explorer (or F2 / Delete) to rename or delete it; delete asks first. |
 | No database loaded | Nothing is created behind the user's back. Run is disabled, the Explorer says there are no databases, and its upload button pings until one is loaded. |
-| Target database | Each query tab has a chip listing every loaded database, then a divider and "Import data…" (it toggles the same drawer as the upload button). A tab follows the Explorer's current database until a database is picked in its chip. |
+| Target database | The tab decides: each query tab runs against its own database, shown in its chip (every loaded database, then a divider and "Import data…", which toggles the same drawer as the upload button). The Explorer and the status bar show the database of the active tab. Clicking a database in the Explorer sets it on the active query tab, or opens a new query tab on it when Home is active; importing sets it on the active tab too. A new tab starts on the database of the tab you were in. |
 | File size limits | `.db` up to 2 GB: it opens lazily from the `File` and never has to fit in WebAssembly memory. `.qm` up to 256 MB: it is read whole into a string (Chrome caps strings near 512 MB) and then built into an in-memory database. Set in `js/files.js`. |
 | Tests | Playwright smoke tests in M8, not per milestone. |
 | Delivery | One branch, `ui-playground`, one commit per milestone, with review after each. |
@@ -111,9 +111,9 @@ How it works:
 - **CSV export** writes every row: from memory if the result is complete, else by running the query again (a query that returns rows never writes) and streaming it to the file. Chrome and Edge write straight to disk through a save dialog; other browsers gather the file in memory first.
 - **Measured** with 1,000,000 rows (family cross product): 17 s to load by jumping to the end, 32 rows in the DOM, about 210 MB of heap, 60 fps median while scrolling. Results taller than 15,000,000 px scroll scaled, so the scrollbar keeps working past browser height limits.
 
-Open after review (next session):
-- [ ] Resize a column by dragging its edge anywhere in the grid, not only in the header
-- [ ] One place to choose the database (today: the Explorer and the tab chip). Proposal under discussion: the tab chip decides, the Explorer follows the active tab
+After review:
+- [x] Resize a column by dragging its edge anywhere in the grid, not only in the header (a guide line marks the edge; double-click fits)
+- [x] One place to choose the database: the tab decides, the Explorer follows the active tab (see Target database above)
 
 ### M5 Explain, analyze & messages
 - [ ] Explain and Explain analyze from the Run menu and the toolbar

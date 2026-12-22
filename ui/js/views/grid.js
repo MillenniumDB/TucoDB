@@ -93,23 +93,64 @@ export function createGrid({ onMore, onDetail, onMenu }) {
 
   function buildHead() {
     head.replaceChildren(h("div", { class: "gc rn", role: "columnheader", text: "#" }),
-      ...columns.map((name, c) => h("div", { class: `gc${numeric[c] ? " num" : ""}`, role: "columnheader", title: name },
-        h("span", { text: name }),
-        h("span", { class: "grip", title: "Drag to resize · double-click to fit", onPointerdown: (e) => resize(e, c),
-          onDblclick: (e) => { e.stopPropagation(); widths[c] = autoWidth(c); template(); } }))));
+      ...columns.map((name, c) => h("div", { class: `gc${numeric[c] ? " num" : ""}`, role: "columnheader", title: name }, name)));
   }
 
-  function resize(e, c) {
+  // ---------- Resizing columns: from the edge of any cell, header or body ----------
+
+  const EDGE = 5; // px either side of a column edge that grab it
+  const guide = h("div", { class: "grid-guide", hidden: true });
+  el.append(guide);
+  let hot = null;       // column whose right edge is under the pointer
+  let dragging = false;
+
+  /** The column whose right edge is within EDGE px of x, or null. */
+  function edgeAt(target, x) {
+    const cell = target.closest?.(".gc:not(.rn)");
+    if (!cell) return null;
+    const c = [...cell.parentElement.children].indexOf(cell) - 1;
+    const r = cell.getBoundingClientRect();
+    if (x >= r.right - EDGE) return c;
+    if (x <= r.left + EDGE && c > 0) return c - 1;
+    return null;
+  }
+
+  function showGuide(c) {
+    hot = c;
+    scroller.classList.toggle("col-hot", c != null);
+    guide.hidden = c == null;
+    if (c == null) return;
+    const cell = head.children[c + 1];
+    const right = cell.getBoundingClientRect().right - el.getBoundingClientRect().left;
+    guide.style.transform = `translateX(${Math.round(right) - 1}px)`;
+  }
+
+  scroller.addEventListener("pointermove", (e) => { if (!dragging) showGuide(edgeAt(e.target, e.clientX)); });
+  scroller.addEventListener("pointerleave", () => { if (!dragging) showGuide(null); });
+  scroller.addEventListener("pointerdown", (e) => {
+    if (hot == null || e.button !== 0) return;
     e.preventDefault();
-    e.stopPropagation();
+    e.stopPropagation(); // not a cell click
+    const c = hot;
     const x0 = e.clientX;
     const w0 = widths[c];
-    const grip = e.currentTarget;
-    grip.setPointerCapture(e.pointerId);
-    const move = (ev) => { widths[c] = Math.max(40, Math.round(w0 + ev.clientX - x0)); template(); };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", () => grip.removeEventListener("pointermove", move), { once: true });
-  }
+    dragging = true;
+    scroller.setPointerCapture(e.pointerId);
+    const move = (ev) => { widths[c] = Math.max(40, Math.round(w0 + ev.clientX - x0)); template(); showGuide(c); };
+    scroller.addEventListener("pointermove", move);
+    scroller.addEventListener("pointerup", () => {
+      scroller.removeEventListener("pointermove", move);
+      dragging = false;
+    }, { once: true });
+  }, true);
+  // Double-click an edge: fit the column to its content.
+  scroller.addEventListener("dblclick", (e) => {
+    if (hot == null) return;
+    e.stopPropagation();
+    widths[hot] = autoWidth(hot);
+    template();
+    showGuide(hot);
+  }, true);
 
   // ---------- Drawing ----------
 

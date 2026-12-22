@@ -1,6 +1,8 @@
-// The Databases section of the Explorer. Click a database to run new queries against it;
+// The Databases section of the Explorer. It highlights the database of the active tab; click one
+// to run the active tab against it (or open a new tab on it from Home);
 // right-click (or the context-menu key) for Rename and Delete. F2 renames, Delete deletes.
 
+import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { badge, confirmDialog, contextMenu, h, toast } from "../dom.js";
 import { icon } from "../icons.js";
@@ -27,8 +29,8 @@ export function initDbList(list, onEmpty) {
   function item(db, isCurrent) {
     const el = h("button", {
       type: "button", class: "item", "aria-current": isCurrent ? "true" : null,
-      title: isCurrent ? "Queries run here" : "Run queries here",
-      onClick: () => dbs.setCurrent(db),
+      title: isCurrent ? "The active tab runs here" : "Run the active tab here",
+      onClick: () => actions.run("useDb", db),
       onContextmenu: (e) => contextMenu(e, [
         { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) },
         "-",

@@ -195,11 +195,22 @@ export function create() {
 
   // ---------- Target database ----------
 
-  // A tab runs against the database picked in its chip; until one is picked (or if the picked one
-  // is gone), it follows the current database chosen in the Explorer.
-  let picked = null;
-  function target() {
-    return picked && dbs.all().includes(picked) ? picked : dbs.getCurrent();
+  // Each tab runs against its own database, shown in its chip. The Explorer highlights the one of
+  // the active tab (dbs "current"): activating a tab sets it, and while a tab is active, choosing
+  // a database in the Explorer (or importing one) sets the tab's.
+  let mine = dbs.getCurrent(); // a new tab starts on the database of the tab you were in
+  let active = false;
+  const target = () => (mine && dbs.all().includes(mine) ? mine : null);
+
+  function pick(db) {
+    mine = db;
+    if (active) dbs.setCurrent(db); // redraws through onChange
+    else showDb();
+  }
+
+  function onDbsChange() {
+    if (active && dbs.getCurrent() !== target()) mine = dbs.getCurrent();
+    showDb();
   }
 
   function showDb() {
@@ -208,7 +219,7 @@ export function create() {
     dbChip.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }), db ? db.name : "No database", icon("chevD"));
     dbMenu.setItems([
       ...(loaded.length
-        ? loaded.map((d) => ({ icon: "db", label: d.name, hint: d.storage === "file" ? "File" : "In memory", checked: d === db, onClick: () => { picked = d; showDb(); } }))
+        ? loaded.map((d) => ({ icon: "db", label: d.name, hint: d.storage === "file" ? "File" : "In memory", checked: d === db, onClick: () => pick(d) }))
         : [{ icon: "db", label: "No databases loaded", disabled: true }]),
       "-",
       { icon: "upload", label: "Import data…", act: "toggleImport" },
@@ -217,7 +228,7 @@ export function create() {
     runBtn.title = db ? "Run (Ctrl+Enter)" : "Import data or start an empty database to run queries";
   }
   showDb();
-  const offDbs = dbs.onChange(showDb);
+  const offDbs = dbs.onChange(onDbsChange);
 
   // ---------- Layout ----------
 
@@ -258,7 +269,15 @@ export function create() {
     element: view,
     run,
     stop,
-    onShow: () => ed.focus(),
+    onShow() {
+      active = true;
+      if (target()) dbs.setCurrent(target());
+      else onDbsChange();
+      ed.focus();
+    },
+    onHide() {
+      active = false;
+    },
     dispose() {
       set?.close(); // frees an open result stream too
       ed.destroy();
