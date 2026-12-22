@@ -12,6 +12,9 @@ import { splitter } from "../shell/split.js";
 import { createResultSet } from "./result-set.js";
 import { createResults } from "./results.js";
 
+const DEFAULT_QUERY = "MATCH (?from)-[?edge :?type]->(?to)\nRETURN *\nLIMIT 100";
+/** The query without a leading EXPLAIN or EXPLAIN ANALYZE. */
+const stripExplain = (text) => text.replace(/^\s*EXPLAIN(\s+ANALYZE)?\b\s*/i, "");
 const EDITOR_MIN = 60;
 const RESULTS_MIN = 90; // dragging the split closer than this to the bottom collapses the results
 const STUCK_MS = 3000; // after Stop or the timeout, wait this long before offering a force stop
@@ -48,6 +51,10 @@ export function create() {
 
   const editor = h("div", { class: "editor" });
   const ed = createEditor(editor, {
+    // A new tab starts with the most generic query: every edge, with its type and id. All selected,
+    // so Ctrl+Enter runs it and typing replaces it; the placeholder shows if it is cleared.
+    doc: DEFAULT_QUERY,
+    selectAll: true,
     placeholder: "MATCH (?n) RETURN ?n LIMIT 100",
     onRun: (mode) => run(mode),
     schema: () => (target() ? dbs.schema(target()) : Promise.resolve(null)),
@@ -67,7 +74,8 @@ export function create() {
     return (selected.trim() ? selected : ed.text()).trim();
   }
 
-  /** mode: "run", "explain" or "analyze" (EXPLAIN ANALYZE). A query that already starts with EXPLAIN runs as written. */
+  /** mode: "run" sends the text as written (a typed EXPLAIN works as usual). "explain" and "analyze"
+   *  (the buttons, the menu, Ctrl+Shift+Enter) win over a typed prefix: they replace it with their own. */
   async function run(mode = "run", override = null) {
     if (set?.running) return;
     const db = target();
@@ -80,7 +88,7 @@ export function create() {
       toast("Nothing to run: write a query first", "info");
       return;
     }
-    if (mode !== "run" && !/^EXPLAIN\b/i.test(text)) text = `${mode === "analyze" ? "EXPLAIN ANALYZE" : "EXPLAIN"} ${text}`;
+    if (mode !== "run") text = `${mode === "analyze" ? "EXPLAIN ANALYZE" : "EXPLAIN"} ${stripExplain(text)}`;
     if (view.classList.contains("res-collapsed")) setCollapsed(false);
 
     set?.close(); // the previous result frees its stream
@@ -122,7 +130,7 @@ export function create() {
       const r = s.report;
       const split = [`parse ${duration(r.parseTimeMs)}`, `optimize ${duration(r.optimizeTimeMs)}`,
         r.executionTimeMs != null && `execute ${duration(r.executionTimeMs)}`].filter(Boolean).join(", ");
-      results.explain(r, { onAnalyze: r.analyze ? null : () => run("analyze", s.text.replace(/^EXPLAIN\s+/i, "")) });
+      results.explain(r, { onAnalyze: r.analyze ? null : () => run("analyze", s.text) });
       results.log({ status: "ok", text: `Plan ready: ${split}`, ms, query: s.text });
     } else if (!s.rows.length && (s.state === "stopped" || s.state === "timedout")) {
       results.stopped(whyStopped(s));

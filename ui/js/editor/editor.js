@@ -63,10 +63,11 @@ const theme = EditorView.theme({
 /**
  * Create an editor in `parent`.
  *   onRun(mode)   called by Ctrl+Enter ("run") and Ctrl+Shift+Enter ("analyze")
+ *   selectAll     start with the whole doc selected
  *   schema()      promise of the target database's labels and keys, or null (for completions)
  * Returns { view, text(), selection(), focus(), destroy() }.
  */
-export function createEditor(parent, { doc = "", placeholder: hint, onRun, schema }) {
+export function createEditor(parent, { doc = "", selectAll = false, placeholder: hint, onRun, schema }) {
   const runKeys = Prec.highest(keymap.of([
     { key: "Mod-Enter", run: () => { onRun("run"); return true; } },
     { key: "Shift-Mod-Enter", run: () => { onRun("analyze"); return true; } },
@@ -76,6 +77,8 @@ export function createEditor(parent, { doc = "", placeholder: hint, onRun, schem
     parent,
     state: EditorState.create({
       doc,
+      // All selected: typing replaces it, Ctrl+Enter runs it.
+      selection: selectAll ? { anchor: 0, head: doc.length } : undefined,
       extensions: [
         runKeys,
         lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), highlightSpecialChars(),
