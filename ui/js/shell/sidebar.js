@@ -1,11 +1,10 @@
-// Explorer sidebar: databases (db-list.js), schema (schema-tree.js), history and snippets.
+// Explorer sidebar: databases with their schema (db-list.js, schema-tree.js), history and snippets.
 // History and snippets are filled in M7 through the handles this returns.
 
 import * as dbs from "../dbs.js";
 import { button, empty, h, section } from "../dom.js";
 import { icon } from "../icons.js";
 import { initDbList } from "./db-list.js";
-import { initSchemaTree } from "./schema-tree.js";
 
 export function initSidebar() {
   const side = document.getElementById("side");
@@ -22,8 +21,6 @@ export function initSidebar() {
     noDbs.hidden = !isEmpty;
     importBtn.classList.toggle("ping", isEmpty); // nothing to query yet: point at the way in
   });
-  const schema = section({ title: "Schema" });
-  initSchemaTree(schema);
   const history = section({ title: "History", open: false, body: empty({ icon: "history", text: "Queries you run appear here." }) });
   const snippets = section({ title: "Snippets", open: false, body: empty({ icon: "bookmark", text: "Save a query to reuse it later." }) });
 
@@ -31,8 +28,8 @@ export function initSidebar() {
     h("div", { class: "side-head" }, h("h2", { text: "Explorer" }), importBtn),
     h("div", { class: "side-search" },
       h("label", { class: "input-ic" }, icon("search"), h("input", { class: "input", type: "search", placeholder: "Filter", "aria-label": "Filter explorer" }))),
-    h("div", { class: "side-scroll" }, databases.el, schema.el, history.el, snippets.el),
+    h("div", { class: "side-scroll" }, databases.el, history.el, snippets.el),
   );
 
-  return { databases, schema, history, snippets };
+  return { databases, history, snippets };
 }

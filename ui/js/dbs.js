@@ -147,9 +147,7 @@ async function loadSchema(db) {
   const nodeLabels = await list("NODE_LABELS");
   const edgeLabels = await list("EDGE_LABELS");
   const keys = await list("PROPERTY_KEYS");
-  const indexes = (await rowsOf(db, "SHOW INDEX").catch(() => []))
-    .map(([name, type, target, property, options, stats]) => ({ name, type, target, property, options, stats }));
-  return { nodeLabels, edgeLabels, keys, indexes, samples: new Map() };
+  return { nodeLabels, edgeLabels, keys, samples: new Map() };
 }
 
 const SAMPLE = 200; // nodes or edges read to find the properties of one label

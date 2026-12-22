@@ -1,50 +1,65 @@
-// The Databases section of the Explorer: a list, not a selection (each tab picks its own database).
-// Double-click a database (or Enter) to open a new query tab on it;
-// right-click (or the context-menu key) for Rename and Delete. F2 renames, Delete deletes.
+// The Databases section of the Explorer: a tree, not a selection (each tab picks its own database).
+// Each database expands to its node labels and edge types, and those to their properties
+// (schema-tree.js). Click expands; double-click (or Enter) opens a new query tab on a database, or a
+// tab that runs a query on a label, edge type or property. Right-click a database for New query,
+// Rename and Delete; F2 renames, Delete deletes.
 
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { badge, confirmDialog, contextMenu, h, toast } from "../dom.js";
 import { icon } from "../icons.js";
+import { createSchemaRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 
 const LOADING = { qm: "Importing…", db: "Opening…", empty: "Creating…" };
 
 /** Fills `list`; onEmpty(isEmpty) lets the section show its empty state and ping the import button. */
 export function initDbList(list, onEmpty) {
   let editing = null; // { db, row, error } while a name is being edited
+  const expanded = new WeakSet(); // databases shown open
+  let known = new Set();          // a database loaded since the last draw starts open
+  const schema = createSchemaRows({ redraw: () => draw() });
+  list.classList.add("tree");
+  list.setAttribute("role", "tree");
+  list.setAttribute("aria-label", "Databases");
+  list.addEventListener("keydown", treeKeys);
 
   function draw() {
     const loaded = dbs.all();
     const pending = dbs.pending();
+    for (const db of loaded) if (!known.has(db)) expanded.add(db);
+    known = new Set(loaded);
     if (editing && !loaded.includes(editing.db)) editing = null; // deleted meanwhile
     onEmpty(!loaded.length && !pending.length);
+    const focused = document.activeElement?.closest?.(".tree-row")?.dataset.id;
     list.replaceChildren(
-      ...loaded.flatMap((db) => (editing?.db === db ? [editing.row, editing.error] : [item(db)])),
-      ...pending.map((job) => h("div", { class: "item loading", title: job.file?.name ?? null },
-        h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { class: "grow", text: job.name }),
-        h("span", { class: "muted", text: LOADING[job.kind] }))));
+      ...loaded.flatMap((db) => [
+        ...(editing?.db === db ? [editing.row, editing.error] : [item(db)]),
+        ...(expanded.has(db) ? schema.rows(db, 1) : []),
+      ]),
+      ...pending.map((job) => treeNote(0, `${job.name} · ${LOADING[job.kind]}`, { spinner: true })));
+    if (focused) list.querySelector(`.tree-row[data-id="${CSS.escape(focused)}"]`)?.focus();
   }
 
   function item(db) {
-    const el = h("button", {
-      type: "button", class: "item",
-      title: "Double-click to open a query on it",
-      onDblclick: () => actions.run("openQueryOn", db),
-      onContextmenu: (e) => contextMenu(e, [
-        { icon: "terminal", label: "New query", kbd: "Enter", onClick: () => actions.run("openQueryOn", db) },
+    const open = expanded.has(db);
+    const newQuery = () => actions.run("openQueryOn", db);
+    return treeRow({
+      id: `db:${db.name}`, depth: 0, icon: "db", name: db.name, meta: badge(db.storage), kind: "db",
+      title: "Double-click to open a query on it", expanded: open,
+      onToggle: () => { if (open) expanded.delete(db); else expanded.add(db); draw(); },
+      onOpen: newQuery,
+      onMenu: (e) => contextMenu(e, [
+        { icon: "terminal", label: "New query", kbd: "Enter", onClick: newQuery },
         "-",
         { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) },
         "-",
         { icon: "trash", label: "Delete", kbd: "Del", danger: true, onClick: () => remove(db) },
       ]),
       onKeydown: (e) => {
-        if (e.key === "Enter") { e.preventDefault(); actions.run("openQueryOn", db); }
-        else if (e.key === "F2") { e.preventDefault(); startRename(db); }
+        if (e.key === "F2") { e.preventDefault(); startRename(db); }
         else if (e.key === "Delete") { e.preventDefault(); remove(db); }
       },
-    }, icon("db"), h("span", { class: "grow", text: db.name }), badge(db.storage));
-    el.dataset.name = db.name;
-    return el;
+    });
   }
 
   function startRename(db) {
@@ -66,7 +81,7 @@ export function initDbList(list, onEmpty) {
       editing = null;
       if (save && input.value.trim() !== db.name) dbs.rename(db, input.value); // redraws
       else draw();
-      list.querySelector(`.item[data-name="${CSS.escape(db.name)}"]`)?.focus();
+      list.querySelector(`.tree-row[data-id="${CSS.escape(`db:${db.name}`)}"]`)?.focus();
     };
     input.addEventListener("input", check);
     input.addEventListener("keydown", (e) => {

@@ -46,7 +46,7 @@ ui/
     files.js          accepted file types and their size limits
     conn/local.js     the engine in a Web Worker; the only module that imports vendor/tucodb
     editor/           CodeMirror setup and theme (editor.js), MQL highlighting and completions (mql.js)
-    shell/            frame (rail, sidebar width), sidebar with its database list and schema tree, dock and tab, settings drawer, import drawer and its review list, keys, split, status
+    shell/            frame (rail, sidebar width), sidebar with its databases tree (each with its schema), dock and tab, settings drawer, import drawer and its review list, keys, split, status
     views/            one module per tab type (home.js, query.js); inside query tabs: results.js (Results, Plan, Messages), result-set.js (one run: loads batches on demand, timeout), result-grid.js (status bar, filter, detail panel), grid.js (the virtual grid), export.js (CSV), plan.js + plan-parse.js (the plan view, from the EXPLAIN text)
   vendor/
     codemirror/       CodeMirror 6 bundled into one ESM file, and its license
