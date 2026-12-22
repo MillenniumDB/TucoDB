@@ -57,12 +57,14 @@ function summary(r, onAnalyze, tree, reveal) {
         " runs the query and shows actual rows and times."));
   }
   const parts = [["parse", r.parseTimeMs], ["optimize", r.optimizeTimeMs], ["execute", r.executionTimeMs ?? 0]];
-  const total = r.totalTimeMs || parts.reduce((a, [, ms]) => a + ms, 0) || 1;
+  // Segments share the bar by their sum, so it is always full. If every part is under the engine's
+  // resolution there is nothing to split: no bar, just the times.
+  const sum = parts.reduce((a, [, ms]) => a + ms, 0);
   return h("div", { class: "plan-sum" },
     h("span", { class: "plan-big", text: plural(r.resultRows ?? 0, "row") }),
     h("span", { class: "plan-big", text: time(r.totalTimeMs) }),
-    h("div", { class: "plan-split", title: parts.map(([k, ms]) => `${k} ${time(ms)}`).join(" · ") },
-      parts.map(([k, ms]) => h("span", { class: `seg-${k}`, style: { width: `${(ms / total) * 100}%` } }))),
+    sum >= TINY && h("div", { class: "plan-split", title: parts.map(([k, ms]) => `${k} ${time(ms)}`).join(" · ") },
+      parts.filter(([, ms]) => ms > 0).map(([k, ms]) => h("span", { class: `seg-${k}`, style: { width: `${(ms / sum) * 100}%` } }))),
     h("span", { class: "plan-legend" }, parts.map(([k, ms]) => h("span", { class: `seg-${k}` }, h("i"), `${k} ${time(ms)}`))),
     tree?.fast && h("span", { class: "plan-hint", text: "Too fast to time: bars show rows", title: "The execution took under 1 ms, so the per-operator times are below what the engine can measure." }),
     tree?.slowest && h("button", { type: "button", class: "plan-slow", title: "Show it in the tree", onClick: () => reveal(tree.slowest) },
