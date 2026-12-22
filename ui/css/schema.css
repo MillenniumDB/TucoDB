@@ -1,0 +1,34 @@
+/* Schema tree in the Explorer (js/shell/schema-tree.js) */
+
+.sch { display: flex; flex-direction: column; gap: 1px; }
+.sch-row {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px;
+  padding: 3px 8px 3px calc(8px + var(--depth) * 14px); border-radius: var(--r2);
+  color: var(--tx2); text-align: left; font-size: 12.5px;
+}
+.sch-row:hover { background: var(--s2); color: var(--tx); }
+.sch-row:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.sch-row .ic { flex: none; width: 14px; height: 14px; color: var(--tx3); } /* even size: crisp in 26px rows */
+.sch-row .sch-caret { flex: none; width: 14px; height: 14px; display: grid; place-items: center; color: var(--tx3); }
+.sch-row .sch-caret .ic { width: 12px; height: 12px; transition: transform .15s var(--ease); }
+.sch-row .sch-caret.open .ic { transform: rotate(90deg); }
+.sch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sch-meta { margin-left: auto; padding-left: 8px; flex: none; font: 11px var(--font-mono); color: var(--tx3); font-variant-numeric: tabular-nums; }
+
+/* Group rows: Node labels, Edge types, Properties, Indexes */
+.sch-row.group { font: 650 11px var(--font-ui); letter-spacing: .04em; text-transform: uppercase; color: var(--tx3); }
+.sch-row.group:hover { color: var(--tx2); }
+
+/* Labels and edge types in their syntax colors, properties in mono */
+.sch-row[aria-level="2"]:not([data-id^="key:"]):not([data-id^="index:"]) .sch-name { font-family: var(--font-mono); font-size: 12px; }
+.sch-row[data-id^="node:"] > .ic { color: var(--syn-lab); }
+.sch-row[data-id^="edge:"] > .ic { color: var(--syn-fn); }
+.sch-row.prop { padding-left: calc(8px + var(--depth) * 14px + 20px); }
+.sch-row.prop .sch-name, .sch-row[data-id^="key:"] .sch-name { font: 12px var(--font-mono); color: var(--tx2); }
+
+.sch-wait { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 26px; font-size: 12px; color: var(--tx3); }
+.sch-wait.sub { padding-left: 56px; }
+.sch-none { padding: 3px 8px 3px 56px; font-size: 12px; color: var(--tx3); font-style: italic; }
+
+/* The database name beside the section title */
+details.sec > summary .count { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

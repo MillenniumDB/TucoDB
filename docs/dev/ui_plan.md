@@ -139,8 +139,8 @@ Bringing data in was done before M4, so the grid could be built against real dat
 - [ ] Import a QM file with progress and a summary (the summary is done: nodes, edges, time, skipped lines; progress waits for streaming import, and until then the Explorer shows a spinner)
 - [x] Several databases loaded at once (each tab picking its target landed early, in M2); a name in use gets a suffix (`family-2`)
 - [ ] Export a bundle or the `.db` file
-- [ ] Schema tree: labels, edge types, properties, indexes with counts
-- [ ] Click a label or edge type to open a starter query
+- [x] Schema tree (`shell/schema-tree.js`) for the active tab's database: node labels and edge types with counts, each expanding to its properties (sampled from up to 200 nodes or edges: types, and the share that has it); every property key with its count; text and BM25 indexes (property indexes are automatic, so not listed). Reloads after a write
+- [x] Double-click (or Enter, or right-click) a label, edge type or property to open a new tab that runs a starter query on it (a label's returns its most common properties as columns); an index opens a search to fill in. Click expands; arrows move, Left/Right collapse and expand
 - [ ] Check integrity button
 
 Done when a real `.db` opens and can be queried, and a QM file from `integration_tests` imports and shows its schema.

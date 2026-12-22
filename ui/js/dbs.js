@@ -147,10 +147,57 @@ async function loadSchema(db) {
   const nodeLabels = await list("NODE_LABELS");
   const edgeLabels = await list("EDGE_LABELS");
   const keys = await list("PROPERTY_KEYS");
-  return { nodeLabels, edgeLabels, keys };
+  const indexes = (await rowsOf(db, "SHOW INDEX").catch(() => []))
+    .map(([name, type, target, property, options, stats]) => ({ name, type, target, property, options, stats }));
+  return { nodeLabels, edgeLabels, keys, indexes, samples: new Map() };
 }
 
-/** The labels and property keys of db, loaded once and kept until schemaChanged(db). */
+const SAMPLE = 200; // nodes or edges read to find the properties of one label
+
+/**
+ * The properties of nodes with `label` (kind "node") or edges of that type (kind "edge"), from a
+ * sample of SAMPLE of them: [{ key, types: ["int", ...], share: 0..1 }], most common first.
+ * Kept with the schema, so it is read again only after a write.
+ */
+export async function sampleProperties(db, kind, label) {
+  const s = await schema(db);
+  const id = `${kind}:${label}`;
+  if (!s.samples.has(id)) {
+    const text = kind === "node"
+      ? `MATCH (?x :${label}) RETURN PROPERTIES(?x) LIMIT ${SAMPLE}`
+      : `MATCH ()-[?x :${label}]->() RETURN PROPERTIES(?x) LIMIT ${SAMPLE}`;
+    const p = rowsOf(db, text).then((rows) => {
+      const seen = new Map(); // key -> { n, types:Set }
+      for (const [props] of rows) {
+        for (const [key, value] of Object.entries(props ?? {})) {
+          const entry = seen.get(key) ?? { n: 0, types: new Set() };
+          entry.n += 1;
+          entry.types.add(typeName(value));
+          seen.set(key, entry);
+        }
+      }
+      return [...seen].map(([key, { n, types }]) => ({ key, types: [...types], share: rows.length ? n / rows.length : 0 }))
+        .sort((a, b) => b.share - a.share || a.key.localeCompare(b.key));
+    });
+    p.catch(() => s.samples.delete(id));
+    s.samples.set(id, p);
+  }
+  return s.samples.get(id);
+}
+
+function typeName(v) {
+  if (v == null) return "null";
+  if (typeof v === "bigint") return "int";
+  if (typeof v === "number") return Number.isInteger(v) ? "int" : "float";
+  if (typeof v === "string") return "string";
+  if (typeof v === "boolean") return "bool";
+  if (Array.isArray(v)) return "list";
+  if (v instanceof Date) return "datetime";
+  if (v instanceof Uint8Array) return "bytes";
+  return { GraphNode: "node", GraphEdge: "edge", GraphPath: "path", Tensor: "tensor" }[v.constructor?.name] ?? "dict";
+}
+
+/** The labels, keys and indexes of db, loaded once and kept until schemaChanged(db). */
 export function schema(db) {
   if (!schemas.has(db)) {
     const p = loadSchema(db);
@@ -163,6 +210,7 @@ export function schema(db) {
 /** Forget db's schema after a write, so the next request reloads it. */
 export function schemaChanged(db) {
   schemas.delete(db);
+  changed(); // the schema tree reloads it
 }
 
 /** Kill the engine to end a query Stop cannot reach. Every loaded database is dropped. */

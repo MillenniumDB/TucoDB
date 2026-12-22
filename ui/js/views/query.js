@@ -2,6 +2,7 @@
 // Run sends the editor text (or the selection) to the tab's database; Stop cancels it.
 // Rows show in the grid (result-grid.js), plans in the plan view (plan.js).
 
+import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { button, h, menu, toast } from "../dom.js";
 import { createEditor } from "../editor/editor.js";
@@ -19,7 +20,7 @@ const EDITOR_MIN = 60;
 const RESULTS_MIN = 90; // dragging the split closer than this to the bottom collapses the results
 const STUCK_MS = 3000; // after Stop or the timeout, wait this long before offering a force stop
 
-export function create(params = {}, api = null) {
+export function create(params = {}) {
   let set = null;   // the last run (result-set.js): set.running while a step of it is loading
   let stuck = false; // the force-stop offer is showing
 
@@ -53,8 +54,8 @@ export function create(params = {}, api = null) {
   const ed = createEditor(editor, {
     // A new tab starts with the most generic query: every edge, with its type and id. All selected,
     // so Ctrl+Enter runs it and typing replaces it; the placeholder shows if it is cleared.
-    doc: DEFAULT_QUERY,
-    selectAll: true,
+    doc: params.text ?? DEFAULT_QUERY,
+    selectAll: !params.text,
     placeholder: "MATCH (?n) RETURN ?n LIMIT 100",
     onRun: (mode) => run(mode),
     schema: () => (target() ? dbs.schema(target()) : Promise.resolve(null)),
@@ -204,16 +205,17 @@ export function create(params = {}, api = null) {
   // ---------- Target database ----------
 
   // Each tab runs against its own database, picked in its chip; tabs never change each other's.
-  // A new tab starts on params.db (opened from the Explorer) or on the active tab's database. A tab
-  // with no database (none loaded yet, or its own was deleted) takes the next one that is loaded.
-  let mine = params.db ?? dbs.getCurrent();
+  // A new tab starts on params.db (opened from the Explorer), the active tab's database, or (from Home)
+  // the most recently loaded one.
+  // A tab with no database (none loaded yet, or its own was deleted) takes the next one that is loaded.
+  let mine = params.db ?? dbs.getCurrent() ?? dbs.all().at(-1) ?? null; // from Home: the newest one
   let known = new Set(dbs.all());
   const target = () => (mine && dbs.all().includes(mine) ? mine : null);
 
   function pick(db) {
     mine = db;
     showDb();
-    if (api?.isActive) dbs.setCurrent(db); // the status bar follows the active tab
+    actions.run("syncDb"); // if this is the active tab, the status bar and schema follow it
   }
 
   function onDbsChange() {
@@ -275,6 +277,9 @@ export function create(params = {}, api = null) {
   const offSettings = settings.onChange((key) => {
     if (key === "editorHeight" || key === "resultsCollapsed") sync();
   });
+
+  // Opened with a query to run (a starter query from the schema tree): run it once the tab exists.
+  if (params.text && params.run) setTimeout(() => run(), 0);
 
   return {
     element: view,

@@ -1,10 +1,11 @@
-// Explorer sidebar: databases, schema, history and snippets. M1 builds the empty shell;
-// later milestones fill each section through the handles this returns.
+// Explorer sidebar: databases (db-list.js), schema (schema-tree.js), history and snippets.
+// History and snippets are filled in M7 through the handles this returns.
 
 import * as dbs from "../dbs.js";
 import { button, empty, h, section } from "../dom.js";
 import { icon } from "../icons.js";
 import { initDbList } from "./db-list.js";
+import { initSchemaTree } from "./schema-tree.js";
 
 export function initSidebar() {
   const side = document.getElementById("side");
@@ -21,7 +22,8 @@ export function initSidebar() {
     noDbs.hidden = !isEmpty;
     importBtn.classList.toggle("ping", isEmpty); // nothing to query yet: point at the way in
   });
-  const schema = section({ title: "Schema", body: empty({ icon: "tree", text: "Open a database to see its labels, edge types and properties." }) });
+  const schema = section({ title: "Schema" });
+  initSchemaTree(schema);
   const history = section({ title: "History", open: false, body: empty({ icon: "history", text: "Queries you run appear here." }) });
   const snippets = section({ title: "Snippets", open: false, body: empty({ icon: "bookmark", text: "Save a query to reuse it later." }) });
 
