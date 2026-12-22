@@ -30,7 +30,10 @@
 .plan-head { position: sticky; top: 0; z-index: 1; min-height: 28px; background: var(--s1); font: 650 11px var(--font-ui); letter-spacing: .04em; text-transform: uppercase; color: var(--tx3); }
 .plan-head > span:not(:first-child) { text-align: right; }
 .plan-head > span:first-child { padding-left: 26px; }
-.plan-row:not(.plan-head):hover { background: var(--s1); }
+.plan-rows .plan-row { transition: background-color .08s; }
+.plan-rows .plan-row:hover { background: var(--s2); }
+.plan-rows .plan-row.branch:hover .plan-caret { color: var(--tx); }
+.plan-rows .plan-row.hot:hover { background: color-mix(in oklch, var(--acc) 20%, transparent); }
 
 .plan-op {
   display: flex; align-items: center; gap: 6px; min-width: 0; height: 100%;

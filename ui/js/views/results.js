@@ -47,7 +47,7 @@ export function createResults({ headExtra = [] } = {}) {
 
   panes.table.append(empty({ icon: "play", title: "No results yet", text: "Run a query to see rows, its plan and messages here.", big: true }));
   panes.plan.append(empty({ icon: "tree", title: "No plan yet", text: "Run a query that starts with EXPLAIN to see its plan here.", big: true }));
-  const msgsEmpty = empty({ icon: "msg", text: "Each run is logged here: when, how it went, and how long it took." });
+  const msgsEmpty = empty({ icon: "msg", title: "No messages yet", text: "Each run is logged here: when, how it went, and how long it took.", big: true });
   const clearBtn = button({ label: "Clear", icon: "x", size: "sm", hidden: true, onClick: () => {
     msgList.replaceChildren();
     msgCount = 0;
