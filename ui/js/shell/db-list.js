@@ -1,8 +1,8 @@
 // The Databases section of the Explorer: a tree, not a selection (each tab picks its own database).
 // Each database expands to its node labels and edge types, and those to their properties
-// (schema-tree.js). Click expands; the button on hover (or Enter) opens a new query tab on a database, or a
-// tab that runs a query on a label, edge type or property. Right-click a database for New query,
-// Rename and Delete; F2 renames, Delete deletes.
+// (schema-tree.js). Click expands; the ▷ button on hover (or Enter) opens a new tab that runs a query
+// on the row: a database's default query, or one on a label, edge type or property.
+// Right-click a database to run a query, Rename or Delete; F2 renames, Delete deletes.
 
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
@@ -42,7 +42,8 @@ export function initDbList(list, onEmpty) {
 
   function item(db) {
     const open = expanded.has(db);
-    const newQuery = () => actions.run("openQueryOn", db);
+    // Like every row: a new tab that runs its query (here the default one, every edge) right away.
+    const runQuery = () => actions.run("openQueryOn", db, { run: true });
     return treeRow({
       // The icon says where it lives: a file opened from disk, or a database in memory.
       id: `db:${db.name}`, depth: 0, icon: db.storage === "file" ? "file" : "memory", name: db.name, kind: "db",
@@ -51,9 +52,9 @@ export function initDbList(list, onEmpty) {
         : `${db.name}: in memory (gone when the page closes)`,
       expanded: open,
       onToggle: () => { if (open) expanded.delete(db); else expanded.add(db); draw(); },
-      onOpen: newQuery, action: { icon: "terminal", label: "New query on it" },
+      onOpen: runQuery, action: { icon: "play", label: "Run a query on it" },
       onMenu: (e) => contextMenu(e, [
-        { icon: "terminal", label: "New query", kbd: "Enter", onClick: newQuery },
+        { icon: "play", label: "Run a query on it", kbd: "Enter", onClick: runQuery },
         "-",
         { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) },
         "-",

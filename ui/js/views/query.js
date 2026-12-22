@@ -278,8 +278,8 @@ export function create(params = {}) {
     if (key === "editorHeight" || key === "resultsCollapsed") sync();
   });
 
-  // Opened with a query to run (a starter query from the schema tree): run it once the tab exists.
-  if (params.text && params.run) setTimeout(() => run(), 0);
+  // Opened to run right away (from the Explorer tree): run its query once the tab exists.
+  if (params.run) setTimeout(() => run(), 0);
 
   return {
     element: view,
