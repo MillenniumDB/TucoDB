@@ -68,14 +68,14 @@ export function create() {
   }
 
   /** mode: "run", "explain" or "analyze" (EXPLAIN ANALYZE). A query that already starts with EXPLAIN runs as written. */
-  async function run(mode = "run") {
+  async function run(mode = "run", override = null) {
     if (set?.running) return;
     const db = target();
     if (!db) {
       toast("No database yet: import data or start an empty one first", "info");
       return;
     }
-    let text = queryText();
+    let text = override ?? queryText();
     if (!text) {
       toast("Nothing to run: write a query first", "info");
       return;
@@ -112,21 +112,21 @@ export function create() {
     const ms = s.activeMs;
     if (s.state === "failed") {
       results.error(s.error);
-      results.log({ status: "bad", text: s.error.message.split("\n")[0], ms });
+      results.log({ status: "bad", text: s.error.message.split("\n")[0], ms, query: s.text });
     } else if (s.kind === "update") {
       dbs.schemaChanged(s.db);
       results.update(s.summary);
-      results.log({ status: "ok", text: mutationSummary(s.summary), ms });
+      results.log({ status: "ok", text: mutationSummary(s.summary), ms, query: s.text });
     } else if (s.kind === "explain") {
       // The engine reports a parse/optimize/execute split only for EXPLAIN.
       const r = s.report;
       const split = [`parse ${duration(r.parseTimeMs)}`, `optimize ${duration(r.optimizeTimeMs)}`,
         r.executionTimeMs != null && `execute ${duration(r.executionTimeMs)}`].filter(Boolean).join(", ");
-      results.explain(r);
-      results.log({ status: "ok", text: `Plan ready: ${split}`, ms });
+      results.explain(r, { onAnalyze: r.analyze ? null : () => run("analyze", s.text.replace(/^EXPLAIN\s+/i, "")) });
+      results.log({ status: "ok", text: `Plan ready: ${split}`, ms, query: s.text });
     } else if (!s.rows.length && (s.state === "stopped" || s.state === "timedout")) {
       results.stopped(whyStopped(s));
-      results.log({ status: "warn", text: whyStopped(s), ms });
+      results.log({ status: "warn", text: whyStopped(s), ms, query: s.text });
     } else {
       results.rows(s);
       results.log(rowsLog(s));
@@ -143,7 +143,7 @@ export function create() {
       capped: `${n}, stopped at the max rows setting`,
       evicted: `${n}, the rest closed by a write to ${s.db.name}`,
     }[s.state] ?? `${whyStopped(s)} after ${n}`;
-    return { status: s.state === "more" || s.state === "done" ? "ok" : "warn", text, ms: s.activeMs };
+    return { status: s.state === "more" || s.state === "done" ? "ok" : "warn", text, ms: s.activeMs, query: s.text };
   }
 
   function stop() {

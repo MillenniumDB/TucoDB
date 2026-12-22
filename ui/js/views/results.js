@@ -1,9 +1,10 @@
 // Results area of a query tab: Results, Plan and Messages, each in its own pane.
-// Rows go to the grid (result-grid.js); the plan is text until the plan view (M5).
+// Rows go to the grid (result-grid.js), plans to the plan view (plan.js).
 
 import { button, empty, h, notice, tabs } from "../dom.js";
 import { icon } from "../icons.js";
-import { clock, duration, mutationSummary } from "../format.js";
+import { clock, duration, mutationSummary, plural } from "../format.js";
+import { createPlanView } from "./plan.js";
 import { createResultGrid } from "./result-grid.js";
 
 /** headExtra: elements added at the right of the tab bar (the collapse button). */
@@ -46,7 +47,15 @@ export function createResults({ headExtra = [] } = {}) {
 
   panes.table.append(empty({ icon: "play", title: "No results yet", text: "Run a query to see rows, its plan and messages here.", big: true }));
   panes.plan.append(empty({ icon: "tree", title: "No plan yet", text: "Run a query that starts with EXPLAIN to see its plan here.", big: true }));
-  panes.msgs.append(msgList, empty({ icon: "msg", text: "Each run is logged here." }));
+  const msgsEmpty = empty({ icon: "msg", text: "Each run is logged here: when, how it went, and how long it took." });
+  const clearBtn = button({ label: "Clear", icon: "x", size: "sm", hidden: true, onClick: () => {
+    msgList.replaceChildren();
+    msgCount = 0;
+    bar.setBadge("msgs", "0");
+    msgsEmpty.hidden = false;
+    clearBtn.hidden = true;
+  } });
+  panes.msgs.append(h("div", { class: "msgs-bar" }, h("div", { class: "grow" }), clearBtn), msgList, msgsEmpty);
   show("table");
 
   return {
@@ -93,9 +102,13 @@ export function createResults({ headExtra = [] } = {}) {
       setTable(empty({ icon: "check", title: "Committed", text: mutationSummary(summary), big: true }));
     },
 
-    explain(report) {
-      panes.plan.replaceChildren(h("pre", { class: "plan-text", text: report.text }));
-      setTable(empty({ icon: "tree", title: "Plan ready", text: "See the Plan tab.", big: true }));
+    /** onAnalyze: offered on a plain EXPLAIN, to run it again with ANALYZE. */
+    explain(report, { onAnalyze } = {}) {
+      panes.plan.replaceChildren(createPlanView(report, { onAnalyze }));
+      bar.setBadge("table", "0");
+      setTable(empty({ icon: "tree", title: "Plan ready", text: report.analyze
+        ? `The query ran and returned ${plural(report.resultRows ?? 0, "row")}; EXPLAIN shows the plan, not the rows.`
+        : "See the Plan tab.", big: true }));
       show("plan");
     },
 
@@ -105,15 +118,19 @@ export function createResults({ headExtra = [] } = {}) {
     },
 
     /** Add an entry to Messages. status: "ok" | "bad" | "warn". */
-    log({ status, text, ms }) {
+    log({ status, text, ms, query }) {
       msgCount += 1;
       bar.setBadge("msgs", String(msgCount));
+      const firstLine = query?.split("\n").find((l) => l.trim()) ?? "";
       msgList.prepend(h("div", { class: `msg ${status}` },
         icon({ ok: "check", bad: "alert", warn: "ban" }[status]),
         h("time", { text: clock() }),
-        h("span", { class: "grow", text, title: text }),
+        h("div", { class: "grow msg-main" },
+          h("span", { text, title: text }),
+          query && h("code", { text: firstLine + (query.trim() !== firstLine.trim() ? " …" : ""), title: query })),
         ms != null && h("span", { class: "took", text: duration(ms) })));
-      panes.msgs.querySelector(".empty")?.remove();
+      msgsEmpty.hidden = true;
+      clearBtn.hidden = false;
     },
   };
 }

@@ -90,7 +90,7 @@ Stop without cross-origin isolation: the engine checks for cancellation between 
 
 Done when colours match the prototype and switching tabs never loses text or undo history.
 
-Explain and Explain analyze also work from the Run menu and the toolbar since M3. Their plan is shown as text in the Plan tab until the plan view (M5).
+Explain and Explain analyze also work from the Run menu and the toolbar since M3; their plan opens in the Plan tab (M5).
 
 ### M4 Results grid
 - [x] Fixed row height, sticky header and row numbers, only visible rows in the DOM
@@ -116,13 +116,15 @@ After review:
 - [x] One place to choose the database: the tab decides, the Explorer follows the active tab (see Target database above)
 
 ### M5 Explain, analyze & messages
-- [ ] Explain and Explain analyze from the Run menu and the toolbar
-- [ ] Plan view: operator tree; with analyze, rows, time and share bars
-- [ ] Highlight the slowest operator
-- [ ] Messages tab: OK, error and cancelled entries with timestamps
-- [ ] If the engine returns plan text only: decide between parsing it and adding structured output to the engine
+- [x] Explain and Explain analyze from the Run menu and the toolbar (since M3); a plain Explain offers "Run Explain analyze"
+- [x] Plan view: operator tree (collapsible, guide lines per level). With analyze: rows, estimate, self time with a share bar, total; without: estimate and cost with a bar. Summary: rows, total time and a parse / optimize / execute split
+- [x] Highlight the slowest operator (by self time); "Slowest: X" in the summary jumps to it. Estimates off by 10x or more (and at least 10 rows) are flagged
+- [x] Tree or Text toggle (remembered); if a plan can't be read as a tree it is shown as text with a note
+- [x] Messages tab: OK, error and cancelled entries with timestamps, the duration and the first line of the query (all of it on hover); Clear
+- [x] Plan text only from the engine: parsed in the UI (`views/plan-parse.js`). The text format is regular (`ExplainReport`'s `Display` in `src/query/explain.rs`), so no engine change was needed. If that format changes, the parser falls back to Text
 
-Done when plans for a sample of integration-test queries render correctly.
+Done: the plans of all 175 Explain / Explain analyze runs of the read queries in `integration_tests/*/queries` parse into a tree with every operator (29 operator kinds), and every analyzed operator has its rows and times.
+
 
 ### M6 Databases & metadata
 

@@ -169,6 +169,5 @@ body.drawer-open .app { transform: scale(.985); }
 .timer.running { color: var(--acc); }
 .res-body > .pane { min-height: 100%; display: flex; flex-direction: column; align-items: flex-start; }
 .res-body > .pane > * { align-self: stretch; }
-.res-body > .pane.has-grid { height: 100%; min-height: 0; }
+.res-body > .pane.has-grid, .res-body > .pane:has(> .plan) { height: 100%; min-height: 0; }
 .res-body > .pane > .empty.big { flex: 1; height: auto; }
-.plan-text { margin: 0; padding: 12px 16px; font: var(--fs-code)/1.6 var(--font-mono); color: var(--tx); white-space: pre; }

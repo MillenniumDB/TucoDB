@@ -14,7 +14,7 @@ export function h(tag, props = {}, ...children) {
     if (value == null || value === false) continue;
     if (key === "class") el.className = value;
     else if (key === "text") el.textContent = value;
-    else if (key === "style") Object.assign(el.style, value);
+    else if (key === "style") for (const [k, v] of Object.entries(value)) el.style.setProperty(k.startsWith("--") ? k : k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`), v);
     else if (key === "data") Object.assign(el.dataset, value);
     else if (key.startsWith("on") && typeof value === "function") el.addEventListener(key.slice(2).toLowerCase(), value);
     else el.setAttribute(key, value === true ? "" : value);
@@ -45,7 +45,7 @@ export function badge(text, variant) {
 /** Segmented control. options: [{ value, label, icon }]. Returns the element with .set(value). */
 export function segmented({ options, value, onChange, label }) {
   const el = h("div", { class: "seg", role: "group", "aria-label": label },
-    options.map((o) => h("button", { type: "button", data: { value: o.value }, onClick: () => { el.set(o.value); onChange?.(o.value); } },
+    options.map((o) => h("button", { type: "button", disabled: o.disabled, data: { value: o.value }, onClick: () => { el.set(o.value); onChange?.(o.value); } },
       o.icon && icon(o.icon), o.label)));
   el.set = (v) => el.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.value === v)));
   el.set(value);
