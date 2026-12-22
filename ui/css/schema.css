@@ -1,11 +1,11 @@
 /* The Explorer tree: databases and their schema (js/shell/db-list.js, schema-tree.js).
    Each level indents 14px; a guide line runs down the middle of each ancestor's caret. */
 
-.tree { display: flex; flex-direction: column; gap: 0; --indent: 14px; --pad: 8px; }
+.tree { display: flex; flex-direction: column; gap: 0; --indent: 14px; --pad: 8px; container-type: inline-size; }
 
 .tree-row, .tree-note {
   display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px;
-  padding: 3px 8px 3px calc(var(--pad) + var(--depth) * var(--indent));
+  padding: 3px 6px 3px calc(var(--pad) + var(--depth) * var(--indent));
   font-size: 12.5px; text-align: left; color: var(--tx2);
   /* guide lines: one 1px line per ancestor level, at the center of its caret */
   background-image: repeating-linear-gradient(to right,
@@ -14,16 +14,34 @@
   background-position: var(--pad) 0;
   background-repeat: no-repeat;
 }
-.tree-row { border-radius: var(--r2); }
+.tree-row { border-radius: var(--r2); cursor: pointer; user-select: none; }
 .tree-row:hover { background-color: var(--s2); color: var(--tx); }
 .tree-row:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 .tree-row .ic { flex: none; width: 14px; height: 14px; color: var(--tx3); } /* even size: crisp in 26px rows */
 .tree-caret { flex: none; width: 14px; height: 14px; display: grid; place-items: center; color: var(--tx3); }
 .tree-caret .ic { width: 12px !important; height: 12px !important; transition: transform .15s var(--ease); }
 .tree-caret.open .ic { transform: rotate(90deg); }
-.tree-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-meta { margin-left: auto; padding-left: 8px; flex: none; font: 11px var(--font-mono); color: var(--tx3); font-variant-numeric: tabular-nums; }
-.tree-row > .badge { margin-left: auto; }
+
+/* The name wins: the grey text on the right shrinks first (its shrink weight dwarfs the name's),
+   and is hidden when the tree is narrow. Rows keep the full text in their title. */
+.tree-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-meta {
+  flex: 0 1000 auto; min-width: 0; margin-left: auto; padding-left: 8px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 11px var(--font-mono); color: var(--tx3); font-variant-numeric: tabular-nums;
+}
+@container (max-width: 190px) { .tree-meta { display: none; } }
+
+/* The action (▷ run, or New query): shown on hover or focus, in place of the grey text */
+.tree-act {
+  display: none; flex: none; margin-left: auto; width: 20px; height: 20px; margin-block: -2px;
+  place-items: center; border-radius: var(--r1); color: var(--tx2);
+}
+.tree-act .ic { width: 13px !important; height: 13px !important; color: inherit !important; }
+.tree-act:hover { background: var(--acc-soft); color: var(--acc); }
+.tree-row:hover > .tree-act, .tree-row:focus-visible > .tree-act { display: grid; }
+.tree-row:has(> .tree-act):hover > .tree-meta,
+.tree-row:has(> .tree-act):focus-visible > .tree-meta { display: none; }
 
 /* Databases: the top rows */
 .tree-row.db { color: var(--tx); font-weight: 550; }

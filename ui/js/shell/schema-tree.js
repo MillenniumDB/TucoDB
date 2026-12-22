@@ -10,7 +10,7 @@
 //       › Father              11
 //
 // Properties are sampled from up to 200 nodes or edges (types, and the share that has each).
-// Click a row to expand it. Double-click (or Enter) opens a new tab that runs a query on it.
+// Click a row to expand it. The ▷ button on hover (or Enter) opens a new tab that runs a query on it.
 // Arrows move between rows; Left and Right collapse and expand.
 
 import * as actions from "../actions.js";
@@ -20,26 +20,32 @@ import { icon } from "../icons.js";
 
 const COLS = 6; // properties a label's query returns as columns
 const IDENT = /^[A-Za-z_]\w*$/; // keys usable as ?n.key
+const RUN = { icon: "play", label: "Run a query on it" };
 
 /**
- * One tree row. id: unique in the tree (to keep focus across redraws). meta: text or an element.
+ * One tree row. id: unique in the tree (to keep focus across redraws). meta: short grey text on the
+ * right, which gives way first when the sidebar is narrow (the name wins); title has it in full.
  * expanded: true/false for rows that expand (with onToggle), undefined for leaves.
+ * onOpen, with action { icon, label }: a button shown on hover or focus (in place of meta), and Enter.
  */
-export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", expanded, onToggle, onOpen, onMenu, onKeydown }) {
+export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", expanded, onToggle, onOpen, action, onMenu, onKeydown }) {
   const canExpand = expanded !== undefined;
-  const el = h("button", {
-    type: "button", class: `tree-row ${kind}`.trim(), role: "treeitem",
+  const el = h("div", {
+    class: `tree-row ${kind}`.trim(), role: "treeitem", tabindex: 0,
     "aria-level": depth + 1, "aria-expanded": canExpand ? String(expanded) : null, title: title ?? null,
     data: { id }, style: { "--depth": depth },
-    onClick: (e) => { if (e.detail <= 1) onToggle?.(); }, // a double-click toggles once, then opens
-    onDblclick: () => onOpen?.(),
+    onClick: () => onToggle?.(),
     onContextmenu: onMenu ?? null,
     onKeydown: onKeydown ?? null,
   },
   h("span", { class: `tree-caret${expanded ? " open" : ""}` }, canExpand ? icon("chevR") : null),
   ic ? icon(ic) : null,
   h("span", { class: "tree-name", text: name }),
-  meta == null ? null : typeof meta === "string" ? h("span", { class: "tree-meta", text: meta }) : meta);
+  meta ? h("span", { class: "tree-meta", text: meta }) : null,
+  onOpen && action ? h("button", {
+    type: "button", class: "tree-act", tabindex: -1, title: action.label, "aria-label": action.label,
+    onClick: (e) => { e.stopPropagation(); onOpen(); }, // not a toggle of the row
+  }, icon(action.icon)) : null);
   el._open = onOpen;
   el._toggle = canExpand ? onToggle : null;
   el._expanded = expanded;
@@ -110,9 +116,9 @@ export function createSchemaRows({ redraw }) {
         const isOpen = s.open.has(key);
         const query = () => starter(db, { kind, label: name });
         out.push(treeRow({
-          id: id(key), depth: depth + 1, icon: kind === "node" ? "tag" : "arrowRight", name, meta: fmt(count), kind,
-          title: `${fmt(count)} ${kind === "node" ? "nodes" : "edges"} · double-click to query them`, expanded: isOpen,
-          onToggle: () => toggle(key), onOpen: query, onMenu: (e) => menu(e, name, query),
+          id: id(key), depth: depth + 1, icon: kind === "node" ? "tag" : "arrowRight", name, meta: compact(count), kind,
+          title: `${name}: ${fmt(count)} ${kind === "node" ? "nodes" : "edges"}`, expanded: isOpen,
+          onToggle: () => toggle(key), onOpen: query, action: RUN, onMenu: (e) => menu(e, name, query),
         }));
         if (isOpen) out.push(...properties(db, s, kind, name, depth + 2));
       }
@@ -139,9 +145,9 @@ export function createSchemaRows({ redraw }) {
       const query = () => starter(db, { kind, label, key: p.key });
       return treeRow({
         id: `${db.name}/${key}.${p.key}`, depth, icon: "key", name: p.key, kind: "prop",
-        meta: p.types.join(" | ") + (p.share < 1 ? ` · ${pct}%` : ""),
-        title: `${p.types.join(" or ")}, in ${pct}% of the sampled ${noun} · double-click to query it`,
-        onOpen: query, onMenu: (e) => menu(e, p.key, query),
+        meta: p.types[0] + (p.types.length > 1 ? ` +${p.types.length - 1}` : "") + (p.share < 1 ? ` · ${pct}%` : ""),
+        title: `${p.key}: ${p.types.join(" or ")}, in ${pct}% of the sampled ${noun}`,
+        onOpen: query, action: RUN, onMenu: (e) => menu(e, p.key, query),
       });
     });
   }
@@ -184,3 +190,5 @@ async function copy(text) {
 }
 
 const fmt = (n) => Number(n).toLocaleString("en-US");
+/** 12.3k, 1.2M: counts that fit a narrow sidebar (the row's title has the exact one). */
+const compact = (n) => Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(Number(n));

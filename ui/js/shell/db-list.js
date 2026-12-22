@@ -1,12 +1,12 @@
 // The Databases section of the Explorer: a tree, not a selection (each tab picks its own database).
 // Each database expands to its node labels and edge types, and those to their properties
-// (schema-tree.js). Click expands; double-click (or Enter) opens a new query tab on a database, or a
+// (schema-tree.js). Click expands; the button on hover (or Enter) opens a new query tab on a database, or a
 // tab that runs a query on a label, edge type or property. Right-click a database for New query,
 // Rename and Delete; F2 renames, Delete deletes.
 
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
-import { badge, confirmDialog, contextMenu, h, toast } from "../dom.js";
+import { confirmDialog, contextMenu, h, toast } from "../dom.js";
 import { icon } from "../icons.js";
 import { createSchemaRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 
@@ -44,10 +44,14 @@ export function initDbList(list, onEmpty) {
     const open = expanded.has(db);
     const newQuery = () => actions.run("openQueryOn", db);
     return treeRow({
-      id: `db:${db.name}`, depth: 0, icon: "db", name: db.name, meta: badge(db.storage), kind: "db",
-      title: "Double-click to open a query on it", expanded: open,
+      // The icon says where it lives: a file opened from disk, or a database in memory.
+      id: `db:${db.name}`, depth: 0, icon: db.storage === "file" ? "file" : "memory", name: db.name, kind: "db",
+      title: db.storage === "file"
+        ? `${db.name}: opened from ${db.source ?? "a .db file"} (changes stay in this tab)`
+        : `${db.name}: in memory (gone when the page closes)`,
+      expanded: open,
       onToggle: () => { if (open) expanded.delete(db); else expanded.add(db); draw(); },
-      onOpen: newQuery,
+      onOpen: newQuery, action: { icon: "terminal", label: "New query on it" },
       onMenu: (e) => contextMenu(e, [
         { icon: "terminal", label: "New query", kbd: "Enter", onClick: newQuery },
         "-",
@@ -64,7 +68,7 @@ export function initDbList(list, onEmpty) {
 
   function startRename(db) {
     const input = h("input", { class: "input", type: "text", value: db.name, spellcheck: "false", "aria-label": `Rename ${db.name}` });
-    const row = h("div", { class: "item editing" }, icon("db"), input);
+    const row = h("div", { class: "item editing" }, icon(db.storage === "file" ? "file" : "memory"), input);
     const error = h("div", { class: "item-error", hidden: true });
     editing = { db, row, error };
 
