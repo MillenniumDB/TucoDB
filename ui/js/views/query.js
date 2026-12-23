@@ -11,7 +11,6 @@ import { duration, mutationSummary, plural } from "../format.js";
 import { icon } from "../icons.js";
 import * as settings from "../settings.js";
 import * as snippets from "../snippets.js";
-import { askNewCollection } from "../shell/snippet-list.js";
 import { setTabDirty } from "../shell/tab.js";
 import { splitter } from "../shell/split.js";
 import { createResultSet } from "./result-set.js";
@@ -317,12 +316,17 @@ export function create(params = {}, api = null) {
       select: {
         label: "Collection", value: null,
         options: [{ value: null, label: "General", icon: "bookmark" }, ...snippets.collections().map((c) => ({ value: c.name, label: c.name, color: c.color }))],
-        // Opens the New collection dialog over this one; the new collection is then picked here.
-        create: { label: "New collection", icon: "folderPlus", run: async () => { const n = await askNewCollection(); return n && { value: n, label: n, color: snippets.collection(n)?.color }; } },
+        // Existing / New: New asks for the new collection's name and color right here.
+        create: {
+          name: "New collection name", placeholder: "Collection name",
+          validate: (v) => snippets.collectionNameError(v),
+          colors: { options: snippets.COLORS, value: snippets.nextColor() },
+        },
       },
     });
     if (!got) return;
-    const s = snippets.add({ name: got.text, text, collection: got.choice });
+    const collection = got.choice?.create ? snippets.addCollection(got.choice.create, got.choice.color) : got.choice;
+    const s = snippets.add({ name: got.text, text, collection });
     snippetId = s.id;
     api?.setTitle(s.name);
     showSnippet();

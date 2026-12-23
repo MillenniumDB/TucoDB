@@ -195,15 +195,43 @@ export function confirmDialog({ title, text, confirm = "OK", danger }) {
   });
 }
 
+/** A row of color swatches (css .coll-<key>): one picked, arrows move. .value is the picked key. */
+function swatchRow(options, value, label) {
+  const el = h("div", { class: "swatches", role: "radiogroup", "aria-label": label },
+    options.map((k) => h("button", {
+      type: "button", class: `swatch-pick coll-${k}`, role: "radio", title: k[0].toUpperCase() + k.slice(1), "aria-label": k,
+      onClick: () => pick(k),
+    })));
+  function pick(k, focus = false) {
+    el.value = k;
+    for (const b of el.children) {
+      const on = b.classList.contains(`coll-${k}`);
+      b.setAttribute("aria-checked", String(on));
+      b.tabIndex = on ? 0 : -1;
+      if (on && focus) b.focus();
+    }
+  }
+  pick(value ?? options[0]);
+  el.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const i = options.indexOf(el.value);
+    pick(options[(i + step + options.length) % options.length], true);
+  });
+  return el;
+}
+
 /**
  * Ask for a line of text. Resolves to the trimmed text, or null if cancelled. It can't be confirmed
  * empty ("required" says so once the field was touched), nor while validate(text) returns a message
  * (shown under the field).
- * select: { label, options: [{ value, label, icon, color }], value, create: { label, icon, run } } adds a
- *   dropdown whose entries show their icon (in a collection color, css .coll-<color>); create adds a
- *   button beside it that calls run() (e.g. another dialog), which resolves to a new option to add
- *   and pick, or null.
- * swatches: { label, options: [color keys], value } adds a row of colors (css .coll-<key>).
+ * select: { label, options: [{ value, label, icon, color }], value, create } adds a dropdown whose
+ *   entries show their icon (in a collection color, css .coll-<color>).
+ *   create: { name, placeholder, validate, colors: { options, value } } adds an Existing / New toggle;
+ *   New shows a name field (checked like the main one) and, with colors, swatches. Then choice is
+ *   { create: name, color }.
+ * swatches: { label, options: [color keys], value } adds a row of colors; it resolves to .swatch.
  * With select or swatches it resolves to { text, choice, swatch }.
  */
 export function promptDialog({ title, label, value = "", confirm = "OK", required = "Give it a name", validate, select, swatches }) {
@@ -213,9 +241,8 @@ export function promptDialog({ title, label, value = "", confirm = "OK", require
     const ok = button({ label: confirm, variant: "primary" });
     const cancel = button({ label: "Cancel", class: "btn outline" });
 
-    // A dropdown (a menu under a field-like button, so entries can show an icon and a color),
-    // optionally with a button beside it that makes a new option.
-    let options = select ? [...select.options] : [];
+    // A dropdown (a menu under a field-like button, so entries can show an icon and a color).
+    const options = select ? [...select.options] : [];
     let chosen = select ? (options.find((o) => o.value === select.value) ?? options[0])?.value : undefined;
     const face = h("span", { class: "pick-face" });
     const trigger = select && h("button", { type: "button", class: "input pick", "aria-label": select.label }, face, icon("chevD", "pick-chev"));
@@ -251,65 +278,60 @@ export function promptDialog({ title, label, value = "", confirm = "OK", require
         }
       });
     }
-    const make = select?.create && button({ icon: select.create.icon ?? "plus", variant: "outline", title: select.create.label });
-    make?.addEventListener("click", async () => {
-      const made = await select.create.run();
-      if (made) { options = [...options, made]; chosen = made.value; drawPicker(); }
-      trigger.focus();
-    });
 
-    // A row of color swatches: one picked, arrows move.
-    let swatch = swatches?.value ?? swatches?.options[0];
-    const dots = swatches && h("div", { class: "swatches", role: "radiogroup", "aria-label": swatches.label },
-      swatches.options.map((k) => h("button", {
-        type: "button", class: `swatch-pick coll-${k}`, role: "radio", title: k[0].toUpperCase() + k.slice(1), "aria-label": k,
-        onClick: () => pickSwatch(k),
-      })));
-    function pickSwatch(k, focus = false) {
-      swatch = k;
-      for (const b of dots.children) {
-        const on = b.classList.contains(`coll-${k}`);
-        b.setAttribute("aria-checked", String(on));
-        b.tabIndex = on ? 0 : -1;
-        if (on && focus) b.focus();
-      }
-    }
-    if (dots) {
-      pickSwatch(swatch);
-      dots.addEventListener("keydown", (e) => {
-        const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
-        if (!step) return;
-        e.preventDefault();
-        const i = swatches.options.indexOf(swatch);
-        pickSwatch(swatches.options[(i + step + swatches.options.length) % swatches.options.length], true);
-      });
-    }
+    // Existing / New: New swaps the dropdown for a name field and colors.
+    const create = select?.create;
+    let making = false;
+    const newName = create && h("input", { class: "input", type: "text", spellcheck: "false", placeholder: create.placeholder ?? "", "aria-label": create.name ?? "New" });
+    const newColors = create?.colors && swatchRow(create.colors.options, create.colors.value, "Color");
+    const newPanel = create && h("div", { class: "dialog-new", hidden: true }, newName, newColors);
+    const mode = create && segmented({
+      label: select.label, value: "existing",
+      options: [{ value: "existing", label: "Existing" }, { value: "new", label: "New" }],
+      onChange: (v) => {
+        making = v === "new";
+        picker.hidden = making;
+        newPanel.hidden = !making;
+        (making ? newName : trigger).focus();
+        valid();
+      },
+    });
+    const dots = swatches && swatchRow(swatches.options, swatches.value, swatches.label);
 
     const dlg = h("dialog", { class: "dialog", "aria-label": title },
-      h("h2", { text: title }), label && h("label", { class: "dialog-label", text: label }), input, error,
-      select && h("label", { class: "dialog-label", text: select.label }),
-      select && (make ? h("div", { class: "dialog-row" }, picker, make) : picker),
+      h("h2", { text: title }), label && h("label", { class: "dialog-label", text: label }), input,
+      select && h("div", { class: "dialog-label dialog-label-row" }, h("span", { text: select.label }), mode), picker, newPanel,
       swatches && h("div", { class: "dialog-label", text: swatches.label }), dots,
+      error,
       h("div", { class: "dialog-foot" }, cancel, ok));
 
     const result = () => {
       const text = input.value.trim();
       if (!select && !swatches) return text;
-      return { text, choice: select ? chosen ?? null : undefined, swatch };
+      const choice = !select ? undefined : making ? { create: newName.value.trim(), color: newColors?.value ?? null } : chosen ?? null;
+      return { text, choice, swatch: dots?.value };
     };
     const done = (v) => { dlg.close(); dlg.remove(); resolve(v); };
     let touched = false;
+    let newTouched = false;
     const valid = () => {
       const empty = !input.value.trim();
       const msg = empty ? (touched ? required : null) : validate?.(input.value) ?? null;
-      error.hidden = !msg;
-      error.textContent = msg ?? "";
       input.classList.toggle("bad", !!msg);
-      ok.disabled = empty || !!msg;
+      let newMsg = null;
+      const newEmpty = making && !newName.value.trim();
+      if (making) newMsg = newEmpty ? (newTouched ? required : null) : create.validate?.(newName.value) ?? null;
+      newName?.classList.toggle("bad", !!newMsg);
+      error.hidden = !(msg || newMsg);
+      error.textContent = msg ?? newMsg ?? "";
+      ok.disabled = empty || !!msg || newEmpty || !!newMsg;
       return !ok.disabled;
     };
+    const enter = (e) => { if (e.key === "Enter") { e.preventDefault(); touched = true; if (making) newTouched = true; if (valid()) done(result()); } };
     input.addEventListener("input", () => { touched = true; valid(); });
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); touched = true; if (valid()) done(result()); } });
+    input.addEventListener("keydown", enter);
+    newName?.addEventListener("input", () => { newTouched = true; valid(); });
+    newName?.addEventListener("keydown", enter);
     ok.addEventListener("click", () => { if (valid()) done(result()); });
     cancel.addEventListener("click", () => done(null));
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(null); }); // Esc
@@ -323,8 +345,6 @@ export function promptDialog({ title, label, value = "", confirm = "OK", require
   });
 }
 
-
-/** Empty-state placeholder. action: an optional button below the text (a button() node). */
 export function empty({ icon: name, title, text, big, action }) {
   return h("div", { class: big ? "empty big" : "empty" }, name && icon(name), title && h("b", { text: title }), text && h("span", { text }), action);
 }

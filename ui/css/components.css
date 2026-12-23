@@ -334,8 +334,12 @@
 .dialog > .input { width: 100%; margin-top: 4px; }
 .dialog > .input + .dialog-label, .dialog > .dialog-error + .dialog-label { margin-top: 14px; }
 .dialog { overflow: visible; } /* a dropdown's list may reach past the dialog */
-.dialog-row { display: flex; gap: 6px; }
-.dialog-row > .pick-wrap { flex: 1; min-width: 0; }
+.dialog > .pick-wrap { display: flex; }
+.dialog > .pick-wrap[hidden], .dialog-new[hidden] { display: none; }
+.dialog-label.dialog-label-row { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+.dialog-label-row .seg button { height: 22px; padding: 0 9px; font-size: 11.5px; }
+.dialog-new { display: flex; flex-direction: column; gap: 10px; }
+.dialog-new > .swatches { margin-top: 0; }
 /* A dropdown that looks like a field (promptDialog select): the chosen entry's icon and name */
 .input.pick { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; cursor: pointer; }
 .pick-face { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
@@ -346,8 +350,6 @@
 .pick-wrap > .menu { width: 100%; min-width: 0; max-height: 240px; overflow-y: auto; }
 /* An icon in a collection's color (menus, the dropdown) */
 :is(.menu, .pick-face) .ic[class*="coll-"] { color: var(--coll); fill: color-mix(in oklch, var(--coll) 22%, transparent); }
-.dialog-row > .input { flex: 1; min-width: 0; }
-.dialog-row > .btn { flex: none; height: auto; aspect-ratio: 1; padding: 0; justify-content: center; }
 .dialog .input.bad { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 16%, transparent); }
 /* A row of color swatches (promptDialog swatches): the picked one ringed */
 .swatches { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }

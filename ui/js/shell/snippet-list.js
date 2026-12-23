@@ -30,7 +30,7 @@ const colorClass = (name) => {
 };
 
 /** Ask for a new collection: a name (unique, not empty) and a color. Creates it; resolves to its name, or null. */
-export async function askNewCollection() {
+async function askNewCollection() {
   const got = await promptDialog({
     title: "New collection", label: "Name", confirm: "Create",
     validate: (v) => snippets.collectionNameError(v),
