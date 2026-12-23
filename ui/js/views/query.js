@@ -310,7 +310,7 @@ export function create(params = {}, api = null) {
   async function saveNew() {
     const text = ed.text();
     if (!text.trim()) { toast("Nothing to save: write a query first", "info"); return; }
-    const name = await promptDialog({ title: "Save as snippet", label: "Name", value: api?.title?.match(/^Query \d+$/) ? snippets.suggestName(text) : api?.title ?? snippets.suggestName(text), confirm: "Save" });
+    const name = await promptDialog({ title: "Save as snippet", label: "Name", value: api?.title?.match(/^Untitled-\d+$/) ? snippets.suggestName(text) : api?.title ?? snippets.suggestName(text), confirm: "Save" });
     if (!name) return;
     const s = snippets.add({ name, text });
     snippetId = s.id;

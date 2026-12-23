@@ -19,7 +19,7 @@ const STATUS_ICON = { ok: "check", bad: "alert", warn: "ban" };
 /** Fills the History section (sections.js), created with this module's clearButton() in its header. */
 export function initHistoryList(section) {
   const list = h("div", { class: "tree hist", role: "tree", "aria-label": "History", onKeydown: treeKeys });
-  const none = empty({ icon: "history", text: "Queries you run appear here." });
+  const none = empty({ icon: "history", text: "No queries run yet" });
   section.body.replaceChildren(list, none);
 
   function draw() {

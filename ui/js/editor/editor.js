@@ -111,3 +111,18 @@ export function createEditor(parent, { doc = "", selectAll = false, placeholder:
     destroy: () => view.destroy(),
   };
 }
+
+/** A read-only, highlighted view of a query (the snippet preview): the editor's colors, no gutter. */
+export function createPreview(parent, text) {
+  return new EditorView({
+    parent,
+    state: EditorState.create({
+      doc: text,
+      extensions: [
+        mql, syntaxHighlighting(highlight), theme, EditorView.lineWrapping,
+        EditorView.editable.of(false), EditorState.readOnly.of(true),
+        EditorView.theme({ ".cm-content": { padding: "0" }, ".cm-line": { padding: "0" } }),
+      ],
+    }),
+  });
+}

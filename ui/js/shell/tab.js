@@ -43,6 +43,12 @@ export class Tab {
       this.element.append(close);
     }
     this.element.addEventListener("contextmenu", (e) => this.menu(e));
+    // The tooltip names the tab's database (read on hover: it can change).
+    this.element.addEventListener("pointerenter", () => {
+      const name = this.api.title ?? this.label.textContent;
+      const db = this.pinned ? null : actions.run("tabDbName", this.api.id);
+      this.element.title = db ? `${name} · ${db}` : name;
+    });
 
     this.disposables.push(api.onDidTitleChange((e) => {
       this.label.textContent = e.title;
@@ -66,18 +72,20 @@ export class Tab {
     const { left, right, all } = this.siblings();
     const closeAll = (list) => { for (const p of list) p.api.close(); };
     if (this.pinned) {
-      contextMenu(e, [{ icon: "x", label: "Close all query tabs", disabled: !all.length, onClick: () => closeAll(all) }]);
+      contextMenu(e, [{ label: "Close all query tabs", disabled: !all.length, onClick: () => closeAll(all) }]);
       return;
     }
     const others = all.filter((p) => p.id !== this.api.id);
+    // Text only, like VS Code's tab menu: these have no icons that read well.
     contextMenu(e, [
-      { icon: "pencil", label: "Rename", onClick: () => this.startRename() },
-      { icon: "copy", label: "Duplicate", onClick: () => actions.run("duplicateTab", this.api.id) },
+      { label: "Rename", onClick: () => this.startRename() },
+      { label: "Duplicate", onClick: () => actions.run("duplicateTab", this.api.id) },
       "-",
-      { icon: "x", label: "Close", onClick: () => this.api.close() },
+      { label: "Close", onClick: () => this.api.close() },
       { label: "Close others", disabled: !others.length, onClick: () => closeAll(others) },
       { label: "Close to the left", disabled: !left.length, onClick: () => closeAll(left) },
       { label: "Close to the right", disabled: !right.length, onClick: () => closeAll(right) },
+      "-",
       { label: "Close all", onClick: () => closeAll(all) },
     ]);
   }

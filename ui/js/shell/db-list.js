@@ -8,7 +8,7 @@ import * as dbs from "../dbs.js";
 import { confirmDialog, contextMenu, h, toast } from "../dom.js";
 import { icon } from "../icons.js";
 import { DEFAULT_QUERY } from "../views/query.js";
-import { createSchemaRows, queryActions, treeKeys, treeNote, treeRow } from "./schema-tree.js";
+import { createSchemaRows, queryActions, swapRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 
 const LOADING = { qm: "Importing…", db: "Opening…", empty: "Creating…" };
 
@@ -31,20 +31,23 @@ export function initDbList(list, onEmpty) {
     if (editing && !loaded.includes(editing.db)) editing = null; // deleted meanwhile
     onEmpty(!loaded.length && !pending.length);
     const focused = document.activeElement?.closest?.(".tree-row")?.dataset.id;
-    list.replaceChildren(
+    // Animated: what a toggle hides folds away, what it shows unfolds (swapRows).
+    const rows = [
       ...loaded.flatMap((db) => [
         ...(editing?.db === db ? [editing.row, editing.error] : [item(db)]),
         ...(expanded.has(db) ? schema.rows(db, 1) : []),
       ]),
-      ...pending.map((job) => treeNote(0, `${job.name} · ${LOADING[job.kind]}`, { spinner: true })));
-    if (focused) list.querySelector(`.tree-row[data-id="${CSS.escape(focused)}"]`)?.focus();
+      ...pending.map((job) => treeNote(0, `${job.name} · ${LOADING[job.kind]}`, { spinner: true })),
+    ];
+    if (editing) { list.replaceChildren(...rows); return; } // the field keeps its focus: no animation
+    swapRows(list, rows, focused);
   }
 
   function item(db) {
     const open = expanded.has(db);
     // Like every row: ▷ opens a new tab that runs its query (here the default one, every edge),
     // copy copies it.
-    const acts = queryActions(db, () => DEFAULT_QUERY, db.name);
+    const acts = queryActions(db, () => DEFAULT_QUERY, db.name, "All edges");
     return treeRow({
       // The icon says the kind (a file opened from disk, or a database in memory); the grey text
       // says where it lives (the file's name, or "memory").

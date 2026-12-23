@@ -56,6 +56,50 @@ export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", exp
   return el;
 }
 
+/** Placeholder rows while something loads: grey bars that shimmer, indented like rows at `depth`. */
+export function treeSkeleton(depth, n = 3) {
+  const widths = [62, 44, 54, 38];
+  return Array.from({ length: n }, (_, i) =>
+    h("div", { class: "tree-skel", "aria-hidden": "true", style: { "--depth": depth } },
+      h("span", { class: "bar ic-bar" }), h("span", { class: "bar", style: { width: `${widths[i % widths.length]}%` } })));
+}
+
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const LEAVE_MS = 120;
+const swaps = new WeakMap(); // list -> pending swap timer
+
+/**
+ * Replace a tree's rows, animated: rows that go (by data-id) fold away first, rows that come in
+ * unfold one after another. focusId: the row to focus afterwards (focus is kept across redraws).
+ */
+export function swapRows(list, rows, focusId) {
+  clearTimeout(swaps.get(list));
+  const ids = (els) => new Set(els.map((e) => e.dataset?.id).filter(Boolean));
+  const before = ids([...list.children]);
+  const after = ids(rows);
+  const animate = before.size > 0 && !reduceMotion.matches;
+  const leaving = animate ? [...list.children].filter((e) => e.dataset?.id && !after.has(e.dataset.id)) : [];
+
+  const apply = () => {
+    swaps.delete(list);
+    list.replaceChildren(...rows);
+    if (animate) {
+      let i = 0;
+      for (const r of rows) {
+        if (!r.dataset?.id || before.has(r.dataset.id)) continue;
+        r.style.setProperty("--i", Math.min(i++, 10));
+        r.classList.add("tree-enter");
+        r.addEventListener("animationend", () => r.classList.remove("tree-enter"), { once: true });
+      }
+    }
+    if (focusId) list.querySelector(`.tree-row[data-id="${CSS.escape(focusId)}"]`)?.focus();
+  };
+
+  if (!leaving.length) { apply(); return; }
+  for (const e of leaving) e.classList.add("tree-leave");
+  swaps.set(list, setTimeout(apply, LEAVE_MS));
+}
+
 /** A line of text in the tree (loading, empty, error), indented like a row at `depth`. */
 export function treeNote(depth, text, { spinner = false } = {}) {
   return h("div", { class: "tree-note", style: { "--depth": depth } }, spinner && h("span", { class: "spinner" }), h("span", { text }));
@@ -102,7 +146,7 @@ export function createSchemaRows({ redraw }) {
   function rows(db, depth) {
     const s = stateOf(db);
     if (s.error) return [treeNote(depth, `Could not read the schema: ${s.error.message.split("\n")[0]}`)];
-    if (!s.data) return [treeNote(depth, "Reading the schema…", { spinner: true })];
+    if (!s.data) return treeSkeleton(depth, 2);
     const { nodeLabels, edgeLabels } = s.data;
 
     const out = [];
@@ -141,7 +185,7 @@ export function createSchemaRows({ redraw }) {
         .then(redraw);
     }
     const props = s.samples.get(key);
-    if (!props) return [treeNote(depth, "Reading properties…", { spinner: true })];
+    if (!props) return treeSkeleton(depth, 3);
     if (!props.length) return [treeNote(depth, "No properties")];
     const noun = kind === "node" ? "nodes" : "edges";
     return props.map((p) => {
@@ -162,9 +206,13 @@ export function createSchemaRows({ redraw }) {
  * A row's actions on a query: ▷ (and Enter) opens a new tab on db that runs it, the copy button copies
  * it; the right-click menu has both, plus Copy name. getText() builds the query (it may sample).
  */
-export function queryActions(db, getText, name) {
-  if (typeof getText !== "function") { const spec = getText; getText = () => starterText(db, spec); }
-  const run = async () => actions.run("openQueryOn", db, { text: await getText(), run: true });
+export function queryActions(db, getText, name, title) {
+  if (typeof getText !== "function") {
+    const spec = getText;
+    getText = () => starterText(db, spec);
+    title ??= starterTitle(spec);
+  }
+  const run = async () => actions.run("openQueryOn", db, { text: await getText(), run: true, title });
   const copyQuery = async () => copy(await getText());
   return {
     onOpen: run, action: RUN, extra: [{ ...COPY, onClick: copyQuery }],
@@ -174,6 +222,11 @@ export function queryActions(db, getText, name) {
       { icon: "tag", label: "Copy name", onClick: () => copy(name) },
     ]),
   };
+}
+
+/** Its tab's title, as an MQL pattern: (:Doc), [:Father], (:Doc).meta, [:Father].since. */
+function starterTitle({ kind, label, key }) {
+  return (kind === "node" ? `(:${label})` : `[:${label}]`) + (key ? `.${key}` : "");
 }
 
 /** The query on a label, edge type or property that its row's ▷ runs (and copy copies). */

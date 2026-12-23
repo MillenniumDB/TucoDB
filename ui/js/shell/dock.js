@@ -43,7 +43,8 @@ class AddTabAction {
 }
 
 let dock;
-let counter = 0;
+let counter = 0;  // panel ids
+let untitled = 0; // "Untitled-N" titles
 const instances = new Map(); // panel id -> view instance
 
 /** The view instance of the active tab, if it has the method `name`. */
@@ -60,6 +61,8 @@ export function initDock() {
     defaultTabComponent: "tab",
     createLeftHeaderActionComponent: (group) => new AddTabAction(group),
     disableFloatingGroups: true,
+    // Many tabs: the strip scrolls (wheel, and the active tab is kept in view), no "more tabs" list.
+    disableTabsOverflowList: true,
   });
 
   dock.addPanel({ id: HOME, component: "home", title: "Home", params: { icon: "home", pinned: true } });
@@ -77,8 +80,8 @@ export function initDock() {
 
   actions.register("newQuery", () => newQuery());
   actions.register("goHome", () => dock.getPanel(HOME)?.api.setActive());
-  // The Explorer's ▷ buttons: a new query tab on db; opts: { text, run } opens it with that query,
-  // and runs it if run is set.
+  // The Explorer's ▷ buttons: a new query tab on db; opts: { text, run, title } opens it with that
+  // query (titled after what it is on), and runs it if run is set.
   actions.register("openQueryOn", (db, opts) => newQuery(undefined, db, opts));
   // A snippet: its tab if one is open (focused), else a new tab linked to it; run: runs it too.
   actions.register("openSnippet", (snippet, { run } = {}) => {
@@ -96,6 +99,8 @@ export function initDock() {
     newQuery(panel.group, inst.db(), { text: inst.text(), title: `${panel.title} (copy)` });
   });
   actions.register("saveQuery", () => !!activeWith("save")?.save());
+  // For a tab's tooltip: the name of the database it runs against.
+  actions.register("tabDbName", (id) => instances.get(id)?.db?.()?.name ?? null);
 
   // The status bar shows the database of the active tab (none on Home).
   const syncDb = () => dbs.setCurrent(instances.get(dock.activePanel?.id)?.db?.() ?? null);
@@ -109,9 +114,18 @@ export function initDock() {
   return dock;
 }
 
+/** title, or "title 2", "title 3"... if a tab already has it. */
+function uniqueTitle(title) {
+  const taken = new Set(dock.panels.map((p) => p.title));
+  if (!taken.has(title)) return title;
+  let n = 2;
+  while (taken.has(`${title} ${n}`)) n += 1;
+  return `${title} ${n}`;
+}
+
 /**
  * A new query tab in `group` (default: the active one), on `db` (default: the active tab's).
- * opts: text, run (right away), title (default "Query N"), snippet (the id it is linked to).
+ * opts: text, run (right away), title (default "Untitled-N"; made unique), snippet (the id it is linked to).
  */
 function newQuery(group, db, { text, run, title, snippet } = {}) {
   counter += 1;
@@ -119,7 +133,7 @@ function newQuery(group, db, { text, run, title, snippet } = {}) {
   dock.addPanel({
     id: `query-${counter}`,
     component: "query",
-    title: title ?? `Query ${counter}`,
+    title: title ? (snippet ? title : uniqueTitle(title)) : `Untitled-${(untitled += 1)}`,
     params: { icon: "terminal", db, text, run, snippet },
     position: target ? { referenceGroup: target } : undefined,
   });
