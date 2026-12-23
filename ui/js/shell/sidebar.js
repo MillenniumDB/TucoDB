@@ -15,8 +15,7 @@ export function initSidebar() {
   const importBtn = button({ icon: "upload", size: "sm", title: "Import data", data: { act: "toggleImport" } });
 
   const dbList = h("div", { class: "list" });
-  const noDbs = empty({ icon: "db", text: "No databases yet",
-    action: button({ label: "Import data", icon: "upload", size: "sm", variant: "outline", data: { act: "toggleImport" } }) });
+  const noDbs = empty({ icon: "db", text: "No databases yet" });
   const databases = section({ id: "databases", title: "Databases", weight: 2, body: [dbList, noDbs] });
 
   initDbList(dbList, (isEmpty) => {
