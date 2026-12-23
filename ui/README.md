@@ -27,6 +27,8 @@ The other third-party files (CodeMirror, dockview, fonts) are committed. CodeMir
 ```
 ui/
   index.html          page shell: rail, sidebar, tab area, status bar, settings drawer
+  manifest.webmanifest  app name and icons, for installing the page as an app
+  icons/              logo, favicon and app icons (PNG)
   css/
     tokens.css        the theme: every colour, size and font, light and dark
     fonts.css         @font-face for the vendored fonts

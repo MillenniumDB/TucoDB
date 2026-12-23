@@ -22,13 +22,10 @@ export const SHORTCUTS = [
 ];
 
 export function create() {
-  const logo = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  logo.setAttribute("class", "logo");
-  logo.innerHTML = '<use href="#logo"/>';
-
   const element = h("div", { class: "home-view" },
     h("div", { class: "home" },
-      h("div", { class: "hero" }, logo,
+      h("div", { class: "hero" },
+        h("img", { class: "logo", src: "icons/icon-192.png", alt: "" }),
         h("div", {},
           h("h1", {}, "Dig into your ", h("em", { text: "graph" }), "."),
           h("p", { text: "Open a database, write MQL and see what turns up. Everything runs right here in your browser." }))),

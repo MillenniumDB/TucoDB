@@ -1,6 +1,6 @@
 // Tab renderer for dockview: icon, title, and a close button unless the panel is pinned (Home).
 // Double-click the title (or Rename in its menu) to rename it in place. Right-click: Rename,
-// Duplicate, Close, Close others / to the left / to the right / all. A middle click closes it.
+// Duplicate, Close, and a Close… submenu (others, to the left, to the right, all). Middle click closes.
 // A tab whose query differs from its saved snippet shows a dot in place of its close button.
 
 import * as actions from "../actions.js";
@@ -76,17 +76,19 @@ export class Tab {
       return;
     }
     const others = all.filter((p) => p.id !== this.api.id);
-    // Text only, like VS Code's tab menu: these have no icons that read well.
+    // The main entries with icons; closing several tabs is one submenu away.
     contextMenu(e, [
-      { label: "Rename", onClick: () => this.startRename() },
-      { label: "Duplicate", onClick: () => actions.run("duplicateTab", this.api.id) },
+      { icon: "pencil", label: "Rename", onClick: () => this.startRename() },
+      { icon: "copy", label: "Duplicate", onClick: () => actions.run("duplicateTab", this.api.id) },
       "-",
-      { label: "Close", onClick: () => this.api.close() },
-      { label: "Close others", disabled: !others.length, onClick: () => closeAll(others) },
-      { label: "Close to the left", disabled: !left.length, onClick: () => closeAll(left) },
-      { label: "Close to the right", disabled: !right.length, onClick: () => closeAll(right) },
-      "-",
-      { label: "Close all", onClick: () => closeAll(all) },
+      { icon: "x", label: "Close", onClick: () => this.api.close() },
+      { label: "Close…", items: [
+        { label: "Others", disabled: !others.length, onClick: () => closeAll(others) },
+        { label: "To the left", disabled: !left.length, onClick: () => closeAll(left) },
+        { label: "To the right", disabled: !right.length, onClick: () => closeAll(right) },
+        "-",
+        { label: "All", onClick: () => closeAll(all) },
+      ] },
     ]);
   }
 

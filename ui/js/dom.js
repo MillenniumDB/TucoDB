@@ -92,16 +92,51 @@ export function menu(trigger, items, { align } = {}) {
   return wrap;
 }
 
-/** Menu entries: { icon, label, hint, kbd, act, checked, disabled, danger, onClick } or "-". */
+/**
+ * Menu entries: { icon, label, hint, kbd, act, checked, disabled, danger, onClick } or "-".
+ * An entry with items: [...] is a submenu, opened on hover, click or Right arrow (Left closes it).
+ */
 function menuItems(items, close) {
   // If any entry has an icon, the others get an empty slot, so all labels line up.
   const slot = items.some((it) => it !== "-" && it.icon) ? () => h("i", { class: "ic", "aria-hidden": "true" }) : () => null; // an <i>: menu spans stretch
-  return items.map((it) => it === "-" ? h("hr") : h("button", {
+  return items.map((it) => it === "-" ? h("hr") : it.items ? submenu(it, slot, close) : h("button", {
     type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
     class: it.danger ? "danger" : null, disabled: it.disabled, data: it.act ? { act: it.act } : null,
     onClick: () => { close(); it.onClick?.(); },
   }, it.icon ? icon(it.icon) : slot(), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }),
     it.checked && icon("check", "tick")));
+}
+
+function submenu(it, slot, close) {
+  const list = h("div", { class: "menu sub", role: "menu" }, menuItems(it.items, close));
+  const btn = h("button", { type: "button", role: "menuitem", "aria-haspopup": "menu", "aria-expanded": "false", disabled: it.disabled },
+    it.icon ? icon(it.icon) : slot(), h("span", {}, it.label), icon("chevR", "sub-chev"));
+  const wrap = h("div", { class: "menu-sub" }, btn, list);
+  const open = (on) => {
+    wrap.classList.toggle("open", on);
+    btn.setAttribute("aria-expanded", String(on));
+    if (!on) return;
+    // Keep it on screen: to the left of the menu if there is no room on the right.
+    wrap.classList.remove("flip");
+    if (list.getBoundingClientRect().right > innerWidth - 8) wrap.classList.add("flip");
+  };
+  wrap.addEventListener("pointerenter", () => open(true));
+  wrap.addEventListener("pointerleave", () => open(false));
+  btn.addEventListener("click", (e) => { e.stopPropagation(); open(true); list.querySelector("button:not([disabled])")?.focus(); });
+  btn.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight") return;
+    e.preventDefault();
+    open(true);
+    list.querySelector("button:not([disabled])")?.focus();
+  });
+  list.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    e.stopPropagation();
+    open(false);
+    btn.focus();
+  });
+  return wrap;
 }
 
 /** A menu at the pointer, for a right click (or at the element, for the context-menu key). */
@@ -154,19 +189,39 @@ export function confirmDialog({ title, text, confirm = "OK", danger }) {
   });
 }
 
-/** Ask for a line of text. Resolves to the trimmed text, or null if cancelled. Empty can't be confirmed. */
-export function promptDialog({ title, label, value = "", confirm = "OK" }) {
+/**
+ * Ask for a line of text. Resolves to the trimmed text, or null if cancelled. Empty can't be confirmed;
+ * validate(text) can return a message that blocks it too (shown under the field).
+ * select: { label, options: [{ value, label }], value } adds a dropdown; then it resolves to
+ * { text, choice } (choice: the chosen option's value).
+ */
+export function promptDialog({ title, label, value = "", confirm = "OK", validate, select }) {
   return new Promise((resolve) => {
     const input = h("input", { class: "input", type: "text", value, spellcheck: "false", "aria-label": label ?? title });
+    const error = h("div", { class: "dialog-error", hidden: true });
+    const picker = select && h("select", { class: "input", "aria-label": select.label },
+      select.options.map((o, i) => h("option", { value: String(i), text: o.label, selected: o.value === select.value })));
     const ok = button({ label: confirm, variant: "primary" });
     const cancel = button({ label: "Cancel", class: "btn outline" });
     const dlg = h("dialog", { class: "dialog", "aria-label": title },
-      h("h2", { text: title }), label && h("label", { class: "dialog-label", text: label }), input, h("div", { class: "dialog-foot" }, cancel, ok));
+      h("h2", { text: title }), label && h("label", { class: "dialog-label", text: label }), input, error,
+      select && h("label", { class: "dialog-label", text: select.label }), picker,
+      h("div", { class: "dialog-foot" }, cancel, ok));
+    const result = () => {
+      const text = input.value.trim();
+      return select ? { text, choice: select.options[Number(picker.value)]?.value ?? null } : text;
+    };
     const done = (v) => { dlg.close(); dlg.remove(); resolve(v); };
-    const valid = () => { ok.disabled = !input.value.trim(); return !ok.disabled; };
+    const valid = () => {
+      const msg = input.value.trim() ? validate?.(input.value) ?? null : null;
+      error.hidden = !msg;
+      error.textContent = msg ?? "";
+      ok.disabled = !input.value.trim() || !!msg;
+      return !ok.disabled;
+    };
     input.addEventListener("input", valid);
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && valid()) { e.preventDefault(); done(input.value.trim()); } });
-    ok.addEventListener("click", () => { if (valid()) done(input.value.trim()); });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && valid()) { e.preventDefault(); done(result()); } });
+    ok.addEventListener("click", () => { if (valid()) done(result()); });
     cancel.addEventListener("click", () => done(null));
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(null); }); // Esc
     dlg.addEventListener("keydown", (e) => e.stopPropagation()); // keep Esc from the global shortcuts

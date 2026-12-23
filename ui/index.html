@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TucoDB Playground</title>
   <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="css/fonts.css">
   <link rel="stylesheet" href="css/tokens.css">
   <link rel="stylesheet" href="css/base.css">
@@ -22,17 +26,9 @@
   <script type="module" src="js/main.js"></script>
 </head>
 <body>
-  <!-- Placeholder logo, replaced when the real one is ready. -->
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <symbol id="logo" viewBox="0 0 32 32">
-      <rect x="2" y="2" width="28" height="28" rx="9" fill="var(--acc)"/>
-      <text x="16" y="21.5" text-anchor="middle" font-family="Manrope, sans-serif" font-weight="800" font-size="15" fill="var(--acc-tx)">T</text>
-    </symbol>
-  </svg>
-
   <div class="app" id="app">
     <nav class="rail" aria-label="Main">
-      <svg class="logo" role="img" aria-label="TucoDB"><use href="#logo"/></svg>
+      <img class="logo" src="icons/icon-192.png" alt="TucoDB">
       <button class="rail-btn" data-act="toggleSidebar" aria-pressed="true" data-tip="Query workspace (Ctrl+B)" aria-label="Query workspace"><i data-ic="terminal"></i></button>
       <button class="rail-btn" aria-disabled="true" data-tip="Graph view · coming soon" aria-label="Graph view, coming soon"><i data-ic="graph"></i><span class="soon">soon</span></button>
       <div class="rail-spacer"></div>
