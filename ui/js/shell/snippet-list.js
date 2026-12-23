@@ -110,8 +110,8 @@ export function initSnippetList(section) {
         { icon: "copy", label: "Copy query", onClick: () => copy(s.text) },
         "-",
         { icon: "folder", label: "Move to", items: [
-          { label: "General", checked: !s.collection, onClick: () => move(s, null) },
-          ...snippets.collections().map((c) => ({ swatch: c.color, label: c.name, checked: s.collection === c.name, onClick: () => move(s, c.name) })),
+          { icon: "bookmark", label: "General", checked: !s.collection, onClick: () => move(s, null) },
+          ...snippets.collections().map((c) => ({ icon: "folder", color: c.color, label: c.name, checked: s.collection === c.name, onClick: () => move(s, c.name) })),
           "-",
           { icon: "folderPlus", label: "New collection…", onClick: () => newCollection(s) },
         ] },

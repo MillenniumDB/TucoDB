@@ -316,9 +316,9 @@ export function create(params = {}, api = null) {
       value: api?.title?.match(/^Untitled-\d+$/) ? snippets.suggestName(text) : api?.title ?? snippets.suggestName(text),
       select: {
         label: "Collection", value: null,
-        options: [{ value: null, label: "General" }, ...snippets.collections().map((c) => ({ value: c.name, label: c.name }))],
+        options: [{ value: null, label: "General", icon: "bookmark" }, ...snippets.collections().map((c) => ({ value: c.name, label: c.name, color: c.color }))],
         // Opens the New collection dialog over this one; the new collection is then picked here.
-        create: { label: "New collection", icon: "folderPlus", run: async () => { const n = await askNewCollection(); return n && { value: n, label: n }; } },
+        create: { label: "New collection", icon: "folderPlus", run: async () => { const n = await askNewCollection(); return n && { value: n, label: n, color: snippets.collection(n)?.color }; } },
       },
     });
     if (!got) return;

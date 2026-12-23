@@ -95,12 +95,12 @@ export function menu(trigger, items, { align } = {}) {
 /**
  * Menu entries: { icon, label, hint, kbd, act, checked, disabled, danger, onClick } or "-".
  * An entry with items: [...] is a submenu, opened on hover, click or Right arrow (Left closes it).
- * swatch: a color key (css .coll-<key>) shown as a dot in the icon's place.
+ * swatch: a color key (css .coll-<key>) shown as a dot in the icon's place; color: one for the icon.
  */
 function menuItems(items, close) {
   // If any entry has an icon, the others get an empty slot, so all labels line up.
   const slot = items.some((it) => it !== "-" && (it.icon || it.swatch)) ? () => h("i", { class: "ic", "aria-hidden": "true" }) : () => null; // an <i>: menu spans stretch
-  const lead = (it) => (it.icon ? icon(it.icon) : it.swatch ? h("i", { class: `ic swatch coll-${it.swatch}`, "aria-hidden": "true" }) : slot());
+  const lead = (it) => (it.icon ? icon(it.icon, it.color ? `coll-${it.color}` : "") : it.swatch ? h("i", { class: `ic swatch coll-${it.swatch}`, "aria-hidden": "true" }) : slot());
   return items.map((it) => it === "-" ? h("hr") : it.items ? submenu(it, slot, close) : h("button", {
     type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
     class: it.danger ? "danger" : null, disabled: it.disabled, data: it.act ? { act: it.act } : null,
@@ -199,9 +199,10 @@ export function confirmDialog({ title, text, confirm = "OK", danger }) {
  * Ask for a line of text. Resolves to the trimmed text, or null if cancelled. It can't be confirmed
  * empty ("required" says so once the field was touched), nor while validate(text) returns a message
  * (shown under the field).
- * select: { label, options: [{ value, label }], value, create: { label, icon, run } } adds a dropdown;
- *   create adds a button beside it that calls run() (e.g. another dialog), which resolves to a new
- *   { value, label } to add and pick, or null.
+ * select: { label, options: [{ value, label, icon, color }], value, create: { label, icon, run } } adds a
+ *   dropdown whose entries show their icon (in a collection color, css .coll-<color>); create adds a
+ *   button beside it that calls run() (e.g. another dialog), which resolves to a new option to add
+ *   and pick, or null.
  * swatches: { label, options: [color keys], value } adds a row of colors (css .coll-<key>).
  * With select or swatches it resolves to { text, choice, swatch }.
  */
@@ -212,19 +213,49 @@ export function promptDialog({ title, label, value = "", confirm = "OK", require
     const ok = button({ label: confirm, variant: "primary" });
     const cancel = button({ label: "Cancel", class: "btn outline" });
 
-    // A dropdown, optionally with a button beside it that makes a new option.
+    // A dropdown (a menu under a field-like button, so entries can show an icon and a color),
+    // optionally with a button beside it that makes a new option.
     let options = select ? [...select.options] : [];
-    const picker = select && h("select", { class: "input", "aria-label": select.label });
-    const fill = (pick) => {
-      picker.replaceChildren(...options.map((o, i) => h("option", { value: String(i), text: o.label })));
-      picker.value = String(Math.max(0, options.findIndex((o) => o.value === pick)));
+    let chosen = select ? (options.find((o) => o.value === select.value) ?? options[0])?.value : undefined;
+    const face = h("span", { class: "pick-face" });
+    const trigger = select && h("button", { type: "button", class: "input pick", "aria-label": select.label }, face, icon("chevD", "pick-chev"));
+    const picker = select && menu(trigger, []);
+    const drawPicker = () => {
+      const cur = options.find((o) => o.value === chosen) ?? options[0];
+      face.replaceChildren(icon(cur.icon ?? "folder", cur.color ? `coll-${cur.color}` : ""), h("span", { text: cur.label }));
+      picker.setItems(options.map((o) => ({
+        icon: o.icon ?? "folder", color: o.color, label: o.label, checked: o.value === chosen,
+        onClick: () => { chosen = o.value; drawPicker(); trigger.focus(); },
+      })));
     };
-    if (select) fill(select.value);
+    if (select) {
+      drawPicker();
+      picker.classList.add("pick-wrap");
+      const items = () => [...picker.querySelectorAll(".menu > button")];
+      trigger.addEventListener("click", () => {
+        if (picker.classList.contains("open")) (picker.querySelector('.menu > button[aria-checked="true"]') ?? items()[0])?.focus();
+      });
+      trigger.addEventListener("keydown", (e) => {
+        if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !picker.classList.contains("open")) { e.preventDefault(); trigger.click(); }
+      });
+      picker.querySelector(".menu").addEventListener("keydown", (e) => {
+        const all = items();
+        const i = all.indexOf(document.activeElement);
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
+        } else if (e.key === "Escape" || e.key === "Tab") {
+          if (e.key === "Escape") e.preventDefault(); // closes the list, not the dialog
+          picker.classList.remove("open");
+          trigger.focus();
+        }
+      });
+    }
     const make = select?.create && button({ icon: select.create.icon ?? "plus", variant: "outline", title: select.create.label });
     make?.addEventListener("click", async () => {
       const made = await select.create.run();
-      if (made) { options = [...options, made]; fill(made.value); }
-      picker.focus();
+      if (made) { options = [...options, made]; chosen = made.value; drawPicker(); }
+      trigger.focus();
     });
 
     // A row of color swatches: one picked, arrows move.
@@ -264,7 +295,7 @@ export function promptDialog({ title, label, value = "", confirm = "OK", require
     const result = () => {
       const text = input.value.trim();
       if (!select && !swatches) return text;
-      return { text, choice: select ? options[Number(picker.value)]?.value ?? null : undefined, swatch };
+      return { text, choice: select ? chosen ?? null : undefined, swatch };
     };
     const done = (v) => { dlg.close(); dlg.remove(); resolve(v); };
     let touched = false;
