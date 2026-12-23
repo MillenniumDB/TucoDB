@@ -160,24 +160,27 @@
 .menu hr { border: 0; height: 1px; margin: 4px 2px; background: var(--line); }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 
-/* ---------- Collapsible sections (sidebar) ---------- */
-/* Headers are full-width bands, so sections read as containers and not as more rows of the tree.
-   They stay at the top while their section scrolls under them. */
-details.sec > summary {
-  list-style: none; display: flex; align-items: center; gap: 6px;
-  position: sticky; top: 0; z-index: 2;
-  padding: 7px 12px; cursor: pointer; user-select: none;
-  background: var(--s2); border-block: 1px solid var(--line);
-  font: 700 11px var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--tx2);
+/* ---------- Explorer sections (js/shell/sections.js, on dockview's Paneview) ---------- */
+/* Headers are full-width bands, so sections read as containers and not as more rows of the tree. */
+.sections .dv-pane-header { background: var(--s2); border-block: 1px solid var(--line); cursor: pointer; }
+.sections .dv-view:not(:first-child) .dv-pane > .dv-pane-header { border-top: 0; }
+.sections .dv-pane-header:hover { background: color-mix(in oklch, var(--s2) 70%, var(--tx) 6%); }
+.sec-head {
+  display: flex; align-items: center; gap: 6px; height: 100%; padding: 0 8px 0 12px; box-sizing: border-box;
+  font: 700 11px/1 var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--tx2);
 }
-details.sec + details.sec > summary { border-top: 0; }
-details.sec > summary::-webkit-details-marker { display: none; }
-details.sec > summary:hover { background: color-mix(in oklch, var(--s2) 70%, var(--tx) 6%); color: var(--tx); }
-details.sec > summary:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-details.sec > summary .chev { width: 14px; height: 14px; color: var(--tx3); transition: transform .2s var(--ease); }
-details.sec[open] > summary .chev { transform: rotate(90deg); }
-details.sec > summary .btn { margin: -4px -4px -4px 0; }
+.dv-pane-header:hover .sec-head { color: var(--tx); }
+.sec-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sec-head .chev { flex: none; width: 14px; height: 14px; color: var(--tx3); transition: transform .2s var(--ease); }
+.sec-head.open .chev { transform: rotate(90deg); }
+.sec-head .btn { margin-left: auto; }
+.sec-head .count + .btn { margin-left: 4px; }
+.sec-head .count { margin-left: auto; }
 .sec-body { padding: 4px 6px 10px; }
+/* Opening or closing animates: dockview sets dv-animated for 200 ms then (not while dragging a line),
+   and places each section by top and height. Not on the first layout, while saved sizes are applied. */
+.sections.sections-ready .dv-pane-container.dv-animated .dv-view { transition: top .2s var(--ease), height .2s var(--ease); }
+.sections:not(.sections-ready) .dv-view { transition: none !important; }
 
 /* ---------- Empty states ---------- */
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 18px 12px; text-align: center; color: var(--tx3); font-size: 12px; }

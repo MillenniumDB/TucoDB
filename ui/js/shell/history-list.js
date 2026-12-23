@@ -16,7 +16,7 @@ import { treeKeys, treeRow } from "./schema-tree.js";
 const STATUS_ICON = { ok: "check", bad: "alert", warn: "ban" };
 const DAY = 86_400_000;
 
-/** Fills the History section (from dom.section, created with this module's clearButton()). */
+/** Fills the History section (sections.js), created with this module's clearButton() in its header. */
 export function initHistoryList(section) {
   const list = h("div", { class: "tree hist", role: "tree", "aria-label": "History", onKeydown: treeKeys });
   const none = empty({ icon: "history", text: "Queries you run appear here." });
@@ -71,10 +71,10 @@ export function initHistoryList(section) {
 
   draw();
   history.onChange(draw);
-  setInterval(() => { if (section.el.open) draw(); }, 60_000); // keep "5m ago" current
+  setInterval(() => { if (section.isOpen()) draw(); }, 60_000); // keep "5m ago" current
 }
 
-/** The header's Clear button, created before the section so it can sit in its summary. */
+/** The header's Clear button, created before the section so it can sit in its header. */
 const clearBtn = button({ icon: "trash", size: "sm", title: "Clear history", hidden: true });
 export const clearButton = () => clearBtn;
 

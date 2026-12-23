@@ -152,14 +152,6 @@ export function confirmDialog({ title, text, confirm = "OK", danger }) {
   });
 }
 
-/** Collapsible sidebar section. Returns { el, body, setCount(n) }. */
-export function section({ title, open = true, actions = [], body = [] }) {
-  const count = h("span", { class: "count" });
-  const content = h("div", { class: "sec-body" }, body);
-  const el = h("details", { class: "sec", open },
-    h("summary", {}, icon("chevR", "chev"), title, count, actions), content);
-  return { el, body: content, setCount: (n) => { count.textContent = n ?? ""; } };
-}
 
 /** Empty-state placeholder. */
 export function empty({ icon: name, title, text, big }) {
