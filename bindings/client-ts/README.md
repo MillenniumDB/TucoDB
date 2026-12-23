@@ -41,7 +41,13 @@ await db.transaction(async (tx) => {
 
 - `database` selection, bearer-token auth (`TUCODB_TOKEN` fallback in Node).
 - `AbortSignal` cancellation — closing the connection cancels the server-side query/stream.
-- `AsyncIterable` NDJSON streaming (`queryStream` / `stream`, `collectAsync`).
+- `AsyncIterable` NDJSON & columnar binary TIPC streaming (`queryStream` / `stream`, `queryIpc`,
+  `queryColumnar`, `queryIpcStream`, `queryIpcRaw`).
+- Opt-in binary transport via `connect(url, { protocol: "ipc" })` so regular `query()` and
+  `queryStream()` calls automatically use TIPC (`Accept: application/vnd.tucodb.ipc`) for faster
+  tensor/large-result transfers with zero application code changes.
+- Zero-copy columnar views (`ColumnView.asFloat32()`, `asFloat64()`, `asInt64()`, `asUint64()`)
+  plus `toColumns()`, `toObjects()`, and `toRows()`.
 - Typed value decoding: `bigint` for large `i64`, exact decimal strings, `Date`, `Uint8Array` (hex
   nodes), canonical UUID strings, and `Tensor` backed by `Float32Array`/`Float64Array`.
 - Admin helpers: `listDatabases`, `createDatabase`, `deleteDatabase`, `importQm`, `downloadSnapshot`,
@@ -73,4 +79,5 @@ npm run test:browser  # Playwright browser E2E (requires `npx playwright install
 ## Documentation
 
 - [HTTP API reference](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/http-api.md)
+- [Columnar IPC (`TIPC`) protocol](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/ipc-protocol.md)
 - [MQL reference](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/mql.md)

@@ -18,9 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use tucodb::platform::time::Instant;
 use tucodb::{
-    BulkImporter, Database, DatabaseConfig, DatabaseStats, ExplainReport, GraphCatalog,
-    ImportConfig, ImportSummary, InterruptHook, MemFs, MutationSummary, OwnedWriteTransaction,
-    QueryResult as EngineQueryResult, RowStream as EngineRowStream, StatementOutput, Vfs,
+    BulkImporter, DEFAULT_IPC_BATCH_SIZE, Database, DatabaseConfig, DatabaseStats, ExplainReport,
+    GraphCatalog, ImportConfig, ImportSummary, InterruptHook, IpcBatchBuffer, IpcStreamWriter,
+    MemFs, MutationSummary, OwnedWriteTransaction, QueryResult as EngineQueryResult,
+    RowStream as EngineRowStream, StatementOutput, ValueResolver as CoreValueResolver, Vfs,
+    encode_ipc_batch_buffer,
 };
 use wasm_bindgen::prelude::*;
 
@@ -879,6 +881,55 @@ impl WasmRowStream {
         Ok(arr)
     }
 
+    /// Pulls up to `size` rows (default: 1024) encoded as a standalone TIPC binary stream
+    /// (`Uint8Array`), or returns `null` when the stream is exhausted.
+    #[wasm_bindgen(js_name = "nextBatchIpc")]
+    pub fn next_batch_ipc(&mut self, size: Option<u32>) -> Result<JsValue, JsValue> {
+        let max_rows = size.unwrap_or(DEFAULT_BATCH_SIZE) as usize;
+        if max_rows == 0 {
+            return Err(invalid_arg("Batch size must be >= 1"));
+        }
+        let Some(state) = self.inner.as_mut() else {
+            return Ok(JsValue::NULL);
+        };
+        let started = Instant::now();
+        let catalog = Arc::clone(&state.catalog);
+        let mut resolver = CoreValueResolver::new(&catalog);
+        let mut batch = IpcBatchBuffer::new(self.columns.len(), max_rows);
+        let mut exhausted = false;
+        for _ in 0..max_rows {
+            match state.stream.next_row() {
+                Ok(Some(row)) => {
+                    if let Err(err) = batch.push_row(row.into_values(), &mut resolver) {
+                        self.inner = None;
+                        return Err(to_js_err(err));
+                    }
+                }
+                Ok(None) => {
+                    exhausted = true;
+                    break;
+                }
+                Err(err) => {
+                    self.inner = None;
+                    return Err(to_js_err(err));
+                }
+            }
+        }
+        if exhausted {
+            self.inner = None;
+        }
+        if batch.is_empty() {
+            return Ok(JsValue::NULL);
+        }
+        let bytes = encode_ipc_batch_buffer(
+            &self.columns,
+            &batch,
+            started.elapsed().as_secs_f64() * 1000.0,
+        )
+        .map_err(to_js_err)?;
+        Ok(Uint8Array::from(bytes.as_slice()).into())
+    }
+
     /// Pulls up to `size` rows (default: 1024) as a compact JS `Array<Array<QueryValue>>` for
     /// Worker RPC streaming without intermediate `WasmRow` allocations. Tensors and graph objects are
     /// in wire form (see [`JsOutput::Wire`]), not classes.
@@ -1147,11 +1198,7 @@ impl WasmDatabase {
                 .dyn_into()
                 .map_err(|_| invalid_arg("blob must be a browser File or Blob instance"))?;
             let read_only = get_opt_bool(&options, "readOnly")?.unwrap_or(false);
-            let db_file = if path.ends_with(".db") {
-                std::path::PathBuf::from(path)
-            } else {
-                Path::new(path).join("graph.db")
-            };
+            let db_file = std::path::PathBuf::from(path);
             let source = BlobReadOnlySource::new(blob)?;
             let overlay = CowOverlayVfs::from_single_source(&db_file, source, !read_only);
             let vfs = Vfs::custom(CowOverlayBackend::new(Arc::clone(&overlay)));
@@ -1212,13 +1259,14 @@ impl WasmDatabase {
                 sources.push((base_dir.join(name), src));
             }
             if sources.is_empty() {
-                return Err(invalid_arg("files object must contain at least graph.db"));
+                return Err(invalid_arg("files object must contain a database file"));
             }
 
+            let target_file = sources[0].0.to_string_lossy().into_owned();
             let read_only = get_opt_bool(&options, "readOnly")?.unwrap_or(false);
             let overlay = CowOverlayVfs::from_sources(sources, !read_only);
             let vfs = Vfs::custom(CowOverlayBackend::new(Arc::clone(&overlay)));
-            Self::open_with_vfs(dir_path, vfs, &options, Some(overlay))
+            Self::open_with_vfs(&target_file, vfs, &options, Some(overlay))
         }
         #[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
         {
@@ -1295,6 +1343,61 @@ impl WasmDatabase {
         }
         let result = stream.collect_all().map_err(to_js_err)?;
         resolve_engine_result(result, db.catalog()).map_err(to_js_err)
+    }
+
+    /// Executes an MQL read query and returns the result encoded in TucoDB's columnar binary IPC
+    /// (TIPC) format as a single `Uint8Array` (zero per-cell JS allocations; transferable
+    /// zero-copy across Web Worker boundaries).
+    #[wasm_bindgen(js_name = "queryIpc")]
+    pub fn query_ipc(
+        &self,
+        mql: &str,
+        params: JsValue,
+        options: JsValue,
+    ) -> Result<Uint8Array, JsValue> {
+        let db = self.require_db()?;
+        let parsed_params = js_value_to_params(&params, db.catalog().graph_id)?;
+        let hook = extract_interrupt_hook(&options)?;
+        let batch_size = get_opt_u32(&options, "batchSize")?
+            .map(|n| n as usize)
+            .unwrap_or(DEFAULT_IPC_BATCH_SIZE)
+            .clamp(1, 65_536);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let mut stream = db
+            .query_stream_with_cancel(mql, &parsed_params, cancel_flag)
+            .map_err(to_js_err)?;
+        if hook.is_some() {
+            stream.set_interrupt_hook(hook);
+        }
+
+        let mut writer = IpcStreamWriter::new(Vec::with_capacity(4096));
+        let num_cols = stream.columns().len();
+        writer.write_schema(stream.columns()).map_err(to_js_err)?;
+
+        let mut resolver = CoreValueResolver::new(db.catalog());
+        let mut batch = IpcBatchBuffer::new(num_cols, batch_size);
+        let mut total_rows: u64 = 0;
+
+        while let Some(row) = stream.next_row().map_err(to_js_err)? {
+            batch
+                .push_row(row.into_values(), &mut resolver)
+                .map_err(to_js_err)?;
+            total_rows += 1;
+            if batch.num_rows() >= batch_size {
+                writer.write_batch_buffer(&batch).map_err(to_js_err)?;
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            writer.write_batch_buffer(&batch).map_err(to_js_err)?;
+        }
+        drop(stream);
+        writer
+            .write_eos(total_rows, started.elapsed().as_secs_f64() * 1000.0)
+            .map_err(to_js_err)?;
+        let bytes = writer.into_inner();
+        Ok(Uint8Array::from(bytes.as_slice()))
     }
 
     /// Opens a lazy, cancellable [`WasmRowStream`] for batched iteration.

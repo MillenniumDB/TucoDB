@@ -2,13 +2,21 @@
 
 The `/v1` JSON API of `tucodb-server`. To run the server, see the [server guide](../guides/server.md).
 
-- Requests and responses are JSON (`Content-Type: application/json`), except imports, snapshots
-  and streams.
+- Requests and responses are JSON (`Content-Type: application/json`) by default, except imports,
+  snapshots and streams.
+- `/query`, `/query/stream`, `/execute`, and `/explain` also accept raw MQL with
+  `Content-Type: text/plain` (or `application/mql`), taking optional `?timeout_ms=...&format=plain|typed&batch_size=...&analyze=true`
+  query parameters (`format` defaults to `plain` for `text/plain` bodies). Use `application/json`
+  when passing `$params`.
+- `/query` and `/query/stream` return RFC 4180 **CSV by default** (`Content-Type: text/csv; charset=utf-8`,
+  streamed in batches on `/query/stream`). Pass `Accept: application/json` (or `application/x-ndjson`
+  for streaming) to receive JSON/NDJSON instead (which the official Python/TS clients and Admin UI do automatically).
 - With authentication on, send `Authorization: Bearer <token>`. Each endpoint needs the role
   shown in its **Scope** column; `admin` can do everything. See
   [tokens](../guides/server.md#authentication-and-tokens).
-- In `--data-dir` mode, use `/v1/dbs/{name}/...`. In single-database mode, `/v1/query`,
-  `/v1/execute` and the rest act on that database (its name is `default`).
+- In `--data-dir` mode, use `/v1/dbs/{path}/...`, where `{path}` can be a flat name (`social`)
+  or an arbitrary nested namespace path (`org/team/social`, up to 8 segments). In single-database
+  mode, `/v1/query`, `/v1/execute` and the rest act on that database (its name is `default`).
 - `GET /v1/health` returns `"protocol": 1`. A client should check it and stop if it doesn't know
   that version.
 
@@ -18,28 +26,33 @@ The `/v1` JSON API of `tucodb-server`. To run the server, see the [server guide]
 
 | Method & Path | Scope | Purpose | Response Body |
 | :--- | :--- | :--- | :--- |
-| `GET /v1/health` | public | Liveness & server metadata | `{ "status": "ok", "version": "0.1.0", "protocol": 1, "mode": "single" \| "multi", "read_only": false, "auth_enabled": true }` |
-| `GET /v1/dbs` | auth | List accessible graphs & basic stats | `{ "databases": [{ "name": "family", "loaded": true, "read_only": false }] }` |
-| `POST /v1/dbs` | `admin` | Create an empty graph (`{ "name": "social" }`) | `{ "name": "social", "created": true }` |
-| `DELETE /v1/dbs/{name}` | `admin` | Close, unlock, and delete a graph | `{ "name": "social", "deleted": true }` |
-| `POST /v1/dbs/{name}/import` | `admin` | Bulk-import a `.qm` stream/body into a new graph | `{ "name": "...", "summary": { ... } }` |
-| `GET /v1/dbs/{name}/snapshot` | `admin` | Flush + hold read permit briefly to stream a consistent graph snapshot (`graph.db`, tensors included) | `application/x-tar` stream |
-| `POST /v1/dbs/{name}/snapshot` | `admin` | Restore/upload a graph snapshot into a new graph | `{ "name": "...", "restored": true }` |
+| `GET /v1/health` | public | Liveness & server metadata | `{ "status": "ok", "version": "0.1.0", "protocol": 1, "mode": "single" \| "multi", "read_only": false, "auth_enabled": true, "ui_enabled": true }` |
+| `GET /v1/namespaces` | auth | List accessible namespaces and their graph counts (optional `?prefix=org`) | `{ "namespaces": [{ "name": "org/team", "graph_count": 2, "direct_graph_count": 2 }] }` |
+| `POST /v1/namespaces` | `admin` | Create a (possibly nested) namespace (`{ "name": "org/team" }`) with an empty `default` graph | `{ "name": "org/team", "created": true }` |
+| `DELETE /v1/namespaces/{*name}` | `admin` | Delete an empty namespace (pass `?force=true` to delete all graphs inside it) | `{ "name": "org/team", "deleted": true, "deleted_graphs": 0 }` |
+| `GET /v1/dbs` | auth | List accessible graphs (optional `?namespace=org/team&recursive=true\|false`) | `{ "databases": [{ "name": "org/team/social", "namespace": "org/team", "loaded": true, "read_only": false }] }` |
+| `POST /v1/dbs` | `admin` | Create an empty graph (`{ "name": "org/team/social" }` or `{ "namespace": "org/team", "name": "social" }`) | `{ "name": "org/team/social", "namespace": "org/team", "created": true }` |
+| `DELETE /v1/dbs/{*name}` | `admin` | Close, unlock, and delete a graph | `{ "name": "org/team/social", "deleted": true }` |
+| `POST /v1/dbs/{*name}/import` | `admin` | Stream-import a `.qm`, `.qm.bz2`, `.qm.gz`, `.qm.zst`, or `.qm.xz` body into a new graph (auto-detected by magic bytes, pipelined decompression) | `{ "name": "...", "namespace": "...", "summary": { ... } }` |
+| `GET /v1/dbs/{*name}/snapshot` | `admin` | Flush + hold read permit while streaming the raw binary database file (tensors and secondary indexes included) | `application/octet-stream` (`<short>.db`) |
+| `POST /v1/dbs/{*name}/snapshot` | `admin` | Stream-restore a raw TucoDB database file (verified by magic number) or legacy `.tar` snapshot into a new graph | `{ "name": "...", "namespace": "...", "restored": true }` |
 | `GET /v1/tokens` | `admin` | List token metadata (ID, label, role, graphs, created_at — never secrets) | `{ "tokens": [...] }` |
-| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["family"] }`) | `{ "id": "tok_...", "token": "tdb_...", ... }` (the token is shown only once) |
+| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["org/team/*"] }`) | `{ "id": "tok_...", "token": "tdb_...", ... }` (the token is shown only once) |
 | `DELETE /v1/tokens/{id}` | `admin` | Revoke a token immediately | `{ "id": "...", "revoked": true }` |
 
-### Each database (`/v1/dbs/{name}/...`, or `/v1/...` in single-database mode)
+### Each database (`/v1/dbs/{*name}/...`, or `/v1/...` in single-database mode)
 
 | Method & Path | Scope | Purpose | Request Body | Response Body |
 | :--- | :--- | :--- | :--- | :--- |
 | `GET .../stats` | `read-only` | `DatabaseStats` snapshot | — | `{ "node_count": ..., "edge_count": ..., "page_count": ..., ... }` |
 | `GET .../schema` | `read-only` | Labels, property keys, Text/BM25 secondary indexes, tensor dtypes/dims | — | `{ "labels": [...], "keys": [...], "indexes": [...], "tensors": [...] }` |
-| `POST .../query` | `read-only` | Materialized MQL read query | `{ "mql": "...", "params": {...}, "timeout_ms": 30000, "format": "typed" \| "plain" }` | `{ "columns": ["?a", ...], "rows": [[...], ...], "elapsed_ms": 4.2 }` |
-| `POST .../query/stream` | `read-only` | Streaming MQL read query (NDJSON) | `{ "mql": "...", "params": {...}, "timeout_ms": 30000, "batch_size": 256, "format": "typed" \| "plain" }` | `application/x-ndjson` stream (see [Streaming](#streaming-post-querystream)) |
-| `POST .../execute` | `read-write` | Single auto-committed mutation / index DDL | `{ "mql": "...", "params": {...}, "timeout_ms": 30000 }` | `{ "summary": { ... }, "elapsed_ms": 2.1 }` |
+| `GET .../export` | `read-only` | Stream the graph in lossless Quad Model (`.qm`) text format | — | `text/plain; charset=utf-8` stream (`<short>.qm`) |
+| `GET .../snapshot` | `admin` | Stream the raw binary database file (also available at `/v1/snapshot` in single-DB mode) | — | `application/octet-stream` stream (`<short>.db`) |
+| `POST .../query` | `read-only` | Materialized MQL read query | Raw MQL (`text/plain` / `application/mql`) or JSON `{ "mql": "...", "params": {...}, "timeout_ms": 30000, "format": "typed" \| "plain" }` | CSV (`text/csv`, default) or JSON (`Accept: application/json`) |
+| `POST .../query/stream` | `read-only` | Streaming MQL read query (CSV or NDJSON) | Raw MQL (`text/plain` / `application/mql`) or JSON `{ "mql": "...", "params": {...}, "timeout_ms": 30000, "batch_size": 256, "format": "typed" \| "plain" }` | `text/csv` stream (default) or `application/x-ndjson` stream (`Accept: application/json` / `application/x-ndjson`) |
+| `POST .../execute` | `read-write` | Single auto-committed mutation / index DDL | Raw MQL (`text/plain` / `application/mql`) or JSON `{ "mql": "...", "params": {...}, "timeout_ms": 30000 }` | `{ "summary": { ... }, "elapsed_ms": 2.1 }` |
 | `POST .../tx` | `read-write` | Atomic multi-statement write transaction | `{ "statements": [{ "mql": "...", "params": {...}, "mode": "execute" \| "query" }], "timeout_ms": 30000 }` | `{ "results": [...], "elapsed_ms": 5.0 }` |
-| `POST .../explain` | `read-only` | Query plan / `EXPLAIN ANALYZE` | `{ "mql": "...", "params": {...}, "analyze": false }` | `{ "text": "...", "report": { ... } }` |
+| `POST .../explain` | `read-only` | Query plan / `EXPLAIN ANALYZE` | Raw MQL (`text/plain` / `application/mql`, `?analyze=true`) or JSON `{ "mql": "...", "params": {...}, "analyze": false }` | `{ "text": "...", "report": { ... } }` |
 | `POST .../flush` | `read-write` | Flush dirty pages to disk | `{}` | `{ "ok": true }` |
 | `POST .../check-integrity` | `admin` | Structural DB integrity check | `{}` | `{ "ok": true, "problems": [] }` |
 
@@ -59,6 +72,10 @@ If an error or timeout happens after the `200 OK` headers were sent, the stream 
 ```json
 {"type":"error","code":"TIMEOUT","message":"Query timed out after 30000 ms"}
 ```
+
+### Columnar Binary IPC (`Accept: application/vnd.tucodb.ipc`)
+
+Both `POST /v1/query` and `POST /v1/query/stream` support TucoDB's Arrow-IPC-inspired columnar binary protocol (**TIPC**) via `Accept: application/vnd.tucodb.ipc` (with optional `batch_size` query parameter or JSON body field). Numeric, tensor, edge, and node-ID columns are 8-byte aligned for zero-copy decoding in Python, Node.js, browsers, and WebAssembly. See [Columnar IPC Protocol](ipc-protocol.md) for the full wire specification and client examples.
 
 ## How values are encoded
 
@@ -110,7 +127,8 @@ Errors have this body:
 | 403 | `READ_ONLY` | A write to a read-only database |
 | 404 | `DATABASE_NOT_FOUND`, `ENTITY_NOT_FOUND`, `TOKEN_NOT_FOUND`, `NOT_FOUND` | Something doesn't exist |
 | 408 | `TIMEOUT` | The query ran longer than its timeout |
-| 409 | `CONFLICT`, `NODE_HAS_EDGES`, `ALREADY_EXISTS`, `DATABASE_BUSY` | The change conflicts with existing data |
+| 409 | `CONFLICT`, `NODE_HAS_EDGES`, `ALREADY_EXISTS`, `PATH_CONFLICT`, `NAMESPACE_NOT_EMPTY`, `DATABASE_BUSY` | The change conflicts with existing data or namespaces |
+| 413 | `PAYLOAD_TOO_LARGE` | Request body or upload exceeds server limit |
 | 423 | `DATABASE_LOCKED` | Another process holds the database |
 | 499 | `CANCELLED` | The client closed the connection |
 | 503 | `BUFFER_POOL_FULL`, `SHUTTING_DOWN` | Try again later |

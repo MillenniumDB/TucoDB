@@ -19,6 +19,7 @@ import type {
   StreamOptions,
 } from "./types.js";
 import { TucoError, QueryResult, Row } from "./types.js";
+import { decodeIpcStream, type ColumnarBatch, type IpcResult } from "./ipc.js";
 import {
   fromWire,
   onPortError,
@@ -617,6 +618,34 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
     }
   }
 
+  /**
+   * Pulls up to `size` rows encoded as a standalone TIPC binary buffer (`Uint8Array`),
+   * transferred **zero-copy** from the Dedicated Web Worker, or `null` when exhausted.
+   */
+  async nextBatchIpc(size: number = this.#batchSize): Promise<Uint8Array | null> {
+    if (size < 1 || !Number.isInteger(size)) {
+      throw new TucoError("ERR_TUCODB_PARAMETER", "Batch size must be a positive integer");
+    }
+    if (this.#closed || this.#done) return null;
+    try {
+      const res = await this.#client._call({
+        op: "streamNextBatchIpc",
+        streamId: this.#streamId,
+        batchSize: size,
+      });
+      if (res.op !== "streamNextBatchIpc") {
+        throw new TucoError("ERR_TUCODB_IO", "Unexpected streamNextBatchIpc response");
+      }
+      if (res.done) {
+        this.#markClosed();
+      }
+      return res.bytes;
+    } catch (err) {
+      this.#markClosed();
+      throw remapCancelError(err, this.#ctrl);
+    }
+  }
+
   async collect(): Promise<QueryResult> {
     const rows: QueryValue[][] = [];
     while (this.#cursor < this.#buffer.length) {
@@ -859,6 +888,77 @@ export class Database implements AsyncDisposable {
       throw remapCancelError(err, ctrl);
     } finally {
       ctrl.cleanup();
+    }
+  }
+
+  /**
+   * Execute an MQL read query in the Worker and return raw TIPC columnar binary bytes
+   * (`Uint8Array`), transferred **zero-copy** from the Worker via `postMessage` transfer list.
+   */
+  async queryIpc(
+    mql: string,
+    params?: Params,
+    options?: StreamOptions,
+  ): Promise<Uint8Array> {
+    this.#ensureOpen();
+    const ctrl = createCancelControl(options, this.#client.sabSupported, (timedOut) => {
+      if (timedOut && !this.#client.sabSupported && options?.terminateOnTimeout) {
+        this.#client._terminateForTimeout();
+      }
+    });
+    try {
+      const res = await this.#client._call({
+        op: "queryIpc",
+        dbId: this.#dbId,
+        mql,
+        params,
+        batchSize: options?.batchSize,
+        cancelFlag: ctrl.cancelFlag,
+      });
+      if (res.op !== "queryIpc") {
+        throw new TucoError("ERR_TUCODB_IO", "Unexpected queryIpc response");
+      }
+      return res.bytes;
+    } catch (err) {
+      throw remapCancelError(err, ctrl);
+    } finally {
+      ctrl.cleanup();
+    }
+  }
+
+  /**
+   * Execute an MQL read query via TIPC and return zero-copy columnar views (`IpcResult`).
+   */
+  async queryColumnar(
+    mql: string,
+    params?: Params,
+    options?: StreamOptions,
+  ): Promise<IpcResult> {
+    return decodeIpcStream(await this.queryIpc(mql, params, options));
+  }
+
+  /**
+   * Lazily streams columnar {@link ColumnarBatch}es from the Dedicated Web Worker using TIPC
+   * with zero-copy `Transferable` transfers (`for await (const batch of db.queryIpcStream(...))`).
+   */
+  async *queryIpcStream(
+    mql: string,
+    params?: Params,
+    options?: StreamOptions,
+  ): AsyncGenerator<ColumnarBatch> {
+    const batchSize = options?.batchSize ?? DEFAULT_STREAM_BATCH_SIZE;
+    const stream = await this.queryStream(mql, params, options);
+    try {
+      for (;;) {
+        const bytes = await stream.nextBatchIpc(batchSize);
+        if (bytes === null) break;
+        const decoded = decodeIpcStream(bytes);
+        for (const batch of decoded.batches) {
+          yield batch;
+        }
+      }
+    } finally {
+      await stream.close();
     }
   }
 

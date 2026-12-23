@@ -2,17 +2,51 @@
 use std::fs::File;
 use std::io;
 #[cfg(feature = "os-fs")]
-use std::io::{Error, ErrorKind};
+use std::io::{Error, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-/// Name of the primary B+Tree/catalog database file inside a graph folder.
-pub const MAIN_DB_FILENAME: &str = "graph.db";
+use crate::catalog::header::MAGIC_NUMBER;
+use crate::storage::journal::journal_path_for;
+use crate::storage::vfs::{OpenMode, Vfs};
 
-/// Why a graph folder already holds a database, if it does: a non-empty main file
+/// Returns `true` if `bytes` starts with TucoDB's 8-byte Page 0 [`MAGIC_NUMBER`].
+#[inline]
+pub fn has_tucodb_magic_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= MAGIC_NUMBER.len() && bytes[..MAGIC_NUMBER.len()] == MAGIC_NUMBER
+}
+
+/// Checks whether an existing file on the OS filesystem starts with TucoDB's [`MAGIC_NUMBER`].
+#[cfg(feature = "os-fs")]
+pub fn has_tucodb_magic(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    let mut buf = [0u8; MAGIC_NUMBER.len()];
+    let mut read = 0;
+    while read < buf.len() {
+        let n = file.read(&mut buf[read..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        read += n;
+    }
+    Ok(buf == MAGIC_NUMBER)
+}
+
+/// Checks whether an existing file in `vfs` starts with TucoDB's [`MAGIC_NUMBER`].
+pub fn has_tucodb_magic_in(vfs: &Vfs, path: &Path) -> io::Result<bool> {
+    let file = vfs.open(path, OpenMode::Read)?;
+    if file.len()? < MAGIC_NUMBER.len() as u64 {
+        return Ok(false);
+    }
+    let mut buf = [0u8; MAGIC_NUMBER.len()];
+    file.read_exact_at(&mut buf, 0)?;
+    Ok(buf == MAGIC_NUMBER)
+}
+
+/// Why a target database file path already holds a database, if it does: a non-empty file
 /// (`db_len` bytes) or a rollback journal (replayed on open). New databases and imports go
 /// only into targets where this is `None`.
 pub fn existing_database_reason(
-    vfs: &crate::storage::vfs::Vfs,
+    vfs: &Vfs,
     db_file_path: &Path,
     db_len: u64,
 ) -> io::Result<Option<String>> {
@@ -28,7 +62,7 @@ pub fn existing_database_reason(
             db_len
         )));
     }
-    let journal = crate::storage::journal::journal_path_for(db_file_path);
+    let journal = journal_path_for(db_file_path);
     if vfs.exists(&journal) {
         return Ok(Some(format!(
             "rollback journal {} exists",
@@ -38,89 +72,78 @@ pub fn existing_database_reason(
     Ok(None)
 }
 
-/// Resolves a graph folder (containing `graph.db`) or an explicit `.db` file path
-/// into `(graph_dir, main_db_file)` using `vfs` to probe existing directories/files.
+/// Resolves a single-file database path into `(parent_dir, db_file)` using `vfs`.
 ///
-/// - Existing directory in `vfs` -> `(path, path.join("graph.db"))`
-/// - Existing regular file in `vfs` -> `(path.parent(), path)`
-/// - Non-existent path with `.db` extension -> `(path.parent(), path)`
-/// - Non-existent path without `.db` extension -> `(path, path.join("graph.db"))`
-pub fn resolve_graph_paths_in(vfs: &crate::storage::vfs::Vfs, path: &Path) -> (PathBuf, PathBuf) {
+/// Any filename is accepted (no `.db` extension or fixed filename is required). Existing
+/// directories are rejected because a TucoDB database is a single file.
+pub fn resolve_db_path_in(vfs: &Vfs, path: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Database path cannot be empty",
+        ));
+    }
     if vfs.is_dir(path) {
-        return (path.to_path_buf(), path.join(MAIN_DB_FILENAME));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "'{}' is a directory; expected a database file path",
+                path.display()
+            ),
+        ));
     }
-    if vfs.is_file(path) {
-        let dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
-        return (dir, path.to_path_buf());
-    }
-    resolve_graph_paths_by_name(path)
+    let parent_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    Ok((parent_dir, path.to_path_buf()))
 }
 
-fn resolve_graph_paths_by_name(path: &Path) -> (PathBuf, PathBuf) {
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
-    {
-        let dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
-        return (dir, path.to_path_buf());
-    }
-    (path.to_path_buf(), path.join(MAIN_DB_FILENAME))
-}
-
-/// Resolves a graph folder (containing `graph.db`) or an explicit `.db` file path
-/// into `(graph_dir, main_db_file)` on the operating system's file system (or by naming
-/// rules alone when `os-fs` is disabled).
-pub fn resolve_graph_paths(path: &Path) -> (PathBuf, PathBuf) {
+/// Resolves a single-file database path into `(parent_dir, db_file)` on the default VFS.
+pub fn resolve_db_path(path: &Path) -> io::Result<(PathBuf, PathBuf)> {
     #[cfg(feature = "os-fs")]
     {
-        resolve_graph_paths_in(&crate::storage::vfs::Vfs::Os, path)
+        resolve_db_path_in(&Vfs::Os, path)
     }
     #[cfg(not(feature = "os-fs"))]
     {
-        resolve_graph_paths_by_name(path)
+        resolve_db_path_in(&Vfs::default(), path)
     }
 }
 
-/// Resolves a graph folder path strictly for CLI tools (`tucodb query`, `tucodb inspect`).
-/// Requires `folder` to be an existing directory containing `graph.db`.
+/// Validates an existing single-file TucoDB database path for CLI tools (`tucodb query`,
+/// `tucodb inspect`, `tucodb export`).
+///
+/// Accepts any filename and verifies the TucoDB magic number in Page 0 (unless a rollback
+/// journal `<path>-journal` is present and pending crash recovery).
 #[cfg(feature = "os-fs")]
-pub fn resolve_existing_graph_folder(folder: &Path) -> io::Result<PathBuf> {
-    if !folder.exists() {
+pub fn resolve_existing_db_file(path: &Path) -> io::Result<PathBuf> {
+    if !path.exists() {
         return Err(Error::new(
             ErrorKind::NotFound,
-            format!("Graph folder '{}' does not exist", folder.display()),
+            format!("Database file '{}' does not exist", path.display()),
         ));
     }
-    if !folder.is_dir() {
+    if path.is_dir() {
         return Err(Error::new(
             ErrorKind::InvalidInput,
             format!(
-                "'{}' is not a graph folder (expected a directory containing '{}')",
-                folder.display(),
-                MAIN_DB_FILENAME
+                "'{}' is a directory; expected a TucoDB database file",
+                path.display()
             ),
         ));
     }
-    let db_file = folder.join(MAIN_DB_FILENAME);
-    if !db_file.is_file() {
+    if !journal_path_for(path).exists() && !has_tucodb_magic(path)? {
         return Err(Error::new(
-            ErrorKind::NotFound,
+            ErrorKind::InvalidData,
             format!(
-                "Graph folder '{}' does not contain '{}'",
-                folder.display(),
-                MAIN_DB_FILENAME
+                "'{}' is not a valid TucoDB database file (invalid magic number)",
+                path.display()
             ),
         ));
     }
-    Ok(db_file)
+    Ok(path.to_path_buf())
 }
 
 /// Cross-platform positioned read and write trait for database files.

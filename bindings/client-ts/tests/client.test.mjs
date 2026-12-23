@@ -32,6 +32,7 @@ N2 -> 123e4567-e89b-12d3-a456-426614174000 :LINK
 `;
 
 function serverBin() {
+  if (process.env.TUCODB_SERVER_BIN) return process.env.TUCODB_SERVER_BIN;
   const name = process.platform === "win32" ? "tucodb-server.exe" : "tucodb-server";
   return path.join(REPO_ROOT, "target", "debug", name);
 }
@@ -300,6 +301,32 @@ test("admin: list/create/delete databases", async () => {
   assert.ok(!(await admin.listDatabases()).some((d) => d.name === "tempdb"));
 });
 
+test("admin: nested namespaces and compressed .qm.gz import", async () => {
+  const { gzipSync } = await import("node:zlib");
+  await admin.createNamespace("org/team");
+  const qm = 'A :Person name:"Ada"\nB :Person name:"Alan"\nA -> B :KNOWS\n';
+  const gz = new Uint8Array(gzipSync(Buffer.from(qm, "utf8")));
+  const res = await admin.importQm("people_gz", gz, { namespace: "org/team" });
+  assert.equal(res.name, "org/team/people_gz");
+  assert.equal(res.namespace, "org/team");
+
+  const nss = await admin.listNamespaces();
+  assert.ok(nss.some((n) => n.name === "org/team" && n.graphCount === 2 && n.directGraphCount === 2));
+  const filtered = await admin.listDatabases({ namespace: "org/team" });
+  assert.deepEqual(
+    filtered.map((d) => d.name),
+    ["org/team/default", "org/team/people_gz"],
+  );
+
+  const nested = connect(url, { namespace: "org/team", database: "people_gz", authToken: ADMIN_TOKEN });
+  const qr = await nested.query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?a.name, ?b.name");
+  assert.deepEqual(qr.toObjects(), [{ "a.name": "Ada", "b.name": "Alan" }]);
+  nested.close();
+
+  const deleted = await admin.deleteNamespace("org", { force: true });
+  assert.equal(deleted, 3);
+});
+
 test("scoped tokens: read-only enforcement and revocation", async () => {
   const minted = await admin.mintToken("ro", "read-only", ["g"]);
   assert.ok((await admin.listTokens()).some((t) => t.id === minted.id));
@@ -315,10 +342,22 @@ test("scoped tokens: read-only enforcement and revocation", async () => {
 
 test("snapshot download/upload round-trip", async () => {
   const data = await admin.downloadSnapshot("g");
-  assert.ok(data.byteLength > 0);
+  assert.ok(data.byteLength > 8);
+  // Raw graph.db magic header (no .tar wrapper)
+  assert.deepEqual(Array.from(data.slice(0, 8)), [0x10, 0x0d, 0xec, 0xad, 0xe5, 0xdb, 0xeb, 0xdd]);
   await admin.uploadSnapshot("restored", data);
   const restored = db("restored");
   assert.equal((await restored.query("MATCH (?p :Person) RETURN ?p.name")).length, 2);
   restored.close();
   await admin.deleteDatabase("restored");
+});
+
+test("exportQm round-trip", async () => {
+  const qm = await admin.exportQm("g");
+  assert.ok(qm.includes("Ada") && qm.includes("Alan"));
+  await admin.importQm("qm_copy", new TextEncoder().encode(qm));
+  const copy = db("qm_copy");
+  assert.equal((await copy.query("MATCH (?p :Person) RETURN ?p.name")).length, 2);
+  copy.close();
+  await admin.deleteDatabase("qm_copy");
 });

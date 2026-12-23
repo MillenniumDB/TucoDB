@@ -1703,7 +1703,7 @@ fn test_regex_and_raw_strings_execution() {
     };
 
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("parser.db")).unwrap();
     db.execute(
         r##"INSERT
             (D1 :Doc {key: "2026-12-13", note: "Hello\nWorld", path: r"C:\data\2026\report.txt", pat: r"^\d{4}"}),
@@ -1885,7 +1885,7 @@ fn test_edit_distance_metrics_params_and_group_by() {
     };
 
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("parser.db")).unwrap();
     db.execute(
         r#"INSERT
             (D1 :Word {w: "MARTHA", m: "DAMERAU"}),
@@ -1992,7 +1992,7 @@ fn test_str_function_all_value_types_and_composition() {
     };
 
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("parser.db")).unwrap();
     db.execute(
         r#"INSERT
             (N1 :Doc {
@@ -2120,7 +2120,7 @@ fn test_normalize_function_all_forms_and_params() {
     };
 
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("parser.db")).unwrap();
     db.execute(
         r#"INSERT
             (P1 :Place {name: "Café", alt: "Café", form: "NFC_CASEFOLD", num: 7}),
@@ -2392,7 +2392,7 @@ fn test_describe_execution() {
     use tucodb::{Database, Params};
 
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("parser.db")).unwrap();
     db.execute(
         r#"INSERT
             (N1 :Zeta :Alpha :Mid {z: 3, a: 1, m: 2}),
@@ -2586,7 +2586,7 @@ fn test_match_describe_pipeline() {
     use tucodb::{Database, Params};
 
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("parser.db")).unwrap();
     db.execute(
         r#"INSERT
             (A :Person {name: "Alice", age: 30}),

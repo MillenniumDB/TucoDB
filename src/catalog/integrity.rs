@@ -654,7 +654,7 @@ mod tests {
     /// A database with enough data for multi-leaf trees, strings and both index kinds.
     fn sample() -> (tempfile::TempDir, Database) {
         let dir = tempfile::TempDir::new().unwrap();
-        let db = Database::create(dir.path()).unwrap();
+        let db = Database::create(dir.path().join("sample.db")).unwrap();
         let nodes: Vec<String> = (0..2000)
             .map(|i| format!("(N{i} :N {{v: {i}, s: \"word{} common\"}})", i % 7))
             .collect();
@@ -729,7 +729,7 @@ mod tests {
 
     fn tensor_db() -> (tempfile::TempDir, Database) {
         let dir = tempfile::TempDir::new().unwrap();
-        let db = Database::create(dir.path()).unwrap();
+        let db = Database::create(dir.path().join("tensor.db")).unwrap();
         for i in 0..6 {
             db.execute(&format!(r#"INSERT (T{i} :T {{e: tensor([{i}.0, 1.0])}})"#))
                 .unwrap();

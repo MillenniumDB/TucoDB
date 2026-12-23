@@ -74,9 +74,11 @@ impl SecondaryIndex for MockSecondaryIndex {
 #[test]
 fn test_insert_get_or_create_anonymous_and_typed_node_names() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("upd.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // 1. Standalone INSERT with named nodes + edge
     let s1 = db
@@ -171,9 +173,11 @@ fn test_insert_get_or_create_anonymous_and_typed_node_names() {
 #[test]
 fn test_set_remove_params_and_halloween_safety() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("upd.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     let mut meta = BTreeMap::new();
     meta.insert("tier".to_string(), Value::from("gold"));
@@ -268,9 +272,11 @@ fn test_set_remove_params_and_halloween_safety() {
 #[test]
 fn test_delete_edge_constraint_detach_delete_and_self_loops() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("upd.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // Build graph with outgoing, incoming, AND self-loop edges on N1
     db.execute(
@@ -340,9 +346,11 @@ fn test_delete_edge_constraint_detach_delete_and_self_loops() {
 #[test]
 fn test_secondary_index_mutation_hooks_on_commit_and_rollback() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("upd.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     let hook = Arc::new(MockSecondaryIndex::new("mock_name_trie"));
     db.attach_index_hook(hook.clone());
@@ -413,9 +421,11 @@ fn test_secondary_index_mutation_hooks_on_commit_and_rollback() {
 #[test]
 fn test_direct_delete_by_node_name_and_edge_id() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("upd.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // Insert named, typed, and connected nodes
     db.execute(
@@ -509,9 +519,11 @@ fn test_direct_delete_by_node_name_and_edge_id() {
 
 fn fresh_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("upd.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
     db.execute(
         r#"INSERT (H :Hub), (T1 :T), (T2 :T), (T3 :T),
            (H)-[:E {w: 1}]->(T1), (H)-[:E {w: 2}]->(T2), (T3)-[:E {w: 3}]->(H)"#,

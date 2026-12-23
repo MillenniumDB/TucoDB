@@ -3,6 +3,7 @@ import {
   DatabaseError,
   Tensor,
   decodeValue,
+  type DatabaseEntry,
   type Params,
   type QueryValue,
   type RemoteDatabase,
@@ -13,9 +14,26 @@ import { attachAutocomplete, type SchemaSuggestions } from "./autocomplete.js";
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
 
+function namespaceOf(fullName: string): string {
+  const idx = fullName.lastIndexOf("/");
+  return idx >= 0 ? fullName.slice(0, idx) : "";
+}
+
+function shortNameOf(fullName: string): string {
+  const idx = fullName.lastIndexOf("/");
+  return idx >= 0 ? fullName.slice(idx + 1) : fullName;
+}
+
+function displayNs(ns: string): string {
+  return ns || "default";
+}
+
+const initialDb = sessionStorage.getItem("tucodb.database") ?? "default";
+
 const state = {
   token: sessionStorage.getItem("tucodb.token") ?? "",
-  database: sessionStorage.getItem("tucodb.database") ?? "default",
+  database: initialDb,
+  namespace: sessionStorage.getItem("tucodb.namespace") ?? namespaceOf(initialDb),
   client: null as RemoteDatabase | null,
   readOnly: false,
   authEnabled: false,
@@ -222,38 +240,250 @@ function escapeHtml(s: string): string {
 
 // --- graphs & schema ---
 
+function updateNamespaceLabels(): void {
+  const label = displayNs(state.namespace);
+  $("selected-ns-label").textContent = label;
+  $("target-ns-create").textContent = label;
+  $("target-ns-import").textContent = label;
+  $("target-ns-restore").textContent = label;
+  $("selected-db-label").textContent = state.database;
+
+  const isMultiWritable = state.mode === "multi" && !state.readOnly;
+  $("ns-mode-hint").textContent = state.mode === "single" ? "single-graph" : "";
+  $<HTMLInputElement>("new-ns-name").disabled = !isMultiWritable;
+  $<HTMLButtonElement>("create-ns").disabled = !isMultiWritable;
+  $<HTMLInputElement>("new-db-name").disabled = !isMultiWritable;
+  $<HTMLButtonElement>("create-db").disabled = !isMultiWritable;
+  $<HTMLInputElement>("import-file").disabled = !isMultiWritable;
+  $<HTMLButtonElement>("import-db").disabled = !isMultiWritable;
+  $<HTMLInputElement>("snapshot-file").disabled = !isMultiWritable;
+  $<HTMLButtonElement>("snapshot-upload").disabled = !isMultiWritable;
+  $<HTMLButtonElement>("delete-db").disabled = !isMultiWritable;
+}
+
 async function refreshDbSelector(): Promise<void> {
   const select = $<HTMLSelectElement>("db-select");
-  let names = [state.database];
+  let dbs: DatabaseEntry[] = [
+    { name: state.database, namespace: namespaceOf(state.database), loaded: true, readOnly: state.readOnly },
+  ];
   try {
-    const dbs = await client().listDatabases();
-    if (dbs.length) names = dbs.map((d) => d.name);
+    const listed = await client().listDatabases();
+    if (listed.length) dbs = listed;
   } catch {
     /* single-graph or restricted token: keep current */
   }
+  // Ensure active selection points to an existing database when possible.
+  if (!dbs.some((d) => d.name === state.database) && dbs.length) {
+    state.database = dbs[0].name;
+    state.namespace = namespaceOf(state.database);
+    sessionStorage.setItem("tucodb.database", state.database);
+    sessionStorage.setItem("tucodb.namespace", state.namespace);
+    resetClient();
+  }
+
+  const grouped = new Map<string, DatabaseEntry[]>();
+  for (const d of dbs) {
+    const ns = d.namespace ?? namespaceOf(d.name);
+    const arr = grouped.get(ns) ?? [];
+    arr.push(d);
+    grouped.set(ns, arr);
+  }
+
   select.innerHTML = "";
-  for (const name of names) {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = name;
-    opt.selected = name === state.database;
-    select.append(opt);
+  const sortedNs = Array.from(grouped.keys()).sort((a, b) => {
+    if (a === "") return -1;
+    if (b === "") return 1;
+    return a.localeCompare(b);
+  });
+
+  if (sortedNs.length <= 1 && sortedNs[0] === "") {
+    for (const d of grouped.get("") ?? []) {
+      const opt = document.createElement("option");
+      opt.value = d.name;
+      opt.textContent = d.name;
+      opt.selected = d.name === state.database;
+      select.append(opt);
+    }
+  } else {
+    for (const ns of sortedNs) {
+      const og = document.createElement("optgroup");
+      og.label = displayNs(ns);
+      for (const d of grouped.get(ns) ?? []) {
+        const opt = document.createElement("option");
+        opt.value = d.name;
+        opt.textContent = shortNameOf(d.name);
+        opt.selected = d.name === state.database;
+        og.append(opt);
+      }
+      select.append(og);
+    }
+  }
+}
+
+async function refreshNamespaces(allDbs?: DatabaseEntry[]): Promise<void> {
+  const list = $("ns-list");
+  list.innerHTML = "";
+
+  const dbs = allDbs ?? (await client().listDatabases().catch(() => [] as DatabaseEntry[]));
+  const rootCount = dbs.filter((d) => (d.namespace ?? namespaceOf(d.name)) === "").length;
+
+  // Always show the default (root) namespace first.
+  const defaultLi = document.createElement("li");
+  defaultLi.className = state.namespace === "" ? "selected" : "";
+  defaultLi.dataset.namespace = "";
+  const defaultMain = document.createElement("span");
+  defaultMain.className = "nav-item-main";
+  const defaultTitle = document.createElement("span");
+  defaultTitle.textContent = "default";
+  const rootTag = document.createElement("span");
+  rootTag.className = "tag-pill";
+  rootTag.textContent = "root";
+  defaultMain.append(defaultTitle, rootTag);
+  const defaultRight = document.createElement("span");
+  defaultRight.className = "nav-item-right";
+  const defaultCount = document.createElement("span");
+  defaultCount.className = "count-pill";
+  defaultCount.textContent = String(rootCount);
+  defaultRight.append(defaultCount);
+  defaultLi.append(defaultMain, defaultRight);
+  defaultLi.onclick = () => void selectNamespace("");
+  list.append(defaultLi);
+
+  if (state.mode !== "multi") {
+    return;
+  }
+
+  try {
+    const namespaces = await client().listNamespaces();
+    for (const ns of namespaces) {
+      const depth = ns.name.split("/").length - 1;
+      const leaf = shortNameOf(ns.name);
+      const li = document.createElement("li");
+      li.className = state.namespace === ns.name ? "selected" : "";
+      li.dataset.namespace = ns.name;
+      li.title = ns.name;
+      if (depth > 0) {
+        li.style.paddingLeft = `${9 + depth * 14}px`;
+      }
+
+      const main = document.createElement("span");
+      main.className = "nav-item-main";
+      main.textContent = depth > 0 ? `└ ${leaf}` : leaf;
+
+      const right = document.createElement("span");
+      right.className = "nav-item-right";
+      const count = document.createElement("span");
+      count.className = "count-pill";
+      count.textContent = String(ns.directGraphCount);
+      count.title =
+        ns.graphCount > ns.directGraphCount
+          ? `${ns.directGraphCount} direct · ${ns.graphCount} total (including sub-namespaces)`
+          : `${ns.directGraphCount} graph${ns.directGraphCount === 1 ? "" : "s"}`;
+      right.append(count);
+
+      if (!state.readOnly) {
+        const del = document.createElement("button");
+        del.className = "danger icon-del";
+        del.textContent = "×";
+        del.title = `Delete namespace '${ns.name}'`;
+        del.onclick = async (ev) => {
+          ev.stopPropagation();
+          const force = ns.graphCount > 0;
+          const msg = force
+            ? `Delete namespace '${ns.name}' and all ${ns.graphCount} graph(s) inside it (including its default graph)? This cannot be undone.`
+            : `Delete namespace '${ns.name}'?`;
+          if (!confirm(msg)) return;
+          try {
+            await client().deleteNamespace(ns.name, { force });
+            graphMessage(`Deleted namespace '${ns.name}'.`);
+            if (state.namespace === ns.name || state.namespace.startsWith(`${ns.name}/`)) {
+              state.namespace = "";
+              sessionStorage.setItem("tucodb.namespace", "");
+            }
+            if (state.database === ns.name || state.database.startsWith(`${ns.name}/`)) {
+              state.database = "default";
+              sessionStorage.setItem("tucodb.database", "default");
+              resetClient();
+            }
+            await refreshDbSelector();
+            await refreshGraphs();
+          } catch (e) {
+            graphMessage(errorMessage(e));
+          }
+        };
+        right.append(del);
+      }
+
+      li.append(main, right);
+      li.onclick = () => void selectNamespace(ns.name);
+      list.append(li);
+    }
+  } catch (e) {
+    const errLi = document.createElement("li");
+    errLi.className = "muted";
+    errLi.textContent = errorMessage(e);
+    list.append(errLi);
   }
 }
 
 async function refreshGraphs(): Promise<void> {
+  updateNamespaceLabels();
+  let allDbs: DatabaseEntry[] = [];
+  try {
+    allDbs = await client().listDatabases();
+  } catch {
+    /* ignore */
+  }
+  await refreshNamespaces(allDbs);
+
   const list = $("db-list");
   list.innerHTML = "";
   try {
-    const dbs = await client().listDatabases();
-    for (const d of dbs) {
+    const dbs =
+      state.mode === "multi"
+        ? await client().listDatabases({ namespace: state.namespace, recursive: false })
+        : allDbs;
+    $("db-count-badge").textContent = `${dbs.length} graph${dbs.length === 1 ? "" : "s"}`;
+
+    // Put `default` graph at the top of the namespace's graph list.
+    const sorted = [...dbs].sort((a, b) => {
+      const sa = shortNameOf(a.name);
+      const sb = shortNameOf(b.name);
+      if (sa === "default" && sb !== "default") return -1;
+      if (sb === "default" && sa !== "default") return 1;
+      return sa.localeCompare(sb);
+    });
+
+    for (const d of sorted) {
+      const short = shortNameOf(d.name);
       const li = document.createElement("li");
       li.className = d.name === state.database ? "selected" : "";
-      const label = document.createElement("span");
-      label.textContent = `${d.name}${d.readOnly ? " (read-only)" : ""}`;
-      li.append(label);
+      li.title = d.name;
+
+      const main = document.createElement("span");
+      main.className = "nav-item-main";
+      const title = document.createElement("span");
+      title.textContent = short;
+      main.append(title);
+      if (short === "default") {
+        const tag = document.createElement("span");
+        tag.className = "tag-pill";
+        tag.textContent = "default";
+        main.append(tag);
+      }
+      if (d.readOnly) {
+        const ro = document.createElement("span");
+        ro.className = "tag-pill ro";
+        ro.textContent = "ro";
+        main.append(ro);
+      }
+
+      li.append(main);
       li.onclick = () => selectDatabase(d.name);
       list.append(li);
+    }
+    if (!sorted.length) {
+      list.innerHTML = `<li class="muted">No graphs in '${escapeHtml(displayNs(state.namespace))}'.</li>`;
     }
   } catch (e) {
     list.innerHTML = `<li class="muted">${escapeHtml(errorMessage(e))}</li>`;
@@ -261,7 +491,34 @@ async function refreshGraphs(): Promise<void> {
   await refreshStatsSchema();
 }
 
+async function selectNamespace(ns: string): Promise<void> {
+  state.namespace = ns;
+  sessionStorage.setItem("tucodb.namespace", ns);
+  updateNamespaceLabels();
+
+  // If the currently active graph isn't in the clicked namespace, select this namespace's default
+  // (or first) graph so Stats & Schema reflect the clicked namespace immediately.
+  if (namespaceOf(state.database) !== ns && state.mode === "multi") {
+    try {
+      const inNs = await client().listDatabases({ namespace: ns, recursive: false });
+      const preferred =
+        inNs.find((d) => shortNameOf(d.name) === "default") ?? inNs[0];
+      if (preferred) {
+        state.database = preferred.name;
+        sessionStorage.setItem("tucodb.database", preferred.name);
+        resetClient();
+        await refreshDbSelector();
+        void refreshSchemaCache();
+      }
+    } catch {
+      /* keep current graph */
+    }
+  }
+  await refreshGraphs();
+}
+
 async function refreshStatsSchema(): Promise<void> {
+  $("selected-db-label").textContent = state.database;
   try {
     const stats = await client().stats();
     $("stats").textContent = JSON.stringify(stats, null, 2);
@@ -310,7 +567,9 @@ async function refreshSchemaCache(): Promise<void> {
 
 function selectDatabase(name: string): void {
   state.database = name;
+  state.namespace = namespaceOf(name);
   sessionStorage.setItem("tucodb.database", name);
+  sessionStorage.setItem("tucodb.namespace", state.namespace);
   resetClient();
   void refreshDbSelector();
   void refreshGraphs();
@@ -321,13 +580,39 @@ function graphMessage(text: string): void {
   $("graph-message").textContent = text;
 }
 
-async function createDatabase(): Promise<void> {
-  const name = $<HTMLInputElement>("new-db-name").value.trim();
-  if (!name) return;
+function stripQmExtension(filename: string): string {
+  return filename.replace(/(\.qm)?\.(bz2|gz|zst|xz)$/i, "").replace(/\.qm$/i, "");
+}
+
+function fullTargetName(rawName: string): { namespace: string; name: string; full: string } {
+  const namespace = state.namespace.trim().replace(/^\/+|\/+$/g, "");
+  const name = rawName.trim().replace(/^\/+|\/+$/g, "");
+  const full = namespace ? `${namespace}/${name}` : name;
+  return { namespace, name, full };
+}
+
+async function createNamespace(): Promise<void> {
+  const ns = $<HTMLInputElement>("new-ns-name").value.trim().replace(/^\/+|\/+$/g, "");
+  if (!ns) return;
   try {
-    await client().createDatabase(name);
-    graphMessage(`Created '${name}'.`);
-    selectDatabase(name);
+    await client().createNamespace(ns);
+    $<HTMLInputElement>("new-ns-name").value = "";
+    graphMessage(`Created namespace '${ns}' with an empty 'default' graph.`);
+    await selectNamespace(ns);
+  } catch (e) {
+    graphMessage(errorMessage(e));
+  }
+}
+
+async function createDatabase(): Promise<void> {
+  const rawName = $<HTMLInputElement>("new-db-name").value.trim();
+  if (!rawName) return;
+  const { namespace, name, full } = fullTargetName(rawName);
+  try {
+    await client().createDatabase(name, namespace || undefined);
+    $<HTMLInputElement>("new-db-name").value = "";
+    graphMessage(`Created '${full}'.`);
+    selectDatabase(full);
   } catch (e) {
     graphMessage(errorMessage(e));
   }
@@ -335,13 +620,32 @@ async function createDatabase(): Promise<void> {
 
 async function importQm(): Promise<void> {
   const file = $<HTMLInputElement>("import-file").files?.[0];
-  if (!file) return graphMessage("Choose a .qm file first.");
-  const name = $<HTMLInputElement>("new-db-name").value.trim() || file.name.replace(/\.qm$/, "");
+  if (!file) return graphMessage("Choose a .qm, .qm.bz2, .qm.gz, .qm.zst, or .qm.xz file first.");
+  const rawName = $<HTMLInputElement>("new-db-name").value.trim() || stripQmExtension(file.name);
+  const { namespace, name, full } = fullTargetName(rawName);
+  graphMessage(`Streaming & importing '${file.name}' into '${full}'…`);
   try {
-    const data = new Uint8Array(await file.arrayBuffer());
-    const summary = await client().importQm(name, data);
-    graphMessage(`Imported '${name}': ${JSON.stringify(summary.summary ?? summary)}`);
-    selectDatabase(name);
+    // Pass the File (Blob) directly so the browser streams from disk without copying into JS RAM.
+    const summary = await client().importQm(name, file, { namespace: namespace || undefined });
+    $<HTMLInputElement>("new-db-name").value = "";
+    graphMessage(`Imported '${full}': ${JSON.stringify(summary.summary ?? summary)}`);
+    selectDatabase(full);
+  } catch (e) {
+    graphMessage(errorMessage(e));
+  }
+}
+
+async function exportQm(): Promise<void> {
+  try {
+    graphMessage(`Exporting '${state.database}' as .qm…`);
+    const qmText = await client().exportQm(state.database);
+    const blob = new Blob([qmText], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${shortNameOf(state.database)}.qm`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    graphMessage(`Exported '${state.database}' as ${shortNameOf(state.database)}.qm.`);
   } catch (e) {
     graphMessage(errorMessage(e));
   }
@@ -349,14 +653,17 @@ async function importQm(): Promise<void> {
 
 async function downloadSnapshot(): Promise<void> {
   try {
+    graphMessage(`Downloading binary snapshot of '${state.database}'…`);
     const data = await client().downloadSnapshot(state.database);
-    const blob = new Blob([data.slice().buffer as ArrayBuffer], { type: "application/x-tar" });
+    const blob = new Blob([data.slice().buffer as ArrayBuffer], {
+      type: "application/octet-stream",
+    });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `${state.database}.tar`;
+    a.download = `${shortNameOf(state.database)}.db`;
     a.click();
     URL.revokeObjectURL(a.href);
-    graphMessage(`Downloaded snapshot of '${state.database}'.`);
+    graphMessage(`Downloaded snapshot of '${state.database}' as ${shortNameOf(state.database)}.db.`);
   } catch (e) {
     graphMessage(errorMessage(e));
   }
@@ -364,13 +671,18 @@ async function downloadSnapshot(): Promise<void> {
 
 async function uploadSnapshot(): Promise<void> {
   const file = $<HTMLInputElement>("snapshot-file").files?.[0];
-  if (!file) return graphMessage("Choose a snapshot .tar file first.");
-  const name = $<HTMLInputElement>("new-db-name").value.trim() || file.name.replace(/\.tar$/, "");
+  if (!file) return graphMessage("Choose a TucoDB database file (or legacy .tar) first.");
+  const rawName =
+    $<HTMLInputElement>("new-db-name").value.trim() ||
+    file.name.replace(/\.(db|tar)$/i, "");
+  const { full } = fullTargetName(rawName);
+  graphMessage(`Uploading snapshot '${file.name}' into '${full}'…`);
   try {
-    const data = new Uint8Array(await file.arrayBuffer());
-    await client().uploadSnapshot(name, data);
-    graphMessage(`Restored snapshot into '${name}'.`);
-    selectDatabase(name);
+    // Pass the File (Blob) directly so the browser streams from disk without copying into JS RAM.
+    await client().uploadSnapshot(full, file);
+    $<HTMLInputElement>("new-db-name").value = "";
+    graphMessage(`Restored snapshot into '${full}'.`);
+    selectDatabase(full);
   } catch (e) {
     graphMessage(errorMessage(e));
   }
@@ -379,9 +691,17 @@ async function uploadSnapshot(): Promise<void> {
 async function deleteDatabase(): Promise<void> {
   if (!confirm(`Delete graph '${state.database}'? This cannot be undone.`)) return;
   try {
-    await client().deleteDatabase(state.database);
-    graphMessage(`Deleted '${state.database}'.`);
-    selectDatabase("default");
+    const deleted = state.database;
+    const prevNs = state.namespace;
+    await client().deleteDatabase(deleted);
+    graphMessage(`Deleted '${deleted}'.`);
+    const remaining = await client().listDatabases();
+    const inSameNs = remaining.filter((d) => (d.namespace ?? namespaceOf(d.name)) === prevNs);
+    const next =
+      inSameNs.find((d) => shortNameOf(d.name) === "default") ??
+      inSameNs[0] ??
+      remaining[0];
+    selectDatabase(next?.name ?? "default");
   } catch (e) {
     graphMessage(errorMessage(e));
   }
@@ -401,6 +721,17 @@ async function checkIntegrity(): Promise<void> {
 async function refreshTokens(): Promise<void> {
   const list = $("token-list");
   list.innerHTML = "";
+  const mintDisabled = !state.authEnabled;
+  $<HTMLInputElement>("token-label").disabled = mintDisabled;
+  $<HTMLSelectElement>("token-role").disabled = mintDisabled;
+  $<HTMLInputElement>("token-graphs").disabled = mintDisabled;
+  $<HTMLButtonElement>("mint-token").disabled = mintDisabled;
+  if (!state.authEnabled) {
+    $("token-secret").textContent =
+      "Authentication is disabled (local mode). Start the server with --admin-token <secret> or TUCODB_ADMIN_TOKEN to enable API tokens.";
+    list.innerHTML = '<li class="muted">Authentication is off.</li>';
+    return;
+  }
   try {
     const tokens = await client().listTokens();
     for (const t of tokens) {
@@ -462,6 +793,7 @@ async function init(): Promise<void> {
     state.authEnabled = Boolean(health.auth_enabled);
     state.readOnly = Boolean(health.read_only);
     state.mode = health.mode ?? "single";
+    $("token-btn").style.display = state.authEnabled ? "" : "none";
     if (state.authEnabled && !state.token) {
       promptToken();
     }
@@ -501,8 +833,11 @@ function wire(): void {
     resetClient();
     void init();
   };
+  $("create-ns").onclick = () => void createNamespace();
   $("create-db").onclick = () => void createDatabase();
+  $("open-in-studio").onclick = () => switchTab("studio");
   $("import-db").onclick = () => void importQm();
+  $("export-qm").onclick = () => void exportQm();
   $("snapshot-download").onclick = () => void downloadSnapshot();
   $("snapshot-upload").onclick = () => void uploadSnapshot();
   $("delete-db").onclick = () => void deleteDatabase();

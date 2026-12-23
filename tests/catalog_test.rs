@@ -508,9 +508,10 @@ mod string_store_append_cursor {
     #[test]
     fn imported_multipage_blob_survives_append_after_reopen() {
         let dir = TempDir::new().unwrap();
+        let db_file = dir.path().join("blob.db");
         let (db, _) = Database::import_from_str(
             &qm_with_big_list(),
-            dir.path(),
+            &db_file,
             ImportConfig::default(),
             cfg(),
         )
@@ -518,7 +519,7 @@ mod string_store_append_cursor {
         let before = read_big(&db);
         drop(db);
 
-        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        let db = Database::open_with_config(&db_file, cfg()).unwrap();
         db.execute(&format!(
             "INSERT (SB2 :Short {{s: \"{}\"}})",
             "y".repeat(300)
@@ -527,7 +528,7 @@ mod string_store_append_cursor {
         assert_eq!(read_big(&db), before);
         drop(db);
 
-        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        let db = Database::open_with_config(&db_file, cfg()).unwrap();
         assert_eq!(read_big(&db), before);
         assert_eq!(read_string(&db, "Short"), "y".repeat(300));
     }
@@ -536,8 +537,9 @@ mod string_store_append_cursor {
     #[test]
     fn runtime_multipage_string_survives_append_after_reopen() {
         let dir = TempDir::new().unwrap();
+        let db_file = dir.path().join("runtime_blob.db");
         let (db, _) =
-            Database::import_from_str("OTHER :Other\n", dir.path(), ImportConfig::default(), cfg())
+            Database::import_from_str("OTHER :Other\n", &db_file, ImportConfig::default(), cfg())
                 .unwrap();
         let long = "abcdefghij".repeat(900); // 9000 bytes: spans three pages
         db.execute(&format!("INSERT (L1 :Long {{s: \"{long}\"}})"))
@@ -545,7 +547,7 @@ mod string_store_append_cursor {
         drop(db);
 
         for i in 0..3 {
-            let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+            let db = Database::open_with_config(&db_file, cfg()).unwrap();
             db.execute(&format!(
                 "INSERT (X{i} :Extra{i} {{s: \"{}\"}})",
                 "z".repeat(200 + i)
@@ -553,7 +555,7 @@ mod string_store_append_cursor {
             .unwrap();
             assert_eq!(read_string(&db, "Long"), long);
         }
-        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        let db = Database::open_with_config(&db_file, cfg()).unwrap();
         assert_eq!(read_string(&db, "Long"), long);
         for i in 0..3 {
             assert_eq!(read_string(&db, &format!("Extra{i}")), "z".repeat(200 + i));
@@ -565,9 +567,10 @@ mod string_store_append_cursor {
     #[test]
     fn legacy_file_without_chain_end_marker_recovers_cursor() {
         let dir = TempDir::new().unwrap();
+        let db_file = dir.path().join("legacy_chain.db");
         let (db, _) = Database::import_from_str(
             &qm_with_big_list(),
-            dir.path(),
+            &db_file,
             ImportConfig::default(),
             cfg(),
         )
@@ -576,7 +579,6 @@ mod string_store_append_cursor {
         drop(db);
 
         // Rewrite the last string page's slot to 0, as files written before the fix had it.
-        let db_file = dir.path().join("graph.db");
         let mut bytes = std::fs::read(&db_file).unwrap();
         let last = u32::from_le_bytes(
             bytes[LAST_STR_PAGE_OFFSET..LAST_STR_PAGE_OFFSET + 4]
@@ -587,7 +589,7 @@ mod string_store_append_cursor {
         bytes[last * PAGE_SIZE..last * PAGE_SIZE + 4].copy_from_slice(&0u32.to_le_bytes());
         std::fs::write(&db_file, bytes).unwrap();
 
-        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        let db = Database::open_with_config(&db_file, cfg()).unwrap();
         assert_eq!(read_big(&db), before);
         db.execute(&format!(
             "INSERT (SB2 :Short {{s: \"{}\"}})",
@@ -597,7 +599,7 @@ mod string_store_append_cursor {
         assert_eq!(read_big(&db), before);
         drop(db);
 
-        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        let db = Database::open_with_config(&db_file, cfg()).unwrap();
         assert_eq!(read_big(&db), before);
         assert_eq!(read_string(&db, "Short"), "y".repeat(300));
     }
@@ -606,9 +608,10 @@ mod string_store_append_cursor {
     #[test]
     fn rollback_restores_string_append_cursor() {
         let dir = TempDir::new().unwrap();
+        let db_file = dir.path().join("rollback_chain.db");
         let (db, _) = Database::import_from_str(
             &qm_with_big_list(),
-            dir.path(),
+            &db_file,
             ImportConfig::default(),
             cfg(),
         )
@@ -633,7 +636,7 @@ mod string_store_append_cursor {
         assert_eq!(read_string(&db, "Short"), "y".repeat(300));
         drop(db);
 
-        let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+        let db = Database::open_with_config(&db_file, cfg()).unwrap();
         assert_eq!(read_big(&db), before);
         assert_eq!(read_string(&db, "Short"), "y".repeat(300));
         assert!(db.query("MATCH (?a :Rolled) RETURN ?a").unwrap().is_empty());
@@ -646,7 +649,8 @@ mod string_store_append_cursor {
 fn c7_graph_references_round_trip_as_themselves() {
     use tucodb::Database;
     let dir = tempfile::TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db_file = dir.path().join("c7.db");
+    let db = Database::create(&db_file).unwrap();
     db.execute("INSERT (A :N {v: 1}), (B :N {v: 2}), (A)-[:E {w: 1}]->(B)")
         .unwrap();
     db.execute("MATCH (?a :N), (?b :N) WHERE ?a.v == 1 AND ?b.v == 2 SET ?a.ref = ?b")
@@ -677,7 +681,7 @@ fn c7_graph_references_round_trip_as_themselves() {
     };
     check(&db);
     drop(db);
-    check(&Database::open(dir.path()).unwrap());
+    check(&Database::open(&db_file).unwrap());
 }
 
 /// C7: the 9-byte records of graph references keep their type and sort by id.
@@ -778,12 +782,11 @@ fn open_validates_on_disk_format_version_and_magic() {
     };
 
     let dir = tempfile::TempDir::new().unwrap();
-    let db_dir = dir.path().join("ver_db");
-    let db_file = db_dir.join("graph.db");
+    let db_file = dir.path().join("ver_db");
 
-    // 1. Freshly created database records CURRENT_FORMAT_VERSION.
+    // 1. Freshly created database records CURRENT_FORMAT_VERSION (works with any filename).
     {
-        let db = Database::create(&db_dir).unwrap();
+        let db = Database::create(&db_file).unwrap();
         assert_eq!(db.format_version(), CURRENT_FORMAT_VERSION);
     }
 
@@ -802,7 +805,7 @@ fn open_validates_on_disk_format_version_and_magic() {
     );
     patch_version(newer_patch);
     {
-        let db = Database::open(&db_dir).unwrap();
+        let db = Database::open(&db_file).unwrap();
         assert_eq!(db.format_version(), newer_patch);
     }
 
@@ -813,7 +816,7 @@ fn open_validates_on_disk_format_version_and_magic() {
         0,
     );
     patch_version(newer_minor);
-    match Database::open(&db_dir) {
+    match Database::open(&db_file) {
         Err(DatabaseError::IncompatibleFormatVersion {
             path,
             found,
@@ -821,11 +824,7 @@ fn open_validates_on_disk_format_version_and_magic() {
         }) => {
             assert_eq!(found, newer_minor);
             assert_eq!(supported, CURRENT_FORMAT_VERSION);
-            assert!(
-                path.ends_with("graph.db"),
-                "expected real db path, got {}",
-                path.display()
-            );
+            assert_eq!(path, db_file);
         }
         other => panic!("expected IncompatibleFormatVersion for newer minor, got {other:?}"),
     }
@@ -836,7 +835,7 @@ fn open_validates_on_disk_format_version_and_magic() {
         FormatVersion::new(CURRENT_FORMAT_VERSION.major.saturating_sub(1), 9, 0),
     ] {
         patch_version(bad_major);
-        match Database::open(&db_dir) {
+        match Database::open(&db_file) {
             Err(DatabaseError::IncompatibleFormatVersion { found, .. }) => {
                 assert_eq!(found, bad_major);
             }
@@ -851,23 +850,19 @@ fn open_validates_on_disk_format_version_and_magic() {
         f.write_all(b"BADMAGIC").unwrap();
         f.sync_all().unwrap();
     }
-    match Database::open(&db_dir) {
+    match Database::open(&db_file) {
         Err(DatabaseError::CorruptedDatabase(path, msg)) => {
-            assert!(
-                path.ends_with("graph.db"),
-                "expected real db path, got {}",
-                path.display()
-            );
+            assert_eq!(path, db_file);
             assert!(msg.contains("magic"), "unexpected error message: {msg}");
         }
         other => panic!("expected CorruptedDatabase for bad magic, got {other:?}"),
     }
 
     // 6. Bulk-imported databases also record CURRENT_FORMAT_VERSION.
-    let imported_dir = dir.path().join("imported_db");
+    let imported_file = dir.path().join("imported_db");
     let (imported, _) = Database::import_from_str(
         "N1 :Person name:\"Ada\"\n",
-        &imported_dir,
+        &imported_file,
         ImportConfig::default(),
         DatabaseConfig::default(),
     )

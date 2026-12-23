@@ -62,7 +62,7 @@ fn ephemeral_cfg() -> ServerConfig {
 
 async fn seeded_server() -> (TempDir, tucodb_server::ServerHandle) {
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("mcp.db")).unwrap();
     seed(&db);
     let srv = start_server_single(Arc::new(db), ephemeral_cfg())
         .await
@@ -287,7 +287,7 @@ async fn test_read_only_enforcement_and_allow_writes() {
 
     // With allow_writes, execute is listed and works.
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("rw.db")).unwrap();
     let cfg = ephemeral_cfg().with_mcp_allow_writes(true);
     let srv = start_server_single(Arc::new(db), cfg).await.unwrap();
     let addr = srv.addr();
@@ -315,7 +315,7 @@ async fn test_read_only_enforcement_and_allow_writes() {
 #[tokio::test]
 async fn test_query_timeout() {
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("timeout.db")).unwrap();
     let inserts: String = (0..1500)
         .map(|i| format!("(N{i} :Item {{idx:{i}}})"))
         .collect::<Vec<_>>()
@@ -345,13 +345,14 @@ async fn test_query_timeout() {
 async fn test_stdio_transport() {
     use std::process::{Command, Stdio};
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db_path = dir.path().join("stdio.db");
+    let db = Database::create(&db_path).unwrap();
     seed(&db);
     drop(db);
 
     let bin = env!("CARGO_BIN_EXE_tucodb-server");
     let mut child = Command::new(bin)
-        .args(["mcp", dir.path().to_str().unwrap()])
+        .args(["mcp", db_path.to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

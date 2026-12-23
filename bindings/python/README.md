@@ -22,7 +22,7 @@ pip install tucodb
 ```python
 import tucodb
 
-with tucodb.open_or_create("my_graph") as db:
+with tucodb.open_or_create("my_graph.db") as db:
     # Each execute() is its own transaction. Pass values as $parameters.
     db.execute(
         "INSERT (Ada :Person {name: $name, born: $born})",
@@ -43,8 +43,9 @@ with tucodb.open_or_create("my_graph") as db:
 
 `tucodb.open(path)` opens an existing database, `tucodb.create(path)` makes a new one, and
 `open_or_create` does whichever is needed. All of them accept `buffer_pool_mb=` (page cache,
-default 64), and `open` also accepts `read_only=True`. A database is a folder; see
-[the graph folder](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/cli.md#the-graph-folder-and-backups).
+default 64), and `open` also accepts `read_only=True`. A database is a single file (any filename
+works; TucoDB checks the magic number); see
+[the database file and backups](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/cli.md#the-database-file-and-backups).
 
 ### Large results, timeouts and cancelling
 
@@ -62,7 +63,7 @@ the GIL, so other Python threads keep running.
 ### Bulk import
 
 ```python
-summary = tucodb.import_file("data.qm", "my_graph")   # or import_stdin("my_graph")
+summary = tucodb.import_file("data.qm", "my_graph.db")   # or import_stdin("my_graph.db")
 print(summary)
 ```
 
@@ -130,43 +131,80 @@ with tucodb.connect("http://127.0.0.1:7687", database="people", auth_token="..."
         tx.execute('INSERT (Grace :Person {name: "Grace Hopper"})')
 ```
 
-- `database` is the database name on a server started with `--data-dir`. Leave it out for a
-  single-database server.
+- `database` is the graph name or nested path (e.g. `"org/team/people"`, or pass
+  `namespace="org/team", database="people"`) on a server started with `--data-dir`. Leave it out
+  for a single-database server.
 - `auth_token` falls back to the `TUCODB_TOKEN` environment variable.
 - A remote transaction is sent as **one request** when the `with` block ends. Unlike the embedded
   `write_tx()`, it can't read its own writes before committing.
 - Writes are never retried automatically, because a network error may happen after the server
   committed.
-- Admin methods: `list_databases`, `create_database`, `delete_database`, `import_qm`,
-  `download_snapshot`, `upload_snapshot`, `list_tokens`, `mint_token`, `revoke_token`.
+- Admin & namespace methods: `list_namespaces`, `create_namespace`, `delete_namespace`,
+  `list_databases`, `create_database`, `delete_database`, `import_qm`, `import_qm_file`
+  (supports `.qm`, `.qm.bz2`, `.qm.gz`, `.qm.zst`, `.qm.xz`), `download_snapshot`, `upload_snapshot`, `list_tokens`,
+  `mint_token`, `revoke_token`.
 
-## Running a server
+## Columnar Binary IPC (`TIPC`) & Zero-Copy Analytics
 
-`tucodb.Server` runs the HTTP server in a background thread. It doesn't hold the GIL.
+Both embedded `Database` and remote `connect(...)` support TucoDB's zero-copy columnar binary
+protocol (`application/vnd.tucodb.ipc`):
 
 ```python
 import tucodb
 
-# Serve a folder on a free port, then connect to it
-with tucodb.Server("my_graph", port=0) as srv:
-    client = tucodb.connect(srv.url)
-    print(client.stats())
+# Embedded: zero-copy columnar result & streaming batches
+with tucodb.open("my_graph.db") as db:
+    res = db.query_columnar("MATCH (?n :Item) RETURN ?n.rank, ?n.vec")
+    batch = res.batches[0]
+    ranks_mv = batch["?n.rank"].as_int64()     # zero-copy memoryview
+    emb_np = batch["?n.vec"].to_numpy()        # zero-copy (N, D) float32 ndarray (if numpy installed)
+    pa_table = res.to_pyarrow()                # zero-copy pyarrow.Table (if pyarrow installed)
+    cols_dict = res.to_columns()               # {"n.rank": [...], "n.vec": [...]}
 
-# Or serve a database you already opened (they share the same cache and lock)
+    for b in db.query_ipc_stream("MATCH (?n :Item) RETURN ?n.rank, ?n.vec", batch_size=1024):
+        print(b.num_rows)
+
+# Remote HTTP: opt-in TIPC transport for all query()/query_stream() calls, or explicit columnar APIs
+with tucodb.connect("http://127.0.0.1:7687", protocol="ipc") as remote:
+    rows = remote.query("MATCH (?n :Item) RETURN ?n.rank, ?n.vec")  # transported over TIPC
+    for b in remote.query_ipc_stream("MATCH (?n :Item) RETURN ?n.rank, ?n.vec", batch_size=1024):
+        print(b["?n.vec"].as_float32())
+```
+
+## Running a server & Admin UI
+
+`tucodb.Server` runs the HTTP server in a background thread (with the embedded Admin UI built in).
+It doesn't hold the GIL.
+
+```python
+import tucodb
+
+# Launch a multi-graph server with the Admin UI and open it in the browser:
+tucodb.ui(data_dir="./graphs", port=7687)
+
+# Or run in the background (notebooks / scripts) with Admin UI enabled:
+with tucodb.Server(data_dir="./graphs", port=0, ui=True) as srv:
+    print("Admin UI:", srv.ui_url)
+    admin = tucodb.connect(srv.url)
+    admin.import_qm_file("people", "people.qm.bz2", namespace="org/team")
+
+# Or serve a database you already opened (they share the same cache and lock):
 with tucodb.open("my_graph") as db:
-    with tucodb.Server(db, port=7687, admin_token="change-me") as srv:
+    with tucodb.Server(db, port=7687, ui=True, admin_token="change-me") as srv:
         ...
 ```
 
 `Server` takes the same options as `tucodb-server` (`host`, `port`, `read_only`, `data_dir`,
-`admin_token`, `timeout_ms`, `cors_origins`, …). `tucodb.serve(...)` does the same but blocks
-until stopped.
+`ui`, `max_upload_mb`, `admin_token`, `timeout_ms`, `cors_origins`, …). `tucodb.serve(...)`
+blocks until stopped, and `tucodb.ui(...)` starts the server with `ui=True` and opens `/ui/`
+in your browser.
 
-The package also installs a `tucodb` command that only has `serve`:
+The package also installs a `tucodb` command with `serve` and `ui`:
 
 ```bash
-tucodb serve my_graph --port 7687
-tucodb serve --data-dir ./graphs --admin-token change-me
+tucodb serve --data-dir ./graphs --ui --port 7687
+tucodb ui --data-dir ./graphs
+tucodb ui my_graph
 ```
 
 It is not the full [`tucodb` command-line tool](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/cli.md).

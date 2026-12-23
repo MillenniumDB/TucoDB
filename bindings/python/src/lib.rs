@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTimeoutError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyList};
+use pyo3::types::{PyAny, PyBytes, PyDict, PyList};
 use tucodb::{
     BulkImporter, Database, DatabaseConfig, DatabaseError as RustDatabaseError, DatabaseStats,
-    ExplainReport, GraphCatalog, ImportConfig, ImportSummary, MutationSummary,
+    ExplainReport, GraphCatalog, ImportConfig, ImportSummary, IpcBatchBuffer, MutationSummary,
     OwnedWriteTransaction, Params, QueryResult, RowStream as EngineRowStream,
+    ValueResolver as CoreValueResolver, encode_ipc_batch_buffer,
 };
 
 use crate::errors::{DatabaseError, QueryCancelledError, register_exceptions, to_py_err};
@@ -450,6 +451,67 @@ impl PyRowStream {
                         values: Arc::from(vals),
                     })
                     .collect())
+            }
+            Err(err) => Err(map_cancel_err(py, err, timed_out)),
+        }
+    }
+
+    /// Pulls up to `size` rows in a single GIL release and encodes them as a standalone TIPC
+    /// binary stream (`bytes`), returning `None` when exhausted.
+    #[pyo3(signature = (size=1024))]
+    fn next_batch_ipc<'py>(
+        &self,
+        py: Python<'py>,
+        size: usize,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        if size == 0 {
+            return Err(PyValueError::new_err("size must be >= 1"));
+        }
+        py.check_signals()?;
+        let Some(mut state) = self.inner.lock().unwrap().take() else {
+            return Ok(None);
+        };
+        let columns = Arc::clone(&self.columns);
+        let (state, batch_res) = py.allow_threads(move || {
+            let started = Instant::now();
+            let mut resolver = CoreValueResolver::new(&state.catalog);
+            let mut batch = IpcBatchBuffer::new(columns.len(), size);
+            let mut exhausted = false;
+            for _ in 0..size {
+                match state.stream.next_row() {
+                    Ok(Some(row)) => {
+                        if let Err(e) = batch.push_row(row.into_values(), &mut resolver) {
+                            return (state, Err(e));
+                        }
+                    }
+                    Ok(None) => {
+                        exhausted = true;
+                        break;
+                    }
+                    Err(e) => return (state, Err(e)),
+                }
+            }
+            if batch.is_empty() {
+                return (state, Ok((None, true)));
+            }
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            match encode_ipc_batch_buffer(&columns, &batch, elapsed_ms) {
+                Ok(bytes) => (state, Ok((Some(bytes), exhausted))),
+                Err(e) => (state, Err(e)),
+            }
+        });
+
+        let timed_out = state
+            .timeout
+            .as_ref()
+            .is_some_and(TimeoutGuard::did_timeout);
+
+        match batch_res {
+            Ok((maybe_bytes, exhausted)) => {
+                if !exhausted {
+                    *self.inner.lock().unwrap() = Some(state);
+                }
+                Ok(maybe_bytes.map(|b| PyBytes::new(py, &b)))
             }
             Err(err) => Err(map_cancel_err(py, err, timed_out)),
         }
@@ -931,7 +993,7 @@ impl PyDatabase {
 
 #[pymethods]
 impl PyDatabase {
-    /// Opens an existing graph database folder (containing `graph.db`) or `.db` file.
+    /// Opens an existing single-file database (any filename; magic number verified).
     #[classmethod]
     #[pyo3(signature = (path, *, read_only=false, buffer_pool_mb=64, lock_file=true))]
     fn open(
@@ -986,6 +1048,88 @@ impl PyDatabase {
     ) -> PyResult<PyQueryResult> {
         let stream = self.query_stream(py, mql, params, timeout_ms, cancel_token)?;
         stream.to_result(py)
+    }
+
+    /// Executes an MQL read query and returns the result encoded in TucoDB's columnar binary IPC
+    /// (TIPC) format as a single `bytes` buffer with zero per-cell Python object overhead.
+    ///
+    /// Pass the returned bytes to `tucodb.decode_ipc_stream(...)` for zero-copy `memoryview`
+    /// column views (compatible with NumPy / PyArrow).
+    #[pyo3(signature = (mql, params=None, *, batch_size=4096, timeout_ms=None, cancel_token=None))]
+    fn query_ipc<'py>(
+        &self,
+        py: Python<'py>,
+        mql: &str,
+        params: Option<&Bound<'_, PyDict>>,
+        batch_size: usize,
+        timeout_ms: Option<f64>,
+        cancel_token: Option<&PyCancelToken>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        py.check_signals()?;
+        let db = self.active_db()?;
+        let rust_params = match params {
+            Some(dict) => py_dict_to_params(dict)?,
+            None => Params::new(),
+        };
+        let flag = match cancel_token {
+            Some(tok) => Arc::clone(&tok.flag),
+            None => Arc::new(AtomicBool::new(false)),
+        };
+        let timeout = match timeout_ms {
+            Some(ms) => Some(TimeoutGuard::start(ms, Arc::clone(&flag))?),
+            None => None,
+        };
+        let query_str = mql.to_owned();
+        let flag_for_engine = Arc::clone(&flag);
+
+        let res = py.allow_threads(move || {
+            db.query_ipc_with_cancel(&query_str, &rust_params, batch_size, flag_for_engine)
+        });
+        let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
+        let bytes = res.map_err(|e| map_cancel_err(py, e, timed_out))?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// Executes an MQL read query via TIPC and returns a decoded `IpcResult` with zero-copy
+    /// columnar `memoryview` views (mirroring `RemoteDatabase.query_columnar` / Node / WASM).
+    #[pyo3(signature = (mql, params=None, *, batch_size=4096, timeout_ms=None, cancel_token=None))]
+    fn query_columnar(
+        &self,
+        py: Python<'_>,
+        mql: &str,
+        params: Option<&Bound<'_, PyDict>>,
+        batch_size: usize,
+        timeout_ms: Option<f64>,
+        cancel_token: Option<&PyCancelToken>,
+    ) -> PyResult<Py<PyAny>> {
+        let raw = self.query_ipc(py, mql, params, batch_size, timeout_ms, cancel_token)?;
+        let ipc_mod = py.import("tucodb.ipc")?;
+        let res = ipc_mod.getattr("decode_ipc_stream")?.call1((raw,))?;
+        Ok(res.unbind())
+    }
+
+    /// Lazily streams columnar `ColumnarBatch`es using TIPC without materializing the full
+    /// result set in memory.
+    #[pyo3(signature = (mql, params=None, *, batch_size=1024, timeout_ms=None, cancel_token=None))]
+    fn query_ipc_stream(
+        &self,
+        py: Python<'_>,
+        mql: &str,
+        params: Option<&Bound<'_, PyDict>>,
+        batch_size: usize,
+        timeout_ms: Option<f64>,
+        cancel_token: Option<&PyCancelToken>,
+    ) -> PyResult<Py<PyAny>> {
+        if batch_size == 0 {
+            return Err(PyValueError::new_err("batch_size must be >= 1"));
+        }
+        let stream = self.query_stream(py, mql, params, timeout_ms, cancel_token)?;
+        let py_stream = Py::new(py, stream)?;
+        let ipc_mod = py.import("tucodb.ipc")?;
+        let iter = ipc_mod
+            .getattr("_iter_row_stream_ipc")?
+            .call1((py_stream, batch_size))?;
+        Ok(iter.unbind())
     }
 
     /// Parses and optimizes an MQL read query and returns a lazy, cancellable `RowStream` iterator.
@@ -1180,7 +1324,7 @@ impl PyDatabase {
     }
 }
 
-/// Opens an existing graph database folder (containing `graph.db`) or `.db` file.
+/// Opens an existing single-file database (any filename; magic number verified).
 #[pyfunction]
 #[pyo3(signature = (path, *, read_only=false, buffer_pool_mb=64, lock_file=true))]
 fn open(
@@ -1285,7 +1429,7 @@ fn make_import_config(temp_dir: Option<PathBuf>, mem_limit_tuples: usize) -> Imp
     }
 }
 
-/// Bulk-imports a Quad Model (`.qm`) file into `output_path` (a graph folder or `.db` file).
+/// Bulk-imports a Quad Model (`.qm`) file into a new single-file database at `output_path`.
 ///
 /// Passing `"-"` as `input_path` streams from standard input (`stdin`).
 #[pyfunction]

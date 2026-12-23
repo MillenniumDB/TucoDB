@@ -42,7 +42,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "pretest": "npm run build",
-    "test": "node --test tests/client.test.mjs tests/golden.test.mjs",
+    "test": "node --test tests/client.test.mjs tests/golden.test.mjs tests/ipc.test.mjs",
     "test:browser": "npm run build && node --test tests/browser.e2e.mjs"
   },
   "dependencies": {},

@@ -38,7 +38,7 @@ jobs:
       - name: Run Clippy (tucodb_wasm wasm32)
         run: cargo clippy --locked -p tucodb_wasm --target wasm32-unknown-unknown -- -D warnings
       - name: Run Clippy (tucodb-server)
-        run: cargo clippy --locked -p tucodb-server --all-targets --features mcp -- -D warnings
+        run: cargo clippy --locked -p tucodb-server --all-targets --features ui,mcp -- -D warnings
       - name: Run Clippy (integration test runner)
         run: cargo clippy --locked -p run-integration-tests --all-targets -- -D warnings
       - name: Check rustdoc (default and no-default features)
@@ -66,7 +66,7 @@ jobs:
       # `cargo test` covers only the default workspace member; the server's CLI tests also use
       # the `tucodb` binary that the step above builds.
       - name: Run server test suites
-        run: cargo test --locked -p tucodb-server --features mcp
+        run: cargo test --locked -p tucodb-server --features ui,mcp
       - name: Run E2E MQL integration tests (Unix)
         if: runner.os != 'Windows'
         run: ./scripts/run-tests.sh --no-color --failures-only
@@ -157,7 +157,7 @@ jobs:
       - name: Run Rust test suites
         run: cargo test --locked
       - name: Run server test suites
-        run: cargo test --locked -p tucodb-server --features mcp
+        run: cargo test --locked -p tucodb-server --features ui,mcp
       - name: Run E2E MQL integration tests
         run: ./scripts/run-tests.sh --no-color --failures-only
       - name: Build and test Python bindings

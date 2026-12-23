@@ -44,7 +44,7 @@ pip install tucodb
 ```python
 import tucodb
 
-with tucodb.open_or_create("demo") as db:
+with tucodb.open_or_create("demo.db") as db:
     db.execute(
         """
         INSERT
@@ -81,8 +81,8 @@ with tucodb.open_or_create("demo") as db:
 **Command line & Admin UI** (using the bundled sample dataset [examples/demo.qm](examples/demo.qm)):
 
 ```bash
-tucodb import examples/demo.qm demo
-tucodb ui demo              # opens the browser Admin UI on http://127.0.0.1:7687/ui
+tucodb import examples/demo.qm demo.db
+tucodb ui demo.db           # opens the browser Admin UI on http://127.0.0.1:7687/ui
 ```
 
 ## Get started
@@ -116,7 +116,7 @@ All documentation, including how the engine works inside, is listed in [docs/](d
 ## Status and limitations
 
 - **One writer at a time.** A database can have many readers or one writer. Writers lock the
-  database folder, including against other processes.
+  database file, including against other processes.
 - **Exact vector search.** Vector queries scan every vector, using several threads. Approximate
   indexes (HNSW, IVF) are planned.
 - **The file format may change before `1.0`.** TucoDB refuses to open a database written in an

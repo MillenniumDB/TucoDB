@@ -154,3 +154,68 @@ def test_server_stop_is_idempotent(tmp_path: Path) -> None:
     srv.stop()
     srv.stop()
     assert not srv.is_running
+
+
+def test_server_admin_ui_namespaces_and_compressed_import(tmp_path: Path) -> None:
+    import bz2
+    import gzip
+    import urllib.request
+
+    data_dir = tmp_path / "data"
+    with tucodb.ui(
+        data_dir=data_dir,
+        port=0,
+        admin_token="adm",
+        open_browser=False,
+        blocking=False,
+    ) as srv:
+        assert srv is not None
+        assert srv.ui_enabled
+        assert srv.ui_url == f"{srv.url}/ui/"
+
+        with urllib.request.urlopen(srv.ui_url) as resp:
+            assert resp.status == 200
+            html = resp.read().decode("utf-8")
+            assert "TucoDB" in html
+
+        with urllib.request.urlopen(f"{srv.url}/ui/app.js") as resp:
+            assert resp.status == 200
+            assert len(resp.read()) > 1000
+
+        qm = b'A :Person name:"Ada"\nB :Person name:"Alan"\nA -> B :KNOWS\n'
+        bz_bytes = bz2.compress(qm)
+        gz_path = tmp_path / "sample.qm.gz"
+        gz_path.write_bytes(gzip.compress(qm))
+
+        with tucodb.connect(srv.url, auth_token="adm") as admin:
+            admin.create_namespace("org/team")
+            imp_bz = admin.import_qm("people_bz", bz_bytes, namespace="org/team")
+            assert imp_bz["name"] == "org/team/people_bz"
+            assert imp_bz["summary"]["node_count"] == 2
+
+            imp_gz = admin.import_qm_file("people_gz", gz_path, namespace="org/ml")
+            assert imp_gz["name"] == "org/ml/people_gz"
+            assert imp_gz["summary"]["edge_count"] == 1
+
+            ns_names = [n["name"] for n in admin.list_namespaces()]
+            assert ns_names == ["org", "org/ml", "org/team"]
+
+            ml_dbs = admin.list_databases(namespace="org/ml")
+            assert [d["name"] for d in ml_dbs] == ["org/ml/default", "org/ml/people_gz"]
+
+            with tucodb.connect(
+                srv.url, namespace="org/team", database="people_bz", auth_token="adm"
+            ) as db:
+                rows = db.query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?a.name, ?b.name")
+                assert rows.to_dicts() == [{"a.name": "Ada", "b.name": "Alan"}]
+
+            deleted = admin.delete_namespace("org/ml", force=True)
+            assert deleted["deleted_graphs"] == 2
+
+    # Embedded local import_file also handles .qm.bz2 and .qm.gz directly
+    bz_path = tmp_path / "sample.qm.bz2"
+    bz_path.write_bytes(bz_bytes)
+    s_bz = tucodb.import_file(bz_path, tmp_path / "local_bz")
+    assert s_bz.node_count == 2 and s_bz.edge_count == 1
+    s_gz = tucodb.import_file(gz_path, tmp_path / "local_gz")
+    assert s_gz.node_count == 2 and s_gz.edge_count == 1

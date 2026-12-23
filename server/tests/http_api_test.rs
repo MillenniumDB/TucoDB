@@ -125,7 +125,10 @@ async fn json_req(
         .map(|b| serde_json::to_vec(&b).unwrap())
         .unwrap_or_default();
     let auth_header;
-    let mut hdrs: Vec<(&str, &str)> = vec![("Content-Type", "application/json")];
+    let mut hdrs: Vec<(&str, &str)> = vec![
+        ("Accept", "application/json"),
+        ("Content-Type", "application/json"),
+    ];
     if let Some(tok) = token {
         auth_header = format!("Bearer {tok}");
         hdrs.push(("Authorization", &auth_header));
@@ -140,7 +143,8 @@ fn ephemeral_cfg() -> ServerConfig {
 #[tokio::test]
 async fn test_single_db_crud_typed_values_tensors_explain_and_shutdown_unlocks() {
     let dir = TempDir::new().unwrap();
-    let db = Arc::new(Database::create(dir.path()).unwrap());
+    let db_path = dir.path().join("test.db");
+    let db = Arc::new(Database::create(&db_path).unwrap());
     let srv = start_server_single(db, ephemeral_cfg()).await.unwrap();
     let addr = srv.addr();
 
@@ -283,14 +287,15 @@ async fn test_single_db_crud_typed_values_tensors_explain_and_shutdown_unlocks()
 
     // 6. Graceful shutdown releases the OS file lock so Database::open succeeds immediately.
     srv.shutdown().await;
-    let reopened = Database::open(dir.path()).unwrap();
+    let reopened = Database::open(&db_path).unwrap();
     assert_eq!(reopened.stats().unwrap().node_count, 2);
 }
 
 #[tokio::test]
 async fn test_atomic_batch_tx_commits_and_rolls_back() {
     let dir = TempDir::new().unwrap();
-    let db = Arc::new(Database::create(dir.path()).unwrap());
+    let db_path = dir.path().join("test.db");
+    let db = Arc::new(Database::create(&db_path).unwrap());
     let srv = start_server_single(db, ephemeral_cfg()).await.unwrap();
     let addr = srv.addr();
 
@@ -349,7 +354,8 @@ async fn test_atomic_batch_tx_commits_and_rolls_back() {
 #[tokio::test]
 async fn test_ndjson_streaming_and_disconnect_releases_read_permit() {
     let dir = TempDir::new().unwrap();
-    let db = Arc::new(Database::create(dir.path()).unwrap());
+    let db_path = dir.path().join("test.db");
+    let db = Arc::new(Database::create(&db_path).unwrap());
     // Insert 40 nodes so streaming spans multiple batches.
     {
         let mut tx = db.begin_write().unwrap();
@@ -429,7 +435,7 @@ async fn test_ndjson_streaming_and_disconnect_releases_read_permit() {
     {
         let mut raw = TcpStream::connect(addr).await.unwrap();
         let req = format!(
-            "POST /v1/query/stream HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            "POST /v1/query/stream HTTP/1.1\r\nHost: {addr}\r\nAccept: application/x-ndjson\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             body.len()
         );
         raw.write_all(req.as_bytes()).await.unwrap();
@@ -490,7 +496,17 @@ async fn test_multi_db_lifecycle_import_snapshot_and_scoped_tokens() {
     );
 
     // Invalid / path-traversal DB names rejected
-    for bad in ["../escape", "_server", "a/b", ".hidden", ""] {
+    for bad in [
+        "../escape",
+        "_server",
+        "a//b",
+        "/leading",
+        "trailing/",
+        "a/..",
+        "a/_hidden",
+        ".hidden",
+        "",
+    ] {
         let r = json_req(
             addr,
             "POST",
@@ -551,7 +567,7 @@ async fn test_multi_db_lifecycle_import_snapshot_and_scoped_tokens() {
     assert_eq!(imp.json()["summary"]["node_count"], 2);
     assert_eq!(imp.json()["summary"]["edge_count"], 1);
 
-    // Consistent snapshot export of `g1` (with tensors + BM25 index) & restore into `g1_copy`
+    // Consistent raw `graph.db` snapshot export of `g1` (with tensors + BM25 index) & restore into `g1_copy`
     let snap = http_request(
         addr,
         "GET",
@@ -563,9 +579,13 @@ async fn test_multi_db_lifecycle_import_snapshot_and_scoped_tokens() {
     assert_eq!(snap.status, 200);
     assert_eq!(
         snap.headers.get("content-type").map(String::as_str),
-        Some("application/x-tar")
+        Some("application/octet-stream")
     );
-    assert!(!snap.body.is_empty());
+    assert_eq!(
+        snap.headers.get("content-disposition").map(String::as_str),
+        Some("attachment; filename=\"g1.db\"")
+    );
+    assert!(snap.body.starts_with(&tucodb::catalog::MAGIC_NUMBER));
 
     let restored = http_request(
         addr,
@@ -573,7 +593,7 @@ async fn test_multi_db_lifecycle_import_snapshot_and_scoped_tokens() {
         "/v1/dbs/g1_copy/snapshot",
         &[
             ("Authorization", auth_hdr),
-            ("Content-Type", "application/x-tar"),
+            ("Content-Type", "application/octet-stream"),
         ],
         &snap.body,
     )
@@ -740,14 +760,15 @@ async fn test_multi_db_lifecycle_import_snapshot_and_scoped_tokens() {
 #[tokio::test]
 async fn test_non_loopback_auth_guard_read_only_and_cors() {
     let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("ro.db");
     {
-        let db = Database::create(dir.path()).unwrap();
+        let db = Database::create(&db_path).unwrap();
         db.execute(r#"INSERT (N1 :Person {name: "Ada"})"#).unwrap();
     }
 
     // 1. Non-loopback bind without auth fails fast
     let db = Arc::new(
-        Database::open_with_config(dir.path(), DatabaseConfig::default().with_read_only(true))
+        Database::open_with_config(&db_path, DatabaseConfig::default().with_read_only(true))
             .unwrap(),
     );
     let non_loopback_cfg = ServerConfig::default()
@@ -807,7 +828,8 @@ async fn test_non_loopback_auth_guard_read_only_and_cors() {
 #[tokio::test]
 async fn test_query_timeout_enforced() {
     let dir = TempDir::new().unwrap();
-    let db = Arc::new(Database::create(dir.path()).unwrap());
+    let db_path = dir.path().join("test.db");
+    let db = Arc::new(Database::create(&db_path).unwrap());
     {
         let mut tx = db.begin_write().unwrap();
         for i in 0..80 {
@@ -878,7 +900,8 @@ async fn test_query_timeout_enforced() {
 #[tokio::test]
 async fn test_unread_request_body_does_not_reset_connection() {
     let dir = TempDir::new().unwrap();
-    let db = Arc::new(Database::create(dir.path()).unwrap());
+    let db_path = dir.path().join("test.db");
+    let db = Arc::new(Database::create(&db_path).unwrap());
     let srv = start_server_single(db, ephemeral_cfg()).await.unwrap();
     let addr = srv.addr();
 
@@ -911,6 +934,911 @@ async fn test_unread_request_body_does_not_reset_connection() {
             );
         }
     }
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_nested_namespaces_compressed_import_and_wildcard_tokens() {
+    use bzip2::write::BzEncoder;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+
+    let data_dir = TempDir::new().unwrap();
+    let srv = start_server_multi(
+        data_dir.path().to_path_buf(),
+        DatabaseConfig::default(),
+        ephemeral_cfg().with_admin_token("adm-secret"),
+    )
+    .await
+    .unwrap();
+    let addr = srv.addr();
+
+    // 0. Fresh multi-graph data dir already has the default (root) namespace's empty `default` graph.
+    let root_default = json_req(
+        addr,
+        "GET",
+        "/v1/dbs/default/stats",
+        Some("adm-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(root_default.status, 200, "{}", root_default.text());
+    assert_eq!(root_default.json()["node_count"], 0);
+
+    // 1. Explicitly create nested namespace `org/team` (auto-creates empty `org/default` and `org/team/default`)
+    //    and a graph inside it via `{namespace, name}`.
+    let mk_ns = json_req(
+        addr,
+        "POST",
+        "/v1/namespaces",
+        Some("adm-secret"),
+        Some(json!({ "name": "org/team" })),
+    )
+    .await;
+    assert_eq!(mk_ns.status, 201, "{}", mk_ns.text());
+
+    // Both `org/default` and `org/team/default` exist and are empty.
+    for auto_default in [
+        "/v1/dbs/org/default/stats",
+        "/v1/dbs/org/team/default/stats",
+    ] {
+        let st = json_req(addr, "GET", auto_default, Some("adm-secret"), None).await;
+        assert_eq!(st.status, 200, "{auto_default}: {}", st.text());
+        assert_eq!(st.json()["node_count"], 0);
+    }
+
+    let mk_db = json_req(
+        addr,
+        "POST",
+        "/v1/dbs",
+        Some("adm-secret"),
+        Some(json!({ "namespace": "org/team", "name": "social" })),
+    )
+    .await;
+    assert_eq!(mk_db.status, 201, "{}", mk_db.text());
+    assert_eq!(mk_db.json()["name"], "org/team/social");
+    assert_eq!(mk_db.json()["namespace"], "org/team");
+
+    // 2. Execute + query on nested graph path `/v1/dbs/org/team/social/...`
+    let ex = json_req(
+        addr,
+        "POST",
+        "/v1/dbs/org/team/social/execute",
+        Some("adm-secret"),
+        Some(json!({ "mql": r#"INSERT (A :Person {name: "Ada"})"# })),
+    )
+    .await;
+    assert_eq!(ex.status, 200, "{}", ex.text());
+
+    let qr = json_req(
+        addr,
+        "POST",
+        "/v1/dbs/org/team/social/query",
+        Some("adm-secret"),
+        Some(json!({ "mql": "MATCH (?p :Person) RETURN ?p.name" })),
+    )
+    .await;
+    assert_eq!(qr.status, 200, "{}", qr.text());
+    assert_eq!(qr.json()["rows"][0][0], "Ada");
+
+    // 3. Stream-import `.qm.bz2` and `.qm.gz` directly into nested namespaces (auto-creating parents).
+    let qm = "N1 :Doc title:\"Hello\"\nN2 :Doc title:\"World\"\nN1 -> N2 :LINKS\n";
+    let mut bz = BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bz.write_all(qm.as_bytes()).unwrap();
+    let bz_bytes = bz.finish().unwrap();
+
+    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(qm.as_bytes()).unwrap();
+    let gz_bytes = gz.finish().unwrap();
+
+    let imp_bz = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/org/ml/docs_bz/import",
+        &[
+            ("Authorization", "Bearer adm-secret"),
+            ("Content-Type", "application/x-bzip2"),
+        ],
+        &bz_bytes,
+    )
+    .await;
+    assert_eq!(imp_bz.status, 201, "{}", imp_bz.text());
+    assert_eq!(imp_bz.json()["name"], "org/ml/docs_bz");
+    assert_eq!(imp_bz.json()["namespace"], "org/ml");
+    assert_eq!(imp_bz.json()["summary"]["node_count"], 2);
+    assert_eq!(imp_bz.json()["summary"]["edge_count"], 1);
+
+    let imp_gz = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/org/ml/docs_gz/import",
+        &[
+            ("Authorization", "Bearer adm-secret"),
+            ("Content-Type", "application/gzip"),
+        ],
+        &gz_bytes,
+    )
+    .await;
+    assert_eq!(imp_gz.status, 201, "{}", imp_gz.text());
+    assert_eq!(imp_gz.json()["summary"]["node_count"], 2);
+
+    // Stream-import `.qm.zst` and `.qm.xz` through the bounded HTTP pipeline
+    let zst_bytes = ruzstd::encoding::compress_to_vec(
+        qm.as_bytes(),
+        ruzstd::encoding::CompressionLevel::Fastest,
+    );
+    let imp_zst = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/org/ml/docs_zst/import",
+        &[
+            ("Authorization", "Bearer adm-secret"),
+            ("Content-Type", "application/zstd"),
+        ],
+        &zst_bytes,
+    )
+    .await;
+    assert_eq!(imp_zst.status, 201, "{}", imp_zst.text());
+    assert_eq!(imp_zst.json()["summary"]["node_count"], 2);
+
+    let mut xz_enc =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
+    xz_enc.write_all(qm.as_bytes()).unwrap();
+    let xz_bytes = xz_enc.finish().unwrap();
+    let imp_xz = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/org/ml/docs_xz/import",
+        &[
+            ("Authorization", "Bearer adm-secret"),
+            ("Content-Type", "application/x-xz"),
+        ],
+        &xz_bytes,
+    )
+    .await;
+    assert_eq!(imp_xz.status, 201, "{}", imp_xz.text());
+    assert_eq!(imp_xz.json()["summary"]["node_count"], 2);
+
+    // Also create a flat top-level graph.
+    let mk_flat = json_req(
+        addr,
+        "POST",
+        "/v1/dbs",
+        Some("adm-secret"),
+        Some(json!({ "name": "flat" })),
+    )
+    .await;
+    assert_eq!(mk_flat.status, 201);
+
+    // 4. Path collision guards: cannot create graph `org` (existing namespace) or `flat/child` (existing graph).
+    assert_eq!(
+        json_req(
+            addr,
+            "POST",
+            "/v1/dbs",
+            Some("adm-secret"),
+            Some(json!({ "name": "org" }))
+        )
+        .await
+        .status,
+        409
+    );
+    assert_eq!(
+        json_req(
+            addr,
+            "POST",
+            "/v1/dbs",
+            Some("adm-secret"),
+            Some(json!({ "name": "flat/child" }))
+        )
+        .await
+        .status,
+        409
+    );
+
+    // 5. List namespaces & filtered databases (each namespace has its auto-created `default` graph).
+    let ns_list = json_req(addr, "GET", "/v1/namespaces", Some("adm-secret"), None).await;
+    assert_eq!(ns_list.status, 200);
+    let namespaces = ns_list.json()["namespaces"].as_array().unwrap().clone();
+    let ns_names: Vec<&str> = namespaces
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(ns_names, vec!["org", "org/ml", "org/team"]);
+    // org: org/default (1 direct) + org/team/{default,social} (2) + org/ml/{default,docs_bz,docs_gz,docs_zst,docs_xz} (5) = 8 total
+    assert_eq!(namespaces[0]["graph_count"], 8);
+    assert_eq!(namespaces[0]["direct_graph_count"], 1);
+    assert_eq!(namespaces[1]["graph_count"], 5);
+    assert_eq!(namespaces[1]["direct_graph_count"], 5);
+    assert_eq!(namespaces[2]["graph_count"], 2);
+    assert_eq!(namespaces[2]["direct_graph_count"], 2);
+
+    let ml_dbs = json_req(
+        addr,
+        "GET",
+        "/v1/dbs?namespace=org/ml",
+        Some("adm-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(ml_dbs.status, 200);
+    assert_eq!(ml_dbs.json()["databases"].as_array().unwrap().len(), 5);
+
+    let org_direct = json_req(
+        addr,
+        "GET",
+        "/v1/dbs?namespace=org&recursive=false",
+        Some("adm-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(org_direct.json()["databases"].as_array().unwrap().len(), 1);
+    assert_eq!(org_direct.json()["databases"][0]["name"], "org/default");
+
+    // 6. Scoped token with namespace wildcard `org/ml/*` can read `org/ml/*` but not `org/team/social` or `flat`.
+    let mint = json_req(
+        addr,
+        "POST",
+        "/v1/tokens",
+        Some("adm-secret"),
+        Some(json!({
+            "label": "ml-reader",
+            "role": "read-only",
+            "graphs": ["org/ml/*"]
+        })),
+    )
+    .await;
+    assert_eq!(mint.status, 201);
+    let ml_tok = mint.json()["token"].as_str().unwrap().to_string();
+
+    assert_eq!(
+        json_req(
+            addr,
+            "GET",
+            "/v1/dbs/org/ml/docs_bz/stats",
+            Some(&ml_tok),
+            None
+        )
+        .await
+        .status,
+        200
+    );
+    assert_eq!(
+        json_req(
+            addr,
+            "GET",
+            "/v1/dbs/org/team/social/stats",
+            Some(&ml_tok),
+            None
+        )
+        .await
+        .status,
+        403
+    );
+    assert_eq!(
+        json_req(addr, "GET", "/v1/dbs/flat/stats", Some(&ml_tok), None)
+            .await
+            .status,
+        403
+    );
+
+    let scoped_dbs = json_req(addr, "GET", "/v1/dbs", Some(&ml_tok), None).await;
+    assert_eq!(scoped_dbs.json()["databases"].as_array().unwrap().len(), 5);
+
+    let scoped_ns = json_req(addr, "GET", "/v1/namespaces", Some(&ml_tok), None).await;
+    let scoped_ns_names: Vec<String> = scoped_ns.json()["namespaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(scoped_ns_names, vec!["org", "org/ml"]);
+
+    // 7. Snapshot export & restore across nested namespaces.
+    let snap = http_request(
+        addr,
+        "GET",
+        "/v1/dbs/org/team/social/snapshot",
+        &[("Authorization", "Bearer adm-secret")],
+        &[],
+    )
+    .await;
+    assert_eq!(snap.status, 200);
+    let restore = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/backups/2026/social_copy/snapshot",
+        &[("Authorization", "Bearer adm-secret")],
+        &snap.body,
+    )
+    .await;
+    assert_eq!(restore.status, 201, "{}", restore.text());
+
+    // 8. Delete non-empty namespace fails without ?force=true, succeeds with ?force=true.
+    assert_eq!(
+        json_req(
+            addr,
+            "DELETE",
+            "/v1/namespaces/org/ml",
+            Some("adm-secret"),
+            None
+        )
+        .await
+        .status,
+        409
+    );
+    let del_ns = json_req(
+        addr,
+        "DELETE",
+        "/v1/namespaces/org/ml?force=true",
+        Some("adm-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(del_ns.status, 200, "{}", del_ns.text());
+    assert_eq!(del_ns.json()["deleted_graphs"], 5);
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_plain_mql_content_type_and_csv_accept() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("test.db");
+    let db = Arc::new(Database::create(&db_path).unwrap());
+    let srv = start_server_single(db, ephemeral_cfg()).await.unwrap();
+    let addr = srv.addr();
+
+    // 1. Plain MQL execute (Content-Type: text/plain) with embedded quotes & commas — no JSON escaping!
+    let ins = http_request(
+        addr,
+        "POST",
+        "/v1/execute",
+        &[("Content-Type", "text/plain; charset=utf-8")],
+        br#"INSERT (A :Person {name: "Lovelace, \"Ada\"", born: 1815}), (B :Person {name: "Alan"})"#,
+    )
+    .await;
+    assert_eq!(ins.status, 200, "{}", ins.text());
+    assert_eq!(ins.json()["summary"]["nodes_created"], 2);
+
+    // 2. Plain MQL query with NO Accept header (or Accept: */*) defaults to RFC 4180 CSV!
+    let q_default_csv = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[("Content-Type", "text/plain")],
+        b"MATCH (?p :Person) RETURN ?p, ?p.name, ?p.born ORDER BY ?p.name",
+    )
+    .await;
+    assert_eq!(q_default_csv.status, 200, "{}", q_default_csv.text());
+    assert_eq!(
+        q_default_csv
+            .headers
+            .get("content-type")
+            .map(String::as_str),
+        Some("text/csv; charset=utf-8")
+    );
+    assert_eq!(
+        q_default_csv.text(),
+        "?p,?p.name,?p.born\nB,Alan,\nA,\"Lovelace, \"\"Ada\"\"\",1815\n"
+    );
+
+    // 2b. Zero-header curl-style request (`Accept: */*`, `Content-Type: application/x-www-form-urlencoded`)
+    let q_curl_default = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[
+            ("Content-Type", "application/x-www-form-urlencoded"),
+            ("Accept", "*/*"),
+        ],
+        b"MATCH (?p :Person) RETURN ?p, ?p.name ORDER BY ?p.name",
+    )
+    .await;
+    assert_eq!(q_curl_default.status, 200, "{}", q_curl_default.text());
+    assert_eq!(
+        q_curl_default.text(),
+        "?p,?p.name\nB,Alan\nA,\"Lovelace, \"\"Ada\"\"\"\n"
+    );
+
+    // 3. Opt-in JSON via Accept: application/json with plain MQL body (defaults to plain JSON values)
+    let q_plain_json = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[
+            ("Content-Type", "application/mql"),
+            ("Accept", "application/json"),
+        ],
+        b"MATCH (?p :Person) RETURN ?p, ?p.name, ?p.born ORDER BY ?p.name",
+    )
+    .await;
+    assert_eq!(q_plain_json.status, 200, "{}", q_plain_json.text());
+    assert_eq!(q_plain_json.json()["rows"][0][0], "B");
+    assert_eq!(q_plain_json.json()["rows"][0][1], "Alan");
+    assert_eq!(q_plain_json.json()["rows"][0][2], JsonValue::Null);
+
+    // 4. JSON query with $params and no Accept header -> defaults to CSV!
+    let q_json_csv = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[("Content-Type", "application/json")],
+        br#"{"mql":"MATCH (?p :Person) WHERE ?p.born >= $y RETURN ?p.name, ?p.born","params":{"y":1800}}"#,
+    )
+    .await;
+    assert_eq!(q_json_csv.status, 200, "{}", q_json_csv.text());
+    assert_eq!(
+        q_json_csv.text(),
+        "?p.name,?p.born\n\"Lovelace, \"\"Ada\"\"\",1815\n"
+    );
+
+    // 5. Streaming CSV by default on /v1/query/stream (no Accept header needed)
+    let stream_csv = http_request(
+        addr,
+        "POST",
+        "/v1/query/stream?batch_size=1",
+        &[("Content-Type", "text/plain")],
+        b"MATCH (?p :Person) RETURN ?p, ?p.name ORDER BY ?p.name",
+    )
+    .await;
+    assert_eq!(stream_csv.status, 200, "{}", stream_csv.text());
+    assert_eq!(
+        stream_csv.headers.get("content-type").map(String::as_str),
+        Some("text/csv; charset=utf-8")
+    );
+    assert_eq!(
+        stream_csv.text(),
+        "?p,?p.name\nB,Alan\nA,\"Lovelace, \"\"Ada\"\"\"\n"
+    );
+
+    // 6. Plain MQL explain with ?analyze=true
+    let exp = http_request(
+        addr,
+        "POST",
+        "/v1/explain?analyze=true",
+        &[("Content-Type", "text/plain")],
+        b"MATCH (?p :Person) RETURN ?p.name",
+    )
+    .await;
+    assert_eq!(exp.status, 200, "{}", exp.text());
+    assert_eq!(exp.json()["report"]["analyze"], true);
+    assert_eq!(exp.json()["report"]["result_rows"], 2);
+
+    // 7. Accept quality negotiation: application/json wins when preferred over text/csv
+    let q_no_csv = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[
+            ("Content-Type", "text/plain"),
+            ("Accept", "text/csv;q=0.5, application/json"),
+        ],
+        b"MATCH (?p :Person) RETURN ?p.name",
+    )
+    .await;
+    assert_eq!(q_no_csv.status, 200);
+    assert!(q_no_csv.json()["columns"].is_array());
+
+    // 8. Single-graph shorthand /v1/export and /v1/snapshot
+    let exp_qm = http_request(addr, "GET", "/v1/export", &[], &[]).await;
+    assert_eq!(exp_qm.status, 200);
+    assert_eq!(
+        exp_qm.headers.get("content-type").map(String::as_str),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(
+        exp_qm
+            .headers
+            .get("content-disposition")
+            .map(String::as_str),
+        Some("attachment; filename=\"default.qm\"")
+    );
+    let qm_text = exp_qm.text();
+    assert!(qm_text.contains("Ada"), "exported qm: {qm_text}");
+    assert!(qm_text.contains("Alan"), "exported qm: {qm_text}");
+
+    let raw_snap = http_request(addr, "GET", "/v1/snapshot", &[], &[]).await;
+    assert_eq!(raw_snap.status, 200);
+    assert_eq!(
+        raw_snap.headers.get("content-type").map(String::as_str),
+        Some("application/octet-stream")
+    );
+    assert!(raw_snap.body.starts_with(&tucodb::catalog::MAGIC_NUMBER));
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_export_qm_and_raw_snapshot_and_legacy_tar_restore() {
+    let tmp = TempDir::new().unwrap();
+    let srv = start_server_multi(
+        tmp.path().to_path_buf(),
+        DatabaseConfig::default(),
+        ephemeral_cfg().with_admin_token("adm-secret"),
+    )
+    .await
+    .unwrap();
+    let addr = srv.addr();
+    let auth = ("Authorization", "Bearer adm-secret");
+
+    // Import a graph under a nested namespace
+    let qm_src = b"Ada :Person name:\"Ada\" score:1.5 vec:tensor([1.0, 2.0], FLOAT32)\n\
+                   Alan :Person name:\"Alan\" born:date(\"1912-06-23\")\n\
+                   Ada -> Alan :Inspired year:1843\n";
+    let imp = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/org/lab/pioneers/import",
+        &[auth, ("Content-Type", "text/plain")],
+        qm_src,
+    )
+    .await;
+    assert_eq!(imp.status, 201, "{}", imp.text());
+
+    // Mint a scoped read-only token for `org/*`: should be allowed to export .qm, denied snapshot
+    let mint = json_req(
+        addr,
+        "POST",
+        "/v1/tokens",
+        Some("adm-secret"),
+        Some(json!({ "label": "ro-org", "role": "read-only", "graphs": ["org/*"] })),
+    )
+    .await;
+    assert_eq!(mint.status, 201);
+    let ro_tok = format!("Bearer {}", mint.json()["token"].as_str().unwrap());
+
+    let ro_export = http_request(
+        addr,
+        "GET",
+        "/v1/dbs/org/lab/pioneers/export",
+        &[("Authorization", &ro_tok)],
+        &[],
+    )
+    .await;
+    assert_eq!(ro_export.status, 200, "{}", ro_export.text());
+    assert_eq!(
+        ro_export.headers.get("content-type").map(String::as_str),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(
+        ro_export
+            .headers
+            .get("content-disposition")
+            .map(String::as_str),
+        Some("attachment; filename=\"pioneers.qm\"")
+    );
+
+    // Read-only token must still be forbidden from downloading binary snapshots
+    let ro_snap = http_request(
+        addr,
+        "GET",
+        "/v1/dbs/org/lab/pioneers/snapshot",
+        &[("Authorization", &ro_tok)],
+        &[],
+    )
+    .await;
+    assert_eq!(ro_snap.status, 403);
+
+    // Re-import the exported `.qm` into a new graph and verify identical query results
+    let reimp = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/org/lab/pioneers_qm_copy/import",
+        &[auth, ("Content-Type", "text/plain")],
+        &ro_export.body,
+    )
+    .await;
+    assert_eq!(reimp.status, 201, "{}", reimp.text());
+    assert_eq!(reimp.json()["summary"]["parsing_errors"], 0);
+    assert_eq!(reimp.json()["summary"]["node_count"], 2);
+    assert_eq!(reimp.json()["summary"]["edge_count"], 1);
+
+    let q_qm = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/org/lab/pioneers_qm_copy/query",
+        &[auth, ("Content-Type", "text/plain")],
+        b"MATCH (?a :Person)-[?e :Inspired]->(?b :Person) RETURN ?a.name, ?a.score, ?e.year, ?b.born",
+    )
+    .await;
+    assert_eq!(q_qm.status, 200);
+    assert!(
+        q_qm.text().contains("Ada,1.5,1843,"),
+        "csv: {}",
+        q_qm.text()
+    );
+
+    // Download raw DB snapshot and verify it opens directly with ANY filename via Database::open!
+    let snap = http_request(
+        addr,
+        "GET",
+        "/v1/dbs/org/lab/pioneers/snapshot",
+        &[auth],
+        &[],
+    )
+    .await;
+    assert_eq!(snap.status, 200);
+    assert_eq!(
+        snap.headers.get("content-disposition").map(String::as_str),
+        Some("attachment; filename=\"pioneers.db\"")
+    );
+    let direct_file = tmp.path().join("any_custom_name");
+    std::fs::write(&direct_file, &snap.body).unwrap();
+    let direct_db = tucodb::Database::open(&direct_file).unwrap();
+    assert_eq!(direct_db.stats().unwrap().node_count, 2);
+    assert_eq!(direct_db.stats().unwrap().edge_count, 1);
+    drop(direct_db);
+
+    // Build a legacy .tar snapshot wrapping graph.db and verify POST .../snapshot restores it too
+    let mut tar_buf = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_buf);
+        builder.sparse(false);
+        let mut f = std::fs::File::open(&direct_file).unwrap();
+        builder.append_file("graph.db", &mut f).unwrap();
+        builder.finish().unwrap();
+    }
+    let tar_restore = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/org/lab/pioneers_legacy_tar/snapshot",
+        &[auth, ("Content-Type", "application/x-tar")],
+        &tar_buf,
+    )
+    .await;
+    assert_eq!(tar_restore.status, 201, "{}", tar_restore.text());
+    let tar_stats = json_req(
+        addr,
+        "GET",
+        "/v1/dbs/org/lab/pioneers_legacy_tar/stats",
+        Some("adm-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(tar_stats.status, 200);
+    assert_eq!(tar_stats.json()["node_count"], 2);
+    assert_eq!(tar_stats.json()["edge_count"], 1);
+
+    // Drop arbitrary-filename TucoDB files + an unrelated text file directly into data_dir
+    // and verify magic-number discovery finds the TucoDB files and ignores the text file.
+    std::fs::write(tmp.path().join("dropped_no_ext"), &snap.body).unwrap();
+    std::fs::write(tmp.path().join("custom.tuco"), &snap.body).unwrap();
+    std::fs::write(tmp.path().join("readme.txt"), b"not a database").unwrap();
+    let listed = json_req(addr, "GET", "/v1/dbs", Some("adm-secret"), None).await;
+    assert_eq!(listed.status, 200);
+    let names: Vec<String> = listed.json()["databases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"dropped_no_ext".to_string()), "{names:?}");
+    assert!(names.contains(&"custom.tuco".to_string()), "{names:?}");
+    assert!(!names.contains(&"readme.txt".to_string()), "{names:?}");
+    let q_custom = json_req(
+        addr,
+        "GET",
+        "/v1/dbs/custom.tuco/stats",
+        Some("adm-secret"),
+        None,
+    )
+    .await;
+    assert_eq!(q_custom.status, 200);
+    assert_eq!(q_custom.json()["node_count"], 2);
+
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_query_and_stream_ipc_protocol() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create(tmp.path().join("ipc.db")).unwrap();
+    // Seed richer types (tensors, decimals, dates, nulls) for IPC round-trip verification.
+    db.execute(
+        r#"INSERT
+            (N1 :Item { name: "Alpha", rank: 10, score: 1.5, flag: true, vec: TENSOR([1.0, 2.0, 3.0], FLOAT32), dt: DATE("2025-01-15") }),
+            (N2 :Item { name: "Beta", rank: 20, score: 2.5, flag: false, vec: TENSOR([4.0, 5.0, 6.0], FLOAT32) }),
+            (N3 :Item { name: "Gamma", rank: 30, score: 3.5, flag: true, vec: TENSOR([7.0, 8.0, 9.0], FLOAT32) }),
+            (N1)-[:NEXT { weight: 1.25 }]->(N2),
+            (N2)-[:NEXT { weight: 2.75 }]->(N3)"#,
+    )
+    .unwrap();
+
+    let srv = start_server_single(Arc::new(db), ephemeral_cfg())
+        .await
+        .unwrap();
+    let addr = srv.addr();
+
+    // 1. Unary POST /v1/query with Accept: application/vnd.tucodb.ipc (text/plain MQL body)
+    let resp = http_request(
+        addr,
+        "POST",
+        "/v1/query?batch_size=2",
+        &[
+            ("Content-Type", "text/plain"),
+            ("Accept", tucodb::IPC_MIME_TYPE),
+        ],
+        b"MATCH (?n :Item) RETURN ?n, ?n.name, ?n.rank, ?n.score, ?n.flag, ?n.vec, ?n.dt ORDER BY ?n.rank",
+    )
+    .await;
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(
+        resp.headers.get("content-type").map(String::as_str),
+        Some(tucodb::IPC_MIME_TYPE)
+    );
+    assert!(resp.body.starts_with(b"TIPC"));
+
+    let decoded = tucodb::decode_ipc_stream(&resp.body).unwrap();
+    assert!(decoded.error.is_none());
+    assert_eq!(decoded.columns.len(), 7);
+    assert_eq!(decoded.total_rows, 3);
+    assert_eq!(decoded.batches.len(), 2); // batch_size=2 -> 2 + 1
+    assert_eq!(
+        decoded.batches[0].encodings,
+        vec![
+            tucodb::ColumnEncoding::Node,
+            tucodb::ColumnEncoding::Utf8,
+            tucodb::ColumnEncoding::Int64,
+            tucodb::ColumnEncoding::Float64,
+            tucodb::ColumnEncoding::Bool,
+            tucodb::ColumnEncoding::FixedTensorF32,
+            tucodb::ColumnEncoding::DateTime,
+        ]
+    );
+    assert_eq!(
+        decoded.batches[0].columns[1][0],
+        tucodb::ResolvedValue::String("Alpha".into())
+    );
+    assert_eq!(
+        decoded.batches[0].columns[2][0],
+        tucodb::ResolvedValue::Int(10)
+    );
+    assert_eq!(
+        decoded.batches[0].columns[6][1],
+        tucodb::ResolvedValue::Null
+    );
+    assert_eq!(
+        decoded.batches[1].columns[1][0],
+        tucodb::ResolvedValue::String("Gamma".into())
+    );
+
+    // 2. Streaming POST /v1/query/stream with JSON body + params + Accept: application/vnd.tucodb.ipc
+    let stream_body = serde_json::to_vec(&json!({
+        "mql": "MATCH (?a :Item)-[?e :NEXT]->(?b :Item) WHERE ?a.rank >= $min RETURN ?a.name, ?e, ?b.name ORDER BY ?a.rank",
+        "params": { "min": 10 },
+        "batch_size": 1
+    }))
+    .unwrap();
+    let stream_resp = http_request(
+        addr,
+        "POST",
+        "/v1/query/stream",
+        &[
+            ("Content-Type", "application/json"),
+            ("Accept", tucodb::IPC_MIME_TYPE),
+        ],
+        &stream_body,
+    )
+    .await;
+    assert_eq!(stream_resp.status, 200, "{}", stream_resp.text());
+    assert_eq!(
+        stream_resp.headers.get("content-type").map(String::as_str),
+        Some(tucodb::IPC_MIME_TYPE)
+    );
+    let streamed = tucodb::decode_ipc_stream(&stream_resp.body).unwrap();
+    assert!(streamed.error.is_none());
+    assert_eq!(streamed.total_rows, 2);
+    assert_eq!(streamed.batches.len(), 2); // batch_size=1
+    assert_eq!(
+        streamed.batches[0].encodings,
+        vec![
+            tucodb::ColumnEncoding::Utf8,
+            tucodb::ColumnEncoding::Edge,
+            tucodb::ColumnEncoding::Utf8,
+        ]
+    );
+    assert_eq!(
+        streamed.batches[0].columns[0][0],
+        tucodb::ResolvedValue::String("Alpha".into())
+    );
+    assert_eq!(
+        streamed.batches[1].columns[2][0],
+        tucodb::ResolvedValue::String("Gamma".into())
+    );
+
+    // 3. In-stream Error frame on invalid MQL sent to /v1/query/stream
+    let err_resp = http_request(
+        addr,
+        "POST",
+        "/v1/query/stream",
+        &[
+            ("Content-Type", "text/plain"),
+            ("Accept", tucodb::IPC_MIME_TYPE),
+        ],
+        b"MATCH (broken syntax",
+    )
+    .await;
+    assert_eq!(err_resp.status, 200);
+    let err_decoded = tucodb::decode_ipc_stream(&err_resp.body).unwrap();
+    assert!(
+        err_decoded.error.is_some(),
+        "expected in-stream Error frame"
+    );
+
+    // 4. Zero-row IPC unary and streaming responses
+    let empty_unary = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[
+            ("Content-Type", "text/plain"),
+            ("Accept", tucodb::IPC_MIME_TYPE),
+        ],
+        b"MATCH (?n :Item) WHERE ?n.rank > 9999 RETURN ?n.name, ?n.rank",
+    )
+    .await;
+    assert_eq!(empty_unary.status, 200);
+    let empty_dec = tucodb::decode_ipc_stream(&empty_unary.body).unwrap();
+    assert_eq!(empty_dec.columns, vec!["?n.name", "?n.rank"]);
+    assert!(empty_dec.batches.is_empty());
+    assert_eq!(empty_dec.total_rows, 0);
+
+    let empty_stream = http_request(
+        addr,
+        "POST",
+        "/v1/query/stream",
+        &[
+            ("Content-Type", "text/plain"),
+            ("Accept", tucodb::IPC_MIME_TYPE),
+        ],
+        b"MATCH (?n :Item) WHERE ?n.rank > 9999 RETURN ?n.name, ?n.rank",
+    )
+    .await;
+    assert_eq!(empty_stream.status, 200);
+    let empty_sdec = tucodb::decode_ipc_stream(&empty_stream.body).unwrap();
+    assert_eq!(empty_sdec.columns, vec!["?n.name", "?n.rank"]);
+    assert!(empty_sdec.batches.is_empty());
+    assert_eq!(empty_sdec.total_rows, 0);
+
+    // 5. Accept quality-weight negotiation between CSV, JSON, and TIPC
+    let ipc_wins = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[
+            ("Content-Type", "text/plain"),
+            (
+                "Accept",
+                "text/csv;q=0.5, application/json;q=0.8, application/vnd.tucodb.ipc",
+            ),
+        ],
+        b"MATCH (?n :Item) RETURN ?n.name",
+    )
+    .await;
+    assert_eq!(ipc_wins.status, 200);
+    assert_eq!(
+        ipc_wins.headers.get("content-type").map(String::as_str),
+        Some(tucodb::IPC_MIME_TYPE)
+    );
+
+    let csv_wins = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[
+            ("Content-Type", "text/plain"),
+            ("Accept", "text/csv, application/vnd.tucodb.ipc;q=0.5"),
+        ],
+        b"MATCH (?n :Item) RETURN ?n.name",
+    )
+    .await;
+    assert_eq!(csv_wins.status, 200);
+    assert_eq!(
+        csv_wins.headers.get("content-type").map(String::as_str),
+        Some("text/csv; charset=utf-8")
+    );
 
     srv.shutdown().await;
 }

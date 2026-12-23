@@ -1,6 +1,8 @@
 #![deny(unsafe_code)]
 
 mod errors;
+#[cfg(feature = "server")]
+pub mod server;
 mod table;
 mod values;
 
@@ -10,13 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object, Unknown};
+use napi::bindgen_prelude::{Array, AsyncTask, Buffer, JsObjectValue, Object, Unknown};
 use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
 use tucodb::{
     BulkImporter, Database, DatabaseConfig, DatabaseError as RustDatabaseError, DatabaseStats,
-    ExplainReport, GraphCatalog, ImportConfig, ImportSummary, MutationSummary,
+    ExplainReport, GraphCatalog, ImportConfig, ImportSummary, IpcBatchBuffer, MutationSummary,
     OwnedWriteTransaction, Params, QueryResult as EngineQueryResult, RowStream as EngineRowStream,
+    ValueResolver as CoreValueResolver, encode_ipc_batch_buffer,
 };
 
 use crate::errors::to_napi_err;
@@ -594,6 +597,39 @@ impl Task for AsyncQueryTask {
     }
 }
 
+pub struct AsyncQueryIpcTask {
+    db: Arc<Database>,
+    mql: String,
+    params: Params,
+    batch_size: usize,
+    cancel_flag: Arc<AtomicBool>,
+    timeout_ms: Option<f64>,
+}
+
+impl Task for AsyncQueryIpcTask {
+    type Output = Vec<u8>;
+    type JsValue = Buffer;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let timeout = match self.timeout_ms {
+            Some(ms) => Some(TimeoutGuard::start(ms, Arc::clone(&self.cancel_flag))?),
+            None => None,
+        };
+        let res = self.db.query_ipc_with_cancel(
+            &self.mql,
+            &self.params,
+            self.batch_size,
+            Arc::clone(&self.cancel_flag),
+        );
+        let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
+        res.map_err(|err| map_cancel_napi_err(err, timed_out))
+    }
+
+    fn resolve(&mut self, _env: Env, bytes: Self::Output) -> Result<Self::JsValue> {
+        Ok(Buffer::from(bytes))
+    }
+}
+
 pub struct AsyncExecuteTask {
     db: Arc<Database>,
     mql: String,
@@ -703,6 +739,76 @@ fn collect_stream_remaining(inner: &Mutex<Option<StreamState>>) -> Result<Vec<Ve
         }
     }
     Ok(rows)
+}
+
+fn pull_stream_batch_ipc(
+    columns: &[String],
+    inner: &Mutex<Option<StreamState>>,
+    max_rows: usize,
+) -> Result<Option<Vec<u8>>> {
+    let mut guard = inner.lock().unwrap();
+    let Some(state) = guard.as_mut() else {
+        return Ok(None);
+    };
+
+    let started = Instant::now();
+    let mut resolver = CoreValueResolver::new(&state.catalog);
+    let mut batch = IpcBatchBuffer::new(columns.len(), max_rows);
+    let mut exhausted = false;
+    for _ in 0..max_rows {
+        match state.stream.next_row() {
+            Ok(Some(row)) => {
+                if let Err(err) = batch.push_row(row.into_values(), &mut resolver) {
+                    let timed_out = state
+                        .timeout
+                        .as_ref()
+                        .is_some_and(TimeoutGuard::did_timeout);
+                    *guard = None;
+                    return Err(map_cancel_napi_err(err, timed_out));
+                }
+            }
+            Ok(None) => {
+                exhausted = true;
+                break;
+            }
+            Err(err) => {
+                let timed_out = state
+                    .timeout
+                    .as_ref()
+                    .is_some_and(TimeoutGuard::did_timeout);
+                *guard = None;
+                return Err(map_cancel_napi_err(err, timed_out));
+            }
+        }
+    }
+    if exhausted {
+        *guard = None;
+    }
+    if batch.is_empty() {
+        return Ok(None);
+    }
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let bytes = encode_ipc_batch_buffer(columns, &batch, elapsed_ms).map_err(to_napi_err)?;
+    Ok(Some(bytes))
+}
+
+pub struct AsyncStreamBatchIpcTask {
+    columns: Arc<[String]>,
+    inner: Arc<Mutex<Option<StreamState>>>,
+    max_rows: usize,
+}
+
+impl Task for AsyncStreamBatchIpcTask {
+    type Output = Option<Vec<u8>>;
+    type JsValue = Option<Buffer>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        pull_stream_batch_ipc(&self.columns, &self.inner, self.max_rows)
+    }
+
+    fn resolve(&mut self, _env: Env, bytes: Self::Output) -> Result<Self::JsValue> {
+        Ok(bytes.map(Buffer::from))
+    }
 }
 
 pub struct AsyncStreamBatchTask {
@@ -835,6 +941,35 @@ impl JsRowStream {
                 values: Arc::from(vals),
             })
             .collect())
+    }
+
+    /// Synchronously pulls up to `size` rows (default: 1024) encoded as a standalone TIPC binary
+    /// buffer (`Buffer`), or `null` when exhausted.
+    #[napi]
+    pub fn next_batch_ipc(&self, size: Option<u32>) -> Result<Option<Buffer>> {
+        let max_rows = size.unwrap_or(1024) as usize;
+        if max_rows == 0 {
+            return Err(Error::new(Status::InvalidArg, "size must be >= 1"));
+        }
+        Ok(pull_stream_batch_ipc(&self.columns, &self.inner, max_rows)?.map(Buffer::from))
+    }
+
+    /// Asynchronously pulls up to `size` rows (default: 1024) on libuv's worker pool, encoded as
+    /// a standalone TIPC binary buffer (`Buffer`), or `null` when exhausted.
+    #[napi]
+    pub fn next_batch_ipc_async(
+        &self,
+        size: Option<u32>,
+    ) -> Result<AsyncTask<AsyncStreamBatchIpcTask>> {
+        let max_rows = size.unwrap_or(1024) as usize;
+        if max_rows == 0 {
+            return Err(Error::new(Status::InvalidArg, "size must be >= 1"));
+        }
+        Ok(AsyncTask::new(AsyncStreamBatchIpcTask {
+            columns: Arc::clone(&self.columns),
+            inner: Arc::clone(&self.inner),
+            max_rows,
+        }))
     }
 
     /// Asynchronously pulls the next row on libuv's worker thread pool, or `null` when exhausted.
@@ -994,6 +1129,21 @@ pub struct JsDatabase {
 }
 
 impl JsDatabase {
+    #[cfg(feature = "server")]
+    pub(crate) fn shared_handle(&self) -> Result<Arc<Database>> {
+        self.inner.as_ref().map(Arc::clone).ok_or_else(|| {
+            Error::new(
+                Status::GenericFailure,
+                "[ERR_TUCODB_CLOSED] Database handle is closed",
+            )
+        })
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn is_read_only_inner(&self) -> bool {
+        self.read_only
+    }
+
     fn open_impl(path: String, options: Option<OpenOptions>) -> Result<Self> {
         let opts = options.unwrap_or_default();
         let read_only = opts.read_only.unwrap_or(false);
@@ -1067,7 +1217,7 @@ impl JsDatabase {
 
 #[napi]
 impl JsDatabase {
-    /// Opens an existing graph database folder (containing `graph.db`) or `.db` file.
+    /// Opens an existing single-file database (any filename; magic number verified).
     #[napi(factory)]
     pub fn open(path: String, options: Option<OpenOptions>) -> Result<Self> {
         Self::open_impl(path, options)
@@ -1146,6 +1296,80 @@ impl JsDatabase {
             db,
             mql,
             params: rust_params,
+            cancel_flag,
+            timeout_ms,
+        }))
+    }
+
+    /// Synchronously executes an MQL read query and returns TIPC columnar binary bytes (`Buffer`)
+    /// with zero per-cell JS object creation. Decode with `decodeIpcStream(buf)`.
+    #[napi]
+    pub fn query_ipc(
+        &self,
+        mql: String,
+        params: Option<Object<'_>>,
+        batch_size: Option<u32>,
+        timeout_ms: Option<f64>,
+        cancel_token: Option<&JsCancelToken>,
+    ) -> Result<Buffer> {
+        let db = self.active_db()?;
+        let rust_params = match params {
+            Some(ref obj) => js_object_to_params(obj)?,
+            None => Params::new(),
+        };
+        let cancel_flag = match cancel_token {
+            Some(tok) => Arc::clone(&tok.flag),
+            None => Arc::new(AtomicBool::new(false)),
+        };
+        let timeout = match timeout_ms {
+            Some(ms) => Some(TimeoutGuard::start(ms, Arc::clone(&cancel_flag))?),
+            None => None,
+        };
+        let bs = batch_size
+            .map(|n| n as usize)
+            .unwrap_or(tucodb::DEFAULT_IPC_BATCH_SIZE);
+        let res = db.query_ipc_with_cancel(&mql, &rust_params, bs, cancel_flag);
+        let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
+        let bytes = res.map_err(|err| map_cancel_napi_err(err, timed_out))?;
+        Ok(Buffer::from(bytes))
+    }
+
+    /// Asynchronously executes an MQL read query on libuv's worker pool and resolves to TIPC
+    /// columnar binary bytes (`Buffer`).
+    #[napi]
+    pub fn query_ipc_async(
+        &self,
+        mql: String,
+        params: Option<Object<'_>>,
+        batch_size: Option<u32>,
+        timeout_ms: Option<f64>,
+        cancel_token: Option<&JsCancelToken>,
+    ) -> Result<AsyncTask<AsyncQueryIpcTask>> {
+        let db = self.active_db()?;
+        let rust_params = match params {
+            Some(ref obj) => js_object_to_params(obj)?,
+            None => Params::new(),
+        };
+        if let Some(ms) = timeout_ms
+            && (!ms.is_finite() || ms < 0.0)
+        {
+            return Err(Error::new(
+                Status::InvalidArg,
+                "timeoutMs must be a finite non-negative number",
+            ));
+        }
+        let cancel_flag = match cancel_token {
+            Some(tok) => Arc::clone(&tok.flag),
+            None => Arc::new(AtomicBool::new(false)),
+        };
+        let bs = batch_size
+            .map(|n| n as usize)
+            .unwrap_or(tucodb::DEFAULT_IPC_BATCH_SIZE);
+        Ok(AsyncTask::new(AsyncQueryIpcTask {
+            db,
+            mql,
+            params: rust_params,
+            batch_size: bs,
             cancel_flag,
             timeout_ms,
         }))
@@ -1352,7 +1576,7 @@ impl JsDatabase {
     }
 }
 
-/// Opens an existing graph database folder (containing `graph.db`) or `.db` file.
+/// Opens an existing single-file database (any filename; magic number verified).
 #[napi]
 pub fn open(path: String, options: Option<OpenOptions>) -> Result<JsDatabase> {
     JsDatabase::open_impl(path, options)

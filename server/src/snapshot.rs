@@ -1,87 +1,135 @@
 use std::fs::{self, File};
-use std::io::{self, Cursor, Read};
+use std::io::{self, Cursor, Read, Write};
 use std::path::{Component, Path};
 
-use tar::{Archive, Builder, EntryType};
-use tucodb::{Database, DatabaseError};
+use tar::{Archive, EntryType};
+use tucodb::storage::{has_tucodb_magic, has_tucodb_magic_bytes};
 
 use crate::error::ApiError;
 
-/// Maximum uncompressed snapshot size accepted on restore (512 MB).
-const MAX_RESTORE_BYTES: u64 = 512 * 1024 * 1024;
-
-fn is_snapshot_graph_file(file_name: &str) -> bool {
-    file_name == "graph.db"
+fn is_ustar_tar(prefix: &[u8]) -> bool {
+    prefix.len() >= 262 && &prefix[257..262] == b"ustar"
 }
 
-/// Flushes dirty state and archives `graph.db` (tensors included)
-/// into a consistent `.tar` byte buffer while holding a shared read permit on `db`.
-pub fn export_snapshot_tar(db: &Database, graph_dir: &Path) -> Result<Vec<u8>, ApiError> {
-    if !db.config().read_only {
-        db.flush()?;
+/// Validates and restores a graph snapshot stream directly into `dest_file`.
+///
+/// Accepts either:
+/// - a raw TucoDB database file (default snapshot format, verified by magic number), or
+/// - a legacy `.tar` snapshot archive containing a single regular TucoDB database file.
+///
+/// Streams directly to disk in bounded memory and enforces `max_bytes` when non-zero.
+pub fn restore_snapshot_from_reader<R: Read>(
+    reader: &mut R,
+    dest_file: &Path,
+    max_bytes: u64,
+) -> Result<(), ApiError> {
+    if let Some(parent) = dest_file.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| {
+            ApiError::internal(format!(
+                "Failed to create snapshot parent directory '{}': {e}",
+                parent.display()
+            ))
+        })?;
     }
 
-    let tar_bytes = db.with_read_lock(|| {
-        let mut buf = Vec::new();
-        {
-            let mut builder = Builder::new(&mut buf);
-            // `tar` writes files with holes as `GNUSparse` entries by default (on Linux, where it
-            // can detect them, and `graph.db` has holes). Store plain regular files instead: the
-            // import below only accepts those, and every `tar` tool reads them.
-            builder.sparse(false);
-            let mut entries: Vec<(String, std::path::PathBuf)> = Vec::new();
-            for entry in fs::read_dir(graph_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if !path.is_file() {
-                    continue;
-                }
-                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-                    continue;
-                };
-                if is_snapshot_graph_file(&name) {
-                    entries.push((name, path));
-                }
-            }
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-            if !entries.iter().any(|(name, _)| name == "graph.db") {
-                return Err(DatabaseError::Io(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("graph.db not found in '{}'", graph_dir.display()),
-                )));
-            }
-
-            for (name, path) in entries {
-                let mut file = File::open(&path)?;
-                builder.append_file(&name, &mut file)?;
-            }
-            builder.finish()?;
+    // Peek up to 512 bytes (a full tar header block) to detect raw DB file vs legacy `.tar`.
+    let mut prefix = [0u8; 512];
+    let mut prefix_len = 0usize;
+    while prefix_len < prefix.len() {
+        let n = reader.read(&mut prefix[prefix_len..]).map_err(|e| {
+            ApiError::bad_request("INVALID_SNAPSHOT", format!("Failed to read snapshot: {e}"))
+        })?;
+        if n == 0 {
+            break;
         }
-        Ok(buf)
-    })?;
+        prefix_len += n;
+    }
+    let head = &prefix[..prefix_len];
 
-    Ok(tar_bytes)
+    if has_tucodb_magic_bytes(head) {
+        write_raw_db_file(head, reader, dest_file, max_bytes)
+    } else if is_ustar_tar(head) {
+        let mut chained = Cursor::new(head).chain(reader);
+        extract_legacy_tar(&mut chained, dest_file, max_bytes)
+    } else {
+        Err(ApiError::bad_request(
+            "INVALID_SNAPSHOT",
+            "Snapshot must be a valid TucoDB database file (or legacy .tar snapshot)",
+        ))
+    }
 }
 
-/// Validates and extracts a `.tar` graph snapshot into `dest_dir`.
-///
-/// Rejects path traversal, subdirectories, symlinks, non-graph files, and archives missing
-/// `graph.db`.
-pub fn extract_snapshot_tar(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), ApiError> {
-    fs::create_dir_all(dest_dir).map_err(|e| {
+fn write_raw_db_file<R: Read>(
+    head: &[u8],
+    rest: &mut R,
+    dest_file: &Path,
+    max_bytes: u64,
+) -> Result<(), ApiError> {
+    let mut out_file = File::create(dest_file).map_err(|e| {
         ApiError::internal(format!(
-            "Failed to create snapshot target directory '{}': {e}",
-            dest_dir.display()
+            "Failed to create snapshot file '{}': {e}",
+            dest_file.display()
         ))
     })?;
 
-    let mut archive = Archive::new(Cursor::new(tar_bytes));
+    let mut total: u64 = head.len() as u64;
+    if max_bytes > 0 && total > max_bytes {
+        return Err(ApiError::payload_too_large(format!(
+            "Snapshot exceeds maximum limit of {max_bytes} bytes"
+        )));
+    }
+    out_file.write_all(head).map_err(|e| {
+        ApiError::internal(format!(
+            "Failed to write snapshot file '{}': {e}",
+            dest_file.display()
+        ))
+    })?;
+
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = rest.read(&mut buf).map_err(|e| {
+            ApiError::bad_request("INVALID_SNAPSHOT", format!("Failed to read snapshot: {e}"))
+        })?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if max_bytes > 0 && total > max_bytes {
+            return Err(ApiError::payload_too_large(format!(
+                "Snapshot exceeds maximum limit of {max_bytes} bytes"
+            )));
+        }
+        out_file.write_all(&buf[..n]).map_err(|e| {
+            ApiError::internal(format!(
+                "Failed to write snapshot file '{}': {e}",
+                dest_file.display()
+            ))
+        })?;
+    }
+
+    out_file.sync_all().map_err(|e| {
+        ApiError::internal(format!(
+            "Failed to sync snapshot file '{}': {e}",
+            dest_file.display()
+        ))
+    })?;
+    Ok(())
+}
+
+/// Validates and extracts a legacy `.tar` graph snapshot into `dest_file`.
+///
+/// Accepts a single regular flat database file (e.g. `graph.db`) and verifies its magic number.
+fn extract_legacy_tar<R: Read>(
+    reader: &mut R,
+    dest_file: &Path,
+    max_bytes: u64,
+) -> Result<(), ApiError> {
+    let mut archive = Archive::new(reader);
     let entries = archive.entries().map_err(|e| {
         ApiError::bad_request("INVALID_SNAPSHOT", format!("Invalid tar archive: {e}"))
     })?;
 
-    let mut saw_graph_db = false;
+    let mut saw_db_file = false;
     let mut total_bytes: u64 = 0;
 
     for entry_res in entries {
@@ -119,10 +167,10 @@ pub fn extract_snapshot_tar(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), Api
             )
         })?;
 
-        if !is_snapshot_graph_file(&file_name) {
+        if saw_db_file {
             return Err(ApiError::bad_request(
                 "INVALID_SNAPSHOT",
-                format!("Unexpected file '{file_name}' in graph snapshot"),
+                format!("Unexpected extra file '{file_name}' in graph snapshot archive"),
             ));
         }
 
@@ -130,18 +178,16 @@ pub fn extract_snapshot_tar(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), Api
             ApiError::bad_request("INVALID_SNAPSHOT", format!("Invalid entry size: {e}"))
         })?;
         total_bytes = total_bytes.saturating_add(size);
-        if total_bytes > MAX_RESTORE_BYTES {
-            return Err(ApiError::bad_request(
-                "SNAPSHOT_TOO_LARGE",
-                "Snapshot exceeds maximum allowed restore size",
-            ));
+        if max_bytes > 0 && total_bytes > max_bytes {
+            return Err(ApiError::payload_too_large(format!(
+                "Snapshot exceeds maximum limit of {max_bytes} bytes"
+            )));
         }
 
-        let target_path = dest_dir.join(&file_name);
-        let mut out_file = File::create(&target_path).map_err(|e| {
+        let mut out_file = File::create(dest_file).map_err(|e| {
             ApiError::internal(format!(
                 "Failed to write snapshot file '{}': {e}",
-                target_path.display()
+                dest_file.display()
             ))
         })?;
 
@@ -151,58 +197,95 @@ pub fn extract_snapshot_tar(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), Api
                 "Failed to extract snapshot file '{file_name}': {e}"
             ))
         })?;
+        out_file.sync_all().map_err(|e| {
+            ApiError::internal(format!(
+                "Failed to sync snapshot file '{}': {e}",
+                dest_file.display()
+            ))
+        })?;
 
-        if file_name == "graph.db" {
-            saw_graph_db = true;
+        if !has_tucodb_magic(dest_file).unwrap_or(false) {
+            let _ = fs::remove_file(dest_file);
+            return Err(ApiError::bad_request(
+                "INVALID_SNAPSHOT",
+                format!("Snapshot archive entry '{file_name}' is not a valid TucoDB database file"),
+            ));
         }
+        saw_db_file = true;
     }
 
-    if !saw_graph_db {
+    if !saw_db_file {
         return Err(ApiError::bad_request(
             "INVALID_SNAPSHOT",
-            "Snapshot archive is missing required 'graph.db' file",
+            "Snapshot archive is empty",
         ));
     }
 
     Ok(())
 }
 
+/// Restores a snapshot from an in-memory byte slice (raw database file or legacy `.tar`).
+pub fn extract_snapshot(bytes: &[u8], dest_file: &Path) -> Result<(), ApiError> {
+    restore_snapshot_from_reader(&mut Cursor::new(bytes), dest_file, 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tucodb::DatabaseConfig;
+    use tar::Builder;
+    use tucodb::{Database, DatabaseConfig};
 
-    /// A `graph.db` with a hole must still export as a regular entry and restore byte for byte.
+    /// A raw database file (including a sparse 4 MiB hole) round-trips byte for byte.
     #[test]
-    fn snapshot_of_sparse_graph_file_round_trips() {
+    fn raw_db_file_snapshot_round_trips_including_sparse_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("src");
-        let db = Database::create_with_config(&src, DatabaseConfig::default()).unwrap();
+        let src_db = tmp.path().join("src_custom_name");
+        let db = Database::create_with_config(&src_db, DatabaseConfig::default()).unwrap();
         db.execute("INSERT (A :Person {name: \"Ada\"})").unwrap();
         db.flush().unwrap();
 
-        // Leave a 4 MiB hole at the end of the file, as unwritten extents do.
-        let graph_db = src.join("graph.db");
-        let len = fs::metadata(&graph_db).unwrap().len();
+        let len = fs::metadata(&src_db).unwrap().len();
         File::options()
             .write(true)
-            .open(&graph_db)
+            .open(&src_db)
             .unwrap()
             .set_len(len + (4 << 20))
             .unwrap();
 
-        let tar_bytes = export_snapshot_tar(&db, &src).unwrap();
-        let mut archive = Archive::new(Cursor::new(&tar_bytes));
-        for entry in archive.entries().unwrap() {
-            let entry = entry.unwrap();
-            assert_eq!(entry.header().entry_type(), EntryType::Regular);
+        let raw_bytes = fs::read(&src_db).unwrap();
+        let dest = tmp.path().join("dest_raw.db");
+        extract_snapshot(&raw_bytes, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), raw_bytes);
+    }
+
+    /// Legacy v0.1.0 `.tar` snapshots containing `graph.db` still restore cleanly.
+    #[test]
+    fn legacy_tar_snapshot_still_restores() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_db = tmp.path().join("src.db");
+        let db = Database::create_with_config(&src_db, DatabaseConfig::default()).unwrap();
+        db.execute("INSERT (A :Person {name: \"Ada\"})").unwrap();
+        db.flush().unwrap();
+
+        let mut tar_buf = Vec::new();
+        {
+            let mut builder = Builder::new(&mut tar_buf);
+            builder.sparse(false);
+            let mut f = File::open(&src_db).unwrap();
+            builder.append_file("graph.db", &mut f).unwrap();
+            builder.finish().unwrap();
         }
 
-        let dest = tmp.path().join("dest");
-        extract_snapshot_tar(&tar_bytes, &dest).unwrap();
-        assert_eq!(
-            fs::read(dest.join("graph.db")).unwrap(),
-            fs::read(&graph_db).unwrap()
-        );
+        let dest = tmp.path().join("dest_tar.db");
+        extract_snapshot(&tar_buf, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), fs::read(&src_db).unwrap());
+    }
+
+    #[test]
+    fn invalid_snapshot_bytes_are_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("dest_bad.db");
+        let err = extract_snapshot(b"not a db or tar", &dest).unwrap_err();
+        assert_eq!(err.code, "INVALID_SNAPSHOT");
     }
 }

@@ -18,6 +18,7 @@ tucodb-server = { path = "../../server", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
 
 [features]
-default = ["server"]
+default = ["server", "ui"]
 server = ["dep:tucodb-server", "dep:tokio"]
+ui = ["server", "tucodb-server/ui"]
 extension-module = ["pyo3/extension-module"]

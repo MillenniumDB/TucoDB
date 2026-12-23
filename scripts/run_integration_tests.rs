@@ -147,7 +147,7 @@ Run all integration tests under integration_tests/.
 Options:
   --release         Build and run using release binaries
   --no-build        Skip running 'cargo build' before tests
-  --keep-dbs        Keep imported graph folders in target/integration_dbs/
+  --keep-dbs        Keep imported database files in target/integration_dbs/
   --no-color        Disable colored terminal output
   --failures-only   Suppress PASS lines and build status; show only failures and summary
   -j, --jobs <N>    Maximum number of datasets to run in parallel (default: CPU cores)
@@ -599,9 +599,11 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
         });
     }
 
-    let db_dir = ctx.db_out_dir.join(&ds_name);
-    if db_dir.exists() {
+    let db_dir = ctx.db_out_dir.join(format!("{ds_name}.db"));
+    if db_dir.is_dir() {
         let _ = fs::remove_dir_all(&db_dir);
+    } else if db_dir.exists() {
+        let _ = fs::remove_file(&db_dir);
     }
 
     let import_res = Command::new(&ctx.tucodb_bin)

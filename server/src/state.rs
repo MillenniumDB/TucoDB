@@ -13,7 +13,7 @@ pub const DEFAULT_PORT: u16 = 7687;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_MAX_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_MAX_JSON_BODY_BYTES: usize = 16 * 1024 * 1024;
-pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
+pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 1024 * 1024 * 1024;
 
 /// Configuration for launching a TucoDB HTTP server instance.
 #[derive(Debug, Clone)]
@@ -99,6 +99,11 @@ impl ServerConfig {
 
     pub fn with_max_concurrent_queries(mut self, limit: usize) -> Self {
         self.max_concurrent_queries = limit.max(1);
+        self
+    }
+
+    pub fn with_max_upload_bytes(mut self, limit: usize) -> Self {
+        self.max_upload_bytes = limit;
         self
     }
 

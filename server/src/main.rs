@@ -14,7 +14,7 @@ fn print_usage(prog: &str) {
     eprintln!("tucodb-server {} — TucoDB HTTP/JSON server", VERSION);
     eprintln!();
     eprintln!("Usage:");
-    eprintln!("  {} [OPTIONS] <graph_folder>", prog);
+    eprintln!("  {} [OPTIONS] <db_file>", prog);
     eprintln!("  {} [OPTIONS] --data-dir <dir>", prog);
     eprintln!();
     eprintln!("Options:");
@@ -26,7 +26,7 @@ fn print_usage(prog: &str) {
     );
     eprintln!("  --read-only                Open database(s) in read-only mode");
     eprintln!(
-        "  --create-if-missing        Create the graph folder if it does not exist (single mode)"
+        "  --create-if-missing        Create the database file if it does not exist (single mode)"
     );
     eprintln!(
         "  --buffer-pool-mb <MB>      Page buffer pool size per database in MB (default: 64)"
@@ -38,6 +38,9 @@ fn print_usage(prog: &str) {
     eprintln!("  --timeout-ms <ms>          Default query timeout in ms (default: 30000)");
     eprintln!("  --max-timeout-ms <ms>      Maximum query timeout in ms (default: 300000)");
     eprintln!("  --max-concurrent <n>       Maximum concurrent query/mutation workers");
+    eprintln!(
+        "  --max-upload-mb <MB>       Maximum upload size in MB for .qm/snapshot (default: 1024, 0 = unlimited)"
+    );
     eprintln!("  --cors-origin <origin>     Allowed CORS origin (repeatable; use '*' for any)");
     eprintln!(
         "  --ui                       Serve the embedded Admin UI at /ui (requires the 'ui' feature)"
@@ -49,14 +52,14 @@ fn print_usage(prog: &str) {
     eprintln!();
     eprintln!("Subcommands:");
     eprintln!(
-        "  {} mcp <db_dir> [--data-dir <dir>] [--allow-writes]   Run the stdio MCP server",
+        "  {} mcp <db_file> [--data-dir <dir>] [--allow-writes]   Run the stdio MCP server",
         prog
     );
     eprintln!("  -V, --version              Show version information");
 }
 
 struct CliArgs {
-    graph_folder: Option<PathBuf>,
+    db_file: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     host: IpAddr,
     port: u16,
@@ -68,13 +71,14 @@ struct CliArgs {
     timeout_ms: Option<u64>,
     max_timeout_ms: Option<u64>,
     max_concurrent: Option<usize>,
+    max_upload_mb: Option<usize>,
     cors_origins: Vec<String>,
     serve_ui: bool,
     allow_writes: bool,
 }
 
 fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
-    let mut graph_folder: Option<PathBuf> = None;
+    let mut db_file: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
     let mut host: IpAddr = "127.0.0.1".parse().unwrap();
     let mut port: u16 = DEFAULT_PORT;
@@ -88,6 +92,7 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
     let mut timeout_ms: Option<u64> = None;
     let mut max_timeout_ms: Option<u64> = None;
     let mut max_concurrent: Option<usize> = None;
+    let mut max_upload_mb: Option<usize> = None;
     let mut cors_origins: Vec<String> = Vec::new();
     let mut serve_ui = false;
     let mut allow_writes = false;
@@ -171,6 +176,13 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
                     .ok_or_else(|| "--max-concurrent requires a positive integer".to_string())?;
                 max_concurrent = Some(n);
             }
+            "--max-upload-mb" => {
+                let raw = next_val("--max-upload-mb", &mut i)?;
+                let mb = raw
+                    .parse::<usize>()
+                    .map_err(|_| "--max-upload-mb requires a non-negative integer".to_string())?;
+                max_upload_mb = Some(mb);
+            }
             "--cors-origin" => {
                 cors_origins.push(next_val("--cors-origin", &mut i)?);
             }
@@ -180,27 +192,27 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
                 return Err(format!("Unknown option '{other}'"));
             }
             pos => {
-                if graph_folder.is_some() {
+                if db_file.is_some() {
                     return Err(format!("Unexpected positional argument '{pos}'"));
                 }
-                graph_folder = Some(PathBuf::from(pos));
+                db_file = Some(PathBuf::from(pos));
             }
         }
         i += 1;
     }
 
-    match (&graph_folder, &data_dir) {
+    match (&db_file, &data_dir) {
         (Some(_), Some(_)) => {
-            return Err("Cannot specify both a positional <graph_folder> and --data-dir".into());
+            return Err("Cannot specify both a positional <db_file> and --data-dir".into());
         }
         (None, None) => {
-            return Err("Specify either <graph_folder> or --data-dir <dir>".into());
+            return Err("Specify either <db_file> or --data-dir <dir>".into());
         }
         _ => {}
     }
 
     Ok(CliArgs {
-        graph_folder,
+        db_file,
         data_dir,
         host,
         port,
@@ -212,6 +224,7 @@ fn parse_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
         timeout_ms,
         max_timeout_ms,
         max_concurrent,
+        max_upload_mb,
         cors_origins,
         serve_ui,
         allow_writes,
@@ -286,6 +299,9 @@ async fn main() {
     if let Some(n) = cli.max_concurrent {
         server_cfg = server_cfg.with_max_concurrent_queries(n);
     }
+    if let Some(mb) = cli.max_upload_mb {
+        server_cfg = server_cfg.with_max_upload_bytes(mb.saturating_mul(1024 * 1024));
+    }
 
     let handle = if let Some(data_dir) = cli.data_dir {
         match start_server_multi(data_dir, db_config, server_cfg).await {
@@ -296,7 +312,7 @@ async fn main() {
             }
         }
     } else {
-        let path = cli.graph_folder.expect("validated above");
+        let path = cli.db_file.expect("validated above");
         let open_res = if cli.create_if_missing {
             Database::open_or_create_with_config(&path, db_config)
         } else {
@@ -326,6 +342,9 @@ async fn main() {
         handle.state().db_manager.is_read_only(),
         handle.state().tokens.is_auth_enabled(),
     );
+    if cli.serve_ui && cfg!(feature = "ui") {
+        println!("Admin UI available at {}/ui/", handle.url());
+    }
 
     wait_for_shutdown_signal().await;
     eprintln!("Shutting down TucoDB server...");
@@ -338,7 +357,7 @@ fn run_mcp_stdio(args: &[String]) {
     use tucodb_server::DatabaseManager;
     use tucodb_server::mcp::{McpServer, run_stdio};
 
-    let mut graph_folder: Option<PathBuf> = None;
+    let mut db_file: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
     let mut allow_writes = false;
     let mut read_only = false;
@@ -362,7 +381,7 @@ fn run_mcp_stdio(args: &[String]) {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "Usage: tucodb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes] [--read-only]"
+                    "Usage: tucodb-server mcp <db_file> [--data-dir <dir>] [--allow-writes] [--read-only]"
                 );
                 return;
             }
@@ -370,7 +389,7 @@ fn run_mcp_stdio(args: &[String]) {
                 eprintln!("Error: Unknown option '{other}'");
                 process::exit(1);
             }
-            pos => graph_folder = Some(PathBuf::from(pos)),
+            pos => db_file = Some(PathBuf::from(pos)),
         }
         i += 1;
     }
@@ -389,8 +408,8 @@ fn run_mcp_stdio(args: &[String]) {
             }
         }
     } else {
-        let path = graph_folder.unwrap_or_else(|| {
-            eprintln!("Usage: tucodb-server mcp <db_dir> [--data-dir <dir>] [--allow-writes]");
+        let path = db_file.unwrap_or_else(|| {
+            eprintln!("Usage: tucodb-server mcp <db_file> [--data-dir <dir>] [--allow-writes]");
             process::exit(1);
         });
         match Database::open_with_config(&path, db_config) {

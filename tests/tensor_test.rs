@@ -5,7 +5,6 @@ use tempfile::TempDir;
 use tucodb::catalog::{
     BulkImporter, ImportConfig, MAX_TENSOR_DIM, Tensor, TensorDType, TensorType, parse_tensor,
 };
-use tucodb::storage::MAIN_DB_FILENAME;
 use tucodb::{Database, DatabaseConfig, Params, Value};
 
 /// Tensors alive in the `ty` store of `key` (nodes or edges); 0 if it has none.
@@ -17,9 +16,9 @@ fn alive(db: &Database, key: &str, ty: TensorType, is_edge: bool) -> u32 {
 }
 
 #[test]
-fn test_graph_folder_layout_and_bulk_import_tensors() {
+fn test_single_file_layout_and_bulk_import_tensors() {
     let tmp = TempDir::new().unwrap();
-    let graph_dir = tmp.path().join("articles_graph");
+    let db_file = tmp.path().join("articles_graph");
 
     let qm = r#"
 art101811 :AcademicArticle title:"Seed Paper" embedding:tensor([1.0, 0.0, 0.0, 0.0]) coords:tensor([1.0, 2.0, 3.0], FLOAT64)
@@ -33,19 +32,19 @@ art101811->art101813 :CITES embedding:tensor([0.0, 1.0, 0.0, 0.0])
 "#;
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    let summary = importer.import_from_str(qm, &graph_dir).unwrap();
+    let summary = importer.import_from_str(qm, &db_file).unwrap();
     assert_eq!(summary.parsing_errors, 0);
     assert_eq!(summary.node_count, 6);
     assert_eq!(summary.edge_count, 2);
 
-    // The graph folder holds `graph.db` alone: tensors live inside it.
-    let names: Vec<String> = std::fs::read_dir(&graph_dir)
+    // Single database file alone: tensors live inside it, and no spill files remain.
+    let names: Vec<String> = std::fs::read_dir(tmp.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, [MAIN_DB_FILENAME]);
+    assert_eq!(names, ["articles_graph"]);
 
-    let db = Database::open(&graph_dir).unwrap();
+    let db = Database::open(&db_file).unwrap();
     let emb_kid = db.catalog().get_key_id("embedding");
     let (f32x4, f64x3) = (
         TensorType::new(TensorDType::F32, 4),
@@ -561,7 +560,7 @@ LIMIT 10"#,
 #[test]
 fn t5_nan_dot_product_does_not_pin_the_top_k() {
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("t5.db")).unwrap();
     db.execute(
         r#"INSERT (Q :Q {e: tensor([1e308, -1e308], FLOAT64)}),
                   (Over :T {e: tensor([1e308, 1e308], FLOAT64)}),
@@ -613,7 +612,7 @@ fn t5_nan_dot_product_does_not_pin_the_top_k() {
 #[test]
 fn test_cosine_similarity_topk_expressions_and_null_handling() {
     let tmp = TempDir::new().unwrap();
-    let db = Database::create(tmp.path()).unwrap();
+    let db = Database::create(tmp.path().join("cos.db")).unwrap();
     db.execute(
         r#"INSERT
             (A1 :Article {emb: tensor([4.0, 0.0, 0.0, 0.0]), d: tensor([3.0, 4.0], FLOAT64)}),
@@ -1358,7 +1357,7 @@ A->B :R e:tensor([3.0, 4.0, 5.0, 6.0])
         let dir = tmp.path().join("g");
         drop(import(&dir, "A :T e:tensor([1.0, 2.0])\n"));
         // Turn the catalog entry of `e` (type 5, key 0, FLOAT32[2]) into an old one.
-        let path = dir.join("graph.db");
+        let path = dir.clone();
         let mut bytes = std::fs::read(&path).unwrap();
         let entry = [5, 0, 0, 0, 0, 0, 2, 0, 0, 0];
         let at: Vec<usize> = (0..bytes.len() - entry.len())
@@ -1631,7 +1630,7 @@ mod embedding_sized {
                 drop(db);
 
                 // Slot 0: its vector at the first vector page, its record at the first header page.
-                let file = std::fs::read(dir.join("graph.db")).unwrap();
+                let file = std::fs::read(&dir).unwrap();
                 let at = extent.first_data_page() as usize * 4096;
                 assert!(
                     file[at..at + bytes.len()] == bytes,

@@ -15,6 +15,13 @@ crate-type = ["cdylib"]
 napi = { version = "3", default-features = false, features = ["napi8"] }
 napi-derive = "3"
 tucodb = { path = "../.." }
+tucodb-server = { path = "../../server", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
+
+[features]
+default = ["server", "ui"]
+server = ["dep:tucodb-server", "dep:tokio"]
+ui = ["server", "tucodb-server/ui"]
 
 [build-dependencies]
 napi-build = "2"

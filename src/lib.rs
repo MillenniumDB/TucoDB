@@ -10,7 +10,7 @@
 //! use tucodb::{Database, Params, Value};
 //!
 //! fn main() -> tucodb::Result<()> {
-//!     let db = Database::open_or_create("my_graph")?;
+//!     let db = Database::open_or_create("my_graph.db")?;
 //!
 //!     // Auto-committed parameterized write.
 //!     db.execute_with_params(
@@ -66,11 +66,12 @@ pub mod storage;
 
 pub use catalog::{
     BulkImporter, CURRENT_FORMAT_VERSION, Catalog, CatalogStats, DateTime, DateTimeType, Decimal,
-    DeleteEdgeOutcome, DeleteNodeOutcome, EdgeId, FormatVersion, GraphCatalog, GraphPath,
-    ImportConfig, ImportSummary, IndexKind, IndexTarget, KeyId, LabelId, MutationEvent, NodeId,
-    NodeName, PageAllocator, PathStep, PropertyChange, ResolvedNode, ResolvedPath,
+    DeleteEdgeOutcome, DeleteNodeOutcome, EdgeId, ExportSummary, FormatVersion, GraphCatalog,
+    GraphPath, ImportConfig, ImportSummary, IndexKind, IndexTarget, KeyId, LabelId, MutationEvent,
+    NodeId, NodeName, PageAllocator, PathStep, PropertyChange, ResolvedNode, ResolvedPath,
     ResolvedPathStep, ResolvedValue, SecondaryIndex, SecondaryIndexMeta, StatInfo, StatType,
-    StringManager, Tensor, TensorDType, Value, ValueDiskType, ValueResolver,
+    StringManager, Tensor, TensorDType, Value, ValueDiskType, ValueResolver, export_qm,
+    export_qm_with_cancel,
 };
 pub use db::{
     Database, DatabaseConfig, DatabaseStats, LabelSchema, OwnedWriteTransaction, PropertyKeySchema,
@@ -79,6 +80,12 @@ pub use db::{
 };
 pub use error::{DatabaseError, Result};
 pub use query::explain::ExplainReport;
+pub use query::ipc::{
+    self, ColumnEncoding, DEFAULT_IPC_BATCH_SIZE, DecodedBatch, DecodedIpcStream, IPC_MAGIC,
+    IPC_MIME_TYPE, IPC_VERSION, IpcBatchBuffer, IpcMessageType, IpcStreamWriter, decode_ipc_stream,
+    encode_ipc_batch_buffer, encode_ipc_stream, encode_record_batch_body,
+    encode_record_batch_body_columns, encode_schema_body,
+};
 pub use query::{
     DeleteTarget, ExecutionContext, InsertNodeTarget, InterruptHook, MutationSummary, Params,
     PlanBuilder, UpdateAction, Var, VarType,

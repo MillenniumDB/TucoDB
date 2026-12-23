@@ -146,7 +146,7 @@ use crate::storage::extent::{
     self, DIR_ENTRIES_PER_PAGE, DIR_ENTRY_SIZE, EXTENT_CAP_PAGES, ExtentEntry, NO_FREE_SLOT,
     SLOT_RECORD_SIZE, encode_alive_record, encode_free_record,
 };
-use crate::storage::file::{FileLockError, existing_database_reason, resolve_graph_paths_in};
+use crate::storage::file::{FileLockError, existing_database_reason, resolve_db_path_in};
 use crate::storage::page::PAGE_SIZE;
 use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 
@@ -180,26 +180,31 @@ impl Write for DbFileWriter {
 }
 
 /// Spills the tensors of one class during parsing, in slot order, to two temporary files next
-/// to `graph.db`: the vector bytes and the slot records. They are laid out as extents in
-/// `graph.db` after the B+trees, then removed.
+/// to the target database file: the vector bytes and the slot records. They are laid out as
+/// extents in the database file after the B+trees, then removed.
 struct BulkTensorWriter {
     vec_writer: BufWriter<DbFileWriter>,
     rec_writer: BufWriter<DbFileWriter>,
     slot_count: u32,
 }
 
-/// The two spill files of `(key_id, ty, is_edge)` in `graph_dir`.
+/// The two spill files of `(key_id, ty, is_edge)` next to `db_file_path` in `parent_dir`.
 fn tensor_spill_paths(
-    graph_dir: &Path,
+    parent_dir: &Path,
+    db_file_path: &Path,
     key_id: u32,
     ty: TensorType,
     is_edge: bool,
 ) -> [PathBuf; 2] {
     let kind = if is_edge { "edge" } else { "node" };
+    let stem = db_file_path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| Cow::Borrowed("db"));
     let tag = format!("k{key_id}_{}_{kind}", ty.file_tag());
     [
-        graph_dir.join(format!(".import-tensor-{tag}.vec")),
-        graph_dir.join(format!(".import-tensor-{tag}.rec")),
+        parent_dir.join(format!(".{stem}.import-tensor-{tag}.vec")),
+        parent_dir.join(format!(".{stem}.import-tensor-{tag}.rec")),
     ]
 }
 
@@ -506,19 +511,16 @@ impl BulkImporter {
         &self.config
     }
 
-    /// Opens `graph.db` for a fresh import. Imports only go into a new or empty target: the
-    /// file is locked for the whole import (like an open database) and must be empty, with no
-    /// leftover rollback journal, so nothing from an older database survives.
+    /// Opens the target database file for a fresh import. Imports only go into a new or empty
+    /// file: the file is locked for the whole import (like an open database) and must be empty,
+    /// with no leftover rollback journal, so nothing from an older database survives.
     fn init_db_writer<P: AsRef<Path>>(&mut self, db_path: P) -> Result<BufWriter<DbFileWriter>> {
-        let (graph_dir, db_file_path) = resolve_graph_paths_in(&self.vfs, db_path.as_ref());
-        let created_dir = !self.vfs.exists(&graph_dir);
-        let new_dirs = self.vfs.missing_dirs(&graph_dir);
-        self.vfs.create_dir_all(&graph_dir)?;
+        let (parent_dir, db_file_path) = resolve_db_path_in(&self.vfs, db_path.as_ref())?;
+        let new_dirs = self.vfs.missing_dirs(&parent_dir);
+        self.vfs.create_dir_all(&parent_dir)?;
+        self.output.created_dir = !new_dirs.is_empty();
         self.output.new_dirs = new_dirs;
-        self.graph_dir = graph_dir;
-        if created_dir {
-            self.output.created_dir = true;
-        }
+        self.graph_dir = parent_dir;
         let db_file_preexisted = self.vfs.exists(&db_file_path);
         let db_file = self.vfs.open(&db_file_path, OpenMode::ReadWriteCreate)?;
         if !db_file_preexisted {
@@ -582,9 +584,11 @@ impl BulkImporter {
             let _ = self.vfs.remove_file(&out.db_file_path);
         }
         #[cfg(feature = "os-fs")]
-        if out.created_dir && matches!(self.vfs, Vfs::Os) {
-            // Only succeeds if the folder is empty again.
-            let _ = std::fs::remove_dir(&self.graph_dir);
+        if matches!(self.vfs, Vfs::Os) {
+            // Remove newly created parent directories deepest-first (only succeeds if empty).
+            for dir in out.new_dirs.iter().rev() {
+                let _ = std::fs::remove_dir(dir);
+            }
         }
     }
 
@@ -636,9 +640,9 @@ impl BulkImporter {
         )
     }
 
-    /// Performs a streaming bulk import from a `.qm` file on disk into `db_path` (a graph folder
-    /// containing `graph.db` and sibling tensor files, or an explicit `.db` file path), reading
-    /// line-aligned 4 MB chunks without loading the entire file into RAM.
+    /// Performs a streaming bulk import from a `.qm`, `.qm.bz2`, `.qm.gz`, `.qm.zst`, or `.qm.xz`
+    /// file on disk into `db_path` (a graph folder containing `graph.db`, or an explicit `.db`
+    /// file path), reading line-aligned 4 MB chunks without loading the entire file into RAM.
     #[cfg(feature = "os-fs")]
     pub fn import_from_file<P: AsRef<Path>, Q: AsRef<Path>>(
         &mut self,
@@ -654,23 +658,32 @@ impl BulkImporter {
             .map(|s| usize::try_from(s).unwrap_or(CHUNK_TARGET_BYTES))
             .unwrap_or(CHUNK_TARGET_BYTES)
             .clamp(MIN_BUF_BYTES, CHUNK_TARGET_BYTES);
-        let mut reader = BufReader::with_capacity(buf_cap, file);
+        let mut file_reader = BufReader::with_capacity(buf_cap, file);
+        let (mut reader, format) =
+            crate::catalog::import::decompress::AutoDecompressReader::wrap(&mut file_reader)?;
+        let effective_hint = match format {
+            crate::catalog::import::decompress::CompressionFormat::Plain => size_hint,
+            _ => size_hint.map(|s| s.saturating_mul(4)),
+        };
         self.run_import(|this| {
-            this.import_from_reader_inner(&mut reader, db_path, CHUNK_TARGET_BYTES, size_hint)
+            this.import_from_reader_inner(&mut reader, db_path, CHUNK_TARGET_BYTES, effective_hint)
         })
     }
 
-    /// Performs a streaming bulk import from any [`BufRead`] source (such as `stdin` piped from
-    /// `bzcat` / `zcat` or a `BufReader<File>`), reading line-aligned chunks without buffering
-    /// the entire input stream in memory.
+    /// Performs a streaming bulk import from any [`BufRead`] source (plain `.qm`, `.qm.bz2`,
+    /// `.qm.gz`, `.qm.zst`, or `.qm.xz` via magic-byte detection — including `stdin`, HTTP
+    /// streams, or a `BufReader<File>`), reading line-aligned chunks without buffering the entire
+    /// input stream in memory.
     pub fn import_from_reader<R: BufRead, P: AsRef<Path>>(
         &mut self,
         reader: &mut R,
         db_path: P,
     ) -> Result<ImportSummary> {
         const CHUNK_TARGET_BYTES: usize = 4 * 1024 * 1024;
+        let (mut decompressed, _) =
+            crate::catalog::import::decompress::AutoDecompressReader::wrap(reader)?;
         self.run_import(|this| {
-            this.import_from_reader_inner(reader, db_path, CHUNK_TARGET_BYTES, None)
+            this.import_from_reader_inner(&mut decompressed, db_path, CHUNK_TARGET_BYTES, None)
         })
     }
 
@@ -1594,7 +1607,12 @@ impl BulkImporter {
         while let Some(tok) = lexer.next_token() {
             match tok {
                 Token::Endline => break,
-                Token::Identifier(key) => {
+                Token::Identifier(_) | Token::StringLiteral(_) => {
+                    let key: Cow<'a, str> = match tok {
+                        Token::Identifier(s) => Cow::Borrowed(s),
+                        Token::StringLiteral(s) => s,
+                        _ => unreachable!(),
+                    };
                     match lexer.next_token() {
                         Some(Token::Colon) => {}
                         Some(Token::Endline) | None => {
@@ -1630,7 +1648,7 @@ impl BulkImporter {
 
                     let Some((key_id, val_rec)) = self.encode_property_value(
                         line,
-                        key,
+                        &key,
                         edge_id,
                         true,
                         val_tok,
@@ -1771,7 +1789,12 @@ impl BulkImporter {
                         }
                     }
                 }
-                Token::Identifier(key) => {
+                Token::Identifier(_) | Token::StringLiteral(_) => {
+                    let key: Cow<'a, str> = match current_tok {
+                        Token::Identifier(s) => Cow::Borrowed(s),
+                        Token::StringLiteral(s) => s,
+                        _ => unreachable!(),
+                    };
                     // Expect colon
                     match lexer.next_token() {
                         Some(Token::Colon) => {}
@@ -1813,7 +1836,7 @@ impl BulkImporter {
 
                     let Some((key_id, val_rec)) = self.encode_property_value(
                         line,
-                        key,
+                        &key,
                         node_id,
                         false,
                         val_tok,
@@ -1922,7 +1945,8 @@ impl BulkImporter {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
                     let dir = &self.graph_dir;
-                    let paths = tensor_spill_paths(dir, key_id, ty, is_edge);
+                    let paths =
+                        tensor_spill_paths(dir, &self.output.db_file_path, key_id, ty, is_edge);
                     self.output.spill_files.extend(paths.iter().cloned());
                     e.insert(BulkTensorWriter::create(&self.vfs, &paths)?)
                 }
@@ -2563,21 +2587,20 @@ mod durability_tests {
     use super::*;
     use crate::storage::vfs::tests::OS_DIR_SYNCS;
 
-    /// S11: an import syncs its files and directories before reporting success: the graph
-    /// folder (new entry `graph.db`) and the parent of every folder it
-    /// created. Before, nothing was synced, not even `graph.db`'s contents.
+    /// S11: an import syncs its files and directories before reporting success: the database
+    /// file's parent folder and the parent of every folder it created.
     #[test]
     fn import_syncs_new_folders() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let graph_dir = tmp.path().join("a").join("b");
+        let db_file = tmp.path().join("a").join("b").join("my_graph.db");
         OS_DIR_SYNCS.with(|d| d.borrow_mut().clear());
         let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
         importer
-            .import_from_str("N1 :N v:1 e:tensor([1.0, 2.0])\nN1 -> N1 :E\n", &graph_dir)
+            .import_from_str("N1 :N v:1 e:tensor([1.0, 2.0])\nN1 -> N1 :E\n", &db_file)
             .unwrap();
         let synced = OS_DIR_SYNCS.with(|d| d.borrow().clone());
         for dir in [
-            graph_dir.clone(),
+            tmp.path().join("a").join("b"),
             tmp.path().join("a"),
             tmp.path().to_path_buf(),
         ] {

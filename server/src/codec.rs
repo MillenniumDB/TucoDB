@@ -212,6 +212,69 @@ fn encode_plain(val: &ResolvedValue) -> JsonValue {
     }
 }
 
+/// Formats a [`ResolvedValue`] as a single CSV cell string (prior to RFC 4180 quoting).
+pub fn format_csv_cell(val: &ResolvedValue) -> String {
+    match val {
+        ResolvedValue::Null => String::new(),
+        ResolvedValue::Bool(b) => b.to_string(),
+        ResolvedValue::String(s) | ResolvedValue::Label(s) | ResolvedValue::Key(s) => s.to_string(),
+        ResolvedValue::Int(i) => i.to_string(),
+        ResolvedValue::Double(f) => f.to_string(),
+        ResolvedValue::Decimal(d) => d.to_string(),
+        ResolvedValue::DateTime(dt) => dt.to_iso_string(),
+        ResolvedValue::Node(n) => n.name.to_string(),
+        ResolvedValue::Edge(id) => format!("_e{id}"),
+        ResolvedValue::Path(p) => {
+            if p.nodes.is_empty() {
+                return "()".to_string();
+            }
+            let mut out = format!("({})", p.nodes[0].name);
+            for (i, step) in p.steps.iter().enumerate() {
+                if step.inverse {
+                    out.push_str(&format!("<-[:{}]-", step.label));
+                } else {
+                    out.push_str(&format!("-[:{}]->", step.label));
+                }
+                if let Some(next_node) = p.nodes.get(i + 1) {
+                    out.push_str(&format!("({})", next_node.name));
+                }
+            }
+            out
+        }
+        ResolvedValue::List(_) | ResolvedValue::Dict(_) | ResolvedValue::Tensor(_) => {
+            encode_plain(val).to_string()
+        }
+    }
+}
+
+/// Appends one RFC 4180 CSV row followed by `\n` to `out`.
+pub fn write_csv_row<I, S>(out: &mut String, cells: I)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    for (idx, cell) in cells.into_iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let s = cell.as_ref();
+        if s.contains([',', '"', '\n', '\r']) {
+            out.push('"');
+            for ch in s.chars() {
+                if ch == '"' {
+                    out.push_str("\"\"");
+                } else {
+                    out.push(ch);
+                }
+            }
+            out.push('"');
+        } else {
+            out.push_str(s);
+        }
+    }
+    out.push('\n');
+}
+
 /// Decodes an optional JSON params map into TucoDB [`Params`].
 pub fn decode_params(params: Option<&Map<String, JsonValue>>) -> Result<Params, ApiError> {
     let mut out = Params::new();

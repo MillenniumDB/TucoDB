@@ -4,9 +4,11 @@ use tucodb::{Database, DatabaseConfig, Value};
 
 fn create_agg_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("agg.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     db.execute(
         r#"INSERT
@@ -229,9 +231,11 @@ fn test_having_global_without_group_by() {
 #[test]
 fn test_count_distinct_star() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("agg.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // Diamond: A -> B -> D and A -> C -> D produces two 2-hop paths with identical (?a, ?d)
     db.execute(
@@ -346,9 +350,11 @@ fn test_distinct_sum_avg_and_nan_decimal_semantics() {
 
     // 1. End-to-end SUM(DISTINCT) and AVG(DISTINCT) + non-numeric skip
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("agg.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
     db.execute(
         r#"INSERT
             (N1 :Item {v: 10}),

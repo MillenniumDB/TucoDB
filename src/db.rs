@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
 use crate::catalog::{
-    BulkImporter, FormatVersion, GraphCatalog, ImportConfig, ImportSummary, IndexTarget, NodeId,
-    NodeName, SecondaryIndex, SecondaryIndexMeta, TensorDType, Value,
+    BulkImporter, ExportSummary, FormatVersion, GraphCatalog, ImportConfig, ImportSummary,
+    IndexTarget, NodeId, NodeName, SecondaryIndex, SecondaryIndexMeta, TensorDType, Value,
+    ValueResolver, export_qm, export_qm_with_cancel,
 };
 use crate::error::{DatabaseError, Result};
 use crate::platform::time::Instant;
@@ -17,6 +18,7 @@ use crate::query::context::{ExecutionContext, InterruptHook};
 use crate::query::executor::binding_iter::BindingIter;
 use crate::query::executor::update::{MutationSummary, execute_update_with_hook};
 use crate::query::explain::{ExplainReport, run_explain_with_params};
+use crate::query::ipc::{DEFAULT_IPC_BATCH_SIZE, IpcStreamWriter};
 use crate::query::logical::expr::DerivedExpr;
 use crate::query::logical::op::Op;
 use crate::query::optimizer::Optimizer;
@@ -26,7 +28,8 @@ use crate::query::var::{Var, VarManager};
 use crate::storage::buffer_manager::{
     BufferManager, BufferPoolStats, DEFAULT_EMBEDDED_BUFFER_POOL_BYTES,
 };
-use crate::storage::file::{existing_database_reason, resolve_graph_paths_in};
+use crate::storage::file::{existing_database_reason, has_tucodb_magic_in, resolve_db_path_in};
+use crate::storage::journal::journal_path_for;
 use crate::storage::lock::lock_recover;
 use crate::storage::text_search::{
     SearchType, TextIndexBuildSummary, TextIndexConfig, TextSearchHit,
@@ -579,19 +582,31 @@ impl std::fmt::Debug for Database {
 }
 
 impl Database {
-    /// Opens an existing `.db` file using the default embedded configuration (64 MB buffer pool).
+    /// Opens an existing single-file database using the default embedded configuration (64 MB buffer pool).
+    ///
+    /// Any filename is accepted; TucoDB verifies the database magic number in Page 0.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         Self::open_with_config(path, DatabaseConfig::default())
     }
 
-    /// Opens an existing graph folder (containing `graph.db`) or `.db` file with explicit [`DatabaseConfig`].
+    /// Opens an existing single-file database with explicit [`DatabaseConfig`].
+    ///
+    /// Any filename is accepted; TucoDB verifies the database magic number in Page 0.
     pub fn open_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
-        let (_graph_dir, db_file) = resolve_graph_paths_in(&config.vfs, path.as_ref());
+        let (_parent_dir, db_file) = resolve_db_path_in(&config.vfs, path.as_ref())?;
         if !config.vfs.exists(&db_file) {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("Database file '{}' does not exist", db_file.display()),
             )));
+        }
+        if !config.vfs.exists(&journal_path_for(&db_file))
+            && !has_tucodb_magic_in(&config.vfs, &db_file)?
+        {
+            return Err(DatabaseError::CorruptedDatabase(
+                db_file,
+                "Invalid magic number in Page 0 (not a TucoDB database file)".into(),
+            ));
         }
 
         let buffer_manager =
@@ -604,7 +619,7 @@ impl Database {
         let catalog = Arc::new(GraphCatalog::open(buffer_manager.clone(), graph_id)?);
 
         Ok(Self {
-            path: path.as_ref().to_path_buf(),
+            path: db_file,
             config,
             buffer_manager,
             catalog,
@@ -612,13 +627,14 @@ impl Database {
         })
     }
 
-    /// Creates a new empty database folder (or `.db` file) using the default embedded configuration.
+    /// Creates a new empty single-file database using the default embedded configuration.
     /// Fails with `AlreadyExists` if the target database file already contains data (> 0 bytes).
     pub fn create<P: AsRef<Path>>(path: P) -> Result<Self> {
         Self::create_with_config(path, DatabaseConfig::default())
     }
 
-    /// Creates a new empty database folder (or `.db` file) with explicit [`DatabaseConfig`].
+    /// Creates a new empty single-file database with explicit [`DatabaseConfig`].
+    /// Any filename is accepted; parent directories are created automatically if missing.
     pub fn create_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
         if config.read_only {
             return Err(DatabaseError::Io(io::Error::new(
@@ -627,7 +643,7 @@ impl Database {
             )));
         }
 
-        let (graph_dir, db_file) = resolve_graph_paths_in(&config.vfs, path.as_ref());
+        let (parent_dir, db_file) = resolve_db_path_in(&config.vfs, path.as_ref())?;
         let db_len = config.vfs.file_len(&db_file).unwrap_or(0);
         if let Some(reason) = existing_database_reason(&config.vfs, &db_file, db_len)? {
             return Err(DatabaseError::Io(io::Error::new(
@@ -639,8 +655,8 @@ impl Database {
             )));
         }
 
-        let new_dirs = config.vfs.missing_dirs(&graph_dir);
-        config.vfs.create_dir_all(&graph_dir)?;
+        let new_dirs = config.vfs.missing_dirs(&parent_dir);
+        config.vfs.create_dir_all(&parent_dir)?;
 
         let buffer_manager =
             BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
@@ -657,7 +673,7 @@ impl Database {
             .make_new_files_durable(std::slice::from_ref(&db_file), &new_dirs)?;
 
         Ok(Self {
-            path: path.as_ref().to_path_buf(),
+            path: db_file,
             config,
             buffer_manager,
             catalog,
@@ -665,18 +681,19 @@ impl Database {
         })
     }
 
-    /// Opens an existing database if non-empty, or initializes a brand new empty database.
+    /// Opens an existing single-file database if non-empty, or initializes a brand new empty database.
     pub fn open_or_create<P: AsRef<Path>>(path: P) -> Result<Self> {
         Self::open_or_create_with_config(path, DatabaseConfig::default())
     }
 
-    /// Opens an existing database if non-empty, or initializes a new one with explicit config.
+    /// Opens an existing single-file database if non-empty, or initializes a new one with explicit config.
     pub fn open_or_create_with_config<P: AsRef<Path>>(
         path: P,
         config: DatabaseConfig,
     ) -> Result<Self> {
-        let (_graph_dir, db_file) = resolve_graph_paths_in(&config.vfs, path.as_ref());
-        let exists_and_non_empty = config.vfs.file_len(&db_file).is_ok_and(|len| len > 0);
+        let (_parent_dir, db_file) = resolve_db_path_in(&config.vfs, path.as_ref())?;
+        let exists_and_non_empty = config.vfs.file_len(&db_file).is_ok_and(|len| len > 0)
+            || config.vfs.exists(&journal_path_for(&db_file));
         if exists_and_non_empty {
             Self::open_with_config(path, config)
         } else {
@@ -725,6 +742,28 @@ impl Database {
         let summary = importer.import_from_reader(reader, &db_path)?;
         let db = Self::open_with_config(db_path, db_config)?;
         Ok((db, summary))
+    }
+
+    /// Streams the entire graph to `writer` in lossless Quad Model (`.qm`) text format while
+    /// holding a shared read permit for point-in-time consistency.
+    pub fn export_qm_to_writer<W: io::Write>(&self, writer: &mut W) -> Result<ExportSummary> {
+        self.with_read_lock(|| export_qm(&self.catalog, writer))
+    }
+
+    /// Like [`Self::export_qm_to_writer`], with cooperative cancellation via `cancel_token`.
+    pub fn export_qm_to_writer_with_cancel<W: io::Write>(
+        &self,
+        writer: &mut W,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<ExportSummary> {
+        self.with_read_lock(|| export_qm_with_cancel(&self.catalog, writer, Some(&cancel_token)))
+    }
+
+    /// Streams the entire graph to a `.qm` file at `path` (creating or overwriting it).
+    #[cfg(feature = "os-fs")]
+    pub fn export_qm_to_file<P: AsRef<Path>>(&self, path: P) -> Result<ExportSummary> {
+        let mut file = std::fs::File::create(path)?;
+        self.export_qm_to_writer(&mut file)
     }
 
     /// Returns the filesystem path backing this database.
@@ -1142,6 +1181,68 @@ impl Database {
             finished: false,
             _read_permit: read_permit,
         })
+    }
+
+    /// Executes a read query and encodes the result as a TucoDB Columnar IPC (`TIPC`) byte buffer.
+    pub fn query_ipc(&self, mql: &str, params: &Params, batch_size: usize) -> Result<Vec<u8>> {
+        self.query_ipc_with_cancel(mql, params, batch_size, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Like [`Self::query_ipc`], with cooperative cancellation via `cancel_token`.
+    pub fn query_ipc_with_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        batch_size: usize,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        self.query_ipc_to_writer(mql, params, batch_size, cancel_token, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// Streams a read query directly into `writer` as framed TIPC columnar `RecordBatch`es.
+    ///
+    /// Returns the total number of rows written.
+    pub fn query_ipc_to_writer<W: io::Write>(
+        &self,
+        mql: &str,
+        params: &Params,
+        batch_size: usize,
+        cancel_token: Arc<AtomicBool>,
+        writer: &mut W,
+    ) -> Result<u64> {
+        let started = Instant::now();
+        let batch_size = if batch_size == 0 {
+            DEFAULT_IPC_BATCH_SIZE
+        } else {
+            batch_size.clamp(1, 65_536)
+        };
+        let mut stream = self.query_stream_with_cancel(mql, params, cancel_token)?;
+        let cols: Vec<String> = stream.columns().to_vec();
+        let num_cols = cols.len();
+        let mut ipc = IpcStreamWriter::new(writer);
+        ipc.write_schema(&cols)?;
+
+        let mut resolver = ValueResolver::new(&self.catalog);
+        let mut batch = crate::query::ipc::IpcBatchBuffer::new(num_cols, batch_size);
+        let mut total_rows: u64 = 0;
+
+        while let Some(row) = stream.next_row()? {
+            batch.push_row(row.into_values(), &mut resolver)?;
+            total_rows += 1;
+            if batch.num_rows() >= batch_size {
+                ipc.write_batch_buffer(&batch)?;
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            ipc.write_batch_buffer(&batch)?;
+        }
+        drop(stream);
+        ipc.write_eos(total_rows, started.elapsed().as_secs_f64() * 1000.0)?;
+        ipc.flush()?;
+        Ok(total_rows)
     }
 
     /// Executes an arbitrary MQL statement — a read query, an auto-committed transactional
@@ -1613,7 +1714,8 @@ mod commit_point_tests {
     #[test]
     fn failed_commit_point_rolls_back() {
         let dir = tempfile::TempDir::new().unwrap();
-        let db = Database::create(dir.path()).unwrap();
+        let db_path = dir.path().join("test.db");
+        let db = Database::create(&db_path).unwrap();
         db.execute("INSERT (N1 :N {v: 1})").unwrap();
 
         FAIL_COMMIT.with(|f| f.set(true));
@@ -1622,7 +1724,7 @@ mod commit_point_tests {
         assert!(res.is_err());
         assert_eq!(value_of_v(&db), Value::Int(1));
         drop(db);
-        let db = Database::open(dir.path()).unwrap();
+        let db = Database::open(&db_path).unwrap();
         assert_eq!(value_of_v(&db), Value::Int(1));
     }
 
@@ -1631,20 +1733,21 @@ mod commit_point_tests {
     #[test]
     fn journal_left_after_commit_keeps_commit() {
         let dir = tempfile::TempDir::new().unwrap();
-        let db = Database::create(dir.path()).unwrap();
+        let db_path = dir.path().join("test.db");
+        let db = Database::create(&db_path).unwrap();
         db.execute("INSERT (N1 :N {v: 1})").unwrap();
 
         FAIL_REMOVE.with(|f| f.set(true));
         let res = db.execute("MATCH (?n :N) SET ?n.v = 2");
         FAIL_REMOVE.with(|f| f.set(false));
         res.unwrap();
-        let journal = crate::storage::journal::journal_path_for(&dir.path().join("graph.db"));
+        let journal = crate::storage::journal::journal_path_for(&db_path);
         assert!(
             journal.exists(),
             "the test needs the journal to be left behind"
         );
         drop(db);
-        let db = Database::open(dir.path()).unwrap();
+        let db = Database::open(&db_path).unwrap();
         assert_eq!(value_of_v(&db), Value::Int(2));
         assert!(!journal.exists());
     }
@@ -1653,7 +1756,8 @@ mod commit_point_tests {
     #[test]
     fn flush_is_a_journaled_transaction() {
         let dir = tempfile::TempDir::new().unwrap();
-        let db = Database::create(dir.path()).unwrap();
+        let db_path = dir.path().join("test.db");
+        let db = Database::create(&db_path).unwrap();
         db.execute("INSERT (N1 :N {v: 1})").unwrap();
         FAIL_COMMIT.with(|f| f.set(true));
         assert!(
@@ -1662,10 +1766,10 @@ mod commit_point_tests {
         );
         FAIL_COMMIT.with(|f| f.set(false));
         db.flush().unwrap();
-        let journal = crate::storage::journal::journal_path_for(&dir.path().join("graph.db"));
+        let journal = crate::storage::journal::journal_path_for(&db_path);
         assert!(!journal.exists());
         drop(db);
-        let db = Database::open(dir.path()).unwrap();
+        let db = Database::open(&db_path).unwrap();
         assert_eq!(value_of_v(&db), Value::Int(1));
     }
 }

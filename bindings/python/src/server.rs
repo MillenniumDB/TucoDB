@@ -41,7 +41,9 @@ fn build_config(
     timeout_ms: Option<u64>,
     max_timeout_ms: Option<u64>,
     max_concurrent: Option<usize>,
+    max_upload_mb: Option<usize>,
     cors_origins: Option<Vec<String>>,
+    ui: bool,
     flush_on_shutdown: bool,
 ) -> PyResult<(ServerConfig, SocketAddr)> {
     let ip: IpAddr = host
@@ -50,6 +52,7 @@ fn build_config(
     let mut cfg = ServerConfig::default()
         .with_bind_addr(SocketAddr::new(ip, port))
         .with_allow_unauthenticated(allow_unauthenticated)
+        .with_serve_ui(ui)
         .with_flush_on_shutdown(flush_on_shutdown);
     if let Some(token) = admin_token {
         cfg = cfg.with_admin_token(token);
@@ -62,6 +65,9 @@ fn build_config(
     }
     if let Some(n) = max_concurrent {
         cfg = cfg.with_max_concurrent_queries(n);
+    }
+    if let Some(mb) = max_upload_mb {
+        cfg = cfg.with_max_upload_bytes(mb.saturating_mul(1024 * 1024));
     }
     if let Some(origins) = cors_origins {
         cfg = cfg.with_cors_origins(origins);
@@ -82,6 +88,7 @@ fn build_config(
 pub struct PyServer {
     addr: SocketAddr,
     url: String,
+    ui_enabled: bool,
     read_only: bool,
     shutdown_tx: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -89,6 +96,7 @@ pub struct PyServer {
 
 impl PyServer {
     fn start(py: Python<'_>, source: Source, cfg: ServerConfig, read_only: bool) -> PyResult<Self> {
+        let ui_enabled = cfg!(feature = "ui") && cfg.serve_ui;
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<SocketAddr, String>>();
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
@@ -136,6 +144,7 @@ impl PyServer {
         Ok(Self {
             url: format!("http://{addr}"),
             addr,
+            ui_enabled,
             read_only,
             shutdown_tx: Some(shutdown_tx),
             thread: Some(thread),
@@ -172,8 +181,10 @@ impl PyServer {
         timeout_ms=None,
         max_timeout_ms=None,
         max_concurrent=None,
+        max_upload_mb=None,
         cors_origins=None,
         data_dir=None,
+        ui=false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -189,9 +200,17 @@ impl PyServer {
         timeout_ms: Option<u64>,
         max_timeout_ms: Option<u64>,
         max_concurrent: Option<usize>,
+        max_upload_mb: Option<usize>,
         cors_origins: Option<Vec<String>>,
         data_dir: Option<PathBuf>,
+        ui: bool,
     ) -> PyResult<Self> {
+        if ui && !cfg!(feature = "ui") {
+            return Err(PyRuntimeError::new_err(
+                "Admin UI requested (ui=True) but this tucodb build lacks the 'ui' feature",
+            ));
+        }
+
         if let Some(dir) = data_dir {
             if path_or_db.is_some() {
                 return Err(PyValueError::new_err(
@@ -209,7 +228,9 @@ impl PyServer {
                 timeout_ms,
                 max_timeout_ms,
                 max_concurrent,
+                max_upload_mb,
                 cors_origins,
+                ui,
                 true,
             )?;
             return Self::start(py, Source::Multi(dir, db_cfg), cfg, read_only);
@@ -231,7 +252,9 @@ impl PyServer {
                 timeout_ms,
                 max_timeout_ms,
                 max_concurrent,
+                max_upload_mb,
                 cors_origins,
+                ui,
                 false,
             )?;
             return Self::start(py, Source::Shared(handle), cfg, ro);
@@ -262,7 +285,9 @@ impl PyServer {
             timeout_ms,
             max_timeout_ms,
             max_concurrent,
+            max_upload_mb,
             cors_origins,
+            ui,
             true,
         )?;
         Self::start(py, Source::Owned(Arc::new(db)), cfg, read_only)
@@ -272,6 +297,18 @@ impl PyServer {
     #[getter]
     fn url(&self) -> String {
         self.url.clone()
+    }
+
+    /// The Admin UI URL (e.g. `http://127.0.0.1:7687/ui/`), or `None` if `ui=False`.
+    #[getter]
+    fn ui_url(&self) -> Option<String> {
+        self.ui_enabled.then(|| format!("{}/ui/", self.url))
+    }
+
+    /// Whether the embedded Admin UI is enabled on this server.
+    #[getter]
+    fn ui_enabled(&self) -> bool {
+        self.ui_enabled
     }
 
     /// The actual bound port (useful when started with `port=0`).
@@ -352,8 +389,10 @@ impl PyServer {
     timeout_ms=None,
     max_timeout_ms=None,
     max_concurrent=None,
+    max_upload_mb=None,
     cors_origins=None,
     data_dir=None,
+    ui=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn serve(
@@ -369,8 +408,10 @@ pub fn serve(
     timeout_ms: Option<u64>,
     max_timeout_ms: Option<u64>,
     max_concurrent: Option<usize>,
+    max_upload_mb: Option<usize>,
     cors_origins: Option<Vec<String>>,
     data_dir: Option<PathBuf>,
+    ui: bool,
 ) -> PyResult<()> {
     let mut server = PyServer::new(
         py,
@@ -385,13 +426,18 @@ pub fn serve(
         timeout_ms,
         max_timeout_ms,
         max_concurrent,
+        max_upload_mb,
         cors_origins,
         data_dir,
+        ui,
     )?;
     eprintln!(
         "TucoDB server listening on {} (read_only={})",
         server.url, server.read_only
     );
+    if let Some(ui_url) = server.ui_url() {
+        eprintln!("Admin UI available at {ui_url}");
+    }
     let result = loop {
         if let Err(e) = py.check_signals() {
             break Err(e);

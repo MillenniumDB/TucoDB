@@ -6,9 +6,11 @@ use tucodb::{Database, DatabaseConfig, Value};
 
 fn create_graph_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // Diamond + chain + cycle + multi-label edges:
     //   N1 --Knows--> N2 --Knows--> N4 --Knows--> N5
@@ -321,9 +323,11 @@ fn test_unfixed_composite_direction_selection_and_nullable() {
 #[test]
 fn test_all_shortest_dag_multi_diamond_and_multi_final_and_empty_optional() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // 3 chained diamonds: S -> {A1, A2} -> M1 -> {B1, B2} -> M2 -> {C1, C2} -> T (2^3 = 8 shortest walks)
     db.execute(
@@ -456,9 +460,11 @@ fn test_path_value_edge_labels_directions_str_and_multi_path_vars() {
 #[test]
 fn test_gql_trails_simple_acyclic_semantics() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // Figure-8 graph on A with two cycles A->B->A and A->C->A, plus branch A->D and C->D:
     //   A -> B -> A
@@ -570,9 +576,11 @@ fn test_gql_trails_simple_acyclic_semantics() {
 #[test]
 fn test_gql_shortest_k_and_groups_walks_and_errors() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // Multi-length DAG + cycle:
     //   S -> T                       (len 1: 1 walk)
@@ -1281,9 +1289,11 @@ fn query_unfixed_paths(
 
 fn build_db_from_spec(nodes: &[&str], edges: &[OracleEdge]) -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
     let mut parts: Vec<String> = nodes.iter().map(|n| format!("({n} :Node)")).collect();
     for e in edges {
         parts.push(format!("({})-[:{}]->({})", e.from, e.label, e.to));
@@ -2108,9 +2118,11 @@ fn test_dense_bitset_sorted_cursor_single_label_and_hub_skew() {
     // - Parallel-edge deduplication (duplicate H0 -[:E]-> M0)
     // - Reusable scratch buffers across multi-probe joins
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     let mut stmts = vec![
         "(H0 :Hub)".to_string(),
@@ -3680,7 +3692,7 @@ fn test_rpq_automaton_quantifiers_inverted_groups_and_multi_final_hub_skew() {
     {
         let tmp = TempDir::new().unwrap();
         let db = Database::create_with_config(
-            tmp.path(),
+            tmp.path().join("path.db"),
             DatabaseConfig::default().with_buffer_pool_mb(4),
         )
         .unwrap();
@@ -3737,7 +3749,7 @@ fn test_rpq_automaton_quantifiers_inverted_groups_and_multi_final_hub_skew() {
     {
         let tmp = TempDir::new().unwrap();
         let db = Database::create_with_config(
-            tmp.path(),
+            tmp.path().join("path.db"),
             DatabaseConfig::default().with_buffer_pool_mb(4),
         )
         .unwrap();
@@ -3800,7 +3812,7 @@ fn test_rpq_corner_cases_empty_isolated_same_var_endpoint_only_clauses_and_error
     {
         let tmp = TempDir::new().unwrap();
         let db = Database::create_with_config(
-            tmp.path(),
+            tmp.path().join("path.db"),
             DatabaseConfig::default().with_buffer_pool_mb(4),
         )
         .unwrap();
@@ -4073,9 +4085,11 @@ fn test_path_materialization_elision_correctness() {
     //   S -> M2 -> T
     //   ISO (disconnected)
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
     db.execute(
         "INSERT (S :N), (M1 :N), (M2 :N), (T :N), (ISO :N), \
          (S)-[:E]->(M1), (M1)-[:E]->(T), (S)-[:E]->(M2), (M2)-[:E]->(T)",
@@ -4198,9 +4212,11 @@ fn test_restricted_check_co_reachability_and_fallback() {
     //    P0 -[:A]-> P3 -[:A]-> P4 -[:B]-> P5 -[:C]-> P2 (valid ACYCLIC len 4 under :A+ / :B / :C!)
     // 3. Dead-end clique trap attached to P0 (K4) that cannot reach P2 or DEAD.
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
     db.execute(
         "INSERT (L1 :N), (L2 :N), (L3 :N), (DEAD :N), \
          (L1)-[:E]->(L2), (L2)-[:E]->(L3), (L3)-[:E]->(L1), \
@@ -4270,9 +4286,11 @@ fn test_restricted_check_co_reachability_and_fallback() {
 #[test]
 fn test_csr_cache_lazy_promotion_and_acid_invalidation() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(8))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(8),
+    )
+    .unwrap();
 
     // Create a 120-node component N0..N119 with ~720 :Knows edges (incl. parallel edges on N0->N1)
     // plus an isolated node U0.
@@ -4389,9 +4407,11 @@ fn test_ms_bfs_join_and_unfixed_correctness() {
     // 140 nodes (> 2 full 64-wide MS-BFS batches!) across two components + isolated nodes +
     // duplicate lhs sources via two groups pointing to the same starting node.
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(8))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("path.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(8),
+    )
+    .unwrap();
 
     let mut parts = Vec::new();
     // 70-node cyclic ring R0..R69 (:Src + :E) + alternating (:A / :B)
@@ -4560,7 +4580,7 @@ fn test_opt10_degree_flip_1hop_and_wide_alt_fusion() {
 
     let dir = tempfile::tempdir().unwrap();
     let db = Database::create_with_config(
-        dir.path(),
+        dir.path().join("opt10.db"),
         DatabaseConfig::default().with_buffer_pool_mb(16),
     )
     .unwrap();

@@ -20,7 +20,7 @@ npm install tucodb
 ```js
 import { openOrCreate, Tensor } from "tucodb";
 
-const db = openOrCreate("my_graph");
+const db = openOrCreate("my_graph.db");
 try {
   // Each execute() is its own transaction. Pass values as $parameters.
   db.execute("INSERT (Ada :Person {name: $name, emb: $emb})", {
@@ -45,8 +45,9 @@ try {
 ```
 
 `open(path, { readOnly, bufferPoolMb })` opens an existing database, `create(path)` makes a new
-one, and `openOrCreate` does whichever is needed. A database is a folder; see
-[the graph folder](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/cli.md#the-graph-folder-and-backups).
+one, and `openOrCreate` does whichever is needed. A database is a single file (any filename works;
+TucoDB checks the magic number); see
+[the database file and backups](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/cli.md#the-database-file-and-backups).
 `Database` supports `using` (`Symbol.dispose`), so it can close itself.
 
 ## API
@@ -111,6 +112,44 @@ t.toTypedArray(); t.toArray();        // Float32Array / Float64Array, or number[
 
 A `Float32Array` or `Float64Array` can also be a query parameter as it is. A plain array is a list
 value, not a tensor, so distances to it are `NULL`: wrap it in `new Tensor(...)`.
+
+## Columnar Binary IPC (`TIPC`)
+
+For large result sets or dense embedding matrices, use TucoDB's zero-copy columnar IPC APIs
+(`queryColumnar`, `queryColumnarAsync`, `queryIpcStream`, or raw `queryIpc` / `queryIpcAsync`):
+
+```js
+import { open } from "tucodb";
+
+const db = open("my_graph.db");
+const res = await db.queryColumnarAsync("MATCH (?n :Item) RETURN ?n.rank, ?n.vec");
+const batch = res.batches[0];
+const ranks = batch.column("?n.rank").asInt64();   // zero-copy BigInt64Array
+const matrix = batch.column("?n.vec").asFloat32(); // zero-copy flat (N * dim) Float32Array
+const cols = res.toColumns();                      // { "n.rank": [...], "n.vec": [...] }
+
+for await (const b of db.queryIpcStream("MATCH (?n :Item) RETURN ?n.rank, ?n.vec", undefined, { batchSize: 1024 })) {
+  console.log(b.numRows, b.column("?n.vec").asFloat32());
+}
+```
+
+## Embedded HTTP server & Admin UI
+
+The native addon includes the embedded `tucodb-server` with Admin UI support:
+
+```js
+import { Server, open, ui } from "tucodb";
+
+// Start a multi-graph server with Admin UI at /ui/ (supports nested namespaces & .qm/.bz2/.gz/.zst/.xz imports)
+const srv = ui({ dataDir: "./graphs", port: 7687 });
+console.log("Admin UI:", srv.uiUrl);
+
+// Or serve an already-open embedded Database handle (shares the same buffer pool & lock)
+const db = open("my_graph");
+const handle = new Server(db, { port: 0, ui: true });
+console.log(handle.uiUrl);
+handle.stop();
+```
 
 ## Documentation
 

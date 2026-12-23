@@ -1,68 +1,75 @@
+use std::io::{self, BufReader, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::header::{
-    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, ORIGIN,
+    ACCEPT, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
+    ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE,
+    ORIGIN,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue, json};
+use tokio_stream::StreamExt;
 use tucodb::ValueResolver;
 
 use crate::auth::{AuthIdentity, TokenMetadata, TokenRole, extract_bearer};
 use crate::codec::{
     DatabaseStatsDto, ExplainReportDto, ImportSummaryDto, MutationSummaryDto, OutputFormat,
-    SchemaSummaryDto, decode_params, encode_resolved_value,
+    SchemaSummaryDto, decode_params, encode_resolved_value, format_csv_cell, write_csv_row,
 };
-use crate::db_manager::{DEFAULT_DB_NAME, DatabaseEntry};
+use crate::db_manager::{
+    DEFAULT_DB_NAME, DatabaseEntry, NamespaceEntry, join_db_name, split_namespace, validate_db_name,
+};
 use crate::error::ApiError;
-use crate::snapshot::export_snapshot_tar;
 use crate::state::AppState;
-use crate::stream::spawn_ndjson_query_stream;
+use crate::stream::{
+    spawn_csv_query_stream, spawn_ipc_query_stream, spawn_ndjson_query_stream,
+    spawn_qm_export_stream, spawn_snapshot_stream,
+};
 
 const PROTOCOL_VERSION: u32 = 1;
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Builds the complete `/v1` Axum router.
 pub fn build_router(state: Arc<AppState>) -> Router {
-    let upload_limit = state.config.max_upload_bytes;
     let json_limit = state.config.max_json_body_bytes;
 
-    let upload_routes = Router::new()
-        .route("/v1/dbs/{name}/import", post(import_database))
+    // Arbitrary nested graph paths (`/v1/dbs/{*rest}`) handle both JSON actions (bounded by
+    // `max_json_body_bytes` in `read_json_body`) and streaming `.qm`/snapshot uploads (bounded by
+    // `max_upload_bytes`), so Axum's global body limit is disabled on this wildcard route.
+    let db_wildcard_routes = Router::new()
         .route(
-            "/v1/dbs/{name}/snapshot",
-            get(export_snapshot).post(restore_snapshot),
+            "/v1/dbs/{*rest}",
+            get(dbs_get_dispatch)
+                .post(dbs_post_dispatch)
+                .delete(dbs_delete_dispatch),
         )
-        .layer(DefaultBodyLimit::max(upload_limit));
+        .layer(DefaultBodyLimit::disable());
 
     let api_routes = Router::new()
         .route("/v1/health", get(health))
+        .route(
+            "/v1/namespaces",
+            get(list_namespaces).post(create_namespace),
+        )
+        .route("/v1/namespaces/{*name}", delete(delete_namespace))
         .route("/v1/dbs", get(list_databases).post(create_database))
-        .route("/v1/dbs/{name}", delete(delete_database))
         .route("/v1/tokens", get(list_tokens).post(mint_token))
         .route("/v1/tokens/{id}", delete(revoke_token))
-        // Per-graph routes
-        .route("/v1/dbs/{name}/stats", get(db_stats))
-        .route("/v1/dbs/{name}/schema", get(db_schema))
-        .route("/v1/dbs/{name}/query", post(db_query))
-        .route("/v1/dbs/{name}/query/stream", post(db_query_stream))
-        .route("/v1/dbs/{name}/execute", post(db_execute))
-        .route("/v1/dbs/{name}/tx", post(db_tx))
-        .route("/v1/dbs/{name}/explain", post(db_explain))
-        .route("/v1/dbs/{name}/flush", post(db_flush))
-        .route("/v1/dbs/{name}/check-integrity", post(db_check_integrity))
         // Single-graph shorthand aliases (bound to `default`)
         .route("/v1/stats", get(default_stats))
         .route("/v1/schema", get(default_schema))
+        .route("/v1/export", get(default_export_qm))
+        .route("/v1/snapshot", get(default_export_snapshot))
         .route("/v1/query", post(default_query))
         .route("/v1/query/stream", post(default_query_stream))
         .route("/v1/execute", post(default_execute))
@@ -72,7 +79,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/check-integrity", post(default_check_integrity))
         .layer(DefaultBodyLimit::max(json_limit));
 
-    let router = Router::new().merge(api_routes).merge(upload_routes);
+    let router = Router::new().merge(api_routes).merge(db_wildcard_routes);
     #[cfg(feature = "ui")]
     let router = if state.config.serve_ui {
         router.merge(crate::ui::router())
@@ -165,7 +172,7 @@ fn apply_cors_headers(headers: &mut HeaderMap, allowed_origin: Option<&str>) {
         );
         headers.insert(
             ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Authorization, Content-Type"),
+            HeaderValue::from_static("Accept, Authorization, Content-Type"),
         );
     }
 }
@@ -247,6 +254,41 @@ struct HealthResponse {
     mode: &'static str,
     read_only: bool,
     auth_enabled: bool,
+    ui_enabled: bool,
+}
+
+#[derive(Serialize)]
+struct ListNamespacesResponse {
+    namespaces: Vec<NamespaceEntry>,
+}
+
+#[derive(Deserialize)]
+struct ListNamespacesQuery {
+    #[serde(default)]
+    prefix: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CreateNamespaceRequest {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct DeleteNamespaceQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Deserialize)]
+struct ListDatabasesQuery {
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default = "default_true")]
+    recursive: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Serialize)]
@@ -257,6 +299,8 @@ struct ListDatabasesResponse {
 #[derive(Deserialize)]
 struct CreateDatabaseRequest {
     name: String,
+    #[serde(default)]
+    namespace: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -279,6 +323,18 @@ struct MintTokenResponse {
     token: String,
 }
 
+#[derive(Deserialize, Default)]
+struct PlainQueryParams {
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    format: Option<OutputFormat>,
+    #[serde(default)]
+    batch_size: Option<usize>,
+    #[serde(default)]
+    analyze: Option<bool>,
+}
+
 #[derive(Deserialize)]
 struct QueryRequest {
     mql: String,
@@ -288,6 +344,8 @@ struct QueryRequest {
     timeout_ms: Option<u64>,
     #[serde(default)]
     format: OutputFormat,
+    #[serde(default)]
+    batch_size: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -390,6 +448,371 @@ struct ExplainResponse {
     report: ExplainReportDto,
 }
 
+// --- Wildcard `/v1/dbs/{*rest}` dispatchers for flat & nested graph paths ---
+
+async fn read_json_body<T: DeserializeOwned>(body: Body, limit: usize) -> Result<T, ApiError> {
+    let bytes = axum::body::to_bytes(body, limit).await.map_err(|_| {
+        ApiError::payload_too_large(format!(
+            "Request body exceeds maximum JSON limit of {limit} bytes"
+        ))
+    })?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::bad_request("INVALID_JSON", format!("Invalid JSON body: {e}")))
+}
+
+enum BodyMode {
+    Json,
+    Plain,
+    Auto,
+}
+
+fn body_mode(headers: &HeaderMap) -> BodyMode {
+    let Some(raw) = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) else {
+        return BodyMode::Auto;
+    };
+    let media = raw.split(';').next().unwrap_or("").trim();
+    if media.eq_ignore_ascii_case("application/json") || media.ends_with("+json") {
+        BodyMode::Json
+    } else if media.eq_ignore_ascii_case("text/plain")
+        || media.eq_ignore_ascii_case("application/mql")
+    {
+        BodyMode::Plain
+    } else {
+        // E.g. curl's default `application/x-www-form-urlencoded` when `-d 'MATCH ...'` is used
+        // without `-H "Content-Type: text/plain"`.
+        BodyMode::Auto
+    }
+}
+
+fn decode_utf8_body(bytes: &[u8]) -> Result<&str, ApiError> {
+    std::str::from_utf8(bytes).map_err(|e| {
+        ApiError::bad_request(
+            "INVALID_UTF8",
+            format!("Request body is not valid UTF-8: {e}"),
+        )
+    })
+}
+
+async fn read_body_for_mql_or_json<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    body: Body,
+    limit: usize,
+) -> Result<Result<T, String>, ApiError> {
+    let bytes = axum::body::to_bytes(body, limit).await.map_err(|_| {
+        ApiError::payload_too_large(format!(
+            "Request body exceeds maximum body limit of {limit} bytes"
+        ))
+    })?;
+    match body_mode(headers) {
+        BodyMode::Json => {
+            let parsed = serde_json::from_slice(&bytes).map_err(|e| {
+                ApiError::bad_request("INVALID_JSON", format!("Invalid JSON body: {e}"))
+            })?;
+            Ok(Ok(parsed))
+        }
+        BodyMode::Plain => Ok(Err(decode_utf8_body(&bytes)?.to_string())),
+        BodyMode::Auto => {
+            let text = decode_utf8_body(&bytes)?;
+            if text.trim_start().starts_with('{') {
+                let parsed = serde_json::from_slice(&bytes).map_err(|e| {
+                    ApiError::bad_request("INVALID_JSON", format!("Invalid JSON body: {e}"))
+                })?;
+                Ok(Ok(parsed))
+            } else {
+                Ok(Err(text.to_string()))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueryResponseFormat {
+    Csv,
+    Json,
+    Ipc,
+}
+
+/// Negotiates the response format for `/query` and `/query/stream` from the `Accept` header.
+///
+/// RFC 4180 CSV is the default when `Accept` is absent or `*/*`. Clients can request
+/// `Accept: application/vnd.tucodb.ipc` for the columnar binary TIPC protocol, or
+/// `Accept: application/json` / `Accept: application/x-ndjson` for JSON/NDJSON.
+fn negotiate_query_format(headers: &HeaderMap) -> QueryResponseFormat {
+    let Some(raw) = headers.get(ACCEPT).and_then(|v| v.to_str().ok()) else {
+        return QueryResponseFormat::Csv;
+    };
+    let mut csv_q: f32 = 0.0;
+    let mut json_q: f32 = 0.0;
+    let mut ipc_q: f32 = 0.0;
+    for part in raw.split(',') {
+        let mut pieces = part.split(';');
+        let media = pieces.next().unwrap_or("").trim();
+        let mut q: f32 = 1.0;
+        for param in pieces {
+            let trimmed = param.trim();
+            if let Some(val) = trimmed
+                .strip_prefix("q=")
+                .or_else(|| trimmed.strip_prefix("Q="))
+                && let Ok(parsed) = val.trim().parse::<f32>()
+            {
+                q = parsed;
+            }
+        }
+        if media.eq_ignore_ascii_case("text/csv") {
+            csv_q = csv_q.max(q);
+        } else if media.eq_ignore_ascii_case("application/json")
+            || media.eq_ignore_ascii_case("application/x-ndjson")
+        {
+            json_q = json_q.max(q);
+        } else if media.eq_ignore_ascii_case(tucodb::IPC_MIME_TYPE) {
+            ipc_q = ipc_q.max(q);
+        }
+    }
+    if ipc_q > 0.0 && ipc_q > csv_q && ipc_q >= json_q {
+        QueryResponseFormat::Ipc
+    } else if json_q > 0.0 && json_q > csv_q {
+        QueryResponseFormat::Json
+    } else {
+        QueryResponseFormat::Csv
+    }
+}
+
+async fn parse_query_request(
+    headers: &HeaderMap,
+    opts: PlainQueryParams,
+    body: Body,
+    limit: usize,
+) -> Result<QueryRequest, ApiError> {
+    match read_body_for_mql_or_json::<QueryRequest>(headers, body, limit).await? {
+        Ok(req) => Ok(req),
+        Err(mql) => Ok(QueryRequest {
+            mql,
+            params: None,
+            timeout_ms: opts.timeout_ms,
+            format: opts.format.unwrap_or(OutputFormat::Plain),
+            batch_size: opts.batch_size,
+        }),
+    }
+}
+
+async fn parse_stream_query_request(
+    headers: &HeaderMap,
+    opts: PlainQueryParams,
+    body: Body,
+    limit: usize,
+) -> Result<StreamQueryRequest, ApiError> {
+    match read_body_for_mql_or_json::<StreamQueryRequest>(headers, body, limit).await? {
+        Ok(req) => Ok(req),
+        Err(mql) => Ok(StreamQueryRequest {
+            mql,
+            params: None,
+            timeout_ms: opts.timeout_ms,
+            batch_size: opts.batch_size.unwrap_or_else(default_batch_size),
+            format: opts.format.unwrap_or(OutputFormat::Plain),
+        }),
+    }
+}
+
+async fn parse_execute_request(
+    headers: &HeaderMap,
+    opts: PlainQueryParams,
+    body: Body,
+    limit: usize,
+) -> Result<ExecuteRequest, ApiError> {
+    match read_body_for_mql_or_json::<ExecuteRequest>(headers, body, limit).await? {
+        Ok(req) => Ok(req),
+        Err(mql) => Ok(ExecuteRequest {
+            mql,
+            params: None,
+            timeout_ms: opts.timeout_ms,
+        }),
+    }
+}
+
+async fn parse_explain_request(
+    headers: &HeaderMap,
+    opts: PlainQueryParams,
+    body: Body,
+    limit: usize,
+) -> Result<ExplainRequest, ApiError> {
+    match read_body_for_mql_or_json::<ExplainRequest>(headers, body, limit).await? {
+        Ok(req) => Ok(req),
+        Err(mql) => Ok(ExplainRequest {
+            mql,
+            params: None,
+            analyze: opts.analyze.unwrap_or(false),
+            timeout_ms: opts.timeout_ms,
+        }),
+    }
+}
+
+/// Messages pumped from an HTTP upload body into the blocking bulk-import pipeline.
+enum UploadMsg {
+    Chunk(Bytes),
+    Eof,
+    Error(String),
+}
+
+/// Bounded-memory synchronous [`Read`] adapter fed by an async HTTP body stream.
+///
+/// Backpressure is enforced by the bounded `tokio::sync::mpsc::channel` capacity (~16 chunks),
+/// so network receive, decompression, and `.qm` parsing run in a single streaming pipeline
+/// without buffering the upload in RAM or copying it to a temporary file on disk.
+struct UploadChannelReader {
+    rx: tokio::sync::mpsc::Receiver<UploadMsg>,
+    current: Bytes,
+    pos: usize,
+    eof: bool,
+}
+
+impl UploadChannelReader {
+    fn new(rx: tokio::sync::mpsc::Receiver<UploadMsg>) -> Self {
+        Self {
+            rx,
+            current: Bytes::new(),
+            pos: 0,
+            eof: false,
+        }
+    }
+}
+
+impl Read for UploadChannelReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.pos < self.current.len() {
+                let avail = self.current.len() - self.pos;
+                let n = avail.min(buf.len());
+                buf[..n].copy_from_slice(&self.current[self.pos..self.pos + n]);
+                self.pos += n;
+                return Ok(n);
+            }
+            if self.eof {
+                return Ok(0);
+            }
+            match self.rx.blocking_recv() {
+                Some(UploadMsg::Chunk(bytes)) => {
+                    if !bytes.is_empty() {
+                        self.current = bytes;
+                        self.pos = 0;
+                    }
+                }
+                Some(UploadMsg::Eof) => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                Some(UploadMsg::Error(msg)) => {
+                    self.eof = true;
+                    return Err(io::Error::other(msg));
+                }
+                None => {
+                    self.eof = true;
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "Upload stream closed before EOF",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+async fn dbs_get_dispatch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(raw): Path<String>,
+) -> Result<Response, ApiError> {
+    let rest = raw.trim_start_matches('/');
+    if let Some(name) = rest.strip_suffix("/stats") {
+        Ok(handle_stats(state, headers, name.to_string())
+            .await?
+            .into_response())
+    } else if let Some(name) = rest.strip_suffix("/schema") {
+        Ok(handle_schema(state, headers, name.to_string())
+            .await?
+            .into_response())
+    } else if let Some(name) = rest.strip_suffix("/export") {
+        handle_export_qm(state, headers, name.to_string()).await
+    } else if let Some(name) = rest.strip_suffix("/snapshot") {
+        handle_export_snapshot(state, headers, name.to_string()).await
+    } else {
+        Err(ApiError::not_found(
+            "NOT_FOUND",
+            format!("Unknown GET route '/v1/dbs/{rest}'"),
+        ))
+    }
+}
+
+async fn dbs_post_dispatch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(raw): Path<String>,
+    Query(opts): Query<PlainQueryParams>,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let rest = raw.trim_start_matches('/');
+    let json_limit = state.config.max_json_body_bytes;
+
+    if let Some(name) = rest.strip_suffix("/query/stream") {
+        let req = parse_stream_query_request(&headers, opts, body, json_limit).await?;
+        handle_query_stream(state, headers, name.to_string(), req).await
+    } else if let Some(name) = rest.strip_suffix("/query") {
+        let req = parse_query_request(&headers, opts, body, json_limit).await?;
+        handle_query(state, headers, name.to_string(), req).await
+    } else if let Some(name) = rest.strip_suffix("/execute") {
+        let req = parse_execute_request(&headers, opts, body, json_limit).await?;
+        Ok(handle_execute(state, headers, name.to_string(), req)
+            .await?
+            .into_response())
+    } else if let Some(name) = rest.strip_suffix("/tx") {
+        let req: TxRequest = read_json_body(body, json_limit).await?;
+        Ok(handle_tx(state, headers, name.to_string(), req)
+            .await?
+            .into_response())
+    } else if let Some(name) = rest.strip_suffix("/explain") {
+        let req = parse_explain_request(&headers, opts, body, json_limit).await?;
+        Ok(handle_explain(state, headers, name.to_string(), req)
+            .await?
+            .into_response())
+    } else if let Some(name) = rest.strip_suffix("/flush") {
+        Ok(handle_flush(state, headers, name.to_string())
+            .await?
+            .into_response())
+    } else if let Some(name) = rest.strip_suffix("/check-integrity") {
+        Ok(handle_check_integrity(state, headers, name.to_string())
+            .await?
+            .into_response())
+    } else if let Some(name) = rest.strip_suffix("/import") {
+        Ok(
+            handle_import_database(state, headers, name.to_string(), body)
+                .await?
+                .into_response(),
+        )
+    } else if let Some(name) = rest.strip_suffix("/snapshot") {
+        Ok(
+            handle_restore_snapshot(state, headers, name.to_string(), body)
+                .await?
+                .into_response(),
+        )
+    } else {
+        Err(ApiError::not_found(
+            "NOT_FOUND",
+            format!("Unknown POST route '/v1/dbs/{rest}'"),
+        ))
+    }
+}
+
+async fn dbs_delete_dispatch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(raw): Path<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    let name = raw.trim_start_matches('/').to_string();
+    delete_database(state, headers, name).await
+}
+
 // --- Server & Admin Handlers ---
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
@@ -400,18 +823,113 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
         mode: state.db_manager.mode_name(),
         read_only: state.db_manager.is_read_only(),
         auth_enabled: state.tokens.is_auth_enabled(),
+        ui_enabled: cfg!(feature = "ui") && state.config.serve_ui,
     })
+}
+
+async fn list_namespaces(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<ListNamespacesQuery>,
+) -> Result<Json<ListNamespacesResponse>, ApiError> {
+    let identity = authenticate_headers(&state, &headers)?;
+    let all = state.db_manager.list_namespaces()?;
+    let prefix = query
+        .prefix
+        .as_deref()
+        .map(|s| s.trim().trim_matches('/'))
+        .filter(|s| !s.is_empty());
+    let namespaces = all
+        .into_iter()
+        .filter(|entry| identity.can_see_namespace(&entry.name))
+        .filter(|entry| match prefix {
+            None => true,
+            Some(p) => {
+                entry.name == p
+                    || entry
+                        .name
+                        .strip_prefix(p)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            }
+        })
+        .collect();
+    Ok(Json(ListNamespacesResponse { namespaces }))
+}
+
+async fn create_namespace(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateNamespaceRequest>,
+) -> Result<(StatusCode, Json<JsonValue>), ApiError> {
+    let identity = authenticate_headers(&state, &headers)?;
+    identity.require_admin()?;
+    let manager = Arc::clone(&state.db_manager);
+    let name = req.name;
+    let name_for_task = name.clone();
+    run_blocking_with_timeout(&state, state.config.default_timeout, move |_, _| {
+        manager.create_namespace(&name_for_task)
+    })
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "name": name, "created": true })),
+    ))
+}
+
+async fn delete_namespace(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(raw): Path<String>,
+    Query(query): Query<DeleteNamespaceQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    let identity = authenticate_headers(&state, &headers)?;
+    identity.require_admin()?;
+    let name = raw.trim_start_matches('/').to_string();
+    let manager = Arc::clone(&state.db_manager);
+    let name_for_task = name.clone();
+    let force = query.force;
+    let deleted_graphs =
+        run_blocking_with_timeout(&state, state.config.default_timeout, move |_, _| {
+            manager.delete_namespace(&name_for_task, force)
+        })
+        .await?;
+    Ok(Json(json!({
+        "name": name,
+        "deleted": true,
+        "deleted_graphs": deleted_graphs,
+    })))
 }
 
 async fn list_databases(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(query): Query<ListDatabasesQuery>,
 ) -> Result<Json<ListDatabasesResponse>, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     let all = state.db_manager.list()?;
+    let ns_filter = query
+        .namespace
+        .as_deref()
+        .map(|s| s.trim().trim_matches('/'));
+    let recursive = query.recursive;
     let databases = all
         .into_iter()
         .filter(|entry| identity.can_read_graph(&entry.name))
+        .filter(|entry| match ns_filter {
+            None => true,
+            Some("") => recursive || entry.namespace.is_empty(),
+            Some(ns) => {
+                if recursive {
+                    entry.namespace == ns
+                        || entry
+                            .namespace
+                            .strip_prefix(ns)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                } else {
+                    entry.namespace == ns
+                }
+            }
+        })
         .collect();
     Ok(Json(ListDatabasesResponse { databases }))
 }
@@ -423,9 +941,11 @@ async fn create_database(
 ) -> Result<(StatusCode, Json<JsonValue>), ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
+    let full_name = join_db_name(req.namespace.as_deref(), &req.name)?;
+    let (ns, _) = split_namespace(&full_name);
+    let ns_owned = ns.to_string();
     let manager = Arc::clone(&state.db_manager);
-    let name = req.name;
-    let name_for_task = name.clone();
+    let name_for_task = full_name.clone();
     run_blocking_with_timeout(&state, state.config.default_timeout, move |_, _| {
         manager.create(&name_for_task)?;
         Ok(())
@@ -433,14 +953,14 @@ async fn create_database(
     .await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "name": name, "created": true })),
+        Json(json!({ "name": full_name, "namespace": ns_owned, "created": true })),
     ))
 }
 
 async fn delete_database(
-    State(state): State<Arc<AppState>>,
+    state: Arc<AppState>,
     headers: HeaderMap,
-    Path(name): Path<String>,
+    name: String,
 ) -> Result<Json<JsonValue>, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
@@ -453,67 +973,265 @@ async fn delete_database(
     Ok(Json(json!({ "name": name, "deleted": true })))
 }
 
-async fn import_database(
-    State(state): State<Arc<AppState>>,
+async fn handle_import_database(
+    state: Arc<AppState>,
     headers: HeaderMap,
-    Path(name): Path<String>,
-    body: Bytes,
+    name: String,
+    body: Body,
 ) -> Result<(StatusCode, Json<JsonValue>), ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
+    if state.db_manager.is_read_only() {
+        return Err(ApiError::forbidden(
+            "READ_ONLY",
+            "Server is running in read-only mode",
+        ));
+    }
+    if !state.db_manager.is_multi() {
+        return Err(ApiError::bad_request(
+            "SINGLE_DB_MODE",
+            "Database lifecycle operations require multi-database (--data-dir) mode",
+        ));
+    }
+    validate_db_name(&name)?;
+
+    let _permit = state.acquire_permit().await?;
+    let limit = state.config.max_upload_bytes;
+    let timeout = state.config.max_timeout;
+    let (tx, rx) = tokio::sync::mpsc::channel::<UploadMsg>(16);
+
     let manager = Arc::clone(&state.db_manager);
     let name_for_task = name.clone();
-    let payload = body.to_vec();
-    let summary = run_blocking_with_timeout(&state, state.config.max_timeout, move |_, _| {
-        let s = manager.import_qm(&name_for_task, payload)?;
-        Ok(ImportSummaryDto::from(s))
-    })
-    .await?;
+    let import_task = tokio::task::spawn_blocking(move || {
+        let mut reader = BufReader::with_capacity(256 * 1024, UploadChannelReader::new(rx));
+        let s = manager.import_qm_from_reader(&name_for_task, &mut reader)?;
+        Ok::<ImportSummaryDto, ApiError>(ImportSummaryDto::from(s))
+    });
+
+    let pipeline = async move {
+        let mut stream = body.into_data_stream();
+        let mut total: usize = 0;
+        let mut upload_err: Option<ApiError> = None;
+
+        while let Some(chunk_res) = stream.next().await {
+            match chunk_res {
+                Ok(chunk) => {
+                    total = total.saturating_add(chunk.len());
+                    if limit > 0 && total > limit {
+                        let msg = format!("Upload exceeds maximum limit of {limit} bytes");
+                        let _ = tx.send(UploadMsg::Error(msg.clone())).await;
+                        upload_err = Some(ApiError::payload_too_large(msg));
+                        break;
+                    }
+                    if tx.send(UploadMsg::Chunk(chunk)).await.is_err() {
+                        // Importer finished or failed early (e.g. ALREADY_EXISTS); await its error.
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("Failed to read upload stream: {e}");
+                    let _ = tx.send(UploadMsg::Error(msg.clone())).await;
+                    upload_err = Some(ApiError::bad_request("UPLOAD_ERROR", msg));
+                    break;
+                }
+            }
+        }
+
+        if upload_err.is_none() {
+            let _ = tx.send(UploadMsg::Eof).await;
+        }
+        drop(tx);
+
+        let import_res = import_task.await.map_err(|e| {
+            ApiError::internal(format!("Import worker task failed unexpectedly: {e}"))
+        })?;
+
+        if let Some(err) = upload_err {
+            return Err(err);
+        }
+        import_res
+    };
+
+    let summary = tokio::time::timeout(timeout, pipeline)
+        .await
+        .map_err(|_| ApiError::timeout("Import timed out"))??;
+
+    let (ns, _) = split_namespace(&name);
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "name": name, "summary": summary })),
+        Json(json!({ "name": name, "namespace": ns, "summary": summary })),
     ))
 }
 
-async fn export_snapshot(
+async fn default_export_qm(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(name): Path<String>,
+) -> Result<Response, ApiError> {
+    handle_export_qm(state, headers, DEFAULT_DB_NAME.to_string()).await
+}
+
+async fn handle_export_qm(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    name: String,
 ) -> Result<Response, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
-    identity.require_admin()?;
+    identity.require_read(&name)?;
+    let permit = state.acquire_permit().await?;
     let manager = Arc::clone(&state.db_manager);
-    let tar_bytes = run_blocking_with_timeout(&state, state.config.max_timeout, move |_, _| {
-        let db = manager.get(&name)?;
-        let graph_dir = manager.graph_dir_for(&db);
-        export_snapshot_tar(&db, &graph_dir)
-    })
-    .await?;
+    let name_for_lookup = name.clone();
+    let db = tokio::task::spawn_blocking(move || manager.get(&name_for_lookup))
+        .await
+        .map_err(|e| ApiError::internal(format!("Task failed: {e}")))??;
 
-    let mut resp = (StatusCode::OK, tar_bytes).into_response();
-    resp.headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/x-tar"));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let body = spawn_qm_export_stream(db, state.config.max_timeout, cancel, permit);
+    let (_, short) = split_namespace(&name);
+    let mut resp = Response::new(body);
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{short}.qm\"")) {
+        resp.headers_mut().insert(CONTENT_DISPOSITION, disp);
+    }
     Ok(resp)
 }
 
-async fn restore_snapshot(
+async fn default_export_snapshot(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(name): Path<String>,
-    body: Bytes,
+) -> Result<Response, ApiError> {
+    handle_export_snapshot(state, headers, DEFAULT_DB_NAME.to_string()).await
+}
+
+async fn handle_export_snapshot(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    name: String,
+) -> Result<Response, ApiError> {
+    let identity = authenticate_headers(&state, &headers)?;
+    identity.require_admin()?;
+    let permit = state.acquire_permit().await?;
+    let manager = Arc::clone(&state.db_manager);
+    let name_for_lookup = name.clone();
+    let (db, graph_db_path) = tokio::task::spawn_blocking(move || {
+        let db = manager.get(&name_for_lookup)?;
+        if !db.config().read_only {
+            db.flush()?;
+        }
+        let db_file = manager.db_file_for(&db);
+        if !db_file.is_file() {
+            return Err(ApiError::not_found(
+                "DATABASE_NOT_FOUND",
+                format!("Database file not found for '{name_for_lookup}'"),
+            ));
+        }
+        Ok::<_, ApiError>((db, db_file))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Task failed: {e}")))??;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let body = spawn_snapshot_stream(db, graph_db_path, state.config.max_timeout, cancel, permit);
+    let (_, short) = split_namespace(&name);
+    let mut resp = Response::new(body);
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{short}.db\"")) {
+        resp.headers_mut().insert(CONTENT_DISPOSITION, disp);
+    }
+    Ok(resp)
+}
+
+async fn handle_restore_snapshot(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    name: String,
+    body: Body,
 ) -> Result<(StatusCode, Json<JsonValue>), ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
+    if state.db_manager.is_read_only() {
+        return Err(ApiError::forbidden(
+            "READ_ONLY",
+            "Server is running in read-only mode",
+        ));
+    }
+    if !state.db_manager.is_multi() {
+        return Err(ApiError::bad_request(
+            "SINGLE_DB_MODE",
+            "Database lifecycle operations require multi-database (--data-dir) mode",
+        ));
+    }
+    validate_db_name(&name)?;
+
+    let _permit = state.acquire_permit().await?;
+    let limit = state.config.max_upload_bytes;
+    let timeout = state.config.max_timeout;
+    let (tx, rx) = tokio::sync::mpsc::channel::<UploadMsg>(16);
+
     let manager = Arc::clone(&state.db_manager);
     let name_for_task = name.clone();
-    run_blocking_with_timeout(&state, state.config.max_timeout, move |_, _| {
-        manager.restore_snapshot(&name_for_task, &body)?;
-        Ok(())
-    })
-    .await?;
+    let restore_task = tokio::task::spawn_blocking(move || {
+        let mut reader = UploadChannelReader::new(rx);
+        manager.restore_snapshot_from_reader(&name_for_task, &mut reader, limit as u64)?;
+        Ok::<(), ApiError>(())
+    });
+
+    let pipeline = async move {
+        let mut stream = body.into_data_stream();
+        let mut total: usize = 0;
+        let mut upload_err: Option<ApiError> = None;
+
+        while let Some(chunk_res) = stream.next().await {
+            match chunk_res {
+                Ok(chunk) => {
+                    total = total.saturating_add(chunk.len());
+                    if limit > 0 && total > limit {
+                        let msg = format!("Upload exceeds maximum limit of {limit} bytes");
+                        let _ = tx.send(UploadMsg::Error(msg.clone())).await;
+                        upload_err = Some(ApiError::payload_too_large(msg));
+                        break;
+                    }
+                    if tx.send(UploadMsg::Chunk(chunk)).await.is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("Failed to read upload stream: {e}");
+                    let _ = tx.send(UploadMsg::Error(msg.clone())).await;
+                    upload_err = Some(ApiError::bad_request("UPLOAD_ERROR", msg));
+                    break;
+                }
+            }
+        }
+
+        if upload_err.is_none() {
+            let _ = tx.send(UploadMsg::Eof).await;
+        }
+        drop(tx);
+
+        let restore_res = restore_task.await.map_err(|e| {
+            ApiError::internal(format!("Snapshot restore worker failed unexpectedly: {e}"))
+        })?;
+
+        if let Some(err) = upload_err {
+            return Err(err);
+        }
+        restore_res
+    };
+
+    tokio::time::timeout(timeout, pipeline)
+        .await
+        .map_err(|_| ApiError::timeout("Snapshot restore timed out"))??;
+
+    let (ns, _) = split_namespace(&name);
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "name": name, "restored": true })),
+        Json(json!({ "name": name, "namespace": ns, "restored": true })),
     ))
 }
 
@@ -561,14 +1279,6 @@ async fn revoke_token(
 
 // --- Per-Graph Handlers ---
 
-async fn db_stats(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-) -> Result<Json<DatabaseStatsDto>, ApiError> {
-    handle_stats(state, headers, name).await
-}
-
 async fn default_stats(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -591,14 +1301,6 @@ async fn handle_stats(
     })
     .await?;
     Ok(Json(dto))
-}
-
-async fn db_schema(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-) -> Result<Json<SchemaSummaryDto>, ApiError> {
-    handle_schema(state, headers, name).await
 }
 
 async fn default_schema(
@@ -625,20 +1327,13 @@ async fn handle_schema(
     Ok(Json(dto))
 }
 
-async fn db_query(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-    Json(req): Json<QueryRequest>,
-) -> Result<Json<QueryResponse>, ApiError> {
-    handle_query(state, headers, name, req).await
-}
-
 async fn default_query(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<QueryRequest>,
-) -> Result<Json<QueryResponse>, ApiError> {
+    Query(opts): Query<PlainQueryParams>,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let req = parse_query_request(&headers, opts, body, state.config.max_json_body_bytes).await?;
     handle_query(state, headers, DEFAULT_DB_NAME.to_string(), req).await
 }
 
@@ -647,14 +1342,68 @@ async fn handle_query(
     headers: HeaderMap,
     name: String,
     req: QueryRequest,
-) -> Result<Json<QueryResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_read(&name)?;
+    let resp_fmt = negotiate_query_format(&headers);
     let params = decode_params(req.params.as_ref())?;
     let timeout = state.effective_timeout(req.timeout_ms);
     let format = req.format;
+    let batch_size = req.batch_size.unwrap_or(tucodb::DEFAULT_IPC_BATCH_SIZE);
     let mql = req.mql;
     let manager = Arc::clone(&state.db_manager);
+
+    if resp_fmt == QueryResponseFormat::Ipc {
+        let bytes = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
+            let db = manager.get(&name)?;
+            db.query_ipc_with_cancel(&mql, &params, batch_size, cancel)
+                .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))
+        })
+        .await?;
+
+        let mut resp = (StatusCode::OK, bytes).into_response();
+        resp.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static(tucodb::IPC_MIME_TYPE),
+        );
+        return Ok(resp);
+    }
+
+    if resp_fmt == QueryResponseFormat::Csv {
+        let csv = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
+            let db = manager.get(&name)?;
+            let result = db
+                .query_with_cancel(&mql, &params, Arc::clone(&cancel))
+                .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+
+            let mut out = String::new();
+            write_csv_row(&mut out, result.columns());
+            let mut resolver = ValueResolver::new(db.catalog());
+            for (idx, row) in result.into_rows().into_iter().enumerate() {
+                if (idx & 0xFF) == 0 && cancel.load(Ordering::Relaxed) {
+                    return Err(if timed_out.load(Ordering::Relaxed) {
+                        ApiError::timeout("Query timed out")
+                    } else {
+                        ApiError::cancelled("Query cancelled")
+                    });
+                }
+                let resolved = resolver
+                    .resolve_vec(row.into_values())
+                    .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+                let cells: Vec<String> = resolved.iter().map(format_csv_cell).collect();
+                write_csv_row(&mut out, &cells);
+            }
+            Ok(out)
+        })
+        .await?;
+
+        let mut resp = (StatusCode::OK, csv).into_response();
+        resp.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("text/csv; charset=utf-8"),
+        );
+        return Ok(resp);
+    }
 
     let resp = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
         let started = Instant::now();
@@ -692,23 +1441,17 @@ async fn handle_query(
     })
     .await?;
 
-    Ok(Json(resp))
-}
-
-async fn db_query_stream(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-    Json(req): Json<StreamQueryRequest>,
-) -> Result<Response, ApiError> {
-    handle_query_stream(state, headers, name, req).await
+    Ok(Json(resp).into_response())
 }
 
 async fn default_query_stream(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<StreamQueryRequest>,
+    Query(opts): Query<PlainQueryParams>,
+    body: Body,
 ) -> Result<Response, ApiError> {
+    let req =
+        parse_stream_query_request(&headers, opts, body, state.config.max_json_body_bytes).await?;
     handle_query_stream(state, headers, DEFAULT_DB_NAME.to_string(), req).await
 }
 
@@ -720,6 +1463,7 @@ async fn handle_query_stream(
 ) -> Result<Response, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_read(&name)?;
+    let resp_fmt = negotiate_query_format(&headers);
     let params = decode_params(req.params.as_ref())?;
     let timeout = state.effective_timeout(req.timeout_ms);
 
@@ -733,39 +1477,58 @@ async fn handle_query_stream(
 
     let permit = state.acquire_permit().await?;
     let cancel_token = state.new_cancel_token();
-    let body = spawn_ndjson_query_stream(
-        db,
-        req.mql,
-        params,
-        req.format,
-        req.batch_size,
-        timeout,
-        cancel_token,
-        permit,
-    );
+    let (body, content_type) = match resp_fmt {
+        QueryResponseFormat::Ipc => (
+            spawn_ipc_query_stream(
+                db,
+                req.mql,
+                params,
+                req.batch_size,
+                timeout,
+                cancel_token,
+                permit,
+            ),
+            HeaderValue::from_static(tucodb::IPC_MIME_TYPE),
+        ),
+        QueryResponseFormat::Csv => (
+            spawn_csv_query_stream(
+                db,
+                req.mql,
+                params,
+                req.batch_size,
+                timeout,
+                cancel_token,
+                permit,
+            ),
+            HeaderValue::from_static("text/csv; charset=utf-8"),
+        ),
+        QueryResponseFormat::Json => (
+            spawn_ndjson_query_stream(
+                db,
+                req.mql,
+                params,
+                req.format,
+                req.batch_size,
+                timeout,
+                cancel_token,
+                permit,
+            ),
+            HeaderValue::from_static("application/x-ndjson"),
+        ),
+    };
 
     let mut resp = Response::new(body);
-    resp.headers_mut().insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("application/x-ndjson"),
-    );
+    resp.headers_mut().insert(CONTENT_TYPE, content_type);
     Ok(resp)
-}
-
-async fn db_execute(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-    Json(req): Json<ExecuteRequest>,
-) -> Result<Json<ExecuteResponse>, ApiError> {
-    handle_execute(state, headers, name, req).await
 }
 
 async fn default_execute(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<ExecuteRequest>,
+    Query(opts): Query<PlainQueryParams>,
+    body: Body,
 ) -> Result<Json<ExecuteResponse>, ApiError> {
+    let req = parse_execute_request(&headers, opts, body, state.config.max_json_body_bytes).await?;
     handle_execute(state, headers, DEFAULT_DB_NAME.to_string(), req).await
 }
 
@@ -802,15 +1565,6 @@ async fn handle_execute(
     .await?;
 
     Ok(Json(resp))
-}
-
-async fn db_tx(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-    Json(req): Json<TxRequest>,
-) -> Result<Json<TxResponse>, ApiError> {
-    handle_tx(state, headers, name, req).await
 }
 
 async fn default_tx(
@@ -909,20 +1663,13 @@ async fn handle_tx(
     Ok(Json(resp))
 }
 
-async fn db_explain(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-    Json(req): Json<ExplainRequest>,
-) -> Result<Json<ExplainResponse>, ApiError> {
-    handle_explain(state, headers, name, req).await
-}
-
 async fn default_explain(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<ExplainRequest>,
+    Query(opts): Query<PlainQueryParams>,
+    body: Body,
 ) -> Result<Json<ExplainResponse>, ApiError> {
+    let req = parse_explain_request(&headers, opts, body, state.config.max_json_body_bytes).await?;
     handle_explain(state, headers, DEFAULT_DB_NAME.to_string(), req).await
 }
 
@@ -955,14 +1702,6 @@ async fn handle_explain(
     }))
 }
 
-async fn db_flush(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-) -> Result<Json<JsonValue>, ApiError> {
-    handle_flush(state, headers, name).await
-}
-
 async fn default_flush(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -991,14 +1730,6 @@ async fn handle_flush(
     })
     .await?;
     Ok(Json(json!({ "ok": true })))
-}
-
-async fn db_check_integrity(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-) -> Result<Json<JsonValue>, ApiError> {
-    handle_check_integrity(state, headers, name).await
 }
 
 async fn default_check_integrity(

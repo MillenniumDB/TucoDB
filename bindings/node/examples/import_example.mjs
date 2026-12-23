@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * Example: bulk-importing a Quad Model (.qm) graph from a file or stdin in Node.js.
+ * Example: bulk-importing a Quad Model (.qm, .qm.bz2, or .qm.gz) graph from a file or stdin in Node.js.
  *
  * Usage:
- *   # From a .qm file:
+ *   # From a .qm, .qm.bz2, or .qm.gz file (decompressed automatically):
  *   node bindings/node/examples/import_example.mjs integration_tests/family/db.qm /tmp/family_js
+ *   node bindings/node/examples/import_example.mjs data/graph.qm.bz2 /tmp/graph_js
  *
- *   # Streaming from stdin (e.g. compressed file):
- *   bzcat data/graph.qm.bz2 | node bindings/node/examples/import_example.mjs - /tmp/graph_js
- *   bzcat data/graph.qm.bz2 | node bindings/node/examples/import_example.mjs /tmp/graph_js
+ *   # Streaming from stdin (plain, .bz2, or .gz):
+ *   cat data/graph.qm.gz | node bindings/node/examples/import_example.mjs - /tmp/graph_js
+ *   cat data/graph.qm.gz | node bindings/node/examples/import_example.mjs /tmp/graph_js
  */
 
 import { importFileAsync, importStdinAsync, open } from "../index.mjs";
@@ -30,8 +31,8 @@ if (args.length === 2) {
 } else {
   console.error(
     "Usage:\n" +
-      "  node import_example.mjs <input.qm|-> <output_dir>\n" +
-      "  bzcat graph.qm.bz2 | node import_example.mjs <output_dir>"
+      "  node import_example.mjs <input.qm[.bz2|.gz]|-> <output_dir>\n" +
+      "  cat graph.qm.gz | node import_example.mjs <output_dir>"
   );
   process.exit(1);
 }

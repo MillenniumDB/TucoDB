@@ -68,6 +68,13 @@ impl AuthIdentity {
         }
     }
 
+    pub fn can_see_namespace(&self, ns: &str) -> bool {
+        match self {
+            Self::Unauthenticated | Self::BootstrapAdmin => true,
+            Self::Scoped(m) => m.role == TokenRole::Admin || namespace_visible(&m.graphs, ns),
+        }
+    }
+
     pub fn can_write_graph(&self, db_name: &str) -> bool {
         match self {
             Self::Unauthenticated | Self::BootstrapAdmin => true,
@@ -114,7 +121,33 @@ impl AuthIdentity {
 }
 
 fn graph_allowed(graphs: &[String], db_name: &str) -> bool {
-    graphs.iter().any(|g| g == "*" || g == db_name)
+    graphs.iter().any(|pattern| {
+        if pattern == "*" || pattern == db_name {
+            return true;
+        }
+        if let Some(prefix) = pattern.strip_suffix("/*") {
+            return db_name
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'));
+        }
+        false
+    })
+}
+
+fn namespace_visible(graphs: &[String], ns: &str) -> bool {
+    let ns_prefix = format!("{ns}/");
+    graphs.iter().any(|pattern| {
+        if pattern == "*" {
+            return true;
+        }
+        if let Some(prefix) = pattern.strip_suffix("/*") {
+            // Visible if pattern covers `ns` (exact or ancestor) or lies inside `ns`.
+            return prefix == ns
+                || ns.strip_prefix(prefix).is_some_and(|r| r.starts_with('/'))
+                || prefix.starts_with(&ns_prefix);
+        }
+        pattern.starts_with(&ns_prefix)
+    })
 }
 
 /// Manages bootstrap admin authentication and persistent scoped API tokens.
@@ -161,14 +194,11 @@ impl TokenStore {
         })
     }
 
-    /// Returns `true` when authentication is active (either a bootstrap token is configured or
-    /// at least one scoped token has been minted).
+    /// Returns `true` when authentication is active (`--admin-token` / `TUCODB_ADMIN_TOKEN` is
+    /// configured). Leftover entries in `_server/tokens.json` never silently lock out a local
+    /// server started without an admin token.
     pub fn is_auth_enabled(&self) -> bool {
-        if self.bootstrap_hash.is_some() {
-            return true;
-        }
-        let guard = self.tokens.read().unwrap_or_else(|e| e.into_inner());
-        !guard.is_empty()
+        self.bootstrap_hash.is_some()
     }
 
     /// Authenticates an optional bearer token from the `Authorization` header.

@@ -9,26 +9,30 @@ use tucodb::catalog::import::{BulkImporter, ImportConfig};
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
     eprintln!(
-        "  {} import [OPTIONS] <input_graph_file> <output_graph_folder>",
+        "  {} import [OPTIONS] <input_graph_file> <output_db_file>",
         prog
     );
-    eprintln!("  {} import [OPTIONS] - <output_graph_folder>", prog);
-    eprintln!(
-        "  <stream> | {} import [OPTIONS] <output_graph_folder>",
-        prog
-    );
+    eprintln!("  {} import [OPTIONS] - <output_db_file>", prog);
+    eprintln!("  <stream> | {} import [OPTIONS] <output_db_file>", prog);
     eprintln!();
     eprintln!("Examples:");
-    eprintln!("  {} import data/graph.qm data/my_graph", prog);
+    eprintln!("  {} import data/graph.qm data/my_graph.db", prog);
+    eprintln!("  {} import data/graph.qm.bz2 data/my_graph.db", prog);
+    eprintln!("  {} import data/graph.qm.gz data/my_graph.db", prog);
+    eprintln!("  {} import data/graph.qm.zst data/my_graph.db", prog);
+    eprintln!("  {} import data/graph.qm.xz data/my_graph.db", prog);
     eprintln!(
-        "  {} import --temp-dir /tmp/sort --mem-limit 1000000 data/graph.qm data/my_graph",
+        "  {} import --temp-dir /tmp/sort --mem-limit 1000000 data/graph.qm.zst data/my_graph.db",
         prog
     );
     eprintln!(
-        "  bzcat data/graph.qm.bz2 | {} import - data/my_graph",
+        "  cat data/graph.qm.zst | {} import - data/my_graph.db",
         prog
     );
-    eprintln!("  bzcat data/graph.qm.bz2 | {} import data/my_graph", prog);
+    eprintln!(
+        "  pbzip2 -dc data/huge.qm.bz2 | {} import data/my_graph.db",
+        prog
+    );
     eprintln!();
     eprintln!("Options:");
     eprintln!("  --temp-dir <dir>       Directory for external-sort spill files");
@@ -91,9 +95,9 @@ pub fn run(prog: &str, args: &[String]) {
         }
     };
 
-    if output_dir.is_file() {
+    if output_dir.is_dir() {
         eprintln!(
-            "Error: Output path '{}' is an existing file; expected a graph folder path.",
+            "Error: Output path '{}' is an existing directory; expected a database file path.",
             output_dir.display()
         );
         process::exit(1);

@@ -69,21 +69,28 @@ name = "tensor_scan_bench"
 harness = false
 
 [features]
-default = ["os-fs", "bulk-import"]
+default = ["os-fs", "bulk-import", "compressed-import"]
 # Operating-system filesystem backend (`Vfs::Os`), native file locking, and `import_from_file`.
 os-fs = []
 # On-disk external-sort spillover (`tempfile`) for large native bulk imports.
 # In-memory & VFS-backed `BulkImporter` (`import_from_str` / `import_from_reader`) is always enabled.
 bulk-import = ["os-fs", "dep:tempfile"]
+# Streaming transparent decompression for `.qm.bz2`, `.qm.gz`, `.qm.zst`, and `.qm.xz` bulk imports (pure Rust).
+compressed-import = ["dep:bzip2", "dep:flate2", "dep:ruzstd", "dep:lzma-rust2"]
 # The simulated in-memory file system (`storage::vfs::sim`) outside test builds, for long
 # randomized crash runs or fuzzing.
 crash-sim = []
 
 [dependencies]
+bzip2 = { version = "0.6", optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz"], optional = true }
 regex = "1"
+ruzstd = { version = "0.8", default-features = false, features = ["std"], optional = true }
 tempfile = { version = "3.27.0", optional = true }
 thiserror = "2.0.21"
 unicode-normalization = "0.1"
 
 [dev-dependencies]
+lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz", "encoder"] }
 tempfile = "3.27.0"

@@ -8,7 +8,6 @@ use tucodb::query::explain::{PlanNode, explain_query};
 use tucodb::query::logical::op::Op;
 use tucodb::query::parse_query;
 use tucodb::query::var::VarManager;
-use tucodb::storage::MAIN_DB_FILENAME;
 use tucodb::storage::buffer_manager::BufferManager;
 
 const TEST_GRAPH: &str = r#"
@@ -22,16 +21,13 @@ N3->N1 :Mother
 
 fn setup_db() -> (Arc<GraphCatalog>, TempDir) {
     let graph_dir = TempDir::new().unwrap();
+    let db_path = graph_dir.path().join("explain.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    importer
-        .import_from_str(TEST_GRAPH, graph_dir.path())
-        .unwrap();
+    importer.import_from_str(TEST_GRAPH, &db_path).unwrap();
 
     let bm = BufferManager::with_page_count(100).unwrap();
-    let gid = bm
-        .register_graph(graph_dir.path().join(MAIN_DB_FILENAME))
-        .unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
     let catalog = GraphCatalog::open(bm, gid).unwrap();
 
     (Arc::new(catalog), graph_dir)
@@ -310,7 +306,8 @@ fn test_explain_analyze_buffer_pool_cold_vs_warm() {
 #[test]
 fn test_query_cli_explain_and_explain_analyze() {
     let (_catalog, db_temp) = setup_db();
-    let db_path = db_temp.path().to_str().unwrap();
+    let db_file = db_temp.path().join("explain.db");
+    let db_path = db_file.to_str().unwrap();
     let bin = env!("CARGO_BIN_EXE_tucodb");
 
     // EXPLAIN via CLI

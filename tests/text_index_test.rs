@@ -8,7 +8,7 @@ use tucodb::{
 
 fn temp_db() -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("text.db")).unwrap();
     (dir, db)
 }
 
@@ -396,7 +396,7 @@ fn test_edge_property_text_index_and_live_mutations() {
 #[test]
 fn test_live_node_sync_persistence_rollback_and_drop_reclamation() {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().to_path_buf();
+    let path = dir.path().join("live_sync.db");
 
     // 1. Create DB, create index, insert/update/delete nodes
     {

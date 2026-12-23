@@ -4,7 +4,7 @@ use tucodb::{Database, Params, QueryResult, Value};
 
 fn graph() -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("proc.db")).unwrap();
     db.execute(
         r#"INSERT (alice :Person {name: "Alice", age: 30}), (bob :Person {name: "Bob"}),
                   (acme :Company {name: "Acme"}), (alice)-[:Knows {since: 2020}]->(bob)"#,

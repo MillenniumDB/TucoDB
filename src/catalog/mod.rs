@@ -1,6 +1,7 @@
 pub mod csr_cache;
 pub mod datetime;
 pub mod decimal;
+pub mod export;
 pub mod graph_catalog;
 pub mod header;
 pub mod ids;
@@ -24,6 +25,7 @@ use std::sync::Arc;
 
 pub use csr_cache::{CsrAdj, CsrCache, CsrEdges, DEFAULT_MAX_CSR_BYTES};
 pub use datetime::{DateTime, DateTimeType};
+pub use export::{ExportSummary, export_qm, export_qm_with_cancel};
 pub use graph_catalog::{DeleteEdgeOutcome, DeleteNodeOutcome, GraphCatalog, PropertyChange};
 pub use header::*;
 pub use ids::{EdgeId, KeyId, LabelId, NodeId};

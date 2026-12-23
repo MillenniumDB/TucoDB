@@ -30,7 +30,10 @@ use tucodb::{Database, DatabaseConfig};
 
 pub use auth::{AuthIdentity, TokenMetadata, TokenRole, TokenStore};
 pub use codec::OutputFormat;
-pub use db_manager::{DEFAULT_DB_NAME, DatabaseEntry, DatabaseManager, validate_db_name};
+pub use db_manager::{
+    DEFAULT_DB_NAME, DatabaseEntry, DatabaseManager, NamespaceEntry, join_db_name, split_namespace,
+    validate_db_name, validate_namespace_name,
+};
 pub use error::ApiError;
 pub use state::{AppState, DEFAULT_PORT, ServerConfig};
 

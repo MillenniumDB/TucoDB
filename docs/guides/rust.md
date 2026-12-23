@@ -36,8 +36,8 @@ is built this way.
 use tucodb::{Database, Params, Value};
 
 fn main() -> tucodb::Result<()> {
-    // Open a graph folder, creating it if needed.
-    let db = Database::open_or_create("my_graph")?;
+    // Open a single-file database (any filename works; magic number is verified), creating it if needed.
+    let db = Database::open_or_create("my_graph.db")?;
 
     // Each `execute` is its own transaction. Pass values as $parameters.
     db.execute_with_params(

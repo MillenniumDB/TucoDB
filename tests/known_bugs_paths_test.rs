@@ -18,9 +18,11 @@ use tucodb::{Database, DatabaseConfig, Params, Value};
 
 fn create_db(insert_mql: &str) -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(dir.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        dir.path().join("paths.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
     db.execute(insert_mql).unwrap();
     (dir, db)
 }
@@ -30,8 +32,7 @@ fn create_db(insert_mql: &str) -> (TempDir, Database) {
 #[test]
 fn p2_deep_acyclic_rpq_max_finite_hops_does_not_stack_overflow() {
     let dir = TempDir::new().unwrap();
-    let db_dir = dir.path().join("db");
-    fs::create_dir_all(&db_dir).unwrap();
+    let db_dir = dir.path().join("db.tuco");
     {
         let db =
             Database::create_with_config(&db_dir, DatabaseConfig::default().with_buffer_pool_mb(4))

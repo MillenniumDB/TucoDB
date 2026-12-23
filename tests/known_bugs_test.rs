@@ -25,7 +25,7 @@ fn import(qm: &str) -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
-        dir.path(),
+        dir.path().join("db.tuco"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(8),
     )
@@ -244,7 +244,7 @@ fn tensor(x: &[f32]) -> Tensor {
 #[test]
 fn t1_tensor_rollback_restores_reused_free_slot() {
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("t1.db")).unwrap();
     db.execute("INSERT (A :T {v: tensor([1.0, 0.0])}), (B :T {v: tensor([1.0, 0.0])}), (C :T {v: tensor([1.0, 0.0])})")
         .unwrap();
     db.execute("MATCH (?n :T) WHERE ?n == B DETACH DELETE ?n")
@@ -1054,7 +1054,7 @@ fn c6_inline_string_with_trailing_nul_round_trips() {
 /// C6: trailing NULs survive storage, equality lookups, range pushdown and a reopen.
 #[test]
 fn c6_trailing_nul_strings_are_distinct_values() {
-    let (dir, db) = import(&format!("{}S0 :S s:\"a\"\n", filler_graph()));
+    let (_dir, db) = import(&format!("{}S0 :S s:\"a\"\n", filler_graph()));
     for (name, v) in [
         ("S1", "a\0"),
         ("S2", "\0"),
@@ -1111,8 +1111,9 @@ fn c6_trailing_nul_strings_are_distinct_values() {
         assert_eq!(n("?x.s >= \"a\0\0\" AND ?x.s < \"b\"", &p), 2);
     };
     check(&db);
+    let db_path = db.path().to_path_buf();
     drop(db);
-    let db = Database::open(dir.path()).unwrap();
+    let db = Database::open(&db_path).unwrap();
     check(&db);
 }
 
@@ -1181,7 +1182,7 @@ fn try_import(qm: &str) -> std::thread::Result<tucodb::Result<(TempDir, Database
         let dir = TempDir::new().unwrap();
         Database::import_from_str(
             &qm,
-            dir.path(),
+            dir.path().join("try_import.db"),
             ImportConfig::default(),
             DatabaseConfig::default().with_buffer_pool_mb(8),
         )
@@ -1231,9 +1232,10 @@ fn i3_label_and_key_names_are_limited_to_255_bytes() {
         filler_graph()
     );
     let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("i3.db");
     let (db, summary) = Database::import_from_str(
         &qm,
-        dir.path(),
+        &db_path,
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(8),
     )
@@ -1280,7 +1282,7 @@ fn i3_label_and_key_names_are_limited_to_255_bytes() {
         .unwrap();
     assert!(err.to_string().contains("'X1' not found"), "{err}");
     drop(db);
-    let db = Database::open(dir.path()).unwrap();
+    let db = Database::open(&db_path).unwrap();
     assert_eq!(
         db.query(&format!("MATCH (?n :{ok}) RETURN ?n"))
             .unwrap()
@@ -1331,13 +1333,10 @@ fn i4_invalid_utf8_lines_are_warned_and_skipped() {
     let mut snapshots = Vec::new();
     for chunk in [1usize, 7, 16, 64, 1 << 20] {
         let dir = TempDir::new().unwrap();
+        let db_file = dir.path().join("i4.db");
         let summary = tucodb::BulkImporter::new(ImportConfig::default())
             .unwrap()
-            .import_from_reader_with_chunk_size(
-                &mut std::io::Cursor::new(&input),
-                dir.path(),
-                chunk,
-            )
+            .import_from_reader_with_chunk_size(&mut std::io::Cursor::new(&input), &db_file, chunk)
             .unwrap_or_else(|e| panic!("chunk {chunk}: import failed: {e}"));
         let lines: Vec<String> = summary.error_messages.clone();
         assert_eq!(
@@ -1351,7 +1350,7 @@ fn i4_invalid_utf8_lines_are_warned_and_skipped() {
                 "chunk {chunk}: {msg}"
             );
         }
-        let db = Database::open(dir.path()).unwrap();
+        let db = Database::open(&db_file).unwrap();
         let mut rows: Vec<String> = Vec::new();
         for q in [
             "MATCH (?n :P) RETURN ?n, ?n.name",
@@ -1392,18 +1391,19 @@ fn i5_import_malformed_tensor_is_line_error_not_fatal() {
     assert!(rows.len() >= 2, "valid lines A and C were not imported");
 }
 
-/// I6: re-importing into a folder does not remove a stale `graph.db-journal`, which is then
-/// replayed over the fresh import on first open.
+/// I6: re-importing into an existing database does not remove a stale rollback journal, which
+/// would otherwise be replayed over the fresh import on first open.
 #[test]
 fn i6_reimport_into_existing_database_is_rejected() {
     let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("i6.db");
     let cfg = || DatabaseConfig::default().with_buffer_pool_mb(8);
     let old_qm = format!("OLD1 :Old\n{}", filler_graph());
     let (db, _) =
-        Database::import_from_str(&old_qm, dir.path(), ImportConfig::default(), cfg()).unwrap();
+        Database::import_from_str(&old_qm, &db_path, ImportConfig::default(), cfg()).unwrap();
 
     // Leave a hot journal behind, as a crash in the middle of a write transaction would.
-    let journal = dir.path().join("graph.db-journal");
+    let journal = dir.path().join("i6.db-journal");
     let saved = dir.path().join("saved-journal");
     {
         let mut tx = db.begin_write().unwrap();
@@ -1415,9 +1415,7 @@ fn i6_reimport_into_existing_database_is_rejected() {
     }
     drop(db);
     std::fs::rename(&saved, &journal).unwrap();
-    let db_len = std::fs::metadata(dir.path().join("graph.db"))
-        .unwrap()
-        .len();
+    let db_len = std::fs::metadata(&db_path).unwrap().len();
 
     let mut new_qm = String::new();
     for i in 0..300 {
@@ -1426,7 +1424,7 @@ fn i6_reimport_into_existing_database_is_rejected() {
     new_qm.push_str(&filler_graph());
     let err = tucodb::BulkImporter::new(ImportConfig::default())
         .unwrap()
-        .import_from_str(&new_qm, dir.path())
+        .import_from_str(&new_qm, &db_path)
         .unwrap_err();
     assert!(
         matches!(err, tucodb::DatabaseError::ImportTargetExists(..)),
@@ -1435,13 +1433,8 @@ fn i6_reimport_into_existing_database_is_rejected() {
 
     // Nothing was touched: the old database (and its journal) are as they were.
     assert!(journal.exists());
-    assert_eq!(
-        std::fs::metadata(dir.path().join("graph.db"))
-            .unwrap()
-            .len(),
-        db_len
-    );
-    let db = Database::open_with_config(dir.path(), cfg()).unwrap();
+    assert_eq!(std::fs::metadata(&db_path).unwrap().len(), db_len);
+    let db = Database::open_with_config(&db_path, cfg()).unwrap();
     let rows = db.query("MATCH (?n :Old) RETURN ?n").unwrap();
     let names: Vec<String> = rows
         .rows()
@@ -1465,12 +1458,13 @@ fn i6_reimport_into_existing_database_is_rejected() {
 fn i6_import_rejects_leftover_journal() {
     let qm = filler_graph();
     {
-        let leftover = "graph.db-journal";
         let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("mygraph");
+        let leftover = "mygraph-journal";
         std::fs::write(dir.path().join(leftover), b"stale").unwrap();
         let err = tucodb::BulkImporter::new(ImportConfig::default())
             .unwrap()
-            .import_from_str(&qm, dir.path())
+            .import_from_str(&qm, &db_path)
             .unwrap_err();
         assert!(
             matches!(err, tucodb::DatabaseError::ImportTargetExists(..)),
@@ -1484,7 +1478,7 @@ fn i6_import_rejects_leftover_journal() {
         names.sort();
         assert_eq!(names, vec![leftover.to_string()]);
         // Creating an empty database there is refused for the same reason.
-        let Err(err) = Database::create(dir.path()) else {
+        let Err(err) = Database::create(&db_path) else {
             panic!("{leftover}: create should fail");
         };
         assert!(
@@ -1492,12 +1486,12 @@ fn i6_import_rejects_leftover_journal() {
             "{leftover}: {err}"
         );
     }
-    // Unrelated files do not count as a database.
+    // Unrelated files in the same directory do not block importing a new database file.
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("notes.txt"), b"hello").unwrap();
     tucodb::BulkImporter::new(ImportConfig::default())
         .unwrap()
-        .import_from_str(&qm, dir.path())
+        .import_from_str(&qm, dir.path().join("fresh.db"))
         .unwrap();
 }
 
@@ -1535,16 +1529,18 @@ fn i6_failed_import_leaves_target_reusable() {
         v
     };
 
-    // 1. Into a new graph folder: the folder is removed again.
+    // 1. Into a new nested path: the file and newly created parent folder are removed again.
     let parent = TempDir::new().unwrap();
-    let target = parent.path().join("g");
+    let target = parent.path().join("sub").join("g.db");
     let err = bad_import(&target);
     assert!(err.to_string().contains("input stream broke"), "{err}");
-    assert!(!target.exists(), "left behind: {:?}", entries(&target));
+    assert!(!target.exists());
+    assert!(!parent.path().join("sub").exists());
 
-    // 2. Into an existing empty folder: it is empty again, and a retry succeeds.
+    // 2. Into a new file inside an existing folder: no leftovers, and a retry succeeds.
     let dir = TempDir::new().unwrap();
-    bad_import(dir.path());
+    let target2 = dir.path().join("retry_graph");
+    bad_import(&target2);
     assert!(
         entries(dir.path()).is_empty(),
         "left behind: {:?}",
@@ -1552,33 +1548,33 @@ fn i6_failed_import_leaves_target_reusable() {
     );
     tucodb::BulkImporter::new(ImportConfig::default())
         .unwrap()
-        .import_from_str(&good, dir.path())
+        .import_from_str(&good, &target2)
         .unwrap();
-    let db = Database::open(dir.path()).unwrap();
+    let db = Database::open(&target2).unwrap();
     assert_eq!(
         db.query("MATCH (?t :Vec) RETURN ?t").unwrap().rows().len(),
         1
     );
     drop(db);
 
-    // 3. Into an existing empty graph.db file: the file stays, emptied.
+    // 3. Into an existing empty file: the file stays, emptied.
     let dir = TempDir::new().unwrap();
-    let db_file = dir.path().join("graph.db");
+    let db_file = dir.path().join("preexisting.db");
     std::fs::write(&db_file, b"").unwrap();
     bad_import(&db_file);
-    assert_eq!(entries(dir.path()), vec!["graph.db".to_string()]);
+    assert_eq!(entries(dir.path()), vec!["preexisting.db".to_string()]);
     assert_eq!(std::fs::metadata(&db_file).unwrap().len(), 0);
 }
 
 #[test]
 fn i6_import_refuses_locked_target() {
     let dir = TempDir::new().unwrap();
-    let db_file = dir.path().join("graph.db");
+    let db_file = dir.path().join("locked.db");
     let holder = std::fs::File::create(&db_file).unwrap();
     holder.try_lock().unwrap();
     let err = tucodb::BulkImporter::new(ImportConfig::default())
         .unwrap()
-        .import_from_str(&filler_graph(), dir.path())
+        .import_from_str(&filler_graph(), &db_file)
         .unwrap_err();
     assert!(
         matches!(err, tucodb::DatabaseError::DatabaseLocked(_)),
@@ -1607,11 +1603,12 @@ fn i9_bom_only_skipped_at_start_and_warnings_are_clean() {
     );
     for chunk in [1usize, 3, 4, 64, 1 << 20] {
         let dir = TempDir::new().unwrap();
+        let db_file = dir.path().join("i9.db");
         let summary = tucodb::BulkImporter::new(ImportConfig::default())
             .unwrap()
             .import_from_reader_with_chunk_size(
                 &mut std::io::Cursor::new(input.as_bytes()),
-                dir.path(),
+                &db_file,
                 chunk,
             )
             .unwrap();
@@ -1624,7 +1621,7 @@ fn i9_bom_only_skipped_at_start_and_warnings_are_clean() {
             ],
             "chunk {chunk}"
         );
-        let db = Database::open(dir.path()).unwrap();
+        let db = Database::open(&db_file).unwrap();
         assert_eq!(
             db.query("MATCH (?n :P) RETURN ?n").unwrap().rows().len(),
             2,
@@ -1635,7 +1632,7 @@ fn i9_bom_only_skipped_at_start_and_warnings_are_clean() {
     let dir = TempDir::new().unwrap();
     let summary = tucodb::BulkImporter::new(ImportConfig::default())
         .unwrap()
-        .import_from_str("\u{feff}", dir.path())
+        .import_from_str("\u{feff}", dir.path().join("bom_empty.db"))
         .unwrap();
     assert_eq!((summary.node_count, summary.parsing_errors), (0, 0));
 }

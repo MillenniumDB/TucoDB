@@ -3,6 +3,7 @@ pub mod context;
 pub mod executor;
 pub mod explain;
 pub mod expr;
+pub mod ipc;
 pub mod logical;
 pub mod optimizer;
 pub mod params;
@@ -32,6 +33,12 @@ pub use expr::{
     BindingExpr, EditDistanceExpr, EditDistanceMetric, ExistsExpr, LabelsExpr, LenExpr,
     NormalizeExpr, NormalizeForm, ParamExpr, PropertiesExpr, RegexExpr, StrExpr, and, eq, gt, gte,
     labels, len, lt, lte, neq, not, or, param, properties, val, var as expr_var,
+};
+pub use ipc::{
+    ColumnEncoding, DEFAULT_IPC_BATCH_SIZE, DecodedBatch, DecodedIpcStream, IPC_MAGIC,
+    IPC_MIME_TYPE, IPC_VERSION, IpcBatchBuffer, IpcMessageType, IpcStreamWriter, decode_ipc_stream,
+    encode_ipc_batch_buffer, encode_ipc_stream, encode_record_batch_body,
+    encode_record_batch_body_columns, encode_schema_body,
 };
 pub use logical::{
     AggregateKind, AggregateSpec, DeleteTarget, DerivedExpr, DescribeFlag, DescribeFlagKind,

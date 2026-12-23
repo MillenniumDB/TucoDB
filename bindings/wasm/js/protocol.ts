@@ -42,8 +42,10 @@ export type WorkerRequestBody =
   | { op: "importQm"; qmText: string; path: string; options?: ImportQmOptions }
   | { op: "closeDb"; dbId: number }
   | { op: "query"; dbId: number; mql: string; params?: Params; cancelFlag?: Int32Array }
+  | { op: "queryIpc"; dbId: number; mql: string; params?: Params; batchSize?: number; cancelFlag?: Int32Array }
   | { op: "openStream" | "run"; dbId: number; mql: string; params?: Params; cancelFlag?: Int32Array }
   | { op: "streamNextBatch"; streamId: number; batchSize: number }
+  | { op: "streamNextBatchIpc"; streamId: number; batchSize: number }
   | { op: "streamCollect"; streamId: number }
   | { op: "streamCancel"; streamId: number }
   | { op: "streamClose"; streamId: number }
@@ -67,10 +69,12 @@ export type WorkerResponsePayload =
   | { op: "open"; dbId: number; path: string; readOnly: boolean; storage: StorageMode }
   | { op: "void" }
   | { op: "query"; columns: string[]; rows: QueryValue[][] }
+  | { op: "queryIpc"; bytes: Uint8Array }
   | { op: "openStream"; streamId: number; columns: string[] }
   /** A `run` that returns rows is answered with `openStream`. */
   | { op: "run"; result: StatementResult }
   | { op: "streamNextBatch"; rows: QueryValue[][]; done: boolean }
+  | { op: "streamNextBatchIpc"; bytes: Uint8Array | null; done: boolean }
   | { op: "execute"; summary: MutationSummary }
   | { op: "beginWrite"; txId: number }
   | { op: "stats"; stats: DatabaseStats }

@@ -11,7 +11,7 @@ use std::env;
 use tucodb::catalog::{GraphCatalog, NameCache, Value};
 use tucodb::query::params::Params;
 use tucodb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
-use tucodb::storage::resolve_existing_graph_folder;
+use tucodb::storage::resolve_existing_db_file;
 use tucodb::{Database, DatabaseConfig, DatabaseError, StatementOutput};
 
 use crate::cli::remote::{RemoteClient, RemoteOutcome, format_remote_cell};
@@ -558,9 +558,9 @@ fn execute_remote_query(
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
     eprintln!("  1. Single query execution (local or remote):");
-    eprintln!("     {} query [OPTIONS] <graph_folder> \"<query>\"", prog);
+    eprintln!("     {} query [OPTIONS] <db_file> \"<query>\"", prog);
     eprintln!(
-        "     {} query [OPTIONS] <graph_folder> --file <query_file>",
+        "     {} query [OPTIONS] <db_file> --file <query_file>",
         prog
     );
     eprintln!(
@@ -568,21 +568,19 @@ pub fn print_usage(prog: &str) {
         prog
     );
     eprintln!(
-        "     Example: {} query my_graph \"MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age\"",
+        "     Example: {} query my_graph.db \"MATCH (?p :Person) RETURN ?p, ?p.name, ?p.age\"",
         prog
     );
     eprintln!();
     eprintln!("  2. Interactive query shell (REPL):");
-    eprintln!("     {} query [OPTIONS] <graph_folder>", prog);
+    eprintln!("     {} query [OPTIONS] <db_file>", prog);
     eprintln!("     {} query --url http://127.0.0.1:7687 [OPTIONS]", prog);
     eprintln!();
     eprintln!("Options:");
     eprintln!("  --csv                  Output results in CSV format");
     eprintln!("  --format <table|csv>   Output format (default: table)");
     eprintln!("  -f, --file <path>      Read query from file");
-    eprintln!(
-        "  --url <http://...>     Connect to a remote tucodb-server instead of a local folder"
-    );
+    eprintln!("  --url <http://...>     Connect to a remote tucodb-server instead of a local file");
     eprintln!("  --db <name>            Remote database name (default: default)");
     eprintln!("  --token <bearer>       Bearer token for remote auth (or env TUCODB_TOKEN)");
     eprintln!("  --timeout-ms <ms>      Per-request timeout for remote queries");
@@ -764,8 +762,8 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             process::exit(1);
         }
 
-        let graph_folder = Path::new(&positional[0]);
-        let db_path = match resolve_existing_graph_folder(graph_folder) {
+        let db_file = Path::new(&positional[0]);
+        let db_path = match resolve_existing_db_file(db_file) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("Error: {}", e);

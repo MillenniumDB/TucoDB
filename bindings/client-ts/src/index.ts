@@ -1,4 +1,15 @@
 export { connect, RemoteDatabase, Row, QueryResult, RowStream, RemoteBatchTx } from "./client.js";
+export {
+  IPC_MIME_TYPE,
+  IPC_VERSION,
+  ColumnEncoding,
+  ColumnView,
+  ColumnarBatch,
+  IpcResult,
+  IpcStreamDecoder,
+  decodeIpcStream,
+} from "./ipc.js";
+export type { IpcFrame } from "./ipc.js";
 export { Tensor } from "./tensor.js";
 export { decodeValue, encodeParam, encodeParams } from "./values.js";
 export {
@@ -34,6 +45,9 @@ export type {
   TensorPropertySchema,
   SecondaryIndexSchema,
   DatabaseEntry,
+  NamespaceEntry,
+  ListDatabasesOptions,
+  ImportQmOptions,
   TokenMetadata,
   MintedToken,
   TokenRole,

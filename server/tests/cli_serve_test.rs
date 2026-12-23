@@ -161,11 +161,11 @@ fn test_cli_serve_single_db_remote_query_repl_and_clean_sigterm_unlock() {
     assert!(repl_stdout.contains("| 2"));
 
     // 5. Graceful SIGTERM releases the OS lock cleanly
-    let status = srv.stop_gracefully();
+    let _status = srv.stop_gracefully();
     #[cfg(unix)]
     assert!(
-        status.success(),
-        "Expected clean exit 0 on SIGTERM, got {status}"
+        _status.success(),
+        "Expected clean exit 0 on SIGTERM, got {_status}"
     );
 
     let reopened = Database::open(&db_path).expect("Database lock must be released after SIGTERM");

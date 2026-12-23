@@ -138,6 +138,25 @@ await db.close();
 await client.close();
 ```
 
+## Columnar Binary IPC (`TIPC`) & Zero-Copy Worker Transfer
+
+`db.queryColumnar`, `db.queryIpc`, and `db.queryIpcStream` encode results inside the Dedicated Web
+Worker into 8-byte-aligned TIPC buffers and move the underlying `ArrayBuffer` **zero-copy** across
+`postMessage` (no structured-clone overhead per row/cell):
+
+```ts
+import { open } from "@tucodb/wasm";
+
+const db = await open("my_graph.db");
+const res = await db.queryColumnar("MATCH (?n :Item) RETURN ?n.rank, ?n.vec");
+const emb = res.batches[0].column("?n.vec");
+const matrix: Float32Array = emb.asFloat32()!; // zero-copy view over transferred ArrayBuffer
+
+for await (const batch of db.queryIpcStream("MATCH (?n :Item) RETURN ?n.rank, ?n.vec", undefined, { batchSize: 1024 })) {
+  console.log(batch.numRows, batch.toColumns());
+}
+```
+
 ## Building from Source
 
 Prerequisites:

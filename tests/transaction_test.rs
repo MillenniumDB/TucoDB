@@ -29,9 +29,11 @@ fn check_all_14_trees(catalog: &GraphCatalog) {
 #[test]
 fn test_page_allocator_reuses_freed_and_continuation_pages() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("alloc.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // 1. Register enough secondary indexes to spill onto continuation pages
     for i in 0..35 {

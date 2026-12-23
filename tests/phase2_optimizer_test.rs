@@ -4,9 +4,11 @@ use tucodb::{Database, DatabaseConfig, ImportConfig, Params, Value};
 
 fn create_test_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("opt.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     db.execute(
         r#"INSERT
@@ -240,7 +242,7 @@ fn test_datetime_range_pushdown_nodes_edges_timezones_and_null_safety() {
     let tmp = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
-        tmp.path(),
+        tmp.path().join("opt_import.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -420,7 +422,7 @@ fn test_string_range_pushdown_inline_and_external_strings() {
     let tmp = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
-        tmp.path(),
+        tmp.path().join("opt_import.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -578,7 +580,7 @@ fn test_ordered_property_scan_asc_desc_offset_sparse_nulls_and_fallback() {
     let tmp = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
-        tmp.path(),
+        tmp.path().join("opt_import.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -662,7 +664,7 @@ fn test_ordered_property_scan_asc_desc_offset_sparse_nulls_and_fallback() {
     let tmp_s = TempDir::new().unwrap();
     let (db_s, _) = Database::import_from_str(
         qm_sparse,
-        tmp_s.path(),
+        tmp_s.path().join("sparse.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )

@@ -28,5 +28,9 @@ ui = []
 mcp = []
 
 [dev-dependencies]
+bzip2 = "0.6"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz", "encoder"] }
+ruzstd = { version = "0.8", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["io-util"] }

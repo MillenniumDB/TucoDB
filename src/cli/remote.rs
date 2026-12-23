@@ -382,7 +382,7 @@ impl RemoteClient {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
         let mut req = format!(
-            "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json, application/x-ndjson\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
             self.host_header,
             body.len()
         );

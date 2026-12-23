@@ -75,9 +75,11 @@ fn test_bpt_iter_seek_same_leaf_and_cross_leaf() {
 #[test]
 fn test_leapfrog_triejoin_triangles_cliques_and_explain_analyze() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("join.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     // Build a 4-clique (N1..N4 all mutually connected in ascending order + extra noise edges)
     db.execute(
@@ -156,9 +158,11 @@ fn test_leapfrog_triejoin_triangles_cliques_and_explain_analyze() {
 #[test]
 fn test_hash_join_property_equijoin_and_null_and_int_double() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("join.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     db.execute(
         r#"INSERT
@@ -236,9 +240,11 @@ impl BindingIter for VecBindingIter {
 #[test]
 fn test_hash_join_direct_all_four_modes() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("join.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     let mut vm = VarManager::new();
     let lk = vm.create_var("lk", VarType::Variant);
@@ -352,9 +358,11 @@ fn test_hash_join_direct_all_four_modes() {
 #[test]
 fn test_edge_self_loop_same_source_and_target_var() {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("join.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     db.execute(
         r#"INSERT

@@ -6,7 +6,7 @@ use tucodb::{BPlusTree, BufferManager, Database, Params, Record, Tensor, Value};
 // A folder of its own per test.
 fn temp_db() -> (TempDir, Database) {
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("bm25.db")).unwrap();
     (dir, db)
 }
 
@@ -112,7 +112,7 @@ fn test_bulk_load_into_buffer_manager_multilevel_and_seek() {
 #[test]
 fn test_bm25_ddl_persistence_and_ranking_accuracy() {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().to_path_buf();
+    let path = dir.path().join("bm25_persist.db");
 
     {
         let db = Database::create(&path).unwrap();

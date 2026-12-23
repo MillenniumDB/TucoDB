@@ -4,15 +4,15 @@ use std::process;
 use tucodb::catalog::NodeName;
 use tucodb::catalog::ids::{EdgeId, KeyId, NodeId};
 use tucodb::storage::bplus_tree::Record;
-use tucodb::storage::resolve_existing_graph_folder;
+use tucodb::storage::resolve_existing_db_file;
 use tucodb::{Database, DatabaseConfig, PAGE_SIZE};
 
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
-    eprintln!("  {} inspect [--check] <graph_folder>", prog);
+    eprintln!("  {} inspect [--check] <db_file>", prog);
     eprintln!();
     eprintln!("Example:");
-    eprintln!("  {} inspect my_graph", prog);
+    eprintln!("  {} inspect my_graph.db", prog);
     eprintln!();
     eprintln!("Options:");
     eprintln!("  --check       Only check the file's structure (B+trees, paired trees, stats,");
@@ -36,8 +36,8 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
         process::exit(1);
     }
 
-    let graph_folder = Path::new(args[0]);
-    let db_path = match resolve_existing_graph_folder(graph_folder) {
+    let db_file = Path::new(args[0]);
+    let db_path = match resolve_existing_db_file(db_file) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -76,7 +76,6 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     }
 
     println!("========================================================");
-    println!(" GRAPH FOLDER:  {}", graph_folder.display());
     println!(" DATABASE FILE: {}", db_path.display());
     println!(" Format version: {}", catalog.format_version());
     println!(" File size: {} bytes ({} pages)", file_size, total_pages);

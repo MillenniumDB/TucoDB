@@ -21,6 +21,7 @@
 | [Expressions and functions](reference/expressions.md) | Operators, types, `null` rules and built-in functions |
 | [Search](reference/search.md) | Text, BM25, vector and hybrid search |
 | [HTTP API](reference/http-api.md) | The server's `/v1` endpoints, value encoding and errors |
+| [Columnar IPC (`TIPC`)](reference/ipc-protocol.md) | Zero-copy Arrow-IPC-inspired binary wire format for HTTP, WASM, Python, and Node.js |
 
 ## Internals: how the engine works
 
@@ -35,6 +36,7 @@
 | [Leapfrog Triejoin](internals/leapfrog_triejoin.md) | The worst-case optimal join and why it is correct |
 | [Path query optimizations](internals/rpq_optimizations.md) | How regular path queries are evaluated |
 | [Search internals](internals/search_architecture.md) | The trie text index, BM25, vector storage and hybrid search |
+| [Columnar IPC internals](internals/ipc_architecture.md) | TIPC binary framing, encoding inference, alignment invariants, and binding decoders |
 
 ## Development notes
 

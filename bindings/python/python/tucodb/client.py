@@ -24,7 +24,7 @@ import threading
 import uuid
 from http import client as _http
 from typing import Any, Iterator, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from ._tucodb import (
     CorruptedDatabaseError,
@@ -37,6 +37,14 @@ from ._tucodb import (
     QueryCancelledError,
     QueryError,
     Tensor,
+)
+from .ipc import (
+    IPC_MIME_TYPE,
+    ColumnarBatch,
+    IpcResult,
+    IpcStreamDecoder,
+    _raise_ipc_error,
+    decode_ipc_stream,
 )
 
 __all__ = [
@@ -491,20 +499,65 @@ class RemoteRowStream:
         conn: _http.HTTPConnection,
         response: _http.HTTPResponse,
         cancel_token: RemoteCancelToken,
+        *,
+        ipc: bool = False,
     ) -> None:
         self._conn = conn
         self._response = response
         self._cancel_token = cancel_token
+        self._ipc = ipc
         self._columns: list[str] = []
         self._buffer: list[list[Any]] = []
         self._closed = False
         self._done = False
         self._row_count = 0
         self._elapsed_ms: float | None = None
-        self._lines = iter(response)
+        if ipc:
+            self._ipc_decoder = IpcStreamDecoder()
+            self._ipc_queue: list[Any] = []
+            self._lines = iter(())
+        else:
+            self._ipc_decoder = None
+            self._ipc_queue = []
+            self._lines = iter(response)
         self._read_meta()
 
+    def _next_ipc_frame(self) -> Any:
+        assert self._ipc_decoder is not None
+        while not self._ipc_queue:
+            try:
+                chunk = self._response.read(65_536)
+            except (OSError, _http.HTTPException) as e:
+                self._closed = True
+                self._close_resources()
+                if self._cancel_token.is_cancelled:
+                    raise QueryCancelledError("Query cancelled") from e
+                raise ConnectionError(f"Stream failed: {e}") from e
+            if not chunk:
+                self._ipc_decoder.finish()
+                return None
+            self._ipc_queue.extend(self._ipc_decoder.push(chunk))
+        return self._ipc_queue.pop(0)
+
     def _read_meta(self) -> None:
+        if self._ipc:
+            frame = self._next_ipc_frame()
+            if frame is None:
+                self._closed = True
+                return
+            if frame.kind == "error":
+                self._closed = True
+                self._close_resources()
+                _raise_ipc_error(frame.code, frame.message)
+            if frame.kind == "schema" and frame.columns is not None:
+                self._columns = list(frame.columns)
+            elif frame.kind == "eos":
+                self._row_count = frame.total_rows
+                self._elapsed_ms = frame.elapsed_ms
+                self._done = True
+                self._closed = True
+                self._close_resources()
+            return
         frame = self._next_frame()
         if frame is None:
             self._closed = True
@@ -571,6 +624,28 @@ class RemoteRowStream:
 
     def _pull_batch(self) -> bool:
         """Read frames until a rows batch is buffered or the stream ends. Returns False at end."""
+        if self._ipc:
+            while not self._buffer:
+                frame = self._next_ipc_frame()
+                if frame is None:
+                    self._closed = True
+                    self._close_resources()
+                    return False
+                if frame.kind == "batch" and frame.batch is not None:
+                    self._buffer = frame.batch.to_rows()
+                    return bool(self._buffer)
+                if frame.kind == "eos":
+                    self._row_count = frame.total_rows
+                    self._elapsed_ms = frame.elapsed_ms
+                    self._done = True
+                    self._closed = True
+                    self._close_resources()
+                    return False
+                if frame.kind == "error":
+                    self._closed = True
+                    self._close_resources()
+                    _raise_ipc_error(frame.code, frame.message)
+            return True
         while not self._buffer:
             frame = self._next_frame()
             if frame is None:
@@ -812,18 +887,25 @@ class RemoteDatabase:
         url: str,
         *,
         database: str = "default",
+        namespace: str | None = None,
         auth_token: str | None = None,
         timeout_ms: float = _DEFAULT_TIMEOUT_MS,
+        protocol: str = "json",
     ) -> None:
+        if protocol not in ("json", "ipc"):
+            raise ValueError(f"Unsupported protocol {protocol!r}; expected 'json' or 'ipc'")
         parts = urlsplit(url if "://" in url else f"http://{url}")
         if parts.scheme not in ("http", "https"):
             raise ValueError(f"Unsupported URL scheme {parts.scheme!r}")
         self._scheme = parts.scheme
         self._host = parts.hostname or "127.0.0.1"
         self._port = parts.port or (443 if parts.scheme == "https" else 80)
-        self._database = database
+        raw_db = database.strip("/")
+        raw_ns = (namespace or "").strip("/")
+        self._database = f"{raw_ns}/{raw_db}" if raw_ns and raw_db != "default" else raw_db
         self._token = auth_token if auth_token is not None else os.environ.get("TUCODB_TOKEN")
         self._timeout_ms = float(timeout_ms)
+        self._protocol = protocol
         self._closed = False
         self._read_only = False
         self._server_version = ""
@@ -933,6 +1015,14 @@ class RemoteDatabase:
         timeout_ms: float | None = None,
         cancel_token: RemoteCancelToken | None = None,
     ) -> RemoteQueryResult:
+        if self._protocol == "ipc":
+            res = self.query_ipc(
+                mql,
+                params,
+                timeout_ms=timeout_ms,
+                cancel_token=cancel_token,
+            )
+            return RemoteQueryResult(list(res.columns), res.to_rows())
         resp = self._post(
             self._graph_path("query"),
             {
@@ -946,6 +1036,148 @@ class RemoteDatabase:
         )
         rows = [[_decode_value(v) for v in row] for row in resp.get("rows", [])]
         return RemoteQueryResult(list(resp.get("columns", [])), rows)
+
+    def query_ipc_raw(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 4096,
+        timeout_ms: float | None = None,
+        cancel_token: RemoteCancelToken | None = None,
+    ) -> bytes:
+        """Executes a read query via TIPC and returns the raw binary stream bytes."""
+        if self._closed:
+            raise DatabaseError("Database is closed")
+        body = json.dumps(
+            {
+                "mql": mql,
+                "params": _encode_params(params),
+                "timeout_ms": _timeout_arg(timeout_ms, self._timeout_ms),
+                "batch_size": batch_size,
+            }
+        ).encode("utf-8")
+        headers = self._headers(body, "application/json")
+        headers["Accept"] = IPC_MIME_TYPE
+        conn = self._new_conn(self._effective_timeout_s(timeout_ms))
+        if cancel_token is not None:
+            cancel_token._register(conn)
+        try:
+            conn.request("POST", self._graph_path("query"), body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+        except socket.timeout as e:
+            raise TimeoutError("Request timed out") from e
+        except (OSError, _http.HTTPException) as e:
+            if cancel_token is not None and cancel_token.is_cancelled:
+                raise QueryCancelledError("Query cancelled") from e
+            raise ConnectionError(f"IPC query request failed: {e}") from e
+        finally:
+            conn.close()
+        if resp.status >= 400:
+            _raise_api_error(resp.status, data)
+        return data
+
+    def query_ipc(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 4096,
+        timeout_ms: float | None = None,
+        cancel_token: RemoteCancelToken | None = None,
+    ) -> IpcResult:
+        """Executes a read query using TIPC (``Accept: application/vnd.tucodb.ipc``) and returns
+        an :class:`IpcResult` with zero-copy columnar ``memoryview`` buffers."""
+        data = self.query_ipc_raw(
+            mql,
+            params,
+            batch_size=batch_size,
+            timeout_ms=timeout_ms,
+            cancel_token=cancel_token,
+        )
+        return decode_ipc_stream(data)
+
+    def query_columnar(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 4096,
+        timeout_ms: float | None = None,
+        cancel_token: RemoteCancelToken | None = None,
+    ) -> IpcResult:
+        """Alias for :meth:`query_ipc` (API parity with embedded ``Database.query_columnar``)."""
+        return self.query_ipc(
+            mql,
+            params,
+            batch_size=batch_size,
+            timeout_ms=timeout_ms,
+            cancel_token=cancel_token,
+        )
+
+    def query_ipc_stream(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 256,
+        timeout_ms: float | None = None,
+        cancel_token: RemoteCancelToken | None = None,
+    ) -> Iterator[ColumnarBatch]:
+        """Streams columnar :class:`ColumnarBatch` frames over HTTP using TIPC
+        (``POST /v1/query/stream`` with ``Accept: application/vnd.tucodb.ipc``)."""
+        if self._closed:
+            raise DatabaseError("Database is closed")
+        token = cancel_token if cancel_token is not None else RemoteCancelToken()
+        body = json.dumps(
+            {
+                "mql": mql,
+                "params": _encode_params(params),
+                "timeout_ms": _timeout_arg(timeout_ms, self._timeout_ms),
+                "batch_size": batch_size,
+            }
+        ).encode("utf-8")
+        headers = self._headers(body, "application/json")
+        headers["Accept"] = IPC_MIME_TYPE
+        conn = self._new_conn(self._effective_timeout_s(timeout_ms))
+        token._register(conn)
+        try:
+            conn.request("POST", self._graph_path("query/stream"), body=body, headers=headers)
+            resp = conn.getresponse()
+            if resp.status >= 400:
+                data = resp.read()
+                conn.close()
+                _raise_api_error(resp.status, data)
+        except socket.timeout as e:
+            conn.close()
+            raise TimeoutError("Request timed out") from e
+        except (OSError, _http.HTTPException) as e:
+            conn.close()
+            if token.is_cancelled:
+                raise QueryCancelledError("Query cancelled") from e
+            raise ConnectionError(f"IPC streaming request failed: {e}") from e
+
+        decoder = IpcStreamDecoder()
+        try:
+            while True:
+                chunk = resp.read(65_536)
+                if not chunk:
+                    break
+                for frame in decoder.push(chunk):
+                    if frame.kind == "batch" and frame.batch is not None:
+                        yield frame.batch
+                    elif frame.kind == "error":
+                        _raise_ipc_error(frame.code, frame.message)
+            decoder.finish()
+        except socket.timeout as e:
+            raise TimeoutError("Request timed out") from e
+        except (OSError, _http.HTTPException) as e:
+            if token.is_cancelled:
+                raise QueryCancelledError("Query cancelled") from e
+            raise ConnectionError(f"IPC stream read failed: {e}") from e
+        finally:
+            conn.close()
 
     def query_stream(
         self,
@@ -968,6 +1200,10 @@ class RemoteDatabase:
                 "format": "typed",
             }
         ).encode("utf-8")
+        use_ipc = self._protocol == "ipc"
+        headers = self._headers(body, "application/json")
+        if use_ipc:
+            headers["Accept"] = IPC_MIME_TYPE
         conn = self._new_conn(self._effective_timeout_s(timeout_ms))
         token._register(conn)
         try:
@@ -975,7 +1211,7 @@ class RemoteDatabase:
                 "POST",
                 self._graph_path("query/stream"),
                 body=body,
-                headers=self._headers(body, "application/json"),
+                headers=headers,
             )
             resp = conn.getresponse()
             if resp.status >= 400:
@@ -990,7 +1226,7 @@ class RemoteDatabase:
             if token.is_cancelled:
                 raise QueryCancelledError("Query cancelled") from e
             raise ConnectionError(f"Streaming request failed: {e}") from e
-        return RemoteRowStream(conn, resp, token)
+        return RemoteRowStream(conn, resp, token, ipc=use_ipc)
 
     def stream(self, mql: str, params: Mapping[str, Any] | None = None, **kw: Any) -> RemoteRowStream:
         return self.query_stream(mql, params, **kw)
@@ -1049,32 +1285,176 @@ class RemoteDatabase:
         resp = self._post(self._graph_path("check-integrity"), {})
         return list(resp.get("problems", []))
 
-    # -- admin helpers --
+    # -- admin & namespace helpers --
 
-    def list_databases(self) -> list[dict]:
-        return list(self._get("/v1/dbs").get("databases", []))
+    def list_namespaces(self, *, prefix: str | None = None) -> list[dict]:
+        path = "/v1/namespaces"
+        if prefix:
+            path = f"{path}?{urlencode({'prefix': prefix})}"
+        return list(self._get(path).get("namespaces", []))
 
-    def create_database(self, name: str) -> dict:
-        return self._request_json("POST", "/v1/dbs", {"name": name})
+    def create_namespace(self, name: str) -> dict:
+        return self._request_json("POST", "/v1/namespaces", {"name": name})
+
+    def delete_namespace(self, name: str, *, force: bool = False) -> dict:
+        clean = name.strip("/")
+        q = "?force=true" if force else ""
+        return self._request_json("DELETE", f"/v1/namespaces/{clean}{q}")
+
+    def list_databases(
+        self, *, namespace: str | None = None, recursive: bool = True
+    ) -> list[dict]:
+        params: dict[str, str] = {}
+        if namespace is not None:
+            params["namespace"] = namespace
+            params["recursive"] = "true" if recursive else "false"
+        path = f"/v1/dbs?{urlencode(params)}" if params else "/v1/dbs"
+        return list(self._get(path).get("databases", []))
+
+    def create_database(self, name: str, *, namespace: str | None = None) -> dict:
+        body: dict[str, Any] = {"name": name}
+        if namespace:
+            body["namespace"] = namespace
+        return self._request_json("POST", "/v1/dbs", body)
 
     def delete_database(self, name: str) -> dict:
-        return self._request_json("DELETE", f"/v1/dbs/{name}")
+        return self._request_json("DELETE", f"/v1/dbs/{name.strip('/')}")
 
-    def import_qm(self, name: str, data: bytes) -> dict:
+    def import_qm(
+        self,
+        name: str,
+        data: bytes,
+        *,
+        namespace: str | None = None,
+        timeout_ms: float | None = None,
+    ) -> dict:
+        raw_ns = (namespace or "").strip("/")
+        clean = name.strip("/")
+        target = f"{raw_ns}/{clean}" if raw_ns else clean
         return self._request_json(
             "POST",
-            f"/v1/dbs/{name}/import",
+            f"/v1/dbs/{target}/import",
             raw_body=data,
             content_type="application/octet-stream",
-            timeout_ms=self._timeout_ms,
+            timeout_ms=timeout_ms if timeout_ms is not None else max(self._timeout_ms, 300_000.0),
         )
 
-    def download_snapshot(self, name: str | None = None) -> bytes:
-        name = name if name is not None else self._database
-        path = f"/v1/dbs/{name}/snapshot"
+    def import_qm_file(
+        self,
+        name: str,
+        path: str | os.PathLike[str],
+        *,
+        namespace: str | None = None,
+        timeout_ms: float | None = None,
+    ) -> dict:
+        """Streams a local ``.qm``, ``.qm.bz2``, ``.qm.gz``, ``.qm.zst``, or ``.qm.xz`` file into a new remote graph."""
         if self._closed:
             raise DatabaseError("Database is closed")
-        conn = self._new_conn(self._timeout_ms / 1000.0 + 5.0)
+        raw_ns = (namespace or "").strip("/")
+        clean = name.strip("/")
+        target = f"{raw_ns}/{clean}" if raw_ns else clean
+        endpoint = f"/v1/dbs/{target}/import"
+        effective_ms = timeout_ms if timeout_ms is not None else max(self._timeout_ms, 300_000.0)
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            headers = {
+                "Accept": "application/json",
+                "Connection": "close",
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(size),
+            }
+            if self._token:
+                headers["Authorization"] = f"Bearer {self._token}"
+            conn = self._new_conn(self._effective_timeout_s(effective_ms))
+            try:
+                conn.request("POST", endpoint, body=fh, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read()
+            except socket.timeout as e:
+                raise TimeoutError("Request timed out") from e
+            except (OSError, _http.HTTPException) as e:
+                raise ConnectionError(f"Upload to {endpoint} failed: {e}") from e
+            finally:
+                conn.close()
+        if resp.status >= 400:
+            _raise_api_error(resp.status, data)
+        return json.loads(data) if data else {}
+
+    def export_qm(
+        self, name: str | None = None, *, timeout_ms: float | None = None
+    ) -> str:
+        """Exports a remote graph as a Quad Model (``.qm``) UTF-8 string."""
+        target = (name if name is not None else self._database).strip("/")
+        endpoint = f"/v1/dbs/{target}/export"
+        if self._closed:
+            raise DatabaseError("Database is closed")
+        effective_ms = timeout_ms if timeout_ms is not None else max(self._timeout_ms, 300_000.0)
+        conn = self._new_conn(self._effective_timeout_s(effective_ms))
+        try:
+            conn.request("GET", endpoint, headers=self._headers(None, None))
+            resp = conn.getresponse()
+            data = resp.read()
+            if resp.status >= 400:
+                _raise_api_error(resp.status, data)
+            return data.decode("utf-8")
+        except socket.timeout as e:
+            raise TimeoutError("Request timed out") from e
+        except (OSError, _http.HTTPException) as e:
+            raise ConnectionError(f"Export from {endpoint} failed: {e}") from e
+        finally:
+            conn.close()
+
+    def export_qm_file(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        name: str | None = None,
+        timeout_ms: float | None = None,
+    ) -> int:
+        """Streams a remote graph's ``.qm`` export directly to a local file, returning bytes written."""
+        target = (name if name is not None else self._database).strip("/")
+        endpoint = f"/v1/dbs/{target}/export"
+        return self._download_to_file(endpoint, path, timeout_ms=timeout_ms)
+
+    def _download_to_file(
+        self,
+        endpoint: str,
+        path: str | os.PathLike[str],
+        *,
+        timeout_ms: float | None = None,
+    ) -> int:
+        if self._closed:
+            raise DatabaseError("Database is closed")
+        effective_ms = timeout_ms if timeout_ms is not None else max(self._timeout_ms, 300_000.0)
+        conn = self._new_conn(self._effective_timeout_s(effective_ms))
+        try:
+            conn.request("GET", endpoint, headers=self._headers(None, None))
+            resp = conn.getresponse()
+            if resp.status >= 400:
+                _raise_api_error(resp.status, resp.read())
+            written = 0
+            with open(path, "wb") as fh:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    written += len(chunk)
+            return written
+        except socket.timeout as e:
+            raise TimeoutError("Request timed out") from e
+        except (OSError, _http.HTTPException) as e:
+            raise ConnectionError(f"Download from {endpoint} failed: {e}") from e
+        finally:
+            conn.close()
+
+    def download_snapshot(self, name: str | None = None) -> bytes:
+        """Downloads a consistent binary database file snapshot of the remote graph."""
+        target = (name if name is not None else self._database).strip("/")
+        path = f"/v1/dbs/{target}/snapshot"
+        if self._closed:
+            raise DatabaseError("Database is closed")
+        conn = self._new_conn(self._effective_timeout_s(max(self._timeout_ms, 300_000.0)))
         try:
             conn.request("GET", path, headers=self._headers(None, None))
             resp = conn.getresponse()
@@ -1085,13 +1465,65 @@ class RemoteDatabase:
         finally:
             conn.close()
 
+    def download_snapshot_file(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        name: str | None = None,
+        timeout_ms: float | None = None,
+    ) -> int:
+        """Streams a consistent binary database file snapshot directly to a local file."""
+        target = (name if name is not None else self._database).strip("/")
+        return self._download_to_file(
+            f"/v1/dbs/{target}/snapshot", path, timeout_ms=timeout_ms
+        )
+
     def upload_snapshot(self, name: str, data: bytes) -> dict:
+        """Restores a raw TucoDB database file (or legacy ``.tar``) snapshot into a new remote graph."""
         return self._request_json(
             "POST",
-            f"/v1/dbs/{name}/snapshot",
+            f"/v1/dbs/{name.strip('/')}/snapshot",
             raw_body=data,
-            content_type="application/x-tar",
+            content_type="application/octet-stream",
+            timeout_ms=max(self._timeout_ms, 300_000.0),
         )
+
+    def upload_snapshot_file(
+        self,
+        name: str,
+        path: str | os.PathLike[str],
+        *,
+        timeout_ms: float | None = None,
+    ) -> dict:
+        """Streams a local TucoDB database file (or legacy ``.tar``) snapshot into a new remote graph."""
+        if self._closed:
+            raise DatabaseError("Database is closed")
+        endpoint = f"/v1/dbs/{name.strip('/')}/snapshot"
+        effective_ms = timeout_ms if timeout_ms is not None else max(self._timeout_ms, 300_000.0)
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            headers = {
+                "Accept": "application/json",
+                "Connection": "close",
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(size),
+            }
+            if self._token:
+                headers["Authorization"] = f"Bearer {self._token}"
+            conn = self._new_conn(self._effective_timeout_s(effective_ms))
+            try:
+                conn.request("POST", endpoint, body=fh, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read()
+            except socket.timeout as e:
+                raise TimeoutError("Request timed out") from e
+            except (OSError, _http.HTTPException) as e:
+                raise ConnectionError(f"Upload to {endpoint} failed: {e}") from e
+            finally:
+                conn.close()
+        if resp.status >= 400:
+            _raise_api_error(resp.status, data)
+        return json.loads(data) if data else {}
 
     def list_tokens(self) -> list[dict]:
         return list(self._get("/v1/tokens").get("tokens", []))
@@ -1126,6 +1558,10 @@ class RemoteDatabase:
         return self._closed
 
     @property
+    def protocol(self) -> str:
+        return self._protocol
+
+    @property
     def server_version(self) -> str:
         return self._server_version
 
@@ -1153,8 +1589,21 @@ def connect(
     url: str,
     *,
     database: str = "default",
+    namespace: str | None = None,
     auth_token: str | None = None,
     timeout_ms: float = _DEFAULT_TIMEOUT_MS,
+    protocol: str = "json",
 ) -> RemoteDatabase:
-    """Connect to a remote TucoDB server (remote counterpart of ``tucodb.open``)."""
-    return RemoteDatabase(url, database=database, auth_token=auth_token, timeout_ms=timeout_ms)
+    """Connect to a remote TucoDB server (remote counterpart of ``tucodb.open``).
+
+    Pass ``protocol="ipc"`` to transport regular ``query()`` and ``query_stream()`` calls over
+    TucoDB's columnar binary TIPC protocol instead of JSON/NDJSON.
+    """
+    return RemoteDatabase(
+        url,
+        database=database,
+        namespace=namespace,
+        auth_token=auth_token,
+        timeout_ms=timeout_ms,
+        protocol=protocol,
+    )

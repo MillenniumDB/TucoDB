@@ -54,33 +54,71 @@
       </section>
 
       <section id="tab-graphs" class="tab-panel">
-        <div class="graphs-grid">
-          <div class="card">
-            <h3>Databases</h3>
-            <ul id="db-list" class="db-list"></ul>
-            <div class="row">
-              <input id="new-db-name" placeholder="new graph name" />
-              <button id="create-db" class="primary">Create</button>
+        <div class="graphs-layout">
+          <div class="card ns-card">
+            <div class="card-head">
+              <h3>Namespaces</h3>
+              <span id="ns-mode-hint" class="muted small"></span>
             </div>
+            <p class="muted small">Select a namespace to browse its graphs. Each namespace includes a <code>default</code> graph.</p>
+            <ul id="ns-list" class="nav-list"></ul>
+            <div class="section-divider"></div>
             <div class="row">
-              <input id="import-file" type="file" accept=".qm" />
-              <button id="import-db" class="ghost">Import .qm</button>
+              <input id="new-ns-name" placeholder="new namespace (e.g. org/team)" />
+              <button id="create-ns" class="primary">New</button>
             </div>
-            <div class="row">
-              <button id="snapshot-download" class="ghost">Download snapshot</button>
-              <input id="snapshot-file" type="file" accept=".tar" />
-              <button id="snapshot-upload" class="ghost">Restore</button>
+          </div>
+
+          <div class="card dbs-card">
+            <div class="card-head">
+              <h3>Graphs in <span id="selected-ns-label" class="ns-pill">default</span></h3>
+              <span id="db-count-badge" class="muted small"></span>
             </div>
-            <div class="row">
-              <button id="delete-db" class="danger">Delete graph</button>
-              <button id="integrity" class="ghost">Check integrity</button>
+            <ul id="db-list" class="nav-list"></ul>
+
+            <div class="section-divider"></div>
+            <div class="action-group">
+              <label class="field-label">Create empty graph in <code id="target-ns-create">default</code></label>
+              <div class="row">
+                <input id="new-db-name" placeholder="graph name (e.g. social)" />
+                <button id="create-db" class="primary">Create</button>
+              </div>
             </div>
+
+            <div class="action-group">
+              <label class="field-label">Import compressed or plain <code>.qm</code> into <code id="target-ns-import">default</code></label>
+              <div class="row">
+                <input id="import-file" type="file" accept=".qm,.bz2,.gz,.zst,.xz" />
+                <button id="import-db" class="ghost">Import</button>
+              </div>
+            </div>
+
+            <div class="action-group">
+              <label class="field-label">Restore database file snapshot into <code id="target-ns-restore">default</code></label>
+              <div class="row">
+                <input id="snapshot-file" type="file" />
+                <button id="snapshot-upload" class="ghost">Restore</button>
+              </div>
+            </div>
+
             <pre id="graph-message" class="message"></pre>
           </div>
-          <div class="card">
+
+          <div class="card detail-card">
+            <div class="card-head">
+              <h3>Graph <span id="selected-db-label" class="ns-pill">default</span></h3>
+              <button id="open-in-studio" class="primary small-btn">Open in Studio</button>
+            </div>
+            <div class="row">
+              <button id="export-qm" class="ghost">Export .qm</button>
+              <button id="snapshot-download" class="ghost">Download snapshot (.db)</button>
+              <button id="integrity" class="ghost">Check integrity</button>
+              <button id="delete-db" class="danger">Delete graph</button>
+            </div>
+            <div class="section-divider"></div>
             <h3>Stats</h3>
             <pre id="stats" class="message"></pre>
-            <h3>Schema</h3>
+            <h3 style="margin-top: 14px;">Schema</h3>
             <div id="schema" class="schema"></div>
           </div>
         </div>
@@ -97,7 +135,7 @@
                 <option value="read-write">read-write</option>
                 <option value="admin">admin</option>
               </select>
-              <input id="token-graphs" placeholder="graphs (comma-sep, * = all)" />
+              <input id="token-graphs" placeholder="graphs (comma-sep, * or org/*)" />
             </div>
             <div class="row"><button id="mint-token" class="primary">Mint</button></div>
             <pre id="token-secret" class="message secret"></pre>

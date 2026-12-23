@@ -11,9 +11,11 @@ pub mod text_search;
 pub mod vfs;
 
 pub use buffer_manager::BufferManager;
+pub use file::{
+    FileLockError, has_tucodb_magic_bytes, has_tucodb_magic_in, resolve_db_path, resolve_db_path_in,
+};
 #[cfg(feature = "os-fs")]
-pub use file::resolve_existing_graph_folder;
-pub use file::{FileLockError, MAIN_DB_FILENAME, resolve_graph_paths, resolve_graph_paths_in};
+pub use file::{has_tucodb_magic, resolve_existing_db_file};
 pub use page::{PAGE_SIZE, PageGuard, PageId};
 pub use sparse_search::{
     Bm25BuildSummary, Bm25Config, Bm25Index, Bm25IndexHook, Bm25SearchHit, DEFAULT_BM25_B,

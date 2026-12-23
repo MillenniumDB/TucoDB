@@ -1072,8 +1072,13 @@ D -> C :E w:9
     fn node_and_edge_properties_keep_last_value() {
         for (label, cfg, _spill) in configs() {
             let dir = TempDir::new().unwrap();
-            let (db, _) =
-                Database::import_from_str(QM, dir.path(), cfg, DatabaseConfig::default()).unwrap();
+            let (db, _) = Database::import_from_str(
+                QM,
+                dir.path().join("props.db"),
+                cfg,
+                DatabaseConfig::default(),
+            )
+            .unwrap();
 
             // Reads, filters and index lookups all agree on the last value.
             let mut expected = vec![
@@ -1134,8 +1139,13 @@ A v:tensor([0.6, 0.8])
 "#;
         for (label, cfg, _spill) in configs() {
             let dir = TempDir::new().unwrap();
-            let (db, _) =
-                Database::import_from_str(qm, dir.path(), cfg, DatabaseConfig::default()).unwrap();
+            let (db, _) = Database::import_from_str(
+                qm,
+                dir.path().join("tensor_props.db"),
+                cfg,
+                DatabaseConfig::default(),
+            )
+            .unwrap();
             let top = |db: &Database| {
                 rows(
                     db,
@@ -1177,4 +1187,163 @@ LIMIT 10"#,
             assert_eq!(top(&db).len(), 3, "{label}");
         }
     }
+}
+
+#[cfg(feature = "compressed-import")]
+#[test]
+fn test_bulk_import_bz2_and_gz_files_and_readers_match_plain() {
+    use bzip2::write::BzEncoder;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    use tucodb::{Database, DatabaseConfig};
+
+    let qm = concat!(
+        "A :Person name:\"Alice\" age:30\n",
+        "B :Person name:\"Bob\" age:25\n",
+        "A -> B :KNOWS since:2022\n",
+    );
+
+    let mut bz = BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bz.write_all(qm.as_bytes()).unwrap();
+    let bz_bytes = bz.finish().unwrap();
+
+    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(qm.as_bytes()).unwrap();
+    let gz_bytes = gz.finish().unwrap();
+
+    let tmp = TempDir::new().unwrap();
+    let bz_path = tmp.path().join("sample.qm.bz2");
+    let gz_path = tmp.path().join("sample.qm.gz");
+    std::fs::write(&bz_path, &bz_bytes).unwrap();
+    std::fs::write(&gz_path, &gz_bytes).unwrap();
+
+    // Import from .qm.bz2 file
+    let (db_bz, sum_bz) = Database::import_from_file(
+        &bz_path,
+        tmp.path().join("db_bz"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_bz.node_count, 2);
+    assert_eq!(sum_bz.edge_count, 1);
+    let res = db_bz
+        .query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?a.name, ?b.name")
+        .unwrap();
+    assert_eq!(res.len(), 1);
+    assert_eq!(res.rows()[0].get(0), Some(&Value::from("Alice")));
+    assert_eq!(res.rows()[0].get(1), Some(&Value::from("Bob")));
+
+    // Import from .qm.gz file
+    let (db_gz, sum_gz) = Database::import_from_file(
+        &gz_path,
+        tmp.path().join("db_gz"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_gz.node_count, 2);
+    assert_eq!(sum_gz.edge_count, 1);
+    assert_eq!(
+        db_gz
+            .query("MATCH (?a :Person) RETURN ?a.name ORDER BY ?a.name")
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Import from reader (e.g., HTTP stream / stdin) with bz2 and gz
+    let mut bz_cursor = std::io::Cursor::new(bz_bytes);
+    let (_, sum_bz_r) = Database::import_from_reader(
+        &mut bz_cursor,
+        tmp.path().join("db_bz_reader"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_bz_r.node_count, 2);
+    assert_eq!(sum_bz_r.edge_count, 1);
+
+    let mut gz_cursor = std::io::Cursor::new(gz_bytes);
+    let (_, sum_gz_r) = Database::import_from_reader(
+        &mut gz_cursor,
+        tmp.path().join("db_gz_reader"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_gz_r.node_count, 2);
+    assert_eq!(sum_gz_r.edge_count, 1);
+
+    // Import from .qm.zst file and reader
+    let zst_bytes = ruzstd::encoding::compress_to_vec(
+        qm.as_bytes(),
+        ruzstd::encoding::CompressionLevel::Fastest,
+    );
+    let zst_path = tmp.path().join("sample.qm.zst");
+    std::fs::write(&zst_path, &zst_bytes).unwrap();
+    let (db_zst, sum_zst) = Database::import_from_file(
+        &zst_path,
+        tmp.path().join("db_zst"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_zst.node_count, 2);
+    assert_eq!(sum_zst.edge_count, 1);
+    assert_eq!(
+        db_zst
+            .query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?a.name")
+            .unwrap()
+            .rows()[0]
+            .get(0),
+        Some(&Value::from("Alice"))
+    );
+
+    let mut zst_cursor = std::io::Cursor::new(zst_bytes);
+    let (_, sum_zst_r) = Database::import_from_reader(
+        &mut zst_cursor,
+        tmp.path().join("db_zst_reader"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_zst_r.node_count, 2);
+    assert_eq!(sum_zst_r.edge_count, 1);
+
+    // Import from .qm.xz file and reader
+    let mut xz_enc =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
+    xz_enc.write_all(qm.as_bytes()).unwrap();
+    let xz_bytes = xz_enc.finish().unwrap();
+    let xz_path = tmp.path().join("sample.qm.xz");
+    std::fs::write(&xz_path, &xz_bytes).unwrap();
+    let (db_xz, sum_xz) = Database::import_from_file(
+        &xz_path,
+        tmp.path().join("db_xz"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_xz.node_count, 2);
+    assert_eq!(sum_xz.edge_count, 1);
+    assert_eq!(
+        db_xz
+            .query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?b.name")
+            .unwrap()
+            .rows()[0]
+            .get(0),
+        Some(&Value::from("Bob"))
+    );
+
+    let mut xz_cursor = std::io::Cursor::new(xz_bytes);
+    let (_, sum_xz_r) = Database::import_from_reader(
+        &mut xz_cursor,
+        tmp.path().join("db_xz_reader"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_xz_r.node_count, 2);
+    assert_eq!(sum_xz_r.edge_count, 1);
 }

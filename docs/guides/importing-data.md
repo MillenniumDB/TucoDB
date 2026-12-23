@@ -3,8 +3,10 @@
 The quickest way to load a large graph is a **bulk import** from a Quad Model (`.qm`) text file.
 An import builds every index from sorted data, so it is much faster than running `INSERT`s.
 
-An import always creates a **new** database. The target folder must not exist yet or must be
-empty. To add data to an existing database, use MQL `INSERT` ([MQL reference](../reference/mql.md#updates)).
+An import always creates a **new** single-file database. The target file must not exist yet or
+must be empty (any filename is accepted — `.db` is conventional, and TucoDB checks the magic
+number rather than the extension). To add data to an existing database, use MQL `INSERT`
+([MQL reference](../reference/mql.md#updates)).
 
 ## The `.qm` format
 
@@ -69,9 +71,12 @@ continues. The input must be UTF-8; a line with invalid UTF-8 is skipped.
 ### Command line
 
 ```bash
-tucodb import data.qm my_graph
-bzcat data.qm.bz2 | tucodb import - my_graph               # compressed input, through stdin
-tucodb import --temp-dir /tmp/sort data.qm my_graph        # data larger than memory
+tucodb import data.qm my_graph.db
+tucodb import data.qm.bz2 my_graph.db                         # .bz2, .gz, .zst, and .xz decompress in a streaming pipeline
+tucodb import data.qm.zst my_graph.db
+tucodb import data.qm.xz my_graph.db
+curl -sL https://example.com/data.qm.zst | tucodb import - my_graph.db  # stream through stdin
+tucodb import --temp-dir /tmp/sort data.qm.zst my_graph.db    # data larger than memory
 ```
 
 Large imports sort in memory until `--mem-limit` tuples (default 2,000,000), then write sorted
@@ -83,9 +88,9 @@ runs to `--temp-dir`. Without `--temp-dir`, everything is sorted in memory. See 
 | Interface | Call |
 | :--- | :--- |
 | Rust | `Database::import_from_file(qm_path, db_path, ImportConfig::default(), DatabaseConfig::default())`; also `import_from_reader` and `import_from_str` |
-| Python | `tucodb.import_file("data.qm", "my_graph", temp_dir=None, mem_limit_tuples=2_000_000)`, `tucodb.import_stdin("my_graph")` |
-| Node.js | `importFile` / `importFileAsync("data.qm", "my_graph", { tempDir, memLimitTuples })`, `importStdin` / `importStdinAsync` |
-| Browser | `importQm(qmText, "/graphs/my_graph")`, `importQmAndOpen(...)` |
+| Python | `tucodb.import_file("data.qm", "my_graph.db", temp_dir=None, mem_limit_tuples=2_000_000)`, `tucodb.import_stdin("my_graph.db")` |
+| Node.js | `importFile` / `importFileAsync("data.qm", "my_graph.db", { tempDir, memLimitTuples })`, `importStdin` / `importStdinAsync` |
+| Browser | `importQm(qmText, "/graphs/my_graph.db")`, `importQmAndOpen(...)` |
 | Server | `POST /v1/dbs/{name}/import` with the `.qm` text as the body (admin token required). See the [HTTP API](../reference/http-api.md). |
 
 Each returns a summary with the number of nodes, edges, labels and properties imported, and the
@@ -96,9 +101,9 @@ warnings.
 Check the result and look at what was loaded:
 
 ```bash
-tucodb inspect my_graph
-tucodb query my_graph "CALL NODE_LABELS()"
-tucodb query my_graph "CALL PROPERTY_KEYS()"
+tucodb inspect my_graph.db
+tucodb query my_graph.db "CALL NODE_LABELS()"
+tucodb query my_graph.db "CALL PROPERTY_KEYS()"
 ```
 
 How the importer works inside is described in

@@ -114,7 +114,7 @@ fn test_sortable_numeric_value_encoding_and_btree_order() {
     let dir = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
-        dir.path(),
+        dir.path().join("num.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -170,7 +170,7 @@ fn test_sortable_numeric_value_encoding_and_btree_order() {
 #[test]
 fn test_secondary_index_registry_persistence_and_continuation_pages() {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().to_path_buf();
+    let path = dir.path().join("sec_idx.db");
 
     {
         let db =
@@ -298,7 +298,7 @@ fn test_embedded_database_queries_params_streaming_and_explain() {
     let dir = TempDir::new().unwrap();
     let (db, summary) = Database::import_from_str(
         qm,
-        dir.path(),
+        dir.path().join("embedded.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -381,7 +381,7 @@ fn test_file_locking_read_only_mode_and_atomic_cancellation() {
         N2 :Person name:"Bob" age:20
     "#;
     let dir = TempDir::new().unwrap();
-    let path = dir.path().to_path_buf();
+    let path = dir.path().join("locks.db");
 
     // Import and hold exclusive RW lock
     {
@@ -451,7 +451,7 @@ fn test_database_import_from_file_streams_and_queries() {
 
     let (db, summary) = Database::import_from_file(
         qm_file.path(),
-        db_dir.path(),
+        db_dir.path().join("streamed.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(2),
     )
@@ -472,13 +472,14 @@ fn test_database_import_from_file_streams_and_queries() {
 #[test]
 fn test_arc_database_concurrent_access_and_lock_release_on_last_drop() {
     let dir = TempDir::new().unwrap();
-    let db = Arc::new(Database::create(dir.path()).unwrap());
+    let db_path = dir.path().join("concurrent.db");
+    let db = Arc::new(Database::create(&db_path).unwrap());
     db.execute(r#"INSERT (N1 :Person {name: "Ada", score: 0})"#)
         .unwrap();
 
     // Another handle cannot open the locked DB read-write while Arc<Database> is alive.
     assert!(matches!(
-        Database::open(dir.path()),
+        Database::open(&db_path),
         Err(DatabaseError::DatabaseLocked(_))
     ));
 
@@ -511,13 +512,13 @@ fn test_arc_database_concurrent_access_and_lock_release_on_last_drop() {
     let extra = Arc::clone(&db);
     drop(db);
     assert!(matches!(
-        Database::open(dir.path()),
+        Database::open(&db_path),
         Err(DatabaseError::DatabaseLocked(_))
     ));
 
     // Dropping the final Arc releases the OS lock cleanly so reopening succeeds immediately.
     drop(extra);
-    let reopened = Database::open(dir.path()).unwrap();
+    let reopened = Database::open(&db_path).unwrap();
     assert_eq!(
         reopened
             .query("MATCH (?w :Worker) RETURN ?w")
@@ -530,7 +531,7 @@ fn test_arc_database_concurrent_access_and_lock_release_on_last_drop() {
 #[test]
 fn test_database_schema_summary_covers_labels_keys_tensors_and_indexes() {
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("schema.db")).unwrap();
 
     let mut params = Params::new();
     params.insert(
@@ -591,7 +592,7 @@ fn test_database_schema_summary_covers_labels_keys_tensors_and_indexes() {
 #[test]
 fn test_value_resolver_resolves_nodes_edges_paths_and_tensors() {
     let dir = TempDir::new().unwrap();
-    let db = Database::create(dir.path()).unwrap();
+    let db = Database::create(dir.path().join("resolver.db")).unwrap();
 
     let mut params = Params::new();
     let emb = Tensor::from_numbers(&[0.25, 0.75], TensorDType::F32).unwrap();

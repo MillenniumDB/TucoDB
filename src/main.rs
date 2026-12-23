@@ -14,12 +14,13 @@ fn print_usage(prog: &str) {
     eprintln!("  {} <command> [OPTIONS] [ARGS]", prog);
     eprintln!();
     eprintln!("Commands:");
-    eprintln!("  import    Bulk import a Quad Model (.qm) file into a graph folder");
+    eprintln!("  import    Bulk import a Quad Model (.qm) file into a database file");
+    eprintln!("  export    Export a database file to Quad Model (.qm) text format");
     eprintln!("  query     Execute an MQL query or launch the interactive REPL (local or --url)");
-    eprintln!("  inspect   Inspect graph statistics, dictionaries, and B+Tree contents");
+    eprintln!("  inspect   Inspect database statistics, dictionaries, and B+Tree contents");
     eprintln!("  serve     Launch the TucoDB HTTP/JSON server (delegates to tucodb-server)");
     eprintln!(
-        "  ui        Open a read-only graph in the browser Admin UI (delegates to tucodb-server)"
+        "  ui        Open a read-only database in the browser Admin UI (delegates to tucodb-server)"
     );
     eprintln!("  mcp       Run the stdio MCP server for AI agents (delegates to tucodb-server)");
     eprintln!("  help      Show help for a command");
@@ -57,6 +58,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             cli::import::run(prog, sub_args);
             Ok(())
         }
+        "export" => cli::export::run(prog, sub_args),
         "query" => cli::query::run(prog, sub_args),
         "inspect" => cli::inspect::run(prog, sub_args),
         "serve" => run_serve(sub_args),
@@ -65,6 +67,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "help" => {
             match sub_args.first().map(String::as_str) {
                 Some("import") => cli::import::print_usage(prog),
+                Some("export") => cli::export::print_usage(prog),
                 Some("query") => cli::query::print_usage(prog),
                 Some("inspect") => cli::inspect::print_usage(prog),
                 Some("serve") => run_serve(&["--help".to_string()])?,
@@ -171,9 +174,9 @@ fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn print_ui_usage(prog: &str) {
-    eprintln!("Usage: {prog} ui <db_dir> [--port <port>]");
+    eprintln!("Usage: {prog} ui <db_file> [--port <port>]");
     eprintln!();
-    eprintln!("Opens a graph read-only in the embedded browser Admin UI.");
+    eprintln!("Opens a database file read-only in the embedded browser Admin UI.");
     eprintln!("Binds to 127.0.0.1 (default port 0 = ephemeral), prints the URL, and opens /ui.");
     eprintln!("Requires tucodb-server built with the 'ui' feature:");
     eprintln!("  cargo build -p tucodb-server --features ui --bin tucodb-server");
@@ -221,7 +224,7 @@ fn run_ui(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         i += 1;
     }
-    let db_dir = db_dir.ok_or("Usage: tucodb ui <db_dir> [--port <port>]")?;
+    let db_dir = db_dir.ok_or("Usage: tucodb ui <db_file> [--port <port>]")?;
 
     let bin_name = if cfg!(windows) {
         "tucodb-server.exe"

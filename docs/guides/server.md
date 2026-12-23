@@ -53,14 +53,15 @@ tucodb-server --create-if-missing my_graph  # start with an empty database
 tucodb-server --read-only my_graph
 ```
 
-**Many databases** in one directory, each in its own subfolder:
+**Many databases & nested namespaces** in one directory:
 
 ```bash
-TUCODB_ADMIN_TOKEN=change-me tucodb-server --data-dir ./graphs
+TUCODB_ADMIN_TOKEN=change-me tucodb-server --data-dir ./graphs --ui
 ```
 
-In this mode you create, import, delete and back up databases through the API, and refer to
-each one by name.
+In this mode you create, import (`.qm`, `.qm.bz2`, `.qm.gz`, `.qm.zst`, `.qm.xz`), delete and back up databases
+through the API or Admin UI, organized either at the root (`social`) or under arbitrary nested
+namespaces (`org/team/social`). Scoped API tokens support namespace wildcards like `"org/team/*"`.
 
 The server listens on `127.0.0.1:7687` by default. To accept connections from other machines,
 pass `--host 0.0.0.0` **and** set an admin token. The server refuses to listen on a
@@ -118,37 +119,65 @@ mostly means replacing `open(path)` with `connect(url)`.
 
 ### With curl
 
+Send MQL directly as `text/plain` (no JSON escaping required). Queries return RFC 4180 **CSV by
+default**; pass `Accept: application/json` (or `application/x-ndjson` on `/query/stream`) for JSON:
+
 ```bash
+# Plain MQL -> CSV (default)
 curl -X POST http://127.0.0.1:7687/v1/query \
-  -H "Content-Type: application/json" \
-  -d '{"mql": "MATCH (?p :Person) RETURN ?p.name, ?p.born", "format": "plain"}'
+  -H "Content-Type: text/plain" \
+  -d 'MATCH (?p :Person) WHERE ?p.name == "Ada" RETURN ?p.name, ?p.born'
+
+# Directly from a file -> CSV
+curl -X POST http://127.0.0.1:7687/v1/query \
+  -H "Content-Type: text/plain" \
+  --data-binary @query.mql
+
+# Request JSON instead
+curl -X POST http://127.0.0.1:7687/v1/query \
+  -H "Content-Type: text/plain" -H "Accept: application/json" \
+  -d 'MATCH (?p :Person) RETURN ?p.name, ?p.born'
 ```
 
+For `$param` bindings (including tensors, dates, and decimals), send `Content-Type: application/json`
+with `{"mql": "...", "params": {...}}`.
+
 In single-database mode, use `/v1/query`, `/v1/execute` and so on. In `--data-dir` mode, use
-`/v1/dbs/{name}/query`. See the [HTTP API reference](../reference/http-api.md).
+`/v1/dbs/{name}/query` (or `/v1/dbs/org/team/name/query` for nested namespaces). See the
+[HTTP API reference](../reference/http-api.md).
 
-## Snapshots and backups
+## Snapshots, exports, and backups
 
-A snapshot is a consistent `.tar` of a database, taken while the server keeps running:
+A **snapshot** streams the consistent raw binary database file (including B+tree indexes,
+secondary indexes, and tensors) while the server keeps running—no `.tar` wrapper and no rebuild
+on restore:
 
 ```bash
-# Download
-curl -H "Authorization: Bearer change-me" -o people.tar \
+# Download raw binary database snapshot
+curl -H "Authorization: Bearer change-me" -o people.db \
   http://127.0.0.1:7687/v1/dbs/people/snapshot
 
-# Restore as a new database
-curl -X POST -H "Authorization: Bearer change-me" --data-binary @people.tar \
+# Restore as a new database (accepts any raw TucoDB database file or legacy .tar snapshot)
+curl -X POST -H "Authorization: Bearer change-me" --data-binary @people.db \
   http://127.0.0.1:7687/v1/dbs/people_copy/snapshot
 ```
 
-To import a `.qm` file into a new database:
+You can also **export** any readable graph as a portable, human-readable Quad Model (`.qm`)
+stream (and pipe it straight into `zstd`, `gzip`, or another server's `/import`):
 
 ```bash
-curl -X POST -H "Authorization: Bearer change-me" --data-binary @people.qm \
-  http://127.0.0.1:7687/v1/dbs/people/import
+curl -H "Authorization: Bearer change-me" -o people.qm \
+  http://127.0.0.1:7687/v1/dbs/people/export
 ```
 
-Uploads can be up to 256 MB, and JSON requests up to 16 MB.
+To import a `.qm`, `.qm.bz2`, `.qm.gz`, `.qm.zst`, or `.qm.xz` file into a new database (flat or namespaced; compression is detected automatically and decoded in a streaming pipeline):
+
+```bash
+curl -X POST -H "Authorization: Bearer change-me" --data-binary @people.qm.bz2 \
+  http://127.0.0.1:7687/v1/dbs/org/team/people/import
+```
+
+Uploads stream to disk up to `--max-upload-mb` (default 1024 MB; `0` = unlimited), and JSON requests up to 16 MB.
 
 ## Admin UI
 
@@ -160,8 +189,8 @@ A web app for working with the server. It needs a server built with the `ui` fea
 - Token management
 
 ```bash
-tucodb-server --ui my_graph        # then open http://127.0.0.1:7687/ui
-tucodb ui my_graph                 # opens my_graph read-only on a free port, in your browser
+tucodb-server --ui my_graph.db     # then open http://127.0.0.1:7687/ui
+tucodb ui my_graph.db              # opens my_graph.db read-only on a free port, in your browser
 ```
 
 ## MCP server for AI agents
@@ -223,24 +252,25 @@ It also installs a `tucodb serve` command with the same options as `tucodb-serve
 ## All options
 
 ```text
-tucodb-server [OPTIONS] <graph_folder>
+tucodb-server [OPTIONS] <db_file>
 tucodb-server [OPTIONS] --data-dir <dir>
-tucodb-server mcp <graph_folder> [--data-dir <dir>] [--allow-writes]
+tucodb-server mcp <db_file> [--data-dir <dir>] [--allow-writes]
 ```
 
 | Option | Default | Meaning |
 | :--- | :--- | :--- |
-| `--data-dir <dir>` | | Serve every database in `<dir>`. |
+| `--data-dir <dir>` | | Serve every database file discovered in `<dir>` (checked by magic number) and its namespace subdirectories. |
 | `--host <ip>` | `127.0.0.1` | Address to listen on. |
 | `--port <port>` | `7687` | Port; `0` picks a free one. |
 | `--read-only` | | Open the databases read-only. |
-| `--create-if-missing` | | Create the database folder if it doesn't exist (one-database mode). |
+| `--create-if-missing` | | Create the database file if it doesn't exist (one-database mode). |
 | `--buffer-pool-mb <MB>` | `64` | Page cache per database. |
 | `--admin-token <token>` | | Admin token; or set `TUCODB_ADMIN_TOKEN`. |
 | `--allow-unauthenticated` | | Allow a non-loopback address without authentication. |
 | `--timeout-ms <ms>` | `30000` | Default query timeout. |
 | `--max-timeout-ms <ms>` | `300000` | Largest timeout a request can ask for. |
 | `--max-concurrent <n>` | | Maximum number of queries and writes running at once. |
+| `--max-upload-mb <MB>` | `1024` | Maximum upload size in MB for `.qm`/snapshot imports (`0` = unlimited). |
 | `--cors-origin <origin>` | | Allow browser requests from this origin; repeat it for several, or use `*`. |
 | `--ui` | | Serve the admin UI at `/ui` (`ui` feature). |
 | `--allow-writes` | | Add the MCP `execute` tool (`mcp` feature). |

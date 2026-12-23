@@ -59,7 +59,7 @@ fn memory_vfs_crud_transactions_and_integrity() {
     db.flush().unwrap();
     assert!(db.check_integrity().unwrap().is_empty());
 
-    // Reopen existing directory on the same MemFs (exercises resolve_graph_paths_in)
+    // Reopen existing single-file database on the same MemFs
     drop(db);
     let reopened = Database::open_with_config(
         "/graphs/demo",
@@ -107,20 +107,16 @@ fn memory_vfs_snapshot_export_and_reload_with_tensors_and_search_indexes() {
         assert!(db.check_integrity().unwrap().is_empty());
     }
 
-    // Export all files in `/search_db`: graph.db alone, tensors included.
-    let snapshot = mem1.snapshot_dir("/search_db").unwrap();
-    assert!(snapshot.iter().any(|(name, _)| name == "graph.db"));
-    assert_eq!(snapshot.len(), 1);
+    // Export the single database file directly from MemFs: tensors and indexes live inside it.
+    let raw_bytes = mem1.read_file("/search_db").unwrap();
 
-    // Load snapshot into a brand-new MemFs at a different virtual directory
+    // Load the raw bytes into a brand-new MemFs under a completely different filename
     let mem2 = MemFs::new();
-    for (name, bytes) in snapshot {
-        mem2.write_file(Path::new("/restored").join(name), bytes)
-            .unwrap();
-    }
+    mem2.write_file(Path::new("/restored/custom_name"), raw_bytes)
+        .unwrap();
 
     let db2 = Database::open_with_config(
-        "/restored",
+        "/restored/custom_name",
         DatabaseConfig::default()
             .with_buffer_pool_mb(4)
             .with_vfs(Vfs::Memory(mem2)),

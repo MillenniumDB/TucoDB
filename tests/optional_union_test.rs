@@ -4,9 +4,11 @@ use tucodb::{Database, DatabaseConfig, DatabaseError, Value};
 
 fn create_social_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
-    let db =
-        Database::create_with_config(tmp.path(), DatabaseConfig::default().with_buffer_pool_mb(4))
-            .unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("social.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
 
     db.execute(
         r#"INSERT
