@@ -47,8 +47,8 @@ export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", exp
   ic ? icon(ic) : null,
   h("span", { class: "tree-name", text: name }),
   meta ? h("span", { class: "tree-meta", text: meta }) : null,
-  extra.map((x) => act(x, x.onClick)), // before the main one: ▷ stays at the end
-  onOpen && action ? act(action, onOpen) : null);
+  // The row's actions, together at its end: the extra ones, then the main one (▷) last.
+  onOpen && action ? h("span", { class: "tree-acts" }, extra.map((x) => act(x, x.onClick)), act(action, onOpen)) : null);
   el._open = onOpen;
   el._toggle = canExpand ? onToggle : null;
   el._expanded = expanded;

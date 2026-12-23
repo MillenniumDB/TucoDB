@@ -32,16 +32,15 @@
 }
 @container (max-width: 190px) { .tree-meta { display: none; } }
 
-/* The action (▷ run, or New query): shown on hover or focus, in place of the grey text */
-.tree-act {
-  display: none; flex: none; margin-left: auto; width: 20px; height: 20px; margin-block: -2px;
-  place-items: center; border-radius: var(--r1); color: var(--tx2);
-}
+/* The row's actions (copy, ▷ run, ...): one group at its end, shown on hover or focus in place of
+   the grey text */
+.tree-acts { display: none; flex: none; margin-left: auto; gap: 2px; margin-block: -2px; }
+.tree-act { display: grid; width: 20px; height: 20px; place-items: center; border-radius: var(--r1); color: var(--tx2); }
 .tree-act .ic { width: 13px !important; height: 13px !important; color: inherit !important; }
 .tree-act:hover { background: var(--acc-soft); color: var(--acc); }
-.tree-row:hover > .tree-act, .tree-row:focus-visible > .tree-act { display: grid; }
-.tree-row:has(> .tree-act):hover > .tree-meta,
-.tree-row:has(> .tree-act):focus-visible > .tree-meta { display: none; }
+.tree-row:hover > .tree-acts, .tree-row:focus-visible > .tree-acts { display: flex; }
+.tree-row:has(> .tree-acts):hover > .tree-meta,
+.tree-row:has(> .tree-acts):focus-visible > .tree-meta { display: none; }
 
 /* Databases: the top rows */
 .tree-row.db { color: var(--tx); font-weight: 550; }
