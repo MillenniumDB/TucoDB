@@ -1,10 +1,12 @@
-// Explorer sidebar: databases with their schema (db-list.js, schema-tree.js), history and snippets.
-// History and snippets are filled in M7 through the handles this returns.
+// Explorer sidebar: databases with their schema (db-list.js, schema-tree.js), history (history-list.js)
+// and snippets.
+// Snippets are filled later in M7 through the handle this returns.
 
 import * as dbs from "../dbs.js";
 import { button, empty, h, section } from "../dom.js";
 import { icon } from "../icons.js";
 import { initDbList } from "./db-list.js";
+import { clearButton as historyClear, initHistoryList } from "./history-list.js";
 
 export function initSidebar() {
   const side = document.getElementById("side");
@@ -21,7 +23,8 @@ export function initSidebar() {
     noDbs.hidden = !isEmpty;
     importBtn.classList.toggle("ping", isEmpty); // nothing to query yet: point at the way in
   });
-  const history = section({ title: "History", open: false, body: empty({ icon: "history", text: "Queries you run appear here." }) });
+  const history = section({ title: "History", actions: [historyClear()] });
+  initHistoryList(history);
   const snippets = section({ title: "Snippets", open: false, body: empty({ icon: "bookmark", text: "Save a query to reuse it later." }) });
 
   side.append(

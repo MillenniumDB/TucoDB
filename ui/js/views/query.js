@@ -4,6 +4,7 @@
 
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
+import * as history from "../history.js";
 import { button, h, menu, toast } from "../dom.js";
 import { createEditor } from "../editor/editor.js";
 import { duration, mutationSummary, plural } from "../format.js";
@@ -116,29 +117,33 @@ export function create(params = {}) {
     });
   }
 
-  /** Show what the first step of a run gave, and log it in Messages. */
+  /** Show what the first step of a run gave, and log it in Messages and the history. */
   function report(s) {
     const ms = s.activeMs;
+    const log = (entry) => {
+      results.log(entry);
+      history.add({ text: s.text, db: s.db.name, ms, status: entry.status, note: entry.text });
+    };
     if (s.state === "failed") {
       results.error(s.error);
-      results.log({ status: "bad", text: s.error.message.split("\n")[0], ms, query: s.text });
+      log({ status: "bad", text: s.error.message.split("\n")[0], ms, query: s.text });
     } else if (s.kind === "update") {
       dbs.schemaChanged(s.db);
       results.update(s.summary);
-      results.log({ status: "ok", text: mutationSummary(s.summary), ms, query: s.text });
+      log({ status: "ok", text: mutationSummary(s.summary), ms, query: s.text });
     } else if (s.kind === "explain") {
       // The engine reports a parse/optimize/execute split only for EXPLAIN.
       const r = s.report;
       const split = [`parse ${duration(r.parseTimeMs)}`, `optimize ${duration(r.optimizeTimeMs)}`,
         r.executionTimeMs != null && `execute ${duration(r.executionTimeMs)}`].filter(Boolean).join(", ");
       results.explain(r, { onAnalyze: r.analyze ? null : () => run("analyze", s.text) });
-      results.log({ status: "ok", text: `Plan ready: ${split}`, ms, query: s.text });
+      log({ status: "ok", text: `Plan ready: ${split}`, ms, query: s.text });
     } else if (!s.rows.length && (s.state === "stopped" || s.state === "timedout")) {
       results.stopped(whyStopped(s));
-      results.log({ status: "warn", text: whyStopped(s), ms, query: s.text });
+      log({ status: "warn", text: whyStopped(s), ms, query: s.text });
     } else {
       results.rows(s);
-      results.log(rowsLog(s));
+      log(rowsLog(s));
     }
   }
 

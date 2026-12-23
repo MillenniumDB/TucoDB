@@ -146,12 +146,12 @@ Bringing data in was done before M4, so the grid could be built against real dat
 Done when a real `.db` opens and can be queried, and a QM file from `integration_tests` imports and shows its schema.
 
 ### M7 Home, history & snippets
-- [ ] Home tab: quick actions (New query, Import data), example queries, shortcuts. Loaded databases live in the Explorer only
-- [ ] History in `localStorage`: query, time, rows, status; click to reopen
+- [ ] Home tab: quick actions (New query, Import data), a sample database (the family graph to start; more samples later) with example queries for it, recent queries, shortcuts. Loaded databases live in the Explorer only
+- [x] History in `localStorage`, newest first and grouped by day, with no cap (when storage is full the oldest entries go): query, database, time, outcome. Click opens it in a new tab without running it, ▷ runs it, on its database when that one is loaded. Running the same query twice in a row keeps one entry
 - [ ] Snippets: save, rename, delete, open
-- [ ] Sidebar filter across schema, history and snippets
+- [ ] Sidebar filter across schema, history and snippets (the schema part searches only properties already read)
 
-Done when history survives a reload and is capped in size.
+Done when history survives a reload.
 
 ### M8 Quality & release
 - [ ] Playwright smoke tests in `ui/tests`, run in CI
