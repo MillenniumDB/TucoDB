@@ -102,17 +102,24 @@
   to { opacity: 0; min-height: 0; height: 0; padding-block: 0; }
 }
 
-/* Snippet preview card (js/shell/snippet-list.js): to the right of the sidebar, like the plan's */
-.snip-card {
-  position: fixed; z-index: 70; width: max-content; min-width: 220px; max-width: min(520px, 50vw); padding: 10px 12px;
+/* Query hover card (js/shell/query-card.js), for snippets and history: to the right of the sidebar.
+   It pops in (fade, slight slide and scale), then glides from row to row. */
+.qcard {
+  position: fixed; z-index: 70; width: max-content; min-width: 240px; max-width: min(520px, 50vw); padding: 10px 12px;
   border: 1px solid var(--line-2); border-radius: var(--r2); background: var(--s0); box-shadow: var(--pop-shadow);
-  pointer-events: none; display: flex; flex-direction: column; gap: 8px;
-  animation: snip-card .12s var(--ease);
+  pointer-events: none; display: flex; flex-direction: column; gap: 8px; transform-origin: left center;
 }
-.snip-card[hidden] { display: none; }
-.snip-card-head { display: flex; align-items: baseline; gap: 12px; }
-.snip-card-head b { font: 600 12.5px var(--font-ui); color: var(--tx); }
-.snip-card-head small { margin-left: auto; font-size: 11px; color: var(--tx3); white-space: nowrap; }
-.snip-card-code { max-height: 280px; overflow: hidden; font-size: 12px; }
-.snip-card-code .cm-editor { font-size: 12px; }
-@keyframes snip-card { from { opacity: 0; transform: translateX(-4px); } }
+.qcard[hidden] { display: none; }
+.qcard.in { animation: qcard-in .16s var(--ease); }
+.qcard.moving { transition: top .14s var(--ease); }
+@keyframes qcard-in { from { opacity: 0; transform: translateX(-6px) scale(.98); } }
+.qcard-head { display: flex; align-items: baseline; gap: 12px; }
+.qcard-head b { font: 600 12.5px var(--font-ui); color: var(--tx); }
+.qcard-head small { margin-left: auto; font-size: 11px; color: var(--tx3); white-space: nowrap; }
+.qcard-code { max-height: 280px; overflow: hidden; }
+.qcard-code .cm-editor { font-size: 12px; }
+.qcard-meta { display: flex; gap: 6px 12px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--tx2); }
+.qcard-meta[hidden] { display: none; }
+.qcard-meta .ok { color: var(--ok); }
+.qcard-meta .bad { color: var(--bad); }
+.qcard-meta .warn { color: var(--warn); }

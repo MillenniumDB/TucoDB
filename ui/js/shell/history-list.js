@@ -1,8 +1,8 @@
 // The History section of the Explorer: every query run this session (history.js: lost on reload),
 // newest first.
 //
-// Each row: how it went (✓ / ✗ / stopped), the query's first line, and how long ago. Its tooltip has
-// the whole query, its database and what came of it. On hover, a copy button and ▷, which (like
+// Each row: how it went (✓ / ✗ / stopped), the query's first line, and how long ago. Hovering it
+// shows a card (query-card.js) with the whole query highlighted, its database and what came of it. On hover, a copy button and ▷, which (like
 // Enter) opens it in a new tab and runs it; the row itself is not clickable. The tab runs against
 // the database it ran on if that one is still loaded, else as a new tab would.
 // Right-click: Open without running, Run, Copy query, Delete. The header's trash button clears it all.
@@ -12,6 +12,7 @@ import * as dbs from "../dbs.js";
 import { button, confirmDialog, contextMenu, empty, h, toast } from "../dom.js";
 import * as history from "../history.js";
 import { duration } from "../format.js";
+import { ago as agoLong, attachQueryCard } from "./query-card.js";
 import { treeKeys, treeRow } from "./schema-tree.js";
 
 const STATUS_ICON = { ok: "check", bad: "alert", warn: "ban" };
@@ -38,10 +39,9 @@ export function initHistoryList(section) {
       actions.run("openQueryOn", db, { text: e.text, run });
     };
     const first = e.text.split("\n").find((l) => l.trim()) ?? e.text;
-    return treeRow({
+    const el = treeRow({
       id: `hist:${e.id}`, depth: 0, kind: `hist ${e.status}`, icon: STATUS_ICON[e.status] ?? "check",
       name: first.trim(), meta: ago(e.at),
-      title: `${e.text}\n\n${e.db} · ${e.note}${e.ms != null ? ` · ${duration(e.ms)}` : ""} · ${new Date(e.at).toLocaleString()}`,
       onOpen: () => open(true), action: { icon: "play", label: "Run it again" }, // only the buttons (and Enter) act
       extra: [{ icon: "copy", label: "Copy query", onClick: () => copy(e.text) }],
       onMenu: (ev) => contextMenu(ev, [
@@ -53,6 +53,12 @@ export function initHistoryList(section) {
       ]),
       onKeydown: (ev) => { if (ev.key === "Delete") { ev.preventDefault(); history.remove(e.id); } },
     });
+    // The card: its database and when, the whole query, then what came of it and how long it took.
+    attachQueryCard(el, () => ({
+      name: e.db, when: agoLong(e.at), text: e.text,
+      details: [{ text: e.note, cls: e.status }, e.ms != null && { text: duration(e.ms) }].filter(Boolean),
+    }));
+    return el;
   }
 
   async function clearAll() {

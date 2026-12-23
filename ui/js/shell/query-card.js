@@ -1,0 +1,81 @@
+// A hover card with a query, highlighted: to the right of the Explorer (over the main area, never over
+// the list). Snippets and History use it. It opens quickly (100 ms, so passing over rows doesn't flash
+// it), then glides from row to row while the pointer moves along the list.
+
+import { h } from "../dom.js";
+import { createPreview } from "../editor/editor.js";
+
+const OPEN_MS = 100;
+const CLOSE_MS = 120;
+
+let card = null;
+
+function build() {
+  const title = h("b");
+  const note = h("small");
+  const code = h("div", { class: "qcard-code" });
+  const meta = h("div", { class: "qcard-meta" });
+  const el = h("div", { class: "qcard", role: "tooltip", hidden: true }, h("div", { class: "qcard-head" }, title, note), code, meta);
+  document.body.append(el);
+  let timer = 0;
+  let view = null;
+
+  function show(row, { name, when, text, details = [] }) {
+    title.textContent = name;
+    note.textContent = when ?? "";
+    meta.replaceChildren(...details.map((d) => h("span", { class: d.cls ?? null, text: d.text })));
+    meta.hidden = !details.length;
+    view?.destroy();
+    code.replaceChildren();
+    view = createPreview(code, text);
+    const wasOpen = !el.hidden;
+    el.hidden = false;
+    el.classList.toggle("moving", wasOpen); // from row to row: glide, don't pop again
+    if (!wasOpen) { el.classList.remove("in"); void el.offsetWidth; el.classList.add("in"); }
+    const r = row.getBoundingClientRect();
+    const side = row.closest("#side")?.getBoundingClientRect() ?? r;
+    el.style.left = `${side.right + 8}px`;
+    el.style.top = `${Math.max(8, Math.min(r.top - 6, innerHeight - el.offsetHeight - 8))}px`;
+  }
+
+  return {
+    hover(row, data) {
+      clearTimeout(timer);
+      if (!el.hidden) show(row, data);
+      else timer = setTimeout(() => show(row, data), OPEN_MS);
+    },
+    leave() {
+      clearTimeout(timer);
+      timer = setTimeout(() => { el.hidden = true; }, CLOSE_MS);
+    },
+    hide() {
+      clearTimeout(timer);
+      el.hidden = true;
+    },
+  };
+}
+
+/**
+ * Show the card for tree rows: data(row) gives { name, when, text, details: [{ text, cls }] }.
+ * Wires hover, and hides on click, right-click and scroll.
+ */
+export function attachQueryCard(row, data) {
+  card ??= build();
+  row.addEventListener("pointerenter", () => card.hover(row, data()));
+  row.addEventListener("pointerleave", () => card.leave());
+  for (const ev of ["pointerdown", "contextmenu"]) row.addEventListener(ev, () => card.hide());
+}
+
+export function hideQueryCard() {
+  card?.hide();
+}
+document.addEventListener("scroll", () => hideQueryCard(), true);
+
+/** "just now", "5 min ago", "3 h ago", then the date. */
+export function ago(at) {
+  const s = (Date.now() - at) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}

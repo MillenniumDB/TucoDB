@@ -6,10 +6,10 @@
 // Rename (F2, in place), Delete (Del, after asking).
 
 import * as actions from "../actions.js";
-import { createPreview } from "../editor/editor.js";
 import { confirmDialog, contextMenu, empty, h, toast } from "../dom.js";
 import { icon } from "../icons.js";
 import * as snippets from "../snippets.js";
+import { ago, attachQueryCard } from "./query-card.js";
 import { treeKeys, treeRow } from "./schema-tree.js";
 
 /** Fills the Snippets section (sections.js). */
@@ -51,14 +51,9 @@ export function initSnippetList(section) {
         else if (e.key === "Delete") { e.preventDefault(); remove(s); }
       },
     });
-    el.addEventListener("pointerenter", () => card.hover(el, s));
-    el.addEventListener("pointerleave", () => card.leave());
-    for (const ev of ["pointerdown", "contextmenu"]) el.addEventListener(ev, () => card.hide());
+    attachQueryCard(el, () => ({ name: s.name, when: `Saved ${ago(s.at)}`, text: s.text }));
     return el;
   }
-
-  const card = previewCard();
-  list.addEventListener("scroll", () => card.hide(), true);
 
   function startRename(s) {
     const input = h("input", { class: "input", type: "text", value: s.name, spellcheck: "false", "aria-label": `Rename ${s.name}` });
@@ -103,52 +98,3 @@ async function copy(text) {
   }
 }
 
-/**
- * The snippet preview: a card to the right of the row (over the main area, never over the list),
- * after a short hover; once open it follows the pointer from row to row right away.
- */
-function previewCard() {
-  const name = h("b");
-  const when = h("small");
-  const code = h("div", { class: "snip-card-code" });
-  const el = h("div", { class: "snip-card", role: "tooltip", hidden: true }, h("div", { class: "snip-card-head" }, name, when), code);
-  document.body.append(el);
-  let timer = 0;
-  let view = null;
-
-  function show(row, s) {
-    name.textContent = s.name;
-    when.textContent = `Saved ${ago(s.at)}`;
-    view?.destroy();
-    code.replaceChildren();
-    view = createPreview(code, s.text);
-    el.hidden = false;
-    const r = row.getBoundingClientRect();
-    const side = row.closest("#side")?.getBoundingClientRect() ?? r;
-    el.style.left = `${side.right + 8}px`;
-    el.style.top = `${Math.max(8, Math.min(r.top - 6, innerHeight - el.offsetHeight - 8))}px`;
-  }
-  return {
-    hover(row, s) {
-      clearTimeout(timer);
-      timer = setTimeout(() => show(row, s), el.hidden ? 400 : 0);
-    },
-    leave() {
-      clearTimeout(timer);
-      timer = setTimeout(() => { el.hidden = true; }, 120);
-    },
-    hide() {
-      clearTimeout(timer);
-      el.hidden = true;
-    },
-  };
-}
-
-/** "just now", "5 min ago", "3 h ago", then the date. */
-function ago(at) {
-  const s = (Date.now() - at) / 1000;
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
