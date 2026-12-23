@@ -315,7 +315,7 @@ export function create(params = {}, api = null) {
       value: api?.title?.match(/^Untitled-\d+$/) ? snippets.suggestName(text) : api?.title ?? snippets.suggestName(text),
       select: {
         label: "Collection", value: null,
-        options: [{ value: null, label: "General", icon: "bookmark" }, ...snippets.collections().map((c) => ({ value: c.name, label: c.name, color: c.color }))],
+        options: [{ value: null, label: snippets.NO_COLLECTION, icon: "inbox" }, ...snippets.collections().map((c) => ({ value: c.name, label: c.name, color: c.color }))],
         // Existing / New: New asks for the new collection's name and color right here.
         create: {
           name: "New collection name", placeholder: "Collection name",

@@ -3,7 +3,8 @@
 // against whichever database its tab picks.
 //
 // snippet:    { id, name, text, at, collection }   at: when it was last saved; collection: its
-//                                                  collection's name, or null for General (top level)
+//                                                  collection's name, or null for none (shown as the
+//                                                  "No collection" group)
 // collection: { name, color }                      one level deep; color: a COLORS key (always one)
 // Collections are kept apart from snippets, so an empty one stays too.
 
@@ -12,6 +13,9 @@ import { toast } from "./dom.js";
 const KEY = "tucodb.snippets.v1";
 const COLLECTIONS = "tucodb.snippetCollections.v1";
 const OLD_FOLDERS = "tucodb.snippetFolders.v1"; // before collections had colors: plain names
+
+/** What the snippets in no collection are shown under (a group, not a collection: it can't be renamed). */
+export const NO_COLLECTION = "No collection";
 
 /** The colors a collection can have (css: .coll-<key>), in menu order. */
 export const COLORS = ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
@@ -58,7 +62,7 @@ export const get = (id) => list.find((s) => s.id === id) ?? null;
 /** Collections ({ name, color }), by name. */
 export const collections = () => [...colls].sort((a, b) => byName(a.name, b.name));
 export const collection = (name) => colls.find((c) => c.name === name) ?? null;
-/** The snippets in a collection (null: General), by name. */
+/** The snippets in a collection (null: in none), by name. */
 export const inCollection = (name) => all().filter((s) => (s.collection ?? null) === name);
 
 /** Call fn() when snippets change (here or in another tab of the playground). Returns an unsubscribe. */
@@ -80,7 +84,7 @@ export function add({ name, text, collection = null }) {
   return s;
 }
 
-/** Change a snippet's name, text and/or collection (null: General). */
+/** Change a snippet's name, text and/or collection (null: none). */
 export function update(id, changes) {
   const s = get(id);
   if (!s) return null;
@@ -100,6 +104,7 @@ export function remove(id) {
 export function collectionNameError(name, except = null) {
   const n = name.trim();
   if (!n) return "Give it a name";
+  if (same(n, NO_COLLECTION)) return `"${NO_COLLECTION}" is taken: it holds the snippets in no collection`;
   if (colls.some((c) => same(c.name, n) && !(except && same(c.name, except)))) return `There is already a collection "${n}"`;
   return null;
 }
@@ -138,7 +143,7 @@ export function setCollectionColor(name, color) {
   save();
 }
 
-/** Delete a collection; its snippets move to General (they are not deleted). */
+/** Delete a collection; its snippets move to No collection (they are not deleted). */
 export function removeCollection(name) {
   colls = colls.filter((c) => c.name !== name);
   for (const s of list) if (s.collection === name) s.collection = null;
