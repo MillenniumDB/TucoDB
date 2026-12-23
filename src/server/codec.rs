@@ -1,18 +1,18 @@
 use std::collections::BTreeMap;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Number, Value as JsonValue, json};
-use tucodb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
-use tucodb::catalog::tensor::validate_tensor;
-use tucodb::{
+use crate::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
+use crate::catalog::tensor::validate_tensor;
+use crate::{
     DatabaseStats, DateTime, DateTimeType, Decimal, EdgeId, ExplainReport, ImportSummary,
     MutationSummary, NodeId, NodeName, Params, ResolvedNode, ResolvedPath, ResolvedValue,
     SchemaSummary, Tensor, TensorDType, Value,
 };
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Number, Value as JsonValue, json};
 
-use crate::error::ApiError;
+use super::error::ApiError;
 
 const MAX_JS_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MIN_JS_SAFE_INT: i64 = -9_007_199_254_740_991;

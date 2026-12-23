@@ -19,7 +19,7 @@ silently misread.
   (`GET /v1/export`, `GET /v1/dbs/{*name}/export`), Python, `@tucodb/client`, and Admin UI.
 - **Compressed `.qm` bulk import:** streaming pure-Rust decompression for `.qm.bz2`, `.qm.gz`,
   `.qm.zst`, and `.qm.xz` across CLI, Rust, Python, Node.js, HTTP uploads, and Admin UI.
-- **Nested namespaces in `tucodb-server`:** hierarchical graph paths (`/v1/dbs/{*path}/...`),
+- **Nested namespaces in the HTTP server:** hierarchical graph paths (`/v1/dbs/{*path}/...`),
   `/v1/namespaces` CRUD, auto-initialized `default` graphs, namespace wildcard token scopes, and a
   namespace browser in the Admin UI.
 - **Plain-text MQL & CSV-by-default HTTP responses:** `/query`, `/query/stream`, `/execute`, and
@@ -35,9 +35,15 @@ silently misread.
   directory paths).
 - **Raw streaming snapshots:** `GET`/`POST /v1/dbs/{*name}/snapshot` now stream raw `.db` files
   directly without `.tar` wrapping (legacy `.tar` restores remain supported).
+- **Single consolidated `tucodb` binary & crate:** merged `tucodb-server` into the `tucodb`
+  crate (`tucodb::server`) with `server`, `ui`, and `mcp` enabled by default so
+  `cargo install tucodb`, GitHub Release archives, and the Docker image (`ENTRYPOINT ["tucodb"]`)
+  ship a single self-contained binary where `tucodb serve`, `tucodb ui`, and `tucodb mcp` work
+  out of the box. Rust library users wanting zero HTTP/async dependencies can opt into
+  `default-features = false, features = ["embedded"]`.
 - **Streaming server & Admin UI uploads:** `POST /v1/dbs/{*name}/import` streams directly into
   decompression and bulk import in bounded memory (default limit 1024 MB); Admin UI assets are
-  pre-built in `server/assets/ui/`.
+  pre-built in `assets/ui/`.
 
 ## [0.1.0] - 2026-12-21
 

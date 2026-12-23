@@ -886,3 +886,116 @@ fn test_cli_single_file_arbitrary_names_and_magic_validation() {
         String::from_utf8_lossy(&bad_q.stderr)
     );
 }
+
+#[cfg(feature = "ui")]
+#[test]
+fn test_cli_ui_serves_embedded_admin_ui_in_process() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::Stdio;
+
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("demo.db");
+    {
+        let db = tucodb::Database::create(&db_path).unwrap();
+        db.execute(r#"INSERT (Ada :Person {name: "Ada"})"#).unwrap();
+    }
+
+    // Clear PATH so this test proves `tucodb ui` runs in-process without needing `tucodb-server`.
+    let mut child = Command::new(CLI_BIN)
+        .env("PATH", "")
+        .args(["ui", "--no-browser", "--port", "0"])
+        .arg(&db_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn tucodb ui");
+
+    let stdout = child.stdout.take().expect("piped stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("failed to read banner");
+
+    let ui_url = line
+        .split_whitespace()
+        .find(|t| t.starts_with("http://"))
+        .unwrap_or_else(|| panic!("Expected UI URL in banner, got: '{line}'"))
+        .to_string();
+    assert!(ui_url.ends_with("/ui/"), "unexpected UI URL: {ui_url}");
+    assert!(
+        line.contains("(read-only)"),
+        "expected read-only banner: {line}"
+    );
+
+    let addr = ui_url
+        .trim_start_matches("http://")
+        .trim_end_matches("/ui/");
+
+    let http_get = |path: &str| -> String {
+        let mut stream = TcpStream::connect(addr).expect("connect to in-process UI server");
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    };
+
+    let ui_resp = http_get("/ui/");
+    assert!(ui_resp.starts_with("HTTP/1.1 200 OK"), "ui_resp: {ui_resp}");
+    assert!(ui_resp.contains("<!DOCTYPE html>") || ui_resp.contains("<html"));
+
+    let js_resp = http_get("/ui/app.js");
+    assert!(js_resp.starts_with("HTTP/1.1 200 OK"));
+
+    let health_resp = http_get("/v1/health");
+    assert!(health_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(health_resp.contains(r#""read_only":true"#));
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn test_cli_mcp_runs_in_process_over_stdio() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("mcp.db");
+    tucodb::Database::create(&db_path).unwrap();
+
+    let mut child = Command::new(CLI_BIN)
+        .env("PATH", "")
+        .args(["mcp"])
+        .arg(&db_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn tucodb mcp");
+
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"test","version":"0.1"}}}}}}"#
+        )
+        .unwrap();
+    }
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "tucodb mcp failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("tucodb-mcp"),
+        "expected initialize response, got: {stdout}"
+    );
+}

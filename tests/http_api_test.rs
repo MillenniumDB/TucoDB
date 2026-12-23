@@ -1,3 +1,5 @@
+#![cfg(all(feature = "server", feature = "compressed-import"))]
+
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -9,8 +11,8 @@ use serde_json::{Value as JsonValue, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tucodb::server::{ServerConfig, start_server_multi, start_server_single};
 use tucodb::{Database, DatabaseConfig};
-use tucodb_server::{ServerConfig, start_server_multi, start_server_single};
 
 struct HttpResponse {
     status: u16,

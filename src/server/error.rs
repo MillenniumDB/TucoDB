@@ -1,8 +1,8 @@
+use crate::DatabaseError;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
-use tucodb::DatabaseError;
 
 /// Uniform HTTP JSON error payload returned by all `/v1/*` endpoints.
 #[derive(Debug, Clone, Serialize)]

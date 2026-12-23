@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::ValueResolver;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::header::{
@@ -19,19 +20,18 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue, json};
 use tokio_stream::StreamExt;
-use tucodb::ValueResolver;
 
-use crate::auth::{AuthIdentity, TokenMetadata, TokenRole, extract_bearer};
-use crate::codec::{
+use super::auth::{AuthIdentity, TokenMetadata, TokenRole, extract_bearer};
+use super::codec::{
     DatabaseStatsDto, ExplainReportDto, ImportSummaryDto, MutationSummaryDto, OutputFormat,
     SchemaSummaryDto, decode_params, encode_resolved_value, format_csv_cell, write_csv_row,
 };
-use crate::db_manager::{
+use super::db_manager::{
     DEFAULT_DB_NAME, DatabaseEntry, NamespaceEntry, join_db_name, split_namespace, validate_db_name,
 };
-use crate::error::ApiError;
-use crate::state::AppState;
-use crate::stream::{
+use super::error::ApiError;
+use super::state::AppState;
+use super::stream::{
     spawn_csv_query_stream, spawn_ipc_query_stream, spawn_ndjson_query_stream,
     spawn_qm_export_stream, spawn_snapshot_stream,
 };
@@ -82,7 +82,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let router = Router::new().merge(api_routes).merge(db_wildcard_routes);
     #[cfg(feature = "ui")]
     let router = if state.config.serve_ui {
-        router.merge(crate::ui::router())
+        router.merge(super::ui::router())
     } else {
         router
     };
@@ -564,7 +564,7 @@ fn negotiate_query_format(headers: &HeaderMap) -> QueryResponseFormat {
             || media.eq_ignore_ascii_case("application/x-ndjson")
         {
             json_q = json_q.max(q);
-        } else if media.eq_ignore_ascii_case(tucodb::IPC_MIME_TYPE) {
+        } else if media.eq_ignore_ascii_case(crate::IPC_MIME_TYPE) {
             ipc_q = ipc_q.max(q);
         }
     }
@@ -1349,7 +1349,7 @@ async fn handle_query(
     let params = decode_params(req.params.as_ref())?;
     let timeout = state.effective_timeout(req.timeout_ms);
     let format = req.format;
-    let batch_size = req.batch_size.unwrap_or(tucodb::DEFAULT_IPC_BATCH_SIZE);
+    let batch_size = req.batch_size.unwrap_or(crate::DEFAULT_IPC_BATCH_SIZE);
     let mql = req.mql;
     let manager = Arc::clone(&state.db_manager);
 
@@ -1362,10 +1362,8 @@ async fn handle_query(
         .await?;
 
         let mut resp = (StatusCode::OK, bytes).into_response();
-        resp.headers_mut().insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static(tucodb::IPC_MIME_TYPE),
-        );
+        resp.headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static(crate::IPC_MIME_TYPE));
         return Ok(resp);
     }
 
@@ -1488,7 +1486,7 @@ async fn handle_query_stream(
                 cancel_token,
                 permit,
             ),
-            HeaderValue::from_static(tucodb::IPC_MIME_TYPE),
+            HeaderValue::from_static(crate::IPC_MIME_TYPE),
         ),
         QueryResponseFormat::Csv => (
             spawn_csv_query_stream(
@@ -1782,7 +1780,7 @@ async fn mcp_endpoint(
     let resp = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let server =
-            crate::mcp::McpServer::new(manager, allow_writes, default_timeout, max_timeout);
+            super::mcp::McpServer::new(manager, allow_writes, default_timeout, max_timeout);
         server.handle(&body, &identity)
     })
     .await

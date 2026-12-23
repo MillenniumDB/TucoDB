@@ -1,8 +1,8 @@
 # Server Guide
 
-`tucodb-server` serves TucoDB databases over HTTP with a JSON API. Use it when several
+`tucodb serve` serves TucoDB databases over HTTP with a JSON API. Use it when several
 programs or machines need the same database, or for languages without an embedded binding. The
-server also offers a browser admin UI and an MCP server for AI agents.
+server also offers a browser admin UI (`tucodb ui`) and an MCP server (`tucodb mcp`) for AI agents.
 
 - [Install](#install)
 - [Run a server](#run-a-server)
@@ -19,28 +19,25 @@ server also offers a browser admin UI and an MCP server for AI agents.
 
 The easiest ways to run the server are:
 
+- **With Cargo:** `cargo install tucodb` installs the single self-contained `tucodb` binary with
+  `tucodb serve`, `tucodb ui`, and `tucodb mcp` built in (requires Rust 1.89 or newer).
 - **Prebuilt binaries:** download the archive for your platform from
-  [GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) — it includes both `tucodb`
-  and `tucodb-server` with the admin UI and MCP server built in.
+  [GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) — it contains the single
+  `tucodb` binary with the HTTP server, admin UI, and MCP server built in.
 - **Docker:** use the [Docker image](#docker), which also includes the admin UI and MCP server.
 
-To build it yourself, you need Rust 1.89 or newer:
+To build from a clone:
 
 ```bash
 git clone https://github.com/MillenniumDB/TucoDB.git
 cd TucoDB
-cargo build --release -p tucodb -p tucodb-server --bins
+cargo build --release                                        # target/release/tucodb (with serve, ui, mcp)
 ```
 
-This produces `target/release/tucodb-server` and `target/release/tucodb`. Keep them in the
-same folder: `tucodb serve`, `tucodb ui` and `tucodb mcp` start `tucodb-server` from there
-(or from your `PATH`).
-
-The admin UI and the MCP server are optional features. To include them:
+Prebuilt Admin UI assets are checked into `assets/ui/`. To rebuild them after modifying `ui/`:
 
 ```bash
-(cd ui && npm install && npm run build)    # only for the UI: builds ui/dist
-cargo build --release -p tucodb-server --features ui,mcp --bin tucodb-server
+(cd ui && npm install && npm run build)
 ```
 
 ## Run a server
@@ -48,15 +45,15 @@ cargo build --release -p tucodb-server --features ui,mcp --bin tucodb-server
 **One database:**
 
 ```bash
-tucodb-server my_graph                      # or: tucodb serve my_graph
-tucodb-server --create-if-missing my_graph  # start with an empty database
-tucodb-server --read-only my_graph
+tucodb serve my_graph.db
+tucodb serve --create-if-missing my_graph.db  # start with an empty database
+tucodb serve --read-only my_graph.db
 ```
 
 **Many databases & nested namespaces** in one directory:
 
 ```bash
-TUCODB_ADMIN_TOKEN=change-me tucodb-server --data-dir ./graphs --ui
+TUCODB_ADMIN_TOKEN=change-me tucodb serve --data-dir ./graphs --ui
 ```
 
 In this mode you create, import (`.qm`, `.qm.bz2`, `.qm.gz`, `.qm.zst`, `.qm.xz`), delete and back up databases
@@ -181,52 +178,54 @@ Uploads stream to disk up to `--max-upload-mb` (default 1024 MB; `0` = unlimited
 
 ## Admin UI
 
-A web app for working with the server. It needs a server built with the `ui` feature
-(see [Install](#install)).
+A web app for working with the server. It is included by default in `cargo install tucodb` (the
+`ui` feature):
 
 - An MQL editor with autocomplete, and results as a table, JSON, a graph or a query plan
 - A database and schema browser
 - Token management
 
 ```bash
-tucodb-server --ui my_graph.db     # then open http://127.0.0.1:7687/ui
+tucodb serve --ui my_graph.db      # then open http://127.0.0.1:7687/ui
 tucodb ui my_graph.db              # opens my_graph.db read-only on a free port, in your browser
+tucodb ui --read-write my_graph.db # open writable in the browser Admin UI
+tucodb ui --data-dir ./graphs      # browse a multi-graph data directory
 ```
 
 ## MCP server for AI agents
 
 The [Model Context Protocol](https://modelcontextprotocol.io) server lets AI agents explore and
-query a database. It needs a server built with the `mcp` feature.
+query a database. It is included by default (the `mcp` feature).
 
 It provides the tools `list_databases`, `get_schema`, `query`, `explain`, `bm25_search` and
 `hybrid_search`. They only read; `--allow-writes` adds an `execute` tool.
 
 ```bash
-tucodb mcp my_graph                          # stdio, for local agents
-tucodb mcp --data-dir ./graphs               # stdio, every database in the directory
-tucodb-server my_graph                       # HTTP: POST /mcp on the running server
-tucodb-server my_graph --allow-writes        # also expose the execute tool
+tucodb mcp my_graph.db                        # stdio, for local agents
+tucodb mcp --data-dir ./graphs                # stdio, every database in the directory
+tucodb serve my_graph.db                      # HTTP: POST /mcp on the running server
+tucodb serve my_graph.db --allow-writes       # also expose the execute tool
 ```
 
 For example, to add it to Claude Code:
 
 ```bash
-claude mcp add tucodb -- /path/to/tucodb mcp /path/to/my_graph
+claude mcp add tucodb -- /path/to/tucodb mcp /path/to/my_graph.db
 ```
 
 ## Docker
 
-The image `tucodb/tucodb` contains `tucodb` and `tucodb-server`, built with the admin UI and
-the MCP server, for x86-64 and ARM64. By default it runs the server in `--data-dir` mode on port
-7687, keeps the databases in the volume `/data`, and serves the admin UI at `/ui`.
+The image `tucodb/tucodb` contains the single `tucodb` binary, built with the HTTP server, admin
+UI, and MCP server, for x86-64 and ARM64. Its entrypoint is `tucodb` and by default it runs
+`serve --host 0.0.0.0 --port 7687 --data-dir /data --ui`, keeping databases in the `/data` volume.
 
 ```bash
 docker run -p 7687:7687 -v tucodb-data:/data -e TUCODB_ADMIN_TOKEN=change-me tucodb/tucodb
 ```
 
 The server listens on `0.0.0.0` inside the container, so it won't start without an admin token
-(or `--allow-unauthenticated`). Arguments after the image name replace the defaults. For example,
-to run the MCP server over stdio:
+(or `--allow-unauthenticated`). Arguments after the image name replace the default `serve …`
+command, so any `tucodb` subcommand works directly. For example, to run the MCP server over stdio:
 
 ```bash
 docker run -i -v tucodb-data:/data tucodb/tucodb mcp --data-dir /data
@@ -240,21 +239,23 @@ hold the GIL, so your Python code keeps running.
 ```python
 import tucodb
 
-with tucodb.open("my_graph") as db:
+with tucodb.open("my_graph.db") as db:
     with tucodb.Server(db, port=7687) as srv:   # serves the handle you already have
         print(srv.url)
         ...
 ```
 
-It also installs a `tucodb serve` command with the same options as `tucodb-server`. See the
-[Python guide](../../bindings/python/README.md#running-a-server).
+It also installs `tucodb serve` and `tucodb ui` commands with the same options. See the
+[Python guide](../../bindings/python/README.md#running-a-server--admin-ui).
 
 ## All options
 
 ```text
-tucodb-server [OPTIONS] <db_file>
-tucodb-server [OPTIONS] --data-dir <dir>
-tucodb-server mcp <db_file> [--data-dir <dir>] [--allow-writes]
+tucodb serve [OPTIONS] <db_file>
+tucodb serve [OPTIONS] --data-dir <dir>
+tucodb ui [OPTIONS] <db_file>
+tucodb ui [OPTIONS] --data-dir <dir>
+tucodb mcp <db_file> [--data-dir <dir>] [--allow-writes]
 ```
 
 | Option | Default | Meaning |

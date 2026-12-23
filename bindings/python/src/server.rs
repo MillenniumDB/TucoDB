@@ -1,6 +1,6 @@
 //! Embedded HTTP server for the Python bindings (`tucodb.Server` / `tucodb.serve`).
 //!
-//! Runs `tucodb-server` on a dedicated OS thread owning a Tokio runtime, so the GIL is released
+//! Runs `tucodb::server` on a dedicated OS thread owning a Tokio runtime, so the GIL is released
 //! while serving. A server can either own a database opened from a path, or share an already-open
 //! [`crate::PyDatabase`] handle (zero lock conflicts: both hold an `Arc<Database>`).
 
@@ -15,8 +15,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyAny;
 
 use tokio::sync::oneshot;
+use tucodb::server::{ServerConfig, start_server_multi, start_server_single};
 use tucodb::{Database, DatabaseConfig};
-use tucodb_server::{ServerConfig, start_server_multi, start_server_single};
 
 use crate::PyDatabase;
 use crate::errors::to_py_err;

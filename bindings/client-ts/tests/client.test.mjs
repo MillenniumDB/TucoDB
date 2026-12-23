@@ -31,9 +31,10 @@ N1 -> 0xCAFE :LINK
 N2 -> 123e4567-e89b-12d3-a456-426614174000 :LINK
 `;
 
-function serverBin() {
+function tucodbBin() {
+  if (process.env.TUCODB_BIN) return process.env.TUCODB_BIN;
   if (process.env.TUCODB_SERVER_BIN) return process.env.TUCODB_SERVER_BIN;
-  const name = process.platform === "win32" ? "tucodb-server.exe" : "tucodb-server";
+  const name = process.platform === "win32" ? "tucodb.exe" : "tucodb";
   return path.join(REPO_ROOT, "target", "debug", name);
 }
 
@@ -44,7 +45,8 @@ let admin;
 
 function spawnServer(dataDir) {
   return new Promise((resolve, reject) => {
-    const child = spawn(serverBin(), [
+    const child = spawn(tucodbBin(), [
+      "serve",
       "--data-dir",
       dataDir,
       "--port",

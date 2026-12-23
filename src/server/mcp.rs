@@ -4,20 +4,20 @@
 //! `explain`, `bm25_search`, `hybrid_search`, and a gated `execute`) for GraphRAG / AI-agent
 //! workflows. Read-only by default; `execute` is exposed only when `allow_writes` is set.
 //!
-//! Two transports share [`McpServer::handle`]: stdio (`tucodb mcp <db_dir>`) and Streamable HTTP
-//! (`POST /mcp` on `tucodb-server`, using scoped bearer tokens).
+//! Two transports share [`McpServer::handle`]: stdio (`tucodb mcp <db_file>`) and Streamable HTTP
+//! (`POST /mcp` on `tucodb serve`, using scoped bearer tokens).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+use crate::{Params, ValueResolver};
 use serde_json::{Map, Value as JsonValue, json};
-use tucodb::{Params, ValueResolver};
 
-use crate::auth::AuthIdentity;
-use crate::codec::{OutputFormat, SchemaSummaryDto, decode_params, encode_resolved_value};
-use crate::db_manager::{DEFAULT_DB_NAME, DatabaseManager};
+use super::auth::AuthIdentity;
+use super::codec::{OutputFormat, SchemaSummaryDto, decode_params, encode_resolved_value};
+use super::db_manager::{DEFAULT_DB_NAME, DatabaseManager};
 
 const SUPPORTED_PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 const LATEST_PROTOCOL: &str = "2025-06-18";
@@ -413,7 +413,7 @@ impl McpServer {
                     .execute_with_cancel(mql, &params, cancel)
                     .map_err(|e| e.to_string())?;
                 drop(guard);
-                serde_json::to_string_pretty(&crate::codec::MutationSummaryDto::from(summary))
+                serde_json::to_string_pretty(&super::codec::MutationSummaryDto::from(summary))
                     .map_err(|e| e.to_string())
             }
             other => Err(format!("Unknown tool: {other}")),
@@ -445,7 +445,7 @@ impl McpServer {
 }
 
 fn run_query(
-    db: &tucodb::Database,
+    db: &crate::Database,
     mql: &str,
     params: &Params,
     timeout: Duration,

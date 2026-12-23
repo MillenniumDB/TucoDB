@@ -4,13 +4,13 @@ use std::io::{BufRead, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use crate::storage::has_tucodb_magic;
+use crate::storage::journal::journal_path_for;
+use crate::{Database, DatabaseConfig, ImportConfig, ImportSummary};
 use serde::Serialize;
-use tucodb::storage::has_tucodb_magic;
-use tucodb::storage::journal::journal_path_for;
-use tucodb::{Database, DatabaseConfig, ImportConfig, ImportSummary};
 
-use crate::error::ApiError;
-use crate::snapshot::restore_snapshot_from_reader;
+use super::error::ApiError;
+use super::snapshot::restore_snapshot_from_reader;
 
 /// Default graph name used in single-database mode and for `/v1/...` shorthand routes.
 pub const DEFAULT_DB_NAME: &str = "default";

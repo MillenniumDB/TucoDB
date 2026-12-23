@@ -2,10 +2,10 @@ use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Component, Path};
 
+use crate::storage::{has_tucodb_magic, has_tucodb_magic_bytes};
 use tar::{Archive, EntryType};
-use tucodb::storage::{has_tucodb_magic, has_tucodb_magic_bytes};
 
-use crate::error::ApiError;
+use super::error::ApiError;
 
 fn is_ustar_tar(prefix: &[u8]) -> bool {
     prefix.len() >= 262 && &prefix[257..262] == b"ustar"
@@ -232,8 +232,8 @@ pub fn extract_snapshot(bytes: &[u8], dest_file: &Path) -> Result<(), ApiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Database, DatabaseConfig};
     use tar::Builder;
-    use tucodb::{Database, DatabaseConfig};
 
     /// A raw database file (including a sparse 4 MiB hole) round-trips byte for byte.
     #[test]

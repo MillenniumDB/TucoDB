@@ -16,10 +16,9 @@ the repository. To learn how the engine works, start with [docs/internals](docs/
 ## Build
 
 ```bash
-cargo build --release                                       # the tucodb CLI and library
-cargo build --release -p tucodb -p tucodb-server --bins     # also the server
-(cd ui && npm install && npm run build)                     # admin UI assets, needed for --features ui
-cargo build --release -p tucodb-server --features ui,mcp    # server with the admin UI and MCP
+cargo build --release                                                    # tucodb CLI & library (includes serve, ui, mcp)
+cargo build --release --no-default-features --features embedded          # lean CLI/library without HTTP server
+(cd ui && npm install && npm run build)                                  # rebuild admin UI assets in assets/ui/
 ```
 
 The bindings are built from their own folders; see the "Development" section of each package
@@ -69,8 +68,8 @@ open.
 ### Server, clients, UI and bindings
 
 ```bash
-cargo build --bin tucodb && cargo test -p tucodb-server                 # server
-cargo test -p tucodb-server --features mcp --test mcp_test              # MCP
+cargo test -q --test http_api_test --test cli_serve_test                # HTTP server & CLI serve
+cargo test -q --test mcp_test                                           # MCP
 (cd ui && npm install && npm run build && npm test)                     # admin UI (Playwright)
 pytest bindings/python/tests                                            # Python, incl. the remote client
 (cd bindings/node && npm install && npm run build && npm test)          # Node.js
@@ -79,8 +78,8 @@ pytest bindings/python/tests                                            # Python
 (cd bindings/wasm && npm run test:browser)                              # WebAssembly in a real browser
 ```
 
-Several of these start a real `tucodb-server` or use the `tucodb` CLI from `target/debug`,
-so build those first.
+Several of these spawn `target/debug/tucodb` (for `import` or `serve`), so run
+`cargo build --bin tucodb` first.
 
 ### Benchmarks
 
@@ -101,9 +100,10 @@ src/
   catalog/          ids, values, strings, dictionaries, statistics, bulk importer (import/)
   query/            lexer and parser, logical plans, optimizer, executor, CALL procedures
   cli/              the tucodb subcommands
+  server/           embedded HTTP API, auth, snapshots, admin UI (`ui` feature), MCP (`mcp` feature)
   db.rs             the embedded Database API
-server/             tucodb-server: HTTP API, auth, snapshots, admin UI (ui feature), MCP (mcp feature)
-ui/                 admin UI single-page app (TypeScript), embedded by the server
+assets/ui/          prebuilt Admin UI bundle embedded by the `ui` feature
+ui/                 admin UI single-page app source (TypeScript)
 bindings/
   python/           PyO3 package: embedded database, remote client, embedded server
   node/             napi-rs addon
@@ -132,7 +132,7 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`. The version must be the
 `Cargo.toml`, `bindings/python/pyproject.toml`, `bindings/python/python/tucodb/__init__.py`,
 `bindings/node/package.json`, `bindings/wasm/package.json` and `bindings/client-ts/package.json`. The workflow:
 
-- builds and packages `tucodb` and `tucodb-server` (with `ui,mcp`) for Linux (linked against
+- builds and packages the single `tucodb` binary (with server, `ui`, and `mcp`) for Linux (linked against
   glibc 2.17 with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)), macOS and
   Windows as `.tar.gz`/`.zip` archives;
 - builds all macOS (`arm64` and `x86_64`) CLI/server archives, Node addons and Python wheels on

@@ -10,7 +10,7 @@ This document is the internal architecture reference for TucoDB's Arrow-IPC-insp
 | :--- | :--- | :--- |
 | **Core Encoder / Decoder** | `src/query/ipc.rs`, `src/query/mod.rs` | `cargo test -q --lib query::ipc` |
 | **Embedded Engine Entrypoints** | `src/db.rs` (`query_ipc*`), `src/lib.rs` | `cargo test -q --lib query::ipc` |
-| **HTTP Content Negotiation & Streaming** | `server/src/routes.rs`, `server/src/stream.rs` | `cargo test -q -p tucodb-server --test http_api_test test_query_and_stream_ipc_protocol` |
+| **HTTP Content Negotiation & Streaming** | `src/server/routes.rs`, `src/server/stream.rs` | `cargo test -q --test http_api_test test_query_and_stream_ipc_protocol` |
 | **TypeScript Remote Client (`@tucodb/client`)** | `bindings/client-ts/src/ipc.ts`, `bindings/client-ts/src/client.ts` | `npm --prefix bindings/client-ts run typecheck && node --test bindings/node/tests/ipc.test.mjs` |
 | **Python Embedded FFI & Remote Client** | `bindings/python/src/lib.rs`, `bindings/python/python/tucodb/ipc.py`, `bindings/python/python/tucodb/client.py` | `pytest bindings/python/tests/test_ipc.py` |
 | **Node.js Native Addon & Decoder** | `bindings/node/src/lib.rs`, `bindings/node/ipc.cjs`, `bindings/node/index.cjs` | `node --test bindings/node/tests/ipc.test.mjs` |
@@ -132,7 +132,7 @@ How each runtime exploits this:
 
 ## 6. HTTP Server Streaming & Concurrency Safety
 
-Files: [`server/src/routes.rs`](../../server/src/routes.rs), [`server/src/stream.rs`](../../server/src/stream.rs).
+Files: [`src/server/routes.rs`](../../src/server/routes.rs), [`src/server/stream.rs`](../../src/server/stream.rs).
 
 ### Content Negotiation (`negotiate_query_format`)
 
@@ -181,6 +181,6 @@ When modifying TIPC or adding a new `Value` variant to TucoDB:
    - Python decoder: `bindings/python/python/tucodb/ipc.py`
 5. **Run cross-language round-trip verification:**
    - `cargo test -q --lib query::ipc`
-   - `cargo test -q -p tucodb-server --test http_api_test test_query_and_stream_ipc_protocol`
+   - `cargo test -q --test http_api_test test_query_and_stream_ipc_protocol`
    - `node --test bindings/node/tests/ipc.test.mjs`
    - `pytest bindings/python/tests/test_ipc.py`

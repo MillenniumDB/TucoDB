@@ -134,22 +134,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      # tucodb-server embeds the Admin UI assets (ui/dist) at compile time with the `ui` feature.
+      # tucodb embeds the Admin UI assets (assets/ui) at compile time via the default `ui` feature.
       - name: Build Admin UI assets
         working-directory: ui
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm install && npm run build
-      - name: Build CLI and server (Linux glibc ${{ matrix.glibc }})
+      - name: Build CLI (Linux glibc ${{ matrix.glibc }})
         if: matrix.glibc
-        run: |
-          cargo zigbuild --release --locked --bin tucodb --target ${{ matrix.target }}.${{ matrix.glibc }}
-          cargo zigbuild --release --locked -p tucodb-server --features ui,mcp --bin tucodb-server --target ${{ matrix.target }}.${{ matrix.glibc }}
-      - name: Build CLI and server
+        run: cargo zigbuild --release --locked --bin tucodb --target ${{ matrix.target }}.${{ matrix.glibc }}
+      - name: Build CLI
         if: "!matrix.glibc"
-        run: |
-          cargo build --release --locked --bin tucodb --target ${{ matrix.target }}
-          cargo build --release --locked -p tucodb-server --features ui,mcp --bin tucodb-server --target ${{ matrix.target }}
+        run: cargo build --release --locked --bin tucodb --target ${{ matrix.target }}
       - name: Package release archive (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
@@ -159,7 +155,7 @@ jobs:
         run: |
           PKG="tucodb-v${VERSION}-${TARGET}"
           mkdir -p "dist-stage/${PKG}" dist-cli
-          cp "target/${TARGET}/release/tucodb" "target/${TARGET}/release/tucodb-server" LICENSE README.md "dist-stage/${PKG}/"
+          cp "target/${TARGET}/release/tucodb" LICENSE README.md "dist-stage/${PKG}/"
           tar -czf "dist-cli/${PKG}.tar.gz" -C dist-stage "${PKG}"
           ls -lh "dist-cli/${PKG}.tar.gz"
       - name: Package release archive (Windows)
@@ -171,7 +167,7 @@ jobs:
         run: |
           $pkg = "tucodb-v$env:VERSION-$env:TARGET"
           New-Item -ItemType Directory -Force -Path "dist-stage\$pkg", "dist-cli" | Out-Null
-          Copy-Item "target\$env:TARGET\release\tucodb.exe", "target\$env:TARGET\release\tucodb-server.exe", "LICENSE", "README.md" "dist-stage\$pkg\"
+          Copy-Item "target\$env:TARGET\release\tucodb.exe", "LICENSE", "README.md" "dist-stage\$pkg\"
           Compress-Archive -Path "dist-stage\$pkg" -DestinationPath "dist-cli\$pkg.zip"
           Get-Item "dist-cli\$pkg.zip"
       - uses: actions/upload-artifact@v4
@@ -316,7 +312,7 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm install && npm run build
-      - name: Build & package macOS CLI and server (arm64 + x64)
+      - name: Build & package macOS CLI (arm64 + x64)
         shell: bash
         env:
           VERSION: ${{ needs.verify-version.outputs.version }}
@@ -330,10 +326,9 @@ jobs:
               export MACOSX_DEPLOYMENT_TARGET=10.15
             fi
             cargo build --release --locked --bin tucodb --target "${TARGET}"
-            cargo build --release --locked -p tucodb-server --features ui,mcp --bin tucodb-server --target "${TARGET}"
             PKG="tucodb-v${VERSION}-${TARGET}"
             mkdir -p "dist-stage/${PKG}"
-            cp "target/${TARGET}/release/tucodb" "target/${TARGET}/release/tucodb-server" LICENSE README.md "dist-stage/${PKG}/"
+            cp "target/${TARGET}/release/tucodb" LICENSE README.md "dist-stage/${PKG}/"
             tar -czf "dist-cli/${PKG}.tar.gz" -C dist-stage "${PKG}"
           done
           ls -lh dist-cli/
@@ -503,25 +498,24 @@ jobs:
         with:
           name: ${{ matrix.cli_artifact }}
           path: cli-archive
-      - name: Prepare Docker build context from prebuilt binaries
+      - name: Prepare Docker build context from prebuilt binary
         shell: bash
         run: |
           mkdir -p docker-ctx
           tar -xzf cli-archive/*.tar.gz --strip-components=1 -C docker-ctx
-          chmod +x docker-ctx/tucodb docker-ctx/tucodb-server
+          chmod +x docker-ctx/tucodb
           cat <<'EOF' > docker-ctx/Dockerfile
           FROM debian:bookworm-slim
           RUN useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin tucodb \
               && mkdir -p /data \
               && chown tucodb:tucodb /data
           COPY tucodb /usr/local/bin/tucodb
-          COPY tucodb-server /usr/local/bin/tucodb-server
           USER tucodb
           WORKDIR /data
           VOLUME ["/data"]
           EXPOSE 7687
-          ENTRYPOINT ["tucodb-server"]
-          CMD ["--host", "0.0.0.0", "--port", "7687", "--data-dir", "/data", "--ui"]
+          ENTRYPOINT ["tucodb"]
+          CMD ["serve", "--host", "0.0.0.0", "--port", "7687", "--data-dir", "/data", "--ui"]
           EOF
       - name: Decide whether to push
         id: check

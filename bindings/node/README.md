@@ -135,7 +135,7 @@ for await (const b of db.queryIpcStream("MATCH (?n :Item) RETURN ?n.rank, ?n.vec
 
 ## Embedded HTTP server & Admin UI
 
-The native addon includes the embedded `tucodb-server` with Admin UI support:
+The native addon includes the embedded TucoDB HTTP server with Admin UI support:
 
 ```js
 import { Server, open, ui } from "tucodb";

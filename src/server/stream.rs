@@ -8,16 +8,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use crate::{Database, IpcBatchBuffer, IpcStreamWriter, Params, ValueResolver};
 use axum::body::{Body, Bytes};
 use serde_json::{Value as JsonValue, json};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
 use tokio_stream::Stream;
 use tokio_stream::wrappers::ReceiverStream;
-use tucodb::{Database, IpcBatchBuffer, IpcStreamWriter, Params, ValueResolver};
 
-use crate::codec::{OutputFormat, encode_resolved_value, format_csv_cell, write_csv_row};
-use crate::error::ApiError;
+use super::codec::{OutputFormat, encode_resolved_value, format_csv_cell, write_csv_row};
+use super::error::ApiError;
 
 /// Stream wrapper that signals query cancellation immediately when dropped (e.g. client disconnect).
 struct CancelOnDropStream {

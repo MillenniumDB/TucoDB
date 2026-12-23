@@ -1,10 +1,11 @@
 //! HTTP/JSON server wrapper for TucoDB.
 //!
 //! Exposes a multi-graph (`--data-dir`) or single-graph HTTP/JSON + NDJSON streaming API over
-//! TucoDB's embedded [`Database`], with scoped API token authentication, online `.tar`
-//! snapshots, disconnect-driven query cancellation, and graceful lock-releasing shutdown.
+//! TucoDB's embedded [`Database`], with scoped API token authentication, online snapshots,
+//! disconnect-driven query cancellation, and graceful lock-releasing shutdown.
 
 pub mod auth;
+pub mod cli;
 pub mod codec;
 pub mod db_manager;
 pub mod error;
@@ -22,11 +23,13 @@ pub mod mcp;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tucodb::{Database, DatabaseConfig};
+
+use crate::{Database, DatabaseConfig};
 
 pub use auth::{AuthIdentity, TokenMetadata, TokenRole, TokenStore};
 pub use codec::OutputFormat;
@@ -85,8 +88,6 @@ impl ServerHandle {
         .await;
     }
 }
-
-use std::time::Duration;
 
 /// Starts a TucoDB HTTP server in single-database mode wrapping an already-opened [`Arc<Database>`].
 pub async fn start_server_single(

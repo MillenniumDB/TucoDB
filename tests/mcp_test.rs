@@ -1,5 +1,5 @@
 //! MCP protocol tests (compiled only with the `mcp` feature). Run with:
-//! `cargo test -p tucodb-server --features mcp --test mcp_test`
+//! `cargo test --test mcp_test`
 #![cfg(feature = "mcp")]
 
 use std::io::{Read, Write};
@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tucodb::Database;
-use tucodb_server::{ServerConfig, start_server_single};
+use tucodb::server::{ServerConfig, start_server_single};
 
 const CREATE_INDEX: &str = r#"
 CREATE BM25 INDEX "paper_bm25" WITH {
@@ -60,7 +60,7 @@ fn ephemeral_cfg() -> ServerConfig {
     ServerConfig::default().with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
 }
 
-async fn seeded_server() -> (TempDir, tucodb_server::ServerHandle) {
+async fn seeded_server() -> (TempDir, tucodb::server::ServerHandle) {
     let dir = TempDir::new().unwrap();
     let db = Database::create(dir.path().join("mcp.db")).unwrap();
     seed(&db);
@@ -350,7 +350,7 @@ async fn test_stdio_transport() {
     seed(&db);
     drop(db);
 
-    let bin = env!("CARGO_BIN_EXE_tucodb-server");
+    let bin = env!("CARGO_BIN_EXE_tucodb");
     let mut child = Command::new(bin)
         .args(["mcp", db_path.to_str().unwrap()])
         .stdin(Stdio::piped())

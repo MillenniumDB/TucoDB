@@ -1,6 +1,6 @@
 """End-to-end tests for the stdlib-only remote client (``tucodb.connect``).
 
-Runs the same scenarios against a live ``tucodb-server`` and the embedded engine and asserts
+Runs the same scenarios against a live ``tucodb serve`` and the embedded engine and asserts
 identical results, plus admin/token/snapshot helpers, error mapping, streaming cancellation, and
 conformance to the shared golden wire fixture.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime
 import decimal
 import math
+import os
 import subprocess
 import time
 import uuid
@@ -36,11 +37,11 @@ N2 -> 123e4567-e89b-12d3-a456-426614174000 :LINK
 ADMIN_TOKEN = "test-admin-token"
 
 
-def _server_bin() -> Path:
-    name = "tucodb-server.exe" if Path("target/debug/tucodb-server.exe").exists() else "tucodb-server"
+def _tucodb_bin() -> Path:
+    name = "tucodb.exe" if os.name == "nt" else "tucodb"
     binary = REPO_ROOT / "target" / "debug" / name
     if not binary.exists():
-        subprocess.run(["cargo", "build", "-p", "tucodb-server"], cwd=REPO_ROOT, check=True)
+        subprocess.run(["cargo", "build", "--bin", "tucodb"], cwd=REPO_ROOT, check=True)
     return binary
 
 
@@ -55,7 +56,7 @@ def _import_qm(qm_text: str, out_dir: Path) -> Path:
 def server(tmp_path_factory: pytest.TempPathFactory):
     data_dir = tmp_path_factory.mktemp("server_data")
     proc = subprocess.Popen(
-        [str(_server_bin()), "--data-dir", str(data_dir), "--port", "0", "--admin-token", ADMIN_TOKEN],
+        [str(_tucodb_bin()), "serve", "--data-dir", str(data_dir), "--port", "0", "--admin-token", ADMIN_TOKEN],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -107,7 +108,7 @@ def _sorted_dicts(result, key: str) -> list[dict]:
 def test_golden_fixture_decode() -> None:
     import json
 
-    fixture = REPO_ROOT / "server" / "tests" / "fixtures" / "wire_values.json"
+    fixture = REPO_ROOT / "tests" / "fixtures" / "wire_values.json"
     cases = json.loads(fixture.read_text())
     expected = {
         "null": None,

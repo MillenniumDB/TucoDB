@@ -15,9 +15,9 @@ and TucoDB verifies the file header magic number).
 
 Download the archive for your platform from
 [GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) (Linux x86-64/ARM64,
-macOS Apple Silicon/Intel, Windows x86-64). Each archive contains both `tucodb` and
-`tucodb-server` (built with the Admin UI and MCP server), so `tucodb serve`, `tucodb ui` and
-`tucodb mcp` work out of the box once extracted to a folder on your `PATH`.
+macOS Apple Silicon/Intel, Windows x86-64). Each archive contains the single self-contained
+`tucodb` binary (with the HTTP server, Admin UI, and MCP server built in), so `tucodb serve`,
+`tucodb ui`, and `tucodb mcp` work out of the box once extracted to a folder on your `PATH`.
 
 > **macOS note:** Beta binaries are unsigned. If Gatekeeper blocks them on first run, clear the
 > quarantine flag on the extracted folder: `xattr -dr com.apple.quarantine tucodb-*`.
@@ -27,7 +27,7 @@ macOS Apple Silicon/Intel, Windows x86-64). Each archive contains both `tucodb` 
 You need Rust **1.89 or newer** ([rustup.rs](https://rustup.rs)).
 
 ```bash
-cargo install tucodb           # puts `tucodb` in ~/.cargo/bin
+cargo install tucodb           # puts `tucodb` in ~/.cargo/bin (includes serve, ui, and mcp)
 ```
 
 To work from a clone instead:
@@ -38,24 +38,25 @@ cd TucoDB
 cargo install --path .         # or `cargo build --release` for target/release/tucodb
 ```
 
-> **`serve`, `ui` and `mcp` need a second program.** These commands start `tucodb-server`,
-> which must be next to `tucodb` or on your `PATH`. Build it as shown in the
-> [server guide](server.md#install).
+Default features include the HTTP server, embedded Admin UI, and MCP server, so `tucodb serve`,
+`tucodb ui`, and `tucodb mcp` work out of the box from the single `tucodb` binary. To build a
+smaller CLI without server/UI/MCP support, pass `--no-default-features --features embedded`.
 
 ### With Docker
 
-The [Docker image](server.md#docker) contains `tucodb`. Mount the folder with your data at `/data`:
+The [Docker image](server.md#docker) uses `tucodb` as its entrypoint. Mount the folder with your
+data at `/data`:
 
 ```bash
-docker run --rm -it -v "$PWD":/data --user "$(id -u):$(id -g)" --entrypoint tucodb \
-  tucodb/tucodb query my_graph
+docker run --rm -it -v "$PWD":/data --user "$(id -u):$(id -g)" \
+  tucodb/tucodb query my_graph.db
 ```
 
 `--user` makes the files the container creates belong to you. Every command in this guide works
-this way: replace `tucodb` with the whole `docker run … tucodb/tucodb` prefix.
+this way: replace `tucodb` with the `docker run … tucodb/tucodb` prefix.
 
-> **Python users:** `pip install tucodb` also installs a command called `tucodb`, but it only
-> has `serve`. If both are installed, the one that comes first on your `PATH` runs. Check with
+> **Python users:** `pip install tucodb` also installs a command called `tucodb`, which provides
+> `serve` and `ui`. If both are installed, the one that comes first on your `PATH` runs. Check with
 > `tucodb --version`.
 
 ## A five-minute tour
@@ -189,7 +190,7 @@ tucodb export my_graph > backup.qm                   # any filename works (magic
 
 `export` opens the database read-only and streams all nodes and edges (including labels,
 properties, dates, decimals, lists, dicts, and tensors) in lossless Quad Model (`.qm`) format.
-The exported file can be re-imported directly with `tucodb import` or uploaded to `tucodb-server`.
+The exported file can be re-imported directly with `tucodb import` or uploaded to a TucoDB server.
 
 ### `query`: run MQL
 

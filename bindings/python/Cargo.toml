@@ -13,12 +13,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = { version = "0.24", features = ["abi3-py311"] }
-tucodb = { path = "../.." }
-tucodb-server = { path = "../../server", optional = true }
+tucodb = { path = "../..", default-features = false, features = ["embedded"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
 
 [features]
 default = ["server", "ui"]
-server = ["dep:tucodb-server", "dep:tokio"]
-ui = ["server", "tucodb-server/ui"]
+server = ["tucodb/server", "dep:tokio"]
+ui = ["server", "tucodb/ui"]
 extension-module = ["pyo3/extension-module"]

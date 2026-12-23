@@ -1,7 +1,7 @@
 # Rust Guide
 
 Use TucoDB as a library: the database runs inside your program and stores its data in a
-folder.
+single file.
 
 ## Install
 
@@ -22,9 +22,22 @@ tucodb = "0.1"
 
 | Feature | Default | What it adds |
 | :--- | :--- | :--- |
+| `embedded` | yes | Lean embedded engine: `os-fs`, `bulk-import`, and `compressed-import` (no HTTP/async deps). |
 | `os-fs` | yes | Files on disk, file locking, and `Database::import_from_file`. |
 | `bulk-import` | yes | Sorting through temporary files, for imports larger than memory. Turns on `os-fs`. |
+| `compressed-import` | yes | Streaming decompression for `.qm.bz2`, `.qm.gz`, `.qm.zst`, and `.qm.xz`. |
+| `server` | yes | Embedded HTTP/JSON server (`tucodb::server`, `tucodb serve`). |
+| `ui` | yes | Embedded browser Admin UI at `/ui` (`tucodb ui`, `--ui`). |
+| `mcp` | yes | Built-in Model Context Protocol server (`tucodb mcp`, `POST /mcp`). |
 | `crash-sim` | no | A simulated file system for crash testing. |
+
+For a minimal native embedded dependency tree without HTTP/async crates (`tokio`, `axum`, `serde`),
+disable default features and enable `embedded`:
+
+```toml
+[dependencies]
+tucodb = { version = "0.1", default-features = false, features = ["embedded"] }
+```
 
 With `default-features = false` the crate builds for `wasm32-unknown-unknown`, and databases
 live in memory or behind your own storage backend (`Vfs`). The [browser package](../../bindings/wasm/README.md)
@@ -109,7 +122,7 @@ let db = Database::open_with_config(
 
 - **Read-only:** `with_read_only(true)`. Many read-only handles, in any number of
   processes, can open the same database at the same time.
-- **Locking:** a read-write handle locks the database folder. A second writer gets
+- **Locking:** a read-write handle locks the database file. A second writer gets
   `DatabaseError::DatabaseLocked`. `with_lock_file(false)` turns locking off.
 
 ### Results and values

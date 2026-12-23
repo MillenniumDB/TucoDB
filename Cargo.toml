@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "server", "bindings/python", "bindings/node", "bindings/wasm", "scripts"]
+members = [".", "bindings/python", "bindings/node", "bindings/wasm", "scripts"]
 default-members = ["."]
 
 [workspace.package]
@@ -22,15 +22,15 @@ keywords = ["graph-database", "database", "embedded", "mql", "vector-search"]
 categories = ["database-implementations"]
 default-run = "tucodb"
 exclude = [
-    "integration_tests/",
-    "bindings/",
-    "docs/",
-    "scripts/",
-    "ui/",
-    ".agents/",
-    ".claude/",
-    ".github/",
-    ".vscode/",
+    "/integration_tests/",
+    "/bindings/",
+    "/docs/",
+    "/scripts/",
+    "/ui/",
+    "/.agents/",
+    "/.claude/",
+    "/.github/",
+    "/.vscode/",
     ".editorconfig",
     ".git-blame-ignore-revs",
     ".gitattributes",
@@ -69,7 +69,10 @@ name = "tensor_scan_bench"
 harness = false
 
 [features]
-default = ["os-fs", "bulk-import", "compressed-import"]
+default = ["embedded", "server", "ui", "mcp"]
+# Lean embedded engine with OS filesystem, external-sort bulk import, and streaming decompression
+# (no HTTP server or async runtime dependencies).
+embedded = ["os-fs", "bulk-import", "compressed-import"]
 # Operating-system filesystem backend (`Vfs::Os`), native file locking, and `import_from_file`.
 os-fs = []
 # On-disk external-sort spillover (`tempfile`) for large native bulk imports.
@@ -77,20 +80,48 @@ os-fs = []
 bulk-import = ["os-fs", "dep:tempfile"]
 # Streaming transparent decompression for `.qm.bz2`, `.qm.gz`, `.qm.zst`, and `.qm.xz` bulk imports (pure Rust).
 compressed-import = ["dep:bzip2", "dep:flate2", "dep:ruzstd", "dep:lzma-rust2"]
+# Embedded HTTP/JSON server (`tucodb::server` and `tucodb serve`).
+server = [
+    "os-fs",
+    "bulk-import",
+    "dep:axum",
+    "dep:base64",
+    "dep:getrandom",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:tar",
+    "dep:tokio",
+    "dep:tokio-stream",
+]
+# Embeds the built Admin UI assets (`assets/ui`) and serves them at `/ui` (`tucodb ui`, `--ui`).
+ui = ["server"]
+# Built-in Model Context Protocol server: stdio (`tucodb mcp`) and Streamable HTTP (`/mcp`).
+mcp = ["server"]
 # The simulated in-memory file system (`storage::vfs::sim`) outside test builds, for long
 # randomized crash runs or fuzzing.
 crash-sim = []
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"], optional = true }
+base64 = { version = "0.22", optional = true }
 bzip2 = { version = "0.6", optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+getrandom = { version = "0.3", optional = true }
 lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz"], optional = true }
 regex = "1"
 ruzstd = { version = "0.8", default-features = false, features = ["std"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+tar = { version = "0.4", optional = true }
 tempfile = { version = "3.27.0", optional = true }
 thiserror = "2.0.21"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"], optional = true }
+tokio-stream = { version = "0.1", optional = true }
 unicode-normalization = "0.1"
 
 [dev-dependencies]
 lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz", "encoder"] }
 tempfile = "3.27.0"
+tokio = { version = "1", features = ["io-util"] }

@@ -1,6 +1,6 @@
 # HTTP API Reference
 
-The `/v1` JSON API of `tucodb-server`. To run the server, see the [server guide](../guides/server.md).
+The `/v1` JSON API of `tucodb serve`. To run the server, see the [server guide](../guides/server.md).
 
 - Requests and responses are JSON (`Content-Type: application/json`) by default, except imports,
   snapshots and streams.
@@ -85,7 +85,7 @@ Choose with the `format` field of the request: `"typed"` (the default) or `"plai
 
 ### `typed` (default, exact)
 
-Plain JSON values are used where they are exact; other types are wrapped in an object with a `"$t"` tag. The encoding is implemented in `server/src/codec.rs`, and `server/tests/fixtures/wire_values.json` has an example of every case:
+Plain JSON values are used where they are exact; other types are wrapped in an object with a `"$t"` tag. The encoding is implemented in `src/server/codec.rs`, and `tests/fixtures/wire_values.json` has an example of every case:
 
 | `Value` (`src/catalog/value.rs`) | Wire JSON (`typed`) | Notes |
 | :--- | :--- | :--- |
@@ -140,7 +140,7 @@ Every client (the official ones and any you write) should:
 
 1. **Negotiate the protocol version.** `GET /v1/health` returns `"protocol": 1`. Clients check it on connect and fail fast with a clear error on mismatch rather than mis-decoding responses.
 2. **Always request `"format": "typed"`.** `plain` is lossy and intended only for `curl`/ad-hoc inspection.
-3. **Test against the fixture.** Decode every case in `server/tests/fixtures/wire_values.json`, as the official clients do.
+3. **Test against the fixture.** Decode every case in `tests/fixtures/wire_values.json`, as the official clients do.
 4. **Never auto-retry mutations.** A network failure on `execute`/`tx` may occur *after* the server committed; blind retries duplicate writes. Reads and streams are safe to retry. Surface transport errors to the caller instead.
 5. **Map error codes to the native exception hierarchy** ([errors](#errors)), e.g. `PARSE_ERROR` → `ParseError`, `INVALID_PARAMETER` → `ParameterError`, `TIMEOUT` → `QueryTimeoutError`, `CANCELLED` → `QueryCancelledError`.
 

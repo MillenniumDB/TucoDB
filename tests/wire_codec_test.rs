@@ -5,15 +5,17 @@
 //! and every client decode the exact same shapes. If you intentionally change the wire format,
 //! update the fixture and the client decoders together.
 
+#![cfg(feature = "server")]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::Value as JsonValue;
+use tucodb::server::codec::{OutputFormat, encode_resolved_value};
 use tucodb::{
     DateTime, Decimal, NodeName, ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue,
     Tensor,
 };
-use tucodb_server::codec::{OutputFormat, encode_resolved_value};
 
 fn node(id: u64, name: NodeName) -> ResolvedValue {
     ResolvedValue::Node(Arc::new(ResolvedNode { id, name }))

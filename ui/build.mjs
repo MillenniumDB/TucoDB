@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(root, "dist");
-const serverAssets = path.resolve(root, "..", "server", "assets", "ui");
+const embeddedAssets = path.resolve(root, "..", "assets", "ui");
 mkdirSync(dist, { recursive: true });
-mkdirSync(serverAssets, { recursive: true });
+mkdirSync(embeddedAssets, { recursive: true });
 
 // Bundle the SPA together with the @tucodb/client source into a single self-contained ESM file.
 await build({
@@ -25,6 +25,6 @@ for (const file of ["index.html", "style.css"]) {
   copyFileSync(path.join(root, file), path.join(dist, file));
 }
 for (const file of ["index.html", "style.css", "app.js"]) {
-  copyFileSync(path.join(dist, file), path.join(serverAssets, file));
+  copyFileSync(path.join(dist, file), path.join(embeddedAssets, file));
 }
-console.log("UI assets written to", dist, "and", serverAssets);
+console.log("UI assets written to", dist, "and", embeddedAssets);

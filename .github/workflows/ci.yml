@@ -31,14 +31,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Run Clippy (tucodb)
+      - name: Run Clippy (tucodb default features)
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run Clippy (tucodb embedded-only)
+        run: cargo clippy --locked --no-default-features --features embedded --all-targets -- -D warnings
       - name: Run Clippy (tucodb wasm32)
         run: cargo clippy --locked --target wasm32-unknown-unknown --lib --no-default-features -- -D warnings
       - name: Run Clippy (tucodb_wasm wasm32)
         run: cargo clippy --locked -p tucodb_wasm --target wasm32-unknown-unknown -- -D warnings
-      - name: Run Clippy (tucodb-server)
-        run: cargo clippy --locked -p tucodb-server --all-targets --features ui,mcp -- -D warnings
       - name: Run Clippy (integration test runner)
         run: cargo clippy --locked -p run-integration-tests --all-targets -- -D warnings
       - name: Check rustdoc (default and no-default features)
@@ -63,10 +63,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust test suites
         run: cargo test --locked
-      # `cargo test` covers only the default workspace member; the server's CLI tests also use
-      # the `tucodb` binary that the step above builds.
-      - name: Run server test suites
-        run: cargo test --locked -p tucodb-server --features ui,mcp
       - name: Run E2E MQL integration tests (Unix)
         if: runner.os != 'Windows'
         run: ./scripts/run-tests.sh --no-color --failures-only
@@ -156,8 +152,6 @@ jobs:
           node-version: "20"
       - name: Run Rust test suites
         run: cargo test --locked
-      - name: Run server test suites
-        run: cargo test --locked -p tucodb-server --features ui,mcp
       - name: Run E2E MQL integration tests
         run: ./scripts/run-tests.sh --no-color --failures-only
       - name: Build and test Python bindings
@@ -233,10 +227,8 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm install && npm run typecheck && npm run build
-      - name: Build CLI and server (with Admin UI)
-        run: |
-          cargo build --locked --bin tucodb
-          cargo build --locked -p tucodb-server --features ui --bin tucodb-server
+      - name: Build CLI (with embedded server and Admin UI)
+        run: cargo build --locked --bin tucodb
       - name: Install, build, and test @tucodb/client (Node)
         working-directory: bindings/client-ts
         env:

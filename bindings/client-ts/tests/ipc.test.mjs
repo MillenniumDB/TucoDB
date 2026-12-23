@@ -18,7 +18,6 @@ const GOLDEN_PATH = path.resolve(
   "..",
   "..",
   "..",
-  "server",
   "tests",
   "fixtures",
   "ipc_golden.tipc",

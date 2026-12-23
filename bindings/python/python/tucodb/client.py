@@ -6,7 +6,7 @@ library (``http.client``, ``json``, ``base64``, ``array``) plus the native ``Ten
 classes from the compiled extension.
 
 Wire contract: ``/v1`` typed JSON + NDJSON streaming, pinned by
-``server/tests/fixtures/wire_values.json``. See ``docs/dev/server_and_client_plan.md`` §4–§5.
+``tests/fixtures/wire_values.json``. See ``docs/dev/server_and_client_plan.md`` §4–§5.
 """
 
 from __future__ import annotations

@@ -297,7 +297,6 @@ test("Node IPC decoder matches golden fixture, handles 0-row queries, early brea
     "..",
     "..",
     "..",
-    "server",
     "tests",
     "fixtures",
     "ipc_golden.tipc",

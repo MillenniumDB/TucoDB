@@ -98,7 +98,7 @@ impl RemoteRowStream {
     }
 }
 
-/// Result of executing a single MQL statement against a remote `tucodb-server`.
+/// Result of executing a single MQL statement against a remote TucoDB server.
 pub enum RemoteOutcome {
     Query(RemoteRowStream),
     Update {

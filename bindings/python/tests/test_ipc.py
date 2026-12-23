@@ -208,7 +208,6 @@ def test_remote_query_ipc_and_stream(tmp_path: Path) -> None:
 def test_golden_fixture_edge_cases_and_malformed_inputs(tmp_path: Path) -> None:
     golden_path = (
         Path(__file__).resolve().parents[3]
-        / "server"
         / "tests"
         / "fixtures"
         / "ipc_golden.tipc"

@@ -1,6 +1,6 @@
 //! Embedded HTTP server for the Node.js bindings (`Server` / `serve` / `ui`).
 //!
-//! Runs `tucodb-server` on a dedicated OS thread owning a Tokio runtime, so the Node.js event
+//! Runs `tucodb::server` on a dedicated OS thread owning a Tokio runtime, so the Node.js event
 //! loop stays completely unblocked. Can own a graph path, share an open [`JsDatabase`] handle
 //! (zero lock conflicts), or run in multi-graph + namespace mode via `dataDir`.
 
@@ -14,8 +14,8 @@ use napi::bindgen_prelude::Either;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use tokio::sync::oneshot;
+use tucodb::server::{ServerConfig, start_server_multi, start_server_single};
 use tucodb::{Database, DatabaseConfig};
-use tucodb_server::{ServerConfig, start_server_multi, start_server_single};
 
 use crate::JsDatabase;
 use crate::errors::to_napi_err;

@@ -46,11 +46,18 @@
 //!
 //! | Feature | Default | Description |
 //! | :--- | :--- | :--- |
+//! | `embedded` | yes | Lean embedded engine: `os-fs`, `bulk-import`, and `compressed-import` (no HTTP/async deps). |
 //! | `os-fs` | yes | OS filesystem backend (`Vfs::Os`), file locking, and `Database::import_from_file`. |
 //! | `bulk-import` | yes | On-disk external-sort spillover (`tempfile`) for large bulk imports (enables `os-fs`). |
+//! | `compressed-import` | yes | Streaming decompression for `.qm.bz2`, `.qm.gz`, `.qm.zst`, and `.qm.xz`. |
+//! | `server` | yes | Embedded HTTP/JSON server (`server` module and `tucodb serve`). |
+//! | `ui` | yes | Embedded browser Admin UI served at `/ui` (`tucodb ui`, `--ui`). |
+//! | `mcp` | yes | Built-in Model Context Protocol server (`tucodb mcp` and `POST /mcp`). |
 //! | `crash-sim` | no | Simulated filesystem for crash-consistency testing. |
 //!
-//! Compile with `default-features = false` for `wasm32-unknown-unknown` or custom [`Vfs`] backends.
+//! Compile with `default-features = false, features = ["embedded"]` for a lean native embedded
+//! library with no HTTP/async dependencies, or `default-features = false` for
+//! `wasm32-unknown-unknown` / custom [`Vfs`] backends.
 //!
 //! # Modules
 //!
@@ -62,6 +69,8 @@ pub mod db;
 pub mod error;
 pub mod platform;
 pub mod query;
+#[cfg(feature = "server")]
+pub mod server;
 pub mod storage;
 
 pub use catalog::{

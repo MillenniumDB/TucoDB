@@ -1,7 +1,7 @@
 # TucoDB Agent Guide
 
 Single-file property graph database engine in Rust (edition 2024) with MQL query execution (any filename; Page 0 magic number verified).
-Binaries: `tucodb` (subcommands: `import`, `export`, `query`, `inspect`, `serve`, `ui`, `mcp`) and `tucodb-server` (`server/`).
+Binary: `tucodb` (subcommands: `import`, `export`, `query`, `inspect`, `serve`, `ui`, `mcp`).
 
 ## Subsystem Map
 
@@ -17,8 +17,8 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | Query Optimizer | `src/query/optimizer/` | `docs/internals/query_execution.md` | `cargo test -q --test phase2_optimizer_test --test join_test --test explain_test` |
 | `CALL` Procedures | `src/query/procedures/` | `docs/internals/query_execution.md` | `cargo test -q --test procedures_test` |
 | Query Executor & CLI | `src/query/executor/`, `src/main.rs`, `src/cli/` | `docs/internals/query_execution.md`, `docs/guides/cli.md` | `cargo test -q --test cli_test --test optional_union_test --test aggregation_test --test path_query_test` |
-| HTTP Server & Remote CLI | `server/`, `src/cli/remote.rs` | `docs/reference/http-api.md`, `docs/guides/server.md`, `docs/dev/server_and_client_plan.md` | `cargo build --bin tucodb && cargo test -q -p tucodb-server` |
-| Columnar IPC (`TIPC`) | `src/query/ipc.rs`, `server/src/stream.rs`, `bindings/*/ipc.*` | `docs/internals/ipc_architecture.md`, `docs/reference/ipc-protocol.md` | `cargo test -q --lib query::ipc && cargo test -q -p tucodb-server --test http_api_test test_query_and_stream_ipc_protocol` |
+| HTTP Server & Remote CLI | `src/server/`, `src/cli/remote.rs` | `docs/reference/http-api.md`, `docs/guides/server.md`, `docs/dev/server_and_client_plan.md` | `cargo test -q --test http_api_test --test cli_serve_test --test mcp_test --test wire_codec_test` |
+| Columnar IPC (`TIPC`) | `src/query/ipc.rs`, `src/server/stream.rs`, `bindings/*/ipc.*` | `docs/internals/ipc_architecture.md`, `docs/reference/ipc-protocol.md` | `cargo test -q --lib query::ipc && cargo test -q --test http_api_test test_query_and_stream_ipc_protocol` |
 | Search, Tensors & Hybrid | `src/storage/text_search/`, `src/storage/sparse_search/`, `src/storage/tensor_store.rs` | `docs/internals/search_architecture.md`, `docs/reference/search.md` | `cargo test -q --test bm25_hybrid_test --test text_index_test --test tensor_test` |
 | Python & Node Bindings | `bindings/python/`, `bindings/node/` | `bindings/python/README.md`, `bindings/node/README.md` | `pytest bindings/python/tests` / `npm test` (in `bindings/node`) |
 | WebAssembly Bindings | `bindings/wasm/`, `src/storage/vfs/mem.rs`, `src/platform/` | `bindings/wasm/README.md` | `npm test` & `npm run test:browser` (in `bindings/wasm`) |

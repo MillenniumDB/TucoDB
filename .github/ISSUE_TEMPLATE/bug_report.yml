@@ -17,7 +17,7 @@ body:
         - Python (`tucodb`)
         - Node.js (`tucodb`)
         - Browser / WebAssembly (`@tucodb/wasm`)
-        - HTTP server / Docker (`tucodb-server`)
+        - HTTP server / Docker (`tucodb serve`)
         - TypeScript client (`@tucodb/client`)
         - Admin UI / MCP
         - Documentation

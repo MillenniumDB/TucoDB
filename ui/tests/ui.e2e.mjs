@@ -28,7 +28,7 @@ let browser;
 
 function spawnServer(dbDir) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin("tucodb-server"), ["--ui", "--port", "0", dbDir]);
+    const child = spawn(bin("tucodb"), ["serve", "--ui", "--port", "0", dbDir]);
     let line = "";
     const onData = (chunk) => {
       line += chunk.toString();
@@ -59,7 +59,7 @@ before(async () => {
 
   // The server must be built with the `ui` feature.
   const resp = await fetch(`${url}/ui`);
-  assert.equal(resp.status, 200, "server not serving /ui — build with `cargo build -p tucodb-server --features ui`");
+  assert.equal(resp.status, 200, "server not serving /ui — build with `cargo build --bin tucodb` (default features include `ui`)");
 
   browser = await chromium.launch();
 });

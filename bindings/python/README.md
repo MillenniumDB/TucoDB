@@ -194,7 +194,7 @@ with tucodb.open("my_graph") as db:
         ...
 ```
 
-`Server` takes the same options as `tucodb-server` (`host`, `port`, `read_only`, `data_dir`,
+`Server` takes the same options as `tucodb serve` (`host`, `port`, `read_only`, `data_dir`,
 `ui`, `max_upload_mb`, `admin_token`, `timeout_ms`, `cors_origins`, …). `tucodb.serve(...)`
 blocks until stopped, and `tucodb.ui(...)` starts the server with `ui=True` and opens `/ui/`
 in your browser.

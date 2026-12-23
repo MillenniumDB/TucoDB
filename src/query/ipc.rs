@@ -2226,7 +2226,7 @@ mod tests {
     /// kinds, forward + inverse Path steps, VarTensor, and nested List/Dict.
     ///
     /// Shared with Python, Node.js, `@tucodb/client`, and `@tucodb/wasm` golden tests via
-    /// `server/tests/fixtures/ipc_golden.tipc`.
+    /// `tests/fixtures/ipc_golden.tipc`.
     fn build_golden_ipc_bytes() -> Vec<u8> {
         let cols: Vec<String> = [
             "?null_col",
@@ -2428,7 +2428,6 @@ mod tests {
     fn golden_fixture_matches_encoder_and_decodes_cleanly() {
         let bytes = build_golden_ipc_bytes();
         let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("server")
             .join("tests")
             .join("fixtures")
             .join("ipc_golden.tipc");

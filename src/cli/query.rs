@@ -580,7 +580,7 @@ pub fn print_usage(prog: &str) {
     eprintln!("  --csv                  Output results in CSV format");
     eprintln!("  --format <table|csv>   Output format (default: table)");
     eprintln!("  -f, --file <path>      Read query from file");
-    eprintln!("  --url <http://...>     Connect to a remote tucodb-server instead of a local file");
+    eprintln!("  --url <http://...>     Connect to a remote TucoDB server instead of a local file");
     eprintln!("  --db <name>            Remote database name (default: default)");
     eprintln!("  --token <bearer>       Bearer token for remote auth (or env TUCODB_TOKEN)");
     eprintln!("  --timeout-ms <ms>      Per-request timeout for remote queries");

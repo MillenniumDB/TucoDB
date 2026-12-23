@@ -55,7 +55,7 @@ await db.transaction(async (tx) => {
 - Error hierarchy mapped from server codes (`ParseError`, `ParameterError`, `QueryError`,
   `QueryCancelledError`, `QueryTimeoutError`, `PermissionError`, `ConnectionError`, …).
 
-The wire contract is pinned by `server/tests/fixtures/wire_values.json`; `tests/golden.test.mjs`
+The wire contract is pinned by `tests/fixtures/wire_values.json`; `tests/golden.test.mjs`
 asserts the decoder against it so the server and every official client stay consistent.
 
 ## Develop
@@ -63,12 +63,11 @@ asserts the decoder against it so the server and every official client stay cons
 ```bash
 npm install
 npm run typecheck   # tsc --noEmit
-npm test            # builds, then Node tests against a live tucodb-server
+npm test            # builds, then Node tests against a live `tucodb serve`
 npm run test:browser  # Playwright browser E2E (requires `npx playwright install chromium`)
 ```
 
-`npm test` spawns `target/debug/tucodb-server` (build it with
-`cargo build -p tucodb-server --bin tucodb-server`).
+`npm test` spawns `target/debug/tucodb serve` (build it with `cargo build --bin tucodb`).
 
 ## Notes
 

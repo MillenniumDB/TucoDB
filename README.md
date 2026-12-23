@@ -82,7 +82,7 @@ with tucodb.open_or_create("demo.db") as db:
 
 ```bash
 tucodb import examples/demo.qm demo.db
-tucodb ui demo.db           # opens the browser Admin UI on http://127.0.0.1:7687/ui
+tucodb ui demo.db           # opens demo.db in the browser Admin UI
 ```
 
 ## Get started
@@ -100,9 +100,10 @@ Pick the guide for how you want to use TucoDB:
 | Talk to a server from **TypeScript / the browser** | [TypeScript client](bindings/client-ts/README.md) |
 
 > **Installation.** TucoDB is distributed on PyPI (`pip install tucodb`), npm (`tucodb`,
-> `@tucodb/wasm`, `@tucodb/client`), crates.io (`tucodb`), Docker Hub (`tucodb/tucodb`), and
-> [GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) (prebuilt `tucodb` and
-> `tucodb-server` archives for Linux, macOS, and Windows).
+> `@tucodb/wasm`, `@tucodb/client`), crates.io (`cargo install tucodb` / `cargo add tucodb`),
+> Docker Hub (`tucodb/tucodb`), and
+> [GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) (prebuilt `tucodb`
+> archives for Linux, macOS, and Windows).
 
 ## Learn MQL
 

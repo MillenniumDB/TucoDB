@@ -1,3 +1,5 @@
+#![cfg(feature = "server")]
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -5,26 +7,8 @@ use std::process::{Child, Command, Stdio};
 use tempfile::TempDir;
 use tucodb::Database;
 
-fn server_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_tucodb-server"))
-}
-
 fn cli_bin() -> PathBuf {
-    let srv = server_bin();
-    let dir = srv.parent().expect("server binary has parent dir");
-    let name = if cfg!(windows) {
-        "tucodb.exe"
-    } else {
-        "tucodb"
-    };
-    let candidate = dir.join(name);
-    assert!(
-        candidate.is_file(),
-        "Expected '{}' next to '{}'; build with `cargo build --bin tucodb` first",
-        candidate.display(),
-        srv.display()
-    );
-    candidate
+    PathBuf::from(env!("CARGO_BIN_EXE_tucodb"))
 }
 
 struct RunningServer {
@@ -34,19 +18,20 @@ struct RunningServer {
 
 impl RunningServer {
     fn spawn(args: &[&str]) -> Self {
-        let mut child = Command::new(server_bin())
+        let mut child = Command::new(cli_bin())
+            .arg("serve")
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("failed to spawn tucodb-server");
+            .expect("failed to spawn tucodb serve");
 
         let stdout = child.stdout.take().expect("captured stdout");
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
         reader
             .read_line(&mut line)
-            .expect("failed to read startup line from tucodb-server");
+            .expect("failed to read startup line from tucodb serve");
 
         let url = line
             .split_whitespace()
@@ -184,7 +169,7 @@ fn test_cli_serve_delegation_and_multi_db_token_query() {
 
     let cli = cli_bin();
 
-    // Verify `tucodb serve --help` delegates to sibling `tucodb-server`
+    // Verify `tucodb serve --help` prints server options
     let help = Command::new(&cli)
         .args(["serve", "--help"])
         .output()

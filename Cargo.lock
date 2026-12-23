@@ -1086,35 +1086,23 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 name = "tucodb"
 version = "0.1.0"
 dependencies = [
- "bzip2",
- "flate2",
- "lzma-rust2",
- "regex",
- "ruzstd",
- "tempfile",
- "thiserror",
- "unicode-normalization",
-]
-
-[[package]]
-name = "tucodb-server"
-version = "0.1.0"
-dependencies = [
  "axum",
  "base64",
  "bzip2",
  "flate2",
  "getrandom 0.3.4",
  "lzma-rust2",
+ "regex",
  "ruzstd",
  "serde",
  "serde_json",
  "sha2",
  "tar",
  "tempfile",
+ "thiserror",
  "tokio",
  "tokio-stream",
- "tucodb",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1126,7 +1114,6 @@ dependencies = [
  "napi-derive",
  "tokio",
  "tucodb",
- "tucodb-server",
 ]
 
 [[package]]
@@ -1136,7 +1123,6 @@ dependencies = [
  "pyo3",
  "tokio",
  "tucodb",
- "tucodb-server",
 ]
 
 [[package]]
