@@ -165,6 +165,7 @@ Done when CI is green and the public URL works in Chrome, Firefox and Safari.
 
 ## Backlog (after v1)
 
+- CSV export: rework on top of the engine's built-in CSV once it lands. Until then `views/export.js` is a stopgap (loaded rows, or the query run again and streamed), so it is not polished further
 - Databases survive a reload (OPFS)
 - `conn/remote.js` for `tucodb-server`, and serving `ui/` from the server
 - Graph view
