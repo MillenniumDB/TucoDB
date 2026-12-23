@@ -1,13 +1,14 @@
 // The Snippets section of the Explorer: saved queries (snippets.js, kept across reloads).
 //
-// Folders first (one level, collapsible like databases), then General: the snippets in no folder, at
-// the top level. Each snippet row: its name; hovering it shows a card with the query, highlighted.
-// On hover, a copy button and ▷, which (like Enter) opens it and runs it: its tab if one is open, else
-// a new tab linked to it, on that tab's database. The row itself is not clickable.
+// Collections first (one level, collapsible like databases, each with a color), then General: the
+// snippets in no collection, at the top level. Each snippet row: its name (its bookmark in its
+// collection's color); hovering it shows a card with the query, highlighted. On hover, a copy button
+// and ▷, which (like Enter) opens it and runs it: its tab if one is open, else a new tab linked to
+// it, on that tab's database. The row itself is not clickable.
 // Right-click a snippet: Open (without running), Run, Copy, Move to ▸, Rename (F2, in place), Delete
-// (Del, asks). Drag a snippet onto a folder to move it there, or onto the list's free space for
-// General. Right-click a folder: New snippet folder, Rename (F2), Delete (asks; its snippets move to
-// General). The header's button makes a new folder.
+// (Del, asks). Drag a snippet onto a collection to move it there, or onto the list's free space for
+// General. Right-click a collection: New collection, Color ▸, Rename (F2), Delete (asks; its
+// snippets move to General). The header's button makes a new collection.
 
 import * as actions from "../actions.js";
 import { button, confirmDialog, contextMenu, empty, h, promptDialog, toast } from "../dom.js";
@@ -18,37 +19,50 @@ import { swapRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 
 const DRAG = "application/x-tucodb-snippet";
 
-/** The header's New folder button, created before the section so it can sit in its header. */
-const folderBtn = button({ icon: "folderPlus", size: "sm", title: "New folder" });
-export const newFolderButton = () => folderBtn;
+/** The header's New collection button, created before the section so it can sit in its header. */
+const newBtn = button({ icon: "folderPlus", size: "sm", title: "New collection" });
+export const newCollectionButton = () => newBtn;
+
+/** A collection's color class (css: .coll-<color>), or "". */
+const colorClass = (name) => {
+  const color = name && snippets.collection(name)?.color;
+  return color ? ` coll-${color}` : "";
+};
+
+/** Ask for a new collection's name. Resolves to its name, or null. */
+export async function askNewCollection() {
+  const name = await promptDialog({ title: "New collection", label: "Name", confirm: "Create", validate: (v) => snippets.collectionNameError(v) });
+  return name ? snippets.addCollection(name) : null;
+}
 
 /** Fills the Snippets section (sections.js). */
 export function initSnippetList(section) {
   const list = h("div", { class: "tree snips", role: "tree", "aria-label": "Snippets", onKeydown: treeKeys });
   const none = empty({ icon: "bookmark", text: "No saved queries" });
   section.body.replaceChildren(list, none);
+  section.body.classList.add("snips-body"); // fills the section: its free space is a drop target (General)
   let editing = null; // { key, row } while a name is being edited (key: a row id)
-  const closed = new Set(); // folders shown collapsed
+  const closed = new Set(); // collections shown collapsed
   let count = snippets.all().length;
 
   function draw() {
     const all = snippets.all();
-    const folders = snippets.folders();
+    const colls = snippets.collections();
     if (all.length > count && !section.isOpen()) section.setOpen(true); // the first save shows where it went
     count = all.length;
     section.setCount(all.length || null);
-    none.hidden = all.length > 0 || folders.length > 0;
+    none.hidden = all.length > 0 || colls.length > 0;
 
     const rows = [];
-    for (const f of folders) {
-      const items = snippets.inFolder(f);
-      const open = !closed.has(f);
-      rows.push(editing?.key === `folder:${f}` ? editing.row : folderRow(f, items.length, open));
+    for (const c of colls) {
+      const items = snippets.inCollection(c.name);
+      const open = !closed.has(c.name);
+      rows.push(editing?.key === `coll:${c.name}` ? editing.row : collectionRow(c, items.length, open));
       if (!open) continue;
       if (!items.length) rows.push(treeNote(1, "Empty: drag snippets here"));
       for (const s of items) rows.push(editing?.key === `snip:${s.id}` ? editing.row : snipRow(s, 1));
     }
-    for (const s of snippets.inFolder(null)) rows.push(editing?.key === `snip:${s.id}` ? editing.row : snipRow(s, 0));
+    for (const s of snippets.inCollection(null)) rows.push(editing?.key === `snip:${s.id}` ? editing.row : snipRow(s, 0));
 
     const focused = document.activeElement?.closest?.(".tree-row")?.dataset.id;
     if (editing) list.replaceChildren(...rows); // the field keeps its focus: no animation
@@ -57,30 +71,35 @@ export function initSnippetList(section) {
 
   // ---------- Rows ----------
 
-  function folderRow(f, n, open) {
+  function collectionRow(c, n, open) {
     const el = treeRow({
-      id: `folder:${f}`, depth: 0, kind: "folder", icon: "folder", name: f, meta: String(n), expanded: open,
-      title: `${f}: ${n} ${n === 1 ? "snippet" : "snippets"}`,
-      onToggle: () => { if (open) closed.add(f); else closed.delete(f); draw(); },
+      id: `coll:${c.name}`, depth: 0, kind: `coll${colorClass(c.name)}`, icon: "folder", name: c.name, meta: String(n), expanded: open,
+      title: `${c.name}: ${n} ${n === 1 ? "snippet" : "snippets"}`,
+      onToggle: () => { if (open) closed.add(c.name); else closed.delete(c.name); draw(); },
       onMenu: (e) => contextMenu(e, [
-        { icon: "folderPlus", label: "New folder", onClick: newFolder },
+        { icon: "folderPlus", label: "New collection", onClick: () => newCollection() },
         "-",
-        { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => renameFolder(f) },
-        { icon: "trash", label: "Delete", kbd: "Del", danger: true, onClick: () => removeFolder(f, n) },
+        { icon: "palette", label: "Color", items: [
+          ...snippets.COLORS.map((k) => ({ swatch: k, label: k[0].toUpperCase() + k.slice(1), checked: c.color === k, onClick: () => snippets.setCollectionColor(c.name, k) })),
+          "-",
+          { label: "None", checked: !c.color, onClick: () => snippets.setCollectionColor(c.name, null) },
+        ] },
+        { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => renameCollection(c.name) },
+        { icon: "trash", label: "Delete", kbd: "Del", danger: true, onClick: () => removeCollection(c.name, n) },
       ]),
       onKeydown: (e) => {
-        if (e.key === "F2") { e.preventDefault(); renameFolder(f); }
-        else if (e.key === "Delete") { e.preventDefault(); removeFolder(f, n); }
+        if (e.key === "F2") { e.preventDefault(); renameCollection(c.name); }
+        else if (e.key === "Delete") { e.preventDefault(); removeCollection(c.name, n); }
       },
     });
-    el.dataset.folder = f;
+    el.dataset.collection = c.name;
     return el;
   }
 
   function snipRow(s, depth) {
     const open = (run = false) => actions.run("openSnippet", s, { run });
     const el = treeRow({
-      id: `snip:${s.id}`, depth, kind: "snip", icon: "bookmark", name: s.name,
+      id: `snip:${s.id}`, depth, kind: `snip${colorClass(s.collection)}`, icon: "bookmark", name: s.name,
       onOpen: () => open(true), action: { icon: "play", label: "Run it" },
       extra: [{ icon: "copy", label: "Copy query", onClick: () => copy(s.text) }],
       onMenu: (e) => contextMenu(e, [
@@ -89,10 +108,10 @@ export function initSnippetList(section) {
         { icon: "copy", label: "Copy query", onClick: () => copy(s.text) },
         "-",
         { icon: "folder", label: "Move to", items: [
-          { label: "General", checked: !s.folder, onClick: () => move(s, null) },
-          ...snippets.folders().map((f) => ({ label: f, checked: s.folder === f, onClick: () => move(s, f) })),
+          { label: "General", checked: !s.collection, onClick: () => move(s, null) },
+          ...snippets.collections().map((c) => ({ swatch: c.color, label: c.name, checked: s.collection === c.name, onClick: () => move(s, c.name) })),
           "-",
-          { icon: "folderPlus", label: "New folder…", onClick: () => newFolder(s) },
+          { icon: "folderPlus", label: "New collection…", onClick: () => newCollection(s) },
         ] },
         { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => renameSnippet(s) },
         "-",
@@ -103,7 +122,7 @@ export function initSnippetList(section) {
         else if (e.key === "Delete") { e.preventDefault(); remove(s); }
       },
     });
-    el.dataset.folder = s.folder ?? "";
+    el.dataset.collection = s.collection ?? "";
     el.draggable = true;
     el.addEventListener("dragstart", (e) => {
       hideQueryCard();
@@ -116,26 +135,26 @@ export function initSnippetList(section) {
     return el;
   }
 
-  // ---------- Drag a snippet onto a folder (or the free space: General) ----------
+  // ---------- Drag a snippet onto a collection (or the free space: General) ----------
 
-  let dropAt; // the folder name being hovered ("" for General), to highlight it
+  let dropAt; // the collection being hovered ("" for General), to highlight it
   const clearDrop = () => {
     dropAt = undefined;
     list.querySelectorAll(".drop-over").forEach((r) => r.classList.remove("drop-over"));
     list.classList.remove("drop-general");
   };
-  /** The folder a drop at this target goes to: a folder row or a row in it, else General (""). */
-  const folderAt = (target) => target.closest?.(".tree-row, .tree-note")?.dataset.folder
-    ?? target.closest?.(".tree-note")?.previousElementSibling?.dataset.folder ?? "";
+  /** The collection a drop at this target goes to: its row or a row in it, else General (""). */
+  const collectionAt = (target) => target.closest?.(".tree-row")?.dataset.collection
+    ?? target.closest?.(".tree-note")?.previousElementSibling?.dataset.collection ?? "";
   list.addEventListener("dragover", (e) => {
     if (!e.dataTransfer.types.includes(DRAG)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
-    const f = folderAt(e.target);
-    if (f === dropAt) return;
+    const c = collectionAt(e.target);
+    if (c === dropAt) return;
     clearDrop();
-    dropAt = f;
-    if (f) list.querySelector(`.tree-row[data-id="${CSS.escape(`folder:${f}`)}"]`)?.classList.add("drop-over");
+    dropAt = c;
+    if (c) list.querySelector(`.tree-row[data-id="${CSS.escape(`coll:${c}`)}"]`)?.classList.add("drop-over");
     else list.classList.add("drop-general");
   });
   list.addEventListener("dragleave", (e) => { if (!list.contains(e.relatedTarget)) clearDrop(); });
@@ -143,30 +162,26 @@ export function initSnippetList(section) {
     const id = e.dataTransfer.getData(DRAG);
     if (!id) return;
     e.preventDefault();
-    const f = folderAt(e.target) || null;
+    const c = collectionAt(e.target) || null;
     clearDrop();
     const s = snippets.get(id);
-    if (s && (s.folder ?? null) !== f) move(s, f);
+    if (s && (s.collection ?? null) !== c) move(s, c);
   });
-  // The list fills the section (css: .sec-body.snips-body), so its free space below the rows is
-  // a drop target for General.
-  section.body.classList.add("snips-body");
 
   // ---------- Actions ----------
 
-  function move(s, folder) {
-    if (folder) closed.delete(folder); // show where it went
-    snippets.update(s.id, { folder });
-    toast(`Moved "${s.name}" to ${folder ?? "General"}`, "folder");
+  function move(s, name) {
+    if (name) closed.delete(name); // show where it went
+    snippets.update(s.id, { collection: name });
+    toast(`Moved "${s.name}" to ${name ?? "General"}`, "folder");
   }
 
-  async function newFolder(s = null) {
-    const name = await promptDialog({ title: "New folder", label: "Name", value: "", confirm: "Create", validate: (v) => snippets.folderNameError(v) });
+  async function newCollection(s = null) {
+    const name = await askNewCollection();
     if (!name) return;
-    const f = snippets.addFolder(name);
-    closed.delete(f);
+    closed.delete(name);
     section.setOpen(true);
-    if (s?.id) move(s, f);
+    if (s?.id) move(s, name);
     else draw();
   }
 
@@ -176,13 +191,13 @@ export function initSnippetList(section) {
     });
   }
 
-  function renameFolder(f) {
-    startEdit(`folder:${f}`, f, "folder", (name) => {
-      if (name === f) return;
-      const err = snippets.folderNameError(name, f);
+  function renameCollection(old) {
+    startEdit(`coll:${old}`, old, "folder", (name) => {
+      if (name === old) return;
+      const err = snippets.collectionNameError(name, old);
       if (err) { toast(err, "alert"); return; }
-      if (closed.delete(f)) closed.add(name);
-      snippets.renameFolder(f, name);
+      if (closed.delete(old)) closed.add(name);
+      snippets.renameCollection(old, name);
     });
   }
 
@@ -197,7 +212,7 @@ export function initSnippetList(section) {
       const name = input.value.trim();
       if (ok && name) save(name);
       draw();
-      const newKey = key.startsWith("folder:") && ok && name ? `folder:${name}` : key;
+      const newKey = key.startsWith("coll:") && ok && name ? `coll:${name}` : key;
       list.querySelector(`.tree-row[data-id="${CSS.escape(newKey)}"]`)?.focus();
     };
     input.addEventListener("keydown", (e) => {
@@ -217,14 +232,14 @@ export function initSnippetList(section) {
     toast(`Deleted "${s.name}"`, "trash");
   }
 
-  async function removeFolder(f, n) {
+  async function removeCollection(name, n) {
     const text = n ? `Its ${n === 1 ? "snippet moves" : `${n} snippets move`} to General; ${n === 1 ? "it is" : "they are"} not deleted.` : "It is empty.";
-    if (!(await confirmDialog({ title: `Delete the folder "${f}"?`, text, confirm: "Delete folder", danger: true }))) return;
-    snippets.removeFolder(f);
-    toast(`Deleted the folder "${f}"`, "trash");
+    if (!(await confirmDialog({ title: `Delete the collection "${name}"?`, text, confirm: "Delete collection", danger: true }))) return;
+    snippets.removeCollection(name);
+    toast(`Deleted the collection "${name}"`, "trash");
   }
 
-  folderBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); newFolder(); }; // not a toggle of the section
+  newBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); newCollection(); }; // not a toggle of the section
   draw();
   snippets.onChange(draw);
   actions.register("showSnippets", () => section.setOpen(true));

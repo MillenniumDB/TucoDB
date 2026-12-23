@@ -313,10 +313,15 @@ export function create(params = {}, api = null) {
     const got = await promptDialog({
       title: "Save as snippet", label: "Name", confirm: "Save",
       value: api?.title?.match(/^Untitled-\d+$/) ? snippets.suggestName(text) : api?.title ?? snippets.suggestName(text),
-      select: { label: "Folder", value: null, options: [{ value: null, label: "General" }, ...snippets.folders().map((f) => ({ value: f, label: f }))] },
+      select: {
+        label: "Collection", value: null,
+        options: [{ value: null, label: "General" }, ...snippets.collections().map((c) => ({ value: c.name, label: c.name }))],
+        create: { label: "New collection…", placeholder: "Collection name", validate: (v) => snippets.collectionNameError(v) },
+      },
     });
     if (!got) return;
-    const s = snippets.add({ name: got.text, text, folder: got.choice });
+    const collection = got.choice?.create ? snippets.addCollection(got.choice.create) : got.choice;
+    const s = snippets.add({ name: got.text, text, collection });
     snippetId = s.id;
     api?.setTitle(s.name);
     showSnippet();

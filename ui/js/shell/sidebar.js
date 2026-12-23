@@ -7,7 +7,7 @@ import { icon } from "../icons.js";
 import { initDbList } from "./db-list.js";
 import { clearButton as historyClear, initHistoryList } from "./history-list.js";
 import { section, stackSections } from "./sections.js";
-import { initSnippetList, newFolderButton } from "./snippet-list.js";
+import { initSnippetList, newCollectionButton } from "./snippet-list.js";
 
 export function initSidebar() {
   const side = document.getElementById("side");
@@ -26,7 +26,7 @@ export function initSidebar() {
   });
   const history = section({ id: "history", title: "History", actions: [historyClear()] });
   initHistoryList(history);
-  const snippets = section({ id: "snippets", title: "Snippets", open: false, actions: [newFolderButton()] });
+  const snippets = section({ id: "snippets", title: "Snippets", open: false, actions: [newCollectionButton()] });
   initSnippetList(snippets);
 
   const secs = h("div", { class: "side-secs" });

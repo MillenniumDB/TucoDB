@@ -95,15 +95,17 @@ export function menu(trigger, items, { align } = {}) {
 /**
  * Menu entries: { icon, label, hint, kbd, act, checked, disabled, danger, onClick } or "-".
  * An entry with items: [...] is a submenu, opened on hover, click or Right arrow (Left closes it).
+ * swatch: a color key (css .coll-<key>) shown as a dot in the icon's place.
  */
 function menuItems(items, close) {
   // If any entry has an icon, the others get an empty slot, so all labels line up.
-  const slot = items.some((it) => it !== "-" && it.icon) ? () => h("i", { class: "ic", "aria-hidden": "true" }) : () => null; // an <i>: menu spans stretch
+  const slot = items.some((it) => it !== "-" && (it.icon || it.swatch)) ? () => h("i", { class: "ic", "aria-hidden": "true" }) : () => null; // an <i>: menu spans stretch
+  const lead = (it) => (it.icon ? icon(it.icon) : it.swatch ? h("i", { class: `ic swatch coll-${it.swatch}`, "aria-hidden": "true" }) : slot());
   return items.map((it) => it === "-" ? h("hr") : it.items ? submenu(it, slot, close) : h("button", {
     type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
     class: it.danger ? "danger" : null, disabled: it.disabled, data: it.act ? { act: it.act } : null,
     onClick: () => { close(); it.onClick?.(); },
-  }, it.icon ? icon(it.icon) : slot(), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }),
+  }, lead(it), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }),
     it.checked && icon("check", "tick")));
 }
 
@@ -116,9 +118,13 @@ function submenu(it, slot, close) {
     wrap.classList.toggle("open", on);
     btn.setAttribute("aria-expanded", String(on));
     if (!on) return;
-    // Keep it on screen: to the left of the menu if there is no room on the right.
+    // Keep it on screen: to the left of the menu if there is no room on the right, and moved up if
+    // it would run past the bottom.
     wrap.classList.remove("flip");
-    if (list.getBoundingClientRect().right > innerWidth - 8) wrap.classList.add("flip");
+    list.style.top = "";
+    const r = list.getBoundingClientRect();
+    if (r.right > innerWidth - 8) wrap.classList.add("flip");
+    if (r.bottom > innerHeight - 8) list.style.top = `${-5 - (r.bottom - innerHeight + 8)}px`;
   };
   wrap.addEventListener("pointerenter", () => open(true));
   wrap.addEventListener("pointerleave", () => open(false));
@@ -193,33 +199,52 @@ export function confirmDialog({ title, text, confirm = "OK", danger }) {
  * Ask for a line of text. Resolves to the trimmed text, or null if cancelled. Empty can't be confirmed;
  * validate(text) can return a message that blocks it too (shown under the field).
  * select: { label, options: [{ value, label }], value } adds a dropdown; then it resolves to
- * { text, choice } (choice: the chosen option's value).
+ * { text, choice } (choice: the chosen option's value). select.create: { label, placeholder, validate }
+ * adds a last option that shows a field for a new one; picking it resolves choice to { create: name }.
  */
 export function promptDialog({ title, label, value = "", confirm = "OK", validate, select }) {
   return new Promise((resolve) => {
     const input = h("input", { class: "input", type: "text", value, spellcheck: "false", "aria-label": label ?? title });
     const error = h("div", { class: "dialog-error", hidden: true });
+    const NEW = "new";
     const picker = select && h("select", { class: "input", "aria-label": select.label },
-      select.options.map((o, i) => h("option", { value: String(i), text: o.label, selected: o.value === select.value })));
+      select.options.map((o, i) => h("option", { value: String(i), text: o.label, selected: o.value === select.value })),
+      select.create && h("option", { value: NEW, text: select.create.label }));
+    const created = select?.create && h("input", { class: "input", type: "text", spellcheck: "false", hidden: true,
+      placeholder: select.create.placeholder ?? "", "aria-label": select.create.label });
+    const creating = () => !!created && picker.value === NEW;
     const ok = button({ label: confirm, variant: "primary" });
     const cancel = button({ label: "Cancel", class: "btn outline" });
     const dlg = h("dialog", { class: "dialog", "aria-label": title },
-      h("h2", { text: title }), label && h("label", { class: "dialog-label", text: label }), input, error,
-      select && h("label", { class: "dialog-label", text: select.label }), picker,
+      h("h2", { text: title }), label && h("label", { class: "dialog-label", text: label }), input,
+      select && h("label", { class: "dialog-label", text: select.label }), picker, created, error,
       h("div", { class: "dialog-foot" }, cancel, ok));
     const result = () => {
       const text = input.value.trim();
-      return select ? { text, choice: select.options[Number(picker.value)]?.value ?? null } : text;
+      if (!select) return text;
+      if (creating()) return { text, choice: { create: created.value.trim() } };
+      return { text, choice: select.options[Number(picker.value)]?.value ?? null };
     };
     const done = (v) => { dlg.close(); dlg.remove(); resolve(v); };
     const valid = () => {
-      const msg = input.value.trim() ? validate?.(input.value) ?? null : null;
+      const newMsg = creating() ? (created.value.trim() ? select.create.validate?.(created.value) ?? null : "") : null;
+      const msg = (input.value.trim() ? validate?.(input.value) ?? null : null) ?? (newMsg || null);
+      if (newMsg === "") { error.hidden = true; ok.disabled = true; return false; } // a new one needs a name
       error.hidden = !msg;
       error.textContent = msg ?? "";
       ok.disabled = !input.value.trim() || !!msg;
       return !ok.disabled;
     };
     input.addEventListener("input", valid);
+    if (created) {
+      picker.addEventListener("change", () => {
+        created.hidden = !creating();
+        if (creating()) created.focus();
+        valid();
+      });
+      created.addEventListener("input", valid);
+      created.addEventListener("keydown", (e) => { if (e.key === "Enter" && valid()) { e.preventDefault(); done(result()); } });
+    }
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && valid()) { e.preventDefault(); done(result()); } });
     ok.addEventListener("click", () => { if (valid()) done(result()); });
     cancel.addEventListener("click", () => done(null));

@@ -332,7 +332,9 @@
 .dialog h2 { margin: 0 0 8px; font: 700 15px var(--font-ui); }
 .dialog p { margin: 0; color: var(--tx2); line-height: 1.5; }
 .dialog > .input { width: 100%; margin-top: 4px; }
-.dialog > .dialog-error + .dialog-label { margin-top: 12px; }
+.dialog > .input + .dialog-label { margin-top: 12px; }
+.dialog > .input + .input { margin-top: 6px; }
+.dialog > .input[hidden] { display: none; }
 .dialog-error { margin-top: 6px; font-size: 12px; color: var(--bad); }
 .dialog-label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--tx2); }
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
@@ -357,3 +359,18 @@
 .menu-sub.flip > .menu.sub { left: auto; right: calc(100% + 2px); }
 .menu-sub.open > button { background: var(--s2); color: var(--tx); }
 .menu button .sub-chev { width: 13px; height: 13px; margin-left: auto; color: var(--tx3); }
+
+/* Collection colors (snippets.js COLORS): --coll for whatever shows one; .swatch is a dot of it */
+.coll-red    { --coll: light-dark(oklch(0.6 0.19 25),  oklch(0.72 0.16 25)); }
+.coll-orange { --coll: light-dark(oklch(0.66 0.17 55), oklch(0.76 0.15 55)); }
+.coll-yellow { --coll: light-dark(oklch(0.72 0.15 90), oklch(0.84 0.14 92)); }
+.coll-green  { --coll: light-dark(oklch(0.6 0.15 150), oklch(0.76 0.15 150)); }
+.coll-teal   { --coll: light-dark(oklch(0.6 0.11 195), oklch(0.76 0.11 195)); }
+.coll-blue   { --coll: light-dark(oklch(0.56 0.16 255), oklch(0.72 0.14 255)); }
+.coll-purple { --coll: light-dark(oklch(0.56 0.17 300), oklch(0.74 0.14 300)); }
+.coll-pink   { --coll: light-dark(oklch(0.62 0.18 350), oklch(0.76 0.14 350)); }
+.ic.swatch { display: grid; place-items: center; }
+.ic.swatch::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--coll); }
+
+/* A collapsed section shows only its title and count: its buttons appear when it is open */
+.sec-head:not(.open) .btn { display: none; }
