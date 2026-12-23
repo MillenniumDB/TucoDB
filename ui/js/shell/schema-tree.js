@@ -28,7 +28,12 @@ const RUN = { icon: "play", label: "Run a query on it" };
  * expanded: true/false for rows that expand (with onToggle), undefined for leaves.
  * onOpen, with action { icon, label }: a button shown on hover or focus (in place of meta), and Enter.
  */
-export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", expanded, onToggle, onOpen, action, onMenu, onKeydown }) {
+export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", expanded, onToggle, onOpen, action, extra = [], onMenu, onKeydown }) {
+  // A hover button: not focusable (the row is), and its click is not a toggle of the row.
+  const act = ({ icon: name, label }, fn) => h("button", {
+    type: "button", class: "tree-act", tabindex: -1, title: label, "aria-label": label,
+    onClick: (e) => { e.stopPropagation(); fn(); },
+  }, icon(name));
   const canExpand = expanded !== undefined;
   const el = h("div", {
     class: `tree-row ${kind}`.trim(), role: "treeitem", tabindex: 0,
@@ -42,10 +47,8 @@ export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", exp
   ic ? icon(ic) : null,
   h("span", { class: "tree-name", text: name }),
   meta ? h("span", { class: "tree-meta", text: meta }) : null,
-  onOpen && action ? h("button", {
-    type: "button", class: "tree-act", tabindex: -1, title: action.label, "aria-label": action.label,
-    onClick: (e) => { e.stopPropagation(); onOpen(); }, // not a toggle of the row
-  }, icon(action.icon)) : null);
+  extra.map((x) => act(x, x.onClick)), // before the main one: ▷ stays at the end
+  onOpen && action ? act(action, onOpen) : null);
   el._open = onOpen;
   el._toggle = canExpand ? onToggle : null;
   el._expanded = expanded;

@@ -62,9 +62,7 @@
 .tree-note { color: var(--tx3); font-size: 12px; cursor: default; }
 .tree-note .spinner { flex: none; }
 
-/* History (js/shell/history-list.js): day headers, the query's first line in mono, status icons */
-.hist-day { padding: 8px 8px 3px; font: 600 11px var(--font-ui); color: var(--tx3); }
-.hist-day:first-child { padding-top: 2px; }
+/* History (js/shell/history-list.js): the query's first line in mono, status icons */
 .tree-row.hist { cursor: default; } /* only its ▷ button acts */
 .tree-row.hist .tree-caret { display: none; }
 .tree-row.hist .tree-name { font: 12px var(--font-mono); color: var(--tx); }

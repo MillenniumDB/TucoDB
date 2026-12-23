@@ -50,7 +50,7 @@
   --shadow-c: light-dark(oklch(0.3 0.02 var(--nh) / 0.3), oklch(0 0 0 / 0.7));
   --shadow: 0 10px 28px -14px var(--shadow-c);
   --pop-shadow: 0 18px 50px -12px var(--shadow-c), 0 0 0 1px var(--line-2);
-  /* The glow of every resize handle (sidebar, editor/results, dock groups, Explorer sections). */
+  /* The glow of every resize handle (sidebar, editor/results, dock groups, Explorer sections, table columns). */
   --split-glow: 0 0 10px color-mix(in oklch, var(--acc) 70%, transparent);
 
   /* Overlays: the scrim dims the page behind a drawer; glass is a drawer's translucent surface. */

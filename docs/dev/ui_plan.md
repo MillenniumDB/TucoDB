@@ -148,11 +148,11 @@ Done when a real `.db` opens and can be queried, and a QM file from `integration
 
 ### M7 Home, history & snippets
 - [ ] Home tab: quick actions (New query, Import data), a sample database (the family graph to start; more samples later) with example queries for it, recent queries, shortcuts. Loaded databases live in the Explorer only
-- [x] History in `localStorage`, newest first and grouped by day, with no cap (when storage is full the oldest entries go): query, database, time, outcome. Only its ▷ button (or Enter) acts: it opens the query in a new tab and runs it, on its database when that one is loaded; the row itself is not clickable, and right-click also offers opening it without running. Running the same query twice in a row keeps one entry
+- [x] History for the session, in memory only (a reload empties it, like the databases; snippets are how a query is kept), newest first, no cap: query, database, time, outcome. On hover a copy button and ▷; ▷ (or Enter) it opens the query in a new tab and runs it, on its database when that one is loaded; the row itself is not clickable, and right-click also offers opening it without running. Running the same query twice in a row keeps one entry
 - [ ] Snippets: save, rename, delete, open
 - [ ] Sidebar filter across schema, history and snippets (the schema part searches only properties already read)
 
-Done when history survives a reload.
+Done when history and snippets work, and snippets survive a reload.
 
 ### M8 Quality & release
 - [ ] Playwright smoke tests in `ui/tests`, run in CI

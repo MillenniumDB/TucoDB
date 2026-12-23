@@ -99,7 +99,7 @@ export function createGrid({ onMore, onDetail, onMenu }) {
   // ---------- Resizing columns: from the edge of any cell, header or body ----------
 
   const EDGE = 5; // px either side of a column edge that grab it
-  const guide = h("div", { class: "grid-guide", hidden: true });
+  const guide = h("div", { class: "grid-guide" }); // fades in and out (.on), like every resize handle
   el.append(guide);
   let hot = null;       // column whose right edge is under the pointer
   let dragging = false;
@@ -118,11 +118,11 @@ export function createGrid({ onMore, onDetail, onMenu }) {
   function showGuide(c) {
     hot = c;
     scroller.classList.toggle("col-hot", c != null);
-    guide.hidden = c == null;
-    if (c == null) return;
+    guide.classList.toggle("on", c != null);
+    if (c == null) return; // fades out where it was
     const cell = head.children[c + 1];
     const right = cell.getBoundingClientRect().right - el.getBoundingClientRect().left;
-    guide.style.transform = `translateX(${Math.round(right) - 1}px)`;
+    guide.style.transform = `translateX(${Math.round(right) - 2}px)`; // 3px, centered on the 1px edge
   }
 
   scroller.addEventListener("pointermove", (e) => { if (!dragging) showGuide(edgeAt(e.target, e.clientX)); });

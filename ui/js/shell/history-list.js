@@ -1,10 +1,11 @@
-// The History section of the Explorer: every query run, newest first, grouped by day.
+// The History section of the Explorer: every query run this session (history.js: lost on reload),
+// newest first.
 //
 // Each row: how it went (✓ / ✗ / stopped), the query's first line, and how long ago. Its tooltip has
-// the whole query, its database and what came of it. The ▷ button (or Enter) opens it in a new tab
-// and runs it; the row itself is not clickable. Right-click also offers opening it without running.
-// The tab runs against the database it ran on if that one is still loaded, else as a new tab would.
-// Right-click: Open, Run, Copy query, Delete. The trash button on the header clears it all.
+// the whole query, its database and what came of it. On hover, a copy button and ▷, which (like
+// Enter) opens it in a new tab and runs it; the row itself is not clickable. The tab runs against
+// the database it ran on if that one is still loaded, else as a new tab would.
+// Right-click: Open without running, Run, Copy query, Delete. The header's trash button clears it all.
 
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
@@ -14,7 +15,6 @@ import { duration } from "../format.js";
 import { treeKeys, treeRow } from "./schema-tree.js";
 
 const STATUS_ICON = { ok: "check", bad: "alert", warn: "ban" };
-const DAY = 86_400_000;
 
 /** Fills the History section (sections.js), created with this module's clearButton() in its header. */
 export function initHistoryList(section) {
@@ -28,14 +28,7 @@ export function initHistoryList(section) {
     clearBtn.hidden = !entries.length;
     none.hidden = entries.length > 0;
     const focused = document.activeElement?.closest?.(".tree-row")?.dataset.id;
-    const rows = [];
-    let day = null;
-    for (const e of entries) {
-      const d = dayLabel(e.at);
-      if (d !== day) rows.push(h("div", { class: "hist-day", text: (day = d) }));
-      rows.push(row(e));
-    }
-    list.replaceChildren(...rows);
+    list.replaceChildren(...entries.map(row));
     if (focused) list.querySelector(`.tree-row[data-id="${CSS.escape(focused)}"]`)?.focus();
   }
 
@@ -49,7 +42,8 @@ export function initHistoryList(section) {
       id: `hist:${e.id}`, depth: 0, kind: `hist ${e.status}`, icon: STATUS_ICON[e.status] ?? "check",
       name: first.trim(), meta: ago(e.at),
       title: `${e.text}\n\n${e.db} · ${e.note}${e.ms != null ? ` · ${duration(e.ms)}` : ""} · ${new Date(e.at).toLocaleString()}`,
-      onOpen: () => open(true), action: { icon: "play", label: "Run it again" }, // only ▷ (or Enter) acts: a row is not a button
+      onOpen: () => open(true), action: { icon: "play", label: "Run it again" }, // only the buttons (and Enter) act
+      extra: [{ icon: "copy", label: "Copy query", onClick: () => copy(e.text) }],
       onMenu: (ev) => contextMenu(ev, [
         { icon: "terminal", label: "Open in a new tab", onClick: () => open(false) },
         { icon: "play", label: "Run it again", kbd: "Enter", onClick: () => open(true) },
@@ -63,7 +57,7 @@ export function initHistoryList(section) {
 
   async function clearAll() {
     const n = history.all().length;
-    if (!(await confirmDialog({ title: "Clear the history?", text: `This removes ${n.toLocaleString("en-US")} ${n === 1 ? "query" : "queries"} from this browser.`, confirm: "Clear", danger: true }))) return;
+    if (!(await confirmDialog({ title: "Clear the history?", text: `This removes ${n.toLocaleString("en-US")} ${n === 1 ? "query" : "queries"} from this session's history.`, confirm: "Clear", danger: true }))) return;
     history.clear();
     toast("History cleared", "trash");
   }
@@ -78,23 +72,12 @@ export function initHistoryList(section) {
 const clearBtn = button({ icon: "trash", size: "sm", title: "Clear history", hidden: true });
 export const clearButton = () => clearBtn;
 
-function dayLabel(at) {
-  const start = new Date().setHours(0, 0, 0, 0);
-  if (at >= start) return "Today";
-  if (at >= start - DAY) return "Yesterday";
-  return new Date(at).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
-}
-
-/** "now", "5m", "3h", then the time or date: short, for the row's grey text. */
+/** "now", "5m", "3h": short, for the row's grey text (a session rarely lasts longer). */
 function ago(at) {
   const s = (Date.now() - at) / 1000;
   if (s < 60) return "now";
   if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 6 * 3600) return `${Math.floor(s / 3600)}h`;
-  const d = new Date(at);
-  return at >= new Date().setHours(0, 0, 0, 0) || at >= Date.now() - DAY
-    ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${Math.floor(s / 3600)}h`;
 }
 
 async function copy(text) {
