@@ -11,6 +11,7 @@ import { duration, mutationSummary, plural } from "../format.js";
 import { icon } from "../icons.js";
 import * as settings from "../settings.js";
 import * as snippets from "../snippets.js";
+import { askNewCollection } from "../shell/snippet-list.js";
 import { setTabDirty } from "../shell/tab.js";
 import { splitter } from "../shell/split.js";
 import { createResultSet } from "./result-set.js";
@@ -316,12 +317,12 @@ export function create(params = {}, api = null) {
       select: {
         label: "Collection", value: null,
         options: [{ value: null, label: "General" }, ...snippets.collections().map((c) => ({ value: c.name, label: c.name }))],
-        create: { label: "New collection…", placeholder: "Collection name", validate: (v) => snippets.collectionNameError(v) },
+        // Opens the New collection dialog over this one; the new collection is then picked here.
+        create: { label: "New collection", icon: "folderPlus", run: async () => { const n = await askNewCollection(); return n && { value: n, label: n }; } },
       },
     });
     if (!got) return;
-    const collection = got.choice?.create ? snippets.addCollection(got.choice.create) : got.choice;
-    const s = snippets.add({ name: got.text, text, collection });
+    const s = snippets.add({ name: got.text, text, collection: got.choice });
     snippetId = s.id;
     api?.setTitle(s.name);
     showSnippet();

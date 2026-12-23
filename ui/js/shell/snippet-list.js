@@ -29,10 +29,14 @@ const colorClass = (name) => {
   return color ? ` coll-${color}` : "";
 };
 
-/** Ask for a new collection's name. Resolves to its name, or null. */
+/** Ask for a new collection: a name (unique, not empty) and a color. Creates it; resolves to its name, or null. */
 export async function askNewCollection() {
-  const name = await promptDialog({ title: "New collection", label: "Name", confirm: "Create", validate: (v) => snippets.collectionNameError(v) });
-  return name ? snippets.addCollection(name) : null;
+  const got = await promptDialog({
+    title: "New collection", label: "Name", confirm: "Create",
+    validate: (v) => snippets.collectionNameError(v),
+    swatches: { label: "Color", options: snippets.COLORS, value: snippets.nextColor() },
+  });
+  return got ? snippets.addCollection(got.text, got.swatch) : null;
 }
 
 /** Fills the Snippets section (sections.js). */
@@ -79,11 +83,9 @@ export function initSnippetList(section) {
       onMenu: (e) => contextMenu(e, [
         { icon: "folderPlus", label: "New collection", onClick: () => newCollection() },
         "-",
-        { icon: "palette", label: "Color", items: [
-          ...snippets.COLORS.map((k) => ({ swatch: k, label: k[0].toUpperCase() + k.slice(1), checked: c.color === k, onClick: () => snippets.setCollectionColor(c.name, k) })),
-          "-",
-          { label: "None", checked: !c.color, onClick: () => snippets.setCollectionColor(c.name, null) },
-        ] },
+        { icon: "palette", label: "Color", items: snippets.COLORS.map((k) => ({
+          swatch: k, label: k[0].toUpperCase() + k.slice(1), checked: c.color === k, onClick: () => snippets.setCollectionColor(c.name, k),
+        })) },
         { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => renameCollection(c.name) },
         { icon: "trash", label: "Delete", kbd: "Del", danger: true, onClick: () => removeCollection(c.name, n) },
       ]),
@@ -186,41 +188,52 @@ export function initSnippetList(section) {
   }
 
   function renameSnippet(s) {
-    startEdit(`snip:${s.id}`, s.name, "bookmark", (name) => {
+    startEdit(`snip:${s.id}`, s.name, "bookmark", null, (name) => {
       if (name !== s.name) snippets.update(s.id, { name }); // redraws, and renames its tab
     });
   }
 
   function renameCollection(old) {
-    startEdit(`coll:${old}`, old, "folder", (name) => {
+    startEdit(`coll:${old}`, old, "folder", (name) => snippets.collectionNameError(name, old), (name) => {
       if (name === old) return;
-      const err = snippets.collectionNameError(name, old);
-      if (err) { toast(err, "alert"); return; }
       if (closed.delete(old)) closed.add(name);
       snippets.renameCollection(old, name);
     });
   }
 
-  /** Edit a row's name in place; save(name) runs on Enter or blur with a non-empty name. */
-  function startEdit(key, value, iconName, save) {
+  /**
+   * Edit a row's name in place. Enter saves (save(name)) unless the name is empty or check(name) gives
+   * a message, shown under the field; Esc, or leaving the field while it is wrong, cancels.
+   */
+  function startEdit(key, value, iconName, check, save) {
     const input = h("input", { class: "input", type: "text", value, spellcheck: "false", "aria-label": `Rename ${value}` });
-    const row = h("div", { class: "item editing" }, icon(iconName), input);
+    const error = h("div", { class: "item-error", hidden: true });
+    const row = h("div", { class: "item-edit" }, h("div", { class: "item editing" }, icon(iconName), input), error);
     editing = { key, row };
+    const problem = () => {
+      const name = input.value.trim();
+      const msg = !name ? "Give it a name" : name === value ? null : check?.(name) ?? null;
+      row.firstChild.classList.toggle("bad", !!msg);
+      error.hidden = !msg;
+      error.textContent = msg ?? "";
+      return msg;
+    };
     const finish = (ok) => {
       if (editing?.row !== row) return;
+      if (ok && problem()) return; // stay in the field until it is fixed, or Esc
       editing = null;
-      const name = input.value.trim();
-      if (ok && name) save(name);
+      if (ok) save(input.value.trim());
       draw();
-      const newKey = key.startsWith("coll:") && ok && name ? `coll:${name}` : key;
+      const newKey = key.startsWith("coll:") && ok ? `coll:${input.value.trim()}` : key;
       list.querySelector(`.tree-row[data-id="${CSS.escape(newKey)}"]`)?.focus();
     };
+    input.addEventListener("input", problem);
     input.addEventListener("keydown", (e) => {
       e.stopPropagation(); // Esc belongs to the field, not the global shortcuts
       if (e.key === "Enter") { e.preventDefault(); finish(true); }
       else if (e.key === "Escape") { e.preventDefault(); finish(false); }
     });
-    input.addEventListener("blur", () => finish(true));
+    input.addEventListener("blur", () => finish(!problem()));
     draw();
     input.focus();
     input.select();

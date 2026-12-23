@@ -4,7 +4,7 @@
 //
 // snippet:    { id, name, text, at, collection }   at: when it was last saved; collection: its
 //                                                  collection's name, or null for General (top level)
-// collection: { name, color }                      one level deep; color: a COLORS key, or null
+// collection: { name, color }                      one level deep; color: a COLORS key (always one)
 // Collections are kept apart from snippets, so an empty one stays too.
 
 import { toast } from "./dom.js";
@@ -35,6 +35,7 @@ function read() {
   for (const s of list) if (s.collection === undefined) { s.collection = s.folder ?? null; delete s.folder; } // was "folder"
   colls = (load(COLLECTIONS) ?? (load(OLD_FOLDERS) ?? []).map((name, i) => ({ name, color: COLORS[i % COLORS.length] })))
     .filter((c) => c && typeof c.name === "string");
+  for (const [i, c] of colls.entries()) if (!COLORS.includes(c.color)) c.color = COLORS[i % COLORS.length]; // every one has a color
 }
 
 function save() {
@@ -103,13 +104,18 @@ export function collectionNameError(name, except = null) {
   return null;
 }
 
-/** Create a collection (or return the existing one's name). Its color: the next unused one by default. */
-export function addCollection(name, color) {
+/** The color a new collection gets by default: the first one no collection uses yet. */
+export function nextColor() {
+  const used = new Set(colls.map((c) => c.color));
+  return COLORS.find((k) => !used.has(k)) ?? COLORS[colls.length % COLORS.length];
+}
+
+/** Create a collection (or return the existing one's name). */
+export function addCollection(name, color = nextColor()) {
   const n = name.trim();
   const existing = colls.find((c) => same(c.name, n));
   if (existing) return existing.name;
-  const used = new Set(colls.map((c) => c.color));
-  colls.push({ name: n, color: color ?? COLORS.find((k) => !used.has(k)) ?? COLORS[colls.length % COLORS.length] });
+  colls.push({ name: n, color: COLORS.includes(color) ? color : nextColor() });
   save();
   return n;
 }
@@ -124,10 +130,10 @@ export function renameCollection(old, name) {
   save();
 }
 
-/** Set a collection's color (a COLORS key, or null for none). */
+/** Set a collection's color (a COLORS key). */
 export function setCollectionColor(name, color) {
   const c = collection(name);
-  if (!c) return;
+  if (!c || !COLORS.includes(color)) return;
   c.color = color;
   save();
 }
