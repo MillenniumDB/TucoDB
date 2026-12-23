@@ -103,17 +103,17 @@ export function createSchemaRows({ redraw }) {
     if (s.error) return [treeNote(depth, `Could not read the schema: ${s.error.message.split("\n")[0]}`)];
     if (!s.data) return [treeNote(depth, "Reading the schema…", { spinner: true })];
     const { nodeLabels, edgeLabels } = s.data;
-    if (!nodeLabels.length && !edgeLabels.length) return [treeNote(depth, "Empty database")];
 
     const out = [];
     const toggle = (key) => { if (s.open.has(key)) s.open.delete(key); else s.open.add(key); redraw(); };
     const id = (key) => `${db.name}/${key}`;
 
+    // Both groups always show, even with none: a database with no labels can still hold nodes.
     for (const [group, title, kind, list] of [["labels", "Node labels", "node", nodeLabels], ["edges", "Edge types", "edge", edgeLabels]]) {
-      if (!list.length) continue;
       const open = s.open.has(group);
       out.push(treeRow({ id: id(group), depth, name: title, meta: String(list.length), kind: "group", expanded: open, onToggle: () => toggle(group) }));
       if (!open) continue;
+      if (!list.length) out.push(treeNote(depth + 1, `No ${title.toLowerCase()}`));
       for (const { name, count } of list) {
         const key = `${kind}:${name}`;
         const isOpen = s.open.has(key);

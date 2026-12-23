@@ -20,11 +20,9 @@ export function onChange(fn) {
   return () => listeners.delete(fn);
 }
 
-/** Record a run. The same query on the same database twice in a row keeps one entry (the latest). */
+/** Record a run: every run is its own entry, repeats included. */
 export function add({ text, db, ms, status, note }) {
-  const entry = { id: String(++seq), text, db, at: Date.now(), ms, status, note };
-  if (entries[0]?.text === text && entries[0]?.db === db) entries[0] = { ...entry, id: entries[0].id };
-  else entries.unshift(entry);
+  entries.unshift({ id: String(++seq), text, db, at: Date.now(), ms, status, note });
   changed();
 }
 
