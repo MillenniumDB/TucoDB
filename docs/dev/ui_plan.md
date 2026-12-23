@@ -150,7 +150,8 @@ Bringing data in was done before M4, so the grid could be built against real dat
 Done when a real `.db` opens and can be queried, and a QM file from `integration_tests` imports and shows its schema.
 
 ### M7 Home, history & snippets
-- [ ] Home tab: quick actions (New query, Import data), a sample database (the family graph to start; more samples later) with example queries for it, recent queries, shortcuts. Loaded databases live in the Explorer only
+- [ ] Home tab (agreed 2026-12-23): quick actions, Import data first, then New query; "Try the family sample" loads `integration_tests/family/db.qm` in memory and opens a query tab on it; 4–6 example query cards for it (each opens a new tab and runs, loading the sample first if needed); Recent: the last 5 history entries with ▷; shortcuts. Loaded databases live in the Explorer only
+- [ ] History changes (agreed 2026-12-23, replaces the session-only, every-run design below): kept across reloads in `localStorage`; runs of the same query text (on the same database) are one entry showing how many times it ran, its latest time and outcome
 - [x] History for the session, in memory only (a reload empties it, like the databases; snippets are how a query is kept), newest first, no cap: query, database, time, outcome. On hover a copy button and ▷; ▷ (or Enter) opens the query in a new tab and runs it, on its database when that one is loaded; the row itself is not clickable, and right-click also offers opening it without running. Every run is its own entry, repeats included
 - [x] Snippets: save (Ctrl+S), rename, delete, open, run; tabs linked to a snippet. Query tabs are renamable and have a right-click menu
 
