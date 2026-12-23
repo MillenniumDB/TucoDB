@@ -12,10 +12,10 @@ name = "tucodb_node"
 crate-type = ["cdylib"]
 
 [dependencies]
-napi = { version = "3", default-features = false, features = ["napi8"] }
-napi-derive = "3"
+napi = { version = "3.18.0", default-features = false, features = ["napi8"] }
+napi-derive = "3.9.0"
 tucodb = { path = "../..", default-features = false, features = ["embedded"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "sync"], optional = true }
 
 [features]
 default = ["server", "ui"]
@@ -23,4 +23,4 @@ server = ["tucodb/server", "dep:tokio"]
 ui = ["server", "tucodb/ui"]
 
 [build-dependencies]
-napi-build = "2"
+napi-build = "2.8.0"

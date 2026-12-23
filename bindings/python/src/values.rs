@@ -457,21 +457,21 @@ pub fn py_to_engine_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         return Ok(Value::Tensor(tensor));
     }
 
-    if let Ok(list) = obj.downcast::<PyList>() {
+    if let Ok(list) = obj.cast::<PyList>() {
         let mut out = Vec::with_capacity(list.len());
         for item in list.iter() {
             out.push(py_to_engine_value(&item)?);
         }
         return Ok(Value::List(out));
     }
-    if let Ok(tuple) = obj.downcast::<PyTuple>() {
+    if let Ok(tuple) = obj.cast::<PyTuple>() {
         let mut out = Vec::with_capacity(tuple.len());
         for item in tuple.iter() {
             out.push(py_to_engine_value(&item)?);
         }
         return Ok(Value::List(out));
     }
-    if let Ok(dict) = obj.downcast::<PyDict>() {
+    if let Ok(dict) = obj.cast::<PyDict>() {
         let mut out = BTreeMap::new();
         for (k, v) in dict.iter() {
             let key: String = k

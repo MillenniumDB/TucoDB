@@ -377,7 +377,7 @@ impl PyRowStream {
             return Ok(None);
         };
 
-        let (state, step) = py.allow_threads(move || {
+        let (state, step) = py.detach(move || {
             let res = match state.stream.next_row() {
                 Ok(Some(row)) => resolve_engine_row(row, &state.catalog).map(Some),
                 Ok(None) => Ok(None),
@@ -415,7 +415,7 @@ impl PyRowStream {
             return Ok(Vec::new());
         };
 
-        let (state, batch_res) = py.allow_threads(move || {
+        let (state, batch_res) = py.detach(move || {
             let mut batch = Vec::with_capacity(size.min(1024));
             let mut exhausted = false;
             for _ in 0..size {
@@ -472,7 +472,7 @@ impl PyRowStream {
             return Ok(None);
         };
         let columns = Arc::clone(&self.columns);
-        let (state, batch_res) = py.allow_threads(move || {
+        let (state, batch_res) = py.detach(move || {
             let started = Instant::now();
             let mut resolver = CoreValueResolver::new(&state.catalog);
             let mut batch = IpcBatchBuffer::new(columns.len(), size);
@@ -525,7 +525,7 @@ impl PyRowStream {
             let Some(mut state) = self.inner.lock().unwrap().take() else {
                 break;
             };
-            let (state, step) = py.allow_threads(move || {
+            let (state, step) = py.detach(move || {
                 const BURST: usize = 2048;
                 let mut chunk = Vec::new();
                 let mut exhausted = false;
@@ -798,7 +798,7 @@ impl PyWriteTransaction {
             .take()
             .ok_or_else(|| DatabaseError::new_err("Transaction is no longer active"))?;
 
-        let (tx, res) = py.allow_threads(move || {
+        let (tx, res) = py.detach(move || {
             let res = tx.execute_with_params(&query_str, &rust_params);
             (tx, res)
         });
@@ -826,7 +826,7 @@ impl PyWriteTransaction {
             .take()
             .ok_or_else(|| DatabaseError::new_err("Transaction is no longer active"))?;
 
-        let (tx, res) = py.allow_threads(move || {
+        let (tx, res) = py.detach(move || {
             let res = (|| {
                 let result = tx.query_with_params(&query_str, &rust_params)?;
                 resolve_query_result(result, tx.catalog())
@@ -845,7 +845,7 @@ impl PyWriteTransaction {
             .inner
             .take()
             .ok_or_else(|| DatabaseError::new_err("Transaction is no longer active"))?;
-        py.allow_threads(move || tx.commit()).map_err(to_py_err)
+        py.detach(move || tx.commit()).map_err(to_py_err)
     }
 
     /// Explicitly rolls back all mutations performed in this transaction.
@@ -854,7 +854,7 @@ impl PyWriteTransaction {
             .inner
             .take()
             .ok_or_else(|| DatabaseError::new_err("Transaction is no longer active"))?;
-        py.allow_threads(move || tx.rollback()).map_err(to_py_err)
+        py.detach(move || tx.rollback()).map_err(to_py_err)
     }
 
     #[getter]
@@ -878,9 +878,9 @@ impl PyWriteTransaction {
     ) -> PyResult<bool> {
         if let Some(tx) = self.inner.take() {
             if exc_type.is_none() {
-                py.allow_threads(move || tx.commit()).map_err(to_py_err)?;
+                py.detach(move || tx.commit()).map_err(to_py_err)?;
             } else {
-                let _ = py.allow_threads(move || tx.rollback());
+                let _ = py.detach(move || tx.rollback());
             }
         }
         Ok(false)
@@ -916,7 +916,7 @@ impl PyDatabase {
 
         let open_path = path.clone();
         let db = py
-            .allow_threads(move || Database::open_with_config(&open_path, config))
+            .detach(move || Database::open_with_config(&open_path, config))
             .map_err(to_py_err)?;
 
         Ok(Self {
@@ -939,7 +939,7 @@ impl PyDatabase {
 
         let create_path = path.clone();
         let db = py
-            .allow_threads(move || Database::create_with_config(&create_path, config))
+            .detach(move || Database::create_with_config(&create_path, config))
             .map_err(to_py_err)?;
 
         Ok(Self {
@@ -962,7 +962,7 @@ impl PyDatabase {
 
         let target_path = path.clone();
         let db = py
-            .allow_threads(move || Database::open_or_create_with_config(&target_path, config))
+            .detach(move || Database::open_or_create_with_config(&target_path, config))
             .map_err(to_py_err)?;
 
         Ok(Self {
@@ -1082,7 +1082,7 @@ impl PyDatabase {
         let query_str = mql.to_owned();
         let flag_for_engine = Arc::clone(&flag);
 
-        let res = py.allow_threads(move || {
+        let res = py.detach(move || {
             db.query_ipc_with_cancel(&query_str, &rust_params, batch_size, flag_for_engine)
         });
         let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
@@ -1161,9 +1161,7 @@ impl PyDatabase {
         let catalog = Arc::clone(db.catalog());
 
         let stream = py
-            .allow_threads(move || {
-                db.query_stream_with_cancel(&query_str, &rust_params, flag_for_engine)
-            })
+            .detach(move || db.query_stream_with_cancel(&query_str, &rust_params, flag_for_engine))
             .map_err(|err| {
                 let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
                 map_cancel_err(py, err, timed_out)
@@ -1210,9 +1208,7 @@ impl PyDatabase {
         let flag_for_engine = Arc::clone(&flag);
 
         let summary = py
-            .allow_threads(move || {
-                db.execute_with_cancel(&query_str, &rust_params, flag_for_engine)
-            })
+            .detach(move || db.execute_with_cancel(&query_str, &rust_params, flag_for_engine))
             .map_err(|err| {
                 let timed_out = timeout.as_ref().is_some_and(TimeoutGuard::did_timeout);
                 map_cancel_err(py, err, timed_out)
@@ -1228,7 +1224,7 @@ impl PyDatabase {
     fn write_tx(&self, py: Python<'_>) -> PyResult<PyWriteTransaction> {
         let db = self.active_db()?;
         let tx = py
-            .allow_threads(move || db.begin_write_owned())
+            .detach(move || db.begin_write_owned())
             .map_err(to_py_err)?;
         Ok(PyWriteTransaction { inner: Some(tx) })
     }
@@ -1236,13 +1232,13 @@ impl PyDatabase {
     /// Persists catalog statistics/metadata and flushes all dirty buffer pages to disk.
     fn flush(&self, py: Python<'_>) -> PyResult<()> {
         let db = self.active_db()?;
-        py.allow_threads(move || db.flush()).map_err(to_py_err)
+        py.detach(move || db.flush()).map_err(to_py_err)
     }
 
     /// Returns a snapshot of catalog statistics (node/edge/property/index/page counts).
     fn stats(&self, py: Python<'_>) -> PyResult<PyDatabaseStats> {
         let db = self.active_db()?;
-        let stats = py.allow_threads(move || db.stats()).map_err(to_py_err)?;
+        let stats = py.detach(move || db.stats()).map_err(to_py_err)?;
         Ok(PyDatabaseStats::from_rust(stats))
     }
 
@@ -1251,8 +1247,7 @@ impl PyDatabase {
     /// found (empty when intact).
     fn check_integrity(&self, py: Python<'_>) -> PyResult<Vec<String>> {
         let db = self.active_db()?;
-        py.allow_threads(move || db.check_integrity())
-            .map_err(to_py_err)
+        py.detach(move || db.check_integrity()).map_err(to_py_err)
     }
 
     /// Generates an `EXPLAIN` or `EXPLAIN ANALYZE` report for an MQL query.
@@ -1272,7 +1267,7 @@ impl PyDatabase {
         let query_str = mql.to_owned();
 
         let report = py
-            .allow_threads(move || db.explain_with_params(&query_str, &rust_params, analyze))
+            .detach(move || db.explain_with_params(&query_str, &rust_params, analyze))
             .map_err(to_py_err)?;
 
         Ok(PyExplainReport::from_rust(report))
@@ -1447,7 +1442,7 @@ fn import_file(
 
     let config = make_import_config(temp_dir, mem_limit_tuples);
     let (summary, total_secs) = py
-        .allow_threads(move || -> tucodb::Result<(ImportSummary, f64)> {
+        .detach(move || -> tucodb::Result<(ImportSummary, f64)> {
             let start = Instant::now();
             let mut importer = BulkImporter::new(config)?;
             let summary = importer.import_from_file(&input_path, &output_path)?;
@@ -1470,7 +1465,7 @@ fn import_stdin(
 ) -> PyResult<PyImportSummary> {
     let config = make_import_config(temp_dir, mem_limit_tuples);
     let (summary, total_secs) = py
-        .allow_threads(move || -> tucodb::Result<(ImportSummary, f64)> {
+        .detach(move || -> tucodb::Result<(ImportSummary, f64)> {
             let start = Instant::now();
             let stdin = io::stdin();
             let mut reader = BufReader::with_capacity(4 * 1024 * 1024, stdin.lock());

@@ -131,7 +131,7 @@ impl PyServer {
         });
 
         let startup = py
-            .allow_threads(move || ready_rx.recv())
+            .detach(move || ready_rx.recv())
             .map_err(|_| PyRuntimeError::new_err("Server thread exited before startup"))?;
         let addr = match startup {
             Ok(addr) => addr,
@@ -156,7 +156,7 @@ impl PyServer {
             let _ = tx.send(());
         }
         if let Some(thread) = self.thread.take() {
-            py.allow_threads(move || {
+            py.detach(move || {
                 let _ = thread.join();
             });
         }
@@ -269,7 +269,7 @@ impl PyServer {
             .with_buffer_pool_mb(buffer_pool_mb);
         let open_path = path.clone();
         let db = py
-            .allow_threads(move || {
+            .detach(move || {
                 if create_if_missing {
                     Database::open_or_create_with_config(&open_path, db_cfg)
                 } else {
@@ -442,7 +442,7 @@ pub fn serve(
         if let Err(e) = py.check_signals() {
             break Err(e);
         }
-        py.allow_threads(|| std::thread::sleep(Duration::from_millis(100)));
+        py.detach(|| std::thread::sleep(Duration::from_millis(100)));
     };
     server.stop_impl(py)?;
     result
