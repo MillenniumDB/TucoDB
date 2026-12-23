@@ -153,9 +153,9 @@ export function confirmDialog({ title, text, confirm = "OK", danger }) {
 }
 
 
-/** Empty-state placeholder. */
-export function empty({ icon: name, title, text, big }) {
-  return h("div", { class: big ? "empty big" : "empty" }, name && icon(name), title && h("b", { text: title }), text && h("span", { text }));
+/** Empty-state placeholder. action: an optional button below the text (a button() node). */
+export function empty({ icon: name, title, text, big, action }) {
+  return h("div", { class: big ? "empty big" : "empty" }, name && icon(name), title && h("b", { text: title }), text && h("span", { text }), action);
 }
 
 /**

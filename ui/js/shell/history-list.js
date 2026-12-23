@@ -1,8 +1,8 @@
 // The History section of the Explorer: every query run, newest first, grouped by day.
 //
 // Each row: how it went (✓ / ✗ / stopped), the query's first line, and how long ago. Its tooltip has
-// the whole query, its database and what came of it. Click opens it in a new tab without running
-// it (you usually come back to a query to change it); the ▷ button (or Enter) opens and runs it.
+// the whole query, its database and what came of it. The ▷ button (or Enter) opens it in a new tab
+// and runs it; the row itself is not clickable. Right-click also offers opening it without running.
 // The tab runs against the database it ran on if that one is still loaded, else as a new tab would.
 // Right-click: Open, Run, Copy query, Delete. The trash button on the header clears it all.
 
@@ -49,7 +49,7 @@ export function initHistoryList(section) {
       id: `hist:${e.id}`, depth: 0, kind: `hist ${e.status}`, icon: STATUS_ICON[e.status] ?? "check",
       name: first.trim(), meta: ago(e.at),
       title: `${e.text}\n\n${e.db} · ${e.note}${e.ms != null ? ` · ${duration(e.ms)}` : ""} · ${new Date(e.at).toLocaleString()}`,
-      onToggle: () => open(false), onOpen: () => open(true), action: { icon: "play", label: "Run it again" },
+      onOpen: () => open(true), action: { icon: "play", label: "Run it again" }, // only ▷ (or Enter) acts: a row is not a button
       onMenu: (ev) => contextMenu(ev, [
         { icon: "terminal", label: "Open in a new tab", onClick: () => open(false) },
         { icon: "play", label: "Run it again", kbd: "Enter", onClick: () => open(true) },

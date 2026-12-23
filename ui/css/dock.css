@@ -18,9 +18,7 @@
   --dv-border-radius: 0px;
   --dv-tab-margin: 0;
   --dv-sash-color: transparent;
-  --dv-active-sash-color: var(--acc);
-  --dv-active-sash-transition-duration: 0.1s;
-  --dv-active-sash-transition-delay: 0.3s;
+  --dv-active-sash-color: transparent; /* drawn by our ::after below */
   --dv-spacing-padding: 0px;
   --dv-tab-border-radius: 0px;
   --dv-sash-border-radius: 0px;
@@ -82,3 +80,17 @@
 .tab .x:hover { opacity: 1; background: color-mix(in oklch, currentColor 18%, transparent); }
 .tab.dirty:not(:hover) .x .ic { display: none; }
 .tab.dirty:not(:hover) .x::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+/* Sashes (between dock groups, and between Explorer sections) feel like the sidebar splitter
+   (layout.css): dockview's 4px sash sits centered on the 1px line; ::before widens the grab area to
+   11px, ::after is the 3px accent glow on hover and while dragging, after .15s with no delay. */
+.dockview-theme-tuco .dv-sash-container > .dv-sash { background: transparent !important; transition: none !important; }
+.dockview-theme-tuco .dv-sash-container > .dv-sash::before,
+.dockview-theme-tuco .dv-sash-container > .dv-sash::after { content: ""; position: absolute; }
+.dockview-theme-tuco .dv-horizontal > .dv-sash-container > .dv-sash::before { top: 0; bottom: 0; left: -4px; right: -3px; }
+.dockview-theme-tuco .dv-vertical > .dv-sash-container > .dv-sash::before { left: 0; right: 0; top: -4px; bottom: -3px; }
+.dockview-theme-tuco .dv-horizontal > .dv-sash-container > .dv-sash::after { top: 0; bottom: 0; left: 1px; width: 3px; }
+.dockview-theme-tuco .dv-vertical > .dv-sash-container > .dv-sash::after { left: 0; right: 0; top: 1px; height: 3px; }
+.dockview-theme-tuco .dv-sash-container > .dv-sash::after { background: transparent; transition: background .15s, box-shadow .15s; }
+.dockview-theme-tuco .dv-sash-container > .dv-sash.dv-enabled:is(:hover, :active)::after { background: var(--acc); box-shadow: var(--split-glow); }
+.dockview-theme-tuco .dv-sash-container > .dv-sash.dv-disabled::before { display: none; }

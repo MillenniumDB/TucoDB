@@ -48,19 +48,24 @@
 .drawer-note { margin: 12px 2px 0; font-size: 12px; color: var(--tx3); }
 
 /* ---------- Splitters ---------- */
-/* The vertical one is the 1px line between sidebar and main, with a wider invisible grab area.
-   It glows on hover and while dragging, collapsed or not. */
+/* Every resize handle looks and feels like the sidebar one: a 1px line, an 11px invisible grab area,
+   and a 3px accent glow on hover and while dragging (--split-glow), after .15s with no delay.
+   Dockview's sashes (dock groups, Explorer sections) match it in dock.css. */
 .vsplit { position: relative; z-index: 5; cursor: col-resize; background: var(--line); }
 .vsplit::before { content: ""; position: absolute; inset: 0 -5px; }
 .vsplit::after {
   content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 3px;
   background: transparent; transition: background .15s, box-shadow .15s;
 }
-.vsplit:hover::after, .app.dragging .vsplit::after { background: var(--acc); box-shadow: 0 0 10px color-mix(in oklch, var(--acc) 70%, transparent); }
+.vsplit:hover::after, .app.dragging .vsplit::after { background: var(--acc); box-shadow: var(--split-glow); }
 
-.hsplit { position: relative; z-index: 5; flex: none; height: 7px; margin: -3px 0; cursor: row-resize; }
-.hsplit::after { content: ""; position: absolute; left: 0; right: 0; top: 3px; height: 1px; background: var(--line); transition: background .15s, height .15s, top .15s; }
-.hsplit:hover::after, .dragging > .hsplit::after { top: 2px; height: 3px; background: var(--acc); }
+.hsplit { position: relative; z-index: 5; flex: none; height: 11px; margin: -5px 0; cursor: row-resize; }
+.hsplit::before { content: ""; position: absolute; left: 0; right: 0; top: 5px; height: 1px; background: var(--line); }
+.hsplit::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 3px;
+  background: transparent; transition: background .15s, box-shadow .15s;
+}
+.hsplit:hover::after, .dragging > .hsplit::after { background: var(--acc); box-shadow: var(--split-glow); }
 
 /* ---------- Main ---------- */
 .main { display: flex; flex-direction: column; }

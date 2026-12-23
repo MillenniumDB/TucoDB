@@ -45,7 +45,11 @@ export function createResults({ headExtra = [] } = {}) {
     show("table");
   }
 
-  panes.table.append(empty({ icon: "play", title: "No results yet", text: "Run a query to see rows, its plan and messages here.", big: true }));
+  // Before the first run: what to do next. With no database yet, that is getting one (Run is off).
+  const noResults = empty({ icon: "play", title: "No results yet", text: "Run a query to see rows, its plan and messages here.", big: true });
+  const noDb = empty({ icon: "db", title: "No database yet", text: "Import a file or start an empty database to run queries.", big: true,
+    action: button({ label: "Import data", icon: "upload", variant: "primary", data: { act: "toggleImport" } }) });
+  panes.table.append(noResults);
   panes.plan.append(empty({ icon: "tree", title: "No plan yet", text: "Run a query that starts with EXPLAIN to see its plan here.", big: true }));
   const msgsEmpty = empty({ icon: "msg", title: "No messages yet", text: "Each run is logged here: when, how it went, and how long it took.", big: true });
   const clearBtn = button({ label: "Clear", icon: "x", size: "sm", hidden: true, onClick: () => {
@@ -60,6 +64,12 @@ export function createResults({ headExtra = [] } = {}) {
 
   return {
     el,
+
+    /** Whether the tab has a database: before the first run, says so (and offers Import data) if not. */
+    setHasDb(has) {
+      const first = panes.table.firstElementChild;
+      if (first === noResults || first === noDb) setTable(has ? noResults : noDb);
+    },
 
     running() {
       setTable(empty({ icon: "clock", title: "Running…", text: "Press Esc or Stop to cancel.", big: true }));

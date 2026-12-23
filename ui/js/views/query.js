@@ -243,7 +243,10 @@ export function create(params = {}) {
       { icon: "upload", label: "Import data…", act: "toggleImport" },
     ]);
     if (!set?.running) setRunEnabled(!!db);
-    runBtn.title = db ? "Run (Ctrl+Enter)" : "Import data or start an empty database to run queries";
+    // A disabled button shows no tooltip in every browser: the wrapper carries the reason.
+    runBtn.title = db ? "Run (Ctrl+Enter)" : "";
+    runBtn.parentElement.title = db ? "" : "No database yet: import data or start an empty database to run queries";
+    results.setHasDb(!!db);
   }
   showDb();
   const offDbs = dbs.onChange(onDbsChange);

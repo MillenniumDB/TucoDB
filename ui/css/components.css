@@ -184,10 +184,11 @@
 
 /* ---------- Empty states ---------- */
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 18px 12px; text-align: center; color: var(--tx3); font-size: 12px; }
-.empty .ic { width: 22px; height: 22px; color: var(--tx2); }
+.empty > .ic { width: 22px; height: 22px; color: var(--tx2); }
 .empty b { color: var(--tx2); font-weight: 600; font-size: 13px; }
 .empty.big { height: 100%; min-height: 160px; font-size: 13px; }
-.empty.big .ic { width: 28px; height: 28px; }
+.empty.big > .ic { width: 28px; height: 28px; }
+.empty > .btn { margin-top: 8px; }
 
 /* ---------- Toast ---------- */
 .toast {
