@@ -44,7 +44,7 @@ fn main() {
 
     for dtype in [TensorDType::F32, TensorDType::F64] {
         let dir = tempfile::TempDir::new().unwrap();
-        let db = Database::create(dir.path()).unwrap();
+        let db = Database::create(dir.path().join("bench.db")).unwrap();
         let catalog = db.catalog();
         let meta = catalog
             .stats
@@ -55,10 +55,14 @@ fn main() {
             .unwrap();
         let store = catalog.tensors.get_or_open_store(&meta, false).unwrap();
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut sample_slots: Vec<(u32, Tensor)> = Vec::new();
+        let slot_ops = vectors.min(10_000);
         for entity in 0..vectors {
-            store
-                .put_tensor(entity as u64, &rng.tensor(dtype, dim))
-                .unwrap();
+            let t = rng.tensor(dtype, dim);
+            let (slot, _hash) = store.put_tensor(entity as u64, &t).unwrap();
+            if entity < slot_ops {
+                sample_slots.push((slot, t));
+            }
         }
         println!("{vectors} x {}", meta.ty);
 
@@ -98,5 +102,62 @@ fn main() {
                 );
             }
         }
+
+        // Single-slot operations that go through `with_tensor` / `ElementBuf`.
+        let single_query = QueryTensor::new(rng.tensor(dtype, dim));
+        let bench_single = |label: &str, mut f: Box<dyn FnMut() -> u64>| {
+            let checksum = f();
+            let mut ms: Vec<f64> = (0..ROUNDS)
+                .map(|_| {
+                    let t = Instant::now();
+                    black_box(f());
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!(
+                "  single-slot ({slot_ops}), {:<16} median {:>7.2} ms  min {:>7.2} ms  results {checksum:016x}",
+                label,
+                ms[ROUNDS / 2],
+                ms[0],
+            );
+        };
+        bench_single(
+            "read_tensor",
+            Box::new(|| {
+                let mut h = 0u64;
+                for (slot, _) in &sample_slots {
+                    let t = store.read_tensor(*slot).unwrap();
+                    h = (h ^ t.as_slice().hash32() as u64).wrapping_mul(0x0100_0000_01B3);
+                }
+                h
+            }),
+        );
+        bench_single(
+            "equals_slot",
+            Box::new(|| {
+                let mut matches = 0u64;
+                for (slot, target) in &sample_slots {
+                    if store.equals_slot(*slot, target).unwrap() {
+                        matches += 1;
+                    }
+                }
+                matches
+            }),
+        );
+        bench_single(
+            "distance_to_slot",
+            Box::new(|| {
+                let mut h = 0u64;
+                for (slot, _) in &sample_slots {
+                    let d = store
+                        .distance_to_slot(*slot, DistanceMetric::Cosine, &single_query)
+                        .unwrap()
+                        .unwrap();
+                    h = (h ^ d.to_bits()).wrapping_mul(0x0100_0000_01B3);
+                }
+                h
+            }),
+        );
     }
 }

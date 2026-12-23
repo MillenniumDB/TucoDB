@@ -171,10 +171,6 @@ pub trait TensorElement:
 
     fn to_le_bytes(self) -> Self::Bytes;
     fn from_le_bytes(bytes: Self::Bytes) -> Self;
-    fn swap_bytes(self) -> Self;
-
-    /// The memory of `values`, to read a file directly into it.
-    fn as_bytes_mut(values: &mut [Self]) -> &mut [u8];
 
     /// The value as it is stored: `-0.0` becomes `0.0`.
     #[inline]
@@ -207,19 +203,6 @@ macro_rules! impl_tensor_element {
             #[inline]
             fn from_le_bytes(bytes: Self::Bytes) -> Self {
                 <$ty>::from_le_bytes(bytes)
-            }
-
-            #[inline]
-            fn swap_bytes(self) -> Self {
-                <$ty>::from_bits(self.to_bits().swap_bytes())
-            }
-
-            #[inline]
-            fn as_bytes_mut(values: &mut [Self]) -> &mut [u8] {
-                let len = size_of_val(values);
-                // SAFETY: the pointer and length are those of an exclusively borrowed slice,
-                // `u8` needs no alignment, and every bit pattern is a valid float.
-                unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), len) }
             }
         }
     };
@@ -397,6 +380,49 @@ fn sum_terms<A: TensorElement, B: TensorElement>(
 #[inline]
 fn dot<A: TensorElement, B: TensorElement>(a: &[A], b: &[B]) -> f64 {
     sum_terms(a, b, |x, y| x * y)
+}
+
+/// Sums `term(a[i], b[i])` where `b` is stored as packed little-endian bytes, decoding elements
+/// in-register without `unsafe` or intermediate allocations. Uses the same 8-lane reduction order
+/// as [`sum_terms`] so results are bit-for-bit identical and LLVM auto-vectorizes the loads.
+#[inline]
+fn sum_terms_le_bytes<A: TensorElement, const B_SIZE: usize, const CHUNK_BYTES: usize>(
+    a: &[A],
+    b_bytes: &[u8],
+    decode_b: impl Fn([u8; B_SIZE]) -> f64,
+    term: impl Fn(f64, f64) -> f64,
+) -> f64 {
+    const LANES: usize = 8;
+    debug_assert_eq!(CHUNK_BYTES, LANES * B_SIZE);
+    debug_assert_eq!(a.len() * B_SIZE, b_bytes.len());
+    let mut sums = [0.0f64; LANES];
+    let (chunks_a, rem_a) = a.as_chunks::<LANES>();
+    let (chunks_b, rem_b) = b_bytes.as_chunks::<CHUNK_BYTES>();
+    for (ca, cb) in chunks_a.iter().zip(chunks_b) {
+        let mut i = 0;
+        while i < LANES {
+            let start = i * B_SIZE;
+            let mut raw = [0u8; B_SIZE];
+            raw.copy_from_slice(&cb[start..start + B_SIZE]);
+            sums[i] += term(ca[i].into(), decode_b(raw));
+            i += 1;
+        }
+    }
+    let mut total: f64 = sums.as_chunks::<2>().0.iter().map(|[x, y]| x + y).sum();
+    let (rem_elems_b, _) = rem_b.as_chunks::<B_SIZE>();
+    for (&x, &yb) in rem_a.iter().zip(rem_elems_b) {
+        total += term(x.into(), decode_b(yb));
+    }
+    total
+}
+
+#[inline]
+fn dot_le_bytes<A: TensorElement, const B_SIZE: usize, const CHUNK_BYTES: usize>(
+    a: &[A],
+    b_bytes: &[u8],
+    decode_b: impl Fn([u8; B_SIZE]) -> f64,
+) -> f64 {
+    sum_terms_le_bytes::<A, B_SIZE, CHUNK_BYTES>(a, b_bytes, decode_b, |x, y| x * y)
 }
 
 /// A dot product as a score: `None` (a null score) if it is NaN. Tensor values are finite, so
@@ -617,6 +643,132 @@ fn metric_of<A: TensorElement, B: TensorElement>(
         DistanceMetric::Euclidean => Some(sum_terms(a, b, |x, y| (x - y) * (x - y)).sqrt()),
         DistanceMetric::Manhattan => Some(sum_terms(a, b, |x, y| (x - y).abs())),
         DistanceMetric::DotProduct => rankable(dot(a, b)),
+    }
+}
+
+/// Packed little-endian bytes of a stored tensor, decoded on the fly without `unsafe`.
+#[derive(Debug, Clone, Copy)]
+pub enum TensorBytes<'a> {
+    F32(&'a [u8]),
+    F64(&'a [u8]),
+}
+
+impl<'a> TensorBytes<'a> {
+    #[inline]
+    pub fn new(dtype: TensorDType, bytes: &'a [u8]) -> Self {
+        match dtype {
+            TensorDType::F32 => Self::F32(bytes),
+            TensorDType::F64 => Self::F64(bytes),
+        }
+    }
+
+    pub fn to_tensor(self) -> Tensor {
+        match self {
+            Self::F32(b) => {
+                let (chunks, rem) = b.as_chunks::<4>();
+                debug_assert!(rem.is_empty());
+                Tensor::F32(chunks.iter().map(|&c| f32::from_le_bytes(c)).collect())
+            }
+            Self::F64(b) => {
+                let (chunks, rem) = b.as_chunks::<8>();
+                debug_assert!(rem.is_empty());
+                Tensor::F64(chunks.iter().map(|&c| f64::from_le_bytes(c)).collect())
+            }
+        }
+    }
+
+    /// Whether the stored elements equal `other`, without allocating a copy.
+    #[inline]
+    pub fn equals_slice(self, other: TensorSlice<'_>) -> bool {
+        match (self, other) {
+            (Self::F32(b), TensorSlice::F32(s)) => {
+                let (chunks, rem) = b.as_chunks::<4>();
+                rem.is_empty()
+                    && chunks.len() == s.len()
+                    && chunks
+                        .iter()
+                        .zip(s)
+                        .all(|(&c, &v)| f32::from_le_bytes(c) == v)
+            }
+            (Self::F64(b), TensorSlice::F64(s)) => {
+                let (chunks, rem) = b.as_chunks::<8>();
+                rem.is_empty()
+                    && chunks.len() == s.len()
+                    && chunks
+                        .iter()
+                        .zip(s)
+                        .all(|(&c, &v)| f64::from_le_bytes(c) == v)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Computes a metric between an in-memory tensor `a` and a stored tensor `b` represented as
+/// packed little-endian bytes, decoding `b` in-register.
+#[inline]
+pub fn compute_metric_bytes(
+    metric: DistanceMetric,
+    a: TensorSlice,
+    norm_a: f64,
+    b: TensorBytes,
+    norm_b: f64,
+) -> Option<f64> {
+    match (a, b) {
+        (TensorSlice::F32(a), TensorBytes::F32(b)) => {
+            metric_of_le_bytes::<f32, 4, 32>(metric, a, norm_a, b, norm_b, |c| {
+                f32::from_le_bytes(c) as f64
+            })
+        }
+        (TensorSlice::F32(a), TensorBytes::F64(b)) => {
+            metric_of_le_bytes::<f32, 8, 64>(metric, a, norm_a, b, norm_b, f64::from_le_bytes)
+        }
+        (TensorSlice::F64(a), TensorBytes::F32(b)) => {
+            metric_of_le_bytes::<f64, 4, 32>(metric, a, norm_a, b, norm_b, |c| {
+                f32::from_le_bytes(c) as f64
+            })
+        }
+        (TensorSlice::F64(a), TensorBytes::F64(b)) => {
+            metric_of_le_bytes::<f64, 8, 64>(metric, a, norm_a, b, norm_b, f64::from_le_bytes)
+        }
+    }
+}
+
+#[inline]
+fn metric_of_le_bytes<A: TensorElement, const B_SIZE: usize, const CHUNK_BYTES: usize>(
+    metric: DistanceMetric,
+    a: &[A],
+    norm_a: f64,
+    b_bytes: &[u8],
+    norm_b: f64,
+    decode_b: impl Fn([u8; B_SIZE]) -> f64,
+) -> Option<f64> {
+    match metric {
+        DistanceMetric::Cosine => cosine_distance_from_dot(
+            dot_le_bytes::<A, B_SIZE, CHUNK_BYTES>(a, b_bytes, decode_b),
+            norm_a,
+            norm_b,
+        ),
+        DistanceMetric::CosineSimilarity => cosine_similarity_from_dot(
+            dot_le_bytes::<A, B_SIZE, CHUNK_BYTES>(a, b_bytes, decode_b),
+            norm_a,
+            norm_b,
+        ),
+        DistanceMetric::Euclidean => Some(
+            sum_terms_le_bytes::<A, B_SIZE, CHUNK_BYTES>(a, b_bytes, decode_b, |x, y| {
+                (x - y) * (x - y)
+            })
+            .sqrt(),
+        ),
+        DistanceMetric::Manhattan => Some(sum_terms_le_bytes::<A, B_SIZE, CHUNK_BYTES>(
+            a,
+            b_bytes,
+            decode_b,
+            |x, y| (x - y).abs(),
+        )),
+        DistanceMetric::DotProduct => {
+            rankable(dot_le_bytes::<A, B_SIZE, CHUNK_BYTES>(a, b_bytes, decode_b))
+        }
     }
 }
 
@@ -886,5 +1038,40 @@ mod tests {
             eval_tensor_distance(DistanceMetric::Euclidean, &a, &b),
             Value::Null
         );
+    }
+
+    #[test]
+    fn tensor_bytes_matches_slice_bit_for_bit() {
+        let mut seed = 42;
+        for dim in [2, 3, 7, 8, 9, 17, 33] {
+            let a_f32 = Tensor::F32((0..dim).map(|_| random(&mut seed) as f32).collect());
+            let a_f64 = Tensor::F64((0..dim).map(|_| random(&mut seed)).collect());
+            let b_f32 = Tensor::F32((0..dim).map(|_| random(&mut seed) as f32).collect());
+            let b_f64 = Tensor::F64((0..dim).map(|_| random(&mut seed)).collect());
+
+            for b in [&b_f32, &b_f64] {
+                let raw = b.as_slice().to_bytes();
+                let tb = TensorBytes::new(b.tensor_type().dtype, &raw);
+                assert_eq!(tb.to_tensor(), *b);
+                assert!(tb.equals_slice(b.as_slice()));
+                assert!(!tb.equals_slice(a_f32.as_slice()));
+                assert!(!tb.equals_slice(a_f64.as_slice()));
+
+                let norm_b = b.as_slice().norm();
+                for a in [&a_f32, &a_f64] {
+                    let norm_a = a.as_slice().norm();
+                    for metric in METRICS {
+                        let expected =
+                            compute_metric(metric, a.as_slice(), norm_a, b.as_slice(), norm_b);
+                        let actual = compute_metric_bytes(metric, a.as_slice(), norm_a, tb, norm_b);
+                        assert_eq!(
+                            actual.map(f64::to_bits),
+                            expected.map(f64::to_bits),
+                            "dim={dim} metric={metric}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

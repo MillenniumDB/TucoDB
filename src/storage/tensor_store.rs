@@ -15,8 +15,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::catalog::stats::{CatalogStats, TensorStoreHeader, TensorTypeMeta};
 use crate::catalog::tensor::{
-    DistanceMetric, QueryTensor, Tensor, TensorDType, TensorElement, TensorSlice, TensorType,
-    compute_metric,
+    DistanceMetric, QueryTensor, Tensor, TensorBytes, TensorDType, TensorType, compute_metric_bytes,
 };
 use crate::error::{DatabaseError, Result};
 use crate::storage::buffer_manager::BufferManager;
@@ -33,55 +32,15 @@ use crate::storage::vfs::{DbFile, OpenMode};
 const PARALLEL_SCAN_THRESHOLD: u64 = 2048;
 
 thread_local! {
-    /// Reused by single-vector reads, one per datatype.
-    static SCRATCH_F32: RefCell<ElementBuf> = const { RefCell::new(ElementBuf::F32(Vec::new())) };
-    static SCRATCH_F64: RefCell<ElementBuf> = const { RefCell::new(ElementBuf::F64(Vec::new())) };
+    /// Reused by single-vector reads.
+    static SCRATCH_BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Tensor elements read from vector pages.
-enum ElementBuf {
-    F32(Vec<f32>),
-    F64(Vec<f64>),
-}
-
-impl ElementBuf {
-    fn new(dtype: TensorDType) -> Self {
-        match dtype {
-            TensorDType::F32 => Self::F32(Vec::new()),
-            TensorDType::F64 => Self::F64(Vec::new()),
-        }
-    }
-
-    /// Replaces the contents with the `len` elements at byte `offset` of `file`, which are read
-    /// directly into place.
-    fn read(&mut self, file: &DbFile, len: usize, offset: u64) -> Result<()> {
-        fn read_into<T: TensorElement>(
-            buf: &mut Vec<T>,
-            file: &DbFile,
-            len: usize,
-            offset: u64,
-        ) -> Result<()> {
-            buf.resize(len, T::default());
-            file.read_exact_at(T::as_bytes_mut(buf), offset)?;
-            if cfg!(target_endian = "big") {
-                buf.iter_mut().for_each(|v| *v = v.swap_bytes());
-            }
-            Ok(())
-        }
-        match self {
-            Self::F32(v) => read_into(v, file, len, offset),
-            Self::F64(v) => read_into(v, file, len, offset),
-        }
-    }
-
-    /// The `dim` elements starting at element `start`.
-    #[inline]
-    fn tensor_at(&self, start: usize, dim: usize) -> TensorSlice<'_> {
-        match self {
-            Self::F32(v) => TensorSlice::F32(&v[start..start + dim]),
-            Self::F64(v) => TensorSlice::F64(&v[start..start + dim]),
-        }
-    }
+/// Reads `byte_len` bytes at `offset` from `file` into a reused byte buffer.
+fn read_bytes_into(buf: &mut Vec<u8>, file: &DbFile, byte_len: usize, offset: u64) -> Result<()> {
+    buf.resize(byte_len, 0);
+    file.read_exact_at(buf, offset)?;
+    Ok(())
 }
 
 /// A slot's record, as [`TensorStore::slot_state`] reads it.
@@ -636,18 +595,15 @@ impl TensorStore {
     }
 
     /// Calls `f` with the tensor at `slot_id`, read into a buffer that is reused between calls.
-    fn with_tensor<R>(&self, slot_id: u32, f: impl FnOnce(TensorSlice) -> R) -> Result<R> {
+    fn with_tensor<R>(&self, slot_id: u32, f: impl FnOnce(TensorBytes) -> R) -> Result<R> {
         let e = self.extent_of(slot_id)?;
         let offset = self.vector_offset(&e, slot_id - e.first_slot);
-        let scratch = match self.dtype {
-            TensorDType::F32 => &SCRATCH_F32,
-            TensorDType::F64 => &SCRATCH_F64,
-        };
-        scratch.with_borrow_mut(|buf| {
-            let dim = self.dim as usize;
-            self.bm
-                .with_file(self.graph_id, |file| buf.read(file, dim, offset))??;
-            Ok(f(buf.tensor_at(0, dim)))
+        let byte_len = self.dim as usize * self.dtype.elem_size();
+        SCRATCH_BYTES.with_borrow_mut(|buf| {
+            self.bm.with_file(self.graph_id, |file| {
+                read_bytes_into(buf, file, byte_len, offset)
+            })??;
+            Ok(f(TensorBytes::new(self.dtype, buf)))
         })
     }
 
@@ -661,7 +617,7 @@ impl TensorStore {
         if target.tensor_type() != TensorType::new(self.dtype, self.dim) {
             return Ok(false);
         }
-        self.with_tensor(slot_id, |tensor| tensor == target.as_slice())
+        self.with_tensor(slot_id, |tensor| tensor.equals_slice(target.as_slice()))
     }
 
     /// Computes a distance / similarity metric between `query` and the stored vector at `slot_id`
@@ -695,7 +651,7 @@ impl TensorStore {
         };
 
         self.with_tensor(slot_id, |tensor| {
-            compute_metric(metric, query.as_slice(), query.norm(), tensor, norm)
+            compute_metric_bytes(metric, query.as_slice(), query.norm(), tensor, norm)
         })
     }
 
@@ -811,15 +767,16 @@ impl TensorStore {
                 .flatten()
                 .filter(|f: &DbFile| f.read_exact_at(&mut [0u8; 1], 0).is_ok());
             let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n.min(1024) + 1);
-            let mut buf = ElementBuf::new(self.dtype);
+            let mut buf: Vec<u8> = Vec::new();
             let mut candidates: Vec<(usize, u64, f64)> = Vec::new();
+            let vec_bytes = dim * elem;
 
             loop {
                 let i = next_run.fetch_add(1, AtomicOrdering::Relaxed);
                 let Some(run) = runs.get(i) else {
                     break;
                 };
-                // `(element offset in the read, entity, norm)` of the slots that can be in the
+                // `(byte offset in the read, entity, norm)` of the slots that can be in the
                 // result; the read is skipped if there are none.
                 candidates.clear();
                 let base_page = run.first_data_page();
@@ -839,26 +796,27 @@ impl TensorStore {
                         if (norm == 0.0 && metric.requires_norm()) || !entity_filter(eid) {
                             continue;
                         }
-                        let byte = page_off + (local * dim * elem) as u64;
-                        candidates.push(((byte as usize) / elem, eid, norm));
-                        end_byte = end_byte.max(byte + (dim * elem) as u64);
+                        let byte = page_off + (local * vec_bytes) as u64;
+                        candidates.push((byte as usize, eid, norm));
+                        end_byte = end_byte.max(byte + vec_bytes as u64);
                     }
                 }
                 if candidates.is_empty() {
                     continue;
                 }
                 let offset = base_page as u64 * PAGE_SIZE as u64;
-                let len = end_byte as usize / elem;
+                let byte_len = end_byte as usize;
                 match &own_file {
-                    Some(f) => buf.read(f, len, offset)?,
-                    None => self
-                        .bm
-                        .with_file(self.graph_id, |f| buf.read(f, len, offset))??,
+                    Some(f) => read_bytes_into(&mut buf, f, byte_len, offset)?,
+                    None => self.bm.with_file(self.graph_id, |f| {
+                        read_bytes_into(&mut buf, f, byte_len, offset)
+                    })??,
                 }
-                for &(start, entity_id, norm) in &candidates {
-                    let tensor = buf.tensor_at(start, dim);
+                for &(byte_start, entity_id, norm) in &candidates {
+                    let tensor =
+                        TensorBytes::new(self.dtype, &buf[byte_start..byte_start + vec_bytes]);
                     if let Some(score) =
-                        compute_metric(metric, query.as_slice(), query.norm(), tensor, norm)
+                        compute_metric_bytes(metric, query.as_slice(), query.norm(), tensor, norm)
                     {
                         push_bounded(
                             &mut heap,
