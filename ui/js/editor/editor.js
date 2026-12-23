@@ -67,7 +67,7 @@ const theme = EditorView.theme({
  *   schema()      promise of the target database's labels and keys, or null (for completions)
  * Returns { view, text(), selection(), focus(), destroy() }.
  */
-export function createEditor(parent, { doc = "", selectAll = false, placeholder: hint, onRun, schema }) {
+export function createEditor(parent, { doc = "", selectAll = false, placeholder: hint, onRun, onChange, schema }) {
   const runKeys = Prec.highest(keymap.of([
     { key: "Mod-Enter", run: () => { onRun("run"); return true; } },
     { key: "Shift-Mod-Enter", run: () => { onRun("analyze"); return true; } },
@@ -94,6 +94,7 @@ export function createEditor(parent, { doc = "", selectAll = false, placeholder:
         ]),
         findBar, mql, syntaxHighlighting(highlight), theme,
         hint ? placeholder(hint) : [],
+        onChange ? EditorView.updateListener.of((u) => { if (u.docChanged) onChange(); }) : [],
         EditorView.contentAttributes.of({ "aria-label": "MQL editor", spellcheck: "false" }),
       ],
     }),
@@ -102,6 +103,8 @@ export function createEditor(parent, { doc = "", selectAll = false, placeholder:
   return {
     view,
     text: () => view.state.doc.toString(),
+    /** Replace the whole text (one undo step). */
+    setText: (text) => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }),
     /** The selected text, joined if there are several ranges; "" when nothing is selected. */
     selection: () => view.state.selection.ranges.filter((r) => !r.empty).map((r) => view.state.sliceDoc(r.from, r.to)).join("\n"),
     focus: () => view.focus(),

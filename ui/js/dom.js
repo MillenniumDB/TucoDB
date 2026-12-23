@@ -94,11 +94,13 @@ export function menu(trigger, items, { align } = {}) {
 
 /** Menu entries: { icon, label, hint, kbd, act, checked, disabled, danger, onClick } or "-". */
 function menuItems(items, close) {
+  // If any entry has an icon, the others get an empty slot, so all labels line up.
+  const slot = items.some((it) => it !== "-" && it.icon) ? () => h("i", { class: "ic", "aria-hidden": "true" }) : () => null; // an <i>: menu spans stretch
   return items.map((it) => it === "-" ? h("hr") : h("button", {
     type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
     class: it.danger ? "danger" : null, disabled: it.disabled, data: it.act ? { act: it.act } : null,
     onClick: () => { close(); it.onClick?.(); },
-  }, it.icon && icon(it.icon), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }),
+  }, it.icon ? icon(it.icon) : slot(), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }),
     it.checked && icon("check", "tick")));
 }
 
@@ -149,6 +151,31 @@ export function confirmDialog({ title, text, confirm = "OK", danger }) {
     document.body.append(dlg);
     dlg.showModal();
     cancel.focus(); // the safe choice by default
+  });
+}
+
+/** Ask for a line of text. Resolves to the trimmed text, or null if cancelled. Empty can't be confirmed. */
+export function promptDialog({ title, label, value = "", confirm = "OK" }) {
+  return new Promise((resolve) => {
+    const input = h("input", { class: "input", type: "text", value, spellcheck: "false", "aria-label": label ?? title });
+    const ok = button({ label: confirm, variant: "primary" });
+    const cancel = button({ label: "Cancel", class: "btn outline" });
+    const dlg = h("dialog", { class: "dialog", "aria-label": title },
+      h("h2", { text: title }), label && h("label", { class: "dialog-label", text: label }), input, h("div", { class: "dialog-foot" }, cancel, ok));
+    const done = (v) => { dlg.close(); dlg.remove(); resolve(v); };
+    const valid = () => { ok.disabled = !input.value.trim(); return !ok.disabled; };
+    input.addEventListener("input", valid);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && valid()) { e.preventDefault(); done(input.value.trim()); } });
+    ok.addEventListener("click", () => { if (valid()) done(input.value.trim()); });
+    cancel.addEventListener("click", () => done(null));
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(null); }); // Esc
+    dlg.addEventListener("keydown", (e) => e.stopPropagation()); // keep Esc from the global shortcuts
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) done(null); }); // the backdrop
+    document.body.append(dlg);
+    dlg.showModal();
+    valid();
+    input.focus();
+    input.select();
   });
 }
 

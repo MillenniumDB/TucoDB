@@ -94,3 +94,10 @@
 .dockview-theme-tuco .dv-sash-container > .dv-sash::after { background: transparent; transition: background .15s, box-shadow .15s; }
 .dockview-theme-tuco .dv-sash-container > .dv-sash.dv-enabled:is(:hover, :active)::after { background: var(--acc); box-shadow: var(--split-glow); }
 .dockview-theme-tuco .dv-sash-container > .dv-sash.dv-disabled::before { display: none; }
+
+/* Renaming a tab in place (tab.js) */
+.tab-rename {
+  min-width: 60px; max-width: 260px; height: 22px; padding: 0 6px; margin: 0 -2px;
+  font: inherit; color: var(--tx); background: var(--s1); border: 1px solid var(--acc); border-radius: var(--r1);
+  outline: none; box-shadow: 0 0 0 3px var(--acc-soft);
+}

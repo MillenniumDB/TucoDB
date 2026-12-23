@@ -331,6 +331,8 @@
 .dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(var(--backdrop-blur)); backdrop-filter: blur(var(--backdrop-blur)); }
 .dialog h2 { margin: 0 0 8px; font: 700 15px var(--font-ui); }
 .dialog p { margin: 0; color: var(--tx2); line-height: 1.5; }
+.dialog > .input { width: 100%; margin-top: 4px; }
+.dialog-label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--tx2); }
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .dialog-foot .btn { min-width: 84px; justify-content: center; }
 .dialog .btn.danger { background: var(--bad); color: oklch(1 0 0); box-shadow: 0 4px 14px -6px var(--bad); }
@@ -341,3 +343,7 @@
 .list .item.editing .input { flex: 1; height: 24px; padding: 0 6px; font: 12.5px var(--font-mono); }
 .list .item.editing.bad .input { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 12%, transparent); }
 .list .item-error { margin: 0 8px 4px 26px; font-size: 11px; color: var(--bad); }
+
+/* A toggle-like button that is on (the query toolbar's bookmark, when the tab is a saved snippet) */
+.btn.on { color: var(--acc); }
+.btn.on .ic { fill: currentColor; }

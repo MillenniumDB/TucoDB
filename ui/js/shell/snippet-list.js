@@ -1,0 +1,96 @@
+// The Snippets section of the Explorer: saved queries (snippets.js, kept across reloads), by name.
+//
+// Each row: the snippet's name; its tooltip has the whole query. On hover, a copy button and ▷, which
+// (like Enter) opens it and runs it: its tab if one is open, else a new tab linked to it, on that
+// tab's database. The row itself is not clickable. Right-click: Open (without running), Run, Copy,
+// Rename (F2, in place), Delete (Del, after asking).
+
+import * as actions from "../actions.js";
+import { confirmDialog, contextMenu, empty, h, toast } from "../dom.js";
+import { icon } from "../icons.js";
+import * as snippets from "../snippets.js";
+import { treeKeys, treeRow } from "./schema-tree.js";
+
+/** Fills the Snippets section (sections.js). */
+export function initSnippetList(section) {
+  const list = h("div", { class: "tree snips", role: "tree", "aria-label": "Snippets", onKeydown: treeKeys });
+  const none = empty({ icon: "bookmark", text: "Save a query with Ctrl+S to keep it here." });
+  section.body.replaceChildren(list, none);
+  let editing = null; // { id, row } while a name is being edited
+  let count = snippets.all().length;
+
+  function draw() {
+    const all = snippets.all();
+    if (all.length > count && !section.isOpen()) section.setOpen(true); // the first save shows where it went
+    count = all.length;
+    section.setCount(all.length || null);
+    none.hidden = all.length > 0;
+    const focused = document.activeElement?.closest?.(".tree-row")?.dataset.id;
+    list.replaceChildren(...all.map((s) => (editing?.id === s.id ? editing.row : row(s))));
+    if (focused) list.querySelector(`.tree-row[data-id="${CSS.escape(focused)}"]`)?.focus();
+  }
+
+  function row(s) {
+    const open = (run = false) => actions.run("openSnippet", s, { run });
+    return treeRow({
+      id: `snip:${s.id}`, depth: 0, kind: "snip", icon: "bookmark", name: s.name, title: `${s.name}\n\n${s.text}`,
+      onOpen: () => open(true), action: { icon: "play", label: "Run it" },
+      extra: [{ icon: "copy", label: "Copy query", onClick: () => copy(s.text) }],
+      onMenu: (e) => contextMenu(e, [
+        { icon: "terminal", label: "Open", onClick: () => open(false) },
+        { icon: "play", label: "Run it", kbd: "Enter", onClick: () => open(true) },
+        { icon: "copy", label: "Copy query", onClick: () => copy(s.text) },
+        "-",
+        { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(s) },
+        "-",
+        { icon: "trash", label: "Delete", kbd: "Del", danger: true, onClick: () => remove(s) },
+      ]),
+      onKeydown: (e) => {
+        if (e.key === "F2") { e.preventDefault(); startRename(s); }
+        else if (e.key === "Delete") { e.preventDefault(); remove(s); }
+      },
+    });
+  }
+
+  function startRename(s) {
+    const input = h("input", { class: "input", type: "text", value: s.name, spellcheck: "false", "aria-label": `Rename ${s.name}` });
+    const row = h("div", { class: "item editing" }, icon("bookmark"), input);
+    editing = { id: s.id, row };
+    const finish = (save) => {
+      if (editing?.row !== row) return;
+      editing = null;
+      const name = input.value.trim();
+      if (save && name && name !== s.name) snippets.update(s.id, { name }); // redraws, and renames its tab
+      else draw();
+      list.querySelector(`.tree-row[data-id="${CSS.escape(`snip:${s.id}`)}"]`)?.focus();
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // Esc belongs to the field, not the global shortcuts
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener("blur", () => finish(true));
+    draw();
+    input.focus();
+    input.select();
+  }
+
+  async function remove(s) {
+    if (!(await confirmDialog({ title: `Delete "${s.name}"?`, text: "The saved query is removed from this browser. Open tabs keep their text.", confirm: "Delete", danger: true }))) return;
+    snippets.remove(s.id);
+    toast(`Deleted "${s.name}"`, "trash");
+  }
+
+  draw();
+  snippets.onChange(draw);
+  actions.register("showSnippets", () => section.setOpen(true));
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied", "check");
+  } catch {
+    toast("Could not copy", "alert");
+  }
+}

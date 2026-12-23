@@ -16,6 +16,7 @@ export function initKeys() {
     else if (e.altKey && !mod && e.code === "KeyN") action = "newQuery"; // code, so it works on any layout
     else if (mod && !e.shiftKey && !e.altKey && key === "enter") action = "runQuery";
     else if (mod && e.shiftKey && !e.altKey && key === "enter") action = "analyzeQuery";
+    else if (mod && !e.shiftKey && !e.altKey && key === "s") { e.preventDefault(); actions.run("saveQuery"); return; } // never the browser's Save page
     else if (key === "escape") {
       // Esc closes the innermost thing: a menu, then a drawer, then stops the query.
       if (document.querySelector(".menu-wrap.open")) closeMenus();

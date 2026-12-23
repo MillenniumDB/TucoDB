@@ -12,6 +12,7 @@ const CARDS = [
 export const SHORTCUTS = [
   ["Run query", ["Ctrl", "Enter"]],
   ["Explain analyze", ["Ctrl", "Shift", "Enter"]],
+  ["Save as snippet", ["Ctrl", "S"]],
   ["Stop query", ["Esc"]],
   ["Suggestions", ["Ctrl", "Space"]],
   ["Comment line", ["Ctrl", "/"]],

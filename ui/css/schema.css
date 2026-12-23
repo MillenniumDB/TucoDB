@@ -68,3 +68,8 @@
 .tree-row.hist.ok > .ic { color: var(--ok); }
 .tree-row.hist.bad > .ic { color: var(--bad); }
 .tree-row.hist.warn > .ic { color: var(--warn); }
+
+/* Snippets (js/shell/snippet-list.js): like History rows, the bookmark in the accent */
+.tree-row.snip { cursor: default; } /* only its buttons act */
+.tree-row.snip .tree-caret { display: none; }
+.tree-row.snip > .ic { color: var(--acc); }

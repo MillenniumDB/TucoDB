@@ -77,9 +77,25 @@ export function initDock() {
 
   actions.register("newQuery", () => newQuery());
   actions.register("goHome", () => dock.getPanel(HOME)?.api.setActive());
-  // Double-clicking a database in the Explorer opens a new query tab on it;
-  // opts: { text, run } opens it with that query, and runs it if run is set (the schema tree).
+  // The Explorer's ▷ buttons: a new query tab on db; opts: { text, run } opens it with that query,
+  // and runs it if run is set.
   actions.register("openQueryOn", (db, opts) => newQuery(undefined, db, opts));
+  // A snippet: its tab if one is open (focused), else a new tab linked to it; run: runs it too.
+  actions.register("openSnippet", (snippet, { run } = {}) => {
+    const id = [...instances].find(([, inst]) => inst.snippetId?.() === snippet.id)?.[0];
+    const panel = id && dock.getPanel(id);
+    if (!panel) return newQuery(undefined, undefined, { text: snippet.text, run, title: snippet.name, snippet: snippet.id });
+    panel.api.setActive();
+    if (run) instances.get(id).run();
+  });
+  // A copy of a query tab, unlinked from its snippet if it had one.
+  actions.register("duplicateTab", (id) => {
+    const inst = instances.get(id);
+    const panel = dock.getPanel(id);
+    if (!inst || !panel) return;
+    newQuery(panel.group, inst.db(), { text: inst.text(), title: `${panel.title} (copy)` });
+  });
+  actions.register("saveQuery", () => !!activeWith("save")?.save());
 
   // The status bar shows the database of the active tab (none on Home).
   const syncDb = () => dbs.setCurrent(instances.get(dock.activePanel?.id)?.db?.() ?? null);
@@ -93,15 +109,18 @@ export function initDock() {
   return dock;
 }
 
-/** A new query tab in `group` (default: the active one), on `db` (default: the active tab's), with opts.text. */
-function newQuery(group, db, { text, run } = {}) {
+/**
+ * A new query tab in `group` (default: the active one), on `db` (default: the active tab's).
+ * opts: text, run (right away), title (default "Query N"), snippet (the id it is linked to).
+ */
+function newQuery(group, db, { text, run, title, snippet } = {}) {
   counter += 1;
   const target = group ?? dock.activeGroup;
   dock.addPanel({
     id: `query-${counter}`,
     component: "query",
-    title: `Query ${counter}`,
-    params: { icon: "terminal", db, text, run },
+    title: title ?? `Query ${counter}`,
+    params: { icon: "terminal", db, text, run, snippet },
     position: target ? { referenceGroup: target } : undefined,
   });
 }

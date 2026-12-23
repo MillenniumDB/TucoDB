@@ -21,6 +21,7 @@ import { icon } from "../icons.js";
 const COLS = 6; // properties a label's query returns as columns
 const IDENT = /^[A-Za-z_]\w*$/; // keys usable as ?n.key
 const RUN = { icon: "play", label: "Run a query on it" };
+const COPY = { icon: "copy", label: "Copy query" };
 
 /**
  * One tree row. id: unique in the tree (to keep focus across redraws). meta: short grey text on the
@@ -117,11 +118,11 @@ export function createSchemaRows({ redraw }) {
       for (const { name, count } of list) {
         const key = `${kind}:${name}`;
         const isOpen = s.open.has(key);
-        const query = () => starter(db, { kind, label: name });
+        const spec = { kind, label: name };
         out.push(treeRow({
           id: id(key), depth: depth + 1, icon: kind === "node" ? "tag" : "arrowRight", name, meta: compact(count), kind,
           title: `${name}: ${fmt(count)} ${kind === "node" ? "nodes" : "edges"}`, expanded: isOpen,
-          onToggle: () => toggle(key), onOpen: query, action: RUN, onMenu: (e) => menu(e, name, query),
+          onToggle: () => toggle(key), ...queryActions(db, spec, name),
         }));
         if (isOpen) out.push(...properties(db, s, kind, name, depth + 2));
       }
@@ -145,12 +146,11 @@ export function createSchemaRows({ redraw }) {
     const noun = kind === "node" ? "nodes" : "edges";
     return props.map((p) => {
       const pct = Math.round(p.share * 100);
-      const query = () => starter(db, { kind, label, key: p.key });
       return treeRow({
         id: `${db.name}/${key}.${p.key}`, depth, icon: "key", name: p.key, kind: "prop",
         meta: p.types[0] + (p.types.length > 1 ? ` +${p.types.length - 1}` : "") + (p.share < 1 ? ` · ${pct}%` : ""),
         title: `${p.key}: ${p.types.join(" or ")}, in ${pct}% of the sampled ${noun}`,
-        onOpen: query, action: RUN, onMenu: (e) => menu(e, p.key, query),
+        ...queryActions(db, { kind, label, key: p.key }, p.key),
       });
     });
   }
@@ -158,15 +158,26 @@ export function createSchemaRows({ redraw }) {
   return { rows };
 }
 
-function menu(e, name, query) {
-  contextMenu(e, [
-    { icon: "play", label: "Run a query on it", kbd: "Enter", onClick: query },
-    { icon: "copy", label: "Copy name", onClick: () => copy(name) },
-  ]);
+/**
+ * A row's actions on a query: ▷ (and Enter) opens a new tab on db that runs it, the copy button copies
+ * it; the right-click menu has both, plus Copy name. getText() builds the query (it may sample).
+ */
+export function queryActions(db, getText, name) {
+  if (typeof getText !== "function") { const spec = getText; getText = () => starterText(db, spec); }
+  const run = async () => actions.run("openQueryOn", db, { text: await getText(), run: true });
+  const copyQuery = async () => copy(await getText());
+  return {
+    onOpen: run, action: RUN, extra: [{ ...COPY, onClick: copyQuery }],
+    onMenu: (e) => contextMenu(e, [
+      { icon: "play", label: "Run a query on it", kbd: "Enter", onClick: run },
+      { icon: "copy", label: "Copy query", onClick: copyQuery },
+      { icon: "tag", label: "Copy name", onClick: () => copy(name) },
+    ]),
+  };
 }
 
-/** A new tab on db with a query on a label, edge type or property, run right away. */
-async function starter(db, { kind, label, key }) {
+/** The query on a label, edge type or property that its row's ▷ runs (and copy copies). */
+async function starterText(db, { kind, label, key }) {
   let text;
   if (key) {
     text = kind === "node"
@@ -180,7 +191,7 @@ async function starter(db, { kind, label, key }) {
       ? `MATCH (?n :${label})\nRETURN ?n${props.map((k) => `, ?n.${k}`).join("")}\nLIMIT 100`
       : `MATCH (?from)-[?edge :${label}]->(?to)\nRETURN ?from, ?edge, ?to${props.map((k) => `, ?edge.${k}`).join("")}\nLIMIT 100`;
   }
-  actions.run("openQueryOn", db, { text, run: true });
+  return text;
 }
 
 async function copy(text) {

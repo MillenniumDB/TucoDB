@@ -1,5 +1,5 @@
 // Explorer sidebar: a title, the filter, then the sections (sections.js): databases with their schema
-// (db-list.js, schema-tree.js), history (history-list.js) and snippets (filled later in M7).
+// (db-list.js, schema-tree.js), history (history-list.js) and snippets (snippet-list.js).
 
 import * as dbs from "../dbs.js";
 import { button, empty, h } from "../dom.js";
@@ -7,6 +7,7 @@ import { icon } from "../icons.js";
 import { initDbList } from "./db-list.js";
 import { clearButton as historyClear, initHistoryList } from "./history-list.js";
 import { section, stackSections } from "./sections.js";
+import { initSnippetList } from "./snippet-list.js";
 
 export function initSidebar() {
   const side = document.getElementById("side");
@@ -25,7 +26,8 @@ export function initSidebar() {
   });
   const history = section({ id: "history", title: "History", actions: [historyClear()] });
   initHistoryList(history);
-  const snippets = section({ id: "snippets", title: "Snippets", open: false, body: empty({ icon: "bookmark", text: "Save a query to reuse it later." }) });
+  const snippets = section({ id: "snippets", title: "Snippets", open: false });
+  initSnippetList(snippets);
 
   const secs = h("div", { class: "side-secs" });
   side.append(

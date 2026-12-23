@@ -5,23 +5,25 @@
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import * as history from "../history.js";
-import { button, h, menu, toast } from "../dom.js";
+import { button, contextMenu, h, menu, promptDialog, toast } from "../dom.js";
 import { createEditor } from "../editor/editor.js";
 import { duration, mutationSummary, plural } from "../format.js";
 import { icon } from "../icons.js";
 import * as settings from "../settings.js";
+import * as snippets from "../snippets.js";
+import { setTabDirty } from "../shell/tab.js";
 import { splitter } from "../shell/split.js";
 import { createResultSet } from "./result-set.js";
 import { createResults } from "./results.js";
 
-const DEFAULT_QUERY = "MATCH (?from)-[?edge :?type]->(?to)\nRETURN *\nLIMIT 100";
+export const DEFAULT_QUERY = "MATCH (?from)-[?edge :?type]->(?to)\nRETURN *\nLIMIT 100";
 /** The query without a leading EXPLAIN or EXPLAIN ANALYZE. */
 const stripExplain = (text) => text.replace(/^\s*EXPLAIN(\s+ANALYZE)?\b\s*/i, "");
 const EDITOR_MIN = 60;
 const RESULTS_MIN = 90; // dragging the split closer than this to the bottom collapses the results
 const STUCK_MS = 3000; // after Stop or the timeout, wait this long before offering a force stop
 
-export function create(params = {}) {
+export function create(params = {}, api = null) {
   let set = null;   // the last run (result-set.js): set.running while a step of it is loading
   let stuck = false; // the force-stop offer is showing
 
@@ -40,6 +42,7 @@ export function create(params = {}) {
   const dbChip = h("button", { type: "button", class: "chip", title: "Database this tab runs against" });
   const dbMenu = menu(dbChip, []);
 
+  const saveBtn = button({ icon: "bookmark", size: "sm", title: "Save as snippet (Ctrl+S)", onClick: (e) => onSaveClick(e) });
   const toolbar = h("div", { class: "toolbar" },
     h("div", { class: "split-btn" }, runBtn, runMenu),
     stopBtn, timer,
@@ -48,7 +51,7 @@ export function create(params = {}) {
     h("div", { class: "grow" }),
     explainBtn, analyzeBtn,
     h("div", { class: "sep" }),
-    button({ icon: "bookmark", size: "sm", title: "Save as snippet (M7)", disabled: true }),
+    saveBtn,
     button({ icon: "copy", size: "sm", title: "Copy query", onClick: copy }));
 
   const editor = h("div", { class: "editor" });
@@ -59,6 +62,7 @@ export function create(params = {}) {
     selectAll: !params.text,
     placeholder: "MATCH (?n) RETURN ?n LIMIT 100",
     onRun: (mode) => run(mode),
+    onChange: () => showSnippet(),
     schema: () => (target() ? dbs.schema(target()) : Promise.resolve(null)),
   });
 
@@ -286,6 +290,61 @@ export function create(params = {}) {
     if (key === "editorHeight" || key === "resultsCollapsed") sync();
   });
 
+  // ---------- Snippet ----------
+
+  // A tab opened from a snippet (or saved as one) is linked to it: its title is the snippet's name
+  // (renaming either renames both), Save (Ctrl+S) updates it, and the tab shows a dot while its text
+  // differs from the saved one. Deleting the snippet unlinks the tab.
+  let snippetId = params.snippet ?? null;
+  const linked = () => (snippetId ? snippets.get(snippetId) : null);
+
+  function showSnippet() {
+    const s = linked();
+    if (snippetId && !s) snippetId = null; // deleted
+    if (s && api && api.title !== s.name) api.setTitle(s.name); // renamed elsewhere
+    saveBtn.classList.toggle("on", !!s);
+    saveBtn.title = s ? `Save to "${s.name}" (Ctrl+S)` : "Save as snippet (Ctrl+S)";
+    if (api) setTabDirty(api.id, !!s && s.text !== ed.text());
+  }
+
+  async function saveNew() {
+    const text = ed.text();
+    if (!text.trim()) { toast("Nothing to save: write a query first", "info"); return; }
+    const name = await promptDialog({ title: "Save as snippet", label: "Name", value: api?.title?.match(/^Query \d+$/) ? snippets.suggestName(text) : api?.title ?? snippets.suggestName(text), confirm: "Save" });
+    if (!name) return;
+    const s = snippets.add({ name, text });
+    snippetId = s.id;
+    api?.setTitle(s.name);
+    showSnippet();
+    actions.run("showSnippets");
+    toast(`Saved "${s.name}"`, "bookmark");
+  }
+
+  /** Ctrl+S: update the linked snippet, or save a new one. */
+  function save() {
+    const s = linked();
+    if (!s) { saveNew(); return true; }
+    snippets.update(s.id, { text: ed.text() });
+    toast(`Saved "${s.name}"`, "bookmark");
+    return true;
+  }
+
+  function onSaveClick(e) {
+    if (!linked()) { saveNew(); return; }
+    e.stopPropagation(); // the document's click would close the menu right away
+    contextMenu(e, [
+      { icon: "bookmark", label: "Save", kbd: "Ctrl S", onClick: save },
+      { icon: "plus", label: "Save as new snippet…", onClick: saveNew },
+    ]);
+  }
+
+  const offSnippets = snippets.onChange(showSnippet);
+  const offTitle = api?.onDidTitleChange?.(({ title }) => {
+    const s = linked();
+    if (s && title !== s.name) snippets.update(s.id, { name: title }); // renamed from the tab
+  });
+  showSnippet();
+
   // Opened to run right away (from the Explorer tree): run its query once the tab exists.
   if (params.run) setTimeout(() => run(), 0);
 
@@ -293,14 +352,19 @@ export function create(params = {}) {
     element: view,
     run,
     stop,
+    save,
     /** The database this tab runs against, or null. */
     db: target,
+    text: () => ed.text(),
+    snippetId: () => snippetId,
     onShow: () => ed.focus(),
     dispose() {
       set?.close(); // frees an open result stream too
       ed.destroy();
       offDbs();
       offSettings();
+      offSnippets();
+      offTitle?.dispose?.();
     },
   };
 }

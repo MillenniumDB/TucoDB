@@ -1,14 +1,14 @@
 // The Databases section of the Explorer: a tree, not a selection (each tab picks its own database).
 // Each database expands to its node labels and edge types, and those to their properties
-// (schema-tree.js). Click expands; the ▷ button on hover (or Enter) opens a new tab that runs a query
-// on the row: a database's default query, or one on a label, edge type or property.
-// Right-click a database to run a query, Rename or Delete; F2 renames, Delete deletes.
+// (schema-tree.js). Click expands; on hover, ▷ (or Enter) opens a new tab that runs the row's query
+// (a database's default query, or one on a label, edge type or property) and copy copies it.
+// Right-click a database to run or copy its query, Rename or Delete; F2 renames, Delete deletes.
 
-import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { confirmDialog, contextMenu, h, toast } from "../dom.js";
 import { icon } from "../icons.js";
-import { createSchemaRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
+import { DEFAULT_QUERY } from "../views/query.js";
+import { createSchemaRows, queryActions, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 
 const LOADING = { qm: "Importing…", db: "Opening…", empty: "Creating…" };
 
@@ -42,17 +42,19 @@ export function initDbList(list, onEmpty) {
 
   function item(db) {
     const open = expanded.has(db);
-    // Like every row: a new tab that runs its query (here the default one, every edge) right away.
-    const runQuery = () => actions.run("openQueryOn", db, { run: true });
+    // Like every row: ▷ opens a new tab that runs its query (here the default one, every edge),
+    // copy copies it.
+    const acts = queryActions(db, () => DEFAULT_QUERY, db.name);
     return treeRow({
       // The icon says the kind (a file opened from disk, or a database in memory); the grey text
       // says where it lives (the file's name, or "memory").
       id: `db:${db.name}`, depth: 0, kind: "db", name: db.name, ...where(db),
       expanded: open,
       onToggle: () => { if (open) expanded.delete(db); else expanded.add(db); draw(); },
-      onOpen: runQuery, action: { icon: "play", label: "Run a query on it" },
+      onOpen: acts.onOpen, action: acts.action, extra: acts.extra,
       onMenu: (e) => contextMenu(e, [
-        { icon: "play", label: "Run a query on it", kbd: "Enter", onClick: runQuery },
+        { icon: "play", label: "Run a query on it", kbd: "Enter", onClick: acts.onOpen },
+        { icon: "copy", label: "Copy query", onClick: acts.extra[0].onClick },
         "-",
         { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) },
         "-",
