@@ -94,7 +94,7 @@ export function createResults({ headExtra = [] } = {}) {
     /** A rows result (result-set.js): the grid shows it and follows it as more rows load. */
     rows(set) {
       offSet?.();
-      const badge = () => bar.setBadge("table", `${set.rows.length.toLocaleString("en-US")}${set.state === "more" ? "+" : ""}`);
+      const badge = () => bar.setBadge("table", `${set.rows.length.toLocaleString("en-US")}${set.running ? "+" : ""}`);
       badge();
       offSet = set.onChange(badge);
       if (!set.columns.length) {

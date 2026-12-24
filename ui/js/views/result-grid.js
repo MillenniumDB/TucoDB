@@ -8,12 +8,11 @@ import { exportCsv } from "./export.js";
 import { createGrid } from "./grid.js";
 
 const STATUS = {
-  more: (n) => `${n} loaded · more as you scroll`,
   done: (n) => n,
   capped: (n) => `${n} · stopped at the max rows setting`,
   stopped: (n) => `Stopped after ${n}`,
   timedout: (n) => `Timed out after ${n}`,
-  evicted: (n) => `${n} · a write to this database closed the rest. Run again to load more`,
+  evicted: (n) => `${n} · a write to this database stopped the loading. Run again for all of them`,
 };
 
 export function createResultGrid() {
@@ -22,7 +21,6 @@ export function createResultGrid() {
   let exporting = null; // AbortController while an export runs
 
   const grid = createGrid({
-    onMore: () => set?.more(),
     onDetail: (cell) => showDetail(cell),
     onMenu: (e, cell) => contextMenu(e, [
       { icon: "copy", label: "Copy value", kbd: "Ctrl C", onClick: () => copy(copyText(cell.value), "Value") },
@@ -88,7 +86,7 @@ export function createResultGrid() {
 
   function draw() {
     const n = plural(set.rows.length, "row");
-    status.textContent = (STATUS[set.state] ?? (() => (set.rows.length ? `${n} so far` : "Running…")))(n);
+    status.textContent = (STATUS[set.state] ?? (() => (set.rows.length ? `Loading… ${n}` : "Running…")))(n);
     status.className = `rg-status ${["stopped", "timedout", "evicted", "capped"].includes(set.state) ? "warn" : ""}`;
     spinner.hidden = !set.running;
   }

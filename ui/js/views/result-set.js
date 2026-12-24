@@ -1,22 +1,24 @@
-// One run of a query in a tab: it opens the result, loads the first batch, then loads more
-// batches when the grid asks (as you scroll), until the rows run out or reach the cap.
+// One run of a query in a tab: it opens the result and fetches every row, BATCH at a time, until
+// the rows run out, reach the cap, or it is stopped. start() resolves after the first batch, so the
+// first rows show at once; the rest keep loading in the background (onChange after each batch).
 //
-//   const set = createResultSet(db, text, { batchSize, cap, timeoutMs });
+//   const set = createResultSet(db, text, { cap, timeoutMs });
 //   set.onChange(fn); await set.start();
 //   set.kind      "rows" | "update" | "explain", once known
-//   set.state     "running"  opening it or fetching a batch
-//                 "more"     idle, with more rows to load (set.more())
+//   set.state     "running"  opening it or fetching rows
 //                 "done"     every row is loaded
 //                 "capped"   stopped at the max-rows setting
 //                 "stopped" | "timedout" | "evicted" (a write closed it) | "failed" (set.error)
 //   set.columns, set.rows, set.summary (update), set.report (explain)
-//   set.activeMs  time spent running, which is what the timeout counts: a result left open while
-//                 you read it never times out
+//   set.activeMs  time spent running, which is what the timeout counts
 //   set.stop(), set.close()
 
 const ENDED = new Set(["done", "capped", "stopped", "timedout", "evicted", "failed"]);
 
-export function createResultSet(db, text, { batchSize, cap, timeoutMs }) {
+/** Rows fetched from the engine at a time: how often the count and the grid catch up. */
+const BATCH = 4096;
+
+export function createResultSet(db, text, { cap, timeoutMs }) {
   const controller = new AbortController();
   const listeners = new Set();
   let stream = null;
@@ -44,7 +46,6 @@ export function createResultSet(db, text, { batchSize, cap, timeoutMs }) {
       return () => listeners.delete(fn);
     },
     start,
-    more,
     stop,
     close,
   };
@@ -72,37 +73,39 @@ export function createResultSet(db, text, { batchSize, cap, timeoutMs }) {
 
   async function start() {
     try {
-      const res = await timed(() => db.run(text, { batchSize, signal: controller.signal }));
+      const res = await timed(() => db.run(text, { batchSize: BATCH, signal: controller.signal }));
       set.kind = res.kind;
       if (res.kind === "update") { set.summary = res.summary; return end("done"); }
       if (res.kind === "explain") { set.report = res.report; return end("done"); }
       stream = res;
       set.columns = res.columns;
       stream.onEvict = () => { if (!set.ended) end("evicted"); };
-      await fetch();
+      if (await fetchBatch()) loadRest(); // not awaited: start() resolves with the first rows
     } catch (err) {
       fail(err);
     }
   }
 
-  async function more() {
-    if (set.state !== "more") return;
+  async function loadRest() {
     try {
-      await fetch();
+      while (await fetchBatch());
     } catch (err) {
       fail(err);
     }
   }
 
-  async function fetch() {
-    const want = Math.min(batchSize, cap - set.rows.length);
+  /** Fetch one batch. Returns true if there are more rows to fetch. */
+  async function fetchBatch() {
+    if (set.ended) return false;
+    if (controller.signal.aborted) { end(timedOut ? "timedout" : "stopped"); return false; } // between batches
+    const want = Math.min(BATCH, cap - set.rows.length);
     const batch = await timed(() => stream.next(want));
-    if (set.ended) return; // evicted meanwhile
+    if (set.ended) return false; // evicted meanwhile
     for (const row of batch.rows) set.rows.push(row);
-    if (batch.done || !batch.rows.length) return end("done");
-    if (set.rows.length >= cap) return end("capped");
-    set.state = "more";
+    if (batch.done || !batch.rows.length) { end("done"); return false; }
+    if (set.rows.length >= cap) { end("capped"); return false; }
     changed();
+    return true;
   }
 
   function fail(err) {

@@ -4,7 +4,6 @@ const KEY = "tucodb-ui:settings";
 
 export const DEFAULTS = {
   maxRows: 1_000_000, // rows kept in memory for one result
-  batchSize: 4096,    // rows fetched per batch
   timeoutSec: 30,     // query timeout, 0 = none
   sideWidth: 288,
   sideCollapsed: false,
@@ -15,8 +14,7 @@ export const DEFAULTS = {
 let values = { ...DEFAULTS };
 try {
   const stored = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-  // Before 4096, every setting was saved, so the old default of 1000 would stick forever.
-  if (stored.batchSize === 1000) delete stored.batchSize;
+  delete stored.batchSize; // no longer a setting: fixed in result-set.js
   values = { ...DEFAULTS, ...stored };
 } catch {
   // Unreadable or unavailable storage: start from the defaults.
@@ -53,5 +51,5 @@ export function onChange(fn) {
 
 /** Restore the engine settings to their defaults (layout is left alone). */
 export function resetEngine() {
-  for (const key of ["maxRows", "batchSize", "timeoutSec"]) set(key, DEFAULTS[key]);
+  for (const key of ["maxRows", "timeoutSec"]) set(key, DEFAULTS[key]);
 }

@@ -19,7 +19,7 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 | :--- | :--- |
 | Hosting | Static site only. Local mode through WASM (`js/conn/local.js`). `remote.js` and serving `ui/` from `tucodb-server` come later. |
 | Editor | CodeMirror 6, bundled once from pinned versions into `vendor/codemirror/codemirror.js`. |
-| Results table | Our own virtualization: fixed row height, only visible rows in the DOM, batches via `nextBatch()`. Max rows kept in memory is a setting, default 1,000,000. |
+| Results table | Our own virtualization: fixed row height, only visible rows in the DOM. Every row of a result is fetched (4,096 at a time, fixed in code), the first ones shown at once; max rows kept in memory is a setting, default 1,000,000. |
 | Tabs and panes | dockview-core, vendored. Home tab pinned first and not closable. |
 | Split panes | Our own (sidebar width, editor/results split), with snap to collapse. |
 | Icons | Lucide subset in `js/icons.js`, ISC license header kept. |
@@ -100,7 +100,7 @@ Explain and Explain analyze also work from the Run menu and the toolbar since M3
 
 ### M4 Results grid
 - [x] Fixed row height, sticky header and row numbers, only visible rows in the DOM
-- [x] Fetch the next batch while scrolling
+- [x] Fetch every row in the background after the first batch shows (it was on demand while scrolling until 2026-12-24)
 - [x] Stop at the max-rows setting with a clear notice
 - [x] Render every value type: node, edge, path, tensor, list, dict, null
 - [x] Detail panel for long or nested values
@@ -111,8 +111,8 @@ Explain and Explain analyze also work from the Run menu and the toolbar since M3
 Done when 1,000,000 rows scroll smoothly and memory stays bounded at the cap.
 
 How it works:
-- **Batches on demand.** The first batch shows at once and the stream stays open; the grid asks for the next batch as you near the last loaded row, until the rows run out or reach the max rows setting.
-- **Timeout.** The engine client times a stream from when it opens, so a result left open while you read would time out. The UI times only the steps that run (opening, fetching a batch) and adds them up.
+- **All rows, in the background.** The first batch shows at once, then the rest keep loading on their own ("Loading… 48,000 rows", Stop keeps what is in) until the rows run out or reach the max rows setting. Fetching on demand while scrolling was tried first and dropped: people expect a query to give all its rows. Messages and History record the run once it ends. The batch size is not a setting.
+- **Timeout.** The UI times the steps that run (opening, each batch) and adds them up, so the timeout covers the whole fetch.
 - **Writes.** The engine refuses a write while a result stream is open on the same database (reads and other databases are fine). `conn/local.js` then closes the open results on that database and retries the write; those results keep their rows and say a write closed the rest.
 - **CSV export** writes every row: from memory if the result is complete, else by running the query again (a query that returns rows never writes) and streaming it to the file. Chrome and Edge write straight to disk through a save dialog; other browsers gather the file in memory first.
 - **Measured** with 1,000,000 rows (family cross product): 17 s to load by jumping to the end, 32 rows in the DOM, about 210 MB of heap, 60 fps median while scrolling. Results taller than 15,000,000 px scroll scaled, so the scrollbar keeps working past browser height limits.

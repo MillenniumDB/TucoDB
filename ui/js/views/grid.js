@@ -1,10 +1,9 @@
 // Results grid: fixed-height rows, a sticky header and row numbers, and only the rows in view
 // in the DOM, so a million rows scroll like ten.
 //
-//   const grid = createGrid({ onMore, onDetail, onMenu });
+//   const grid = createGrid({ onDetail, onMenu });
 //   grid.setData(columns, rows)   a new result; rows is read live, so call grid.update() as it grows
 //   grid.setFilter(text)          show only loaded rows whose text contains it; returns the match count
-//   onMore()                      the view is near the last loaded row: load more if you can
 //   onDetail({ column, value })   Enter or double-click on a cell
 //   onMenu(event, { column, value, row })   right-click on a cell
 //
@@ -19,9 +18,8 @@ const MAX_PX = 15_000_000;     // tallest scroll area browsers handle; taller re
 const SAMPLE = 500;            // rows looked at to size columns
 const COL_MIN = 64;
 const COL_MAX = 420;
-const NEAR_END = 3;            // ask for more when this many screens from the last loaded row
 
-export function createGrid({ onMore, onDetail, onMenu }) {
+export function createGrid({ onDetail, onMenu }) {
   const head = h("div", { class: "grid-head", role: "row" });
   const body = h("div", { class: "grid-rows", role: "rowgroup" });
   const inner = h("div", { class: "grid-inner" }, head, body);
@@ -181,7 +179,6 @@ export function createGrid({ onMore, onDetail, onMenu }) {
       rowEl.firstChild.textContent = index + 1;
       for (let c = 0; c < columns.length; c++) fillCell(rowEl.children[c + 1], data[c], c, sel && sel.r === r && sel.c === c);
     }
-    if (count() && first + n >= count() - NEAR_END * Math.ceil(viewH / rowH) && !view) onMore?.();
   }
 
   function fillCell(cell, value, c, selected) {

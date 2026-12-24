@@ -100,33 +100,26 @@ export function create(params = {}, api = null) {
     set?.close(); // the previous result frees its stream
     stuck = false;
     const current = createResultSet(db, text, {
-      batchSize: settings.get("batchSize"),
       cap: settings.get("maxRows"),
       timeoutMs: settings.get("timeoutSec") * 1000,
     });
     set = current;
-    // Stop, the timer and Run follow whichever step is loading: the first batch, or one fetched
-    // later while scrolling.
+    // Stop, the timer and Run follow the run until every row is in (rows keep loading after the
+    // first batch shows).
     current.onChange(() => { if (set === current && current.running !== running) setRunning(current.running); });
     setRunning(true);
     results.running();
     await current.start();
     if (set !== current) return; // another run replaced it
     report(current);
-    let logged = current.state;
-    current.onChange(() => {
-      if (!current.ended || current.state === logged) return;
-      logged = current.state;
-      results.log(rowsLog(current));
-    });
   }
 
-  /** Show what the first step of a run gave, and log it in Messages and the history. */
+  /** Show what the first step of a run gave, and log it in Messages and the history (rows: once all are in). */
   function report(s) {
     const ms = s.activeMs;
     const log = (entry) => {
       results.log(entry);
-      history.add({ text: s.text, db: s.db.name, ms, status: entry.status, note: entry.text });
+      history.add({ text: s.text, db: s.db.name, ms: entry.ms ?? ms, status: entry.status, note: entry.text });
     };
     if (s.state === "failed") {
       results.error(s.error);
@@ -147,7 +140,14 @@ export function create(params = {}, api = null) {
       log({ status: "warn", text: whyStopped(s), ms, query: s.text });
     } else {
       results.rows(s);
-      log(rowsLog(s));
+      if (s.ended) log(rowsLog(s));
+      else {
+        const off = s.onChange(() => {
+          if (!s.ended) return;
+          off();
+          log(rowsLog(s));
+        });
+      }
     }
   }
 
@@ -156,12 +156,11 @@ export function create(params = {}, api = null) {
   function rowsLog(s) {
     const n = plural(s.rows.length, "row");
     const text = {
-      more: `${n}, more as you scroll`,
       done: n,
       capped: `${n}, stopped at the max rows setting`,
-      evicted: `${n}, the rest closed by a write to ${s.db.name}`,
+      evicted: `${n}, loading stopped by a write to ${s.db.name}`,
     }[s.state] ?? `${whyStopped(s)} after ${n}`;
-    return { status: s.state === "more" || s.state === "done" ? "ok" : "warn", text, ms: s.activeMs, query: s.text };
+    return { status: s.state === "done" ? "ok" : "warn", text, ms: s.activeMs, query: s.text };
   }
 
   function stop() {

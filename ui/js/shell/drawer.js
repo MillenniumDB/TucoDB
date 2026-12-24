@@ -8,8 +8,6 @@ import { onThemeChange, setTheme, themeChoice } from "../theme.js";
 const NUMBERS = [
   { key: "maxRows", label: "Max rows in memory", min: 1000, max: 10_000_000, step: 1000,
     help: "A result stops loading at this many rows. Higher values use more memory." },
-  { key: "batchSize", label: "Batch size", min: 64, max: 100_000, step: 64,
-    help: "Rows fetched from the engine at a time." },
   { key: "timeoutSec", label: "Query timeout (seconds)", min: 0, max: 3600, step: 1,
     help: "Stop a query after this long. 0 means no limit." },
 ];
