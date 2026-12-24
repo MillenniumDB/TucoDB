@@ -5,9 +5,11 @@ import { createDockview } from "../../vendor/dockview/dockview-core.js";
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { button } from "../dom.js";
+import { tip } from "../platform.js";
 import * as home from "../views/home.js";
 import * as query from "../views/query.js";
 import { Tab } from "./tab.js";
+import { initTabActions } from "./tab-actions.js";
 
 const VIEWS = { home, query };
 const HOME = "home";
@@ -22,13 +24,15 @@ class ViewRenderer {
     this.instance = this.view.create(params, api);
     this.element.append(this.instance.element);
     instances.set(api.id, this.instance);
-    this.id = api.id;
+    this.api = api;
   }
   onShow() { this.instance?.onShow?.(); }
   onHide() { this.instance?.onHide?.(); }
   dispose() {
-    instances.delete(this.id);
-    this.instance?.dispose?.();
+    if (!this.instance) return;
+    tabActions.closed(this.api, this.instance);
+    instances.delete(this.api.id);
+    this.instance.dispose?.();
   }
 }
 
@@ -36,13 +40,14 @@ class ViewRenderer {
 class AddTabAction {
   constructor(group) {
     // Full control size, so it is as easy to hit as a tab.
-    this.element = button({ icon: "plus", title: "New query (Alt+N)", class: "btn icon add-tab", onClick: () => newQuery(group) });
+    this.element = button({ icon: "plus", title: tip("New query", "Alt+N"), class: "btn icon add-tab", onClick: () => newQuery(group) });
   }
   init() {}
   dispose() {}
 }
 
 let dock;
+let tabActions;
 let counter = 0;  // panel ids
 let untitled = 0; // "Untitled-N" titles
 const instances = new Map(); // panel id -> view instance
@@ -78,6 +83,7 @@ export function initDock() {
   dock.onDidMovePanel(keepHomeFirst);
   dock.onDidAddPanel(keepHomeFirst);
 
+  tabActions = initTabActions({ dock, instances, newQuery });
   actions.register("newQuery", () => newQuery());
   actions.register("goHome", () => dock.getPanel(HOME)?.api.setActive());
   // The Explorer's ▷ buttons: a new query tab on db; opts: { text, run, title } opens it with that
@@ -109,6 +115,8 @@ export function initDock() {
   dock.onDidAddPanel(syncDb);
   // Return whether a tab handled it, so the key is left alone otherwise.
   actions.register("runQuery", () => !!activeWith("run")?.run());
+  actions.register("explainQuery", () => !!activeWith("run")?.run("explain"));
+  actions.register("switchPane", () => activeWith("switchPane")?.switchPane());
   actions.register("analyzeQuery", () => !!activeWith("run")?.run("analyze"));
   actions.register("stopQuery", () => !!activeWith("stop")?.stop());
   return dock;

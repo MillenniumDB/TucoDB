@@ -101,7 +101,7 @@ export function createSelection({ scroller, rowCount, colCount, hit, reveal, onC
 
   /** Handle a key; returns true if it was one of ours. page: rows in a Page Up/Down. */
   function key(e, page) {
-    if (empty()) return false;
+    if (empty() || e.altKey) return false; // Alt+Page Up/Down change tabs
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "a") { set("all", { r: 0, c: 0 }); return true; }
     const at = sel?.f ?? { r: 0, c: 0 };
@@ -137,6 +137,7 @@ export function createSelection({ scroller, rowCount, colCount, hit, reveal, onC
       if (!inside && sel?.kind !== "all") set(kind, { r, c });
       return true;
     },
+    start() { if (!sel) set("cells", { r: 0, c: 0 }); },
     clear() { stopDrag?.(); sel = null; onChange(); },
     get dragging() { return !!stopDrag; },
   };

@@ -6,6 +6,7 @@
 import * as actions from "../actions.js";
 import { contextMenu, h } from "../dom.js";
 import { icon } from "../icons.js";
+import { tip } from "../platform.js";
 
 const tabs = new Map(); // panel id -> Tab
 
@@ -35,7 +36,7 @@ export class Tab {
     tabs.set(api.id, this);
 
     if (!this.pinned) {
-      const close = h("button", { type: "button", class: "x", title: "Close tab", "aria-label": `Close ${title}` }, icon("x"));
+      const close = h("button", { type: "button", class: "x", title: tip("Close tab", "Alt+W"), "aria-label": `Close ${title}` }, icon("x"));
       close.addEventListener("pointerdown", (e) => e.stopPropagation()); // don't start a drag or activate
       close.addEventListener("click", (e) => { e.stopPropagation(); api.close(); });
       this.element.addEventListener("auxclick", (e) => { if (e.button === 1) api.close(); });
@@ -72,16 +73,20 @@ export class Tab {
     const { left, right, all } = this.siblings();
     const closeAll = (list) => { for (const p of list) p.api.close(); };
     if (this.pinned) {
-      contextMenu(e, [{ label: "Close all query tabs", disabled: !all.length, onClick: () => closeAll(all) }]);
+      contextMenu(e, [
+        { label: "Reopen closed tab", kbd: "Alt+Shift+W", onClick: () => actions.run("reopenTab") },
+        { label: "Close all query tabs", disabled: !all.length, onClick: () => closeAll(all) },
+      ]);
       return;
     }
     const others = all.filter((p) => p.id !== this.api.id);
     // The main entries with icons; closing several tabs is one submenu away.
     contextMenu(e, [
-      { icon: "pencil", label: "Rename", onClick: () => this.startRename() },
+      { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => this.startRename() },
       { icon: "copy", label: "Duplicate", onClick: () => actions.run("duplicateTab", this.api.id) },
       "-",
-      { icon: "x", label: "Close", onClick: () => this.api.close() },
+      { icon: "x", label: "Close", kbd: "Alt+W", onClick: () => this.api.close() },
+      { icon: "undo", label: "Reopen closed tab", kbd: "Alt+Shift+W", onClick: () => actions.run("reopenTab") },
       { label: "Close…", items: [
         { label: "Others", disabled: !others.length, onClick: () => closeAll(others) },
         { label: "To the left", disabled: !left.length, onClick: () => closeAll(left) },
@@ -109,8 +114,8 @@ export class Tab {
     for (const ev of ["pointerdown", "mousedown", "click", "dblclick"]) input.addEventListener(ev, (e) => e.stopPropagation());
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();
-      if (e.key === "Enter") { e.preventDefault(); finish(true); }
-      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+      if (e.key === "Enter") { e.preventDefault(); finish(true); actions.run("focusActiveTab"); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false); actions.run("focusActiveTab"); }
     });
     input.addEventListener("input", () => { input.style.width = `${Math.max(60, input.value.length * 7.5 + 16)}px`; });
     // Double-clicking a tab that wasn't active activates it first, and it then focuses its editor:

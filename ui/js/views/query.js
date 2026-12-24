@@ -9,6 +9,7 @@ import { button, contextMenu, h, menu, promptDialog, toast } from "../dom.js";
 import { createEditor } from "../editor/editor.js";
 import { duration, mutationSummary, plural } from "../format.js";
 import { icon } from "../icons.js";
+import { tip } from "../platform.js";
 import * as settings from "../settings.js";
 import * as snippets from "../snippets.js";
 import { setTabDirty } from "../shell/tab.js";
@@ -27,22 +28,22 @@ export function create(params = {}, api = null) {
   let set = null;   // the last run (result-set.js): set.running while a step of it is loading
   let stuck = false; // the force-stop offer is showing
 
-  const runBtn = button({ label: "Run", icon: "play", variant: "primary", title: "Run (Ctrl+Enter)", onClick: () => run() });
-  const stopBtn = button({ label: "Stop", icon: "stop", variant: "danger", title: "Stop (Esc)", disabled: true, onClick: () => stop() });
+  const runBtn = button({ label: "Run", icon: "play", variant: "primary", title: tip("Run", "Ctrl+Enter"), onClick: () => run() });
+  const stopBtn = button({ label: "Stop", icon: "stop", variant: "danger", title: tip("Stop", "Esc"), disabled: true, onClick: () => stop() });
   const runOptsBtn = button({ icon: "chevD", variant: "primary", title: "Run options" });
   const runMenu = menu(runOptsBtn, [
-    { icon: "play", label: "Run", kbd: "Ctrl ↵", onClick: () => run() },
-    { icon: "tree", label: "Explain", hint: "The plan, without running", onClick: () => run("explain") },
-    { icon: "gauge", label: "Explain analyze", hint: "Runs it and times each step", kbd: "Ctrl ⇧ ↵", onClick: () => run("analyze") },
+    { icon: "play", label: "Run", kbd: "Ctrl+Enter", onClick: () => run() },
+    { icon: "tree", label: "Explain", hint: "The plan, without running", kbd: "Alt+X", onClick: () => run("explain") },
+    { icon: "gauge", label: "Explain analyze", hint: "Runs it and times each step", kbd: "Ctrl+Shift+Enter", onClick: () => run("analyze") },
   ]);
-  const explainBtn = button({ label: "Explain", icon: "tree", size: "sm", title: "Explain: the plan, without running", onClick: () => run("explain") });
-  const analyzeBtn = button({ label: "Analyze", icon: "gauge", size: "sm", title: "Explain analyze (Ctrl+Shift+Enter)", onClick: () => run("analyze") });
+  const explainBtn = button({ label: "Explain", icon: "tree", size: "sm", title: tip("Explain: the plan, without running", "Alt+X"), onClick: () => run("explain") });
+  const analyzeBtn = button({ label: "Analyze", icon: "gauge", size: "sm", title: tip("Explain analyze", "Ctrl+Shift+Enter"), onClick: () => run("analyze") });
   const timerText = h("span", { text: "—" });
   const timer = h("span", { class: "timer", title: "Total query time" }, icon("clock"), timerText);
   const dbChip = h("button", { type: "button", class: "chip", title: "Database this tab runs against" });
   const dbMenu = menu(dbChip, []);
 
-  const saveBtn = button({ icon: "bookmark", size: "sm", title: "Save as snippet (Ctrl+S)", onClick: (e) => onSaveClick(e) });
+  const saveBtn = button({ icon: "bookmark", size: "sm", title: tip("Save as snippet", "Ctrl+S"), onClick: (e) => onSaveClick(e) });
   const toolbar = h("div", { class: "toolbar" },
     h("div", { class: "split-btn" }, runBtn, runMenu),
     stopBtn, timer,
@@ -247,7 +248,7 @@ export function create(params = {}, api = null) {
     ]);
     if (!set?.running) setRunEnabled(!!db);
     // A disabled button shows no tooltip in every browser: the wrapper carries the reason.
-    runBtn.title = db ? "Run (Ctrl+Enter)" : "";
+    runBtn.title = db ? tip("Run", "Ctrl+Enter") : "";
     runBtn.parentElement.title = db ? "" : "No database yet: import data or start an empty database to run queries";
     results.setHasDb(!!db);
   }
@@ -289,6 +290,13 @@ export function create(params = {}, api = null) {
     if (key === "editorHeight" || key === "resultsCollapsed") sync();
   });
 
+  /** Alt+R: from the editor to the results (opened if collapsed), and back. */
+  function switchPane() {
+    if (results.el.contains(document.activeElement)) { ed.focus(); return; }
+    setCollapsed(false);
+    results.focus();
+  }
+
   // ---------- Snippet ----------
 
   // A tab opened from a snippet (or saved as one) is linked to it: its title is the snippet's name
@@ -302,7 +310,7 @@ export function create(params = {}, api = null) {
     if (snippetId && !s) snippetId = null; // deleted
     if (s && api && api.title !== s.name) api.setTitle(s.name); // renamed elsewhere
     saveBtn.classList.toggle("on", !!s);
-    saveBtn.title = s ? `Save to "${s.name}" (Ctrl+S)` : "Save as snippet (Ctrl+S)";
+    saveBtn.title = tip(s ? `Save to "${s.name}"` : "Save as snippet", "Ctrl+S");
     if (api) setTabDirty(api.id, !!s && s.text !== ed.text());
   }
 
@@ -346,7 +354,7 @@ export function create(params = {}, api = null) {
     if (!linked()) { saveNew(); return; }
     e.stopPropagation(); // the document's click would close the menu right away
     contextMenu(e, [
-      { icon: "bookmark", label: "Save", kbd: "Ctrl S", onClick: save },
+      { icon: "bookmark", label: "Save", kbd: "Ctrl+S", onClick: save },
       { icon: "plus", label: "Save as new snippet…", onClick: saveNew },
     ]);
   }
@@ -370,6 +378,8 @@ export function create(params = {}, api = null) {
     db: target,
     text: () => ed.text(),
     snippetId: () => snippetId,
+    switchPane,
+    focus: () => ed.focus(),
     onShow: () => ed.focus(),
     dispose() {
       set?.close(); // frees an open result stream too

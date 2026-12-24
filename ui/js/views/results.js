@@ -65,6 +65,13 @@ export function createResults({ headExtra = [] } = {}) {
   return {
     el,
 
+    /** Put the keys in what is showing: the rows, the plan, or else the pane's tab. */
+    focus() {
+      const pane = Object.values(panes).find((p) => !p.hidden);
+      if (pane.contains(grid.el)) grid.focus();
+      else (pane.querySelector("[role=tree]") ?? bar.el.querySelector("[aria-selected=true]")).focus();
+    },
+
     /** Whether the tab has a database: before the first run, says so (and offers Import data) if not. */
     setHasDb(has) {
       const first = panes.table.firstElementChild;

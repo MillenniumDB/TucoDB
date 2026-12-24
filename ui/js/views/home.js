@@ -10,26 +10,16 @@ import { button, h } from "../dom.js";
 import * as history from "../history.js";
 import { icon } from "../icons.js";
 import { ago } from "../shell/history-list.js";
+import { menuKeys } from "../platform.js";
 import { createSampleCards } from "../shell/samples.js";
+import { createShortcutList } from "../shell/shortcuts.js";
 
 const RECENT = 5;
 const STATUS_ICON = { ok: "check", bad: "alert", warn: "ban" };
 
 const CARDS = [
-  { act: "openImport", icon: "upload", title: "Import data", text: "Open a .db file, import a .qm file, or start with an empty database", primary: true },
-  { act: "newQuery", icon: "terminal", title: "New query", text: "Start writing MQL", kbd: "Alt N" },
-];
-
-export const SHORTCUTS = [
-  ["Run query", ["Ctrl", "Enter"]],
-  ["Explain analyze", ["Ctrl", "Shift", "Enter"]],
-  ["Save as snippet", ["Ctrl", "S"]],
-  ["Stop query", ["Esc"]],
-  ["Suggestions", ["Ctrl", "Space"]],
-  ["Comment line", ["Ctrl", "/"]],
-  ["New query tab", ["Alt", "N"]],
-  ["Toggle sidebar", ["Ctrl", "B"]],
-  ["Settings", ["Ctrl", ","]],
+  { act: "openImport", icon: "upload", title: "Import data", text: "Open a .db file, import a .qm file, or start with an empty database", kbd: "Alt+I", primary: true },
+  { act: "newQuery", icon: "terminal", title: "New query", text: "Start writing MQL", kbd: "Alt+N" },
 ];
 
 export function create() {
@@ -61,14 +51,13 @@ export function create() {
           h("p", { text: "Open a database, write MQL and see what turns up. Everything runs right here in your browser." }))),
       h("div", { class: "cards two" },
         CARDS.map((c) => h("button", { type: "button", class: c.primary ? "card primary" : "card", onClick: () => actions.run(c.act) },
-          h("div", { class: "ci" }, icon(c.icon)), c.kbd && h("kbd", { text: c.kbd }), h("b", { text: c.title }), h("span", { text: c.text })))),
+          h("div", { class: "ci" }, icon(c.icon)), c.kbd && h("kbd", { text: menuKeys(c.kbd) }), h("b", { text: c.title }), h("span", { text: c.text })))),
       h("div", { class: "h3" }, icon("graph"), "Try a sample"),
       sampleCards.el,
       h("div", { class: "h3" }, icon("history"), "Recent"),
       recent,
       h("div", { class: "h3" }, icon("keyboard"), "Shortcuts"),
-      h("div", { class: "keys" },
-        SHORTCUTS.map(([label, keys]) => h("div", {}, label, h("span", {}, keys.map((k, i) => [i ? " " : null, h("kbd", { text: k })])))))));
+      createShortcutList()));
 
   drawRecent();
   const offHist = history.onChange(drawRecent);

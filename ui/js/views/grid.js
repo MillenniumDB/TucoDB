@@ -341,7 +341,11 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
       select.clear(); // and draws
       return count();
     },
-    focus: () => scroller.focus({ preventScroll: true }),
+    /** Put the keys in the grid, on its first cell if none is selected. */
+    focus() {
+      scroller.focus({ preventScroll: true });
+      select.start();
+    },
   };
 
   function applyFilter(needle) {

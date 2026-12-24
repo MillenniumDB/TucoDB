@@ -2,6 +2,7 @@
 
 import * as actions from "../actions.js";
 import { icon } from "../icons.js";
+import { tip } from "../platform.js";
 import * as settings from "../settings.js";
 import { currentTheme, onThemeChange, toggleTheme } from "../theme.js";
 import { splitter } from "./split.js";
@@ -48,6 +49,9 @@ export function initFrame() {
     const el = e.target.closest("[data-act]");
     if (el && el.getAttribute("aria-disabled") !== "true") actions.run(el.dataset.act);
   });
+
+  rail.querySelector('[data-act="toggleSidebar"]').dataset.tip = tip("Query workspace", "Ctrl+B");
+  rail.querySelector('[data-act="openSettings"]').dataset.tip = tip("Settings", "Ctrl+,");
 
   const themeBtn = rail.querySelector('[data-act="toggleTheme"]');
   const showTheme = () => {

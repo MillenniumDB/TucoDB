@@ -44,6 +44,7 @@ ui/
     icons.js          Lucide icons
     settings.js       user settings and remembered sizes (localStorage)
     theme.js          system / light / dark
+    platform.js       key names in tooltips and menus (⌘ and ⌥ on a Mac)
     format.js         text for values, durations and update summaries
     dbs.js            the loaded databases and the current one
     files.js          accepted file types and their size limits
@@ -52,7 +53,7 @@ ui/
     samples.js        the sample databases and their example queries
     conn/local.js     the engine in a Web Worker; the only module that imports vendor/tucodb
     editor/           CodeMirror setup and theme (editor.js), MQL highlighting and completions (mql.js)
-    shell/            frame (rail, sidebar width), sidebar and its resizable sections (databases tree with each schema, history, snippets), dock and tab, settings drawer, import drawer and its review list, samples (Home's cards, the drawer's rows), keys, split, status
+    shell/            frame (rail, sidebar width), sidebar and its resizable sections (databases tree with each schema, history, snippets), dock and tab, tab-actions (moving between tabs, close and reopen), settings drawer, import drawer and its review list, samples (Home's cards, the drawer's rows), keys, shortcuts (their list), split, status
     views/            one module per tab type (home.js, query.js); inside query tabs: results.js (Results, Plan, Messages), result-set.js (one run: loads batches on demand, timeout), result-grid.js (status bar, filter, copying), grid.js (the virtual grid), grid-select.js (its selection), value-card.js (the full value of a cut-off cell), export.js (CSV), plan.js + plan-parse.js (the plan view, from the EXPLAIN text)
   vendor/
     codemirror/       CodeMirror 6 bundled into one ESM file, and its license

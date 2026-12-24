@@ -9,6 +9,7 @@ import {
 } from "../../vendor/codemirror/codemirror.js";
 import { button, h } from "../dom.js";
 import { icon } from "../icons.js";
+import { tip } from "../platform.js";
 
 const COUNT_MAX = 999; // counting stops here, shown as "999+"
 
@@ -37,7 +38,7 @@ function createPanel(view) {
   const replaceRow = h("div", { class: "find-row", hidden: true },
     h("label", { class: "find-field" }, replace),
     tool("replace", "Replace (Enter)", () => replaceNext(view)),
-    tool("replaceAll", "Replace all (Ctrl+Alt+Enter)", () => replaceAll(view)));
+    tool("replaceAll", tip("Replace all", "Ctrl+Alt+Enter"), () => replaceAll(view)));
   const expand = h("button", { type: "button", class: "find-expand", title: "Toggle replace", "aria-label": "Toggle replace", "aria-expanded": "false",
     onClick: () => {
       replaceRow.hidden = !replaceRow.hidden;

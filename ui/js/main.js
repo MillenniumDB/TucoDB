@@ -6,6 +6,7 @@ import { initDrawer } from "./shell/drawer.js";
 import { initFrame } from "./shell/frame.js";
 import { initImport } from "./shell/import.js";
 import { initKeys } from "./shell/keys.js";
+import { initShortcuts } from "./shell/shortcuts.js";
 import { initSidebar } from "./shell/sidebar.js";
 import { initStatus } from "./shell/status.js";
 
@@ -16,4 +17,5 @@ initDrawer();
 initImport();
 initDock();
 initKeys();
+initShortcuts();
 initStatus();

@@ -2,6 +2,7 @@
 // a new kind of widget is added here first.
 
 import { icon } from "./icons.js";
+import { menuKeys, tip } from "./platform.js";
 
 /**
  * Create an element. props: class, text, style (object), data (object), on<Event> handlers,
@@ -34,7 +35,7 @@ function append(el, children) {
 export function button({ label, icon: name, variant, size, title, kbd, disabled, onClick, ...rest } = {}) {
   const classes = ["btn", variant, size, label ? null : "icon"].filter(Boolean).join(" ");
   return h("button", { type: "button", class: classes, title, "aria-label": label ? null : title, disabled, onClick, ...rest },
-    name && icon(name), label, kbd && h("kbd", { text: kbd }));
+    name && icon(name), label, kbd && h("kbd", { text: menuKeys(kbd) }));
 }
 
 /** A small pill. variant: "acc". */
@@ -94,6 +95,7 @@ export function menu(trigger, items, { align } = {}) {
 
 /**
  * Menu entries: { icon, label, hint, kbd, act, checked, disabled, danger, onClick } or "-".
+ * kbd: its shortcut, written "Ctrl+Shift+Enter" (platform.js).
  * An entry with items: [...] is a submenu, opened on hover, click or Right arrow (Left closes it).
  * swatch: a color key (css .coll-<key>) shown as a dot in the icon's place; color: one for the icon.
  */
@@ -105,7 +107,7 @@ function menuItems(items, close) {
     type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
     class: it.danger ? "danger" : null, disabled: it.disabled, data: it.act ? { act: it.act } : null,
     onClick: () => { close(); it.onClick?.(); },
-  }, lead(it), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: it.kbd }),
+  }, lead(it), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: menuKeys(it.kbd) }),
     it.checked && icon("check", "tick")));
 }
 
@@ -386,7 +388,7 @@ let openDrawer = null;
  * Returns { el, open, close, toggle }.
  */
 export function drawer({ title, body, foot, toggles }) {
-  const closeBtn = button({ icon: "x", title: "Close (Esc)" });
+  const closeBtn = button({ icon: "x", title: tip("Close", "Esc") });
   const el = h("aside", { class: "drawer", "aria-label": title, inert: true },
     h("div", { class: "drawer-head" }, h("h2", { text: title }), closeBtn),
     h("div", { class: "drawer-body" }, body),

@@ -27,7 +27,7 @@ export function createResultGrid() {
     },
     onCopy: () => copy(),
     onMenu: (e) => contextMenu(e, [
-      { icon: "copy", label: "Copy", kbd: "Ctrl C", onClick: () => copy() },
+      { icon: "copy", label: "Copy", kbd: "Ctrl+C", onClick: () => copy() },
       { icon: "table", label: "Copy with column names", onClick: () => copy({ names: true }) },
       { icon: "copy", label: "Copy as JSON", onClick: () => copy({ json: true }) },
     ]),
@@ -43,14 +43,32 @@ export function createResultGrid() {
     h("label", { class: "input-ic rg-filter" }, icon("search"), filterInput), exportBtn);
 
   const el = h("div", { class: "rg" }, bar, h("div", { class: "rg-main" }, grid.el));
+  // Ctrl+F filters: the browser's own search would only see the rows on screen.
+  el.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "f") return;
+    e.preventDefault();
+    filterInput.focus();
+    filterInput.select();
+  });
 
   let filterTimer = 0;
+  let filtered = ""; // the filter applied
+  function applyFilter() {
+    clearTimeout(filterTimer);
+    if (filterInput.value === filtered) return;
+    filtered = filterInput.value;
+    const n = grid.setFilter(filtered);
+    matches.textContent = filtered.trim() ? `${n.toLocaleString("en-US")} ${n === 1 ? "match" : "matches"}` : "";
+  }
   filterInput.addEventListener("input", () => {
     clearTimeout(filterTimer);
-    filterTimer = setTimeout(() => {
-      const n = grid.setFilter(filterInput.value);
-      matches.textContent = filterInput.value.trim() ? `${n.toLocaleString("en-US")} ${n === 1 ? "match" : "matches"}` : "";
-    }, 120);
+    filterTimer = setTimeout(applyFilter, 120);
+  });
+  filterInput.addEventListener("keydown", (e) => { // on to the rows
+    if (e.key !== "Enter" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    applyFilter();
+    grid.focus();
   });
 
   /** Copy the selection: tab-separated, which spreadsheets paste as cells; or as JSON. */
@@ -94,11 +112,12 @@ export function createResultGrid() {
 
   return {
     el,
+    focus: grid.focus,
     /** Show set's rows; the grid follows it as more rows load. */
     show(next) {
       off?.();
       set = next;
-      filterInput.value = "";
+      filterInput.value = filtered = "";
       matches.textContent = "";
       grid.setData(set.columns, set.rows);
       let shown = set.rows.length;

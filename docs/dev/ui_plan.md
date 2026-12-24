@@ -70,7 +70,7 @@ Done when `ui/index.html` shows an empty page in the theme, and one command puts
 - [x] dockview-core vendored; Home tab pinned first, new and close tabs
 - [x] Resizable sidebar and editor/results split, snap to collapse, sizes remembered
 - [x] Settings drawer: theme and engine settings
-- [x] Shortcuts: Ctrl+B, Ctrl+comma, Alt+N, Esc
+- [x] Shortcuts: Ctrl+B, Ctrl+comma, Alt+N, Esc. Later: Alt+W closes a tab and Alt+Shift+W reopens it (browsers keep Ctrl+W, T, N and Tab, so tabs use Alt), Alt+1 to 9 and Alt+Page Up/Down move between tabs, F2 renames, Alt+R switches between editor and results, Alt+X explains, Alt+I imports, Ctrl+F in the results filters, F1 lists them all
 - [x] Delete `ui/prototype/`
 
 Done when it matches the prototype side by side, is usable from 920px wide and scrolls below that, and no JS file is over about 300 lines.
