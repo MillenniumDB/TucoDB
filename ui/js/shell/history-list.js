@@ -1,8 +1,9 @@
-// The History section of the Explorer: every query run this session (history.js: lost on reload),
-// newest first.
+// The History section of the Explorer: the queries run (history.js: kept across reloads), newest
+// first; a query run again on the same database is one entry that counts its runs.
 //
-// Each row: how it went (✓ / ✗ / stopped), the query's first line, and how long ago. Hovering it
-// shows a card (query-card.js) with the whole query highlighted, its database and what came of it. On hover, a copy button and ▷, which (like
+// Each row: how it went last (✓ / ✗ / stopped), the query's first line, its run count when more than
+// one, and how long ago it last ran. Hovering it shows a card (query-card.js) with the whole query
+// highlighted, its database and what came of it. On hover, a copy button and ▷, which (like
 // Enter) opens it in a new tab and runs it; the row itself is not clickable. The tab runs against
 // the database it ran on if that one is still loaded, else as a new tab would.
 // Right-click: Open without running, Run, Copy query, Delete. The header's trash button clears it all.
@@ -41,7 +42,7 @@ export function initHistoryList(section) {
     const first = e.text.split("\n").find((l) => l.trim()) ?? e.text;
     const el = treeRow({
       id: `hist:${e.id}`, depth: 0, kind: `hist ${e.status}`, icon: STATUS_ICON[e.status] ?? "check",
-      name: first.trim(), meta: ago(e.at),
+      name: first.trim(), meta: (e.runs ?? 1) > 1 ? `${e.runs}× · ${ago(e.at)}` : ago(e.at),
       onOpen: () => open(true), action: { icon: "play", label: "Run it again" }, // only the buttons (and Enter) act
       extra: [{ icon: "copy", label: "Copy query", onClick: () => copy(e.text) }],
       onMenu: (ev) => contextMenu(ev, [
@@ -56,14 +57,17 @@ export function initHistoryList(section) {
     // The card: its database and when, the whole query, then what came of it and how long it took.
     attachQueryCard(el, () => ({
       name: e.db, when: agoLong(e.at), text: e.text,
-      details: [{ text: e.note, cls: e.status }, e.ms != null && { text: duration(e.ms) }].filter(Boolean),
+      details: [
+        { text: e.note, cls: e.status }, e.ms != null && { text: duration(e.ms) },
+        (e.runs ?? 1) > 1 && { text: `ran ${e.runs} times, first ${agoLong(e.first ?? e.at)}` },
+      ].filter(Boolean),
     }));
     return el;
   }
 
   async function clearAll() {
     const n = history.all().length;
-    if (!(await confirmDialog({ title: "Clear the history?", text: `This removes ${n.toLocaleString("en-US")} ${n === 1 ? "query" : "queries"} from this session's history.`, confirm: "Clear", danger: true }))) return;
+    if (!(await confirmDialog({ title: "Clear the history?", text: `This removes ${n.toLocaleString("en-US")} ${n === 1 ? "query" : "queries"} from the history.`, confirm: "Clear", danger: true }))) return;
     history.clear();
     toast("History cleared", "trash");
   }
@@ -78,12 +82,14 @@ export function initHistoryList(section) {
 const clearBtn = button({ icon: "trash", size: "sm", title: "Clear history", hidden: true });
 export const clearButton = () => clearBtn;
 
-/** "now", "5m", "3h": short, for the row's grey text (a session rarely lasts longer). */
-function ago(at) {
+/** "now", "5m", "3h", "2d", then a date ("Dec 3"): short, for the row's grey text. */
+export function ago(at) {
   const s = (Date.now() - at) / 1000;
   if (s < 60) return "now";
   if (s < 3600) return `${Math.floor(s / 60)}m`;
-  return `${Math.floor(s / 3600)}h`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  if (s < 7 * 86400) return `${Math.floor(s / 86400)}d`;
+  return new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 async function copy(text) {

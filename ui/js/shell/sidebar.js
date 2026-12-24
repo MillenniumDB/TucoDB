@@ -1,9 +1,8 @@
-// Explorer sidebar: a title, the filter, then the sections (sections.js): databases with their schema
+// Explorer sidebar: a title, then the sections (sections.js): databases with their schema
 // (db-list.js, schema-tree.js), history (history-list.js) and snippets (snippet-list.js).
 
 import * as dbs from "../dbs.js";
 import { button, empty, h } from "../dom.js";
-import { icon } from "../icons.js";
 import { initDbList } from "./db-list.js";
 import { clearButton as historyClear, initHistoryList } from "./history-list.js";
 import { section, stackSections } from "./sections.js";
@@ -32,8 +31,6 @@ export function initSidebar() {
   const secs = h("div", { class: "side-secs" });
   side.append(
     h("div", { class: "side-head" }, h("h2", { text: "Explorer" }), importBtn),
-    h("div", { class: "side-search" },
-      h("label", { class: "input-ic" }, icon("search"), h("input", { class: "input", type: "search", placeholder: "Filter", "aria-label": "Filter explorer" }))),
     secs,
   );
 
