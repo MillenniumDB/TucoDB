@@ -147,7 +147,7 @@ Prerequisites:
 - Rust target: `rustup target add wasm32-unknown-unknown`
 - `wasm-bindgen-cli` matching the workspace `wasm-bindgen` version
 - Node.js >= 20 (`npm install` inside `bindings/wasm`)
-- Optional: `wasm-opt` (from `binaryen`) for smaller release binaries
+- Optional: `wasm-opt` (from `binaryen`) to optimize release binaries further
 
 ```bash
 cd bindings/wasm
