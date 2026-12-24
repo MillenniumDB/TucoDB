@@ -134,3 +134,15 @@
 .sec-body.snips-body { min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; }
 .sec-body.snips-body > .tree.snips { flex: 1; }
 .tree-row.coll.none > .ic { color: var(--tx3); fill: none; }
+/* The card's list of runs (History entries run more than once) */
+.qcard-runs { padding-top: 6px; border-top: 1px solid var(--line); font-size: 11.5px; }
+.qcard-runs[hidden] { display: none; }
+.qcard-runs-head { margin-bottom: 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--tx3); }
+.qcard-run { display: grid; grid-template-columns: 8px 34px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 2px 0; color: var(--tx2); }
+.qcard-run .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.qcard-run.bad .dot { background: var(--bad); }
+.qcard-run.warn .dot { background: var(--warn); }
+.qcard-run.bad .note { color: var(--bad); }
+.qcard-run .when { color: var(--tx3); }
+.qcard-run .note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qcard-run .ms { color: var(--tx3); font-variant-numeric: tabular-nums; }

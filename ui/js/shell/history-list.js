@@ -57,10 +57,10 @@ export function initHistoryList(section) {
     // The card: its database and when, the whole query, then what came of it and how long it took.
     attachQueryCard(el, () => ({
       name: e.db, when: agoLong(e.at), text: e.text,
-      details: [
-        { text: e.note, cls: e.status }, e.ms != null && { text: duration(e.ms) },
-        (e.runs ?? 1) > 1 && { text: `ran ${e.runs} times, first ${agoLong(e.first ?? e.at)}` },
-      ].filter(Boolean),
+      // One run: what came of it and how long. Several: the last ones, one line each.
+      ...((e.runs ?? 1) > 1
+        ? { runs: runsCard(e) }
+        : { details: [{ text: e.note, cls: e.status }, e.ms != null && { text: duration(e.ms) }].filter(Boolean) }),
     }));
     return el;
   }
@@ -76,6 +76,13 @@ export function initHistoryList(section) {
   draw();
   history.onChange(draw);
   setInterval(() => { if (section.isOpen()) draw(); }, 60_000); // keep "5m ago" current
+}
+
+/** The card's list of an entry's last runs. */
+function runsCard(e) {
+  const runs = history.runsOf(e);
+  const title = runs.length < e.runs ? `Last ${runs.length} of ${e.runs} runs · first ${agoLong(e.first ?? e.at)}` : `${e.runs} runs`;
+  return { title, items: runs.map((r) => ({ status: r.status, when: ago(r.at), note: r.note, ms: r.ms != null ? duration(r.ms) : "" })) };
 }
 
 /** The header's Clear button, created before the section so it can sit in its header. */

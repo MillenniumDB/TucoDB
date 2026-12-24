@@ -15,16 +15,25 @@ function build() {
   const note = h("small");
   const code = h("div", { class: "qcard-code" });
   const meta = h("div", { class: "qcard-meta" });
-  const el = h("div", { class: "qcard", role: "tooltip", hidden: true }, h("div", { class: "qcard-head" }, title, note), code, meta);
+  const runList = h("div", { class: "qcard-runs" });
+  const el = h("div", { class: "qcard", role: "tooltip", hidden: true }, h("div", { class: "qcard-head" }, title, note), code, meta, runList);
   document.body.append(el);
   let timer = 0;
   let view = null;
 
-  function show(row, { name, when, text, details = [] }) {
+  function show(row, { name, when, text, details = [], runs = null }) {
     title.textContent = name;
     note.textContent = when ?? "";
     meta.replaceChildren(...details.map((d) => h("span", { class: d.cls ?? null, text: d.text })));
     meta.hidden = !details.length;
+    // A list of runs: a heading, then one line each (how it went, when, what came of it, how long).
+    runList.replaceChildren(...(runs ? [
+      h("div", { class: "qcard-runs-head", text: runs.title }),
+      ...runs.items.map((r) => h("div", { class: `qcard-run ${r.status ?? ""}` },
+        h("i", { class: "dot", "aria-hidden": "true" }), h("span", { class: "when", text: r.when }),
+        h("span", { class: "note", text: r.note ?? "" }), h("span", { class: "ms", text: r.ms ?? "" }))),
+    ] : []));
+    runList.hidden = !runs;
     view?.destroy();
     code.replaceChildren();
     view = createPreview(code, text);
@@ -56,7 +65,8 @@ function build() {
 }
 
 /**
- * Show the card for tree rows: data(row) gives { name, when, text, details: [{ text, cls }] }.
+ * Show the card for tree rows: data(row) gives { name, when, text, details: [{ text, cls }],
+ * runs: { title, items: [{ status, when, note, ms }] } }.
  * Wires hover, and hides on click, right-click and scroll.
  */
 export function attachQueryCard(row, data) {
