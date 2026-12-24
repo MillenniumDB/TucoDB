@@ -1,7 +1,7 @@
 // Import data drawer. Opened by the upload button in the Explorer, the Home card and the
 // "Import data…" item of each tab's database chip, or by dropping files anywhere on the page.
 //
-// Two steps: first pick files (or ask for an empty database), then review the list, name each
+// Two steps: first pick files (or ask for an empty database, or load a sample at once), then review the list, name each
 // database and import (shell/import-list.js).
 
 import * as actions from "../actions.js";
@@ -9,6 +9,7 @@ import { button, drawer, dropZone, h, toast } from "../dom.js";
 import { ACCEPT, FORMATS } from "../files.js";
 import { icon } from "../icons.js";
 import { createImportList } from "./import-list.js";
+import { createSampleList } from "./samples.js";
 
 export function initImport() {
   const list = createImportList({ onChange: () => show(), onDone: () => { panel.close(); list.reset(); } });
@@ -26,7 +27,9 @@ export function initImport() {
       onFiles: (files) => list.addFiles(files),
     }),
     h("div", { class: "or-sep", text: "or" }),
-    button({ label: "Start with an empty database", icon: "zap", class: "btn outline block", onClick: () => list.addEmpty() }));
+    button({ label: "Start with an empty database", icon: "zap", class: "btn outline block", onClick: () => list.addEmpty() }),
+    h("div", { class: "or-sep", text: "or try a sample" }),
+    createSampleList({ onOpen: () => panel.close() }));
 
   const note = h("p", { class: "drawer-note", text: "Files are read in this browser tab and never uploaded. Databases live in memory until you close the tab." });
   const panel = drawer({ title: "Import data", toggles: '[data-act="toggleImport"]', body: [pick, list.el, note], foot: list.foot });

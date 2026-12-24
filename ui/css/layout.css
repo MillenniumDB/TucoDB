@@ -176,23 +176,40 @@ body.drawer-open .app { transform: scale(.985); }
 .res-body > .pane.has-grid, .res-body > .pane:has(> .plan) { height: 100%; min-height: 0; }
 .res-body > .pane > .empty.big { flex: 1; height: auto; }
 
-/* Home: the sample, its example queries, recent queries */
-.sample {
-  display: flex; align-items: center; gap: 20px; padding: 16px 18px; margin-bottom: 12px;
-  border: 1px solid var(--line); border-radius: var(--r3); background: var(--s1);
-}
-.sample-info { flex: 1; min-width: 0; }
-.sample-info b { font-weight: 650; }
-.sample-info p { margin: 3px 0 0; color: var(--tx3); font-size: .93em; line-height: 1.45; }
-.sample-act { flex: none; }
-.sample-status { display: inline-flex; align-items: center; gap: 6px; color: var(--ok); font-size: .93em; }
-.sample-status .ic { width: 15px; height: 15px; }
-.cards.examples { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
-.card.example { padding-bottom: 12px; }
-.card.example code {
-  display: block; margin-top: 10px; padding: 6px 8px; border-radius: var(--r1); background: var(--s0);
-  font: 11.5px var(--font-mono); color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
+/* Samples: a card each on Home, with a drawing of the graph and its questions; rows in the Import data
+   drawer (shell/samples.js) */
+.sample-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.sample-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r3); background: var(--s1); overflow: hidden; transition: border-color .2s; }
+.sample-card:hover { border-color: var(--acc-line); }
+.sample-art { height: 96px; background: radial-gradient(circle at 50% 0, var(--acc-soft), transparent 75%), var(--s0); border-bottom: 1px solid var(--line); }
+.sample-art svg { display: block; width: 100%; height: 100%; }
+.sample-art line { stroke: var(--line-2); stroke-width: 1.5; }
+.sample-art circle { fill: var(--s3); stroke: var(--line-2); stroke-width: 1.5; }
+.sample-art line.lit { stroke: var(--acc); stroke-width: 2.5; }
+.sample-art circle.lit { fill: var(--acc); stroke: var(--s0); stroke-width: 2; }
+.sample-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 0; }
+.sample-head b { flex: 1; font-weight: 650; font-size: 1.08em; }
+.sample-tag { padding: 2px 8px; border: 1px solid var(--line); border-radius: 99px; background: var(--s2); color: var(--tx2); font-size: 11px; white-space: nowrap; }
+.sample-card p { margin: 8px 16px; min-height: 2.9em; color: var(--tx2); font-size: .93em; }
+.sample-qs { flex: 1; padding: 0 8px 8px; }
+.sample-foot { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 16px; border-top: 1px solid var(--line); color: var(--tx2); font-size: 12px; }
+.sample-foot > span { flex: 1; }
+.sample-open { color: var(--acc); font-weight: 600; }
+.sample-open .ic { color: var(--ok); }
+.sample-icon { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--r2); background: var(--acc-soft); color: var(--acc); }
+.sample-title { flex: 1; min-width: 0; }
+.sample-title b { display: block; font-weight: 650; line-height: 1.25; }
+.sample-title small { color: var(--tx3); font-size: .88em; }
+.sample-q { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border-radius: var(--r2); text-align: left; color: var(--tx2); transition: background .15s, color .15s; }
+.sample-q .ic { width: 12px; height: 12px; color: var(--tx3); }
+.sample-q:hover, .sample-q:focus-visible { background: var(--acc-soft); color: var(--tx); }
+.sample-q:hover .ic, .sample-q:focus-visible .ic { color: var(--acc); }
+.sample-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r3); overflow: hidden; }
+.sample-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 12px; text-align: left; transition: background .15s; }
+.sample-row + .sample-row { border-top: 1px solid var(--line); }
+.sample-row:hover, .sample-row:focus-visible { background: var(--s2); }
+.sample-row:focus-visible { outline-offset: -2px; }
+.sample-end { flex: none; display: grid; place-items: center; width: 18px; color: var(--ok); }
 .recent { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r3); background: var(--s1); overflow: hidden; }
 .recent-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 14px; border-top: 1px solid var(--line); }
 .recent-row:first-child { border-top: none; }

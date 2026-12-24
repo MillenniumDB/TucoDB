@@ -81,7 +81,8 @@ export function rename(db, name) {
 export const pending = () => [...loading];
 
 /**
- * Bring one database in. job: { kind: "db" | "qm" | "empty", file?, name }.
+ * Bring one database in. job: { kind: "db" | "qm" | "empty", file?, name, sample?, setup? }.
+ * sample is the id of the sample it comes from; setup, statements to run before it is listed.
  * Resolves to { db, summary? } (summary for .qm imports); throws ConnError if it fails.
  */
 export async function load(job) {
@@ -96,6 +97,13 @@ export async function load(job) {
     if (entry.kind === "qm") result = await conn.importQm(entry.name, entry.file);
     else if (entry.kind === "db") result = { db: await conn.openFile(entry.name, entry.file) };
     else result = { db: await conn.createMemory(entry.name) };
+    try {
+      for (const text of entry.setup ?? []) await result.db.run(text);
+    } catch (err) {
+      await result.db.close().catch(() => {});
+      throw err;
+    }
+    result.db.sample = entry.sample ?? null;
     result.db.source = entry.file?.name ?? null; // the file it came from, for messages
     loaded.push(result.db);
     return result;

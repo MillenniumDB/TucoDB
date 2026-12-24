@@ -1,0 +1,590 @@
+// The Santiago (Chile) metro as of December 2026: 126 stations on 7 lines (143 stops). Station tables: es.wikipedia.org.
+L1 :Line name:"Línea 1" opened:1975 color:"red"
+SanPablo :Station name:"San Pablo"
+Neptuno :Station name:"Neptuno"
+Pajaritos :Station name:"Pajaritos"
+LasRejas :Station name:"Las Rejas"
+Ecuador :Station name:"Ecuador"
+SanAlbertoHurtado :Station name:"San Alberto Hurtado"
+UniversidadDeSantiago :Station name:"Universidad de Santiago"
+EstacionCentral :Station name:"Estación Central"
+UnionLatinoamericana :Station name:"Unión Latinoamericana"
+Republica :Station name:"República"
+LosHeroes :Station name:"Los Héroes"
+LaMoneda :Station name:"La Moneda"
+UniversidadDeChile :Station name:"Universidad de Chile"
+SantaLucia :Station name:"Santa Lucía"
+UniversidadCatolica :Station name:"Universidad Católica"
+Baquedano :Station name:"Baquedano"
+Salvador :Station name:"Salvador"
+ManuelMontt :Station name:"Manuel Montt"
+PedroDeValdivia :Station name:"Pedro de Valdivia"
+LosLeones :Station name:"Los Leones"
+Tobalaba :Station name:"Tobalaba"
+ElGolf :Station name:"El Golf"
+Alcantara :Station name:"Alcántara"
+EscuelaMilitar :Station name:"Escuela Militar"
+Manquehue :Station name:"Manquehue"
+HernandoDeMagallanes :Station name:"Hernando de Magallanes"
+LosDominicos :Station name:"Los Dominicos"
+L2 :Line name:"Línea 2" opened:1978 color:"yellow"
+VespucioNorte :Station name:"Vespucio Norte"
+Zapadores :Station name:"Zapadores"
+Dorsal :Station name:"Dorsal"
+Einstein :Station name:"Einstein"
+Cementerios :Station name:"Cementerios"
+CerroBlanco :Station name:"Cerro Blanco"
+Patronato :Station name:"Patronato"
+PuenteCalYCanto :Station name:"Puente Cal y Canto"
+SantaAna :Station name:"Santa Ana"
+Toesca :Station name:"Toesca"
+ParqueOHiggins :Station name:"Parque O'Higgins"
+Rondizzoni :Station name:"Rondizzoni"
+Franklin :Station name:"Franklin"
+ElLlano :Station name:"El Llano"
+SanMiguel :Station name:"San Miguel"
+LoVial :Station name:"Lo Vial"
+Departamental :Station name:"Departamental"
+CiudadDelNino :Station name:"Ciudad del Niño"
+LoOvalle :Station name:"Lo Ovalle"
+ElParron :Station name:"El Parrón"
+LaCisterna :Station name:"La Cisterna"
+ElBosque :Station name:"El Bosque"
+Observatorio :Station name:"Observatorio"
+CopaLoMartinez :Station name:"Copa Lo Martínez"
+HospitalElPino :Station name:"Hospital El Pino"
+L3 :Line name:"Línea 3" opened:2019 color:"brown"
+PlazaQuilicura :Station name:"Plaza Quilicura"
+LoCruzat :Station name:"Lo Cruzat"
+Ferrocarril :Station name:"Ferrocarril"
+LosLibertadores :Station name:"Los Libertadores"
+CardenalCaro :Station name:"Cardenal Caro"
+Vivaceta :Station name:"Vivaceta"
+Conchali :Station name:"Conchalí"
+PlazaChacabuco :Station name:"Plaza Chacabuco"
+Hospitales :Station name:"Hospitales"
+PlazaDeArmas :Station name:"Plaza de Armas"
+ParqueAlmagro :Station name:"Parque Almagro"
+Matta :Station name:"Matta"
+Irarrazaval :Station name:"Irarrázaval"
+MonsenorEyzaguirre :Station name:"Monseñor Eyzaguirre"
+Nunoa :Station name:"Ñuñoa"
+ChileEspana :Station name:"Chile España"
+VillaFrei :Station name:"Villa Frei"
+PlazaEgana :Station name:"Plaza Egaña"
+FernandoCastilloVelasco :Station name:"Fernando Castillo Velasco"
+L4 :Line name:"Línea 4" opened:2005 color:"blue"
+CristobalColon :Station name:"Cristóbal Colón"
+FranciscoBilbao :Station name:"Francisco Bilbao"
+PrincipeDeGales :Station name:"Príncipe de Gales"
+SimonBolivar :Station name:"Simón Bolívar"
+LosOrientales :Station name:"Los Orientales"
+Grecia :Station name:"Grecia"
+LosPresidentes :Station name:"Los Presidentes"
+Quilin :Station name:"Quilín"
+LasTorres :Station name:"Las Torres"
+Macul :Station name:"Macul"
+VicunaMackenna :Station name:"Vicuña Mackenna"
+VicenteValdes :Station name:"Vicente Valdés"
+RojasMagallanes :Station name:"Rojas Magallanes"
+Trinidad :Station name:"Trinidad"
+SanJoseDeLaEstrella :Station name:"San José de la Estrella"
+LosQuillayes :Station name:"Los Quillayes"
+ElisaCorrea :Station name:"Elisa Correa"
+HospitalSoteroDelRio :Station name:"Hospital Sótero del Río"
+ProtectoraDeLaInfancia :Station name:"Protectora de la Infancia"
+LasMercedes :Station name:"Las Mercedes"
+PlazaDePuenteAlto :Station name:"Plaza de Puente Alto"
+L4A :Line name:"Línea 4A" opened:2006 color:"light blue"
+SantaJulia :Station name:"Santa Julia"
+LaGranja :Station name:"La Granja"
+SantaRosa :Station name:"Santa Rosa"
+SanRamon :Station name:"San Ramón"
+L5 :Line name:"Línea 5" opened:1997 color:"green"
+PlazaDeMaipu :Station name:"Plaza de Maipú"
+SantiagoBueras :Station name:"Santiago Bueras"
+DelSol :Station name:"Del Sol"
+MonteTabor :Station name:"Monte Tabor"
+LasParcelas :Station name:"Las Parcelas"
+LagunaSur :Station name:"Laguna Sur"
+Barrancas :Station name:"Barrancas"
+Pudahuel :Station name:"Pudahuel"
+LoPrado :Station name:"Lo Prado"
+Blanqueado :Station name:"Blanqueado"
+GrutaDeLourdes :Station name:"Gruta de Lourdes"
+QuintaNormal :Station name:"Quinta Normal"
+Cumming :Station name:"Cumming"
+BellasArtes :Station name:"Bellas Artes"
+ParqueBustamante :Station name:"Parque Bustamante"
+SantaIsabel :Station name:"Santa Isabel"
+Nuble :Station name:"Ñuble"
+RodrigoDeAraya :Station name:"Rodrigo de Araya"
+CarlosValdovinos :Station name:"Carlos Valdovinos"
+CaminoAgricola :Station name:"Camino Agrícola"
+SanJoaquin :Station name:"San Joaquín"
+Pedrero :Station name:"Pedrero"
+Mirador :Station name:"Mirador"
+BellavistaDeLaFlorida :Station name:"Bellavista de La Florida"
+L6 :Line name:"Línea 6" opened:2017 color:"purple"
+Cerrillos :Station name:"Cerrillos"
+LoValledor :Station name:"Lo Valledor"
+PresidentePedroAguirreCerda :Station name:"Presidente Pedro Aguirre Cerda"
+BioBio :Station name:"Bío Bío"
+EstadioNacional :Station name:"Estadio Nacional"
+InesDeSuarez :Station name:"Inés de Suárez"
+ComunaCerrillos :Comuna name:"Cerrillos"
+ComunaConchali :Comuna name:"Conchalí"
+ComunaElBosque :Comuna name:"El Bosque"
+ComunaEstacionCentral :Comuna name:"Estación Central"
+ComunaIndependencia :Comuna name:"Independencia"
+ComunaLaCisterna :Comuna name:"La Cisterna"
+ComunaLaFlorida :Comuna name:"La Florida"
+ComunaLaGranja :Comuna name:"La Granja"
+ComunaLaReina :Comuna name:"La Reina"
+ComunaLasCondes :Comuna name:"Las Condes"
+ComunaLoPrado :Comuna name:"Lo Prado"
+ComunaMacul :Comuna name:"Macul"
+ComunaMaipu :Comuna name:"Maipú"
+ComunaPedroAguirreCerda :Comuna name:"Pedro Aguirre Cerda"
+ComunaPenalolen :Comuna name:"Peñalolén"
+ComunaProvidencia :Comuna name:"Providencia"
+ComunaPudahuel :Comuna name:"Pudahuel"
+ComunaPuenteAlto :Comuna name:"Puente Alto"
+ComunaQuilicura :Comuna name:"Quilicura"
+ComunaQuintaNormal :Comuna name:"Quinta Normal"
+ComunaRecoleta :Comuna name:"Recoleta"
+ComunaSanBernardo :Comuna name:"San Bernardo"
+ComunaSanJoaquin :Comuna name:"San Joaquín"
+ComunaSanMiguel :Comuna name:"San Miguel"
+ComunaSanRamon :Comuna name:"San Ramón"
+ComunaSantiago :Comuna name:"Santiago"
+ComunaNunoa :Comuna name:"Ñuñoa"
+SanPablo->L1 :On stop:1 opened:date("1975-09-15")
+Neptuno->L1 :On stop:2 opened:date("1975-09-15")
+SanPablo->Neptuno :Next line:"L1"
+Pajaritos->L1 :On stop:3 opened:date("1975-09-15")
+Neptuno->Pajaritos :Next line:"L1"
+LasRejas->L1 :On stop:4 opened:date("1975-09-15")
+Pajaritos->LasRejas :Next line:"L1"
+Ecuador->L1 :On stop:5 opened:date("1975-09-15")
+LasRejas->Ecuador :Next line:"L1"
+SanAlbertoHurtado->L1 :On stop:6 opened:date("1975-09-15")
+Ecuador->SanAlbertoHurtado :Next line:"L1"
+UniversidadDeSantiago->L1 :On stop:7 opened:date("1975-09-15")
+SanAlbertoHurtado->UniversidadDeSantiago :Next line:"L1"
+EstacionCentral->L1 :On stop:8 opened:date("1975-09-15")
+UniversidadDeSantiago->EstacionCentral :Next line:"L1"
+UnionLatinoamericana->L1 :On stop:9 opened:date("1975-09-15")
+EstacionCentral->UnionLatinoamericana :Next line:"L1"
+Republica->L1 :On stop:10 opened:date("1975-09-15")
+UnionLatinoamericana->Republica :Next line:"L1"
+LosHeroes->L1 :On stop:11 opened:date("1975-09-15")
+Republica->LosHeroes :Next line:"L1"
+LaMoneda->L1 :On stop:12 opened:date("1975-09-15")
+LosHeroes->LaMoneda :Next line:"L1"
+UniversidadDeChile->L1 :On stop:13 opened:date("1977-03-31")
+LaMoneda->UniversidadDeChile :Next line:"L1"
+SantaLucia->L1 :On stop:14 opened:date("1977-03-31")
+UniversidadDeChile->SantaLucia :Next line:"L1"
+UniversidadCatolica->L1 :On stop:15 opened:date("1977-03-31")
+SantaLucia->UniversidadCatolica :Next line:"L1"
+Baquedano->L1 :On stop:16 opened:date("1977-03-31")
+UniversidadCatolica->Baquedano :Next line:"L1"
+Salvador->L1 :On stop:17 opened:date("1977-03-31")
+Baquedano->Salvador :Next line:"L1"
+ManuelMontt->L1 :On stop:18 opened:date("1980-08-22")
+Salvador->ManuelMontt :Next line:"L1"
+PedroDeValdivia->L1 :On stop:19 opened:date("1980-08-22")
+ManuelMontt->PedroDeValdivia :Next line:"L1"
+LosLeones->L1 :On stop:20 opened:date("1980-08-22")
+PedroDeValdivia->LosLeones :Next line:"L1"
+Tobalaba->L1 :On stop:21 opened:date("1980-08-22")
+LosLeones->Tobalaba :Next line:"L1"
+ElGolf->L1 :On stop:22 opened:date("1980-08-22")
+Tobalaba->ElGolf :Next line:"L1"
+Alcantara->L1 :On stop:23 opened:date("1980-08-22")
+ElGolf->Alcantara :Next line:"L1"
+EscuelaMilitar->L1 :On stop:24 opened:date("1980-08-22")
+Alcantara->EscuelaMilitar :Next line:"L1"
+Manquehue->L1 :On stop:25 opened:date("2010-01-07")
+EscuelaMilitar->Manquehue :Next line:"L1"
+HernandoDeMagallanes->L1 :On stop:26 opened:date("2010-01-07")
+Manquehue->HernandoDeMagallanes :Next line:"L1"
+LosDominicos->L1 :On stop:27 opened:date("2010-01-07")
+HernandoDeMagallanes->LosDominicos :Next line:"L1"
+VespucioNorte->L2 :On stop:1 opened:date("2006-12-21")
+Zapadores->L2 :On stop:2 opened:date("2006-12-21")
+VespucioNorte->Zapadores :Next line:"L2"
+Dorsal->L2 :On stop:3 opened:date("2006-12-21")
+Zapadores->Dorsal :Next line:"L2"
+Einstein->L2 :On stop:4 opened:date("2005-11-25")
+Dorsal->Einstein :Next line:"L2"
+Cementerios->L2 :On stop:5 opened:date("2005-11-25")
+Einstein->Cementerios :Next line:"L2"
+CerroBlanco->L2 :On stop:6 opened:date("2004-09-08")
+Cementerios->CerroBlanco :Next line:"L2"
+Patronato->L2 :On stop:7 opened:date("2004-09-08")
+CerroBlanco->Patronato :Next line:"L2"
+PuenteCalYCanto->L2 :On stop:8 opened:date("1987-09-15")
+Patronato->PuenteCalYCanto :Next line:"L2"
+SantaAna->L2 :On stop:9 opened:date("1986-07-25")
+PuenteCalYCanto->SantaAna :Next line:"L2"
+LosHeroes->L2 :On stop:10 opened:date("1978-03-31")
+SantaAna->LosHeroes :Next line:"L2"
+Toesca->L2 :On stop:11 opened:date("1978-03-31")
+LosHeroes->Toesca :Next line:"L2"
+ParqueOHiggins->L2 :On stop:12 opened:date("1978-03-31")
+Toesca->ParqueOHiggins :Next line:"L2"
+Rondizzoni->L2 :On stop:13 opened:date("1978-03-31")
+ParqueOHiggins->Rondizzoni :Next line:"L2"
+Franklin->L2 :On stop:14 opened:date("1978-03-31")
+Rondizzoni->Franklin :Next line:"L2"
+ElLlano->L2 :On stop:15 opened:date("1978-12-21")
+Franklin->ElLlano :Next line:"L2"
+SanMiguel->L2 :On stop:16 opened:date("1978-12-21")
+ElLlano->SanMiguel :Next line:"L2"
+LoVial->L2 :On stop:17 opened:date("1978-12-21")
+SanMiguel->LoVial :Next line:"L2"
+Departamental->L2 :On stop:18 opened:date("1978-12-21")
+LoVial->Departamental :Next line:"L2"
+CiudadDelNino->L2 :On stop:19 opened:date("1978-12-21")
+Departamental->CiudadDelNino :Next line:"L2"
+LoOvalle->L2 :On stop:20 opened:date("1978-12-21")
+CiudadDelNino->LoOvalle :Next line:"L2"
+ElParron->L2 :On stop:21 opened:date("2004-12-22")
+LoOvalle->ElParron :Next line:"L2"
+LaCisterna->L2 :On stop:22 opened:date("2004-12-22")
+ElParron->LaCisterna :Next line:"L2"
+ElBosque->L2 :On stop:23 opened:date("2023-11-27")
+LaCisterna->ElBosque :Next line:"L2"
+Observatorio->L2 :On stop:24 opened:date("2023-11-27")
+ElBosque->Observatorio :Next line:"L2"
+CopaLoMartinez->L2 :On stop:25 opened:date("2023-11-27")
+Observatorio->CopaLoMartinez :Next line:"L2"
+HospitalElPino->L2 :On stop:26 opened:date("2023-11-27")
+CopaLoMartinez->HospitalElPino :Next line:"L2"
+PlazaQuilicura->L3 :On stop:1 opened:date("2023-09-25")
+LoCruzat->L3 :On stop:2 opened:date("2023-09-25")
+PlazaQuilicura->LoCruzat :Next line:"L3"
+Ferrocarril->L3 :On stop:3 opened:date("2023-09-25")
+LoCruzat->Ferrocarril :Next line:"L3"
+LosLibertadores->L3 :On stop:4 opened:date("2019-01-22")
+Ferrocarril->LosLibertadores :Next line:"L3"
+CardenalCaro->L3 :On stop:5 opened:date("2019-01-22")
+LosLibertadores->CardenalCaro :Next line:"L3"
+Vivaceta->L3 :On stop:6 opened:date("2019-01-22")
+CardenalCaro->Vivaceta :Next line:"L3"
+Conchali->L3 :On stop:7 opened:date("2019-01-22")
+Vivaceta->Conchali :Next line:"L3"
+PlazaChacabuco->L3 :On stop:8 opened:date("2019-01-22")
+Conchali->PlazaChacabuco :Next line:"L3"
+Hospitales->L3 :On stop:9 opened:date("2019-01-22")
+PlazaChacabuco->Hospitales :Next line:"L3"
+PuenteCalYCanto->L3 :On stop:10 opened:date("2019-01-22")
+Hospitales->PuenteCalYCanto :Next line:"L3"
+PlazaDeArmas->L3 :On stop:11 opened:date("2019-01-22")
+PuenteCalYCanto->PlazaDeArmas :Next line:"L3"
+UniversidadDeChile->L3 :On stop:12 opened:date("2019-01-22")
+PlazaDeArmas->UniversidadDeChile :Next line:"L3"
+ParqueAlmagro->L3 :On stop:13 opened:date("2019-01-22")
+UniversidadDeChile->ParqueAlmagro :Next line:"L3"
+Matta->L3 :On stop:14 opened:date("2019-01-22")
+ParqueAlmagro->Matta :Next line:"L3"
+Irarrazaval->L3 :On stop:15 opened:date("2019-01-22")
+Matta->Irarrazaval :Next line:"L3"
+MonsenorEyzaguirre->L3 :On stop:16 opened:date("2019-01-22")
+Irarrazaval->MonsenorEyzaguirre :Next line:"L3"
+Nunoa->L3 :On stop:17 opened:date("2019-01-22")
+MonsenorEyzaguirre->Nunoa :Next line:"L3"
+ChileEspana->L3 :On stop:18 opened:date("2019-01-22")
+Nunoa->ChileEspana :Next line:"L3"
+VillaFrei->L3 :On stop:19 opened:date("2019-01-22")
+ChileEspana->VillaFrei :Next line:"L3"
+PlazaEgana->L3 :On stop:20 opened:date("2019-01-22")
+VillaFrei->PlazaEgana :Next line:"L3"
+FernandoCastilloVelasco->L3 :On stop:21 opened:date("2019-01-22")
+PlazaEgana->FernandoCastilloVelasco :Next line:"L3"
+Tobalaba->L4 :On stop:1 opened:date("2005-11-30")
+CristobalColon->L4 :On stop:2 opened:date("2005-11-30")
+Tobalaba->CristobalColon :Next line:"L4"
+FranciscoBilbao->L4 :On stop:3 opened:date("2005-11-30")
+CristobalColon->FranciscoBilbao :Next line:"L4"
+PrincipeDeGales->L4 :On stop:4 opened:date("2005-11-30")
+FranciscoBilbao->PrincipeDeGales :Next line:"L4"
+SimonBolivar->L4 :On stop:5 opened:date("2005-11-30")
+PrincipeDeGales->SimonBolivar :Next line:"L4"
+PlazaEgana->L4 :On stop:6 opened:date("2005-11-30")
+SimonBolivar->PlazaEgana :Next line:"L4"
+LosOrientales->L4 :On stop:7 opened:date("2005-11-30")
+PlazaEgana->LosOrientales :Next line:"L4"
+Grecia->L4 :On stop:8 opened:date("2005-11-30")
+LosOrientales->Grecia :Next line:"L4"
+LosPresidentes->L4 :On stop:9 opened:date("2006-03-02")
+Grecia->LosPresidentes :Next line:"L4"
+Quilin->L4 :On stop:10 opened:date("2006-03-02")
+LosPresidentes->Quilin :Next line:"L4"
+LasTorres->L4 :On stop:11 opened:date("2006-03-02")
+Quilin->LasTorres :Next line:"L4"
+Macul->L4 :On stop:12 opened:date("2006-03-02")
+LasTorres->Macul :Next line:"L4"
+VicunaMackenna->L4 :On stop:13 opened:date("2005-11-30")
+Macul->VicunaMackenna :Next line:"L4"
+VicenteValdes->L4 :On stop:14 opened:date("2005-11-30")
+VicunaMackenna->VicenteValdes :Next line:"L4"
+RojasMagallanes->L4 :On stop:15 opened:date("2005-11-30")
+VicenteValdes->RojasMagallanes :Next line:"L4"
+Trinidad->L4 :On stop:16 opened:date("2005-11-30")
+RojasMagallanes->Trinidad :Next line:"L4"
+SanJoseDeLaEstrella->L4 :On stop:17 opened:date("2009-11-05")
+Trinidad->SanJoseDeLaEstrella :Next line:"L4"
+LosQuillayes->L4 :On stop:18 opened:date("2005-11-30")
+SanJoseDeLaEstrella->LosQuillayes :Next line:"L4"
+ElisaCorrea->L4 :On stop:19 opened:date("2005-11-30")
+LosQuillayes->ElisaCorrea :Next line:"L4"
+HospitalSoteroDelRio->L4 :On stop:20 opened:date("2005-11-30")
+ElisaCorrea->HospitalSoteroDelRio :Next line:"L4"
+ProtectoraDeLaInfancia->L4 :On stop:21 opened:date("2005-11-30")
+HospitalSoteroDelRio->ProtectoraDeLaInfancia :Next line:"L4"
+LasMercedes->L4 :On stop:22 opened:date("2005-11-30")
+ProtectoraDeLaInfancia->LasMercedes :Next line:"L4"
+PlazaDePuenteAlto->L4 :On stop:23 opened:date("2005-11-30")
+LasMercedes->PlazaDePuenteAlto :Next line:"L4"
+VicunaMackenna->L4A :On stop:1 opened:date("2006-08-16")
+SantaJulia->L4A :On stop:2 opened:date("2006-08-16")
+VicunaMackenna->SantaJulia :Next line:"L4A"
+LaGranja->L4A :On stop:3 opened:date("2006-08-16")
+SantaJulia->LaGranja :Next line:"L4A"
+SantaRosa->L4A :On stop:4 opened:date("2006-08-16")
+LaGranja->SantaRosa :Next line:"L4A"
+SanRamon->L4A :On stop:5 opened:date("2006-08-16")
+SantaRosa->SanRamon :Next line:"L4A"
+LaCisterna->L4A :On stop:6 opened:date("2006-08-16")
+SanRamon->LaCisterna :Next line:"L4A"
+PlazaDeMaipu->L5 :On stop:1 opened:date("2011-02-03")
+SantiagoBueras->L5 :On stop:2 opened:date("2011-02-03")
+PlazaDeMaipu->SantiagoBueras :Next line:"L5"
+DelSol->L5 :On stop:3 opened:date("2011-02-03")
+SantiagoBueras->DelSol :Next line:"L5"
+MonteTabor->L5 :On stop:4 opened:date("2011-02-03")
+DelSol->MonteTabor :Next line:"L5"
+LasParcelas->L5 :On stop:5 opened:date("2011-02-03")
+MonteTabor->LasParcelas :Next line:"L5"
+LagunaSur->L5 :On stop:6 opened:date("2011-02-03")
+LasParcelas->LagunaSur :Next line:"L5"
+Barrancas->L5 :On stop:7 opened:date("2011-02-03")
+LagunaSur->Barrancas :Next line:"L5"
+Pudahuel->L5 :On stop:8 opened:date("2010-01-12")
+Barrancas->Pudahuel :Next line:"L5"
+SanPablo->L5 :On stop:9 opened:date("2010-01-12")
+Pudahuel->SanPablo :Next line:"L5"
+LoPrado->L5 :On stop:10 opened:date("2010-01-12")
+SanPablo->LoPrado :Next line:"L5"
+Blanqueado->L5 :On stop:11 opened:date("2010-01-12")
+LoPrado->Blanqueado :Next line:"L5"
+GrutaDeLourdes->L5 :On stop:12 opened:date("2010-01-12")
+Blanqueado->GrutaDeLourdes :Next line:"L5"
+QuintaNormal->L5 :On stop:13 opened:date("2004-03-31")
+GrutaDeLourdes->QuintaNormal :Next line:"L5"
+Cumming->L5 :On stop:14 opened:date("2004-03-31")
+QuintaNormal->Cumming :Next line:"L5"
+SantaAna->L5 :On stop:15 opened:date("2000-03-02")
+Cumming->SantaAna :Next line:"L5"
+PlazaDeArmas->L5 :On stop:16 opened:date("2000-03-02")
+SantaAna->PlazaDeArmas :Next line:"L5"
+BellasArtes->L5 :On stop:17 opened:date("2000-03-02")
+PlazaDeArmas->BellasArtes :Next line:"L5"
+Baquedano->L5 :On stop:18 opened:date("1997-04-05")
+BellasArtes->Baquedano :Next line:"L5"
+ParqueBustamante->L5 :On stop:19 opened:date("1997-04-05")
+Baquedano->ParqueBustamante :Next line:"L5"
+SantaIsabel->L5 :On stop:20 opened:date("1997-04-05")
+ParqueBustamante->SantaIsabel :Next line:"L5"
+Irarrazaval->L5 :On stop:21 opened:date("1997-04-05")
+SantaIsabel->Irarrazaval :Next line:"L5"
+Nuble->L5 :On stop:22 opened:date("1997-04-05")
+Irarrazaval->Nuble :Next line:"L5"
+RodrigoDeAraya->L5 :On stop:23 opened:date("1997-04-05")
+Nuble->RodrigoDeAraya :Next line:"L5"
+CarlosValdovinos->L5 :On stop:24 opened:date("1997-04-05")
+RodrigoDeAraya->CarlosValdovinos :Next line:"L5"
+CaminoAgricola->L5 :On stop:25 opened:date("1997-04-05")
+CarlosValdovinos->CaminoAgricola :Next line:"L5"
+SanJoaquin->L5 :On stop:26 opened:date("1997-04-05")
+CaminoAgricola->SanJoaquin :Next line:"L5"
+Pedrero->L5 :On stop:27 opened:date("1997-04-05")
+SanJoaquin->Pedrero :Next line:"L5"
+Mirador->L5 :On stop:28 opened:date("1997-04-05")
+Pedrero->Mirador :Next line:"L5"
+BellavistaDeLaFlorida->L5 :On stop:29 opened:date("1997-04-05")
+Mirador->BellavistaDeLaFlorida :Next line:"L5"
+VicenteValdes->L5 :On stop:30 opened:date("2005-11-30")
+BellavistaDeLaFlorida->VicenteValdes :Next line:"L5"
+Cerrillos->L6 :On stop:1 opened:date("2017-11-02")
+LoValledor->L6 :On stop:2 opened:date("2017-11-02")
+Cerrillos->LoValledor :Next line:"L6"
+PresidentePedroAguirreCerda->L6 :On stop:3 opened:date("2017-11-02")
+LoValledor->PresidentePedroAguirreCerda :Next line:"L6"
+Franklin->L6 :On stop:4 opened:date("2017-11-02")
+PresidentePedroAguirreCerda->Franklin :Next line:"L6"
+BioBio->L6 :On stop:5 opened:date("2017-11-02")
+Franklin->BioBio :Next line:"L6"
+Nuble->L6 :On stop:6 opened:date("2017-11-02")
+BioBio->Nuble :Next line:"L6"
+EstadioNacional->L6 :On stop:7 opened:date("2017-11-02")
+Nuble->EstadioNacional :Next line:"L6"
+Nunoa->L6 :On stop:8 opened:date("2017-11-02")
+EstadioNacional->Nunoa :Next line:"L6"
+InesDeSuarez->L6 :On stop:9 opened:date("2017-11-02")
+Nunoa->InesDeSuarez :Next line:"L6"
+LosLeones->L6 :On stop:10 opened:date("2017-11-02")
+InesDeSuarez->LosLeones :Next line:"L6"
+SanPablo->ComunaLoPrado :In
+Neptuno->ComunaLoPrado :In
+Pajaritos->ComunaLoPrado :In
+LasRejas->ComunaLoPrado :In
+LasRejas->ComunaEstacionCentral :In
+Ecuador->ComunaEstacionCentral :In
+SanAlbertoHurtado->ComunaEstacionCentral :In
+UniversidadDeSantiago->ComunaEstacionCentral :In
+EstacionCentral->ComunaEstacionCentral :In
+UnionLatinoamericana->ComunaSantiago :In
+Republica->ComunaSantiago :In
+LosHeroes->ComunaSantiago :In
+LaMoneda->ComunaSantiago :In
+UniversidadDeChile->ComunaSantiago :In
+SantaLucia->ComunaSantiago :In
+UniversidadCatolica->ComunaSantiago :In
+Baquedano->ComunaProvidencia :In
+Salvador->ComunaProvidencia :In
+ManuelMontt->ComunaProvidencia :In
+PedroDeValdivia->ComunaProvidencia :In
+LosLeones->ComunaProvidencia :In
+Tobalaba->ComunaProvidencia :In
+Tobalaba->ComunaLasCondes :In
+ElGolf->ComunaLasCondes :In
+Alcantara->ComunaLasCondes :In
+EscuelaMilitar->ComunaLasCondes :In
+Manquehue->ComunaLasCondes :In
+HernandoDeMagallanes->ComunaLasCondes :In
+LosDominicos->ComunaLasCondes :In
+VespucioNorte->ComunaRecoleta :In
+Zapadores->ComunaRecoleta :In
+Dorsal->ComunaRecoleta :In
+Einstein->ComunaRecoleta :In
+Cementerios->ComunaRecoleta :In
+CerroBlanco->ComunaRecoleta :In
+Patronato->ComunaRecoleta :In
+PuenteCalYCanto->ComunaSantiago :In
+SantaAna->ComunaSantiago :In
+Toesca->ComunaSantiago :In
+ParqueOHiggins->ComunaSantiago :In
+Rondizzoni->ComunaSantiago :In
+Franklin->ComunaSantiago :In
+Franklin->ComunaSanMiguel :In
+ElLlano->ComunaSanMiguel :In
+SanMiguel->ComunaSanMiguel :In
+LoVial->ComunaSanMiguel :In
+Departamental->ComunaSanMiguel :In
+CiudadDelNino->ComunaSanMiguel :In
+LoOvalle->ComunaLaCisterna :In
+ElParron->ComunaLaCisterna :In
+LaCisterna->ComunaLaCisterna :In
+ElBosque->ComunaElBosque :In
+Observatorio->ComunaElBosque :In
+CopaLoMartinez->ComunaElBosque :In
+HospitalElPino->ComunaSanBernardo :In
+PlazaQuilicura->ComunaQuilicura :In
+LoCruzat->ComunaQuilicura :In
+Ferrocarril->ComunaQuilicura :In
+LosLibertadores->ComunaQuilicura :In
+CardenalCaro->ComunaConchali :In
+Vivaceta->ComunaConchali :In
+Conchali->ComunaConchali :In
+PlazaChacabuco->ComunaIndependencia :In
+Hospitales->ComunaIndependencia :In
+PlazaDeArmas->ComunaSantiago :In
+ParqueAlmagro->ComunaSantiago :In
+Matta->ComunaSantiago :In
+Irarrazaval->ComunaNunoa :In
+MonsenorEyzaguirre->ComunaNunoa :In
+Nunoa->ComunaNunoa :In
+ChileEspana->ComunaNunoa :In
+VillaFrei->ComunaNunoa :In
+PlazaEgana->ComunaNunoa :In
+PlazaEgana->ComunaLaReina :In
+FernandoCastilloVelasco->ComunaLaReina :In
+CristobalColon->ComunaProvidencia :In
+CristobalColon->ComunaLasCondes :In
+FranciscoBilbao->ComunaProvidencia :In
+FranciscoBilbao->ComunaLasCondes :In
+FranciscoBilbao->ComunaLaReina :In
+PrincipeDeGales->ComunaLaReina :In
+PrincipeDeGales->ComunaNunoa :In
+SimonBolivar->ComunaLaReina :In
+SimonBolivar->ComunaNunoa :In
+LosOrientales->ComunaPenalolen :In
+LosOrientales->ComunaNunoa :In
+Grecia->ComunaPenalolen :In
+Grecia->ComunaNunoa :In
+Grecia->ComunaMacul :In
+LosPresidentes->ComunaPenalolen :In
+LosPresidentes->ComunaMacul :In
+Quilin->ComunaPenalolen :In
+Quilin->ComunaMacul :In
+LasTorres->ComunaPenalolen :In
+LasTorres->ComunaMacul :In
+Macul->ComunaLaFlorida :In
+Macul->ComunaPenalolen :In
+Macul->ComunaMacul :In
+VicunaMackenna->ComunaLaFlorida :In
+VicenteValdes->ComunaLaFlorida :In
+RojasMagallanes->ComunaLaFlorida :In
+Trinidad->ComunaLaFlorida :In
+SanJoseDeLaEstrella->ComunaLaFlorida :In
+LosQuillayes->ComunaLaFlorida :In
+ElisaCorrea->ComunaPuenteAlto :In
+HospitalSoteroDelRio->ComunaPuenteAlto :In
+ProtectoraDeLaInfancia->ComunaPuenteAlto :In
+LasMercedes->ComunaPuenteAlto :In
+PlazaDePuenteAlto->ComunaPuenteAlto :In
+SantaJulia->ComunaLaFlorida :In
+LaGranja->ComunaLaGranja :In
+SantaRosa->ComunaSanRamon :In
+SantaRosa->ComunaLaGranja :In
+SanRamon->ComunaSanRamon :In
+PlazaDeMaipu->ComunaMaipu :In
+SantiagoBueras->ComunaMaipu :In
+DelSol->ComunaMaipu :In
+MonteTabor->ComunaMaipu :In
+LasParcelas->ComunaMaipu :In
+LagunaSur->ComunaPudahuel :In
+Barrancas->ComunaPudahuel :In
+Pudahuel->ComunaPudahuel :In
+LoPrado->ComunaLoPrado :In
+Blanqueado->ComunaQuintaNormal :In
+GrutaDeLourdes->ComunaQuintaNormal :In
+QuintaNormal->ComunaSantiago :In
+Cumming->ComunaSantiago :In
+BellasArtes->ComunaSantiago :In
+ParqueBustamante->ComunaProvidencia :In
+SantaIsabel->ComunaProvidencia :In
+Nuble->ComunaNunoa :In
+RodrigoDeAraya->ComunaSanJoaquin :In
+RodrigoDeAraya->ComunaMacul :In
+CarlosValdovinos->ComunaSanJoaquin :In
+CarlosValdovinos->ComunaMacul :In
+CaminoAgricola->ComunaSanJoaquin :In
+CaminoAgricola->ComunaMacul :In
+SanJoaquin->ComunaSanJoaquin :In
+SanJoaquin->ComunaMacul :In
+Pedrero->ComunaSanJoaquin :In
+Pedrero->ComunaMacul :In
+Pedrero->ComunaLaFlorida :In
+Mirador->ComunaLaFlorida :In
+BellavistaDeLaFlorida->ComunaLaFlorida :In
+Cerrillos->ComunaCerrillos :In
+LoValledor->ComunaPedroAguirreCerda :In
+PresidentePedroAguirreCerda->ComunaPedroAguirreCerda :In
+BioBio->ComunaSantiago :In
+EstadioNacional->ComunaNunoa :In
+InesDeSuarez->ComunaProvidencia :In

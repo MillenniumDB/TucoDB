@@ -1,5 +1,5 @@
 // A hover card with a query, highlighted: to the right of the Explorer (over the main area, never over
-// the list). Snippets and History use it. It opens quickly (100 ms, so passing over rows doesn't flash
+// the list). Snippets and History use it. For Home's samples it sits beside the sample's card. It opens quickly (100 ms, so passing over rows doesn't flash
 // it), then glides from row to row while the pointer moves along the list.
 
 import { h } from "../dom.js";
@@ -42,8 +42,10 @@ function build() {
     el.classList.toggle("moving", wasOpen); // from row to row: glide, don't pop again
     if (!wasOpen) { el.classList.remove("in"); void el.offsetWidth; el.classList.add("in"); }
     const r = row.getBoundingClientRect();
-    const side = row.closest("#side")?.getBoundingClientRect() ?? r;
-    el.style.left = `${side.right + 8}px`;
+    const side = row.closest("#side, .sample-card")?.getBoundingClientRect() ?? r;
+    const right = side.right + 8;
+    const fits = right + el.offsetWidth <= innerWidth - 8;
+    el.style.left = `${fits ? right : Math.max(8, side.left - el.offsetWidth - 8)}px`; // no room: to its left
     el.style.top = `${Math.max(8, Math.min(r.top - 6, innerHeight - el.offsetHeight - 8))}px`;
   }
 
