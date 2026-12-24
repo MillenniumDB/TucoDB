@@ -1,8 +1,8 @@
-// The Results pane for rows: a status bar (row count, filter, CSV export), the grid, and a detail
-// panel at its right for one value. show(set) binds it to a result set (result-set.js).
+// The Results pane for rows: a status bar (row count, selection, filter, CSV export) and the grid, and
+// copying what is selected in it. show(set) binds it to a result set (result-set.js).
 
 import { button, contextMenu, h, toast } from "../dom.js";
-import { copyText, formatValue, plainValue, plural } from "../format.js";
+import { plainValue, plural, toTsv } from "../format.js";
 import { icon } from "../icons.js";
 import { exportCsv } from "./export.js";
 import { createGrid } from "./grid.js";
@@ -21,36 +21,28 @@ export function createResultGrid() {
   let exporting = null; // AbortController while an export runs
 
   const grid = createGrid({
-    onDetail: (cell) => showDetail(cell),
-    onMenu: (e, cell) => contextMenu(e, [
-      { icon: "copy", label: "Copy value", kbd: "Ctrl C", onClick: () => copy(copyText(cell.value), "Value") },
-      { icon: "copy", label: "Copy row", hint: "Tab-separated", onClick: () => copy(cell.row.map(copyText).join("\t"), "Row") },
-      { icon: "copy", label: "Copy row as JSON", onClick: () => copy(JSON.stringify(rowObject(cell.row), null, 2), "Row") },
-      "-",
-      { icon: "info", label: "Show details", kbd: "Enter", onClick: () => showDetail(cell) },
+    onSelect: (size) => {
+      const many = size && size.rows * size.cols > 1;
+      selected.textContent = many ? `${plural(size.rows, "row")} × ${plural(size.cols, "column")} selected` : "";
+    },
+    onCopy: () => copy(),
+    onMenu: (e) => contextMenu(e, [
+      { icon: "copy", label: "Copy", kbd: "Ctrl C", onClick: () => copy() },
+      { icon: "table", label: "Copy with column names", onClick: () => copy({ names: true }) },
+      { icon: "copy", label: "Copy as JSON", onClick: () => copy({ json: true }) },
     ]),
   });
 
   const status = h("span", { class: "rg-status" });
   const spinner = h("span", { class: "spinner", hidden: true });
   const filterInput = h("input", { class: "input sm", type: "search", placeholder: "Filter loaded rows", "aria-label": "Filter loaded rows" });
+  const selected = h("span", { class: "rg-matches" });
   const matches = h("span", { class: "rg-matches" });
   const exportBtn = button({ label: "Export CSV", icon: "download", size: "sm", onClick: () => runExport() });
-  const bar = h("div", { class: "rg-bar" }, spinner, status, h("div", { class: "grow" }), matches,
+  const bar = h("div", { class: "rg-bar" }, spinner, status, h("div", { class: "grow" }), selected, matches,
     h("label", { class: "input-ic rg-filter" }, icon("search"), filterInput), exportBtn);
 
-  const detailTitle = h("b");
-  const detailKind = h("span", { class: "badge" });
-  const detailBody = h("pre", { class: "rg-detail-body" });
-  let detailValue = null;
-  const detail = h("aside", { class: "rg-detail", hidden: true, "aria-label": "Value details" },
-    h("div", { class: "rg-detail-head" }, detailTitle, detailKind, h("div", { class: "grow" }),
-      button({ icon: "copy", size: "sm", title: "Copy value", onClick: () => copy(copyText(detailValue), "Value") }),
-      button({ icon: "x", size: "sm", title: "Close (Esc)", onClick: () => closeDetail() })),
-    detailBody);
-  detail.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeDetail(); } });
-
-  const el = h("div", { class: "rg" }, bar, h("div", { class: "rg-main" }, grid.el, detail));
+  const el = h("div", { class: "rg" }, bar, h("div", { class: "rg-main" }, grid.el));
 
   let filterTimer = 0;
   filterInput.addEventListener("input", () => {
@@ -61,27 +53,21 @@ export function createResultGrid() {
     }, 120);
   });
 
-  function rowObject(row) {
-    return Object.fromEntries(set.columns.map((c, i) => [c, plainValue(row[i])]));
-  }
-
-  function copy(text, what) {
-    navigator.clipboard.writeText(text).then(() => toast(`${what} copied`), () => toast("Copy failed", "alert"));
-  }
-
-  function showDetail({ column, value }) {
-    detailValue = value;
-    detailTitle.textContent = column;
-    const { kind, text } = formatValue(value);
-    detailKind.textContent = kind;
-    detailBody.textContent = pretty(value, kind, text);
-    detailBody.className = `rg-detail-body v-${kind}`;
-    detail.hidden = false;
-  }
-
-  function closeDetail() {
-    detail.hidden = true;
-    grid.focus();
+  /** Copy the selection: tab-separated, which spreadsheets paste as cells; or as JSON. */
+  async function copy({ names = false, json = false } = {}) {
+    const sel = grid.selection();
+    if (!sel) return;
+    const { columns, rows } = sel;
+    const one = rows.length === 1 && columns.length === 1;
+    try {
+      const objects = () => rows.map((row) => Object.fromEntries(columns.map((c, i) => [c, plainValue(row[i])])));
+      await navigator.clipboard.writeText(json
+        ? JSON.stringify(one ? plainValue(rows[0][0]) : objects(), null, 2)
+        : toTsv(names ? [columns, ...rows] : rows));
+      toast(one ? "Value copied" : `Copied ${plural(rows.length, "row")} × ${plural(columns.length, "column")}`);
+    } catch (err) {
+      toast(err instanceof RangeError ? "Too much to copy at once. Export CSV instead" : "Copy failed", "alert");
+    }
   }
 
   function draw() {
@@ -114,7 +100,6 @@ export function createResultGrid() {
       set = next;
       filterInput.value = "";
       matches.textContent = "";
-      detail.hidden = true;
       grid.setData(set.columns, set.rows);
       let shown = set.rows.length;
       off = set.onChange(() => {
@@ -125,16 +110,4 @@ export function createResultGrid() {
     },
     dispose: () => off?.(),
   };
-}
-
-/** The full value, laid out for reading. */
-function pretty(value, kind, text) {
-  if (kind === "path") return [`(${value.start})`, ...value.steps.map((s, i) => {
-    const next = value.nodes[i + 1];
-    return s.from.id === value.nodes[i].id ? `  -[:${s.label}]->(${next})` : `  <-[:${s.label}]-(${next})`;
-  })].join("\n");
-  if (kind === "node") return `${text}\nid ${value.id}`;
-  if (kind === "list" || kind === "dict") return JSON.stringify(plainValue(value), null, 2);
-  if (kind === "tensor") return `${text}\n\n${[...value].length} values`;
-  return text;
 }

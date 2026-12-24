@@ -19,7 +19,7 @@ export function formatValue(v) {
 }
 
 /**
- * A value as plain JSON data, for copying and the detail panel: nodes and edges become their MQL
+ * A value as plain JSON data, for copying and the value card: nodes and edges become their MQL
  * names, paths their text, tensors arrays of numbers, dates ISO strings, bytes hex.
  */
 export function plainValue(v) {
@@ -35,6 +35,27 @@ export function plainValue(v) {
 
 /** The text a cell copies: strings as they are, everything else as shown. */
 export const copyText = (v) => (typeof v === "string" ? v : formatValue(v).text);
+
+/** A value as the text of a file or spreadsheet cell: lists, dicts and tensors as JSON, null empty. */
+export function cellText(v) {
+  if (v == null) return "";
+  const nested = Array.isArray(v) || isPlainObject(v) || v.constructor?.name === "Tensor";
+  return nested ? JSON.stringify(plainValue(v)) : copyText(v);
+}
+
+/**
+ * Rows of values as tab-separated text, what spreadsheets read from the clipboard. A text with tabs or
+ * line breaks in it, or that starts with a quote, is quoted so it stays in one cell. A single value is
+ * left as it is.
+ */
+export function toTsv(rows) {
+  if (rows.length === 1 && rows[0].length === 1) return cellText(rows[0][0]);
+  const field = (v) => {
+    const s = cellText(v);
+    return /[\t\r\n]|^"/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  };
+  return rows.map((row) => row.map(field).join("\t")).join("\n");
+}
 
 /** A value nested in a list or dict: strings get quotes so "1" and 1 look different. */
 function inner(v) {

@@ -3,15 +3,12 @@
 // stream into the file without being kept. Where the browser can (Chrome, Edge), the rows go
 // straight to disk through a save dialog; elsewhere they are gathered and downloaded.
 
-import { copyText, plainValue } from "../format.js";
+import { cellText } from "../format.js";
 
 const BATCH = 10_000;
 
-/** The CSV form of one value: lists, dicts and tensors as JSON. */
 function field(v) {
-  const s = v != null && typeof v === "object" && !(v instanceof Date) && (Array.isArray(v) || Object.getPrototypeOf(v) === Object.prototype || v.constructor?.name === "Tensor")
-    ? JSON.stringify(plainValue(v))
-    : v == null ? "" : copyText(v);
+  const s = cellText(v);
   return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
 }
 

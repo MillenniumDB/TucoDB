@@ -103,7 +103,8 @@ Explain and Explain analyze also work from the Run menu and the toolbar since M3
 - [x] Fetch every row in the background after the first batch shows (it was on demand while scrolling until 2026-12-24)
 - [x] Stop at the max-rows setting with a clear notice
 - [x] Render every value type: node, edge, path, tensor, list, dict, null
-- [x] Detail panel for long or nested values
+- [x] Hovering a cell whose text is cut off shows the full value in a card, like History's (it replaced a detail panel)
+- [x] Select like a spreadsheet: click or drag cells, row numbers for whole rows, column names for whole columns, the # corner or Ctrl+A for all, Shift to stretch. Ctrl+C copies tab-separated text that pastes as cells into Excel or Sheets; right-click also copies with the column names, or as JSON
 - [x] Copy a cell or row; CSV export that streams all rows
 - [x] Filter the loaded rows
 - [x] Numbers right-aligned with in-cell bars

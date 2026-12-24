@@ -1,29 +1,35 @@
 // Results grid: fixed-height rows, a sticky header and row numbers, and only the rows in view
 // in the DOM, so a million rows scroll like ten.
 //
-//   const grid = createGrid({ onDetail, onMenu });
+//   const grid = createGrid({ onSelect, onCopy, onMenu });
 //   grid.setData(columns, rows)   a new result; rows is read live, so call grid.update() as it grows
 //   grid.setFilter(text)          show only loaded rows whose text contains it; returns the match count
-//   onDetail({ column, value })   Enter or double-click on a cell
-//   onMenu(event, { column, value, row })   right-click on a cell
+//   grid.selection()              { columns, rows } selected: names, and an array of value arrays; or null
+//   onSelect({ rows, cols })      how many are selected (null: nothing)
+//   onCopy()                      Ctrl+C
+//   onMenu(event)                 right-click, once what is under the pointer is selected
 //
-// Keys on the grid: arrows, Page Up/Down, Home/End (Ctrl for the first/last row), Enter for the
-// detail panel, Ctrl+C to copy the cell.
+// Selecting is in grid-select.js. Hovering a cell whose text is cut off shows all of it (value-card.js).
+// Keys: arrows, Page Up/Down, Home/End (Ctrl for the first/last row), with Shift to stretch the
+// selection; Ctrl+A, Ctrl+C; Enter shows the cell's full value.
 
 import { h } from "../dom.js";
-import { copyText, formatValue } from "../format.js";
+import { formatValue } from "../format.js";
+import { createSelection } from "./grid-select.js";
+import { hideValue, leaveValue, showValue } from "./value-card.js";
 
 const OVERSCAN = 8;            // rows drawn above and below the view
 const MAX_PX = 15_000_000;     // tallest scroll area browsers handle; taller results scroll scaled
 const SAMPLE = 500;            // rows looked at to size columns
 const COL_MIN = 64;
 const COL_MAX = 420;
+const CELL_CHARS = 300;        // a cell draws at most this much text
 
-export function createGrid({ onDetail, onMenu }) {
+export function createGrid({ onSelect, onCopy, onMenu }) {
   const head = h("div", { class: "grid-head", role: "row" });
   const body = h("div", { class: "grid-rows", role: "rowgroup" });
   const inner = h("div", { class: "grid-inner" }, head, body);
-  const scroller = h("div", { class: "grid-scroll", tabindex: 0, role: "grid", "aria-label": "Results" }, inner);
+  const scroller = h("div", { class: "grid-scroll", tabindex: 0, role: "grid", "aria-label": "Results", "aria-multiselectable": "true" }, inner);
   const el = h("div", { class: "grid" }, scroller);
 
   let columns = [];
@@ -34,7 +40,7 @@ export function createGrid({ onDetail, onMenu }) {
   let numeric = [];           // per column: { min, max } if every value seen is a number, else null
   let statsUpTo = 0;          // rows already looked at for `numeric`
   let pool = [];              // row elements, reused while scrolling
-  let sel = null;             // { r, c }: r indexes the shown rows
+  let rnW = 0;                // px of the row number column
   let rowH = 28;
   let charW = 7.8;
   let frame = 0;
@@ -67,9 +73,9 @@ export function createGrid({ onDetail, onMenu }) {
   }
 
   function template() {
-    const rnW = Math.max(3, String(rows.length).length) * charW + 22;
-    inner.style.setProperty("--tpl", `${Math.round(rnW)}px ${widths.map((w) => `${w}px`).join(" ")}`);
-    inner.style.width = `${Math.round(rnW) + widths.reduce((a, b) => a + b, 0)}px`;
+    rnW = Math.round(Math.max(3, String(rows.length).length) * charW + 22);
+    inner.style.setProperty("--tpl", `${rnW}px ${widths.map((w) => `${w}px`).join(" ")}`);
+    inner.style.width = `${rnW + widths.reduce((a, b) => a + b, 0)}px`;
     inner.style.height = `${Math.min(virtualH(), MAX_PX) + rowH}px`;
   }
 
@@ -164,6 +170,7 @@ export function createGrid({ onDetail, onMenu }) {
     const k = scale();
     const vTop = scroller.scrollTop * k;
     const first = Math.max(0, Math.floor(vTop / rowH) - OVERSCAN);
+    const box = select.box();
     const n = Math.min(count() - first, Math.ceil(viewH / rowH) + 2 * OVERSCAN);
     while (pool.length < n) pool.push(makeRow());
     body.style.transform = `translateY(${scroller.scrollTop + first * rowH - vTop}px)`;
@@ -177,13 +184,19 @@ export function createGrid({ onDetail, onMenu }) {
       const data = rows[index];
       rowEl.dataset.r = r;
       rowEl.firstChild.textContent = index + 1;
-      for (let c = 0; c < columns.length; c++) fillCell(rowEl.children[c + 1], data[c], c, sel && sel.r === r && sel.c === c);
+      const inRow = box && r >= box.r0 && r <= box.r1;
+      rowEl.firstChild.className = inRow ? "gc rn on" : "gc rn";
+      for (let c = 0; c < columns.length; c++) fillCell(rowEl.children[c + 1], data[c], c, inRow && c >= box.c0 && c <= box.c1 ? edges(box, r, c) : null);
     }
+    for (let c = 0; c < columns.length; c++) head.children[c + 1].classList.toggle("on", !!box && c >= box.c0 && c <= box.c1);
   }
+
+  /** Classes of a selected cell: which sides are on the border of the selection. */
+  const edges = (b, r, c) => ` sel${r === b.r0 ? " st" : ""}${r === b.r1 ? " sb" : ""}${c === b.c0 ? " sl" : ""}${c === b.c1 ? " sr" : ""}`;
 
   function fillCell(cell, value, c, selected) {
     const { text, kind } = formatValue(value);
-    cell.textContent = text.length > 300 ? `${text.slice(0, 300)}…` : text;
+    cell.textContent = text.length > CELL_CHARS ? `${text.slice(0, CELL_CHARS)}…` : text;
     let cls = `gc v-${kind}`;
     const s = numeric[c];
     if (s) {
@@ -191,74 +204,90 @@ export function createGrid({ onDetail, onMenu }) {
       const span = Math.max(Math.abs(s.min), Math.abs(s.max));
       cell.style.setProperty("--bar", value == null || !span ? "0%" : `${(Math.abs(Number(value)) / span) * 100}%`);
     }
-    if (selected) cls += " sel";
+    if (selected) cls += selected;
     cell.className = cls;
+    cell.ariaSelected = selected ? "true" : null;
   }
 
   const schedule = () => { if (!frame) frame = requestAnimationFrame(draw); };
 
-  // ---------- Selection and keys ----------
+  // ---------- Selection, hover and keys ----------
 
-  function cellAt(target) {
-    const cell = target.closest?.(".gr .gc:not(.rn)");
-    if (!cell) return null;
-    return { r: Number(cell.parentElement.dataset.r), c: [...cell.parentElement.children].indexOf(cell) - 1 };
+  /** The cell nearest to a point of the page, worked out from the layout (it may be out of view). */
+  function hit(x, y) {
+    const rect = scroller.getBoundingClientRect();
+    const r = Math.floor((y - rect.top - rowH + scroller.scrollTop * scale()) / rowH);
+    let left = Math.max(x - rect.left, rnW) + scroller.scrollLeft - rnW;
+    let c = 0;
+    while (c < columns.length - 1 && left >= widths[c]) left -= widths[c++];
+    return { r, c };
   }
 
-  const valueAt = ({ r, c }) => rows[rowAt(r)][c];
-
-  function select(next, reveal = true) {
-    if (!count() || !columns.length) return;
-    sel = { r: Math.max(0, Math.min(count() - 1, next.r)), c: Math.max(0, Math.min(columns.length - 1, next.c)) };
-    if (reveal) {
+  function reveal(r, c) {
+    if (r != null) {
       const k = scale();
-      const top = (sel.r * rowH) / k;
+      const top = (r * rowH) / k;
       const viewH = scroller.clientHeight - rowH; // minus the header
       if (top < scroller.scrollTop) scroller.scrollTop = top;
       else if (top + rowH > scroller.scrollTop + viewH) scroller.scrollTop = top + rowH - viewH;
-      const x = widths.slice(0, sel.c).reduce((a, b) => a + b, 0);
-      const rn = head.firstChild.offsetWidth;
-      if (x < scroller.scrollLeft) scroller.scrollLeft = x;
-      else if (x + widths[sel.c] + rn > scroller.scrollLeft + scroller.clientWidth) scroller.scrollLeft = x + widths[sel.c] + rn - scroller.clientWidth;
     }
-    draw();
+    if (c != null) {
+      const x = widths.slice(0, c).reduce((a, b) => a + b, 0);
+      if (x < scroller.scrollLeft) scroller.scrollLeft = x;
+      else if (x + widths[c] + rnW > scroller.scrollLeft + scroller.clientWidth) scroller.scrollLeft = Math.min(x, x + widths[c] + rnW - scroller.clientWidth);
+    }
   }
 
-  scroller.addEventListener("scroll", schedule, { passive: true });
-  scroller.addEventListener("mousedown", (e) => {
-    const at = cellAt(e.target);
-    if (at) select(at, false);
+  const select = createSelection({
+    scroller, rowCount: count, colCount: () => columns.length, hit, reveal,
+    onChange: () => { draw(); tellSelection(); },
   });
-  scroller.addEventListener("dblclick", (e) => {
-    const at = cellAt(e.target);
-    if (at) onDetail?.({ column: columns[at.c], value: valueAt(at) });
+
+  let told = "";
+  function tellSelection() {
+    const b = select.box();
+    const size = b && { rows: b.r1 - b.r0 + 1, cols: b.c1 - b.c0 + 1 };
+    const next = JSON.stringify(size);
+    if (next !== told) { told = next; onSelect?.(size); }
+  }
+
+  const cellData = (r, c) => ({ column: columns[c], value: rows[rowAt(r)][c] });
+
+  let hovered = null;
+  scroller.addEventListener("pointerover", (e) => {
+    const cell = e.target.closest?.(".gr .gc:not(.rn)") ?? null;
+    if (cell === hovered) return;
+    hovered = cell;
+    const cut = cell && (cell.scrollWidth > cell.clientWidth || cell.textContent.length > CELL_CHARS);
+    if (!cut || e.buttons || e.pointerType === "touch") { leaveValue(); return; }
+    showValue(cell, cellData(Number(cell.parentElement.dataset.r), [...cell.parentElement.children].indexOf(cell) - 1));
   });
+  scroller.addEventListener("pointerleave", () => { hovered = null; leaveValue(); });
+  scroller.addEventListener("pointerdown", hideValue, true);
+  scroller.addEventListener("scroll", () => { hovered = null; hideValue(); schedule(); }, { passive: true });
+  scroller.addEventListener("blur", hideValue);
+
   scroller.addEventListener("contextmenu", (e) => {
-    const at = cellAt(e.target);
-    if (!at) return;
-    select(at, false);
-    onMenu?.(e, { column: columns[at.c], value: valueAt(at), row: rows[rowAt(at.r)] });
+    if (select.pick(e.target, e.clientX, e.clientY)) onMenu?.(e);
   });
   scroller.addEventListener("keydown", (e) => {
-    if (!count()) return;
-    const page = Math.max(1, Math.floor(scroller.clientHeight / rowH) - 2);
-    const at = sel ?? { r: 0, c: 0 };
-    const mod = e.ctrlKey || e.metaKey;
-    const moves = {
-      ArrowUp: { r: at.r - 1, c: at.c }, ArrowDown: { r: at.r + 1, c: at.c },
-      ArrowLeft: { r: at.r, c: at.c - 1 }, ArrowRight: { r: at.r, c: at.c + 1 },
-      PageUp: { r: at.r - page, c: at.c }, PageDown: { r: at.r + page, c: at.c },
-      Home: mod ? { r: 0, c: at.c } : { r: at.r, c: 0 }, End: mod ? { r: count() - 1, c: at.c } : { r: at.r, c: columns.length - 1 },
-    };
-    if (moves[e.key]) {
+    const at = select.focus();
+    if (e.key === "Enter" && at) {
       e.preventDefault();
-      select(sel ? moves[e.key] : at);
-    } else if (e.key === "Enter" && sel) {
+      reveal(at.r, at.c);
+      draw();
+      const cell = body.querySelector(`.gr:not([hidden])[data-r="${at.r}"]`)?.children[at.c + 1];
+      // Once the scroll event of reveal(), which hides the card, has gone by.
+      if (cell) requestAnimationFrame(() => showValue(cell, cellData(at.r, at.c), { now: true }));
+      return;
+    }
+    if (["Control", "Meta", "Shift", "Alt"].includes(e.key)) return;
+    hideValue();
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && at) {
       e.preventDefault();
-      onDetail?.({ column: columns[sel.c], value: valueAt(sel) });
-    } else if (mod && e.key.toLowerCase() === "c" && sel && !getSelection().toString()) {
+      onCopy?.();
+    } else if (select.key(e, Math.max(1, Math.floor(scroller.clientHeight / rowH) - 2))) {
       e.preventDefault();
-      navigator.clipboard.writeText(copyText(valueAt(sel)));
     }
   });
   new ResizeObserver(schedule).observe(scroller);
@@ -273,7 +302,6 @@ export function createGrid({ onDetail, onMenu }) {
       rows = data;
       view = null;
       filterText = "";
-      sel = null;
       numeric = columns.map(() => ({ min: Infinity, max: -Infinity }));
       statsUpTo = 0;
       updateStats();
@@ -285,7 +313,8 @@ export function createGrid({ onDetail, onMenu }) {
       template();
       scroller.scrollTop = 0;
       scroller.scrollLeft = 0;
-      draw();
+      hideValue();
+      select.clear(); // and draws
     },
     /** More rows arrived (rows is the same array, longer). */
     update() {
@@ -295,14 +324,21 @@ export function createGrid({ onDetail, onMenu }) {
       if (filterText) applyFilter(filterText);
       template();
       schedule();
+      tellSelection(); // whole columns grow with the rows
+    },
+    selection() {
+      const b = select.box();
+      if (!b) return null;
+      const out = [];
+      for (let r = b.r0; r <= b.r1; r++) out.push(rows[rowAt(r)].slice(b.c0, b.c1 + 1));
+      return { columns: columns.slice(b.c0, b.c1 + 1), rows: out };
     },
     setFilter(text) {
       filterText = text.trim().toLowerCase();
       applyFilter(filterText);
-      sel = null;
       scroller.scrollTop = 0;
       template();
-      draw();
+      select.clear(); // and draws
       return count();
     },
     focus: () => scroller.focus({ preventScroll: true }),
