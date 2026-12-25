@@ -1,0 +1,6 @@
+MATCH (?p :Paper)
+LET ?s = BM25_SCORE(?p, "paper_bm25", "graph database", 1.5, 0.4)
+WHERE ?s > 0
+ORDER BY ?s DESC, ?p.title
+RETURN ?p.title, ?s
+LIMIT 3

@@ -1254,6 +1254,51 @@ impl GraphCatalog {
         Ok(true)
     }
 
+    /// Rebuilds a BM25 index's term-stats upper bounds from its postings (`REINDEX`),
+    /// restoring the tight MaxScore pruning that incremental updates only ever loosen.
+    /// Returns the number of terms. Must run inside a write transaction: the new stats
+    /// tree, the header update and the old-page reclamation are all journaled.
+    pub fn refresh_bm25_stats(&self, name: &str) -> Result<u64> {
+        let Some(meta) = self.get_secondary_index(name) else {
+            return Err(DatabaseError::QueryExecution(format!(
+                "Index \"{}\" does not exist",
+                name
+            )));
+        };
+        if meta.kind != IndexKind::Bm25 {
+            return Err(DatabaseError::QueryExecution(format!(
+                "REINDEX currently supports BM25 indexes only; \"{}\" is {}",
+                name, meta.kind
+            )));
+        }
+        let Some(idx) = self.bm25_indexes.read().unwrap().get(name).cloned() else {
+            return Err(DatabaseError::QueryExecution(format!(
+                "BM25 index \"{}\" is not live",
+                name
+            )));
+        };
+
+        let terms = idx.rebuild_term_stats()?;
+        // Reopen from the updated header so the live handle sees the new stats tree, then
+        // reclaim the old one. No readers can hold the old handle: DDL/update statements
+        // run under the write permit, and plans capture handles per execution.
+        let new_idx = Arc::new(Bm25Index::open_from_meta(
+            self.buffer_manager.clone(),
+            self.graph_id,
+            &meta,
+        )?);
+        for pg in idx.term_stats.collect_all_pages()? {
+            self.page_allocator.free_page(pg, &self.catalog_root)?;
+        }
+        {
+            let mut map = self.bm25_indexes.write().unwrap();
+            map.insert(name.to_string(), new_idx.clone());
+        }
+        self.detach_index_hook(name);
+        self.attach_index_hook(Arc::new(Bm25IndexHook::new(meta, new_idx)));
+        Ok(terms)
+    }
+
     /// Looks up a live `Bm25Index` and its catalog metadata by name.
     pub fn get_bm25_index(&self, name: &str) -> Option<(SecondaryIndexMeta, Arc<Bm25Index>)> {
         let meta = self.get_secondary_index(name)?;

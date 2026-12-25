@@ -37,9 +37,9 @@ scripts\run-tests.cmd --no-color --failures-only
 ### Track B — Next-Gen Search Scaling (Milestone 4.3+)
 A repeatable baseline benchmark harness is available in [`benches/engine_bench.rs`](../../benches/engine_bench.rs) (`cargo bench --bench engine_bench -- --scale 20000`) covering B+Tree `seek()`, Leapfrog triangles, `DateTime`/`String` range pushdown, BM25, dense `TensorTopKScan`, and `HYBRID_SEARCH`. Remaining work (see [`docs/internals/search_architecture.md`](../internals/search_architecture.md#7-extension-points-for-future-work--ai-agents) for the reserved storage hooks):
 - **On-disk ANN vector index:** implement HNSW or IVF-Flat/PQ (`IndexKind::VectorHnsw = 3` and `IndexKind::VectorIvf = 4` are already reserved in `src/catalog/stats.rs`) hooked into `TensorTopKScan` and `HybridSearchScan::run_dense_top_k`, keeping exact `TensorStore::distance_to_slot` for reranking and hybrid backfill.
-- **Block-Max WAND compressed postings (`backend_kind = 2`):** 128-doc VarInt/PForDelta blocks with per-block `max_impact` behind the existing `PostingCursor` trait.
+- **Block-compressed postings (`backend_kind = 2`):** landed — `WITH { backend: "blocks" }`, 128-doc VarInt blocks with per-block `(max_tf, min_doc_len)` bounds, ~1.7× top-k at 20k docs ([`bm25_score_plan.md`](bm25_score_plan.md) Phase 5). Follow-ups: whole-block skipping inside MaxScore (bounds already exposed on `PostingCursor`), PForDelta only if benches justify.
 - **Learned sparse vectors (SPLADE / BGE-M3 / miniCOIL):** plug into `PostingCursor` + `maxscore_top_k` via `PostingPayload::Weight(f32)`.
-- **Stemming & multi-field BM25F:** optional stemmer in `Bm25Index::analyze_text` and multi-property BM25F scoring.
+- **Stemming & multi-field BM25F:** stemming landed — `WITH { stemmer: "en" | "es" }` (Porter EN, simplified ES), config v3 ([`bm25_score_plan.md`](bm25_score_plan.md) Phase 6). Remaining: native multi-property BM25F (per-field tf/lengths in postings); the weighted multi-index composition recipe covers most use cases today.
 
 ### Track C — Query Optimizer & MQL Refinements
 - **Leapfrog Triejoin refinements** (see also [`docs/internals/leapfrog_triejoin.md`](../internals/leapfrog_triejoin.md)):
@@ -48,4 +48,4 @@ A repeatable baseline benchmark harness is available in [`benches/engine_bench.r
 - **Relational & expression edge cases:**
   - **Hash-based `OPTIONAL` / `AntiJoin`:** automatically plan non-indexable right-hand subplans (e.g. `GROUP BY` or `UNION`) with `HashJoin(LeftOuter / Anti)` instead of correlated `IndexLeftOuterJoin`.
   - **RPQ wildcard edge label** (e.g. `(?a)=[:*]=>(?b)`) and optional edge-inclusive path formatting.
-  - **Declarative MQL dict literals & `BM25_SCORE(...)`:** add `{ ... }` map expressions to the language and allow declarative rewrite to `Bm25SearchScan`.
+  - **Declarative MQL dict literals & `BM25_SCORE(...)`:** `BM25_SCORE` landed with per-row exact scoring (bit-identical to `CALL BM25_SEARCH`), the `ORDER BY BM25_SCORE ... DESC LIMIT k` rewrite to `Bm25SearchScan`, `WHERE BM25_SCORE(...) > t` threshold pushdown, and `REINDEX` bound maintenance ([`bm25_score_plan.md`](bm25_score_plan.md) Phases 1–4); remaining: `{ ... }` map expressions.

@@ -1,0 +1,4 @@
+MATCH (?a :Paper)-[?c :CITES]->(?b :Paper)
+LET ?s = BM25_SCORE(?c, "cite_bm25", "graph")
+ORDER BY ?s DESC, ?a.title
+RETURN ?a.title, ?b.title, ?s

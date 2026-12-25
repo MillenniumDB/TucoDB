@@ -1,0 +1,3 @@
+CALL BM25_SEARCH("es", "casa", 10) YIELD ?object
+RETURN ?object.titulo
+ORDER BY ?titulo

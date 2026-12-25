@@ -880,6 +880,9 @@ fn t7_bm25_search_cancels_mid_scan() {
     }
 
     impl PostingCursor for CancelCursor {
+        fn term_id(&self) -> u32 {
+            0
+        }
         fn doc_id(&self) -> Option<u64> {
             (self.cur < self.total).then_some(self.cur)
         }
