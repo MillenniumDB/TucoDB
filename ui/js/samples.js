@@ -41,9 +41,9 @@ export const SAMPLES = [
         query: "MATCH (?p :Person)-[:LivesIn]->(?c :City)\nRETURN ?p.name AS ?person, ?c.name AS ?city, ?c.country AS ?country",
       },
       {
-        title: "Arthur's descendants",
-        text: "A path query: everyone descended from him",
-        query: "MATCH (N4)=[ANY SHORTEST ?path (:Father | :Mother)+]=>(?d :Person)\nRETURN ?d.name AS ?descendant, ?path",
+        title: "How is everyone related to Liam?",
+        text: "The shortest link to each relative: parents, marriages and siblings",
+        query: "MATCH (LiamDoe)=[ANY SHORTEST ?link (:Father | ^:Father | :Mother | ^:Mother | :Married | ^:Married | :Sibling | ^:Sibling)+]=>(?who :Person)\nWHERE ?who.name != \"Liam Doe\"\nRETURN ?who.name AS ?relative, ?link\nORDER BY LEN(?link)",
       },
     ],
   },
@@ -65,9 +65,9 @@ export const SAMPLES = [
         query: "MATCH (Pajaritos)=[ANY SHORTEST ?route (:Next | ^:Next)+]=>(PlazaDePuenteAlto)\nRETURN ?route",
       },
       {
-        title: "Three stops away",
-        text: "Stations within 3 stops of Baquedano",
-        query: "MATCH (Baquedano)=[ANY SHORTEST ?route (:Next | ^:Next){1,3}]=>(?s :Station)\nWHERE ?s.name != \"Baquedano\"\nRETURN ?s.name AS ?station, ?route",
+        title: "Fewest line changes",
+        text: "From Maipú to every other comuna, changing lines as little as possible",
+        query: "MATCH (ComunaMaipu)=[ANY SHORTEST ?trip ^:In / (:On / ^:On)+ / :In]=>(?to :Comuna)\nWHERE ?to.name != \"Maipú\"\nRETURN ?to.name AS ?comuna, ?trip\nORDER BY LEN(?trip), ?comuna",
       },
       {
         title: "Where lines meet",
@@ -114,9 +114,9 @@ export const SAMPLES = [
         query: "MATCH (?p :Person)-[:Owns]->(?a :Account), (?from :Account)-[?t :Transfer]->(?a)\nGROUP BY ?p\nRETURN ?p.name AS ?person, SUM(?t.amount) AS ?received, COUNT(?t) AS ?transfers\nORDER BY ?received DESC",
       },
       {
-        title: "Follow the money",
-        text: "Accounts reached from A104 in up to 2 transfers",
-        query: "MATCH (A104)=[ANY SHORTEST ?trail :Transfer{1,2}]=>(?to :Account), (?p :Person)-[:Owns]->(?to)\nRETURN ?p.name AS ?owner, ?to, ?trail",
+        title: "Who ends up with Diego's money?",
+        text: "From owner to owner, through up to three transfers",
+        query: "MATCH (DiegoFuentes)=[ANY SHORTEST ?trail :Owns / :Transfer{1,3} / ^:Owns]=>(?who :Person)\nWHERE ?who.name != \"Diego Fuentes\"\nRETURN ?who.name AS ?person, ?trail\nORDER BY LEN(?trail), ?person",
       },
       {
         title: "More than one account",
@@ -143,9 +143,9 @@ export const SAMPLES = [
         query: "MATCH (?a :Laureate)-[:Advised]->(?b :Laureate), (?a)-[?w1 :Won]->(?p1), (?b)-[?w2 :Won]->(?p2)\nRETURN ?a.name AS ?advisor, ?p1.name AS ?prize, ?w1.year AS ?year, ?b.name AS ?student, ?p2.name AS ?student_prize, ?w2.year AS ?student_year\nORDER BY ?student_year DESC",
       },
       {
-        title: "A family tree of ideas",
-        text: "Everyone J. J. Thomson taught, and whom they taught in turn",
-        query: "MATCH (JosephJohnThomson)=[ANY SHORTEST ?line :Advised+]=>(?p :Person)\nRETURN ?p.name AS ?name, ?line",
+        title: "Where did Thomson's students come from?",
+        text: "For each country, the closest of the people he taught, directly or through others, who was born there",
+        query: "MATCH (JosephJohnThomson)=[ANY SHORTEST ?line :Advised+ / :BornIn]=>(?country)\nRETURN ?country.name AS ?country_name, ?line\nORDER BY LEN(?line), ?country_name",
       },
       {
         title: "Won more than once",
@@ -183,9 +183,9 @@ export const SAMPLES = [
         query: "MATCH (?a :Person)-[:Wrote]->(?p :Paper), (?b :Person)-[:Wrote]->(?p)\nWHERE ?a.name < ?b.name\nGROUP BY ?a.name, ?b.name\nRETURN ?a.name AS ?person, ?b.name AS ?with, COUNT(*) AS ?papers\nORDER BY ?papers DESC, ?person\nLIMIT 20",
       },
       {
-        title: "From Vicente to Domagoj",
-        text: "The shortest chains of papers between Vicente Calisto and Domagoj Vrgoč",
-        query: "MATCH (VicenteCalisto)=[ALL SHORTEST ?chain (:Wrote / ^:Wrote)+]=>(DomagojVrgoc)\nRETURN ?chain",
+        title: "What does Vicente's work build on?",
+        text: "From Vicente Calisto's papers, through what they cite, to the topics behind them",
+        query: "MATCH (VicenteCalisto)=[ANY SHORTEST ?trail :Wrote / :Cites+ / :About]=>(?topic :Topic)\nRETURN ?topic.name AS ?name, ?trail\nORDER BY LEN(?trail) DESC, ?name",
       },
       {
         title: "Search the titles",
@@ -217,9 +217,9 @@ export const SAMPLES = [
     },
     examples: [
       {
-        title: "What a bug reaches",
-        text: "Every package that installs a vulnerable qs",
-        query: "MATCH (\"qs@6.7.0\")<=[ANY SHORTEST ?chain :DependsOn+]=(?user)\nRETURN ?user, ?chain",
+        title: "Which known bugs reach my app?",
+        text: "From the app, through its packages, to each advisory; the most serious first",
+        query: "MATCH (MyShop)=[ANY SHORTEST ?how :DependsOn+ / ^:Affects]=>(?bug :Advisory)\nRETURN ?bug.score AS ?score, ?bug.title AS ?title, ?how\nORDER BY ?score DESC",
       },
       {
         title: "Why is this installed?",

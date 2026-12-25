@@ -23,12 +23,17 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); cursor: default; user-select: none;
 }
+/* Where the pointer is: its row a little, its cell clearly */
 .gr:hover .gc:not(.rn) { background-color: var(--s1); }
+.gr:hover .gc.rn { color: var(--tx); }
+.gr .gc:not(.rn):hover { background-color: var(--s2); }
+.gr .gc:not(.rn, .sel):hover { box-shadow: inset 0 0 0 1px var(--acc-line); }
 
 /* Header: sticky on top, the # corner on top of everything */
 .grid-head { position: sticky; top: 0; z-index: 3; }
 .grid-head .gc { background: var(--s1); font: 650 12px/calc(var(--row-h) - 1px) var(--font-ui); color: var(--tx2); border-bottom-color: var(--line-2); }
 .grid-head .gc.num { text-align: right; }
+.grid-head .gc:hover, .gr .gc.rn:hover { background: var(--s3); color: var(--tx); }
 
 /* Row numbers: sticky on the left */
 .gc.rn { position: sticky; left: 0; z-index: 1; padding: 0 8px; background: var(--s1); color: var(--tx3); text-align: right; font-size: 11.5px; }
@@ -51,13 +56,73 @@
 .gc.sel.sb { --b: 2px; }
 .gc.sel.sl { --l: 2px; }
 .gc.sel.sr { --r: 2px; }
-.gc.rn.on, .grid-head .gc.on { color: var(--acc); background-color: color-mix(in oklch, var(--acc) 12%, var(--s1)); }
+.gc.rn.on, .grid-head .gc.on, .gr:hover .gc.rn.on { color: var(--acc); background-color: color-mix(in oklch, var(--acc) 12%, var(--s1)); }
 
 /* The full value of a cut-off cell (js/views/value-card.js); the frame is the query card's (schema.css) */
 .vcard { max-width: min(640px, 80vw); overflow: hidden; transform-origin: top left; }
 .vcard.moving { transition: top .14s var(--ease), left .14s var(--ease); }
 .vcard-body { flex: 0 1 auto; min-height: 0; margin: 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-mono); text-align: left !important; }
 .vcard-note { flex: none; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--tx2); }
+
+.vcard-drawn { flex: 0 1 auto; min-height: 0; overflow: hidden; }
+.vcard-drawn[hidden], .vcard-body[hidden] { display: none; }
+
+/* ---------- Paths as metro lines (js/views/path-line.js) ---------- */
+.pl { display: flex; align-items: center; height: 100%; color: var(--tx); }
+.pl > * { flex: none; }
+.pl svg { display: block; overflow: visible; margin: 0 -1px; }
+.pl b { overflow: hidden; text-overflow: ellipsis; font-weight: 500; transition: color .15s; }
+.pl b + svg, .pl svg + b, .pl svg + small { margin-left: 8px; }
+.pl small { font-size: 12px; color: var(--tx3); }
+.pl .pl-count { width: 20px; margin-right: 10px; font: 600 11px var(--font-ui); text-align: right; font-variant-numeric: tabular-nums; }
+.pl-seg { fill: none; stroke: var(--c); stroke-width: 2.2; transition: opacity .15s; }
+:is(.pl-seg, .pc-line, .edge-line) .head { fill: var(--c); stroke: none; }
+.pl-stop { fill: var(--path-node); transition: opacity .15s; }
+.pl-legend { display: inline-flex; gap: 4px; margin-left: 10px; font: 500 11px var(--font-mono); color: var(--tx3); }
+.pl-legend > span { padding: 2px 4px; border-radius: var(--r1); line-height: 16px; }
+.pl-legend .edge-line { margin-right: 5px; }
+.grid-head .pl-legend > [data-type]:hover { background: var(--bg); color: var(--tx); }
+/* A piece of line with the arrowhead of an edge type (js/edge-colors.js), also in the Explorer */
+.edge-line { display: inline-block; flex: none; vertical-align: middle; }
+.edge-line svg { display: block; overflow: visible; fill: none; stroke: var(--c); stroke-width: 2.2; }
+
+/* The node hovered, in every row: a wave in the color of each of its edges, like the ring of .btn.ping. Rows
+   without it fade */
+.pl-disc, .pl-wave { transform-box: fill-box; transform-origin: center; }
+.pl-disc { display: none; opacity: .38; transform: scale(.78); }
+.pl-disc path, .pl-wave { fill: var(--c); }
+.pl-wave { animation: wave .9s var(--ease) infinite; }
+.pl-wave + .pl-wave { animation-delay: -.45s; }
+@keyframes wave { 0% { opacity: .85; transform: scale(.38); } 70%, 100% { opacity: 0; transform: scale(1); } }
+.pl-at { fill: var(--tx); }
+.pl-seg.gone { display: none; }
+.pl b.lit { font-weight: 750; } /* as wide: the font is monospaced */
+/* The stops its card shows, if not all: a stripe, and the rest of the line fades */
+.pl-band { fill: var(--tx); opacity: .13; }
+.pl-track.out { opacity: .18; }
+.pl svg.pl-shown { overflow: hidden; }
+/* The edge type hovered in the header */
+.pl.typed .pl-seg:not(.on) { opacity: .13; }
+.pl.typed .pl-stop { opacity: .35; }
+.gr { transition: opacity .15s; }
+.grid-rows.spot .gr:not(.has) { opacity: .35; }
+
+/* Its card (js/views/path-card.js) */
+.vcard.drawing { max-width: calc(100vw - 16px); }
+.pc-view { padding: 3px 0; overflow: hidden; }
+.pc-strip { transition: transform .2s var(--ease); }
+.pc-strip svg { display: block; }
+.pc-line { fill: none; stroke: var(--c); stroke-width: 2.2; }
+.pc-dot { fill: var(--path-node); }
+.pc-name { fill: var(--tx2); font: 500 12px var(--font-ui); }
+.pc-name.end, .pc-name.at { fill: var(--tx); font-weight: 700; }
+.pc-full { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; width: 0; min-width: 100%; height: 32px; margin-bottom: 8px; overflow: hidden; overflow-wrap: anywhere; font: 600 12px/16px var(--font-ui); color: var(--tx); }
+.pc-foot { height: 24px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11.5px; line-height: 17px; color: var(--tx2); }
+@media (prefers-reduced-motion: reduce) {
+  .pl-stop, .pl-seg, .pl b, .gr, .pc-strip { transition: none !important; }
+  .pl-wave { display: none; }
+  .pl-disc { display: inline; }
+}
 
 /* Column resizing: near any column edge (5px either side) the cursor changes and the edge glows like
    every other resize handle (layout.css): 3px of accent with --split-glow, fading in .15s */

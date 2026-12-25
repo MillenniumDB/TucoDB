@@ -2,20 +2,24 @@
 // in the DOM, so a million rows scroll like ten.
 //
 //   const grid = createGrid({ onSelect, onCopy, onMenu });
-//   grid.setData(columns, rows)   a new result; rows is read live, so call grid.update() as it grows
+//   grid.setData(columns, rows, db)   a new result; rows is read live, so call grid.update() as it grows
 //   grid.setFilter(text)          show only loaded rows whose text contains it; returns the match count
 //   grid.selection()              { columns, rows } selected: names, and an array of value arrays; or null
 //   onSelect({ rows, cols })      how many are selected (null: nothing)
 //   onCopy()                      Ctrl+C
 //   onMenu(event)                 right-click, once what is under the pointer is selected
 //
+// Paths are drawn as metro lines (path-line.js), with a card of their own (path-card.js).
 // Selecting is in grid-select.js. Hovering a cell whose text is cut off shows all of it (value-card.js).
 // Keys: arrows, Page Up/Down, Home/End (Ctrl for the first/last row), with Shift to stretch the
 // selection; Ctrl+A, Ctrl+C; Enter shows the cell's full value.
 
 import { h } from "../dom.js";
+import { loadTypes } from "../edge-colors.js";
 import { formatValue } from "../format.js";
 import { createSelection } from "./grid-select.js";
+import { pathCard } from "./path-card.js";
+import { createPathHover, isPath, legendChars, lineLegend, lineWidth, pathLine, sortTypes } from "./path-line.js";
 import { hideValue, leaveValue, showValue } from "./value-card.js";
 
 const OVERSCAN = 8;            // rows drawn above and below the view
@@ -23,6 +27,8 @@ const MAX_PX = 15_000_000;     // tallest scroll area browsers handle; taller re
 const SAMPLE = 500;            // rows looked at to size columns
 const COL_MIN = 64;
 const COL_MAX = 420;
+const PATH_MAX = 600;          // paths may take more
+const HEAD_TYPES = 6;          // edge types a column makes room for in its header
 const CELL_CHARS = 300;        // a cell draws at most this much text
 
 export function createGrid({ onSelect, onCopy, onMenu }) {
@@ -33,17 +39,21 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
   const el = h("div", { class: "grid" }, scroller);
 
   let columns = [];
+  let db = null;              // where the rows come from: it says how edge types look
   let rows = [];
   let view = null;            // indexes of rows matching the filter, or null for all
   let filterText = "";
   let widths = [];            // px per column
   let numeric = [];           // per column: { min, max } if every value seen is a number, else null
   let statsUpTo = 0;          // rows already looked at for `numeric`
+  let lines = [];             // per column: a Set of the edge types in its paths, or null if it has none
   let pool = [];              // row elements, reused while scrolling
   let rnW = 0;                // px of the row number column
   let rowH = 28;
   let charW = 7.8;
   let frame = 0;
+  const pathHover = createPathHover(body);
+  let typeHover = null; // { c, type }: the edge type hovered in a header, lit until the pointer leaves it
 
   const count = () => (view ? view.length : rows.length);
   const rowAt = (r) => (view ? view[r] : r);
@@ -65,6 +75,12 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
   }
 
   function autoWidth(c) {
+    if (lines[c]) {
+      const widest = rows.slice(0, SAMPLE).reduce((w, row) => (isPath(row[c]) ? Math.max(w, lineWidth(row[c], charW)) : w), 0);
+      const types = sortTypes(db, lines[c]);
+      const header = (columns[c].length + 2 + legendChars(types.slice(0, HEAD_TYPES)) + (types.length > HEAD_TYPES ? 5 : 0)) * charW + 26;
+      return Math.round(Math.min(PATH_MAX, Math.max(widest + 24, header)));
+    }
     let chars = columns[c].length + 2;
     for (let i = 0; i < Math.min(rows.length, SAMPLE); i++) {
       chars = Math.max(chars, Math.min(formatValue(rows[i][c]).text.length, 80));
@@ -95,9 +111,34 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
     }
   }
 
+  /** Note the edge types of a path, for the header. Returns whether there was a new one. */
+  function seePath(path, c) {
+    if (!lines[c]) {
+      lines[c] = new Set();
+      // A query can be ahead of the Explorer: draw again if it had types that were not known.
+      const from = rows;
+      loadTypes(db).then((news) => { if (news && rows === from) redrawPaths(); }, () => {});
+    }
+    const before = lines[c].size;
+    for (const { label } of path.steps) lines[c].add(label);
+    return lines[c].size > before;
+  }
+
+  function redrawPaths() {
+    for (const row of pool) for (const cell of row.children) cell._width = null;
+    buildHead();
+    schedule();
+  }
+
+  function seePaths() {
+    lines = columns.map(() => null);
+    for (const row of rows.slice(0, SAMPLE)) row.forEach((v, c) => { if (isPath(v)) seePath(v, c); });
+  }
+
   function buildHead() {
     head.replaceChildren(h("div", { class: "gc rn", role: "columnheader", text: "#" }),
-      ...columns.map((name, c) => h("div", { class: `gc${numeric[c] ? " num" : ""}`, role: "columnheader", title: name }, name)));
+      ...columns.map((name, c) => h("div", { class: `gc${numeric[c] ? " num" : ""}`, role: "columnheader", title: name }, name,
+        lines[c] && lineLegend(db, sortTypes(db, lines[c]), widths[c] / charW - name.length - 2))));
   }
 
   // ---------- Resizing columns: from the edge of any cell, header or body ----------
@@ -140,7 +181,7 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
     const w0 = widths[c];
     dragging = true;
     scroller.setPointerCapture(e.pointerId);
-    const move = (ev) => { widths[c] = Math.max(40, Math.round(w0 + ev.clientX - x0)); template(); showGuide(c); };
+    const move = (ev) => { widths[c] = Math.max(40, Math.round(w0 + ev.clientX - x0)); template(); if (lines[c]) { buildHead(); schedule(); } showGuide(c); };
     scroller.addEventListener("pointermove", move);
     scroller.addEventListener("pointerup", () => {
       scroller.removeEventListener("pointermove", move);
@@ -153,6 +194,8 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
     e.stopPropagation();
     widths[hot] = autoWidth(hot);
     template();
+    buildHead();
+    schedule();
     showGuide(hot);
   }, true);
 
@@ -175,6 +218,7 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
     while (pool.length < n) pool.push(makeRow());
     body.style.transform = `translateY(${scroller.scrollTop + first * rowH - vTop}px)`;
 
+    let newTypes = false;
     for (let i = 0; i < pool.length; i++) {
       const rowEl = pool[i];
       const r = first + i;
@@ -186,8 +230,11 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
       rowEl.firstChild.textContent = index + 1;
       const inRow = box && r >= box.r0 && r <= box.r1;
       rowEl.firstChild.className = inRow ? "gc rn on" : "gc rn";
+      for (let c = 0; c < columns.length; c++) if (isPath(data[c]) && seePath(data[c], c)) newTypes = true;
       for (let c = 0; c < columns.length; c++) fillCell(rowEl.children[c + 1], data[c], c, inRow && c >= box.c0 && c <= box.c1 ? edges(box, r, c) : null);
     }
+    if (newTypes) buildHead();
+    if (typeHover) pathHover.type(typeHover.c, typeHover.type);
     for (let c = 0; c < columns.length; c++) head.children[c + 1].classList.toggle("on", !!box && c >= box.c0 && c <= box.c1);
   }
 
@@ -196,7 +243,17 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
 
   function fillCell(cell, value, c, selected) {
     const { text, kind } = formatValue(value);
-    cell.textContent = text.length > CELL_CHARS ? `${text.slice(0, CELL_CHARS)}…` : text;
+    if (kind === "path") {
+      if (cell._path !== value || cell._width !== widths[c]) { // drawn again only if it changed
+        cell.replaceChildren(pathLine(value, widths[c] - 21, charW, db));
+        cell._path = value;
+        cell._width = widths[c];
+      }
+      cell.ariaLabel = text;
+    } else {
+      cell.textContent = text.length > CELL_CHARS ? `${text.slice(0, CELL_CHARS)}…` : text;
+      if (cell._path) cell.ariaLabel = cell._path = null;
+    }
     let cls = `gc v-${kind}`;
     const s = numeric[c];
     if (s) {
@@ -254,18 +311,66 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
   const cellData = (r, c) => ({ column: columns[c], value: rows[rowAt(r)][c] });
 
   let hovered = null;
+  let stop = null;      // the stop of a path hovered: { line, path, i }
+  let cardOpen = false; // its card is showing: the other rows fade
+  let page = null;      // { from, to }: the stops the card shows, if not all
+  function hoverType(el) {
+    const type = el?.dataset.type;
+    if (type === typeHover?.type && !!el === !!typeHover) return;
+    pathHover.clear();
+    typeHover = el && { type, c: [...head.children].indexOf(el.closest(".gc")) - 1 };
+    if (typeHover) pathHover.type(typeHover.c, type);
+  }
   scroller.addEventListener("pointerover", (e) => {
+    hoverType(e.pointerType === "touch" ? null : e.target.closest?.(".pl-legend [data-type]") ?? null);
     const cell = e.target.closest?.(".gr .gc:not(.rn)") ?? null;
     if (cell === hovered) return;
     hovered = cell;
+    stop = null; // coming back to the same stop shows its card again
+    cardOpen = false;
+    pathHover.clear();
+    if (cell?._path) return; // pointermove takes it from here
     const cut = cell && (cell.scrollWidth > cell.clientWidth || cell.textContent.length > CELL_CHARS);
     if (!cut || e.buttons || e.pointerType === "touch") { leaveValue(); return; }
     showValue(cell, cellData(Number(cell.parentElement.dataset.r), [...cell.parentElement.children].indexOf(cell) - 1));
   });
-  scroller.addEventListener("pointerleave", () => { hovered = null; leaveValue(); });
-  scroller.addEventListener("pointerdown", hideValue, true);
-  scroller.addEventListener("scroll", () => { hovered = null; hideValue(); schedule(); }, { passive: true });
-  scroller.addEventListener("blur", hideValue);
+  scroller.addEventListener("pointermove", (e) => {
+    if (!hovered?._path || e.buttons || hot != null || e.pointerType === "touch") return;
+    const line = hovered.firstChild;
+    const i = pathHover.nearest(line, e.clientX);
+    if (stop?.line === line && stop.i === i) return;
+    const redrawn = stop && stop.line !== line && stop.path === line._path && stop.i === i;
+    stop = { line, path: line._path, i };
+    pathHover.at(line, i);
+    if (!redrawn) showPath(hovered, i);
+    else if (cardOpen) { pathHover.dim(); if (page) pathHover.page(line, page.from, page.to); }
+  });
+  const unhover = () => { hovered = stop = null; cardOpen = false; pathHover.clear(); };
+  scroller.addEventListener("pointerleave", () => { hoverType(null); unhover(); leaveValue(); });
+  scroller.addEventListener("pointerdown", () => { unhover(); hideValue(); }, true);
+  scroller.addEventListener("scroll", () => { unhover(); hideValue(); schedule(); }, { passive: true });
+  scroller.addEventListener("blur", () => { unhover(); hideValue(); });
+
+  /** The card of a path, with stop `at` lit (-1: none). */
+  function showPath(cell, at, options) {
+    const path = cell._path;
+    const c = [...cell.parentElement.children].indexOf(cell) - 1;
+    const right = () => Math.max(...[...body.querySelectorAll(".gr:not([hidden]) .pl")].map((l) => l.lastElementChild.getBoundingClientRect().right));
+    const card = {
+      column: columns[c], value: path, beside: at < 0 ? null : right,
+      render(room) {
+        const drawn = pathCard(path, { at, db, room });
+        page = drawn._page;
+        if (at >= 0) {
+          cardOpen = true;
+          pathHover.dim();
+          if (page) pathHover.page(cell.firstChild, page.from, page.to);
+        }
+        return drawn;
+      },
+    };
+    showValue(cell, card, options);
+  }
 
   scroller.addEventListener("contextmenu", (e) => {
     if (select.pick(e.target, e.clientX, e.clientY)) onMenu?.(e);
@@ -278,7 +383,7 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
       draw();
       const cell = body.querySelector(`.gr:not([hidden])[data-r="${at.r}"]`)?.children[at.c + 1];
       // Once the scroll event of reveal(), which hides the card, has gone by.
-      if (cell) requestAnimationFrame(() => showValue(cell, cellData(at.r, at.c), { now: true }));
+      if (cell) requestAnimationFrame(() => (cell._path ? showPath(cell, -1, { now: true }) : showValue(cell, cellData(at.r, at.c), { now: true })));
       return;
     }
     if (["Control", "Meta", "Shift", "Alt"].includes(e.key)) return;
@@ -296,15 +401,17 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
 
   return {
     el,
-    setData(cols, data) {
+    setData(cols, data, from) {
       measure();
       columns = cols;
+      db = from;
       rows = data;
       view = null;
       filterText = "";
       numeric = columns.map(() => ({ min: Infinity, max: -Infinity }));
       statsUpTo = 0;
       updateStats();
+      seePaths();
       numeric = numeric.map((s) => (s && s.min !== Infinity ? s : null));
       widths = columns.map((_, c) => autoWidth(c));
       pool.forEach((row) => row.remove());
@@ -314,6 +421,8 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
       scroller.scrollTop = 0;
       scroller.scrollLeft = 0;
       hideValue();
+      typeHover = null;
+      pathHover.clear();
       select.clear(); // and draws
     },
     /** More rows arrived (rows is the same array, longer). */

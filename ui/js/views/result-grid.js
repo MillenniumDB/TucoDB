@@ -119,7 +119,7 @@ export function createResultGrid() {
       set = next;
       filterInput.value = filtered = "";
       matches.textContent = "";
-      grid.setData(set.columns, set.rows);
+      grid.setData(set.columns, set.rows, set.db);
       let shown = set.rows.length;
       off = set.onChange(() => {
         if (set.rows.length !== shown) { shown = set.rows.length; grid.update(); }

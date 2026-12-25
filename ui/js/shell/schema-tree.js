@@ -16,6 +16,7 @@
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { contextMenu, h, toast } from "../dom.js";
+import { edgeLine, learnTypes, lookOf } from "../edge-colors.js";
 import { icon } from "../icons.js";
 
 const COLS = 6; // properties a label's query returns as columns
@@ -26,6 +27,7 @@ const COPY = { icon: "copy", label: "Copy query" };
 /**
  * One tree row. id: unique in the tree (to keep focus across redraws). meta: short grey text on the
  * right, which gives way first when the sidebar is narrow (the name wins); title has it in full.
+ * icon: the name of one, or an element.
  * expanded: true/false for rows that expand (with onToggle), undefined for leaves.
  * onOpen, with action { icon, label }: a button shown on hover or focus (in place of meta), and Enter.
  */
@@ -45,7 +47,7 @@ export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", exp
     onKeydown: onKeydown ?? null,
   },
   h("span", { class: `tree-caret${expanded ? " open" : ""}` }, canExpand ? icon("chevR") : null),
-  ic ? icon(ic) : null,
+  ic ? (typeof ic === "string" ? icon(ic) : ic) : null,
   h("span", { class: "tree-name", text: name }),
   meta ? h("span", { class: "tree-meta", text: meta }) : null,
   // The row's actions, together at its end: the extra ones, then the main one (▷) last.
@@ -148,6 +150,7 @@ export function createSchemaRows({ redraw }) {
     if (s.error) return [treeNote(depth, `Could not read the schema: ${s.error.message.split("\n")[0]}`)];
     if (!s.data) return treeSkeleton(depth, 2);
     const { nodeLabels, edgeLabels } = s.data;
+    learnTypes(db, edgeLabels);
 
     const out = [];
     const toggle = (key) => { if (s.open.has(key)) s.open.delete(key); else s.open.add(key); redraw(); };
@@ -164,7 +167,7 @@ export function createSchemaRows({ redraw }) {
         const isOpen = s.open.has(key);
         const spec = { kind, label: name };
         out.push(treeRow({
-          id: id(key), depth: depth + 1, icon: kind === "node" ? "tag" : "arrowRight", name, meta: compact(count), kind,
+          id: id(key), depth: depth + 1, icon: kind === "node" ? "tag" : edgeLine(lookOf(db, name)), name, meta: compact(count), kind,
           title: `${name}: ${fmt(count)} ${kind === "node" ? "nodes" : "edges"}`, expanded: isOpen,
           onToggle: () => toggle(key), ...queryActions(db, spec, name),
         }));

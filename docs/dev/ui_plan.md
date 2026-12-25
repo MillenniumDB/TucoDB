@@ -104,6 +104,7 @@ Explain and Explain analyze also work from the Run menu and the toolbar since M3
 - [x] Stop at the max-rows setting with a clear notice
 - [x] Render every value type: node, edge, path, tensor, list, dict, null
 - [x] Hovering a cell whose text is cut off shows the full value in a card, like History's (it replaced a detail panel)
+- [x] Paths are drawn as metro lines: the ends by name, a grey stop per node, and each edge type with its own look (listed in the column header and the Explorer, and given in the Explorer's order: ten colors with four arrowheads each, then grey). Hovering a type in the header lights its edges up. Hovering a stop makes that node pulse in every row, in the colors of its edges, and fades the rows without it. A card lists the nodes from top to bottom, with no type names (the header has them); a path too long for the window scrolls with the stop hovered in the middle, and a stripe on the line in the cell marks the part the card shows. Copy, filter and CSV keep the path's text
 - [x] Select like a spreadsheet: click or drag cells, row numbers for whole rows, column names for whole columns, the # corner or Ctrl+A for all, Shift to stretch. Ctrl+C copies tab-separated text that pastes as cells into Excel or Sheets; right-click also copies with the column names, or as JSON
 - [x] Copy a cell or row; CSV export that streams all rows
 - [x] Filter the loaded rows

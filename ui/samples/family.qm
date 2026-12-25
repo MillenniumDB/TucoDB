@@ -1,57 +1,57 @@
-N1 :Person age:10 name:"John Doe"
-N2 :Person age:60 name:"John Senior"
-N3 :Person age:50 name:"Jane Doe"
-N4 :Person age:85 name:"Arthur Doe"
-N5 :Person age:82 name:"Eleanor Doe"
-N6 :Person age:78 name:"Robert Smith"
-N7 :Person age:75 name:"Margaret Smith"
-N8 :Person age:55 name:"Michael Doe"
-N9 :Person age:53 name:"Laura Doe"
-N10 :Person age:48 name:"David Brown"
-N11 :Person age:45 name:"Sarah Brown"
-N12 :Person age:32 name:"Daniel Doe"
-N13 :Person age:30 name:"Emily Doe"
-N14 :Person age:27 name:"Lucas Brown"
-N15 :Person age:24 name:"Sophia Doe"
-N16 :Person age:19 name:"Olivia Brown"
-N17 :Person age:7 name:"Liam Doe"
-N18 :Person age:4 name:"Mia Doe"
-C1 :City name:"Springfield" country:"USA"
-C2 :City name:"Shelbyville" country:"USA"
-C3 :City name:"Boston" country:"USA"
-C4 :City name:"Seattle" country:"USA"
-C5 :City :Capital name:"Santiago" country:"Chile"
-N2->N3 :Married date:"2020-01-01" valid:true
-N2->N1 :Father
-N3->N1 :Mother
-N4->N5 :Married date:"1962-06-15" valid:true
-N4->N2 :Father
-N5->N2 :Mother
-N4->N8 :Father
-N5->N8 :Mother
-N4->N11 :Father
-N5->N11 :Mother
-N6->N7 :Married date:"1968-09-20" valid:true
-N6->N3 :Father
-N7->N3 :Mother
-N8->N9 :Married date:"1991-04-12" valid:true
-N8->N12 :Father
-N9->N12 :Mother
-N8->N15 :Father
-N9->N15 :Mother
-N10->N11 :Married date:"1996-11-03" valid:true
-N10->N14 :Father
-N11->N14 :Mother
-N10->N16 :Father
-N11->N16 :Mother
-N12->N13 :Married date:"2018-08-22" valid:true
-N12->N17 :Father
-N13->N17 :Mother
-N12->N18 :Father
-N13->N18 :Mother
-N12->N15 :Sibling
-N14->N16 :Sibling
-N2->C1 :LivesIn
-N4->C2 :LivesIn
-N8->C3 :LivesIn
-N12->C4 :LivesIn
+JohnDoe :Person age:10 name:"John Doe"
+JohnSenior :Person age:60 name:"John Senior"
+JaneDoe :Person age:50 name:"Jane Doe"
+ArthurDoe :Person age:85 name:"Arthur Doe"
+EleanorDoe :Person age:82 name:"Eleanor Doe"
+RobertSmith :Person age:78 name:"Robert Smith"
+MargaretSmith :Person age:75 name:"Margaret Smith"
+MichaelDoe :Person age:55 name:"Michael Doe"
+LauraDoe :Person age:53 name:"Laura Doe"
+DavidBrown :Person age:48 name:"David Brown"
+SarahBrown :Person age:45 name:"Sarah Brown"
+DanielDoe :Person age:32 name:"Daniel Doe"
+EmilyDoe :Person age:30 name:"Emily Doe"
+LucasBrown :Person age:27 name:"Lucas Brown"
+SophiaDoe :Person age:24 name:"Sophia Doe"
+OliviaBrown :Person age:19 name:"Olivia Brown"
+LiamDoe :Person age:7 name:"Liam Doe"
+MiaDoe :Person age:4 name:"Mia Doe"
+Springfield :City name:"Springfield" country:"USA"
+Shelbyville :City name:"Shelbyville" country:"USA"
+Boston :City name:"Boston" country:"USA"
+Seattle :City name:"Seattle" country:"USA"
+Santiago :City :Capital name:"Santiago" country:"Chile"
+JohnSenior->JaneDoe :Married date:"2020-01-01" valid:true
+JohnSenior->JohnDoe :Father
+JaneDoe->JohnDoe :Mother
+ArthurDoe->EleanorDoe :Married date:"1962-06-15" valid:true
+ArthurDoe->JohnSenior :Father
+EleanorDoe->JohnSenior :Mother
+ArthurDoe->MichaelDoe :Father
+EleanorDoe->MichaelDoe :Mother
+ArthurDoe->SarahBrown :Father
+EleanorDoe->SarahBrown :Mother
+RobertSmith->MargaretSmith :Married date:"1968-09-20" valid:true
+RobertSmith->JaneDoe :Father
+MargaretSmith->JaneDoe :Mother
+MichaelDoe->LauraDoe :Married date:"1991-04-12" valid:true
+MichaelDoe->DanielDoe :Father
+LauraDoe->DanielDoe :Mother
+MichaelDoe->SophiaDoe :Father
+LauraDoe->SophiaDoe :Mother
+DavidBrown->SarahBrown :Married date:"1996-11-03" valid:true
+DavidBrown->LucasBrown :Father
+SarahBrown->LucasBrown :Mother
+DavidBrown->OliviaBrown :Father
+SarahBrown->OliviaBrown :Mother
+DanielDoe->EmilyDoe :Married date:"2018-08-22" valid:true
+DanielDoe->LiamDoe :Father
+EmilyDoe->LiamDoe :Mother
+DanielDoe->MiaDoe :Father
+EmilyDoe->MiaDoe :Mother
+DanielDoe->SophiaDoe :Sibling
+LucasBrown->OliviaBrown :Sibling
+JohnSenior->Springfield :LivesIn
+ArthurDoe->Shelbyville :LivesIn
+MichaelDoe->Boston :LivesIn
+DanielDoe->Seattle :LivesIn

@@ -52,7 +52,7 @@
 /* Labels and edge types in mono, with their syntax colors on the icon */
 .tree-row.node .tree-name, .tree-row.edge .tree-name { font: 12px var(--font-mono); color: var(--tx); }
 .tree-row.node > .ic { color: var(--syn-lab); }
-.tree-row.edge > .ic { color: var(--syn-fn); }
+.tree-row > .edge-line { margin: 0 -2px; } /* as wide as an icon, so names line up */
 
 /* Properties: leaves, so an empty caret keeps them one level in */
 .tree-row.prop .tree-name { font: 12px var(--font-mono); color: var(--tx2); }
