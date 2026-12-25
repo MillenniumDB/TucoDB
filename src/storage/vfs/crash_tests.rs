@@ -634,6 +634,55 @@ fn errors_search_indexes() {
     error_injection_test(&search_indexes(), &CrashOptions::default());
 }
 
+/// Block-compressed BM25 backend: multi-block terms, in-place block rewrites, emptied-block
+/// page reclamation, REINDEX, a rolled-back mutation batch, and a drop.
+fn bm25_blocks() -> Scenario {
+    let docs: Vec<String> = (0..200)
+        .map(|i| {
+            format!(
+                "(D{i} :Doc {{k: {}, body: \"w{} w{} w{} w{}\"}})",
+                i % 4,
+                i % 4,
+                (i + 1) % 4,
+                (i + 2) % 4,
+                i % 4
+            )
+        })
+        .collect();
+    Scenario {
+        name: "bm25_blocks",
+        pool_bytes: POOL_DEFAULT,
+        setup: vec![exec(format!("INSERT {}", docs.join(", ")))],
+        steps: vec![
+            exec(r#"CREATE BM25 INDEX "blk" WITH { property: "body", backend: "blocks" }"#),
+            exec(r#"MATCH (?n :Doc) WHERE ?n.k == 0 SET ?n.body = "w0 w0 w0 w0 w0 w0 w0 w0""#),
+            exec(r#"MATCH (?n :Doc) WHERE ?n.k == 1 DETACH DELETE ?n"#),
+            exec(format!(
+                r#"INSERT (Big :Doc {{body: "{}"}})"#,
+                "w1 w2 ".repeat(300)
+            )),
+            exec(r#"REINDEX "blk""#),
+            Step::RolledBack(vec![
+                r#"MATCH (?n :Doc) WHERE ?n.k == 2 SET ?n.body = "w3 only""#.into(),
+                r#"MATCH (?n :Doc) WHERE ?n == D199 DETACH DELETE ?n"#.into(),
+                r#"INSERT (R1 :Doc {body: "w2 w2 w2"})"#.into(),
+            ]),
+            exec(r#"INSERT (D999 :Doc {body: "w0 w1 w2 w3"})"#),
+            exec(r#"DROP BM25 INDEX "blk""#),
+        ],
+    }
+}
+
+#[test]
+fn crash_bm25_blocks() {
+    crash_test(&bm25_blocks(), &CrashOptions::default());
+}
+
+#[test]
+fn errors_bm25_blocks() {
+    error_injection_test(&bm25_blocks(), &CrashOptions::default());
+}
+
 /// Tensors: new keys (new extents), replacements (slots freed at commit), reuse of
 /// committed free slots, a rolled-back transaction, edge tensors.
 fn tensors() -> Scenario {

@@ -1,0 +1,1 @@
+MATCH (?p :Paper) RETURN BM25_SCORE(?p, "paper_bm25")

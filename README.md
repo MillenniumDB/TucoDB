@@ -28,7 +28,10 @@ ORDER BY ?p.name
   (Leapfrog Triejoin).
 - **Path queries:** regular path queries with GQL-style modes such as `ANY SHORTEST`,
   `ALL SHORTEST`, `TRAILS` and `SIMPLE`.
-- **Search:** full-text and BM25 indexes, exact vector search, and hybrid search that combines them.
+- **Search:** full-text and BM25 indexes, exact vector search, and hybrid search that combines
+  them. BM25 scores are also a composable expression (`BM25_SCORE(...)`) for re-scoring graph
+  joins and weighting lexical against vector evidence, with optional stemming (EN/ES), a
+  block-compressed backend for large corpora, and `REINDEX` maintenance.
 - **ACID transactions:** one writer and many readers, with a journal for crash recovery.
 - **Optional server:** an HTTP/JSON server with remote clients, a browser admin UI and an
   MCP server for AI agents.
@@ -110,6 +113,8 @@ Pick the guide for how you want to use TucoDB:
 - [MQL reference](docs/reference/mql.md): patterns, filters, paths, aggregation and updates.
 - [Expressions and functions](docs/reference/expressions.md): operators, types and built-in functions.
 - [Search](docs/reference/search.md): text, BM25, vector and hybrid search.
+- [Full-text and hybrid search guide](docs/guides/full-text-search.md): a walkthrough from a
+  `.qm` file to ranked search, scoring, stemming and fusion.
 - [Importing data](docs/guides/importing-data.md): the `.qm` file format and bulk import.
 
 All documentation, including how the engine works inside, is listed in [docs/](docs/README.md).

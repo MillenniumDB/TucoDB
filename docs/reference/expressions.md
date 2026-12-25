@@ -297,6 +297,40 @@ RETURN
     EDIT_DISTANCE(?i.name, "Beta", "JARO_WINKLER") AS ?jw
 ```
 
+#### `BM25_SCORE(<object>, <index_name>, <query>[, <k1>[, <b>]])`
+
+- **Syntax:** `BM25_SCORE(<object>, <index_name>, <query>)` with up to two optional scoring
+  overrides (case-insensitive function name, 3 to 5 arguments).
+- **Behavior:**
+  - Returns the exact Okapi BM25 score of `<object>` (a node or edge) under the named BM25
+    index as a `Value::Double` (≥ 0, higher is better) — bit-identical to the score
+    `CALL BM25_SEARCH` gives the same entity for the same query and parameters.
+  - The query text is analyzed with the index's own normalization, tokenization and stopwords;
+    `k1` and `b` override the index's scoring parameters for this call only.
+  - Returns `null` when `<object>` is `null`, is of the wrong node/edge kind for the index, or
+    has no value the index holds postings for (missing property, non-string value, or text with
+    no kept tokens). Returns `0.0` when the object is indexed but matches no query term.
+  - An unknown index name is a query error (at plan time for a literal name); a non-string
+    query or invalid `k1`/`b` is an error.
+  - Composes with `LET`, `WHERE`, `ORDER BY`, arithmetic and vector-distance functions; see the
+    [Search guide §3.3](search.md#33-scoring-with-bm25_score) for recipes (re-scoring joins,
+    top-k, manual hybrid fusion, weighted multi-field).
+
+**Examples:**
+```mql
+MATCH (?p :Paper)
+LET ?s = BM25_SCORE(?p, "paper_bm25", "graph database")
+WHERE ?s > 0
+ORDER BY ?s DESC
+RETURN ?p.title, ?s
+LIMIT 10
+
+MATCH (?p :Paper)
+RETURN ?p.title, 0.7 * BM25_SCORE(?p, "paper_bm25", $q) + 0.3 * COSINE_SIMILARITY($v, ?p.emb) AS ?s
+ORDER BY ?s DESC
+LIMIT 10
+```
+
 ### 4.5 Parenthesized Grouping
 
 - **Syntax:** `(<expr>)`

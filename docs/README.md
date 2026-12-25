@@ -12,6 +12,7 @@
 | [Server](guides/server.md) | `tucodb serve`, authentication, snapshots, Docker, admin UI, MCP |
 | [TypeScript client](../bindings/client-ts/README.md) | `@tucodb/client`, for Node.js and browsers |
 | [Importing data](guides/importing-data.md) | The `.qm` file format and bulk import |
+| [Full-text and hybrid search](guides/full-text-search.md) | BM25 from import to ranked search, `BM25_SCORE`, stemming, fusion, `REINDEX` |
 
 ## Reference
 
@@ -46,6 +47,7 @@ may be out of date.
 | Document | Contents |
 | :--- | :--- |
 | [Roadmap](dev/roadmap_pending.md) | What's done and what's next |
+| [BM25_SCORE plan](dev/bm25_score_plan.md) | Declarative BM25 scoring: design, semantics, rewrites and the BM25 improvement roadmap |
 | [Server and client plan](dev/server_and_client_plan.md) | The design and phases of the server, clients, UI and MCP |
 | [Crash simulator plan](dev/crash_simulator_plan.md) | Testing crash consistency on a simulated file system |
 | [Review findings](dev/review_findings.md) | Code review of the whole engine (2026-12-11) |

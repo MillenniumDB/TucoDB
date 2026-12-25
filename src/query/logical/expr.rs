@@ -60,6 +60,13 @@ pub enum LogicalExpr {
         lhs: Box<LogicalExpr>,
         rhs: Box<LogicalExpr>,
     },
+    Bm25Score {
+        object: Box<LogicalExpr>,
+        index_name: Box<LogicalExpr>,
+        query: Box<LogicalExpr>,
+        k1: Option<Box<LogicalExpr>>,
+        b: Option<Box<LogicalExpr>>,
+    },
     Regex {
         text: Box<LogicalExpr>,
         pattern: Box<LogicalExpr>,
@@ -164,6 +171,23 @@ impl LogicalExpr {
                     f.collect_properties(out);
                 }
             }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.collect_properties(out);
+                index_name.collect_properties(out);
+                query.collect_properties(out);
+                if let Some(k) = k1 {
+                    k.collect_properties(out);
+                }
+                if let Some(b) = b {
+                    b.collect_properties(out);
+                }
+            }
         }
     }
 
@@ -248,6 +272,23 @@ impl LogicalExpr {
                     f.collect_derived_exprs(out);
                 }
             }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.collect_derived_exprs(out);
+                index_name.collect_derived_exprs(out);
+                query.collect_derived_exprs(out);
+                if let Some(k) = k1 {
+                    k.collect_derived_exprs(out);
+                }
+                if let Some(b) = b {
+                    b.collect_derived_exprs(out);
+                }
+            }
         }
     }
     /// Appends all unique parameter names referenced in this expression in traversal order.
@@ -307,6 +348,23 @@ impl LogicalExpr {
                 expr.collect_params(out);
                 if let Some(f) = form {
                     f.collect_params(out);
+                }
+            }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.collect_params(out);
+                index_name.collect_params(out);
+                query.collect_params(out);
+                if let Some(k) = k1 {
+                    k.collect_params(out);
+                }
+                if let Some(b) = b {
+                    b.collect_params(out);
                 }
             }
         }
@@ -369,6 +427,23 @@ impl LogicalExpr {
                     f.collect_vars(out);
                 }
             }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.collect_vars(out);
+                index_name.collect_vars(out);
+                query.collect_vars(out);
+                if let Some(k) = k1 {
+                    k.collect_vars(out);
+                }
+                if let Some(b) = b {
+                    b.collect_vars(out);
+                }
+            }
         }
     }
 
@@ -427,6 +502,23 @@ impl LogicalExpr {
                     f.refresh_vars(var_mgr);
                 }
             }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.refresh_vars(var_mgr);
+                index_name.refresh_vars(var_mgr);
+                query.refresh_vars(var_mgr);
+                if let Some(k) = k1 {
+                    k.refresh_vars(var_mgr);
+                }
+                if let Some(b) = b {
+                    b.refresh_vars(var_mgr);
+                }
+            }
         }
     }
 }
@@ -447,6 +539,22 @@ impl fmt::Display for LogicalExpr {
             } => write!(f, "NORMALIZE({}, {})", expr, fm),
             Self::Normalize { expr, form: None } => write!(f, "NORMALIZE({})", expr),
             Self::TensorDistance { metric, lhs, rhs } => write!(f, "{}({}, {})", metric, lhs, rhs),
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                write!(f, "BM25_SCORE({}, {}, {}", object, index_name, query)?;
+                if let Some(k) = k1 {
+                    write!(f, ", {}", k)?;
+                }
+                if let Some(b) = b {
+                    write!(f, ", {}", b)?;
+                }
+                write!(f, ")")
+            }
             Self::Regex {
                 text,
                 pattern,

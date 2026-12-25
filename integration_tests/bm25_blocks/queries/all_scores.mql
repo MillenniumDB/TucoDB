@@ -1,0 +1,3 @@
+MATCH (?p :Paper)
+LET ?s = BM25_SCORE(?p, "paper_bm25", "graph database")
+RETURN ?p.title, ?s

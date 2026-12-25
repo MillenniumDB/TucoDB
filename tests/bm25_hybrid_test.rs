@@ -524,6 +524,1040 @@ fn t6_score_entities_matches_search() {
     assert!(!scores.contains_key(&non_match));
 }
 
+/// Phase 0 of the BM25_SCORE plan: every scoring path — unbounded MaxScore, bitset-filtered
+/// MaxScore, the selective-seek fast path, `score_entities` and `score_entity_prepared` —
+/// must produce bit-identical scores for the same (query, entity), including under k1/b
+/// overrides. Multi-term overlaps make the summation order observable.
+#[test]
+fn phase0_canonical_summation_is_bit_identical_across_paths() {
+    use std::collections::HashMap;
+    use tucodb::storage::sparse_search::EntityFilter;
+    let (_dir, db) = temp_db();
+
+    let vocab = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+    let mut stmts = Vec::new();
+    for i in 0..300usize {
+        let mut words = Vec::new();
+        for k in 0..(i % 5 + 1) {
+            words.push(vocab[(i + k * 3) % vocab.len()]);
+        }
+        if i % 7 == 0 {
+            words.push("rareterm");
+        }
+        stmts.push(format!("(N{} :Doc {{body: \"{}\"}})", i, words.join(" ")));
+    }
+    db.execute(&format!("INSERT {}", stmts.join(", "))).unwrap();
+    db.execute(r#"CREATE BM25 INDEX "idx" WITH { property: "body" }"#)
+        .unwrap();
+    let (_, idx) = db.catalog().get_bm25_index("idx").unwrap();
+
+    let query = "alpha beta gamma rareterm";
+    let all_ids: Vec<u64> = (0..300).collect();
+    for (k1, b) in [(None, None), (Some(1.5), Some(0.4))] {
+        let all = idx
+            .search_top_k(query, usize::MAX, k1, b, &EntityFilter::All)
+            .unwrap();
+        assert!(all.len() > 256, "need enough hits for the bitset path");
+        let by_id: HashMap<u64, f64> = all.iter().map(|h| (h.entity_id, h.score)).collect();
+
+        // Bitset-filtered general MaxScore path: same hits, bit-identical scores.
+        let mut sorted_ids: Vec<u64> = by_id.keys().copied().collect();
+        sorted_ids.sort_unstable();
+        let bitset = idx
+            .search_top_k(
+                query,
+                usize::MAX,
+                k1,
+                b,
+                &EntityFilter::from_sorted_ids(sorted_ids.clone()),
+            )
+            .unwrap();
+        assert_eq!(bitset.len(), all.len());
+        for h in &bitset {
+            assert_eq!(h.score.to_bits(), by_id[&h.entity_id].to_bits());
+        }
+
+        // Selective-seek fast path (< 256 sorted candidate IDs).
+        let small: Vec<u64> = sorted_ids.iter().copied().take(100).collect();
+        let selective = idx
+            .search_top_k(
+                query,
+                usize::MAX,
+                k1,
+                b,
+                &EntityFilter::SortedIds(Arc::new(small.clone())),
+            )
+            .unwrap();
+        assert!(!selective.is_empty());
+        for h in &selective {
+            assert!(small.contains(&h.entity_id));
+            assert_eq!(h.score.to_bits(), by_id[&h.entity_id].to_bits());
+        }
+
+        // Point-probe paths: batch and single-entity, bit-identical to retrieval.
+        let scores = idx.score_entities(query, &all_ids, k1, b).unwrap();
+        let prepared = idx.prepare_query(query, k1, b).unwrap();
+        for &id in &all_ids {
+            let single = idx.score_entity_prepared(&prepared, id).unwrap();
+            match by_id.get(&id) {
+                Some(&retrieval_score) => {
+                    assert_eq!(single.to_bits(), retrieval_score.to_bits(), "entity {id}");
+                    assert_eq!(
+                        scores[&id].to_bits(),
+                        retrieval_score.to_bits(),
+                        "entity {id}"
+                    );
+                }
+                None => {
+                    assert_eq!(single, 0.0, "non-matching entity {id}");
+                    assert!(!scores.contains_key(&id), "non-matching entity {id}");
+                }
+            }
+        }
+    }
+}
+
+/// Phase 1 of the BM25_SCORE plan: declarative scoring semantics (NULL vs 0.0 vs error),
+/// bit-identical parity with CALL BM25_SEARCH, k1/b overrides, params, composition with
+/// WHERE / ORDER BY / LIMIT / arithmetic, and edge indexes.
+#[test]
+fn phase1_bm25_score_semantics_and_parity() {
+    use std::collections::HashMap;
+    let (_dir, db) = temp_db();
+    db.execute(
+        r#"INSERT
+            (D1 :Doc {body: "rust graph engine"}),
+            (D2 :Doc {body: "graph graph theory"}),
+            (D3 :Doc {body: "cooking pasta"}),
+            (D4 :Doc {body: "the and of"}),
+            (D5 :Doc {title: "no body here"}),
+            (D6 :Doc {body: 42})"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body", stopwords: "en" }"#)
+        .unwrap();
+
+    let call_scores = |query: &str| -> HashMap<String, f64> {
+        let res = db
+            .query(&format!(
+                r#"CALL BM25_SEARCH("b", "{query}", 10) YIELD ?object, ?score
+                   RETURN ?object.body AS ?body, ?score"#
+            ))
+            .unwrap();
+        res.rows()
+            .iter()
+            .map(|r| match (r.get(0).unwrap(), r.get(1).unwrap()) {
+                (Value::String(body), Value::Double(s)) => (body.to_string(), *s),
+                other => panic!("unexpected CALL row: {:?}", other),
+            })
+            .collect()
+    };
+
+    // Per-row scores: D1/D2 match bit-for-bit; D3 is indexed with no match (0.0);
+    // D4 (all stopwords), D5 (missing property) and D6 (non-string) are NULL.
+    let scored = db
+        .query(
+            r#"MATCH (?d :Doc)
+               LET ?s = BM25_SCORE(?d, "b", "rust graph")
+               RETURN ?d.body AS ?body, ?s"#,
+        )
+        .unwrap();
+    let rows = scored.rows();
+    assert_eq!(rows.len(), 6);
+    let expected = call_scores("rust graph");
+    for (i, body) in [(0, "rust graph engine"), (1, "graph graph theory")] {
+        match rows[i].get(1).unwrap() {
+            Value::Double(s) => assert_eq!(s.to_bits(), expected[body].to_bits(), "row {i}"),
+            other => panic!("expected Double at row {i}, got {:?}", other),
+        }
+    }
+    assert_eq!(rows[2].get(1).unwrap(), &Value::Double(0.0));
+    assert_eq!(rows[3].get(1).unwrap(), &Value::Null);
+    assert_eq!(rows[4].get(1).unwrap(), &Value::Null);
+    assert_eq!(rows[5].get(1).unwrap(), &Value::Null);
+
+    // k1/b overrides agree bit-for-bit with CALL under the same overrides.
+    let over = db
+        .query(
+            r#"MATCH (?d :Doc)
+               LET ?s = BM25_SCORE(?d, "b", "rust graph", 1.5, 0.4)
+               RETURN ?d.body AS ?body, ?s"#,
+        )
+        .unwrap();
+    let call_over = db
+        .query(
+            r#"CALL BM25_SEARCH("b", "rust graph", 10, k1=1.5, b=0.4) YIELD ?object, ?score
+               RETURN ?object.body AS ?body, ?score"#,
+        )
+        .unwrap();
+    let over_expected: HashMap<String, f64> = call_over
+        .rows()
+        .iter()
+        .map(|r| match (r.get(0).unwrap(), r.get(1).unwrap()) {
+            (Value::String(body), Value::Double(s)) => (body.to_string(), *s),
+            other => panic!("unexpected CALL row: {:?}", other),
+        })
+        .collect();
+    for (i, body) in [(0, "rust graph engine"), (1, "graph graph theory")] {
+        match over.rows()[i].get(1).unwrap() {
+            Value::Double(s) => assert_eq!(s.to_bits(), over_expected[body].to_bits()),
+            other => panic!("expected Double at row {i}, got {:?}", other),
+        }
+    }
+
+    // $param query text and dynamic index name.
+    let params = Params::new()
+        .set("q", Value::string("rust graph"))
+        .set("idx", Value::string("b"));
+    let pres = db
+        .query_with_params(
+            r#"MATCH (?d :Doc)
+               LET ?s = BM25_SCORE(?d, $idx, $q)
+               RETURN ?d.body AS ?body, ?s"#,
+            &params,
+        )
+        .unwrap();
+    for (i, body) in [(0, "rust graph engine"), (1, "graph graph theory")] {
+        match pres.rows()[i].get(1).unwrap() {
+            Value::Double(s) => assert_eq!(s.to_bits(), expected[body].to_bits()),
+            other => panic!("expected Double at row {i}, got {:?}", other),
+        }
+    }
+
+    // WHERE + ORDER BY + LIMIT composition (per-row tier) agrees with CALL top-1,
+    // both via LET and via a RETURN alias.
+    let top = db
+        .query(
+            r#"MATCH (?d :Doc)
+               LET ?s = BM25_SCORE(?d, "b", "rust graph")
+               WHERE ?s > 0
+               ORDER BY ?s DESC
+               RETURN ?d.body, ?s
+               LIMIT 1"#,
+        )
+        .unwrap();
+    let call_top = db
+        .query(
+            r#"CALL BM25_SEARCH("b", "rust graph", 1) YIELD ?object, ?score
+               RETURN ?object.body, ?score"#,
+        )
+        .unwrap();
+    assert_eq!(top.rows().len(), 1);
+    assert_eq!(top.rows()[0].get(0), call_top.rows()[0].get(0));
+    let aliased = db
+        .query(
+            r#"MATCH (?d :Doc)
+               RETURN ?d.body, BM25_SCORE(?d, "b", "rust graph") AS ?s
+               ORDER BY ?s DESC
+               LIMIT 1"#,
+        )
+        .unwrap();
+    assert_eq!(aliased.rows()[0].get(0), call_top.rows()[0].get(0));
+
+    // Arithmetic composition: doubling is exact in f64.
+    let doubled = db
+        .query(
+            r#"MATCH (?d :Doc)
+               LET ?s = 2.0 * BM25_SCORE(?d, "b", "rust graph")
+               RETURN ?d.body AS ?body, ?s"#,
+        )
+        .unwrap();
+    match doubled.rows()[0].get(1).unwrap() {
+        Value::Double(s) => {
+            assert_eq!(s.to_bits(), (2.0 * expected["rust graph engine"]).to_bits())
+        }
+        other => panic!("expected Double, got {:?}", other),
+    }
+
+    // Errors: unknown index (plan time for a literal), non-string query, invalid k1.
+    let err = db
+        .query(r#"MATCH (?d :Doc) RETURN BM25_SCORE(?d, "nope", "x")"#)
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("BM25 index \"nope\" does not exist"),
+        "{err}"
+    );
+    let err = db
+        .query(r#"MATCH (?d :Doc) RETURN BM25_SCORE(?d, "b", 42)"#)
+        .unwrap_err();
+    assert!(err.to_string().contains("query must be a string"), "{err}");
+    let err = db
+        .query(r#"MATCH (?d :Doc) RETURN BM25_SCORE(?d, "b", "x", -1)"#)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("k1 must be a finite number"),
+        "{err}"
+    );
+
+    // Edge index: scoring the edge works; scoring a node against it is NULL.
+    db.execute(r#"INSERT (D1)-[:REL {note: "rust graph edge"}]->(D2)"#)
+        .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "e" WITH { property: "note", target: "edge" }"#)
+        .unwrap();
+    let edge_score = db
+        .query(
+            r#"MATCH (?a)-[?r :REL]->(?b)
+               LET ?s = BM25_SCORE(?r, "e", "rust")
+               RETURN ?s"#,
+        )
+        .unwrap();
+    match edge_score.rows()[0].get(0).unwrap() {
+        Value::Double(s) => assert!(*s > 0.0),
+        other => panic!("expected positive Double, got {:?}", other),
+    }
+    let wrong_kind = db
+        .query(
+            r#"MATCH (?d :Doc)
+               LET ?s = BM25_SCORE(?d, "e", "rust")
+               RETURN ?s"#,
+        )
+        .unwrap();
+    for row in wrong_kind.rows() {
+        assert_eq!(row.get(0).unwrap(), &Value::Null);
+    }
+}
+
+/// Phase 2 of the BM25_SCORE plan: the `ORDER BY BM25_SCORE ... DESC LIMIT k [OFFSET o]`
+/// rewrite into Bm25SearchScan agrees with the naive per-row plan on score prefixes (exact
+/// ties at the LIMIT boundary may pick different entities), and with CALL BM25_SEARCH on
+/// ids and scores. Covers labels, pre-LET, params, overrides, OFFSET, ASC and RETURN aliases.
+#[test]
+fn phase2_bm25_top_k_rewrite_matches_naive_and_call() {
+    use std::collections::HashMap;
+    let (_dir, db) = temp_db();
+
+    let vocab = [
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+    ];
+    let mut stmts = Vec::new();
+    for i in 0..120usize {
+        let mut words = vec![vocab[i % vocab.len()]];
+        if i % 3 == 0 {
+            words.push(vocab[(i * 7) % vocab.len()]);
+        }
+        if i % 5 == 0 {
+            words.push("rareterm");
+        }
+        if i % 11 == 0 {
+            words.push("ultrarare");
+            words.push("ultrarare");
+        }
+        for pad in 0..(i % 8) {
+            words.push(vocab[(i + pad) % 4]);
+        }
+        let labels = if i % 4 == 0 { ":Doc :Special" } else { ":Doc" };
+        stmts.push(format!(
+            "(N{} {} {{id: \"N{}\", body: \"{}\"}})",
+            i,
+            labels,
+            i,
+            words.join(" ")
+        ));
+    }
+    db.execute(&format!("INSERT {}", stmts.join(", "))).unwrap();
+    db.execute(r#"CREATE BM25 INDEX "idx" WITH { property: "body" }"#)
+        .unwrap();
+
+    let q = "alpha beta rareterm ultrarare";
+    let id_score = |res: &tucodb::QueryResult| -> Vec<(String, f64)> {
+        res.rows()
+            .iter()
+            .map(|r| match (r.get(0).unwrap(), r.get(1).unwrap()) {
+                (Value::String(id), Value::Double(s)) => (id.to_string(), *s),
+                other => panic!("unexpected row: {:?}", other),
+            })
+            .collect()
+    };
+
+    // 1. Rewritten (single DESC key) vs naive (two keys): identical score prefix, and every
+    // returned id carries its exact score in the full naive ranking.
+    let rewritten = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}")
+               ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 5"#
+        ))
+        .unwrap();
+    let naive = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}")
+               ORDER BY ?s DESC, ?d.id RETURN ?d.id, ?s LIMIT 5"#
+        ))
+        .unwrap();
+    let rw = id_score(&rewritten);
+    let nv = id_score(&naive);
+    assert_eq!(rw.len(), 5);
+    for i in 0..5 {
+        assert_eq!(rw[i].1.to_bits(), nv[i].1.to_bits(), "rank {i}");
+    }
+    let full = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}")
+               ORDER BY ?s DESC, ?d.id RETURN ?d.id, ?s"#
+        ))
+        .unwrap();
+    let full_map: HashMap<String, f64> = id_score(&full).into_iter().collect();
+    for (id, s) in &rw {
+        assert_eq!(s.to_bits(), full_map[id].to_bits(), "id {id}");
+    }
+
+    // 2. OFFSET: the rewrite fetches offset+limit and skips; scores match the naive window.
+    let off = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}")
+               ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 5 OFFSET 3"#
+        ))
+        .unwrap();
+    let naive8 = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}")
+               ORDER BY ?s DESC, ?d.id RETURN ?d.id, ?s LIMIT 8"#
+        ))
+        .unwrap();
+    let off_scores = col_doubles(&off, 1);
+    let naive8_scores = col_doubles(&naive8, 1);
+    assert_eq!(off_scores.len(), 5);
+    for i in 0..5 {
+        assert_eq!(off_scores[i].to_bits(), naive8_scores[i + 3].to_bits());
+    }
+
+    // 3. Labels: identical ids and scores to CALL with the same label filter.
+    let lab = db
+        .query(&format!(
+            r#"MATCH (?d :Doc :Special) LET ?s = BM25_SCORE(?d, "idx", "{q}")
+               ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 5"#
+        ))
+        .unwrap();
+    let call_lab = db
+        .query(&format!(
+            r#"CALL BM25_SEARCH("idx", "{q}", 5, label="Special") YIELD ?object, ?score
+               RETURN ?object.id, ?score"#
+        ))
+        .unwrap();
+    assert_eq!(id_score(&lab), id_score(&call_lab));
+
+    // 4. Pre-LET query variable + BM25_SCORE directly as the sort expression (no LET score).
+    let pre = db
+        .query(&format!(
+            r#"LET ?q = "{q}"
+               MATCH (?d :Doc)
+               ORDER BY BM25_SCORE(?d, "idx", ?q) DESC
+               RETURN ?d.id
+               LIMIT 5"#
+        ))
+        .unwrap();
+    let call5 = db
+        .query(&format!(
+            r#"CALL BM25_SEARCH("idx", "{q}", 5) YIELD ?object, ?score
+               RETURN ?object.id, ?score"#
+        ))
+        .unwrap();
+    assert_eq!(col_strings(&pre, 0), col_strings(&call5, 0));
+
+    // 5. $param query text.
+    let params = Params::new().set("q", Value::string(q));
+    let pres = db
+        .query_with_params(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", $q)
+               ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 5"#,
+            &params,
+        )
+        .unwrap();
+    assert_eq!(id_score(&pres), id_score(&call5));
+
+    // 6. k1/b overrides through the rewrite match CALL under the same overrides.
+    let over = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}", 1.5, 0.4)
+               ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 5"#
+        ))
+        .unwrap();
+    let call_over = db
+        .query(&format!(
+            r#"CALL BM25_SEARCH("idx", "{q}", 5, k1=1.5, b=0.4) YIELD ?object, ?score
+               RETURN ?object.id, ?score"#
+        ))
+        .unwrap();
+    assert_eq!(id_score(&over), id_score(&call_over));
+
+    // 7. ASC is not rewritten (MaxScore is DESC-only) and stays correct.
+    let asc = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}")
+               ORDER BY ?s ASC RETURN ?d.id, ?s LIMIT 5"#
+        ))
+        .unwrap();
+    let asc_naive = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}")
+               ORDER BY ?s ASC, ?d.id RETURN ?d.id, ?s LIMIT 5"#
+        ))
+        .unwrap();
+    let a = col_doubles(&asc, 1);
+    let an = col_doubles(&asc_naive, 1);
+    for i in 0..5 {
+        assert_eq!(a[i].to_bits(), an[i].to_bits());
+    }
+
+    // 8. The sort expression projected in RETURN is re-evaluated per returned row and
+    // matches the retrieval scores bit-for-bit.
+    let proj = db
+        .query(&format!(
+            r#"MATCH (?d :Doc)
+               ORDER BY BM25_SCORE(?d, "idx", "{q}") DESC
+               RETURN ?d.id, BM25_SCORE(?d, "idx", "{q}") AS ?s
+               LIMIT 5"#
+        ))
+        .unwrap();
+    assert_eq!(id_score(&proj), id_score(&call5));
+}
+
+/// Phase 4 of the BM25_SCORE plan: the `WHERE BM25_SCORE(...) > t` fixed-floor rewrite
+/// agrees exactly with the naive per-row filter (as sets, bit-identical scores), alone and
+/// combined with ORDER BY/LIMIT, in flipped and inclusive forms, with labels and overrides.
+#[test]
+fn phase4_threshold_rewrite_matches_naive_filter() {
+    let (_dir, db) = temp_db();
+    let vocab = [
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
+    ];
+    let mut stmts = Vec::new();
+    for i in 0..120usize {
+        let mut words = vec![vocab[i % vocab.len()]];
+        if i % 3 == 0 {
+            words.push(vocab[(i * 7) % vocab.len()]);
+        }
+        if i % 5 == 0 {
+            words.push("rareterm");
+        }
+        if i % 11 == 0 {
+            words.push("ultrarare");
+            words.push("ultrarare");
+        }
+        for pad in 0..(i % 8) {
+            words.push(vocab[(i + pad) % 4]);
+        }
+        let labels = if i % 4 == 0 { ":Doc :Special" } else { ":Doc" };
+        stmts.push(format!(
+            "(N{} {} {{id: \"N{}\", body: \"{}\"}})",
+            i,
+            labels,
+            i,
+            words.join(" ")
+        ));
+    }
+    db.execute(&format!("INSERT {}", stmts.join(", "))).unwrap();
+    db.execute(r#"CREATE BM25 INDEX "idx" WITH { property: "body" }"#)
+        .unwrap();
+    let q = "alpha beta rareterm ultrarare";
+
+    let sorted_pairs = |res: &tucodb::QueryResult| -> Vec<(String, u64)> {
+        let mut v: Vec<(String, u64)> = res
+            .rows()
+            .iter()
+            .map(|r| match (r.get(0).unwrap(), r.get(1).unwrap()) {
+                (Value::String(id), Value::Double(s)) => (id.to_string(), s.to_bits()),
+                other => panic!("unexpected row: {:?}", other),
+            })
+            .collect();
+        v.sort();
+        v
+    };
+
+    // WHERE-only, expression directly in predicate and RETURN. `+ 0` on the naive side's
+    // threshold defeats the rewrite (non-literal RHS) without changing semantics.
+    for (op, t) in [(">", "0"), (">", "0.5"), (">=", "0.7"), (">", "1.5")] {
+        let rewritten = db
+            .query(&format!(
+                r#"MATCH (?d :Doc) WHERE BM25_SCORE(?d, "idx", "{q}") {op} {t}
+                   RETURN ?d.id, BM25_SCORE(?d, "idx", "{q}") AS ?s"#
+            ))
+            .unwrap();
+        let naive = db
+            .query(&format!(
+                r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}") WHERE ?s {op} {t} + 0
+                   RETURN ?d.id, ?s"#
+            ))
+            .unwrap();
+        assert!(!rewritten.is_empty(), "op {op} t {t}");
+        assert_eq!(
+            sorted_pairs(&rewritten),
+            sorted_pairs(&naive),
+            "op {op} t {t}"
+        );
+    }
+
+    // Flipped literal form: t < score.
+    let flipped = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) WHERE 0.5 < BM25_SCORE(?d, "idx", "{q}")
+               RETURN ?d.id, BM25_SCORE(?d, "idx", "{q}") AS ?s"#
+        ))
+        .unwrap();
+    let naive = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}") WHERE ?s > 0.5 + 0
+               RETURN ?d.id, ?s"#
+        ))
+        .unwrap();
+    assert_eq!(sorted_pairs(&flipped), sorted_pairs(&naive));
+
+    // LET + WHERE + ORDER BY DESC + LIMIT: the TopK path peels the WHERE into the floor.
+    let combined = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}") WHERE ?s > 0.5
+               ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 5"#
+        ))
+        .unwrap();
+    let naive_top = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}") WHERE ?s > 0.5 + 0
+               ORDER BY ?s DESC, ?d.id RETURN ?d.id, ?s LIMIT 5"#
+        ))
+        .unwrap();
+    let cs = col_doubles(&combined, 1);
+    let ns = col_doubles(&naive_top, 1);
+    assert_eq!(cs.len(), 5);
+    for i in 0..5 {
+        assert_eq!(cs[i].to_bits(), ns[i].to_bits(), "rank {i}");
+    }
+
+    // Labels + k1/b overrides through the threshold rewrite.
+    let lab = db
+        .query(&format!(
+            r#"MATCH (?d :Doc :Special) WHERE BM25_SCORE(?d, "idx", "{q}", 1.5, 0.4) > 0.5
+               RETURN ?d.id, BM25_SCORE(?d, "idx", "{q}", 1.5, 0.4) AS ?s"#
+        ))
+        .unwrap();
+    let lab_naive = db
+        .query(&format!(
+            r#"MATCH (?d :Doc :Special) LET ?s = BM25_SCORE(?d, "idx", "{q}", 1.5, 0.4)
+               WHERE ?s > 0.5 + 0 RETURN ?d.id, ?s"#
+        ))
+        .unwrap();
+    assert_eq!(sorted_pairs(&lab), sorted_pairs(&lab_naive));
+
+    // Inclusive zero keeps the per-row path: indexed 0.0 rows must survive the filter.
+    let inc0 = db
+        .query(&format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx", "{q}") WHERE ?s >= 0
+               RETURN ?d.id, ?s"#
+        ))
+        .unwrap();
+    assert_eq!(inc0.len(), 120);
+}
+
+/// Phase 4: REINDEX rebuilds term-stats bounds loosened by updates; retrieval results stay
+/// bit-identical; rollback restores the pre-statement state; unknown/non-BM25 names error.
+#[test]
+fn phase4_reindex_restores_tight_bounds() {
+    use std::collections::HashMap;
+    use tucodb::Record;
+    use tucodb::storage::sparse_search::EntityFilter;
+    let (_dir, db) = temp_db();
+    db.execute(
+        r#"INSERT
+            (D1 :Doc {body: "alpha beta"}),
+            (D2 :Doc {body: "alpha alpha gamma"}),
+            (D3 :Doc {body: "beta"}),
+            (D4 :Doc {body: "gamma delta epsilon"})"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "idx" WITH { property: "body" }"#)
+        .unwrap();
+    db.execute(r#"CREATE TEXT INDEX "txt" WITH { property: "body" }"#)
+        .unwrap();
+
+    let read_stats = |db: &tucodb::Database| -> HashMap<u32, (u16, u16)> {
+        let (_, idx) = db.catalog().get_bm25_index("idx").unwrap();
+        idx.term_stats
+            .get_range(&Record::new([0u8; 8]), &Record::new([0xFFu8; 8]))
+            .unwrap()
+            .map(|r| {
+                let rec = r.unwrap();
+                let b = rec.as_bytes();
+                (
+                    u32::from_be_bytes(b[0..4].try_into().unwrap()),
+                    (
+                        u16::from_be_bytes(b[4..6].try_into().unwrap()),
+                        u16::from_be_bytes(b[6..8].try_into().unwrap()),
+                    ),
+                )
+            })
+            .collect()
+    };
+    let tight_from_postings = |db: &tucodb::Database| -> HashMap<u32, (u16, u16)> {
+        let (_, idx) = db.catalog().get_bm25_index("idx").unwrap();
+        idx.compute_term_bounds().unwrap()
+    };
+    let hits = |db: &tucodb::Database| -> Vec<(u64, u64)> {
+        let (_, idx) = db.catalog().get_bm25_index("idx").unwrap();
+        idx.search_top_k(
+            "alpha beta gamma",
+            usize::MAX,
+            None,
+            None,
+            &EntityFilter::All,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|h| (h.entity_id, h.score.to_bits()))
+        .collect()
+    };
+
+    assert_eq!(read_stats(&db), tight_from_postings(&db));
+
+    // Loosen the bounds: grow a tf past the old max, then delete the shortest doc.
+    db.execute(
+        r#"MATCH (?d :Doc {body: "alpha beta"})
+           SET ?d.body = "alpha alpha alpha alpha alpha beta""#,
+    )
+    .unwrap();
+    db.execute(r#"MATCH (?d :Doc {body: "beta"}) DELETE ?d"#)
+        .unwrap();
+    let loose = read_stats(&db);
+    let tight = tight_from_postings(&db);
+    assert_ne!(loose, tight, "updates must loosen the bounds");
+    let hits_loose = hits(&db);
+
+    let summary = db.execute(r#"REINDEX "idx""#).unwrap();
+    assert_eq!(summary.indexes_reindexed, 1);
+    assert_eq!(read_stats(&db), tight, "REINDEX must restore exact bounds");
+    assert_eq!(hits(&db), hits_loose, "results must not change");
+
+    // Errors: unknown index, non-BM25 index.
+    let err = db.execute(r#"REINDEX "missing""#).unwrap_err();
+    assert!(err.to_string().contains("does not exist"), "{err}");
+    let err = db.execute(r#"REINDEX "txt""#).unwrap_err();
+    assert!(err.to_string().contains("BM25 indexes only"), "{err}");
+
+    // Rollback restores the loosened stats and keeps retrieval working.
+    db.execute(
+        r#"MATCH (?d :Doc {body: "alpha alpha gamma"})
+           SET ?d.body = "gamma gamma gamma gamma gamma gamma delta""#,
+    )
+    .unwrap();
+    let loose2 = read_stats(&db);
+    assert_ne!(loose2, tight_from_postings(&db));
+    let mut tx = db.begin_write().unwrap();
+    tx.execute(r#"REINDEX "idx""#).unwrap();
+    assert_eq!(read_stats(&db), tight_from_postings(&db));
+    tx.rollback().unwrap();
+    assert_eq!(read_stats(&db), loose2, "rollback must restore old stats");
+    assert!(!hits(&db).is_empty());
+
+    // Commit persists the rebuild.
+    let mut tx = db.begin_write().unwrap();
+    tx.execute(r#"REINDEX "idx""#).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(read_stats(&db), tight_from_postings(&db));
+}
+
+/// Phase 5 of the BM25_SCORE plan: the blocks backend (backend kind 2) is indistinguishable
+/// from the B+Tree backend — bit-identical hits and scores on top-k, threshold and point
+/// scoring, before and after randomized inserts/updates/deletes (block splits, in-place
+/// rewrites, emptied-block page reclamation), plus REINDEX and rollback.
+#[test]
+fn phase5_blocks_backend_matches_bpt_under_updates() {
+    use tucodb::storage::sparse_search::EntityFilter;
+    let (_dir, db) = temp_db();
+    // Two indexes on the same property: both live hooks receive every mutation.
+    db.execute(r#"CREATE BM25 INDEX "bpt" WITH { property: "body" }"#)
+        .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "blk" WITH { property: "body", backend: "blocks" }"#)
+        .unwrap();
+
+    let vocab = [
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta",
+    ];
+    let seed = std::cell::Cell::new(0x1234_5678_9abc_def0u64);
+    let rnd = || {
+        seed.set(
+            seed.get()
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407),
+        );
+        (seed.get() >> 33) as usize
+    };
+    let text = || {
+        let n = 1 + rnd() % 12;
+        (0..n)
+            .map(|_| vocab[rnd() % vocab.len()])
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    // 400 docs over 8 terms -> several blocks per term (>128 postings each).
+    let mut stmts = Vec::new();
+    for i in 0..400usize {
+        stmts.push(format!(
+            "(N{} :Doc {{id: \"N{}\", body: \"{}\"}})",
+            i,
+            i,
+            text()
+        ));
+    }
+    db.execute(&format!("INSERT {}", stmts.join(", "))).unwrap();
+
+    let compare = |db: &tucodb::Database, label: &str| {
+        let (_, bpt) = db.catalog().get_bm25_index("bpt").unwrap();
+        let (_, blk) = db.catalog().get_bm25_index("blk").unwrap();
+        let assert_hits = |a: &[tucodb::storage::sparse_search::Bm25SearchHit],
+                           b: &[tucodb::storage::sparse_search::Bm25SearchHit],
+                           ctx: &str| {
+            assert_eq!(a.len(), b.len(), "{label} {ctx}: hit count");
+            for (x, y) in a.iter().zip(b) {
+                assert_eq!(x.entity_id, y.entity_id, "{label} {ctx}: entity");
+                assert_eq!(x.score.to_bits(), y.score.to_bits(), "{label} {ctx}: score");
+            }
+        };
+        for q in ["alpha", "alpha beta gamma", "theta epsilon alpha delta"] {
+            for k in [1usize, 10, 1000] {
+                let a = bpt
+                    .search_top_k(q, k, None, None, &EntityFilter::All)
+                    .unwrap();
+                let b = blk
+                    .search_top_k(q, k, None, None, &EntityFilter::All)
+                    .unwrap();
+                assert_hits(&a, &b, &format!("topk q={q} k={k}"));
+            }
+            for (t, inc) in [(0.0, false), (0.5, false), (1.0, true)] {
+                let a = bpt
+                    .search_above_threshold(q, t, inc, None, None, &EntityFilter::All)
+                    .unwrap();
+                let b = blk
+                    .search_above_threshold(q, t, inc, None, None, &EntityFilter::All)
+                    .unwrap();
+                assert_hits(&a, &b, &format!("threshold q={q} t={t} inc={inc}"));
+            }
+            let a = bpt
+                .search_top_k(q, 50, Some(1.5), Some(0.4), &EntityFilter::All)
+                .unwrap();
+            let b = blk
+                .search_top_k(q, 50, Some(1.5), Some(0.4), &EntityFilter::All)
+                .unwrap();
+            assert_hits(&a, &b, &format!("overrides q={q}"));
+        }
+        // Point scores, including entities that are absent from the index.
+        let pa = bpt.prepare_query("alpha beta", None, None).unwrap();
+        let pb = blk.prepare_query("alpha beta", None, None).unwrap();
+        for eid in [0u64, 1, 7, 100, 399, 450, 9999] {
+            assert_eq!(
+                bpt.score_entity_prepared(&pa, eid).unwrap().to_bits(),
+                blk.score_entity_prepared(&pb, eid).unwrap().to_bits(),
+                "{label} point eid={eid}"
+            );
+        }
+        bpt.check_doc_frequencies().unwrap();
+        blk.check_doc_frequencies().unwrap();
+    };
+
+    compare(&db, "initial");
+
+    // Randomized SET / INSERT / DELETE batches.
+    for step in 0..60usize {
+        let id = rnd() % 460;
+        match rnd() % 3 {
+            0 => {
+                db.execute(&format!(
+                    "MATCH (?d :Doc {{id: \"N{id}\"}}) SET ?d.body = \"{}\"",
+                    text()
+                ))
+                .unwrap();
+            }
+            1 => {
+                db.execute(&format!(
+                    "INSERT (N{id} :Doc {{id: \"N{id}\", body: \"{}\"}})",
+                    text()
+                ))
+                .unwrap();
+            }
+            _ => {
+                db.execute(&format!("MATCH (?d :Doc {{id: \"N{id}\"}}) DELETE ?d"))
+                    .unwrap();
+            }
+        }
+        compare(&db, &format!("step {step}"));
+    }
+
+    // Deterministic block emptying: a unique term lives in one small block; deleting all
+    // its documents must free the block page and keep both backends identical.
+    db.execute(
+        r#"INSERT (S1 :Doc {id: "S1", body: "singlet"}), (S2 :Doc {id: "S2", body: "singlet"})"#,
+    )
+    .unwrap();
+    compare(&db, "singlet inserted");
+    db.execute(r#"MATCH (?d :Doc {id: "S1"}) DELETE ?d"#)
+        .unwrap();
+    db.execute(r#"MATCH (?d :Doc {id: "S2"}) DELETE ?d"#)
+        .unwrap();
+    compare(&db, "singlet emptied");
+
+    // REINDEX on the blocks backend: bounds tighten, results unchanged.
+    let (_, blk) = db.catalog().get_bm25_index("blk").unwrap();
+    let before = blk
+        .search_top_k("alpha beta", 20, None, None, &EntityFilter::All)
+        .unwrap();
+    db.execute(r#"REINDEX "blk""#).unwrap();
+    let (_, blk) = db.catalog().get_bm25_index("blk").unwrap();
+    assert_eq!(blk.compute_term_bounds().unwrap(), {
+        let (_, bpt) = db.catalog().get_bm25_index("bpt").unwrap();
+        bpt.compute_term_bounds().unwrap()
+    });
+    let after = blk
+        .search_top_k("alpha beta", 20, None, None, &EntityFilter::All)
+        .unwrap();
+    assert_eq!(before.len(), after.len());
+    for (x, y) in before.iter().zip(&after) {
+        assert_eq!(x.entity_id, y.entity_id);
+        assert_eq!(x.score.to_bits(), y.score.to_bits());
+    }
+    compare(&db, "after reindex");
+
+    // Rollback of a mixed batch restores both backends identically.
+    let mut tx = db.begin_write().unwrap();
+    tx.execute(r#"MATCH (?d :Doc {id: "N0"}) SET ?d.body = "rollback probe""#)
+        .unwrap();
+    tx.execute(r#"MATCH (?d :Doc {id: "N1"}) DELETE ?d"#)
+        .unwrap();
+    tx.execute(r#"INSERT (RB :Doc {id: "RB", body: "rollback probe"})"#)
+        .unwrap();
+    tx.rollback().unwrap();
+    compare(&db, "after rollback");
+}
+
+/// Phase 6 of the BM25_SCORE plan: stemming conflates morphological variants at index and
+/// query time (EN Porter, ES simplified), stopwords still filter before stemming, scores
+/// stay bit-identical across scoring paths, config v3 survives reopen, and v1/v2 config
+/// payloads decode with the new fields defaulted.
+#[test]
+fn phase6_stemming_retrieves_variants() {
+    use tucodb::storage::sparse_search::{Bm25Backend, Bm25Config, EntityFilter, StemmerType};
+    let (dir, db) = temp_db();
+
+    db.execute(
+        r#"INSERT
+            (D1 :Doc {title: "T1", body: "running"}),
+            (D2 :Doc {title: "T2", body: "runs"}),
+            (D3 :Doc {title: "T3", body: "run"}),
+            (D4 :Doc {title: "T4", body: "cooking"}),
+            (D5 :Doc {title: "T5", body: "running shoes"})"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "plain" WITH { property: "body" }"#)
+        .unwrap();
+    db.execute(
+        r#"CREATE BM25 INDEX "stem" WITH { property: "body", stopwords: "en", stemmer: "en" }"#,
+    )
+    .unwrap();
+
+    let titles = |res: &tucodb::QueryResult| -> Vec<String> { col_strings(res, 0) };
+
+    // Stemmed index: query "run" (and the variant "running") retrieve all run-forms.
+    for q in ["run", "running", "runs"] {
+        let res = db
+            .query(&format!(
+                r#"CALL BM25_SEARCH("stem", "{q}", 10) YIELD ?object, ?score
+                   RETURN ?object.title ORDER BY ?score DESC"#
+            ))
+            .unwrap();
+        assert_eq!(titles(&res), ["T1", "T2", "T3", "T5"], "query {q}");
+    }
+    // Plain index: only the exact form matches.
+    let res = db
+        .query(r#"CALL BM25_SEARCH("plain", "run", 10) YIELD ?object RETURN ?object.title"#)
+        .unwrap();
+    assert_eq!(titles(&res), ["T3"]);
+
+    // Stopwords filter before stemming ("the running" -> run).
+    let res = db
+        .query(r#"CALL BM25_SEARCH("stem", "the running", 10) YIELD ?object RETURN ?object.title"#)
+        .unwrap();
+    assert_eq!(titles(&res).len(), 4);
+
+    // BM25_SCORE per-row scoring is bit-identical to retrieval on the stemmed index.
+    let (_, idx) = db.catalog().get_bm25_index("stem").unwrap();
+    let hits = idx
+        .search_top_k("run", usize::MAX, None, None, &EntityFilter::All)
+        .unwrap();
+    let prepared = idx.prepare_query("run", None, None).unwrap();
+    for h in &hits {
+        assert_eq!(
+            idx.score_entity_prepared(&prepared, h.entity_id)
+                .unwrap()
+                .to_bits(),
+            h.score.to_bits()
+        );
+    }
+    let res = db
+        .query(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "stem", "run")
+               WHERE ?s > 0 RETURN ?d.title ORDER BY ?s DESC"#,
+        )
+        .unwrap();
+    assert_eq!(titles(&res), ["T1", "T2", "T3", "T5"]);
+
+    // Spanish: casa/casas and gato/gatos conflate; ñ survives.
+    db.execute(
+        r#"INSERT
+            (E1 :Nota {titulo: "N1", cuerpo: "casas"}),
+            (E2 :Nota {titulo: "N2", cuerpo: "casa"}),
+            (E3 :Nota {titulo: "N3", cuerpo: "gatos"}),
+            (E4 :Nota {titulo: "N4", cuerpo: "niños"})"#,
+    )
+    .unwrap();
+    db.execute(
+        r#"CREATE BM25 INDEX "es" WITH { property: "cuerpo", stopwords: "es", stemmer: "es" }"#,
+    )
+    .unwrap();
+    let res = db
+        .query(r#"CALL BM25_SEARCH("es", "casa", 10) YIELD ?object RETURN ?object.titulo"#)
+        .unwrap();
+    assert_eq!(titles(&res), ["N1", "N2"]);
+    let res = db
+        .query(r#"CALL BM25_SEARCH("es", "gato", 10) YIELD ?object RETURN ?object.titulo"#)
+        .unwrap();
+    assert_eq!(titles(&res), ["N3"]);
+    let res = db
+        .query(r#"CALL BM25_SEARCH("es", "niño", 10) YIELD ?object RETURN ?object.titulo"#)
+        .unwrap();
+    assert_eq!(titles(&res), ["N4"]);
+
+    // Invalid stemmer option errors.
+    let err = db
+        .execute(r#"CREATE BM25 INDEX "bad" WITH { property: "body", stemmer: "klingon" }"#)
+        .unwrap_err();
+    assert!(err.to_string().contains("Invalid stemmer"), "{err}");
+
+    // Config v3 round-trips; v1/v2 payloads decode with new fields defaulted.
+    let cfg = Bm25Config::default()
+        .with_backend(Bm25Backend::Blocks)
+        .with_stemmer(StemmerType::English);
+    assert_eq!(Bm25Config::decode(&cfg.encode()).unwrap(), cfg);
+    let mut v1 = cfg.encode();
+    v1[4] = 1;
+    v1.truncate(24);
+    let dec1 = Bm25Config::decode(&v1).unwrap();
+    assert_eq!(dec1.backend, Bm25Backend::Bpt);
+    assert_eq!(dec1.stemmer, StemmerType::None);
+    let mut v2 = cfg.encode();
+    v2[4] = 2;
+    v2.truncate(25);
+    let dec2 = Bm25Config::decode(&v2).unwrap();
+    assert_eq!(dec2.backend, Bm25Backend::Blocks);
+    assert_eq!(dec2.stemmer, StemmerType::None);
+
+    // Reopen: the stemmed index keeps stemming (config persisted as v3).
+    let path = dir.path().join("bm25.db");
+    drop(idx); // release the buffer manager's file handle before reopening
+    drop(db);
+    let db = tucodb::Database::open(&path).unwrap();
+    let res = db
+        .query(r#"CALL BM25_SEARCH("stem", "running", 10) YIELD ?object RETURN ?object.title"#)
+        .unwrap();
+    assert_eq!(titles(&res).len(), 4);
+}
+
 #[test]
 fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
     use std::collections::BTreeMap;
@@ -631,8 +1665,10 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
             r1.get_by_name("options"),
             Some(&Value::Dict(BTreeMap::from([
                 ("b".to_string(), Value::Double(0.6)),
+                ("backend".to_string(), Value::string("bpt")),
                 ("k1".to_string(), Value::Double(1.5)),
                 ("normalization".to_string(), Value::string("nfkdCasefold")),
+                ("stemmer".to_string(), Value::string("none")),
                 ("stopwords".to_string(), Value::string("en")),
                 ("tokenization".to_string(), Value::string("wsSplitPunc")),
             ])))
@@ -785,4 +1821,257 @@ fn test_hybrid_search_cosine_similarity_metric() {
             "dense_score mismatch: dist={dd}, sim={ds}"
         );
     }
+}
+
+/// Regression tests covering BM25 review findings:
+/// - Unfiltered `ORDER BY BM25_SCORE(...) DESC LIMIT k [OFFSET o]` backfills `0.0` then
+///   `NULL` rows when fewer than `k + offset` entities have positive scores.
+/// - `WHERE ?s > 0 ORDER BY ?s DESC LIMIT k` and `WHERE ?s > t ORDER BY ?s DESC LIMIT k`
+///   route through bounded floor-aware Top-K without backfilling zeros/nulls.
+/// - `LIMIT 0` / `LIMIT 0 OFFSET N` return 0 rows.
+/// - `SHOW INDEX` surfaces `backend` and `stemmer` in `?options`.
+#[test]
+fn review_regression_bm25_top_k_backfill_and_threshold_floor() {
+    let (_dir, db) = temp_db();
+    db.execute(
+        r#"INSERT
+            (D1 :Doc {id: "D1", body: "rust graph engine"}),
+            (D2 :Doc {id: "D2", body: "rust systems"}),
+            (D3 :Doc {id: "D3", body: "cooking pasta"}),
+            (D4 :Doc {id: "D4", body: "gardening flowers"}),
+            (D5 :Doc {id: "D5", body: "the and of"}),
+            (D6 :Doc {id: "D6"})"#,
+    )
+    .unwrap();
+    db.execute(
+        r#"CREATE BM25 INDEX "b" WITH { property: "body", stopwords: "en", backend: "blocks", stemmer: "en" }"#,
+    )
+    .unwrap();
+
+    // SHOW INDEX reports backend and stemmer in ?options.
+    let show = db.query("SHOW INDEX").unwrap();
+    let opts = show.rows()[0].get_by_name("options").unwrap();
+    let Value::Dict(map) = opts else {
+        panic!("expected options Dict, got {opts:?}");
+    };
+    assert_eq!(map.get("backend"), Some(&Value::string("blocks")));
+    assert_eq!(map.get("stemmer"), Some(&Value::string("en")));
+
+    let score_col = |res: &tucodb::QueryResult| -> Vec<Value> {
+        res.rows()
+            .iter()
+            .map(|r| r.get(1).unwrap().clone())
+            .collect()
+    };
+
+    // 1. Unfiltered ORDER BY DESC LIMIT 6 with only 2 positive matches:
+    //    must return 2 positive, 2 zero (D3, D4), and 2 NULL (D5 all-stopwords, D6 missing).
+    let rw = db
+        .query(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust")
+               ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 6"#,
+        )
+        .unwrap();
+    let naive = db
+        .query(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust")
+               ORDER BY ?s DESC, ?d.id RETURN ?d.id, ?s LIMIT 6"#,
+        )
+        .unwrap();
+    assert_eq!(rw.len(), 6);
+    assert_eq!(score_col(&rw), score_col(&naive));
+    assert!(matches!(rw.rows()[0].get(1), Some(Value::Double(s)) if *s > 0.0));
+    assert!(matches!(rw.rows()[1].get(1), Some(Value::Double(s)) if *s > 0.0));
+    assert_eq!(rw.rows()[2].get(1), Some(&Value::Double(0.0)));
+    assert_eq!(rw.rows()[3].get(1), Some(&Value::Double(0.0)));
+    assert_eq!(rw.rows()[4].get(1), Some(&Value::Null));
+    assert_eq!(rw.rows()[5].get(1), Some(&Value::Null));
+
+    // 2. OFFSET crossing positive -> 0.0 -> NULL boundary.
+    let rw_off = db
+        .query(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust")
+               ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 3 OFFSET 2"#,
+        )
+        .unwrap();
+    let naive_off = db
+        .query(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust")
+               ORDER BY ?s DESC, ?d.id RETURN ?d.id, ?s LIMIT 3 OFFSET 2"#,
+        )
+        .unwrap();
+    assert_eq!(score_col(&rw_off), score_col(&naive_off));
+    assert_eq!(
+        score_col(&rw_off),
+        vec![Value::Double(0.0), Value::Double(0.0), Value::Null]
+    );
+
+    // 3. OOV query (0 positive hits) still returns LIMIT rows via backfill (labeled & unlabeled).
+    for pat in ["(?d :Doc)", "(?d)"] {
+        let oov = db
+            .query(&format!(
+                r#"MATCH {pat} LET ?s = BM25_SCORE(?d, "b", "nonexistent")
+                   ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 5"#
+            ))
+            .unwrap();
+        assert_eq!(oov.len(), 5, "pattern {pat}");
+        assert_eq!(
+            score_col(&oov),
+            vec![
+                Value::Double(0.0),
+                Value::Double(0.0),
+                Value::Double(0.0),
+                Value::Double(0.0),
+                Value::Null,
+            ]
+        );
+    }
+
+    // 4. WHERE ?s > 0 ORDER BY ?s DESC LIMIT 5: excludes 0.0 and NULL, uses bounded Top-K.
+    let pos_only = db
+        .query(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust")
+               WHERE ?s > 0 ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 5"#,
+        )
+        .unwrap();
+    assert_eq!(pos_only.len(), 2);
+    for row in pos_only.rows() {
+        assert!(matches!(row.get(1), Some(Value::Double(s)) if *s > 0.0));
+    }
+
+    // 5. LIMIT 0 and LIMIT 0 OFFSET 3 return 0 rows cleanly.
+    for q in [
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust") ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 0"#,
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust") ORDER BY ?s DESC RETURN ?d.id, ?s LIMIT 0 OFFSET 3"#,
+    ] {
+        let res = db.query(q).unwrap();
+        assert_eq!(res.len(), 0, "{q}");
+    }
+}
+
+/// Regression tests for:
+/// - `bm25_scan_from_parts` refusing to rewrite when `target_var` is not bound by the BGP.
+/// - `Bm25ScoreExpr` validating dynamic index, query type, and k1/b even on NULL/wrong-kind objects.
+/// - Rewritten scans reporting `BM25_SCORE()` error prefix on bad query types.
+#[test]
+fn review_regression_bm25_unbound_var_and_null_object_validation() {
+    let (_dir, db) = temp_db();
+    db.execute(
+        r#"INSERT
+            (D1 :Doc {body: "rust graph"}),
+            (D2 :Doc {body: "rust engine"}),
+            (D1)-[:REL {note: "edge text"}]->(D2)"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#)
+        .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "e" WITH { property: "note", target: "edge" }"#)
+        .unwrap();
+
+    // 1. Fixed-node BGP MATCH (D1) does not bind ?x, even though another UNION branch types
+    //    ?x as Node: must NOT rewrite into Bm25SearchScan and must return 0 rows.
+    let q = r#"MATCH (D1) WHERE BM25_SCORE(?x, "b", "rust") > 0 RETURN ?x
+               UNION ALL
+               MATCH (?x :Doc) WHERE ?x.body == "no_such_doc" RETURN ?x"#;
+    let plan = db.explain(q, false).unwrap().physical_plan;
+    assert!(
+        !plan.format_tree(None).contains("Bm25SearchScan"),
+        "unbound target_var must not rewrite:\n{}",
+        plan.format_tree(None)
+    );
+    let res = db.query(q).unwrap();
+    assert_eq!(res.len(), 0);
+
+    // 2. NULL object still validates dynamic index name, query type, and k1/b.
+    let params = Params::new().set("idx", Value::string("does_not_exist"));
+    let err = db
+        .query_with_params(
+            r#"MATCH (?d :Doc) RETURN BM25_SCORE(?d.missing, $idx, "rust")"#,
+            &params,
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("does not exist"), "{err}");
+
+    let err = db
+        .query(r#"MATCH (?d :Doc) RETURN BM25_SCORE(?d.missing, "b", 42)"#)
+        .unwrap_err();
+    assert!(err.to_string().contains("query must be a string"), "{err}");
+
+    let err = db
+        .query(r#"MATCH (?d :Doc) RETURN BM25_SCORE(?d.missing, "b", "rust", -1)"#)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("k1 must be a finite number"),
+        "{err}"
+    );
+
+    // Wrong-kind object (node against edge index) also validates query type.
+    let err = db
+        .query(r#"MATCH (?d :Doc) RETURN BM25_SCORE(?d, "e", 42)"#)
+        .unwrap_err();
+    assert!(err.to_string().contains("query must be a string"), "{err}");
+
+    // 3. Rewritten scan preserves BM25_SCORE() error prefix for non-string query.
+    let err = db
+        .query(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", 42)
+               ORDER BY ?s DESC RETURN ?d, ?s LIMIT 2"#,
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("BM25_SCORE() query must be a string"),
+        "{err}"
+    );
+}
+
+/// Regression tests for `BlockStore`:
+/// - Repeated-key postings (same doc_id, different tf/doc_len) can be removed accurately.
+/// - Non-append (descending) inserts split at the midpoint instead of creating 1-doc pages.
+/// - `BmwBm25Cursor::seek` skips intermediate blocks and lands accurately across many blocks.
+#[test]
+fn review_regression_blocks_repeated_keys_midpoint_split_and_seek() {
+    use tucodb::storage::sparse_search::blocks::{BLOCK_CAPACITY, BlockStore, PageReclaim};
+    use tucodb::storage::sparse_search::{Bm25Scoring, BmwBm25Cursor, PostingCursor};
+
+    let (_dir, db) = temp_db();
+    let cat = db.catalog();
+    let store = BlockStore::create(cat.buffer_manager.clone(), cat.graph_id).unwrap();
+    let reclaim = PageReclaim {
+        allocator: &cat.page_allocator,
+        catalog_root: &cat.catalog_root,
+    };
+
+    // 1. Repeated-key postings on the same (term_id, doc_id).
+    assert!(store.insert_posting(1, 5, 1, 10).unwrap());
+    assert!(store.insert_posting(1, 5, 2, 20).unwrap());
+    assert!(!store.insert_posting(1, 5, 2, 20).unwrap()); // exact dup rejected
+    // Remove the second tuple while leaving the first intact.
+    assert!(store.remove_posting(1, 5, 2, 20, &reclaim).unwrap());
+    assert!(!store.remove_posting(1, 5, 2, 20, &reclaim).unwrap());
+    assert_eq!(store.get_posting(1, 5).unwrap(), Some((1, 10)));
+    assert!(store.remove_posting(1, 5, 1, 10, &reclaim).unwrap());
+    assert_eq!(store.get_posting(1, 5).unwrap(), None);
+
+    // 2. Descending inserts trigger midpoint splits instead of 1-doc page explosion.
+    let n = (BLOCK_CAPACITY * 3) as u64; // 384 postings
+    for doc_id in (1..=n).rev() {
+        assert!(store.insert_posting(7, doc_id, 1, 10).unwrap());
+    }
+    let block_count = store.term_blocks(7).unwrap().count();
+    assert!(
+        block_count <= 8,
+        "midpoint split should produce <= 8 blocks for {n} descending inserts, got {block_count}"
+    );
+
+    // 3. Cursor seek across multiple skipped blocks lands accurately.
+    let scoring = Bm25Scoring::new(10.0, 1.2, 0.75);
+    let mut cur = BmwBm25Cursor::new(&store, 7, 1.0, scoring, 2.0).unwrap();
+    assert_eq!(cur.doc_id(), Some(1));
+    cur.seek(260).unwrap();
+    assert_eq!(cur.doc_id(), Some(260));
+    cur.seek(384).unwrap();
+    assert_eq!(cur.doc_id(), Some(384));
+    cur.seek(999).unwrap();
+    assert_eq!(cur.doc_id(), None);
 }

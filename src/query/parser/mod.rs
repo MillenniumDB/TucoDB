@@ -20,7 +20,9 @@ use crate::query::parser::expr_parser::ExprParser;
 use crate::query::parser::lexer::{Lexer, Token, TokenKind, int_min_magnitude_out_of_range};
 use crate::query::procedures::{self, ArgExpr, CallArgs, Procedure};
 use crate::query::var::{Var, VarManager, VarType};
-use crate::storage::sparse_search::{DEFAULT_BM25_B, DEFAULT_BM25_K1, StopwordList};
+use crate::storage::sparse_search::{
+    Bm25Backend, DEFAULT_BM25_B, DEFAULT_BM25_K1, StemmerType, StopwordList,
+};
 use crate::storage::text_search::{NormalizeType, TokenizeType};
 
 /// Maximum allowed recursion depth across nested MQL expressions, `OPTIONAL`/`EXISTS` blocks,
@@ -481,6 +483,8 @@ impl<'a> QueryParser<'a> {
         let mut stopwords = StopwordList::None;
         let mut k1: f64 = DEFAULT_BM25_K1;
         let mut b: f64 = DEFAULT_BM25_B;
+        let mut backend = Bm25Backend::default();
+        let mut stemmer = StemmerType::default();
         let mut target = IndexTarget::NodeProperty;
         let mut seen_keys: HashSet<String> = HashSet::new();
 
@@ -583,10 +587,28 @@ impl<'a> QueryParser<'a> {
                         }
                         b = v;
                     }
+                    "backend" if is_bm25 => {
+                        let opt_val = self.expect_string_option(&opt_key)?;
+                        backend = Bm25Backend::from_option_str(&opt_val).ok_or_else(|| {
+                            format!(
+                                "Invalid backend: \"{}\". Expected one of: {{ bpt, blocks }}",
+                                opt_val
+                            )
+                        })?;
+                    }
+                    "stemmer" if is_bm25 => {
+                        let opt_val = self.expect_string_option(&opt_key)?;
+                        stemmer = StemmerType::from_option_str(&opt_val).ok_or_else(|| {
+                            format!(
+                                "Invalid stemmer: \"{}\". Expected one of: {{ none, en, es }}",
+                                opt_val
+                            )
+                        })?;
+                    }
                     other => {
                         if is_bm25 {
                             return Err(format!(
-                                "Unknown BM25 INDEX option: \"{}\". Expected one of: {{ property, normalization, tokenization, stopwords, k1, b, target }}",
+                                "Unknown BM25 INDEX option: \"{}\". Expected one of: {{ property, normalization, tokenization, stopwords, k1, b, target, backend, stemmer }}",
                                 other
                             ));
                         } else {
@@ -627,6 +649,8 @@ impl<'a> QueryParser<'a> {
                 stopwords,
                 k1,
                 b,
+                backend,
+                stemmer,
             }
         } else {
             UpdateAction::CreateTextIndex {
@@ -713,6 +737,26 @@ impl<'a> QueryParser<'a> {
             UpdateAction::DropTextIndex { name: index_name }
         };
         Ok(Op::update(None, vec![action]))
+    }
+
+    /// `REINDEX "name"`: rebuilds a BM25 index's term-stats upper bounds from its postings
+    /// (incremental updates only ever loosen them). Runs as an update statement inside a
+    /// write transaction, like CREATE/DROP INDEX.
+    fn parse_reindex(&mut self) -> Result<Op, String> {
+        self.expect_ident_ci("REINDEX")?;
+        let index_name = match self.advance().kind {
+            TokenKind::String(s) => s,
+            other => {
+                return Err(format!(
+                    "Expected string literal index name after REINDEX, found {:?}",
+                    other
+                ));
+            }
+        };
+        Ok(Op::update(
+            None,
+            vec![UpdateAction::Reindex { name: index_name }],
+        ))
     }
 
     fn parse_show_index(&mut self) -> Result<Op, String> {
@@ -1227,6 +1271,9 @@ impl<'a> QueryParser<'a> {
         }
         if self.is_ident_ci("DROP") {
             return self.parse_drop_index();
+        }
+        if self.is_ident_ci("REINDEX") {
+            return self.parse_reindex();
         }
         if self.is_ident_ci("SHOW") {
             return self.parse_show_index();
@@ -3666,6 +3713,43 @@ impl<'a> QueryParser<'a> {
                     aggregates,
                 )?),
             }),
+            LogicalExpr::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => Ok(LogicalExpr::Bm25Score {
+                object: Box::new(self.rewrite_post_group_expr(
+                    *object,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                index_name: Box::new(self.rewrite_post_group_expr(
+                    *index_name,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                query: Box::new(self.rewrite_post_group_expr(
+                    *query,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                k1: k1
+                    .map(|k| {
+                        self.rewrite_post_group_expr(*k, group_items, grouped_vars, aggregates)
+                            .map(Box::new)
+                    })
+                    .transpose()?,
+                b: b.map(|b| {
+                    self.rewrite_post_group_expr(*b, group_items, grouped_vars, aggregates)
+                        .map(Box::new)
+                })
+                .transpose()?,
+            }),
             LogicalExpr::Regex {
                 text,
                 pattern,
@@ -3789,6 +3873,19 @@ fn substitute_return_aliases(expr: LogicalExpr, projection: &[(LogicalExpr, Var)
             lhs: Box::new(substitute_return_aliases(*lhs, projection)),
             rhs: Box::new(substitute_return_aliases(*rhs, projection)),
         },
+        LogicalExpr::Bm25Score {
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } => LogicalExpr::Bm25Score {
+            object: Box::new(substitute_return_aliases(*object, projection)),
+            index_name: Box::new(substitute_return_aliases(*index_name, projection)),
+            query: Box::new(substitute_return_aliases(*query, projection)),
+            k1: k1.map(|k| Box::new(substitute_return_aliases(*k, projection))),
+            b: b.map(|b| Box::new(substitute_return_aliases(*b, projection))),
+        },
         LogicalExpr::Regex {
             text,
             pattern,
@@ -3847,6 +3944,19 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
             expr_has_aggregate(text)
                 || expr_has_aggregate(pattern)
                 || flags.as_deref().is_some_and(expr_has_aggregate)
+        }
+        LogicalExpr::Bm25Score {
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } => {
+            expr_has_aggregate(object)
+                || expr_has_aggregate(index_name)
+                || expr_has_aggregate(query)
+                || k1.as_deref().is_some_and(expr_has_aggregate)
+                || b.as_deref().is_some_and(expr_has_aggregate)
         }
     }
 }
@@ -4146,7 +4256,8 @@ fn collect_and_check_path_vars_op(
                     UpdateAction::CreateTextIndex { .. }
                     | UpdateAction::DropTextIndex { .. }
                     | UpdateAction::CreateBm25Index { .. }
-                    | UpdateAction::DropBm25Index { .. } => {}
+                    | UpdateAction::DropBm25Index { .. }
+                    | UpdateAction::Reindex { .. } => {}
                 }
             }
         }
@@ -4236,6 +4347,24 @@ fn collect_and_check_path_vars_expr(
             collect_and_check_path_vars_expr(pattern, seen_path_vars, non_path_vars)?;
             if let Some(fl) = flags {
                 collect_and_check_path_vars_expr(fl, seen_path_vars, non_path_vars)?;
+            }
+            Ok(())
+        }
+        LogicalExpr::Bm25Score {
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } => {
+            collect_and_check_path_vars_expr(object, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_expr(index_name, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_expr(query, seen_path_vars, non_path_vars)?;
+            if let Some(k) = k1 {
+                collect_and_check_path_vars_expr(k, seen_path_vars, non_path_vars)?;
+            }
+            if let Some(b) = b {
+                collect_and_check_path_vars_expr(b, seen_path_vars, non_path_vars)?;
             }
             Ok(())
         }

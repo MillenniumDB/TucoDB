@@ -1,0 +1,40 @@
+D1 :Doc title:"T1" body:"running"
+D2 :Doc title:"T2" body:"runs"
+D3 :Doc title:"T3" body:"run"
+D4 :Doc title:"T4" body:"cooking"
+D5 :Doc title:"T5" body:"running shoes"
+E1 :Nota titulo:"N1" cuerpo:"casas"
+E2 :Nota titulo:"N2" cuerpo:"casa"
+E3 :Nota titulo:"N3" cuerpo:"gatos"
+E4 :Nota titulo:"N4" cuerpo:"niños"
+F1 :Filler name:"f1"
+F2 :Filler name:"f2"
+F3 :Filler name:"f3"
+F4 :Filler name:"f4"
+F5 :Filler name:"f5"
+F6 :Filler name:"f6"
+F7 :Filler name:"f7"
+F8 :Filler name:"f8"
+F9 :Filler name:"f9"
+F10 :Filler name:"f10"
+F11 :Filler name:"f11"
+D1->D2 :LINK
+D2->D3 :LINK
+D3->D4 :LINK
+D4->D5 :LINK
+D5->D1 :LINK
+E1->E2 :LINK
+E2->E3 :LINK
+E3->E4 :LINK
+E4->E1 :LINK
+D1->E1 :LINK
+F1->F2 :LINK
+F2->F3 :LINK
+F3->F4 :LINK
+F4->F5 :LINK
+F5->F6 :LINK
+F6->F7 :LINK
+F7->F8 :LINK
+F8->F9 :LINK
+F9->F10 :LINK
+F10->F11 :LINK

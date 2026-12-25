@@ -29,6 +29,7 @@ pub struct MutationSummary {
     pub properties_removed: u64,
     pub indexes_created: u64,
     pub indexes_dropped: u64,
+    pub indexes_reindexed: u64,
 }
 
 impl MutationSummary {
@@ -43,6 +44,7 @@ impl MutationSummary {
         self.properties_removed += other.properties_removed;
         self.indexes_created += other.indexes_created;
         self.indexes_dropped += other.indexes_dropped;
+        self.indexes_reindexed += other.indexes_reindexed;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -56,6 +58,7 @@ impl MutationSummary {
             && self.properties_removed == 0
             && self.indexes_created == 0
             && self.indexes_dropped == 0
+            && self.indexes_reindexed == 0
     }
 }
 
@@ -79,6 +82,9 @@ impl fmt::Display for MutationSummary {
                 ", indexes_created={}, indexes_dropped={}",
                 self.indexes_created, self.indexes_dropped
             )?;
+        }
+        if self.indexes_reindexed > 0 {
+            write!(f, ", indexes_reindexed={}", self.indexes_reindexed)?;
         }
         Ok(())
     }
@@ -137,8 +143,13 @@ enum LoweredAction {
         stopwords: StopwordList,
         k1: f64,
         b: f64,
+        backend: crate::storage::sparse_search::Bm25Backend,
+        stemmer: crate::storage::sparse_search::StemmerType,
     },
     DropBm25Index {
+        name: String,
+    },
+    Reindex {
         name: String,
     },
 }
@@ -274,6 +285,8 @@ pub fn execute_update_with_hook(
                 stopwords,
                 k1,
                 b,
+                backend,
+                stemmer,
             } => {
                 lowered_actions.push(LoweredAction::CreateBm25Index {
                     name: name.clone(),
@@ -284,10 +297,15 @@ pub fn execute_update_with_hook(
                     stopwords: *stopwords,
                     k1: *k1,
                     b: *b,
+                    backend: *backend,
+                    stemmer: *stemmer,
                 });
             }
             UpdateAction::DropBm25Index { name } => {
                 lowered_actions.push(LoweredAction::DropBm25Index { name: name.clone() });
+            }
+            UpdateAction::Reindex { name } => {
+                lowered_actions.push(LoweredAction::Reindex { name: name.clone() });
             }
         }
     }
@@ -584,9 +602,13 @@ pub fn execute_update_with_hook(
                     stopwords,
                     k1,
                     b,
+                    backend,
+                    stemmer,
                 } => {
                     let config =
-                        Bm25Config::new(*normalization, *tokenization, *stopwords, *k1, *b);
+                        Bm25Config::new(*normalization, *tokenization, *stopwords, *k1, *b)
+                            .with_backend(*backend)
+                            .with_stemmer(*stemmer);
                     catalog.create_bm25_index(name, *target, property, config)?;
                     summary.indexes_created += 1;
                 }
@@ -594,6 +616,10 @@ pub fn execute_update_with_hook(
                     if catalog.drop_bm25_index(name)? {
                         summary.indexes_dropped += 1;
                     }
+                }
+                LoweredAction::Reindex { name } => {
+                    catalog.refresh_bm25_stats(name)?;
+                    summary.indexes_reindexed += 1;
                 }
             }
         }

@@ -469,3 +469,124 @@ fn test_explain_analyze_shows_ordered_scan_fallback() {
     );
     assert_no_stats(&plan);
 }
+
+#[test]
+fn test_explain_bm25_score_top_k_rewrite() {
+    use tucodb::Database;
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path().join("bm25_explain.db")).unwrap();
+    db.execute(
+        r#"INSERT (D1 :Doc {body: "rust graph engine"}), (D2 :Doc {body: "graph graph theory"}),
+                  (D3 :Doc {body: "cooking pasta"})"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#)
+        .unwrap();
+
+    let rewritten = r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+                       ORDER BY ?s DESC RETURN ?d.body, ?s LIMIT 2"#;
+    let plan = db.explain(rewritten, false).unwrap().physical_plan;
+    let scan = find_node(&plan, "Bm25SearchScan").unwrap_or_else(|| {
+        panic!(
+            "ORDER BY BM25_SCORE DESC LIMIT must rewrite:\n{}",
+            plan.format_tree(None)
+        )
+    });
+    let details = scan.details.clone().unwrap();
+    assert!(
+        details.contains("rewritten from ORDER BY BM25_SCORE"),
+        "{details}"
+    );
+    assert!(details.contains("index_name="), "{details}");
+    assert_no_stats(&plan);
+
+    // EXPLAIN ANALYZE: the scan ran and carries stats.
+    let plan = db.explain(rewritten, true).unwrap().physical_plan;
+    let scan = find_node(&plan, "Bm25SearchScan").unwrap();
+    assert!(scan.stats.is_some());
+
+    // Shapes that must keep the per-row expression path (no Bm25SearchScan).
+    for q in [
+        // ASC: MaxScore is DESC-only.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           ORDER BY ?s ASC RETURN ?d.body, ?s LIMIT 2"#,
+        // Two sort keys.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           ORDER BY ?s DESC, ?d.body RETURN ?d.body, ?s LIMIT 2"#,
+        // DISTINCT.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           ORDER BY ?s DESC RETURN DISTINCT ?d.body, ?s LIMIT 2"#,
+        // Dynamic (non-literal) index name.
+        r#"LET ?idx = "b"
+           MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, ?idx, "rust graph")
+           ORDER BY ?s DESC RETURN ?d.body, ?s LIMIT 2"#,
+        // Property filter on the BGP.
+        r#"MATCH (?d :Doc {body: "rust graph engine"})
+           LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           ORDER BY ?s DESC RETURN ?d.body, ?s LIMIT 2"#,
+    ] {
+        let plan = db.explain(q, false).unwrap().physical_plan;
+        assert!(
+            find_node(&plan, "Bm25SearchScan").is_none(),
+            "must not rewrite: {q}\n{}",
+            plan.format_tree(None)
+        );
+    }
+}
+
+#[test]
+fn test_explain_bm25_threshold_rewrite() {
+    use tucodb::Database;
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path().join("bm25_threshold_explain.db")).unwrap();
+    db.execute(
+        r#"INSERT (D1 :Doc {body: "rust graph engine"}), (D2 :Doc {body: "graph graph theory"}),
+                  (D3 :Doc {body: "cooking pasta"})"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#)
+        .unwrap();
+
+    // WHERE-only fires with a threshold annotation.
+    let q = r#"MATCH (?d :Doc) WHERE BM25_SCORE(?d, "b", "rust graph") > 0.5 RETURN ?d.body"#;
+    let plan = db.explain(q, false).unwrap().physical_plan;
+    let scan = find_node(&plan, "Bm25SearchScan").unwrap_or_else(|| {
+        panic!(
+            "WHERE BM25_SCORE threshold must rewrite:\n{}",
+            plan.format_tree(None)
+        )
+    });
+    let details = scan.details.clone().unwrap();
+    assert!(details.contains("threshold>0.5"), "{details}");
+    assert!(
+        details.contains("rewritten from WHERE BM25_SCORE"),
+        "{details}"
+    );
+
+    // WHERE + ORDER BY + LIMIT combines the floor with top-k retrieval.
+    let q = r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+               WHERE ?s > 0.5 ORDER BY ?s DESC RETURN ?d.body, ?s LIMIT 2"#;
+    let plan = db.explain(q, false).unwrap().physical_plan;
+    let scan = find_node(&plan, "Bm25SearchScan").unwrap();
+    assert!(scan.details.clone().unwrap().contains("threshold>0.5"));
+
+    // Shapes that must keep the per-row path.
+    for q in [
+        // Inclusive zero admits indexed 0.0 rows the scan cannot emit.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           WHERE ?s >= 0 RETURN ?d.body, ?s"#,
+        // Non-literal threshold.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           WHERE ?s > 0.5 + 0 RETURN ?d.body, ?s"#,
+        // Compound predicate.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           WHERE ?s > 0.5 AND ?s < 9 RETURN ?d.body, ?s"#,
+    ] {
+        let plan = db.explain(q, false).unwrap().physical_plan;
+        assert!(
+            find_node(&plan, "Bm25SearchScan").is_none(),
+            "must not rewrite: {q}\n{}",
+            plan.format_tree(None)
+        );
+    }
+}

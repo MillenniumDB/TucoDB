@@ -1,0 +1,5 @@
+MATCH (?d :Doc)
+LET ?s = BM25_SCORE(?d, "en", "run")
+WHERE ?s > 0
+ORDER BY ?s DESC
+RETURN ?d.title

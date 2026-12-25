@@ -1,0 +1,2 @@
+CALL BM25_SEARCH("paper_bm25", "graph database", 3) YIELD ?object, ?score
+RETURN ?object.title, ?score, BM25_SCORE(?object, "paper_bm25", "graph database") AS ?rescore

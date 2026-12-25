@@ -8,9 +8,9 @@ This document is the technical reference for `tucodb`'s search stack: **TextTrie
 
 | Component | Source Files | Targeted Tests |
 | :--- | :--- | :--- |
-| **Text Analysis** (Normalization, Tokenization, Stopwords) | `src/storage/text_search/normalize.rs`, `src/storage/text_search/tokenize.rs`, `src/storage/sparse_search/stopwords.rs` | `cargo test -q --lib text_search`, `cargo test -q --lib sparse_search` |
+| **Text Analysis** (Normalization, Tokenization, Stopwords, Stemming) | `src/storage/text_search/normalize.rs`, `src/storage/text_search/tokenize.rs`, `src/storage/sparse_search/stopwords.rs`, `src/storage/sparse_search/stem.rs` | `cargo test -q --lib text_search`, `cargo test -q --lib sparse_search` |
 | **TextTrie Index** (`IndexKind::TextTrie`) | `src/storage/text_search/trie.rs`, `src/storage/text_search/index.rs`, `src/query/executor/binding_iter/text_search_scan.rs` | `cargo test -q --test text_index_test`, `scripts\run-tests.cmd --no-color --failures-only text_search` |
-| **BM25 Sparse Index & MaxScore** (`IndexKind::Bm25`) | `src/storage/sparse_search/bm25.rs`, `src/storage/sparse_search/cursor.rs`, `src/query/executor/binding_iter/bm25_search_scan.rs` | `cargo test -q --test bm25_hybrid_test`, `scripts\run-tests.cmd --no-color --failures-only hybrid_search` |
+| **BM25 Sparse Index, Blocks & MaxScore** (`IndexKind::Bm25`) | `src/storage/sparse_search/bm25.rs`, `src/storage/sparse_search/blocks.rs`, `src/storage/sparse_search/cursor.rs`, `src/query/expr/bm25_score.rs`, `src/query/executor/binding_iter/bm25_search_scan.rs` | `cargo test -q --test bm25_hybrid_test --test explain_test`, `scripts\run-tests.cmd --no-color --failures-only bm25` |
 | **Transactional B+Tree Bulk Loader** | `src/storage/bplus_tree/bulk_load.rs` (`bulk_load_into_buffer_manager`), `src/storage/bplus_tree/tree.rs` | `cargo test -q --test bulk_load_test --test bm25_hybrid_test` |
 | **Dense Tensor Storage & NN Scan** | `src/catalog/tensor.rs`, `src/storage/tensor_store.rs`, `src/query/executor/binding_iter/tensor_top_k_scan.rs`, `src/query/optimizer/plans/tensor_exact_plan.rs` | `cargo test -q --test tensor_test`, `scripts\run-tests.cmd --no-color --failures-only tensors` |
 | **Hybrid Fusion & Executor** | `src/storage/sparse_search/hybrid.rs`, `src/query/executor/binding_iter/hybrid_search_scan.rs` | `cargo test -q --lib sparse_search --test bm25_hybrid_test`, `scripts\run-tests.cmd --no-color --failures-only hybrid_search` |
@@ -80,60 +80,157 @@ Files: [`src/storage/text_search/trie.rs`](../../src/storage/text_search/trie.rs
 
 ## 4. BM25 Sparse Search Internals (`IndexKind::Bm25`)
 
-Files: [`src/storage/sparse_search/bm25.rs`](../../src/storage/sparse_search/bm25.rs), [`src/storage/sparse_search/cursor.rs`](../../src/storage/sparse_search/cursor.rs), [`src/storage/sparse_search/stopwords.rs`](../../src/storage/sparse_search/stopwords.rs), [`src/query/executor/binding_iter/bm25_search_scan.rs`](../../src/query/executor/binding_iter/bm25_search_scan.rs).
+Files: [`src/storage/sparse_search/bm25.rs`](../../src/storage/sparse_search/bm25.rs), [`src/storage/sparse_search/blocks.rs`](../../src/storage/sparse_search/blocks.rs), [`src/storage/sparse_search/cursor.rs`](../../src/storage/sparse_search/cursor.rs), [`src/storage/sparse_search/stem.rs`](../../src/storage/sparse_search/stem.rs), [`src/storage/sparse_search/stopwords.rs`](../../src/storage/sparse_search/stopwords.rs), [`src/query/expr/bm25_score.rs`](../../src/query/expr/bm25_score.rs), [`src/query/executor/binding_iter/bm25_search_scan.rs`](../../src/query/executor/binding_iter/bm25_search_scan.rs).
 
 ### 4.1 On-Disk Layout
 
-`SecondaryIndexMeta` stores:
-- `kind = IndexKind::Bm25 (2)`
-- `root_page` = BM25 Header Page number
-- `aux_page` = `0` (reserved)
-- `config` = 24-byte encoded `Bm25Config`:
-  ```text
-  [0..4]   magic       = b"BM25"
-  [4]      version     = 1u8
-  [5]      normalize   = NormalizeType as u8
-  [6]      tokenize    = TokenizeType as u8
-  [7]      stopwords   = StopwordList as u8 (0=None, 1=English, 2=Spanish)
-  [8..16]  k1          = f64 LE
-  [16..24] b           = f64 LE
-  ```
-  > **Catalog sync invariant:** `GraphCatalog::sync_bm25_indexes_from_stats` checks `Bm25Config::is_encoded_config(&meta.config)` (24+ bytes with `b"BM25"` magic) before opening a `Bm25Index`. This preserves backwards compatibility with tests/callers registering custom placeholder `SecondaryIndexMeta` entries with `IndexKind::Bm25` and arbitrary raw config bytes.
+Every BM25 index lives entirely inside the single `.db` file as standard **4 KB `BufferManager` pages**—there are no sidecar files and no separate WAL. From Page 0 down to individual postings, the persistent pointer graph is:
 
-**BM25 Header Page (4096 bytes):**
-```text
-[0..4]   magic                = b"BM25"
-[4..8]   version              = 1u32 LE
-[8]      backend_kind         = 1u8 (1 = BPlusTree; extensible to block segments)
-[12..16] trie_header_page     = u32 LE (PagedTrie vocabulary)
-[16..20] postings_root_page   = u32 LE (BPlusTree<14>)
-[20..24] term_stats_root_page = u32 LE (BPlusTree<8>)
-[24..32] doc_count (N)        = u64 LE
-[32..40] total_tokens         = u64 LE (sum of clamped doc_len; avgdl = total_tokens / N)
+```mermaid
+flowchart LR
+    Cat["Page 0 / Continuation: SecondaryIndexMeta (kind=2, root_page, Bm25Config 26B)"]
+    Hdr["BM25 Header Page (4 KB): magic, version, backend_kind, 3 sub-roots, N, total_tokens"]
+    Trie["Vocabulary: PagedTrie (header + slotted 4 KB pages, token -> term_id, df)"]
+    Stats["Term Stats: BPlusTree(8) (term_id 4B, max_tf 2B, min_doc_len 2B)"]
+    Bpt["Backend 1 (bpt): BPlusTree(14) (term_id 4B, entity_id 6B, tf 2B, doc_len 2B)"]
+    Dir["Backend 2 (blocks): BPlusTree(26) block directory (1 record per <=128-doc block)"]
+    Blk["Block Pages (4 KB each): 6B header + LEB128 (doc_delta, tf, doc_len)"]
+
+    Cat -->|"root_page"| Hdr
+    Hdr -->|"trie_header_page"| Trie
+    Hdr -->|"term_stats_root_page"| Stats
+    Hdr -->|"postings_root_page (backend=1)"| Bpt
+    Hdr -->|"postings_root_page (backend=2)"| Dir
+    Dir -->|"block_page"| Blk
 ```
 
-**Three Sub-Structures:**
-1. **Vocabulary (`PagedTrie`)**: Unmodified `PagedTrie` v1 mapping normalized non-stopword token → `(term_id: u32, df: u32)`. Invariant: `df` equals the number of postings stored for the term, in both the BM25 and the text index. An insert that finds its posting already present (two values of a repeated key, possible only in databases imported before I1 was fixed) gives its increment back, and the bulk build drops duplicate postings and their counts. A removal decrements `df` only if it actually deleted a posting (`PagedTrie::remove_posting_with`, one trie walk). `SET`/`REMOVE` report every stored value of a repeated key (one `*PropertyRemoved` event per extra value), so all of them leave the index.
-2. **Postings (`BPlusTree<14>`, doc-ID ordered)**:
-   ```text
-   [0..4]   term_id   (u32 BE)
-   [4..10]  entity_id (u48 BE)
-   [10..12] tf        (u16 BE, clamped at u16::MAX)
-   [12..14] doc_len   (u16 BE, clamped at u16::MAX)
-   ```
-   - Storing `doc_len: u16` inline eliminates a secondary per-posting doc-length lookup, keeps scores exact up to 65,535 tokens, stays live as `avgdl` drifts over updates, and makes deletes deterministic from `old_value`.
-   - Doc-ID ordering enables forward-only monotonic `BptIter::seek` skipping (MaxScore / WAND) and direct sorted intersection with label/graph candidate IDs.
-3. **Term Upper-Bound Stats (`BPlusTree<8>`)**:
-   ```text
-   [0..4]   term_id     (u32 BE)
-   [4..6]   max_tf      (u16 BE)
-   [6..8]   min_doc_len (u16 BE)
-   ```
-   - **Exact Live Upper-Bound Invariant:** BM25 TF-norm $f(tf, L) = \frac{tf(k_1 + 1)}{tf + k_1(1 - b + b \cdot L / \text{avgdl})}$ is monotonically increasing in $tf$ and non-increasing in $L$. Therefore $\text{UB}(t) = \text{IDF}(t; N, df) \cdot qtf \cdot f(\text{max\_tf}, \text{min\_doc\_len})$ is a **guaranteed exact upper bound** even as `avgdl` shifts or when the user overrides `k1`/`b` at query time.
-   - Inserts update `(max_tf, min_doc_len)` in $O(1)$ (only rewriting the `Record<8>` when a bound expands). Deletes leave bounds monotonically conservative ($O(1)$ delete; MaxScore stays 100% exact).
+#### 1. Catalog Descriptor (`SecondaryIndexMeta`) & `Bm25Config`
+Stored in Page 0's `CatalogStats` (spilling to catalog continuation pages if needed):
+- `kind = IndexKind::Bm25 (2)`
+- `target = IndexTarget::NodeProperty | IndexTarget::EdgeProperty`
+- `key_or_label` = indexed property name (string)
+- `root_page` = page number of the **BM25 Header Page**
+- `aux_page` = `0` (unused; all sub-tree roots live in the BM25 Header Page)
+- `config` = encoded `Bm25Config` (**26 bytes** in v3; decoders accept v1/v2/v3):
 
-### 4.2 Transactional Bottom-Up Bulk Loading
-On `CREATE BM25 INDEX`, `GraphCatalog::create_bm25_index` scans `key_value_node` or `key_value_edge` for `StrInl..=StrExt` records and calls `Bm25Index::bulk_build`, which sorts postings and term stats in memory and builds both B+Trees via `BPlusTree::bulk_load_into_buffer_manager` ([`src/storage/bplus_tree/bulk_load.rs`](../../src/storage/bplus_tree/bulk_load.rs)).
+| Offset | Size | Type | Field | Notes |
+| :--- | :---: | :--- | :--- | :--- |
+| `0..4` | 4 B | `[u8; 4]` | `magic` | `b"BM25"` |
+| `4` | 1 B | `u8` | `version` | `1` (24 B), `2` (25 B), or `3` (26 B, current) |
+| `5` | 1 B | `u8` | `normalize` | `NormalizeType as u8` |
+| `6` | 1 B | `u8` | `tokenize` | `TokenizeType as u8` |
+| `7` | 1 B | `u8` | `stopwords` | `StopwordList as u8` (`0=None`, `1=English`, `2=Spanish`) |
+| `8..16` | 8 B | `f64 LE` | `k1` | Default TF saturation (`>= 0.0`, finite; default `1.2`) |
+| `16..24` | 8 B | `f64 LE` | `b` | Default length normalization (`0.0..=1.0`; default `0.75`) |
+| `24` | 1 B | `u8` | `backend` | v2+: `1 = Bpt`, `2 = Blocks` (v1 defaults to `Bpt`) |
+| `25` | 1 B | `u8` | `stemmer` | v3+: `0 = None`, `1 = English`, `2 = Spanish` (v1/v2 default to `None`) |
+
+> **Catalog sync invariant:** `GraphCatalog::sync_bm25_indexes_from_stats` checks `Bm25Config::is_encoded_config(&meta.config)` (≥24 bytes starting with `b"BM25"`) before opening a `Bm25Index`. This preserves compatibility with callers registering placeholder `SecondaryIndexMeta` entries with `IndexKind::Bm25` and arbitrary raw config bytes.
+
+#### 2. BM25 Header Page (4096 bytes)
+Allocated as one dedicated page pointed to by `SecondaryIndexMeta::root_page`. Unused bytes (`9..12` and `40..4096`) are zero-filled.
+
+| Offset | Size | Type | Field | Purpose |
+| :--- | :---: | :--- | :--- | :--- |
+| `0..4` | 4 B | `[u8; 4]` | `magic` | `b"BM25"` |
+| `4..8` | 4 B | `u32 LE` | `version` | `1` (`BM25_HEADER_VERSION`) |
+| `8` | 1 B | `u8` | `backend_kind` | `1 = BPlusTree<14>` (`"bpt"`), `2 = BlockStore` (`"blocks"`) |
+| `9..12` | 3 B | `[u8; 3]` | *reserved* | Zero-padded for 4-byte alignment |
+| `12..16` | 4 B | `u32 LE` | `trie_header_page` | Root header page of the `PagedTrie` vocabulary |
+| `16..20` | 4 B | `u32 LE` | `postings_root_page` | Root page of `BPlusTree<14>` (backend 1) or `BPlusTree<26>` block directory (backend 2) |
+| `20..24` | 4 B | `u32 LE` | `term_stats_root_page` | Root page of `BPlusTree<8>` upper-bound stats (atomically swapped on `REINDEX`) |
+| `24..32` | 8 B | `u64 LE` | `doc_count` ($N$) | Number of indexed documents (entities with ≥ 1 kept token) |
+| `32..40` | 8 B | `u64 LE` | `total_tokens` | Sum of clamped `doc_len` across indexed docs ($\text{avgdl} = \text{total\_tokens} / N$) |
+| `40..4096` | 4056 B | `[u8]` | *reserved* | Zero-filled for future header metadata |
+
+#### 3. Sub-Structure 1 — Vocabulary (`PagedTrie`)
+Unmodified `PagedTrie` v1 ([`src/storage/text_search/trie.rs`](../../src/storage/text_search/trie.rs)) mapping each analyzed (tokenized → normalized → stopword-filtered → stemmed) UTF-8 token to `(term_id: u32, df: u32)`:
+- **Trie Header Page (4 KB):** `[0..4] "TRIE" | [4..8] version=1 u32 LE | [8..12] first_data_page | [12..16] last_data_page | [16..20] last_page_offset | [20..24] next_trie_id | [24..30] root_ptr (TriePtr: page u32 LE + offset u16 LE) | [32..40] indexed_elements u64 LE | [40..48] indexed_tokens u64 LE | [48..96] 8×6B free-bin head pointers`.
+- **Trie Data Pages (4 KB each):** `[0..4] next_data_page u32 LE` followed by 4092 bytes partitioned into power-of-2 slot bins (`32, 64, 128, 256, 512, 1024, 2048, 4092` bytes). Each node holds a 13-byte header (`trie_id u32 LE`, `doc_count u32 LE`, `capacity u16 LE`, `str_len u8`, `child_count u16 LE`), edge UTF-8 bytes (≤ 255 B), and sorted 7-byte `(edge_byte, TriePtr)` child entries.
+- **DF Invariant (T2):** `node.doc_count` (`df`) always equals the exact number of postings stored for `term_id`. An insert whose posting already exists (repeated key in a pre-I1 database) undoes its increment; `bulk_build` deduplicates identical postings and decrements `df` accordingly; removals decrement `df` only when a posting was actually deleted (`PagedTrie::remove_posting_with`, single trie walk).
+
+#### 4. Sub-Structure 2 — Term Upper-Bound Stats (`BPlusTree<8>`)
+One fixed 8-byte Big-Endian record per active `term_id`:
+
+| Offset | Size | Type | Field |
+| :--- | :---: | :--- | :--- |
+| `0..4` | 4 B | `u32 BE` | `term_id` |
+| `4..6` | 2 B | `u16 BE` | `max_tf` (highest observed term frequency for `term_id`) |
+| `6..8` | 2 B | `u16 BE` | `min_doc_len` (shortest observed document length containing `term_id`) |
+
+- **Exact Live Upper-Bound Invariant:** BM25 TF-norm $f(tf, L) = \frac{tf(k_1 + 1)}{tf + k_1(1 - b + b \cdot L / \text{avgdl})}$ is monotonically increasing in $tf$ and non-increasing in $L$. Therefore $\text{UB}(t) = \text{IDF}(t; N, df) \cdot qtf \cdot f(\text{max\_tf}, \text{min\_doc\_len})$ is a **guaranteed exact upper bound** even as `avgdl` shifts over updates or when a query overrides `k1`/`b`.
+- **Incremental Updates & `REINDEX`:** Inserts expand `(max_tf, min_doc_len)` in $O(1)$ (rewriting the 8-byte record only when an extremum changes). Deletes leave bounds untouched—monotonically conservative ($O(1)$ delete, retrieval stays 100% exact). `REINDEX "name"` scans postings once, bulk-loads a tight `BPlusTree<8>`, swaps `term_stats_root_page` in the header page, and frees the old tree's pages.
+
+#### 5. Sub-Structure 3 — Postings (`PostingsStore`)
+Two interchangeable physical backends behind the `PostingsStore` enum and `PostingCursor` trait:
+
+- **Backend 1 (`backend_kind = 1`, `"bpt"`, default) — `BPlusTree<14>`:**
+  One 14-byte Big-Endian record per `(term_id, entity_id)` posting, ordered lexicographically by `(term_id ASC, entity_id ASC, tf ASC, doc_len ASC)`:
+
+  | Offset | Size | Type | Field |
+  | :--- | :---: | :--- | :--- |
+  | `0..4` | 4 B | `u32 BE` | `term_id` |
+  | `4..10` | 6 B | `u48 BE` | `entity_id` (6-byte `NodeId` or `EdgeId`) |
+  | `10..12` | 2 B | `u16 BE` | `tf` (term frequency in this doc, clamped at `u16::MAX`) |
+  | `12..14` | 2 B | `u16 BE` | `doc_len` (total kept tokens in this doc, clamped at `u16::MAX`) |
+
+  B+Tree leaves apply byte-level prefix compression (`BptLeaf`), so repeated `term_id` and upper `entity_id` bytes within a leaf are stored once in the leaf header.
+
+- **Backend 2 (`backend_kind = 2`, `"blocks"`) — `BlockStore` (`BPlusTree<26>` directory + 4 KB block pages):**
+  Splits each term's doc-ID-ordered posting list into contiguous blocks of up to **`BLOCK_CAPACITY = 128`** postings (see §4.6 for operational details):
+  - **Block Directory (`BPlusTree<26>`, rooted at `postings_root_page`):** One 26-byte Big-Endian record per block, ordered by `(term_id ASC, first_doc_id ASC)`:
+
+    | Offset | Size | Type | Field |
+    | :--- | :---: | :--- | :--- |
+    | `0..4` | 4 B | `u32 BE` | `term_id` |
+    | `4..10` | 6 B | `u48 BE` | `first_doc_id` (minimum `entity_id` in this block) |
+    | `10..14` | 4 B | `u32 BE` | `block_page` (page number of the 4 KB block page) |
+    | `14..16` | 2 B | `u16 BE` | `num_docs` (`1..=128`) |
+    | `16..18` | 2 B | `u16 BE` | `max_tf` (exact max `tf` within this block) |
+    | `18..20` | 2 B | `u16 BE` | `min_doc_len` (exact min `doc_len` within this block) |
+    | `20..26` | 6 B | `u48 BE` | `last_doc_id` (maximum `entity_id` in this block) |
+
+  - **Block Page (4096 bytes, one page per block):**
+
+    | Offset | Size | Type | Field |
+    | :--- | :---: | :--- | :--- |
+    | `0..2` | 2 B | `u16 LE` | `num_docs` (`1..=128`; validated on decode) |
+    | `2..4` | 2 B | `u16 LE` | `max_tf` |
+    | `4..6` | 2 B | `u16 LE` | `min_doc_len` |
+    | `6..` | var | LEB128 | `num_docs` triples: `varint(doc_delta), varint(tf), varint(doc_len)` |
+
+    The first `doc_delta` is the absolute `entity_id`; each subsequent delta is `doc_id - prev_doc_id` (unsigned LEB128). Worst-case payload size is `128 × (7 + 3 + 3) + 6 = 1670 B <= 4096 B`, so a valid block is mathematically guaranteed never to overflow one 4 KB page. Remaining bytes on the page are zeroed.
+
+#### 6. Durability, Transactions & Page Reclamation
+- **ACID & crash recovery:** Every page in the header, trie, term-stats B+Tree, postings B+Tree, block directory, and block pages is read/written through `BufferManager` + `PageGuard::write()`. Write transactions record pre-images in the page-level rollback journal automatically; on rollback or crash recovery, `BufferManager` restores the pages and `GraphCatalog::reload_in_memory_state()` reopens live `Bm25Index` handles from the restored headers.
+- **Page reclamation:** Pages are freed back into Page 0's `PageAllocator` free list (reused by `BufferManager::allocate_page`) on:
+  1. `DROP BM25 INDEX` (`Bm25Index::free_all_pages` frees header + trie + all postings/directory/block pages + term-stats tree),
+  2. `REINDEX` (`GraphCatalog::refresh_bm25_stats` frees the superseded `term_stats` tree after updating the header), and
+  3. Block-emptying deletes in backend 2 (`BlockStore::remove_posting` frees the emptied block page through `PageReclaim`).
+
+### 4.2 Design Justification — Why These Structures?
+
+Each component of the BM25 on-disk format is chosen to fit TucoDB's single-file, 4 KB-paged, ACID-transactional architecture rather than mimicking an immutable-segment search engine (like Lucene):
+
+| Structure / Choice | Why we use it | Alternatives rejected & trade-offs |
+| :--- | :--- | :--- |
+| **Dedicated BM25 Header Page** (`root_page` → 4 KB header) | Keeps `SecondaryIndexMeta` generic across index kinds (`root_page` only), localizes `doc_count`/`total_tokens` counter updates to one page instead of dirtying Page 0 on every write, and lets `REINDEX` swap `term_stats_root_page` atomically in a single page write. | Storing 3 root pointers + 2 `u64` counters inside Page 0 `CatalogStats` would bloat catalog metadata and force Page 0 rewrites on every document mutation. |
+| **`PagedTrie` for Vocabulary** (`token → (term_id, df)`) | Already proven in `TextIndex`; maps variable-length UTF-8 strings directly to compact 4-byte `term_id`s with prefix sharing, stores `df` inline on the terminal node (one lookup fetches both `term_id` and `df`), and journals natively through `BufferManager`. | A string-keyed B+Tree cannot hold variable-length keys in TucoDB's fixed-width `BPlusTree<N>` without external string indirection (`StrExt` extra hops); an on-disk hash table loses sorted iteration and deterministic term-id ordering. |
+| **Fixed-width `BPlusTree<N>` with Big-Endian keys** (`BPlusTree<14>`, `<8>`, `<26>`) | Reuses TucoDB's core B+Tree engine (prefix-compressed leaves, bottom-up transactional bulk loader, page-level rollback journal). Big-Endian encoding allows raw `[u8; N]` lexicographic comparison, giving exact `(term_id ASC, entity_id ASC)` order, $O(\log_B N)$ point probes (`BM25_SCORE`, hybrid backfill), monotonic `seek()` (MaxScore), and live $O(\log_B N)$ `INSERT`/`SET`/`DELETE` without compaction. | Append-only LSM / Lucene segments require tombstones, multi-segment merge/compaction, and a separate transactional recovery layer; they also penalize live per-row point probes (`BM25_SCORE`) across $S$ unmerged segments. |
+| **Inline `doc_len: u16` in every posting** | Eliminates a random secondary lookup per scored posting in the MaxScore inner loop; keeps scores exact as `avgdl` drifts and under per-query `k1`/`b` overrides; makes deletes self-contained from `old_value`. Clamping at `u16::MAX` (65,535 tokens) covers virtually all graph text properties in 2 bytes (often 1 byte after LEB128 varint in backend 2). | A separate `entity_id → doc_len` table adds a random page read per scored candidate; precomputed quantized impact scores break live `avgdl` updates and query-time `k1`/`b` overrides. |
+| **Separate `BPlusTree<8>` for `(max_tf, min_doc_len)`** | Stores parameter-independent extrema rather than a baked float `max_impact`, so upper bounds stay mathematically exact under any query-time `k1`/`b` and shifting `avgdl`. Keeping it outside `PagedTrie` preserves `PagedTrie` v1 compatibility with `TextIndex` and lets `REINDEX` rebuild and swap the entire stats tree in one pass without touching vocabulary or postings. | Storing a float `max_score` invalidates on `k1`/`b`/`avgdl` changes; maintaining exact extrema on delete would require a per-term heap of all `(tf, doc_len)` pairs (prohibitive storage/write cost); embedding bounds in `PagedTrie` would fork the trie format. |
+| **Dual Postings Backends (`bpt` vs `blocks`)** | `"bpt"` (`BPlusTree<14>`) minimizes write amplification (one 14 B record touched per update) and avoids allocating a 4 KB page for rare 1-doc terms—best for small or write-heavy indexes. `"blocks"` (`BlockStore`) amortizes one 4 KB page read over up to 128 varint-compressed postings (~1.7× faster top-k at 20k docs) while storing `(first_doc, last_doc, max_tf, min_doc_len)` in the 26 B directory record so `seek()` skips entire blocks using only directory leaves (zero block-page I/O) and exposes exact per-block bounds for Block-Max WAND. | Forcing `"blocks"` on every index wastes space on tiny/high-cardinality vocabularies (1 page per singleton term) and increases per-update page rewrites; forcing `"bpt"` leaves read locality and block-level skipping on the table for large corpora. |
+| **128-doc LEB128 blocks + asymmetric split policy** | 128 postings is small enough for sub-microsecond block decode and guarantees worst-case payload `128 × 13 + 6 = 1670 B < 4096 B` (single-page invariant, no multi-page overflow), yet large enough to shrink the directory ~100×. LEB128 is simple, branch-light, and handles arbitrary 48-bit deltas without bit-packing complexity. Splitting at `BLOCK_CAPACITY` on right-edge appends keeps sequential builds ~100% full, while splitting at `BLOCK_CAPACITY / 2` on interior inserts prevents 1-doc page explosion. | PForDelta / SIMD-BP128 adds codec complexity and alignment constraints for modest gains over LEB128 at our current scale (can still be added as a future backend kind if benches justify). |
+| **Mixed Endianness (BE in B+Trees, LE in headers/blocks)** | `BPlusTree<N>` compares fixed-size `[u8; N]` records byte-by-byte, requiring Big-Endian for numeric order preservation. Header pages, `PagedTrie` nodes, `Bm25Config`, and block-page headers are decoded by fixed byte offset rather than lexicographically compared, so they follow TucoDB's native Little-Endian page convention (matching x86-64/ARM64/WASM). | Uniform BE on header/block fields would require extra byte-swaps with no ordering benefit; LE in B+Trees would break range scans and `seek()`. |
+| **No Forward Index (reconstruct on delete from `old_value`)** | `MutationEvent` already supplies `old_value` from `node_key_value`/`edge_key_value`, and the text analyzer (`tokenize → normalize → stopwords → stem`) is strictly deterministic. Re-analyzing `old_value` reproduces the exact `(term_id, entity_id, tf, doc_len)` tuples to remove, saving an entire second copy of the corpus on disk. | Storing a per-document forward posting list duplicates storage and doubles write amplification on every insert/update. |
+
+### 4.3 Transactional Bottom-Up Bulk Loading
+On `CREATE BM25 INDEX`, `GraphCatalog::create_bm25_index` scans `key_value_node` or `key_value_edge` for `StrInl..=StrExt` records and calls `Bm25Index::bulk_build`, which sorts postings and term stats in memory and builds the postings store (`BPlusTree<14>` or `BlockStore`) and `term_stats` (`BPlusTree<8>`) via `BPlusTree::bulk_load_into_buffer_manager` ([`src/storage/bplus_tree/bulk_load.rs`](../../src/storage/bplus_tree/bulk_load.rs)).
+
+The scan is allocation-light and touches the trie once per **term**, not per posting:
+- One `AnalyzeScratch` (token vector + term-frequency map) is reused across documents; `TokenizeType::tokenize_into` reuses the vector's string buffers.
+- Tokens are interned to provisional dense ids on first sight; `df` and `(max_tf, min_doc_len)` bounds accumulate in `Vec`s indexed by provisional id.
+- After the scan, final trie ids are assigned in **sorted token order** (deterministic across builds, §4.5) via `PagedTrie::insert_string_with_df` — one insert per term with its pre-counted df. Postings are remapped to final ids, sorted, and deduplicated; duplicate postings (repeated keys in pre-I1 databases) decrement df afterwards (T2).
 
 Unlike offline `bulk_load` (which writes contiguous page ranges to `W: Write`), `bulk_load_into_buffer_manager`:
 - Allocates real (potentially non-contiguous, recycled) pages via `BufferManager::allocate_page`,
@@ -142,19 +239,77 @@ Unlike offline `bulk_load` (which writes contiguous page ranges to `W: Write`), 
 - Remaps `BptDirWriter` internal `-idx` directory pointers and `0` (first-leaf) sentinel to actual allocated page numbers in `finish_into_buffer_manager`,
 - Deduplicates adjacent identical records automatically and preserves full ACID rollback if the transaction aborts.
 
-### 4.3 Retrieval Engine (`PostingCursor` + Exact MaxScore)
+### 4.4 Retrieval Engine (`PostingCursor` + Exact MaxScore)
 [`src/storage/sparse_search/cursor.rs`](../../src/storage/sparse_search/cursor.rs) decouples retrieval from storage and scoring:
 - **`PostingPayload`**: `Bm25 { tf: u16, doc_len: u16 }` | `Weight(f32)` (forward-compatible with learned sparse vectors).
-- **`PostingCursor` trait**: `doc_id()`, `payload()`, `next()`, `seek(target_doc_id)`, `upper_bound()`, `score_current()`.
+- **`PostingCursor` trait**: `term_id()`, `doc_id()`, `payload()`, `next()`, `seek(target_doc_id)`, `upper_bound()`, `score_current()`, plus optional block-level hooks `block_max_bound()` and `block_end_doc_id()`. `term_id()` is the stable term/dimension identifier used for the canonical score summation order (§4.5).
 - **`BptBm25Cursor`**: Wraps `BptIter<14>`; `seek()` delegates to `BptIter::seek` (zero-I/O binary search within the current leaf, $O(\log_B N)$ root descent across leaves).
+- **`BmwBm25Cursor`**: Wraps `BlockStore` directory iterator + one decoded block; `seek()` binary-searches within the current block and skips intermediate blocks via 26-byte directory records without reading or decoding skipped block pages.
 - **IDF formula**: Lucene-style non-negative $\text{IDF}(t) = \ln\!\left(1 + \frac{\max(0, N - df + 0.5)}{df + 0.5}\right)$.
-- **MaxScore (`maxscore_top_k`)**:
+- **MaxScore (`maxscore_top_k_with_floor_and_cancel`, `maxscore_above_threshold_with_cancel`)**:
   1. Drops empty/zero-UB cursors and sorts remaining cursors by `upper_bound ASC`.
   2. Computes cumulative `prefix_ub[i] = sum(UB[0..=i])`.
-  3. **Selective filter fast path**: If `EntityFilter::SortedIds` has `< 256` IDs, `selective_seek_top_k` seeks cursors directly through the sorted candidate IDs with per-doc early exit.
-  4. **General MaxScore**: Partitions cursors into non-essential `[0..first_essential)` and essential `[first_essential..m)`. Advances `first_essential` whenever `heap.len() == top_k && prefix_ub[first_essential] < theta` (**strict `<`** guarantees exact `(score DESC, entity_id ASC)` tie-breaking). Rejects `EntityFilter` misses *before* probing non-essential cursors; seeks non-essential cursors monotonically forward and breaks as soon as `score + prefix_ub[i] < theta`.
+  3. **Selective filter fast path**: If `EntityFilter::SortedIds` has `< 256` IDs, `selective_seek_top_k` / `selective_seek_above_threshold` seeks cursors directly through the sorted candidate IDs with upfront grand-UB check and per-doc early exit.
+  4. **General MaxScore**: Partitions cursors into non-essential `[0..first_essential)` and essential `[first_essential..m)`. Supports an optional minimum score floor `(threshold, inclusive)` so bounded `WHERE ?s > t ORDER BY ?s DESC LIMIT k` starts pruning at `t` and keeps raising `theta` as the Top-K heap fills. Advances `first_essential` whenever `prefix_ub[first_essential] * ulp_slack(m) < theta` (strict `<` with a small relative ULP guard prevents false pruning from IEEE-754 non-associativity between UB-ordered partial sums and canonical `term_id`-ordered sums, guaranteeing exact `(score DESC, entity_id ASC)` tie-breaking and exact `>=` boundaries). Rejects `EntityFilter` misses *before* probing non-essential cursors; seeks non-essential cursors monotonically forward and breaks as soon as `(partial + prefix_ub[i]) * ulp_slack(m) < theta`.
+  5. **Canonical recorded scores**: pruning and pre-canonical heap admission use the traversal-order partial sum (with ULP slack), and candidates that pass are re-summed in ascending `term_id` order (generation-stamped contributions) before exact floor/heap admission, so recorded scores are bit-identical to the point-probe paths (§4.5).
 - **Stopwords** ([`stopwords.rs`](../../src/storage/sparse_search/stopwords.rs)): Strictly sorted static slices (`ENGLISH_STOPWORDS`, `SPANISH_STOPWORDS`) checked via `binary_search` *after* `NormalizeType::normalize`. Spanish stopwords are pre-folded under `nfkdCasefold` (diacritics stripped, `ñ` kept). With `identity` normalization, `Bm25Config::is_stopword` folds the token with `nfkdCasefold` for the check only, so `The` and `AND` are still dropped while indexed terms keep their exact form.
 - **Precomposed letters** ([`normalize_table.rs`](../../src/storage/text_search/normalize_table.rs)): `nfkdCasefold` maps every precomposed Latin, Greek and Cyrillic letter (`U+00C0`–`U+024F`, `U+0370`–`U+04FF`, `U+1E00`–`U+1FFF`) to the same base as its decomposed form, keeping `ñ`. The table is generated by `scripts/gen_normalize_table.py` from Python's `unicodedata`. Indexes built before this table (or, for `identity`, before the stopword fold) may hold terms a rebuild would fold differently; drop and recreate them to pick up the change.
+
+### 4.5 Deterministic Scoring & `PreparedQuery`
+
+[`bm25.rs`](../../src/storage/sparse_search/bm25.rs) prepares a query once per execution:
+
+- **`PreparedQuery { terms, k1, b, avgdl, scoring }`** — `terms: Vec<PreparedTerm { term_id, idf_weight, upper_bound }>` in **ascending `term_id` order**, the canonical summation order shared by MaxScore retrieval, `score_entities` and `score_entity_prepared`. Corpus statistics are snapshotted at preparation; a query execution holds a read permit for its whole lifetime, so the corpus cannot change underneath it. `prepare_query` validates `k1`/`b` overrides with the same messages as `CALL BM25_SEARCH`.
+- **`Bm25Scoring`** ([`cursor.rs`](../../src/storage/sparse_search/cursor.rs)) — precomputed TF-normalization constants (`k1+1`, `k1*(1-b)`, `k1*b/avgdl`) for one snapshot. The denominator is reassociated as `tf + (k1*(1-b) + (k1*b/avgdl)*dl)`, so the per-posting hot path does a multiply-add instead of a division. **Every** scoring path (cursors, point probes, upper bounds) uses this same form — that is what keeps scores bit-identical across paths; the reassociation can shift results in the last ulp relative to the naive formula (oracle fixtures track it).
+- **Deterministic term ids** — `bulk_build` and `index_str` insert tokens in sorted order, so term-id assignment (and thus the canonical summation order and the last ulp of multi-term scores) is reproducible across builds of the same corpus, independent of `HashMap` iteration order.
+- **`score_entity_prepared(prepared, entity_id)`** — exact per-entity score, one posting point probe per prepared term, no per-row allocation. Bit-identical to retrieval.
+- **`has_indexable_content(value)`** — whether a string value analyzes to ≥ 1 kept token under the index config. Documents with no kept tokens are never indexed (`index_str` skips them), so under the live index-sync invariant this decides "score 0" vs "not in the index".
+
+### 4.6 Declarative Scoring (`BM25_SCORE`)
+
+Files: [`src/query/expr/bm25_score.rs`](../../src/query/expr/bm25_score.rs), [`src/query/parser/expr_parser.rs`](../../src/query/parser/expr_parser.rs), [`src/query/optimizer/mod.rs`](../../src/query/optimizer/mod.rs). Design and roadmap: [`docs/dev/bm25_score_plan.md`](../dev/bm25_score_plan.md).
+
+- **Syntax**: `BM25_SCORE(object, index_name, query [, k1 [, b]])` → `LogicalExpr::Bm25Score`, lowered by `Optimizer::lower_expr` to `Bm25ScoreExpr`. A **literal index name resolves at plan time** (`Bm25IndexArg::Fixed`, unknown names error with the `CALL BM25_SEARCH` message); dynamic names resolve per row (`Bm25IndexArg::Dynamic`).
+- **Semantics**: Index resolution, query string type check, and `k1`/`b` validation run up front (so invalid arguments error consistently even on `NULL` or wrong-kind objects). Then returns `NULL` for a null object, wrong node/edge kind vs the index target, or no indexed value; `0.0` for an indexed entity matching no query term; exact `Double` otherwise. The zero-score case reads the property value and checks `has_indexable_content` to distinguish `0.0` from `NULL`; matched rows pay only the posting probes.
+- **Caching**: one `PreparedQuery` memoized per expression, re-prepared only when index, query text or `k1`/`b` change between rows.
+- **Top-K rewrite**: `Optimizer::try_build_bm25_top_k_scan` hooks the `Op::TopK` dispatch beside `try_build_tensor_top_k_scan`. Preconditions: top-level scope, no `DISTINCT`, single **DESC** sort item (`BM25_SCORE` directly or via a single-binding `LET`), a single-node BGP binding `target_var` with 0+ fixed labels (optionally preceded by `LET` on `UnitTable`), a **literal** index name targeting nodes, and query/`k1`/`b` as literals, params or pre-LET variables (no property reads). It builds `BM25_SEARCH` `CallArgs` with `limit = offset + limit` (short-circuiting `LIMIT 0 OFFSET N` to `limit = 0, offset = 0`); `Bm25SearchScan::with_order_by_rewrite` evaluates the pre-LETs in `begin` and skips `offset` rows. When an unfiltered rewrite returns fewer than `limit + offset` positive hits, `Bm25SearchScan` lazily backfills indexed `0.0` and then unindexed `NULL` nodes matching the BGP filter so the row count and score sequence match the per-row contract (zero overhead when positive hits fill the window). Tie order is `(score DESC, entity_id ASC)` as in `CALL`; the naive `TopK` may pick different entities among exact ties at the LIMIT boundary (the score prefix is identical). EXPLAIN annotates the scan with `[rewritten from ORDER BY BM25_SCORE]`. Anything else keeps the per-row Tier 1 path.
+- **Threshold rewrite (Tier 3)**: `try_build_bm25_threshold_scan` hooks `Op::Where`; the TopK path also peels an `Op::Where` directly below it, combining floor + top-k. A single comparison `score > t` / `score >= t` / `t < score` / `t <= score` against the score expression (or its `LET` var) with a finite numeric **literal** `t` becomes `Bm25SearchScan::with_threshold`. Fire rule: strict needs `t >= 0`, inclusive `t > 0` — at/below zero the naive filter admits indexed 0.0 rows the scan never emits. Unbounded `WHERE`-only scans omit the `limit` arg and call `search_above_threshold_with_cancel` (static essential partition); bounded `WHERE ... ORDER BY ... DESC LIMIT k` scans call `search_top_k_above_threshold_with_cancel` so `theta` starts at `t` and keeps rising with the Top-K heap. Results are `(score DESC, entity_id ASC)`. EXPLAIN shows `threshold>t` / `threshold>=t` and `[rewritten from WHERE BM25_SCORE]`.
+- **`REINDEX` maintenance**: `UpdateAction::Reindex` (an update statement, so it runs in a write transaction like CREATE/DROP INDEX) → `GraphCatalog::refresh_bm25_stats` → `Bm25Index::rebuild_term_stats`: one full postings pass (`compute_term_bounds`, both backends) accumulates exact `(max_tf, min_doc_len)` per term, bulk-loads a new stats tree, and rewrites the header's stats-root pointer in place. The catalog reopens the index from the header, swaps the cached `Arc` + hook, and reclaims the old stats pages. Postings, vocabulary and scores are untouched; rollback restores everything (`reload_in_memory_state` reopens handles from the restored header). Needed because incremental deletes can only loosen bounds (§4.1).
+
+### 4.7 Block-Compressed Postings Operations (`backend_kind = 2`)
+
+Files: [`src/storage/sparse_search/blocks.rs`](../../src/storage/sparse_search/blocks.rs). Selected at CREATE time with `WITH { backend: "blocks" }` (default `"bpt"` = backend 1); recorded in both the header's `backend_kind` byte and `Bm25Config` (see §4.1 for exact byte layouts and §4.2 for the design rationale). `PostingsStore` dispatches all posting-level operations; `Bm25Cursor` dispatches `PostingCursor`, so MaxScore/threshold retrieval is backend-agnostic and scores stay bit-identical across backends (model-tested under randomized updates).
+
+- **Build (`BlockStore::bulk_build`):** Chunks the sorted, deduplicated postings into ≤128-doc blocks (keeping repeated-key postings for the same `doc_id` in the same block), encodes one 4 KB page each, and bottom-up bulk-loads the `BPlusTree<26>` directory.
+- **Cursor (`BmwBm25Cursor`):** Decodes one block at a time. `next()` and intra-block `seek()` binary-search in memory; cross-block `seek()` walks `dir_iter` checking only `desc.last_doc >= target_doc_id` on the 26-byte directory records and reads/decodes a block page only once the target block is reached. `block_max_bound()` (`idf_weight * scoring.tf_norm(max_tf, min_doc_len.max(1))`) and `block_end_doc_id()` expose per-block bounds for future whole-block BMW skipping in MaxScore.
+- **Point probes (`score_entities`, `BM25_SCORE`):** One reverse-range predecessor probe (`get_range_rev` to `(term_id, doc_id)` with payload bytes maximized to `0xFF` so a block starting exactly at `doc_id` is included) + one page decode + binary search.
+- **Insert (`BlockStore::insert_posting`):** Rewrites the target block in place; exact-duplicate postings return `false` (T2 `df` rule). Overflow past `BLOCK_CAPACITY` splits at `BLOCK_CAPACITY` for right-edge appends (`pos == BLOCK_CAPACITY`, keeping full blocks on sequential builds) and at `BLOCK_CAPACITY / 2` for interior inserts (preventing 1-doc page explosion), nudging the split index off equal-`doc_id` boundaries when possible.
+- **Delete (`BlockStore::remove_posting`):** Reverse-scans candidate directory entries covering `doc_id`, locates the exact `(doc_id, tf, doc_len)` tuple via full-tuple binary search, and rewrites the block with exact recomputed bounds; when a block empties, its directory entry is deleted and its 4 KB page is freed via `PageReclaim` (catalog `PageAllocator` + pinned Page 0). Term-level bounds keep loosen-on-delete semantics until `REINDEX`.
+- **Reclaim (`BlockStore::collect_all_pages` / `free_all_pages`):** Collects all directory B+Tree pages plus every block page listed in the directory.
+
+### 4.8 Stemming
+
+[`stem.rs`](../../src/storage/sparse_search/stem.rs) provides `StemmerType { None, English, Spanish }`,
+applied in `analyze_text` to kept tokens **after** stopword filtering (stopword lists hold
+unstemmed forms), symmetrically at index and query time — so `BM25_SCORE`, `CALL BM25_SEARCH`,
+hybrid backfill and the rewrites all see the same terms. Both stemmers expect lowercased tokens
+(paired with the default `nfkdCasefold` normalization; non-lowercase tokens under `identity` pass
+through unchanged).
+
+- **English**: the classic Porter (1980) algorithm in pure Rust (measure `m`, steps 1a–5b),
+  golden-tested against Porter's sample vocabulary. Lowercase ASCII words of ≥ 3 letters are
+  stemmed; shorter, non-ASCII, or non-lowercase tokens pass through. Porter is not idempotent
+  in general (`agreed → agre → agr`); that matches the reference algorithm.
+- **Spanish**: a *simplified* Snowball-inspired stemmer — acute-accent folding up front (`ñ`
+  preserved), two-pronoun (`comérselo`, `hablándoselo`) and single-pronoun (`dándome`,
+  `comerlo`) stripping with a 4-char verb-base guard, and iterative longest-match suffix
+  removal (plurals with phonotactic guards, verb endings, `-idad`/`-ción`/`-mente`) with
+  stem-length guards. It is deliberately not the full RV/R1/R2 Snowball machine; consistency
+  between documents and queries is what drives recall.
+
+The stemmer, like the normalization table and backend, is immutable per index — changing it
+requires drop + recreate. Both `backend` and `stemmer` are persisted in `Bm25Config` v3 (§4.1)
+and exposed in `SHOW INDEX`'s `?options` dictionary.
 
 ---
 
@@ -232,19 +387,19 @@ Files: [`src/storage/sparse_search/hybrid.rs`](../../src/storage/sparse_search/h
 ## 7. Extension Points (For Future Work & AI Agents)
 
 1. **Learned Sparse Vectors (SPLADE / BGE-M3 / miniCOIL):**
-   - Reuse `PostingCursor` + `maxscore_top_k` directly via `PostingPayload::Weight(f32)`.
+   - Reuse `PostingCursor` + `maxscore_top_k_with_floor_and_cancel` directly via `PostingPayload::Weight(f32)`.
    - Postings `BPlusTree<14>`: `[dim_id: 4B BE | entity_id: 6B BE | weight: 4B]`.
    - Term upper bounds `BPlusTree<8>`: `[dim_id: 4B BE | max_weight: 4B f32]`.
    - No `PagedTrie` needed for integer dimension IDs; plug straight into `HybridSearchScan`'s sparse branch.
-2. **Block-Compressed Posting Backend (Block-Max WAND):**
-   - `Bm25Index` header already stores `backend_kind: u8` (`1 = BPlusTree`).
-   - Add `backend_kind = 2` backed by 128-doc VarInt/PForDelta blocks with per-block `max_impact`, implement `PostingCursor` (plus optional `block_max_bound()` / `block_end_doc_id()`), and keep `Bm25Index`, `Bm25SearchScan`, and `HybridSearchScan` unchanged.
+2. **Whole-Block Skipping in MaxScore (Block-Max WAND):**
+   - `backend_kind = 2` (`"blocks"`) and per-block `(max_tf, min_doc_len)` bounds are already persisted and exposed via `PostingCursor::block_max_bound()` and `block_end_doc_id()` (§4.1, §4.7).
+   - Future tuning: wire shallow block-max upper-bound skipping into `cursor.rs` (skipping entire blocks whose combined block-max bounds cannot beat `theta` without decoding them), and consider PForDelta/SIMD-BP128 only if benchmarks justify the codec complexity.
 3. **Approximate Nearest Neighbor (ANN) Vector Indexes:**
    - `IndexKind::VectorHnsw = 3` and `IndexKind::VectorIvf = 4` are already reserved in `src/catalog/stats.rs`.
    - Hook into `TensorTopKScan` and `HybridSearchScan::run_dense_top_k`, keeping exact `TensorStore::distance_to_slot` for reranking and hybrid backfill.
-4. **Stemming & Multi-Field BM25F:**
-   - Stemming: bump `Bm25Config` version (or add a `stemmer: u8` byte) and apply inside `Bm25Index::analyze_text` right after stopword filtering.
-   - Declarative MQL (`BM25_SCORE(...)` + optimizer rewrite): can compile directly into the existing `Bm25SearchScan` / `HybridSearchScan` physical operators.
+4. **Native Multi-Field BM25F:**
+   - Stemming (`WITH { stemmer: "en" | "es" }`), declarative `BM25_SCORE(...)`, Top-K / threshold rewrites, and `REINDEX` have landed (§4.6–§4.8).
+   - Weighted multi-index composition covers most multi-field use cases today; native BM25F (exact per-field length normalization) would require per-field `(tf, doc_len)` in postings and field weights in `Bm25Config`.
 
 ---
 
@@ -256,9 +411,10 @@ cargo check --tests --message-format=short
 
 # Unit & Rust integration tests for all search subsystems
 cargo test -q --lib sparse_search
-cargo test -q --test bm25_hybrid_test --test text_index_test --test tensor_test --test bulk_load_test --test parser_test
+cargo test -q --test bm25_hybrid_test --test explain_test --test text_index_test --test tensor_test --test bulk_load_test --test parser_test
 
 # E2E MQL integration suites
+scripts\run-tests.cmd --no-color --failures-only bm25
 scripts\run-tests.cmd --no-color --failures-only hybrid_search
 scripts\run-tests.cmd --no-color --failures-only text_search
 scripts\run-tests.cmd --no-color --failures-only tensors

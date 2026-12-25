@@ -1,0 +1,3 @@
+MATCH (?p :Paper)
+WHERE BM25_SCORE(?p, "paper_bm25", "graph database") >= 0.6241012113746903
+RETURN ?p.title, BM25_SCORE(?p, "paper_bm25", "graph database") AS ?s

@@ -397,6 +397,19 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
         )
         .unwrap();
     }
+    if want_bm25 {
+        // Block-compressed twin of doc_bm25 for backend A/B comparison.
+        db.execute(
+            r#"CREATE BM25 INDEX "doc_bm25_blocks" WITH {
+                property: "body",
+                normalization: "nfkdCasefold",
+                tokenization: "wsSplitPunc",
+                stopwords: "en",
+                backend: "blocks"
+            }"#,
+        )
+        .unwrap();
+    }
 
     println!(
         "Setup: {} nodes, {} edges, {}d f32 tensors ({} pages) ready in {:.2}s",
@@ -469,6 +482,68 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
             format!("{} docs, 4 terms, k=10", summary.node_count),
             cfg.iters,
             || db.query(q).unwrap().len(),
+        );
+        results.push(stats);
+
+        // Same top-k via the declarative expression; the optimizer rewrites it into the
+        // same Bm25SearchScan, so this should track bm25_top10_search. Unlabeled MATCH keeps
+        // the comparison fair: a :Doc label would add a full-corpus EntityFilter the CALL
+        // above does not build.
+        let q = r#"MATCH (?d) LET ?s = BM25_SCORE(?d, "doc_bm25", "graph vector hybrid search") ORDER BY ?s DESC RETURN ?d, ?s LIMIT 10"#;
+        let stats = run_bench(
+            "bm25_score_top10_rewrite",
+            format!("{} docs, 4 terms, k=10", summary.node_count),
+            cfg.iters,
+            || db.query(q).unwrap().len(),
+        );
+        results.push(stats);
+
+        // Fixed-floor retrieval via the WHERE BM25_SCORE threshold rewrite.
+        let q = r#"MATCH (?d :Doc) WHERE BM25_SCORE(?d, "doc_bm25", "graph vector hybrid search") > 1.0 RETURN ?d"#;
+        let stats = run_bench(
+            "bm25_threshold_search",
+            format!("{} docs, 4 terms, floor=1.0", summary.node_count),
+            cfg.iters,
+            || db.query(q).unwrap().len(),
+        );
+        results.push(stats);
+
+        // Block-compressed backend: same top-k via CALL and via the declarative rewrite.
+        let q = r#"CALL BM25_SEARCH("doc_bm25_blocks", "graph vector hybrid search", 10) YIELD ?object, ?score RETURN ?object, ?score"#;
+        let stats = run_bench(
+            "bm25_blocks_top10_search",
+            format!("{} docs, 4 terms, k=10", summary.node_count),
+            cfg.iters,
+            || db.query(q).unwrap().len(),
+        );
+        results.push(stats);
+
+        let q = r#"MATCH (?d) LET ?s = BM25_SCORE(?d, "doc_bm25_blocks", "graph vector hybrid search") ORDER BY ?s DESC RETURN ?d, ?s LIMIT 10"#;
+        let stats = run_bench(
+            "bm25_blocks_score_top10",
+            format!("{} docs, 4 terms, k=10", summary.node_count),
+            cfg.iters,
+            || db.query(q).unwrap().len(),
+        );
+        results.push(stats);
+
+        // Index build speed: drop + recreate per iteration. Fewer iterations than the
+        // query benches: this is a bulk operation, not a point query.
+        let create = r#"CREATE BM25 INDEX "doc_bm25" WITH {
+                property: "body",
+                normalization: "nfkdCasefold",
+                tokenization: "wsSplitPunc",
+                stopwords: "en"
+            }"#;
+        let stats = run_bench(
+            "bm25_build",
+            format!("{} docs, drop+create", summary.node_count),
+            cfg.iters.min(5),
+            || {
+                db.execute(r#"DROP BM25 INDEX "doc_bm25""#).unwrap();
+                db.execute(create).unwrap();
+                1
+            },
         );
         results.push(stats);
     }

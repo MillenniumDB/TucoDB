@@ -11,6 +11,36 @@ silently misread.
 
 ### Added
 
+- **BM25 stemming:** `CREATE BM25 INDEX ... WITH { stemmer: "en" | "es" }` conflates
+  morphological variants at index and query time (`running`/`runs`/`run` match each other).
+  English uses the classic Porter algorithm (golden-tested against the reference vocabulary);
+  Spanish is a simplified Snowball-inspired stemmer (documented as such). Applied after
+  stopword filtering, symmetric for documents and queries, on both postings backends.
+  Config version 3 adds the stemmer byte; v1/v2 payloads decode unchanged.
+- **Block-compressed BM25 postings backend:** `CREATE BM25 INDEX ... WITH { backend: "blocks" }`
+  stores postings as 128-doc varint blocks with per-block upper bounds behind a block
+  directory (header `backend_kind = 2`). ~1.7× faster top-k retrieval at 20k documents;
+  hits and scores are bit-identical to the default `"bpt"` backend, including under
+  incremental updates, `REINDEX` and rollback. Existing indexes are unaffected (config
+  version 2 decodes version-1 payloads as the B+Tree backend).
+- **BM25 threshold pushdown:** `WHERE BM25_SCORE(?x, "idx", q) > t` (also `>=` and flipped
+  forms, numeric literal `t`) over a single-node label pattern is rewritten into a fixed-floor
+  MaxScore scan that prunes everything below `t`, alone or combined with
+  `ORDER BY ... DESC LIMIT k`. Results are exact and ordered `(score DESC, entity_id ASC)`.
+- **`REINDEX "name"` statement:** rebuilds a BM25 index's term-stats upper bounds from its
+  postings, restoring tight MaxScore pruning that incremental updates only ever loosen.
+  Runs as an update statement inside a write transaction (fully journaled, rollback-safe);
+  postings, vocabulary and scores are untouched. `MutationSummary` gains `indexes_reindexed`.
+- **Declarative BM25 scoring (`BM25_SCORE(object, index_name, query [, k1 [, b]]))`:** the exact
+  BM25 score of a node or edge as an MQL expression, composable with `LET`, `WHERE`, `ORDER BY`,
+  arithmetic and vector-distance functions (re-scored joins, manual hybrid fusion, weighted
+  multi-field ranking). Scores are bit-identical to `CALL BM25_SEARCH` and reproducible across
+  index rebuilds: all scoring paths now sum term contributions in a canonical order
+  (`PreparedQuery`), and term ids are assigned deterministically. `NULL` marks entities the
+  index does not cover; `0.0` marks indexed entities matching no query term.
+  `ORDER BY BM25_SCORE(...) DESC LIMIT k [OFFSET o]` over a single-node label pattern is
+  automatically rewritten into the exact MaxScore top-k scan behind `CALL BM25_SEARCH`
+  (visible in `EXPLAIN`), so declarative top-k runs at retrieval speed, not per-row speed.
 - **Columnar Binary IPC (`TIPC` v1, `application/vnd.tucodb.ipc`):** Arrow-IPC-inspired,
   8-byte-aligned binary format for zero-copy query results across Rust, HTTP (`/v1/query`,
   `/v1/query/stream`), Python (including optional NumPy/PyArrow helpers), Node.js,
@@ -30,6 +60,12 @@ silently misread.
 
 ### Changed
 
+- **Faster BM25 indexing and scoring:** `CREATE BM25 INDEX` is ~2.4× faster on large corpora
+  (document frequencies counted in memory, one trie insert per term instead of per posting,
+  reused analyzer buffers). Scoring precomputes the TF-normalization constants per query
+  (`Bm25Scoring`), removing a division from the per-posting hot path; scores can differ from
+  earlier versions in the last floating-point ulp, while all scoring paths remain bit-identical
+  to each other.
 - **Single-file databases (arbitrary filenames):** databases are now single files verified by
   Page 0's magic number rather than folders containing `graph.db` (breaking change for v0.1.0
   directory paths).

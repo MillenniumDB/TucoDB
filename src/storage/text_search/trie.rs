@@ -714,6 +714,21 @@ impl PagedTrie {
         }
     }
 
+    /// Inserts `token` once and sets its terminal `doc_count` to exactly `df`.
+    /// Bulk-build path: document frequencies are counted in memory, so each term is
+    /// inserted once with its final df instead of once per posting.
+    pub fn insert_string_with_df(&self, token: &str, df: u32) -> Result<u32> {
+        let id = self.insert_string(token)?;
+        let _guard = self.write_lock.lock().unwrap();
+        let ptr = self
+            .find_exact_ptr(token.as_bytes())?
+            .expect("token was just inserted");
+        let mut node = self.read_node(ptr)?;
+        node.doc_count = df;
+        self.write_node_in_place(ptr, &node)?;
+        Ok(id)
+    }
+
     /// Exact lookup returning `Some((trie_id, doc_count))` if the token exists in the trie.
     pub fn find_exact(&self, token: &str) -> Result<Option<(u32, u32)>> {
         let Some(ptr) = self.find_exact_ptr(token.as_bytes())? else {

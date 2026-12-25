@@ -6,24 +6,25 @@ pub mod rewriter;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::catalog::stats::IndexTarget;
 use crate::catalog::{GraphCatalog, Value};
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::ProfiledBindingIdIter;
 use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
-    AssignProperties, BGPIter, BindingIter, DescribeIter, DistinctHash, EmptyBindingIter,
-    ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind, IndexLeftOuterJoin,
-    IndexNestedLoopJoin, OrderBy, OrderedPropertyScan, PhysicalAggregate, ProcedureRows,
-    ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowIndexesIter, ShowTextIndexesIter,
-    SingleResultBindingIter, Slice, TensorTopKScan, TopK, UnionIter,
+    AssignProperties, BGPIter, BindingIter, Bm25SearchScan, DescribeIter, DistinctHash,
+    EmptyBindingIter, ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind,
+    IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, OrderedPropertyScan, PhysicalAggregate,
+    ProcedureRows, ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowIndexesIter,
+    ShowTextIndexesIter, SingleResultBindingIter, Slice, TensorTopKScan, TopK, UnionIter,
 };
 use crate::query::expr::{
-    AddExpr, AndExpr, BindingExpr, ConstantExpr, DivExpr, EditDistanceExpr, EditDistanceMetric,
-    EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LenExpr, LtExpr, LteExpr, ModExpr, MulExpr,
-    NormalizeExpr, NormalizeForm, NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, RegexExpr,
-    StrExpr, SubExpr, TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg, VarExpr,
-    compile_regex,
+    AddExpr, AndExpr, BindingExpr, Bm25IndexArg, Bm25ScoreExpr, ConstantExpr, DivExpr,
+    EditDistanceExpr, EditDistanceMetric, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LenExpr,
+    LtExpr, LteExpr, ModExpr, MulExpr, NormalizeExpr, NormalizeForm, NotEqExpr, NotExpr, OrExpr,
+    ParamExpr, PropertiesExpr, RegexExpr, StrExpr, SubExpr, TensorDistanceExpr,
+    TensorPropDistanceExpr, TensorQueryArg, VarExpr, compile_regex,
 };
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::logical::op::Op;
@@ -37,7 +38,7 @@ use crate::query::optimizer::plans::{
 };
 pub use crate::query::optimizer::rewriter::rewrite_logical_plan;
 use crate::query::params::Params;
-use crate::query::procedures::Run;
+use crate::query::procedures::{ArgExpr, CallArgs, Run};
 use crate::query::var::{Var, VarManager, VarType};
 
 type PreparedOrderCriteria = (Box<dyn BindingIter>, Vec<(Var, bool)>);
@@ -51,6 +52,20 @@ enum PathVarUsage {
     ExistenceOnly,
     /// Full `Value::Path` content is required.
     Full,
+}
+
+/// Extracted operands of a `BM25_SCORE` rewrite candidate (top-k or threshold).
+struct Bm25ScoreParts<'a> {
+    /// The pattern below the score `LET`: a single-node BGP, optionally preceded by
+    /// `LET` on `UnitTable`.
+    inner_op: &'a Op,
+    /// The `LET` variable holding the score, when the query binds one.
+    score_var: Option<Var>,
+    object: &'a LogicalExpr,
+    index_name: &'a LogicalExpr,
+    query: &'a LogicalExpr,
+    k1: Option<&'a LogicalExpr>,
+    b: Option<&'a LogicalExpr>,
 }
 
 /// Translates a logical query operator `Op` into a physical Volcano iterator pipeline `BindingIter`.
@@ -398,6 +413,40 @@ impl Optimizer {
                         self.lower_expr(rhs)?,
                     ))),
                 }
+            }
+            LogicalExpr::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                // A literal index name resolves at plan time so a typo errors immediately
+                // (same message as CALL BM25_SEARCH); dynamic names resolve per row.
+                let index_arg = match index_name.as_ref() {
+                    LogicalExpr::Literal(Value::String(name)) => {
+                        let Some((meta, idx)) = self.catalog.get_bm25_index(name) else {
+                            return Err(crate::error::DatabaseError::QueryExecution(format!(
+                                "BM25 index \"{}\" does not exist",
+                                name
+                            )));
+                        };
+                        Bm25IndexArg::Fixed {
+                            name: name.to_string(),
+                            target: meta.target,
+                            property_key: meta.key_or_label.clone(),
+                            index: idx,
+                        }
+                    }
+                    _ => Bm25IndexArg::Dynamic(self.lower_expr(index_name)?),
+                };
+                Ok(Box::new(Bm25ScoreExpr::new(
+                    self.lower_expr(object)?,
+                    index_arg,
+                    self.lower_expr(query)?,
+                    k1.as_ref().map(|e| self.lower_expr(e)).transpose()?,
+                    b.as_ref().map(|e| self.lower_expr(e)).transpose()?,
+                )))
             }
             LogicalExpr::Regex {
                 text,
@@ -827,6 +876,9 @@ impl Optimizer {
                 ))))
             }
             Op::Where { op, expr } => {
+                if let Some(fast_scan) = self.try_build_bm25_threshold_scan(op, expr)? {
+                    return Ok(self.wrap_iter(fast_scan));
+                }
                 let child = self.optimize_inner(op)?;
                 let binding_expr = self.lower_expr(expr)?;
                 let child_with_props = self.apply_pending_properties(child);
@@ -944,6 +996,11 @@ impl Optimizer {
                 if distinct_exprs.is_empty() {
                     if let Some(fast_scan) =
                         self.try_build_tensor_top_k_scan(op, items, ascending, *limit, *offset)?
+                    {
+                        return Ok(self.wrap_iter(fast_scan));
+                    }
+                    if let Some(fast_scan) =
+                        self.try_build_bm25_top_k_scan(op, items, ascending, *limit, *offset)?
                     {
                         return Ok(self.wrap_iter(fast_scan));
                     }
@@ -1467,6 +1524,430 @@ impl Optimizer {
         ))))
     }
 
+    /// Attempts to rewrite `MATCH (?x :Label) ... LET ?s = BM25_SCORE(?x, "idx", q)
+    /// [WHERE ?s > t] ORDER BY ?s DESC LIMIT k [OFFSET o]` (or the same with `BM25_SCORE`
+    /// directly as the sort expression) into [`Bm25SearchScan`], the exact MaxScore operator
+    /// behind `CALL BM25_SEARCH`. Mirrors [`Self::try_build_tensor_top_k_scan`].
+    ///
+    /// Preconditions: top-level scope, no DISTINCT, single DESC sort item, a single-node BGP
+    /// with 0+ fixed labels (optionally preceded by `LET` on `UnitTable`), a literal index
+    /// name targeting nodes, and query/k1/b arguments that are literals, params or pre-LET
+    /// variables not referencing the target. An optional `WHERE` directly below the TopK
+    /// must be a single threshold comparison on the score (see [`Self::bm25_threshold`]).
+    /// Anything else keeps the per-row expression path.
+    ///
+    /// Tie policy: the scan orders equal scores by `entity_id ASC` (like `CALL BM25_SEARCH`);
+    /// the naive `TopK` may pick different entities among exact ties at the LIMIT boundary.
+    /// The score prefix is identical either way.
+    fn try_build_bm25_top_k_scan(
+        &mut self,
+        child_op: &Op,
+        items: &[LogicalExpr],
+        ascending: &[bool],
+        limit: u64,
+        offset: u64,
+    ) -> Result<Option<Box<dyn BindingIter>>> {
+        if items.len() != 1 || ascending.len() != 1 || ascending[0] {
+            return Ok(None);
+        }
+        if !self.safe_assigned_vars.is_empty() {
+            return Ok(None);
+        }
+
+        // Optional WHERE layer between TopK and the pattern: a single threshold comparison
+        // on the score becomes the scan's fixed floor.
+        let (child_op, pred) = match child_op {
+            Op::Where { op, expr } => (op.as_ref(), Some(expr)),
+            _ => (child_op, None),
+        };
+
+        // 1. Extract the score operands (via a single-binding LET or the sort expression).
+        let (parts, score_expr) = match (child_op, &items[0]) {
+            (
+                Op::Let {
+                    op: inner,
+                    bindings,
+                },
+                LogicalExpr::Var(order_var),
+            ) if bindings.len() == 1 && &bindings[0].0 == order_var => {
+                if let LogicalExpr::Bm25Score {
+                    object,
+                    index_name,
+                    query,
+                    k1,
+                    b,
+                } = &bindings[0].1
+                {
+                    (
+                        Bm25ScoreParts {
+                            inner_op: inner.as_ref(),
+                            score_var: Some(order_var.clone()),
+                            object: object.as_ref(),
+                            index_name: index_name.as_ref(),
+                            query: query.as_ref(),
+                            k1: k1.as_deref(),
+                            b: b.as_deref(),
+                        },
+                        &bindings[0].1,
+                    )
+                } else {
+                    return Ok(None);
+                }
+            }
+            (
+                inner,
+                score_expr @ LogicalExpr::Bm25Score {
+                    object,
+                    index_name,
+                    query,
+                    k1,
+                    b,
+                },
+            ) => (
+                Bm25ScoreParts {
+                    inner_op: inner,
+                    score_var: None,
+                    object: object.as_ref(),
+                    index_name: index_name.as_ref(),
+                    query: query.as_ref(),
+                    k1: k1.as_deref(),
+                    b: b.as_deref(),
+                },
+                score_expr,
+            ),
+            _ => return Ok(None),
+        };
+
+        let threshold = match pred {
+            Some(p) => match Self::bm25_threshold(p, score_expr, parts.score_var.as_ref()) {
+                Some(t) => Some(t),
+                None => return Ok(None),
+            },
+            None => None,
+        };
+        self.bm25_scan_from_parts(parts, threshold, Some(limit), offset)
+    }
+
+    /// Attempts to rewrite `MATCH (?x :Label) ... WHERE BM25_SCORE(?x, "idx", q) > t`
+    /// (with or without a score `LET`) into a fixed-floor [`Bm25SearchScan`]. Hooked into
+    /// `Op::Where`; when `ORDER BY ... LIMIT` sits above, the TopK path peels the same
+    /// WHERE itself and combines the floor with top-k retrieval.
+    fn try_build_bm25_threshold_scan(
+        &mut self,
+        child_op: &Op,
+        expr: &LogicalExpr,
+    ) -> Result<Option<Box<dyn BindingIter>>> {
+        if !self.safe_assigned_vars.is_empty() {
+            return Ok(None);
+        }
+        // LET ?s = BM25_SCORE(...) below the WHERE, predicate on ?s or on the expression.
+        if let Op::Let {
+            op: inner,
+            bindings,
+        } = child_op
+            && bindings.len() == 1
+            && let LogicalExpr::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } = &bindings[0].1
+            && let Some((t, inclusive)) =
+                Self::bm25_threshold(expr, &bindings[0].1, Some(&bindings[0].0))
+        {
+            return self.bm25_scan_from_parts(
+                Bm25ScoreParts {
+                    inner_op: inner.as_ref(),
+                    score_var: Some(bindings[0].0.clone()),
+                    object: object.as_ref(),
+                    index_name: index_name.as_ref(),
+                    query: query.as_ref(),
+                    k1: k1.as_deref(),
+                    b: b.as_deref(),
+                },
+                Some((t, inclusive)),
+                None,
+                0,
+            );
+        }
+        // BM25_SCORE directly in the predicate, over the bare pattern.
+        let Some(score_expr) = Self::bm25_comparison_score(expr) else {
+            return Ok(None);
+        };
+        let LogicalExpr::Bm25Score {
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } = score_expr
+        else {
+            return Ok(None);
+        };
+        let Some((t, inclusive)) = Self::bm25_threshold(expr, score_expr, None) else {
+            return Ok(None);
+        };
+        self.bm25_scan_from_parts(
+            Bm25ScoreParts {
+                inner_op: child_op,
+                score_var: None,
+                object: object.as_ref(),
+                index_name: index_name.as_ref(),
+                query: query.as_ref(),
+                k1: k1.as_deref(),
+                b: b.as_deref(),
+            },
+            Some((t, inclusive)),
+            None,
+            0,
+        )
+    }
+
+    /// The `BM25_SCORE` operand of a comparison expression, if any.
+    fn bm25_comparison_score(expr: &LogicalExpr) -> Option<&LogicalExpr> {
+        let (l, r) = match expr {
+            LogicalExpr::Gt(l, r)
+            | LogicalExpr::Gte(l, r)
+            | LogicalExpr::Lt(l, r)
+            | LogicalExpr::Lte(l, r) => (l.as_ref(), r.as_ref()),
+            _ => return None,
+        };
+        match (l, r) {
+            (s @ LogicalExpr::Bm25Score { .. }, _) => Some(s),
+            (_, s @ LogicalExpr::Bm25Score { .. }) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Recognizes a single threshold comparison against the score (the `BM25_SCORE`
+    /// expression or its `LET` variable): `score > t`, `score >= t`, `t < score`,
+    /// `t <= score` with a finite numeric literal `t`. Returns `(t, inclusive)`.
+    ///
+    /// Fire rule: strict comparisons need `t >= 0`, inclusive ones `t > 0` — at or below
+    /// zero the naive filter also admits indexed entities scoring exactly 0.0, which the
+    /// retrieval scan never emits, so those shapes keep the per-row path.
+    fn bm25_threshold(
+        expr: &LogicalExpr,
+        score: &LogicalExpr,
+        score_var: Option<&Var>,
+    ) -> Option<(f64, bool)> {
+        let (lhs, rhs, inclusive, flipped) = match expr {
+            LogicalExpr::Gt(l, r) => (l.as_ref(), r.as_ref(), false, false),
+            LogicalExpr::Gte(l, r) => (l.as_ref(), r.as_ref(), true, false),
+            LogicalExpr::Lt(l, r) => (l.as_ref(), r.as_ref(), false, true),
+            LogicalExpr::Lte(l, r) => (l.as_ref(), r.as_ref(), true, true),
+            _ => return None,
+        };
+        let (score_side, lit_side) = if flipped { (rhs, lhs) } else { (lhs, rhs) };
+        let matches_score = match score_side {
+            LogicalExpr::Var(v) => score_var == Some(v),
+            other => other == score,
+        };
+        if !matches_score {
+            return None;
+        }
+        let t = match lit_side {
+            LogicalExpr::Literal(Value::Int(n)) => *n as f64,
+            LogicalExpr::Literal(Value::Double(d)) => *d,
+            _ => return None,
+        };
+        if !t.is_finite() {
+            return None;
+        }
+        if inclusive {
+            if t <= 0.0 {
+                return None;
+            }
+        } else if t < 0.0 {
+            return None;
+        }
+        Some((t, inclusive))
+    }
+
+    /// Shared bottom half of the BM25_SCORE rewrites: validates the pattern and arguments,
+    /// builds `BM25_SEARCH` call args and the scan. The limit arg holds `offset + limit`;
+    /// the scan skips `offset` rows. `threshold` switches the scan to fixed-floor mode.
+    fn bm25_scan_from_parts(
+        &mut self,
+        parts: Bm25ScoreParts<'_>,
+        threshold: Option<(f64, bool)>,
+        limit: Option<u64>,
+        offset: u64,
+    ) -> Result<Option<Box<dyn BindingIter>>> {
+        let Bm25ScoreParts {
+            inner_op,
+            score_var,
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } = parts;
+
+        // 2. Literal index name targeting nodes; unknown names fall through to the per-row
+        // path, which errors at plan time with the CALL BM25_SEARCH message.
+        let LogicalExpr::Literal(Value::String(index_name_str)) = index_name else {
+            return Ok(None);
+        };
+        let Some((meta, _idx)) = self.catalog.get_bm25_index(index_name_str) else {
+            return Ok(None);
+        };
+        if meta.target != IndexTarget::NodeProperty {
+            return Ok(None);
+        }
+
+        // 3. The object must be the bare target variable of a single-node BGP.
+        let LogicalExpr::Var(target_var) = object else {
+            return Ok(None);
+        };
+        if target_var.var_type != VarType::Node {
+            return Ok(None);
+        }
+        let (pre_let_bindings, bgp) = match inner_op {
+            Op::BasicGraphPattern(bgp) => (&[][..], bgp),
+            Op::Sequence(ops) if ops.len() == 2 => match (&ops[0], &ops[1]) {
+                (Op::Let { op: unit, bindings }, Op::BasicGraphPattern(bgp))
+                    if matches!(unit.as_ref(), Op::UnitTable) =>
+                {
+                    (bindings.as_slice(), bgp)
+                }
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        if !bgp.edges.is_empty()
+            || !bgp.node_properties.is_empty()
+            || !bgp.edge_properties.is_empty()
+            || !bgp.node_property_ranges.is_empty()
+            || !bgp.edge_property_ranges.is_empty()
+            || !bgp.paths.is_empty()
+        {
+            return Ok(None);
+        }
+        let mut target_in_bgp = false;
+        let mut required_labels: Vec<String> = Vec::new();
+        for nl in &bgp.node_labels {
+            let (VarOr::Var(v), VarOr::Term(label_name)) = (&nl.node, &nl.label) else {
+                return Ok(None);
+            };
+            if v != target_var {
+                return Ok(None);
+            }
+            target_in_bgp = true;
+            if !required_labels.contains(label_name) {
+                required_labels.push(label_name.clone());
+            }
+        }
+        for dv in &bgp.disjoint_vars {
+            if dv != target_var {
+                return Ok(None);
+            }
+            target_in_bgp = true;
+        }
+        if !target_in_bgp {
+            return Ok(None);
+        }
+
+        // 4. Pre-LET bindings must not reference the target or need pending properties.
+        let mut pre_let_vars = HashSet::new();
+        for (v, expr) in pre_let_bindings {
+            if v == target_var {
+                return Ok(None);
+            }
+            let mut props = Vec::new();
+            expr.collect_properties(&mut props);
+            if !props.is_empty() {
+                return Ok(None);
+            }
+            pre_let_vars.insert(v.clone());
+        }
+
+        // 5. Query/k1/b: literals, params or pre-LET variables only (no target references,
+        // no property reads — those keep the per-row path).
+        let allowed_arg = |e: &LogicalExpr| -> bool {
+            match e {
+                LogicalExpr::Literal(_) | LogicalExpr::Param(_) => true,
+                LogicalExpr::Var(v) => pre_let_vars.contains(v),
+                _ => false,
+            }
+        };
+        if !allowed_arg(query)
+            || k1.is_some_and(|e| !allowed_arg(e))
+            || b.is_some_and(|e| !allowed_arg(e))
+        {
+            return Ok(None);
+        }
+
+        // 6. Build the scan: omit `limit` for unbounded threshold scans (`limit.is_none()`),
+        // short-circuit `LIMIT 0 OFFSET N` to `limit = 0, offset = 0`, otherwise pass `offset + limit`.
+        let procedure = crate::query::procedures::find("BM25_SEARCH")
+            .map_err(crate::error::DatabaseError::QueryExecution)?;
+        let mut positional: Vec<ArgExpr<Box<dyn BindingExpr>>> = vec![
+            ArgExpr::One(Box::new(ConstantExpr::new(Value::string(
+                index_name_str.as_ref(),
+            )))),
+            ArgExpr::One(self.lower_expr(query)?),
+        ];
+        let off = match limit {
+            None => 0,
+            Some(0) => {
+                positional.push(ArgExpr::One(Box::new(ConstantExpr::new(Value::Int(0)))));
+                0
+            }
+            Some(lim) => {
+                let total = i64::try_from(lim.saturating_add(offset)).unwrap_or(i64::MAX);
+                positional.push(ArgExpr::One(Box::new(ConstantExpr::new(Value::Int(total)))));
+                offset.try_into().unwrap_or(usize::MAX)
+            }
+        };
+        let mut named: Vec<(String, ArgExpr<Box<dyn BindingExpr>>)> = Vec::new();
+        if !required_labels.is_empty() {
+            named.push((
+                "labels".to_string(),
+                ArgExpr::List(
+                    required_labels
+                        .iter()
+                        .map(|l| {
+                            Box::new(ConstantExpr::new(Value::string(l.as_str())))
+                                as Box<dyn BindingExpr>
+                        })
+                        .collect(),
+                ),
+            ));
+        }
+        if let Some(k) = k1 {
+            named.push(("k1".to_string(), ArgExpr::One(self.lower_expr(k)?)));
+        }
+        if let Some(b) = b {
+            named.push(("b".to_string(), ArgExpr::One(self.lower_expr(b)?)));
+        }
+        let args = CallArgs::bind(procedure, positional, named)
+            .map_err(crate::error::DatabaseError::QueryExecution)?;
+
+        let mut yield_vars = vec![("object".to_string(), target_var.clone())];
+        if let Some(sv) = &score_var {
+            yield_vars.push(("score".to_string(), sv.clone()));
+        }
+
+        let mut lowered_pre_lets = Vec::with_capacity(pre_let_bindings.len());
+        for (v, e) in pre_let_bindings {
+            lowered_pre_lets.push((v.clone(), self.lower_expr(e)?));
+            self.safe_assigned_vars.insert(v.clone());
+        }
+        self.safe_assigned_vars.insert(target_var.clone());
+        if let Some(sv) = &score_var {
+            self.safe_assigned_vars.insert(sv.clone());
+        }
+
+        let mut scan =
+            Bm25SearchScan::new(args, yield_vars).with_order_by_rewrite(lowered_pre_lets, off);
+        if let Some((t, inclusive)) = threshold {
+            scan = scan.with_threshold(t, inclusive);
+        }
+        Ok(Some(Box::new(scan)))
+    }
+
     /// Attempts to lower a single-node `ORDER BY ?n.prop [ASC|DESC] [LIMIT K [OFFSET O]]` query
     /// into [`OrderedPropertyScan`] over `key_value_node` (`ASC` via `BptIter`, `DESC` via
     /// `BptRevIter`), falling back transparently to `TopK`/`OrderBy` if runtime type probing
@@ -1734,6 +2215,23 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
                     walk_expr(fl, referenced, bgp_seen, has_update);
                 }
             }
+            LogicalExpr::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                walk_expr(object, referenced, bgp_seen, has_update);
+                walk_expr(index_name, referenced, bgp_seen, has_update);
+                walk_expr(query, referenced, bgp_seen, has_update);
+                if let Some(k) = k1 {
+                    walk_expr(k, referenced, bgp_seen, has_update);
+                }
+                if let Some(b) = b {
+                    walk_expr(b, referenced, bgp_seen, has_update);
+                }
+            }
         }
     }
 
@@ -1986,6 +2484,23 @@ fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
                 walk_expr(pattern, map, defined_paths, has_update);
                 if let Some(fl) = flags {
                     walk_expr(fl, map, defined_paths, has_update);
+                }
+            }
+            LogicalExpr::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                walk_expr(object, map, defined_paths, has_update);
+                walk_expr(index_name, map, defined_paths, has_update);
+                walk_expr(query, map, defined_paths, has_update);
+                if let Some(k) = k1 {
+                    walk_expr(k, map, defined_paths, has_update);
+                }
+                if let Some(b) = b {
+                    walk_expr(b, map, defined_paths, has_update);
                 }
             }
         }
