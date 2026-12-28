@@ -4,7 +4,7 @@
 
 import { h } from "../dom.js";
 import { headMarkup, lookOf } from "../edge-colors.js";
-import { AROUND, AT_R, forward, stopMark, stopR } from "./path-line.js";
+import { AROUND, forward, stopMark, stopR } from "./path-line.js";
 
 const ROW = 26;         // px per node, if all of them fit
 const ROW_TIGHT = 20;   // and if they do not
@@ -39,9 +39,17 @@ export function pathCard(path, { at = -1, db, room }) {
   // Some more at both ends, which show while it scrolls.
   draw(strip, path, db, { at, step, width, from: Math.max(0, from - rows), to: Math.min(n - 1, to + rows) });
   if (full) full.textContent = at < 0 ? "" : String(path.nodes[at]);
-  if (foot) foot.textContent = `Nodes ${from + 1} to ${to + 1} of ${n}`;
+  if (foot) foot.textContent = `Nodes ${from + 1} to ${to + 1} of ${n}${visit(path, at)}`;
   el._page = rows < n ? { from, to } : null;
   return el;
+}
+
+/** Which visit stop `at` is, if the path goes through its node more than once. */
+function visit(path, at) {
+  if (at < 0) return "";
+  const { id } = path.nodes[at];
+  const same = path.nodes.flatMap((node, i) => (node.id === id ? [i] : []));
+  return same.length > 1 ? ` · Visit ${same.indexOf(at) + 1} of ${same.length}` : "";
 }
 
 function create(path, key, room) {
@@ -76,7 +84,8 @@ function draw(strip, path, db, { at, step, width, from, to }) {
   const n = path.nodes.length;
   const y = (i) => (i + 0.5) * step;
   const isEnd = (i) => i === 0 || i === n - 1;
-  const room = (i) => (i === at ? AT_R : stopR(isEnd(i))) + AROUND;
+  const kind = (i) => (i === at ? "at" : at >= 0 && path.nodes[i].id === path.nodes[at].id ? "echo" : "");
+  const room = (i) => stopR(isEnd(i), kind(i)) + AROUND;
   let lines = "";
   let dots = "";
   let texts = "";
@@ -87,10 +96,10 @@ function draw(strip, path, db, { at, step, width, from, to }) {
       const arrow = `<g transform="rotate(90 ${RAIL} ${middle})">${headMarkup(head, RAIL, middle, forward(path, i) ? 1 : -1)}</g>`;
       lines += `<g class="pc-line" style="--c:${color}"><path d="M${RAIL} ${y(i) + room(i)}V${y(i + 1) - room(i + 1)}"/>${arrow}</g>`;
     }
-    if (i !== at) dots += `<circle class="pc-dot" cx="${RAIL}" cy="${y(i)}" r="${stopR(isEnd(i))}"/>`;
-    texts += `<text class="pc-name${isEnd(i) ? " end" : ""}${i === at ? " at" : ""}" x="${NAME_X}" y="${y(i) + 4}"></text>`;
+    if (kind(i)) dots += stopMark(path, i, db, RAIL, y(i), kind(i), true);
+    else dots += `<circle class="pc-dot" cx="${RAIL}" cy="${y(i)}" r="${stopR(isEnd(i))}"/>`;
+    texts += `<text class="pc-name${isEnd(i) ? " end" : ""} ${kind(i)}" x="${NAME_X}" y="${y(i) + 4}"></text>`;
   }
-  if (at >= 0) dots += stopMark(path, at, db, RAIL, y(at), true);
   strip.innerHTML = `<svg width="${width}" height="${(to + 1) * step}">${lines}${dots}${texts}</svg>`;
   strip.querySelectorAll("text").forEach((t, k) => { t.textContent = shorten(String(path.nodes[from + k]), width - NAME_X); });
 }

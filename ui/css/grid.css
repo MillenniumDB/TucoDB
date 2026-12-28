@@ -86,15 +86,17 @@
 .edge-line { display: inline-block; flex: none; vertical-align: middle; }
 .edge-line svg { display: block; overflow: visible; fill: none; stroke: var(--c); stroke-width: 2.2; }
 
-/* The node hovered, in every row: a wave in the color of each of its edges, like the ring of .btn.ping. Rows
-   without it fade */
+/* The node hovered: a wave in the color of each of its edges, like the ring of .btn.ping, and a softer one at
+   its other visits and in the other rows (.echo). Rows without it fade */
 .pl-disc, .pl-wave { transform-box: fill-box; transform-origin: center; }
 .pl-disc { display: none; opacity: .38; transform: scale(.78); }
 .pl-disc path, .pl-wave { fill: var(--c); }
 .pl-wave { animation: wave .9s var(--ease) infinite; }
 .pl-wave + .pl-wave { animation-delay: -.45s; }
-@keyframes wave { 0% { opacity: .85; transform: scale(.38); } 70%, 100% { opacity: 0; transform: scale(1); } }
-.pl-at { fill: var(--tx); }
+.echo .pl-wave { --o: .6; }
+@keyframes wave { 0% { opacity: var(--o, .85); transform: scale(.38); } 70%, 100% { opacity: 0; transform: scale(1); } }
+.pl-dot, .pl-tiny { fill: var(--tx); }
+.echo .pl-dot { fill: var(--path-node); }
 .pl-seg.gone { display: none; }
 .pl b.lit { font-weight: 750; } /* as wide: the font is monospaced */
 /* The stops its card shows, if not all: a stripe, and the rest of the line fades */
@@ -115,6 +117,7 @@
 .pc-line { fill: none; stroke: var(--c); stroke-width: 2.2; }
 .pc-dot { fill: var(--path-node); }
 .pc-name { fill: var(--tx2); font: 500 12px var(--font-ui); }
+.pc-name.echo { fill: var(--tx); }
 .pc-name.end, .pc-name.at { fill: var(--tx); font-weight: 700; }
 .pc-full { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; width: 0; min-width: 100%; height: 32px; margin-bottom: 8px; overflow: hidden; overflow-wrap: anywhere; font: 600 12px/16px var(--font-ui); color: var(--tx); }
 .pc-foot { height: 24px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11.5px; line-height: 17px; color: var(--tx2); }

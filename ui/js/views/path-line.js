@@ -48,27 +48,36 @@ export function lineWidth(path, charW) {
   return COUNT_W + name(path.start) + (isLoop(path) ? 16 : name(path.end)) + SPACE + path.steps.length * GAP + 2 * END;
 }
 
-/** Radius of a stop, by whether it is an end of the path; and the room the line leaves around it. */
-export const stopR = (end) => (end ? 4.4 : 3);
-export const AT_R = 5;
+/**
+ * Radius of a stop. end: of the path. kind: "at", the stop hovered; "echo", its node at another place, in
+ * this path or in another row; or none. AROUND: the room the line leaves around a stop.
+ */
+export function stopR(end, kind = "") {
+  if (kind === "at") return 5.8;
+  const r = end ? 4.4 : 3;
+  return kind === "echo" ? Math.max(r, 3.4) : r;
+}
 export const AROUND = 1.6;
-const DISC_R = 13;
+const WAVE_R = 13;
+const ECHO_R = 9;
+const CROWDED = 15; // px between visits to a node; closer than this, its echoes are only tiny dots
 
 /**
- * The mark of the stop hovered, at x, y: a dot, and behind it a wave in the color of each of its edges,
- * the pulse of .btn.ping (a still disc with a half of each if motion is reduced). down: the path goes down.
+ * The mark of a stop of the node hovered (kind: see stopR), at x, y: a dot, and behind it a wave in the color
+ * of each of its edges, the pulse of .btn.ping (a still disc with a half of each if motion is reduced); an
+ * echo is smaller and softer, so that the stop hovered stands out. down: the path goes down.
  */
-export function stopMark(path, i, db, x, y, down = false) {
+export function stopMark(path, i, db, x, y, kind, down = false) {
   const { steps } = path;
   const color = (k) => (steps.length ? lookOf(db, steps[Math.max(0, Math.min(steps.length - 1, k))].label).color : "var(--path-node)");
   const colors = [color(i - 1), color(i)];
-  const r = DISC_R;
+  const r = kind === "at" ? WAVE_R : ECHO_R;
   const half = (c, first) => `<path style="--c:${c}" d="${down
     ? `M${x - r} ${y}A${r} ${r} 0 0 ${first ? 1 : 0} ${x + r} ${y}z`
     : `M${x} ${y - r}A${r} ${r} 0 0 ${first ? 0 : 1} ${x} ${y + r}z`}"/>`;
   const disc = `<g class="pl-disc">${half(colors[0], true)}${half(colors[1], false)}</g>`;
   const waves = colors.map((c) => `<circle class="pl-wave" style="--c:${c}" cx="${x}" cy="${y}" r="${r}"/>`).join("");
-  return `<g class="pl-mark">${disc}${waves}<circle class="pl-at" cx="${x}" cy="${y}" r="${AT_R}"/></g>`;
+  return `<g class="pl-mark ${kind}">${disc}${waves}<circle class="pl-dot" cx="${x}" cy="${y}" r="${stopR(i === 0 || i === steps.length, kind)}"/></g>`;
 }
 
 /** Step i, from x to x2; arrow: the middle of its arrowhead, if it has one. */
@@ -80,7 +89,7 @@ function segment(path, i, db, x, x2, arrow) {
 /** Step i of a line whose stops have room between them; at: the stop hovered, which is larger. */
 function splitSegment(path, i, gap, db, at = -1) {
   const n = path.steps.length;
-  const room = (k) => (k === at ? AT_R : stopR(k === 0 || k === n)) + AROUND;
+  const room = (k) => stopR(k === 0 || k === n, k === at ? "at" : "") + AROUND;
   const x = END + i * gap;
   return segment(path, i, db, x + room(i), x + gap - room(i + 1), gap >= ARROW_GAP && x + gap / 2);
 }
@@ -141,7 +150,7 @@ export function pathLine(path, room, charW, db) {
 }
 
 /**
- * Hovering: a stop is marked, and so is the same node in the other rows of `body`.
+ * Hovering: a stop is marked, and softer, every other visit to its node in the rows of `body`.
  *   nearest(pl, x)  the index of the stop nearest to the pointer's x
  *   at(pl, i)   mark stop i of a line
  *   page(pl, a, b)  highlight stops a to b, the ones its card shows, and fade the others
@@ -166,22 +175,34 @@ export function createPathHover(body) {
     return el;
   }
 
-  function light(pl, i) {
+  function light(pl, i, kind) {
     const path = pl._path;
     const { nodes, steps } = path;
     const gap = pl._gap;
     const svg = pl.querySelector("svg");
     let near = "";
-    if (gap >= SPLIT_GAP) { // its edges give way to the larger dot
+    if (kind === "at" && gap >= SPLIT_GAP) { // its edges give way to the larger dot
       for (const s of [i - 1, i]) {
         if (!steps[s]) continue;
         mark(svg.querySelector(`[data-s="${s}"]`), "gone");
         near += splitSegment(path, s, gap, pl._db, i);
       }
     }
-    add(svg, near + stopMark(path, i, pl._db, END + i * gap, 14));
+    add(svg, near + stopMark(path, i, pl._db, END + i * gap, 14, kind));
     const name = pl.querySelector(`b[data-i="${i}"]`) ?? (nodes[i].id === nodes[0].id ? pl.querySelector("b") : null);
     if (name) mark(name, "lit");
+  }
+
+  function tinyDots(pl, visits) {
+    let last = -Infinity;
+    let dots = "";
+    for (const k of visits) {
+      const x = END + k * pl._gap;
+      if (x - last < 3) continue;
+      last = x;
+      dots += `<circle class="pl-tiny" cx="${x}" cy="14" r="1.9"/>`;
+    }
+    add(pl.querySelector("svg"), dots);
   }
 
   function page(pl, a, b) {
@@ -210,13 +231,13 @@ export function createPathHover(body) {
     const { id } = pl._path.nodes[i];
     clear();
     for (const other of body.querySelectorAll(".gr:not([hidden]) .pl")) {
-      let shown = false;
-      other._path.nodes.forEach((node, k) => {
-        if (node.id !== id) return;
-        light(other, k);
-        shown = true;
-      });
-      if (shown) mark(other.closest(".gr"), "has");
+      const visits = other._path.nodes.flatMap((node, k) => (node.id === id ? [k] : []));
+      if (!visits.length) continue;
+      const gap = other._gap;
+      if (visits.some((k, v) => v && (k - visits[v - 1]) * gap < CROWDED)) tinyDots(other, visits);
+      else for (const k of visits) if (other !== pl || k !== i) light(other, k, "echo");
+      if (other === pl) light(pl, i, "at"); // last, on top
+      mark(other.closest(".gr"), "has");
     }
   }
 
