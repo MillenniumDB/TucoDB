@@ -59,11 +59,10 @@ export function initDbList(list, onEmpty) {
       ...pending.filter((job) => (job.server ?? (job.temporary || dbs.cantSave() ? "temp" : "saved")) === place)
         .map((job) => treeNote(1, `${job.name} · ${loadingText(job.kind, job)}`, { spinner: true })),
     ];
-    const temp = inside("temp");
     const some = loaded.length || pending.length || connected.length;
     const rows = !some ? [] : [
       ...(dbs.cantSave() ? [] : groups.browser("saved", inside("saved"))),
-      ...(temp.length || dbs.cantSave() ? groups.browser("temp", temp) : []), // rare: only when there is one
+      ...groups.browser("temp", inside("temp")),
       ...connected.flatMap((s) => groups.server(s, () => inside(s))),
     ];
     if (editing) { list.replaceChildren(...rows); return; } // the field keeps its focus: no animation
