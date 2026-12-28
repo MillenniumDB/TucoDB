@@ -189,17 +189,18 @@ export function databaseRenamed(from, to) {
  * The collection of a sample's queries, for a database just made from it. If they are there already (the
  * same database was here before the page was closed), they stay as they are. Returns its name.
  */
-export function addSampleCollection({ id, title, examples }, db) {
+export function addSampleCollection({ id, examples }, db) {
   const link = linkTo(db);
   const have = colls.find((c) => sameLink(c.db, link) && list.some((s) => s.collection === c.name && examples.some((ex) => ex.title === s.name)));
   if (have) {
     if (have.sample !== id) { have.sample = id; save(); }
     return have.name;
   }
-  // "Metro"; for a copy called metro-2, "metro-2"; for one on a server, "Metro · its address".
-  const base = db.name === id ? title : db.name;
+  // "metro (sample)", or if taken "metro (sample) · the server's address", then "metro (sample) 2". It is
+  // a name like any other from then on: renaming the database leaves it as it is.
+  const base = `${db.name} (sample)`;
   const names = [base, ...(link.place ? [`${base} · ${link.place}`] : [])];
-  for (let i = 2; names.every((n) => collectionNameError(n)); i++) names.push(`${base}-${i}`);
+  for (let i = 2; names.every((n) => collectionNameError(n)); i++) names.push(`${base} ${i}`);
   const name = names.find((n) => !collectionNameError(n));
   colls.push({ name, color: nextColor(), db: link, sample: id });
   list.push(...examples.map((ex) => make({ name: ex.title, text: ex.query, collection: name })));

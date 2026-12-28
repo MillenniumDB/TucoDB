@@ -10,6 +10,12 @@ export const DRAG_COLLECTION = "application/x-tucodb-collection";
 /** The database a link points to, if it is here (it may be offline: see dbs.trouble). */
 export const linked = (link) => (link ? dbs.all().find((d) => snippets.sameLink(snippets.linkTo(d), link)) ?? null : null);
 
+/** The icon of the place a link points to. */
+export function linkIcon(link) {
+  const db = linked(link);
+  return db ? dbs.placeIcon(db) : link.place ? "server" : "window";
+}
+
 export function setDatabase(name, db) {
   snippets.setCollection(name, { db: snippets.linkTo(db) });
   toast(db ? `${name} is now for ${db.name}` : `${name} is now for any database`, db ? "link" : "folder");
@@ -29,7 +35,7 @@ export function databaseItems(c) {
   }
   // Its database is not here now: say which it is, so the link is never a mystery.
   if (c.db && !linked(c.db)) {
-    items.push("-", { icon: c.db.place ? "server" : "window", label: c.db.name, hint: `${snippets.placeName(c.db)} · not here now`, checked: true, disabled: true });
+    items.push("-", { icon: linkIcon(c.db), label: c.db.name, hint: `${snippets.placeName(c.db)} · not here now`, checked: true, disabled: true });
   }
   return items;
 }

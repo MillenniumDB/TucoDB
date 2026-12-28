@@ -21,7 +21,7 @@ import * as dbs from "../dbs.js";
 import { button, confirmDialog, contextMenu, empty, h, toast } from "../dom.js";
 import { icon } from "../icons.js";
 import * as snippets from "../snippets.js";
-import { databaseItems, DRAG_COLLECTION, linked } from "./collection-links.js";
+import { databaseItems, DRAG_COLLECTION, linked, linkIcon } from "./collection-links.js";
 import { ago, attachQueryCard, hideQueryCard } from "./query-card.js";
 import { swapRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 import { newCollectionDialog } from "./snippet-dialog.js";
@@ -90,7 +90,7 @@ export function initSnippetList(section) {
   // ---------- Rows ----------
 
   function collectionRow(c, n, open) {
-    const link = c.db && h("span", { class: `coll-db${isInUse(c) ? " now" : ""}${linked(c.db) ? "" : " gone"}` }, icon("link"), c.db.name);
+    const link = c.db && h("span", { class: `coll-db${isInUse(c) ? " now" : ""}${linked(c.db) ? "" : " gone"}` }, icon(linkIcon(c.db)), c.db.name);
     const el = treeRow({
       id: `coll:${c.name}`, depth: 0, kind: `coll${colorClass(c.name)}`, icon: open ? "folder" : "folderShut",
       name: c.name, meta: link ?? String(n), expanded: open,
