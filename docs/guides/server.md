@@ -199,6 +199,13 @@ tucodb ui --data-dir ./graphs      # browse a multi-graph data directory
 `tucodb ui` uses port 7688, or a free one if that is taken. The browser keeps your history, saved queries
 and settings for each address, so they are there again the next time.
 
+**What happens to a file you import.** It depends on where it goes. Your original is never changed.
+
+| File | In this browser | On a server |
+| :--- | :--- | :--- |
+| `.db` | Opened where it is and read as needed, not copied. Edits stay in the page and are lost when it closes | Copied to the server's data directory, with its indexes and tensors. Edits are saved in that copy |
+| `.qm` | Built into a new database in memory, lost when the page closes | Built into a new database in the server's data directory |
+
 **Tokens.** If the server asks for a token, the UI asks you for it, and keeps it until you close the browser
 tab.
 

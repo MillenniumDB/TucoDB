@@ -44,6 +44,22 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
     onChange();
   }
 
+  /** What becomes of the data there. A .db file is copied to a server, but only read in this browser. */
+  function notes() {
+    const files = rows.filter((r) => r.item.kind === "db").length;
+    const your = files > 1 ? "Your .db files" : "Your .db file";
+    if (to) {
+      return [
+        files && `${your} will be copied to the server. Changes there don't reach the original.`,
+        "Everyone with access to that server can use what you import.",
+      ].filter(Boolean);
+    }
+    return [
+      files && `${your} will be opened where ${files > 1 ? "they are" : "it is"}, not copied, and never changed: your edits stay in this page, and are lost when you close it.`,
+      files === rows.length ? "Nothing is uploaded." : `Nothing is uploaded. ${files ? "The others" : "They"} live in memory until you close this page.`,
+    ].filter(Boolean);
+  }
+
   /** Ask the names of items (import.js), to be made on `server` (null: in this browser). */
   function start(server, items) {
     to = server;
@@ -60,7 +76,7 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
     el.replaceChildren(
       h("div", { class: "imp-to" }, placeMark(to), h("span", {}, `${rows.length > 1 ? `${rows.length} databases` : "One database"} to `, h("b", { text: to?.label ?? "This browser" }))),
       ...rows.map((r) => r.el),
-      h("p", { class: "drawer-note", text: to ? "Everyone with access to that server can use them." : "Nothing is uploaded. They live in memory until you close this page." }));
+      ...notes().map((text) => h("p", { class: "drawer-note", text })));
     set("review");
     validate();
     rows[0]?.input.focus();
