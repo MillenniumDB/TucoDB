@@ -50,7 +50,7 @@ function assertGoldenResult(res, rawForZeroCopyCheck = null) {
       ColumnEncoding.Node,
       ColumnEncoding.FixedTensorF32,
       ColumnEncoding.FixedTensorF64,
-      ColumnEncoding.VarTensor,
+      ColumnEncoding.Mixed,
       ColumnEncoding.Mixed,
     ],
   );
@@ -149,7 +149,7 @@ function assertGoldenResult(res, rawForZeroCopyCheck = null) {
   assert.deepEqual(t64.get(0).toArray(), [0.25, -20.5]);
   assert.equal(t64.get(3), null);
 
-  // 13: VarTensor (F32 dim=2, F32 dim=4, F64 dim=3, null)
+  // 13: Mixed, of tensors that differ in type or size (F32 dim=2, F32 dim=4, F64 dim=3, null)
   const vt = b0.column("?vt_col");
   assert.equal(vt.get(0).dtype, "FLOAT32");
   assert.deepEqual(vt.get(0).toArray(), [1, 2]);

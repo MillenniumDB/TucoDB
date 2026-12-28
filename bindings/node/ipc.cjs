@@ -40,8 +40,7 @@ const ColumnEncoding = Object.freeze({
   Node: 10,
   FixedTensorF32: 11,
   FixedTensorF64: 12,
-  VarTensor: 13,
-  Mixed: 14,
+  Mixed: 13,
 });
 
 function align8(n) {
@@ -146,24 +145,6 @@ function asUint32View(buf) {
 function createIpcModule(TensorCtor) {
   function makeTensor(typedArray) {
     return new TensorCtor(typedArray);
-  }
-
-  function decodeVarTensor(bytes) {
-    if (bytes.length < 5) throw new Error("[ERR_TUCODB_IPC] Truncated VarTensor payload");
-    const dtype = bytes[0];
-    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const dim = dv.getUint32(1, true);
-    if (dtype === 0) {
-      const arr = new Float32Array(dim);
-      for (let i = 0; i < dim; i++) arr[i] = dv.getFloat32(5 + i * 4, true);
-      return makeTensor(arr);
-    }
-    if (dtype === 1) {
-      const arr = new Float64Array(dim);
-      for (let i = 0; i < dim; i++) arr[i] = dv.getFloat64(5 + i * 8, true);
-      return makeTensor(arr);
-    }
-    throw new Error(`[ERR_TUCODB_IPC] Unknown tensor dtype ${dtype}`);
   }
 
   function decodeMixedAt(bytes, state) {
@@ -432,10 +413,6 @@ function createIpcModule(TensorCtor) {
           const f64 = this.asFloat64();
           return makeTensor(f64.subarray(i * dim, (i + 1) * dim));
         }
-        case ColumnEncoding.VarTensor: {
-          const offsets = this._getOffsets(this._buf0);
-          return decodeVarTensor(this._buf1.subarray(offsets[i], offsets[i + 1]));
-        }
         case ColumnEncoding.Mixed: {
           const offsets = this._getOffsets(this._buf0);
           const slice = this._buf1.subarray(offsets[i], offsets[i + 1]);
@@ -674,7 +651,6 @@ function createIpcModule(TensorCtor) {
       case ColumnEncoding.Utf8:
       case ColumnEncoding.Label:
       case ColumnEncoding.Key:
-      case ColumnEncoding.VarTensor:
       case ColumnEncoding.Mixed:
         req(b0, (numRows + 1) * 4, "offsets");
         break;

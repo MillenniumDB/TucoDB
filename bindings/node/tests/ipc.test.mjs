@@ -291,7 +291,7 @@ test("HTTP server + @tucodb/client queryIpc and queryIpcStream end-to-end", asyn
 });
 
 test("Node IPC decoder matches golden fixture, handles 0-row queries, early break cleanup, and malformed payloads", async () => {
-  // 1. Cross-language golden fixture (all 15 encodings, 19+1 rows, BigInt, NaN/Inf, all 4 NodeName kinds, Path)
+  // 1. Cross-language golden fixture (all 14 encodings, 19+1 rows, BigInt, NaN/Inf, all 4 NodeName kinds, Path)
   const goldenPath = path.resolve(
     path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")),
     "..",

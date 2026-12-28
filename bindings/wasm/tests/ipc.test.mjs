@@ -80,7 +80,7 @@ test("@tucodb/wasm IPC decoder decodes golden fixture with rich GraphNode/GraphE
   );
   assert.equal(nodeCol.get(4), null);
 
-  // FixedTensorF32 & VarTensor
+  // FixedTensorF32
   const t32 = b0.column("?t32_col");
   assert.equal(t32.encoding, ColumnEncoding.FixedTensorF32);
   assert.equal(t32.dim, 3);

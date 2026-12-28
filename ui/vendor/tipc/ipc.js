@@ -30,8 +30,7 @@ export const ColumnEncoding = {
     Node: 10,
     FixedTensorF32: 11,
     FixedTensorF64: 12,
-    VarTensor: 13,
-    Mixed: 14,
+    Mixed: 13,
 };
 function align8(n) {
     return (n + 7) & ~7;
@@ -95,27 +94,6 @@ function decodeNodeNamePayload(kind, payload) {
         default:
             throw new TucoError("ERR_TUCODB_IPC", `Unknown Node name kind ${kind} in TIPC stream`);
     }
-}
-function decodeVarTensor(bytes) {
-    if (bytes.length < 5) {
-        throw new TucoError("ERR_TUCODB_IPC", "Truncated VarTensor payload in TIPC stream");
-    }
-    const dtype = bytes[0];
-    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const dim = dv.getUint32(1, true);
-    if (dtype === 0) {
-        const arr = new Float32Array(dim);
-        for (let i = 0; i < dim; i++)
-            arr[i] = dv.getFloat32(5 + i * 4, true);
-        return new Tensor(arr);
-    }
-    if (dtype === 1) {
-        const arr = new Float64Array(dim);
-        for (let i = 0; i < dim; i++)
-            arr[i] = dv.getFloat64(5 + i * 8, true);
-        return new Tensor(arr);
-    }
-    throw new TucoError("ERR_TUCODB_IPC", `Unknown tensor dtype ${dtype} in TIPC stream`);
 }
 function bigintToJsInt(v) {
     return v >= MIN_SAFE_BIGINT && v <= MAX_SAFE_BIGINT ? Number(v) : v;
@@ -407,10 +385,6 @@ export class ColumnView {
                 const f64 = this.asFloat64();
                 return new Tensor(f64.subarray(i * dim, (i + 1) * dim));
             }
-            case ColumnEncoding.VarTensor: {
-                const offsets = this._getOffsets(this._buf0);
-                return decodeVarTensor(this._buf1.subarray(offsets[i], offsets[i + 1]));
-            }
             case ColumnEncoding.Mixed: {
                 const offsets = this._getOffsets(this._buf0);
                 const slice = this._buf1.subarray(offsets[i], offsets[i + 1]);
@@ -635,7 +609,6 @@ function validateColumnBuffers(encoding, numRows, dim, b0, b1) {
         case ColumnEncoding.Utf8:
         case ColumnEncoding.Label:
         case ColumnEncoding.Key:
-        case ColumnEncoding.VarTensor:
         case ColumnEncoding.Mixed:
             req(b0, (numRows + 1) * 4, "offsets");
             break;
