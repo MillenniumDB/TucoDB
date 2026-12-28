@@ -1,0 +1,2 @@
+CALL BM25_SEARCH("es", "gato", 10) YIELD ?object
+RETURN ?object.titulo

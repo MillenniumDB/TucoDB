@@ -325,8 +325,20 @@ Text, BM25, vector and hybrid search have their own reference: [Search](search.m
 CREATE BM25 INDEX "bios" WITH { property: "bio" }
 CALL BM25_SEARCH("bios", "computing pioneer", 5) YIELD ?object, ?score RETURN ?object.name, ?score
 
+MATCH (?p :Person)
+LET ?s = BM25_SCORE(?p, "bios", "computing pioneer")
+WHERE ?s > 1.0
+ORDER BY ?s DESC
+RETURN ?p.name, ?s LIMIT 10
+
+REINDEX "bios"
+
 MATCH (?d :Doc)
 LET ?dist = COSINE_DISTANCE(?d.emb, $query)
 ORDER BY ?dist
 RETURN ?d, ?dist LIMIT 10
 ```
+
+`REINDEX "name"` rebuilds a BM25 index's scoring upper bounds from its postings (updates only
+ever loosen them); it runs as an update statement inside a write transaction. See
+[Search §3.4](search.md#34-maintaining-bound-tightness-reindex).

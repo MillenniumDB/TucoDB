@@ -955,14 +955,7 @@ impl GraphCatalog {
             return Err(DatabaseError::DuplicateIndex(name.to_string()));
         }
 
-        let text_index = Arc::new(TextIndex::create(
-            self.buffer_manager.clone(),
-            self.graph_id,
-            target,
-            config,
-        )?);
-
-        let mut summary = TextIndexBuildSummary::default();
+        let mut entries: Vec<(u64, String)> = Vec::new();
         let key_id = self.get_key_id(property_key);
         if key_id.is_valid() {
             let key_bytes = key_id.to_4_bytes();
@@ -980,7 +973,6 @@ impl GraphCatalog {
                 _ => unreachable!(),
             };
 
-            let mut entries: Vec<(u64, String)> = Vec::new();
             for rec_res in tree.get_range(&Record::new(min_rec), &Record::new(max_rec))? {
                 let rec = rec_res?;
                 let val_rec = Record::<9>::from_slice(&rec[4..13]);
@@ -993,15 +985,16 @@ impl GraphCatalog {
                     entries.push((entity_id, s.to_string()));
                 }
             }
-
-            for (entity_id, text) in entries {
-                let inserted_tokens = text_index.index_str(entity_id, &text)?;
-                if inserted_tokens > 0 {
-                    summary.indexed_elements += 1;
-                    summary.indexed_tokens += inserted_tokens as u64;
-                }
-            }
         }
+
+        let (text_index, summary) = TextIndex::bulk_build(
+            self.buffer_manager.clone(),
+            self.graph_id,
+            target,
+            config,
+            entries,
+        )?;
+        let text_index = Arc::new(text_index);
 
         let meta = SecondaryIndexMeta::new(name, IndexKind::TextTrie, target, property_key)
             .with_root_page(text_index.root_page())
@@ -1252,6 +1245,51 @@ impl GraphCatalog {
         }
 
         Ok(true)
+    }
+
+    /// Rebuilds a BM25 index's term-stats upper bounds from its postings (`REINDEX`),
+    /// restoring the tight MaxScore pruning that incremental updates only ever loosen.
+    /// Returns the number of terms. Must run inside a write transaction: the new stats
+    /// tree, the header update and the old-page reclamation are all journaled.
+    pub fn refresh_bm25_stats(&self, name: &str) -> Result<u64> {
+        let Some(meta) = self.get_secondary_index(name) else {
+            return Err(DatabaseError::QueryExecution(format!(
+                "Index \"{}\" does not exist",
+                name
+            )));
+        };
+        if meta.kind != IndexKind::Bm25 {
+            return Err(DatabaseError::QueryExecution(format!(
+                "REINDEX currently supports BM25 indexes only; \"{}\" is {}",
+                name, meta.kind
+            )));
+        }
+        let Some(idx) = self.bm25_indexes.read().unwrap().get(name).cloned() else {
+            return Err(DatabaseError::QueryExecution(format!(
+                "BM25 index \"{}\" is not live",
+                name
+            )));
+        };
+
+        let terms = idx.rebuild_term_stats()?;
+        // Reopen from the updated header so the live handle sees the new stats tree, then
+        // reclaim the old one. No readers can hold the old handle: DDL/update statements
+        // run under the write permit, and plans capture handles per execution.
+        let new_idx = Arc::new(Bm25Index::open_from_meta(
+            self.buffer_manager.clone(),
+            self.graph_id,
+            &meta,
+        )?);
+        for pg in idx.term_stats.collect_all_pages()? {
+            self.page_allocator.free_page(pg, &self.catalog_root)?;
+        }
+        {
+            let mut map = self.bm25_indexes.write().unwrap();
+            map.insert(name.to_string(), new_idx.clone());
+        }
+        self.detach_index_hook(name);
+        self.attach_index_hook(Arc::new(Bm25IndexHook::new(meta, new_idx)));
+        Ok(terms)
     }
 
     /// Looks up a live `Bm25Index` and its catalog metadata by name.

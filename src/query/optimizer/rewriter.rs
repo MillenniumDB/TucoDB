@@ -824,6 +824,23 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
                     rec(fl, out);
                 }
             }
+            LogicalExpr::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                rec(object, out);
+                rec(index_name, out);
+                rec(query, out);
+                if let Some(k) = k1 {
+                    rec(k, out);
+                }
+                if let Some(b) = b {
+                    rec(b, out);
+                }
+            }
         }
     }
     rec(expr, &mut out);

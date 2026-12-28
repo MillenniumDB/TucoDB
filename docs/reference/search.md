@@ -9,7 +9,7 @@ This guide explains how to use `tucodb`'s search features in MQL—when to choos
 | Feature | Best For | Query Mechanism | Ranked By |
 | :--- | :--- | :--- | :--- |
 | **Text Index** | Autocomplete, prefix matching, exact & typo-tolerant (fuzzy) lookup on names, titles, and short strings | `CALL TEXT_SEARCH(...)` | Token match count, edit distance, token coverage |
-| **BM25 Sparse Search** | Ranked full-text search over prose, abstracts, notes, and articles | `CALL BM25_SEARCH(...)` | Okapi BM25 (TF saturation, IDF rarity, document length normalization) |
+| **BM25 Sparse Search** | Ranked full-text search over prose, abstracts, notes, and articles | `CALL BM25_SEARCH(...)`; per-entity scoring with `BM25_SCORE(...)` | Okapi BM25 (TF saturation, IDF rarity, document length normalization) |
 | **Nearest Neighbor (Vector)** | Semantic similarity search over dense embeddings (`tensor([...])`) | `ORDER BY COSINE_DISTANCE(...) LIMIT k` (and L2, L1, dot product) | Exact vector distance or dot product |
 | **Hybrid Search** | Combining lexical precision (exact terms, IDs, rare jargon) with semantic vector recall | `CALL HYBRID_SEARCH(...)` | RRF, Min-Max Linear, or DBSF fusion |
 
@@ -122,6 +122,23 @@ CREATE BM25 INDEX "abstract_bm25" WITH {
 | `stopwords` | No | `"none"` | `"none"`, `"en"` (English), `"es"` (Spanish) |
 | `k1` | No | `1.2` | Finite number `>= 0.0` (controls TF saturation) |
 | `b` | No | `0.75` | Finite number in `[0.0, 1.0]` (`0.0` disables length penalty, `1.0` full normalization) |
+| `backend` | No | `"bpt"` | `"bpt"` (one B+Tree record per posting) or `"blocks"` (128-doc varint-compressed blocks with per-block upper bounds) |
+| `stemmer` | No | `"none"` | `"none"`, `"en"` (Porter English), or `"es"` (simplified Spanish); conflates morphological variants at index and query time |
+
+> **Stemming.** With `stemmer: "en"`, documents containing `running`, `runs` or `run` all match
+> a query for any of those forms — stemming applies symmetrically to documents and queries,
+> after stopword filtering. `"es"` is a simplified Snowball-inspired Spanish stemmer (plural,
+> verb and derivational suffixes, attached pronouns, accent folding; `ñ` preserved), not the
+> full Snowball algorithm. Both stemmers expect lowercased tokens (pair them with the default
+> `nfkdCasefold` normalization; non-lowercase tokens under `identity` pass through unchanged).
+> Like the normalization table, the stemmer is fixed at `CREATE` time: to change it, drop and
+> recreate the index. Indexes created without a stemmer behave exactly as before.
+
+> **Choosing a backend.** `"blocks"` trades a little per-update work (rewriting the affected
+> block) for faster retrieval on large corpora — roughly 1.7× faster top-k at 20k documents
+> in the engine benchmark — and smaller postings storage. Hits, scores and semantics are
+> bit-identical to `"bpt"`, including under updates, `REINDEX` and rollback. The choice is
+> fixed at `CREATE` time; to switch, drop and recreate the index.
 
 Inspect and drop indexes:
 
@@ -131,7 +148,7 @@ SHOW BM25 INDEX
 DROP BM25 INDEX "abstract_bm25"
 ```
 
-`SHOW BM25 INDEX` returns columns: `?name, ?target, ?property, ?normalization, ?tokenization, ?stopwords, ?k1, ?b`. Use `SHOW INDEX` to list all created indexes (BM25, Text, and any other secondary indexes) together with their `?options` and live `?stats`.
+`SHOW BM25 INDEX` returns columns: `?name, ?target, ?property, ?normalization, ?tokenization, ?stopwords, ?k1, ?b`. Use `SHOW INDEX` to list all created indexes (BM25, Text, and any other secondary indexes) together with their full `?options` (including `backend` and `stemmer` for BM25 indexes) and live `?stats`.
 
 ### 3.2 Querying with `CALL BM25_SEARCH`
 
@@ -168,6 +185,103 @@ CALL BM25_SEARCH("nota_es_bm25", "el niño de España y también grafos", 5)
   YIELD ?object, ?score
 RETURN ?object.title, ?score
 ```
+
+### 3.3 Scoring with `BM25_SCORE`
+
+`BM25_SCORE(object, index_name, query [, k1 [, b]])` returns the exact BM25 score of one node or
+edge as a `Double` — the same score `CALL BM25_SEARCH` computes for it — anywhere an expression
+is allowed: `LET`, `WHERE`, `ORDER BY`, `RETURN`, `HAVING`, arithmetic. Use it to re-score graph
+joins, fuse lexical and vector evidence with your own weights, or build weighted multi-field
+rankings.
+
+**Arguments:**
+
+| Argument | Required | Description |
+| :--- | :---: | :--- |
+| `object` | Yes | Node or edge expression, usually a pattern variable (`?p`) or fixed reference |
+| `index_name` | Yes | String naming a BM25 index (literal, `$param`, or expression) |
+| `query` | Yes | Text query, analyzed with the index's own normalization, tokenization and stopwords |
+| `k1`, `b` | No | Per-call scoring overrides, validated exactly as in `CALL BM25_SEARCH` |
+
+**Result semantics:**
+
+| Situation | Result |
+| :--- | :--- |
+| `object` is `null`, or a node against an edge index (or vice versa) | `null` |
+| `object` has no value the index holds postings for (missing property, non-string value, or text with no kept tokens, e.g. all stopwords) | `null` |
+| `object` is indexed but matches no query term (including an empty or all-stopword query) | `0.0` |
+| Otherwise | Exact BM25 score (`Double`, ≥ 0, higher is better) |
+| `index_name` does not name a BM25 index | Error (at plan time for a literal name) |
+| `query` is not a string, or `k1`/`b` are invalid | Error |
+
+Scores are **bit-identical** to `CALL BM25_SEARCH` for the same entity, query and parameters,
+and reproducible across rebuilds of the same corpus. `ORDER BY` puts `null` last in both
+directions, so unscored entities never displace real hits.
+
+**Examples:**
+
+```mql
+// Re-score a graph join with lexical relevance
+MATCH (?a :Author)-[:WROTE]->(?p :Paper)
+WHERE ?a.name == "Ada"
+LET ?s = BM25_SCORE(?p, "paper_bm25", "graph joins")
+RETURN ?p.title, ?s
+ORDER BY ?s DESC
+
+// Top-k idiom: filter, rank and cut
+MATCH (?p :Paper)
+LET ?s = BM25_SCORE(?p, "paper_bm25", "graph database")
+WHERE ?s > 0
+ORDER BY ?s DESC
+LIMIT 10
+
+// Manual fusion of lexical and vector evidence with your own weights
+MATCH (?p :Paper)
+LET ?s = 0.7 * BM25_SCORE(?p, "paper_bm25", $q) + 0.3 * COSINE_SIMILARITY($v, ?p.emb)
+ORDER BY ?s DESC
+LIMIT 10
+
+// Weighted multi-field ranking (one index per field)
+MATCH (?p :Paper)
+LET ?s = 2.0 * BM25_SCORE(?p, "title_bm25", $q) + BM25_SCORE(?p, "body_bm25", $q)
+ORDER BY ?s DESC
+LIMIT 10
+```
+
+> **Performance.** The top-k idiom above — `MATCH (?x :Label) LET ?s = BM25_SCORE(?x, "idx", q)
+> ORDER BY ?s DESC LIMIT k [OFFSET o]`, or with `BM25_SCORE` directly as the sort expression —
+> is automatically rewritten into the same exact MaxScore top-k scan behind `CALL BM25_SEARCH`,
+> with no per-row scoring. The rewrite needs a top-level single-node pattern with fixed labels,
+> a single `DESC` sort key, a literal index name targeting nodes, and query/`k1`/`b` given as
+> literals, `$param`s or pre-`MATCH` `LET` variables; `EXPLAIN` shows
+> `Bm25SearchScan [rewritten from ORDER BY BM25_SCORE]`. A `WHERE BM25_SCORE(?x, "idx", q) > t`
+> filter (also `>=`, or the flipped `t < score` form, with a numeric literal `t`) over the same
+> single-node pattern is rewritten into a fixed-floor MaxScore scan that prunes everything
+> below `t` — alone or combined with `ORDER BY ... DESC LIMIT k`. Strict comparisons fire for
+> `t >= 0`, inclusive ones for `t > 0`. All other shapes score per row (one posting probe per
+> query term, query analyzed once per execution) — cheap after a selective `MATCH`/`WHERE`/join. Among
+> exact score ties at the `LIMIT` boundary the scan picks entities in id order, like
+> `CALL BM25_SEARCH`. The weighted multi-field recipe approximates BM25F; it does not reproduce
+> BM25F's per-field length normalization exactly. Each field index can carry its own stemmer
+> and stopwords, so title and body can be analyzed differently.
+
+### 3.4 Maintaining bound tightness (`REINDEX`)
+
+MaxScore pruning relies on per-term upper bounds (`max_tf`, `min_doc_len`). Incremental updates
+keep them **exact but loose**: inserting a posting can raise `max_tf`/lower `min_doc_len` in
+O(1), but deleting one cannot know the new extremum without a scan, so the old bound stays.
+On frequently updated indexes pruning gradually weakens (results stay exact — only speed
+degrades).
+
+```mql
+REINDEX "paper_bm25"
+```
+
+`REINDEX` rebuilds the term-stats tree from one full postings pass, restoring tight bounds.
+It is an update statement (like `CREATE`/`DROP INDEX`): it runs inside a write transaction, is
+fully journaled, and rolls back cleanly. It does not touch postings, the vocabulary, or scores —
+retrieval results are bit-identical before and after. Currently BM25 indexes only; other index
+kinds error. Run it after heavy update batches, or periodically on write-heavy indexes.
 
 ---
 

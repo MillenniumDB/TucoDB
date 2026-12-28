@@ -612,6 +612,28 @@ impl TensorStore {
         self.with_tensor(slot_id, |tensor| tensor.to_tensor())
     }
 
+    /// Reads the raw packed vector bytes of `slot_id` into `buf` and returns its stored L2 norm.
+    /// Used by database compaction to copy live tensors without float decode/re-encode overhead.
+    pub fn read_raw_slot(&self, slot_id: u32, buf: &mut Vec<u8>) -> Result<f64> {
+        let e = self.extent_of(slot_id)?;
+        let local = slot_id - e.first_slot;
+        let norm = match extent::decode_record(&self.read_record(&e, local)?) {
+            SlotRecord::Alive { norm, .. } => norm,
+            SlotRecord::Free(_) => {
+                return Err(self.corrupt(format!("slot {slot_id} is free while referenced")));
+            }
+            SlotRecord::Corrupt(flag) => {
+                return Err(self.corrupt(format!("slot {slot_id} has corrupt flag {flag}")));
+            }
+        };
+        let offset = self.vector_offset(&e, local);
+        let byte_len = self.dim as usize * self.dtype.elem_size();
+        self.bm.with_file(self.graph_id, |file| {
+            read_bytes_into(buf, file, byte_len, offset)
+        })??;
+        Ok(norm)
+    }
+
     /// Whether the tensor at `slot_id` equals `target`, without allocating a copy of it.
     pub fn equals_slot(&self, slot_id: u32, target: &Tensor) -> Result<bool> {
         if target.tensor_type() != TensorType::new(self.dtype, self.dim) {

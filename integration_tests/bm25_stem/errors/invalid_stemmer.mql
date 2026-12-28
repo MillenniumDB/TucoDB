@@ -1,0 +1,1 @@
+CREATE BM25 INDEX "bad" WITH { property: "body", stemmer: "klingon" }

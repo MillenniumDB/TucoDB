@@ -493,6 +493,31 @@ impl SimFs {
         }
     }
 
+    pub(crate) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let mut st = self.lock();
+        Self::alive(&st)?;
+        let Some(entry) = st.entries.get(from).copied() else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "simulated: no file",
+            ));
+        };
+        if !matches!(entry, Entry::File(_)) {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "simulated: is a directory",
+            ));
+        }
+        Self::mutate(&mut st, |_| {
+            format!("rename {} -> {}", from.display(), to.display())
+        })?;
+        st.entries.remove(from);
+        st.entries.insert(to.to_path_buf(), entry);
+        st.pending_dir.push(DirOp::Remove(from.to_path_buf()));
+        st.pending_dir.push(DirOp::Create(to.to_path_buf(), entry));
+        Ok(())
+    }
+
     pub(crate) fn create_dir_all(&self, dir: &Path) -> io::Result<()> {
         let mut st = self.lock();
         Self::alive(&st)?;

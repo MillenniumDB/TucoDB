@@ -51,19 +51,83 @@ impl TokenizeType {
     }
 
     pub fn tokenize(&self, input: &str) -> Vec<String> {
+        let mut tokens = Vec::new();
+        self.tokenize_into(input, &mut tokens);
+        tokens
+    }
+
+    /// Like [`Self::tokenize`], but reuses `tokens`' vector and string buffers across calls
+    /// (bulk indexing scans one document after another with the same scratch vector).
+    pub fn tokenize_into(&self, input: &str, tokens: &mut Vec<String>) {
+        let mut n = 0usize;
         match self {
             Self::Identity => {
-                if input.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![input.to_string()]
+                if !input.is_empty() {
+                    emit_token(tokens, &mut n, input);
                 }
             }
-            Self::WhitespaceSplitPunctuation => whitespace_split_punctuation(input),
-            Self::WhitespaceRemovePunctuation => whitespace_remove_punctuation(input),
-            Self::WhitespaceKeepPunctuation => whitespace_keep_punctuation(input),
+            Self::WhitespaceSplitPunctuation => {
+                let mut current = String::new();
+                for ch in input.chars() {
+                    if ch.is_whitespace() || is_punctuation(ch) {
+                        if !current.is_empty() {
+                            emit_token(tokens, &mut n, &current);
+                            current.clear();
+                        }
+                    } else {
+                        current.push(ch);
+                    }
+                }
+                if !current.is_empty() {
+                    emit_token(tokens, &mut n, &current);
+                }
+            }
+            Self::WhitespaceRemovePunctuation => {
+                let mut current = String::new();
+                for ch in input.chars() {
+                    if ch.is_whitespace() {
+                        if !current.is_empty() {
+                            emit_token(tokens, &mut n, &current);
+                            current.clear();
+                        }
+                    } else if !is_punctuation(ch) {
+                        current.push(ch);
+                    }
+                }
+                if !current.is_empty() {
+                    emit_token(tokens, &mut n, &current);
+                }
+            }
+            Self::WhitespaceKeepPunctuation => {
+                let mut current = String::new();
+                for ch in input.chars() {
+                    if ch.is_whitespace() {
+                        if !current.is_empty() {
+                            emit_token(tokens, &mut n, &current);
+                            current.clear();
+                        }
+                    } else {
+                        current.push(ch);
+                    }
+                }
+                if !current.is_empty() {
+                    emit_token(tokens, &mut n, &current);
+                }
+            }
         }
+        tokens.truncate(n);
     }
+}
+
+/// Writes `token` into slot `n`, reusing the slot's string buffer when it exists.
+fn emit_token(tokens: &mut Vec<String>, n: &mut usize, token: &str) {
+    if *n < tokens.len() {
+        tokens[*n].clear();
+        tokens[*n].push_str(token);
+    } else {
+        tokens.push(token.to_string());
+    }
+    *n += 1;
 }
 
 impl fmt::Display for TokenizeType {
@@ -93,69 +157,6 @@ fn is_punctuation(c: char) -> bool {
         | '\u{FF3B}'..='\u{FF40}'
         | '\u{FF5B}'..='\u{FF65}'
     )
-}
-
-fn whitespace_split_punctuation(input: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-
-    for ch in input.chars() {
-        if ch.is_whitespace() || is_punctuation(ch) {
-            if !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
-            }
-        } else {
-            current.push(ch);
-        }
-    }
-
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-
-    tokens
-}
-
-fn whitespace_remove_punctuation(input: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-
-    for ch in input.chars() {
-        if ch.is_whitespace() {
-            if !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
-            }
-        } else if !is_punctuation(ch) {
-            current.push(ch);
-        }
-    }
-
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-
-    tokens
-}
-
-fn whitespace_keep_punctuation(input: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-
-    for ch in input.chars() {
-        if ch.is_whitespace() {
-            if !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
-            }
-        } else {
-            current.push(ch);
-        }
-    }
-
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-
-    tokens
 }
 
 #[cfg(test)]

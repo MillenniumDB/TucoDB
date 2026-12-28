@@ -1,10 +1,12 @@
 pub mod arith;
+pub mod bm25_score;
 pub mod edit_distance;
 pub mod len_fn;
 pub mod normalize_fn;
 pub mod regex;
 pub mod str_fn;
 
+pub use self::bm25_score::{Bm25IndexArg, Bm25ScoreExpr};
 pub use self::edit_distance::{
     EditDistanceExpr, EditDistanceMetric, damerau_levenshtein_distance, hamming_distance,
     jaro_distance, jaro_winkler_distance, lcs_distance, levenshtein_distance,

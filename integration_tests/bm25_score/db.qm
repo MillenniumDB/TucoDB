@@ -1,0 +1,40 @@
+P1 :Paper :Featured title:"Graph Engines" body:"graph database graph"
+P2 :Paper title:"Graph Theory" body:"graph theory"
+P3 :Paper title:"Database Indexing" body:"database indexing"
+P4 :Paper title:"Stopwords Only" body:"the and of"
+P5 :Paper title:"Cooking Notes" body:"cooking pasta recipes"
+P6 :Paper title:"No Body"
+P7 :Paper title:"Numeric Body" body:42
+P8 :Paper :Featured title:"Dense Graphs" body:"graph graph graph database database"
+A1 :Author name:"Ada"
+A2 :Author name:"Alan"
+A3 :Author name:"Grace"
+A4 :Author name:"Edsger"
+T1 :Tag name:"graphs"
+T2 :Tag name:"databases"
+T3 :Tag name:"theory"
+T4 :Tag name:"indexing"
+T5 :Tag name:"cooking"
+T6 :Tag name:"misc"
+T7 :Tag name:"survey"
+T8 :Tag name:"classic"
+A1->P1 :WROTE
+A2->P2 :WROTE
+A3->P3 :WROTE
+A4->P8 :WROTE
+A1->P8 :WROTE
+A2->P5 :WROTE
+A3->P6 :WROTE
+P1->T1 :HASTAG
+P2->T3 :HASTAG
+P3->T4 :HASTAG
+P5->T5 :HASTAG
+P8->T1 :HASTAG
+P8->T2 :HASTAG
+P4->T6 :HASTAG
+P6->T6 :HASTAG
+P7->T6 :HASTAG
+P1->P2 :CITES note:"graph citation"
+P2->P3 :CITES note:"theory followup"
+P3->P1 :CITES note:"database cycle"
+P8->P1 :CITES note:"graph survey"

@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
 use crate::catalog::{
-    BulkImporter, ExportSummary, FormatVersion, GraphCatalog, ImportConfig, ImportSummary,
-    IndexTarget, NodeId, NodeName, SecondaryIndex, SecondaryIndexMeta, TensorDType, Value,
-    ValueResolver, export_qm, export_qm_with_cancel,
+    BulkImporter, CompactConfig, CompactSummary, ExportSummary, FormatVersion, GraphCatalog,
+    ImportConfig, ImportSummary, IndexTarget, NodeId, NodeName, SecondaryIndex, SecondaryIndexMeta,
+    TensorDType, Value, ValueResolver, compact_catalog_to_file, export_qm, export_qm_with_cancel,
 };
 use crate::error::{DatabaseError, Result};
 use crate::platform::time::Instant;
@@ -764,6 +764,101 @@ impl Database {
     pub fn export_qm_to_file<P: AsRef<Path>>(&self, path: P) -> Result<ExportSummary> {
         let mut file = std::fs::File::create(path)?;
         self.export_qm_to_writer(&mut file)
+    }
+
+    /// Regenerates a brand-new, defragmented `.db` file at `dst_path` from this live database
+    /// while holding a shared read permit (readers are not blocked).
+    ///
+    /// All 14 core B+Trees are bottom-up bulk-loaded so their leaves are 100%-packed and
+    /// strictly adjacent in key order; external data blobs are deduplicated and garbage-collected;
+    /// tensor extents are tightly repacked; all secondary indexes (`TEXT`, `BM25`) are rebuilt
+    /// cleanly; and `OFFSET_GC_PAGE` free pages are eliminated.
+    ///
+    /// `dst_path` must be a different file from `self.path()`. To compact a database file in
+    /// place, close open handles and call [`Self::compact_file`].
+    pub fn compact_to<P: AsRef<Path>>(&self, dst_path: P) -> Result<CompactSummary> {
+        self.compact_to_with_config(dst_path, &CompactConfig::default())
+    }
+
+    /// Like [`Self::compact_to`], with explicit [`CompactConfig`] options.
+    pub fn compact_to_with_config<P: AsRef<Path>>(
+        &self,
+        dst_path: P,
+        config: &CompactConfig,
+    ) -> Result<CompactSummary> {
+        let dst = dst_path.as_ref();
+        if self.same_file_path(dst) {
+            return Err(DatabaseError::QueryExecution(
+                "compact_to() destination cannot be the currently open database file; use Database::compact_file() for in-place compaction".into(),
+            ));
+        }
+        self.with_read_lock(|| {
+            compact_catalog_to_file(&self.catalog, dst, &self.config.vfs, config)
+        })
+    }
+
+    /// Compacts a database file in place by regenerating an optimal temporary `.db` file next to
+    /// `db_path` and atomically replacing `db_path`.
+    ///
+    /// Acquires an exclusive lock while reading (recovering any pending rollback journal first),
+    /// writes and fsyncs the compacted file, releases the lock, and replaces `db_path`. No other
+    /// handle may hold `db_path` open concurrently.
+    pub fn compact_file<P: AsRef<Path>>(db_path: P) -> Result<CompactSummary> {
+        Self::compact_file_with_config(
+            db_path,
+            &CompactConfig::default(),
+            DatabaseConfig::default(),
+        )
+    }
+
+    /// Like [`Self::compact_file`], with explicit [`CompactConfig`] and [`DatabaseConfig`] (e.g.
+    /// custom `Vfs` or buffer pool size).
+    pub fn compact_file_with_config<P: AsRef<Path>>(
+        db_path: P,
+        compact_config: &CompactConfig,
+        db_config: DatabaseConfig,
+    ) -> Result<CompactSummary> {
+        let vfs = db_config.vfs.clone();
+        let open_cfg = db_config.with_read_only(false);
+        let db = Self::open_with_config(&db_path, open_cfg)?;
+        let resolved = db.path().to_path_buf();
+
+        let parent = match resolved.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let file_name = resolved
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "graph.db".to_string());
+        let tmp_path = parent.join(format!(".{file_name}.compact.tmp"));
+
+        let summary = db.compact_to_with_config(&tmp_path, compact_config)?;
+        // Release the open file handle and OS lock before replacing the target file (required on Windows).
+        drop(db);
+
+        if let Err(e) = vfs.rename(&tmp_path, &resolved) {
+            let _ = vfs.remove_file(&tmp_path);
+            return Err(e.into());
+        }
+        vfs.sync_parent_dir(&resolved)?;
+        Ok(summary)
+    }
+
+    fn same_file_path(&self, other: &Path) -> bool {
+        if self.path == other {
+            return true;
+        }
+        #[cfg(feature = "os-fs")]
+        if matches!(self.config.vfs, Vfs::Os)
+            && let (Ok(a), Ok(b)) = (
+                std::fs::canonicalize(&self.path),
+                std::fs::canonicalize(other),
+            )
+        {
+            return a == b;
+        }
+        false
     }
 
     /// Returns the filesystem path backing this database.

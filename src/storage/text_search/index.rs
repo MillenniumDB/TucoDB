@@ -152,6 +152,121 @@ impl TextIndex {
         })
     }
 
+    /// Bulk-builds a `TextIndex` from an iterator of `(entity_id, text)` pairs using
+    /// bottom-up B+Tree bulk loading so its leaves are 100%-dense, prefix-compressed, and
+    /// strictly ordered, with one trie insert per unique term.
+    pub fn bulk_build<I>(
+        buffer_manager: Arc<BufferManager>,
+        graph_id: u32,
+        target: IndexTarget,
+        config: TextIndexConfig,
+        documents: I,
+    ) -> Result<(Self, TextIndexBuildSummary)>
+    where
+        I: IntoIterator<Item = (u64, String)>,
+    {
+        let trie = PagedTrie::create(buffer_manager.clone(), graph_id)?;
+
+        let mut token_ids: HashMap<String, u32> = HashMap::new();
+        let mut tokens: Vec<String> = Vec::new();
+        let mut dfs: Vec<u32> = Vec::new();
+        let mut raw_records: Vec<Record<14>> = Vec::new();
+        let mut indexed_elements: u64 = 0;
+        let mut indexed_tokens: u64 = 0;
+        let mut tok_buf: Vec<String> = Vec::new();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+
+        for (entity_id, text) in documents {
+            config.tokenize.tokenize_into(&text, &mut tok_buf);
+            counts.clear();
+            let mut total_tokens = 0usize;
+            for raw in &tok_buf {
+                let norm = config.normalize.normalize(raw);
+                if norm.is_empty() {
+                    continue;
+                }
+                total_tokens += 1;
+                *counts.entry(norm).or_insert(0) += 1;
+            }
+            if total_tokens == 0 || counts.is_empty() {
+                continue;
+            }
+
+            indexed_elements += 1;
+            indexed_tokens += counts.len() as u64;
+
+            for (token, count) in &counts {
+                let prov = match token_ids.get(token) {
+                    Some(&p) => p,
+                    None => {
+                        let p = tokens.len() as u32;
+                        token_ids.insert(token.clone(), p);
+                        tokens.push(token.clone());
+                        dfs.push(0);
+                        p
+                    }
+                };
+                dfs[prov as usize] += 1;
+                let score = compute_token_score(*count, total_tokens);
+                raw_records.push(encode_bpt_record(prov, score, entity_id));
+            }
+        }
+
+        if indexed_elements > 0 {
+            trie.adjust_stats(indexed_elements as i64, indexed_tokens as i64)?;
+        }
+
+        // Assign final trie ids in sorted token order (deterministic across builds).
+        let mut order: Vec<u32> = (0..tokens.len() as u32).collect();
+        order.sort_unstable_by(|&a, &b| tokens[a as usize].cmp(&tokens[b as usize]));
+        let mut final_ids = vec![0u32; tokens.len()];
+        let mut final_to_prov: HashMap<u32, u32> = HashMap::new();
+        for prov in order {
+            let p = prov as usize;
+            let trie_id = trie.insert_string_with_df(&tokens[p], dfs[p])?;
+            final_ids[p] = trie_id;
+            final_to_prov.insert(trie_id, prov);
+        }
+        for rec in &mut raw_records {
+            let prov = u32::from_be_bytes(rec.0[0..4].try_into().unwrap());
+            rec.0[0..4].copy_from_slice(&final_ids[prov as usize].to_be_bytes());
+        }
+
+        raw_records.sort_unstable();
+        let mut duplicate_terms: HashMap<u32, u32> = HashMap::new();
+        raw_records.dedup_by(|a, b| {
+            let dup = a == b;
+            if dup {
+                *duplicate_terms
+                    .entry(u32::from_be_bytes(a.0[0..4].try_into().unwrap()))
+                    .or_default() += 1;
+            }
+            dup
+        });
+        for (trie_id, dup_count) in duplicate_terms {
+            let prov = final_to_prov[&trie_id];
+            for _ in 0..dup_count {
+                trie.decrement_doc_count(&tokens[prov as usize])?;
+            }
+        }
+
+        let (bpt, _) =
+            BPlusTree::<14>::bulk_load_into_buffer_manager(buffer_manager, graph_id, raw_records)?;
+
+        Ok((
+            Self {
+                trie,
+                bpt,
+                config,
+                target,
+            },
+            TextIndexBuildSummary {
+                indexed_elements,
+                indexed_tokens,
+            },
+        ))
+    }
+
     /// Opens an existing `TextIndex` from its catalog descriptor [`SecondaryIndexMeta`].
     pub fn open_from_meta(
         buffer_manager: Arc<BufferManager>,

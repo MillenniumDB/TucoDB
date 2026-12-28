@@ -1,0 +1,3 @@
+CALL BM25_SEARCH("en", "running", 10) YIELD ?object, ?score
+RETURN ?object.title
+ORDER BY ?score DESC
