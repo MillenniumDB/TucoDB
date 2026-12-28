@@ -119,6 +119,58 @@ impl AuthIdentity {
             ))
         }
     }
+
+    /// Returns a conservative logical graph-path prefix covering every graph readable by this
+    /// identity (e.g. `Some("acme/")` for `["acme/*"]` or `Some("acme/kb")` for `["acme/kb"]`),
+    /// or `None` when the identity may read across unrelated root prefixes.
+    ///
+    /// Used by listing endpoints (`GET /v1/dbs`, MCP `list_databases`) to push tenant scoping
+    /// down into [`super::GraphStore::list_graphs_with_prefix`].
+    pub fn list_prefix_hint(&self) -> Option<String> {
+        let Self::Scoped(m) = self else {
+            return None;
+        };
+        if m.role == TokenRole::Admin || m.graphs.is_empty() {
+            return None;
+        }
+        let mut iter = m.graphs.iter().map(|p| {
+            if p == "*" {
+                ""
+            } else {
+                p.strip_suffix('*').unwrap_or(p.as_str())
+            }
+        });
+        let first = iter.next()?;
+        if first.is_empty() {
+            return None;
+        }
+        let mut common = first;
+        for next in iter {
+            if next.is_empty() {
+                return None;
+            }
+            let shared_len = common
+                .bytes()
+                .zip(next.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            common = &common[..shared_len];
+            // If patterns diverge mid-segment (e.g. "acme-1/a" vs "acme-2/b"), clamp back to the
+            // last namespace boundary so we only return a valid prefix.
+            if shared_len < first.len()
+                && !common.ends_with('/')
+                && let Some(slash) = common.rfind('/')
+            {
+                common = &common[..=slash];
+            } else if shared_len < first.len() && !common.ends_with('/') {
+                return None;
+            }
+            if common.is_empty() {
+                return None;
+            }
+        }
+        Some(common.to_string())
+    }
 }
 
 fn graph_allowed(graphs: &[String], db_name: &str) -> bool {

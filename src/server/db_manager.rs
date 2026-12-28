@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use crate::storage::buffer_manager::BufferManager;
+use crate::storage::buffer_manager::{BufferManager, BufferPoolStats};
 use crate::storage::has_tucodb_magic;
 use crate::storage::journal::journal_path_for;
 use crate::{Database, DatabaseConfig, ImportConfig, ImportSummary};
@@ -23,6 +23,44 @@ pub const DEFAULT_DB_NAME: &str = "default";
 pub const MAX_PATH_DEPTH: usize = 8;
 /// Maximum total byte length of a graph or namespace path.
 pub const MAX_PATH_LEN: usize = 256;
+
+/// Aggregated buffer pool counters across all shared shards (or the single database).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct BufferPoolMetrics {
+    pub page_hits: u64,
+    pub page_misses: u64,
+    pub evictions: u64,
+    pub dirty_flushes: u64,
+}
+
+impl BufferPoolMetrics {
+    fn add(&mut self, stats: BufferPoolStats) {
+        self.page_hits = self.page_hits.saturating_add(stats.page_hits);
+        self.page_misses = self.page_misses.saturating_add(stats.page_misses);
+        self.evictions = self.evictions.saturating_add(stats.evictions);
+        self.dirty_flushes = self.dirty_flushes.saturating_add(stats.dirty_flushes);
+    }
+}
+
+/// Runtime cache, storage, and buffer-pool observability snapshot returned by
+/// [`DatabaseManager::metrics`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManagerMetrics {
+    pub mode: &'static str,
+    pub read_only: bool,
+    pub loaded_graphs: usize,
+    /// Total on-disk / `tmpfs` bytes occupied by currently loaded graph `.db` files.
+    pub cached_bytes: u64,
+    pub max_loaded_graphs: Option<usize>,
+    pub max_cache_bytes: Option<u64>,
+    pub shared_pool_shards: usize,
+    pub hydrations: u64,
+    pub hydration_errors: u64,
+    pub evictions: u64,
+    pub remote_pushes: u64,
+    pub remote_push_errors: u64,
+    pub buffer_pool: BufferPoolMetrics,
+}
 
 /// Summary entry returned by `GET /v1/dbs`.
 #[derive(Debug, Clone, Serialize)]
@@ -363,6 +401,9 @@ pub struct MultiDbOptions {
     pub shared_buffer_pool_shards: Option<usize>,
     /// Optional LRU cap on the number of graphs simultaneously open in memory.
     pub max_loaded_graphs: Option<usize>,
+    /// Optional LRU byte budget on total local `.db` cache size across loaded graphs (critical
+    /// on Cloud Run where `/tmp` is memory-backed `tmpfs`).
+    pub max_cache_bytes: Option<u64>,
     /// Optional idle duration after which unused graphs are flushed, synced, and unloaded.
     pub idle_ttl: Option<Duration>,
     /// Optional remote durable storage backend (e.g. GCS + single-writer lease store).
@@ -382,6 +423,7 @@ impl Default for MultiDbOptions {
             shared_buffer_pool_bytes: None,
             shared_buffer_pool_shards: None,
             max_loaded_graphs: None,
+            max_cache_bytes: None,
             idle_ttl: None,
             graph_store: None,
             sync_on_write: true,
@@ -410,6 +452,11 @@ impl MultiDbOptions {
 
     pub fn with_max_loaded_graphs(mut self, max: usize) -> Self {
         self.max_loaded_graphs = Some(max.max(1));
+        self
+    }
+
+    pub fn with_max_cache_bytes(mut self, bytes: u64) -> Self {
+        self.max_cache_bytes = Some(bytes.max(4096));
         self
     }
 
@@ -449,15 +496,23 @@ fn shard_index_for(name: &str, shard_count: usize) -> usize {
 struct LoadedGraph {
     db: Arc<Database>,
     last_accessed_ms: AtomicU64,
+    file_bytes: AtomicU64,
     dirty: AtomicBool,
     generation: Mutex<Option<String>>,
 }
 
 impl LoadedGraph {
-    fn new(db: Arc<Database>, now_ms: u64, dirty: bool, generation: Option<String>) -> Self {
+    fn new(
+        db: Arc<Database>,
+        now_ms: u64,
+        file_bytes: u64,
+        dirty: bool,
+        generation: Option<String>,
+    ) -> Self {
         Self {
             db,
             last_accessed_ms: AtomicU64::new(now_ms),
+            file_bytes: AtomicU64::new(file_bytes),
             dirty: AtomicBool::new(dirty),
             generation: Mutex::new(generation),
         }
@@ -471,9 +526,17 @@ impl LoadedGraph {
         self.last_accessed_ms.load(Ordering::Relaxed)
     }
 
+    fn file_bytes(&self) -> u64 {
+        self.file_bytes.load(Ordering::Relaxed)
+    }
+
     fn is_busy(&self) -> bool {
         Arc::strong_count(&self.db) > 1
     }
+}
+
+fn file_size_bytes(path: &Path) -> u64 {
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
 type LoadedDbMap = RwLock<HashMap<String, Arc<LoadedGraph>>>;
@@ -490,16 +553,53 @@ struct MultiState {
     /// Lock order: ALWAYS acquire a per-graph lock before `loaded`.
     graph_locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     max_loaded_graphs: Option<usize>,
+    max_cache_bytes: Option<u64>,
     idle_ttl: Option<Duration>,
     graph_store: Option<Arc<dyn GraphStore>>,
     sync_on_write: bool,
     create_default_graph: bool,
     started_at: Instant,
+    cached_bytes: AtomicU64,
+    hydrations: AtomicU64,
+    hydration_errors: AtomicU64,
+    evictions: AtomicU64,
+    remote_pushes: AtomicU64,
+    remote_push_errors: AtomicU64,
 }
 
 impl MultiState {
     fn now_ms(&self) -> u64 {
         self.started_at.elapsed().as_millis() as u64
+    }
+
+    fn add_cached_bytes(&self, bytes: u64) {
+        if bytes > 0 {
+            self.cached_bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    fn sub_cached_bytes(&self, bytes: u64) {
+        if bytes > 0 {
+            let mut cur = self.cached_bytes.load(Ordering::Relaxed);
+            while let Err(next) = self.cached_bytes.compare_exchange_weak(
+                cur,
+                cur.saturating_sub(bytes),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                cur = next;
+            }
+        }
+    }
+
+    fn refresh_entry_bytes(&self, entry: &LoadedGraph) {
+        let new_bytes = file_size_bytes(entry.db.path());
+        let old_bytes = entry.file_bytes.swap(new_bytes, Ordering::Relaxed);
+        if new_bytes > old_bytes {
+            self.add_cached_bytes(new_bytes - old_bytes);
+        } else if old_bytes > new_bytes {
+            self.sub_cached_bytes(old_bytes - new_bytes);
+        }
     }
 
     fn lock_graph(&self, name: &str) -> Arc<Mutex<()>> {
@@ -592,10 +692,19 @@ impl MultiState {
             store_result = Some(store.push_graph(name, &db_path, expected.as_deref()));
             Ok(())
         })?;
-        let next_gen = store_result.expect("read lock closure always executes")?;
-        *gen_guard = next_gen;
-        entry.dirty.store(false, Ordering::Release);
-        Ok(())
+        match store_result.expect("read lock closure always executes") {
+            Ok(next_gen) => {
+                *gen_guard = next_gen;
+                entry.dirty.store(false, Ordering::Release);
+                self.remote_pushes.fetch_add(1, Ordering::Relaxed);
+                self.refresh_entry_bytes(entry);
+                Ok(())
+            }
+            Err(err) => {
+                self.remote_push_errors.fetch_add(1, Ordering::Relaxed);
+                Err(err)
+            }
+        }
     }
 
     /// Unloads a single graph using only its per-graph lock so unrelated tenants never stall on
@@ -617,7 +726,9 @@ impl MultiState {
                     ),
                 ));
             }
-            guard.remove(name).expect("entry checked above")
+            let removed = guard.remove(name).expect("entry checked above");
+            self.sub_cached_bytes(removed.file_bytes());
+            removed
         };
 
         let db_path = entry.db.path().to_path_buf();
@@ -625,6 +736,7 @@ impl MultiState {
             if entry.db.has_dirty_pages()
                 && let Err(err) = entry.db.flush()
             {
+                self.add_cached_bytes(entry.file_bytes());
                 self.loaded
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -636,6 +748,7 @@ impl MultiState {
                 && let Err(err) = self.push_entry_exact(name, &entry)
             {
                 // Preserve dirty graph in memory so mutations are not lost on transient push failure.
+                self.add_cached_bytes(entry.file_bytes());
                 self.loaded
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -647,7 +760,7 @@ impl MultiState {
         drop(entry);
 
         if let Some(store) = self.graph_store.as_deref() {
-            // Remote storage holds the durable copy; reclaim local NVMe cache space.
+            // Remote storage holds the durable copy; reclaim local NVMe/tmpfs cache space.
             let _ = fs::remove_file(&db_path);
             let _ = fs::remove_file(journal_path_for(&db_path));
             store.release_lease(name)?;
@@ -656,14 +769,18 @@ impl MultiState {
     }
 
     fn evict_lru(&self, protect: &str) {
-        let Some(cap) = self.max_loaded_graphs else {
+        if self.max_loaded_graphs.is_none() && self.max_cache_bytes.is_none() {
             return;
-        };
+        }
         let mut skipped = HashSet::new();
         loop {
             let victim = {
                 let guard = self.loaded.read().unwrap_or_else(|e| e.into_inner());
-                if guard.len() <= cap {
+                let over_count = self.max_loaded_graphs.is_some_and(|cap| guard.len() > cap);
+                let over_bytes = self
+                    .max_cache_bytes
+                    .is_some_and(|cap| self.cached_bytes.load(Ordering::Relaxed) > cap);
+                if !over_count && !over_bytes {
                     return;
                 }
                 guard
@@ -680,8 +797,14 @@ impl MultiState {
             let Some(victim_name) = victim else {
                 break;
             };
-            if self.unload_graph(&victim_name).is_err() {
-                skipped.insert(victim_name);
+            match self.unload_graph(&victim_name) {
+                Ok(true) => {
+                    self.evictions.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    skipped.insert(victim_name);
+                }
             }
         }
     }
@@ -774,11 +897,18 @@ impl DatabaseManager {
                 loaded: RwLock::new(HashMap::new()),
                 graph_locks: Mutex::new(HashMap::new()),
                 max_loaded_graphs: options.max_loaded_graphs,
+                max_cache_bytes: options.max_cache_bytes,
                 idle_ttl: options.idle_ttl,
                 graph_store: options.graph_store,
                 sync_on_write: options.sync_on_write,
                 create_default_graph: options.create_default_graph,
                 started_at: Instant::now(),
+                cached_bytes: AtomicU64::new(0),
+                hydrations: AtomicU64::new(0),
+                hydration_errors: AtomicU64::new(0),
+                evictions: AtomicU64::new(0),
+                remote_pushes: AtomicU64::new(0),
+                remote_push_errors: AtomicU64::new(0),
             })),
         })
     }
@@ -848,10 +978,84 @@ impl DatabaseManager {
             .sum()
     }
 
-    /// Lists all graphs known to this manager, sorted by full path.
-    pub fn list(&self) -> Result<Vec<DatabaseEntry>, ApiError> {
+    /// Returns a snapshot of runtime cache, remote storage, and buffer-pool observability metrics.
+    pub fn metrics(&self) -> ManagerMetrics {
         match &self.mode {
             ManagerMode::Single { db, read_only } => {
+                let guard = db.read().unwrap_or_else(|e| e.into_inner());
+                let (loaded_graphs, cached_bytes, mut buffer_pool) = match guard.as_ref() {
+                    Some(d) => {
+                        let mut bp = BufferPoolMetrics::default();
+                        bp.add(d.buffer_pool_stats());
+                        (1, file_size_bytes(d.path()), bp)
+                    }
+                    None => (0, 0, BufferPoolMetrics::default()),
+                };
+                let _ = &mut buffer_pool;
+                ManagerMetrics {
+                    mode: "single",
+                    read_only: *read_only,
+                    loaded_graphs,
+                    cached_bytes,
+                    max_loaded_graphs: None,
+                    max_cache_bytes: None,
+                    shared_pool_shards: 0,
+                    hydrations: 0,
+                    hydration_errors: 0,
+                    evictions: 0,
+                    remote_pushes: 0,
+                    remote_push_errors: 0,
+                    buffer_pool,
+                }
+            }
+            ManagerMode::Multi(m) => {
+                let loaded_guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+                let loaded_graphs = loaded_guard.len();
+                let mut buffer_pool = BufferPoolMetrics::default();
+                if !m.shared_bms.is_empty() {
+                    for bm in &m.shared_bms {
+                        buffer_pool.add(bm.stats());
+                    }
+                } else {
+                    for entry in loaded_guard.values() {
+                        buffer_pool.add(entry.db.buffer_pool_stats());
+                    }
+                }
+                ManagerMetrics {
+                    mode: "multi",
+                    read_only: m.db_config.read_only,
+                    loaded_graphs,
+                    cached_bytes: m.cached_bytes.load(Ordering::Relaxed),
+                    max_loaded_graphs: m.max_loaded_graphs,
+                    max_cache_bytes: m.max_cache_bytes,
+                    shared_pool_shards: m.shared_bms.len(),
+                    hydrations: m.hydrations.load(Ordering::Relaxed),
+                    hydration_errors: m.hydration_errors.load(Ordering::Relaxed),
+                    evictions: m.evictions.load(Ordering::Relaxed),
+                    remote_pushes: m.remote_pushes.load(Ordering::Relaxed),
+                    remote_push_errors: m.remote_push_errors.load(Ordering::Relaxed),
+                    buffer_pool,
+                }
+            }
+        }
+    }
+
+    /// Lists all graphs known to this manager, sorted by full path.
+    pub fn list(&self) -> Result<Vec<DatabaseEntry>, ApiError> {
+        self.list_with_prefix(None)
+    }
+
+    /// Lists graphs known to this manager matching an optional logical prefix (e.g. `Some("acme/")`),
+    /// forwarding the prefix to [`GraphStore::list_graphs_with_prefix`] to avoid full-bucket scans.
+    pub fn list_with_prefix(&self, prefix: Option<&str>) -> Result<Vec<DatabaseEntry>, ApiError> {
+        let norm_prefix = prefix.filter(|p| !p.is_empty());
+        match &self.mode {
+            ManagerMode::Single { db, read_only } => {
+                if let Some(p) = norm_prefix
+                    && !DEFAULT_DB_NAME.starts_with(p)
+                {
+                    return Ok(Vec::new());
+                }
                 let loaded = db.read().unwrap_or_else(|e| e.into_inner()).is_some();
                 Ok(vec![DatabaseEntry {
                     name: DEFAULT_DB_NAME.to_string(),
@@ -862,12 +1066,31 @@ impl DatabaseManager {
             }
             ManagerMode::Multi(m) => {
                 let loaded_guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
-                let mut names: BTreeSet<String> = loaded_guard.keys().cloned().collect();
+                let mut names: BTreeSet<String> = loaded_guard
+                    .keys()
+                    .filter(|k| norm_prefix.is_none_or(|p| k.starts_with(p)))
+                    .cloned()
+                    .collect();
                 let mut _namespaces = BTreeSet::new();
-                walk_data_dir(&m.data_dir, "", 0, &mut names, &mut _namespaces);
+                if let Some(p) = norm_prefix {
+                    let ns_dir = p.trim_end_matches('/');
+                    if !ns_dir.is_empty() && path_for_segments(&m.data_dir, ns_dir).is_dir() {
+                        let depth = ns_dir.split('/').count();
+                        walk_data_dir(&m.data_dir, ns_dir, depth, &mut names, &mut _namespaces);
+                    } else if find_existing_db_file(&m.data_dir, ns_dir).is_some() {
+                        names.insert(ns_dir.to_string());
+                    } else {
+                        walk_data_dir(&m.data_dir, "", 0, &mut names, &mut _namespaces);
+                    }
+                    names.retain(|n| n.starts_with(p));
+                } else {
+                    walk_data_dir(&m.data_dir, "", 0, &mut names, &mut _namespaces);
+                }
                 if let Some(store) = m.graph_store.as_deref() {
-                    for remote in store.list_graphs()? {
-                        if validate_db_name(&remote).is_ok() {
+                    for remote in store.list_graphs_with_prefix(norm_prefix)? {
+                        if validate_db_name(&remote).is_ok()
+                            && norm_prefix.is_none_or(|p| remote.starts_with(p))
+                        {
                             names.insert(remote);
                         }
                     }
@@ -1127,7 +1350,11 @@ impl DatabaseManager {
         // Unload all graphs under the namespace so OS file locks are released before removal.
         let removed_entries: Vec<Arc<LoadedGraph>> = loaded_keys
             .iter()
-            .filter_map(|key| guard.remove(key))
+            .filter_map(|key| {
+                let removed = guard.remove(key)?;
+                m.sub_cached_bytes(removed.file_bytes());
+                Some(removed)
+            })
             .collect();
         drop(guard);
         drop(removed_entries);
@@ -1194,9 +1421,9 @@ impl DatabaseManager {
                     }
                 }
 
-                let (db_file, generation) =
+                let (db_file, generation, hydrated) =
                     if let Some(existing) = find_existing_db_file(&m.data_dir, name) {
-                        (existing, None)
+                        (existing, None, false)
                     } else if let Some(store) = m.graph_store.as_deref() {
                         let dest = canonical_db_file(&m.data_dir, name);
                         if let Some(parent) = dest.parent() {
@@ -1207,14 +1434,22 @@ impl DatabaseManager {
                                 ))
                             })?;
                         }
-                        match store.pull_graph(name, &dest, m.db_config.read_only)? {
-                            Some(pulled) => (dest, pulled.generation),
-                            None => {
+                        match store.pull_graph(name, &dest, m.db_config.read_only) {
+                            Ok(Some(pulled)) => {
+                                m.hydrations.fetch_add(1, Ordering::Relaxed);
+                                (dest, pulled.generation, true)
+                            }
+                            Ok(None) => {
                                 let _ = fs::remove_file(&dest);
                                 return Err(ApiError::not_found(
                                     "DATABASE_NOT_FOUND",
                                     format!("Database '{name}' does not exist"),
                                 ));
+                            }
+                            Err(err) => {
+                                m.hydration_errors.fetch_add(1, Ordering::Relaxed);
+                                let _ = fs::remove_file(&dest);
+                                return Err(err);
                             }
                         }
                     } else {
@@ -1227,6 +1462,9 @@ impl DatabaseManager {
                 let opened = match m.open_db(name, &db_file) {
                     Ok(db) => Arc::new(db),
                     Err(err) => {
+                        if hydrated {
+                            m.hydration_errors.fetch_add(1, Ordering::Relaxed);
+                        }
                         if let Some(store) = m.graph_store.as_deref() {
                             let _ = fs::remove_file(&db_file);
                             let _ = store.release_lease(name);
@@ -1234,15 +1472,18 @@ impl DatabaseManager {
                         return Err(err);
                     }
                 };
+                let bytes = file_size_bytes(&db_file);
                 let entry = Arc::new(LoadedGraph::new(
                     Arc::clone(&opened),
                     m.now_ms(),
+                    bytes,
                     false,
                     generation,
                 ));
                 {
                     let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
                     guard.insert(name.to_string(), entry);
+                    m.add_cached_bytes(bytes);
                 }
                 drop(_g);
                 m.evict_lru(name);
@@ -1268,6 +1509,8 @@ impl DatabaseManager {
         };
         if m.graph_store.is_some() && m.sync_on_write {
             m.push_entry_exact(name, &entry)?;
+        } else {
+            m.refresh_entry_bytes(&entry);
         }
         Ok(())
     }
@@ -1334,7 +1577,10 @@ impl DatabaseManager {
         let mut first_err: Option<ApiError> = None;
         for name in candidates {
             match m.unload_graph(&name) {
-                Ok(true) => evicted += 1,
+                Ok(true) => {
+                    m.evictions.fetch_add(1, Ordering::Relaxed);
+                    evicted += 1;
+                }
                 Ok(false) => {}
                 Err(err) if err.code == "DATABASE_BUSY" => {}
                 Err(err) => {
@@ -1396,9 +1642,11 @@ impl DatabaseManager {
         }
 
         let created = Arc::new(m.create_db(name, &db_file)?);
+        let bytes = file_size_bytes(&db_file);
         let entry = Arc::new(LoadedGraph::new(
             Arc::clone(&created),
             m.now_ms(),
+            bytes,
             true,
             None,
         ));
@@ -1414,6 +1662,7 @@ impl DatabaseManager {
         }
         {
             let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+            m.add_cached_bytes(entry.file_bytes());
             guard.insert(name.to_string(), entry);
         }
         drop(_g);
@@ -1482,7 +1731,14 @@ impl DatabaseManager {
 
         match import_res {
             Ok((db, summary)) => {
-                let entry = Arc::new(LoadedGraph::new(Arc::new(db), m.now_ms(), true, None));
+                let bytes = file_size_bytes(&db_file);
+                let entry = Arc::new(LoadedGraph::new(
+                    Arc::new(db),
+                    m.now_ms(),
+                    bytes,
+                    true,
+                    None,
+                ));
                 if m.graph_store.is_some()
                     && m.sync_on_write
                     && let Err(err) = m.push_entry_exact(name, &entry)
@@ -1494,6 +1750,7 @@ impl DatabaseManager {
                 }
                 {
                     let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+                    m.add_cached_bytes(entry.file_bytes());
                     guard.insert(name.to_string(), entry);
                 }
                 drop(_g);
@@ -1574,7 +1831,14 @@ impl DatabaseManager {
         match m.open_db(name, &db_file) {
             Ok(db) => {
                 let db = Arc::new(db);
-                let entry = Arc::new(LoadedGraph::new(Arc::clone(&db), m.now_ms(), true, None));
+                let bytes = file_size_bytes(&db_file);
+                let entry = Arc::new(LoadedGraph::new(
+                    Arc::clone(&db),
+                    m.now_ms(),
+                    bytes,
+                    true,
+                    None,
+                ));
                 if m.graph_store.is_some()
                     && m.sync_on_write
                     && let Err(err) = m.push_entry_exact(name, &entry)
@@ -1587,6 +1851,7 @@ impl DatabaseManager {
                 }
                 {
                     let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+                    m.add_cached_bytes(entry.file_bytes());
                     guard.insert(name.to_string(), entry);
                 }
                 drop(_g);
@@ -1633,7 +1898,11 @@ impl DatabaseManager {
                     ),
                 ));
             }
-            guard.remove(name)
+            let removed = guard.remove(name);
+            if let Some(ref e) = removed {
+                m.sub_cached_bytes(e.file_bytes());
+            }
+            removed
         };
         let existing_file = removed
             .as_ref()
@@ -1710,11 +1979,13 @@ impl DatabaseManager {
             ManagerMode::Multi(m) => {
                 let entries: Vec<(String, Arc<LoadedGraph>)> = {
                     let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
-                    guard.drain().collect()
+                    let drained: Vec<_> = guard.drain().collect();
+                    m.cached_bytes.store(0, Ordering::Relaxed);
+                    drained
                 };
                 for (name, entry) in entries {
                     let db_path = entry.db.path().to_path_buf();
-                    let mut synced = false;
+                    let mut synced = m.db_config.read_only;
                     if flush && !m.db_config.read_only {
                         if entry.db.has_dirty_pages() {
                             let _ = entry.db.flush();

@@ -35,8 +35,9 @@ use crate::{Database, DatabaseConfig};
 pub use auth::{AuthIdentity, AuthProvider, TokenMetadata, TokenRole, TokenStore};
 pub use codec::OutputFormat;
 pub use db_manager::{
-    DEFAULT_DB_NAME, DatabaseEntry, DatabaseManager, MultiDbOptions, NamespaceEntry, join_db_name,
-    split_namespace, validate_db_name, validate_namespace_name,
+    BufferPoolMetrics, DEFAULT_DB_NAME, DatabaseEntry, DatabaseManager, ManagerMetrics,
+    MultiDbOptions, NamespaceEntry, join_db_name, split_namespace, validate_db_name,
+    validate_namespace_name,
 };
 pub use error::ApiError;
 pub use state::{AppState, DEFAULT_PORT, ServerConfig};
@@ -70,6 +71,7 @@ impl ServerHandle {
     /// Gracefully shuts down the HTTP listener, drains or cancels active queries, flushes dirty
     /// pages, and drops all [`Database`] handles so OS file locks are released before returning.
     pub async fn shutdown(mut self) {
+        self.state.mark_draining();
         if let Some(reaper) = self.reaper_handle.take() {
             reaper.abort();
             let _ = reaper.await;

@@ -26,6 +26,20 @@ pub trait GraphStore: Send + Sync + std::fmt::Debug {
     /// Lists all logical graph paths present in remote storage (e.g. `["social", "org/team/kb"]`).
     fn list_graphs(&self) -> Result<Vec<String>, ApiError>;
 
+    /// Lists logical graph paths in remote storage matching an optional logical prefix
+    /// (e.g. `Some("acme/")` for a tenant namespace or `Some("acme/kb")` for a single graph).
+    ///
+    /// Object-store implementations (such as GCS `prefix=graphs/acme/`) should override this to
+    /// push filtering down to the storage API and avoid full-bucket scans. The default
+    /// implementation filters [`Self::list_graphs`].
+    fn list_graphs_with_prefix(&self, prefix: Option<&str>) -> Result<Vec<String>, ApiError> {
+        let all = self.list_graphs()?;
+        match prefix.filter(|p| !p.is_empty()) {
+            Some(p) => Ok(all.into_iter().filter(|g| g.starts_with(p)).collect()),
+            None => Ok(all),
+        }
+    }
+
     /// Returns `true` if `name` exists in remote storage.
     fn exists(&self, name: &str) -> Result<bool, ApiError>;
 

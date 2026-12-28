@@ -66,6 +66,7 @@ pub struct McpServer {
     allow_writes: bool,
     default_timeout: Duration,
     max_timeout: Duration,
+    max_result_rows: Option<usize>,
 }
 
 impl McpServer {
@@ -80,7 +81,16 @@ impl McpServer {
             allow_writes,
             default_timeout,
             max_timeout,
+            max_result_rows: None,
         }
+    }
+
+    /// Configures an optional streaming row cap on `query` / search tool results. When a query
+    /// yields more than `max_rows` rows, streaming stops immediately and `"truncated": true` is
+    /// included in the returned JSON payload.
+    pub fn with_max_result_rows(mut self, max_rows: Option<usize>) -> Self {
+        self.max_result_rows = max_rows.map(|n| n.max(1));
+        self
     }
 
     fn effective_timeout(&self, requested_ms: Option<u64>) -> Duration {
@@ -278,9 +288,10 @@ impl McpServer {
 
         match name {
             "list_databases" => {
+                let prefix_hint = identity.list_prefix_hint();
                 let entries: Vec<_> = self
                     .manager
-                    .list()
+                    .list_with_prefix(prefix_hint.as_deref())
                     .map_err(|e| e.message)?
                     .into_iter()
                     .filter(|e| identity.can_read_graph(&e.name))
@@ -302,9 +313,13 @@ impl McpServer {
                 let timeout =
                     self.effective_timeout(args.get("timeout_ms").and_then(JsonValue::as_u64));
                 let db = self.manager.get(db_name).map_err(|e| e.message)?;
-                let (columns, rows) = run_query(&db, mql, &params, timeout)?;
-                serde_json::to_string_pretty(&json!({ "columns": columns, "rows": rows }))
-                    .map_err(|e| e.to_string())
+                let output = run_query(&db, mql, &params, timeout, self.max_result_rows)?;
+                let payload = if output.truncated {
+                    json!({ "columns": output.columns, "rows": output.rows, "truncated": true })
+                } else {
+                    json!({ "columns": output.columns, "rows": output.rows })
+                };
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
             }
             "explain" => {
                 self.require_read(identity, db_name)?;
@@ -430,9 +445,13 @@ impl McpServer {
     ) -> Result<String, String> {
         let timeout = self.effective_timeout(args.get("timeout_ms").and_then(JsonValue::as_u64));
         let db = self.manager.get(db_name).map_err(|e| e.message)?;
-        let (columns, rows) = run_query(&db, mql, &Params::new(), timeout)?;
-        serde_json::to_string_pretty(&json!({ "columns": columns, "rows": rows }))
-            .map_err(|e| e.to_string())
+        let output = run_query(&db, mql, &Params::new(), timeout, self.max_result_rows)?;
+        let payload = if output.truncated {
+            json!({ "columns": output.columns, "rows": output.rows, "truncated": true })
+        } else {
+            json!({ "columns": output.columns, "rows": output.rows })
+        };
+        serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
     }
 
     fn require_read(&self, identity: &AuthIdentity, db_name: &str) -> Result<(), String> {
@@ -456,28 +475,49 @@ impl McpServer {
     }
 }
 
+struct McpQueryOutput {
+    columns: Vec<String>,
+    rows: Vec<Vec<JsonValue>>,
+    truncated: bool,
+}
+
 fn run_query(
     db: &crate::Database,
     mql: &str,
     params: &Params,
     timeout: Duration,
-) -> Result<(Vec<String>, Vec<Vec<JsonValue>>), String> {
+    max_result_rows: Option<usize>,
+) -> Result<McpQueryOutput, String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let guard = TimeoutGuard::start(timeout, Arc::clone(&cancel));
-    let result = db.query_with_cancel(mql, params, Arc::clone(&cancel));
-    let timed_out = guard.timed_out.load(Ordering::Relaxed);
-    drop(guard);
-    let result = result.map_err(|e| {
-        if timed_out {
+    let stream_res = db.query_stream_with_cancel(mql, params, Arc::clone(&cancel));
+    let mut stream = stream_res.map_err(|e| {
+        if guard.timed_out.load(Ordering::Relaxed) {
             format!("Query timed out after {} ms", timeout.as_millis())
         } else {
             e.to_string()
         }
     })?;
-    let columns = result.columns().to_vec();
+
+    let columns = stream.columns().to_vec();
     let mut resolver = ValueResolver::new(db.catalog());
-    let mut rows = Vec::with_capacity(result.len());
-    for row in result.into_rows() {
+    let mut rows = Vec::new();
+    let mut truncated = false;
+
+    for row_res in &mut stream {
+        let row = row_res.map_err(|e| {
+            if guard.timed_out.load(Ordering::Relaxed) {
+                format!("Query timed out after {} ms", timeout.as_millis())
+            } else {
+                e.to_string()
+            }
+        })?;
+        if let Some(limit) = max_result_rows
+            && rows.len() >= limit
+        {
+            truncated = true;
+            break;
+        }
         let resolved = resolver
             .resolve_vec(row.into_values())
             .map_err(|e| e.to_string())?;
@@ -488,7 +528,13 @@ fn run_query(
                 .collect(),
         );
     }
-    Ok((columns, rows))
+    drop(stream);
+    drop(guard);
+    Ok(McpQueryOutput {
+        columns,
+        rows,
+        truncated,
+    })
 }
 
 fn require_str<'a>(args: &'a Map<String, JsonValue>, key: &str) -> Result<&'a str, String> {

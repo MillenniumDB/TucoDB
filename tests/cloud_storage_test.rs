@@ -38,6 +38,7 @@ struct RemoteObject {
 struct MockStoreState {
     objects: HashMap<String, RemoteObject>,
     active_leases: HashSet<String>,
+    list_prefixes: Vec<Option<String>>,
     pulls: usize,
     pushes: usize,
     releases: usize,
@@ -79,12 +80,26 @@ impl MockGraphStore {
             obj.generation += 1;
         }
     }
+
+    fn take_list_prefixes(&self) -> Vec<Option<String>> {
+        std::mem::take(&mut self.state.lock().unwrap().list_prefixes)
+    }
 }
 
 impl GraphStore for MockGraphStore {
     fn list_graphs(&self) -> Result<Vec<String>, ApiError> {
         let g = self.state.lock().unwrap();
         Ok(g.objects.keys().cloned().collect())
+    }
+
+    fn list_graphs_with_prefix(&self, prefix: Option<&str>) -> Result<Vec<String>, ApiError> {
+        let mut g = self.state.lock().unwrap();
+        g.list_prefixes.push(prefix.map(str::to_string));
+        Ok(g.objects
+            .keys()
+            .filter(|k| prefix.is_none_or(|p| k.starts_with(p)))
+            .cloned()
+            .collect())
     }
 
     fn exists(&self, name: &str) -> Result<bool, ApiError> {
@@ -776,4 +791,225 @@ fn singleflight_deduplicates_concurrent_cold_hydrations() {
         pulls, 1,
         "concurrent cold get() calls must coalesce into a single remote pull_graph()"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 4. Production safeguards: max_cache_bytes, prefix listing, row caps,
+//    draining health check (503), and GET /v1/metrics
+// ---------------------------------------------------------------------------
+
+#[test]
+fn byte_budget_evicts_lru_graphs_and_tracks_metrics() {
+    let store = MockGraphStore::new();
+    let seed_dir = TempDir::new().unwrap();
+    let single_graph_bytes = {
+        let seed_mgr = DatabaseManager::multi_with_options(
+            seed_dir.path().to_path_buf(),
+            DatabaseConfig::default(),
+            MultiDbOptions::default()
+                .with_graph_store(Arc::clone(&store) as Arc<dyn GraphStore>)
+                .with_create_default_graph(false),
+        )
+        .unwrap();
+        let mut size = 0u64;
+        for name in ["g1", "g2", "g3"] {
+            let db = seed_mgr.create(name).unwrap();
+            db.execute("INSERT (A :Item {v: 1}), (B :Item {v: 2})")
+                .unwrap();
+            seed_mgr.notify_write(name).unwrap();
+            size = fs::metadata(db.path()).unwrap().len();
+            drop(db);
+        }
+        seed_mgr.shutdown_all();
+        size
+    };
+    assert!(single_graph_bytes > 0);
+
+    // Budget allows at most 1 graph by bytes (1.5x single graph), while max_loaded_graphs is high.
+    let cache_dir = TempDir::new().unwrap();
+    let mgr = DatabaseManager::multi_with_options(
+        cache_dir.path().to_path_buf(),
+        DatabaseConfig::default()
+            .with_read_only(true)
+            .with_lock_file(false),
+        MultiDbOptions::default()
+            .with_graph_store(Arc::clone(&store) as Arc<dyn GraphStore>)
+            .with_max_loaded_graphs(100)
+            .with_max_cache_bytes(single_graph_bytes + single_graph_bytes / 2)
+            .with_create_default_graph(false),
+    )
+    .unwrap();
+
+    {
+        let _g1 = mgr.get("g1").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(15));
+    {
+        let _g2 = mgr.get("g2").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(15));
+    {
+        let _g3 = mgr.get("g3").unwrap();
+    }
+
+    let m = mgr.metrics();
+    assert_eq!(m.loaded_graphs, 1);
+    assert!(m.cached_bytes <= single_graph_bytes + single_graph_bytes / 2);
+    assert_eq!(m.hydrations, 3);
+    assert_eq!(m.evictions, 2);
+    assert!(!cache_dir.path().join("g1.db").exists());
+    assert!(!cache_dir.path().join("g2.db").exists());
+    assert!(cache_dir.path().join("g3.db").exists());
+
+    // Read-only shutdown also cleans up cached local files when backed by GraphStore.
+    mgr.shutdown_all_with_flush(false);
+    assert!(!cache_dir.path().join("g3.db").exists());
+}
+
+#[tokio::test]
+async fn production_safeguards_prefix_listing_row_caps_metrics_and_draining_health() {
+    let store = MockGraphStore::new();
+    let seed_dir = TempDir::new().unwrap();
+    {
+        let seed_mgr = DatabaseManager::multi_with_options(
+            seed_dir.path().to_path_buf(),
+            DatabaseConfig::default(),
+            MultiDbOptions::default()
+                .with_graph_store(Arc::clone(&store) as Arc<dyn GraphStore>)
+                .with_create_default_graph(false),
+        )
+        .unwrap();
+        let db = seed_mgr.create("acme/kb").unwrap();
+        let mut tx = db.begin_write().unwrap();
+        for i in 0..10 {
+            tx.execute(&format!("INSERT (N{i} :Row {{i: {i}}})"))
+                .unwrap();
+        }
+        tx.commit().unwrap();
+        seed_mgr.notify_write("acme/kb").unwrap();
+        drop(db);
+
+        let other = seed_mgr.create("other/secret").unwrap();
+        drop(other);
+        seed_mgr.shutdown_all();
+    }
+    let _ = store.take_list_prefixes();
+
+    let serve_dir = TempDir::new().unwrap();
+    let mgr = Arc::new(
+        DatabaseManager::multi_with_options(
+            serve_dir.path().to_path_buf(),
+            DatabaseConfig::default()
+                .with_read_only(true)
+                .with_lock_file(false),
+            MultiDbOptions::default()
+                .with_graph_store(Arc::clone(&store) as Arc<dyn GraphStore>)
+                .with_create_default_graph(false),
+        )
+        .unwrap(),
+    );
+    let srv = start_server_with_auth(
+        Arc::clone(&mgr),
+        Arc::new(MockJwtAuth),
+        ephemeral_cfg()
+            .with_max_result_rows(5)
+            .with_mcp_max_result_rows(3),
+    )
+    .await
+    .unwrap();
+    let addr = srv.addr();
+
+    // 1. Prefix pushdown on GET /v1/dbs for a scoped tenant token (`acme/*` -> prefix `Some("acme/")`).
+    let (status, body) = http_req(addr, "GET", "/v1/dbs", Some("jwt-reader-acme"), None).await;
+    assert_eq!(status, 200, "body: {body}");
+    let listed: JsonValue = serde_json::from_str(&body).unwrap();
+    assert_eq!(listed["databases"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["databases"][0]["name"], "acme/kb");
+    assert_eq!(store.take_list_prefixes(), vec![Some("acme/".to_string())]);
+
+    // 2. HTTP /v1/query enforces max_result_rows=5: LIMIT 5 passes, unbounded 10 rows -> 413.
+    let (status, body) = http_req(
+        addr,
+        "POST",
+        "/v1/dbs/acme/kb/query",
+        Some("jwt-reader-acme"),
+        Some(&json!({ "mql": "MATCH (?n :Row) RETURN ?n.i ORDER BY ?n.i LIMIT 5" })),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    let ok_res: JsonValue = serde_json::from_str(&body).unwrap();
+    assert_eq!(ok_res["rows"].as_array().unwrap().len(), 5);
+
+    let (status, body) = http_req(
+        addr,
+        "POST",
+        "/v1/dbs/acme/kb/query",
+        Some("jwt-reader-acme"),
+        Some(&json!({ "mql": "MATCH (?n :Row) RETURN ?n.i" })),
+    )
+    .await;
+    assert_eq!(status, 413, "expected 413 PAYLOAD_TOO_LARGE, got: {body}");
+
+    // 3. MCP query enforces mcp_max_result_rows=3 with `"truncated": true` and prefix pushdown on list_databases.
+    #[cfg(feature = "mcp")]
+    {
+        let list_call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "list_databases", "arguments": {} }
+        });
+        let (status, body) = http_req(
+            addr,
+            "POST",
+            "/mcp",
+            Some("jwt-reader-acme"),
+            Some(&list_call),
+        )
+        .await;
+        assert_eq!(status, 200, "body: {body}");
+        assert_eq!(store.take_list_prefixes(), vec![Some("acme/".to_string())]);
+
+        let q_call = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "query",
+                "arguments": { "database": "acme/kb", "mql": "MATCH (?n :Row) RETURN ?n.i" }
+            }
+        });
+        let (status, body) =
+            http_req(addr, "POST", "/mcp", Some("jwt-reader-acme"), Some(&q_call)).await;
+        assert_eq!(status, 200, "body: {body}");
+        let rpc: JsonValue = serde_json::from_str(&body).unwrap();
+        assert_eq!(rpc["result"]["isError"], false);
+        let tool_json: JsonValue =
+            serde_json::from_str(rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(tool_json["rows"].as_array().unwrap().len(), 3);
+        assert_eq!(tool_json["truncated"], true);
+    }
+
+    // 4. GET /v1/metrics requires admin and reports cache/hydration/buffer-pool telemetry.
+    let (status, _) = http_req(addr, "GET", "/v1/metrics", Some("jwt-reader-acme"), None).await;
+    assert_eq!(status, 403);
+    let (status, body) = http_req(addr, "GET", "/v1/metrics", Some("jwt-admin"), None).await;
+    assert_eq!(status, 200, "body: {body}");
+    let metrics: JsonValue = serde_json::from_str(&body).unwrap();
+    assert_eq!(metrics["draining"], false);
+    assert_eq!(metrics["loaded_graphs"], 1);
+    assert_eq!(metrics["hydrations"], 1);
+    assert!(metrics["cached_bytes"].as_u64().unwrap() > 0);
+    assert!(metrics["buffer_pool"]["page_hits"].as_u64().is_some());
+
+    // 5. Draining flag causes GET /v1/health to return 503 with status="draining".
+    let (status, body) = http_req(addr, "GET", "/v1/health", None, None).await;
+    assert_eq!(status, 200, "body: {body}");
+    srv.state().mark_draining();
+    let (status, body) = http_req(addr, "GET", "/v1/health", None, None).await;
+    assert_eq!(status, 503, "body: {body}");
+    let h: JsonValue = serde_json::from_str(&body).unwrap();
+    assert_eq!(h["status"], "draining");
+
+    srv.shutdown().await;
 }
