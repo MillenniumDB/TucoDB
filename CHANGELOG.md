@@ -11,6 +11,14 @@ silently misread.
 
 ### Added
 
+- **Database compaction / defragmentation (`tucodb compact`, `Database::compact_file`, `Database::compact_to`):**
+  regenerates a single-file `.db` directly at the binary level with optimal physical layout —
+  all 14 core B+Trees bottom-up bulk-loaded with 100%-packed, strictly adjacent leaves in key
+  order, deduplicated and garbage-collected external strings/lists/dicts, tightly repacked
+  tensor extents with zero free slots/extents, freshly bulk-built `TEXT` and `BM25` (`bpt` and
+  `blocks`) secondary indexes onto contiguous pages with tight bounds, zero free-list pages,
+  and preserved `NodeId`/`EdgeId` assignments. Supports both atomic in-place replacement
+  (`tucodb compact graph.db [--verify]`) and live read-locked copy (`-o out.db`).
 - **BM25 stemming:** `CREATE BM25 INDEX ... WITH { stemmer: "en" | "es" }` conflates
   morphological variants at index and query time (`running`/`runs`/`run` match each other).
   English uses the classic Porter algorithm (golden-tested against the reference vocabulary);

@@ -1,3 +1,4 @@
+pub mod compact;
 pub mod csr_cache;
 pub mod datetime;
 pub mod decimal;
@@ -23,6 +24,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use compact::{CompactConfig, CompactSummary, compact_catalog_to_file};
 pub use csr_cache::{CsrAdj, CsrCache, CsrEdges, DEFAULT_MAX_CSR_BYTES};
 pub use datetime::{DateTime, DateTimeType};
 pub use export::{ExportSummary, export_qm, export_qm_with_cancel};

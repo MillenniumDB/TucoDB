@@ -96,6 +96,17 @@ pub trait VfsBackend: std::fmt::Debug + Send + Sync {
     /// Removes the file at `path`.
     fn remove_file(&self, path: &Path) -> io::Result<()>;
 
+    /// Atomically renames `from` to `to`, replacing `to` if it already exists.
+    /// Default implementation copies bytes and removes `from` (overridden for atomic OS/memory renames).
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let bytes = self.read(from)?;
+        let f = self.open(to, OpenMode::CreateTruncate)?;
+        f.write_all_at(&bytes, 0)?;
+        f.sync_all()?;
+        drop(f);
+        self.remove_file(from)
+    }
+
     /// Creates `dir` and any missing parent directories.
     fn create_dir_all(&self, dir: &Path) -> io::Result<()>;
 
@@ -289,6 +300,19 @@ impl Vfs {
             Vfs::Custom(backend) => backend.remove_file(path),
             #[cfg(any(test, feature = "crash-sim"))]
             Vfs::Sim(fs) => fs.remove_file(path),
+        }
+    }
+
+    /// Renames `from` to `to`, replacing `to` if it exists. Not durable until [`Vfs::sync_dir`]
+    /// on the parent directory.
+    pub fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match self {
+            #[cfg(feature = "os-fs")]
+            Vfs::Os => fs::rename(from, to),
+            Vfs::Memory(fs) => fs.rename(from, to),
+            Vfs::Custom(backend) => backend.rename(from, to),
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.rename(from, to),
         }
     }
 

@@ -265,6 +265,36 @@ impl MemFs {
         }
     }
 
+    pub(crate) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let norm_from = normalize_path(from);
+        let norm_to = normalize_path(to);
+        let mut st = self.lock();
+        match st.entries.get(&norm_from) {
+            Some(Entry::File(_)) => {}
+            Some(Entry::Dir) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    format!("{} is a directory", norm_from.display()),
+                ));
+            }
+            None => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("file {} does not exist", norm_from.display()),
+                ));
+            }
+        }
+        if matches!(st.entries.get(&norm_to), Some(Entry::Dir)) {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                format!("{} is a directory", norm_to.display()),
+            ));
+        }
+        let entry = st.entries.remove(&norm_from).unwrap();
+        st.entries.insert(norm_to, entry);
+        Ok(())
+    }
+
     pub(crate) fn create_dir_all(&self, dir: &Path) -> io::Result<()> {
         let norm = normalize_path(dir);
         if is_root(&norm) {

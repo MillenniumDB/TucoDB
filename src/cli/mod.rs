@@ -1,3 +1,4 @@
+pub mod compact;
 pub mod export;
 pub mod import;
 pub mod inspect;

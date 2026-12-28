@@ -14,6 +14,7 @@ fn print_usage(prog: &str) {
     eprintln!("Commands:");
     eprintln!("  import    Bulk import a Quad Model (.qm) file into a database file");
     eprintln!("  export    Export a database file to Quad Model (.qm) text format");
+    eprintln!("  compact   Defragment and regenerate a database file with optimal page layout");
     eprintln!("  query     Execute an MQL query or launch the interactive REPL (local or --url)");
     eprintln!("  inspect   Inspect database statistics, dictionaries, and B+Tree contents");
     eprintln!("  serve     Launch the TucoDB HTTP/JSON server");
@@ -55,6 +56,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         "export" => cli::export::run(prog, sub_args),
+        "compact" => cli::compact::run(prog, sub_args),
         "query" => cli::query::run(prog, sub_args),
         "inspect" => cli::inspect::run(prog, sub_args),
         "serve" => run_serve(prog, sub_args),
@@ -64,6 +66,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             match sub_args.first().map(String::as_str) {
                 Some("import") => cli::import::print_usage(prog),
                 Some("export") => cli::export::print_usage(prog),
+                Some("compact") => cli::compact::print_usage(prog),
                 Some("query") => cli::query::print_usage(prog),
                 Some("inspect") => cli::inspect::print_usage(prog),
                 Some("serve") => run_serve(prog, &["--help".to_string()])?,

@@ -192,6 +192,32 @@ tucodb export my_graph > backup.qm                   # any filename works (magic
 properties, dates, decimals, lists, dicts, and tensors) in lossless Quad Model (`.qm`) format.
 The exported file can be re-imported directly with `tucodb import` or uploaded to a TucoDB server.
 
+### `compact`: defragment and regenerate a database file
+
+```bash
+tucodb compact my_graph.db                               # compact in place (atomic swap)
+tucodb compact my_graph.db --verify                      # verify integrity before swapping
+tucodb compact my_graph.db -o my_graph_compact.db        # write a compacted copy (read-only on source)
+```
+
+| Option | Meaning |
+| :--- | :--- |
+| `-o, --output <file>` | Write the compacted database to a new file instead of replacing the input in place. |
+| `--verify` | Run a full `check_integrity()` pass on the regenerated file before completing/replacing. |
+| `--temp-dir <dir>` | Directory for temporary sort spillover files when compacting large databases. |
+| `--mem-limit-tuples <N>` | Max tuples kept in memory per sort stream before spilling (default 2,000,000). |
+| `--buffer-pool-mb <MB>` | Buffer pool size in MB while rebuilding secondary indexes (default 64). |
+
+After heavy `INSERT`, `SET`, and `DELETE` workloads, B+Tree leaves split and become non-adjacent,
+external strings/lists/dicts leave dead blobs, tensor extents accumulate free slots, and freed
+pages remain on the free list (`OFFSET_GC_PAGE`). `compact` regenerates the `.db` file directly
+at the binary level (no `.qm` text round-trip): every B+Tree is bottom-up bulk-loaded with
+100%-packed, strictly adjacent leaves; external blobs are deduplicated and garbage-collected;
+tensor extents are repacked with zero free slots or free extents; all `TEXT` and `BM25` secondary
+indexes are rebuilt onto contiguous pages with tight bounds; and `NodeId`/`EdgeId` values are
+preserved verbatim. In Rust, the same operations are available via `Database::compact_file`
+(in-place) and `Database::compact_to` (live copy under a read lock).
+
 ### `query`: run MQL
 
 ```bash

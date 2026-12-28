@@ -955,14 +955,7 @@ impl GraphCatalog {
             return Err(DatabaseError::DuplicateIndex(name.to_string()));
         }
 
-        let text_index = Arc::new(TextIndex::create(
-            self.buffer_manager.clone(),
-            self.graph_id,
-            target,
-            config,
-        )?);
-
-        let mut summary = TextIndexBuildSummary::default();
+        let mut entries: Vec<(u64, String)> = Vec::new();
         let key_id = self.get_key_id(property_key);
         if key_id.is_valid() {
             let key_bytes = key_id.to_4_bytes();
@@ -980,7 +973,6 @@ impl GraphCatalog {
                 _ => unreachable!(),
             };
 
-            let mut entries: Vec<(u64, String)> = Vec::new();
             for rec_res in tree.get_range(&Record::new(min_rec), &Record::new(max_rec))? {
                 let rec = rec_res?;
                 let val_rec = Record::<9>::from_slice(&rec[4..13]);
@@ -993,15 +985,16 @@ impl GraphCatalog {
                     entries.push((entity_id, s.to_string()));
                 }
             }
-
-            for (entity_id, text) in entries {
-                let inserted_tokens = text_index.index_str(entity_id, &text)?;
-                if inserted_tokens > 0 {
-                    summary.indexed_elements += 1;
-                    summary.indexed_tokens += inserted_tokens as u64;
-                }
-            }
         }
+
+        let (text_index, summary) = TextIndex::bulk_build(
+            self.buffer_manager.clone(),
+            self.graph_id,
+            target,
+            config,
+            entries,
+        )?;
+        let text_index = Arc::new(text_index);
 
         let meta = SecondaryIndexMeta::new(name, IndexKind::TextTrie, target, property_key)
             .with_root_page(text_index.root_page())

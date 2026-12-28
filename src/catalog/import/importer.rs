@@ -152,17 +152,17 @@ use crate::storage::vfs::{DbFile, OpenMode, Vfs};
 
 /// Sequential `std::io::Write` adapter over a [`DbFile`] using positioned writes so buffered
 /// bulk output works identically on `Vfs::Os`, `Vfs::Memory`, and `Vfs::Custom` (e.g. OPFS).
-struct DbFileWriter {
+pub(crate) struct DbFileWriter {
     file: DbFile,
     pos: u64,
 }
 
 impl DbFileWriter {
-    fn new(file: DbFile) -> Self {
+    pub(crate) fn new(file: DbFile) -> Self {
         Self { file, pos: 0 }
     }
 
-    fn into_file(self) -> DbFile {
+    pub(crate) fn into_file(self) -> DbFile {
         self.file
     }
 }
@@ -182,14 +182,14 @@ impl Write for DbFileWriter {
 /// Spills the tensors of one class during parsing, in slot order, to two temporary files next
 /// to the target database file: the vector bytes and the slot records. They are laid out as
 /// extents in the database file after the B+trees, then removed.
-struct BulkTensorWriter {
+pub(crate) struct BulkTensorWriter {
     vec_writer: BufWriter<DbFileWriter>,
     rec_writer: BufWriter<DbFileWriter>,
-    slot_count: u32,
+    pub(crate) slot_count: u32,
 }
 
 /// The two spill files of `(key_id, ty, is_edge)` next to `db_file_path` in `parent_dir`.
-fn tensor_spill_paths(
+pub(crate) fn tensor_spill_paths(
     parent_dir: &Path,
     db_file_path: &Path,
     key_id: u32,
@@ -218,7 +218,7 @@ fn ext_prefix(bytes: &[u8]) -> [u8; 2] {
 }
 
 impl BulkTensorWriter {
-    fn create(vfs: &Vfs, paths: &[PathBuf; 2]) -> Result<Self> {
+    pub(crate) fn create(vfs: &Vfs, paths: &[PathBuf; 2]) -> Result<Self> {
         let vec_file = vfs.open(&paths[0], OpenMode::CreateTruncate)?;
         let rec_file = vfs.open(&paths[1], OpenMode::CreateTruncate)?;
         Ok(Self {
@@ -228,7 +228,7 @@ impl BulkTensorWriter {
         })
     }
 
-    fn append(&mut self, entity_id: u64, raw_bytes: &[u8], norm: f64) -> Result<u32> {
+    pub(crate) fn append(&mut self, entity_id: u64, raw_bytes: &[u8], norm: f64) -> Result<u32> {
         let slot_id = self.slot_count;
         self.slot_count = self.slot_count.checked_add(1).ok_or_else(|| {
             DatabaseError::QueryExecution("Tensor slot count overflow during bulk import".into())
@@ -240,7 +240,7 @@ impl BulkTensorWriter {
     }
 
     /// Flushes the spill files and returns them (vectors, records) for reading back.
-    fn into_files(self) -> Result<(DbFile, DbFile)> {
+    pub(crate) fn into_files(self) -> Result<(DbFile, DbFile)> {
         let take = |w: BufWriter<DbFileWriter>| -> Result<DbFile> {
             Ok(w.into_inner().map_err(|e| e.into_error())?.into_file())
         };
@@ -253,7 +253,7 @@ impl BulkTensorWriter {
 /// `page`, followed by its directory pages. `discarded` (sorted) are slots whose property was
 /// overwritten later in the input: they are written as free. Returns the store header and the
 /// next page.
-fn write_tensor_extents(
+pub(crate) fn write_tensor_extents(
     out: &mut impl Write,
     mut page: u32,
     s: usize,
