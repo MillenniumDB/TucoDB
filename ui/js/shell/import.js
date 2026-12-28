@@ -3,14 +3,15 @@
 // Explorer, or by dropping files anywhere on the page.
 //
 // Two screens: where it goes and what it is (this file; "what" shows once "where" is chosen), then the
-// name of each database, where they load too (import-names.js). What it is, is one of three: files,
-// samples (each at most once) or one empty database. Switching keeps what was chosen in the others, but
-// only the one shown is imported.
+// name of each database, where they load too (import-names.js). What it is, is one of
+// four: .qm files, .db files, samples (each at most once) or one empty database. Switching keeps what was
+// chosen in the others, but only the one shown is imported. Under them, a line says what will happen,
+// since that depends on the place.
 
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { button, drawer, dropZone, h, toast } from "../dom.js";
-import { ACCEPT, browserLimit, check, FORMATS, size } from "../files.js";
+import { ACCEPT, browserLimit, check, limitOf, size } from "../files.js";
 import { icon } from "../icons.js";
 import { SAMPLES } from "../samples.js";
 import * as servers from "../servers.js";
@@ -19,10 +20,23 @@ import { initPageDrop } from "./page-drop.js";
 import { placeMark } from "./place.js";
 
 const KINDS = [
-  { id: "files", icon: "upload", title: "Files", text: ".db or .qm" },
+  { id: "qm", icon: "upload", title: "Bulk import", text: ".qm or compressed" },
+  { id: "db", icon: "file", title: "Load a .db", text: "A TucoDB database" },
   { id: "samples", icon: "graph", title: "Samples", text: `${SAMPLES.length} ready to use` },
   { id: "empty", icon: "db", title: "Empty", text: "One, from zero" },
 ];
+
+/** What happens to each kind of data, in this browser and on a server. */
+const EFFECTS = {
+  qm: ["Builds a new database in memory from the text of each file. It is gone when you close this page.",
+    "Builds a new database on the server from the text of each file."],
+  db: ["Opens your file where it is, without copying it. It is never changed: your edits stay in this page, and are lost when you close it.",
+    "Copies your file to the server, with its indexes and tensors. Changes there don't reach your original."],
+  samples: ["Builds each sample in memory, and saves its example queries as snippets. The data is gone when you close this page; the snippets stay.",
+    "Builds each sample on the server, and saves its example queries as snippets in this browser."],
+  empty: ["Creates a database with nothing in it, in memory. It is gone when you close this page.",
+    "Creates a database with nothing in it on the server."],
+};
 
 export function initImport() {
   // to: undefined until chosen, null for this browser, or a server. asked: the user chose it.
@@ -64,14 +78,16 @@ export function initImport() {
 
   // ---------- What ----------
 
-  const whatTiles = h("div", { class: "tiles three", role: "group", "aria-label": "What to import" });
+  const whatTiles = h("div", { class: "tiles kinds", role: "group", "aria-label": "What to import" });
   const whatNum = h("span", { class: "step-num" });
   const dropTitle = h("span");
   const limits = h("span");
   const drop = dropZone({
-    title: dropTitle, label: "Drop files or click to choose", accept: ACCEPT, onFiles: addFiles,
-    lines: [["Formats: ", h("code", { text: ".db" }), " and ", h("code", { text: ".qm" })], limits],
+    title: dropTitle, label: "Drop files or click to choose", onFiles: addFiles, lines: [limits],
   });
+  const effect = h("p", { class: "imp-effect" });
+  const isFiles = () => kind === "qm" || kind === "db";
+  const chosen = () => files.filter((f) => f.kind === kind); // of the kind shown
   const fileRows = h("div", { class: "file-rows" });
   const rejectedBox = h("div", { class: "imp-rejected", hidden: true });
   const filesPanel = h("div", {}, drop, fileRows, rejectedBox);
@@ -84,19 +100,28 @@ export function initImport() {
     what.hidden = to === undefined && !files.length;
     whatTiles.replaceChildren(...KINDS.map((k) => tile(icon(k.icon), k.title, k.text, kind === k.id, () => { kind = k.id; draw(); })));
     done(whatNum, 2, !!items().length);
-    filesPanel.hidden = kind !== "files";
+    effect.hidden = !kind || to === undefined;
+    if (!effect.hidden) effect.textContent = EFFECTS[kind][to ? 1 : 0];
+    filesPanel.hidden = !isFiles();
     samplesPanel.hidden = kind !== "samples";
 
-    dropTitle.textContent = files.length ? "Add more files" : "Drop files or click to choose";
-    limits.textContent = to ? "Also compressed .qm: .gz, .bz2, .zst, .xz" : `Up to ${FORMATS.map((f) => `${f.label} for ${f.ext}`).join(", ")}`;
-    fileRows.replaceChildren(...files.map((f) => {
+    if (isFiles()) {
+      drop.querySelector("input").accept = ACCEPT[kind];
+      dropTitle.textContent = chosen().length ? "Add more files" : `Drop .${kind} files or click to choose`;
+      limits.textContent = !to ? `Up to ${limitOf(kind)}${kind === "qm" ? ", not compressed" : ""}` : kind === "qm" ? ".qm, .qm.gz, .qm.bz2, .qm.zst or .qm.xz" : "";
+    }
+    fileRows.replaceChildren(...chosen().map((f) => {
       const problem = fileProblem(f);
       return h("div", { class: problem ? "bad" : null }, icon("file"), h("span", {}, f.file.name, problem && h("small", { text: problem })),
         h("small", { text: size(f.file.size) }),
         button({ icon: "x", size: "sm", title: "Remove", onClick: () => { files = files.filter((x) => x !== f); draw(); } }));
     }));
-    rejectedBox.hidden = !rejected.length;
-    rejectedBox.replaceChildren(icon("ban"), h("div", {}, h("b", { text: "Not added" }), rejected.map(({ file, reason }) => h("span", { text: `${file.name} ${reason}` }))));
+    // One kind at a time: say where the files of the other kind are.
+    const others = files.filter((f) => f.kind !== kind);
+    rejectedBox.hidden = !rejected.length && !others.length;
+    rejectedBox.replaceChildren(icon("ban"), h("div", {}, h("b", { text: "Not in this import" }),
+      rejected.map(({ file, reason }) => h("span", { text: `${file.name} ${reason}` })),
+      others.map((f) => h("span", { text: `${f.file.name}: import it on its own, under ${KINDS.find((k) => k.id === f.kind).title}` }))));
 
     samplesPanel.replaceChildren(...SAMPLES.map((s) => {
       const on = picked.has(s.id);
@@ -113,13 +138,14 @@ export function initImport() {
     const same = (a, b) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
     for (const f of accepted) if (!files.some((x) => same(x.file, f.file))) files.push(f);
     rejected = bad;
-    kind = "files";
+    if (accepted.length && !accepted.some((f) => f.kind === kind)) kind = accepted[0].kind;
+    else if (!isFiles()) kind = "qm"; // to show why they were not added
     draw();
   }
 
   /** What to import, for the names screen: { key, kind, base, icon, from, detail, file?, sample? }. */
   function items() {
-    if (kind === "files") return files.map(({ file, kind }) => ({ key: file, kind, file, base: dbs.baseName(file), icon: "file", from: file.name, detail: size(file.size) }));
+    if (isFiles()) return chosen().map(({ file, kind }) => ({ key: file, kind, file, base: dbs.baseName(file), icon: "file", from: file.name, detail: size(file.size) }));
     if (kind === "samples") return SAMPLES.filter((s) => picked.has(s.id)).map((s) => ({ key: s.id, kind: "qm", sample: s, base: s.id, icon: s.icon, from: s.title, detail: "Sample" }));
     return kind === "empty" ? [{ key: "empty", kind: "empty", base: "untitled", icon: "db", from: "Empty database", detail: "" }] : [];
   }
@@ -127,7 +153,7 @@ export function initImport() {
   // ---------- The screens ----------
 
   const heading = (num, text) => h("div", { class: "step-head" }, num, text);
-  const what = h("div", { class: "step" }, heading(whatNum, "What do you want to import?"), whatTiles, filesPanel, samplesPanel);
+  const what = h("div", { class: "step" }, heading(whatNum, "What do you want to import?"), whatTiles, effect, filesPanel, samplesPanel);
   const pickScreen = h("div", {}, h("div", { class: "step" }, heading(whereNum, "Where should it go?"), whereTiles), what);
   const why = h("span", { class: "imp-why" });
   const next = button({ label: "Next", variant: "primary", onClick: () => names.start(to, items()) });
@@ -149,9 +175,9 @@ export function initImport() {
   function missing() {
     if (to === undefined) return "Choose a place";
     if (to && !servers.canCreate(to)) return `${to.label}: ${servers.noCreate(to)}`;
-    if (!kind) return "Choose one of the three";
-    if (!items().length) return kind === "files" ? "Add a file" : "Tick a sample";
-    return kind === "files" && files.some(fileProblem) ? "Some files can't go there" : null;
+    if (!kind) return "Choose one of the four";
+    if (!items().length) return isFiles() ? "Add a file" : "Tick a sample";
+    return isFiles() && chosen().some(fileProblem) ? "Some files can't go there" : null;
   }
 
   function draw() {

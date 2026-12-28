@@ -15,7 +15,7 @@
 .step-num.ok { background: var(--acc); color: var(--acc-tx); }
 .step-num .ic { width: 11px; height: 11px; stroke-width: 3; }
 
-/* Choices as tiles: places side by side, or the three kinds with their icon on top */
+/* Choices as tiles, two in a row: the places, and the kinds of data */
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .tile {
   display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; text-align: left;
@@ -29,10 +29,8 @@
 .tile:not([disabled], [aria-pressed="true"]):hover { border-color: var(--line-2); background: var(--s2); }
 .tile[disabled] { opacity: .55; cursor: not-allowed; }
 .tile[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); }
-.tile[aria-pressed="true"] .ic, .tiles.three .ic { color: var(--acc); }
-.tiles.three { grid-template-columns: repeat(3, 1fr); margin-bottom: 14px; }
-.tiles.three .tile { flex-direction: column; gap: 7px; padding: 14px 6px; text-align: center; }
-.tiles.three .ic { width: 20px; height: 20px; }
+.tile[aria-pressed="true"] .ic, .tiles.kinds .ic { color: var(--acc); }
+.imp-effect { margin: 12px 2px 14px; font-size: 12px; line-height: 1.5; color: var(--tx2); }
 
 .file-rows { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
 .file-rows > div { display: flex; align-items: center; gap: 9px; padding: 4px 5px 4px 11px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--s0); }

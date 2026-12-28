@@ -10,12 +10,14 @@
 
 const MB = 1024 * 1024;
 
-export const FORMATS = [
+const FORMATS = [
   { ext: ".db", kind: "db", maxBytes: 2048 * MB, label: "2 GB" },
   { ext: ".qm", kind: "qm", maxBytes: 256 * MB, label: "256 MB" },
 ];
 const COMPRESSED = /\.qm\.(gz|bz2|zst|xz)$/i; // servers only
-export const ACCEPT = [...FORMATS.map((f) => f.ext), ".gz", ".bz2", ".zst", ".xz"].join(",");
+/** What the file picker offers for each kind. */
+export const ACCEPT = { qm: ".qm,.gz,.bz2,.zst,.xz", db: ".db" };
+export const limitOf = (kind) => FORMATS.find((f) => f.kind === kind).label;
 
 const formatOf = (file) => FORMATS.find((f) => file.name.toLowerCase().endsWith(f.ext) || (f.kind === "qm" && COMPRESSED.test(file.name)));
 
