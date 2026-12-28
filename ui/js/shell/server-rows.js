@@ -10,7 +10,10 @@ import * as servers from "../servers.js";
 import { placeMark, serverTitle } from "./place.js";
 import { treeNote, treeRow } from "./schema-tree.js";
 
+const TURN_MS = 700, DONE_MS = 1500; // how long Refresh turns at least, and shows its check
+
 export function createServerRows({ redraw }) {
+  const refreshing = new Map(); // server -> "busy" or "done", after the user asked to refresh it
   const closed = new Set(); // ids of the rows shown collapsed
 
   function group(id, props, inside) {
@@ -36,14 +39,30 @@ export function createServerRows({ redraw }) {
     });
   }
 
+  /** Refresh what the user asked for: the button turns, then shows a check, or a toast says it failed. */
+  async function refreshNow(s) {
+    if (refreshing.get(s) === "busy") return;
+    const show = (state) => { if (state) refreshing.set(s, state); else refreshing.delete(s); redraw(); };
+    show("busy");
+    await Promise.all([servers.refresh(s, { again: true }), new Promise((r) => setTimeout(r, TURN_MS))]);
+    if (s.state !== "ready") {
+      show(null);
+      toast(`${s.label}: ${servers.trouble(s) ?? "could not refresh"}`, "alert");
+      return;
+    }
+    show("done");
+    setTimeout(() => { if (refreshing.get(s) === "done") show(null); }, DONE_MS);
+  }
+
   function server(s, inside) {
-    const refresh = () => servers.refresh(s, { again: true });
+    const refresh = () => refreshNow(s);
+    const state = refreshing.get(s);
     const importHere = () => actions.run("openImport", s);
     const more = servers.canCreate(s);
     return group(`conn:${s.url}`, {
       icon: placeMark(s), name: s.label, title: serverTitle(s), kind: `conn ${s.state}`,
       meta: servers.trouble(s) ?? (s.info.readOnly ? "read-only" : ""),
-      onOpen: refresh, action: { icon: "refresh", label: "Refresh" },
+      onOpen: refresh, action: { icon: state === "done" ? "check" : "refresh", label: { busy: "Refreshing…", done: "Up to date" }[state] ?? "Refresh", state },
       onMenu: (e) => contextMenu(e, [
         { icon: "refresh", label: "Refresh", onClick: refresh },
         ...(more ? [{ icon: "upload", label: "Import or create a database…", onClick: importHere }] : []),

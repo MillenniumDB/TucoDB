@@ -38,7 +38,11 @@
 .tree-act { display: grid; width: 20px; height: 20px; place-items: center; border-radius: var(--r1); color: var(--tx2); }
 .tree-act .ic { width: 13px !important; height: 13px !important; color: inherit !important; }
 .tree-act:hover { background: var(--acc-soft); color: var(--acc); }
-.tree-row:hover > .tree-acts, .tree-row:focus-visible > .tree-acts { display: flex; }
+.tree-row:is(:hover, :focus-visible, :has(.tree-act:is(.busy, .done))) > .tree-acts { display: flex; }
+.tree-act.busy { color: var(--acc); }
+.tree-act.busy .ic { animation: spin .8s linear infinite; }
+.tree-act.done { color: var(--ok); }
+.tree-row:has(.tree-act:is(.busy, .done)) > .tree-meta,
 .tree-row:has(> .tree-acts):hover > .tree-meta,
 .tree-row:has(> .tree-acts):focus-visible > .tree-meta { display: none; }
 

@@ -2,7 +2,7 @@
 // Each database expands to its node labels and edge types, and those to their properties
 // (schema-tree.js). Click expands; on hover, ▷ (or Enter) opens a new tab that runs the row's query
 // (a database's default query, or one on a label, edge type or property) and copy copies it.
-// Right-click a database to run or copy its query, choose its collections of snippets, Rename or
+// Right-click a database to run or copy its query, Rename or
 // Delete; F2 renames, Delete deletes. A collection dragged onto a database becomes its own.
 //
 // Once there is a server, a level goes on top: "This browser", then each server (server-rows.js).
@@ -13,7 +13,7 @@ import { icon } from "../icons.js";
 import * as servers from "../servers.js";
 import * as snippets from "../snippets.js";
 import { DEFAULT_QUERY } from "../views/query.js";
-import { acceptCollection, collectionItems } from "./collection-links.js";
+import { acceptCollection } from "./collection-links.js";
 import { createSchemaRows, queryActions, swapRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 import { createServerRows } from "./server-rows.js";
 
@@ -76,8 +76,6 @@ export function initDbList(list, onEmpty) {
       onMenu: (e) => contextMenu(e, [
         { icon: "play", label: "Run a query on it", kbd: "Enter", disabled: !!dbs.trouble(db), onClick: acts.onOpen },
         { icon: "copy", label: "Copy query", onClick: acts.extra[0].onClick },
-        "-",
-        { icon: "folder", label: "Collections", items: collectionItems(db) },
         "-",
         ...(db.server ? [] : [{ icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) }, "-"]),
         { icon: "trash", label: db.server ? "Delete from the server…" : "Delete", disabled: !canDelete(db), kbd: "Del", danger: true, onClick: () => remove(db) },

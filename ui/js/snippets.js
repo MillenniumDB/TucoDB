@@ -110,6 +110,12 @@ export function remove(id) {
 
 // ---------- Collections ----------
 
+/** Move every snippet of a collection to another (null: none). */
+export function moveAll(from, to) {
+  for (const s of list) if ((s.collection ?? null) === from) s.collection = to;
+  save();
+}
+
 /** Why a collection name can't be used, or null. except: the collection being renamed. */
 export function collectionNameError(name, except = null) {
   const n = name.trim();
@@ -157,7 +163,7 @@ export function setCollection(name, { color, db }) {
 /** Delete a collection; its snippets stay, in none. */
 export function removeCollection(name) {
   colls = colls.filter((c) => c.name !== name);
-  for (const s of list) if (s.collection === name) s.collection = null;
+  list = list.filter((s) => (s.collection ?? null) !== name);
   save();
 }
 

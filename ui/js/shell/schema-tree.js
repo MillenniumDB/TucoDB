@@ -29,12 +29,13 @@ const COPY = { icon: "copy", label: "Copy query" };
  * on the right, which gives way first when the sidebar is narrow (the name wins); title has it in full.
  * icon: the name of one, or an element.
  * expanded: true/false for rows that expand (with onToggle), undefined for leaves.
- * onOpen, with action { icon, label }: a button shown on hover or focus (in place of meta), and Enter.
+ * onOpen, with action { icon, label, state }: a button shown on hover or focus (in place of meta), and
+ * Enter. state "busy" turns its icon, "done" makes it green; both keep it in view.
  */
 export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", expanded, onToggle, onOpen, action, extra = [], onMenu, onKeydown }) {
   // A hover button: not focusable (the row is), and its click is not a toggle of the row.
-  const act = ({ icon: name, label }, fn) => h("button", {
-    type: "button", class: "tree-act", tabindex: -1, title: label, "aria-label": label,
+  const act = ({ icon: name, label, state = "" }, fn) => h("button", {
+    type: "button", class: `tree-act ${state}`.trim(), tabindex: -1, title: label, "aria-label": label,
     onClick: (e) => { e.stopPropagation(); fn(); },
   }, icon(name));
   const canExpand = expanded !== undefined;

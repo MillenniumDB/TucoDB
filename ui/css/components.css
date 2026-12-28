@@ -291,10 +291,11 @@
   background: var(--s1); color: var(--tx); box-shadow: var(--pop-shadow); animation: pop .16s var(--ease);
 }
 .dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(var(--backdrop-blur)); backdrop-filter: blur(var(--backdrop-blur)); }
+.dialog { overflow: visible; } /* a dropdown's list may reach past it */
 .dialog h2 { margin: 0 0 8px; font: 700 15px var(--font-ui); }
 .dialog p { margin: 0; color: var(--tx2); line-height: 1.5; }
 :is(.dialog, .dialog-new) > .input { width: 100%; }
-:is(.dialog, .dialog-new) > :is(.input, .dialog-error) + .dialog-label { margin-top: 14px; }
+:is(.dialog, .dialog-new) > :is(.input, .pick-wrap, .dialog-error) + .dialog-label { margin-top: 14px; }
 .dialog-new { margin-top: 14px; }
 /* Collections to save a snippet in (shell/snippet-dialog.js), grouped by the database they are for */
 .pick-list { max-height: 260px; overflow-y: auto; padding: 5px; border: 1px solid var(--line); border-radius: var(--r3); background: var(--s0); }
@@ -306,7 +307,20 @@
 .pick-list button[aria-checked="true"] { background: var(--acc-soft); color: var(--tx); }
 .pick-list button[aria-checked="true"] .tick { visibility: visible; }
 .pick-list hr { border: 0; height: 1px; margin: 5px 2px; background: var(--line); }
-.pick-group { padding: 7px 9px 3px; font-size: 11px; font-weight: 600; color: var(--tx3); }
+/* A dropdown that looks like a field (shell/picker.js) */
+.pick-wrap { display: flex; }
+.input.pick { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; cursor: pointer; }
+.pick-face { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.pick-face > b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-face > small { flex: none; font-size: 11.5px; color: var(--tx3); }
+.pick-face > .ic { flex: none; width: 15px; height: 15px; color: var(--tx2); }
+.pick-chev { flex: none; width: 14px; height: 14px; color: var(--tx3); transition: transform .15s var(--ease); }
+.pick-wrap.open .pick-chev { transform: rotate(180deg); }
+.pick-wrap > .menu { width: 100%; min-width: 0; max-height: 240px; overflow-y: auto; }
+.pick-list small .ic { width: 11px; height: 11px; margin-right: 4px; vertical-align: -1px; color: inherit; }
+.pick-group .ic { width: 12px; height: 12px; }
+.pick-group b { font-weight: 650; color: var(--tx); }
+.pick-group { display: flex; align-items: center; gap: 5px; padding: 7px 9px 3px; font-size: 11px; font-weight: 600; color: var(--tx3); }
 .optional { margin-left: 6px; color: var(--tx3); font-size: 11px; }
 /* An icon in a collection's color (menus, lists of them) */
 :is(.menu, .pick-list) .ic[class*="coll-"] { color: var(--coll); fill: color-mix(in oklch, var(--coll) 22%, transparent); }

@@ -5,15 +5,16 @@ import * as dbs from "../dbs.js";
 import { button, h, modal, swatchRow } from "../dom.js";
 import { icon } from "../icons.js";
 import * as snippets from "../snippets.js";
+import { picker } from "./picker.js";
 
 /** The fields of a new collection. db: the database offered first, or null. onChange() after each edit. */
 function collectionFields(db, onChange) {
   const name = h("input", { class: "input", type: "text", id: "coll-name", spellcheck: "false" });
   const options = dbs.all();
-  const base = h("select", { class: "input", id: "coll-db" },
-    h("option", { value: "", text: "Any database" }),
-    options.map((d, i) => h("option", { value: String(i), text: `${d.name} · ${snippets.placeName(snippets.linkTo(d))}` })));
-  base.value = db ? String(options.indexOf(db)) : "";
+  const base = picker({ id: "coll-db", value: options.includes(db) ? db : null, options: [
+    { value: null, icon: "db", label: "Any database" },
+    ...options.map((d) => ({ value: d, icon: dbs.placeIcon(d), label: d.name, hint: snippets.placeName(snippets.linkTo(d)) })),
+  ] });
   const colors = swatchRow(snippets.COLORS, snippets.nextColor(), "Color");
   let touched = false;
   name.addEventListener("input", () => { touched = true; onChange(); });
@@ -28,7 +29,7 @@ function collectionFields(db, onChange) {
       const msg = snippets.collectionNameError(name.value);
       return msg && { msg: touched ? msg : null };
     },
-    create: () => snippets.addCollection(name.value, { color: colors.value, db: snippets.linkTo(options[base.value]) }),
+    create: () => snippets.addCollection(name.value, { color: colors.value, db: snippets.linkTo(base.value) }),
   };
 }
 
@@ -78,11 +79,11 @@ export function saveSnippetDialog({ name: suggested, db }) {
 
     const row = (value, ic, label, hint) => h("button", {
       type: "button", role: "radio", data: { value }, onClick: () => pick(value),
-    }, ic, h("span", {}, label, hint && h("small", { text: hint })), icon("check", "tick"));
-    const ofColl = (c) => row(c.name, icon("folder", `coll-${c.color}`), c.name, !isMine(c) && c.db ? c.db.name : null);
-    const group = (title, rows) => (rows.length ? [h("div", { class: "pick-group", text: title }), rows] : []);
+    }, ic, h("span", {}, label, hint && h("small", {}, hint)), icon("check", "tick"));
+    const ofColl = (c) => row(c.name, icon("folder", `coll-${c.color}`), c.name, !isMine(c) && c.db ? [icon(c.db.place ? "server" : "window"), c.db.name] : null);
+    const group = (title, rows) => (rows.length ? [h("div", { class: "pick-group" }, title), rows] : []);
     const list = h("div", { class: "pick-list", role: "radiogroup", "aria-label": "Collection" },
-      group(`For ${db?.name}`, all.filter(isMine).map(ofColl)),
+      group(db && ["For", icon(dbs.placeIcon(db)), h("b", { text: db.name }), snippets.placeName(link)], all.filter(isMine).map(ofColl)),
       group("For any database", [...all.filter((c) => !c.db).map(ofColl), row(NONE, icon("bookmark"), snippets.NO_COLLECTION)]),
       group("For other databases", all.filter((c) => c.db && !isMine(c)).map(ofColl)),
       h("hr"), row(NEW, icon("folderPlus"), "New collection…"));
@@ -120,7 +121,7 @@ export function saveSnippetDialog({ name: suggested, db }) {
     name.addEventListener("keydown", end.enter);
     fields.name.addEventListener("keydown", end.enter);
     pick(picked, false);
-    return [h("label", { class: "dialog-label", for: "snip-name", text: "Name" }), name,
-      h("div", { class: "dialog-label", text: "Collection" }), list, making, end.els];
+    return [h("label", { class: "dialog-label", for: "snip-name", text: "Snippet name" }), name,
+      h("div", { class: "dialog-label", text: "Save it in" }), list, making, end.els];
   });
 }

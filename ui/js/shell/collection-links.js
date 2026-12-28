@@ -1,11 +1,9 @@
-// Which database a collection of snippets is for (snippets.js), as menus and drag and drop: from the
-// collection's side (its Database submenu) and from the database's (its Collections submenu, or
-// dropping a collection on it).
+// Which database a collection of snippets is for (snippets.js): the collection's Database submenu, and
+// dropping a collection on a database.
 
 import * as dbs from "../dbs.js";
 import { toast } from "../dom.js";
 import * as snippets from "../snippets.js";
-import { newCollectionDialog } from "./snippet-dialog.js";
 
 export const DRAG_COLLECTION = "application/x-tucodb-collection";
 
@@ -34,23 +32,6 @@ export function databaseItems(c) {
     items.push("-", { icon: c.db.place ? "server" : "window", label: c.db.name, hint: `${snippets.placeName(c.db)} · not here now`, checked: true, disabled: true });
   }
   return items;
-}
-
-/** The entries of a database's Collections submenu: every collection, with those for db checked. */
-export function collectionItems(db) {
-  const link = snippets.linkTo(db);
-  const all = snippets.collections();
-  return [
-    ...all.map((c) => {
-      const mine = snippets.sameLink(c.db, link);
-      return {
-        icon: "folder", color: c.color, label: c.name, hint: !mine && c.db ? `For ${c.db.name}` : null,
-        checked: mine, onClick: () => setDatabase(c.name, mine ? null : db),
-      };
-    }),
-    ...(all.length ? ["-"] : []),
-    { icon: "folderPlus", label: `New collection for ${db.name}…`, onClick: () => newCollectionDialog(db) },
-  ];
 }
 
 /** Let a collection be dropped on db's row in the Explorer, to make it that database's. */
