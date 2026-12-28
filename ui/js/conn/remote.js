@@ -17,6 +17,7 @@ import { IPC_MIME_TYPE, IpcStreamDecoder } from "../../vendor/tipc/ipc.js";
 import { ConnError } from "./error.js";
 
 const PROTOCOL = 1;
+const ANSWER_MS = 8000; // a server that takes longer to say it is there counts as offline
 const NO_LIMIT = 2 ** 31; // ms: more than any server allows, so it applies its own maximum
 
 export function createConnection(url, getToken) {
@@ -50,12 +51,20 @@ export function createConnection(url, getToken) {
   const at = (name) => `/dbs/${name.split("/").map(encodeURIComponent).join("/")}`;
   const getJson = async (...args) => camel(await (await call(...args)).json());
 
+  /** Read something small: no answer within ANSWER_MS counts as unreachable. */
+  const soon = (path) => {
+    const signal = AbortSignal.timeout(ANSWER_MS);
+    return getJson("GET", path, { signal }).catch((err) => {
+      throw signal.aborted ? new ConnError("ERR_UI_UNREACHABLE", `No answer from ${url}`) : err;
+    });
+  };
+
   let single = false;
 
   return {
     url,
     async info() {
-      const health = await getJson("GET", "/health");
+      const health = await soon("/health");
       if (health?.protocol !== PROTOCOL) {
         throw new ConnError("ERR_UI_PROTOCOL", health?.protocol
           ? `The server speaks version ${health.protocol} of the protocol and this page version ${PROTOCOL}`
@@ -64,7 +73,7 @@ export function createConnection(url, getToken) {
       single = health.mode === "single";
       return health;
     },
-    list: async () => (await getJson("GET", "/dbs")).databases,
+    list: async () => (await soon("/dbs")).databases,
     create: (name) => call("POST", "/dbs", { json: { name } }),
     importQm: async (name, file) => (await getJson("POST", `${at(name)}/import`, { body: file })).summary,
     restore: (name, file) => call("POST", `${at(name)}/snapshot`, { body: file }),

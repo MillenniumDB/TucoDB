@@ -1,10 +1,16 @@
 // The top level of the Explorer's tree once there is a server: one row for the browser's own databases
 // and one per server, each opening to its databases. db-list.js draws what goes inside.
+//
+// The dot on a server's icon says how it is; what is wrong is in the grey text, with the details on
+// hover. Its databases stay listed while it is offline, and it reconnects by itself (servers.js).
 
 import * as actions from "../actions.js";
 import { contextMenu, toast } from "../dom.js";
 import * as servers from "../servers.js";
+import { placeMark, serverTitle } from "./place.js";
 import { treeNote, treeRow } from "./schema-tree.js";
+
+const IMPORT = "Import or create a database here";
 
 export function createServerRows({ redraw }) {
   const closed = new Set(); // ids of the rows shown collapsed
@@ -15,32 +21,35 @@ export function createServerRows({ redraw }) {
       id, depth: 0, kind: "conn", expanded: open, ...props,
       onToggle: () => { if (open) closed.add(id); else closed.delete(id); redraw(); },
     });
+    row._open = null; // Enter opens and closes it, like a click: its buttons are for the mouse and the menu
     return open ? [row, ...inside()] : [row];
   }
 
   /** inside() returns the rows of its databases. */
   function browser(inside) {
-    return group("conn:browser", { icon: "monitor", name: "This browser", title: "This browser\nDatabases that live in this tab: gone when the page closes." }, () => {
+    const importHere = () => actions.run("openImport", "browser");
+    return group("conn:browser", {
+      icon: placeMark(null), name: "This browser", title: "This browser\nDatabases that live in this tab: gone when the page closes.",
+      onOpen: importHere, action: { icon: "plus", label: IMPORT },
+      onMenu: (e) => contextMenu(e, [{ icon: "upload", label: "Import or create a database…", onClick: importHere }]),
+    }, () => {
       const rows = inside();
       return rows.length ? rows : [treeNote(1, "Nothing loaded")];
     });
   }
 
   function server(s, inside) {
-    const refresh = () => servers.refresh(s);
-    const importTo = () => actions.run("openImport", s);
-    const META = { connecting: s.dbs.length ? "" : "connecting…", ready: s.info?.readOnly ? "read-only" : "", auth: "needs a token", failed: "offline" };
+    const refresh = () => servers.refresh(s, { again: true });
+    const importHere = () => actions.run("openImport", s);
     const more = servers.canCreate(s);
     return group(`conn:${s.url}`, {
-      icon: "server", name: s.label, meta: META[s.state],
-      title: [s.url, s.info && `TucoDB ${s.info.version}${s.info.readOnly ? " · read-only" : ""}`].filter(Boolean).join("\n"),
-      kind: `conn ${s.state}`,
-      // ↻ is the row's main button; Enter opens and closes it like a click.
+      icon: placeMark(s), name: s.label, title: serverTitle(s), kind: `conn ${s.state}`,
+      meta: servers.trouble(s) ?? (s.info.readOnly ? "read-only" : ""),
       onOpen: refresh, action: { icon: "refresh", label: "Refresh" },
-      extra: more ? [{ icon: "plus", label: "Import or create a database here", onClick: importTo }] : [],
+      extra: more ? [{ icon: "plus", label: IMPORT, onClick: importHere }] : [],
       onMenu: (e) => contextMenu(e, [
         { icon: "refresh", label: "Refresh", onClick: refresh },
-        ...(more ? [{ icon: "upload", label: "Import or create a database…", onClick: importTo }] : []),
+        ...(more ? [{ icon: "upload", label: "Import or create a database…", onClick: importHere }] : []),
         ...(s.state === "auth" || s.info?.authEnabled ? [{ icon: "key", label: "Use another token…", onClick: () => actions.run("connectServer", s) }] : []),
         ...(s.own ? [] : ["-", { icon: "unplug", label: "Disconnect", hint: "Its databases stay on the server", onClick: () => {
           servers.remove(s);
@@ -48,18 +57,12 @@ export function createServerRows({ redraw }) {
         } }]),
       ]),
     }, () => {
-      if (s.state === "auth") return [link(s.hasToken ? "Its token no longer works. Enter another" : "Enter its token", () => actions.run("connectServer", s))];
-      if (s.state === "failed") return [note(s.error.message), link("Try again", refresh)];
       const rows = inside();
+      if (s.state === "auth") return [link(s.hasToken ? "Its token no longer works. Enter another" : "Enter its token", () => actions.run("connectServer", s)), ...rows];
       if (rows.length) return rows;
+      if (s.state === "failed") return [treeNote(1, "Its databases show up when it answers")];
       return [treeNote(1, s.state === "connecting" ? "Connecting…" : "No databases yet", { spinner: s.state === "connecting" })];
     });
-  }
-
-  function note(text) {
-    const el = treeNote(1, text);
-    el.classList.add("wrap");
-    return el;
   }
 
   /** A row that does one thing. */

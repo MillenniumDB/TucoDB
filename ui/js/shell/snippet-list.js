@@ -1,22 +1,30 @@
 // The Snippets section of the Explorer: saved queries (snippets.js, kept across reloads).
 //
-// Collections (one level, collapsible like databases, each with a color), then the "No collection"
-// group, always shown and last: the snippets in no collection (a tray icon, no color; it can't be
-// renamed, recolored or deleted). Each snippet row: its name (its bookmark in its
-// collection's color); hovering it shows a card with the query, highlighted. On hover, a copy button
-// and ▷, which (like Enter) opens it and runs it: its tab if one is open, else a new tab linked to
-// it, on that tab's database. The row itself is not clickable.
-// Right-click a snippet: Open (without running), Run, Copy, Move to ▸, Rename (F2, in place), Delete
-// (Del, asks). Drag a snippet onto a collection (or No collection, or the list's free space) to move
-// it there. Right-click a collection: New collection, Color ▸, Rename (F2), Delete (asks; its
-// snippets move to No collection). The header's button makes a new collection.
+// Collections first (one level, each with a color; clicking one opens or closes its folder): those for
+// the database in use, then those for any, then those for other databases, folded. Then the snippets in
+// no collection, with no folder around them. Each snippet row: its name (its bookmark in its
+// collection's color); hovering it shows a card with the query, highlighted. The row itself is not
+// clickable: on hover, a copy button and ▷, which (like Enter) opens it and runs it, in its tab if one is
+// open, else in a new tab linked to it.
+//
+// It runs on its collection's database, whatever tab is active; if that one is not here, it opens
+// without running. Any other snippet runs on the database in use (dbs.inUse), or asks if there is none.
+//
+// Right-click a snippet: Run on ... (each choice by its name), Open without running, Copy, Move to ▸,
+// Rename (F2, in place), Delete (Del, asks). Drag a snippet onto a collection (or the list's free space,
+// for none) to move it there. Right-click a collection: New collection, Database ▸, Color ▸, Rename
+// (F2), Delete (asks; its snippets stay, in none). Drag one onto a database to make it that one's.
 
 import * as actions from "../actions.js";
-import { button, confirmDialog, contextMenu, empty, h, promptDialog, toast } from "../dom.js";
+import * as dbs from "../dbs.js";
+import { button, confirmDialog, contextMenu, empty, h, toast } from "../dom.js";
 import { icon } from "../icons.js";
 import * as snippets from "../snippets.js";
+import { databaseItems, DRAG_COLLECTION, linked } from "./collection-links.js";
 import { ago, attachQueryCard, hideQueryCard } from "./query-card.js";
 import { swapRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
+import { newCollectionDialog } from "./snippet-dialog.js";
+import { openOnly, run, runItems } from "./snippet-run.js";
 
 const DRAG = "application/x-tucodb-snippet";
 
@@ -30,50 +38,40 @@ const colorClass = (name) => {
   return color ? ` coll-${color}` : "";
 };
 
-/** Ask for a new collection: a name (unique, not empty) and a color. Creates it; resolves to its name, or null. */
-async function askNewCollection() {
-  const got = await promptDialog({
-    title: "New collection", label: "Name", confirm: "Create",
-    validate: (v) => snippets.collectionNameError(v),
-    swatches: { label: "Color", options: snippets.COLORS, value: snippets.nextColor() },
-  });
-  return got ? snippets.addCollection(got.text, got.swatch) : null;
-}
-
 /** Fills the Snippets section (sections.js). */
 export function initSnippetList(section) {
   const list = h("div", { class: "tree snips", role: "tree", "aria-label": "Snippets", onKeydown: treeKeys });
   const none = empty({ icon: "bookmark", text: "No saved queries" });
   section.body.replaceChildren(list, none);
-  section.body.classList.add("snips-body"); // fills the section: its free space is a drop target (No collection)
+  section.body.classList.add("snips-body"); // fills the section: its free space is a drop target (no collection)
   let editing = null; // { key, row } while a name is being edited (key: a row id)
-  const closed = new Set(); // collections shown collapsed ("" for No collection)
+  const toggled = new Map(); // collection name -> open, for those the user opened or closed
   let count = snippets.all().length;
+
+  const isInUse = (c) => !!c.db && snippets.sameLink(c.db, snippets.linkTo(dbs.inUse()));
+  /** 0: for the database in use, 1: for any, 2: for another one, 3: for one that is not here. */
+  const rank = (c) => (!c.db ? 1 : isInUse(c) ? 0 : linked(c.db) ? 2 : 3);
+  const isOpen = (c) => toggled.get(c.name) ?? (rank(c) < 2 || !dbs.inUse());
 
   function draw() {
     const all = snippets.all();
-    const colls = snippets.collections();
+    const colls = snippets.collections().sort((a, b) => rank(a) - rank(b)); // stable: by name within each
     if (all.length > count && !section.isOpen()) section.setOpen(true); // the first save shows where it went
     count = all.length;
     section.setCount(all.length || null);
     none.hidden = all.length > 0 || colls.length > 0;
 
     const rows = [];
+    const snip = (s, depth) => rows.push(editing?.key === `snip:${s.id}` ? editing.row : snipRow(s, depth));
     for (const c of colls) {
       const items = snippets.inCollection(c.name);
-      const open = !closed.has(c.name);
+      const open = isOpen(c);
       rows.push(editing?.key === `coll:${c.name}` ? editing.row : collectionRow(c, items.length, open));
       if (!open) continue;
       if (!items.length) rows.push(treeNote(1, "Empty: drag snippets here"));
-      for (const s of items) rows.push(editing?.key === `snip:${s.id}` ? editing.row : snipRow(s, 1));
+      for (const s of items) snip(s, 1);
     }
-    const loose = snippets.inCollection(null);
-    const looseOpen = !closed.has("");
-    rows.push(noneRow(loose.length, looseOpen));
-    if (looseOpen) {
-      if (!loose.length) rows.push(treeNote(1, "Empty"));
-      for (const s of loose) rows.push(editing?.key === `snip:${s.id}` ? editing.row : snipRow(s, 1));
-    }
+    for (const s of snippets.inCollection(null)) snip(s, 0);
 
     const focused = document.activeElement?.closest?.(".tree-row")?.dataset.id;
     if (editing) list.replaceChildren(...rows); // the field keeps its focus: no animation
@@ -83,15 +81,19 @@ export function initSnippetList(section) {
   // ---------- Rows ----------
 
   function collectionRow(c, n, open) {
+    const link = c.db && h("span", { class: `coll-db${isInUse(c) ? " now" : ""}${linked(c.db) ? "" : " gone"}` }, icon("link"), c.db.name);
     const el = treeRow({
-      id: `coll:${c.name}`, depth: 0, kind: `coll${colorClass(c.name)}`, icon: "folder", name: c.name, meta: String(n), expanded: open,
-      title: `${c.name}: ${n} ${n === 1 ? "snippet" : "snippets"}`,
-      onToggle: () => { if (open) closed.add(c.name); else closed.delete(c.name); draw(); },
+      id: `coll:${c.name}`, depth: 0, kind: `coll${colorClass(c.name)}`, icon: open ? "folder" : "folderShut",
+      name: c.name, meta: link ?? String(n), expanded: open,
+      title: [`${c.name}: ${n} ${n === 1 ? "snippet" : "snippets"}`,
+        c.db ? `For ${c.db.name} · ${snippets.placeName(c.db)}${linked(c.db) ? "" : " (not here now)"}` : "For any database"].join("\n"),
+      onToggle: () => { toggled.set(c.name, !open); draw(); },
       onMenu: (e) => contextMenu(e, [
         { icon: "folderPlus", label: "New collection", onClick: () => newCollection() },
         "-",
+        { icon: "db", label: `Database: ${c.db?.name ?? "any"}`, items: databaseItems(c) },
         { icon: "palette", label: "Color", items: snippets.COLORS.map((k) => ({
-          swatch: k, label: k[0].toUpperCase() + k.slice(1), checked: c.color === k, onClick: () => snippets.setCollectionColor(c.name, k),
+          swatch: k, label: k[0].toUpperCase() + k.slice(1), checked: c.color === k, onClick: () => snippets.setCollection(c.name, { color: k }),
         })) },
         { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => renameCollection(c.name) },
         { icon: "trash", label: "Delete", kbd: "Del", danger: true, onClick: () => removeCollection(c.name, n) },
@@ -102,40 +104,28 @@ export function initSnippetList(section) {
       },
     });
     el.dataset.collection = c.name;
-    return el;
-  }
-
-  /** The group of snippets in no collection: like a collection, but it can't be renamed, recolored or deleted. */
-  function noneRow(n, open) {
-    const el = treeRow({
-      id: "none", depth: 0, kind: "coll none", icon: "inbox", name: snippets.NO_COLLECTION, meta: String(n), expanded: open,
-      title: `${n} ${n === 1 ? "snippet" : "snippets"} in no collection`,
-      onToggle: () => { if (open) closed.add(""); else closed.delete(""); draw(); },
-      onMenu: (e) => contextMenu(e, [{ icon: "folderPlus", label: "New collection", onClick: () => newCollection() }]),
-    });
-    el.dataset.collection = "";
+    draggable(el, DRAG_COLLECTION, c.name, "link");
     return el;
   }
 
   function snipRow(s, depth) {
-    const open = (run = false) => actions.run("openSnippet", s, { run });
     const el = treeRow({
       id: `snip:${s.id}`, depth, kind: `snip${colorClass(s.collection)}`, icon: "bookmark", name: s.name,
-      onOpen: () => open(true), action: { icon: "play", label: "Run it" },
+      onOpen: () => run(s, el), action: { icon: "play", label: "Run it" },
       extra: [{ icon: "copy", label: "Copy query", onClick: () => copy(s.text) }],
       onMenu: (e) => contextMenu(e, [
-        { icon: "terminal", label: "Open", onClick: () => open(false) },
-        { icon: "play", label: "Run it", kbd: "Enter", onClick: () => open(true) },
+        ...runItems(s),
+        "-",
+        { icon: "terminal", label: "Open without running", onClick: () => openOnly(s) },
         { icon: "copy", label: "Copy query", onClick: () => copy(s.text) },
         "-",
         { icon: "folder", label: "Move to", items: [
-          { icon: "inbox", label: snippets.NO_COLLECTION, checked: !s.collection, onClick: () => move(s, null) },
+          { icon: "bookmark", label: snippets.NO_COLLECTION, checked: !s.collection, onClick: () => move(s, null) },
           ...snippets.collections().map((c) => ({ icon: "folder", color: c.color, label: c.name, checked: s.collection === c.name, onClick: () => move(s, c.name) })),
           "-",
           { icon: "folderPlus", label: "New collection…", onClick: () => newCollection(s) },
         ] },
         { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => renameSnippet(s) },
-        "-",
         { icon: "trash", label: "Delete", kbd: "Del", danger: true, onClick: () => remove(s) },
       ]),
       onKeydown: (e) => {
@@ -144,23 +134,28 @@ export function initSnippetList(section) {
       },
     });
     el.dataset.collection = s.collection ?? "";
-    el.draggable = true;
-    el.addEventListener("dragstart", (e) => {
-      hideQueryCard();
-      e.dataTransfer.setData(DRAG, s.id);
-      e.dataTransfer.effectAllowed = "move";
-      el.classList.add("dragging");
-    });
-    el.addEventListener("dragend", () => { el.classList.remove("dragging"); clearDrop(); });
+    draggable(el, DRAG, s.id, "move");
     attachQueryCard(el, () => ({ name: s.name, when: `Saved ${ago(s.at)}`, text: s.text }));
     return el;
   }
 
-  // ---------- Drag a snippet onto a collection (or No collection, or the free space) ----------
+  // ---------- Drag a snippet onto a collection (or the free space, for none) ----------
 
-  let dropAt; // the collection being hovered ("" for No collection), to highlight it
+  function draggable(el, type, value, effect) {
+    el.draggable = true;
+    el.addEventListener("dragstart", (e) => {
+      hideQueryCard();
+      e.dataTransfer.setData(type, value);
+      e.dataTransfer.effectAllowed = effect;
+      el.classList.add("dragging");
+    });
+    el.addEventListener("dragend", () => { el.classList.remove("dragging"); clearDrop(); });
+  }
+
+  let dropAt; // the collection being hovered ("" for none), to highlight it
   const clearDrop = () => {
     dropAt = undefined;
+    list.classList.remove("drop-over");
     list.querySelectorAll(".drop-over").forEach((r) => r.classList.remove("drop-over"));
   };
   /** The collection a drop at this target goes to: its row or a row in it, else none (""). */
@@ -174,7 +169,7 @@ export function initSnippetList(section) {
     if (c === dropAt) return;
     clearDrop();
     dropAt = c;
-    list.querySelector(`.tree-row[data-id="${CSS.escape(c ? `coll:${c}` : "none")}"]`)?.classList.add("drop-over");
+    (c ? list.querySelector(`.tree-row[data-id="${CSS.escape(`coll:${c}`)}"]`) : list)?.classList.add("drop-over");
   });
   list.addEventListener("dragleave", (e) => { if (!list.contains(e.relatedTarget)) clearDrop(); });
   list.addEventListener("drop", (e) => {
@@ -190,17 +185,17 @@ export function initSnippetList(section) {
   // ---------- Actions ----------
 
   function move(s, name) {
-    closed.delete(name ?? ""); // show where it went
+    if (name) toggled.set(name, true); // show where it went
     snippets.update(s.id, { collection: name });
-    toast(`Moved "${s.name}" to ${name ?? snippets.NO_COLLECTION}`, name ? "folder" : "inbox");
+    toast(name ? `Moved "${s.name}" to ${name}` : `"${s.name}" is in no collection`, name ? "folder" : "bookmark");
   }
 
   async function newCollection(s = null) {
-    const name = await askNewCollection();
+    const name = await newCollectionDialog(s ? null : dbs.inUse());
     if (!name) return;
-    closed.delete(name);
+    toggled.set(name, true);
     section.setOpen(true);
-    if (s?.id) move(s, name);
+    if (s) move(s, name);
     else draw();
   }
 
@@ -213,7 +208,7 @@ export function initSnippetList(section) {
   function renameCollection(old) {
     startEdit(`coll:${old}`, old, "folder", (name) => snippets.collectionNameError(name, old), (name) => {
       if (name === old) return;
-      if (closed.delete(old)) closed.add(name);
+      if (toggled.has(old)) toggled.set(name, toggled.get(old));
       snippets.renameCollection(old, name);
     });
   }
@@ -263,7 +258,7 @@ export function initSnippetList(section) {
   }
 
   async function removeCollection(name, n) {
-    const text = n ? `Its ${n === 1 ? "snippet moves" : `${n} snippets move`} to ${snippets.NO_COLLECTION}; ${n === 1 ? "it is" : "they are"} not deleted.` : "It is empty.";
+    const text = n ? `Its ${n === 1 ? "snippet stays" : `${n} snippets stay`}, in no collection.` : "It is empty.";
     if (!(await confirmDialog({ title: `Delete the collection "${name}"?`, text, confirm: "Delete collection", danger: true }))) return;
     snippets.removeCollection(name);
     toast(`Deleted the collection "${name}"`, "trash");

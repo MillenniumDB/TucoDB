@@ -1,9 +1,8 @@
-// The sample databases (js/samples.js) as UI, in two places:
-//   Home                a card per sample: a drawing of its graph, its questions, its size and Open.
-//                       A question opens in a new tab and runs, loading the sample first if needed;
-//                       hovering it shows the whole query.
-//   Import data drawer  a row per sample.
-// Open, like a row, loads the sample and opens a query tab on it. A check marks the loaded ones.
+// The sample databases (js/samples.js) on Home, always run in this browser: a card per sample, with a
+// drawing of its graph, its questions, its size and Open. A question opens in a new tab and runs, loading
+// the sample first if needed; hovering it shows the whole query. Open loads the sample and opens a query
+// tab on it. A check marks the loaded ones. To put one on a server, or to keep its queries as snippets,
+// import it (shell/import.js).
 
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
@@ -70,26 +69,4 @@ export function createSampleCards() {
   const draw = () => draws.forEach((fn) => fn());
   draw();
   return { el, dispose: dbs.onChange(draw) };
-}
-
-/** The drawer's rows. onOpen() is called once a sample is loaded and its tab is open. */
-export function createSampleList({ onOpen }) {
-  const el = h("div", { class: "sample-list" });
-  const draws = samples.SAMPLES.map((sample) => {
-    const end = h("span", { class: "sample-end" });
-    const row = h("button", { type: "button", class: "sample-row",
-      onClick: async () => { if (await open(sample)) onOpen(); } },
-    h("span", { class: "sample-icon" }, icon(sample.icon)),
-    h("span", { class: "sample-title" }, h("b", { text: sample.title }), h("small", { text: sample.size })), end);
-    el.append(row);
-    return () => {
-      const { mark, title } = state(sample);
-      row.title = `${sample.text}\n${title}`;
-      end.replaceChildren(mark);
-    };
-  });
-  const draw = () => draws.forEach((fn) => fn());
-  dbs.onChange(draw);
-  draw();
-  return el;
 }

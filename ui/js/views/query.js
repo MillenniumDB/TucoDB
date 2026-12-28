@@ -5,13 +5,15 @@
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import * as history from "../history.js";
-import { button, contextMenu, h, menu, promptDialog, toast } from "../dom.js";
+import { button, contextMenu, h, menu, toast } from "../dom.js";
 import { createEditor } from "../editor/editor.js";
 import { duration, mutationSummary, plural } from "../format.js";
 import { icon } from "../icons.js";
 import { tip } from "../platform.js";
 import * as settings from "../settings.js";
 import * as snippets from "../snippets.js";
+import { placeMark } from "../shell/place.js";
+import { saveSnippetDialog } from "../shell/snippet-dialog.js";
 import { setTabDirty } from "../shell/tab.js";
 import { splitter } from "../shell/split.js";
 import { createResultSet } from "./result-set.js";
@@ -88,6 +90,10 @@ export function create(params = {}, api = null) {
     const db = target();
     if (!db) {
       toast("No database yet: import data or start an empty one first", "info");
+      return;
+    }
+    if (dbs.trouble(db)) {
+      toast(cannotRun(db), "info", 3000);
       return;
     }
     let text = override ?? queryText();
@@ -195,7 +201,7 @@ export function create(params = {}, api = null) {
   let running = false;
   function setRunning(on) {
     running = on;
-    setRunEnabled(!on && !!target());
+    setRunEnabled(!on && !cannotRun(target()));
     stopBtn.disabled = !on;
     timer.classList.toggle("running", on);
     clearInterval(tick);
@@ -216,9 +222,9 @@ export function create(params = {}, api = null) {
 
   // Each tab runs against its own database, picked in its chip; tabs never change each other's.
   // A new tab starts on params.db (opened from the Explorer), the active tab's database, or (from Home)
-  // the most recently loaded one.
+  // the last one used, else the most recently loaded one.
   // A tab with no database (none loaded yet, or its own was deleted) takes the next one that is loaded.
-  let mine = params.db ?? dbs.getCurrent() ?? dbs.all().at(-1) ?? null; // from Home: the newest one
+  let mine = params.db ?? dbs.inUse() ?? dbs.all().at(-1) ?? null;
   let known = new Set(dbs.all());
   const target = () => (mine && dbs.all().includes(mine) ? mine : null);
 
@@ -236,22 +242,36 @@ export function create(params = {}, api = null) {
     else showDb();
   }
 
+  /** Why nothing can run on db now, or null if it can. */
+  function cannotRun(db) {
+    if (!db) return "No database yet: import data or start an empty database to run queries";
+    const trouble = dbs.trouble(db);
+    if (!trouble) return null;
+    return db.server.state === "auth" ? `${db.server.label} needs a token: enter it in the Explorer`
+      : `${db.server.label} is offline: it reconnects by itself when the server answers`;
+  }
+
+  // The chip: the place's icon (a server's has a dot, red when offline), the name and the place. The
+  // place is what tells metro in memory from metro on a server.
   function showDb() {
     const db = target();
     const loaded = dbs.all();
-    dbChip.title = db?.server ? `This tab runs against ${db.name} on ${db.server.label}` : "Database this tab runs against";
-    dbChip.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }), db ? db.name : "No database", icon("chevD"));
+    const reason = cannotRun(db);
+    dbChip.title = !db ? "Database this tab runs against"
+      : `This tab runs against ${db.name}, ${db.server ? `on ${db.server.label}` : "in this browser"}${reason ? `\n${reason}` : ""}`;
+    dbChip.replaceChildren(...(db ? [placeMark(db.server), h("b", { text: db.name }), h("span", { class: "chip-place", text: dbs.placeOf(db) })]
+      : [h("span", { class: "dot idle" }), "No database"]), icon("chevD"));
     dbMenu.setItems([
       ...(loaded.length
-        ? loaded.map((d) => ({ icon: "db", label: d.name, hint: d.server ? `On ${d.server.label}` : d.storage === "file" ? "File" : "In memory", checked: d === db, onClick: () => pick(d) }))
+        ? loaded.map((d) => ({ icon: dbs.placeIcon(d), label: d.name, hint: [dbs.placeOf(d), dbs.trouble(d)].filter(Boolean).join(" · "), checked: d === db, onClick: () => pick(d) }))
         : [{ icon: "db", label: "No databases loaded", disabled: true }]),
       "-",
       { icon: "upload", label: "Import data…", act: "toggleImport" },
     ]);
-    if (!set?.running) setRunEnabled(!!db);
+    if (!set?.running) setRunEnabled(!reason);
     // A disabled button shows no tooltip in every browser: the wrapper carries the reason.
-    runBtn.title = db ? tip("Run", "Ctrl+Enter") : "";
-    runBtn.parentElement.title = db ? "" : "No database yet: import data or start an empty database to run queries";
+    runBtn.title = reason ? "" : tip("Run", "Ctrl+Enter");
+    runBtn.parentElement.title = reason ?? "";
     results.setHasDb(!!db);
   }
   showDb();
@@ -319,23 +339,10 @@ export function create(params = {}, api = null) {
   async function saveNew() {
     const text = ed.text();
     if (!text.trim()) { toast("Nothing to save: write a query first", "info"); return; }
-    const got = await promptDialog({
-      title: "Save as snippet", label: "Name", confirm: "Save",
-      value: api?.title?.match(/^Untitled-\d+$/) ? snippets.suggestName(text) : api?.title ?? snippets.suggestName(text),
-      select: {
-        label: "Collection", value: null,
-        options: [{ value: null, label: snippets.NO_COLLECTION, icon: "inbox" }, ...snippets.collections().map((c) => ({ value: c.name, label: c.name, color: c.color }))],
-        // Existing / New: New asks for the new collection's name and color right here.
-        create: {
-          name: "New collection name", placeholder: "Collection name",
-          validate: (v) => snippets.collectionNameError(v),
-          colors: { options: snippets.COLORS, value: snippets.nextColor() },
-        },
-      },
-    });
+    const named = api?.title && !/^Untitled-\d+$/.test(api.title);
+    const got = await saveSnippetDialog({ name: named ? api.title : snippets.suggestName(text), db: target() });
     if (!got) return;
-    const collection = got.choice?.create ? snippets.addCollection(got.choice.create, got.choice.color) : got.choice;
-    const s = snippets.add({ name: got.text, text, collection });
+    const s = snippets.add({ ...got, text });
     snippetId = s.id;
     api?.setTitle(s.name);
     showSnippet();
@@ -378,6 +385,12 @@ export function create(params = {}, api = null) {
     save,
     /** The database this tab runs against, or null. */
     db: target,
+    /** Change it, unless a query is running: then it returns false. */
+    use(db) {
+      if (set?.running) return false;
+      if (target() !== db) pick(db);
+      return true;
+    },
     text: () => ed.text(),
     snippetId: () => snippetId,
     switchPane,

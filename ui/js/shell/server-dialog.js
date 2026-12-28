@@ -11,13 +11,13 @@ export function connectDialog(server = null) {
       class: "input mono", type: "text", id: "server-url", spellcheck: "false", autocomplete: "off",
       placeholder: "http://127.0.0.1:7687", value: server?.url ?? "", readOnly: !!server,
     });
-    const token = h("input", { class: "input mono", type: "password", id: "server-token", autocomplete: "off", placeholder: "Only if the server asks for one" });
+    const token = h("input", { class: "input mono", type: "password", id: "server-token", autocomplete: "off" });
     const error = h("div", { class: "dialog-error", role: "alert", hidden: true });
     const ok = button({ label: "Connect", variant: "primary" });
     const cancel = button({ label: "Cancel", class: "btn outline" });
     const form = h("form", { class: "dialog-form", novalidate: true },
       h("label", { class: "dialog-label", for: url.id, text: "URL" }), url,
-      h("label", { class: "dialog-label", for: token.id, text: "Token" }), token,
+      h("label", { class: "dialog-label", for: token.id }, "Token", !server && h("span", { class: "optional", text: "optional" })), token,
       h("small", { text: "Kept until you close this browser tab." }),
       error, h("div", { class: "dialog-foot" }, cancel, ok));
     const title = server ? `Token for ${server.label}` : "Connect to a server";

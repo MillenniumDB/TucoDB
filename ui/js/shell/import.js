@@ -1,122 +1,218 @@
-// Import data drawer. Opened by the upload button in the Explorer, the Home card and the
-// "Import data…" item of each tab's database chip, or by dropping files anywhere on the page.
+// Import data drawer. Opened by the upload button in the Explorer, the Home card, the "Import data…"
+// item of each tab's database chip and the + of each place in the Explorer, or by dropping files
+// anywhere on the page.
 //
-// Two steps: first pick files (or ask for an empty database, or load a sample at once), then review the list, name each
-// database and import (shell/import-list.js).
+// Two screens: where it goes and what it is (this file; "what" shows once "where" is chosen), then the
+// name of each database, where they load too (import-names.js). What it is, is one of three: files,
+// samples (each at most once) or one empty database. Switching keeps what was chosen in the others, but
+// only the one shown is imported.
 
 import * as actions from "../actions.js";
+import * as dbs from "../dbs.js";
 import { button, drawer, dropZone, h, toast } from "../dom.js";
-import * as servers from "../servers.js";
-import { ACCEPT, FORMATS } from "../files.js";
+import { ACCEPT, browserLimit, check, FORMATS, size } from "../files.js";
 import { icon } from "../icons.js";
-import { createImportList } from "./import-list.js";
-import { createSampleList } from "./samples.js";
+import { SAMPLES } from "../samples.js";
+import * as servers from "../servers.js";
+import { createImportNames } from "./import-names.js";
+import { initPageDrop } from "./page-drop.js";
+import { placeMark } from "./place.js";
+
+const KINDS = [
+  { id: "files", icon: "upload", title: "Files", text: ".db or .qm" },
+  { id: "samples", icon: "graph", title: "Samples", text: `${SAMPLES.length} ready to use` },
+  { id: "empty", icon: "db", title: "Empty", text: "One, from zero" },
+];
 
 export function initImport() {
-  // Where to: the browser, or a server that takes new databases. Asked only when there is one.
-  let target = null;
-  const select = h("select", { class: "input", id: "import-target", onChange: () => setTarget(servers.all().find((s) => s.url === select.value) ?? null) });
-  const where = h("div", { class: "field imp-target" }, h("label", { for: select.id, text: "Import to" }), select);
-  function drawTargets() {
-    const open = servers.all().filter(servers.canCreate);
-    if (target && !open.includes(target) && list.phase !== "running") target = null;
-    select.replaceChildren(h("option", { value: "", text: "This browser" }), ...open.map((s) => h("option", { value: s.url, text: s.label })));
-    select.value = target?.url ?? "";
-    where.hidden = !open.length;
-    setTarget(target);
+  // to: undefined until chosen, null for this browser, or a server. asked: the user chose it.
+  let to, asked, kind, files, rejected;
+  const picked = new Set(); // sample ids
+  function clear() {
+    to = undefined;
+    asked = false;
+    kind = null;
+    files = []; // { file, kind }
+    rejected = [];
+    picked.clear();
   }
-  function setTarget(server) {
-    target = server;
-    note.textContent = server
-      ? `Files are uploaded to ${server.label}, where everyone with access to it can use them.`
-      : "Files are read in this browser tab and never uploaded. Databases live in memory until you close the tab.";
-    samplesBox.hidden = !!server;
-    limits.textContent = server ? "Compressed .qm files too: .gz, .bz2, .zst, .xz" : LIMITS;
-    list.validate();
+  clear();
+
+  // ---------- Where ----------
+
+  const whereTiles = h("div", { class: "tiles" });
+  const whereNum = h("span", { class: "step-num" });
+  function drawWhere() {
+    const all = servers.all();
+    if (to && !all.includes(to)) { to = undefined; asked = false; }
+    // With one place to go there is nothing to ask; with more, the user says which.
+    if (!asked) to = all.some(servers.canCreate) ? undefined : null;
+    whereTiles.replaceChildren(
+      tile(placeMark(null), "This browser", "Memory, only you", to === null, () => choose(null)),
+      ...all.map((s) => {
+        const no = servers.noCreate(s);
+        return tile(placeMark(s), s.label, no ? no[0].toUpperCase() + no.slice(1) : "Saved, shared", to === s, () => choose(s), { disabled: !!no });
+      }),
+      ...(all.length ? [] : [h("button", { type: "button", class: "tile", data: { act: "connectServer" } }, icon("plus"), h("span", {}, h("b", { text: "Connect…" }), h("small", { text: "to a server" })))]));
+    done(whereNum, 1, to !== undefined);
+  }
+  function choose(place) {
+    to = place;
+    asked = true;
+    draw();
   }
 
-  const list = createImportList({ target: () => target, onChange: () => show(), onDone: () => { panel.close(); list.reset(); } });
+  // ---------- What ----------
 
-  const LIMITS = `Max file size: ${FORMATS.map((f) => `${f.label} for ${f.ext}`).join(", ")}`;
-  const limits = h("span", { text: LIMITS });
-  const samplesBox = h("div", {},
-    h("div", { class: "or-sep", text: "or try a sample" }),
-    createSampleList({ onOpen: () => panel.close() }));
-  const pick = h("div", {},
-    dropZone({
-      big: true,
-      title: ["Drag and drop files here, or ", h("b", { text: "select files" })],
-      label: "Drag and drop files here, or select files",
-      lines: [
-        ["Supported formats: ", h("code", { text: ".qm" }), " and ", h("code", { text: ".db" })],
-        limits,
-      ],
-      accept: ACCEPT,
-      onFiles: (files) => list.addFiles(files),
-    }),
-    h("div", { class: "or-sep", text: "or" }),
-    button({ label: "Start with an empty database", icon: "zap", class: "btn outline block", onClick: () => list.addEmpty() }),
-    samplesBox);
+  const whatTiles = h("div", { class: "tiles three", role: "group", "aria-label": "What to import" });
+  const whatNum = h("span", { class: "step-num" });
+  const dropTitle = h("span");
+  const limits = h("span");
+  const drop = dropZone({
+    title: dropTitle, label: "Drop files or click to choose", accept: ACCEPT, onFiles: addFiles,
+    lines: [["Formats: ", h("code", { text: ".db" }), " and ", h("code", { text: ".qm" })], limits],
+  });
+  const fileRows = h("div", { class: "file-rows" });
+  const rejectedBox = h("div", { class: "imp-rejected", hidden: true });
+  const filesPanel = h("div", {}, drop, fileRows, rejectedBox);
+  const samplesPanel = h("div", { class: "sample-list", role: "group", "aria-label": "Samples" });
 
-  const note = h("p", { class: "drawer-note" });
-  const panel = drawer({ title: "Import data", toggles: '[data-act="toggleImport"]', body: [where, pick, list.el, note], foot: list.foot });
-  const footEl = panel.el.querySelector(".drawer-foot");
+  /** Why a file can't go to the chosen place, or null. */
+  const fileProblem = (f) => (to === null ? browserLimit(f.file) : null);
 
-  // The review list replaces the picker while it has rows; the drop zone comes back when it empties.
-  function show() {
-    pick.hidden = list.active;
-    list.el.hidden = !list.active;
-    footEl.hidden = !list.active;
-    select.disabled = list.phase !== "review";
+  function drawWhat() {
+    what.hidden = to === undefined && !files.length;
+    whatTiles.replaceChildren(...KINDS.map((k) => tile(icon(k.icon), k.title, k.text, kind === k.id, () => { kind = k.id; draw(); })));
+    done(whatNum, 2, !!items().length);
+    filesPanel.hidden = kind !== "files";
+    samplesPanel.hidden = kind !== "samples";
+
+    dropTitle.textContent = files.length ? "Add more files" : "Drop files or click to choose";
+    limits.textContent = to ? "Also compressed .qm: .gz, .bz2, .zst, .xz" : `Up to ${FORMATS.map((f) => `${f.label} for ${f.ext}`).join(", ")}`;
+    fileRows.replaceChildren(...files.map((f) => {
+      const problem = fileProblem(f);
+      return h("div", { class: problem ? "bad" : null }, icon("file"), h("span", {}, f.file.name, problem && h("small", { text: problem })),
+        h("small", { text: size(f.file.size) }),
+        button({ icon: "x", size: "sm", title: "Remove", onClick: () => { files = files.filter((x) => x !== f); draw(); } }));
+    }));
+    rejectedBox.hidden = !rejected.length;
+    rejectedBox.replaceChildren(icon("ban"), h("div", {}, h("b", { text: "Not added" }), rejected.map(({ file, reason }) => h("span", { text: `${file.name} ${reason}` }))));
+
+    samplesPanel.replaceChildren(...SAMPLES.map((s) => {
+      const on = picked.has(s.id);
+      return h("button", {
+        type: "button", class: `sample-row${on ? " on" : ""}`, role: "checkbox", "aria-checked": String(on), title: s.text, data: { id: s.id },
+        onClick: () => { if (!picked.delete(s.id)) picked.add(s.id); draw(); },
+      }, h("span", { class: "sample-icon" }, icon(s.icon)), h("span", { class: "sample-title" }, h("b", { text: s.title }), h("small", { text: s.size })),
+      h("span", { class: "check-box" }, on && icon("check")));
+    }));
   }
-  show();
-  drawTargets();
-  servers.onChange(drawTargets);
 
+  function addFiles(list) {
+    const { accepted, rejected: bad } = check(list);
+    const same = (a, b) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+    for (const f of accepted) if (!files.some((x) => same(x.file, f.file))) files.push(f);
+    rejected = bad;
+    kind = "files";
+    draw();
+  }
+
+  /** What to import, for the names screen: { key, kind, base, icon, from, detail, file?, sample? }. */
+  function items() {
+    if (kind === "files") return files.map(({ file, kind }) => ({ key: file, kind, file, base: dbs.baseName(file), icon: "file", from: file.name, detail: size(file.size) }));
+    if (kind === "samples") return SAMPLES.filter((s) => picked.has(s.id)).map((s) => ({ key: s.id, kind: "qm", sample: s, base: s.id, icon: s.icon, from: s.title, detail: "Sample" }));
+    return kind === "empty" ? [{ key: "empty", kind: "empty", base: "untitled", icon: "db", from: "Empty database", detail: "" }] : [];
+  }
+
+  // ---------- The screens ----------
+
+  const heading = (num, text) => h("div", { class: "step-head" }, num, text);
+  const what = h("div", { class: "step" }, heading(whatNum, "What do you want to import?"), whatTiles, filesPanel, samplesPanel);
+  const pickScreen = h("div", {}, h("div", { class: "step" }, heading(whereNum, "Where should it go?"), whereTiles), what);
+  const why = h("span", { class: "imp-why" });
+  const next = button({ label: "Next", variant: "primary", onClick: () => names.start(to, items()) });
+  const pickFoot = h("div", { class: "imp-foot" }, why, next);
+
+  const names = createImportNames({
+    onChange: draw,
+    isOpen: () => panel.el.classList.contains("on"),
+    onClose: () => panel.close(),
+    onAgain: () => { names.reset(); clear(); draw(); },
+  });
+
+  const sub = h("small");
+  const panel = drawer({ title: "Import data", toggles: '[data-act="toggleImport"]', body: [pickScreen, names.el], foot: [pickFoot, names.foot] });
+  const title = panel.el.querySelector("h2");
+  title.after(sub);
+
+  /** What is missing to go on, or null. */
+  function missing() {
+    if (to === undefined) return "Choose a place";
+    if (to && !servers.canCreate(to)) return `${to.label}: ${servers.noCreate(to)}`;
+    if (!kind) return "Choose one of the three";
+    if (!items().length) return kind === "files" ? "Add a file" : "Tick a sample";
+    return kind === "files" && files.some(fileProblem) ? "Some files can't go there" : null;
+  }
+
+  function draw() {
+    const picking = names.phase === "off";
+    title.textContent = names.phase === "finished" ? "Import finished" : "Import data";
+    sub.textContent = picking ? "1 of 2" : names.phase === "review" ? "Names · 2 of 2" : "";
+    pickScreen.hidden = pickFoot.hidden = !picking;
+    names.el.hidden = names.foot.hidden = picking;
+    if (!picking) return;
+    keepFocus(pickScreen, () => { drawWhere(); drawWhat(); });
+    const m = missing();
+    why.textContent = m ?? "";
+    next.disabled = !!m;
+  }
+  draw();
+  servers.onChange(() => { if (names.phase === "off") draw(); else names.placesChanged(); });
+
+  // ---------- Opening ----------
+
+  /** place: where to import to, already chosen: a server, or "browser". */
+  function open(place) {
+    if (names.phase === "finished") { names.reset(); clear(); }
+    if (place && names.phase === "running") toast("Wait for the current import to finish", "alert");
+    else if (place) { names.reset(); choose(place === "browser" ? null : place); }
+    draw();
+    panel.open();
+  }
+  actions.register("openImport", open);
+  actions.register("toggleImport", () => (panel.el.classList.contains("on") ? panel.close() : open()));
+
+  function takeFiles(list, place) {
+    open(place);
+    if (names.phase === "running") { toast("Wait for the current import to finish", "alert"); return; }
+    names.reset();
+    addFiles(list);
+  }
   // Files dropped on the open drawer join the list (the drop zone handles its own drops first).
   panel.el.addEventListener("dragover", (e) => e.preventDefault());
   panel.el.addEventListener("drop", (e) => {
     if (e.defaultPrevented || !e.dataTransfer?.files.length) return;
     e.preventDefault();
-    if (!list.addFiles([...e.dataTransfer.files])) toast("Wait for the current import to finish", "alert");
+    takeFiles([...e.dataTransfer.files]);
   });
-
-  // A finished import is cleared once it is out of sight, so the next open starts fresh.
-  const open = (server) => {
-    if (list.phase === "finished") list.reset();
-    if (server && list.phase === "review") { target = server; drawTargets(); }
-    panel.open();
-  };
-  actions.register("openImport", open); // with a server: to import into it
-  actions.register("toggleImport", () => (panel.el.classList.contains("on") ? panel.close() : open()));
-
-  initPageDrop((files) => {
-    open();
-    if (!list.addFiles(files)) toast("Wait for the current import to finish", "alert");
-  });
+  initPageDrop(takeFiles);
 }
 
-/** Files dragged anywhere over the page: a full-window target appears, and dropping adds them. */
-function initPageDrop(onFiles) {
-  const overlay = h("div", { class: "page-drop", "aria-hidden": "true" },
-    h("div", {}, icon("upload"), h("b", { text: "Drop to import" }), h("span", { text: ".db and .qm files" })));
-  document.body.append(overlay);
-  const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
-  let depth = 0; // dragenter/dragleave fire for every child crossed
+/** A choice among a few, as a tile: its icon, its name and a line about it. */
+function tile(ic, title, text, on, onClick, { disabled } = {}) {
+  return h("button", { type: "button", class: "tile", "aria-pressed": String(on), title, disabled, onClick },
+    ic, h("span", {}, h("b", { text: title }), h("small", { text })));
+}
 
-  const hide = () => { depth = 0; overlay.classList.remove("on"); };
-  window.addEventListener("dragenter", (e) => {
-    if (!hasFiles(e) || document.body.classList.contains("drawer-open")) return; // the drawer has its own zone
-    depth += 1;
-    overlay.classList.add("on");
-  });
-  window.addEventListener("dragleave", () => { if (depth > 0 && --depth === 0) hide(); });
-  window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); }); // allow the drop
-  window.addEventListener("drop", (e) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault(); // never let the browser navigate to the file
-    const wasOn = overlay.classList.contains("on");
-    hide();
-    if (wasOn && e.dataTransfer.files.length) onFiles([...e.dataTransfer.files]);
-  });
+/** A step's number, or a check once it is answered. */
+function done(el, n, ok) {
+  el.classList.toggle("ok", ok);
+  el.replaceChildren(ok ? icon("check") : String(n));
+}
+
+/** Redraw what is in el and put the focus back on the same button, by its place among them. */
+function keepFocus(el, redraw) {
+  const at = [...el.querySelectorAll("button")].indexOf(document.activeElement);
+  redraw();
+  if (at >= 0) el.querySelectorAll("button")[at]?.focus({ preventScroll: true });
 }

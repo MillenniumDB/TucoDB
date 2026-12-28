@@ -255,14 +255,19 @@ export function load(sample) {
   return loading.get(sample.id);
 }
 
-async function fetchAndLoad(sample) {
+/** The sample's data, as a .qm file. */
+export async function fetchFile(sample) {
   const res = await fetch(`samples/${sample.id}.qm`);
   if (!res.ok) throw new Error(`Could not fetch the sample (${res.status})`);
-  const file = new File([await res.text()], `${sample.id}.qm`);
+  return new File([await res.text()], `${sample.id}.qm`);
+}
+
+async function fetchAndLoad(sample) {
+  const file = await fetchFile(sample);
   const { db } = await dbs.load({ kind: "qm", file, name: dbs.suggestName(sample.id), sample: sample.id, setup: sample.setup });
   return db;
 }
 
-/** The loaded database that came from this sample, if any. */
-export const find = (sample) => dbs.all().find((d) => d.sample === sample.id);
-export const isLoading = (sample) => dbs.pending().some((d) => d.sample === sample.id);
+/** The database in this browser that came from this sample, if any. */
+export const find = (sample) => dbs.local().find((d) => d.sample === sample.id);
+export const isLoading = (sample) => dbs.pending().some((d) => d.sample === sample.id && !d.server);

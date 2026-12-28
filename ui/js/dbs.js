@@ -7,6 +7,7 @@ import * as servers from "./servers.js";
 
 const loaded = [];
 let current = null;
+let last = null; // the last database that was current
 let conn = null;
 const listeners = new Set();
 
@@ -26,8 +27,18 @@ export const all = () => [...loaded, ...servers.all().flatMap((s) => s.dbs)];
 export const local = () => [...loaded];
 /** The database with this ref (what the history keeps), if it is here now. */
 export const byRef = (ref) => all().find((d) => d.ref === ref);
+/** The active tab's database, or null (on Home). */
 export const getCurrent = () => current;
+/** The active tab's database, or on Home the last one a tab was on; null if there is none yet. */
+export const inUse = () => current ?? (all().includes(last) ? last : null);
 servers.onChange(changed);
+
+/** Why db can't be used now ("offline", "needs a token"...), or null if it can. */
+export const trouble = (db) => (db.server ? servers.trouble(db.server) : null);
+/** Where it lives, in a word: its server's address, "file" or "memory". */
+export const placeOf = (db) => db.server?.label ?? db.storage;
+/** The icon of that place: a server, or a browser window. */
+export const placeIcon = (db) => (db.server ? "server" : "window");
 
 /** The browser engine's connection once started, else null: tells views whether Stop is instant. */
 export const connection = () => conn;
@@ -36,6 +47,7 @@ export const connection = () => conn;
 export function setCurrent(db) {
   if (current === db) return;
   current = db;
+  last = db ?? last;
   changed();
 }
 
@@ -112,18 +124,22 @@ export async function load(job) {
   loading.push(entry);
   changed();
   try {
-    if (entry.server) return await servers.create(entry.server, entry);
-    conn = await connect();
     let result;
-    if (entry.kind === "qm") result = await conn.importQm(entry.name, entry.file);
-    else if (entry.kind === "db") result = { db: await conn.openFile(entry.name, entry.file) };
-    else result = { db: await conn.createMemory(entry.name) };
+    if (entry.server) {
+      result = await servers.create(entry.server, entry);
+    } else {
+      conn = await connect();
+      if (entry.kind === "qm") result = await conn.importQm(entry.name, entry.file);
+      else if (entry.kind === "db") result = { db: await conn.openFile(entry.name, entry.file) };
+      else result = { db: await conn.createMemory(entry.name) };
+    }
     try {
       for (const text of entry.setup ?? []) await result.db.run(text);
     } catch (err) {
-      await result.db.close().catch(() => {});
+      await (entry.server ? servers.drop(result.db) : result.db.close()).catch(() => {}); // not left half made
       throw err;
     }
+    if (entry.server) return result;
     result.db.sample = entry.sample ?? null;
     result.db.source = entry.file?.name ?? null; // the file it came from, for messages
     loaded.push(result.db);
@@ -158,7 +174,7 @@ export async function remove(db) {
 
 // ---------- Schema: labels and property keys, for completions now and the schema tree in M6 ----------
 
-const schemas = new WeakMap(); // db -> Promise<{ nodeLabels, edgeLabels, keys }>
+const schemas = new WeakMap(); // db -> { p: Promise<{ nodeLabels, edgeLabels, keys }>, epoch: its server's then }
 
 /** Run a read query and return all its rows. */
 async function rowsOf(db, text) {
@@ -233,12 +249,14 @@ function typeName(v) {
 
 /** The labels, keys and indexes of db, loaded once and kept until schemaChanged(db). */
 export function schema(db) {
+  const epoch = db.server?.epoch;
+  if (schemas.get(db)?.epoch !== epoch) schemas.delete(db); // its server came back, or was refreshed
   if (!schemas.has(db)) {
     const p = loadSchema(db);
-    p.catch(() => schemas.delete(db)); // try again next time
-    schemas.set(db, p);
+    p.catch(() => {}); // a failure is kept too: asking again on every redraw would never end
+    schemas.set(db, { p, epoch });
   }
-  return schemas.get(db);
+  return schemas.get(db).p;
 }
 
 /** Forget db's schema after a write, so the next request reloads it. */

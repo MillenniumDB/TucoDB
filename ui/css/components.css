@@ -74,10 +74,6 @@
 .find-count { flex: none; box-sizing: content-box; width: 10ch; padding: 0 4px; text-align: center; overflow: hidden; font: 500 11.5px var(--font-mono); color: var(--tx3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .find-count.none { color: var(--bad); }
 
-/* "or" between two alternatives */
-.or-sep { display: flex; align-items: center; gap: 12px; margin: 16px 0; font-size: 12px; color: var(--tx3); }
-.or-sep::before, .or-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-
 .split-btn { display: inline-flex; }
 .split-btn > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .split-btn > .menu-wrap > .btn { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 5px; border-left: 1px solid oklch(0 0 0 / .18); }
@@ -104,6 +100,18 @@
 
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ok) 20%, transparent); }
 .dot.idle { background: var(--tx3); box-shadow: none; }
+.dot.bad { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 20%, transparent); }
+.chip b { font-weight: 600; color: var(--tx); }
+.chip :is(b, .chip-place) { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-place { font-size: .92em; color: var(--tx3); }
+.chip .ic { width: 14px; height: 14px; }
+
+/* The icon of a server with how it is doing on its corner (shell/place.js) */
+.srv-ic { position: relative; flex: none; display: inline-grid; place-items: center; }
+.srv-ic > i { position: absolute; right: -2px; bottom: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--tx3); box-shadow: 0 0 0 1.5px var(--s1); }
+.srv-ic.ready > i { background: var(--ok); }
+.srv-ic.failed > i { background: var(--bad); }
+.srv-ic.auth > i { background: var(--warn); }
 
 /* ---------- Inputs ---------- */
 .input {
@@ -232,10 +240,6 @@
 .drop:hover .ic, .drop:focus-visible .ic, .drop.over .ic { color: var(--acc); }
 .drop.over { border-style: solid; }
 .drop.over .ic { transform: translateY(-2px); }
-.drop.big { gap: 6px; margin-top: 16px; padding: 40px 20px; font-size: 13px; }
-.drop.big .ic { width: 30px; height: 30px; margin-bottom: 6px; }
-.drop.big .drop-title { color: var(--tx); font-weight: 600; font-size: 14px; }
-.drop.big small { font-size: 12px; }
 
 /* ---------- Lists (sidebar items) ---------- */
 .list { display: flex; flex-direction: column; gap: 1px; }
@@ -276,48 +280,6 @@
 .msg .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg .took { font: 500 11.5px var(--font-mono); color: var(--tx3); font-variant-numeric: tabular-nums; }
 
-/* ---------- Import list (Import data drawer, shell/import-list.js) ---------- */
-.imp { margin-top: 10px; }
-.imp-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
-.imp-head b { font-weight: 650; }
-.imp-add { display: flex; gap: 2px; margin: 6px 0 0 -4px; }
-.imp-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r3); background: var(--s0); overflow: hidden; }
-.imp-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 8px 10px 12px; }
-.imp-row + .imp-row { border-top: 1px solid var(--line); }
-.imp-kind {
-  flex: none; width: 34px; height: 22px; margin-top: 3px; display: grid; place-items: center; border-radius: var(--r1);
-  font: 650 10px var(--font-mono); letter-spacing: .04em; background: var(--s2); color: var(--tx2);
-}
-.imp-kind.qm { background: var(--acc-soft); color: var(--acc); }
-.imp-kind.empty { background: color-mix(in oklch, var(--ok) 14%, transparent); color: var(--ok); }
-.imp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.imp-name { width: 100%; font: 13px var(--font-mono); }
-.imp-name[readonly] { border-color: transparent; background: transparent; padding-left: 0; box-shadow: none; font-weight: 600; }
-.imp-msg { font-size: 11.5px; color: var(--tx3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.imp-row.bad .imp-name { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 12%, transparent); }
-.imp-row.bad .imp-msg { color: var(--bad); }
-.imp-row[data-state="failed"] .imp-msg { color: var(--bad); white-space: normal; }
-.imp-row[data-state="warn"] .imp-msg { color: var(--warn); }
-.imp-row[data-state="done"] .imp-msg { color: var(--tx2); }
-.imp-status { flex: none; display: grid; place-items: center; width: 24px; height: 28px; }
-.imp-status:empty { display: none; }
-.imp-status .ic { width: 16px; height: 16px; }
-.imp-row[data-state="done"] .imp-status .ic { color: var(--ok); }
-.imp-row[data-state="warn"] .imp-status .ic { color: var(--warn); }
-.imp-row[data-state="failed"] .imp-status .ic { color: var(--bad); }
-.imp-rejected {
-  display: flex; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: var(--r2);
-  border: 1px solid color-mix(in oklch, var(--warn) 40%, transparent); background: color-mix(in oklch, var(--warn) 8%, var(--s1));
-  font-size: 12px; color: var(--tx2);
-}
-.imp-rejected > .ic { flex: none; width: 15px; height: 15px; margin-top: 1px; color: var(--warn); }
-.imp-rejected > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.imp-rejected b { color: var(--tx); font-weight: 650; }
-.imp-foot { display: flex; align-items: center; gap: 8px; width: 100%; }
-.drawer-foot .imp-foot .btn { flex: none; min-width: 92px; }
-.imp-foot-note { flex: 1; font-size: 12px; color: var(--tx3); }
-.imp-foot:not(:has(.imp-foot-note:not([hidden]))) { justify-content: flex-end; }
-
 /* ---------- Context menu and confirm dialog (dom.js) ---------- */
 .menu-wrap.ctx { position: fixed; z-index: 80; display: block; }
 .menu-wrap.ctx > .menu { position: static; display: block; margin: 0; }
@@ -331,27 +293,25 @@
 .dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(var(--backdrop-blur)); backdrop-filter: blur(var(--backdrop-blur)); }
 .dialog h2 { margin: 0 0 8px; font: 700 15px var(--font-ui); }
 .dialog p { margin: 0; color: var(--tx2); line-height: 1.5; }
-.dialog > .input { width: 100%; margin-top: 4px; }
-.dialog > .input + .dialog-label, .dialog > .dialog-error + .dialog-label { margin-top: 14px; }
-.dialog { overflow: visible; } /* a dropdown's list may reach past the dialog */
-.dialog > .pick-wrap { display: flex; }
-.dialog > .pick-wrap[hidden], .dialog-new[hidden] { display: none; }
-.dialog-label.dialog-label-row { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
-.dialog-label-row .seg button { height: 22px; padding: 0 9px; font-size: 11.5px; }
-.dialog-new { display: flex; flex-direction: column; gap: 10px; }
-.dialog-new > .swatches { margin-top: 0; }
-/* A dropdown that looks like a field (promptDialog select): the chosen entry's icon and name */
-.input.pick { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; cursor: pointer; }
-.pick-face { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-.pick-face > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pick-face > .ic { flex: none; width: 15px; height: 15px; color: var(--tx3); }
-.pick-chev { flex: none; width: 14px; height: 14px; color: var(--tx3); transition: transform .15s var(--ease); }
-.pick-wrap.open .pick-chev { transform: rotate(180deg); }
-.pick-wrap > .menu { width: 100%; min-width: 0; max-height: 240px; overflow-y: auto; }
-/* An icon in a collection's color (menus, the dropdown) */
-:is(.menu, .pick-face) .ic[class*="coll-"] { color: var(--coll); fill: color-mix(in oklch, var(--coll) 22%, transparent); }
+:is(.dialog, .dialog-new) > .input { width: 100%; }
+:is(.dialog, .dialog-new) > :is(.input, .dialog-error) + .dialog-label { margin-top: 14px; }
+.dialog-new { margin-top: 14px; }
+/* Collections to save a snippet in (shell/snippet-dialog.js), grouped by the database they are for */
+.pick-list { max-height: 260px; overflow-y: auto; padding: 5px; border: 1px solid var(--line); border-radius: var(--r3); background: var(--s0); }
+.pick-list button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 9px; border-radius: var(--r2); text-align: left; color: var(--tx2); }
+.pick-list button:hover { background: var(--s2); color: var(--tx); }
+.pick-list button > span { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
+.pick-list button small { font-size: 11px; color: var(--tx3); }
+.pick-list button .tick { visibility: hidden; color: var(--acc); }
+.pick-list button[aria-checked="true"] { background: var(--acc-soft); color: var(--tx); }
+.pick-list button[aria-checked="true"] .tick { visibility: visible; }
+.pick-list hr { border: 0; height: 1px; margin: 5px 2px; background: var(--line); }
+.pick-group { padding: 7px 9px 3px; font-size: 11px; font-weight: 600; color: var(--tx3); }
+.optional { margin-left: 6px; color: var(--tx3); font-size: 11px; }
+/* An icon in a collection's color (menus, lists of them) */
+:is(.menu, .pick-list) .ic[class*="coll-"] { color: var(--coll); fill: color-mix(in oklch, var(--coll) 22%, transparent); }
 .dialog .input.bad { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 16%, transparent); }
-/* A row of color swatches (promptDialog swatches): the picked one ringed */
+/* A row of color swatches (dom.js swatchRow): the picked one ringed */
 .swatches { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
 .swatch-pick {
   width: 22px; height: 22px; border-radius: 50%; background: var(--coll); cursor: pointer;
@@ -383,7 +343,7 @@
 
 /* Submenus (an entry with items, js/dom.js): open to the right, or the left if there is no room */
 .menu-sub { position: relative; }
-.menu-sub > .menu.sub { top: -5px; left: calc(100% + 2px); min-width: 190px; }
+.menu-sub > .menu.sub { max-height: min(60vh, 420px); overflow-y: auto; top: -5px; left: calc(100% + 2px); min-width: 190px; }
 .menu-sub.open > .menu.sub { display: block; }
 .menu-sub.flip > .menu.sub { left: auto; right: calc(100% + 2px); }
 .menu-sub.open > button { background: var(--s2); color: var(--tx); }

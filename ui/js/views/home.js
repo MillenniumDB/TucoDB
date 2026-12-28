@@ -17,7 +17,7 @@ const RECENT = 5;
 const STATUS_ICON = { ok: "check", bad: "alert", warn: "ban" };
 
 const CARDS = [
-  { act: "openImport", icon: "upload", title: "Import data", text: "Open a .db file, import a .qm file, or start with an empty database", kbd: "Alt+I", primary: true },
+  { act: "openImport", icon: "upload", title: "Import data", text: "Your .db or .qm files, a sample or an empty database", kbd: "Alt+I", primary: true },
   { act: "connectServer", icon: "server", title: "Connect to a server", text: "Work with the databases of a TucoDB server" },
   { act: "newQuery", icon: "terminal", title: "New query", text: "Start writing MQL", kbd: "Alt+N" },
 ];
@@ -52,7 +52,7 @@ export function create() {
       h("div", { class: "cards three" },
         CARDS.map((c) => h("button", { type: "button", class: c.primary ? "card primary" : "card", onClick: () => actions.run(c.act) },
           h("div", { class: "ci" }, icon(c.icon)), c.kbd && h("kbd", { text: menuKeys(c.kbd) }), h("b", { text: c.title }), h("span", { text: c.text })))),
-      h("div", { class: "h3" }, icon("graph"), "Try a sample"),
+      h("div", { class: "h3" }, icon("graph"), "Quick samples · run in this browser"),
       sampleCards.el,
       h("div", { class: "h3" }, icon("history"), "Recent"),
       recent,

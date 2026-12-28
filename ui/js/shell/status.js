@@ -13,9 +13,9 @@ export function initStatus() {
   const draw = () => {
     const db = dbs.getCurrent();
     const count = dbs.all().length;
-    const place = db?.server ? `on ${db.server.label}` : db?.storage === "file" ? "file" : "in memory";
-    database.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }),
-      db ? `${db.name} · ${place}${count > 1 ? ` · ${count} open` : ""}`
+    const trouble = db && dbs.trouble(db);
+    database.replaceChildren(h("span", { class: !db ? "dot idle" : trouble ? "dot bad" : "dot" }),
+      db ? `${[db.name, dbs.placeOf(db), trouble].filter(Boolean).join(" · ")}${count > 1 ? ` · ${count} open` : ""}`
         : count ? `${count} database${count > 1 ? "s" : ""} open` : "No database");
 
     // Before the engine starts, guess from the page; after, ask the connection.

@@ -25,8 +25,8 @@ const RUN = { icon: "play", label: "Run a query on it" };
 const COPY = { icon: "copy", label: "Copy query" };
 
 /**
- * One tree row. id: unique in the tree (to keep focus across redraws). meta: short grey text on the
- * right, which gives way first when the sidebar is narrow (the name wins); title has it in full.
+ * One tree row. id: unique in the tree (to keep focus across redraws). meta: short grey text (or nodes)
+ * on the right, which gives way first when the sidebar is narrow (the name wins); title has it in full.
  * icon: the name of one, or an element.
  * expanded: true/false for rows that expand (with onToggle), undefined for leaves.
  * onOpen, with action { icon, label }: a button shown on hover or focus (in place of meta), and Enter.
@@ -49,7 +49,7 @@ export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", exp
   h("span", { class: `tree-caret${expanded ? " open" : ""}` }, canExpand ? icon("chevR") : null),
   ic ? (typeof ic === "string" ? icon(ic) : ic) : null,
   h("span", { class: "tree-name", text: name }),
-  meta ? h("span", { class: "tree-meta", text: meta }) : null,
+  meta ? h("span", { class: "tree-meta" }, meta) : null,
   // The row's actions, together at its end: the extra ones, then the main one (▷) last.
   onOpen && action ? h("span", { class: "tree-acts" }, extra.map((x) => act(x, x.onClick)), act(action, onOpen)) : null);
   el._open = onOpen;
@@ -146,6 +146,7 @@ export function createSchemaRows({ redraw }) {
   }
 
   function rows(db, depth) {
+    if (dbs.trouble(db) && !state.get(db)?.data) return []; // nothing read yet, and nothing can be now
     const s = stateOf(db);
     if (s.error) return [treeNote(depth, `Could not read the schema: ${s.error.message.split("\n")[0]}`)];
     if (!s.data) return treeSkeleton(depth, 2);
@@ -180,6 +181,7 @@ export function createSchemaRows({ redraw }) {
   /** The sampled properties of a label or edge type, read when first expanded. */
   function properties(db, s, kind, label, depth) {
     const key = `${kind}:${label}`;
+    if (!s.samples.has(key) && dbs.trouble(db)) return [];
     if (!s.samples.has(key)) {
       s.samples.set(key, null); // reading
       const samples = s.samples;

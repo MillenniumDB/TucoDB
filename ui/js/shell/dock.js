@@ -4,7 +4,7 @@
 import { createDockview } from "../../vendor/dockview/dockview-core.js";
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
-import { button } from "../dom.js";
+import { button, toast } from "../dom.js";
 import { tip } from "../platform.js";
 import * as home from "../views/home.js";
 import * as query from "../views/query.js";
@@ -89,13 +89,16 @@ export function initDock() {
   // The Explorer's ▷ buttons: a new query tab on db; opts: { text, run, title } opens it with that
   // query (titled after what it is on), and runs it if run is set.
   actions.register("openQueryOn", (db, opts) => newQuery(undefined, db, opts));
-  // A snippet: its tab if one is open (focused), else a new tab linked to it; run: runs it too.
-  actions.register("openSnippet", (snippet, { run } = {}) => {
+  // A snippet: its tab if one is open (focused), else a new tab linked to it. db: the database to be on
+  // (default: the tab's own, or the active tab's for a new one); run: runs it too.
+  actions.register("openSnippet", (snippet, { run, db } = {}) => {
     const id = [...instances].find(([, inst]) => inst.snippetId?.() === snippet.id)?.[0];
     const panel = id && dock.getPanel(id);
-    if (!panel) return newQuery(undefined, undefined, { text: snippet.text, run, title: snippet.name, snippet: snippet.id });
+    if (!panel) return newQuery(undefined, db ?? undefined, { text: snippet.text, run, title: snippet.name, snippet: snippet.id });
     panel.api.setActive();
-    if (run) instances.get(id).run();
+    const tab = instances.get(id);
+    if (db && !tab.use(db)) toast("Its tab is still running a query: stop it first", "info", 3000);
+    else if (run) tab.run();
   });
   // A copy of a query tab, unlinked from its snippet if it had one.
   actions.register("duplicateTab", (id) => {

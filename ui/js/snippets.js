@@ -1,11 +1,12 @@
 // Saved queries ("snippets"), kept in localStorage: the one thing that survives a reload, and the way
-// to keep a query (history and databases are for the session). Not tied to a database: a snippet runs
-// against whichever database its tab picks.
+// to keep a query (databases are for the session).
 //
 // snippet:    { id, name, text, at, collection }   at: when it was last saved; collection: its
-//                                                  collection's name, or null for none (shown as the
-//                                                  "No collection" group)
-// collection: { name, color }                      one level deep; color: a COLORS key (always one)
+//                                                  collection's name, or null for none
+// collection: { name, color, db }                  one level deep; color: a COLORS key (always one)
+//   db: the database it is for, { place, name }, or null for any. place is a server's address, or null
+//   for this browser. It stays when that database is not here: closing the page empties the browser's,
+//   and the link works again once one with that name is loaded.
 // Collections are kept apart from snippets, so an empty one stays too.
 
 import { toast } from "./dom.js";
@@ -14,7 +15,7 @@ const KEY = "tucodb.snippets.v1";
 const COLLECTIONS = "tucodb.snippetCollections.v1";
 const OLD_FOLDERS = "tucodb.snippetFolders.v1"; // before collections had colors: plain names
 
-/** What the snippets in no collection are shown under (a group, not a collection: it can't be renamed). */
+/** What a snippet's collection is called when it has none. */
 export const NO_COLLECTION = "No collection";
 
 /** The colors a collection can have (css: .coll-<key>), in menu order. */
@@ -39,7 +40,10 @@ function read() {
   for (const s of list) if (s.collection === undefined) { s.collection = s.folder ?? null; delete s.folder; } // was "folder"
   colls = (load(COLLECTIONS) ?? (load(OLD_FOLDERS) ?? []).map((name, i) => ({ name, color: COLORS[i % COLORS.length] })))
     .filter((c) => c && typeof c.name === "string");
-  for (const [i, c] of colls.entries()) if (!COLORS.includes(c.color)) c.color = COLORS[i % COLORS.length]; // every one has a color
+  for (const [i, c] of colls.entries()) {
+    if (!COLORS.includes(c.color)) c.color = COLORS[i % COLORS.length]; // every one has a color
+    if (typeof c.db?.name !== "string") c.db = null;
+  }
 }
 
 function save() {
@@ -59,7 +63,7 @@ const same = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }) ==
 /** All snippets, by name. */
 export const all = () => [...list].sort((a, b) => byName(a.name, b.name));
 export const get = (id) => list.find((s) => s.id === id) ?? null;
-/** Collections ({ name, color }), by name. */
+/** Collections ({ name, color, db }), by name. */
 export const collections = () => [...colls].sort((a, b) => byName(a.name, b.name));
 export const collection = (name) => colls.find((c) => c.name === name) ?? null;
 /** The snippets in a collection (null: in none), by name. */
@@ -77,8 +81,12 @@ export function suggestName(text) {
   return (first.length > 48 ? `${first.slice(0, 47)}…` : first) || "Untitled";
 }
 
-export function add({ name, text, collection = null }) {
-  const s = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name: name.trim() || "Untitled", text, at: Date.now(), collection: collection ?? null };
+const make = ({ name, text, collection = null }) => ({
+  id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`, name: name.trim() || "Untitled", text, at: Date.now(), collection,
+});
+
+export function add(snippet) {
+  const s = make(snippet);
   list.push(s);
   save();
   return s;
@@ -100,11 +108,13 @@ export function remove(id) {
   save();
 }
 
+// ---------- Collections ----------
+
 /** Why a collection name can't be used, or null. except: the collection being renamed. */
 export function collectionNameError(name, except = null) {
   const n = name.trim();
   if (!n) return "Give it a name";
-  if (same(n, NO_COLLECTION)) return `"${NO_COLLECTION}" is taken: it holds the snippets in no collection`;
+  if (same(n, NO_COLLECTION)) return `"${NO_COLLECTION}" is taken: it stands for the snippets in none`;
   if (colls.some((c) => same(c.name, n) && !(except && same(c.name, except)))) return `There is already a collection "${n}"`;
   return null;
 }
@@ -115,12 +125,12 @@ export function nextColor() {
   return COLORS.find((k) => !used.has(k)) ?? COLORS[colls.length % COLORS.length];
 }
 
-/** Create a collection (or return the existing one's name). */
-export function addCollection(name, color = nextColor()) {
+/** Create a collection. db: the database it is for (a link, see linkTo), or null for any. Returns its name. */
+export function addCollection(name, { color = nextColor(), db = null } = {}) {
   const n = name.trim();
   const existing = colls.find((c) => same(c.name, n));
   if (existing) return existing.name;
-  colls.push({ name: n, color: COLORS.includes(color) ? color : nextColor() });
+  colls.push({ name: n, color: COLORS.includes(color) ? color : nextColor(), db });
   save();
   return n;
 }
@@ -135,19 +145,52 @@ export function renameCollection(old, name) {
   save();
 }
 
-/** Set a collection's color (a COLORS key). */
-export function setCollectionColor(name, color) {
+/** Change a collection's color (a COLORS key) or its database (a link, or null for any). */
+export function setCollection(name, { color, db }) {
   const c = collection(name);
-  if (!c || !COLORS.includes(color)) return;
-  c.color = color;
+  if (!c) return;
+  if (COLORS.includes(color)) c.color = color;
+  if (db !== undefined) c.db = db;
   save();
 }
 
-/** Delete a collection; its snippets move to No collection (they are not deleted). */
+/** Delete a collection; its snippets stay, in none. */
 export function removeCollection(name) {
   colls = colls.filter((c) => c.name !== name);
   for (const s of list) if (s.collection === name) s.collection = null;
   save();
+}
+
+// ---------- The database of a collection ----------
+
+/** What a collection keeps of a database (dbs.js) to find it again: where it is and its name. */
+export const linkTo = (db) => (db ? { place: db.server?.label ?? null, name: db.name } : null);
+export const sameLink = (a, b) => !!a && !!b && a.place === b.place && a.name === b.name;
+/** The place of a link, to show. */
+export const placeName = (link) => link.place ?? "This browser";
+
+/** A database got another name: its collections follow. from, to: links. */
+export function databaseRenamed(from, to) {
+  const mine = colls.filter((c) => sameLink(c.db, from));
+  if (!mine.length) return;
+  for (const c of mine) c.db = to;
+  save();
+}
+
+/**
+ * The collection of a sample's queries, for a database just made from it. If they are there already (the
+ * same database was here before the page was closed), they stay as they are. Returns its name.
+ */
+export function addSampleCollection(title, examples, db) {
+  const link = linkTo(db);
+  const have = colls.find((c) => sameLink(c.db, link) && list.some((s) => s.collection === c.name && examples.some((ex) => ex.title === s.name)));
+  if (have) return have.name;
+  let name = title;
+  for (let i = 2; collectionNameError(name); i++) name = `${title}-${i}`;
+  colls.push({ name, color: nextColor(), db: link });
+  list.push(...examples.map((ex) => make({ name: ex.title, text: ex.query, collection: name })));
+  save();
+  return name;
 }
 
 // Another tab of the playground changed them: follow.
