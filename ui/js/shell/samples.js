@@ -1,5 +1,5 @@
 // The sample databases (js/samples.js) on Home: a card per sample, with a drawing of its graph, its
-// questions and Open. A question opens in a new tab and runs; hovering it shows the whole query. Both use
+// queries and Open. A query opens in a new tab and runs; hovering it shows the whole text. Both use
 // the copy named at the foot of the card, where another one can be chosen; with none yet, they make one
 // in this browser, with its queries as snippets. Copies elsewhere are made in the import (shell/import.js).
 
@@ -23,12 +23,12 @@ async function open(sample, opts = {}) {
   }
 }
 
-/** The foot of a card: its size, or the copy its questions run on, to choose another. */
+/** The foot of a card: its size, or the copy its queries run on, to choose another. */
 function copyPicker(sample, redraw) {
   const db = samples.find(sample);
   if (!db) return h("span", { class: "sample-size", text: sample.size });
   const items = () => [
-    { heading: "Run its questions on" },
+    { heading: "Run its queries on" },
     ...samples.copies(sample).map((d) => ({
       icon: dbs.placeIcon(d), label: d.name, hint: [placeTitle(placeOfDb(d)), dbs.trouble(d)].filter(Boolean).join(" · "), checked: d === db,
       onClick: () => { samples.choose(sample, d); redraw(); },
@@ -36,7 +36,7 @@ function copyPicker(sample, redraw) {
     "-",
     { icon: "upload", label: "Import another copy…", onClick: () => actions.run("openImport") },
   ];
-  const el = button({ size: "sm", class: "btn sm sample-on", title: `Its questions run on ${db.name} · ${placeTitle(placeOfDb(db))}\nClick to choose another copy`,
+  const el = button({ size: "sm", class: "btn sm sample-on", title: `Its queries run on ${db.name} · ${placeTitle(placeOfDb(db))}\nClick to choose another copy`,
     onClick: (e) => { e.stopPropagation(); contextMenu(e, items()); } });
   el.replaceChildren(placeMark(placeOfDb(db)), h("span", { text: "On " }, h("b", { text: db.name })), icon("chevD"));
   return el;
@@ -54,7 +54,7 @@ function drawing({ nodes, edges }) {
   return el;
 }
 
-function question(sample, ex) {
+function queryRow(sample, ex) {
   const row = h("button", { type: "button", class: "sample-q", "aria-description": ex.text,
     onClick: () => open(sample, { text: ex.query, run: true, title: ex.title }) }, icon("play"), ex.title);
   attachQueryCard(row, () => ({ name: ex.title, text: ex.query, details: [{ text: ex.text }] }));
@@ -78,7 +78,7 @@ export function createSampleCards() {
       drawing(sample.art),
       h("div", { class: "sample-head" }, h("b", { text: sample.title }), h("span", { class: "sample-tag", text: sample.tag })),
       h("p", { text: sample.text }),
-      h("div", { class: "sample-qs" }, sample.examples.map((ex) => question(sample, ex))),
+      h("div", { class: "sample-qs" }, sample.examples.map((ex) => queryRow(sample, ex))),
       foot);
   }));
   const draw = () => draws.forEach((fn) => fn());

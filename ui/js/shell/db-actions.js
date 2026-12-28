@@ -2,15 +2,20 @@
 // download it, use here one that another tab has open, and delete it, with the dialogs that ask first.
 //
 // Deleting lists every collection of snippets made for the database, to delete with it: ticked if it is
-// a sample's, just as it came, since importing the sample again brings it back. Deleting from a server asks for its name, since others use it. In the dialogs, a way to keep the data
-// is a row inside the message, not one of its two answers.
+// a sample's, just as it came, since importing the sample again brings it back. Deleting from a server asks for its name, since others
+// use it; deleting all of a place asks to hold the button. In the dialogs, a way to keep the data is a row
+// inside the message, not one of its two answers.
 
 import * as dbs from "../dbs.js";
 import { button, h, modal, toast } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { isUntouched } from "../samples.js";
+import * as servers from "../servers.js";
 import * as snippets from "../snippets.js";
+import { placeTitle } from "./place.js";
+
+const HOLD_MS = 1500, HOLD_SERVER_MS = 3000; // to delete all: longer where others use them
 
 const failed = (what) => (err) => toast(`Could not ${what}: ${err.message}`, "alert", 5000);
 
@@ -54,6 +59,23 @@ export async function remove(db) {
   for (const name of answer.collections) snippets.removeCollection(name);
 }
 
+/** A server made for one database keeps it, and one open in another tab has to come here first. */
+export const canDelete = (db) => (db.server ? servers.canCreate(db.server) : !db.away);
+
+/** Delete these databases of a place, once the user agrees: the ones the dialog lists, not any added later. */
+export async function removeAll(place, all) {
+  const list = all.filter(canDelete);
+  const answer = await askAll(place, list, all.length - list.length);
+  if (!answer) return;
+  const gone = [], errors = [];
+  for (const db of list) {
+    try { await dbs.remove(db); gone.push(db); } catch (err) { errors.push(`${db.path ?? db.name}: ${err.message}`); }
+  }
+  for (const name of answer.names(gone)) snippets.removeCollection(name);
+  if (errors.length) toast(`Deleted ${gone.length} of ${plural(list.length, "database")}. ${errors[0]}${errors.length > 1 ? ` (and ${errors.length - 1} more)` : ""}`, "alert", 7000);
+  else toast(`Deleted ${plural(gone.length, "database")}`, "trash");
+}
+
 // ---------- The dialogs ----------
 
 /** What will be lost, in red. The counts come when the database answers. */
@@ -72,10 +94,11 @@ function keepRow(name, title, text, onClick) {
   return row;
 }
 
-/** The collections made for db, each with a tick. names(): the ticked ones. */
-function collectionPicks(db) {
+/** The collections made for these databases, each with a tick. names(of): the ticked ones, of those databases. */
+function collectionPicks(...list) {
   const picked = new Set();
-  const rows = snippets.collectionsOf(db).map((c) => {
+  const all = list.flatMap((db) => snippets.collectionsOf(db).map((c) => ({ c, db })));
+  const rows = all.map(({ c }) => {
     if (isUntouched(c)) picked.add(c.name);
     const box = h("span", { class: "check-box" });
     const row = h("button", { type: "button", role: "checkbox", class: `also-row coll-${c.color}`, onClick: () => { if (!picked.delete(c.name)) picked.add(c.name); draw(); } },
@@ -90,8 +113,8 @@ function collectionPicks(db) {
     return row;
   });
   return {
-    el: rows.length ? h("div", {}, h("div", { class: "dialog-label also-label", text: rows.length > 1 ? "Also delete its snippet collections" : "Also delete its snippet collection" }), h("div", { class: "also-list" }, rows)) : null,
-    names: () => [...picked],
+    el: rows.length ? h("div", {}, h("div", { class: "dialog-label also-label", text: `Also delete ${list.length > 1 ? "their" : "its"} snippet ${rows.length > 1 ? "collections" : "collection"}` }), h("div", { class: "also-list" }, rows)) : null,
+    names: (of = list) => all.filter(({ c, db }) => picked.has(c.name) && of.includes(db)).map(({ c }) => c.name),
   };
 }
 
@@ -130,6 +153,41 @@ function askClose(db) {
       : keepRow("window", "Save it in this browser", `Keeps your ${changes}`, () => done("save")),
     foot(done, button({ label: "Close it", variant: "primary", onClick: () => done({ remove: true, collections: [] }) })),
   ]);
+}
+
+/** Resolves to the collection picks, or null. kept: how many of the place can't be deleted from here. */
+function askAll(place, list, kept) {
+  const picks = collectionPicks(...list);
+  const many = plural(list.length, "database");
+  const where = placeTitle(place), server = !!list[0].server;
+  return modal(`Delete all in ${where}?`, (done) => [
+    h("div", { class: "lose" }, h("b", { text: many }), " will be deleted",
+      server ? [" from ", h("b", { text: where }), ", for everyone who uses it"] : "", ". It can't be undone.",
+      list.some((db) => db.storage === "file") ? " The files you opened stay as they are, without the changes made here." : ""),
+    h("ul", { class: "all-list" }, list.map((db) => h("li", {}, icon("db"), h("span", { text: db.path ?? db.name })))),
+    kept ? h("p", { class: "all-kept", text: `${plural(kept, "database")} open in another tab will stay.` }) : null,
+    picks.el,
+    foot(done, holdButton(`Hold to delete ${many}`, server ? HOLD_SERVER_MS : HOLD_MS, () => done(picks))),
+  ], { badge: trashBadge() });
+}
+
+/** A button that acts only after being held, with the mouse, a finger, Enter or Space. It fills up meanwhile. */
+function holdButton(label, ms, act) {
+  let timer = null;
+  const btn = h("button", { type: "button", class: "btn danger hold", style: { "--hold": `${ms}ms` } }, h("i", { "aria-hidden": "true" }), h("span", { text: label }));
+  const stop = () => { clearTimeout(timer); timer = null; btn.classList.remove("holding"); };
+  const start = () => {
+    if (timer) return;
+    btn.classList.add("holding");
+    timer = setTimeout(() => { stop(); act(); }, ms);
+  };
+  const isKey = (e) => e.key === "Enter" || e.key === " ";
+  btn.addEventListener("pointerdown", (e) => { if (e.button === 0) start(); });
+  for (const type of ["pointerup", "pointerleave", "pointercancel", "blur"]) btn.addEventListener(type, stop);
+  btn.addEventListener("keydown", (e) => { if (isKey(e)) { e.preventDefault(); if (!e.repeat) start(); } });
+  btn.addEventListener("keyup", (e) => { if (isKey(e)) { e.preventDefault(); stop(); } });
+  btn.addEventListener("contextmenu", (e) => e.preventDefault()); // a long touch
+  return btn;
 }
 
 /** Its name is in the field already, faint: typing goes over it, letter by letter. */

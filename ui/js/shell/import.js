@@ -1,5 +1,5 @@
 // Import data drawer. Opened by the upload button in the Explorer, the Home card, the "Import data…"
-// item of each tab's database chip, the + of the browser's groups and the right-click menu of a server in the
+// item of each tab's database chip, the + and right-click menu of each group in the
 // Explorer, or by dropping files anywhere on the page.
 //
 // Two screens: where it goes and what it is (this file; "what" shows once "where" is chosen), then the

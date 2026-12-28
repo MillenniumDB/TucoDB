@@ -18,7 +18,7 @@ import { placeOfDb } from "./place.js";
 import * as snippets from "../snippets.js";
 import { DEFAULT_QUERY } from "../views/query.js";
 import { acceptCollection } from "./collection-links.js";
-import { downloadNow, remove, saveHere, takeHere } from "./db-actions.js";
+import { canDelete, downloadNow, remove, saveHere, takeHere } from "./db-actions.js";
 import { loadingText } from "./import-names.js";
 import { createSchemaRows, queryActions, swapRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 import { createServerRows } from "./server-rows.js";
@@ -143,9 +143,6 @@ export function initDbList(list, onEmpty) {
   draw();
   dbs.onChange(draw);
 }
-
-/** A server made for one database keeps it, and one open in another tab has to come here first. */
-const canDelete = (db) => (db.server ? servers.canCreate(db.server) : !db.away);
 
 /** Grey text and tooltip of a database. */
 function where(db) {

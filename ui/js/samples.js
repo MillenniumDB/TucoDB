@@ -249,7 +249,7 @@ export const SAMPLES = [
 // ---------- Copies ----------
 // A sample can be imported many times: to the browser, saved or temporary, and to servers, under any name.
 // Each copy is a database of its own, with a collection of the sample's queries for it. Home runs its
-// questions on one of them: the one chosen on the sample's card, or else the first one found.
+// queries on one of them: the one chosen on the sample's card, or else the first one found.
 
 const KEY = "tucodb.samples.v1"; // { sample id: link (snippets.js) to the copy chosen on its card }
 const loading = new Map(); // sample id -> promise of its database

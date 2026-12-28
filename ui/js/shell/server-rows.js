@@ -9,9 +9,11 @@ import * as dbs from "../dbs.js";
 import { contextMenu, toast } from "../dom.js";
 import { size } from "../files.js";
 import * as servers from "../servers.js";
-import { placeMark, placeTitle, serverTitle } from "./place.js";
+import { canDelete, removeAll } from "./db-actions.js";
+import { placeMark, placeOfDb, placeTitle, serverTitle } from "./place.js";
 import { treeNote, treeRow } from "./schema-tree.js";
 
+const IMPORT = "Import or create a database here";
 const TURN_MS = 700, DONE_MS = 1500; // how long Refresh turns at least, and shows its check
 
 export function createServerRows({ redraw }) {
@@ -28,6 +30,12 @@ export function createServerRows({ redraw }) {
     return open ? [row, ...inside()] : [row];
   }
 
+  /** The menu entry that deletes every database of a place. */
+  const deleteAll = (place) => {
+    const list = dbs.all().filter((db) => placeOfDb(db) === place);
+    return { icon: "trash", label: "Delete all…", danger: true, disabled: !list.some(canDelete), onClick: () => removeAll(place, list) };
+  };
+
   /** place: "saved" or "temp"; rows: those of its databases. */
   function browser(place, rows) {
     const importHere = () => actions.run("openImport", place);
@@ -36,8 +44,8 @@ export function createServerRows({ redraw }) {
       : `Gone when you close this page${dbs.cantSave() ? `\nThis browser can't save databases: ${dbs.cantSave().toLowerCase()}` : ""}`;
     return group(`conn:${place}`, {
       icon: placeMark(place), name: placeTitle(place), title: `${placeTitle(place)}\n${about}`,
-      onOpen: importHere, action: { icon: "plus", label: "Import or create a database here" },
-      onMenu: (e) => contextMenu(e, [{ icon: "upload", label: "Import or create a database…", onClick: importHere }]),
+      onOpen: importHere, action: { icon: "plus", label: IMPORT },
+      onMenu: (e) => contextMenu(e, [{ icon: "upload", label: "Import or create a database…", onClick: importHere }, "-", deleteAll(place)]),
     }, () => (rows.length ? rows : [treeNote(1, "No databases yet")]));
   }
 
@@ -65,6 +73,7 @@ export function createServerRows({ redraw }) {
       icon: placeMark(s), name: s.label, title: serverTitle(s), kind: `conn ${s.state}`,
       meta: servers.trouble(s) ?? (s.info.readOnly ? "read-only" : ""),
       onOpen: refresh, action: { icon: state === "done" ? "check" : "refresh", label: { busy: "Refreshing…", done: "Up to date" }[state] ?? "Refresh", state },
+      extra: more ? [{ icon: "plus", label: IMPORT, onClick: importHere }] : [],
       onMenu: (e) => contextMenu(e, [
         { icon: "refresh", label: "Refresh", onClick: refresh },
         ...(more ? [{ icon: "upload", label: "Import or create a database…", onClick: importHere }] : []),
@@ -73,6 +82,7 @@ export function createServerRows({ redraw }) {
           servers.remove(s);
           toast(`Disconnected from ${s.label}`, "unplug");
         } }]),
+        ...(more ? ["-", deleteAll(s)] : []),
       ]),
     }, () => {
       const rows = inside();
