@@ -5,6 +5,7 @@ import type {
   GraphBundle,
   GraphFileMap,
   ImportQmOptions,
+  ImportProgress,
   ImportSummary,
   MutationSummary,
   OpenFileOptions,
@@ -38,7 +39,7 @@ export type WorkerRequestBody =
   | { op: "openFromFile"; path: string; file: Blob; options?: OpenFileOptions }
   | { op: "openFromFiles"; path: string; files: GraphFileMap; options?: OpenFileOptions }
   | { op: "openFromBundle"; path: string; bundle: GraphBundle; options?: OpenOptions }
-  | { op: "importQm"; qmText: string; path: string; options?: ImportQmOptions }
+  | { op: "importQm"; source: string | Blob; path: string; options?: Omit<ImportQmOptions, "onProgress"> }
   | { op: "closeDb"; dbId: number }
   | { op: "queryIpc"; dbId: number; mql: string; params?: Params; batchSize?: number; cancelFlag?: Int32Array }
   | { op: "openStream" | "run"; dbId: number; mql: string; params?: Params; cancelFlag?: Int32Array }
@@ -80,6 +81,8 @@ export type WorkerResponsePayload =
   | { op: "importQm"; summary: ImportSummary };
 
 export type WorkerResponse =
+  /** Not the answer yet: how far the request is. */
+  | { id: number; progress: ImportProgress }
   | { id: number; ok: true; result: WorkerResponsePayload }
   | { id: number; ok: false; error: SerializedError };
 

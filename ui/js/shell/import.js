@@ -11,7 +11,7 @@
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { button, drawer, dropZone, h, toast } from "../dom.js";
-import { ACCEPT, browserLimit, check, limitOf, size } from "../files.js";
+import { ACCEPT, browserLimit, check, limitText, size } from "../files.js";
 import { icon } from "../icons.js";
 import { SAMPLES } from "../samples.js";
 import * as servers from "../servers.js";
@@ -35,7 +35,7 @@ const EFFECTS = {
     empty: "Creates a database with nothing in it, saved in this browser.",
   },
   temp: {
-    qm: "Builds a new database in memory from the text of each file. It is gone when you close this page.",
+    qm: "Builds a new database from the text of each file. It is gone when you close this page.",
     db: "Opens your file where it is, without copying it. It is never changed: your edits are lost when you close this page.",
     samples: "Builds each sample in memory, and saves its example queries as snippets. The data is gone when you close this page; the snippets stay.",
     empty: "Creates a database with nothing in it, in memory. It is gone when you close this page.",
@@ -121,7 +121,7 @@ export function initImport() {
     if (isFiles()) {
       drop.querySelector("input").accept = ACCEPT[kind];
       dropTitle.textContent = chosen().length ? "Add more files" : `Drop .${kind} files or click to choose`;
-      limits.textContent = !isServer(to) ? `Up to ${limitOf(kind)}${kind === "qm" ? ", not compressed" : ""}` : kind === "qm" ? ".qm, .qm.gz, .qm.bz2, .qm.zst or .qm.xz" : "";
+      limits.textContent = !isServer(to) ? limitText(kind) : kind === "qm" ? ".qm, .qm.gz, .qm.bz2, .qm.zst or .qm.xz" : "";
     }
     fileRows.replaceChildren(...chosen().map((f) => {
       const problem = fileProblem(f);

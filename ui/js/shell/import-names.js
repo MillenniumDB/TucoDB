@@ -3,7 +3,8 @@
 //
 //   off       the first screen is showing (import.js)
 //   review    names can be changed; Import is enabled when each is valid, free there and unique
-//   running   they load one after another: spinner, then ✓ with a summary or ✗ with the error
+//   running   they load one after another: how far it is, then ✓ with a summary or ✗ with the error. Each
+//             can be cancelled, also while it waits
 //   finished  each one that loaded has an Open button
 //
 // A sample brings its queries too, as a collection of snippets for its new database.
@@ -14,12 +15,21 @@ import { button, h, toast } from "../dom.js";
 import { duration, plural } from "../format.js";
 import { icon } from "../icons.js";
 import * as samples from "../samples.js";
+import { size } from "../files.js";
 import * as servers from "../servers.js";
 import { isServer, placeMark, placeTitle } from "./place.js";
 
 const LOADING = { qm: "Importing…", db: "Opening…", empty: "Creating…" };
 /** What each kind is doing while it loads there. */
 export const loadingText = (kind, { server, temporary }) => (kind !== "db" ? LOADING[kind] : server ? "Uploading…" : temporary ? LOADING.db : "Copying…");
+
+/** What an import is doing: { text, part } from its progress (dbs.load). part: of the whole, 0 to 1. */
+function stage({ phase, done, total }) {
+  const part = total ? done / total : 1;
+  if (phase === "upload") return part < 1 ? { text: `Uploading ${size(done)} of ${size(total)}`, part } : { text: "Building it on the server…", part, sent: true };
+  // In the browser, reading takes about as long as building.
+  return phase === "read" ? { text: `Reading ${size(done)} of ${size(total)}`, part: part / 2 } : { text: part < 1 ? `Building, step ${done + 1} of ${total}` : "Finishing…", part: 0.5 + part / 2 };
+}
 
 /** onChange(): the phase changed. onClose(): Done. onAgain(): back to the first screen, from scratch. isOpen(): the drawer is. */
 export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
@@ -94,12 +104,16 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
       r.name = r.input.value.trim();
       r.status = h("span", { class: "imp-status" });
       r.msg = h("small");
-      r.el = h("div", { class: "imp-result" }, r.status, h("span", {}, h("b", { text: r.name }), r.msg));
+      r.stop = new AbortController();
+      r.bar = h("div", { class: "imp-bar", role: "progressbar", "aria-label": `Importing ${r.name}`, "aria-valuemin": 0, "aria-valuemax": 100, hidden: true }, h("i"));
+      r.cancel = button({ label: "Cancel", size: "sm", class: "btn sm outline", "aria-label": `Cancel ${r.name}`, onClick: () => cancel(r) });
+      r.el = h("div", { class: "imp-result" }, r.status, h("span", {}, h("b", { text: r.name }), r.msg, r.bar), r.cancel);
       show(r, "waiting", "Waiting");
     }
     el.replaceChildren(...rows.map((r) => r.el));
     set("running");
     for (const [i, r] of rows.entries()) {
+      if (r.stop.signal.aborted) continue;
       why.textContent = `${i + 1} of ${rows.length}`;
       show(r, "loading", to && r.item.file ? "Uploading…" : loadingText(r.item.kind, { server: to, temporary: place === "temp" }));
       try {
@@ -112,20 +126,39 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
           actions.run("openQueryOn", r.db);
         } }));
       } catch (err) {
-        show(r, "failed", err.message);
+        if (r.stop.signal.aborted && err.cancelled) show(r, "cancelled", "Cancelled");
+        else show(r, "failed", err.message);
       }
     }
-    const failed = rows.filter((r) => r.state === "failed").length;
-    why.textContent = failed ? `${failed} failed` : "";
+    const count = (state) => rows.filter((r) => r.state === state).length;
+    const failed = count("failed"), cancelled = count("cancelled"), made = rows.length - failed - cancelled;
+    why.textContent = [failed && `${failed} failed`, cancelled && `${cancelled} cancelled`].filter(Boolean).join(", ");
     typed.clear();
     set("finished");
     if (isOpen()) doneBtn.focus();
-    else toast(failed ? `Import finished: ${failed} of ${rows.length} failed` : `Imported ${plural(rows.length, "database")} to ${placeName()}`, failed ? "alert" : "check", 4000);
+    else if (failed || made) toast(failed ? `Import finished: ${failed} of ${rows.length} failed` : `Imported ${plural(made, "database")} to ${placeName()}`, failed ? "alert" : "check", 4000);
+  }
+
+  function cancel(r) {
+    r.stop.abort();
+    if (r.state === "waiting") show(r, "cancelled", "Cancelled");
+    else { r.cancel.disabled = true; r.msg.textContent = "Cancelling…"; }
+  }
+
+  function progress(r, now) {
+    if (r.stop.signal.aborted) return;
+    const { text, part, sent } = stage(now);
+    r.msg.textContent = text;
+    r.bar.hidden = false;
+    r.bar.classList.toggle("busy", !!sent); // no way to know how far the server is
+    r.bar.firstChild.style.width = `${100 * part}%`;
+    r.bar.setAttribute("aria-valuenow", Math.round(100 * part));
+    if (sent) r.cancel.hidden = true; // the server has it all and goes on by itself
   }
 
   async function load(r) {
     const { kind, sample, file } = r.item;
-    const where = { name: r.name, server: to, temporary: place === "temp" };
+    const where = { name: r.name, server: to, temporary: place === "temp", signal: r.stop.signal, onProgress: (now) => progress(r, now) };
     const result = await (sample ? samples.create(sample, where) : dbs.load({ kind, file, ...where }));
     r.db = result.db;
     return result;
@@ -136,7 +169,9 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
   function show(r, state, text) {
     r.state = r.el.dataset.state = state;
     r.msg.textContent = text;
-    const mark = { done: "check", warn: "alert", failed: "alert" }[state];
+    r.bar.hidden = true;
+    r.cancel.hidden = state !== "loading" && state !== "waiting";
+    const mark = { done: "check", warn: "alert", failed: "alert", cancelled: "ban" }[state];
     r.status.replaceChildren(state === "loading" ? h("span", { class: "spinner" }) : mark ? icon(mark) : "");
   }
 

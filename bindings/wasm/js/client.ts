@@ -6,6 +6,7 @@ import type {
   GraphBundle,
   GraphFileMap,
   GraphFilesInput,
+  ImportProgress,
   ImportQmOptions,
   ImportSummary,
   MutationSummary,
@@ -56,6 +57,7 @@ export interface ClientOptions {
 type PendingCall = {
   resolve: (res: WorkerResponsePayload) => void;
   reject: (err: Error) => void;
+  onProgress?: (progress: ImportProgress) => void;
 };
 
 type CleanupTarget =
@@ -228,6 +230,10 @@ export class TucoClient implements AsyncDisposable {
       const msg = raw as WorkerResponse;
       const call = this.#pending.get(msg.id);
       if (!call) return;
+      if ("progress" in msg) {
+        call.onProgress?.(msg.progress);
+        return;
+      }
       this.#pending.delete(msg.id);
       if (msg.ok) {
         call.resolve(msg.result);
@@ -327,7 +333,11 @@ export class TucoClient implements AsyncDisposable {
   }
 
   /** @internal */
-  _call(reqWithoutId: WorkerRequestBody, transfer?: Transferable[]): Promise<WorkerResponsePayload> {
+  _call(
+    reqWithoutId: WorkerRequestBody,
+    transfer?: Transferable[],
+    onProgress?: (progress: ImportProgress) => void,
+  ): Promise<WorkerResponsePayload> {
     if (this.#closed) {
       return Promise.reject(new TucoError("ERR_TUCODB_IO", "TucoClient is closed"));
     }
@@ -336,6 +346,7 @@ export class TucoClient implements AsyncDisposable {
       this.#pending.set(id, {
         resolve,
         reject,
+        onProgress,
       });
       try {
         const req = { ...reqWithoutId, id } as WorkerRequest;
@@ -464,26 +475,27 @@ export class TucoClient implements AsyncDisposable {
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
 
-  /** Bulk-import a Quad Model (`.qm`) string directly into OPFS or Memory storage in the Worker. */
+  /** Bulk-import Quad Model (`.qm`) data, as a string or a `File`/`Blob` (also compressed, read in pieces), directly into OPFS or Memory storage in the Worker. */
   async importQm(
-    qmText: string,
+    source: string | Blob,
     path: string,
     options?: ImportQmOptions,
   ): Promise<ImportSummary> {
-    const res = await this._call({ op: "importQm", qmText, path, options });
+    const { onProgress, ...rest } = options ?? {};
+    const res = await this._call({ op: "importQm", source, path, options: rest }, undefined, onProgress);
     if (res.op !== "importQm") {
       throw new TucoError("ERR_TUCODB_IO", "Unexpected importQm response");
     }
     return res.summary;
   }
 
-  /** Bulk-import a Quad Model (`.qm`) string into `path` and immediately open the resulting database. */
+  /** Bulk-import Quad Model (`.qm`) data, as a string or a `File`/`Blob` (also compressed, read in pieces), into `path` and immediately open the resulting database. */
   async importQmAndOpen(
-    qmText: string,
+    source: string | Blob,
     path: string,
     options?: ImportQmOptions,
   ): Promise<{ db: Database; summary: ImportSummary }> {
-    const summary = await this.importQm(qmText, path, options);
+    const summary = await this.importQm(source, path, options);
     const db = await this.open(path, {
       storage: options?.storage,
       bufferPoolMb: options?.bufferPoolMb,
@@ -1218,20 +1230,20 @@ export async function openFromBundle(
   return (await getDefaultClient()).openFromBundle(path, bundle, options);
 }
 
-/** Bulk-import a Quad Model (`.qm`) string into the default Dedicated Web Worker. */
+/** Bulk-import Quad Model (`.qm`) data, as a string or a `File`/`Blob` (also compressed, read in pieces), into the default Dedicated Web Worker. */
 export async function importQm(
-  qmText: string,
+  source: string | Blob,
   path: string,
   options?: ImportQmOptions,
 ): Promise<ImportSummary> {
-  return (await getDefaultClient()).importQm(qmText, path, options);
+  return (await getDefaultClient()).importQm(source, path, options);
 }
 
-/** Bulk-import a Quad Model (`.qm`) string into the default Dedicated Web Worker and open it. */
+/** Bulk-import Quad Model (`.qm`) data, as a string or a `File`/`Blob` (also compressed, read in pieces), into the default Dedicated Web Worker and open it. */
 export async function importQmAndOpen(
-  qmText: string,
+  source: string | Blob,
   path: string,
   options?: ImportQmOptions,
 ): Promise<{ db: Database; summary: ImportSummary }> {
-  return (await getDefaultClient()).importQmAndOpen(qmText, path, options);
+  return (await getDefaultClient()).importQmAndOpen(source, path, options);
 }

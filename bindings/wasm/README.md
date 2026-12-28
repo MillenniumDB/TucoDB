@@ -184,7 +184,7 @@ npm run test:browser:webkit
 
 - [MQL reference](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/mql.md)
 - [Search: text, BM25, vector and hybrid](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/search.md)
-- [Importing data](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/importing-data.md) (`importQm` takes the same `.qm` format)
+- [Importing data](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/importing-data.md) (`importQm` takes the same `.qm` format, as text or as a `File`/`Blob`, also compressed)
 - [All documentation](https://github.com/MillenniumDB/TucoDB/blob/master/docs/README.md)
 
 ## License

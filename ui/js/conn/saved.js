@@ -9,19 +9,22 @@
 //     db.away                 another tab has it open: only one can. take(db) brings it here
 //     db.isOpen, db.epoch     epoch changes when its data may have changed elsewhere
 //   problem()               why this browser can't save databases, or null
-//   make({ kind, name, file })   build one: { db, summary }. Listed (and kept) only after keep(db)
+//   make({ kind, name, file, signal, onProgress })   build one: { db, summary }. Listed (and kept) only
+//                             after keep(db)
+//   buildTemporary(file, { signal, onProgress })     a .qm built on disk, for a database that is not
+//                             saved: { file: a .db Blob, summary }
 //   keep, discard, rename, take, restart
 //
 // Which tab has a database is known by the lock the engine holds on it (Web Locks).
 
+import { buildFile, importInto, withEngine } from "./build.js";
 import { ConnError } from "./error.js";
-import { startClient, stopClient, toDatabase, wrap } from "./local.js";
+import { cacheMb, stopClient, toDatabase } from "./local.js";
 
 const KEY = "tucodb.saved.v1"; // [{ id, name, source, sample }]
 const PREFIX = "tucodb-db-";
 const PATH = "/db/graph.db";
-const MB = 1024 * 1024;
-const CACHE_MB = { min: 8, max: 64 }; // of pages in memory. OPFS is slow to read again and again
+const POOL_FILES = 8; // that an engine keeps ready in its folder
 
 const dirOf = (id) => PREFIX + id;
 const lockOf = (id) => `tucodb:${dirOf(id)}:/db`; // the engine's (bindings/wasm/js/worker_host.ts)
@@ -130,7 +133,7 @@ async function removeDir(id) {
       return;
     } catch (err) {
       if (err.name === "NotFoundError") return;
-      if (i >= 20) throw err;
+      if (i >= 100) throw err;
       await wait(100);
     }
   }
@@ -150,25 +153,14 @@ async function clean() {
 
 // ---------- One database ----------
 
-/** Say plainly what the browser's storage errors mean. */
-function explain(err) {
-  const e = wrap(err);
-  if (/quota|no space/i.test(e.message)) return new ConnError("ERR_UI_NO_SPACE", "This browser has no space left for it");
-  return e;
-}
+const engineOptions = (id) => ({ opfsPoolDir: dirOf(id), opfsPoolCapacity: POOL_FILES });
 
 /** Start an engine on a folder and open the database with open(client, options). */
-async function start(id, name, open) {
-  const cache = Math.ceil(((await sizeOf(id)) * 1.5) / MB);
-  const client = await startClient({ opfsPoolDir: dirOf(id), opfsPoolCapacity: 8 });
-  try {
-    const options = { storage: "opfs", bufferPoolMb: Math.min(CACHE_MB.max, Math.max(CACHE_MB.min, cache)) };
-    const { db, summary } = await open(client, options);
-    return { client, db: toDatabase(client, db, name, "saved"), summary };
-  } catch (err) {
-    stopClient(client);
-    throw explain(err);
-  }
+async function start(id, name, open, signal) {
+  const bufferPoolMb = cacheMb(await sizeOf(id));
+  return withEngine(engineOptions(id), signal, async (client) => ({
+    client, db: toDatabase(client, await open(client, { storage: "opfs", bufferPoolMb }), name, "saved"),
+  }));
 }
 
 /** engine: the one that has it open, when it was just made. */
@@ -181,7 +173,7 @@ function savedDatabase(id, engine = null) {
       try {
         const root = await navigator.storage.getDirectory();
         await root.getDirectoryHandle(dirOf(id));
-        const e = await start(id, db.name, async (client, options) => ({ db: await client.open(PATH, options) }));
+        const e = await start(id, db.name, (client, options) => client.open(PATH, options));
         restarted = false;
         tell();
         return e;
@@ -248,26 +240,47 @@ function savedDatabase(id, engine = null) {
 
 // ---------- Making and changing them ----------
 
-export async function make({ kind, name, file }) {
+/** Run fn(id) for a new folder, which other tabs leave alone meanwhile. The folder goes if it fails. */
+function withFolder(file, fn) {
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   return navigator.locks.request(makingLock(id), async () => {
     try {
-      const engine = await start(id, name, async (client, options) => {
-        if (kind === "qm") return client.importQmAndOpen(await file.text(), PATH, options);
-        // The cache is chosen for the file that is about to be copied.
-        const bufferPoolMb = Math.min(CACHE_MB.max, Math.max(CACHE_MB.min, Math.ceil(((file?.size ?? 0) * 1.5) / MB)));
-        return { db: kind === "db" ? await client.openFromFile(PATH, file, { ...options, bufferPoolMb }) : await client.create(PATH, options) };
-      });
-      const db = savedDatabase(id, engine);
-      db.name = name;
-      return { db, summary: engine.summary };
+      return await fn(id);
     } catch (err) {
-      await removeDir(id).catch(() => {});
-      if (file) err.message = err.message.replaceAll(PATH, file.name);
+      removeDir(id).catch(() => {}); // a busy engine takes some seconds to stop: don't wait for it
+      if (file) err.message = err.message.replaceAll(PATH, file.name ?? "the file");
       throw err;
     }
   });
 }
+
+export function make({ kind, name, file, signal, onProgress }) {
+  return withFolder(file, async (id) => {
+    let engine = null, summary;
+    if (kind === "qm") {
+      // The engine that builds it is not the one that uses it: see build.js.
+      summary = await withEngine(engineOptions(id), signal, async (client) => {
+        const done = await importInto(client, file, PATH, { storage: "opfs", onProgress });
+        await client.close();
+        return done;
+      });
+    } else {
+      const bufferPoolMb = cacheMb(file?.size ?? 0); // for the file about to be copied
+      engine = await start(id, name, (client, options) => (kind === "db"
+        ? client.openFromFile(PATH, file, { ...options, bufferPoolMb }) : client.create(PATH, options)), signal);
+    }
+    const db = savedDatabase(id, engine);
+    db.name = name;
+    if (!engine) await db.stats(); // open it: that marks its folder as in use, for the other tabs
+    return { db, summary };
+  });
+}
+
+export const buildTemporary = (file, options) => withFolder(file, async (id) => {
+  const built = await buildFile(engineOptions(id), "opfs", file, options);
+  await removeDir(id).catch(() => {}); // clean() tries again next time
+  return built;
+});
 
 /** Add one that was just made to the list, so it is here next time. */
 export function keep(db) {

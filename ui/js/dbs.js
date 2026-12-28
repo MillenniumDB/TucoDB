@@ -3,6 +3,7 @@
 // servers (servers.js). Views read them here and redraw on onChange. db.server tells a server's apart
 // (null for the browser's) and db.storage the browser's: "saved", or "memory" and "file", temporary.
 
+import { buildFile } from "./conn/build.js";
 import { connect } from "./conn/local.js";
 import * as saved from "./conn/saved.js";
 import * as servers from "./servers.js";
@@ -127,9 +128,12 @@ export function rename(db, name) {
 export const pending = () => [...loading];
 
 /**
- * Bring one database in. job: { kind: "db" | "qm" | "empty", file?, name, server?, temporary?, sample?, setup? }.
+ * Bring one database in. job: { kind: "db" | "qm" | "empty", file?, name, server?, temporary?, sample?,
+ * setup?, signal?, onProgress? }.
  * server is where to create it; without one, it is saved in the browser, or kept in this page only if
  * temporary (or if the browser can't save).
+ * signal cancels it. onProgress({ phase, done, total }): "upload" to a server, in bytes; in the browser,
+ * "read" (bytes of the .qm) and then "build".
  * sample is the id of the sample it comes from; setup, statements to run before it is listed.
  * Resolves to { db, summary? } (summary for .qm imports); throws ConnError if it fails.
  */
@@ -148,7 +152,10 @@ export async function load(job) {
       result = await saved.make(entry);
     } else {
       conn = await connect();
-      if (entry.kind === "qm") result = await conn.importQm(entry.name, entry.file);
+      if (entry.kind === "qm") {
+        const { file, summary } = await (saved.problem() ? buildFile({}, "memory", entry.file, entry) : saved.buildTemporary(entry.file, entry));
+        result = { db: await conn.openBuilt(entry.name, file), summary };
+      }
       else if (entry.kind === "db") result = { db: await conn.openFile(entry.name, entry.file) };
       else result = { db: await conn.createMemory(entry.name) };
     }

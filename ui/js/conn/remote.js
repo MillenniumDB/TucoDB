@@ -6,8 +6,9 @@
 //   await conn.list()                   [{ name, file, readOnly }]
 //   conn.database(entry)                the same interface as a local database (conn/local.js)
 //   await conn.create(name)
-//   await conn.importQm(name, file)     a .qm file, also compressed; returns its summary
-//   await conn.restore(name, file)      a .db file
+//   await conn.importQm(name, file, { signal, onProgress })   a .qm file, also compressed; returns its summary
+//   await conn.restore(name, file, { signal, onProgress })    a .db file
+//                                       onProgress({ phase: "upload", done, total }) in bytes
 //   await conn.drop(name)               deletes it on the server
 //
 // Errors are ConnErrors with the server's code ("PARSE_ERROR", "UNAUTHORIZED"...), or
@@ -34,9 +35,36 @@ export function createConnection(url, getToken) {
       throw failure(err, signal);
     }
     if (res.ok) return res;
-    const { error } = await res.json().catch(() => ({}));
-    throw new ConnError(error?.code ?? "ERR_UI_HTTP", error?.message ?? `The server answered ${res.status} ${res.statusText}`.trim());
+    throw answered(res.status, res.statusText, await res.json().catch(() => null));
   }
+
+  /** POST a file; resolves to the answer's JSON. With XMLHttpRequest: fetch doesn't tell how far an upload is. */
+  function upload(path, file, { signal, onProgress } = {}) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const abort = () => xhr.abort();
+      const fail = () => reject(failure(new Error("no answer"), signal));
+      xhr.open("POST", `${url}/v1${path}`);
+      xhr.responseType = "json";
+      xhr.setRequestHeader("Accept", "application/json");
+      const token = getToken();
+      if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      if (onProgress) xhr.upload.onprogress = (e) => onProgress({ phase: "upload", done: e.loaded, total: e.total });
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.response);
+        else reject(answered(xhr.status, xhr.statusText, xhr.response));
+      };
+      xhr.onerror = xhr.onabort = fail;
+      xhr.onloadend = () => signal?.removeEventListener("abort", abort);
+      if (signal?.aborted) { fail(); return; }
+      signal?.addEventListener("abort", abort);
+      xhr.send(file);
+    });
+  }
+
+  /** What a server's refusal says. */
+  const answered = (status, text, body) =>
+    new ConnError(body?.error?.code ?? "ERR_UI_HTTP", body?.error?.message ?? `The server answered ${status} ${text}`.trim());
 
   /** Why a request, or reading its answer, failed. */
   function failure(err, signal) {
@@ -75,8 +103,8 @@ export function createConnection(url, getToken) {
     },
     list: async () => (await soon("/dbs")).databases,
     create: (name) => call("POST", "/dbs", { json: { name } }),
-    importQm: async (name, file) => (await getJson("POST", `${at(name)}/import`, { body: file })).summary,
-    restore: (name, file) => call("POST", `${at(name)}/snapshot`, { body: file }),
+    importQm: async (name, file, options) => camel(await upload(`${at(name)}/import`, file, options)).summary,
+    restore: (name, file, options) => upload(`${at(name)}/snapshot`, file, options),
     drop: (name) => call("DELETE", at(name)),
 
     database({ name, file, readOnly }) {

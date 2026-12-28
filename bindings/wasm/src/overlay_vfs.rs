@@ -778,7 +778,7 @@ mod blob_wasm {
 
     use crate::errors::io_err;
 
-    struct WorkerLocal<T>(T);
+    pub struct WorkerLocal<T>(pub T);
 
     // SAFETY: Compiled exclusively on single-threaded `wasm32` without atomics; only this Worker
     // thread can ever access the wrapped JS objects.
@@ -823,6 +823,34 @@ mod blob_wasm {
                 reader: WorkerLocal(reader),
                 size,
             }))
+        }
+    }
+
+    /// Reads a `BlobReadOnlySource` from start to end, telling `on_read` how far it is.
+    pub struct BlobReader {
+        source: Arc<BlobReadOnlySource>,
+        pos: u64,
+        on_read: Box<dyn FnMut(u64, u64)>,
+    }
+
+    impl BlobReader {
+        pub fn new(blob: Blob, on_read: impl FnMut(u64, u64) + 'static) -> Result<Self, JsValue> {
+            Ok(Self {
+                source: BlobReadOnlySource::new(blob)?,
+                pos: 0,
+                on_read: Box::new(on_read),
+            })
+        }
+    }
+
+    impl io::Read for BlobReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let left = self.source.size - self.pos;
+            let n = left.min(buf.len() as u64) as usize;
+            self.source.read_exact_at(&mut buf[..n], self.pos)?;
+            self.pos += n as u64;
+            (self.on_read)(self.pos, self.source.size);
+            Ok(n)
         }
     }
 
@@ -882,7 +910,7 @@ mod blob_wasm {
 }
 
 #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
-pub use blob_wasm::BlobReadOnlySource;
+pub use blob_wasm::{BlobReadOnlySource, BlobReader, WorkerLocal};
 
 #[cfg(test)]
 mod tests {

@@ -100,6 +100,13 @@
 .imp-result small { font-size: 11.5px; color: var(--tx3); overflow-wrap: anywhere; }
 .imp-status { flex: none; width: 16px; height: 16px; display: grid; place-items: center; }
 .imp-status .ic { width: 16px; height: 16px; }
+.imp-result > .btn[hidden] { display: none; }
+.imp-bar { height: 4px; margin-top: 7px; border-radius: 2px; background: var(--s3); overflow: hidden; }
+.imp-bar[hidden] { display: none; }
+.imp-bar > i { display: block; width: 0; height: 100%; border-radius: 2px; background: var(--acc); transition: width .25s linear; }
+.imp-bar.busy > i { animation: imp-busy 1.2s ease-in-out infinite alternate; }
+@keyframes imp-busy { from { opacity: 1; } to { opacity: .35; } }
+.imp-result[data-state="cancelled"] { color: var(--tx2); }
 .imp-result[data-state="done"] .imp-status { color: var(--ok); }
 .imp-result[data-state="warn"] .imp-status { color: var(--warn); }
 .imp-result[data-state="failed"] :is(.imp-status, small) { color: var(--bad); }

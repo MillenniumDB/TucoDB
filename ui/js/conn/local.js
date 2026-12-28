@@ -7,8 +7,7 @@
 //   conn.cancelMidQuery                 true when Stop interrupts a batch that is running
 //   const db = await conn.createMemory(name);
 //   const db = await conn.openFile(name, file)          a .db File, read on demand, never copied
-//   const { db, summary } = await conn.importQm(name, file)   a .qm File built into a memory database
-//     summary: { nodeCount, edgeCount, parsingErrors, errorMessages, totalSecs, ... }
+//   const db = await conn.openBuilt(name, blob)         one just built from a .qm (conn/build.js)
 //   db.name (yours to change), db.storage   "memory" or "file" (changes to a file stay in this tab)
 //   db.ref, db.readOnly, db.server (null here), db.cancelMidQuery
 //   const res = await db.run(text, { timeoutMs, batchSize, signal });
@@ -31,6 +30,8 @@
 
 import { ConnError } from "./error.js";
 
+const MB = 1024 * 1024;
+const CACHE_MB = { min: 8, max: 64 };
 const ENGINE = "../../vendor/tucodb/dist/index.js";
 
 const stopped = new WeakMap(); // client -> why it was stopped: its calls fail with a timeout error
@@ -81,8 +82,24 @@ export function stopClient(client, message = "The engine was restarted") {
   client._terminateForTimeout();
 }
 
+/** The page cache for a database of that size: 1.5 times it, within limits. Reading a file again and again is slow. */
+export const cacheMb = (bytes) => Math.min(CACHE_MB.max, Math.max(CACHE_MB.min, Math.ceil((bytes * 1.5) / MB)));
+
 async function start() {
   const client = await startClient();
+
+  async function open(name, file, storage) {
+    const path = `${nextPath()}/graph.db`;
+    try {
+      // "blob": the worker reads pages straight from the File; writes go to an overlay in memory.
+      return toDatabase(client, await client.openFromFile(path, file, { storage: "blob", bufferPoolMb: cacheMb(file.size) }), name, storage);
+    } catch (err) {
+      const e = wrap(err, client);
+      e.message = e.message.replaceAll(path, file.name ?? name); // the user knows the file, not our path
+      throw e;
+    }
+  }
+
   return {
     kind: "local",
     cancelMidQuery: client.sabSupported,
@@ -93,26 +110,8 @@ async function start() {
         throw wrap(err, client);
       }
     },
-    async openFile(name, file) {
-      const path = `${nextPath()}/graph.db`;
-      try {
-        // "blob": the worker reads pages straight from the File; writes go to an overlay in memory.
-        return toDatabase(client, await client.openFromFile(path, file, { storage: "blob" }), name, "file");
-      } catch (err) {
-        const e = wrap(err, client);
-        e.message = e.message.replaceAll(path, file.name); // the user knows the file, not our path
-        throw e;
-      }
-    },
-    async importQm(name, file) {
-      try {
-        const text = await file.text();
-        const { db, summary } = await client.importQmAndOpen(text, nextPath(), { storage: "memory" });
-        return { db: toDatabase(client, db, name, "memory"), summary };
-      } catch (err) {
-        throw wrap(err, client);
-      }
-    },
+    openFile: (name, file) => open(name, file, "file"),
+    openBuilt: (name, blob) => open(name, blob, "memory"),
     close: () => client.close(),
     terminate() {
       pending = null; // the next connect() starts a fresh engine

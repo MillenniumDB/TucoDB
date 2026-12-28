@@ -3,6 +3,7 @@ import type {
   DatabaseStats,
   ExplainReport,
   GraphBundle,
+  ImportProgress,
   ImportSummary,
   MutationSummary,
   OpenOptions,
@@ -41,8 +42,12 @@ export interface WasmBindingsModule {
     openBlobDir(dirPath: string, files: Record<string, Blob>, options?: unknown): WasmDatabaseHandle;
     importQmMemory(qmText: string, path: string, memFs: WasmMemFsHandle): ImportSummary;
     importQmOpfs(qmText: string, path: string, pool: WasmOpfsPoolHandle): ImportSummary;
+    importQmBlobMemory(blob: Blob, path: string, memFs: WasmMemFsHandle, onProgress: OnProgress): ImportSummary;
+    importQmBlobOpfs(blob: Blob, path: string, pool: WasmOpfsPoolHandle, onProgress: OnProgress): ImportSummary;
   };
 }
+
+type OnProgress = (phase: ImportProgress["phase"], done: number, total: number) => void;
 
 export interface WasmMemFsHandle {
   writeFile(path: string, bytes: Uint8Array): void;
@@ -652,6 +657,11 @@ export function attachWorkerHost(
           req.options?.storage ?? (hasOpfsSupport() ? "opfs" : "memory");
         const lockFile = req.options?.lockFile ?? true;
         const { graphDir } = resolveGraphDir(req.path);
+        const { source } = req;
+        const onProgress: OnProgress = (phase, done, total) => {
+          const msg: WorkerResponse = { id: req.id, progress: { phase, done, total } };
+          port.postMessage(msg);
+        };
 
         if (storage === "opfs") {
           let releaseLock: (() => void) | undefined;
@@ -664,18 +674,26 @@ export function attachWorkerHost(
           }
           try {
             const pool = await ensureOpfsPool();
-            // Reserve room for graph.db, its journal and the tensor spill files of the import.
-            if (pool.freeCount < 8) {
-              await pool.replenish(12);
+            // Room for graph.db, its journal, the tensor spill files of the import and, for a Blob,
+            // the files it sorts in: at most 8 at once.
+            const slots = typeof source === "string" ? 8 : 16;
+            if (pool.freeCount < slots) {
+              await pool.replenish(slots + 4);
             }
-            const summary = mod.WasmDatabase.importQmOpfs(req.qmText, req.path, pool);
+            const summary =
+              typeof source === "string"
+                ? mod.WasmDatabase.importQmOpfs(source, req.path, pool)
+                : mod.WasmDatabase.importQmBlobOpfs(source, req.path, pool, onProgress);
             return { op: "importQm", summary };
           } finally {
             releaseIdleOpfsPool();
             releaseLock?.();
           }
         } else {
-          const summary = mod.WasmDatabase.importQmMemory(req.qmText, req.path, ensureMemFs());
+          const summary =
+            typeof source === "string"
+              ? mod.WasmDatabase.importQmMemory(source, req.path, ensureMemFs())
+              : mod.WasmDatabase.importQmBlobMemory(source, req.path, ensureMemFs(), onProgress);
           return { op: "importQm", summary };
         }
       }

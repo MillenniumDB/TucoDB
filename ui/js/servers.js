@@ -192,15 +192,15 @@ async function change(server, fn) {
   }
 }
 
-/** Create a database: { kind: "qm" | "db" | "empty", name, file }. Resolves to { db, summary }. */
-export async function create(server, { kind, name, file }) {
+/** Create a database: { kind: "qm" | "db" | "empty", name, file, signal, onProgress }. Resolves to { db, summary }. */
+export async function create(server, { kind, name, file, signal, onProgress }) {
   const started = performance.now();
   const summary = await change(server, async () => {
     if (kind === "qm") {
-      const done = await server.conn.importQm(name, file);
+      const done = await server.conn.importQm(name, file, { signal, onProgress });
       return { ...done, totalSecs: (performance.now() - started) / 1000 }; // upload included
     }
-    await (kind === "db" ? server.conn.restore(name, file) : server.conn.create(name));
+    await (kind === "db" ? server.conn.restore(name, file, { signal, onProgress }) : server.conn.create(name));
   });
   const db = server.dbs.find((d) => d.path === name);
   if (!db) throw server.error ?? new ConnError("ERR_UI", `${name} was created, but it is not in the server's list`);

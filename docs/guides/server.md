@@ -204,7 +204,11 @@ and settings for each address, so they are there again the next time.
 | File | Browser, saved | Browser, temporary | On a server |
 | :--- | :--- | :--- | :--- |
 | `.db` | Copied into the browser's storage. Edits are saved in that copy | Opened where it is and read as needed, not copied. Edits are lost when the page closes | Copied to the server's data directory, with its indexes and tensors. Edits are saved in that copy |
-| `.qm` | Built into a new database in the browser's storage | Built into a new database in memory, lost when the page closes | Built into a new database in the server's data directory |
+| `.qm`, also compressed | Built into a new database in the browser's storage | Built into a new database, lost when the page closes | Built into a new database in the server's data directory |
+
+The browser takes files of up to 2 GB, or 256 MB if they are compressed `.qm` files. Building from a big `.qm`
+needs about as much memory as the file, and up to three times its size of free disk space meanwhile. For more,
+use a server.
 
 **Databases saved in the browser** stay on your computer, for you only, and are there when you come back.
 Keep a copy of what matters (right-click, *Download as .db*), because the browser owns that storage:

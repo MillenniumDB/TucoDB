@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use js_sys::{Array, Object, Reflect, Uint8Array};
+use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use tucodb::platform::time::Instant;
 use tucodb::{
     BulkImporter, DEFAULT_IPC_BATCH_SIZE, Database, DatabaseConfig, DatabaseStats, ExplainReport,
@@ -25,6 +25,10 @@ use tucodb::{
     encode_ipc_batch_buffer,
 };
 use wasm_bindgen::prelude::*;
+
+/// Records of each of the six kinds that an OPFS import keeps in memory before it sorts them on
+/// disk: at most some 70 MB in all.
+const SORT_IN_MEMORY: usize = 500_000;
 
 use crate::errors::{invalid_arg, io_err, make_coded_err, to_js_err};
 use crate::opfs_sah_pool::{OpfsSahPoolBackend, OpfsSahPoolVfs};
@@ -1352,6 +1356,37 @@ impl WasmDatabase {
         import_summary_to_js(summary, start.elapsed().as_secs_f64())
     }
 
+    /// Bulk-imports a `.qm` `File` or `Blob` (plain, gzip, bzip2, zstd or xz) into `path` inside
+    /// `mem_fs`, reading it in pieces. Calls `on_progress(phase, done, total)`: `"read"` with
+    /// bytes of the file, then `"build"` with parts of the database.
+    #[wasm_bindgen(js_name = "importQmBlobMemory")]
+    pub fn import_qm_blob_memory(
+        blob: JsValue,
+        path: &str,
+        mem_fs: &WasmMemFs,
+        on_progress: Function,
+    ) -> Result<JsValue, JsValue> {
+        let vfs = Vfs::Memory(Arc::clone(&mem_fs.fs));
+        import_qm_blob(blob, path, vfs, ImportConfig::default(), on_progress)
+    }
+
+    /// Like `importQmBlobMemory`, into `opfs_pool`. What does not fit in memory while sorting goes
+    /// to temporary files in the pool too: that takes up to 8 more free slots.
+    #[wasm_bindgen(js_name = "importQmBlobOpfs")]
+    pub fn import_qm_blob_opfs(
+        blob: JsValue,
+        path: &str,
+        opfs_pool: &WasmOpfsPool,
+        on_progress: Function,
+    ) -> Result<JsValue, JsValue> {
+        let vfs = Vfs::custom(OpfsSahPoolBackend::new(Arc::clone(&opfs_pool.pool)));
+        let config = ImportConfig {
+            temp_dir: Some("/.sort".into()),
+            mem_limit_tuples: SORT_IN_MEMORY,
+        };
+        import_qm_blob(blob, path, vfs, config, on_progress)
+    }
+
     #[wasm_bindgen(getter)]
     pub fn path(&self) -> String {
         self.path.clone()
@@ -1611,4 +1646,53 @@ impl WasmDatabase {
         self.inner = None;
         self.overlay = None;
     }
+}
+
+#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+fn import_qm_blob(
+    blob: JsValue,
+    path: &str,
+    vfs: Vfs,
+    config: ImportConfig,
+    on_progress: Function,
+) -> Result<JsValue, JsValue> {
+    use crate::overlay_vfs::{BlobReader, WorkerLocal};
+    use wasm_bindgen::JsCast;
+
+    const READ_BYTES: usize = 4 * 1024 * 1024;
+
+    let blob: web_sys::Blob = blob
+        .dyn_into()
+        .map_err(|_| invalid_arg("the file must be a browser File or Blob instance"))?;
+    let start = Instant::now();
+    let report = move |phase: &str, done: f64, total: f64| {
+        let _ = on_progress.call3(&JsValue::NULL, &phase.into(), &done.into(), &total.into());
+    };
+    let mut importer = BulkImporter::new_with_vfs(config, vfs).map_err(to_js_err)?;
+    let on_tree = WorkerLocal(report.clone());
+    importer.on_tree_built(move |built| {
+        let on_tree = &on_tree; // the whole wrapper, not only the closure in it
+        (on_tree.0)("build", built as f64, tucodb::IMPORT_TREES as f64)
+    });
+    let reader = BlobReader::new(blob, move |done, total| {
+        report("read", done as f64, total as f64)
+    })?;
+    let mut reader = std::io::BufReader::with_capacity(READ_BYTES, reader);
+    let summary = importer
+        .import_from_reader(&mut reader, path)
+        .map_err(to_js_err)?;
+    import_summary_to_js(summary, start.elapsed().as_secs_f64())
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
+fn import_qm_blob(
+    _blob: JsValue,
+    _path: &str,
+    _vfs: Vfs,
+    _config: ImportConfig,
+    _on_progress: Function,
+) -> Result<JsValue, JsValue> {
+    Err(io_err(
+        "importing a Blob is only supported on single-threaded wasm32 Web Workers",
+    ))
 }
