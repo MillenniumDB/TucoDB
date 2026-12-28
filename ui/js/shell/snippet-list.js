@@ -72,7 +72,7 @@ export function initSnippetList(section) {
       const open = isOpen(c);
       rows.push(editing?.key === `coll:${c.name}` ? editing.row : collectionRow(c, items.length, open));
       if (!open) continue;
-      if (!items.length) rows.push(treeNote(1, "Empty: drag snippets here"));
+      if (!items.length) rows.push(treeNote(1, "No snippets"));
       for (const s of items) snip(s, 1);
     }
     const loose = snippets.inCollection(null);
