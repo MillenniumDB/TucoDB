@@ -48,6 +48,14 @@
 
 .imp-effect { margin: 12px 2px 14px; font-size: 12px; line-height: 1.5; color: var(--tx2); }
 
+/* The drop area takes the room left in the drawer, less once there are files under it */
+.imp-pick:not([hidden]) { display: flex; flex-direction: column; min-height: 100%; }
+.step.what:not([hidden]) { flex: 1; display: flex; flex-direction: column; }
+.files-panel:not([hidden]) { flex: 1; display: flex; flex-direction: column; }
+.files-panel .drop { flex: 1 0 auto; justify-content: center; min-height: 180px; font-size: 13px; }
+.files-panel .drop .ic { width: 28px; height: 28px; margin-bottom: 8px; }
+.files-panel .drop:has(+ .file-rows > *) { flex: none; min-height: 120px; }
+
 .file-rows { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
 .file-rows > div { display: flex; align-items: center; gap: 9px; padding: 4px 5px 4px 11px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--s0); }
 .file-rows .ic { flex: none; width: 14px; height: 14px; color: var(--tx3); }

@@ -103,7 +103,7 @@ export function initImport() {
   const chosen = () => files.filter((f) => f.kind === kind); // of the kind shown
   const fileRows = h("div", { class: "file-rows" });
   const rejectedBox = h("div", { class: "imp-rejected", hidden: true });
-  const filesPanel = h("div", {}, drop, fileRows, rejectedBox);
+  const filesPanel = h("div", { class: "files-panel" }, drop, fileRows, rejectedBox);
   const samplesPanel = h("div", { class: "sample-list", role: "group", "aria-label": "Samples" });
 
   /** Why a file can't go to the chosen place, or null. */
@@ -166,8 +166,8 @@ export function initImport() {
   // ---------- The screens ----------
 
   const heading = (num, text) => h("div", { class: "step-head" }, num, text);
-  const what = h("div", { class: "step" }, heading(whatNum, "What do you want to import?"), whatTiles, effect, filesPanel, samplesPanel);
-  const pickScreen = h("div", {}, h("div", { class: "step" }, heading(whereNum, "Where should it go?"), whereTiles, whereServers), what);
+  const what = h("div", { class: "step what" }, heading(whatNum, "What do you want to import?"), whatTiles, effect, filesPanel, samplesPanel);
+  const pickScreen = h("div", { class: "imp-pick" }, h("div", { class: "step" }, heading(whereNum, "Where should it go?"), whereTiles, whereServers), what);
   const why = h("span", { class: "imp-why" });
   const next = button({ label: "Next", variant: "primary", onClick: () => names.start(to, items()) });
   const pickFoot = h("div", { class: "imp-foot" }, why, next);
