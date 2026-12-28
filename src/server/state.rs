@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::auth::TokenStore;
+use super::auth::{AuthProvider, TokenStore};
 use super::db_manager::DatabaseManager;
 use super::error::ApiError;
 
@@ -131,7 +131,7 @@ impl ServerConfig {
 /// Shared runtime state held by all Axum route handlers.
 pub struct AppState {
     pub db_manager: Arc<DatabaseManager>,
-    pub tokens: Arc<TokenStore>,
+    pub auth: Arc<dyn AuthProvider>,
     pub concurrency: Arc<Semaphore>,
     pub config: ServerConfig,
     active_cancels: Mutex<Vec<Weak<AtomicBool>>>,
@@ -143,10 +143,18 @@ impl AppState {
         tokens: Arc<TokenStore>,
         config: ServerConfig,
     ) -> Self {
+        Self::with_auth(db_manager, tokens, config)
+    }
+
+    pub fn with_auth(
+        db_manager: Arc<DatabaseManager>,
+        auth: Arc<dyn AuthProvider>,
+        config: ServerConfig,
+    ) -> Self {
         let concurrency = Arc::new(Semaphore::new(config.max_concurrent_queries.max(1)));
         Self {
             db_manager,
-            tokens,
+            auth,
             concurrency,
             config,
             active_cancels: Mutex::new(Vec::new()),

@@ -401,6 +401,7 @@ impl McpServer {
                 if self.manager.is_read_only() {
                     return Err("Server is running in read-only mode.".to_string());
                 }
+                self.require_write(identity, db_name)?;
                 let mql = require_str(args, "mql")?;
                 let params = decode_params(args.get("params").and_then(JsonValue::as_object))
                     .map_err(|e| e.message)?;
@@ -413,6 +414,7 @@ impl McpServer {
                     .execute_with_cancel(mql, &params, cancel)
                     .map_err(|e| e.to_string())?;
                 drop(guard);
+                self.manager.notify_write(db_name).map_err(|e| e.message)?;
                 serde_json::to_string_pretty(&super::codec::MutationSummaryDto::from(summary))
                     .map_err(|e| e.to_string())
             }
@@ -439,6 +441,16 @@ impl McpServer {
         } else {
             Err(format!(
                 "Token is not authorized to read graph '{db_name}'."
+            ))
+        }
+    }
+
+    fn require_write(&self, identity: &AuthIdentity, db_name: &str) -> Result<(), String> {
+        if identity.can_write_graph(db_name) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Token is not authorized to write graph '{db_name}'."
             ))
         }
     }

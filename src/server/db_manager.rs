@@ -1,9 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::{Duration, Instant};
 
+use crate::storage::buffer_manager::BufferManager;
 use crate::storage::has_tucodb_magic;
 use crate::storage::journal::journal_path_for;
 use crate::{Database, DatabaseConfig, ImportConfig, ImportSummary};
@@ -11,6 +14,7 @@ use serde::Serialize;
 
 use super::error::ApiError;
 use super::snapshot::restore_snapshot_from_reader;
+use super::storage::GraphStore;
 
 /// Default graph name used in single-database mode and for `/v1/...` shorthand routes.
 pub const DEFAULT_DB_NAME: &str = "default";
@@ -199,7 +203,8 @@ fn find_existing_db_file(data_dir: &Path, logical: &str) -> Option<PathBuf> {
 
 fn check_no_ancestor_is_graph(
     data_dir: &Path,
-    loaded: &HashMap<String, Arc<Database>>,
+    loaded: &HashMap<String, Arc<LoadedGraph>>,
+    store: Option<&dyn GraphStore>,
     logical: &str,
 ) -> Result<(), ApiError> {
     let mut prefix = String::new();
@@ -209,7 +214,14 @@ fn check_no_ancestor_is_graph(
             prefix.push('/');
         }
         prefix.push_str(seg);
-        if loaded.contains_key(&prefix) || find_existing_db_file(data_dir, &prefix).is_some() {
+        let exists_remote = match store {
+            Some(s) => s.exists(&prefix)?,
+            None => false,
+        };
+        if loaded.contains_key(&prefix)
+            || find_existing_db_file(data_dir, &prefix).is_some()
+            || exists_remote
+        {
             return Err(ApiError::conflict(
                 "PATH_CONFLICT",
                 format!(
@@ -335,18 +347,352 @@ fn ensure_namespace_chain_defaults(
     Ok(())
 }
 
-type LoadedDbMap = RwLock<HashMap<String, Arc<Database>>>;
+/// Options controlling multi-graph [`DatabaseManager`] caching, buffer-pool sharing, eviction,
+/// and remote storage separation.
+#[derive(Debug, Clone)]
+pub struct MultiDbOptions {
+    /// Share a pooled set of [`BufferManager`] shards across all loaded graphs instead of
+    /// allocating a separate buffer pool per database. Defaults to `true`.
+    pub shared_buffer_pool: bool,
+    /// Explicit total size (in bytes) across all shared [`BufferManager`] shards. When `None`,
+    /// uses `db_config.buffer_pool_bytes`.
+    pub shared_buffer_pool_bytes: Option<usize>,
+    /// Number of independent [`BufferManager`] shards to partition the shared buffer pool into
+    /// (reduces cross-tenant mutex contention and per-shard frame count). When `None`, defaults
+    /// to `(total_bytes / 4 MiB).clamp(1, 16)`.
+    pub shared_buffer_pool_shards: Option<usize>,
+    /// Optional LRU cap on the number of graphs simultaneously open in memory.
+    pub max_loaded_graphs: Option<usize>,
+    /// Optional idle duration after which unused graphs are flushed, synced, and unloaded.
+    pub idle_ttl: Option<Duration>,
+    /// Optional remote durable storage backend (e.g. GCS + single-writer lease store).
+    pub graph_store: Option<Arc<dyn GraphStore>>,
+    /// When `graph_store` is set, automatically push a snapshot after writes (`execute`, `tx`,
+    /// `flush`, `create`, `import`, `restore_snapshot`). Defaults to `true`.
+    pub sync_on_write: bool,
+    /// Automatically initialize a `default` graph in root and newly created namespaces. Defaults
+    /// to `true` (set `false` for cloud multi-tenant pods).
+    pub create_default_graph: bool,
+}
+
+impl Default for MultiDbOptions {
+    fn default() -> Self {
+        Self {
+            shared_buffer_pool: true,
+            shared_buffer_pool_bytes: None,
+            shared_buffer_pool_shards: None,
+            max_loaded_graphs: None,
+            idle_ttl: None,
+            graph_store: None,
+            sync_on_write: true,
+            create_default_graph: true,
+        }
+    }
+}
+
+impl MultiDbOptions {
+    pub fn with_shared_buffer_pool(mut self, enabled: bool) -> Self {
+        self.shared_buffer_pool = enabled;
+        self
+    }
+
+    pub fn with_shared_buffer_pool_bytes(mut self, bytes: usize) -> Self {
+        self.shared_buffer_pool = true;
+        self.shared_buffer_pool_bytes = Some(bytes);
+        self
+    }
+
+    pub fn with_shared_buffer_pool_shards(mut self, shards: usize) -> Self {
+        self.shared_buffer_pool = true;
+        self.shared_buffer_pool_shards = Some(shards.max(1));
+        self
+    }
+
+    pub fn with_max_loaded_graphs(mut self, max: usize) -> Self {
+        self.max_loaded_graphs = Some(max.max(1));
+        self
+    }
+
+    pub fn with_idle_ttl(mut self, ttl: Duration) -> Self {
+        self.idle_ttl = Some(ttl);
+        self
+    }
+
+    pub fn with_graph_store(mut self, store: Arc<dyn GraphStore>) -> Self {
+        self.graph_store = Some(store);
+        self
+    }
+
+    pub fn with_sync_on_write(mut self, sync: bool) -> Self {
+        self.sync_on_write = sync;
+        self
+    }
+
+    pub fn with_create_default_graph(mut self, create: bool) -> Self {
+        self.create_default_graph = create;
+        self
+    }
+}
+
+fn shard_index_for(name: &str, shard_count: usize) -> usize {
+    if shard_count <= 1 {
+        return 0;
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in name.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    (hash as usize) % shard_count
+}
+
+struct LoadedGraph {
+    db: Arc<Database>,
+    last_accessed_ms: AtomicU64,
+    dirty: AtomicBool,
+    generation: Mutex<Option<String>>,
+}
+
+impl LoadedGraph {
+    fn new(db: Arc<Database>, now_ms: u64, dirty: bool, generation: Option<String>) -> Self {
+        Self {
+            db,
+            last_accessed_ms: AtomicU64::new(now_ms),
+            dirty: AtomicBool::new(dirty),
+            generation: Mutex::new(generation),
+        }
+    }
+
+    fn touch(&self, now_ms: u64) {
+        self.last_accessed_ms.store(now_ms, Ordering::Relaxed);
+    }
+
+    fn last_accessed_ms(&self) -> u64 {
+        self.last_accessed_ms.load(Ordering::Relaxed)
+    }
+
+    fn is_busy(&self) -> bool {
+        Arc::strong_count(&self.db) > 1
+    }
+}
+
+type LoadedDbMap = RwLock<HashMap<String, Arc<LoadedGraph>>>;
+
+struct MultiState {
+    data_dir: PathBuf,
+    db_config: DatabaseConfig,
+    /// Sharded shared buffer pools (empty when `shared_buffer_pool == false`).
+    shared_bms: Vec<Arc<BufferManager>>,
+    /// Loaded graph map; lock is held ONLY for short in-memory map operations, never across disk
+    /// or remote `GraphStore` I/O.
+    loaded: LoadedDbMap,
+    /// Per-graph lifecycle locks (singleflight for hydration, create, delete, unload).
+    /// Lock order: ALWAYS acquire a per-graph lock before `loaded`.
+    graph_locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    max_loaded_graphs: Option<usize>,
+    idle_ttl: Option<Duration>,
+    graph_store: Option<Arc<dyn GraphStore>>,
+    sync_on_write: bool,
+    create_default_graph: bool,
+    started_at: Instant,
+}
+
+impl MultiState {
+    fn now_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
+    }
+
+    fn lock_graph(&self, name: &str) -> Arc<Mutex<()>> {
+        let mut map = self.graph_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(weak) = map.get(name)
+            && let Some(existing) = weak.upgrade()
+        {
+            return existing;
+        }
+        if map.len() > 256 {
+            map.retain(|_, w| w.strong_count() > 0);
+        }
+        let lock = Arc::new(Mutex::new(()));
+        map.insert(name.to_string(), Arc::downgrade(&lock));
+        lock
+    }
+
+    fn shard_for(&self, name: &str) -> Option<&Arc<BufferManager>> {
+        if self.shared_bms.is_empty() {
+            None
+        } else {
+            let idx = shard_index_for(name, self.shared_bms.len());
+            Some(&self.shared_bms[idx])
+        }
+    }
+
+    fn open_db(&self, name: &str, db_file: &Path) -> Result<Database, ApiError> {
+        let db = match self.shard_for(name) {
+            Some(bm) => {
+                Database::open_with_buffer_manager(db_file, self.db_config.clone(), Arc::clone(bm))?
+            }
+            None => Database::open_with_config(db_file, self.db_config.clone())?,
+        };
+        Ok(db)
+    }
+
+    fn create_db(&self, name: &str, db_file: &Path) -> Result<Database, ApiError> {
+        let db = match self.shard_for(name) {
+            Some(bm) => Database::create_with_buffer_manager(
+                db_file,
+                self.db_config.clone(),
+                Arc::clone(bm),
+            )?,
+            None => Database::create_with_config(db_file, self.db_config.clone())?,
+        };
+        Ok(db)
+    }
+
+    fn import_db<R: BufRead>(
+        &self,
+        name: &str,
+        reader: &mut R,
+        db_file: &Path,
+        import_cfg: ImportConfig,
+    ) -> Result<(Database, ImportSummary), ApiError> {
+        let res = match self.shard_for(name) {
+            Some(bm) => Database::import_from_reader_with_buffer_manager(
+                reader,
+                db_file,
+                import_cfg,
+                self.db_config.clone(),
+                Arc::clone(bm),
+            )?,
+            None => {
+                Database::import_from_reader(reader, db_file, import_cfg, self.db_config.clone())?
+            }
+        };
+        Ok(res)
+    }
+
+    /// Pushes a consistent snapshot of `entry` to the configured [`GraphStore`].
+    ///
+    /// Only triggers a journaled `db.flush()` when the database actually has unflushed dirty
+    /// frames in memory (avoiding a redundant second ACID transaction after `execute`/`tx.commit`).
+    fn push_entry_exact(&self, name: &str, entry: &LoadedGraph) -> Result<(), ApiError> {
+        let Some(store) = self.graph_store.as_deref() else {
+            return Ok(());
+        };
+        if self.db_config.read_only {
+            return Ok(());
+        }
+        let mut gen_guard = entry.generation.lock().unwrap_or_else(|e| e.into_inner());
+        if entry.db.has_dirty_pages() {
+            entry.db.flush()?;
+        }
+        let db_path = entry.db.path().to_path_buf();
+        let expected = gen_guard.clone();
+        let mut store_result: Option<Result<Option<String>, ApiError>> = None;
+        entry.db.with_read_lock(|| {
+            store_result = Some(store.push_graph(name, &db_path, expected.as_deref()));
+            Ok(())
+        })?;
+        let next_gen = store_result.expect("read lock closure always executes")?;
+        *gen_guard = next_gen;
+        entry.dirty.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// Unloads a single graph using only its per-graph lock so unrelated tenants never stall on
+    /// flush, remote snapshot push, or lease release.
+    fn unload_graph(&self, name: &str) -> Result<bool, ApiError> {
+        let graph_lock = self.lock_graph(name);
+        let _g = graph_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        let entry = {
+            let mut guard = self.loaded.write().unwrap_or_else(|e| e.into_inner());
+            let Some(entry_ref) = guard.get(name) else {
+                return Ok(false);
+            };
+            if entry_ref.is_busy() || Arc::strong_count(entry_ref) > 1 {
+                return Err(ApiError::conflict(
+                    "DATABASE_BUSY",
+                    format!(
+                        "Database '{name}' has active operations; retry unload once they finish"
+                    ),
+                ));
+            }
+            guard.remove(name).expect("entry checked above")
+        };
+
+        let db_path = entry.db.path().to_path_buf();
+        if !self.db_config.read_only {
+            if entry.db.has_dirty_pages()
+                && let Err(err) = entry.db.flush()
+            {
+                self.loaded
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(name.to_string(), entry);
+                return Err(ApiError::from(err));
+            }
+            if self.graph_store.is_some()
+                && entry.dirty.load(Ordering::Acquire)
+                && let Err(err) = self.push_entry_exact(name, &entry)
+            {
+                // Preserve dirty graph in memory so mutations are not lost on transient push failure.
+                self.loaded
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(name.to_string(), entry);
+                return Err(err);
+            }
+        }
+
+        drop(entry);
+
+        if let Some(store) = self.graph_store.as_deref() {
+            // Remote storage holds the durable copy; reclaim local NVMe cache space.
+            let _ = fs::remove_file(&db_path);
+            let _ = fs::remove_file(journal_path_for(&db_path));
+            store.release_lease(name)?;
+        }
+        Ok(true)
+    }
+
+    fn evict_lru(&self, protect: &str) {
+        let Some(cap) = self.max_loaded_graphs else {
+            return;
+        };
+        let mut skipped = HashSet::new();
+        loop {
+            let victim = {
+                let guard = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+                if guard.len() <= cap {
+                    return;
+                }
+                guard
+                    .iter()
+                    .filter(|(k, e)| {
+                        k.as_str() != protect
+                            && !skipped.contains(k.as_str())
+                            && !e.is_busy()
+                            && Arc::strong_count(e) == 1
+                    })
+                    .min_by_key(|(_, e)| e.last_accessed_ms())
+                    .map(|(k, _)| k.clone())
+            };
+            let Some(victim_name) = victim else {
+                break;
+            };
+            if self.unload_graph(&victim_name).is_err() {
+                skipped.insert(victim_name);
+            }
+        }
+    }
+}
 
 enum ManagerMode {
     Single {
         db: RwLock<Option<Arc<Database>>>,
         read_only: bool,
     },
-    Multi {
-        data_dir: PathBuf,
-        db_config: DatabaseConfig,
-        loaded: LoadedDbMap,
-    },
+    Multi(Box<MultiState>),
 }
 
 /// Manages either a single opened [`Database`] handle or a multi-graph `--data-dir` directory
@@ -367,19 +713,28 @@ impl DatabaseManager {
         }
     }
 
-    /// Creates a multi-graph manager backed by `data_dir`.
+    /// Creates a multi-graph manager backed by `data_dir` using default [`MultiDbOptions`].
     ///
     /// When writable, automatically ensures the default (root) namespace contains an empty
     /// `default` graph so `/v1/query` and the Admin UI work immediately on a fresh data directory.
     pub fn multi(data_dir: PathBuf, db_config: DatabaseConfig) -> Result<Self, ApiError> {
-        if !db_config.read_only {
+        Self::multi_with_options(data_dir, db_config, MultiDbOptions::default())
+    }
+
+    /// Creates a multi-graph manager backed by `data_dir` with explicit [`MultiDbOptions`]
+    /// (shared buffer pool sizing, LRU/idle eviction, and optional remote [`GraphStore`]).
+    pub fn multi_with_options(
+        data_dir: PathBuf,
+        db_config: DatabaseConfig,
+        options: MultiDbOptions,
+    ) -> Result<Self, ApiError> {
+        if !db_config.read_only || options.graph_store.is_some() {
             fs::create_dir_all(&data_dir).map_err(|e| {
                 ApiError::internal(format!(
                     "Failed to create data directory '{}': {e}",
                     data_dir.display()
                 ))
             })?;
-            ensure_default_graph(&data_dir, &db_config, "", None)?;
         } else if !data_dir.is_dir() {
             return Err(ApiError::not_found(
                 "NOT_FOUND",
@@ -387,23 +742,55 @@ impl DatabaseManager {
             ));
         }
 
+        if !db_config.read_only && options.create_default_graph && options.graph_store.is_none() {
+            ensure_default_graph(&data_dir, &db_config, "", None)?;
+        }
+
+        let shared_bms = if options.shared_buffer_pool {
+            let total_bytes = options
+                .shared_buffer_pool_bytes
+                .unwrap_or(db_config.buffer_pool_bytes);
+            let shard_count = options
+                .shared_buffer_pool_shards
+                .unwrap_or_else(|| (total_bytes / (4 * 1024 * 1024)).clamp(1, 16));
+            let per_shard_bytes = (total_bytes / shard_count).max(4096);
+            let mut bms = Vec::with_capacity(shard_count);
+            for _ in 0..shard_count {
+                bms.push(BufferManager::new_with_vfs(
+                    per_shard_bytes,
+                    db_config.vfs.clone(),
+                )?);
+            }
+            bms
+        } else {
+            Vec::new()
+        };
+
         Ok(Self {
-            mode: ManagerMode::Multi {
+            mode: ManagerMode::Multi(Box::new(MultiState {
                 data_dir,
                 db_config,
+                shared_bms,
                 loaded: RwLock::new(HashMap::new()),
-            },
+                graph_locks: Mutex::new(HashMap::new()),
+                max_loaded_graphs: options.max_loaded_graphs,
+                idle_ttl: options.idle_ttl,
+                graph_store: options.graph_store,
+                sync_on_write: options.sync_on_write,
+                create_default_graph: options.create_default_graph,
+                started_at: Instant::now(),
+            })),
         })
     }
 
     pub fn is_multi(&self) -> bool {
-        matches!(self.mode, ManagerMode::Multi { .. })
+        matches!(self.mode, ManagerMode::Multi(_))
     }
 
     pub fn is_read_only(&self) -> bool {
         match &self.mode {
             ManagerMode::Single { read_only, .. } => *read_only,
-            ManagerMode::Multi { db_config, .. } => db_config.read_only,
+            ManagerMode::Multi(m) => m.db_config.read_only,
         }
     }
 
@@ -414,9 +801,51 @@ impl DatabaseManager {
     /// Returns the `_server/tmp` scratch directory in multi-graph mode (or system temp dir).
     pub fn scratch_dir(&self) -> PathBuf {
         match &self.mode {
-            ManagerMode::Multi { data_dir, .. } => data_dir.join("_server").join("tmp"),
+            ManagerMode::Multi(m) => m.data_dir.join("_server").join("tmp"),
             ManagerMode::Single { .. } => std::env::temp_dir(),
         }
+    }
+
+    /// Returns the configured idle eviction TTL, if any.
+    pub fn idle_ttl(&self) -> Option<Duration> {
+        match &self.mode {
+            ManagerMode::Multi(m) => m.idle_ttl,
+            ManagerMode::Single { .. } => None,
+        }
+    }
+
+    /// Returns the number of graphs currently loaded in memory.
+    pub fn loaded_count(&self) -> usize {
+        match &self.mode {
+            ManagerMode::Single { db, .. } => {
+                usize::from(db.read().unwrap_or_else(|e| e.into_inner()).is_some())
+            }
+            ManagerMode::Multi(m) => m.loaded.read().unwrap_or_else(|e| e.into_inner()).len(),
+        }
+    }
+
+    /// Returns the first shared [`BufferManager`] shard when multi-graph shared pooling is enabled.
+    pub fn shared_buffer_manager(&self) -> Option<&Arc<BufferManager>> {
+        match &self.mode {
+            ManagerMode::Multi(m) => m.shared_bms.first(),
+            ManagerMode::Single { .. } => None,
+        }
+    }
+
+    /// Returns all shared [`BufferManager`] shards when multi-graph shared pooling is enabled.
+    pub fn shared_buffer_managers(&self) -> &[Arc<BufferManager>] {
+        match &self.mode {
+            ManagerMode::Multi(m) => &m.shared_bms,
+            ManagerMode::Single { .. } => &[],
+        }
+    }
+
+    /// Returns the total number of registered graphs across all shared [`BufferManager`] shards.
+    pub fn active_shared_graph_count(&self) -> usize {
+        self.shared_buffer_managers()
+            .iter()
+            .map(|bm| bm.active_graph_count())
+            .sum()
     }
 
     /// Lists all graphs known to this manager, sorted by full path.
@@ -431,15 +860,18 @@ impl DatabaseManager {
                     read_only: *read_only,
                 }])
             }
-            ManagerMode::Multi {
-                data_dir,
-                db_config,
-                loaded,
-            } => {
-                let loaded_guard = loaded.read().unwrap_or_else(|e| e.into_inner());
+            ManagerMode::Multi(m) => {
+                let loaded_guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
                 let mut names: BTreeSet<String> = loaded_guard.keys().cloned().collect();
                 let mut _namespaces = BTreeSet::new();
-                walk_data_dir(data_dir, "", 0, &mut names, &mut _namespaces);
+                walk_data_dir(&m.data_dir, "", 0, &mut names, &mut _namespaces);
+                if let Some(store) = m.graph_store.as_deref() {
+                    for remote in store.list_graphs()? {
+                        if validate_db_name(&remote).is_ok() {
+                            names.insert(remote);
+                        }
+                    }
+                }
 
                 Ok(names
                     .into_iter()
@@ -450,7 +882,7 @@ impl DatabaseManager {
                             namespace: ns.to_string(),
                             name,
                             loaded: is_loaded,
-                            read_only: db_config.read_only,
+                            read_only: m.db_config.read_only,
                         }
                     })
                     .collect())
@@ -463,15 +895,20 @@ impl DatabaseManager {
     pub fn list_namespaces(&self) -> Result<Vec<NamespaceEntry>, ApiError> {
         match &self.mode {
             ManagerMode::Single { .. } => Ok(Vec::new()),
-            ManagerMode::Multi {
-                data_dir, loaded, ..
-            } => {
-                let loaded_guard = loaded.read().unwrap_or_else(|e| e.into_inner());
+            ManagerMode::Multi(m) => {
+                let loaded_guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
                 let mut graphs: BTreeSet<String> = loaded_guard.keys().cloned().collect();
                 let mut namespaces = BTreeSet::new();
-                walk_data_dir(data_dir, "", 0, &mut graphs, &mut namespaces);
+                walk_data_dir(&m.data_dir, "", 0, &mut graphs, &mut namespaces);
+                if let Some(store) = m.graph_store.as_deref() {
+                    for remote in store.list_graphs()? {
+                        if validate_db_name(&remote).is_ok() {
+                            graphs.insert(remote);
+                        }
+                    }
+                }
 
-                // Ensure every ancestor namespace of a loaded graph is included.
+                // Ensure every ancestor namespace of a loaded/remote graph is included.
                 for g in &graphs {
                     let mut prefix = String::new();
                     let segs: Vec<&str> = g.split('/').collect();
@@ -517,15 +954,23 @@ impl DatabaseManager {
     }
 
     /// Creates an explicit (possibly nested) namespace directory in `--data-dir` mode and
-    /// initializes an empty `default` graph inside each newly created namespace.
+    /// initializes an empty `default` graph inside each newly created namespace when
+    /// `create_default_graph` is enabled.
     pub fn create_namespace(&self, ns: &str) -> Result<(), ApiError> {
-        let (data_dir, db_config, loaded) = self.require_multi_writable()?;
+        let m = self.require_multi_writable()?;
         validate_namespace_name(ns)?;
 
-        let guard = loaded.write().unwrap_or_else(|e| e.into_inner());
-        check_no_ancestor_is_graph(data_dir, &guard, ns)?;
-        let ns_dir = path_for_segments(data_dir, ns);
-        if guard.contains_key(ns) || find_existing_db_file(data_dir, ns).is_some() {
+        let guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+        check_no_ancestor_is_graph(&m.data_dir, &guard, m.graph_store.as_deref(), ns)?;
+        let ns_dir = path_for_segments(&m.data_dir, ns);
+        let exists_remote = match m.graph_store.as_deref() {
+            Some(s) => s.exists(ns)?,
+            None => false,
+        };
+        if guard.contains_key(ns)
+            || find_existing_db_file(&m.data_dir, ns).is_some()
+            || exists_remote
+        {
             return Err(ApiError::conflict(
                 "PATH_CONFLICT",
                 format!("Cannot create namespace '{ns}': a graph with that name already exists"),
@@ -537,7 +982,16 @@ impl DatabaseManager {
                 format!("Namespace '{ns}' already exists"),
             ));
         }
-        ensure_namespace_chain_defaults(data_dir, db_config, ns, None)?;
+        if m.create_default_graph && m.graph_store.is_none() {
+            ensure_namespace_chain_defaults(&m.data_dir, &m.db_config, ns, None)?;
+        } else {
+            fs::create_dir_all(&ns_dir).map_err(|e| {
+                ApiError::internal(format!(
+                    "Failed to create namespace directory '{}': {e}",
+                    ns_dir.display()
+                ))
+            })?;
+        }
         Ok(())
     }
 
@@ -548,41 +1002,60 @@ impl DatabaseManager {
     /// namespace (failing with `409 DATABASE_BUSY` without deleting anything if any graph has
     /// active operations). Returns the number of deleted graphs.
     pub fn delete_namespace(&self, ns: &str, force: bool) -> Result<usize, ApiError> {
-        let (data_dir, _db_config, loaded) = self.require_multi_writable()?;
+        let m = self.require_multi_writable()?;
         validate_namespace_name(ns)?;
 
-        let mut guard = loaded.write().unwrap_or_else(|e| e.into_inner());
-        let ns_dir = path_for_segments(data_dir, ns);
-        if guard.contains_key(ns) || find_existing_db_file(data_dir, ns).is_some() {
+        let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+        let ns_dir = path_for_segments(&m.data_dir, ns);
+        let exists_remote_graph = match m.graph_store.as_deref() {
+            Some(s) => s.exists(ns)?,
+            None => false,
+        };
+        if guard.contains_key(ns)
+            || find_existing_db_file(&m.data_dir, ns).is_some()
+            || exists_remote_graph
+        {
             return Err(ApiError::bad_request(
                 "NOT_A_NAMESPACE",
                 format!("'{ns}' is a graph, not a namespace; use DELETE /v1/dbs/{ns}"),
             ));
         }
-        if !ns_dir.is_dir() {
+
+        let prefix = format!("{ns}/");
+        let mut all_graphs = BTreeSet::new();
+        let mut child_ns = BTreeSet::new();
+        let base_depth = ns.split('/').count();
+        if ns_dir.is_dir() {
+            walk_data_dir(&m.data_dir, ns, base_depth, &mut all_graphs, &mut child_ns);
+        }
+        for key in guard.keys() {
+            if key.starts_with(&prefix) {
+                all_graphs.insert(key.clone());
+            }
+        }
+        let mut remote_graphs = Vec::new();
+        if let Some(store) = m.graph_store.as_deref() {
+            for g in store.list_graphs()? {
+                if g.starts_with(&prefix) {
+                    all_graphs.insert(g.clone());
+                    remote_graphs.push(g);
+                }
+            }
+        }
+
+        if !ns_dir.is_dir() && all_graphs.is_empty() {
             return Err(ApiError::not_found(
                 "NAMESPACE_NOT_FOUND",
                 format!("Namespace '{ns}' does not exist"),
             ));
         }
 
-        let prefix = format!("{ns}/");
-        let mut disk_graphs = BTreeSet::new();
-        let mut child_ns = BTreeSet::new();
-        let base_depth = ns.split('/').count();
-        walk_data_dir(data_dir, ns, base_depth, &mut disk_graphs, &mut child_ns);
-        for key in guard.keys() {
-            if key.starts_with(&prefix) {
-                disk_graphs.insert(key.clone());
-            }
-        }
-
-        if !force && (!disk_graphs.is_empty() || !child_ns.is_empty()) {
+        if !force && (!all_graphs.is_empty() || !child_ns.is_empty()) {
             return Err(ApiError::conflict(
                 "NAMESPACE_NOT_EMPTY",
                 format!(
                     "Namespace '{ns}' is not empty ({} graph(s)); pass ?force=true to delete recursively",
-                    disk_graphs.len()
+                    all_graphs.len()
                 ),
             ));
         }
@@ -594,8 +1067,8 @@ impl DatabaseManager {
             .cloned()
             .collect();
         for key in &loaded_keys {
-            if let Some(db_arc) = guard.get(key)
-                && Arc::strong_count(db_arc) > 1
+            if let Some(entry) = guard.get(key)
+                && (entry.is_busy() || Arc::strong_count(entry) > 1)
             {
                 return Err(ApiError::conflict(
                     "DATABASE_BUSY",
@@ -607,23 +1080,34 @@ impl DatabaseManager {
         }
 
         // Unload all graphs under the namespace so OS file locks are released before removal.
-        for key in loaded_keys {
-            if let Some(db_arc) = guard.remove(&key) {
-                drop(db_arc);
+        for key in &loaded_keys {
+            if let Some(entry) = guard.remove(key) {
+                drop(entry);
             }
         }
 
-        fs::remove_dir_all(&ns_dir).map_err(|e| {
-            ApiError::internal(format!(
-                "Failed to delete namespace directory '{}': {e}",
-                ns_dir.display()
-            ))
-        })?;
+        if let Some(store) = m.graph_store.as_deref() {
+            for g in &remote_graphs {
+                store.delete_graph(g)?;
+            }
+            for key in &loaded_keys {
+                let _ = store.release_lease(key);
+            }
+        }
 
-        Ok(disk_graphs.len())
+        if ns_dir.is_dir() {
+            fs::remove_dir_all(&ns_dir).map_err(|e| {
+                ApiError::internal(format!(
+                    "Failed to delete namespace directory '{}': {e}",
+                    ns_dir.display()
+                ))
+            })?;
+        }
+
+        Ok(all_graphs.len())
     }
 
-    /// Resolves and (in multi-graph mode) lazily opens the named [`Database`].
+    /// Resolves and (in multi-graph mode) lazily opens or hydrates the named [`Database`].
     pub fn get(&self, name: &str) -> Result<Arc<Database>, ApiError> {
         match &self.mode {
             ManagerMode::Single { db, .. } => {
@@ -640,51 +1124,213 @@ impl DatabaseManager {
                     ApiError::service_unavailable("SHUTTING_DOWN", "Server is shutting down")
                 })
             }
-            ManagerMode::Multi {
-                data_dir,
-                db_config,
-                loaded,
-            } => {
+            ManagerMode::Multi(m) => {
                 validate_db_name(name)?;
+                // Fast path: already loaded in memory (shared read lock, never blocked by other
+                // tenants' hydration or eviction I/O).
                 {
-                    let guard = loaded.read().unwrap_or_else(|e| e.into_inner());
-                    if let Some(db) = guard.get(name) {
-                        return Ok(Arc::clone(db));
+                    let guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = guard.get(name) {
+                        entry.touch(m.now_ms());
+                        return Ok(Arc::clone(&entry.db));
                     }
                 }
 
-                let Some(db_file) = find_existing_db_file(data_dir, name) else {
-                    return Err(ApiError::not_found(
-                        "DATABASE_NOT_FOUND",
-                        format!("Database '{name}' does not exist"),
-                    ));
-                };
-
-                let mut guard = loaded.write().unwrap_or_else(|e| e.into_inner());
-                if let Some(db) = guard.get(name) {
-                    return Ok(Arc::clone(db));
+                // Cold path: per-graph singleflight lock so concurrent requests for the same
+                // cold graph coalesce while all other tenants proceed unblocked.
+                let graph_lock = m.lock_graph(name);
+                let _g = graph_lock.lock().unwrap_or_else(|e| e.into_inner());
+                {
+                    let guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = guard.get(name) {
+                        entry.touch(m.now_ms());
+                        return Ok(Arc::clone(&entry.db));
+                    }
                 }
 
-                let opened = Arc::new(Database::open_with_config(&db_file, db_config.clone())?);
-                guard.insert(name.to_string(), Arc::clone(&opened));
+                let (db_file, generation) =
+                    if let Some(existing) = find_existing_db_file(&m.data_dir, name) {
+                        (existing, None)
+                    } else if let Some(store) = m.graph_store.as_deref() {
+                        let dest = canonical_db_file(&m.data_dir, name);
+                        if let Some(parent) = dest.parent() {
+                            fs::create_dir_all(parent).map_err(|e| {
+                                ApiError::internal(format!(
+                                    "Failed to create cache directory '{}': {e}",
+                                    parent.display()
+                                ))
+                            })?;
+                        }
+                        match store.pull_graph(name, &dest, m.db_config.read_only)? {
+                            Some(pulled) => (dest, pulled.generation),
+                            None => {
+                                let _ = fs::remove_file(&dest);
+                                return Err(ApiError::not_found(
+                                    "DATABASE_NOT_FOUND",
+                                    format!("Database '{name}' does not exist"),
+                                ));
+                            }
+                        }
+                    } else {
+                        return Err(ApiError::not_found(
+                            "DATABASE_NOT_FOUND",
+                            format!("Database '{name}' does not exist"),
+                        ));
+                    };
+
+                let opened = match m.open_db(name, &db_file) {
+                    Ok(db) => Arc::new(db),
+                    Err(err) => {
+                        if let Some(store) = m.graph_store.as_deref() {
+                            let _ = fs::remove_file(&db_file);
+                            let _ = store.release_lease(name);
+                        }
+                        return Err(err);
+                    }
+                };
+                let entry = Arc::new(LoadedGraph::new(
+                    Arc::clone(&opened),
+                    m.now_ms(),
+                    false,
+                    generation,
+                ));
+                {
+                    let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+                    guard.insert(name.to_string(), entry);
+                }
+                drop(_g);
+                m.evict_lru(name);
                 Ok(opened)
             }
         }
     }
 
+    /// Marks `name` as having committed local mutations and, when a remote [`GraphStore`] is
+    /// configured with `sync_on_write`, immediately pushes a consistent snapshot to remote storage.
+    pub fn notify_write(&self, name: &str) -> Result<(), ApiError> {
+        let ManagerMode::Multi(m) = &self.mode else {
+            return Ok(());
+        };
+        let entry = {
+            let guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = guard.get(name) else {
+                return Ok(());
+            };
+            entry.touch(m.now_ms());
+            entry.dirty.store(true, Ordering::Release);
+            Arc::clone(entry)
+        };
+        if m.graph_store.is_some() && m.sync_on_write {
+            m.push_entry_exact(name, &entry)?;
+        }
+        Ok(())
+    }
+
+    /// Flushes `name` and pushes a consistent snapshot to the configured [`GraphStore`] (no-op
+    /// when no remote store is configured or `name` is not loaded).
+    pub fn sync_graph(&self, name: &str) -> Result<(), ApiError> {
+        let ManagerMode::Multi(m) = &self.mode else {
+            return Ok(());
+        };
+        let entry = {
+            let guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+            guard.get(name).map(Arc::clone)
+        };
+        if let Some(entry) = entry {
+            m.push_entry_exact(name, &entry)?;
+        }
+        Ok(())
+    }
+
+    /// Flushes, syncs (if dirty with a remote [`GraphStore`]), and unloads `name` from memory,
+    /// releasing its frames from the shared [`BufferManager`] and its OS file lock.
+    ///
+    /// When a remote [`GraphStore`] is configured, also removes the local cache file and releases
+    /// the remote compute lease. Returns `Ok(true)` if the graph was unloaded, `Ok(false)` if it
+    /// was not loaded, or `409 DATABASE_BUSY` if active operations still hold a handle.
+    pub fn unload(&self, name: &str) -> Result<bool, ApiError> {
+        let ManagerMode::Multi(m) = &self.mode else {
+            return Err(ApiError::bad_request(
+                "SINGLE_DB_MODE",
+                "Graph unloading requires multi-database (--data-dir) mode",
+            ));
+        };
+        validate_db_name(name)?;
+        m.unload_graph(name)
+    }
+
+    /// Unloads all idle graphs whose last access exceeds the configured `idle_ttl` (skipping any
+    /// graph currently busy with active operations). Returns the number of evicted graphs.
+    pub fn evict_idle(&self) -> Result<usize, ApiError> {
+        let ManagerMode::Multi(m) = &self.mode else {
+            return Ok(0);
+        };
+        let Some(ttl) = m.idle_ttl else {
+            return Ok(0);
+        };
+        let ttl_ms = ttl.as_millis() as u64;
+        let now = m.now_ms();
+
+        let candidates: Vec<String> = {
+            let guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .filter(|(_, e)| {
+                    !e.is_busy()
+                        && Arc::strong_count(e) == 1
+                        && now.saturating_sub(e.last_accessed_ms()) >= ttl_ms
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+
+        let mut evicted = 0usize;
+        let mut first_err: Option<ApiError> = None;
+        for name in candidates {
+            match m.unload_graph(&name) {
+                Ok(true) => evicted += 1,
+                Ok(false) => {}
+                Err(err) if err.code == "DATABASE_BUSY" => {}
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(evicted)
+    }
+
     /// Creates a new empty graph in `--data-dir` mode (auto-creating parent namespace dirs).
     pub fn create(&self, name: &str) -> Result<Arc<Database>, ApiError> {
-        let (data_dir, db_config, loaded) = self.require_multi_writable()?;
+        let m = self.require_multi_writable()?;
         validate_db_name(name)?;
 
-        let mut guard = loaded.write().unwrap_or_else(|e| e.into_inner());
-        check_no_ancestor_is_graph(data_dir, &guard, name)?;
-        let ns_conflict_dir = path_for_segments(data_dir, name);
-        let db_file = canonical_db_file(data_dir, name);
-        if guard.contains_key(name)
-            || find_existing_db_file(data_dir, name).is_some()
+        let graph_lock = m.lock_graph(name);
+        let _g = graph_lock.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+            check_no_ancestor_is_graph(&m.data_dir, &guard, m.graph_store.as_deref(), name)?;
+            if guard.contains_key(name) {
+                return Err(ApiError::conflict(
+                    "ALREADY_EXISTS",
+                    format!("Database or namespace '{name}' already exists"),
+                ));
+            }
+        }
+        let ns_conflict_dir = path_for_segments(&m.data_dir, name);
+        let db_file = canonical_db_file(&m.data_dir, name);
+        let exists_remote = match m.graph_store.as_deref() {
+            Some(s) => s.exists(name)?,
+            None => false,
+        };
+        if find_existing_db_file(&m.data_dir, name).is_some()
             || db_file.exists()
             || ns_conflict_dir.is_dir()
+            || exists_remote
         {
             return Err(ApiError::conflict(
                 "ALREADY_EXISTS",
@@ -692,10 +1338,40 @@ impl DatabaseManager {
             ));
         }
         let (ns, _) = split_namespace(name);
-        ensure_namespace_chain_defaults(data_dir, db_config, ns, Some(name))?;
+        if m.create_default_graph && m.graph_store.is_none() {
+            ensure_namespace_chain_defaults(&m.data_dir, &m.db_config, ns, Some(name))?;
+        } else if let Some(parent) = db_file.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                ApiError::internal(format!(
+                    "Failed to create parent directory '{}': {e}",
+                    parent.display()
+                ))
+            })?;
+        }
 
-        let created = Arc::new(Database::create_with_config(&db_file, db_config.clone())?);
-        guard.insert(name.to_string(), Arc::clone(&created));
+        let created = Arc::new(m.create_db(name, &db_file)?);
+        let entry = Arc::new(LoadedGraph::new(
+            Arc::clone(&created),
+            m.now_ms(),
+            true,
+            None,
+        ));
+        if m.graph_store.is_some()
+            && m.sync_on_write
+            && let Err(err) = m.push_entry_exact(name, &entry)
+        {
+            drop(entry);
+            drop(created);
+            let _ = fs::remove_file(&db_file);
+            let _ = fs::remove_file(journal_path_for(&db_file));
+            return Err(err);
+        }
+        {
+            let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+            guard.insert(name.to_string(), entry);
+        }
+        drop(_g);
+        m.evict_lru(name);
         Ok(created)
     }
 
@@ -706,17 +1382,31 @@ impl DatabaseManager {
         name: &str,
         reader: &mut R,
     ) -> Result<ImportSummary, ApiError> {
-        let (data_dir, db_config, loaded) = self.require_multi_writable()?;
+        let m = self.require_multi_writable()?;
         validate_db_name(name)?;
 
-        let mut guard = loaded.write().unwrap_or_else(|e| e.into_inner());
-        check_no_ancestor_is_graph(data_dir, &guard, name)?;
-        let ns_conflict_dir = path_for_segments(data_dir, name);
-        let db_file = canonical_db_file(data_dir, name);
-        if guard.contains_key(name)
-            || find_existing_db_file(data_dir, name).is_some()
+        let graph_lock = m.lock_graph(name);
+        let _g = graph_lock.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+            check_no_ancestor_is_graph(&m.data_dir, &guard, m.graph_store.as_deref(), name)?;
+            if guard.contains_key(name) {
+                return Err(ApiError::conflict(
+                    "ALREADY_EXISTS",
+                    format!("Database or namespace '{name}' already exists"),
+                ));
+            }
+        }
+        let ns_conflict_dir = path_for_segments(&m.data_dir, name);
+        let db_file = canonical_db_file(&m.data_dir, name);
+        let exists_remote = match m.graph_store.as_deref() {
+            Some(s) => s.exists(name)?,
+            None => false,
+        };
+        if find_existing_db_file(&m.data_dir, name).is_some()
             || db_file.exists()
             || ns_conflict_dir.is_dir()
+            || exists_remote
         {
             return Err(ApiError::conflict(
                 "ALREADY_EXISTS",
@@ -724,27 +1414,50 @@ impl DatabaseManager {
             ));
         }
         let (ns, _) = split_namespace(name);
-        ensure_namespace_chain_defaults(data_dir, db_config, ns, Some(name))?;
+        if m.create_default_graph && m.graph_store.is_none() {
+            ensure_namespace_chain_defaults(&m.data_dir, &m.db_config, ns, Some(name))?;
+        } else if let Some(parent) = db_file.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                ApiError::internal(format!(
+                    "Failed to create parent directory '{}': {e}",
+                    parent.display()
+                ))
+            })?;
+        }
 
-        let spill_dir = data_dir.join("_server").join("tmp");
+        let spill_dir = m.data_dir.join("_server").join("tmp");
         let _ = fs::create_dir_all(&spill_dir);
         let import_cfg = ImportConfig {
             temp_dir: Some(spill_dir),
             ..Default::default()
         };
 
-        let import_res =
-            Database::import_from_reader(reader, &db_file, import_cfg, db_config.clone());
+        let import_res = m.import_db(name, reader, &db_file, import_cfg);
 
         match import_res {
             Ok((db, summary)) => {
-                guard.insert(name.to_string(), Arc::new(db));
+                let entry = Arc::new(LoadedGraph::new(Arc::new(db), m.now_ms(), true, None));
+                if m.graph_store.is_some()
+                    && m.sync_on_write
+                    && let Err(err) = m.push_entry_exact(name, &entry)
+                {
+                    drop(entry);
+                    let _ = fs::remove_file(&db_file);
+                    let _ = fs::remove_file(journal_path_for(&db_file));
+                    return Err(err);
+                }
+                {
+                    let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+                    guard.insert(name.to_string(), entry);
+                }
+                drop(_g);
+                m.evict_lru(name);
                 Ok(summary)
             }
             Err(err) => {
                 let _ = fs::remove_file(&db_file);
                 let _ = fs::remove_file(journal_path_for(&db_file));
-                Err(ApiError::from(err))
+                Err(err)
             }
         }
     }
@@ -764,17 +1477,31 @@ impl DatabaseManager {
         reader: &mut R,
         max_bytes: u64,
     ) -> Result<Arc<Database>, ApiError> {
-        let (data_dir, db_config, loaded) = self.require_multi_writable()?;
+        let m = self.require_multi_writable()?;
         validate_db_name(name)?;
 
-        let mut guard = loaded.write().unwrap_or_else(|e| e.into_inner());
-        check_no_ancestor_is_graph(data_dir, &guard, name)?;
-        let ns_conflict_dir = path_for_segments(data_dir, name);
-        let db_file = canonical_db_file(data_dir, name);
-        if guard.contains_key(name)
-            || find_existing_db_file(data_dir, name).is_some()
+        let graph_lock = m.lock_graph(name);
+        let _g = graph_lock.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+            check_no_ancestor_is_graph(&m.data_dir, &guard, m.graph_store.as_deref(), name)?;
+            if guard.contains_key(name) {
+                return Err(ApiError::conflict(
+                    "ALREADY_EXISTS",
+                    format!("Database or namespace '{name}' already exists"),
+                ));
+            }
+        }
+        let ns_conflict_dir = path_for_segments(&m.data_dir, name);
+        let db_file = canonical_db_file(&m.data_dir, name);
+        let exists_remote = match m.graph_store.as_deref() {
+            Some(s) => s.exists(name)?,
+            None => false,
+        };
+        if find_existing_db_file(&m.data_dir, name).is_some()
             || db_file.exists()
             || ns_conflict_dir.is_dir()
+            || exists_remote
         {
             return Err(ApiError::conflict(
                 "ALREADY_EXISTS",
@@ -782,23 +1509,48 @@ impl DatabaseManager {
             ));
         }
         let (ns, _) = split_namespace(name);
-        ensure_namespace_chain_defaults(data_dir, db_config, ns, Some(name))?;
+        if m.create_default_graph && m.graph_store.is_none() {
+            ensure_namespace_chain_defaults(&m.data_dir, &m.db_config, ns, Some(name))?;
+        } else if let Some(parent) = db_file.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                ApiError::internal(format!(
+                    "Failed to create parent directory '{}': {e}",
+                    parent.display()
+                ))
+            })?;
+        }
 
         if let Err(err) = restore_snapshot_from_reader(reader, &db_file, max_bytes) {
             let _ = fs::remove_file(&db_file);
             return Err(err);
         }
 
-        match Database::open_with_config(&db_file, db_config.clone()) {
+        match m.open_db(name, &db_file) {
             Ok(db) => {
                 let db = Arc::new(db);
-                guard.insert(name.to_string(), Arc::clone(&db));
+                let entry = Arc::new(LoadedGraph::new(Arc::clone(&db), m.now_ms(), true, None));
+                if m.graph_store.is_some()
+                    && m.sync_on_write
+                    && let Err(err) = m.push_entry_exact(name, &entry)
+                {
+                    drop(entry);
+                    drop(db);
+                    let _ = fs::remove_file(&db_file);
+                    let _ = fs::remove_file(journal_path_for(&db_file));
+                    return Err(err);
+                }
+                {
+                    let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+                    guard.insert(name.to_string(), entry);
+                }
+                drop(_g);
+                m.evict_lru(name);
                 Ok(db)
             }
             Err(err) => {
                 let _ = fs::remove_file(&db_file);
                 let _ = fs::remove_file(journal_path_for(&db_file));
-                Err(ApiError::from(err))
+                Err(err)
             }
         }
     }
@@ -814,20 +1566,40 @@ impl DatabaseManager {
         self.restore_snapshot_from_reader(name, &mut cursor, 0)
     }
 
-    /// Closes, unlocks, and deletes a graph in `--data-dir` mode.
+    /// Closes, unlocks, and deletes a graph in `--data-dir` mode (and in remote [`GraphStore`]
+    /// if configured).
     pub fn delete(&self, name: &str) -> Result<(), ApiError> {
-        let (data_dir, _db_config, loaded) = self.require_multi_writable()?;
+        let m = self.require_multi_writable()?;
         validate_db_name(name)?;
 
-        let mut guard = loaded.write().unwrap_or_else(|e| e.into_inner());
-        let removed = guard.remove(name);
+        let graph_lock = m.lock_graph(name);
+        let _g = graph_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        let removed = {
+            let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry_ref) = guard.get(name)
+                && (entry_ref.is_busy() || Arc::strong_count(entry_ref) > 1)
+            {
+                return Err(ApiError::conflict(
+                    "DATABASE_BUSY",
+                    format!(
+                        "Database '{name}' has active operations; retry deletion once they finish"
+                    ),
+                ));
+            }
+            guard.remove(name)
+        };
         let existing_file = removed
             .as_ref()
-            .map(|db| db.path().to_path_buf())
-            .or_else(|| find_existing_db_file(data_dir, name));
+            .map(|e| e.db.path().to_path_buf())
+            .or_else(|| find_existing_db_file(&m.data_dir, name));
+        let exists_remote = match m.graph_store.as_deref() {
+            Some(s) => s.exists(name)?,
+            None => false,
+        };
 
-        let Some(db_file) = existing_file else {
-            let maybe_dir = path_for_segments(data_dir, name);
+        if existing_file.is_none() && !exists_remote {
+            let maybe_dir = path_for_segments(&m.data_dir, name);
             if maybe_dir.is_dir() {
                 return Err(ApiError::bad_request(
                     "IS_NAMESPACE",
@@ -840,35 +1612,30 @@ impl DatabaseManager {
                 "DATABASE_NOT_FOUND",
                 format!("Database '{name}' does not exist"),
             ));
-        };
+        }
 
-        if let Some(db_arc) = removed {
-            // Ensure no in-flight query still holds an Arc<Database> before deleting the file.
-            match Arc::try_unwrap(db_arc) {
-                Ok(db) => drop(db),
-                Err(still_shared) => {
-                    guard.insert(name.to_string(), still_shared);
-                    return Err(ApiError::conflict(
-                        "DATABASE_BUSY",
-                        format!(
-                            "Database '{name}' has active operations; retry deletion once they finish"
-                        ),
-                    ));
-                }
+        drop(removed);
+
+        if let Some(db_file) = existing_file {
+            if db_file.exists() {
+                fs::remove_file(&db_file).map_err(|e| {
+                    ApiError::internal(format!(
+                        "Failed to delete database file '{}': {e}",
+                        db_file.display()
+                    ))
+                })?;
+            }
+            let journal = journal_path_for(&db_file);
+            if journal.exists() {
+                let _ = fs::remove_file(&journal);
             }
         }
 
-        if db_file.exists() {
-            fs::remove_file(&db_file).map_err(|e| {
-                ApiError::internal(format!(
-                    "Failed to delete database file '{}': {e}",
-                    db_file.display()
-                ))
-            })?;
-        }
-        let journal = journal_path_for(&db_file);
-        if journal.exists() {
-            let _ = fs::remove_file(&journal);
+        if let Some(store) = m.graph_store.as_deref() {
+            if exists_remote {
+                store.delete_graph(name)?;
+            }
+            let _ = store.release_lease(name);
         }
 
         Ok(())
@@ -879,9 +1646,10 @@ impl DatabaseManager {
         self.shutdown_all_with_flush(true);
     }
 
-    /// Releases all cached [`Database`] handles, optionally flushing dirty pages first. Pass
-    /// `flush = false` when an external owner shares the handle and controls durability (flushing
-    /// acquires the exclusive write gate and would block on an owner-held write transaction).
+    /// Releases all cached [`Database`] handles, optionally flushing dirty pages and pushing
+    /// dirty graphs to the configured [`GraphStore`] first. Pass `flush = false` when an external
+    /// owner shares the handle and controls durability (flushing acquires the exclusive write gate
+    /// and would block on an owner-held write transaction).
     pub fn shutdown_all_with_flush(&self, flush: bool) {
         match &self.mode {
             ManagerMode::Single { db, .. } => {
@@ -893,16 +1661,34 @@ impl DatabaseManager {
                     drop(handle);
                 }
             }
-            ManagerMode::Multi { loaded, .. } => {
-                let handles: Vec<Arc<Database>> = {
-                    let mut guard = loaded.write().unwrap_or_else(|e| e.into_inner());
-                    guard.drain().map(|(_, db)| db).collect()
+            ManagerMode::Multi(m) => {
+                let entries: Vec<(String, Arc<LoadedGraph>)> = {
+                    let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
+                    guard.drain().collect()
                 };
-                for db in handles {
-                    if flush {
-                        let _ = db.flush();
+                for (name, entry) in entries {
+                    let db_path = entry.db.path().to_path_buf();
+                    let mut synced = false;
+                    if flush && !m.db_config.read_only {
+                        if entry.db.has_dirty_pages() {
+                            let _ = entry.db.flush();
+                        }
+                        if m.graph_store.is_some() {
+                            if entry.dirty.load(Ordering::Acquire) {
+                                synced = m.push_entry_exact(&name, &entry).is_ok();
+                            } else {
+                                synced = true;
+                            }
+                        }
                     }
-                    drop(db);
+                    drop(entry);
+                    if let Some(store) = m.graph_store.as_deref() {
+                        if synced {
+                            let _ = fs::remove_file(&db_path);
+                            let _ = fs::remove_file(journal_path_for(&db_path));
+                        }
+                        let _ = store.release_lease(&name);
+                    }
                 }
             }
         }
@@ -913,9 +1699,7 @@ impl DatabaseManager {
         db.path().to_path_buf()
     }
 
-    fn require_multi_writable(
-        &self,
-    ) -> Result<(&PathBuf, &DatabaseConfig, &LoadedDbMap), ApiError> {
+    fn require_multi_writable(&self) -> Result<&MultiState, ApiError> {
         if self.is_read_only() {
             return Err(ApiError::forbidden(
                 "READ_ONLY",
@@ -923,11 +1707,7 @@ impl DatabaseManager {
             ));
         }
         match &self.mode {
-            ManagerMode::Multi {
-                data_dir,
-                db_config,
-                loaded,
-            } => Ok((data_dir, db_config, loaded)),
+            ManagerMode::Multi(m) => Ok(m),
             ManagerMode::Single { .. } => Err(ApiError::bad_request(
                 "SINGLE_DB_MODE",
                 "Database lifecycle operations require multi-database (--data-dir) mode",

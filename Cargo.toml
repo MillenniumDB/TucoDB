@@ -68,6 +68,11 @@ required-features = ["bulk-import"]
 name = "tensor_scan_bench"
 harness = false
 
+[[bench]]
+name = "cloud_storage_bench"
+harness = false
+required-features = ["server"]
+
 [features]
 default = ["embedded", "server", "ui", "mcp"]
 # Lean embedded engine with OS filesystem, external-sort bulk import, and streaming decompression

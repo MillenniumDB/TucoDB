@@ -12,6 +12,7 @@ pub mod error;
 pub mod routes;
 pub mod snapshot;
 pub mod state;
+pub mod storage;
 pub mod stream;
 
 #[cfg(feature = "ui")]
@@ -31,14 +32,15 @@ use tokio::task::JoinHandle;
 
 use crate::{Database, DatabaseConfig};
 
-pub use auth::{AuthIdentity, TokenMetadata, TokenRole, TokenStore};
+pub use auth::{AuthIdentity, AuthProvider, TokenMetadata, TokenRole, TokenStore};
 pub use codec::OutputFormat;
 pub use db_manager::{
-    DEFAULT_DB_NAME, DatabaseEntry, DatabaseManager, NamespaceEntry, join_db_name, split_namespace,
-    validate_db_name, validate_namespace_name,
+    DEFAULT_DB_NAME, DatabaseEntry, DatabaseManager, MultiDbOptions, NamespaceEntry, join_db_name,
+    split_namespace, validate_db_name, validate_namespace_name,
 };
 pub use error::ApiError;
 pub use state::{AppState, DEFAULT_PORT, ServerConfig};
+pub use storage::{GraphStore, PulledGraph};
 
 /// Handle to a running background TucoDB HTTP server.
 pub struct ServerHandle {
@@ -46,6 +48,7 @@ pub struct ServerHandle {
     state: Arc<AppState>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     join_handle: Option<JoinHandle<()>>,
+    reaper_handle: Option<JoinHandle<()>>,
 }
 
 impl ServerHandle {
@@ -67,6 +70,10 @@ impl ServerHandle {
     /// Gracefully shuts down the HTTP listener, drains or cancels active queries, flushes dirty
     /// pages, and drops all [`Database`] handles so OS file locks are released before returning.
     pub async fn shutdown(mut self) {
+        if let Some(reaper) = self.reaper_handle.take() {
+            reaper.abort();
+            let _ = reaper.await;
+        }
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -120,8 +127,18 @@ pub async fn start_server_with_parts(
     tokens: Arc<TokenStore>,
     config: ServerConfig,
 ) -> Result<ServerHandle, ApiError> {
+    start_server_with_auth(db_manager, tokens, config).await
+}
+
+/// Starts the HTTP server with an explicitly constructed [`DatabaseManager`] and pluggable
+/// [`AuthProvider`].
+pub async fn start_server_with_auth(
+    db_manager: Arc<DatabaseManager>,
+    auth: Arc<dyn AuthProvider>,
+    config: ServerConfig,
+) -> Result<ServerHandle, ApiError> {
     if !config.bind_addr.ip().is_loopback()
-        && !tokens.is_auth_enabled()
+        && !auth.is_auth_enabled()
         && !config.allow_unauthenticated
     {
         return Err(ApiError::bad_request(
@@ -140,7 +157,7 @@ pub async fn start_server_with_parts(
         .local_addr()
         .map_err(|e| ApiError::internal(format!("Failed to inspect bound socket address: {e}")))?;
 
-    let state = Arc::new(AppState::new(db_manager, tokens, config));
+    let state = Arc::new(AppState::with_auth(db_manager, auth, config));
     let app = routes::build_router(Arc::clone(&state));
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -153,10 +170,28 @@ pub async fn start_server_with_parts(
         let _ = server.await;
     });
 
+    let reaper_handle = state.db_manager.idle_ttl().map(|ttl| {
+        let manager = Arc::clone(&state.db_manager);
+        let interval = (ttl / 2).clamp(Duration::from_millis(50), Duration::from_secs(30));
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let mgr = Arc::clone(&manager);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = mgr.evict_idle();
+                })
+                .await;
+            }
+        })
+    });
+
     Ok(ServerHandle {
         addr,
         state,
         shutdown_tx: Some(shutdown_tx),
         join_handle: Some(join_handle),
+        reaper_handle,
     })
 }

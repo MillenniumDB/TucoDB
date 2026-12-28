@@ -179,7 +179,7 @@ fn apply_cors_headers(headers: &mut HeaderMap, allowed_origin: Option<&str>) {
 
 fn authenticate_headers(state: &AppState, headers: &HeaderMap) -> Result<AuthIdentity, ApiError> {
     let auth_header = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
-    state.tokens.authenticate(extract_bearer(auth_header))
+    state.auth.authenticate(extract_bearer(auth_header))
 }
 
 struct RequestCancelGuard {
@@ -822,7 +822,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
         protocol: PROTOCOL_VERSION,
         mode: state.db_manager.mode_name(),
         read_only: state.db_manager.is_read_only(),
-        auth_enabled: state.tokens.is_auth_enabled(),
+        auth_enabled: state.auth.is_auth_enabled(),
         ui_enabled: cfg!(feature = "ui") && state.config.serve_ui,
     })
 }
@@ -1242,7 +1242,7 @@ async fn list_tokens(
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
     Ok(Json(ListTokensResponse {
-        tokens: state.tokens.list(),
+        tokens: state.auth.list()?,
     }))
 }
 
@@ -1253,7 +1253,7 @@ async fn mint_token(
 ) -> Result<(StatusCode, Json<MintTokenResponse>), ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
-    let (metadata, token) = state.tokens.mint(req.label, req.role, req.graphs)?;
+    let (metadata, token) = state.auth.mint(req.label, req.role, req.graphs)?;
     Ok((
         StatusCode::CREATED,
         Json(MintTokenResponse { metadata, token }),
@@ -1267,7 +1267,7 @@ async fn revoke_token(
 ) -> Result<Json<JsonValue>, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
-    let revoked = state.tokens.revoke(&id)?;
+    let revoked = state.auth.revoke(&id)?;
     if !revoked {
         return Err(ApiError::not_found(
             "TOKEN_NOT_FOUND",
@@ -1555,6 +1555,7 @@ async fn handle_execute(
         let summary = db
             .execute_with_cancel(&mql, &params, cancel)
             .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+        manager.notify_write(&name)?;
         Ok(ExecuteResponse {
             summary: MutationSummaryDto::from(summary),
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -1650,6 +1651,7 @@ async fn handle_tx(
 
         tx.commit()
             .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+        manager.notify_write(&name)?;
 
         Ok(TxResponse {
             results,
@@ -1724,6 +1726,7 @@ async fn handle_flush(
     run_blocking_with_timeout(&state, state.config.default_timeout, move |_, _| {
         let db = manager.get(&name)?;
         db.flush()?;
+        manager.sync_graph(&name)?;
         Ok(())
     })
     .await?;

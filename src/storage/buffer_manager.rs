@@ -69,6 +69,7 @@ impl BufferPoolStats {
 }
 
 pub(crate) struct Frame {
+    pub(crate) index: usize,
     pub(crate) data: RwLock<[u8; PAGE_SIZE]>,
     pub(crate) pins: AtomicU32,
     pub(crate) second_chance: AtomicBool,
@@ -77,8 +78,9 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    fn new() -> Self {
+    fn new(index: usize) -> Self {
         Self {
+            index,
             data: RwLock::new([0u8; PAGE_SIZE]),
             pins: AtomicU32::new(0),
             second_chance: AtomicBool::new(false),
@@ -128,9 +130,14 @@ impl Hasher for PageIdHasher {
 struct BufferManagerState {
     clock: usize,
     page_map: HashMap<PageId, usize, PageIdBuildHasher>,
-    db_page_counts: Vec<u32>,
+    /// Cached frame indices currently owned by each `graph_id` (enables O(graph_pages) unregister,
+    /// rollback, poison, and torn-page checks instead of O(pool_size) scans).
+    frames_by_graph: Vec<HashSet<usize>>,
+    db_page_counts: Vec<Option<u32>>,
     /// Per graph: why it is poisoned (a rollback failed), if it is. See [`BufferManager::poison`].
     poisoned: Vec<Option<String>>,
+    /// Recycled `graph_id` slots released by [`BufferManager::unregister_graph`].
+    free_graph_ids: Vec<u32>,
 }
 
 #[inline]
@@ -155,7 +162,10 @@ pub struct BufferManager {
     /// does not immediately commit all frame memory upfront (critical on `wasm32`).
     frames: Box<[OnceLock<Arc<Frame>>]>,
     state: Mutex<BufferManagerState>,
-    files: RwLock<Vec<FileEntry>>,
+    /// Per-graph set of frame indices currently marked dirty (leaf lock: never acquires any other
+    /// lock). Keeps `flush_graph` and `has_dirty_pages` O(dirty) instead of O(pool_size).
+    dirty_frames: Mutex<Vec<HashSet<usize>>>,
+    files: RwLock<Vec<Option<FileEntry>>>,
     journals: Mutex<HashMap<u32, ActiveJournal>>,
     free_list_graphs: RwLock<HashSet<u32>>,
     gc_lock: Mutex<()>,
@@ -204,9 +214,12 @@ impl BufferManager {
             state: Mutex::new(BufferManagerState {
                 clock: 0,
                 page_map: HashMap::with_capacity_and_hasher(num_pages.min(256), PageIdBuildHasher),
+                frames_by_graph: Vec::new(),
                 db_page_counts: Vec::new(),
                 poisoned: Vec::new(),
+                free_graph_ids: Vec::new(),
             }),
+            dirty_frames: Mutex::new(Vec::new()),
             files: RwLock::new(Vec::new()),
             journals: Mutex::new(HashMap::new()),
             free_list_graphs: RwLock::new(HashSet::new()),
@@ -228,7 +241,35 @@ impl BufferManager {
 
     #[inline]
     fn frame_or_init(&self, frame_idx: usize) -> &Arc<Frame> {
-        self.frames[frame_idx].get_or_init(|| Arc::new(Frame::new()))
+        self.frames[frame_idx].get_or_init(|| Arc::new(Frame::new(frame_idx)))
+    }
+
+    /// Records `frame_idx` in `graph_id`'s dirty-frame set (leaf lock).
+    #[inline]
+    pub(crate) fn mark_frame_dirty(&self, graph_id: u32, frame_idx: usize) {
+        let mut dirty = lock_recover(&self.dirty_frames);
+        if let Some(set) = dirty.get_mut(graph_id as usize) {
+            set.insert(frame_idx);
+        }
+    }
+
+    /// Removes `frame_idx` from `graph_id`'s dirty-frame set if the frame is still clean.
+    #[inline]
+    fn clear_frame_dirty_if_clean(&self, graph_id: u32, frame_idx: usize) {
+        let mut dirty = lock_recover(&self.dirty_frames);
+        if !self.frame(frame_idx).dirty.load(Ordering::SeqCst)
+            && let Some(set) = dirty.get_mut(graph_id as usize)
+        {
+            set.remove(&frame_idx);
+        }
+    }
+
+    /// Returns `true` if `graph_id` currently has any dirty frames cached in memory.
+    pub fn has_dirty_pages(&self, graph_id: u32) -> bool {
+        let dirty = lock_recover(&self.dirty_frames);
+        dirty
+            .get(graph_id as usize)
+            .is_some_and(|set| !set.is_empty())
     }
 
     /// Returns a snapshot of cumulative buffer pool I/O counters.
@@ -256,6 +297,7 @@ impl BufferManager {
         let files = read_recover(&self.files);
         let entry = files
             .get(graph_id as usize)
+            .and_then(Option::as_ref)
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
         Ok(entry.path.clone())
     }
@@ -276,8 +318,17 @@ impl BufferManager {
         let files = read_recover(&self.files);
         let entry = files
             .get(graph_id as usize)
+            .and_then(Option::as_ref)
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
         Ok(entry.read_only)
+    }
+
+    /// Returns the number of currently registered graphs in this buffer manager.
+    pub fn active_graph_count(&self) -> usize {
+        read_recover(&self.files)
+            .iter()
+            .filter(|e| e.is_some())
+            .count()
     }
 
     /// Registers a database/graph file with the buffer manager, opening or creating it.
@@ -352,22 +403,139 @@ impl BufferManager {
 
         let page_count = (file_size / (PAGE_SIZE as u64)) as u32;
 
-        let mut files = write_recover(&self.files);
+        // Lock order: always acquire `state` before `files` to match `get_page` and avoid ABBA deadlocks.
         let mut state = lock_recover(&self.state);
+        let mut files = write_recover(&self.files);
 
-        let graph_id = files.len() as u32;
-        files.push(FileEntry {
+        let entry = FileEntry {
             file,
             path: path_buf,
             read_only,
-        });
-        state.db_page_counts.push(page_count);
-        state.poisoned.push(None);
+        };
+        let graph_id = if let Some(reused) = state.free_graph_ids.pop() {
+            let idx = reused as usize;
+            files[idx] = Some(entry);
+            state.frames_by_graph[idx].clear();
+            state.db_page_counts[idx] = Some(page_count);
+            state.poisoned[idx] = None;
+            lock_recover(&self.dirty_frames)[idx].clear();
+            reused
+        } else {
+            let gid = files.len() as u32;
+            files.push(Some(entry));
+            state.frames_by_graph.push(HashSet::new());
+            state.db_page_counts.push(Some(page_count));
+            state.poisoned.push(None);
+            lock_recover(&self.dirty_frames).push(HashSet::new());
+            gid
+        };
         if unsettled {
             lock_recover(&self.unsettled).insert(graph_id);
         }
 
         Ok(graph_id)
+    }
+
+    /// Unregisters `graph_id` from the buffer manager, releasing its cached frames, open file
+    /// handle (and OS file lock), and recycling its `graph_id` slot.
+    ///
+    /// Any uncommitted write transaction is rolled back first; dirty frames of a writable,
+    /// non-poisoned graph are flushed to disk before closing. Fails if any frame of `graph_id`
+    /// is still pinned (e.g. a live `PageGuard` or `GraphCatalog`).
+    pub fn unregister_graph(&self, graph_id: u32) -> Result<()> {
+        if self.has_active_write_tx(graph_id) {
+            let _ = self.rollback_write_tx(graph_id);
+        }
+
+        let (read_only, poisoned) = {
+            let state = lock_recover(&self.state);
+            if state
+                .db_page_counts
+                .get(graph_id as usize)
+                .copied()
+                .flatten()
+                .is_none()
+            {
+                return Err(DatabaseError::InvalidGraphId(graph_id));
+            }
+            let poisoned = state
+                .poisoned
+                .get(graph_id as usize)
+                .and_then(Option::as_ref)
+                .is_some();
+            let files = read_recover(&self.files);
+            let read_only = files
+                .get(graph_id as usize)
+                .and_then(Option::as_ref)
+                .map(|e| e.read_only)
+                .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
+            (read_only, poisoned)
+        };
+
+        if !read_only && !poisoned {
+            self.flush_graph(graph_id)?;
+        }
+
+        // Lock order: `state` before `files`.
+        let mut state = lock_recover(&self.state);
+        if state
+            .db_page_counts
+            .get(graph_id as usize)
+            .copied()
+            .flatten()
+            .is_none()
+        {
+            return Err(DatabaseError::InvalidGraphId(graph_id));
+        }
+
+        // Refuse to unregister while any page frame of this graph is still pinned.
+        let graph_frame_indices: Vec<usize> = state
+            .frames_by_graph
+            .get(graph_id as usize)
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default();
+        for &frame_idx in &graph_frame_indices {
+            let frame = self.frame(frame_idx);
+            if frame.pins.load(Ordering::Acquire) != 0 {
+                let page_number = read_recover(&frame.page_id).page_number;
+                return Err(DatabaseError::Io(io::Error::other(format!(
+                    "Cannot unregister graph {graph_id}: page {page_number} is still pinned",
+                ))));
+            }
+        }
+
+        for frame_idx in graph_frame_indices {
+            let frame = self.frame(frame_idx);
+            let pid = *read_recover(&frame.page_id);
+            if pid.graph_id == graph_id && !pid.is_unassigned() {
+                state.page_map.remove(&pid);
+            }
+            *write_recover(&frame.page_id) = PageId::unassigned();
+            frame.dirty.store(false, Ordering::SeqCst);
+            frame.second_chance.store(false, Ordering::SeqCst);
+            frame.data.clear_poison();
+        }
+        if let Some(set) = state.frames_by_graph.get_mut(graph_id as usize) {
+            set.clear();
+        }
+        if let Some(set) = lock_recover(&self.dirty_frames).get_mut(graph_id as usize) {
+            set.clear();
+        }
+
+        let removed_file = {
+            let mut files = write_recover(&self.files);
+            files.get_mut(graph_id as usize).and_then(Option::take)
+        };
+        state.db_page_counts[graph_id as usize] = None;
+        state.poisoned[graph_id as usize] = None;
+        state.free_graph_ids.push(graph_id);
+        drop(state);
+
+        write_recover(&self.free_list_graphs).remove(&graph_id);
+        lock_recover(&self.unsettled).remove(&graph_id);
+        // Drop the DbFile outside all locks so OS lock release happens cleanly.
+        drop(removed_file);
+        Ok(())
     }
 
     /// Enables catalog `OFFSET_GC_PAGE` free-list page reuse for `graph_id`.
@@ -496,6 +664,7 @@ impl BufferManager {
         let files = read_recover(&self.files);
         let entry = files
             .get(graph_id as usize)
+            .and_then(Option::as_ref)
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
         settle_commit_record(&self.vfs, &journal_path_for(&entry.path), &entry.file)?;
         unsettled.remove(&graph_id);
@@ -524,10 +693,11 @@ impl BufferManager {
         // Flush any pre-existing dirty frames for this graph so the on-disk file is clean
         self.flush_graph(graph_id)?;
 
-        let (db_path, original_page_count) = {
+        let db_path = {
             let files = read_recover(&self.files);
             let entry = files
                 .get(graph_id as usize)
+                .and_then(Option::as_ref)
                 .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
             if entry.read_only {
                 return Err(DatabaseError::Io(io::Error::new(
@@ -535,9 +705,9 @@ impl BufferManager {
                     "Cannot begin a write transaction on a read-only database",
                 )));
             }
-            let page_count = self.page_count(graph_id)?;
-            (entry.path.clone(), page_count)
+            entry.path.clone()
         };
+        let original_page_count = self.page_count(graph_id)?;
 
         let journal = ActiveJournal::create(&self.vfs, &db_path, original_page_count)?;
         lock_recover(&self.journals).insert(graph_id, journal);
@@ -586,7 +756,10 @@ impl BufferManager {
             // again could lose it. (Outside the `journals` lock: eviction takes the state
             // lock before it.)
             let page_count = self.page_count(graph_id)?;
-            if let Some(entry) = read_recover(&self.files).get(graph_id as usize) {
+            if let Some(entry) = read_recover(&self.files)
+                .get(graph_id as usize)
+                .and_then(Option::as_ref)
+            {
                 let _ = write_commit_record(&entry.file, page_count, nonce);
             }
             lock_recover(&self.unsettled).insert(graph_id);
@@ -627,10 +800,13 @@ impl BufferManager {
         if let Some(p) = state.poisoned.get_mut(graph_id as usize) {
             p.get_or_insert_with(|| cause.to_string());
         }
-        for (i, slot) in self.frames.iter().enumerate() {
-            let Some(frame) = slot.get() else {
-                continue;
-            };
+        let indices: Vec<usize> = state
+            .frames_by_graph
+            .get(graph_id as usize)
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default();
+        for i in indices {
+            let frame = self.frame(i);
             let pid = *read_recover(&frame.page_id);
             if pid.graph_id != graph_id || pid == PageId::unassigned() {
                 continue;
@@ -638,8 +814,14 @@ impl BufferManager {
             frame.dirty.store(false, Ordering::SeqCst);
             if frame.pins.load(Ordering::SeqCst) == 0 && state.page_map.get(&pid) == Some(&i) {
                 state.page_map.remove(&pid);
+                if let Some(set) = state.frames_by_graph.get_mut(graph_id as usize) {
+                    set.remove(&i);
+                }
                 *write_recover(&frame.page_id) = PageId::unassigned();
             }
+        }
+        if let Some(set) = lock_recover(&self.dirty_frames).get_mut(graph_id as usize) {
+            set.clear();
         }
     }
 
@@ -653,6 +835,7 @@ impl BufferManager {
             let files = read_recover(&self.files);
             let entry = files
                 .get(graph_id as usize)
+                .and_then(Option::as_ref)
                 .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
             journal.rollback_into(&entry.file)?
         };
@@ -665,12 +848,15 @@ impl BufferManager {
         {
             let mut state = lock_recover(&self.state);
             if let Some(cnt) = state.db_page_counts.get_mut(graph_id as usize) {
-                *cnt = restored_page_count;
+                *cnt = Some(restored_page_count);
             }
-            for (i, slot) in self.frames.iter().enumerate() {
-                let Some(frame) = slot.get() else {
-                    continue;
-                };
+            let indices: Vec<usize> = state
+                .frames_by_graph
+                .get(graph_id as usize)
+                .map(|set| set.iter().copied().collect())
+                .unwrap_or_default();
+            for i in indices {
+                let frame = self.frame(i);
                 let pid = *read_recover(&frame.page_id);
                 if pid.graph_id != graph_id {
                     continue;
@@ -678,6 +864,9 @@ impl BufferManager {
                 if pid.page_number >= restored_page_count {
                     // Page was appended during the rolled-back tx: evict from map
                     state.page_map.remove(&pid);
+                    if let Some(set) = state.frames_by_graph.get_mut(graph_id as usize) {
+                        set.remove(&i);
+                    }
                     *write_recover(&frame.page_id) = PageId::unassigned();
                     frame.dirty.store(false, Ordering::SeqCst);
                     frame.data.clear_poison();
@@ -691,6 +880,9 @@ impl BufferManager {
                     reread.push((i, pid));
                 }
             }
+            if let Some(set) = lock_recover(&self.dirty_frames).get_mut(graph_id as usize) {
+                set.clear();
+            }
         }
 
         // Re-read restored bytes in place (safe even for pinned frames like Page 0).
@@ -699,7 +891,10 @@ impl BufferManager {
         let mut first_err = None;
         {
             let files = read_recover(&self.files);
-            let entry = &files[graph_id as usize];
+            let entry = files
+                .get(graph_id as usize)
+                .and_then(Option::as_ref)
+                .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
             for &(i, pid) in &reread {
                 let frame = self.frame(i);
                 let offset = (pid.page_number as u64) * (PAGE_SIZE as u64);
@@ -720,6 +915,9 @@ impl BufferManager {
             for (i, pid) in failed {
                 if state.page_map.get(&pid) == Some(&i) {
                     state.page_map.remove(&pid);
+                    if let Some(set) = state.frames_by_graph.get_mut(graph_id as usize) {
+                        set.remove(&i);
+                    }
                     *write_recover(&self.frame(i).page_id) = PageId::unassigned();
                 }
             }
@@ -741,6 +939,7 @@ impl BufferManager {
             .db_page_counts
             .get(graph_id as usize)
             .copied()
+            .flatten()
             .ok_or(DatabaseError::InvalidGraphId(graph_id))
     }
 
@@ -754,6 +953,7 @@ impl BufferManager {
             .db_page_counts
             .get(page_id.graph_id as usize)
             .copied()
+            .flatten()
             .ok_or(DatabaseError::InvalidGraphId(page_id.graph_id))?;
 
         if page_id.page_number >= max_pages {
@@ -773,29 +973,82 @@ impl BufferManager {
             return Ok(PageGuard::new(self.clone(), Arc::clone(frame), page_id));
         }
 
-        // Frame not in cache, find victim frame
+        // Frame not in cache: reserve an unmapped victim frame, then release `state` before
+        // performing the disk read so other graphs hitting cached pages are not stalled by I/O.
         let victim_idx = self.find_available_frame_locked(&mut state)?;
-        let frame = self.frame(victim_idx);
+        let frame = Arc::clone(self.frame(victim_idx));
+        *write_recover(&frame.page_id) = PageId::unassigned();
+        frame.pins.store(1, Ordering::SeqCst);
+        frame.second_chance.store(false, Ordering::SeqCst);
+        frame.dirty.store(false, Ordering::SeqCst);
+        drop(state);
 
-        // Read page data from disk
-        let files = read_recover(&self.files);
-        let file_entry = &files[page_id.graph_id as usize];
-        let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
-
-        {
-            let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
-            file_entry.file.read_exact_at(&mut *data_guard, offset)?;
-            frame.data.clear_poison();
+        // Perform the 4 KB disk read outside the `state` lock.
+        let read_res = {
+            let files = read_recover(&self.files);
+            match files
+                .get(page_id.graph_id as usize)
+                .and_then(Option::as_ref)
+            {
+                Some(file_entry) => {
+                    let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
+                    let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
+                    match file_entry.file.read_exact_at(&mut *data_guard, offset) {
+                        Ok(()) => {
+                            frame.data.clear_poison();
+                            Ok(())
+                        }
+                        Err(e) => Err(DatabaseError::Io(e)),
+                    }
+                }
+                None => Err(DatabaseError::InvalidGraphId(page_id.graph_id)),
+            }
+        };
+        if let Err(err) = read_res {
+            frame.pins.store(0, Ordering::Release);
+            return Err(err);
         }
-        self.page_misses.fetch_add(1, Ordering::Relaxed);
 
+        // Re-acquire `state` to publish the loaded frame (or join a concurrent miss winner).
+        let mut state = lock_recover(&self.state);
+        if let Err(err) = check_poison(&state, page_id.graph_id) {
+            frame.pins.store(0, Ordering::Release);
+            return Err(err);
+        }
+        let Some(cur_max) = state
+            .db_page_counts
+            .get(page_id.graph_id as usize)
+            .copied()
+            .flatten()
+        else {
+            frame.pins.store(0, Ordering::Release);
+            return Err(DatabaseError::InvalidGraphId(page_id.graph_id));
+        };
+        if page_id.page_number >= cur_max {
+            frame.pins.store(0, Ordering::Release);
+            return Err(DatabaseError::PageOutOfBounds(page_id, cur_max));
+        }
+        if let Some(&existing_idx) = state.page_map.get(&page_id) {
+            // Another thread concurrently loaded the exact same page: release our spare frame.
+            frame.pins.store(0, Ordering::Release);
+            let existing = self.frame(existing_idx);
+            if existing.data.is_poisoned() {
+                self.repair_torn_frame_locked(existing_idx, page_id)?;
+            }
+            existing.pins.fetch_add(1, Ordering::Relaxed);
+            if !existing.second_chance.load(Ordering::Relaxed) {
+                existing.second_chance.store(true, Ordering::Relaxed);
+            }
+            return Ok(PageGuard::new(self.clone(), Arc::clone(existing), page_id));
+        }
+
+        self.page_misses.fetch_add(1, Ordering::Relaxed);
         *write_recover(&frame.page_id) = page_id;
         state.page_map.insert(page_id, victim_idx);
-        frame.pins.store(1, Ordering::SeqCst);
+        state.frames_by_graph[page_id.graph_id as usize].insert(victim_idx);
         frame.second_chance.store(true, Ordering::SeqCst);
-        frame.dirty.store(false, Ordering::SeqCst);
 
-        Ok(PageGuard::new(self.clone(), Arc::clone(frame), page_id))
+        Ok(PageGuard::new(self.clone(), frame, page_id))
     }
 
     /// Appends a new, zeroed, dirty page at the end of the specified graph file.
@@ -804,9 +1057,11 @@ impl BufferManager {
         let mut state = lock_recover(&self.state);
         check_poison(&state, graph_id)?;
 
-        let page_number = *state
+        let page_number = state
             .db_page_counts
             .get(graph_id as usize)
+            .copied()
+            .flatten()
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
 
         let page_id = PageId::new(graph_id, page_number);
@@ -816,7 +1071,7 @@ impl BufferManager {
         // the next append would skip a page and leave a hole nothing owns (S7). The state lock
         // is held throughout, so no other append can take the same number meanwhile.
         let victim_idx = self.find_available_frame_locked(&mut state)?;
-        state.db_page_counts[graph_id as usize] += 1;
+        state.db_page_counts[graph_id as usize] = Some(page_number + 1);
         let frame = self.frame(victim_idx);
 
         {
@@ -827,9 +1082,11 @@ impl BufferManager {
 
         *write_recover(&frame.page_id) = page_id;
         state.page_map.insert(page_id, victim_idx);
+        state.frames_by_graph[graph_id as usize].insert(victim_idx);
         frame.pins.store(1, Ordering::SeqCst);
         frame.second_chance.store(true, Ordering::SeqCst);
         frame.dirty.store(true, Ordering::SeqCst);
+        self.mark_frame_dirty(graph_id, victim_idx);
 
         Ok(PageGuard::new(self.clone(), Arc::clone(frame), page_id))
     }
@@ -847,9 +1104,11 @@ impl BufferManager {
         self.sync_journal(graph_id)?;
         let mut state = lock_recover(&self.state);
         check_poison(&state, graph_id)?;
-        let count = *state
+        let count = state
             .db_page_counts
             .get(graph_id as usize)
+            .copied()
+            .flatten()
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
         if at_end.is_some_and(|p| p != count) {
             return Ok(None);
@@ -859,7 +1118,10 @@ impl BufferManager {
             .ok_or_else(|| DatabaseError::Io(io::Error::other("database page count overflow")))?;
         {
             let files = read_recover(&self.files);
-            let entry = &files[graph_id as usize];
+            let entry = files
+                .get(graph_id as usize)
+                .and_then(Option::as_ref)
+                .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
             if entry.read_only {
                 return Err(DatabaseError::Io(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -871,7 +1133,7 @@ impl BufferManager {
                 entry.file.set_len(len)?;
             }
         }
-        state.db_page_counts[graph_id as usize] = new_count;
+        state.db_page_counts[graph_id as usize] = Some(new_count);
         Ok(Some(count))
     }
 
@@ -896,8 +1158,12 @@ impl BufferManager {
                 ));
             }
             state.page_map.remove(&pid);
+            if let Some(set) = state.frames_by_graph.get_mut(graph_id as usize) {
+                set.remove(&i);
+            }
             *write_recover(&frame.page_id) = PageId::unassigned();
             frame.dirty.store(false, Ordering::SeqCst);
+            self.clear_frame_dirty_if_clean(graph_id, i);
             frame.data.clear_poison();
         }
         Ok(())
@@ -908,6 +1174,7 @@ impl BufferManager {
         let files = read_recover(&self.files);
         let entry = files
             .get(graph_id as usize)
+            .and_then(Option::as_ref)
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
         Ok(f(&entry.file))
     }
@@ -920,6 +1187,7 @@ impl BufferManager {
         let files = read_recover(&self.files);
         let entry = files
             .get(graph_id as usize)
+            .and_then(Option::as_ref)
             .ok_or(DatabaseError::InvalidGraphId(graph_id))?;
         if entry.read_only {
             return Err(DatabaseError::Io(io::Error::new(
@@ -1000,6 +1268,10 @@ impl BufferManager {
 
             if !old_page_id.is_unassigned() {
                 state.page_map.remove(&old_page_id);
+                if let Some(set) = state.frames_by_graph.get_mut(old_page_id.graph_id as usize) {
+                    set.remove(&candidate_idx);
+                }
+                self.clear_frame_dirty_if_clean(old_page_id.graph_id, candidate_idx);
                 self.evictions.fetch_add(1, Ordering::Relaxed);
             }
 
@@ -1026,12 +1298,15 @@ impl BufferManager {
         let files = read_recover(&self.files);
         let entry = files
             .get(page_id.graph_id as usize)
+            .and_then(Option::as_ref)
             .ok_or(DatabaseError::InvalidGraphId(page_id.graph_id))?;
         let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
         let mut data_guard = frame.data.write().unwrap_or_else(PoisonError::into_inner);
         entry.file.read_exact_at(&mut *data_guard, offset)?;
         frame.dirty.store(false, Ordering::SeqCst);
         frame.data.clear_poison();
+        drop(data_guard);
+        self.clear_frame_dirty_if_clean(page_id.graph_id, frame_idx);
         Ok(())
     }
 
@@ -1102,7 +1377,10 @@ impl BufferManager {
             return Err(DatabaseError::TornPage(page_id.page_number));
         }
         let files = read_recover(&self.files);
-        let Some(entry) = files.get(page_id.graph_id as usize) else {
+        let Some(entry) = files
+            .get(page_id.graph_id as usize)
+            .and_then(Option::as_ref)
+        else {
             frame.dirty.store(false, Ordering::SeqCst);
             return Ok(());
         };
@@ -1116,8 +1394,11 @@ impl BufferManager {
         let offset = (page_id.page_number as u64) * (PAGE_SIZE as u64);
         if let Err(e) = entry.file.write_all_at(&*data_guard, offset) {
             frame.dirty.store(true, Ordering::SeqCst);
+            self.mark_frame_dirty(page_id.graph_id, frame_idx);
             return Err(e.into());
         }
+        drop(data_guard);
+        self.clear_frame_dirty_if_clean(page_id.graph_id, frame_idx);
         #[cfg(test)]
         tests::after_write_back(self, page_id);
         Ok(())
@@ -1133,15 +1414,19 @@ impl BufferManager {
 
     /// Returns the page number of a torn frame of `graph_id` in the pool, if any.
     fn find_torn_page(&self, graph_id: u32) -> Option<u32> {
-        self.frames.iter().find_map(|slot| {
-            let frame = slot.get()?;
+        let state = lock_recover(&self.state);
+        let set = state.frames_by_graph.get(graph_id as usize)?;
+        for &i in set {
+            let frame = self.frame(i);
             if !frame.data.is_poisoned() {
-                return None;
+                continue;
             }
             let page_id = *read_recover(&frame.page_id);
-            (!page_id.is_unassigned() && page_id.graph_id == graph_id)
-                .then_some(page_id.page_number)
-        })
+            if !page_id.is_unassigned() && page_id.graph_id == graph_id {
+                return Some(page_id.page_number);
+            }
+        }
+        None
     }
 
     /// Flushes all dirty pages currently in the buffer pool to disk and syncs files.
@@ -1152,17 +1437,26 @@ impl BufferManager {
 
     /// Flushes the dirty frames of `graph_id` (or of every graph), then syncs the file(s).
     ///
-    /// The dirty frames are pinned under the state lock, so none is evicted or reassigned,
-    /// and written back after it is released: waiting for a frame's lock while holding the
-    /// state lock deadlocks with a thread that holds a page write guard and asks for another
-    /// page (S6).
+    /// Uses the per-graph `dirty_frames` set so single-graph commits are O(dirty_pages) rather
+    /// than O(pool_size). Dirty frames are pinned under the state lock, so none is evicted or
+    /// reassigned, and written back after it is released (S6).
     fn flush_frames(&self, graph_id: Option<u32>) -> Result<()> {
         let mut torn = None;
         let mut targets = Vec::new();
         {
             let _state = lock_recover(&self.state);
-            for (i, slot) in self.frames.iter().enumerate() {
-                let Some(frame) = slot.get() else {
+            let candidates: Vec<usize> = {
+                let dirty = lock_recover(&self.dirty_frames);
+                match graph_id {
+                    Some(gid) => dirty
+                        .get(gid as usize)
+                        .map(|set| set.iter().copied().collect())
+                        .unwrap_or_default(),
+                    None => dirty.iter().flat_map(|set| set.iter().copied()).collect(),
+                }
+            };
+            for i in candidates {
+                let Some(frame) = self.frames[i].get() else {
                     continue;
                 };
                 if !frame.dirty.load(Ordering::SeqCst) {
@@ -1204,6 +1498,9 @@ impl BufferManager {
 
         let files = read_recover(&self.files);
         for (gid, entry) in files.iter().enumerate() {
+            let Some(entry) = entry.as_ref() else {
+                continue;
+            };
             if !entry.read_only && graph_id.is_none_or(|g| g as usize == gid) {
                 entry.file.sync_all()?;
             }

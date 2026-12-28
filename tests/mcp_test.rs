@@ -387,3 +387,91 @@ async fn test_stdio_transport() {
         serde_json::from_str(call_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(parsed["rows"].as_array().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn test_mcp_execute_enforces_token_write_scope() {
+    use tucodb::server::{DatabaseManager, TokenRole, TokenStore, start_server_with_parts};
+
+    let dir = TempDir::new().unwrap();
+    let mgr =
+        Arc::new(DatabaseManager::multi(dir.path().to_path_buf(), Default::default()).unwrap());
+    mgr.create("alpha").unwrap();
+    mgr.create("beta").unwrap();
+
+    let tokens = Arc::new(TokenStore::new(Some("admin-secret"), None).unwrap());
+    let (_, ro_token) = tokens
+        .mint("ro".into(), TokenRole::ReadOnly, vec!["alpha".into()])
+        .unwrap();
+    let (_, rw_token) = tokens
+        .mint("rw".into(), TokenRole::ReadWrite, vec!["alpha".into()])
+        .unwrap();
+
+    let cfg = ephemeral_cfg().with_mcp_allow_writes(true);
+    let srv = start_server_with_parts(mgr, tokens, cfg).await.unwrap();
+    let addr = srv.addr();
+
+    async fn post_mcp_with_auth(
+        addr: SocketAddr,
+        token: &str,
+        body: &JsonValue,
+    ) -> (u16, JsonValue) {
+        let payload = serde_json::to_vec(body).unwrap();
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        stream.write_all(&payload).await.unwrap();
+        stream.flush().await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = std::str::from_utf8(&raw[..end]).unwrap();
+        let status: u16 = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let parsed = serde_json::from_slice(&raw[end + 4..]).unwrap();
+        (status, parsed)
+    }
+
+    // Read-only token must be denied write access on alpha even when --allow-writes is enabled.
+    let exec_alpha = rpc(
+        "tools/call",
+        json!({
+            "name": "execute",
+            "arguments": { "database": "alpha", "mql": "INSERT (X :T {v: 1})" }
+        }),
+        1,
+    );
+    let (status, resp) = post_mcp_with_auth(addr, &ro_token, &exec_alpha).await;
+    assert_eq!(status, 200);
+    assert_eq!(resp["result"]["isError"], true);
+    assert!(tool_text(&resp).contains("not authorized to write"));
+
+    // Read-write token scoped to alpha succeeds on alpha, but is denied on beta.
+    let (status, resp) = post_mcp_with_auth(addr, &rw_token, &exec_alpha).await;
+    assert_eq!(status, 200);
+    assert_eq!(resp["result"]["isError"], false, "{resp}");
+
+    let exec_beta = rpc(
+        "tools/call",
+        json!({
+            "name": "execute",
+            "arguments": { "database": "beta", "mql": "INSERT (Y :T {v: 2})" }
+        }),
+        2,
+    );
+    let (status, resp) = post_mcp_with_auth(addr, &rw_token, &exec_beta).await;
+    assert_eq!(status, 200);
+    assert_eq!(resp["result"]["isError"], true);
+    assert!(tool_text(&resp).contains("not authorized to write"));
+
+    srv.shutdown().await;
+}

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::http::StatusCode;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,52 @@ fn namespace_visible(graphs: &[String], ns: &str) -> bool {
     })
 }
 
+/// Pluggable authentication and optional token-management backend for the HTTP & MCP server.
+///
+/// The built-in [`TokenStore`] implements this trait using a bootstrap admin secret and a local
+/// `_server/tokens.json` file. Multi-pod cloud deployments can provide a custom implementation
+/// (e.g. verifying JWTs, API-gateway identities, or Firestore/Spanner-backed API keys).
+pub trait AuthProvider: Send + Sync {
+    /// Returns `true` when authentication is active (requests without valid credentials are rejected).
+    fn is_auth_enabled(&self) -> bool;
+
+    /// Authenticates an optional bearer token extracted from the `Authorization` header.
+    fn authenticate(&self, bearer: Option<&str>) -> Result<AuthIdentity, ApiError>;
+
+    /// Lists metadata for minted tokens (`GET /v1/tokens`).
+    /// External identity providers may leave the default `501 NOT_IMPLEMENTED` response.
+    fn list(&self) -> Result<Vec<TokenMetadata>, ApiError> {
+        Err(ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "NOT_SUPPORTED",
+            "Token management is handled externally by the configured AuthProvider",
+        ))
+    }
+
+    /// Mints a new scoped token (`POST /v1/tokens`).
+    fn mint(
+        &self,
+        _label: String,
+        _role: TokenRole,
+        _graphs: Vec<String>,
+    ) -> Result<(TokenMetadata, String), ApiError> {
+        Err(ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "NOT_SUPPORTED",
+            "Token management is handled externally by the configured AuthProvider",
+        ))
+    }
+
+    /// Revokes a minted token by ID (`DELETE /v1/tokens/{id}`).
+    fn revoke(&self, _id: &str) -> Result<bool, ApiError> {
+        Err(ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "NOT_SUPPORTED",
+            "Token management is handled externally by the configured AuthProvider",
+        ))
+    }
+}
+
 /// Manages bootstrap admin authentication and persistent scoped API tokens.
 pub struct TokenStore {
     bootstrap_hash: Option<[u8; 32]>,
@@ -294,6 +341,33 @@ impl TokenStore {
             persist_tokens(path, &guard)?;
         }
         Ok(removed)
+    }
+}
+
+impl AuthProvider for TokenStore {
+    fn is_auth_enabled(&self) -> bool {
+        TokenStore::is_auth_enabled(self)
+    }
+
+    fn authenticate(&self, bearer: Option<&str>) -> Result<AuthIdentity, ApiError> {
+        TokenStore::authenticate(self, bearer)
+    }
+
+    fn list(&self) -> Result<Vec<TokenMetadata>, ApiError> {
+        Ok(TokenStore::list(self))
+    }
+
+    fn mint(
+        &self,
+        label: String,
+        role: TokenRole,
+        graphs: Vec<String>,
+    ) -> Result<(TokenMetadata, String), ApiError> {
+        TokenStore::mint(self, label, role, graphs)
+    }
+
+    fn revoke(&self, id: &str) -> Result<bool, ApiError> {
+        TokenStore::revoke(self, id)
     }
 }
 
