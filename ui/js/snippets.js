@@ -3,10 +3,10 @@
 //
 // snippet:    { id, name, text, at, collection }   at: when it was last saved; collection: its
 //                                                  collection's name, or null for none
-// collection: { name, color, db }                  one level deep; color: a COLORS key (always one)
+// collection: { name, color, db, sample }          one level deep; color: a COLORS key (always one)
 //   db: the database it is for, { place, name }, or null for any. place is a server's address, or null
-//   for this browser. It stays when that database is not here: closing the page empties the browser's,
-//   and the link works again once one with that name is loaded.
+//   for this browser. It stays when that database is not here, and works again once one with that name is.
+//   sample: the id of the sample whose queries it was made with (samples.js), if it was.
 // Collections are kept apart from snippets, so an empty one stays too.
 
 import { toast } from "./dom.js";
@@ -172,6 +172,8 @@ export function removeCollection(name) {
 /** What a collection keeps of a database (dbs.js) to find it again: where it is and its name. */
 export const linkTo = (db) => (db ? { place: db.server?.label ?? null, name: db.name } : null);
 export const sameLink = (a, b) => !!a && !!b && a.place === b.place && a.name === b.name;
+/** The collections for db. */
+export const collectionsOf = (db) => collections().filter((c) => sameLink(c.db, linkTo(db)));
 /** The place of a link, to show. */
 export const placeName = (link) => link.place ?? "This browser";
 
@@ -187,13 +189,19 @@ export function databaseRenamed(from, to) {
  * The collection of a sample's queries, for a database just made from it. If they are there already (the
  * same database was here before the page was closed), they stay as they are. Returns its name.
  */
-export function addSampleCollection(title, examples, db) {
+export function addSampleCollection({ id, title, examples }, db) {
   const link = linkTo(db);
   const have = colls.find((c) => sameLink(c.db, link) && list.some((s) => s.collection === c.name && examples.some((ex) => ex.title === s.name)));
-  if (have) return have.name;
-  let name = title;
-  for (let i = 2; collectionNameError(name); i++) name = `${title}-${i}`;
-  colls.push({ name, color: nextColor(), db: link });
+  if (have) {
+    if (have.sample !== id) { have.sample = id; save(); }
+    return have.name;
+  }
+  // "Metro"; for a copy called metro-2, "metro-2"; for one on a server, "Metro · its address".
+  const base = db.name === id ? title : db.name;
+  const names = [base, ...(link.place ? [`${base} · ${link.place}`] : [])];
+  for (let i = 2; names.every((n) => collectionNameError(n)); i++) names.push(`${base}-${i}`);
+  const name = names.find((n) => !collectionNameError(n));
+  colls.push({ name, color: nextColor(), db: link, sample: id });
   list.push(...examples.map((ex) => make({ name: ex.title, text: ex.query, collection: name })));
   save();
   return name;

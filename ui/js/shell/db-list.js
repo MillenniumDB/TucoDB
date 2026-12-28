@@ -7,12 +7,14 @@
 //
 // What the menu does to a whole database is in db-actions.js.
 //
-// Once there is a server, a level goes on top: "This browser", then each server (server-rows.js).
+// On top, a group per place, named as in the import drawer: saved in the browser, temporary, and each
+// server (server-rows.js). So every database looks the same, and its group says where it is.
 
 import * as dbs from "../dbs.js";
 import { contextMenu, h } from "../dom.js";
 import { icon } from "../icons.js";
 import * as servers from "../servers.js";
+import { placeOfDb } from "./place.js";
 import * as snippets from "../snippets.js";
 import { DEFAULT_QUERY } from "../views/query.js";
 import { acceptCollection } from "./collection-links.js";
@@ -45,25 +47,30 @@ export function initDbList(list, onEmpty) {
     onEmpty(!loaded.length && !pending.length && !connected.length);
     const focused = document.activeElement?.closest?.(".tree-row")?.dataset.id;
     // Animated: what a toggle hides folds away, what it shows unfolds (swapRows).
-    const inside = (server, depth) => [
-      ...loaded.filter((db) => db.server === server).flatMap((db) => {
+    const inside = (place) => [
+      ...loaded.filter((db) => placeOfDb(db) === place).flatMap((db) => {
         const rows = [
-          ...(editing?.db === db ? [editing.row, editing.error] : [item(db, depth)]),
-          ...(expanded.has(db) ? schema.rows(db, depth + 1) : []),
+          ...(editing?.db === db ? [editing.row, editing.error] : [item(db, 1)]),
+          ...(expanded.has(db) ? schema.rows(db, 2) : []),
         ];
         if (dbs.trouble(db)) for (const r of rows) r.classList.add("away"); // offline: listed, but dimmed
         return rows;
       }),
-      ...pending.filter((job) => (job.server ?? null) === server)
-        .map((job) => treeNote(depth, `${job.name} · ${loadingText(job.kind, job)}`, { spinner: true })),
+      ...pending.filter((job) => (job.server ?? (job.temporary || dbs.cantSave() ? "temp" : "saved")) === place)
+        .map((job) => treeNote(1, `${job.name} · ${loadingText(job.kind, job)}`, { spinner: true })),
     ];
-    const rows = !connected.length ? inside(null, 0)
-      : [groups.browser(() => inside(null, 1)), ...connected.map((s) => groups.server(s, () => inside(s, 1)))].flat();
+    const temp = inside("temp");
+    const some = loaded.length || pending.length || connected.length;
+    const rows = !some ? [] : [
+      ...(dbs.cantSave() ? [] : groups.browser("saved", inside("saved"))),
+      ...(temp.length || dbs.cantSave() ? groups.browser("temp", temp) : []), // rare: only when there is one
+      ...connected.flatMap((s) => groups.server(s, () => inside(s))),
+    ];
     if (editing) { list.replaceChildren(...rows); return; } // the field keeps its focus: no animation
     swapRows(list, rows, focused);
   }
 
-  function item(db, depth) {
+  function item(db, depth) { // depth: 1, under its group
     const open = expanded.has(db);
     // Like every row: ▷ opens a new tab that runs its query (here the default one, every edge),
     // copy copies it.
@@ -71,9 +78,8 @@ export function initDbList(list, onEmpty) {
     const take = () => takeHere(db);
     const main = db.away ? { onOpen: take, action: { icon: "arrowRight", label: "Use it here" }, extra: [] } : acts;
     const row = treeRow({
-      // The icon says the kind (a file opened from disk, or a database); the grey text, what is
-      // special about it: temporary, in another tab, read-only.
-      id: `db:${db.ref}`, depth, kind: "db", name: db.name, ...where(db),
+      // The grey text is only for what limits it now: in another tab, read-only.
+      id: `db:${db.ref}`, depth, kind: "db", icon: "db", name: db.name, ...where(db),
       expanded: open,
       onToggle: () => { if (open) expanded.delete(db); else expanded.add(db); draw(); },
       onOpen: main.onOpen, action: main.action, extra: main.extra,
@@ -99,7 +105,7 @@ export function initDbList(list, onEmpty) {
 
   function startRename(db) {
     const input = h("input", { class: "input", type: "text", value: db.name, spellcheck: "false", "aria-label": `Rename ${db.name}` });
-    const row = h("div", { class: "item editing" }, icon(where(db).icon), input);
+    const row = h("div", { class: "item editing" }, icon("db"), input);
     const error = h("div", { class: "item-error", hidden: true });
     editing = { db, row, error };
 
@@ -141,19 +147,19 @@ export function initDbList(list, onEmpty) {
 /** A server made for one database keeps it, and one open in another tab has to come here first. */
 const canDelete = (db) => (db.server ? servers.canCreate(db.server) : !db.away);
 
-/** Icon, grey text and tooltip for where a database lives. */
+/** Grey text and tooltip of a database. */
 function where(db) {
   if (db.server) {
     const trouble = dbs.trouble(db);
-    return { icon: "db", meta: db.readOnly ? "read-only" : "", title: trouble ? `${db.path} · ${db.server.label}: ${trouble}` : `${db.path} · On ${db.server.label}${db.readOnly ? "\nRead-only: it can't be changed from here." : "\nChanges are saved on the server."}` };
+    return { meta: db.readOnly ? "read-only" : "", title: trouble ? `${db.path} · ${db.server.label}: ${trouble}` : `${db.path} · On ${db.server.label}${db.readOnly ? "\nRead-only: it can't be changed from here." : "\nChanges are saved on the server."}` };
   }
   if (db.storage === "file") {
     const file = db.source ?? "a .db file";
-    return { icon: "file", meta: "temporary", title: `${db.name} · Temporary\nOpened from ${file}, which never changes. Edits are lost when you close this page.` };
+    return { title: `${db.name} · Temporary\nOpened from ${file}, which never changes. Edits are lost when you close this page.` };
   }
   const from = db.source ? `Made from ${db.source}. ` : "";
   if (db.storage === "saved") {
-    return { icon: "db", meta: db.away ? "in another tab" : "", title: `${db.name} · Saved in this browser\n${from}${db.away ? "Another tab has it open, and only one can." : "Changes are saved."}` };
+    return { meta: db.away ? "in another tab" : "", title: `${db.name} · Saved in this browser\n${from}${db.away ? "Another tab has it open, and only one can." : "Changes are saved."}` };
   }
-  return { icon: "db", meta: "temporary", title: `${db.name} · Temporary\n${from}Gone when you close this page.` };
+  return { title: `${db.name} · Temporary\n${from}Gone when you close this page.` };
 }

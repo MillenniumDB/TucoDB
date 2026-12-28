@@ -52,7 +52,7 @@ export function create() {
       h("div", { class: "cards three" },
         CARDS.map((c) => h("button", { type: "button", class: c.primary ? "card primary" : "card", onClick: () => actions.run(c.act) },
           h("div", { class: "ci" }, icon(c.icon)), c.kbd && h("kbd", { text: menuKeys(c.kbd) }), h("b", { text: c.title }), h("span", { text: c.text })))),
-      h("div", { class: "h3" }, icon("graph"), "Quick samples · run in this browser"),
+      h("div", { class: "h3" }, icon("graph"), "Quick samples"),
       sampleCards.el,
       h("div", { class: "h3" }, icon("history"), "Recent"),
       recent,

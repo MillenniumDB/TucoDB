@@ -15,7 +15,6 @@ import { duration, plural } from "../format.js";
 import { icon } from "../icons.js";
 import * as samples from "../samples.js";
 import * as servers from "../servers.js";
-import * as snippets from "../snippets.js";
 import { isServer, placeMark, placeTitle } from "./place.js";
 
 const LOADING = { qm: "Importing…", db: "Opening…", empty: "Creating…" };
@@ -125,11 +124,10 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
   }
 
   async function load(r) {
-    const { kind, sample } = r.item;
-    const file = sample ? await samples.fetchFile(sample) : r.item.file;
-    const result = await dbs.load({ kind, file, name: r.name, server: to, temporary: place === "temp", sample: sample?.id, setup: sample?.setup });
+    const { kind, sample, file } = r.item;
+    const where = { name: r.name, server: to, temporary: place === "temp" };
+    const result = await (sample ? samples.create(sample, where) : dbs.load({ kind, file, ...where }));
     r.db = result.db;
-    if (sample) snippets.addSampleCollection(r.name === sample.id ? sample.title : r.name, sample.examples, r.db);
     return result;
   }
 

@@ -1,11 +1,12 @@
-// Sample databases, offered on Home and in the Import data drawer: small graphs loaded into memory in
-// a click, with example queries for them. The data is in ui/samples/<id>.qm (its README.md says where
+// Sample databases, offered on Home and in the Import data drawer: small graphs, imported in a
+// click, with example queries for them. The data is in ui/samples/<id>.qm (its README.md says where
 // each comes from). To add one, put its file there and an entry in SAMPLES:
 //   setup   statements to run once it is imported, such as creating an index
 //   art     a drawing of the graph's shape, 300 x 96: nodes [x, y, 1 if lit], edges [from, to]; an
 //           edge between two lit nodes is lit too
 
 import * as dbs from "./dbs.js";
+import * as snippets from "./snippets.js";
 
 export const SAMPLES = [
   {
@@ -245,29 +246,59 @@ export const SAMPLES = [
   },
 ];
 
+// ---------- Copies ----------
+// A sample can be imported many times: to the browser, saved or temporary, and to servers, under any name.
+// Each copy is a database of its own, with a collection of the sample's queries for it. Home runs its
+// questions on one of them: the one chosen on the sample's card, or else the first one found.
+
+const KEY = "tucodb.samples.v1"; // { sample id: link (snippets.js) to the copy chosen on its card }
 const loading = new Map(); // sample id -> promise of its database
 
-/** The sample's database: the one already loaded from it, else load it (once, even if asked twice). */
+/** The copies that are here now, the browser's first. A server doesn't say what a database came from: the
+ *  collection made with it does. */
+export const copies = (sample) => dbs.all().filter((d) => d.sample === sample.id || snippets.collectionsOf(d).some((c) => c.sample === sample.id));
+
+function choices() {
+  try { return JSON.parse(localStorage.getItem(KEY) ?? "{}") ?? {}; } catch { return {}; }
+}
+
+/** The copy Home uses, or null if there is none. */
+export function find(sample) {
+  const all = copies(sample);
+  const chosen = choices()[sample.id];
+  return all.find((d) => chosen && snippets.sameLink(snippets.linkTo(d), chosen)) ?? all.find((d) => !dbs.trouble(d)) ?? all[0] ?? null;
+}
+
+/** Make Home use this copy. */
+export function choose(sample, db) {
+  try { localStorage.setItem(KEY, JSON.stringify({ ...choices(), [sample.id]: snippets.linkTo(db) })); } catch { /* until the page closes, the first one */ }
+}
+
+/** The copy Home uses, or else a new one in this browser (once, even if asked twice). */
 export function load(sample) {
   const have = find(sample);
   if (have) return Promise.resolve(have);
-  if (!loading.has(sample.id)) loading.set(sample.id, fetchAndLoad(sample).finally(() => loading.delete(sample.id)));
+  if (!loading.has(sample.id)) {
+    const making = create(sample, { name: dbs.suggestName(sample.id) }).then(({ db }) => db).finally(() => loading.delete(sample.id));
+    loading.set(sample.id, making);
+  }
   return loading.get(sample.id);
 }
 
-/** The sample's data, as a .qm file. */
-export async function fetchFile(sample) {
+/** Make a copy, and the collection of its queries. where: { name, server?, temporary? } (dbs.load). */
+export async function create(sample, where) {
   const res = await fetch(`samples/${sample.id}.qm`);
   if (!res.ok) throw new Error(`Could not fetch the sample (${res.status})`);
-  return new File([await res.text()], `${sample.id}.qm`);
+  const file = new File([await res.text()], `${sample.id}.qm`);
+  const result = await dbs.load({ ...where, kind: "qm", file, sample: sample.id, setup: sample.setup });
+  snippets.addSampleCollection(sample, result.db);
+  return result;
 }
 
-async function fetchAndLoad(sample) {
-  const file = await fetchFile(sample);
-  const { db } = await dbs.load({ kind: "qm", file, name: dbs.suggestName(sample.id), sample: sample.id, setup: sample.setup });
-  return db;
-}
-
-/** The database in this browser that came from this sample, if any. */
-export const find = (sample) => dbs.local().find((d) => d.sample === sample.id);
 export const isLoading = (sample) => dbs.pending().some((d) => d.sample === sample.id && !d.server);
+
+/** Whether a collection is just as the sample made it: nothing of the user's is in it. */
+export function isUntouched(c) {
+  const sample = SAMPLES.find((x) => x.id === c.sample);
+  return !!sample && snippets.inCollection(c.name).every((sn) => sample.examples.some((ex) => ex.title === sn.name && ex.query === sn.text));
+}

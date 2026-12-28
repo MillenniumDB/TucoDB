@@ -1,5 +1,5 @@
-// The top level of the Explorer's tree once there is a server: one row for the browser's own databases
-// and one per server, each opening to its databases. db-list.js draws what goes inside.
+// The top level of the Explorer's tree: a row per place (saved in the browser, temporary, each server),
+// opening to its databases. db-list.js draws what goes inside.
 //
 // The dot on a server's icon says how it is; what is wrong is in the grey text, with the details on
 // hover. Its databases stay listed while it is offline, and it reconnects by itself (servers.js).
@@ -9,7 +9,7 @@ import * as dbs from "../dbs.js";
 import { contextMenu, toast } from "../dom.js";
 import { size } from "../files.js";
 import * as servers from "../servers.js";
-import { placeMark, serverTitle } from "./place.js";
+import { placeMark, placeTitle, serverTitle } from "./place.js";
 import { treeNote, treeRow } from "./schema-tree.js";
 
 const TURN_MS = 700, DONE_MS = 1500; // how long Refresh turns at least, and shows its check
@@ -28,19 +28,17 @@ export function createServerRows({ redraw }) {
     return open ? [row, ...inside()] : [row];
   }
 
-  /** inside() returns the rows of its databases. */
-  function browser(inside) {
-    const importHere = () => actions.run("openImport", dbs.cantSave() ? "temp" : "saved");
+  /** place: "saved" or "temp"; rows: those of its databases. */
+  function browser(place, rows) {
+    const importHere = () => actions.run("openImport", place);
     const used = dbs.savedBytes();
-    return group("conn:browser", {
-      icon: placeMark("saved"), name: "This browser", meta: dbs.cantSave() ? "temporary only" : used ? `${size(used)} saved` : "",
-      title: `This browser\n${dbs.cantSave() ? `It can't save databases: ${dbs.cantSave().toLowerCase()}. They are gone when the page closes.` : "Its databases are saved here, for you only, except the temporary ones."}`,
+    const about = place === "saved" ? `Kept in this browser, for you only${used ? `: ${size(used)}` : ""}`
+      : `Gone when you close this page${dbs.cantSave() ? `\nThis browser can't save databases: ${dbs.cantSave().toLowerCase()}` : ""}`;
+    return group(`conn:${place}`, {
+      icon: placeMark(place), name: placeTitle(place), title: `${placeTitle(place)}\n${about}`,
       onOpen: importHere, action: { icon: "plus", label: "Import or create a database here" },
       onMenu: (e) => contextMenu(e, [{ icon: "upload", label: "Import or create a database…", onClick: importHere }]),
-    }, () => {
-      const rows = inside();
-      return rows.length ? rows : [treeNote(1, "Nothing loaded")];
-    });
+    }, () => (rows.length ? rows : [treeNote(1, "No databases yet")]));
   }
 
   /** Refresh what the user asked for: the button turns, then shows a check, or a toast says it failed. */

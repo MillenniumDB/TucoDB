@@ -366,6 +366,14 @@
 .keep-row b { display: block; font-size: 12.5px; font-weight: 650; }
 .keep-row small { font-size: 11.5px; color: var(--tx3); }
 .keep-row.ok :is(.ic, b) { color: var(--ok); }
+.dialog-label.also-label { margin-top: 14px; }
+.also-list { max-height: 172px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: var(--r2); background: var(--s0); }
+.also-row { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 12px; text-align: left; color: var(--tx); font-size: 12.5px; }
+.also-row + .also-row { border-top: 1px solid var(--line); }
+.also-row:hover { background: var(--s2); }
+.also-row > .ic { flex: none; width: 15px; height: 15px; color: var(--coll); }
+.also-row b { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.also-row small { flex: none; font-size: 11.5px; color: var(--tx3); }
 .type-over { position: relative; font: 600 16px var(--font-mono); letter-spacing: .05em; }
 .type-over input {
   width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r2); outline: none;
