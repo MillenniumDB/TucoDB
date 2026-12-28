@@ -9,6 +9,7 @@ import { initKeys } from "./shell/keys.js";
 import { initShortcuts } from "./shell/shortcuts.js";
 import { initSidebar } from "./shell/sidebar.js";
 import { initStatus } from "./shell/status.js";
+import * as servers from "./servers.js";
 
 hydrateIcons();
 initFrame();
@@ -19,3 +20,4 @@ initDock();
 initKeys();
 initShortcuts();
 initStatus();
+servers.init(); // last: it finds databases, which every part above shows

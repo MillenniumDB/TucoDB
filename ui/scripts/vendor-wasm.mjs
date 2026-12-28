@@ -1,11 +1,17 @@
-// Copies the @tucodb/wasm build into ui/vendor/tucodb, keeping its dist/ and pkg/ folders
-// side by side: the client loads worker.js next to itself, and the engine through ../pkg/.
+// Copies the @tucodb/wasm build into the UI:
+//
+// - ui/vendor/tucodb (not in git): the engine and its client, with the dist/ and pkg/ folders side by
+//   side: the client loads worker.js next to itself, and the engine through ../pkg/. The .wasm.gz is
+//   what the tucodb binary embeds (build.rs).
+// - ui/vendor/tipc (in git): only the decoder of TIPC results, which a UI without the engine needs
+//   too. Commit it when it changes.
 //
 //   node ui/scripts/vendor-wasm.mjs            copy the existing build
 //   node ui/scripts/vendor-wasm.mjs --build    run `npm run build:release` in bindings/wasm first
 
 import { execSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -46,5 +52,14 @@ for (const [dir, keep] of Object.entries(wanted)) {
     cpSync(from, path.join(out, dir, file));
     bytes += statSync(from).size;
   }
+}
+const engine = path.join(out, "pkg", "tucodb_wasm_bg.wasm");
+writeFileSync(`${engine}.gz`, gzipSync(readFileSync(engine), { level: 9 }));
+
+const tipc = path.join(ui, "vendor", "tipc");
+mkdirSync(tipc, { recursive: true });
+for (const file of ["ipc.js", "types.js"]) {
+  const text = readFileSync(path.join(wasm, "dist", file), "utf8").replaceAll("\r\n", "\n").replace(/\n\/\/# sourceMappingURL=.*\s*$/, "\n");
+  writeFileSync(path.join(tipc, file), `// Generated from bindings/wasm/js by ui/scripts/vendor-wasm.mjs. Do not edit.\n${text}`);
 }
 console.log(`Copied the WASM build to ${path.relative(process.cwd(), out) || out} (${(bytes / 1048576).toFixed(1)} MB)`);

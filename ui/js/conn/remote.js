@@ -1,0 +1,170 @@
+// Connection to a TucoDB server (`tucodb serve`), over HTTP (docs/reference/http-api.md). Rows come as
+// TIPC, the binary format the browser's engine uses too, so both give the same values.
+//
+//   const conn = createConnection(url, () => token);
+//   await conn.info()                   { version, mode: "single" | "multi", readOnly, authEnabled }
+//   await conn.list()                   [{ name, file, readOnly }]
+//   conn.database(entry)                the same interface as a local database (conn/local.js)
+//   await conn.create(name)
+//   await conn.importQm(name, file)     a .qm file, also compressed; returns its summary
+//   await conn.restore(name, file)      a .db file
+//   await conn.drop(name)               deletes it on the server
+//
+// Errors are ConnErrors with the server's code ("PARSE_ERROR", "UNAUTHORIZED"...), or
+// "ERR_UI_UNREACHABLE" when it does not answer.
+
+import { IPC_MIME_TYPE, IpcStreamDecoder } from "../../vendor/tipc/ipc.js";
+import { ConnError } from "./error.js";
+
+const PROTOCOL = 1;
+const NO_LIMIT = 2 ** 31; // ms: more than any server allows, so it applies its own maximum
+
+export function createConnection(url, getToken) {
+  /** A request; resolves to its Response, or throws what went wrong. json: a body to encode. */
+  async function call(method, path, { json, body, accept = "application/json", signal } = {}) {
+    const headers = { Accept: accept };
+    const token = getToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (json) headers["Content-Type"] = "application/json";
+    let res;
+    try {
+      res = await fetch(`${url}/v1${path}`, { method, headers, body: json ? JSON.stringify(json) : body, signal });
+    } catch (err) {
+      throw failure(err, signal);
+    }
+    if (res.ok) return res;
+    const { error } = await res.json().catch(() => ({}));
+    throw new ConnError(error?.code ?? "ERR_UI_HTTP", error?.message ?? `The server answered ${res.status} ${res.statusText}`.trim());
+  }
+
+  /** Why a request, or reading its answer, failed. */
+  function failure(err, signal) {
+    if (err instanceof ConnError) return err;
+    if (signal?.aborted || err?.name === "AbortError") return new ConnError("CANCELLED", "Cancelled");
+    if (String(err?.code).startsWith("ERR_TUCODB_IPC")) return new ConnError(err.code, err.message);
+    const other = url !== location.origin
+      ? ` If it is running, it has to allow this page: start it with\n--cors-origin ${location.origin}` : "";
+    return new ConnError("ERR_UI_UNREACHABLE", `No answer from ${url}.${other}`);
+  }
+
+  const at = (name) => `/dbs/${name.split("/").map(encodeURIComponent).join("/")}`;
+  const getJson = async (...args) => camel(await (await call(...args)).json());
+
+  let single = false;
+
+  return {
+    url,
+    async info() {
+      const health = await getJson("GET", "/health");
+      if (health?.protocol !== PROTOCOL) {
+        throw new ConnError("ERR_UI_PROTOCOL", health?.protocol
+          ? `The server speaks version ${health.protocol} of the protocol and this page version ${PROTOCOL}`
+          : `${url} is not a TucoDB server`);
+      }
+      single = health.mode === "single";
+      return health;
+    },
+    list: async () => (await getJson("GET", "/dbs")).databases,
+    create: (name) => call("POST", "/dbs", { json: { name } }),
+    importQm: async (name, file) => (await getJson("POST", `${at(name)}/import`, { body: file })).summary,
+    restore: (name, file) => call("POST", `${at(name)}/snapshot`, { body: file }),
+    drop: (name) => call("DELETE", at(name)),
+
+    database({ name, file, readOnly }) {
+      const base = single ? "" : at(name);
+      return {
+        path: name, // its name on the server
+        name: file ? file.replace(/\.db$/i, "") : name,
+        storage: "server",
+        readOnly,
+        cancelMidQuery: true,
+        /**
+         * Like a local database's run(). limitMs: how long the server may take in all; 0 for as long
+         * as it allows, undefined for its default. Its stream is never evicted: closing it (or signal)
+         * closes the connection, which stops the query.
+         */
+        async run(text, { batchSize, signal, limitMs } = {}) {
+          const stop = new AbortController();
+          const onAbort = () => stop.abort();
+          if (signal?.aborted) stop.abort();
+          signal?.addEventListener("abort", onAbort);
+          const done = () => signal?.removeEventListener("abort", onAbort);
+          try {
+            const res = await call("POST", `${base}/run`, {
+              json: { mql: text, batch_size: batchSize, timeout_ms: limitMs === undefined ? undefined : limitMs || NO_LIMIT },
+              accept: `${IPC_MIME_TYPE}, application/json;q=0.5`,
+              signal: stop.signal,
+            });
+            if (!res.headers.get("content-type")?.startsWith(IPC_MIME_TYPE)) {
+              const answer = camel(await res.json());
+              done();
+              return answer; // { kind: "update", summary } or { kind: "explain", report }
+            }
+            return await openStream(res.body.getReader(), { stop, done });
+          } catch (err) {
+            done();
+            throw failure(err, stop.signal);
+          }
+        },
+        close: async () => {}, // nothing is held open on the server
+      };
+    },
+  };
+
+  /** A stream of rows over the body of an answer; resolves once its columns arrive. */
+  async function openStream(reader, { stop, done }) {
+    const decoder = new IpcStreamDecoder();
+    let rows = [];
+    let columns = null;
+    let ended = false;
+
+    /** Read until there are rows (or, at first, columns), or the end. */
+    async function pull(enough) {
+      while (!ended && !enough()) {
+        const chunk = await reader.read();
+        // The server always says when it has finished: without that, some rows are missing.
+        if (chunk.done) throw new ConnError("ERR_UI_UNREACHABLE", `The connection to ${url} closed before the end of the result`);
+        for (const frame of decoder.push(chunk.value)) {
+          if (frame.type === "schema") columns = frame.columns;
+          else if (frame.type === "batch") rows = rows.length ? rows.concat(frame.batch.toRows()) : frame.batch.toRows();
+          else if (frame.type === "error") throw new ConnError(frame.code, frame.message);
+          else ended = true;
+        }
+      }
+      if (ended) done();
+    }
+
+    await pull(() => columns);
+    return {
+      kind: "rows",
+      columns,
+      evicted: false,
+      onEvict: null,
+      async next(n) {
+        try {
+          await pull(() => rows.length);
+        } catch (err) {
+          const reason = failure(err, stop.signal); // before abort(), which would look like a Stop
+          done();
+          stop.abort();
+          throw reason;
+        }
+        const batch = rows.length > n ? rows.splice(0, n) : rows;
+        if (batch === rows) rows = [];
+        return { rows: batch, done: ended && !rows.length };
+      },
+      async close() {
+        done();
+        if (!ended) stop.abort();
+        ended = true;
+      },
+    };
+  }
+}
+
+/** The server's snake_case keys as the engine's camelCase ones, all the way down. */
+function camel(v) {
+  if (Array.isArray(v)) return v.map(camel);
+  if (v === null || typeof v !== "object") return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k.replace(/_([a-z])/g, (_, c) => c.toUpperCase()), camel(x)]));
+}

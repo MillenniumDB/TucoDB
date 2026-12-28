@@ -1,6 +1,6 @@
 # Web UI Playground Plan
 
-A lightweight browser playground for TucoDB, in `ui/`. It runs the engine in the page through the WebAssembly bindings (`bindings/wasm`), so there is no server: open or import a database, or create one in memory, write MQL, run it, and inspect results, plans, timings and metadata.
+A lightweight browser playground for TucoDB, in `ui/`. It runs the engine in the page through the WebAssembly bindings (`bindings/wasm`), so it needs no server: open or import a database, or create one in memory, write MQL, run it, and inspect results, plans, timings and metadata.
 
 Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 
@@ -17,7 +17,11 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 
 | Topic | Decision |
 | :--- | :--- |
-| Hosting | Static site only. Local mode through WASM (`js/conn/local.js`). `remote.js` and serving `ui/` from `tucodb-server` come later. |
+| Hosting | Embedded in the `tucodb` binary (`tucodb ui`, `tucodb serve --ui`, `build.rs` and `src/server/ui.rs`), and also a static site. |
+| Browser and servers | Both kinds of database side by side, behind the same interface: `js/conn/local.js` (WASM) and `js/conn/remote.js` (HTTP). Both read rows as TIPC with the same decoder. The Explorer has a top level, "This browser" and each server, once there is a server. A page served by `tucodb` connects to it by itself; others are added by URL and remembered. |
+| Running on a server | `POST /run` takes any statement, so the server's own parser decides what it is. The timeout setting is the page's, up to the server's maximum. Stop closes the connection, which cancels the query. |
+| Tokens | In `sessionStorage`: gone when the browser tab closes. |
+| Deleting on a server | Asks to type the database's name, since it is for everyone and cannot be undone. |
 | Editor | CodeMirror 6, bundled once from pinned versions into `vendor/codemirror/codemirror.js`. |
 | Results table | Our own virtualization: fixed row height, only visible rows in the DOM. Every row of a result is fetched (4,096 at a time, fixed in code), the first ones shown at once; max rows kept in memory is a setting, default 1,000,000. |
 | Tabs and panes | dockview-core, vendored. Home tab pinned first and not closable. |
@@ -168,10 +172,16 @@ Done when Home's sample and examples run, and history and snippets survive a rel
 
 Done when CI is green and the public URL works in Chrome, Firefox and Safari.
 
+## Versions after the merge with the server
+
+- [x] **1. Works with a server**: see "Browser and servers" above; create, import and delete databases on a server
+- [ ] **2. Manage databases**: namespaces as folders; `.qm` export, `.db` download and restore, integrity check; indexes, tensors and stats in the schema tree
+- [ ] **3. Access and parameters**: manage tokens, adapt to what a token allows, query parameters per tab, Playwright tests in CI
+- [ ] **4. Graph view**, from mockups
+
 ## Backlog (after v1)
 
 - CSV export: rework on top of the engine's built-in CSV once it lands. Until then `views/export.js` is a stopgap (loaded rows, or the query run again and streamed), so it is not polished further
 - Databases survive a reload (OPFS)
-- `conn/remote.js` for `tucodb-server`, and serving `ui/` from the server
 - Graph view
 - Paths in the grid: a richer look than the plain `(a)-[:R]->(b)` text (chips for nodes and edges, or a small inline diagram)

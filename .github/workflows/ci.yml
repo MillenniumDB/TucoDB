@@ -191,6 +191,8 @@ jobs:
       - name: Build WASM package & TypeScript SDK
         working-directory: bindings/wasm
         run: npm run build:release
+      - name: Check that the web UI's copy of the TIPC decoder is up to date
+        run: node ui/scripts/vendor-wasm.mjs && git diff --exit-code ui/vendor/tipc
       - name: Typecheck TypeScript SDK & tests
         working-directory: bindings/wasm
         run: npm run typecheck
@@ -213,7 +215,7 @@ jobs:
         run: npm run test:browser:webkit
 
   client-ts-and-ui:
-    name: TypeScript Client & Admin UI
+    name: TypeScript Client & Web UI
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -222,12 +224,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Install and build Admin UI assets
-        working-directory: ui
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-        run: npm install && npm run typecheck && npm run build
-      - name: Build CLI (with embedded server and Admin UI)
+      - name: Build CLI (with embedded server and web UI)
         run: cargo build --locked --bin tucodb
       - name: Install, build, and test @tucodb/client (Node)
         working-directory: bindings/client-ts
@@ -239,8 +236,3 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run test:browser
-      - name: Run Admin UI Playwright E2E tests (Chromium)
-        working-directory: ui
-        run: |
-          npx playwright install chromium
-          npm test

@@ -1,6 +1,6 @@
 # TucoDB browser playground
 
-A static web playground that runs TucoDB in the page through WebAssembly. No framework, no bundler, no `npm install`: the browser loads the files here as they are.
+The web UI of TucoDB: it works with the databases of TucoDB servers, and with databases it opens in the page itself through WebAssembly. `tucodb ui` and `tucodb serve --ui` serve it (`build.rs` embeds this folder in the binary); it also works as a static site. No framework, no bundler, no `npm install`: the browser loads the files here as they are.
 
 Plan, decisions and milestones: [`docs/dev/ui_plan.md`](../docs/dev/ui_plan.md).
 
@@ -15,6 +15,8 @@ node ui/scripts/vendor-wasm.mjs --build
 # Serve ui/ and open the printed URL. Edit any file and reload.
 node ui/scripts/serve.mjs
 ```
+
+To work against a server, start it with `tucodb serve --cors-origin http://127.0.0.1:5173 ...` (the address `serve.mjs` prints) and connect to it from the page. `cargo build` picks up what is in `ui/` for `tucodb ui`.
 
 Building the WASM package needs the toolchain listed in [`bindings/wasm/README.md`](../bindings/wasm/README.md#building-from-source). If `bindings/wasm` is already built, `node ui/scripts/vendor-wasm.mjs` copies it without rebuilding.
 
@@ -47,19 +49,21 @@ ui/
     edge-colors.js    the color and arrowhead of each edge type, in the Explorer and in paths
     platform.js       key names in tooltips and menus (⌘ and ⌥ on a Mac)
     format.js         text for values, durations and update summaries
-    dbs.js            the loaded databases and the current one
+    dbs.js            every database, in the browser and on servers, and the current one
+    servers.js        the servers this page is connected to
     files.js          accepted file types and their size limits
     history.js        query history (localStorage; repeats grouped with a run count)
     snippets.js       saved queries and their collections (localStorage)
     samples.js        the sample databases and their example queries
-    conn/local.js     the engine in a Web Worker; the only module that imports vendor/tucodb
+    conn/             the same interface for both kinds of database: local.js (the engine in a Web Worker; the only module that imports vendor/tucodb), remote.js (a server, over HTTP), error.js
     editor/           CodeMirror setup and theme (editor.js), MQL highlighting and completions (mql.js)
-    shell/            frame (rail, sidebar width), sidebar and its resizable sections (databases tree with each schema, history, snippets), dock and tab, tab-actions (moving between tabs, close and reopen), settings drawer, import drawer and its review list, samples (Home's cards, the drawer's rows), keys, shortcuts (their list), split, status
+    shell/            frame (rail, sidebar width), sidebar and its resizable sections (databases tree with each server and schema, history, snippets), server-dialog (connect to a server), dock and tab, tab-actions (moving between tabs, close and reopen), settings drawer, import drawer and its review list, samples (Home's cards, the drawer's rows), keys, shortcuts (their list), split, status
     views/            one module per tab type (home.js, query.js); inside query tabs: results.js (Results, Plan, Messages), result-set.js (one run: loads batches on demand, timeout), result-grid.js (status bar, filter, copying), grid.js (the virtual grid), grid-select.js (its selection), value-card.js (the full value of a cut-off cell), path-line.js and path-card.js (paths as metro lines, and their card), export.js (CSV), plan.js + plan-parse.js (the plan view, from the EXPLAIN text)
   vendor/
     codemirror/       CodeMirror 6 bundled into one ESM file, and its license
     dockview/         dockview-core ESM build, its CSS and license
     fonts/            Manrope and JetBrains Mono (woff2) and their licenses
+    tipc/             decoder of the rows a server sends, generated from bindings/wasm by vendor-wasm.mjs, committed
     tucodb/           the WASM engine, generated and gitignored
   scripts/            vendor.mjs, vendor-wasm.mjs, serve.mjs
   tests/              Playwright smoke tests (M8)

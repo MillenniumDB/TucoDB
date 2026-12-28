@@ -225,7 +225,7 @@ function swatchRow(options, value, label) {
 }
 
 /**
- * Ask for a line of text. Resolves to the trimmed text, or null if cancelled. It can't be confirmed
+ * Ask for a line of text (text: a paragraph over it; danger: a red confirm button). Resolves to the trimmed text, or null if cancelled. It can't be confirmed
  * empty ("required" says so once the field was touched), nor while validate(text) returns a message
  * (shown under the field).
  * select: { label, options: [{ value, label, icon, color }], value, create } adds a dropdown whose
@@ -236,11 +236,11 @@ function swatchRow(options, value, label) {
  * swatches: { label, options: [color keys], value } adds a row of colors; it resolves to .swatch.
  * With select or swatches it resolves to { text, choice, swatch }.
  */
-export function promptDialog({ title, label, value = "", confirm = "OK", required = "Give it a name", validate, select, swatches }) {
+export function promptDialog({ title, text, label, value = "", confirm = "OK", danger, required = "Give it a name", validate, select, swatches }) {
   return new Promise((resolve) => {
     const input = h("input", { class: "input", type: "text", value, spellcheck: "false", "aria-label": label ?? title });
     const error = h("div", { class: "dialog-error", role: "alert", hidden: true });
-    const ok = button({ label: confirm, variant: "primary" });
+    const ok = button({ label: confirm, variant: danger ? "danger" : "primary" });
     const cancel = button({ label: "Cancel", class: "btn outline" });
 
     // A dropdown (a menu under a field-like button, so entries can show an icon and a color).
@@ -301,7 +301,7 @@ export function promptDialog({ title, label, value = "", confirm = "OK", require
     const dots = swatches && swatchRow(swatches.options, swatches.value, swatches.label);
 
     const dlg = h("dialog", { class: "dialog", "aria-label": title },
-      h("h2", { text: title }), label && h("label", { class: "dialog-label", text: label }), input,
+      h("h2", { text: title }), text && h("p", { text }), label && h("label", { class: "dialog-label", text: label }), input,
       select && h("div", { class: "dialog-label dialog-label-row" }, h("span", { text: select.label }), mode), picker, newPanel,
       swatches && h("div", { class: "dialog-label", text: swatches.label }), dots,
       error,

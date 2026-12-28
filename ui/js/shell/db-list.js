@@ -3,14 +3,19 @@
 // (schema-tree.js). Click expands; on hover, ▷ (or Enter) opens a new tab that runs the row's query
 // (a database's default query, or one on a label, edge type or property) and copy copies it.
 // Right-click a database to run or copy its query, Rename or Delete; F2 renames, Delete deletes.
+//
+// Once there is a server, a level goes on top: "This browser", then each server (server-rows.js).
 
 import * as dbs from "../dbs.js";
-import { confirmDialog, contextMenu, h, toast } from "../dom.js";
+import { confirmDialog, contextMenu, h, promptDialog, toast } from "../dom.js";
 import { icon } from "../icons.js";
+import * as servers from "../servers.js";
 import { DEFAULT_QUERY } from "../views/query.js";
 import { createSchemaRows, queryActions, swapRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
+import { createServerRows } from "./server-rows.js";
 
 const LOADING = { qm: "Importing…", db: "Opening…", empty: "Creating…" };
+const LOADING_ON_SERVER = { ...LOADING, db: "Uploading…" };
 
 /** Fills `list`; onEmpty(isEmpty) lets the section show its empty state and ping the import button. */
 export function initDbList(list, onEmpty) {
@@ -18,6 +23,7 @@ export function initDbList(list, onEmpty) {
   const expanded = new WeakSet(); // databases shown open
   let known = new Set();          // a database loaded since the last draw starts open
   const schema = createSchemaRows({ redraw: () => draw() });
+  const groups = createServerRows({ redraw: () => draw() });
   list.classList.add("tree");
   list.setAttribute("role", "tree");
   list.setAttribute("aria-label", "Databases");
@@ -26,24 +32,29 @@ export function initDbList(list, onEmpty) {
   function draw() {
     const loaded = dbs.all();
     const pending = dbs.pending();
-    for (const db of loaded) if (!known.has(db)) expanded.add(db);
+    const connected = servers.all();
+    // On a server, only if it is the only one there: opening a database reads its schema.
+    for (const db of loaded) if (!known.has(db) && (!db.server || db.server.dbs.length === 1)) expanded.add(db);
     known = new Set(loaded);
     if (editing && !loaded.includes(editing.db)) editing = null; // deleted meanwhile
-    onEmpty(!loaded.length && !pending.length);
+    onEmpty(!loaded.length && !pending.length && !connected.length);
     const focused = document.activeElement?.closest?.(".tree-row")?.dataset.id;
     // Animated: what a toggle hides folds away, what it shows unfolds (swapRows).
-    const rows = [
-      ...loaded.flatMap((db) => [
-        ...(editing?.db === db ? [editing.row, editing.error] : [item(db)]),
-        ...(expanded.has(db) ? schema.rows(db, 1) : []),
+    const inside = (server, depth) => [
+      ...loaded.filter((db) => db.server === server).flatMap((db) => [
+        ...(editing?.db === db ? [editing.row, editing.error] : [item(db, depth)]),
+        ...(expanded.has(db) ? schema.rows(db, depth + 1) : []),
       ]),
-      ...pending.map((job) => treeNote(0, `${job.name} · ${LOADING[job.kind]}`, { spinner: true })),
+      ...pending.filter((job) => (job.server ?? null) === server)
+        .map((job) => treeNote(depth, `${job.name} · ${(server ? LOADING_ON_SERVER : LOADING)[job.kind]}`, { spinner: true })),
     ];
+    const rows = !connected.length ? inside(null, 0)
+      : [groups.browser(() => inside(null, 1)), ...connected.map((s) => groups.server(s, () => inside(s, 1)))].flat();
     if (editing) { list.replaceChildren(...rows); return; } // the field keeps its focus: no animation
     swapRows(list, rows, focused);
   }
 
-  function item(db) {
+  function item(db, depth) {
     const open = expanded.has(db);
     // Like every row: ▷ opens a new tab that runs its query (here the default one, every edge),
     // copy copies it.
@@ -51,7 +62,7 @@ export function initDbList(list, onEmpty) {
     return treeRow({
       // The icon says the kind (a file opened from disk, or a database in memory); the grey text
       // says where it lives (the file's name, or "memory").
-      id: `db:${db.name}`, depth: 0, kind: "db", name: db.name, ...where(db),
+      id: `db:${db.ref}`, depth, kind: "db", name: db.name, ...where(db),
       expanded: open,
       onToggle: () => { if (open) expanded.delete(db); else expanded.add(db); draw(); },
       onOpen: acts.onOpen, action: acts.action, extra: acts.extra,
@@ -59,13 +70,12 @@ export function initDbList(list, onEmpty) {
         { icon: "play", label: "Run a query on it", kbd: "Enter", onClick: acts.onOpen },
         { icon: "copy", label: "Copy query", onClick: acts.extra[0].onClick },
         "-",
-        { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) },
-        "-",
-        { icon: "trash", label: "Delete", kbd: "Del", danger: true, onClick: () => remove(db) },
+        ...(db.server ? [] : [{ icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) }, "-"]),
+        { icon: "trash", label: db.server ? "Delete from the server…" : "Delete", disabled: !canDelete(db), kbd: "Del", danger: true, onClick: () => remove(db) },
       ]),
       onKeydown: (e) => {
-        if (e.key === "F2") { e.preventDefault(); startRename(db); }
-        else if (e.key === "Delete") { e.preventDefault(); remove(db); }
+        if (e.key === "F2" && !db.server) { e.preventDefault(); startRename(db); }
+        else if (e.key === "Delete" && canDelete(db)) { e.preventDefault(); remove(db); }
       },
     });
   }
@@ -89,7 +99,7 @@ export function initDbList(list, onEmpty) {
       editing = null;
       if (save && input.value.trim() !== db.name) dbs.rename(db, input.value); // redraws
       else draw();
-      list.querySelector(`.tree-row[data-id="${CSS.escape(`db:${db.name}`)}"]`)?.focus();
+      list.querySelector(`.tree-row[data-id="${CSS.escape(`db:${db.ref}`)}"]`)?.focus();
     };
     input.addEventListener("input", check);
     input.addEventListener("keydown", (e) => {
@@ -104,7 +114,24 @@ export function initDbList(list, onEmpty) {
     input.select();
   }
 
+  async function removeFromServer(db) {
+    const typed = await promptDialog({
+      title: `Delete ${db.path} from the server?`, danger: true, confirm: "Delete", required: "Type its name",
+      text: `This deletes it on ${db.server.label}, for everyone who uses that server. It cannot be undone.`,
+      label: `Type ${db.path} to confirm`,
+      validate: (v) => (v.trim() === db.path ? null : `Type ${db.path}`),
+    });
+    if (!typed) return;
+    try {
+      await dbs.remove(db);
+      toast(`Deleted ${db.path}`, "trash");
+    } catch (err) {
+      toast(`Could not delete ${db.path}: ${err.message}`, "alert", 5000);
+    }
+  }
+
   async function remove(db) {
+    if (db.server) { await removeFromServer(db); return; }
     const text = db.storage === "file"
       ? `This closes it here. ${db.source ?? "The file"} on your computer is not touched, but changes made in this tab are lost.`
       : "It lives only in this tab, so its data will be gone for good.";
@@ -117,8 +144,14 @@ export function initDbList(list, onEmpty) {
   dbs.onChange(draw);
 }
 
-/** Icon, grey text and tooltip for where a database lives: File or In memory. */
+/** A server made for one database keeps it. */
+const canDelete = (db) => !db.server || servers.canCreate(db.server);
+
+/** Icon, grey text and tooltip for where a database lives: File, In memory or on a server. */
 function where(db) {
+  if (db.server) {
+    return { icon: "db", meta: db.readOnly ? "read-only" : "", title: `${db.path} · On ${db.server.label}${db.readOnly ? "\nRead-only: it can't be changed from here." : "\nChanges are saved on the server."}` };
+  }
   if (db.storage === "file") {
     const file = db.source ?? "a .db file";
     return { icon: "file", meta: db.source ?? "file", title: `${db.name} · File\nOpened from ${file}. Your file is never changed; edits stay in this tab.` };

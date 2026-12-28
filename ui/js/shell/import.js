@@ -6,14 +6,42 @@
 
 import * as actions from "../actions.js";
 import { button, drawer, dropZone, h, toast } from "../dom.js";
+import * as servers from "../servers.js";
 import { ACCEPT, FORMATS } from "../files.js";
 import { icon } from "../icons.js";
 import { createImportList } from "./import-list.js";
 import { createSampleList } from "./samples.js";
 
 export function initImport() {
-  const list = createImportList({ onChange: () => show(), onDone: () => { panel.close(); list.reset(); } });
+  // Where to: the browser, or a server that takes new databases. Asked only when there is one.
+  let target = null;
+  const select = h("select", { class: "input", id: "import-target", onChange: () => setTarget(servers.all().find((s) => s.url === select.value) ?? null) });
+  const where = h("div", { class: "field imp-target" }, h("label", { for: select.id, text: "Import to" }), select);
+  function drawTargets() {
+    const open = servers.all().filter(servers.canCreate);
+    if (target && !open.includes(target) && list.phase !== "running") target = null;
+    select.replaceChildren(h("option", { value: "", text: "This browser" }), ...open.map((s) => h("option", { value: s.url, text: s.label })));
+    select.value = target?.url ?? "";
+    where.hidden = !open.length;
+    setTarget(target);
+  }
+  function setTarget(server) {
+    target = server;
+    note.textContent = server
+      ? `Files are uploaded to ${server.label}, where everyone with access to it can use them.`
+      : "Files are read in this browser tab and never uploaded. Databases live in memory until you close the tab.";
+    samplesBox.hidden = !!server;
+    limits.textContent = server ? "Compressed .qm files too: .gz, .bz2, .zst, .xz" : LIMITS;
+    list.validate();
+  }
 
+  const list = createImportList({ target: () => target, onChange: () => show(), onDone: () => { panel.close(); list.reset(); } });
+
+  const LIMITS = `Max file size: ${FORMATS.map((f) => `${f.label} for ${f.ext}`).join(", ")}`;
+  const limits = h("span", { text: LIMITS });
+  const samplesBox = h("div", {},
+    h("div", { class: "or-sep", text: "or try a sample" }),
+    createSampleList({ onOpen: () => panel.close() }));
   const pick = h("div", {},
     dropZone({
       big: true,
@@ -21,18 +49,17 @@ export function initImport() {
       label: "Drag and drop files here, or select files",
       lines: [
         ["Supported formats: ", h("code", { text: ".qm" }), " and ", h("code", { text: ".db" })],
-        `Max file size: ${FORMATS.map((f) => `${f.label} for ${f.ext}`).join(", ")}`,
+        limits,
       ],
       accept: ACCEPT,
       onFiles: (files) => list.addFiles(files),
     }),
     h("div", { class: "or-sep", text: "or" }),
     button({ label: "Start with an empty database", icon: "zap", class: "btn outline block", onClick: () => list.addEmpty() }),
-    h("div", { class: "or-sep", text: "or try a sample" }),
-    createSampleList({ onOpen: () => panel.close() }));
+    samplesBox);
 
-  const note = h("p", { class: "drawer-note", text: "Files are read in this browser tab and never uploaded. Databases live in memory until you close the tab." });
-  const panel = drawer({ title: "Import data", toggles: '[data-act="toggleImport"]', body: [pick, list.el, note], foot: list.foot });
+  const note = h("p", { class: "drawer-note" });
+  const panel = drawer({ title: "Import data", toggles: '[data-act="toggleImport"]', body: [where, pick, list.el, note], foot: list.foot });
   const footEl = panel.el.querySelector(".drawer-foot");
 
   // The review list replaces the picker while it has rows; the drop zone comes back when it empties.
@@ -40,8 +67,11 @@ export function initImport() {
     pick.hidden = list.active;
     list.el.hidden = !list.active;
     footEl.hidden = !list.active;
+    select.disabled = list.phase !== "review";
   }
   show();
+  drawTargets();
+  servers.onChange(drawTargets);
 
   // Files dropped on the open drawer join the list (the drop zone handles its own drops first).
   panel.el.addEventListener("dragover", (e) => e.preventDefault());
@@ -52,11 +82,12 @@ export function initImport() {
   });
 
   // A finished import is cleared once it is out of sight, so the next open starts fresh.
-  const open = () => {
+  const open = (server) => {
     if (list.phase === "finished") list.reset();
+    if (server && list.phase === "review") { target = server; drawTargets(); }
     panel.open();
   };
-  actions.register("openImport", open);
+  actions.register("openImport", open); // with a server: to import into it
   actions.register("toggleImport", () => (panel.el.classList.contains("on") ? panel.close() : open()));
 
   initPageDrop((files) => {

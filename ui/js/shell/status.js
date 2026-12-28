@@ -13,15 +13,16 @@ export function initStatus() {
   const draw = () => {
     const db = dbs.getCurrent();
     const count = dbs.all().length;
+    const place = db?.server ? `on ${db.server.label}` : db?.storage === "file" ? "file" : "in memory";
     database.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }),
-      db ? `${db.name} · ${db.storage === "file" ? "file" : "in memory"}${count > 1 ? ` · ${count} loaded` : ""}`
-        : count ? `${count} database${count > 1 ? "s" : ""} loaded` : "No database");
+      db ? `${db.name} · ${place}${count > 1 ? ` · ${count} open` : ""}`
+        : count ? `${count} database${count > 1 ? "s" : ""} open` : "No database");
 
     // Before the engine starts, guess from the page; after, ask the connection.
     const conn = dbs.connection();
-    const instant = conn ? conn.cancelMidQuery : globalThis.crossOriginIsolated === true;
+    const instant = db ? db.cancelMidQuery : conn ? conn.cancelMidQuery : globalThis.crossOriginIsolated === true;
     cancel.title = instant ? "Stop interrupts a query while it runs"
-      : "Stop takes effect between batches. Serve with --isolated to interrupt a query while it runs.";
+      : "Stop takes effect between batches. Open the page from a TucoDB server to interrupt a query while it runs.";
     cancel.replaceChildren(icon("zap"), instant ? "Cancel: instant" : "Cancel: between batches");
   };
   draw();

@@ -133,16 +133,16 @@ for await (const b of db.queryIpcStream("MATCH (?n :Item) RETURN ?n.rank, ?n.vec
 }
 ```
 
-## Embedded HTTP server & Admin UI
+## Embedded HTTP server & web UI
 
-The native addon includes the embedded TucoDB HTTP server with Admin UI support:
+The native addon includes the embedded TucoDB HTTP server with web UI support:
 
 ```js
 import { Server, open, ui } from "tucodb";
 
-// Start a multi-graph server with Admin UI at /ui/ (supports nested namespaces & .qm/.bz2/.gz/.zst/.xz imports)
+// Start a multi-graph server with the web UI at /ui/ (supports nested namespaces & .qm/.bz2/.gz/.zst/.xz imports)
 const srv = ui({ dataDir: "./graphs", port: 7687 });
-console.log("Admin UI:", srv.uiUrl);
+console.log("Web UI:", srv.uiUrl);
 
 // Or serve an already-open embedded Database handle (shares the same buffer pool & lock)
 const db = open("my_graph");

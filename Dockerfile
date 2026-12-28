@@ -1,27 +1,33 @@
 # syntax=docker/dockerfile:1
 
-# Admin UI assets (ui/dist), embedded into tucodb by its `ui` feature (enabled by default).
-FROM node:20-bookworm-slim AS ui
-WORKDIR /src/ui
-ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-COPY ui/package.json ./
-RUN npm install
-COPY ui/build.mjs ui/index.html ui/style.css ui/tsconfig.json ./
-COPY ui/src ./src
-# The UI bundles the TypeScript client from source.
-COPY bindings/client-ts/src /src/bindings/client-ts/src
-RUN npm run build
+# The engine the web UI runs in the browser (WebAssembly), embedded into tucodb with the rest of ui/ by
+# its `ui` feature (enabled by default).
+FROM rust:1.89-slim-bookworm AS ui
+COPY --from=node:20-bookworm-slim /usr/local/bin/node /usr/local/bin/
+COPY --from=node:20-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && rustup target add wasm32-unknown-unknown
+WORKDIR /src
+COPY Cargo.toml Cargo.lock build.rs ./
+RUN cargo install --locked wasm-bindgen-cli --version \
+    "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')"
+COPY src ./src
+COPY benches ./benches
+COPY bindings ./bindings
+COPY ui ./ui
+RUN cd bindings/wasm && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install && npm run build:release \
+    && node /src/ui/scripts/vendor-wasm.mjs
 
 FROM rust:1.89-slim-bookworm AS builder
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY benches ./benches
 COPY scripts ./scripts
 COPY bindings/python/Cargo.toml ./bindings/python/Cargo.toml
 COPY bindings/node/Cargo.toml ./bindings/node/Cargo.toml
 COPY bindings/wasm/Cargo.toml ./bindings/wasm/Cargo.toml
-COPY --from=ui /src/ui/dist ./assets/ui
+COPY --from=ui /src/ui ./ui
 RUN mkdir -p bindings/python/src bindings/node/src bindings/wasm/src \
     && touch bindings/python/src/lib.rs bindings/node/src/lib.rs bindings/wasm/src/lib.rs \
     && cargo build --release --locked --bin tucodb

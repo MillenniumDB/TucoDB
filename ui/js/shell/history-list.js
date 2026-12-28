@@ -35,10 +35,7 @@ export function initHistoryList(section) {
   }
 
   function row(e) {
-    const open = (run = false) => {
-      const db = dbs.all().find((d) => d.name === e.db); // else the tab picks as a new tab would
-      actions.run("openQueryOn", db, { text: e.text, run });
-    };
+    const open = (run = false) => reopen(e, run);
     const first = e.text.split("\n").find((l) => l.trim()) ?? e.text;
     const el = treeRow({
       id: `hist:${e.id}`, depth: 0, kind: `hist ${e.status}`, icon: STATUS_ICON[e.status] ?? "check",
@@ -88,6 +85,13 @@ function runsCard(e) {
 /** The header's Clear button, created before the section so it can sit in its header. */
 const clearBtn = button({ icon: "trash", size: "sm", title: "Clear history", hidden: true });
 export const clearButton = () => clearBtn;
+
+/** Open an entry's query in a new tab, on its database. If that one is not here, it is never run on another. */
+export function reopen(e, run) {
+  const db = dbs.byRef(e.db);
+  if (run && !db) toast(`${e.db} is not open: pick a database to run it on`, "info", 3000);
+  actions.run("openQueryOn", db, { text: e.text, run: run && !!db });
+}
 
 /** "now", "5m", "3h", "2d", then a date ("Dec 3"): short, for the row's grey text. */
 export function ago(at) {

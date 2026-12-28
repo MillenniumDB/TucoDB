@@ -7,7 +7,7 @@
 
 import * as dbs from "../dbs.js";
 import { button, h } from "../dom.js";
-import { ACCEPT, check, size } from "../files.js";
+import { ACCEPT, browserLimit, check, size } from "../files.js";
 import { duration, plural } from "../format.js";
 import { icon } from "../icons.js";
 
@@ -17,8 +17,15 @@ const KINDS = {
   empty: { badge: "NEW", detail: () => "Empty database · in memory" },
 };
 
-/** onChange() fires when rows come or go or the phase changes; onDone() when Done is pressed. */
-export function createImportList({ onChange, onDone }) {
+// The same, when they go to a server.
+const ON_SERVER = {
+  db: (f) => `${f.name} · ${size(f.size)} · will be uploaded`,
+  qm: (f) => `${f.name} · ${size(f.size)} · will be uploaded`,
+  empty: () => "Empty database",
+};
+
+/** target() is the server they go to, or null for the browser. onChange() fires when rows come or go or the phase changes; onDone() when Done is pressed. */
+export function createImportList({ target, onChange, onDone }) {
   let rows = [];
   let rejected = [];
   let phase = "review";
@@ -42,7 +49,7 @@ export function createImportList({ onChange, onDone }) {
   function makeRow(kind, file) {
     const others = rows.map((r) => r.input.value);
     const input = h("input", { class: "input sm imp-name", type: "text", spellcheck: "false", "aria-label": "Database name",
-      value: dbs.suggestName(file ? dbs.baseName(file) : "scratch", others) });
+      value: dbs.suggestName(file ? dbs.baseName(file) : "scratch", others, target()) });
     const row = { kind, file, input, state: "ready" };
     row.msg = h("small", { class: "imp-msg" });
     row.status = h("span", { class: "imp-status" });
@@ -91,11 +98,12 @@ export function createImportList({ onChange, onDone }) {
   /** Check every name against the loaded databases and the other rows; returns true if all pass. */
   function validate() {
     let ok = rows.length > 0;
+    const server = target();
     for (const row of rows) {
       const others = rows.filter((r) => r !== row).map((r) => r.input.value);
-      const error = dbs.nameError(row.input.value, { others });
+      const error = (!server && row.file && browserLimit(row.file)) || dbs.nameError(row.input.value, { others, server });
       row.el.classList.toggle("bad", !!error);
-      row.msg.textContent = error ?? KINDS[row.kind].detail(row.file);
+      row.msg.textContent = error || (server ? ON_SERVER[row.kind](row.file) : KINDS[row.kind].detail(row.file));
       if (error) ok = false;
     }
     importBtn.disabled = !ok;
@@ -106,16 +114,17 @@ export function createImportList({ onChange, onDone }) {
     if (phase !== "review" || !validate()) return;
     phase = "running";
     update();
+    const server = target();
     for (const row of rows) {
-      setState(row, "loading", row.kind === "qm" ? "Importing…" : row.kind === "db" ? "Opening…" : "Creating…");
+      setState(row, "loading", row.kind === "qm" ? "Importing…" : row.kind === "empty" ? "Creating…" : server ? "Uploading…" : "Opening…");
       update();
       try {
-        const { summary } = await dbs.load({ kind: row.kind, file: row.file, name: row.input.value });
+        const { summary } = await dbs.load({ kind: row.kind, file: row.file, name: row.input.value, server });
         if (summary?.parsingErrors) {
           setState(row, "warn", `${loaded(summary)}, ${plural(summary.parsingErrors, "line")} skipped`);
           row.msg.title = summary.errorMessages.join("\n");
         } else {
-          setState(row, "done", summary ? loaded(summary) : row.kind === "db" ? "Opened" : "Created");
+          setState(row, "done", summary ? loaded(summary) : row.kind === "empty" ? "Created" : server ? "Uploaded" : "Opened");
         }
       } catch (err) {
         setState(row, "failed", err.message);
@@ -177,6 +186,8 @@ export function createImportList({ onChange, onDone }) {
     addFiles,
     addEmpty,
     reset,
+    /** The target changed: check the names again. */
+    validate: () => { if (phase === "review") validate(); },
     /** True while the list has something to show (rows, or files that were turned away). */
     get active() { return rows.length > 0 || rejected.length > 0 || phase !== "review"; },
     get phase() { return phase; },

@@ -11,6 +11,13 @@ silently misread.
 
 ### Added
 
+- **New web UI** at `/ui` (`tucodb ui`, `tucodb serve --ui`), in place of the Admin UI: databases on the
+  server, on other servers and in the browser itself (WebAssembly), side by side. `tucodb ui` now uses
+  port 7688 instead of a random one, so the browser keeps your history and saved queries. Not in it yet:
+  token management, namespaces, snapshots, `.qm` export, and results as a graph or JSON.
+- **`POST /v1/run` and `/v1/dbs/{*name}/run`:** run any statement; the answer depends on its kind.
+  `Database::statement_kind` tells the kind of a statement in Rust.
+
 - **Database compaction / defragmentation (`tucodb compact`, `Database::compact_file`, `Database::compact_to`):**
   regenerates a single-file `.db` directly at the binary level with optimal physical layout —
   all 14 core B+Trees bottom-up bulk-loaded with 100%-packed, strictly adjacent leaves in key

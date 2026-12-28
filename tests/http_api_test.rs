@@ -157,6 +157,9 @@ async fn test_single_db_crud_typed_values_tensors_explain_and_shutdown_unlocks()
     assert_eq!(hj["status"], "ok");
     assert_eq!(hj["mode"], "single");
     assert_eq!(hj["read_only"], false);
+    let listed = json_req(addr, "GET", "/v1/dbs", None, None).await.json();
+    assert_eq!(listed["databases"][0]["name"], "default");
+    assert_eq!(listed["databases"][0]["file"], "test.db");
 
     // 2. Execute with typed params: FLOAT32 tensor via b64, FLOAT64 tensor via values,
     //    Decimal, DateTime, huge i64, and a Dict containing a literal "$t" key.
@@ -1887,12 +1890,22 @@ async fn test_run_answers_any_statement_and_checks_its_role() {
     assert_eq!(update.json()["kind"], "update");
     assert_eq!(update.json()["summary"]["nodes_created"], 2);
 
-    let rows = run("Bearer adm", path, "MATCH (?p :P) RETURN ?p.n ORDER BY ?p.n").await;
+    let rows = run(
+        "Bearer adm",
+        path,
+        "MATCH (?p :P) RETURN ?p.n ORDER BY ?p.n",
+    )
+    .await;
     assert_eq!(rows.headers["content-type"], tucodb::IPC_MIME_TYPE);
     let decoded = tucodb::decode_ipc_stream(&rows.body).unwrap();
     assert_eq!(decoded.total_rows, 2);
 
-    let explain = run("Bearer adm", path, "EXPLAIN ANALYZE MATCH (?p :P) RETURN ?p").await;
+    let explain = run(
+        "Bearer adm",
+        path,
+        "EXPLAIN ANALYZE MATCH (?p :P) RETURN ?p",
+    )
+    .await;
     assert_eq!(explain.json()["kind"], "explain");
     assert_eq!(explain.json()["report"]["analyze"], true);
 
@@ -1919,9 +1932,6 @@ async fn test_run_answers_any_statement_and_checks_its_role() {
         tucodb::decode_ipc_stream(&after.body).unwrap().total_rows,
         2
     );
-    assert_eq!(
-        run("Bearer nope", path, "RETURN 1").await.status,
-        401
-    );
+    assert_eq!(run("Bearer nope", path, "RETURN 1").await.status, 401);
     srv.shutdown().await;
 }

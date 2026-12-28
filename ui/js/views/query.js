@@ -120,7 +120,7 @@ export function create(params = {}, api = null) {
     const ms = s.activeMs;
     const log = (entry) => {
       results.log(entry);
-      history.add({ text: s.text, db: s.db.name, ms: entry.ms ?? ms, status: entry.status, note: entry.text });
+      history.add({ text: s.text, db: s.db.ref, ms: entry.ms ?? ms, status: entry.status, note: entry.text });
     };
     if (s.state === "failed") {
       results.error(s.error);
@@ -152,7 +152,8 @@ export function create(params = {}, api = null) {
     }
   }
 
-  const whyStopped = (s) => (s.state === "timedout" ? `Timed out after ${settings.get("timeoutSec")} s` : "Stopped");
+  const whyStopped = (s) => (s.state !== "timedout" ? "Stopped"
+    : s.serverLimit ? `Stopped by the server's time limit after ${duration(s.activeMs)}` : `Timed out after ${settings.get("timeoutSec")} s`);
 
   function rowsLog(s) {
     const n = plural(s.rows.length, "row");
@@ -174,12 +175,12 @@ export function create(params = {}, api = null) {
   // Without cross-origin isolation, Stop and the timeout only act between batches. If one has
   // not ended the query a few seconds later, offer to restart the engine instead.
   function watchdog() {
-    if (stuck || !set?.stoppedAt || dbs.connection()?.cancelMidQuery !== false) return;
+    if (stuck || !set?.stoppedAt || set.db.cancelMidQuery) return;
     if (performance.now() - set.stoppedAt > STUCK_MS) {
       stuck = true;
       results.stuck(() => {
         dbs.restartEngine();
-        toast("Engine restarted: the in-memory databases were dropped", "info");
+        toast("Engine restarted: the databases in this browser were dropped", "info");
       });
     }
   }
@@ -238,10 +239,11 @@ export function create(params = {}, api = null) {
   function showDb() {
     const db = target();
     const loaded = dbs.all();
+    dbChip.title = db?.server ? `This tab runs against ${db.name} on ${db.server.label}` : "Database this tab runs against";
     dbChip.replaceChildren(h("span", { class: db ? "dot" : "dot idle" }), db ? db.name : "No database", icon("chevD"));
     dbMenu.setItems([
       ...(loaded.length
-        ? loaded.map((d) => ({ icon: "db", label: d.name, hint: d.storage === "file" ? "File" : "In memory", checked: d === db, onClick: () => pick(d) }))
+        ? loaded.map((d) => ({ icon: "db", label: d.name, hint: d.server ? `On ${d.server.label}` : d.storage === "file" ? "File" : "In memory", checked: d === db, onClick: () => pick(d) }))
         : [{ icon: "db", label: "No databases loaded", disabled: true }]),
       "-",
       { icon: "upload", label: "Import data…", act: "toggleImport" },

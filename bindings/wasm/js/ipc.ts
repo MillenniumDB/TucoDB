@@ -761,7 +761,10 @@ function validateStreamHeader(buf: Uint8Array, offset: number): void {
 }
 
 export class IpcStreamDecoder {
-  private _buf: Uint8Array = new Uint8Array(0);
+  private _chunks: Uint8Array[] = [];
+  private _size = 0;
+  /** Bytes to wait for before there is anything new to decode. */
+  private _need = STREAM_HEADER_SIZE;
   private _headerParsed = false;
   private _columns: string[] = [];
 
@@ -771,35 +774,40 @@ export class IpcStreamDecoder {
 
   push(chunk: Uint8Array): IpcFrame[] {
     if (chunk.byteLength === 0) return [];
-    let data: Uint8Array;
-    if (this._buf.byteLength === 0) {
-      data = chunk;
-    } else {
-      data = new Uint8Array(this._buf.byteLength + chunk.byteLength);
-      data.set(this._buf, 0);
-      data.set(chunk, this._buf.byteLength);
+    // A frame may span many chunks: join them once it is complete, not at every chunk.
+    this._chunks.push(chunk);
+    this._size += chunk.byteLength;
+    if (this._size < this._need) return [];
+    let data = chunk;
+    if (this._chunks.length > 1) {
+      data = new Uint8Array(this._size);
+      let at = 0;
+      for (const c of this._chunks) {
+        data.set(c, at);
+        at += c.byteLength;
+      }
     }
 
     let pos = 0;
     const frames: IpcFrame[] = [];
 
     if (!this._headerParsed) {
-      if (data.byteLength < STREAM_HEADER_SIZE) {
-        this._buf = data.slice();
-        return frames;
-      }
       validateStreamHeader(data, 0);
       this._headerParsed = true;
       pos = STREAM_HEADER_SIZE;
     }
 
+    this._need = MESSAGE_HEADER_SIZE;
     while (pos + MESSAGE_HEADER_SIZE <= data.byteLength) {
       const dv = new DataView(data.buffer, data.byteOffset + pos, MESSAGE_HEADER_SIZE);
       const msgType = data[pos]!;
       const bodyLen = dv.getUint32(4, true);
       const paddedLen = align8(bodyLen);
       const frameEnd = pos + MESSAGE_HEADER_SIZE + paddedLen;
-      if (frameEnd > data.byteLength) break;
+      if (frameEnd > data.byteLength) {
+        this._need = frameEnd - pos;
+        break;
+      }
 
       const bodyStart = pos + MESSAGE_HEADER_SIZE;
       const bodySlice = data.subarray(bodyStart, bodyStart + bodyLen);
@@ -839,15 +847,16 @@ export class IpcStreamDecoder {
       }
     }
 
-    this._buf = pos < data.byteLength ? data.slice(pos) : new Uint8Array(0);
+    this._chunks = pos < data.byteLength ? [data.slice(pos)] : [];
+    this._size = data.byteLength - pos;
     return frames;
   }
 
   finish(): void {
-    if (this._buf.byteLength > 0) {
+    if (this._size > 0) {
       throw new TucoError(
         "ERR_TUCODB_IPC",
-        `Unexpected ${this._buf.byteLength} trailing bytes in TIPC stream`,
+        `Unexpected ${this._size} trailing bytes in TIPC stream`,
       );
     }
   }

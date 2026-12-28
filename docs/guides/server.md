@@ -2,14 +2,14 @@
 
 `tucodb serve` serves TucoDB databases over HTTP with a JSON API. Use it when several
 programs or machines need the same database, or for languages without an embedded binding. The
-server also offers a browser admin UI (`tucodb ui`) and an MCP server (`tucodb mcp`) for AI agents.
+server also offers a web UI (`tucodb ui`) and an MCP server (`tucodb mcp`) for AI agents.
 
 - [Install](#install)
 - [Run a server](#run-a-server)
 - [Authentication and tokens](#authentication-and-tokens)
 - [Connect to it](#connect-to-it)
 - [Snapshots and backups](#snapshots-and-backups)
-- [Admin UI](#admin-ui)
+- [Web UI](#web-ui)
 - [MCP server for AI agents](#mcp-server-for-ai-agents)
 - [Docker](#docker)
 - [Python: a server inside your program](#python-a-server-inside-your-program)
@@ -23,8 +23,8 @@ The easiest ways to run the server are:
   `tucodb serve`, `tucodb ui`, and `tucodb mcp` built in (requires Rust 1.89 or newer).
 - **Prebuilt binaries:** download the archive for your platform from
   [GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) — it contains the single
-  `tucodb` binary with the HTTP server, admin UI, and MCP server built in.
-- **Docker:** use the [Docker image](#docker), which also includes the admin UI and MCP server.
+  `tucodb` binary with the HTTP server, web UI, and MCP server built in.
+- **Docker:** use the [Docker image](#docker), which also includes the web UI and MCP server.
 
 To build from a clone:
 
@@ -34,10 +34,13 @@ cd TucoDB
 cargo build --release                                        # target/release/tucodb (with serve, ui, mcp)
 ```
 
-Prebuilt Admin UI assets are checked into `assets/ui/`. To rebuild them after modifying `ui/`:
+The build embeds the web UI from `ui/` as it is. To also include the engine that lets the UI open databases
+in the browser itself, build that first (it needs the
+[WebAssembly toolchain](../../bindings/wasm/README.md#building-from-source)); without it, the UI works with
+databases on servers only:
 
 ```bash
-(cd ui && npm install && npm run build)
+node ui/scripts/vendor-wasm.mjs --build
 ```
 
 ## Run a server
@@ -57,7 +60,7 @@ TUCODB_ADMIN_TOKEN=change-me tucodb serve --data-dir ./graphs --ui
 ```
 
 In this mode you create, import (`.qm`, `.qm.bz2`, `.qm.gz`, `.qm.zst`, `.qm.xz`), delete and back up databases
-through the API or Admin UI, organized either at the root (`social`) or under arbitrary nested
+through the API or the web UI, organized either at the root (`social`) or under arbitrary nested
 namespaces (`org/team/social`). Scoped API tokens support namespace wildcards like `"org/team/*"`.
 
 The server listens on `127.0.0.1:7687` by default. To accept connections from other machines,
@@ -176,21 +179,31 @@ curl -X POST -H "Authorization: Bearer change-me" --data-binary @people.qm.bz2 \
 
 Uploads stream to disk up to `--max-upload-mb` (default 1024 MB; `0` = unlimited), and JSON requests up to 16 MB.
 
-## Admin UI
+## Web UI
 
-A web app for working with the server. It is included by default in `cargo install tucodb` (the
-`ui` feature):
+A web app for working with databases, included by default (the `ui` feature):
 
-- An MQL editor with autocomplete, and results as a table, JSON, a graph or a query plan
-- A database and schema browser
-- Token management
+- An MQL editor with autocomplete, history and saved queries; results as a table that shows paths, and
+  query plans
+- The databases of the server and their schema: create, import (`.qm`, also compressed, or `.db`) and delete
+- Other servers next to it, and databases opened in the browser itself: your own files, which are not
+  uploaded, and samples
 
 ```bash
 tucodb serve --ui my_graph.db      # then open http://127.0.0.1:7687/ui
-tucodb ui my_graph.db              # opens my_graph.db read-only on a free port, in your browser
-tucodb ui --read-write my_graph.db # open writable in the browser Admin UI
+tucodb ui my_graph.db              # opens my_graph.db read-only in your browser
+tucodb ui --read-write my_graph.db # open it writable
 tucodb ui --data-dir ./graphs      # browse a multi-graph data directory
 ```
+
+`tucodb ui` uses port 7688, or a free one if that is taken. The browser keeps your history, saved queries
+and settings for each address, so they are there again the next time.
+
+**Tokens.** If the server asks for a token, the UI asks you for it, and keeps it until you close the browser
+tab.
+
+**Other servers.** *Connect to a server* adds one by its URL. That server has to allow the page's address,
+for example `tucodb serve --cors-origin http://127.0.0.1:7688 ...`.
 
 ## MCP server for AI agents
 
@@ -273,5 +286,5 @@ tucodb mcp <db_file> [--data-dir <dir>] [--allow-writes]
 | `--max-concurrent <n>` | | Maximum number of queries and writes running at once. |
 | `--max-upload-mb <MB>` | `1024` | Maximum upload size in MB for `.qm`/snapshot imports (`0` = unlimited). |
 | `--cors-origin <origin>` | | Allow browser requests from this origin; repeat it for several, or use `*`. |
-| `--ui` | | Serve the admin UI at `/ui` (`ui` feature). |
+| `--ui` | | Serve the web UI at `/ui` (`ui` feature). |
 | `--allow-writes` | | Add the MCP `execute` tool (`mcp` feature). |

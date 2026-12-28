@@ -6,6 +6,7 @@
 //   fit in WebAssembly memory. 2 GB keeps it well inside what browsers handle reliably.
 // - .qm is read whole into a string (Chrome caps strings near 512 MB), then built into an
 //   in-memory database that must fit in WebAssembly memory next to it. Hence 256 MB.
+// - A server has its own limit, and also takes compressed .qm files.
 
 const MB = 1024 * 1024;
 
@@ -13,9 +14,17 @@ export const FORMATS = [
   { ext: ".db", kind: "db", maxBytes: 2048 * MB, label: "2 GB" },
   { ext: ".qm", kind: "qm", maxBytes: 256 * MB, label: "256 MB" },
 ];
-export const ACCEPT = FORMATS.map((f) => f.ext).join(",");
+const COMPRESSED = /\.qm\.(gz|bz2|zst|xz)$/i; // servers only
+export const ACCEPT = [...FORMATS.map((f) => f.ext), ".gz", ".bz2", ".zst", ".xz"].join(",");
 
-const formatOf = (file) => FORMATS.find((f) => file.name.toLowerCase().endsWith(f.ext));
+const formatOf = (file) => FORMATS.find((f) => file.name.toLowerCase().endsWith(f.ext) || (f.kind === "qm" && COMPRESSED.test(file.name)));
+
+/** Why the browser's engine cannot load a file that check() accepted, or null if it can. */
+export function browserLimit(file) {
+  if (COMPRESSED.test(file.name)) return "Only servers take compressed files: decompress it, or import it to a server";
+  const format = formatOf(file);
+  return file.size > format.maxBytes ? `Over the ${format.label} limit for ${format.ext} files in the browser` : null;
+}
 
 /** Split files into accepted { file, kind } and rejected { file, reason }. */
 export function check(files) {
@@ -24,7 +33,6 @@ export function check(files) {
   for (const file of files) {
     const format = formatOf(file);
     if (!format) rejected.push({ file, reason: "is not a .db or .qm file" });
-    else if (file.size > format.maxBytes) rejected.push({ file, reason: `is over the ${format.label} limit for ${format.ext} files` });
     else accepted.push({ file, kind: format.kind });
   }
   return { accepted, rejected };

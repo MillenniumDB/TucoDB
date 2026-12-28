@@ -31,7 +31,7 @@ export async function exportCsv(set, { name = "results.csv", onProgress, signal 
         onProgress?.((written = Math.min(i + BATCH, set.rows.length)));
       }
     } else {
-      const res = await set.db.run(set.text, { batchSize: BATCH, signal });
+      const res = await set.db.run(set.text, { batchSize: BATCH, signal, limitMs: 0 });
       try {
         for (;;) {
           const { rows, done } = await res.next(BATCH);

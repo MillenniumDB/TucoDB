@@ -146,3 +146,12 @@
 .qcard-run .when { color: var(--tx3); }
 .qcard-run .note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qcard-run .ms { color: var(--tx3); font-variant-numeric: tabular-nums; }
+
+/* "This browser" and the servers, over their databases (js/shell/server-rows.js) */
+.tree-row.conn { color: var(--tx); font-weight: 600; }
+.tree-row.conn:not(:first-child) { margin-top: 6px; }
+.tree-row.conn .tree-meta { font: 11px var(--font-ui); }
+.tree-row.conn.failed > .ic, .tree-row.conn.failed > .tree-meta { color: var(--bad); }
+.tree-row.conn.auth > .ic, .tree-row.conn.auth > .tree-meta { color: var(--warn); }
+.tree-row.link { color: var(--acc); }
+.tree-note.wrap { white-space: pre-line; overflow-wrap: anywhere; }

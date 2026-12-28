@@ -10,6 +10,8 @@ use super::db_manager::DatabaseManager;
 use super::error::ApiError;
 
 pub const DEFAULT_PORT: u16 = 7687;
+/// Port of `tucodb ui`, unless another program uses it.
+pub const DEFAULT_UI_PORT: u16 = 7688;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_MAX_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_MAX_JSON_BODY_BYTES: usize = 16 * 1024 * 1024;

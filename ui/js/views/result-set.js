@@ -73,7 +73,7 @@ export function createResultSet(db, text, { cap, timeoutMs }) {
 
   async function start() {
     try {
-      const res = await timed(() => db.run(text, { batchSize: BATCH, signal: controller.signal }));
+      const res = await timed(() => db.run(text, { batchSize: BATCH, signal: controller.signal, limitMs: timeoutMs }));
       set.kind = res.kind;
       if (res.kind === "update") { set.summary = res.summary; return end("done"); }
       if (res.kind === "explain") { set.report = res.report; return end("done"); }
@@ -110,6 +110,7 @@ export function createResultSet(db, text, { cap, timeoutMs }) {
 
   function fail(err) {
     if (set.ended) return;
+    set.serverLimit = err.timedOut && !timedOut; // the server's own limit, not our setting
     if (err.cancelled || err.timedOut) return end(timedOut || err.timedOut ? "timedout" : "stopped");
     set.error = err;
     end("failed");

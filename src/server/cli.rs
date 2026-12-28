@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::{Database, DatabaseConfig};
 
-use super::{DEFAULT_PORT, ServerConfig, start_server_multi, start_server_single};
+use super::{DEFAULT_PORT, DEFAULT_UI_PORT, ServerConfig, start_server_multi, start_server_single};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -44,9 +44,7 @@ pub fn print_serve_usage(prog: &str) {
         "  --max-upload-mb <MB>       Maximum upload size in MB for .qm/snapshot (default: 1024, 0 = unlimited)"
     );
     eprintln!("  --cors-origin <origin>     Allowed CORS origin (repeatable; use '*' for any)");
-    eprintln!(
-        "  --ui                       Serve the web UI at /ui (requires the 'ui' feature)"
-    );
+    eprintln!("  --ui                       Serve the web UI at /ui (requires the 'ui' feature)");
     eprintln!(
         "  --allow-writes             Enable the MCP execute (write) tool (requires the 'mcp' feature)"
     );
@@ -61,12 +59,14 @@ pub fn print_ui_usage(prog: &str) {
     eprintln!("  {prog} ui [OPTIONS] --data-dir <dir>");
     eprintln!();
     eprintln!("Opens a database (or data directory) in the embedded web UI.");
-    eprintln!("Defaults to read-only on 127.0.0.1 with an ephemeral port and opens /ui.");
+    eprintln!("Defaults to read-only on 127.0.0.1:{DEFAULT_UI_PORT} and opens /ui.");
     eprintln!();
     eprintln!("Options:");
     eprintln!("  --data-dir <dir>           Open multi-graph mode backed by <dir>");
     eprintln!("  --host <ip>                Bind address (default: 127.0.0.1)");
-    eprintln!("  --port <port>              Bind port (default: 0 = ephemeral)");
+    eprintln!(
+        "  --port <port>              Bind port (default: {DEFAULT_UI_PORT}, or a free one if it is taken)"
+    );
     eprintln!("  --read-only                Open database(s) in read-only mode (default)");
     eprintln!("  --read-write               Open database(s) writable instead of read-only");
     eprintln!("  --create-if-missing        Create the database file if it does not exist");
@@ -256,11 +256,20 @@ fn parse_serve_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
     })
 }
 
+/// The port of `tucodb ui` when none is asked for. A browser keeps the history, saved queries and
+/// settings of a page by its address, so it is always the same one unless something else uses it.
+fn default_ui_port(host: IpAddr) -> u16 {
+    match std::net::TcpListener::bind((host, DEFAULT_UI_PORT)) {
+        Ok(_) => DEFAULT_UI_PORT,
+        Err(_) => 0,
+    }
+}
+
 fn parse_ui_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
     let mut db_file: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
     let mut host: IpAddr = "127.0.0.1".parse().unwrap();
-    let mut port: u16 = 0;
+    let mut port: Option<u16> = None;
     let mut read_only = true;
     let mut create_if_missing = false;
     let mut buffer_pool_mb: Option<usize> = None;
@@ -296,9 +305,10 @@ fn parse_ui_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
             }
             "--port" => {
                 let raw = next_val("--port", &mut i)?;
-                port = raw
-                    .parse::<u16>()
-                    .map_err(|_| format!("Invalid port for --port: '{raw}'"))?;
+                port = Some(
+                    raw.parse::<u16>()
+                        .map_err(|_| format!("Invalid port for --port: '{raw}'"))?,
+                );
             }
             "--read-only" => read_only = true,
             "--read-write" => read_only = false,
@@ -348,7 +358,7 @@ fn parse_ui_args(prog: &str, args: &[String]) -> Result<CliArgs, String> {
         db_file,
         data_dir,
         host,
-        port,
+        port: port.unwrap_or_else(|| default_ui_port(host)),
         read_only,
         create_if_missing,
         buffer_pool_mb,

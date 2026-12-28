@@ -41,7 +41,7 @@ export function treeRow({ id, depth, icon: ic, name, meta, title, kind = "", exp
   const el = h("div", {
     class: `tree-row ${kind}`.trim(), role: "treeitem", tabindex: 0,
     "aria-level": depth + 1, "aria-expanded": canExpand ? String(expanded) : null, title: title ?? null,
-    data: { id }, style: { "--depth": depth },
+    "aria-level": depth + 1, data: { id }, style: { "--depth": depth },
     onClick: () => onToggle?.(),
     onContextmenu: onMenu ?? null,
     onKeydown: onKeydown ?? null,
@@ -154,7 +154,7 @@ export function createSchemaRows({ redraw }) {
 
     const out = [];
     const toggle = (key) => { if (s.open.has(key)) s.open.delete(key); else s.open.add(key); redraw(); };
-    const id = (key) => `${db.name}/${key}`;
+    const id = (key) => `${db.ref}/${key}`;
 
     // Both groups always show, even with none: a database with no labels can still hold nodes.
     for (const [group, title, kind, list] of [["labels", "Node labels", "node", nodeLabels], ["edges", "Edge types", "edge", edgeLabels]]) {
@@ -194,7 +194,7 @@ export function createSchemaRows({ redraw }) {
     return props.map((p) => {
       const pct = Math.round(p.share * 100);
       return treeRow({
-        id: `${db.name}/${key}.${p.key}`, depth, icon: "key", name: p.key, kind: "prop",
+        id: `${db.ref}/${key}.${p.key}`, depth, icon: "key", name: p.key, kind: "prop",
         meta: p.types[0] + (p.types.length > 1 ? ` +${p.types.length - 1}` : "") + (p.share < 1 ? ` · ${pct}%` : ""),
         title: `${p.key}: ${p.types.join(" or ")}, in ${pct}% of the sampled ${noun}`,
         ...queryActions(db, { kind, label, key: p.key }, p.key),

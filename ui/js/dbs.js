@@ -1,7 +1,9 @@
-// Databases loaded in this page, and which one the active tab runs against (for the status bar).
-// Views read them here and redraw on onChange; only this module talks to the connection.
+// The databases a tab can run against, and which one the active tab does (for the status bar): the ones
+// loaded in this page, in the browser's engine (conn/local.js), and the ones on servers (servers.js).
+// Views read them here and redraw on onChange. db.server tells them apart: null for the browser's.
 
 import { connect } from "./conn/local.js";
+import * as servers from "./servers.js";
 
 const loaded = [];
 let current = null;
@@ -9,6 +11,7 @@ let conn = null;
 const listeners = new Set();
 
 function changed() {
+  if (current && !all().includes(current)) current = null;
   for (const fn of listeners) fn();
 }
 
@@ -18,9 +21,15 @@ export function onChange(fn) {
   return () => listeners.delete(fn);
 }
 
-export const all = () => [...loaded];
+/** Every database: the browser's own first. */
+export const all = () => [...loaded, ...servers.all().flatMap((s) => s.dbs)];
+export const local = () => [...loaded];
+/** The database with this ref (what the history keeps), if it is here now. */
+export const byRef = (ref) => all().find((d) => d.ref === ref);
 export const getCurrent = () => current;
-/** The connection once started, else null: tells views whether Stop is instant. */
+servers.onChange(changed);
+
+/** The browser engine's connection once started, else null: tells views whether Stop is instant. */
 export const connection = () => conn;
 
 /** Set by the dock when the active tab, or the active tab's database, changes. */
@@ -31,42 +40,52 @@ export function setCurrent(db) {
 }
 
 // ---------- Names ----------
-// A name is how users tell databases apart, so two may not share one, ignoring case.
+// A name is how users tell databases apart, so two may not share one, ignoring case. Each server has its
+// own names.
 
 const NAME_MAX = 64;
 const loading = []; // { kind, file?, name } being opened, imported or created right now
 const key = (name) => name.trim().toLowerCase();
 
-/** Every name in use: loaded databases and ones still loading, minus `except` (a db being renamed). */
-function namesInUse(except) {
-  return [...loaded.filter((d) => d !== except), ...loading].map((d) => key(d.name));
+/** Every name in use there: loaded databases and ones still loading, minus `except` (a db being renamed). */
+function namesInUse(except, server = null) {
+  const there = server ? server.dbs.map((d) => ({ name: d.path })) : loaded.filter((d) => d !== except);
+  return [...there, ...loading.filter((j) => (j.server ?? null) === server)].map((d) => key(d.name));
 }
+
+/** A server's names may have folders: "org/team/people". Same rules as the server's own check. */
+const SERVER_NAME = /^[a-z0-9][\w.-]{0,63}(\/[a-z0-9][\w.-]{0,63}){0,7}$/i;
 
 /**
  * Why `name` cannot be used, or null if it can. `others` are names claimed elsewhere (the other
- * rows of the import list); `except` is the database being renamed.
+ * rows of the import list); `except` is the database being renamed; `server`, where it will be
+ * created (null for the browser).
  */
-export function nameError(name, { others = [], except } = {}) {
+export function nameError(name, { others = [], except, server = null } = {}) {
   const n = name.trim();
   if (!n) return "Name is required";
-  if (n.length > NAME_MAX) return `At most ${NAME_MAX} characters`;
-  if (!/^[\w.-]+$/.test(n)) return "Use letters, digits, - _ .";
-  if (namesInUse(except).includes(key(n))) return `A database named ${n} is already loaded`;
+  if (server) {
+    if (!SERVER_NAME.test(n) || /\.\.|\.(\/|$)/.test(n)) return "Use letters, digits, - _ . and / for folders";
+  } else {
+    if (n.length > NAME_MAX) return `At most ${NAME_MAX} characters`;
+    if (!/^[\w.-]+$/.test(n)) return "Use letters, digits, - _ .";
+  }
+  if (namesInUse(except, server).includes(key(n))) return server ? `${n} already exists on ${server.label}` : `A database named ${n} is already loaded`;
   if (others.map(key).includes(key(n))) return "Another database in this list has this name";
   return null;
 }
 
 /** A free name close to `base`: "family", else "family-2", "family-3"... `others` count as taken. */
-export function suggestName(base, others = []) {
+export function suggestName(base, others = [], server = null) {
   const clean = base.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, NAME_MAX - 4) || "data";
-  const used = new Set([...namesInUse(), ...others.map(key)]);
+  const used = new Set([...namesInUse(null, server), ...others.map(key)]);
   let name = clean;
   for (let i = 2; used.has(key(name)); i++) name = `${clean}-${i}`;
   return name;
 }
 
 /** The default name for a file: movies.qm -> "movies". */
-export const baseName = (file) => file.name.replace(/\.(db|qm)$/i, "");
+export const baseName = (file) => file.name.replace(/\.(db|qm(\.(gz|bz2|zst|xz))?)$/i, "");
 
 export function rename(db, name) {
   const error = nameError(name, { except: db });
@@ -81,17 +100,19 @@ export function rename(db, name) {
 export const pending = () => [...loading];
 
 /**
- * Bring one database in. job: { kind: "db" | "qm" | "empty", file?, name, sample?, setup? }.
+ * Bring one database in. job: { kind: "db" | "qm" | "empty", file?, name, server?, sample?, setup? }.
+ * server is where to create it; without one, it is loaded in the browser.
  * sample is the id of the sample it comes from; setup, statements to run before it is listed.
  * Resolves to { db, summary? } (summary for .qm imports); throws ConnError if it fails.
  */
 export async function load(job) {
-  const error = nameError(job.name);
+  const error = nameError(job.name, { server: job.server });
   if (error) throw new Error(error);
   const entry = { ...job, name: job.name.trim() };
   loading.push(entry);
   changed();
   try {
+    if (entry.server) return await servers.create(entry.server, entry);
     conn = await connect();
     let result;
     if (entry.kind === "qm") result = await conn.importQm(entry.name, entry.file);
@@ -113,8 +134,15 @@ export async function load(job) {
   }
 }
 
-/** Close db and forget it. Tabs that ran against it are left with no database until one is loaded. */
+/**
+ * Close db and forget it, or delete it if it is on a server. Tabs that ran against it are left with no
+ * database until one is loaded. Throws only if a server refuses.
+ */
 export async function remove(db) {
+  if (db.server) {
+    await servers.drop(db);
+    return;
+  }
   const i = loaded.indexOf(db);
   if (i < 0) return;
   loaded.splice(i, 1);
@@ -219,12 +247,11 @@ export function schemaChanged(db) {
   changed(); // the schema tree reloads it
 }
 
-/** Kill the engine to end a query Stop cannot reach. Every loaded database is dropped. */
+/** Kill the browser's engine to end a query Stop cannot reach. Every database loaded in it is dropped. */
 export function restartEngine() {
   conn?.terminate();
   conn = null;
   loaded.length = 0;
-  loading.length = 0;
-  current = null;
+  loading.splice(0, loading.length, ...loading.filter((j) => j.server));
   changed();
 }

@@ -1,5 +1,6 @@
 // Local connection: the engine runs in this page, in a Web Worker, through @tucodb/wasm.
-// conn/remote.js (tucodb-server) will offer the same interface, so views never import the engine:
+// Its databases have the same interface as those of a server (conn/remote.js), so views never know
+// which one they use:
 //
 //   const conn = await connect();
 //   conn.cancelMidQuery                 true when Stop interrupts a batch that is running
@@ -8,6 +9,7 @@
 //   const { db, summary } = await conn.importQm(name, file)   a .qm File built into a memory database
 //     summary: { nodeCount, edgeCount, parsingErrors, errorMessages, totalSecs, ... }
 //   db.name (yours to change), db.storage   "memory" or "file" (changes to a file stay in this tab)
+//   db.ref, db.readOnly, db.server (null here), db.cancelMidQuery
 //   const res = await db.run(text, { timeoutMs, batchSize, signal });
 //     res.kind === "rows"     res.columns, await res.next(n) -> { rows: value[][], done }, await res.close()
 //                             The stream may stay open between batches. A write to the same database
@@ -19,18 +21,11 @@
 //   conn.terminate()                    stops the engine at once, dropping every database in it:
 //                                       the last resort when Stop cannot interrupt a query
 //
-// Errors are thrown as ConnError: { code, message, cancelled, timedOut }.
+// Errors are thrown as ConnError (conn/error.js): { code, message, cancelled, timedOut }.
+
+import { ConnError } from "./error.js";
 
 const ENGINE = "../../vendor/tucodb/dist/index.js";
-
-export class ConnError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-    this.cancelled = code === "ERR_TUCODB_INTERRUPTED" || code === "ERR_UI_TERMINATED";
-    this.timedOut = code === "ERR_TUCODB_TIMEOUT";
-  }
-}
 
 let terminated = null; // the client stopped by terminate(): its calls fail with a timeout error
 
@@ -64,7 +59,7 @@ async function start() {
     engine = await import(ENGINE);
   } catch {
     throw new ConnError("ERR_UI_NO_ENGINE",
-      "The engine is not in ui/vendor/tucodb. Run `node ui/scripts/vendor-wasm.mjs --build`, then reload.");
+      "This build has no browser engine. Use a database on a server, or see ui/README.md to add the engine.");
   }
   let client;
   try {
@@ -135,7 +130,12 @@ function database(client, db, name, storage) {
 
   return {
     name,
+    /** What tells this database from every other, for the history: here, its name. */
+    get ref() { return this.name; },
     storage,
+    server: null,
+    readOnly: false,
+    cancelMidQuery: client.sabSupported,
     async run(text, options = {}) {
       const res = await start(text, options);
       if (res.kind !== "rows") return res;
