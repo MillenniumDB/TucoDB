@@ -280,11 +280,15 @@ fn test_bpt_iter_gallop_seek_sibling_hop_and_reposition() {
     .collect();
     assert_eq!(vals, vec![0, 2, 4, 6, 8, 10, 12, 14, 16, 18]);
 
-    let mut sp = tree
-        .get_range(&make_rec(2, 0), &make_rec(2, 10))
-        .unwrap();
-    assert_eq!(sp.seek_and_peek(&make_rec(2, 5)).unwrap(), Some(make_rec(2, 6)));
-    assert_eq!(sp.seek_and_peek(&make_rec(2, 10)).unwrap(), Some(make_rec(2, 10)));
+    let mut sp = tree.get_range(&make_rec(2, 0), &make_rec(2, 10)).unwrap();
+    assert_eq!(
+        sp.seek_and_peek(&make_rec(2, 5)).unwrap(),
+        Some(make_rec(2, 6))
+    );
+    assert_eq!(
+        sp.seek_and_peek(&make_rec(2, 10)).unwrap(),
+        Some(make_rec(2, 10))
+    );
     assert_eq!(sp.seek_and_peek(&make_rec(2, 12)).unwrap(), None);
 }
 
@@ -383,9 +387,15 @@ mod randomized_insert_delete {
                 let wide = model.iter().find(|r| r[0] != 0).copied();
                 let victim = match wide {
                     Some(w) if rng.below(2) == 0 => w,
-                    _ => *model.iter().nth(rng.below(model.len() as u64) as usize).unwrap(),
+                    _ => *model
+                        .iter()
+                        .nth(rng.below(model.len() as u64) as usize)
+                        .unwrap(),
                 };
-                assert!(tree.delete(&Record::new(victim)).unwrap(), "seed {seed} op {op}");
+                assert!(
+                    tree.delete(&Record::new(victim)).unwrap(),
+                    "seed {seed} op {op}"
+                );
                 model.remove(&victim);
             } else {
                 let mut r = [0u8; N];

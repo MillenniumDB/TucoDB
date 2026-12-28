@@ -1,5 +1,5 @@
-use tucodb::DatabaseError;
 use js_sys::{Error, Reflect};
+use tucodb::DatabaseError;
 use wasm_bindgen::JsValue;
 
 /// Maps an engine [`DatabaseError`] to a JS `Error` with matching `[ERR_TUCODB_*]` prefix
@@ -25,7 +25,11 @@ pub fn to_js_err(err: DatabaseError) -> JsValue {
 
 pub fn make_coded_err(code: &str, message: &str) -> JsValue {
     let js_err = Error::new(&format!("[{}] {}", code, message));
-    let _ = Reflect::set(&js_err, &JsValue::from_str("code"), &JsValue::from_str(code));
+    let _ = Reflect::set(
+        &js_err,
+        &JsValue::from_str("code"),
+        &JsValue::from_str(code),
+    );
     js_err.into()
 }
 

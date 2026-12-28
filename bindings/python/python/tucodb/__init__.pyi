@@ -68,6 +68,7 @@ class RowStream:
     def cancel(self) -> None: ...
     def close(self) -> None: ...
     def fetch_many(self, size: int = 1024) -> list[Row]: ...
+    def next_batch_ipc(self, size: int = 1024) -> bytes | None: ...
     def to_result(self) -> QueryResult: ...
     def __iter__(self) -> RowStream: ...
     def __next__(self) -> Row: ...
@@ -192,6 +193,33 @@ class Database:
         timeout_ms: float | None = None,
         cancel_token: CancelToken | None = None,
     ) -> QueryResult: ...
+    def query_ipc(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 4096,
+        timeout_ms: float | None = None,
+        cancel_token: CancelToken | None = None,
+    ) -> bytes: ...
+    def query_columnar(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 4096,
+        timeout_ms: float | None = None,
+        cancel_token: CancelToken | None = None,
+    ) -> IpcResult: ...
+    def query_ipc_stream(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 1024,
+        timeout_ms: float | None = None,
+        cancel_token: CancelToken | None = None,
+    ) -> Iterator[ColumnarBatch]: ...
     def query_stream(
         self,
         mql: str,
@@ -416,6 +444,7 @@ class RemoteDatabase:
         url: str,
         *,
         database: str = "default",
+        namespace: str | None = None,
         auth_token: str | None = None,
         timeout_ms: float = 30_000,
     ) -> None: ...
@@ -463,17 +492,99 @@ class RemoteDatabase:
     def stats(self) -> RemoteDatabaseStats: ...
     def schema(self) -> dict[str, Any]: ...
     def check_integrity(self) -> list[str]: ...
-    def list_databases(self) -> list[dict[str, Any]]: ...
-    def create_database(self, name: str) -> dict[str, Any]: ...
+    def list_namespaces(self, *, prefix: str | None = None) -> list[dict[str, Any]]: ...
+    def create_namespace(self, name: str) -> dict[str, Any]: ...
+    def delete_namespace(self, name: str, *, force: bool = False) -> dict[str, Any]: ...
+    def list_databases(
+        self, *, namespace: str | None = None, recursive: bool = True
+    ) -> list[dict[str, Any]]: ...
+    def create_database(self, name: str, *, namespace: str | None = None) -> dict[str, Any]: ...
     def delete_database(self, name: str) -> dict[str, Any]: ...
-    def import_qm(self, name: str, data: bytes) -> dict[str, Any]: ...
+    def import_qm(
+        self,
+        name: str,
+        data: bytes,
+        *,
+        namespace: str | None = None,
+        timeout_ms: float | None = None,
+    ) -> dict[str, Any]: ...
+    def import_qm_file(
+        self,
+        name: str,
+        path: str | PathLike[str],
+        *,
+        namespace: str | None = None,
+        timeout_ms: float | None = None,
+    ) -> dict[str, Any]: ...
+    def export_qm(
+        self, name: str | None = None, *, timeout_ms: float | None = None
+    ) -> str: ...
+    def export_qm_file(
+        self,
+        path: str | PathLike[str],
+        *,
+        name: str | None = None,
+        timeout_ms: float | None = None,
+    ) -> int: ...
     def download_snapshot(self, name: str | None = None) -> bytes: ...
+    def download_snapshot_file(
+        self,
+        path: str | PathLike[str],
+        *,
+        name: str | None = None,
+        timeout_ms: float | None = None,
+    ) -> int: ...
     def upload_snapshot(self, name: str, data: bytes) -> dict[str, Any]: ...
+    def upload_snapshot_file(
+        self,
+        name: str,
+        path: str | PathLike[str],
+        *,
+        timeout_ms: float | None = None,
+    ) -> dict[str, Any]: ...
     def list_tokens(self) -> list[dict[str, Any]]: ...
     def mint_token(
         self, label: str, role: str, graphs: list[str] | None = None
     ) -> dict[str, Any]: ...
     def revoke_token(self, token_id: str) -> dict[str, Any]: ...
+    def query_ipc_raw(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 4096,
+        timeout_ms: float | None = None,
+        cancel_token: RemoteCancelToken | None = None,
+    ) -> bytes: ...
+    def query_ipc(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 4096,
+        timeout_ms: float | None = None,
+        cancel_token: RemoteCancelToken | None = None,
+    ) -> IpcResult: ...
+    def query_columnar(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 4096,
+        timeout_ms: float | None = None,
+        cancel_token: RemoteCancelToken | None = None,
+    ) -> IpcResult: ...
+    def query_ipc_stream(
+        self,
+        mql: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        batch_size: int = 256,
+        timeout_ms: float | None = None,
+        cancel_token: RemoteCancelToken | None = None,
+    ) -> Iterator[ColumnarBatch]: ...
+    @property
+    def protocol(self) -> str: ...
     def close(self) -> None: ...
     @property
     def url(self) -> str: ...
@@ -492,11 +603,13 @@ def connect(
     url: str,
     *,
     database: str = "default",
+    namespace: str | None = None,
     auth_token: str | None = None,
     timeout_ms: float = 30_000,
+    protocol: str = "json",
 ) -> RemoteDatabase: ...
 
-# --- Embedded server (tucodb.Server / tucodb.serve) ---
+# --- Embedded server (tucodb.Server / tucodb.serve / tucodb.ui) ---
 
 class Server:
     def __init__(
@@ -513,11 +626,17 @@ class Server:
         timeout_ms: int | None = None,
         max_timeout_ms: int | None = None,
         max_concurrent: int | None = None,
+        max_upload_mb: int | None = None,
         cors_origins: list[str] | None = None,
         data_dir: str | PathLike[str] | None = None,
+        ui: bool = False,
     ) -> None: ...
     @property
     def url(self) -> str: ...
+    @property
+    def ui_url(self) -> str | None: ...
+    @property
+    def ui_enabled(self) -> bool: ...
     @property
     def port(self) -> int: ...
     @property
@@ -544,7 +663,115 @@ def serve(
     timeout_ms: int | None = None,
     max_timeout_ms: int | None = None,
     max_concurrent: int | None = None,
+    max_upload_mb: int | None = None,
     cors_origins: list[str] | None = None,
     data_dir: str | PathLike[str] | None = None,
+    ui: bool = False,
 ) -> None: ...
+
+def ui(
+    path_or_db: str | PathLike[str] | Database | None = None,
+    *,
+    data_dir: str | PathLike[str] | None = None,
+    host: str = "127.0.0.1",
+    port: int = 7687,
+    read_only: bool = False,
+    create_if_missing: bool = False,
+    buffer_pool_mb: int = 64,
+    admin_token: str | None = None,
+    allow_unauthenticated: bool = False,
+    timeout_ms: int | None = None,
+    max_timeout_ms: int | None = None,
+    max_concurrent: int | None = None,
+    max_upload_mb: int | None = None,
+    cors_origins: list[str] | None = None,
+    open_browser: bool = True,
+    blocking: bool = True,
+) -> Server | None: ...
+
+# --- Columnar IPC (TIPC) protocol ---
+
+IPC_MIME_TYPE: str
+IPC_VERSION: int
+
+class ColumnEncoding(int):
+    NULL: ColumnEncoding
+    BOOL: ColumnEncoding
+    INT64: ColumnEncoding
+    FLOAT64: ColumnEncoding
+    DECIMAL: ColumnEncoding
+    DATETIME: ColumnEncoding
+    UTF8: ColumnEncoding
+    LABEL: ColumnEncoding
+    KEY: ColumnEncoding
+    EDGE: ColumnEncoding
+    NODE: ColumnEncoding
+    FIXED_TENSOR_F32: ColumnEncoding
+    FIXED_TENSOR_F64: ColumnEncoding
+    VAR_TENSOR: ColumnEncoding
+    MIXED: ColumnEncoding
+
+class ColumnView:
+    name: str
+    encoding: ColumnEncoding
+    length: int
+    null_count: int
+    dim: int | None
+    validity: memoryview | None
+    def __len__(self) -> int: ...
+    def is_valid(self, index: int) -> bool: ...
+    def is_null(self, index: int) -> bool: ...
+    def as_int64(self) -> memoryview | None: ...
+    def as_float64(self) -> memoryview | None: ...
+    def as_float32(self) -> memoryview | None: ...
+    def as_uint64(self) -> memoryview | None: ...
+    def as_bool_bitmap(self) -> memoryview | None: ...
+    def __getitem__(self, index: int) -> Any: ...
+    def to_list(self) -> list[Any]: ...
+    def to_numpy(self) -> Any: ...
+    def to_pyarrow(self) -> Any: ...
+    def __iter__(self) -> Iterator[Any]: ...
+
+class ColumnarBatch:
+    columns: tuple[str, ...]
+    num_rows: int
+    column_views: tuple[ColumnView, ...]
+    @property
+    def num_cols(self) -> int: ...
+    def __len__(self) -> int: ...
+    def column(self, name_or_index: str | int) -> ColumnView: ...
+    def __getitem__(self, name_or_index: str | int) -> ColumnView: ...
+    def to_rows(self) -> list[list[Any]]: ...
+    def to_dicts(self, *, strip_prefix: bool = True) -> list[dict[str, Any]]: ...
+    def to_columns(self, *, strip_prefix: bool = True) -> dict[str, list[Any]]: ...
+    def to_pyarrow(self, *, strip_prefix: bool = True) -> Any: ...
+
+class IpcResult:
+    columns: tuple[str, ...]
+    batches: list[ColumnarBatch]
+    total_rows: int
+    elapsed_ms: float
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[ColumnarBatch]: ...
+    def to_rows(self) -> list[list[Any]]: ...
+    def to_dicts(self, *, strip_prefix: bool = True) -> list[dict[str, Any]]: ...
+    def to_columns(self, *, strip_prefix: bool = True) -> dict[str, list[Any]]: ...
+    def to_pyarrow(self, *, strip_prefix: bool = True) -> Any: ...
+
+class IpcFrame:
+    kind: str
+    columns: tuple[str, ...] | None
+    batch: ColumnarBatch | None
+    total_rows: int
+    elapsed_ms: float
+    code: str
+    message: str
+
+class IpcStreamDecoder:
+    @property
+    def columns(self) -> tuple[str, ...]: ...
+    def push(self, chunk: bytes | bytearray | memoryview) -> list[IpcFrame]: ...
+    def finish(self) -> None: ...
+
+def decode_ipc_stream(data: bytes | bytearray | memoryview) -> IpcResult: ...
 

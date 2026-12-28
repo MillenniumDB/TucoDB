@@ -158,47 +158,19 @@ impl PathPlan {
         let path_var = self.iter_path_var();
         match self.mode.restrictor {
             PathRestrictor::Walks => match self.mode.selector {
-                PathSelector::Any | PathSelector::AnyShortest => Ok(Box::new(AnyWalksBfsCheck::new(
-                    provider,
-                    dfa,
-                    start,
-                    end,
-                    path_var,
-                    reversed,
-                    desc,
-                    estimate,
-                ))),
+                PathSelector::Any | PathSelector::AnyShortest => {
+                    Ok(Box::new(AnyWalksBfsCheck::new(
+                        provider, dfa, start, end, path_var, reversed, desc, estimate,
+                    )))
+                }
                 PathSelector::AllShortest => Ok(Box::new(AllShortestWalksCheck::new(
-                    provider,
-                    dfa,
-                    start,
-                    end,
-                    path_var,
-                    reversed,
-                    desc,
-                    estimate,
+                    provider, dfa, start, end, path_var, reversed, desc, estimate,
                 ))),
                 PathSelector::ShortestK(k) => Ok(Box::new(ShortestKWalksCheck::new(
-                    provider,
-                    dfa,
-                    start,
-                    end,
-                    path_var,
-                    reversed,
-                    k,
-                    desc,
-                    estimate,
+                    provider, dfa, start, end, path_var, reversed, k, desc, estimate,
                 ))),
                 PathSelector::ShortestKGroups(k) => Ok(Box::new(ShortestKGroupsWalksCheck::new(
-                    provider,
-                    dfa,
-                    start,
-                    end,
-                    path_var,
-                    reversed,
-                    k,
-                    desc,
-                    estimate,
+                    provider, dfa, start, end, path_var, reversed, k, desc, estimate,
                 ))),
                 PathSelector::All => Err(crate::error::DatabaseError::QueryExecution(
                     "ALL WALKS path semantic is not allowed".into(),
@@ -278,14 +250,7 @@ impl PathPlan {
                     if let Some(slc) = dfa.single_label_closure() {
                         return Ok(if want_path {
                             Box::new(SingleLabelAnyWalksEnum::<true>::new(
-                                provider,
-                                slc,
-                                start,
-                                end,
-                                path_var,
-                                reversed,
-                                desc,
-                                estimate,
+                                provider, slc, start, end, path_var, reversed, desc, estimate,
                             ))
                         } else {
                             Box::new(SingleLabelAnyWalksEnum::<false>::new(
@@ -295,24 +260,10 @@ impl PathPlan {
                     }
                     Ok(match (multiple_final, want_path) {
                         (true, true) => Box::new(AnyWalksBfsEnum::<true, true>::new(
-                            provider,
-                            dfa,
-                            start,
-                            end,
-                            path_var,
-                            reversed,
-                            desc,
-                            estimate,
+                            provider, dfa, start, end, path_var, reversed, desc, estimate,
                         )),
                         (false, true) => Box::new(AnyWalksBfsEnum::<false, true>::new(
-                            provider,
-                            dfa,
-                            start,
-                            end,
-                            path_var,
-                            reversed,
-                            desc,
-                            estimate,
+                            provider, dfa, start, end, path_var, reversed, desc, estimate,
                         )),
                         (true, false) => Box::new(AnyWalksBfsEnum::<true, false>::new(
                             provider, dfa, start, end, None, reversed, desc, estimate,
@@ -324,48 +275,18 @@ impl PathPlan {
                 }
                 PathSelector::AllShortest => Ok(if multiple_final {
                     Box::new(AllShortestWalksEnum::<true>::new(
-                        provider,
-                        dfa,
-                        start,
-                        end,
-                        path_var,
-                        reversed,
-                        desc,
-                        estimate,
+                        provider, dfa, start, end, path_var, reversed, desc, estimate,
                     ))
                 } else {
                     Box::new(AllShortestWalksEnum::<false>::new(
-                        provider,
-                        dfa,
-                        start,
-                        end,
-                        path_var,
-                        reversed,
-                        desc,
-                        estimate,
+                        provider, dfa, start, end, path_var, reversed, desc, estimate,
                     ))
                 }),
                 PathSelector::ShortestK(k) => Ok(Box::new(ShortestKWalksEnum::new(
-                    provider,
-                    dfa,
-                    start,
-                    end,
-                    path_var,
-                    reversed,
-                    k,
-                    desc,
-                    estimate,
+                    provider, dfa, start, end, path_var, reversed, k, desc, estimate,
                 ))),
                 PathSelector::ShortestKGroups(k) => Ok(Box::new(ShortestKGroupsWalksEnum::new(
-                    provider,
-                    dfa,
-                    start,
-                    end,
-                    path_var,
-                    reversed,
-                    k,
-                    desc,
-                    estimate,
+                    provider, dfa, start, end, path_var, reversed, k, desc, estimate,
                 ))),
                 PathSelector::All => Err(crate::error::DatabaseError::QueryExecution(
                     "ALL WALKS path semantic is not allowed".into(),
@@ -479,10 +400,10 @@ impl Plan for PathPlan {
     }
 
     fn path_other_unbound_endpoint(&self, bound_vars: &HashSet<Var>) -> Option<Var> {
-        let from_bound = self.from_assigned
-            || matches!(&self.from, VarOr::Var(v) if bound_vars.contains(v));
-        let to_bound = self.to_assigned
-            || matches!(&self.to, VarOr::Var(v) if bound_vars.contains(v));
+        let from_bound =
+            self.from_assigned || matches!(&self.from, VarOr::Var(v) if bound_vars.contains(v));
+        let to_bound =
+            self.to_assigned || matches!(&self.to, VarOr::Var(v) if bound_vars.contains(v));
         match (from_bound, to_bound) {
             (true, false) => match &self.to {
                 VarOr::Var(v) => Some(v.clone()),
@@ -519,7 +440,10 @@ impl Plan for PathPlan {
         _lhs_vars: &HashSet<Var>,
         estimate: PlanEstimate,
     ) -> Result<Box<dyn BindingIdIter>> {
-        let desc = format!("({})=[{} {}]=>({})", self.from, self.mode, self.expr, self.to);
+        let desc = format!(
+            "({})=[{} {}]=>({})",
+            self.from, self.mode, self.expr, self.to
+        );
         let provider = PathIndexProvider::new(self.catalog.clone());
         let (dfa, start_var, end_var, reversed) = match (self.from_assigned, self.to_assigned) {
             (true, false) => {
@@ -573,7 +497,10 @@ impl Plan for PathPlan {
     }
 
     fn get_iter(&self) -> Result<Box<dyn BindingIdIter>> {
-        let desc = format!("({})=[{} {}]=>({})", self.from, self.mode, self.expr, self.to);
+        let desc = format!(
+            "({})=[{} {}]=>({})",
+            self.from, self.mode, self.expr, self.to
+        );
         let estimate = Some(PlanEstimate::new(
             self.estimate_output_size(),
             self.estimate_cost(),

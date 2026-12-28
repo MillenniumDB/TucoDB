@@ -31,6 +31,17 @@ export {
   type TensorDType,
 } from "./types.js";
 export { attachWorkerHost } from "./worker_host.js";
+export {
+  IPC_MIME_TYPE,
+  IPC_VERSION,
+  ColumnEncoding,
+  ColumnView,
+  ColumnarBatch,
+  IpcResult,
+  IpcStreamDecoder,
+  decodeIpcStream,
+  type IpcFrame,
+} from "./ipc.js";
 export type {
   WasmBindingsModule,
   WasmDatabaseHandle,

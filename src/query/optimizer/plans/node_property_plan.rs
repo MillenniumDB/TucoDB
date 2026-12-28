@@ -140,12 +140,17 @@ impl NodePropertyPlan {
         if scans.len() == 1 {
             return Ok(scans.pop().unwrap());
         }
-        Ok(wrap(Box::new(UnionBindingIdIter::with_explain(
-            scans,
-            format!("node property equality: key={}, value={}", key_desc, val_desc),
-            estimate,
-        )
-        .with_name("PropertyEqualityScan"))))
+        Ok(wrap(Box::new(
+            UnionBindingIdIter::with_explain(
+                scans,
+                format!(
+                    "node property equality: key={}, value={}",
+                    key_desc, val_desc
+                ),
+                estimate,
+            )
+            .with_name("PropertyEqualityScan"),
+        )))
     }
 }
 
@@ -190,5 +195,4 @@ impl Plan for NodePropertyPlan {
     fn get_profiled_iter(&self) -> Result<Box<dyn BindingIdIter>> {
         self.build_iter(true)
     }
-
 }

@@ -5,12 +5,12 @@
 //! `std::fs` directly.
 //!
 //! Built-in backends:
-//! - [`Vfs::Os`] (requires the default `os-fs` feature): direct pass-through to `std::fs`.
+//! - `Vfs::Os` (requires the default `os-fs` feature): direct pass-through to `std::fs`.
 //! - [`Vfs::Memory`]: lean in-memory file system ([`MemFs`]), suitable for WASM, ephemeral graphs,
 //!   and snapshot import/export.
 //! - [`Vfs::Custom`]: pluggable trait-based backend ([`VfsBackend`] / [`FileBackend`]), e.g. for
 //!   browser OPFS `FileSystemSyncAccessHandle` pools.
-//! - [`Vfs::Sim`] (test builds and the `crash-sim` feature): simulated crash-testing file system.
+//! - `Vfs::Sim` (test builds and the `crash-sim` feature): simulated crash-testing file system.
 
 use std::ffi::OsString;
 #[cfg(feature = "os-fs")]
@@ -95,6 +95,17 @@ pub trait VfsBackend: std::fmt::Debug + Send + Sync {
 
     /// Removes the file at `path`.
     fn remove_file(&self, path: &Path) -> io::Result<()>;
+
+    /// Atomically renames `from` to `to`, replacing `to` if it already exists.
+    /// Default implementation copies bytes and removes `from` (overridden for atomic OS/memory renames).
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let bytes = self.read(from)?;
+        let f = self.open(to, OpenMode::CreateTruncate)?;
+        f.write_all_at(&bytes, 0)?;
+        f.sync_all()?;
+        drop(f);
+        self.remove_file(from)
+    }
 
     /// Creates `dir` and any missing parent directories.
     fn create_dir_all(&self, dir: &Path) -> io::Result<()>;
@@ -203,7 +214,8 @@ impl Vfs {
                     OpenMode::ReadWriteCreate => (true, false, true),
                     OpenMode::CreateTruncate => (true, true, true),
                 };
-                fs.open(path, create, truncate, writable).map(DbFile::Memory)
+                fs.open(path, create, truncate, writable)
+                    .map(DbFile::Memory)
             }
             Vfs::Custom(backend) => backend.open(path, mode).map(DbFile::Custom),
             #[cfg(any(test, feature = "crash-sim"))]
@@ -291,6 +303,19 @@ impl Vfs {
         }
     }
 
+    /// Renames `from` to `to`, replacing `to` if it exists. Not durable until [`Vfs::sync_dir`]
+    /// on the parent directory.
+    pub fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match self {
+            #[cfg(feature = "os-fs")]
+            Vfs::Os => fs::rename(from, to),
+            Vfs::Memory(fs) => fs.rename(from, to),
+            Vfs::Custom(backend) => backend.rename(from, to),
+            #[cfg(any(test, feature = "crash-sim"))]
+            Vfs::Sim(fs) => fs.rename(from, to),
+        }
+    }
+
     /// Creates `dir` and any missing parents.
     pub fn create_dir_all(&self, dir: &Path) -> io::Result<()> {
         match self {
@@ -364,7 +389,11 @@ impl Vfs {
     /// the directories holding them, then the parent of each folder in `new_dirs` (as
     /// returned by [`Self::missing_dirs`] before they were created). Without the directory
     /// syncs a power loss can take new files away, and with a new folder everything in it.
-    pub fn make_new_files_durable(&self, files: &[PathBuf], new_dirs: &[PathBuf]) -> io::Result<()> {
+    pub fn make_new_files_durable(
+        &self,
+        files: &[PathBuf],
+        new_dirs: &[PathBuf],
+    ) -> io::Result<()> {
         let mut dirs: Vec<&Path> = Vec::new();
         for file in files {
             self.open(file, OpenMode::ReadWrite)?.sync_all()?;
@@ -533,20 +562,34 @@ pub(crate) mod tests {
         vfs.sync_dir(Path::new("/")).unwrap();
         let dir = Path::new("/data/a/b");
         let new_dirs = vfs.missing_dirs(dir);
-        assert_eq!(new_dirs, [PathBuf::from("/data/a"), PathBuf::from("/data/a/b")]);
+        assert_eq!(
+            new_dirs,
+            [PathBuf::from("/data/a"), PathBuf::from("/data/a/b")]
+        );
         vfs.create_dir_all(dir).unwrap();
         let files = [dir.join("graph.db"), dir.join("other.bin")];
         for (i, f) in files.iter().enumerate() {
-            vfs.open(f, OpenMode::ReadWriteCreate).unwrap().write_all_at(&[i as u8 + 1; 64], 0).unwrap();
+            vfs.open(f, OpenMode::ReadWriteCreate)
+                .unwrap()
+                .write_all_at(&[i as u8 + 1; 64], 0)
+                .unwrap();
         }
 
         let before = fs.crash_image(CrashPolicy::DropAll);
-        assert!(!before.file_paths().contains(&files[0]), "nothing is durable yet");
+        assert!(
+            !before.file_paths().contains(&files[0]),
+            "nothing is durable yet"
+        );
 
         vfs.make_new_files_durable(&files, &new_dirs).unwrap();
         let after = fs.crash_image(CrashPolicy::DropAll);
         for (i, f) in files.iter().enumerate() {
-            assert_eq!(after.contents(f).unwrap(), vec![i as u8 + 1; 64], "{}", f.display());
+            assert_eq!(
+                after.contents(f).unwrap(),
+                vec![i as u8 + 1; 64],
+                "{}",
+                f.display()
+            );
         }
     }
 }

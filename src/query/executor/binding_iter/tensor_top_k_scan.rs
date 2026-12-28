@@ -2,9 +2,9 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
 use std::sync::Arc;
 
+use crate::catalog::Value;
 use crate::catalog::ids::{LabelId, NodeId};
 use crate::catalog::tensor::{DistanceMetric, QueryTensor};
-use crate::catalog::Value;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
@@ -344,8 +344,14 @@ impl BindingIter for TensorTopKScan {
         // 4. Scored hits first, then NULL-distance candidates (nodes without a vector of this
         //    dimension) to fill the rest: `ORDER BY` puts `null` last in both directions.
         let raw_hits: Vec<(Option<f64>, u64)> = if label_ids.is_empty() {
-            let non_null =
-                top_k_scan(&stores, self.metric, &query_tensor, top_n, self.ascending, |_| true)?;
+            let non_null = top_k_scan(
+                &stores,
+                self.metric,
+                &query_tensor,
+                top_n,
+                self.ascending,
+                |_| true,
+            )?;
             let rem = top_n.saturating_sub(non_null.len());
             let null_ids = if rem > 0 {
                 let valid_ids = self.valid_entity_ids(&stores)?;
@@ -449,8 +455,10 @@ impl BindingIter for TensorTopKScan {
         let (score, nid) = self.results[self.pos];
         self.pos += 1;
 
-        ctx.binding
-            .set(&self.target_var, Value::Node(NodeId::new(nid, ctx.graph_id)));
+        ctx.binding.set(
+            &self.target_var,
+            Value::Node(NodeId::new(nid, ctx.graph_id)),
+        );
         if let Some(dv) = &self.dist_var {
             ctx.binding
                 .set(dv, score.map_or(Value::Null, Value::Double));
@@ -469,10 +477,7 @@ impl BindingIter for TensorTopKScan {
         let labels_str = if self.required_label_names.is_empty() {
             String::new()
         } else {
-            format!(
-                " :{}",
-                self.required_label_names.join(" :")
-            )
+            format!(" :{}", self.required_label_names.join(" :"))
         };
         let dir = if self.ascending { "ASC" } else { "DESC" };
         let details = format!(

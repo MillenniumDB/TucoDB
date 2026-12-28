@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Example: bulk-importing a Quad Model (.qm) graph from a file or stdin in Python.
+"""Example: bulk-importing a Quad Model (.qm, .qm.bz2, or .qm.gz) graph from a file or stdin in Python.
 
 Usage:
-    # From a .qm file:
+    # From a .qm, .qm.bz2, or .qm.gz file (decompressed automatically):
     python3 bindings/python/examples/import_example.py integration_tests/family/db.qm /tmp/family_py
+    python3 bindings/python/examples/import_example.py data/graph.qm.bz2 /tmp/graph_py
 
-    # Streaming from stdin (e.g. compressed file):
-    bzcat data/graph.qm.bz2 | python3 bindings/python/examples/import_example.py - /tmp/graph_py
-    bzcat data/graph.qm.bz2 | python3 bindings/python/examples/import_example.py /tmp/graph_py
+    # Streaming from stdin (plain, .bz2, or .gz):
+    cat data/graph.qm.gz | python3 bindings/python/examples/import_example.py - /tmp/graph_py
+    cat data/graph.qm.gz | python3 bindings/python/examples/import_example.py /tmp/graph_py
 """
 
 from __future__ import annotations
@@ -31,8 +32,8 @@ def main() -> None:
     else:
         print(
             "Usage:\n"
-            "  python3 import_example.py <input.qm|-> <output_dir>\n"
-            "  bzcat graph.qm.bz2 | python3 import_example.py <output_dir>",
+            "  python3 import_example.py <input.qm[.bz2|.gz]|-> <output_dir>\n"
+            "  cat graph.qm.gz | python3 import_example.py <output_dir>",
             file=sys.stderr,
         )
         sys.exit(1)

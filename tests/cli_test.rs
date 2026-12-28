@@ -80,7 +80,11 @@ fn test_cli_import_inspect_and_query_roundtrip() {
 
     // 1. tucodb import
     let import_out = Command::new(CLI_BIN)
-        .args(["import", qm_path.to_str().unwrap(), db_dir.to_str().unwrap()])
+        .args([
+            "import",
+            qm_path.to_str().unwrap(),
+            db_dir.to_str().unwrap(),
+        ])
         .output()
         .expect("failed to run tucodb import");
     assert!(
@@ -164,7 +168,11 @@ fn test_cli_import_prints_line_warnings_to_stderr() {
     .unwrap();
 
     let import_out = Command::new(CLI_BIN)
-        .args(["import", qm_path.to_str().unwrap(), db_dir.to_str().unwrap()])
+        .args([
+            "import",
+            qm_path.to_str().unwrap(),
+            db_dir.to_str().unwrap(),
+        ])
         .output()
         .expect("failed to run tucodb import");
     assert!(import_out.status.success());
@@ -233,8 +241,16 @@ fn test_cli_import_from_stdin_dash_and_piped() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stdout.contains("Input:  <stdin>"), "stdout:\n{}", stdout);
-        assert!(stdout.contains("Nodes imported:        3"), "stdout:\n{}", stdout);
-        assert!(stdout.contains("Edges imported:        1"), "stdout:\n{}", stdout);
+        assert!(
+            stdout.contains("Nodes imported:        3"),
+            "stdout:\n{}",
+            stdout
+        );
+        assert!(
+            stdout.contains("Edges imported:        1"),
+            "stdout:\n{}",
+            stdout
+        );
         assert!(stdout.contains("Total import time:"), "stdout:\n{}", stdout);
         assert!(stderr.contains("Warning: line 3:"), "stderr:\n{}", stderr);
 
@@ -260,10 +276,23 @@ fn test_cli_inspect_check() {
     let qm = dir.path().join("g.qm");
     std::fs::write(&qm, "A :P v:1\nB :P v:2\nA -> B :E\n").unwrap();
     let graph = dir.path().join("g");
-    let st = Command::new(CLI_BIN).args(["import"]).arg(&qm).arg(&graph).status().unwrap();
+    let st = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&qm)
+        .arg(&graph)
+        .status()
+        .unwrap();
     assert!(st.success());
-    let out = Command::new(CLI_BIN).args(["inspect", "--check"]).arg(&graph).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(CLI_BIN)
+        .args(["inspect", "--check"])
+        .arg(&graph)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("OK: "));
 }
 
@@ -294,9 +323,14 @@ fn test_cli_query_and_inspect_respect_os_file_locks() {
             .arg("MATCH (?n :P) RETURN ?n")
             .output()
             .unwrap();
-        assert!(!q_rw.status.success(), "RW query should fail when DB is locked");
         assert!(
-            String::from_utf8_lossy(&q_rw.stderr).to_lowercase().contains("locked"),
+            !q_rw.status.success(),
+            "RW query should fail when DB is locked"
+        );
+        assert!(
+            String::from_utf8_lossy(&q_rw.stderr)
+                .to_lowercase()
+                .contains("locked"),
             "stderr: {}",
             String::from_utf8_lossy(&q_rw.stderr)
         );
@@ -307,16 +341,24 @@ fn test_cli_query_and_inspect_respect_os_file_locks() {
             .arg("MATCH (?n :P) RETURN ?n")
             .output()
             .unwrap();
-        assert!(!q_ro.status.success(), "RO query should fail when RW lock is held");
+        assert!(
+            !q_ro.status.success(),
+            "RO query should fail when RW lock is held"
+        );
 
         let insp = Command::new(CLI_BIN)
             .args(["inspect", "--check"])
             .arg(&graph)
             .output()
             .unwrap();
-        assert!(!insp.status.success(), "inspect should fail when RW lock is held");
         assert!(
-            String::from_utf8_lossy(&insp.stderr).to_lowercase().contains("locked"),
+            !insp.status.success(),
+            "inspect should fail when RW lock is held"
+        );
+        assert!(
+            String::from_utf8_lossy(&insp.stderr)
+                .to_lowercase()
+                .contains("locked"),
             "stderr: {}",
             String::from_utf8_lossy(&insp.stderr)
         );
@@ -325,11 +367,9 @@ fn test_cli_query_and_inspect_respect_os_file_locks() {
     // 2. While a shared RO handle is open, inspect and --read-only query succeed concurrently,
     //    while RW query is rejected.
     {
-        let _ro = Database::open_with_config(
-            &graph,
-            DatabaseConfig::default().with_read_only(true),
-        )
-        .unwrap();
+        let _ro =
+            Database::open_with_config(&graph, DatabaseConfig::default().with_read_only(true))
+                .unwrap();
 
         let insp = Command::new(CLI_BIN)
             .args(["inspect", "--check"])
@@ -469,7 +509,11 @@ fn test_cli_import_spill_options_and_failed_import_cleanup() {
         .arg(&graph)
         .output()
         .unwrap();
-    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 
     // A failed import (missing input file) must not leave an empty output folder behind.
     let missing_qm = dir.path().join("does_not_exist.qm");
@@ -524,7 +568,10 @@ fn test_cli_formats_nodes_and_edges_with_grammar_names() {
         .unwrap();
     assert!(match_table.status.success());
     let table_out = String::from_utf8_lossy(&match_table.stdout);
-    assert!(table_out.contains("| N1 | _e0 | N2 |"), "table:\n{table_out}");
+    assert!(
+        table_out.contains("| N1 | _e0 | N2 |"),
+        "table:\n{table_out}"
+    );
     assert!(!table_out.contains("Edge("), "table:\n{table_out}");
     assert!(!table_out.contains("Node("), "table:\n{table_out}");
 
@@ -543,4 +590,412 @@ fn test_cli_formats_nodes_and_edges_with_grammar_names() {
     );
     assert!(!desc_out.contains("Edge("), "describe table:\n{desc_out}");
     assert!(!desc_out.contains("Node("), "describe table:\n{desc_out}");
+}
+
+#[cfg(feature = "compressed-import")]
+#[test]
+fn test_cli_import_compressed_bz2_and_gz_files_and_stdin() {
+    use bzip2::write::BzEncoder;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let qm = concat!(
+        "Ada :Person name:\"Ada Lovelace\"\n",
+        "Alan :Person name:\"Alan Turing\"\n",
+        "Ada -> Alan :Inspired\n",
+    );
+
+    let mut bz = BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bz.write_all(qm.as_bytes()).unwrap();
+    let bz_bytes = bz.finish().unwrap();
+
+    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(qm.as_bytes()).unwrap();
+    let gz_bytes = gz.finish().unwrap();
+
+    let bz_file = tmp.path().join("sample.qm.bz2");
+    let gz_file = tmp.path().join("sample.qm.gz");
+    std::fs::write(&bz_file, &bz_bytes).unwrap();
+    std::fs::write(&gz_file, &gz_bytes).unwrap();
+
+    // 1. Direct `.qm.bz2` file import via CLI
+    let g_bz = tmp.path().join("graph_bz");
+    let out_bz = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&bz_file)
+        .arg(&g_bz)
+        .output()
+        .unwrap();
+    assert!(
+        out_bz.status.success(),
+        "bz2 import failed: {}",
+        String::from_utf8_lossy(&out_bz.stderr)
+    );
+
+    // 2. Direct `.qm.gz` file import via CLI
+    let g_gz = tmp.path().join("graph_gz");
+    let out_gz = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&gz_file)
+        .arg(&g_gz)
+        .output()
+        .unwrap();
+    assert!(
+        out_gz.status.success(),
+        "gz import failed: {}",
+        String::from_utf8_lossy(&out_gz.stderr)
+    );
+
+    // 3. Direct `.qm.zst` and `.qm.xz` file imports via CLI
+    let zst_bytes = ruzstd::encoding::compress_to_vec(
+        qm.as_bytes(),
+        ruzstd::encoding::CompressionLevel::Fastest,
+    );
+    let zst_file = tmp.path().join("sample.qm.zst");
+    std::fs::write(&zst_file, &zst_bytes).unwrap();
+    let g_zst = tmp.path().join("graph_zst");
+    let out_zst = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&zst_file)
+        .arg(&g_zst)
+        .output()
+        .unwrap();
+    assert!(
+        out_zst.status.success(),
+        "zst import failed: {}",
+        String::from_utf8_lossy(&out_zst.stderr)
+    );
+
+    let mut xz_enc =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
+    xz_enc.write_all(qm.as_bytes()).unwrap();
+    let xz_bytes = xz_enc.finish().unwrap();
+    let xz_file = tmp.path().join("sample.qm.xz");
+    std::fs::write(&xz_file, &xz_bytes).unwrap();
+    let g_xz = tmp.path().join("graph_xz");
+    let out_xz = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&xz_file)
+        .arg(&g_xz)
+        .output()
+        .unwrap();
+    assert!(
+        out_xz.status.success(),
+        "xz import failed: {}",
+        String::from_utf8_lossy(&out_xz.stderr)
+    );
+
+    // 4. Piped `.qm.zst` over stdin (`tucodb import - <out>`)
+    let g_stdin = tmp.path().join("graph_stdin");
+    let mut child = Command::new(CLI_BIN)
+        .args(["import", "-"])
+        .arg(&g_stdin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&zst_bytes).unwrap();
+    let out_stdin = child.wait_with_output().unwrap();
+    assert!(
+        out_stdin.status.success(),
+        "stdin zst import failed: {}",
+        String::from_utf8_lossy(&out_stdin.stderr)
+    );
+
+    // Query all five graphs via CLI and verify identical results
+    for g in [&g_bz, &g_gz, &g_zst, &g_xz, &g_stdin] {
+        let q = Command::new(CLI_BIN)
+            .args(["query", "--csv"])
+            .arg(g)
+            .arg("MATCH (?a :Person)-[:Inspired]->(?b :Person) RETURN ?a.name, ?b.name")
+            .output()
+            .unwrap();
+        assert!(q.status.success());
+        let csv = String::from_utf8_lossy(&q.stdout);
+        assert!(
+            csv.contains("Ada Lovelace,Alan Turing"),
+            "unexpected query output for {}: {csv}",
+            g.display()
+        );
+    }
+}
+
+#[test]
+fn test_cli_export_to_file_and_stdout_round_trip() {
+    let tmp = tempdir().unwrap();
+    let src_qm = tmp.path().join("src.qm");
+    let src_graph = tmp.path().join("src_graph");
+    fs::write(
+        &src_qm,
+        "Ada :Person name:\"Ada Lovelace\" score:1.0\n\
+         Alan :Person name:\"Alan Turing\" born:date(\"1912-06-23\")\n\
+         Ada -> Alan :Inspired year:1843\n",
+    )
+    .unwrap();
+
+    let st = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&src_qm)
+        .arg(&src_graph)
+        .status()
+        .unwrap();
+    assert!(st.success());
+
+    // 1. Export to file
+    let exported_file = tmp.path().join("exported.qm");
+    let out_file = Command::new(CLI_BIN)
+        .args(["export"])
+        .arg(&src_graph)
+        .arg(&exported_file)
+        .output()
+        .unwrap();
+    assert!(
+        out_file.status.success(),
+        "export to file failed: {}",
+        String::from_utf8_lossy(&out_file.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out_file.stderr).contains("Exported 2 node(s) and 1 edge(s)"));
+
+    // 2. Export to stdout
+    let out_stdout = Command::new(CLI_BIN)
+        .args(["export"])
+        .arg(&src_graph)
+        .output()
+        .unwrap();
+    assert!(
+        out_stdout.status.success(),
+        "export to stdout failed: {}",
+        String::from_utf8_lossy(&out_stdout.stderr)
+    );
+    let stdout_qm = String::from_utf8(out_stdout.stdout).unwrap();
+    assert_eq!(stdout_qm, fs::read_to_string(&exported_file).unwrap());
+
+    // 3. Re-import exported file and verify identical query results
+    let dst_graph = tmp.path().join("dst_graph");
+    let reimport = Command::new(CLI_BIN)
+        .args(["import"])
+        .arg(&exported_file)
+        .arg(&dst_graph)
+        .output()
+        .unwrap();
+    assert!(
+        reimport.status.success(),
+        "re-import failed: {}",
+        String::from_utf8_lossy(&reimport.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&reimport.stderr).contains("Warning:"),
+        "unexpected parse warnings on exported .qm: {}",
+        String::from_utf8_lossy(&reimport.stderr)
+    );
+
+    let q = Command::new(CLI_BIN)
+        .args(["query", "--csv"])
+        .arg(&dst_graph)
+        .arg("MATCH (?a :Person)-[?e :Inspired]->(?b :Person) RETURN ?a.name, ?a.score, ?e.year, ?b.name, ?b.born")
+        .output()
+        .unwrap();
+    assert!(q.status.success());
+    let csv = String::from_utf8_lossy(&q.stdout).replace("\r\n", "\n");
+    assert!(
+        csv.contains("Ada Lovelace,1,1843,Alan Turing,\"date(\"\"1912-06-23\"\")\""),
+        "csv: {csv}"
+    );
+}
+
+#[test]
+fn test_cli_single_file_arbitrary_names_and_magic_validation() {
+    let tmp = tempdir().unwrap();
+    let src_qm = tmp.path().join("src.qm");
+    fs::write(&src_qm, "Ada :Person name:\"Ada\"\n").unwrap();
+
+    // Arbitrary filenames (no extension, custom extension, .db) all work as single-file DBs.
+    for fname in ["no_ext_graph", "custom.tuco", "standard.db"] {
+        let db_file = tmp.path().join(fname);
+        let imp = Command::new(CLI_BIN)
+            .args(["import"])
+            .arg(&src_qm)
+            .arg(&db_file)
+            .output()
+            .unwrap();
+        assert!(
+            imp.status.success(),
+            "import {fname} failed: {}",
+            String::from_utf8_lossy(&imp.stderr)
+        );
+        assert!(
+            db_file.is_file(),
+            "{fname} should be a single file, not a directory"
+        );
+
+        let q = Command::new(CLI_BIN)
+            .args(["query", "--csv"])
+            .arg(&db_file)
+            .arg("MATCH (?p :Person) RETURN ?p.name")
+            .output()
+            .unwrap();
+        assert!(q.status.success(), "query {fname} failed");
+        assert!(String::from_utf8_lossy(&q.stdout).contains("Ada"));
+
+        let insp = Command::new(CLI_BIN)
+            .args(["inspect", "--check"])
+            .arg(&db_file)
+            .output()
+            .unwrap();
+        assert!(insp.status.success(), "inspect {fname} failed");
+    }
+
+    // Passing a directory fails cleanly.
+    let dir_target = tmp.path().join("a_folder");
+    fs::create_dir_all(&dir_target).unwrap();
+    for cmd in ["query", "inspect", "export"] {
+        let mut c = Command::new(CLI_BIN);
+        c.arg(cmd).arg(&dir_target);
+        if cmd == "query" {
+            c.arg("MATCH (?n) RETURN ?n");
+        }
+        let out = c.output().unwrap();
+        assert!(!out.status.success(), "{cmd} should reject a directory");
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .to_lowercase()
+                .contains("directory"),
+            "{cmd} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Passing a regular file with wrong magic number fails cleanly.
+    let bad_file = tmp.path().join("not_a_db.db");
+    fs::write(&bad_file, b"hello world, not tucodb").unwrap();
+    let bad_q = Command::new(CLI_BIN)
+        .args(["query", "--csv"])
+        .arg(&bad_file)
+        .arg("MATCH (?n) RETURN ?n")
+        .output()
+        .unwrap();
+    assert!(!bad_q.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_q.stderr)
+            .to_lowercase()
+            .contains("magic"),
+        "stderr: {}",
+        String::from_utf8_lossy(&bad_q.stderr)
+    );
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn test_cli_ui_serves_embedded_admin_ui_in_process() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::Stdio;
+
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("demo.db");
+    {
+        let db = tucodb::Database::create(&db_path).unwrap();
+        db.execute(r#"INSERT (Ada :Person {name: "Ada"})"#).unwrap();
+    }
+
+    // Clear PATH so this test proves `tucodb ui` runs in-process without needing `tucodb-server`.
+    let mut child = Command::new(CLI_BIN)
+        .env("PATH", "")
+        .args(["ui", "--no-browser", "--port", "0"])
+        .arg(&db_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn tucodb ui");
+
+    let stdout = child.stdout.take().expect("piped stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("failed to read banner");
+
+    let ui_url = line
+        .split_whitespace()
+        .find(|t| t.starts_with("http://"))
+        .unwrap_or_else(|| panic!("Expected UI URL in banner, got: '{line}'"))
+        .to_string();
+    assert!(ui_url.ends_with("/ui/"), "unexpected UI URL: {ui_url}");
+    assert!(
+        line.contains("(read-only)"),
+        "expected read-only banner: {line}"
+    );
+
+    let addr = ui_url
+        .trim_start_matches("http://")
+        .trim_end_matches("/ui/");
+
+    let http_get = |path: &str| -> String {
+        let mut stream = TcpStream::connect(addr).expect("connect to in-process UI server");
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    };
+
+    let ui_resp = http_get("/ui/");
+    assert!(ui_resp.starts_with("HTTP/1.1 200 OK"), "ui_resp: {ui_resp}");
+    assert!(ui_resp.contains("<!DOCTYPE html>") || ui_resp.contains("<html"));
+
+    let js_resp = http_get("/ui/js/main.js");
+    assert!(js_resp.starts_with("HTTP/1.1 200 OK"));
+
+    let health_resp = http_get("/v1/health");
+    assert!(health_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(health_resp.contains(r#""read_only":true"#));
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn test_cli_mcp_runs_in_process_over_stdio() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("mcp.db");
+    tucodb::Database::create(&db_path).unwrap();
+
+    let mut child = Command::new(CLI_BIN)
+        .env("PATH", "")
+        .args(["mcp"])
+        .arg(&db_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn tucodb mcp");
+
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"test","version":"0.1"}}}}}}"#
+        )
+        .unwrap();
+    }
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "tucodb mcp failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("tucodb-mcp"),
+        "expected initialize response, got: {stdout}"
+    );
 }

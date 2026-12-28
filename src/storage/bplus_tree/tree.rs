@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::error::{DatabaseError, Result};
-use crate::storage::bplus_tree::bulk_load::{self, BulkLoadResult, StatsProcessor};
 use crate::storage::bplus_tree::bitset::BitSet;
+use crate::storage::bplus_tree::bulk_load::{self, BulkLoadResult, StatsProcessor};
 use crate::storage::bplus_tree::dir::BPlusTreeDir;
 use crate::storage::bplus_tree::iter::{BptIter, BptRevIter};
 use crate::storage::bplus_tree::leaf::BPlusTreeLeaf;
@@ -174,7 +174,9 @@ impl<const N: usize> BPlusTree<N> {
             leaf_depth: None,
         };
         walk.dir(self.root_page_id.page_number, None, None, 0)?;
-        let Walk { mut report, leaves, .. } = walk;
+        let Walk {
+            mut report, leaves, ..
+        } = walk;
         for pair in leaves.windows(2) {
             if pair[0].1 != pair[1].0 {
                 return Err(integrity(format!(
@@ -186,7 +188,9 @@ impl<const N: usize> BPlusTree<N> {
         if let Some(&(last, next)) = leaves.last()
             && next != 0
         {
-            return Err(integrity(format!("last leaf {last} links to {next}, not 0")));
+            return Err(integrity(format!(
+                "last leaf {last} links to {next}, not 0"
+            )));
         }
         let mut seen = report.pages.clone();
         seen.sort_unstable();
@@ -333,7 +337,9 @@ impl<const N: usize> Walk<'_, N> {
         depth: usize,
     ) -> Result<()> {
         if depth > 64 {
-            return Err(integrity(format!("dir page {page_num}: tree deeper than 64 (a cycle?)")));
+            return Err(integrity(format!(
+                "dir page {page_num}: tree deeper than 64 (a cycle?)"
+            )));
         }
         self.report.pages.push(page_num);
         let (keys, children) = {
@@ -346,15 +352,19 @@ impl<const N: usize> Walk<'_, N> {
                     BPlusTreeDir::<N>::MAX_RECORDS
                 )));
             }
-            let keys: Vec<Record<N>> =
-                (0..count).map(|i| BPlusTreeDir::<N>::node_key(&*data, i)).collect();
-            let children: Vec<i32> =
-                (0..=count).map(|i| BPlusTreeDir::<N>::node_child(&*data, i)).collect();
+            let keys: Vec<Record<N>> = (0..count)
+                .map(|i| BPlusTreeDir::<N>::node_key(&*data, i))
+                .collect();
+            let children: Vec<i32> = (0..=count)
+                .map(|i| BPlusTreeDir::<N>::node_child(&*data, i))
+                .collect();
             (keys, children)
         };
         for (i, k) in keys.iter().enumerate() {
             if i > 0 && *k <= keys[i - 1] {
-                return Err(integrity(format!("dir page {page_num}: keys out of order at {i}")));
+                return Err(integrity(format!(
+                    "dir page {page_num}: keys out of order at {i}"
+                )));
             }
             check_bounds("dir", page_num, k, lo.as_ref(), hi.as_ref())?;
         }
@@ -363,7 +373,11 @@ impl<const N: usize> Walk<'_, N> {
             let c_hi = if i == keys.len() { hi } else { Some(keys[i]) };
             match child {
                 c if c < 0 => self.dir(c.unsigned_abs(), c_lo, c_hi, depth + 1)?,
-                0 => return Err(integrity(format!("dir page {page_num}: child {i} is page 0"))),
+                0 => {
+                    return Err(integrity(format!(
+                        "dir page {page_num}: child {i} is page 0"
+                    )));
+                }
                 c => self.leaf(c as u32, c_lo, c_hi, depth + 1)?,
             }
         }
@@ -401,8 +415,20 @@ impl<const N: usize> Walk<'_, N> {
         let data = leaf.page.read();
         let n = leaf.value_count as usize;
         if n > 0 {
-            check_bounds("leaf", page_num, &leaf.get_record(&*data, 0), lo.as_ref(), hi.as_ref())?;
-            check_bounds("leaf", page_num, &leaf.get_record(&*data, n - 1), lo.as_ref(), hi.as_ref())?;
+            check_bounds(
+                "leaf",
+                page_num,
+                &leaf.get_record(&*data, 0),
+                lo.as_ref(),
+                hi.as_ref(),
+            )?;
+            check_bounds(
+                "leaf",
+                page_num,
+                &leaf.get_record(&*data, n - 1),
+                lo.as_ref(),
+                hi.as_ref(),
+            )?;
         }
         self.report.records += n as u64;
         self.leaves.push((page_num, leaf.next_leaf));

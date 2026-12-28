@@ -5,7 +5,7 @@ use tucodb::{Database, DatabaseConfig, DatabaseError, Value};
 fn create_social_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
-        tmp.path(),
+        tmp.path().join("social.db"),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
     .unwrap();
@@ -162,8 +162,7 @@ fn test_exists_and_not_exists() {
     let (_tmp, db) = create_social_db();
 
     // 1. Top-level EXISTS -> SemiJoin
-    let q_exists =
-        "MATCH (?p :Person) WHERE EXISTS { (?p)-[:Knows]->(?f) } RETURN ?p.name ORDER BY ?p.name ASC";
+    let q_exists = "MATCH (?p :Person) WHERE EXISTS { (?p)-[:Knows]->(?f) } RETURN ?p.name ORDER BY ?p.name ASC";
     let plan_exists = db.explain(q_exists, false).unwrap().to_string();
     assert!(
         plan_exists.contains("SemiJoin"),

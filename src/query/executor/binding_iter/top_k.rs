@@ -257,53 +257,51 @@ impl TopK {
         let mut fast_kind = FastKeyKind::Unset;
         let mut row_count = 0usize;
 
-        let compact_arena = |arena: &mut Vec<Value>,
-                             row_count: &mut usize,
-                             fast_kind: FastKeyKind,
-                             keep: usize| {
-            let n = *row_count;
-            if n <= keep {
-                return;
-            }
-            let winners: Vec<u32> = match (single_key, fast_kind) {
-                (
-                    Some((key_id, asc)),
-                    FastKeyKind::Int | FastKeyKind::Double | FastKeyKind::DateTime,
-                ) => {
-                    let mut keyed: Vec<(u64, u32)> = (0..n)
-                        .map(|i| {
-                            (
-                                encode_fast_key(&arena[i * width + key_id], fast_kind, asc),
-                                i as u32,
-                            )
-                        })
-                        .collect();
-                    keyed.select_nth_unstable_by_key(keep - 1, |&(k, _)| k);
-                    keyed.truncate(keep);
-                    keyed.into_iter().map(|(_, idx)| idx).collect()
+        let compact_arena =
+            |arena: &mut Vec<Value>, row_count: &mut usize, fast_kind: FastKeyKind, keep: usize| {
+                let n = *row_count;
+                if n <= keep {
+                    return;
                 }
-                _ => {
-                    let mut indices: Vec<u32> = (0..n as u32).collect();
-                    indices.select_nth_unstable_by(keep - 1, |&ia, &ib| {
-                        let sa = &arena[ia as usize * width..(ia as usize + 1) * width];
-                        let sb = &arena[ib as usize * width..(ib as usize + 1) * width];
-                        cmp_rows(sa, sb, criteria_ids)
-                    });
-                    indices.truncate(keep);
-                    indices
-                }
-            };
+                let winners: Vec<u32> = match (single_key, fast_kind) {
+                    (
+                        Some((key_id, asc)),
+                        FastKeyKind::Int | FastKeyKind::Double | FastKeyKind::DateTime,
+                    ) => {
+                        let mut keyed: Vec<(u64, u32)> = (0..n)
+                            .map(|i| {
+                                (
+                                    encode_fast_key(&arena[i * width + key_id], fast_kind, asc),
+                                    i as u32,
+                                )
+                            })
+                            .collect();
+                        keyed.select_nth_unstable_by_key(keep - 1, |&(k, _)| k);
+                        keyed.truncate(keep);
+                        keyed.into_iter().map(|(_, idx)| idx).collect()
+                    }
+                    _ => {
+                        let mut indices: Vec<u32> = (0..n as u32).collect();
+                        indices.select_nth_unstable_by(keep - 1, |&ia, &ib| {
+                            let sa = &arena[ia as usize * width..(ia as usize + 1) * width];
+                            let sb = &arena[ib as usize * width..(ib as usize + 1) * width];
+                            cmp_rows(sa, sb, criteria_ids)
+                        });
+                        indices.truncate(keep);
+                        indices
+                    }
+                };
 
-            let mut compacted = Vec::with_capacity(winners.len() * width);
-            for idx in winners {
-                let start = idx as usize * width;
-                for v in &mut arena[start..start + width] {
-                    compacted.push(std::mem::replace(v, Value::Null));
+                let mut compacted = Vec::with_capacity(winners.len() * width);
+                for idx in winners {
+                    let start = idx as usize * width;
+                    for v in &mut arena[start..start + width] {
+                        compacted.push(std::mem::replace(v, Value::Null));
+                    }
                 }
-            }
-            *arena = compacted;
-            *row_count = keep;
-        };
+                *arena = compacted;
+                *row_count = keep;
+            };
 
         while self.child.next(ctx)? {
             ctx.check_interrupted()?;

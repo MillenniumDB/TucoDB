@@ -15,10 +15,10 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tempfile::TempDir;
 use tucodb::{
     BPlusTree, BufferManager, Database, DatabaseConfig, ImportConfig, Params, Record, Tensor, Value,
 };
-use tempfile::TempDir;
 
 struct BenchConfig {
     scale: usize,
@@ -143,12 +143,7 @@ fn should_run(cfg: &BenchConfig, name: &str) -> bool {
     }
 }
 
-fn run_bench<F>(
-    name: &'static str,
-    detail: impl Into<String>,
-    iters: usize,
-    mut f: F,
-) -> BenchStats
+fn run_bench<F>(name: &'static str, detail: impl Into<String>, iters: usize, mut f: F) -> BenchStats
 where
     F: FnMut() -> usize,
 {
@@ -372,12 +367,7 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
     let want_dense = should_run(cfg, "dense_vector_top10");
     let want_hybrid = should_run(cfg, "hybrid_search_rrf_top10");
 
-    if !(want_triangle
-        || want_dt_range
-        || want_str_range
-        || want_bm25
-        || want_dense
-        || want_hybrid)
+    if !(want_triangle || want_dt_range || want_str_range || want_bm25 || want_dense || want_hybrid)
     {
         return;
     }
@@ -403,6 +393,19 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
                 normalization: "nfkdCasefold",
                 tokenization: "wsSplitPunc",
                 stopwords: "en"
+            }"#,
+        )
+        .unwrap();
+    }
+    if want_bm25 {
+        // Block-compressed twin of doc_bm25 for backend A/B comparison.
+        db.execute(
+            r#"CREATE BM25 INDEX "doc_bm25_blocks" WITH {
+                property: "body",
+                normalization: "nfkdCasefold",
+                tokenization: "wsSplitPunc",
+                stopwords: "en",
+                backend: "blocks"
             }"#,
         )
         .unwrap();
@@ -481,6 +484,68 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
             || db.query(q).unwrap().len(),
         );
         results.push(stats);
+
+        // Same top-k via the declarative expression; the optimizer rewrites it into the
+        // same Bm25SearchScan, so this should track bm25_top10_search. Unlabeled MATCH keeps
+        // the comparison fair: a :Doc label would add a full-corpus EntityFilter the CALL
+        // above does not build.
+        let q = r#"MATCH (?d) LET ?s = BM25_SCORE(?d, "doc_bm25", "graph vector hybrid search") ORDER BY ?s DESC RETURN ?d, ?s LIMIT 10"#;
+        let stats = run_bench(
+            "bm25_score_top10_rewrite",
+            format!("{} docs, 4 terms, k=10", summary.node_count),
+            cfg.iters,
+            || db.query(q).unwrap().len(),
+        );
+        results.push(stats);
+
+        // Fixed-floor retrieval via the WHERE BM25_SCORE threshold rewrite.
+        let q = r#"MATCH (?d :Doc) WHERE BM25_SCORE(?d, "doc_bm25", "graph vector hybrid search") > 1.0 RETURN ?d"#;
+        let stats = run_bench(
+            "bm25_threshold_search",
+            format!("{} docs, 4 terms, floor=1.0", summary.node_count),
+            cfg.iters,
+            || db.query(q).unwrap().len(),
+        );
+        results.push(stats);
+
+        // Block-compressed backend: same top-k via CALL and via the declarative rewrite.
+        let q = r#"CALL BM25_SEARCH("doc_bm25_blocks", "graph vector hybrid search", 10) YIELD ?object, ?score RETURN ?object, ?score"#;
+        let stats = run_bench(
+            "bm25_blocks_top10_search",
+            format!("{} docs, 4 terms, k=10", summary.node_count),
+            cfg.iters,
+            || db.query(q).unwrap().len(),
+        );
+        results.push(stats);
+
+        let q = r#"MATCH (?d) LET ?s = BM25_SCORE(?d, "doc_bm25_blocks", "graph vector hybrid search") ORDER BY ?s DESC RETURN ?d, ?s LIMIT 10"#;
+        let stats = run_bench(
+            "bm25_blocks_score_top10",
+            format!("{} docs, 4 terms, k=10", summary.node_count),
+            cfg.iters,
+            || db.query(q).unwrap().len(),
+        );
+        results.push(stats);
+
+        // Index build speed: drop + recreate per iteration. Fewer iterations than the
+        // query benches: this is a bulk operation, not a point query.
+        let create = r#"CREATE BM25 INDEX "doc_bm25" WITH {
+                property: "body",
+                normalization: "nfkdCasefold",
+                tokenization: "wsSplitPunc",
+                stopwords: "en"
+            }"#;
+        let stats = run_bench(
+            "bm25_build",
+            format!("{} docs, drop+create", summary.node_count),
+            cfg.iters.min(5),
+            || {
+                db.execute(r#"DROP BM25 INDEX "doc_bm25""#).unwrap();
+                db.execute(create).unwrap();
+                1
+            },
+        );
+        results.push(stats);
     }
 
     if want_dense {
@@ -506,7 +571,10 @@ fn bench_engine_queries(cfg: &BenchConfig, results: &mut Vec<BenchStats>) {
         );
         let stats = run_bench(
             "hybrid_search_rrf_top10",
-            format!("{} docs, BM25 + {}d cosine RRF", summary.node_count, cfg.dim),
+            format!(
+                "{} docs, BM25 + {}d cosine RRF",
+                summary.node_count, cfg.dim
+            ),
             cfg.iters,
             || db.query(&q).unwrap().len(),
         );

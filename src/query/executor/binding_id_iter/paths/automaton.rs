@@ -446,7 +446,8 @@ impl RpqDfa {
 
         // 5. Sort transitions per state by shortest distance from `t.to` to any accepting state
         //    (ties broken deterministically by `(label_id, inverse, to)`).
-        let dist_to_final = Self::compute_dist_to_final(num_parts, &is_final_state, &from_to_connections);
+        let dist_to_final =
+            Self::compute_dist_to_final(num_parts, &is_final_state, &from_to_connections);
         for conns in &mut from_to_connections {
             conns.sort_by_key(|t| (dist_to_final[t.to as usize], t.label_id, t.inverse, t.to));
         }
@@ -500,11 +501,7 @@ impl RpqDfa {
         {
             let t0 = self.from_to_connections[0][0];
             let t1 = self.from_to_connections[1][0];
-            if t0.to == 1
-                && t1.to == 1
-                && t0.label_id == t1.label_id
-                && t0.inverse == t1.inverse
-            {
+            if t0.to == 1 && t1.to == 1 && t0.label_id == t1.label_id && t0.inverse == t1.inverse {
                 return Some(SingleLabelClosure {
                     label_id: t0.label_id,
                     inverse: t0.inverse,
@@ -532,33 +529,38 @@ impl RpqDfa {
     /// `:E{1,3}`), or `None` if the DFA contains a cycle (unbounded Kleene `*` / `+`).
     pub fn max_finite_hops(&self) -> Option<u32> {
         let n = self.total_states as usize;
+        let adj = &self.from_to_connections;
         // 0 = unvisited, 1 = visiting (on stack), 2 = done
         let mut color = vec![0u8; n];
         let mut memo = vec![0u32; n];
 
-        fn dfs(
-            u: usize,
-            adj: &[Vec<RpqTransition>],
-            color: &mut [u8],
-            memo: &mut [u32],
-        ) -> Option<u32> {
-            match color[u] {
-                1 => return None, // back-edge => cycle
-                2 => return Some(memo[u]),
-                _ => {}
+        // Iterative DFS: a long acyclic pattern (`:A / :B / ...` with thousands of steps) is as
+        // deep as it is long, which would overflow the call stack (1 MiB on Windows).
+        // Each frame is (state, index of the next transition to visit).
+        let start = self.start_state as usize;
+        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+        color[start] = 1;
+        while let Some(&mut (u, ref mut next)) = stack.last_mut() {
+            if let Some(t) = adj[u].get(*next) {
+                *next += 1;
+                let v = t.to as usize;
+                match color[v] {
+                    1 => return None, // back-edge => cycle
+                    2 => memo[u] = memo[u].max(memo[v].saturating_add(1)),
+                    _ => {
+                        color[v] = 1;
+                        stack.push((v, 0));
+                    }
+                }
+            } else {
+                color[u] = 2;
+                stack.pop();
+                if let Some(&(parent, _)) = stack.last() {
+                    memo[parent] = memo[parent].max(memo[u].saturating_add(1));
+                }
             }
-            color[u] = 1;
-            let mut best = 0u32;
-            for t in &adj[u] {
-                let child = dfs(t.to as usize, adj, color, memo)?;
-                best = best.max(child.saturating_add(1));
-            }
-            color[u] = 2;
-            memo[u] = best;
-            Some(best)
         }
-
-        dfs(self.start_state as usize, &self.from_to_connections, &mut color, &mut memo)
+        Some(memo[start])
     }
 
     fn compute_dist_to_final(
@@ -641,9 +643,17 @@ mod tests {
     fn nth_from_end_is_a(n: u32) -> PathExpr {
         let ab = || PathExpr::Alt(vec![lbl("A"), lbl("B")]);
         PathExpr::Seq(vec![
-            PathExpr::Repeat { inner: Box::new(ab()), min: 0, max: None },
+            PathExpr::Repeat {
+                inner: Box::new(ab()),
+                min: 0,
+                max: None,
+            },
             lbl("A"),
-            PathExpr::Repeat { inner: Box::new(ab()), min: n, max: Some(n) },
+            PathExpr::Repeat {
+                inner: Box::new(ab()),
+                min: n,
+                max: Some(n),
+            },
         ])
     }
 
@@ -652,13 +662,20 @@ mod tests {
         let dfa = RpqDfa::try_compile_with(&nth_from_end_is_a(15), test_resolver)
             .unwrap()
             .unwrap();
-        assert!(dfa.total_states > u16::MAX as u32, "{} states", dfa.total_states);
+        assert!(
+            dfa.total_states > u16::MAX as u32,
+            "{} states",
+            dfa.total_states
+        );
     }
 
     #[test]
     fn test_too_many_states_is_an_error() {
         let err = RpqDfa::try_compile_with(&nth_from_end_is_a(20), test_resolver).unwrap_err();
-        assert!(err.to_string().contains("path pattern is too complex"), "{err}");
+        assert!(
+            err.to_string().contains("path pattern is too complex"),
+            "{err}"
+        );
     }
 
     #[test]

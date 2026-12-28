@@ -111,10 +111,10 @@ pub enum TokenKind {
     Gte,
 
     // Graph Edge Arrows
-    ArrowRight,        // ->
-    ArrowLeft,         // <-
-    DashBracket,       // -[
-    BracketDash,       // ]-
+    ArrowRight,         // ->
+    ArrowLeft,          // <-
+    DashBracket,        // -[
+    BracketDash,        // ]-
     BracketRightArrow,  // ]->
     LeftArrowBracket,   // <-[
     EqBracket,          // =[
@@ -860,7 +860,10 @@ impl<'a> Lexer<'a> {
             ));
         }
         let tensor = parse_tensor_args(raw).map_err(|msg| {
-            format!("Invalid tensor literal: {} at line {}, col {}", msg, line, col)
+            format!(
+                "Invalid tensor literal: {} at line {}, col {}",
+                msg, line, col
+            )
         })?;
         Ok(Token::new(
             TokenKind::Tensor(Value::Tensor(tensor)),
@@ -1133,17 +1136,29 @@ mod tests {
         );
         assert_eq!(lex_single_string(r#"r"a\nb\t\r\0\\""#), r"a\nb\t\r\0\\");
         assert_eq!(lex_single_string(r#"r"trailing\""#), r"trailing\");
-        assert_eq!(lex_single_string(r#"r'single \d+ \n quote'"#), r"single \d+ \n quote");
-        assert_eq!(lex_single_string(r##"r#'single \d+ \' quote'#"##), r"single \d+ \' quote");
+        assert_eq!(
+            lex_single_string(r#"r'single \d+ \n quote'"#),
+            r"single \d+ \n quote"
+        );
+        assert_eq!(
+            lex_single_string(r##"r#'single \d+ \' quote'#"##),
+            r"single \d+ \' quote"
+        );
         assert_eq!(lex_single_string(r#"R"UPPER \w+""#), r"UPPER \w+");
         assert_eq!(lex_single_string(r#"R'upper \s+'"#), r"upper \s+");
         assert_eq!(lex_single_string(r##"r#""#"##), "");
         assert_eq!(lex_single_string(r##"r#"""#"##), "\"");
-        assert_eq!(lex_single_string(r##"r#"say "hi" \d+"#"##), r#"say "hi" \d+"#);
+        assert_eq!(
+            lex_single_string(r##"r#"say "hi" \d+"#"##),
+            r#"say "hi" \d+"#
+        );
         assert_eq!(lex_single_string(r##"r#"a""#"##), "a\"");
         assert_eq!(lex_single_string(r###"r##"a"#b"##"###), "a\"#b");
         assert_eq!(lex_single_string(r##"r#'it's "ok"'#"##), "it's \"ok\"");
-        assert_eq!(lex_single_string(r##"R#"café \d+ 日本語"#"##), r"café \d+ 日本語");
+        assert_eq!(
+            lex_single_string(r##"R#"café \d+ 日本語"#"##),
+            r"café \d+ 日本語"
+        );
         assert_eq!(lex_single_string("r\"line1\nline2\""), "line1\nline2");
     }
 
@@ -1154,7 +1169,11 @@ mod tests {
         assert_eq!(tokens[0].kind, TokenKind::Match);
         assert_eq!(tokens[2].kind, TokenKind::Ident("r".to_string()));
         assert_eq!(tokens[5].kind, TokenKind::Ident("REGEX".to_string()));
-        assert!(tokens.iter().any(|t| t.kind == TokenKind::String(r"\d+".to_string())));
+        assert!(
+            tokens
+                .iter()
+                .any(|t| t.kind == TokenKind::String(r"\d+".to_string()))
+        );
         assert!(tokens.iter().any(|t| t.kind == TokenKind::Return));
     }
 
@@ -1162,7 +1181,9 @@ mod tests {
     fn test_unterminated_raw_strings() {
         for bad in [r#"r"abc"#, r#"r'abc"#, r##"r#"abc""##, r###"r##"abc"#"###] {
             let mut lexer = Lexer::new(bad);
-            let err = lexer.tokenize().expect_err(&format!("expected error for {bad}"));
+            let err = lexer
+                .tokenize()
+                .expect_err(&format!("expected error for {bad}"));
             assert!(
                 err.contains("Unterminated raw string literal"),
                 "unexpected error for {bad}: {err}"

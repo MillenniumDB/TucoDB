@@ -35,7 +35,8 @@ impl PageAllocator {
     /// Allocates a zeroed 4 KB page, popping from the `OFFSET_GC_PAGE` free-list if non-empty
     /// or appending a new page at the end of the file.
     pub fn allocate_page(&self, catalog_root: &PageGuard) -> Result<PageGuard> {
-        self.buffer_manager.pop_free_page(self.graph_id, catalog_root)
+        self.buffer_manager
+            .pop_free_page(self.graph_id, catalog_root)
     }
 
     /// Pushes `page_number` onto the `OFFSET_GC_PAGE` free-list stack so it can be reused.
@@ -53,7 +54,8 @@ impl PageAllocator {
 
     /// Counts the number of pages currently linked in the `OFFSET_GC_PAGE` free list.
     pub fn free_page_count(&self, catalog_root: &PageGuard) -> Result<u32> {
-        self.buffer_manager.free_page_count(self.graph_id, catalog_root)
+        self.buffer_manager
+            .free_page_count(self.graph_id, catalog_root)
     }
 }
 
@@ -100,11 +102,22 @@ mod tests {
                             .collect::<Vec<_>>()
                     }));
                 }
-                handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().unwrap())
+                    .collect()
             });
             let unique: HashSet<u32> = got.iter().copied().collect();
-            assert_eq!(unique.len(), got.len(), "round {round}: a page was handed out twice");
-            assert_eq!(c.page_allocator.free_page_count(&c.catalog_root).unwrap(), 0, "round {round}");
+            assert_eq!(
+                unique.len(),
+                got.len(),
+                "round {round}: a page was handed out twice"
+            );
+            assert_eq!(
+                c.page_allocator.free_page_count(&c.catalog_root).unwrap(),
+                0,
+                "round {round}"
+            );
         }
     }
 }

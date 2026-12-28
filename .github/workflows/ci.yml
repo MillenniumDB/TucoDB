@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      use_hosted_macos:
+        description: "Use GitHub-hosted macos-latest instead of self-hosted Mac"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -21,17 +26,27 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: Run Clippy (tucodb)
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Run Clippy (tucodb default features)
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run Clippy (tucodb embedded-only)
+        run: cargo clippy --locked --no-default-features --features embedded --all-targets -- -D warnings
       - name: Run Clippy (tucodb wasm32)
         run: cargo clippy --locked --target wasm32-unknown-unknown --lib --no-default-features -- -D warnings
       - name: Run Clippy (tucodb_wasm wasm32)
         run: cargo clippy --locked -p tucodb_wasm --target wasm32-unknown-unknown -- -D warnings
       - name: Run Clippy (integration test runner)
         run: cargo clippy --locked -p run-integration-tests --all-targets -- -D warnings
+      - name: Check rustdoc (default and no-default features)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --no-deps --lib
+          cargo doc --locked --no-deps --lib --no-default-features
       - name: Verify crate packaging
         run: cargo package --locked --no-verify
 
@@ -41,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -62,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -82,7 +97,7 @@ jobs:
             source .venv/bin/activate
           fi
           python -m pip install --upgrade pip
-          pip install maturin pytest
+          pip install maturin pytest numpy
           maturin develop --manifest-path bindings/python/Cargo.toml
           pytest -v bindings/python/tests
 
@@ -92,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -114,6 +129,43 @@ jobs:
       - name: Run Node.js binding tests
         working-directory: bindings/node
         run: npm test
+
+  # Consolidates all macOS CI checks (Rust, server, E2E, Python, Node) onto a single runner.
+  # Defaults to the self-hosted Apple Silicon Mac to avoid GitHub's macOS ARM64 queue timeouts;
+  # pass use_hosted_macos=true on workflow_dispatch to run on macos-latest instead.
+  test-macos:
+    name: macOS (Rust, E2E, Python, Node)
+    runs-on: ${{ inputs.use_hosted_macos && 'macos-latest' || fromJSON('["self-hosted", "macOS", "ARM64"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure Cargo bin is on PATH
+        shell: bash
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run Rust test suites
+        run: cargo test --locked
+      - name: Run E2E MQL integration tests
+        run: ./scripts/run-tests.sh --no-color --failures-only
+      - name: Build and test Python bindings
+        shell: bash
+        run: |
+          rm -rf .venv
+          uv venv --python 3.11 .venv
+          source .venv/bin/activate
+          uv pip install maturin pytest numpy
+          maturin develop --manifest-path bindings/python/Cargo.toml
+          pytest -v bindings/python/tests
+      - name: Build and test Node.js bindings
+        working-directory: bindings/node
+        run: npm install && npm run build && npm run typecheck && npm test
 
   wasm-bindings:
     name: WASM Bindings & Browser E2E
@@ -159,3 +211,36 @@ jobs:
       - name: Run Playwright Browser E2E tests (WebKit)
         working-directory: bindings/wasm
         run: npm run test:browser:webkit
+
+  client-ts-and-ui:
+    name: TypeScript Client & Admin UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install and build Admin UI assets
+        working-directory: ui
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm install && npm run typecheck && npm run build
+      - name: Build CLI (with embedded server and Admin UI)
+        run: cargo build --locked --bin tucodb
+      - name: Install, build, and test @tucodb/client (Node)
+        working-directory: bindings/client-ts
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm install && npm run build && npm run typecheck && npm test
+      - name: Run @tucodb/client Playwright E2E test (Chromium)
+        working-directory: bindings/client-ts
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
+      - name: Run Admin UI Playwright E2E tests (Chromium)
+        working-directory: ui
+        run: |
+          npx playwright install chromium
+          npm test

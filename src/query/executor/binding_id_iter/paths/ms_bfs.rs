@@ -682,12 +682,9 @@ impl MsBfsKernel {
                         for t in &dfa.from_to_connections[s as usize] {
                             let target_state = t.to;
                             let target_is_final = dfa.is_final_state[target_state as usize];
-                            let mut cursor = self.provider.sorted_label_cursor(
-                                t.label_id,
-                                t.inverse,
-                                first_u,
-                                last_u,
-                            )?;
+                            let mut cursor = self
+                                .provider
+                                .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                             let visited = &mut self.visited;
                             let next_mask = &mut self.next_mask;
                             let mult = *multiple_final;
@@ -884,7 +881,8 @@ impl BindingIdIter for MsBfsJoinId {
                 let row_len = self.row_len;
                 let src_slice = &self.lhs_flat[bit * row_len..(bit + 1) * row_len];
                 ctx.binding_id.as_mut_slice().copy_from_slice(src_slice);
-                ctx.binding_id.write6(self.end_var.binding_id_pos, target_node);
+                ctx.binding_id
+                    .write6(self.end_var.binding_id_pos, target_node);
                 return Ok(true);
             }
             if !self.load_next_batch(ctx)? {
@@ -1057,10 +1055,7 @@ impl BindingIdIter for UnfixedMsBfs {
         match &mut self.seed {
             UnfixedSeedSource::AllNodes { iter } => *iter = None,
             UnfixedSeedSource::Transitions {
-                idx,
-                iter,
-                visited,
-                ..
+                idx, iter, visited, ..
             } => {
                 *idx = 0;
                 *iter = None;
@@ -1080,7 +1075,8 @@ impl BindingIdIter for UnfixedMsBfs {
                 let start_node = self.batch_sources[bit];
                 ctx.binding_id
                     .write6(self.start_var.binding_id_pos, start_node);
-                ctx.binding_id.write6(self.end_var.binding_id_pos, target_node);
+                ctx.binding_id
+                    .write6(self.end_var.binding_id_pos, target_node);
                 return Ok(true);
             }
             if !self.load_next_batch()? {
@@ -1105,7 +1101,10 @@ impl BindingIdIter for UnfixedMsBfs {
         };
         let dir = if self.reversed { "reverse" } else { "forward" };
         PlanNode::new("UnfixedComposite")
-            .with_details(format!("{} [ms-bfs, {}, {}]", self.description, seed_mode, dir))
+            .with_details(format!(
+                "{} [ms-bfs, {}, {}]",
+                self.description, seed_mode, dir
+            ))
             .with_kind(OperatorKind::Generic)
             .with_estimate(self.estimate)
     }

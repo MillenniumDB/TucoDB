@@ -3,7 +3,7 @@ use std::fmt;
 use crate::catalog::{IndexTarget, NodeName};
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::var::{Var, VarManager};
-use crate::storage::sparse_search::StopwordList;
+use crate::storage::sparse_search::{Bm25Backend, StemmerType, StopwordList};
 use crate::storage::text_search::{NormalizeType, TokenizeType};
 
 /// Target node specification inside an `INSERT` pattern.
@@ -103,8 +103,13 @@ pub enum UpdateAction {
         stopwords: StopwordList,
         k1: f64,
         b: f64,
+        backend: Bm25Backend,
+        stemmer: StemmerType,
     },
     DropBm25Index {
+        name: String,
+    },
+    Reindex {
         name: String,
     },
 }
@@ -125,7 +130,8 @@ impl UpdateAction {
             | Self::CreateTextIndex { .. }
             | Self::DropTextIndex { .. }
             | Self::CreateBm25Index { .. }
-            | Self::DropBm25Index { .. } => {}
+            | Self::DropBm25Index { .. }
+            | Self::Reindex { .. } => {}
         }
     }
 
@@ -144,7 +150,8 @@ impl UpdateAction {
             | Self::CreateTextIndex { .. }
             | Self::DropTextIndex { .. }
             | Self::CreateBm25Index { .. }
-            | Self::DropBm25Index { .. } => {}
+            | Self::DropBm25Index { .. }
+            | Self::Reindex { .. } => {}
         }
     }
 
@@ -200,7 +207,8 @@ impl UpdateAction {
             Self::CreateTextIndex { .. }
             | Self::DropTextIndex { .. }
             | Self::CreateBm25Index { .. }
-            | Self::DropBm25Index { .. } => {}
+            | Self::DropBm25Index { .. }
+            | Self::Reindex { .. } => {}
         }
     }
 }
@@ -294,12 +302,24 @@ impl fmt::Display for UpdateAction {
                 stopwords,
                 k1,
                 b,
+                backend,
+                stemmer,
             } => write!(
                 f,
-                "CreateBm25Index(\"{}\", target={}, property=\"{}\", normalization={}, tokenization={}, stopwords={}, k1={}, b={})",
-                name, target, property, normalization, tokenization, stopwords, k1, b
+                "CreateBm25Index(\"{}\", target={}, property=\"{}\", normalization={}, tokenization={}, stopwords={}, k1={}, b={}, backend={}, stemmer={})",
+                name,
+                target,
+                property,
+                normalization,
+                tokenization,
+                stopwords,
+                k1,
+                b,
+                backend.as_str(),
+                stemmer
             ),
             Self::DropBm25Index { name } => write!(f, "DropBm25Index(\"{}\")", name),
+            Self::Reindex { name } => write!(f, "Reindex(\"{}\")", name),
         }
     }
 }

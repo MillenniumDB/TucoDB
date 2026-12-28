@@ -10,7 +10,9 @@ use napi_derive::napi;
 
 use tucodb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
 use tucodb::catalog::tensor::validate_tensor;
-use tucodb::{DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value};
+use tucodb::{
+    DateTime, DateTimeType, Decimal, GraphCatalog, NodeName, Params, Tensor, TensorDType, Value,
+};
 
 const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MIN_SAFE_INT: i64 = -9_007_199_254_740_991;
@@ -28,8 +30,10 @@ impl JsTensor {
     /// `Float32Array`, `Float64Array` or `Tensor`, which keeps its own datatype.
     #[napi(constructor)]
     pub fn new(values: Unknown<'_>, dtype: Option<String>) -> napi::Result<Self> {
-        let dtype =
-            dtype.map(|name| TensorDType::from_name(&name)).transpose().map_err(invalid_arg)?;
+        let dtype = dtype
+            .map(|name| TensorDType::from_name(&name))
+            .transpose()
+            .map_err(invalid_arg)?;
 
         if let Some(data) = existing_tensor(values)? {
             let own = data.tensor_type().dtype;
@@ -112,7 +116,9 @@ fn existing_tensor(val: Unknown<'_>) -> NapiResult<Option<Tensor>> {
         return tensor.map(Some).map_err(invalid_arg);
     }
     // Fails unless the object was created by the `Tensor` class.
-    Ok(ClassInstance::<JsTensor>::from_unknown(val).ok().map(|t| t.data.clone()))
+    Ok(ClassInstance::<JsTensor>::from_unknown(val)
+        .ok()
+        .map(|t| t.data.clone()))
 }
 
 /// Self-contained query result value with graph entity IDs already resolved via `GraphCatalog`.
@@ -212,7 +218,9 @@ impl ResolvedValue {
                 }
                 obj.into_unknown(env)
             }
-            Self::Tensor(t) => JsTensor { data: t.clone() }.into_instance(env)?.into_unknown(env),
+            Self::Tensor(t) => JsTensor { data: t.clone() }
+                .into_instance(env)?
+                .into_unknown(env),
         }
     }
 
@@ -383,9 +391,9 @@ pub fn js_to_engine_value(val: Unknown<'_>) -> NapiResult<Value> {
                 let len = arr.len();
                 let mut out = Vec::with_capacity(len as usize);
                 for i in 0..len {
-                    let elem: Unknown = arr
-                        .get(i)?
-                        .ok_or_else(|| Error::new(Status::GenericFailure, "Array element missing"))?;
+                    let elem: Unknown = arr.get(i)?.ok_or_else(|| {
+                        Error::new(Status::GenericFailure, "Array element missing")
+                    })?;
                     out.push(js_to_engine_value(elem)?);
                 }
                 return Ok(Value::List(out));

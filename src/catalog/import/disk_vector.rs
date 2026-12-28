@@ -4,9 +4,9 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 #[cfg(feature = "bulk-import")]
 use std::fs::File;
+use std::io::Write;
 #[cfg(feature = "bulk-import")]
 use std::io::{Read, Seek, SeekFrom};
-use std::io::Write;
 use std::path::Path;
 #[cfg(feature = "bulk-import")]
 use std::path::PathBuf;
@@ -308,9 +308,8 @@ fn parallel_scatter<const N: usize>(
     }
 
     // Partition `dst` into disjoint per-thread, per-bucket slices without unsafe code.
-    let mut thread_buckets: Vec<Vec<&mut [[u8; N]]>> = (0..num_chunks)
-        .map(|_| Vec::with_capacity(256))
-        .collect();
+    let mut thread_buckets: Vec<Vec<&mut [[u8; N]]>> =
+        (0..num_chunks).map(|_| Vec::with_capacity(256)).collect();
     let mut rest = dst;
     for b in 0..256 {
         for (t, hist) in hists.iter().enumerate() {
@@ -1248,7 +1247,9 @@ mod tests {
             let mut disk_bpt = Vec::new();
             let mut mem_bpt = Vec::new();
 
-            let disk_res = disk_vec.create_bpt(&mut disk_bpt, perm, 10, NoStat).unwrap();
+            let disk_res = disk_vec
+                .create_bpt(&mut disk_bpt, perm, 10, NoStat)
+                .unwrap();
             let mem_res = mem_vec.create_bpt(&mut mem_bpt, perm, 10, NoStat).unwrap();
 
             assert_eq!(disk_vec.len(), mem_vec.len());
@@ -1269,8 +1270,12 @@ mod tests {
         let mut d_out = Vec::new();
         let mut m_out = Vec::new();
         assert_eq!(
-            empty_disk.create_bpt(&mut d_out, &identity, 0, NoStat).unwrap(),
-            empty_mem.create_bpt(&mut m_out, &identity, 0, NoStat).unwrap()
+            empty_disk
+                .create_bpt(&mut d_out, &identity, 0, NoStat)
+                .unwrap(),
+            empty_mem
+                .create_bpt(&mut m_out, &identity, 0, NoStat)
+                .unwrap()
         );
         assert_eq!(d_out, m_out);
         assert!(empty_disk.is_empty());
@@ -1287,8 +1292,12 @@ mod tests {
         let mut d_out = Vec::new();
         let mut m_out = Vec::new();
         assert_eq!(
-            tiny_disk.create_bpt(&mut d_out, &identity, 0, NoStat).unwrap(),
-            tiny_mem.create_bpt(&mut m_out, &identity, 0, NoStat).unwrap()
+            tiny_disk
+                .create_bpt(&mut d_out, &identity, 0, NoStat)
+                .unwrap(),
+            tiny_mem
+                .create_bpt(&mut m_out, &identity, 0, NoStat)
+                .unwrap()
         );
         assert_eq!(d_out, m_out);
         assert_eq!(tiny_disk.len(), 25);
@@ -1314,8 +1323,12 @@ mod tests {
         let mut d_out = Vec::new();
         let mut m_out = Vec::new();
         assert_eq!(
-            single_disk.create_bpt(&mut d_out, &identity, 0, NoStat).unwrap(),
-            single_mem.create_bpt(&mut m_out, &identity, 0, NoStat).unwrap()
+            single_disk
+                .create_bpt(&mut d_out, &identity, 0, NoStat)
+                .unwrap(),
+            single_mem
+                .create_bpt(&mut m_out, &identity, 0, NoStat)
+                .unwrap()
         );
         assert_eq!(d_out, m_out);
         assert_eq!(single_disk.len(), 5);
@@ -1410,7 +1423,11 @@ mod tests {
         for (n, keys) in [(300u32, 37u32), (200_000, 1_000), (200_000, 150_000)] {
             let input = keep_last_input(n, keys);
             let (kept, discarded) = run_keep_last(DiskVector::new_in_memory(), &input);
-            assert_eq!((kept, discarded), keep_last_model(&input), "n={n} keys={keys}");
+            assert_eq!(
+                (kept, discarded),
+                keep_last_model(&input),
+                "n={n} keys={keys}"
+            );
         }
     }
 

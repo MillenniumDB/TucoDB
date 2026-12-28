@@ -65,7 +65,11 @@ pub fn data_pages(s: usize, need: u32) -> u32 {
     let k0 = zero_waste_period(s) as u64;
     let lo = need / k0 * k0;
     let hi = lo + k0;
-    let nearest = if lo > 0 && need - lo <= hi - need { lo } else { hi };
+    let nearest = if lo > 0 && need - lo <= hi - need {
+        lo
+    } else {
+        hi
+    };
     if nearest.abs_diff(need) <= need / 2 {
         return nearest as u32;
     }
@@ -86,7 +90,10 @@ pub fn header_pages(capacity: u32) -> u32 {
 /// The page and byte offset in it of local slot `local`'s record, relative to the extent start.
 pub fn record_position(local: u32) -> (u32, usize) {
     let local = local as usize;
-    ((local / RECORDS_PER_PAGE) as u32, (local % RECORDS_PER_PAGE) * SLOT_RECORD_SIZE)
+    (
+        (local / RECORDS_PER_PAGE) as u32,
+        (local % RECORDS_PER_PAGE) * SLOT_RECORD_SIZE,
+    )
 }
 
 #[inline]
@@ -228,7 +235,9 @@ pub fn dir_entry_position(idx: usize) -> (usize, usize) {
 
 /// The index of the entry of `entries` (ordered by `first_slot`) that holds `slot`.
 pub fn find_extent(entries: &[ExtentEntry], slot: u32) -> Option<usize> {
-    let idx = entries.partition_point(|e| e.first_slot <= slot).checked_sub(1)?;
+    let idx = entries
+        .partition_point(|e| e.first_slot <= slot)
+        .checked_sub(1)?;
     (slot < entries[idx].end_slot()).then_some(idx)
 }
 
@@ -312,7 +321,9 @@ mod tests {
     #[test]
     fn zero_waste_at_the_cap_for_common_types() {
         // f32 and f64 at common embedding sizes.
-        for dim in [3usize, 64, 100, 128, 256, 384, 512, 768, 1024, 1536, 3072, 4096] {
+        for dim in [
+            3usize, 64, 100, 128, 256, 384, 512, 768, 1024, 1536, 3072, 4096,
+        ] {
             for elem in [4usize, 8] {
                 let s = dim * elem;
                 let pages = data_pages(s, EXTENT_CAP_PAGES);
@@ -354,10 +365,16 @@ mod tests {
         let rec = encode_alive_record(0x0000_1234_5678_9ABC, 2.5);
         assert_eq!(
             decode_record(&rec),
-            SlotRecord::Alive { entity_id: 0x1234_5678_9ABC, norm: 2.5 }
+            SlotRecord::Alive {
+                entity_id: 0x1234_5678_9ABC,
+                norm: 2.5
+            }
         );
         assert_eq!(decode_record(&encode_free_record(7)), SlotRecord::Free(7));
-        assert_eq!(decode_record(&encode_free_record(NO_FREE_SLOT)), SlotRecord::Free(NO_FREE_SLOT));
+        assert_eq!(
+            decode_record(&encode_free_record(NO_FREE_SLOT)),
+            SlotRecord::Free(NO_FREE_SLOT)
+        );
         let mut bad = rec;
         bad[6] = 9;
         assert_eq!(decode_record(&bad), SlotRecord::Corrupt(9));
@@ -381,7 +398,11 @@ mod tests {
         assert_eq!(e.total_pages(), 10);
         assert_eq!(e.first_data_page(), 41);
 
-        let mk = |first_slot, capacity| ExtentEntry { first_slot, capacity, ..e };
+        let mk = |first_slot, capacity| ExtentEntry {
+            first_slot,
+            capacity,
+            ..e
+        };
         let entries = [mk(0, 12), mk(12, 24), mk(36, 48)];
         assert_eq!(find_extent(&entries, 0), Some(0));
         assert_eq!(find_extent(&entries, 11), Some(0));
@@ -391,7 +412,10 @@ mod tests {
         assert_eq!(find_extent(&[], 0), None);
 
         assert_eq!(dir_entry_position(0), (0, DIR_HEADER_SIZE));
-        assert_eq!(dir_entry_position(DIR_ENTRIES_PER_PAGE), (1, DIR_HEADER_SIZE));
+        assert_eq!(
+            dir_entry_position(DIR_ENTRIES_PER_PAGE),
+            (1, DIR_HEADER_SIZE)
+        );
         const { assert!(DIR_HEADER_SIZE + DIR_ENTRIES_PER_PAGE * DIR_ENTRY_SIZE <= PAGE_SIZE) };
     }
 

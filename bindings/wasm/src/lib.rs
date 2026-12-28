@@ -15,13 +15,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use js_sys::{Array, Object, Reflect, Uint8Array};
 use tucodb::platform::time::Instant;
 use tucodb::{
-    BulkImporter, Database, DatabaseConfig, DatabaseStats, ExplainReport, GraphCatalog,
-    ImportConfig, ImportSummary, InterruptHook, MemFs, MutationSummary, OwnedWriteTransaction,
-    QueryResult as EngineQueryResult, RowStream as EngineRowStream, StatementOutput, Vfs,
+    BulkImporter, DEFAULT_IPC_BATCH_SIZE, Database, DatabaseConfig, DatabaseStats, ExplainReport,
+    GraphCatalog, ImportConfig, ImportSummary, InterruptHook, IpcBatchBuffer, IpcStreamWriter,
+    MemFs, MutationSummary, OwnedWriteTransaction, QueryResult as EngineQueryResult,
+    RowStream as EngineRowStream, StatementOutput, ValueResolver as CoreValueResolver, Vfs,
+    encode_ipc_batch_buffer,
 };
-use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
 use crate::errors::{invalid_arg, io_err, make_coded_err, to_js_err};
@@ -86,7 +88,11 @@ fn get_opt_u32(options: &JsValue, key: &str) -> Result<Option<u32>, JsValue> {
     Ok(Some(n as u32))
 }
 
-fn build_db_config(vfs: Vfs, options: &JsValue, allow_read_only: bool) -> Result<DatabaseConfig, JsValue> {
+fn build_db_config(
+    vfs: Vfs,
+    options: &JsValue,
+    allow_read_only: bool,
+) -> Result<DatabaseConfig, JsValue> {
     let mut cfg = DatabaseConfig::default().with_vfs(vfs);
     if !options.is_undefined() && !options.is_null() {
         if !options.is_object() {
@@ -170,13 +176,41 @@ fn extract_interrupt_hook(options: &JsValue) -> Result<Option<InterruptHook>, Js
 
 fn mutation_summary_to_js(summary: MutationSummary) -> Result<JsValue, JsValue> {
     let obj = Object::new();
-    set_prop(&obj, "nodesCreated", JsValue::from_f64(summary.nodes_created as f64))?;
-    set_prop(&obj, "nodesDeleted", JsValue::from_f64(summary.nodes_deleted as f64))?;
-    set_prop(&obj, "edgesCreated", JsValue::from_f64(summary.edges_created as f64))?;
-    set_prop(&obj, "edgesDeleted", JsValue::from_f64(summary.edges_deleted as f64))?;
-    set_prop(&obj, "labelsAdded", JsValue::from_f64(summary.labels_added as f64))?;
-    set_prop(&obj, "labelsRemoved", JsValue::from_f64(summary.labels_removed as f64))?;
-    set_prop(&obj, "propertiesSet", JsValue::from_f64(summary.properties_set as f64))?;
+    set_prop(
+        &obj,
+        "nodesCreated",
+        JsValue::from_f64(summary.nodes_created as f64),
+    )?;
+    set_prop(
+        &obj,
+        "nodesDeleted",
+        JsValue::from_f64(summary.nodes_deleted as f64),
+    )?;
+    set_prop(
+        &obj,
+        "edgesCreated",
+        JsValue::from_f64(summary.edges_created as f64),
+    )?;
+    set_prop(
+        &obj,
+        "edgesDeleted",
+        JsValue::from_f64(summary.edges_deleted as f64),
+    )?;
+    set_prop(
+        &obj,
+        "labelsAdded",
+        JsValue::from_f64(summary.labels_added as f64),
+    )?;
+    set_prop(
+        &obj,
+        "labelsRemoved",
+        JsValue::from_f64(summary.labels_removed as f64),
+    )?;
+    set_prop(
+        &obj,
+        "propertiesSet",
+        JsValue::from_f64(summary.properties_set as f64),
+    )?;
     set_prop(
         &obj,
         "propertiesRemoved",
@@ -198,8 +232,16 @@ fn mutation_summary_to_js(summary: MutationSummary) -> Result<JsValue, JsValue> 
 
 fn db_stats_to_js(stats: DatabaseStats) -> Result<JsValue, JsValue> {
     let obj = Object::new();
-    set_prop(&obj, "nodeCount", JsValue::from_f64(stats.node_count as f64))?;
-    set_prop(&obj, "edgeCount", JsValue::from_f64(stats.edge_count as f64))?;
+    set_prop(
+        &obj,
+        "nodeCount",
+        JsValue::from_f64(stats.node_count as f64),
+    )?;
+    set_prop(
+        &obj,
+        "edgeCount",
+        JsValue::from_f64(stats.edge_count as f64),
+    )?;
     set_prop(
         &obj,
         "nodeLabelCount",
@@ -215,14 +257,22 @@ fn db_stats_to_js(stats: DatabaseStats) -> Result<JsValue, JsValue> {
         "edgeKeyCount",
         JsValue::from_f64(stats.edge_key_count as f64),
     )?;
-    set_prop(&obj, "labelCount", JsValue::from_f64(stats.label_count as f64))?;
+    set_prop(
+        &obj,
+        "labelCount",
+        JsValue::from_f64(stats.label_count as f64),
+    )?;
     set_prop(&obj, "keyCount", JsValue::from_f64(stats.key_count as f64))?;
     set_prop(
         &obj,
         "secondaryIndexCount",
         JsValue::from_f64(stats.secondary_index_count as f64),
     )?;
-    set_prop(&obj, "pageCount", JsValue::from_f64(stats.page_count as f64))?;
+    set_prop(
+        &obj,
+        "pageCount",
+        JsValue::from_f64(stats.page_count as f64),
+    )?;
     Ok(obj.into())
 }
 
@@ -252,8 +302,16 @@ fn explain_report_to_js(report: ExplainReport) -> Result<JsValue, JsValue> {
     if let Some(rows) = report.result_rows {
         set_prop(&obj, "resultRows", JsValue::from_f64(rows as f64))?;
     }
-    set_prop(&obj, "totalVars", JsValue::from_f64(report.total_vars as f64))?;
-    set_prop(&obj, "namedVars", JsValue::from_f64(report.named_vars as f64))?;
+    set_prop(
+        &obj,
+        "totalVars",
+        JsValue::from_f64(report.total_vars as f64),
+    )?;
+    set_prop(
+        &obj,
+        "namedVars",
+        JsValue::from_f64(report.named_vars as f64),
+    )?;
     set_prop(
         &obj,
         "anonymousVars",
@@ -265,8 +323,16 @@ fn explain_report_to_js(report: ExplainReport) -> Result<JsValue, JsValue> {
 
 fn import_summary_to_js(summary: ImportSummary, total_secs: f64) -> Result<JsValue, JsValue> {
     let obj = Object::new();
-    set_prop(&obj, "nodeCount", JsValue::from_f64(summary.node_count as f64))?;
-    set_prop(&obj, "edgeCount", JsValue::from_f64(summary.edge_count as f64))?;
+    set_prop(
+        &obj,
+        "nodeCount",
+        JsValue::from_f64(summary.node_count as f64),
+    )?;
+    set_prop(
+        &obj,
+        "edgeCount",
+        JsValue::from_f64(summary.edge_count as f64),
+    )?;
     set_prop(
         &obj,
         "nodeLabelCount",
@@ -282,7 +348,11 @@ fn import_summary_to_js(summary: ImportSummary, total_secs: f64) -> Result<JsVal
         "edgeKeyCount",
         JsValue::from_f64(summary.edge_key_count as f64),
     )?;
-    set_prop(&obj, "totalPages", JsValue::from_f64(summary.total_pages as f64))?;
+    set_prop(
+        &obj,
+        "totalPages",
+        JsValue::from_f64(summary.total_pages as f64),
+    )?;
     set_prop(
         &obj,
         "parsingErrors",
@@ -359,10 +429,7 @@ fn resolve_engine_result(
     Ok(WasmQueryResult { columns, rows })
 }
 
-fn row_values_to_js_array(
-    values: &[ResolvedValue],
-    output: JsOutput,
-) -> Result<Array, JsValue> {
+fn row_values_to_js_array(values: &[ResolvedValue], output: JsOutput) -> Result<Array, JsValue> {
     let arr = Array::new_with_length(values.len() as u32);
     for (i, val) in values.iter().enumerate() {
         arr.set(i as u32, val.to_js(output)?);
@@ -396,10 +463,7 @@ impl WasmMemFs {
 
     #[wasm_bindgen(js_name = "readFile")]
     pub fn read_file(&self, path: &str) -> Result<Uint8Array, JsValue> {
-        let data = self
-            .fs
-            .read_file(path)
-            .map_err(|e| io_err(e.to_string()))?;
+        let data = self.fs.read_file(path).map_err(|e| io_err(e.to_string()))?;
         Ok(Uint8Array::from(data.as_slice()))
     }
 
@@ -682,7 +746,10 @@ impl WasmQueryResult {
     pub fn to_raw_rows(&self) -> Result<Array, JsValue> {
         let arr = Array::new_with_length(self.rows.len() as u32);
         for (i, row) in self.rows.iter().enumerate() {
-            arr.set(i as u32, row_values_to_js_array(row, JsOutput::Wire)?.into());
+            arr.set(
+                i as u32,
+                row_values_to_js_array(row, JsOutput::Wire)?.into(),
+            );
         }
         Ok(arr)
     }
@@ -814,6 +881,55 @@ impl WasmRowStream {
         Ok(arr)
     }
 
+    /// Pulls up to `size` rows (default: 1024) encoded as a standalone TIPC binary stream
+    /// (`Uint8Array`), or returns `null` when the stream is exhausted.
+    #[wasm_bindgen(js_name = "nextBatchIpc")]
+    pub fn next_batch_ipc(&mut self, size: Option<u32>) -> Result<JsValue, JsValue> {
+        let max_rows = size.unwrap_or(DEFAULT_BATCH_SIZE) as usize;
+        if max_rows == 0 {
+            return Err(invalid_arg("Batch size must be >= 1"));
+        }
+        let Some(state) = self.inner.as_mut() else {
+            return Ok(JsValue::NULL);
+        };
+        let started = Instant::now();
+        let catalog = Arc::clone(&state.catalog);
+        let mut resolver = CoreValueResolver::new(&catalog);
+        let mut batch = IpcBatchBuffer::new(self.columns.len(), max_rows);
+        let mut exhausted = false;
+        for _ in 0..max_rows {
+            match state.stream.next_row() {
+                Ok(Some(row)) => {
+                    if let Err(err) = batch.push_row(row.into_values(), &mut resolver) {
+                        self.inner = None;
+                        return Err(to_js_err(err));
+                    }
+                }
+                Ok(None) => {
+                    exhausted = true;
+                    break;
+                }
+                Err(err) => {
+                    self.inner = None;
+                    return Err(to_js_err(err));
+                }
+            }
+        }
+        if exhausted {
+            self.inner = None;
+        }
+        if batch.is_empty() {
+            return Ok(JsValue::NULL);
+        }
+        let bytes = encode_ipc_batch_buffer(
+            &self.columns,
+            &batch,
+            started.elapsed().as_secs_f64() * 1000.0,
+        )
+        .map_err(to_js_err)?;
+        Ok(Uint8Array::from(bytes.as_slice()).into())
+    }
+
     /// Pulls up to `size` rows (default: 1024) as a compact JS `Array<Array<QueryValue>>` for
     /// Worker RPC streaming without intermediate `WasmRow` allocations. Tensors and graph objects are
     /// in wire form (see [`JsOutput::Wire`]), not classes.
@@ -826,7 +942,10 @@ impl WasmRowStream {
         let batch = self.pull_batch_resolved(max_rows as usize)?;
         let arr = Array::new_with_length(batch.len() as u32);
         for (i, vals) in batch.into_iter().enumerate() {
-            arr.set(i as u32, row_values_to_js_array(&vals, JsOutput::Wire)?.into());
+            arr.set(
+                i as u32,
+                row_values_to_js_array(&vals, JsOutput::Wire)?.into(),
+            );
         }
         Ok(arr)
     }
@@ -916,7 +1035,9 @@ impl WasmWriteTransaction {
             )
         })?;
         let parsed_params = js_value_to_params(&params, tx.catalog().graph_id)?;
-        let result = tx.query_with_params(mql, &parsed_params).map_err(to_js_err)?;
+        let result = tx
+            .query_with_params(mql, &parsed_params)
+            .map_err(to_js_err)?;
         resolve_engine_result(result, tx.catalog()).map_err(to_js_err)
     }
 
@@ -1067,11 +1188,7 @@ impl WasmDatabase {
     /// - `options.readOnly = false` (default): instant zero-copy reads paired with a 4 KB
     ///   page-level Copy-On-Write overlay supporting full ACID writes and rollback.
     #[wasm_bindgen(js_name = "openBlob")]
-    pub fn open_blob(
-        path: &str,
-        blob: JsValue,
-        options: JsValue,
-    ) -> Result<WasmDatabase, JsValue> {
+    pub fn open_blob(path: &str, blob: JsValue, options: JsValue) -> Result<WasmDatabase, JsValue> {
         #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
         {
             use crate::overlay_vfs::{BlobReadOnlySource, CowOverlayBackend, CowOverlayVfs};
@@ -1081,11 +1198,7 @@ impl WasmDatabase {
                 .dyn_into()
                 .map_err(|_| invalid_arg("blob must be a browser File or Blob instance"))?;
             let read_only = get_opt_bool(&options, "readOnly")?.unwrap_or(false);
-            let db_file = if path.ends_with(".db") {
-                std::path::PathBuf::from(path)
-            } else {
-                Path::new(path).join("graph.db")
-            };
+            let db_file = std::path::PathBuf::from(path);
             let source = BlobReadOnlySource::new(blob)?;
             let overlay = CowOverlayVfs::from_single_source(&db_file, source, !read_only);
             let vfs = Vfs::custom(CowOverlayBackend::new(Arc::clone(&overlay)));
@@ -1094,7 +1207,9 @@ impl WasmDatabase {
         #[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
         {
             let _ = (path, blob, options);
-            Err(io_err("openBlob is only supported on single-threaded wasm32 Web Workers"))
+            Err(io_err(
+                "openBlob is only supported on single-threaded wasm32 Web Workers",
+            ))
         }
     }
 
@@ -1144,13 +1259,14 @@ impl WasmDatabase {
                 sources.push((base_dir.join(name), src));
             }
             if sources.is_empty() {
-                return Err(invalid_arg("files object must contain at least graph.db"));
+                return Err(invalid_arg("files object must contain a database file"));
             }
 
+            let target_file = sources[0].0.to_string_lossy().into_owned();
             let read_only = get_opt_bool(&options, "readOnly")?.unwrap_or(false);
             let overlay = CowOverlayVfs::from_sources(sources, !read_only);
             let vfs = Vfs::custom(CowOverlayBackend::new(Arc::clone(&overlay)));
-            Self::open_with_vfs(dir_path, vfs, &options, Some(overlay))
+            Self::open_with_vfs(&target_file, vfs, &options, Some(overlay))
         }
         #[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
         {
@@ -1187,8 +1303,8 @@ impl WasmDatabase {
     ) -> Result<JsValue, JsValue> {
         let start = Instant::now();
         let vfs = Vfs::custom(OpfsSahPoolBackend::new(Arc::clone(&opfs_pool.pool)));
-        let mut importer = BulkImporter::new_with_vfs(ImportConfig::default(), vfs)
-            .map_err(to_js_err)?;
+        let mut importer =
+            BulkImporter::new_with_vfs(ImportConfig::default(), vfs).map_err(to_js_err)?;
         let summary = importer.import_from_str(qm_text, path).map_err(to_js_err)?;
         import_summary_to_js(summary, start.elapsed().as_secs_f64())
     }
@@ -1227,6 +1343,61 @@ impl WasmDatabase {
         }
         let result = stream.collect_all().map_err(to_js_err)?;
         resolve_engine_result(result, db.catalog()).map_err(to_js_err)
+    }
+
+    /// Executes an MQL read query and returns the result encoded in TucoDB's columnar binary IPC
+    /// (TIPC) format as a single `Uint8Array` (zero per-cell JS allocations; transferable
+    /// zero-copy across Web Worker boundaries).
+    #[wasm_bindgen(js_name = "queryIpc")]
+    pub fn query_ipc(
+        &self,
+        mql: &str,
+        params: JsValue,
+        options: JsValue,
+    ) -> Result<Uint8Array, JsValue> {
+        let db = self.require_db()?;
+        let parsed_params = js_value_to_params(&params, db.catalog().graph_id)?;
+        let hook = extract_interrupt_hook(&options)?;
+        let batch_size = get_opt_u32(&options, "batchSize")?
+            .map(|n| n as usize)
+            .unwrap_or(DEFAULT_IPC_BATCH_SIZE)
+            .clamp(1, 65_536);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let mut stream = db
+            .query_stream_with_cancel(mql, &parsed_params, cancel_flag)
+            .map_err(to_js_err)?;
+        if hook.is_some() {
+            stream.set_interrupt_hook(hook);
+        }
+
+        let mut writer = IpcStreamWriter::new(Vec::with_capacity(4096));
+        let num_cols = stream.columns().len();
+        writer.write_schema(stream.columns()).map_err(to_js_err)?;
+
+        let mut resolver = CoreValueResolver::new(db.catalog());
+        let mut batch = IpcBatchBuffer::new(num_cols, batch_size);
+        let mut total_rows: u64 = 0;
+
+        while let Some(row) = stream.next_row().map_err(to_js_err)? {
+            batch
+                .push_row(row.into_values(), &mut resolver)
+                .map_err(to_js_err)?;
+            total_rows += 1;
+            if batch.num_rows() >= batch_size {
+                writer.write_batch_buffer(&batch).map_err(to_js_err)?;
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            writer.write_batch_buffer(&batch).map_err(to_js_err)?;
+        }
+        drop(stream);
+        writer
+            .write_eos(total_rows, started.elapsed().as_secs_f64() * 1000.0)
+            .map_err(to_js_err)?;
+        let bytes = writer.into_inner();
+        Ok(Uint8Array::from(bytes.as_slice()))
     }
 
     /// Opens a lazy, cancellable [`WasmRowStream`] for batched iteration.

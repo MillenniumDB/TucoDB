@@ -10,6 +10,7 @@ tensor_k*.meta
 
 # Local data and sources
 /data/
+/tmp_data/
 /src-cpp/
 
 # Python bindings

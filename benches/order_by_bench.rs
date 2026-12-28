@@ -151,8 +151,9 @@ fn parse_args() -> CliConfig {
             }
             "--compare" => {
                 i += 1;
-                cfg.compare_path =
-                    Some(PathBuf::from(args.get(i).expect("--compare requires a path")));
+                cfg.compare_path = Some(PathBuf::from(
+                    args.get(i).expect("--compare requires a path"),
+                ));
             }
             other => {
                 if !other.starts_with('-') && cfg.filter.is_none() {
@@ -556,8 +557,8 @@ fn build_micro_dataset(kind: MicroDatasetKind, n: usize) -> (Arc<[Binding]>, usi
                 let hour = rng.next_usize(24) as u8;
                 let min = rng.next_usize(60) as u8;
                 let sec = rng.next_usize(60) as u8;
-                let dt = DateTime::new_datetime(year, month, day, hour, min, sec, 0, Some(0))
-                    .unwrap();
+                let dt =
+                    DateTime::new_datetime(year, month, day, hour, min, sec, 0, Some(0)).unwrap();
                 b.set_by_id(1, Value::DateTime(dt));
             }
             MicroDatasetKind::StringSharedPrefix => {
@@ -575,7 +576,10 @@ fn build_micro_dataset(kind: MicroDatasetKind, n: usize) -> (Arc<[Binding]>, usi
                 b.set_by_id(1, Value::Int(v));
                 for col in 2..16 {
                     if col % 3 == 0 {
-                        b.set_by_id(col, Value::string(format!("payload_col{}_{}", col, i % 1000)));
+                        b.set_by_id(
+                            col,
+                            Value::string(format!("payload_col{}_{}", col, i % 1000)),
+                        );
                     } else {
                         b.set_by_id(col, Value::Int((i * col) as i64));
                     }
@@ -827,7 +831,11 @@ fn run_e2e_case(db: &Database, case: &E2eCase, cfg: &CliConfig) -> Result<CaseRe
         let delta = BufferPoolStats::delta(bp_after, bp_before);
 
         if cfg.warmup > 0 || i > 0 {
-            assert_eq!(res, expected, "Output mismatch in {} on iter {}", case.name, i);
+            assert_eq!(
+                res, expected,
+                "Output mismatch in {} on iter {}",
+                case.name, i
+            );
         } else {
             expected = res;
         }
@@ -923,7 +931,10 @@ fn print_result(r: &CaseResult, baseline: Option<&HashMap<String, BaselineEntry>
             }
             if r.page_hits > 0 && base.page_hits > 0 {
                 let hit_ratio = base.page_hits as f64 / r.page_hits as f64;
-                format!(" | {:6.2}x speed, {:5.2}x fewer hits{}", speedup, hit_ratio, warn)
+                format!(
+                    " | {:6.2}x speed, {:5.2}x fewer hits{}",
+                    speedup, hit_ratio, warn
+                )
             } else {
                 format!(" | {:6.2}x speed{}", speedup, warn)
             }

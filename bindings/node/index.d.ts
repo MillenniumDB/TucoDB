@@ -196,10 +196,14 @@ export declare class RowStream implements Iterable<Row>, AsyncIterable<Row>, Dis
   next(): Row | null;
   /** Synchronously pull up to `size` rows (default: 1024). */
   nextBatch(size?: number): Row[];
+  /** Synchronously pull up to `size` rows encoded as a TIPC binary buffer, or `null` when exhausted. */
+  nextBatchIpc(size?: number): Uint8Array | null;
   /** Asynchronously pull the next row on libuv's worker pool, or `null` when exhausted. */
   nextAsync(): Promise<Row | null>;
   /** Asynchronously pull up to `size` rows (default: 1024) on libuv's worker pool. */
   nextBatchAsync(size?: number): Promise<Row[]>;
+  /** Asynchronously pull up to `size` rows as a TIPC binary buffer on libuv's worker pool, or `null` when exhausted. */
+  nextBatchIpcAsync(size?: number): Promise<Uint8Array | null>;
   /** Synchronously collect all remaining rows into a materialized `QueryResult`. */
   collect(): QueryResult;
   /** Asynchronously collect all remaining rows into a materialized `QueryResult`. */
@@ -242,6 +246,16 @@ export declare class Database implements Disposable {
   query(mql: string, params?: Params, options?: QueryOptions): QueryResult;
   /** Asynchronously execute an MQL read query on libuv's worker thread pool. */
   queryAsync(mql: string, params?: Params, options?: QueryOptions): Promise<QueryResult>;
+  /** Synchronously execute a read query and return raw TIPC columnar binary bytes (`Uint8Array` / `Buffer`). */
+  queryIpc(mql: string, params?: Params, options?: IpcQueryOptions): Uint8Array;
+  /** Asynchronously execute a read query on libuv's worker pool and return raw TIPC bytes (`Uint8Array` / `Buffer`). */
+  queryIpcAsync(mql: string, params?: Params, options?: IpcQueryOptions): Promise<Uint8Array>;
+  /** Synchronously execute a read query via TIPC and return zero-copy columnar views (`IpcResult`). */
+  queryColumnar(mql: string, params?: Params, options?: IpcQueryOptions): IpcResult;
+  /** Asynchronously execute a read query via TIPC and return zero-copy columnar views (`IpcResult`). */
+  queryColumnarAsync(mql: string, params?: Params, options?: IpcQueryOptions): Promise<IpcResult>;
+  /** Lazily stream columnar `ColumnarBatch`es via TIPC on libuv's worker pool (`for await..of`). */
+  queryIpcStream(mql: string, params?: Params, options?: IpcQueryOptions): AsyncGenerator<ColumnarBatch>;
   /** Open a lazy, cancellable `RowStream` iterator (supports `for..of` and `for await..of`). */
   queryStream(mql: string, params?: Params, options?: QueryOptions): RowStream;
   /** Synchronously execute an MQL update statement inside an auto-committed write transaction. */
@@ -274,7 +288,7 @@ export declare class Database implements Disposable {
   [Symbol.dispose](): void;
 }
 
-/** Open an existing graph database folder (containing `graph.db`) or `.db` file. */
+/** Open an existing single-file database (any filename; magic number verified). */
 export declare function open(path: string, options?: OpenOptions): Database;
 
 /** Create and initialize a brand-new empty graph database folder or `.db` file. */
@@ -303,8 +317,163 @@ export declare function importStdin(
   options?: ImportOptions
 ): ImportSummary;
 
-/** Asynchronously stream a Quad Model (`.qm`) graph from `stdin` into `outputPath` on libuv's worker pool. */
+/** Asynchronously stream a Quad Model (`.qm`, `.qm.bz2`, or `.qm.gz`) graph from `stdin` into `outputPath` on libuv's worker pool. */
 export declare function importStdinAsync(
   outputPath: string,
   options?: ImportOptions
 ): Promise<ImportSummary>;
+
+export interface ServerOptions {
+  /** Bind address (default: `"127.0.0.1"`). */
+  host?: string;
+  /** Bind port (default: `7687`, `0` = ephemeral). */
+  port?: number;
+  /** Open database(s) in read-only mode. */
+  readOnly?: boolean;
+  /** Create the database file if missing (single-graph path mode). */
+  createIfMissing?: boolean;
+  /** Page buffer pool size per database in MB (default: `64`). */
+  bufferPoolMb?: number;
+  /** Bootstrap admin bearer token. */
+  adminToken?: string;
+  /** Allow binding to a non-loopback address without auth enabled. */
+  allowUnauthenticated?: boolean;
+  /** Default per-request query timeout in ms. */
+  timeoutMs?: number;
+  /** Maximum per-request query timeout in ms. */
+  maxTimeoutMs?: number;
+  /** Maximum concurrent query/mutation workers. */
+  maxConcurrent?: number;
+  /** Maximum upload size in MB for `.qm`/snapshot imports (default: 1024; `0` = unlimited). */
+  maxUploadMb?: number;
+  /** Allowed CORS origins (use `["*"]` for any origin). */
+  corsOrigins?: string[];
+  /** Run in multi-graph + namespace mode backed by this directory. */
+  dataDir?: string;
+  /** Serve the embedded Admin UI at `/ui/`. */
+  ui?: boolean;
+}
+
+export interface UiOptions extends ServerOptions {
+  /** Automatically open the Admin UI URL in the default browser (default: `true`). */
+  openBrowser?: boolean;
+}
+
+/** A running embedded TucoDB HTTP server (optionally serving the Admin UI at `/ui/`). */
+export declare class Server implements Disposable {
+  constructor(pathOrDb?: string | Database | null, options?: ServerOptions);
+
+  readonly url: string;
+  readonly uiUrl: string | null;
+  readonly uiEnabled: boolean;
+  readonly host: string;
+  readonly port: number;
+  readonly readOnly: boolean;
+  readonly isRunning: boolean;
+
+  /** Gracefully shut down the server and release database handles / OS file locks. Idempotent. */
+  stop(): void;
+  /** Alias for `stop()`. */
+  close(): void;
+
+  [Symbol.dispose](): void;
+}
+
+/** Start an embedded TucoDB HTTP server and return its `Server` handle. */
+export declare function serve(
+  pathOrDb?: string | Database | null,
+  options?: ServerOptions
+): Server;
+
+/** Start an embedded TucoDB server with Admin UI enabled at `/ui/` (optionally opening the browser). */
+export declare function ui(options: UiOptions): Server;
+export declare function ui(pathOrDb?: string | Database | null, options?: UiOptions): Server;
+
+// --- Columnar IPC (TIPC) protocol ---
+
+export interface IpcQueryOptions extends QueryOptions {
+  /** Maximum rows per `RecordBatch` frame (default: `4096`). */
+  batchSize?: number;
+}
+
+export declare const IPC_MIME_TYPE: "application/vnd.tucodb.ipc";
+export declare const IPC_VERSION: 1;
+
+export declare const ColumnEncoding: {
+  readonly Null: 0;
+  readonly Bool: 1;
+  readonly Int64: 2;
+  readonly Float64: 3;
+  readonly Decimal: 4;
+  readonly DateTime: 5;
+  readonly Utf8: 6;
+  readonly Label: 7;
+  readonly Key: 8;
+  readonly Edge: 9;
+  readonly Node: 10;
+  readonly FixedTensorF32: 11;
+  readonly FixedTensorF64: 12;
+  readonly VarTensor: 13;
+  readonly Mixed: 14;
+};
+
+export type ColumnEncoding = (typeof ColumnEncoding)[keyof typeof ColumnEncoding];
+
+export declare class ColumnView implements Iterable<QueryValue> {
+  readonly name: string;
+  readonly encoding: ColumnEncoding;
+  readonly length: number;
+  readonly nullCount: number;
+  readonly dim: number | null;
+  readonly validity: Uint8Array | null;
+
+  isValid(index: number): boolean;
+  isNull(index: number): boolean;
+  asInt64(): BigInt64Array | null;
+  asFloat64(): Float64Array | null;
+  asFloat32(): Float32Array | null;
+  asUint64(): BigUint64Array | null;
+  asBoolBitmap(): Uint8Array | null;
+  get(index: number): QueryValue;
+  toArray(): QueryValue[];
+  [Symbol.iterator](): IterableIterator<QueryValue>;
+}
+
+export declare class ColumnarBatch {
+  readonly columns: readonly string[];
+  readonly numRows: number;
+  readonly numCols: number;
+  readonly columnViews: readonly ColumnView[];
+
+  column(nameOrIndex: string | number): ColumnView;
+  toRows(): QueryValue[][];
+  toObjects(options?: ToObjectOptions): Record<string, QueryValue>[];
+  toColumns(options?: ToObjectOptions): Record<string, QueryValue[]>;
+}
+
+export declare class IpcResult implements Iterable<ColumnarBatch> {
+  readonly columns: readonly string[];
+  readonly batches: readonly ColumnarBatch[];
+  readonly totalRows: number;
+  readonly elapsedMs: number;
+  readonly length: number;
+
+  toRows(): QueryValue[][];
+  toObjects(options?: ToObjectOptions): Record<string, QueryValue>[];
+  toColumns(options?: ToObjectOptions): Record<string, QueryValue[]>;
+  [Symbol.iterator](): IterableIterator<ColumnarBatch>;
+}
+
+export type IpcFrame =
+  | { type: "schema"; columns: string[] }
+  | { type: "batch"; batch: ColumnarBatch }
+  | { type: "eos"; totalRows: number; elapsedMs: number }
+  | { type: "error"; code: string; message: string };
+
+export declare class IpcStreamDecoder {
+  readonly columns: readonly string[];
+  push(chunk: Uint8Array): IpcFrame[];
+  finish(): void;
+}
+
+export declare function decodeIpcStream(bytes: Uint8Array): IpcResult;

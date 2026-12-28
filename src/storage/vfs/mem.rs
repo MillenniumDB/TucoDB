@@ -1,6 +1,6 @@
 //! Lean in-memory virtual file system for `Vfs::Memory`.
 //!
-//! Unlike [`super::sim::SimFs`] (which duplicates every file and records every operation to model
+//! Unlike `super::sim::SimFs` (which duplicates every file and records every operation to model
 //! power-loss crashes), `MemFs` keeps a single mutable byte buffer per file behind an `Arc`, so
 //! removed files (such as committed rollback journals) reclaim their memory immediately once all
 //! open handles drop. It also enforces shared/exclusive advisory locks matching OS `flock`
@@ -265,6 +265,36 @@ impl MemFs {
         }
     }
 
+    pub(crate) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let norm_from = normalize_path(from);
+        let norm_to = normalize_path(to);
+        let mut st = self.lock();
+        match st.entries.get(&norm_from) {
+            Some(Entry::File(_)) => {}
+            Some(Entry::Dir) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    format!("{} is a directory", norm_from.display()),
+                ));
+            }
+            None => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("file {} does not exist", norm_from.display()),
+                ));
+            }
+        }
+        if matches!(st.entries.get(&norm_to), Some(Entry::Dir)) {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                format!("{} is a directory", norm_to.display()),
+            ));
+        }
+        let entry = st.entries.remove(&norm_from).unwrap();
+        st.entries.insert(norm_to, entry);
+        Ok(())
+    }
+
     pub(crate) fn create_dir_all(&self, dir: &Path) -> io::Result<()> {
         let norm = normalize_path(dir);
         if is_root(&norm) {
@@ -337,7 +367,10 @@ impl MemFile {
 
     pub(crate) fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         let start = usize::try_from(offset).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "offset exceeds addressable memory")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "offset exceeds addressable memory",
+            )
         })?;
         let end = start.checked_add(buf.len()).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "read range overflows usize")
@@ -356,7 +389,10 @@ impl MemFile {
     pub(crate) fn write_all_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
         self.check_writable()?;
         let start = usize::try_from(offset).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "offset exceeds addressable memory")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "offset exceeds addressable memory",
+            )
         })?;
         let end = start.checked_add(buf.len()).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "write range overflows usize")
@@ -380,7 +416,10 @@ impl MemFile {
     pub(crate) fn set_len(&self, len: u64) -> io::Result<()> {
         self.check_writable()?;
         let new_len = usize::try_from(len).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "length exceeds addressable memory")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "length exceeds addressable memory",
+            )
         })?;
         lock_inode(&self.inode).data.resize(new_len, 0);
         Ok(())
@@ -391,7 +430,10 @@ impl MemFile {
     }
 
     pub(crate) fn try_lock(&self, shared: bool) -> Result<(), FileLockError> {
-        let mut held = self.lock_mode.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self
+            .lock_mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let desired = if shared {
             LockMode::Shared
         } else {
@@ -435,7 +477,10 @@ impl MemFile {
 
 impl Drop for MemFile {
     fn drop(&mut self) {
-        let mode = *self.lock_mode.lock().unwrap_or_else(PoisonError::into_inner);
+        let mode = *self
+            .lock_mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(mode) = mode {
             let mut inode = lock_inode(&self.inode);
             match mode {

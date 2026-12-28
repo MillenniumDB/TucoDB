@@ -269,12 +269,9 @@ impl AllShortestDagCore {
             let last_u = run[run.len() - 1].node_id;
 
             for t in &self.dfa.from_to_connections[s as usize] {
-                let mut cursor = self.provider.sorted_label_cursor(
-                    t.label_id,
-                    t.inverse,
-                    first_u,
-                    last_u,
-                )?;
+                let mut cursor = self
+                    .provider
+                    .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                 let visited = &mut self.visited;
                 let next_level = &mut self.next_level;
                 cursor.scan_all_sorted::<false, _, _, _>(
@@ -282,17 +279,8 @@ impl AllShortestDagCore {
                     |e| e.node_id,
                     |entry, v, edge_id| {
                         record_dag_edge(
-                            visited,
-                            states,
-                            edges,
-                            next_level,
-                            entry.idx,
-                            v,
-                            t.to,
-                            next_dist,
-                            edge_id,
-                            t.label_id,
-                            t.inverse,
+                            visited, states, edges, next_level, entry.idx, v, t.to, next_dist,
+                            edge_id, t.label_id, t.inverse,
                         );
                         true
                     },
@@ -350,7 +338,8 @@ impl<const MULTIPLE_FINAL: bool> AllShortestWalksEnum<MULTIPLE_FINAL> {
     #[inline]
     fn write_binding_id(&self, ctx: &mut ExecutionContext) {
         let b6 = NodeId::new(self.core.current_target, ctx.graph_id).to_6_bytes();
-        ctx.binding_id.write_bytes::<6>(self.end.binding_id_pos, &b6);
+        ctx.binding_id
+            .write_bytes::<6>(self.end.binding_id_pos, &b6);
         if let Some(pv) = &self.path_var {
             let pid = PathStore::path_id_for_slot(pv.id);
             ctx.binding_id
@@ -386,7 +375,10 @@ impl<const MULTIPLE_FINAL: bool> BindingIdIter for AllShortestWalksEnum<MULTIPLE
                 let cur = self.core.get_state(cur_idx, ctx);
                 if self.core.dfa.is_final_state[cur.dfa_state as usize] {
                     let is_optimal = if MULTIPLE_FINAL {
-                        let best = *self.optimal_distances.entry(cur.node_id).or_insert(cur.dist);
+                        let best = *self
+                            .optimal_distances
+                            .entry(cur.node_id)
+                            .or_insert(cur.dist);
                         cur.dist == best
                     } else {
                         true
@@ -780,19 +772,15 @@ impl AllShortestWalksCheck {
 
         let mut fwd_deg: u64 = 0;
         for t in &self.dfa.from_to_connections[self.dfa.start_state as usize] {
-            fwd_deg = fwd_deg.saturating_add(
-                self.provider
-                    .degree_hint(start_id, t.label_id, t.inverse)?,
-            );
+            fwd_deg =
+                fwd_deg.saturating_add(self.provider.degree_hint(start_id, t.label_id, t.inverse)?);
         }
         let mut bwd_deg: u64 = 0;
         for (s, &is_acc) in self.dfa.is_final_state.iter().enumerate() {
             if is_acc {
                 for t in &self.dfa.reverse_connections[s] {
-                    bwd_deg = bwd_deg.saturating_add(
-                        self.provider
-                            .degree_hint(end_id, t.label_id, t.inverse)?,
-                    );
+                    bwd_deg = bwd_deg
+                        .saturating_add(self.provider.degree_hint(end_id, t.label_id, t.inverse)?);
                 }
             }
         }
@@ -848,12 +836,9 @@ impl AllShortestWalksCheck {
                     let last_u = run[run.len() - 1].node_id;
 
                     for t in &self.dfa.from_to_connections[s as usize] {
-                        let mut cursor = self.provider.sorted_label_cursor(
-                            t.label_id,
-                            t.inverse,
-                            first_u,
-                            last_u,
-                        )?;
+                        let mut cursor = self
+                            .provider
+                            .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                         let fwd_visited = &mut self.fwd_visited;
                         let bwd_visited = &self.bwd_visited;
                         let next_frontier = &mut self.next_frontier;
@@ -917,12 +902,9 @@ impl AllShortestWalksCheck {
                     let last_u = run[run.len() - 1].node_id;
 
                     for t in &self.dfa.reverse_connections[s as usize] {
-                        let mut cursor = self.provider.sorted_label_cursor(
-                            t.label_id,
-                            t.inverse,
-                            first_u,
-                            last_u,
-                        )?;
+                        let mut cursor = self
+                            .provider
+                            .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                         let fwd_visited = &self.fwd_visited;
                         let bwd_visited = &mut self.bwd_visited;
                         let next_frontier = &mut self.next_frontier;

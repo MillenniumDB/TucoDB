@@ -900,8 +900,7 @@ impl Op {
                     op.collect_vars(out);
                 }
             }
-            Self::Optional { left, right }
-            | Self::HashJoin { left, right, .. } => {
+            Self::Optional { left, right } | Self::HashJoin { left, right, .. } => {
                 left.collect_vars(out);
                 right.collect_vars(out);
             }
@@ -1288,7 +1287,12 @@ impl Op {
                 offset,
                 ..
             } => {
-                write!(f, "{}OpUnion({}", pad, if *all { "ALL" } else { "DISTINCT" })?;
+                write!(
+                    f,
+                    "{}OpUnion({}",
+                    pad,
+                    if *all { "ALL" } else { "DISTINCT" }
+                )?;
                 if let Some(l) = limit {
                     write!(f, " LIMIT {l}")?;
                 }

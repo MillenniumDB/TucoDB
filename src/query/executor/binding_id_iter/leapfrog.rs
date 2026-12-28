@@ -437,7 +437,8 @@ impl<const N: usize> BptTrieIter<N> {
                     return Ok(false);
                 };
                 if parent.can_seek_in_leaf(&target_rec)
-                    && let Some(idx) = parent.seek_in_pinned_leaf(cur_pos, &target_rec, &mut cur_rec)
+                    && let Some(idx) =
+                        parent.seek_in_pinned_leaf(cur_pos, &target_rec, &mut cur_rec)
                 {
                     if cur_rec <= cur_max {
                         self.keys[level] = Self::read_key(&cur_rec, col);
@@ -466,11 +467,7 @@ impl<const N: usize> BptTrieIter<N> {
     }
 
     #[inline]
-    fn next_level_cached(
-        &mut self,
-        level: usize,
-        cache: &mut BptQueryCache<N>,
-    ) -> Result<bool> {
+    fn next_level_cached(&mut self, level: usize, cache: &mut BptQueryCache<N>) -> Result<bool> {
         let col = self.columns[level];
         if col.record_pos + col.width == N {
             match &mut self.cursors[level] {
@@ -694,7 +691,8 @@ impl<const N: usize> TrieIter for BptTrieIter<N> {
                     return Ok(false);
                 };
                 if parent.can_seek_in_leaf(&target_rec)
-                    && let Some(idx) = parent.seek_in_pinned_leaf(cur_pos, &target_rec, &mut cur_rec)
+                    && let Some(idx) =
+                        parent.seek_in_pinned_leaf(cur_pos, &target_rec, &mut cur_rec)
                 {
                     if cur_rec <= cur_max {
                         self.keys[level] = Self::read_key(&cur_rec, col);
@@ -1123,16 +1121,19 @@ impl LeapfrogJoin {
             }
 
             if valid
-                && groups
-                    .iter()
-                    .all(|g| iters[g.iter_idx].supports_tail_enum(g.first_enum_lvl, g.targets.len()))
+                && groups.iter().all(|g| {
+                    iters[g.iter_idx].supports_tail_enum(g.first_enum_lvl, g.targets.len())
+                })
             {
                 let join_lvls = levels[..split].to_vec();
                 for g in &mut groups {
                     let mut dep = usize::MAX;
                     for (d, jl) in join_lvls.iter().enumerate() {
                         if jl.participants.iter().any(|&(idx, _)| idx == g.iter_idx)
-                            || jl.followers.iter().any(|f| f.follower_iter_idx == g.iter_idx)
+                            || jl
+                                .followers
+                                .iter()
+                                .any(|f| f.follower_iter_idx == g.iter_idx)
                         {
                             dep = d;
                         }
@@ -1194,7 +1195,10 @@ impl LeapfrogJoin {
 
     /// Prunes unreferenced anonymous enumeration targets from `enum_groups` so unused anonymous
     /// edge variables skip `BindingId` writes while still counting parallel edges for exact multiplicity.
-    pub fn prune_unreferenced_enum_targets(&mut self, referenced_anon: &std::collections::HashSet<Var>) {
+    pub fn prune_unreferenced_enum_targets(
+        &mut self,
+        referenced_anon: &std::collections::HashSet<Var>,
+    ) {
         // Build a map from `binding_id_pos` -> whether that var is needed
         let needed_positions: std::collections::HashSet<usize> = self
             .all_vars

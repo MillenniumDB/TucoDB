@@ -79,10 +79,8 @@ impl GreedyOptimizer {
                         }
 
                         // Option 1: Enum first, then filter by `ep_cand`
-                        let enum_then_ep = IndexNestedLoopPlan::new(
-                            enum_step.clone_box(),
-                            ep_cand.clone_box(),
-                        );
+                        let enum_then_ep =
+                            IndexNestedLoopPlan::new(enum_step.clone_box(), ep_cand.clone_box());
                         let enum_total = enum_then_ep.estimate_cost();
 
                         // Option 2: Bind `ep_cand` first, then run `PathPlan` as `Check`

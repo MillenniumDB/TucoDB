@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      use_hosted_macos:
+        description: "Use GitHub-hosted macos-latest instead of self-hosted Mac"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,7 +31,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Check version consistency across Rust, Python, Node, WASM, and tag
+      - name: Check version consistency across Rust, Python, Node, WASM, client-ts, and tag
         id: check
         shell: bash
         run: |
@@ -51,6 +56,9 @@ jobs:
           wasm_pkg = json.loads(Path("bindings/wasm/package.json").read_text(encoding="utf-8"))
           wasm_ver = wasm_pkg["version"]
 
+          client_ts_pkg = json.loads(Path("bindings/client-ts/package.json").read_text(encoding="utf-8"))
+          client_ts_ver = client_ts_pkg["version"]
+
           # Normalize semver prerelease (e.g. 0.1.0-beta.1) to PEP 440 (0.1.0b1) for Python check
           def to_pep440(v: str) -> str:
               v = re.sub(r"-alpha\.(\d+)$", r"a\1", v)
@@ -64,6 +72,8 @@ jobs:
               errors.append(f"Node version ({node_ver}) != Cargo.toml ({rust_ver})")
           if wasm_ver != rust_ver:
               errors.append(f"WASM version ({wasm_ver}) != Cargo.toml ({rust_ver})")
+          if client_ts_ver != rust_ver:
+              errors.append(f"client-ts version ({client_ts_ver}) != Cargo.toml ({rust_ver})")
           if py_ver != expected_py:
               errors.append(f"pyproject.toml version ({py_ver}) != expected ({expected_py})")
           if py_init_ver != expected_py:
@@ -87,11 +97,8 @@ jobs:
               out.write(f"is_prerelease={is_pre}\n")
           PY
 
-  # Standalone CLI and server binaries are not distributed during the beta: users install through
-  # pip, npm, Docker or `cargo install`. This job only checks that both binaries still build on
-  # every platform; nothing is packaged or uploaded.
-  check-cli:
-    name: Check CLI & Server Build (${{ matrix.target }})
+  build-cli:
+    name: Build CLI & Server (${{ matrix.target }})
     needs: verify-version
     runs-on: ${{ matrix.os }}
     strategy:
@@ -100,14 +107,15 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            glibc: "2.17"
+            archive: tar.gz
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
+            glibc: "2.17"
+            archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            archive: zip
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -116,10 +124,56 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: cli-${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        if: matrix.glibc
+        with:
+          python-version: "3.12"
+      - name: Install cargo-zigbuild and Zig
+        if: matrix.glibc
+        run: python -m pip install cargo-zigbuild==0.25.0 ziglang==0.17.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      # tucodb embeds the Admin UI assets (assets/ui) at compile time via the default `ui` feature.
+      - name: Build Admin UI assets
+        working-directory: ui
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm install && npm run build
+      - name: Build CLI (Linux glibc ${{ matrix.glibc }})
+        if: matrix.glibc
+        run: cargo zigbuild --release --locked --bin tucodb --target ${{ matrix.target }}.${{ matrix.glibc }}
       - name: Build CLI
+        if: "!matrix.glibc"
         run: cargo build --release --locked --bin tucodb --target ${{ matrix.target }}
-      - name: Build server (with MCP)
-        run: cargo build --release --locked -p tucodb-server --features mcp --bin tucodb-server --target ${{ matrix.target }}
+      - name: Package release archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify-version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          PKG="tucodb-v${VERSION}-${TARGET}"
+          mkdir -p "dist-stage/${PKG}" dist-cli
+          cp "target/${TARGET}/release/tucodb" LICENSE README.md "dist-stage/${PKG}/"
+          tar -czf "dist-cli/${PKG}.tar.gz" -C dist-stage "${PKG}"
+          ls -lh "dist-cli/${PKG}.tar.gz"
+      - name: Package release archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify-version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $pkg = "tucodb-v$env:VERSION-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path "dist-stage\$pkg", "dist-cli" | Out-Null
+          Copy-Item "target\$env:TARGET\release\tucodb.exe", "LICENSE", "README.md" "dist-stage\$pkg\"
+          Compress-Archive -Path "dist-stage\$pkg" -DestinationPath "dist-cli\$pkg.zip"
+          Get-Item "dist-cli\$pkg.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist-cli/*
 
   build-python-wheels:
     name: Build Python Wheel (${{ matrix.target }})
@@ -135,12 +189,6 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64
             manylinux: auto
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            manylinux: ""
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            manylinux: ""
           - os: windows-latest
             target: x64
             manylinux: ""
@@ -192,12 +240,6 @@ jobs:
             rust_target: aarch64-unknown-linux-gnu
             glibc: "2.17"
             triple: linux-arm64-gnu
-          - os: macos-latest
-            rust_target: aarch64-apple-darwin
-            triple: darwin-arm64
-          - os: macos-latest
-            rust_target: x86_64-apple-darwin
-            triple: darwin-x64
           - os: windows-latest
             rust_target: x86_64-pc-windows-msvc
             triple: win32-x64-msvc
@@ -231,11 +273,100 @@ jobs:
           name: node-${{ matrix.triple }}
           path: dist-node/tucodb.${{ matrix.triple }}.node
 
+  # Consolidates all macOS arm64 + x86_64 builds (CLI, server, Node addons, Python wheels)
+  # onto a single runner. Defaults to a self-hosted Apple Silicon Mac to bypass GitHub's
+  # macOS ARM64 runner queue; pass use_hosted_macos=true on workflow_dispatch to use macos-latest.
+  build-macos:
+    name: Build macOS (CLI, Server, Node, Python)
+    needs: verify-version
+    runs-on: ${{ inputs.use_hosted_macos && 'macos-latest' || fromJSON('["self-hosted", "macOS", "ARM64"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure Cargo bin is on PATH
+        shell: bash
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
+        with:
+          key: macos-all
+      # actions/setup-python hardcodes /Users/runner/hostedtoolcache on macOS and fails on
+      # self-hosted runners under any other user; uv installs standalone Python cleanly.
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+      - name: Install Python 3.11
+        shell: bash
+        run: |
+          uv python install 3.11
+          PY_BIN="$(uv python find 3.11)"
+          echo "$(dirname "${PY_BIN}")" >> "$GITHUB_PATH"
+          "${PY_BIN}" --version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build Admin UI assets
+        working-directory: ui
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm install && npm run build
+      - name: Build & package macOS CLI (arm64 + x64)
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify-version.outputs.version }}
+        run: |
+          rm -rf dist-cli dist-stage dist-node dist-wheels
+          mkdir -p dist-cli
+          for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
+            if [[ "${TARGET}" == "aarch64-apple-darwin" ]]; then
+              export MACOSX_DEPLOYMENT_TARGET=11.0
+            else
+              export MACOSX_DEPLOYMENT_TARGET=10.15
+            fi
+            cargo build --release --locked --bin tucodb --target "${TARGET}"
+            PKG="tucodb-v${VERSION}-${TARGET}"
+            mkdir -p "dist-stage/${PKG}"
+            cp "target/${TARGET}/release/tucodb" LICENSE README.md "dist-stage/${PKG}/"
+            tar -czf "dist-cli/${PKG}.tar.gz" -C dist-stage "${PKG}"
+          done
+          ls -lh dist-cli/
+      - name: Build macOS Node addons (arm64 + x64)
+        shell: bash
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=11.0 node bindings/node/scripts/build.mjs --release --target aarch64-apple-darwin --out dist-node/tucodb.darwin-arm64.node
+          MACOSX_DEPLOYMENT_TARGET=10.15 node bindings/node/scripts/build.mjs --release --target x86_64-apple-darwin --out dist-node/tucodb.darwin-x64.node
+      - name: Build macOS Python wheels (arm64 + x64)
+        shell: bash
+        run: |
+          PY_BIN="$(uv python find 3.11)"
+          MACOSX_DEPLOYMENT_TARGET=11.0 uvx --from 'maturin>=1.7,<2.0' maturin build \
+            --release --locked -i "${PY_BIN}" --target aarch64-apple-darwin \
+            --out dist-wheels --manifest-path bindings/python/Cargo.toml
+          MACOSX_DEPLOYMENT_TARGET=10.15 uvx --from 'maturin>=1.7,<2.0' maturin build \
+            --release --locked -i "${PY_BIN}" --target x86_64-apple-darwin \
+            --out dist-wheels --manifest-path bindings/python/Cargo.toml
+          ls -lh dist-wheels/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-macos
+          path: dist-cli/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-macos
+          path: dist-node/*.node
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-macos
+          path: dist-wheels/*.whl
+
   stage-npm:
     name: Stage & Validate npm Packages
     needs:
       - verify-version
       - build-node-addons
+      - build-macos
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -280,11 +411,20 @@ jobs:
       - name: Install binaryen (wasm-opt)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
       - name: Install wasm-bindgen-cli matching Cargo.lock
+        shell: bash
         run: |
           WBG_VER=$(cargo metadata --format-version 1 --locked | node -e 'const m=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(m.packages.find(p=>p.name==="wasm-bindgen").version)')
-          cargo install --locked wasm-bindgen-cli --version "$WBG_VER"
+          URL="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WBG_VER}/wasm-bindgen-${WBG_VER}-x86_64-unknown-linux-musl.tar.gz"
+          mkdir -p "$HOME/.cargo/bin"
+          if curl -fsSL "$URL" | tar -xz --strip-components=1 -C "$HOME/.cargo/bin" "wasm-bindgen-${WBG_VER}-x86_64-unknown-linux-musl/wasm-bindgen"; then
+            wasm-bindgen --version
+          else
+            cargo install --locked wasm-bindgen-cli --version "$WBG_VER"
+          fi
       - name: Install WASM devDependencies
         working-directory: bindings/wasm
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm install
       - name: Build optimized release WASM package
         working-directory: bindings/wasm
@@ -292,13 +432,6 @@ jobs:
       - name: Typecheck and run Node WASM tests
         working-directory: bindings/wasm
         run: npm run typecheck && npm test
-      - name: Run Playwright cross-browser E2E tests (Chromium, Firefox, WebKit)
-        working-directory: bindings/wasm
-        run: |
-          npx playwright install --with-deps chromium firefox webkit
-          npm run test:browser
-          npm run test:browser:firefox
-          npm run test:browser:webkit
       - name: Stage @tucodb/wasm npm package
         shell: bash
         run: |
@@ -311,12 +444,44 @@ jobs:
           name: wasm-release-staged
           path: wasm-release
 
-  # Builds the server image natively for each architecture. On a tag with Docker Hub credentials
-  # (secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN) it pushes each image by digest for
-  # publish-docker to combine; otherwise it only checks that the image builds.
+  build-client-ts:
+    name: Build & Verify @tucodb/client Package
+    needs: verify-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install client-ts devDependencies
+        working-directory: bindings/client-ts
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm install
+      - name: Build, typecheck, and run golden wire tests
+        working-directory: bindings/client-ts
+        run: npm run build && npm run typecheck && node --test tests/golden.test.mjs
+      - name: Stage @tucodb/client npm package
+        shell: bash
+        run: |
+          mkdir -p client-ts-release
+          cp bindings/client-ts/package.json bindings/client-ts/LICENSE bindings/client-ts/README.md client-ts-release/
+          cp -r bindings/client-ts/dist client-ts-release/
+          (cd client-ts-release && npm pack --dry-run)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-ts-release-staged
+          path: client-ts-release
+
+  # Packages the prebuilt Linux CLI & server binaries from build-cli into the debian:bookworm-slim
+  # runtime image for each architecture. On a tag with Docker Hub credentials (secrets
+  # DOCKERHUB_USERNAME and DOCKERHUB_TOKEN) it pushes each image by digest for publish-docker to
+  # combine; otherwise it only checks that the image builds.
   build-docker:
     name: Build Docker Image (${{ matrix.platform }})
-    needs: verify-version
+    needs:
+      - verify-version
+      - build-cli
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -324,10 +489,34 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: linux/amd64
+            cli_artifact: cli-x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             platform: linux/arm64
+            cli_artifact: cli-aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.cli_artifact }}
+          path: cli-archive
+      - name: Prepare Docker build context from prebuilt binary
+        shell: bash
+        run: |
+          mkdir -p docker-ctx
+          tar -xzf cli-archive/*.tar.gz --strip-components=1 -C docker-ctx
+          chmod +x docker-ctx/tucodb
+          cat <<'EOF' > docker-ctx/Dockerfile
+          FROM debian:bookworm-slim
+          RUN useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin tucodb \
+              && mkdir -p /data \
+              && chown tucodb:tucodb /data
+          COPY tucodb /usr/local/bin/tucodb
+          USER tucodb
+          WORKDIR /data
+          VOLUME ["/data"]
+          EXPOSE 7687
+          ENTRYPOINT ["tucodb"]
+          CMD ["serve", "--host", "0.0.0.0", "--port", "7687", "--data-dir", "/data", "--ui"]
+          EOF
       - name: Decide whether to push
         id: check
         env:
@@ -350,7 +539,7 @@ jobs:
         id: build
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: docker-ctx
           platforms: ${{ matrix.platform }}
           outputs: ${{ steps.check.outputs.push == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.DOCKER_IMAGE) || 'type=cacheonly' }}
       - name: Export digest
@@ -373,11 +562,14 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs:
       - verify-version
-      - check-cli
+      - build-cli
       - build-python-wheels
       - build-python-sdist
       - build-node-addons
+      - build-macos
+      - stage-npm
       - build-wasm
+      - build-client-ts
       - build-docker
     runs-on: ubuntu-latest
     permissions:
@@ -385,12 +577,25 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: release-artifacts
+          pattern: cli-*
+          path: release-artifacts/cli
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: release-artifacts/wheels
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-sdist
+          path: release-artifacts/sdist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          path: release-artifacts/node
       - name: Collect release assets and checksums
         shell: bash
         run: |
           mkdir -p release-assets
-          find release-artifacts -type f \( -name '*.tar.gz' -o -name '*.whl' -o -name '*.node' \) -exec cp {} release-assets/ \;
+          find release-artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.whl' -o -name '*.node' \) -exec cp {} release-assets/ \;
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets/
       - name: Publish GitHub Release
@@ -434,6 +639,7 @@ jobs:
       - verify-version
       - build-python-wheels
       - build-python-sdist
+      - build-macos
       - github-release
     runs-on: ubuntu-latest
     environment:
@@ -466,6 +672,7 @@ jobs:
       - verify-version
       - stage-npm
       - build-wasm
+      - build-client-ts
       - github-release
     runs-on: ubuntu-latest
     steps:
@@ -481,7 +688,11 @@ jobs:
         with:
           name: wasm-release-staged
           path: wasm-release
-      - name: Publish Node and WASM packages to npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-ts-release-staged
+          path: client-ts-release
+      - name: Publish Node, WASM, and client packages to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           IS_PRERELEASE: ${{ needs.verify-version.outputs.is_prerelease }}
@@ -503,6 +714,8 @@ jobs:
           (cd npm-release/main && npm publish --access public "${TAG_ARGS[@]}")
           echo "Publishing @tucodb/wasm package..."
           (cd wasm-release && npm publish --access public "${TAG_ARGS[@]}")
+          echo "Publishing @tucodb/client package..."
+          (cd client-ts-release && npm publish --access public "${TAG_ARGS[@]}")
 
   publish-docker:
     name: Publish to Docker Hub

@@ -43,7 +43,10 @@ impl fmt::Display for AggregateKind {
 pub enum LogicalExpr {
     Var(Var),
     Param(String),
-    Property { var: Var, key: String },
+    Property {
+        var: Var,
+        key: String,
+    },
     Labels(Box<LogicalExpr>),
     Properties(Box<LogicalExpr>),
     Str(Box<LogicalExpr>),
@@ -56,6 +59,13 @@ pub enum LogicalExpr {
         metric: DistanceMetric,
         lhs: Box<LogicalExpr>,
         rhs: Box<LogicalExpr>,
+    },
+    Bm25Score {
+        object: Box<LogicalExpr>,
+        index_name: Box<LogicalExpr>,
+        query: Box<LogicalExpr>,
+        k1: Option<Box<LogicalExpr>>,
+        b: Option<Box<LogicalExpr>>,
     },
     Regex {
         text: Box<LogicalExpr>,
@@ -112,11 +122,7 @@ impl LogicalExpr {
             }
             Self::Var(_) | Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_properties(out),
-            Self::Labels(e)
-            | Self::Properties(e)
-            | Self::Str(e)
-            | Self::Len(e)
-            | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_properties(out)
             }
             Self::Aggregate { expr, .. } => {
@@ -163,6 +169,23 @@ impl LogicalExpr {
                 expr.collect_properties(out);
                 if let Some(f) = form {
                     f.collect_properties(out);
+                }
+            }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.collect_properties(out);
+                index_name.collect_properties(out);
+                query.collect_properties(out);
+                if let Some(k) = k1 {
+                    k.collect_properties(out);
+                }
+                if let Some(b) = b {
+                    b.collect_properties(out);
                 }
             }
         }
@@ -249,6 +272,23 @@ impl LogicalExpr {
                     f.collect_derived_exprs(out);
                 }
             }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.collect_derived_exprs(out);
+                index_name.collect_derived_exprs(out);
+                query.collect_derived_exprs(out);
+                if let Some(k) = k1 {
+                    k.collect_derived_exprs(out);
+                }
+                if let Some(b) = b {
+                    b.collect_derived_exprs(out);
+                }
+            }
         }
     }
     /// Appends all unique parameter names referenced in this expression in traversal order.
@@ -261,11 +301,7 @@ impl LogicalExpr {
             }
             Self::Var(_) | Self::Property { .. } | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_params(out),
-            Self::Labels(e)
-            | Self::Properties(e)
-            | Self::Str(e)
-            | Self::Len(e)
-            | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_params(out)
             }
             Self::Aggregate { expr, .. } => {
@@ -314,6 +350,23 @@ impl LogicalExpr {
                     f.collect_params(out);
                 }
             }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.collect_params(out);
+                index_name.collect_params(out);
+                query.collect_params(out);
+                if let Some(k) = k1 {
+                    k.collect_params(out);
+                }
+                if let Some(b) = b {
+                    b.collect_params(out);
+                }
+            }
         }
     }
 
@@ -325,11 +378,7 @@ impl LogicalExpr {
             }
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_referenced_vars(out),
-            Self::Labels(e)
-            | Self::Properties(e)
-            | Self::Str(e)
-            | Self::Len(e)
-            | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_vars(out)
             }
             Self::Aggregate { expr, .. } => {
@@ -378,6 +427,23 @@ impl LogicalExpr {
                     f.collect_vars(out);
                 }
             }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.collect_vars(out);
+                index_name.collect_vars(out);
+                query.collect_vars(out);
+                if let Some(k) = k1 {
+                    k.collect_vars(out);
+                }
+                if let Some(b) = b {
+                    b.collect_vars(out);
+                }
+            }
         }
     }
 
@@ -387,11 +453,7 @@ impl LogicalExpr {
             Self::Var(v) | Self::Property { var: v, .. } => var_mgr.refresh_var(v),
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.refresh_vars(var_mgr),
-            Self::Labels(e)
-            | Self::Properties(e)
-            | Self::Str(e)
-            | Self::Len(e)
-            | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
                 e.refresh_vars(var_mgr)
             }
             Self::Aggregate { expr, .. } => {
@@ -440,6 +502,23 @@ impl LogicalExpr {
                     f.refresh_vars(var_mgr);
                 }
             }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.refresh_vars(var_mgr);
+                index_name.refresh_vars(var_mgr);
+                query.refresh_vars(var_mgr);
+                if let Some(k) = k1 {
+                    k.refresh_vars(var_mgr);
+                }
+                if let Some(b) = b {
+                    b.refresh_vars(var_mgr);
+                }
+            }
         }
     }
 }
@@ -460,6 +539,22 @@ impl fmt::Display for LogicalExpr {
             } => write!(f, "NORMALIZE({}, {})", expr, fm),
             Self::Normalize { expr, form: None } => write!(f, "NORMALIZE({})", expr),
             Self::TensorDistance { metric, lhs, rhs } => write!(f, "{}({}, {})", metric, lhs, rhs),
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                write!(f, "BM25_SCORE({}, {}, {}", object, index_name, query)?;
+                if let Some(k) = k1 {
+                    write!(f, ", {}", k)?;
+                }
+                if let Some(b) = b {
+                    write!(f, ", {}", b)?;
+                }
+                write!(f, ")")
+            }
             Self::Regex {
                 text,
                 pattern,

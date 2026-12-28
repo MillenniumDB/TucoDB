@@ -746,7 +746,10 @@ fn main() -> Result<()> {
                 } else {
                     0.0
                 };
-                format!(" | {:6.2}x speed, {:5.2}x fewer hits{}", speedup, hit_ratio, row_warn)
+                format!(
+                    " | {:6.2}x speed, {:5.2}x fewer hits{}",
+                    speedup, hit_ratio, row_warn
+                )
             } else {
                 String::new()
             }

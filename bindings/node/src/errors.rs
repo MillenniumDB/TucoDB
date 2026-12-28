@@ -9,15 +9,11 @@ pub fn to_napi_err(err: DatabaseError) -> Error {
             (Status::InvalidArg, "ERR_TUCODB_PARAMETER")
         }
         DatabaseError::DatabaseLocked(_) => (Status::GenericFailure, "ERR_TUCODB_LOCKED"),
-        DatabaseError::CorruptedDatabase(_, _) => {
-            (Status::GenericFailure, "ERR_TUCODB_CORRUPTED")
-        }
+        DatabaseError::CorruptedDatabase(_, _) => (Status::GenericFailure, "ERR_TUCODB_CORRUPTED"),
         DatabaseError::IncompatibleFormatVersion { .. } => {
             (Status::GenericFailure, "ERR_TUCODB_INCOMPATIBLE_FORMAT")
         }
-        DatabaseError::NeedsRecovery(_) => {
-            (Status::GenericFailure, "ERR_TUCODB_NEEDS_RECOVERY")
-        }
+        DatabaseError::NeedsRecovery(_) => (Status::GenericFailure, "ERR_TUCODB_NEEDS_RECOVERY"),
         DatabaseError::QueryExecution(_) => (Status::GenericFailure, "ERR_TUCODB_QUERY"),
         DatabaseError::Interrupted => (Status::Cancelled, "ERR_TUCODB_INTERRUPTED"),
         _ => (Status::GenericFailure, "ERR_TUCODB"),

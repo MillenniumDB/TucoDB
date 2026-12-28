@@ -45,9 +45,11 @@ rust-db/
 │   │   ├── stream.rs           # NDJSON streaming bridge with disconnect cancellation
 │   │   ├── snapshot.rs         # Consistent read-permit snapshot export/import (.tar/bundle)
 │   │   ├── mcp.rs              # Optional MCP server adapter (#[cfg(feature = "mcp")])
+│   │   ├── ui.rs               # Embedded static Admin UI assets (#[cfg(feature = "ui")])
 │   │   └── error.rs            # DatabaseError -> HTTP status + machine error code
 │   └── tests/
 │       └── http_api_test.rs    # End-to-end HTTP integration tests (ephemeral port 0)
+├── ui/                         # Optional lightweight Admin UI SPA (built & embedded via `ui` feature)
 ├── bindings/
 │   ├── python/
 │   │   ├── Cargo.toml          # optional `server` feature -> depends on tucodb-server
@@ -134,7 +136,7 @@ In `--data-dir` mode, graph operations are scoped under `/v1/dbs/{name}/...`. In
 | `GET /v1/dbs/{name}/snapshot` | `admin` | Flush + hold read permit briefly to stream a consistent graph snapshot (`graph.db`) | `application/x-tar` (or bundle) stream |
 | `POST /v1/dbs/{name}/snapshot` | `admin` | Restore/upload a graph snapshot into a new graph | `{ "name": "...", "restored": true }` |
 | `GET /v1/tokens` | `admin` | List token metadata (ID, label, role, graphs, created_at — never secrets) | `{ "tokens": [...] }` |
-| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["family"] }`) | `{ "id": "...", "token": "hdb_..." }` *(shown once)* |
+| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["family"] }`) | `{ "id": "...", "token": "tdb_..." }` *(shown once)* |
 | `DELETE /v1/tokens/{id}` | `admin` | Revoke a token immediately | `{ "id": "...", "revoked": true }` |
 
 #### Per-Graph Query & Data Endpoints (`/v1/dbs/{name}/...` or `/v1/...` for `default`)
@@ -346,8 +348,6 @@ When `bindings/python` compiles with the `tucodb-server` Rust crate embedded:
 ---
 
 ## 7. Embedded Admin UI (`/ui`)
-
-> **Removed.** The Admin UI, the server's `ui` feature, `--ui` and `tucodb ui` were removed in favour of the WebAssembly browser playground in `ui/` ([ui_plan.md](ui_plan.md)). Serving the playground from the server, with a remote connection, is on that plan's backlog. This section and Phases 6a–6b are kept as history.
 
 Provide an optional, self-contained web studio inspired by **PocketBase / Qdrant Dashboard / Neo4j Browser** (rather than a heavy enterprise pgAdmin clone).
 

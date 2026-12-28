@@ -140,12 +140,17 @@ impl EdgePropertyPlan {
         if scans.len() == 1 {
             return Ok(scans.pop().unwrap());
         }
-        Ok(wrap(Box::new(UnionBindingIdIter::with_explain(
-            scans,
-            format!("edge property equality: key={}, value={}", key_desc, val_desc),
-            estimate,
-        )
-        .with_name("PropertyEqualityScan"))))
+        Ok(wrap(Box::new(
+            UnionBindingIdIter::with_explain(
+                scans,
+                format!(
+                    "edge property equality: key={}, value={}",
+                    key_desc, val_desc
+                ),
+                estimate,
+            )
+            .with_name("PropertyEqualityScan"),
+        )))
     }
 }
 
@@ -190,5 +195,4 @@ impl Plan for EdgePropertyPlan {
     fn get_profiled_iter(&self) -> Result<Box<dyn BindingIdIter>> {
         self.build_iter(true)
     }
-
 }

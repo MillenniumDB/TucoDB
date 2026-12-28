@@ -15,13 +15,13 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::catalog::stats::{CatalogStats, TensorStoreHeader, TensorTypeMeta};
 use crate::catalog::tensor::{
-    DistanceMetric, QueryTensor, Tensor, TensorDType, TensorElement, TensorSlice, TensorType, compute_metric,
+    DistanceMetric, QueryTensor, Tensor, TensorBytes, TensorDType, TensorType, compute_metric_bytes,
 };
 use crate::error::{DatabaseError, Result};
 use crate::storage::buffer_manager::BufferManager;
 use crate::storage::extent::{
-    self, DIR_ENTRIES_PER_PAGE, DIR_ENTRY_SIZE, EXTENT_CAP_PAGES, ExtentEntry, FreeExtents, NO_FREE_SLOT,
-    SLOT_RECORD_SIZE, SlotRecord,
+    self, DIR_ENTRIES_PER_PAGE, DIR_ENTRY_SIZE, EXTENT_CAP_PAGES, ExtentEntry, FreeExtents,
+    NO_FREE_SLOT, SLOT_RECORD_SIZE, SlotRecord,
 };
 use crate::storage::lock::{lock_recover, write_recover};
 use crate::storage::page::{PAGE_SIZE, PageId};
@@ -32,55 +32,15 @@ use crate::storage::vfs::{DbFile, OpenMode};
 const PARALLEL_SCAN_THRESHOLD: u64 = 2048;
 
 thread_local! {
-    /// Reused by single-vector reads, one per datatype.
-    static SCRATCH_F32: RefCell<ElementBuf> = const { RefCell::new(ElementBuf::F32(Vec::new())) };
-    static SCRATCH_F64: RefCell<ElementBuf> = const { RefCell::new(ElementBuf::F64(Vec::new())) };
+    /// Reused by single-vector reads.
+    static SCRATCH_BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Tensor elements read from vector pages.
-enum ElementBuf {
-    F32(Vec<f32>),
-    F64(Vec<f64>),
-}
-
-impl ElementBuf {
-    fn new(dtype: TensorDType) -> Self {
-        match dtype {
-            TensorDType::F32 => Self::F32(Vec::new()),
-            TensorDType::F64 => Self::F64(Vec::new()),
-        }
-    }
-
-    /// Replaces the contents with the `len` elements at byte `offset` of `file`, which are read
-    /// directly into place.
-    fn read(&mut self, file: &DbFile, len: usize, offset: u64) -> Result<()> {
-        fn read_into<T: TensorElement>(
-            buf: &mut Vec<T>,
-            file: &DbFile,
-            len: usize,
-            offset: u64,
-        ) -> Result<()> {
-            buf.resize(len, T::default());
-            file.read_exact_at(T::as_bytes_mut(buf), offset)?;
-            if cfg!(target_endian = "big") {
-                buf.iter_mut().for_each(|v| *v = v.swap_bytes());
-            }
-            Ok(())
-        }
-        match self {
-            Self::F32(v) => read_into(v, file, len, offset),
-            Self::F64(v) => read_into(v, file, len, offset),
-        }
-    }
-
-    /// The `dim` elements starting at element `start`.
-    #[inline]
-    fn tensor_at(&self, start: usize, dim: usize) -> TensorSlice<'_> {
-        match self {
-            Self::F32(v) => TensorSlice::F32(&v[start..start + dim]),
-            Self::F64(v) => TensorSlice::F64(&v[start..start + dim]),
-        }
-    }
+/// Reads `byte_len` bytes at `offset` from `file` into a reused byte buffer.
+fn read_bytes_into(buf: &mut Vec<u8>, file: &DbFile, byte_len: usize, offset: u64) -> Result<()> {
+    buf.resize(byte_len, 0);
+    file.read_exact_at(buf, offset)?;
+    Ok(())
 }
 
 /// A slot's record, as [`TensorStore::slot_state`] reads it.
@@ -104,7 +64,11 @@ pub struct ExtentAllocator {
 
 impl ExtentAllocator {
     pub fn new(graph_id: u32, bm: Arc<BufferManager>, free: FreeExtents) -> Self {
-        Self { graph_id, bm, free: Mutex::new(free) }
+        Self {
+            graph_id,
+            bm,
+            free: Mutex::new(free),
+        }
     }
 
     /// `len` consecutive pages: the smallest free run that has them, else a free run that ends
@@ -227,7 +191,10 @@ impl TensorStore {
         is_edge: bool,
         read_only: bool,
     ) -> Result<Self> {
-        let TensorStoreHeader { next_slot, dir_root } = meta.store(is_edge);
+        let TensorStoreHeader {
+            next_slot,
+            dir_root,
+        } = meta.store(is_edge);
         let store = Self {
             key_id: meta.key_id,
             is_edge,
@@ -260,15 +227,23 @@ impl TensorStore {
             let next = u32::from_le_bytes(data[0..4].try_into().unwrap());
             let count = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
             if count > DIR_ENTRIES_PER_PAGE {
-                return Err(store.corrupt(format!("tensor directory page {page} has {count} entries")));
+                return Err(
+                    store.corrupt(format!("tensor directory page {page} has {count} entries"))
+                );
             }
             for i in 0..count {
                 let (_, off) = extent::dir_entry_position(i);
-                st.entries.push(ExtentEntry::decode(&data[off..off + DIR_ENTRY_SIZE]));
+                st.entries
+                    .push(ExtentEntry::decode(&data[off..off + DIR_ENTRY_SIZE]));
             }
             page = next;
         }
-        let StoreState { entries, with_free, live_extents, .. } = &mut *st;
+        let StoreState {
+            entries,
+            with_free,
+            live_extents,
+            ..
+        } = &mut *st;
         for (i, e) in entries.iter().enumerate() {
             if !e.is_released() {
                 if e.free_head != NO_FREE_SLOT {
@@ -321,7 +296,11 @@ impl TensorStore {
     /// The live extents, in slot order.
     pub fn extents(&self) -> Vec<ExtentEntry> {
         let st = self.state.lock().unwrap();
-        st.entries.iter().filter(|e| !e.is_released()).copied().collect()
+        st.entries
+            .iter()
+            .filter(|e| !e.is_released())
+            .copied()
+            .collect()
     }
 
     /// The first page of the extent directory, and every page of it.
@@ -341,14 +320,23 @@ impl TensorStore {
 
     fn read_record(&self, e: &ExtentEntry, local: u32) -> Result<[u8; SLOT_RECORD_SIZE]> {
         let (page, off) = extent::record_position(local);
-        let guard = self.bm.get_page(PageId::new(self.graph_id, e.start_page + page))?;
+        let guard = self
+            .bm
+            .get_page(PageId::new(self.graph_id, e.start_page + page))?;
         let data = guard.read();
         Ok(data[off..off + SLOT_RECORD_SIZE].try_into().unwrap())
     }
 
-    fn write_record(&self, e: &ExtentEntry, local: u32, rec: &[u8; SLOT_RECORD_SIZE]) -> Result<()> {
+    fn write_record(
+        &self,
+        e: &ExtentEntry,
+        local: u32,
+        rec: &[u8; SLOT_RECORD_SIZE],
+    ) -> Result<()> {
         let (page, off) = extent::record_position(local);
-        let guard = self.bm.get_page(PageId::new(self.graph_id, e.start_page + page))?;
+        let guard = self
+            .bm
+            .get_page(PageId::new(self.graph_id, e.start_page + page))?;
         guard.write()[off..off + SLOT_RECORD_SIZE].copy_from_slice(rec);
         Ok(())
     }
@@ -357,7 +345,9 @@ impl TensorStore {
     fn read_records(&self, e: &ExtentEntry) -> Result<Vec<u8>> {
         let mut out = vec![0u8; e.capacity as usize * SLOT_RECORD_SIZE];
         for (p, chunk) in out.chunks_mut(PAGE_SIZE).enumerate() {
-            let guard = self.bm.get_page(PageId::new(self.graph_id, e.start_page + p as u32))?;
+            let guard = self
+                .bm
+                .get_page(PageId::new(self.graph_id, e.start_page + p as u32))?;
             chunk.copy_from_slice(&guard.read()[..chunk.len()]);
         }
         Ok(out)
@@ -365,7 +355,9 @@ impl TensorStore {
 
     fn write_dir_entry(&self, st: &StoreState, idx: usize) -> Result<()> {
         let (p, off) = extent::dir_entry_position(idx);
-        let guard = self.bm.get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
+        let guard = self
+            .bm
+            .get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
         guard.write()[off..off + DIR_ENTRY_SIZE].copy_from_slice(&st.entries[idx].encode());
         Ok(())
     }
@@ -383,7 +375,9 @@ impl TensorStore {
             st.dir_pages.push(page.page_number());
         }
         st.entries.push(e);
-        let guard = self.bm.get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
+        let guard = self
+            .bm
+            .get_page(PageId::new(self.graph_id, st.dir_pages[p]))?;
         let count = (idx % DIR_ENTRIES_PER_PAGE + 1) as u32;
         guard.write()[4..8].copy_from_slice(&count.to_le_bytes());
         drop(guard);
@@ -398,9 +392,9 @@ impl TensorStore {
         let capacity = extent::capacity(s, data_pages);
         let header_pages = extent::header_pages(capacity);
         let first_slot = st.next_slot;
-        let next_slot = first_slot
-            .checked_add(capacity)
-            .ok_or_else(|| DatabaseError::QueryExecution("Tensor store slot count overflow".into()))?;
+        let next_slot = first_slot.checked_add(capacity).ok_or_else(|| {
+            DatabaseError::QueryExecution("Tensor store slot count overflow".into())
+        })?;
         let start = self.extents.allocate(header_pages + data_pages)?;
         // Vector pages are written directly: no cached frame may shadow or overwrite them.
         self.bm.discard_pages(
@@ -414,14 +408,26 @@ impl TensorStore {
             let first = p * extent::RECORDS_PER_PAGE as u32;
             let last = (first + extent::RECORDS_PER_PAGE as u32).min(capacity);
             for local in first..last {
-                let next = if local + 1 < capacity { local + 1 } else { NO_FREE_SLOT };
+                let next = if local + 1 < capacity {
+                    local + 1
+                } else {
+                    NO_FREE_SLOT
+                };
                 let off = (local - first) as usize * SLOT_RECORD_SIZE;
-                data[off..off + SLOT_RECORD_SIZE].copy_from_slice(&extent::encode_free_record(next));
+                data[off..off + SLOT_RECORD_SIZE]
+                    .copy_from_slice(&extent::encode_free_record(next));
             }
         }
         let idx = self.push_dir_entry(
             st,
-            ExtentEntry { first_slot, start_page: start, data_pages, capacity, alive: 0, free_head: 0 },
+            ExtentEntry {
+                first_slot,
+                start_page: start,
+                data_pages,
+                capacity,
+                alive: 0,
+                free_head: 0,
+            },
         )?;
         st.next_slot = next_slot;
         st.with_free.insert(idx);
@@ -459,7 +465,8 @@ impl TensorStore {
                 )));
             }
         };
-        self.bm.write_direct(self.graph_id, &raw_bytes, self.vector_offset(&e, local))?;
+        self.bm
+            .write_direct(self.graph_id, &raw_bytes, self.vector_offset(&e, local))?;
         self.write_record(&e, local, &extent::encode_alive_record(entity_id, norm))?;
         let entry = &mut st.entries[idx];
         entry.free_head = next;
@@ -491,7 +498,10 @@ impl TensorStore {
             .ok_or_else(|| self.corrupt(format!("slot {slot_id} is in no extent")))?;
         let e = st.entries[idx];
         let local = slot_id - e.first_slot;
-        if !matches!(extent::decode_record(&self.read_record(&e, local)?), SlotRecord::Alive { .. }) {
+        if !matches!(
+            extent::decode_record(&self.read_record(&e, local)?),
+            SlotRecord::Alive { .. }
+        ) {
             return Err(self.corrupt(format!("freeing slot {slot_id}, which holds no tensor")));
         }
         let entry = &mut st.entries[idx];
@@ -525,7 +535,10 @@ impl TensorStore {
     }
 
     fn header_of(st: &StoreState) -> TensorStoreHeader {
-        TensorStoreHeader { next_slot: st.next_slot, dir_root: st.dir_pages.first().copied().unwrap_or(0) }
+        TensorStoreHeader {
+            next_slot: st.next_slot,
+            dir_root: st.dir_pages.first().copied().unwrap_or(0),
+        }
     }
 
     /// The header to persist in the catalog, without applying deferred frees.
@@ -546,20 +559,30 @@ impl TensorStore {
             let st = self.state.lock().unwrap();
             match extent::find_extent(&st.entries, slot_id) {
                 Some(i) if !st.entries[i].is_released() => st.entries[i],
-                _ => return Ok(SlotState::Corrupt(format!("slot {slot_id} is in no extent"))),
+                _ => {
+                    return Ok(SlotState::Corrupt(format!(
+                        "slot {slot_id} is in no extent"
+                    )));
+                }
             }
         };
-        Ok(match extent::decode_record(&self.read_record(&e, slot_id - e.first_slot)?) {
-            SlotRecord::Alive { entity_id, .. } => SlotState::Alive(entity_id),
-            SlotRecord::Free(_) => SlotState::Free,
-            SlotRecord::Corrupt(f) => SlotState::Corrupt(format!("slot {slot_id} has flag {f}")),
-        })
+        Ok(
+            match extent::decode_record(&self.read_record(&e, slot_id - e.first_slot)?) {
+                SlotRecord::Alive { entity_id, .. } => SlotState::Alive(entity_id),
+                SlotRecord::Free(_) => SlotState::Free,
+                SlotRecord::Corrupt(f) => {
+                    SlotState::Corrupt(format!("slot {slot_id} has flag {f}"))
+                }
+            },
+        )
     }
 
     /// The raw record of `slot_id`, which must be in a live extent.
     pub fn slot_record(&self, slot_id: u32) -> Result<SlotRecord> {
         let e = self.extent_of(slot_id)?;
-        Ok(extent::decode_record(&self.read_record(&e, slot_id - e.first_slot)?))
+        Ok(extent::decode_record(
+            &self.read_record(&e, slot_id - e.first_slot)?,
+        ))
     }
 
     /// The extent of `slot_id`.
@@ -572,17 +595,15 @@ impl TensorStore {
     }
 
     /// Calls `f` with the tensor at `slot_id`, read into a buffer that is reused between calls.
-    fn with_tensor<R>(&self, slot_id: u32, f: impl FnOnce(TensorSlice) -> R) -> Result<R> {
+    fn with_tensor<R>(&self, slot_id: u32, f: impl FnOnce(TensorBytes) -> R) -> Result<R> {
         let e = self.extent_of(slot_id)?;
         let offset = self.vector_offset(&e, slot_id - e.first_slot);
-        let scratch = match self.dtype {
-            TensorDType::F32 => &SCRATCH_F32,
-            TensorDType::F64 => &SCRATCH_F64,
-        };
-        scratch.with_borrow_mut(|buf| {
-            let dim = self.dim as usize;
-            self.bm.with_file(self.graph_id, |file| buf.read(file, dim, offset))??;
-            Ok(f(buf.tensor_at(0, dim)))
+        let byte_len = self.dim as usize * self.dtype.elem_size();
+        SCRATCH_BYTES.with_borrow_mut(|buf| {
+            self.bm.with_file(self.graph_id, |file| {
+                read_bytes_into(buf, file, byte_len, offset)
+            })??;
+            Ok(f(TensorBytes::new(self.dtype, buf)))
         })
     }
 
@@ -591,12 +612,34 @@ impl TensorStore {
         self.with_tensor(slot_id, |tensor| tensor.to_tensor())
     }
 
+    /// Reads the raw packed vector bytes of `slot_id` into `buf` and returns its stored L2 norm.
+    /// Used by database compaction to copy live tensors without float decode/re-encode overhead.
+    pub fn read_raw_slot(&self, slot_id: u32, buf: &mut Vec<u8>) -> Result<f64> {
+        let e = self.extent_of(slot_id)?;
+        let local = slot_id - e.first_slot;
+        let norm = match extent::decode_record(&self.read_record(&e, local)?) {
+            SlotRecord::Alive { norm, .. } => norm,
+            SlotRecord::Free(_) => {
+                return Err(self.corrupt(format!("slot {slot_id} is free while referenced")));
+            }
+            SlotRecord::Corrupt(flag) => {
+                return Err(self.corrupt(format!("slot {slot_id} has corrupt flag {flag}")));
+            }
+        };
+        let offset = self.vector_offset(&e, local);
+        let byte_len = self.dim as usize * self.dtype.elem_size();
+        self.bm.with_file(self.graph_id, |file| {
+            read_bytes_into(buf, file, byte_len, offset)
+        })??;
+        Ok(norm)
+    }
+
     /// Whether the tensor at `slot_id` equals `target`, without allocating a copy of it.
     pub fn equals_slot(&self, slot_id: u32, target: &Tensor) -> Result<bool> {
         if target.tensor_type() != TensorType::new(self.dtype, self.dim) {
             return Ok(false);
         }
-        self.with_tensor(slot_id, |tensor| tensor == target.as_slice())
+        self.with_tensor(slot_id, |tensor| tensor.equals_slice(target.as_slice()))
     }
 
     /// Computes a distance / similarity metric between `query` and the stored vector at `slot_id`
@@ -630,7 +673,7 @@ impl TensorStore {
         };
 
         self.with_tensor(slot_id, |tensor| {
-            compute_metric(metric, query.as_slice(), query.norm(), tensor, norm)
+            compute_metric_bytes(metric, query.as_slice(), query.norm(), tensor, norm)
         })
     }
 
@@ -639,7 +682,11 @@ impl TensorStore {
     fn snapshot(&self) -> (Vec<ExtentEntry>, HashSet<u32>) {
         let st = self.state.lock().unwrap();
         (
-            st.entries.iter().filter(|e| !e.is_released()).copied().collect(),
+            st.entries
+                .iter()
+                .filter(|e| !e.is_released())
+                .copied()
+                .collect(),
             st.deferred_frees.clone(),
         )
     }
@@ -673,7 +720,8 @@ impl TensorStore {
             if let Some(run) = runs.last_mut() {
                 let last = run.extents.last().unwrap();
                 let span = e.start_page + e.total_pages() - run.extents[0].start_page;
-                if last.start_page + last.total_pages() == e.start_page && span <= EXTENT_CAP_PAGES {
+                if last.start_page + last.total_pages() == e.start_page && span <= EXTENT_CAP_PAGES
+                {
                     run.extents.push(e);
                     continue;
                 }
@@ -741,15 +789,16 @@ impl TensorStore {
                 .flatten()
                 .filter(|f: &DbFile| f.read_exact_at(&mut [0u8; 1], 0).is_ok());
             let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(top_n.min(1024) + 1);
-            let mut buf = ElementBuf::new(self.dtype);
+            let mut buf: Vec<u8> = Vec::new();
             let mut candidates: Vec<(usize, u64, f64)> = Vec::new();
+            let vec_bytes = dim * elem;
 
             loop {
                 let i = next_run.fetch_add(1, AtomicOrdering::Relaxed);
                 let Some(run) = runs.get(i) else {
                     break;
                 };
-                // `(element offset in the read, entity, norm)` of the slots that can be in the
+                // `(byte offset in the read, entity, norm)` of the slots that can be in the
                 // result; the read is skipped if there are none.
                 candidates.clear();
                 let base_page = run.first_data_page();
@@ -757,8 +806,10 @@ impl TensorStore {
                 for e in &run.extents {
                     let records = self.read_records(e)?;
                     let page_off = (e.first_data_page() - base_page) as u64 * PAGE_SIZE as u64;
-                    for (local, rec) in records.as_chunks::<SLOT_RECORD_SIZE>().0.iter().enumerate() {
-                        if !deferred.is_empty() && deferred.contains(&(e.first_slot + local as u32)) {
+                    for (local, rec) in records.as_chunks::<SLOT_RECORD_SIZE>().0.iter().enumerate()
+                    {
+                        if !deferred.is_empty() && deferred.contains(&(e.first_slot + local as u32))
+                        {
                             continue;
                         }
                         let Some((eid, norm)) = extent::decode_alive(rec) else {
@@ -767,26 +818,37 @@ impl TensorStore {
                         if (norm == 0.0 && metric.requires_norm()) || !entity_filter(eid) {
                             continue;
                         }
-                        let byte = page_off + (local * dim * elem) as u64;
-                        candidates.push(((byte as usize) / elem, eid, norm));
-                        end_byte = end_byte.max(byte + (dim * elem) as u64);
+                        let byte = page_off + (local * vec_bytes) as u64;
+                        candidates.push((byte as usize, eid, norm));
+                        end_byte = end_byte.max(byte + vec_bytes as u64);
                     }
                 }
                 if candidates.is_empty() {
                     continue;
                 }
                 let offset = base_page as u64 * PAGE_SIZE as u64;
-                let len = end_byte as usize / elem;
+                let byte_len = end_byte as usize;
                 match &own_file {
-                    Some(f) => buf.read(f, len, offset)?,
-                    None => self.bm.with_file(self.graph_id, |f| buf.read(f, len, offset))??,
+                    Some(f) => read_bytes_into(&mut buf, f, byte_len, offset)?,
+                    None => self.bm.with_file(self.graph_id, |f| {
+                        read_bytes_into(&mut buf, f, byte_len, offset)
+                    })??,
                 }
-                for &(start, entity_id, norm) in &candidates {
-                    let tensor = buf.tensor_at(start, dim);
+                for &(byte_start, entity_id, norm) in &candidates {
+                    let tensor =
+                        TensorBytes::new(self.dtype, &buf[byte_start..byte_start + vec_bytes]);
                     if let Some(score) =
-                        compute_metric(metric, query.as_slice(), query.norm(), tensor, norm)
+                        compute_metric_bytes(metric, query.as_slice(), query.norm(), tensor, norm)
                     {
-                        push_bounded(&mut heap, HeapItem { score, entity_id, ascending }, top_n);
+                        push_bounded(
+                            &mut heap,
+                            HeapItem {
+                                score,
+                                entity_id,
+                                ascending,
+                            },
+                            top_n,
+                        );
                     }
                 }
             }
@@ -850,7 +912,11 @@ pub fn top_k_scan(
         hits.extend(store.parallel_top_k_scan(metric, query, top_n, ascending, &entity_filter)?);
     }
     if stores.len() > 1 {
-        let item = |&(score, entity_id): &(f64, u64)| HeapItem { score, entity_id, ascending };
+        let item = |&(score, entity_id): &(f64, u64)| HeapItem {
+            score,
+            entity_id,
+            ascending,
+        };
         hits.sort_by_key(item);
         hits.truncate(top_n);
     }
@@ -873,7 +939,11 @@ impl TensorStoreManager {
     pub fn new(bm: Arc<BufferManager>, graph_id: u32, read_only: bool) -> Self {
         Self {
             graph_id,
-            extents: Arc::new(ExtentAllocator::new(graph_id, bm.clone(), FreeExtents::default())),
+            extents: Arc::new(ExtentAllocator::new(
+                graph_id,
+                bm.clone(),
+                FreeExtents::default(),
+            )),
             bm,
             read_only,
             stores: RwLock::new(HashMap::new()),
@@ -889,12 +959,25 @@ impl TensorStoreManager {
     }
 
     /// Returns an already-open store for `(key_id, ty, is_edge)` if one exists.
-    pub fn get_store(&self, key_id: u32, ty: TensorType, is_edge: bool) -> Option<Arc<TensorStore>> {
-        self.stores.read().unwrap().get(&(key_id, ty, is_edge)).cloned()
+    pub fn get_store(
+        &self,
+        key_id: u32,
+        ty: TensorType,
+        is_edge: bool,
+    ) -> Option<Arc<TensorStore>> {
+        self.stores
+            .read()
+            .unwrap()
+            .get(&(key_id, ty, is_edge))
+            .cloned()
     }
 
     /// Gets or lazily opens the node or edge store of `meta`.
-    pub fn get_or_open_store(&self, meta: &TensorTypeMeta, is_edge: bool) -> Result<Arc<TensorStore>> {
+    pub fn get_or_open_store(
+        &self,
+        meta: &TensorTypeMeta,
+        is_edge: bool,
+    ) -> Result<Arc<TensorStore>> {
         let id = (meta.key_id, meta.ty, is_edge);
         if let Some(existing) = self.get_store(id.0, id.1, id.2) {
             return Ok(existing);
@@ -1121,10 +1204,15 @@ mod tests {
         let s = f.store();
         for slot in [1u32, 999, 19_999] {
             assert_eq!(s.slot_state(slot).unwrap(), SlotState::Alive(slot as u64));
-            assert_eq!(s.read_tensor(slot).unwrap(), t([slot as f32, -(slot as f32), 0.5]));
+            assert_eq!(
+                s.read_tensor(slot).unwrap(),
+                t([slot as f32, -(slot as f32), 0.5])
+            );
         }
         assert_eq!(s.slot_state(0).unwrap(), SlotState::Free);
-        let ids = s.collect_valid_entity_ids(DistanceMetric::Euclidean).unwrap();
+        let ids = s
+            .collect_valid_entity_ids(DistanceMetric::Euclidean)
+            .unwrap();
         assert_eq!(ids.len(), n as usize / 2);
     }
 
@@ -1181,7 +1269,8 @@ mod tests {
             free_head: NO_FREE_SLOT,
         };
         // 1 header page each.
-        let runs = TensorStore::scan_runs(vec![e(10, 9), e(20, 19), e(40, 39), e(200, 9), e(210, 250)]);
+        let runs =
+            TensorStore::scan_runs(vec![e(10, 9), e(20, 19), e(40, 39), e(200, 9), e(210, 250)]);
         let sizes: Vec<usize> = runs.iter().map(|r| r.extents.len()).collect();
         assert_eq!(sizes, [3, 1, 1]);
     }

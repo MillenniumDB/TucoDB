@@ -85,6 +85,7 @@ export interface WasmRowStreamHandle {
   readonly isClosed: boolean;
   readonly isCancelled: boolean;
   nextRawBatch(size?: number): QueryValue[][];
+  nextBatchIpc(size?: number): Uint8Array | null;
   collect(): WasmQueryResultHandle;
   cancel(): void;
   close(): void;
@@ -105,6 +106,7 @@ export interface WasmDatabaseHandle {
   readonly readOnly: boolean;
   readonly isClosed: boolean;
   query(mql: string, params?: unknown, options?: unknown): WasmQueryResultHandle;
+  queryIpc(mql: string, params?: unknown, options?: unknown): Uint8Array;
   queryStream(mql: string, params?: unknown, options?: unknown): WasmRowStreamHandle;
   execute(mql: string, params?: unknown, options?: unknown): MutationSummary;
   run(
@@ -158,14 +160,10 @@ interface TxEntry {
 }
 
 function resolveGraphDir(rawPath: string): { graphDir: string; dbFile: string } {
-  const cleaned = rawPath.replace(/\/+$/, "") || "/";
-  if (cleaned.toLowerCase().endsWith(".db")) {
-    const slash = cleaned.lastIndexOf("/");
-    const dir = slash <= 0 ? (cleaned.startsWith("/") ? "/" : ".") : cleaned.slice(0, slash);
-    return { graphDir: dir, dbFile: cleaned };
-  }
-  const dbFile = cleaned === "/" ? "/graph.db" : `${cleaned}/graph.db`;
-  return { graphDir: cleaned, dbFile };
+  const cleaned = rawPath.replace(/\/+$/, "") || "/db";
+  const slash = cleaned.lastIndexOf("/");
+  const dir = slash <= 0 ? (cleaned.startsWith("/") ? "/" : ".") : cleaned.slice(0, slash);
+  return { graphDir: dir, dbFile: cleaned };
 }
 
 function hasOpfsSupport(): boolean {
@@ -612,16 +610,19 @@ export function attachWorkerHost(
             mem.writeFile(`${prefix}/${name}`, new Uint8Array(await blob.arrayBuffer()));
           }
         }
-        return openDbCommon("open", graphDir, { ...req.options, storage });
+        const firstName = entries[0][0];
+        const openPath = graphDir === "/" ? `/${firstName}` : `${graphDir}/${firstName}`;
+        return openDbCommon("open", openPath, { ...req.options, storage });
       }
 
       case "openFromBundle": {
         const storage: StorageMode = req.options?.storage ?? "memory";
         const { graphDir } = resolveGraphDir(req.path);
+        const bundleKeys = Object.keys(req.bundle);
         if (storage === "opfs") {
           try {
             const pool = await ensureOpfsPool();
-            const needed = Object.keys(req.bundle).length + 4;
+            const needed = bundleKeys.length + 4;
             if (pool.freeCount < needed) {
               await pool.replenish(needed);
             }
@@ -633,7 +634,13 @@ export function attachWorkerHost(
         } else {
           ensureMemFs().loadDir(graphDir, req.bundle);
         }
-        return openDbCommon("open", req.path, { ...req.options, storage });
+        const openPath =
+          bundleKeys.length > 0
+            ? graphDir === "/"
+              ? `/${bundleKeys[0]}`
+              : `${graphDir}/${bundleKeys[0]}`
+            : req.path;
+        return openDbCommon("open", openPath, { ...req.options, storage });
       }
 
       case "importQm": {
@@ -688,6 +695,19 @@ export function attachWorkerHost(
         }
       }
 
+      case "queryIpc": {
+        const entry = requireDb(req.dbId);
+        const rustOpts: Record<string, unknown> = {};
+        if (req.cancelFlag) rustOpts.cancelFlag = req.cancelFlag;
+        if (req.batchSize !== undefined) rustOpts.batchSize = req.batchSize;
+        const bytes = entry.db.queryIpc(
+          req.mql,
+          req.params,
+          Object.keys(rustOpts).length > 0 ? rustOpts : undefined,
+        );
+        return { op: "queryIpc", bytes };
+      }
+
       case "openStream": {
         const entry = requireDb(req.dbId);
         const rustOpts = req.cancelFlag ? { cancelFlag: req.cancelFlag } : undefined;
@@ -727,6 +747,31 @@ export function attachWorkerHost(
             streams.delete(req.streamId);
           }
           return { op: "streamNextBatch", rows, done };
+        } catch (err) {
+          try {
+            s.stream.close();
+            s.stream.free();
+          } finally {
+            streams.delete(req.streamId);
+          }
+          throw err;
+        }
+      }
+
+      case "streamNextBatchIpc": {
+        const s = streams.get(req.streamId);
+        if (!s) {
+          return { op: "streamNextBatchIpc", bytes: null, done: true };
+        }
+        try {
+          const bytes = s.stream.nextBatchIpc(req.batchSize);
+          const done = s.stream.isClosed || bytes === null;
+          if (done) {
+            s.stream.close();
+            s.stream.free();
+            streams.delete(req.streamId);
+          }
+          return { op: "streamNextBatchIpc", bytes, done };
         } catch (err) {
           try {
             s.stream.close();

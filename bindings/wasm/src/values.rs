@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use js_sys::{
+    Array, BigInt, Date as JsDate, Float32Array, Float64Array, Map, Object, Reflect, Uint8Array,
+};
 use tucodb::catalog::node_name::{format_hex_bytes, format_uuid_bytes};
 use tucodb::catalog::tensor::validate_tensor;
 use tucodb::{
     DateTime, DateTimeType, Decimal, EdgeId, GraphCatalog, NodeId, NodeName, Params, Tensor, Value,
-};
-use js_sys::{
-    Array, BigInt, Date as JsDate, Float32Array, Float64Array, Map, Object, Reflect,
-    Uint8Array,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
@@ -158,7 +157,10 @@ impl<'a> ValueResolver<'a> {
             ),
             Value::Tensor(t) => ResolvedValue::Tensor(t),
             Value::Path(p) => {
-                let nodes = p.nodes().map(|n| self.node(n)).collect::<tucodb::Result<_>>()?;
+                let nodes = p
+                    .nodes()
+                    .map(|n| self.node(n))
+                    .collect::<tucodb::Result<_>>()?;
                 let steps = p
                     .steps
                     .iter()
@@ -233,7 +235,11 @@ impl ResolvedPath {
             let js_step: JsValue = match output {
                 JsOutput::Class => {
                     let (here, next) = (nodes.get(i as u32), nodes.get(i as u32 + 1));
-                    let (from, to) = if step.inverse { (next, here) } else { (here, next) };
+                    let (from, to) = if step.inverse {
+                        (next, here)
+                    } else {
+                        (here, next)
+                    };
                     let obj = Object::new();
                     Reflect::set(&obj, &"edge".into(), &edge_to_js(step.edge_id, output))?;
                     Reflect::set(&obj, &"label".into(), &label)?;
@@ -471,7 +477,9 @@ fn wire_object_to_engine_value(map: &Map, graph_id: u32) -> Result<Value, JsValu
     } else if let Some(id) = id("edge") {
         Ok(Value::Edge(EdgeId::new(js_to_entity_id(&id)?, graph_id)))
     } else {
-        Err(invalid_arg("A Map cannot be a parameter: use a plain object"))
+        Err(invalid_arg(
+            "A Map cannot be a parameter: use a plain object",
+        ))
     }
 }
 

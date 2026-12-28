@@ -12,11 +12,14 @@ fn print_usage(prog: &str) {
     eprintln!("  {} <command> [OPTIONS] [ARGS]", prog);
     eprintln!();
     eprintln!("Commands:");
-    eprintln!("  import    Bulk import a Quad Model (.qm) file into a graph folder");
+    eprintln!("  import    Bulk import a Quad Model (.qm) file into a database file");
+    eprintln!("  export    Export a database file to Quad Model (.qm) text format");
+    eprintln!("  compact   Defragment and regenerate a database file with optimal page layout");
     eprintln!("  query     Execute an MQL query or launch the interactive REPL (local or --url)");
-    eprintln!("  inspect   Inspect graph statistics, dictionaries, and B+Tree contents");
-    eprintln!("  serve     Launch the TucoDB HTTP/JSON server (delegates to tucodb-server)");
-    eprintln!("  mcp       Run the stdio MCP server for AI agents (delegates to tucodb-server)");
+    eprintln!("  inspect   Inspect database statistics, dictionaries, and B+Tree contents");
+    eprintln!("  serve     Launch the TucoDB HTTP/JSON server");
+    eprintln!("  ui        Open a database in the embedded web UI");
+    eprintln!("  mcp       Run the stdio MCP server for AI agents");
     eprintln!("  help      Show help for a command");
     eprintln!();
     eprintln!("Options:");
@@ -52,16 +55,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             cli::import::run(prog, sub_args);
             Ok(())
         }
+        "export" => cli::export::run(prog, sub_args),
+        "compact" => cli::compact::run(prog, sub_args),
         "query" => cli::query::run(prog, sub_args),
         "inspect" => cli::inspect::run(prog, sub_args),
-        "serve" => run_serve(sub_args),
+        "serve" => run_serve(prog, sub_args),
+        "ui" => run_ui(prog, sub_args),
         "mcp" => run_mcp(sub_args),
         "help" => {
             match sub_args.first().map(String::as_str) {
                 Some("import") => cli::import::print_usage(prog),
+                Some("export") => cli::export::print_usage(prog),
+                Some("compact") => cli::compact::print_usage(prog),
                 Some("query") => cli::query::print_usage(prog),
                 Some("inspect") => cli::inspect::print_usage(prog),
-                Some("serve") => run_serve(&["--help".to_string()])?,
+                Some("serve") => run_serve(prog, &["--help".to_string()])?,
+                Some("ui") => run_ui(prog, &["--help".to_string()])?,
                 Some("mcp") => run_mcp(&["--help".to_string()])?,
                 None => print_usage(prog),
                 Some(other) => {
@@ -89,74 +98,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-fn run_serve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let bin_name = if cfg!(windows) {
-        "tucodb-server.exe"
-    } else {
-        "tucodb-server"
-    };
-
-    let candidate = env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(bin_name)))
-        .filter(|p| p.is_file());
-
-    let program = candidate
-        .as_deref()
-        .map(std::ffi::OsStr::new)
-        .unwrap_or_else(|| std::ffi::OsStr::new(bin_name));
-
-    let status = match process::Command::new(program).args(args).status() {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!(
-                "Error: Could not find '{}' next to '{}' or on PATH.",
-                bin_name,
-                env::current_exe()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|_| "tucodb".into())
-            );
-            eprintln!("Build it with: cargo build --release -p tucodb-server");
-            process::exit(1);
-        }
-        Err(e) => return Err(Box::new(e)),
-    };
-
-    if !status.success() {
-        process::exit(status.code().unwrap_or(1));
-    }
+#[cfg(feature = "server")]
+fn run_serve(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    tucodb::server::cli::run_serve(&format!("{prog} serve"), args);
     Ok(())
 }
 
-fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let bin_name = if cfg!(windows) {
-        "tucodb-server.exe"
-    } else {
-        "tucodb-server"
-    };
-    let candidate = env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(bin_name)))
-        .filter(|p| p.is_file());
-    let program = candidate
-        .as_deref()
-        .map(std::ffi::OsStr::new)
-        .unwrap_or_else(|| std::ffi::OsStr::new(bin_name));
-
-    let mut full_args = vec!["mcp".to_string()];
-    full_args.extend(args.iter().cloned());
-
-    let status = match process::Command::new(program).args(&full_args).status() {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("Error: Could not find '{bin_name}' next to the CLI or on PATH.");
-            eprintln!("Build it with: cargo build -p tucodb-server --features mcp --bin tucodb-server");
-            process::exit(1);
-        }
-        Err(e) => return Err(Box::new(e)),
-    };
-    if !status.success() {
-        process::exit(status.code().unwrap_or(1));
-    }
+#[cfg(feature = "server")]
+fn run_ui(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    tucodb::server::cli::run_ui(prog, args);
     Ok(())
+}
+
+#[cfg(feature = "server")]
+fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    tucodb::server::cli::run_mcp_stdio(args);
+    Ok(())
+}
+
+#[cfg(not(feature = "server"))]
+fn run_serve(_prog: &str, _args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    eprintln!("Error: this binary was built without the 'server' feature.");
+    eprintln!("Rebuild with default features (or `--features server`): cargo install tucodb");
+    process::exit(1);
+}
+
+#[cfg(not(feature = "server"))]
+fn run_ui(_prog: &str, _args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    eprintln!("Error: this binary was built without the 'ui' feature.");
+    eprintln!("Rebuild with default features (or `--features ui`): cargo install tucodb");
+    process::exit(1);
+}
+
+#[cfg(not(feature = "server"))]
+fn run_mcp(_args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    eprintln!("Error: this binary was built without the 'mcp' feature.");
+    eprintln!("Rebuild with default features (or `--features mcp`): cargo install tucodb");
+    process::exit(1);
 }

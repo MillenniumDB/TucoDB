@@ -8,13 +8,10 @@ Browser-safe WebAssembly bindings for **TucoDB**, an embedded property graph dat
 npm install @tucodb/wasm
 ```
 
-> **Not on npm yet.** Until the first release, build it from source; see
-> [Building from Source](#building-from-source).
-
 ## Architecture (Main-Thread Safe by Default)
 
 - **Main-thread client (`@tucodb/wasm`)**: 100% `async` (`Promise` / `AsyncIterable`). Automatically spawns a Dedicated Web Worker so queries, indexing, and I/O never freeze UI rendering or input.
-- **Persistent OPFS storage**: Uses a synchronous OPFS `FileSystemSyncAccessHandle` pool inside the Dedicated Worker (no `COOP`/`COEP` headers required, no Asyncify overhead) plus browser **Web Locks API** (`navigator.locks`) for multi-tab shared/exclusive locking.
+- **Persistent OPFS storage**: Uses a synchronous OPFS `FileSystemSyncAccessHandle` pool inside the Dedicated Worker (no `COOP`/`COEP` headers required, no Asyncify overhead) plus browser **Web Locks API** (`navigator.locks`) for multi-tab shared/exclusive locking. Safari does not allow OPFS in Private Browsing: opening OPFS storage there fails with `ERR_TUCODB_IO` ("OPFS is not available in this browser context"), so use in-memory storage instead.
 - **In-memory storage & snapshots**: Works everywhere (including Private Browsing and edge runtimes) with zero-copy `exportBundle()` / `openFromBundle()` / `openFromBytes()` for `graph.db` (tensors included).
 - **Cooperative cancellation**: Supports `AbortSignal`, `CancelToken`, and `timeoutMs`. Automatically upgrades to mid-query `SharedArrayBuffer` cancellation (`Atomics.store` / `Atomics.load`) when the page is cross-origin isolated, and falls back cleanly to batched stream cancellation (plus optional `terminateOnTimeout`) otherwise.
 - **Direct Worker entrypoint (`@tucodb/wasm/worker`)**: Exposes synchronous `WasmDatabase`, `WasmMemFs`, `WasmOpfsPool`, and `attachWorkerHost` for custom Workers, Service Workers, Deno, Bun, Cloudflare Workers, or Node.js.
@@ -139,6 +136,25 @@ const db = await client.openOrCreate("/my-graph", { storage: "opfs" });
 // ...
 await db.close();
 await client.close();
+```
+
+## Columnar Binary IPC (`TIPC`) & Zero-Copy Worker Transfer
+
+`db.queryColumnar`, `db.queryIpc`, and `db.queryIpcStream` encode results inside the Dedicated Web
+Worker into 8-byte-aligned TIPC buffers and move the underlying `ArrayBuffer` **zero-copy** across
+`postMessage` (no structured-clone overhead per row/cell):
+
+```ts
+import { open } from "@tucodb/wasm";
+
+const db = await open("my_graph.db");
+const res = await db.queryColumnar("MATCH (?n :Item) RETURN ?n.rank, ?n.vec");
+const emb = res.batches[0].column("?n.vec");
+const matrix: Float32Array = emb.asFloat32()!; // zero-copy view over transferred ArrayBuffer
+
+for await (const batch of db.queryIpcStream("MATCH (?n :Item) RETURN ?n.rank, ?n.vec", undefined, { batchSize: 1024 })) {
+  console.log(batch.numRows, batch.toColumns());
+}
 ```
 
 ## Building from Source

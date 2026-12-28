@@ -437,7 +437,11 @@ impl fmt::Display for EditDistanceExpr {
             EditDistanceMode::Fixed {
                 metric,
                 explicit: true,
-            } => write!(f, "EDIT_DISTANCE({}, {}, \"{}\")", self.lhs, self.rhs, metric),
+            } => write!(
+                f,
+                "EDIT_DISTANCE({}, {}, \"{}\")",
+                self.lhs, self.rhs, metric
+            ),
             EditDistanceMode::Dynamic(m) => {
                 write!(f, "EDIT_DISTANCE({}, {}, {})", self.lhs, self.rhs, m)
             }
@@ -472,13 +476,34 @@ mod tests {
 
     #[test]
     fn test_metric_parsing() {
-        assert_eq!(EditDistanceMetric::parse("levenshtein"), Ok(EditDistanceMetric::Levenshtein));
-        assert_eq!(EditDistanceMetric::parse("LCS"), Ok(EditDistanceMetric::Lcs));
-        assert_eq!(EditDistanceMetric::parse("hamming"), Ok(EditDistanceMetric::Hamming));
-        assert_eq!(EditDistanceMetric::parse("Jaro"), Ok(EditDistanceMetric::Jaro));
-        assert_eq!(EditDistanceMetric::parse("jaro_winkler"), Ok(EditDistanceMetric::JaroWinkler));
-        assert_eq!(EditDistanceMetric::parse("JARO-WINKLER"), Ok(EditDistanceMetric::JaroWinkler));
-        assert_eq!(EditDistanceMetric::parse("DAMERAU"), Ok(EditDistanceMetric::Damerau));
+        assert_eq!(
+            EditDistanceMetric::parse("levenshtein"),
+            Ok(EditDistanceMetric::Levenshtein)
+        );
+        assert_eq!(
+            EditDistanceMetric::parse("LCS"),
+            Ok(EditDistanceMetric::Lcs)
+        );
+        assert_eq!(
+            EditDistanceMetric::parse("hamming"),
+            Ok(EditDistanceMetric::Hamming)
+        );
+        assert_eq!(
+            EditDistanceMetric::parse("Jaro"),
+            Ok(EditDistanceMetric::Jaro)
+        );
+        assert_eq!(
+            EditDistanceMetric::parse("jaro_winkler"),
+            Ok(EditDistanceMetric::JaroWinkler)
+        );
+        assert_eq!(
+            EditDistanceMetric::parse("JARO-WINKLER"),
+            Ok(EditDistanceMetric::JaroWinkler)
+        );
+        assert_eq!(
+            EditDistanceMetric::parse("DAMERAU"),
+            Ok(EditDistanceMetric::Damerau)
+        );
         assert_eq!(
             EditDistanceMetric::parse("damerau_levenshtein"),
             Ok(EditDistanceMetric::Damerau)

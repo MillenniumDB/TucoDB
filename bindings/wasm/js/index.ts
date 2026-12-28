@@ -58,4 +58,16 @@ export {
   type ToObjectOptions,
 } from "./types.js";
 
+export {
+  IPC_MIME_TYPE,
+  IPC_VERSION,
+  ColumnEncoding,
+  ColumnView,
+  ColumnarBatch,
+  IpcResult,
+  IpcStreamDecoder,
+  decodeIpcStream,
+  type IpcFrame,
+} from "./ipc.js";
+
 export type { MessagePortLike } from "./protocol.js";

@@ -49,6 +49,7 @@ const {
   QueryResult,
   Row,
   RowStream,
+  Server,
   Tensor,
   WriteTransaction,
   create,
@@ -58,7 +59,20 @@ const {
   importStdinAsync,
   open,
   openOrCreate,
+  serve,
 } = native;
+
+const { createIpcModule } = require("./ipc.cjs");
+const {
+  IPC_MIME_TYPE,
+  IPC_VERSION,
+  ColumnEncoding,
+  ColumnView,
+  ColumnarBatch,
+  IpcResult,
+  IpcStreamDecoder,
+  decodeIpcStream,
+} = createIpcModule(Tensor);
 
 const INSPECT = Symbol.for("nodejs.util.inspect.custom");
 const SIGNAL_CLEANUP = Symbol("tucodb.signalCleanup");
@@ -114,6 +128,57 @@ Database.prototype.queryAsync = function queryAsync(mql, params, options) {
   }
   if (!cleanup) return promise;
   return promise.finally(cleanup);
+};
+
+const nativeQueryIpc = Database.prototype.queryIpc;
+Database.prototype.queryIpc = function queryIpc(mql, params, options) {
+  const { timeoutMs, cancelToken, cleanup } = bindQueryOptions(options);
+  const batchSize = options ? options.batchSize : undefined;
+  try {
+    return nativeQueryIpc.call(this, mql, params, batchSize, timeoutMs, cancelToken);
+  } finally {
+    if (cleanup) cleanup();
+  }
+};
+
+const nativeQueryIpcAsync = Database.prototype.queryIpcAsync;
+Database.prototype.queryIpcAsync = function queryIpcAsync(mql, params, options) {
+  const { timeoutMs, cancelToken, cleanup } = bindQueryOptions(options);
+  const batchSize = options ? options.batchSize : undefined;
+  let promise;
+  try {
+    promise = nativeQueryIpcAsync.call(this, mql, params, batchSize, timeoutMs, cancelToken);
+  } catch (err) {
+    if (cleanup) cleanup();
+    throw err;
+  }
+  if (!cleanup) return promise;
+  return promise.finally(cleanup);
+};
+
+Database.prototype.queryColumnar = function queryColumnar(mql, params, options) {
+  return decodeIpcStream(this.queryIpc(mql, params, options));
+};
+
+Database.prototype.queryColumnarAsync = async function queryColumnarAsync(mql, params, options) {
+  return decodeIpcStream(await this.queryIpcAsync(mql, params, options));
+};
+
+Database.prototype.queryIpcStream = async function* queryIpcStream(mql, params, options) {
+  const batchSize = options && options.batchSize ? options.batchSize : 1024;
+  const stream = this.queryStream(mql, params, options);
+  try {
+    for (;;) {
+      const buf = await stream.nextBatchIpcAsync(batchSize);
+      if (buf === null) break;
+      const decoded = decodeIpcStream(buf);
+      for (const batch of decoded.batches) {
+        yield batch;
+      }
+    }
+  } finally {
+    stream.close();
+  }
 };
 
 const nativeQueryStream = Database.prototype.queryStream;
@@ -306,12 +371,76 @@ Tensor.prototype[INSPECT] = function inspectTensor() {
   return this._summary();
 };
 
+if (Server && typeof Symbol.dispose === "symbol" && !Server.prototype[Symbol.dispose]) {
+  Server.prototype[Symbol.dispose] = function dispose() {
+    this.stop();
+  };
+}
+
+function openBrowserUrl(url) {
+  const { spawn } = require("node:child_process");
+  const { platform } = process;
+  let cmd;
+  let args;
+  if (platform === "win32") {
+    cmd = "cmd";
+    args = ["/c", "start", "", url];
+  } else if (platform === "darwin") {
+    cmd = "open";
+    args = [url];
+  } else {
+    cmd = "xdg-open";
+    args = [url];
+  }
+  try {
+    const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+    child.unref();
+  } catch (_) {
+    // Best-effort browser open
+  }
+}
+
+/**
+ * Convenience helper: starts an embedded TucoDB server with the Admin UI enabled at `/ui/`
+ * and optionally opens it in the default browser (default: `openBrowser: true`).
+ *
+ * Accepts either `(options)` (e.g. `{ dataDir: "./data" }`) or `(pathOrDb, options?)`.
+ */
+function ui(pathOrDbOrOptions, maybeOptions) {
+  if (!Server) {
+    throw new Error("This tucodb addon was built without the 'server' feature");
+  }
+  let pathOrDb = null;
+  let opts = {};
+  if (
+    pathOrDbOrOptions !== null &&
+    pathOrDbOrOptions !== undefined &&
+    typeof pathOrDbOrOptions === "object" &&
+    !(pathOrDbOrOptions instanceof Database)
+  ) {
+    opts = { ...pathOrDbOrOptions };
+  } else {
+    pathOrDb = pathOrDbOrOptions ?? null;
+    opts = { ...(maybeOptions || {}) };
+  }
+  const openBrowser = opts.openBrowser !== undefined ? Boolean(opts.openBrowser) : true;
+  delete opts.openBrowser;
+  opts.ui = true;
+  const srv = new Server(pathOrDb, opts);
+  const uiUrl = srv.uiUrl || `${srv.url}/ui/`;
+  if (openBrowser) {
+    openBrowserUrl(uiUrl);
+  }
+  return srv;
+}
+
 module.exports = {
   CancelToken,
   Database,
   QueryResult,
   Row,
   RowStream,
+  Server,
   Tensor,
   WriteTransaction,
   create,
@@ -321,4 +450,14 @@ module.exports = {
   importStdinAsync,
   open,
   openOrCreate,
+  serve,
+  ui,
+  IPC_MIME_TYPE,
+  IPC_VERSION,
+  ColumnEncoding,
+  ColumnView,
+  ColumnarBatch,
+  IpcResult,
+  IpcStreamDecoder,
+  decodeIpcStream,
 };

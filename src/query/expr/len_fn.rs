@@ -91,7 +91,11 @@ mod tests {
     fn test_value_len_lists() {
         assert_eq!(value_len(&Value::List(vec![])), Some(0));
         assert_eq!(
-            value_len(&Value::List(vec![Value::Int(1), Value::string("two"), Value::Null])),
+            value_len(&Value::List(vec![
+                Value::Int(1),
+                Value::string("two"),
+                Value::Null
+            ])),
             Some(3)
         );
         // Nested lists count only top-level elements.
@@ -118,14 +122,22 @@ mod tests {
 
     #[test]
     fn test_value_len_tensors() {
-        assert_eq!(value_len(&Value::Tensor(Tensor::F32(Arc::from([] as [f32; 0])))), Some(0));
+        assert_eq!(
+            value_len(&Value::Tensor(Tensor::F32(Arc::from([] as [f32; 0])))),
+            Some(0)
+        );
         assert_eq!(
             value_len(&Value::Tensor(Tensor::F32(Arc::from([1.0f32, 2.0, 3.0])))),
             Some(3)
         );
-        assert_eq!(value_len(&Value::Tensor(Tensor::F64(Arc::from([] as [f64; 0])))), Some(0));
         assert_eq!(
-            value_len(&Value::Tensor(Tensor::F64(Arc::from([1.0f64, 2.0, 3.0, 4.0])))),
+            value_len(&Value::Tensor(Tensor::F64(Arc::from([] as [f64; 0])))),
+            Some(0)
+        );
+        assert_eq!(
+            value_len(&Value::Tensor(Tensor::F64(Arc::from([
+                1.0f64, 2.0, 3.0, 4.0
+            ])))),
             Some(4)
         );
     }
@@ -167,10 +179,15 @@ mod tests {
         assert_eq!(value_len(&Value::Null), None);
         assert_eq!(value_len(&Value::Int(42)), None);
         assert_eq!(value_len(&Value::Double(3.5)), None);
-        assert_eq!(value_len(&Value::Decimal(Decimal::from_int(5).unwrap())), None);
+        assert_eq!(
+            value_len(&Value::Decimal(Decimal::from_int(5).unwrap())),
+            None
+        );
         assert_eq!(value_len(&Value::Bool(true)), None);
         assert_eq!(
-            value_len(&Value::DateTime(DateTime::parse_date("2026-01-01").unwrap())),
+            value_len(&Value::DateTime(
+                DateTime::parse_date("2026-01-01").unwrap()
+            )),
             None
         );
         assert_eq!(value_len(&Value::Node(NodeId::new(1, 0))), None);

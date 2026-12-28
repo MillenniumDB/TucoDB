@@ -3,7 +3,7 @@
 //! On native targets these delegate directly to [`std::time::Instant`] and
 //! [`std::time::SystemTime`]. On `wasm32` targets `std::time::Instant::now()` and
 //! `SystemTime::now()` panic unconditionally, so hosts (such as `bindings/wasm`) can register
-//! JS-backed clocks via [`install_wasm_clock`], falling back to a non-panicking monotonic
+//! JS-backed clocks via `install_wasm_clock` (on `wasm32`), falling back to a non-panicking monotonic
 //! stub when no host clock is installed.
 
 #[cfg(not(target_arch = "wasm32"))]

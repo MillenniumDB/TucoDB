@@ -9,9 +9,10 @@
 | [Python](../bindings/python/README.md) | The embedded database, the remote client and the server in Python |
 | [Node.js / TypeScript](../bindings/node/README.md) | The native embedded addon |
 | [Browser / WebAssembly](../bindings/wasm/README.md) | `@tucodb/wasm`, with Web Workers and OPFS storage |
-| [Server](guides/server.md) | `tucodb-server`, authentication, snapshots, Docker, MCP |
+| [Server](guides/server.md) | `tucodb serve`, authentication, snapshots, Docker, admin UI, MCP |
 | [TypeScript client](../bindings/client-ts/README.md) | `@tucodb/client`, for Node.js and browsers |
 | [Importing data](guides/importing-data.md) | The `.qm` file format and bulk import |
+| [Full-text and hybrid search](guides/full-text-search.md) | BM25 from import to ranked search, `BM25_SCORE`, stemming, fusion, `REINDEX` |
 
 ## Reference
 
@@ -21,6 +22,7 @@
 | [Expressions and functions](reference/expressions.md) | Operators, types, `null` rules and built-in functions |
 | [Search](reference/search.md) | Text, BM25, vector and hybrid search |
 | [HTTP API](reference/http-api.md) | The server's `/v1` endpoints, value encoding and errors |
+| [Columnar IPC (`TIPC`)](reference/ipc-protocol.md) | Zero-copy Arrow-IPC-inspired binary wire format for HTTP, WASM, Python, and Node.js |
 
 ## Internals: how the engine works
 
@@ -35,6 +37,7 @@
 | [Leapfrog Triejoin](internals/leapfrog_triejoin.md) | The worst-case optimal join and why it is correct |
 | [Path query optimizations](internals/rpq_optimizations.md) | How regular path queries are evaluated |
 | [Search internals](internals/search_architecture.md) | The trie text index, BM25, vector storage and hybrid search |
+| [Columnar IPC internals](internals/ipc_architecture.md) | TIPC binary framing, encoding inference, alignment invariants, and binding decoders |
 
 ## Development notes
 
@@ -44,6 +47,7 @@ may be out of date.
 | Document | Contents |
 | :--- | :--- |
 | [Roadmap](dev/roadmap_pending.md) | What's done and what's next |
+| [BM25_SCORE plan](dev/bm25_score_plan.md) | Declarative BM25 scoring: design, semantics, rewrites and the BM25 improvement roadmap |
 | [Server and client plan](dev/server_and_client_plan.md) | The design and phases of the server, clients, UI and MCP |
 | [Crash simulator plan](dev/crash_simulator_plan.md) | Testing crash consistency on a simulated file system |
 | [Review findings](dev/review_findings.md) | Code review of the whole engine (2026-12-11) |

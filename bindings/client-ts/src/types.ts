@@ -41,11 +41,29 @@ export interface AbortSignalLike {
 }
 
 export interface ConnectOptions {
-  /** Graph name to operate on (default: `"default"`, the single-graph alias). */
+  /** Graph name or full nested path (e.g. `"social"` or `"org/team/social"`; default `"default"`). */
   database?: string;
+  /** Optional namespace prefix combined with `database` (e.g. `namespace: "org/team", database: "social"`). */
+  namespace?: string;
   /** Bearer token for authentication (falls back to `process.env.TUCODB_TOKEN` in Node). */
   authToken?: string;
   /** Default per-request timeout in milliseconds (default: 30000). */
+  timeoutMs?: number;
+  /** Wire protocol for `query()` and `queryStream()` (`"json"` default, or `"ipc"` for binary TIPC). */
+  protocol?: "json" | "ipc";
+}
+
+export interface ListDatabasesOptions {
+  /** Filter graphs to those inside this namespace (e.g. `"org/team"`). */
+  namespace?: string;
+  /** Include graphs in nested sub-namespaces (default: true). */
+  recursive?: boolean;
+}
+
+export interface ImportQmOptions {
+  /** Optional namespace prefix combined with `name`. */
+  namespace?: string;
+  /** Per-request timeout in milliseconds (defaults to at least 5 minutes for large uploads). */
   timeoutMs?: number;
 }
 
@@ -155,8 +173,15 @@ export interface SchemaSummary {
 
 export interface DatabaseEntry {
   name: string;
+  namespace: string;
   loaded: boolean;
   readOnly: boolean;
+}
+
+export interface NamespaceEntry {
+  name: string;
+  graphCount: number;
+  directGraphCount: number;
 }
 
 export interface TokenMetadata {

@@ -32,7 +32,7 @@ Repository = "https://github.com/MillenniumDB/TucoDB"
 Issues = "https://github.com/MillenniumDB/TucoDB/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "numpy"]
 
 [tool.maturin]
 python-source = "python"

@@ -99,16 +99,8 @@ const MAX_STR_LEN: usize = 255;
 
 // Power-of-2 slot size classes (plus full usable page for the theoretical max)
 const NUM_SIZE_CLASSES: usize = 8;
-const SLOT_SIZES: [u16; NUM_SIZE_CLASSES] = [
-    32,
-    64,
-    128,
-    256,
-    512,
-    1024,
-    2048,
-    DATA_PAGE_USABLE as u16,
-];
+const SLOT_SIZES: [u16; NUM_SIZE_CLASSES] =
+    [32, 64, 128, 256, 512, 1024, 2048, DATA_PAGE_USABLE as u16];
 
 fn size_class_for_needed(needed: usize) -> usize {
     for (idx, &sz) in SLOT_SIZES.iter().enumerate() {
@@ -149,7 +141,8 @@ impl NodeData {
         let doc_count = u32::from_le_bytes(buf[offset + 4..offset + 8].try_into().unwrap());
         let capacity = u16::from_le_bytes(buf[offset + 8..offset + 10].try_into().unwrap());
         let str_len = buf[offset + 10] as usize;
-        let child_count = u16::from_le_bytes(buf[offset + 11..offset + 13].try_into().unwrap()) as usize;
+        let child_count =
+            u16::from_le_bytes(buf[offset + 11..offset + 13].try_into().unwrap()) as usize;
 
         let total_needed = NODE_HEADER_SIZE + str_len + child_count * CHILD_ENTRY_SIZE;
         if offset + total_needed > PAGE_SIZE || total_needed > capacity as usize {
@@ -606,7 +599,12 @@ impl PagedTrie {
         Ok(new_ptr)
     }
 
-    fn update_child_ptr(&self, parent_ptr: TriePtr, edge_byte: u8, new_child: TriePtr) -> Result<()> {
+    fn update_child_ptr(
+        &self,
+        parent_ptr: TriePtr,
+        edge_byte: u8,
+        new_child: TriePtr,
+    ) -> Result<()> {
         let mut parent_node = self.read_node(parent_ptr)?;
         let idx = parent_node.find_child(edge_byte).map_err(|_| {
             DatabaseError::InvalidNodeFormat(
@@ -716,6 +714,21 @@ impl PagedTrie {
         }
     }
 
+    /// Inserts `token` once and sets its terminal `doc_count` to exactly `df`.
+    /// Bulk-build path: document frequencies are counted in memory, so each term is
+    /// inserted once with its final df instead of once per posting.
+    pub fn insert_string_with_df(&self, token: &str, df: u32) -> Result<u32> {
+        let id = self.insert_string(token)?;
+        let _guard = self.write_lock.lock().unwrap();
+        let ptr = self
+            .find_exact_ptr(token.as_bytes())?
+            .expect("token was just inserted");
+        let mut node = self.read_node(ptr)?;
+        node.doc_count = df;
+        self.write_node_in_place(ptr, &node)?;
+        Ok(id)
+    }
+
     /// Exact lookup returning `Some((trie_id, doc_count))` if the token exists in the trie.
     pub fn find_exact(&self, token: &str) -> Result<Option<(u32, u32)>> {
         let Some(ptr) = self.find_exact_ptr(token.as_bytes())? else {
@@ -729,7 +742,9 @@ impl PagedTrie {
         let mut cur_ptr = self.read_root_ptr()?;
         loop {
             let node = self.read_node(cur_ptr)?;
-            if rem.len() < node.str_bytes.len() || &rem[..node.str_bytes.len()] != node.str_bytes.as_slice() {
+            if rem.len() < node.str_bytes.len()
+                || &rem[..node.str_bytes.len()] != node.str_bytes.as_slice()
+            {
                 return Ok(None);
             }
             rem = &rem[node.str_bytes.len()..];
@@ -878,8 +893,8 @@ impl PagedTrie {
             }
             for &(edge_byte, child_ptr) in &node.children {
                 let child = self.read_node(child_ptr)?;
-                let delta = count_utf8_lead_bytes(&[edge_byte])
-                    + count_utf8_lead_bytes(&child.str_bytes);
+                let delta =
+                    count_utf8_lead_bytes(&[edge_byte]) + count_utf8_lead_bytes(&child.str_bytes);
                 let next_chars = chars_so_far.saturating_add(delta as u16);
                 queue.push_back((child, next_chars));
             }
@@ -1110,7 +1125,10 @@ impl PagedTrie {
 
 #[inline]
 fn count_utf8_lead_bytes(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|&&b| (b & 0b1100_0000) != 0b1000_0000).count()
+    bytes
+        .iter()
+        .filter(|&&b| (b & 0b1100_0000) != 0b1000_0000)
+        .count()
 }
 
 #[inline]

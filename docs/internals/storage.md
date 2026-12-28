@@ -31,7 +31,16 @@ B+tree pointer structure limits the maximum size of a graph file to be  $2^{31} 
 
 ### 4. Tensor Extents
 
-Tensor vectors live in **extents**: runs of consecutive pages that belong to one tensor class (key, node|edge, dtype, dim). An extent is `[header pages: 16-byte slot records][vector pages: packed vectors that cross page boundaries]`. Each class also has a chain of **extent directory** pages. Header and directory pages are ordinary pool pages (cached and journaled). Vector pages bypass the pool: `BufferManager::write_direct` / `with_file` read and write them in place, and `discard_pages` drops any frame cached over a new extent. `BufferManager::reserve_pages` grows the file for a new extent (or extends a free run at its end) after syncing the journal. Extents whose tensors are all freed become **free extents**, kept in the catalog and reused only for extents, never mixed with the page free list. Details: `docs/search_architecture.md` §5.1.
+Tensor vectors live in **extents**: runs of consecutive pages that belong to one tensor class (key, node|edge, dtype, dim). An extent is `[header pages: 16-byte slot records][vector pages: packed vectors that cross page boundaries]`. Each class also has a chain of **extent directory** pages. Header and directory pages are ordinary pool pages (cached and journaled). Vector pages bypass the pool: `BufferManager::write_direct` / `with_file` read and write them in place, and `discard_pages` drops any frame cached over a new extent. `BufferManager::reserve_pages` grows the file for a new extent (or extends a free run at its end) after syncing the journal. Extents whose tensors are all freed become **free extents**, kept in the catalog and reused only for extents, never mixed with the page free list. Details: [`search_architecture.md`](search_architecture.md) §5.1.
+
+### 5. Search Index Pages (TextTrie & BM25)
+
+Text (`IndexKind::TextTrie`) and BM25 (`IndexKind::Bm25`) secondary indexes are stored entirely as standard 4 KB `BufferManager` pages inside the `.db` file (fully covered by the rollback journal and `PageAllocator` free list):
+- **BM25 Header Page:** 4 KB page storing magic `"BM25"`, backend kind (`1 = BPlusTree<14>`, `2 = BlockStore`), corpus counters (`doc_count`, `total_tokens`), and root pointers to the `PagedTrie` vocabulary, `BPlusTree<8>` term upper-bound stats, and postings store.
+- **PagedTrie Pages:** One header page plus a linked chain of slotted 4 KB data pages (8 power-of-2 slot classes from 32 B to 4092 B).
+- **BM25 Block Pages (`backend_kind = 2`):** One 4 KB page per ≤128-doc block (6-byte header + LEB128 varint `(doc_delta, tf, doc_len)` stream), indexed by a `BPlusTree<26>` block directory.
+
+Full byte layouts and structural justifications: [`search_architecture.md`](search_architecture.md) §3.1 and §4.1–§4.2.
 
 ---
 

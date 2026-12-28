@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -82,6 +83,18 @@ function selectBrowser() {
 let server;
 let baseUrl;
 let browser;
+const profileDirs = [];
+
+// WebKit blocks OPFS (`navigator.storage.getDirectory()` rejects with `UnknownError`) in
+// ephemeral sessions, like Safari private browsing, and Playwright's `browser.newContext()` is
+// ephemeral there. A persistent context with its own profile directory behaves like a normal
+// Safari window.
+async function newContext() {
+  if (browserName !== "webkit") return browser.newContext();
+  const dir = await mkdtemp(path.join(os.tmpdir(), "tucodb-webkit-"));
+  profileDirs.push(dir);
+  return webkit.launchPersistentContext(dir, { headless: true });
+}
 
 before(async () => {
   ({ server, baseUrl } = await startStaticServer());
@@ -91,6 +104,7 @@ before(async () => {
 
 after(async () => {
   if (browser) await browser.close();
+  for (const dir of profileDirs) await rm(dir, { recursive: true, force: true });
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -109,7 +123,7 @@ async function openHarness(context, { coi = false } = {}) {
 }
 
 test(`[${browserName}] OPFS persistence across full page reload (with tensors, text/BM25/hybrid search, & transactions)`, async () => {
-  const context = await browser.newContext();
+  const context = await newContext();
   try {
     const { page, pageErrors } = await openHarness(context, { coi: false });
     const poolDir = `e2e_persist_${Date.now()}`;
@@ -226,7 +240,7 @@ d1->d2 :CITES
 });
 
 test(`[${browserName}] main thread stays responsive during heavy Worker bulk import & query`, async () => {
-  const context = await browser.newContext();
+  const context = await newContext();
   try {
     const { page, pageErrors } = await openHarness(context, { coi: false });
 
@@ -297,7 +311,7 @@ test(`[${browserName}] main thread stays responsive during heavy Worker bulk imp
 });
 
 test(`[${browserName}] multi-tab Web Locks enforce exclusive OPFS access and clean handoff on close`, async () => {
-  const context = await browser.newContext();
+  const context = await newContext();
   try {
     const { page: tab1, pageErrors: errs1 } = await openHarness(context, { coi: false });
     const { page: tab2, pageErrors: errs2 } = await openHarness(context, { coi: false });
@@ -352,7 +366,7 @@ test(`[${browserName}] multi-tab Web Locks enforce exclusive OPFS access and cle
 });
 
 test(`[${browserName}] COOP/COEP enables true mid-flight SharedArrayBuffer cancellation (CancelToken, AbortSignal, timeoutMs, stream)`, async () => {
-  const context = await browser.newContext();
+  const context = await newContext();
   try {
     const { page, pageErrors } = await openHarness(context, { coi: true });
 
@@ -542,7 +556,7 @@ test(`[${browserName}] COOP/COEP enables true mid-flight SharedArrayBuffer cance
 });
 
 test(`[${browserName}] non-COI mid-flight terminateOnTimeout terminates hung Worker and allows fresh client`, async () => {
-  const context = await browser.newContext();
+  const context = await newContext();
   try {
     const { page, pageErrors } = await openHarness(context, { coi: false });
 
@@ -606,7 +620,7 @@ test(`[${browserName}] non-COI mid-flight terminateOnTimeout terminates hung Wor
 });
 
 test(`[${browserName}] zero-copy BlobVfs (read-only) and CowOverlayVfs (writes + rollback) work directly on File without OPFS copy`, async () => {
-  const context = await browser.newContext();
+  const context = await newContext();
   try {
     const { page, pageErrors } = await openHarness(context, { coi: false });
 
@@ -712,7 +726,7 @@ test(`[${browserName}] zero-copy BlobVfs (read-only) and CowOverlayVfs (writes +
 });
 
 test(`[${browserName}] zero-copy openFromFiles mounts graph.db with tensors for vector search and CoW tensor updates`, async () => {
-  const context = await browser.newContext();
+  const context = await newContext();
   try {
     const { page, pageErrors } = await openHarness(context, { coi: false });
 

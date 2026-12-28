@@ -8,7 +8,6 @@ use tucodb::query::explain::{PlanNode, explain_query};
 use tucodb::query::logical::op::Op;
 use tucodb::query::parse_query;
 use tucodb::query::var::VarManager;
-use tucodb::storage::MAIN_DB_FILENAME;
 use tucodb::storage::buffer_manager::BufferManager;
 
 const TEST_GRAPH: &str = r#"
@@ -22,14 +21,13 @@ N3->N1 :Mother
 
 fn setup_db() -> (Arc<GraphCatalog>, TempDir) {
     let graph_dir = TempDir::new().unwrap();
+    let db_path = graph_dir.path().join("explain.db");
 
     let mut importer = BulkImporter::new(ImportConfig::default()).unwrap();
-    importer.import_from_str(TEST_GRAPH, graph_dir.path()).unwrap();
+    importer.import_from_str(TEST_GRAPH, &db_path).unwrap();
 
     let bm = BufferManager::with_page_count(100).unwrap();
-    let gid = bm
-        .register_graph(graph_dir.path().join(MAIN_DB_FILENAME))
-        .unwrap();
+    let gid = bm.register_graph(&db_path).unwrap();
     let catalog = GraphCatalog::open(bm, gid).unwrap();
 
     (Arc::new(catalog), graph_dir)
@@ -135,11 +133,7 @@ fn test_explain_does_not_execute_plan() {
 fn test_explain_analyze_simple_scan_counters() {
     let (catalog, _guard) = setup_db();
 
-    let report = explain_query(
-        catalog,
-        "EXPLAIN ANALYZE MATCH (?p :Person) RETURN ?p",
-    )
-    .unwrap();
+    let report = explain_query(catalog, "EXPLAIN ANALYZE MATCH (?p :Person) RETURN ?p").unwrap();
 
     assert!(report.analyze);
     assert_eq!(report.result_rows, Some(3));
@@ -312,7 +306,8 @@ fn test_explain_analyze_buffer_pool_cold_vs_warm() {
 #[test]
 fn test_query_cli_explain_and_explain_analyze() {
     let (_catalog, db_temp) = setup_db();
-    let db_path = db_temp.path().to_str().unwrap();
+    let db_file = db_temp.path().join("explain.db");
+    let db_path = db_file.to_str().unwrap();
     let bin = env!("CARGO_BIN_EXE_tucodb");
 
     // EXPLAIN via CLI
@@ -369,8 +364,18 @@ fn test_explain_range_pushdown_covers_other_types() {
     )
     .unwrap()
     .to_string();
-    for tag in ["[Int]", "[Double]", "[Decimal]", "[StrInl..Uuid]", "[Bool..Dict]", "[Uint64..TensorF64]"] {
-        assert!(rendered.contains(&format!("key_value_node {tag}: key=age")), "{tag}:\n{rendered}");
+    for tag in [
+        "[Int]",
+        "[Double]",
+        "[Decimal]",
+        "[StrInl..Uuid]",
+        "[Bool..Dict]",
+        "[Uint64..TensorF64]",
+    ] {
+        assert!(
+            rendered.contains(&format!("key_value_node {tag}: key=age")),
+            "{tag}:\n{rendered}"
+        );
     }
 
     // Two-sided numeric ranges scan only numbers.
@@ -389,8 +394,15 @@ fn test_explain_range_pushdown_covers_other_types() {
     )
     .unwrap()
     .to_string();
-    assert!(rendered.contains("node_key_value [StrInl..TensorF64]"), "{rendered}");
-    assert_eq!(rendered.matches("node_key_value [").count(), 1, "{rendered}");
+    assert!(
+        rendered.contains("node_key_value [StrInl..TensorF64]"),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("node_key_value [").count(),
+        1,
+        "{rendered}"
+    );
 }
 
 /// E4: `OrderedPropertyScan` decides at `begin()` whether the index order can be used. The
@@ -411,7 +423,12 @@ fn test_explain_analyze_shows_ordered_scan_fallback() {
     let scan_and_topk = |q: &str, analyze: bool| {
         let plan = db.explain(q, analyze).unwrap().physical_plan;
         let scan = find_node(&plan, "OrderedPropertyScan")
-            .unwrap_or_else(|| panic!("no OrderedPropertyScan for {q}:\n{}", plan.format_tree(None)))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no OrderedPropertyScan for {q}:\n{}",
+                    plan.format_tree(None)
+                )
+            })
             .clone();
         let topk = scan.children.first().filter(|c| c.name == "TopK").cloned();
         let topk = topk.unwrap_or_else(|| panic!("no TopK child:\n{}", scan.format_tree(None)));
@@ -422,18 +439,154 @@ fn test_explain_analyze_shows_ordered_scan_fallback() {
     let mixed = "MATCH (?n :Item) RETURN ?n ORDER BY ?n.mix DESC LIMIT 2";
     let (plan, scan, topk) = scan_and_topk(mixed, true);
     let details = scan.details.clone().unwrap();
-    assert!(details.contains("used: fallback (values of mixed or unordered types)"), "{details}");
+    assert!(
+        details.contains("used: fallback (values of mixed or unordered types)"),
+        "{details}"
+    );
     assert_all_have_stats(&plan);
     let stats = topk.stats.unwrap();
-    assert_eq!((stats.begin_calls, stats.results), (1, 2), "the fallback did the work");
+    assert_eq!(
+        (stats.begin_calls, stats.results),
+        (1, 2),
+        "the fallback did the work"
+    );
 
     // `rank` is all Ints: the index order is used and the fallback never runs.
-    let (_, scan, topk) = scan_and_topk("MATCH (?n :Item) RETURN ?n ORDER BY ?n.rank DESC LIMIT 2", true);
+    let (_, scan, topk) = scan_and_topk(
+        "MATCH (?n :Item) RETURN ?n ORDER BY ?n.rank DESC LIMIT 2",
+        true,
+    );
     assert!(scan.details.clone().unwrap().contains("used: index order"));
     assert_eq!(topk.stats.unwrap().begin_calls, 0);
 
     // Plain EXPLAIN: the fallback is part of the plan shape, and nothing ran.
     let (plan, scan, _) = scan_and_topk(mixed, false);
-    assert!(scan.details.clone().unwrap().contains("fallback if the index order cannot be used"));
+    assert!(
+        scan.details
+            .clone()
+            .unwrap()
+            .contains("fallback if the index order cannot be used")
+    );
     assert_no_stats(&plan);
+}
+
+#[test]
+fn test_explain_bm25_score_top_k_rewrite() {
+    use tucodb::Database;
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path().join("bm25_explain.db")).unwrap();
+    db.execute(
+        r#"INSERT (D1 :Doc {body: "rust graph engine"}), (D2 :Doc {body: "graph graph theory"}),
+                  (D3 :Doc {body: "cooking pasta"})"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#)
+        .unwrap();
+
+    let rewritten = r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+                       ORDER BY ?s DESC RETURN ?d.body, ?s LIMIT 2"#;
+    let plan = db.explain(rewritten, false).unwrap().physical_plan;
+    let scan = find_node(&plan, "Bm25SearchScan").unwrap_or_else(|| {
+        panic!(
+            "ORDER BY BM25_SCORE DESC LIMIT must rewrite:\n{}",
+            plan.format_tree(None)
+        )
+    });
+    let details = scan.details.clone().unwrap();
+    assert!(
+        details.contains("rewritten from ORDER BY BM25_SCORE"),
+        "{details}"
+    );
+    assert!(details.contains("index_name="), "{details}");
+    assert_no_stats(&plan);
+
+    // EXPLAIN ANALYZE: the scan ran and carries stats.
+    let plan = db.explain(rewritten, true).unwrap().physical_plan;
+    let scan = find_node(&plan, "Bm25SearchScan").unwrap();
+    assert!(scan.stats.is_some());
+
+    // Shapes that must keep the per-row expression path (no Bm25SearchScan).
+    for q in [
+        // ASC: MaxScore is DESC-only.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           ORDER BY ?s ASC RETURN ?d.body, ?s LIMIT 2"#,
+        // Two sort keys.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           ORDER BY ?s DESC, ?d.body RETURN ?d.body, ?s LIMIT 2"#,
+        // DISTINCT.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           ORDER BY ?s DESC RETURN DISTINCT ?d.body, ?s LIMIT 2"#,
+        // Dynamic (non-literal) index name.
+        r#"LET ?idx = "b"
+           MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, ?idx, "rust graph")
+           ORDER BY ?s DESC RETURN ?d.body, ?s LIMIT 2"#,
+        // Property filter on the BGP.
+        r#"MATCH (?d :Doc {body: "rust graph engine"})
+           LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           ORDER BY ?s DESC RETURN ?d.body, ?s LIMIT 2"#,
+    ] {
+        let plan = db.explain(q, false).unwrap().physical_plan;
+        assert!(
+            find_node(&plan, "Bm25SearchScan").is_none(),
+            "must not rewrite: {q}\n{}",
+            plan.format_tree(None)
+        );
+    }
+}
+
+#[test]
+fn test_explain_bm25_threshold_rewrite() {
+    use tucodb::Database;
+    let dir = TempDir::new().unwrap();
+    let db = Database::create(dir.path().join("bm25_threshold_explain.db")).unwrap();
+    db.execute(
+        r#"INSERT (D1 :Doc {body: "rust graph engine"}), (D2 :Doc {body: "graph graph theory"}),
+                  (D3 :Doc {body: "cooking pasta"})"#,
+    )
+    .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "b" WITH { property: "body" }"#)
+        .unwrap();
+
+    // WHERE-only fires with a threshold annotation.
+    let q = r#"MATCH (?d :Doc) WHERE BM25_SCORE(?d, "b", "rust graph") > 0.5 RETURN ?d.body"#;
+    let plan = db.explain(q, false).unwrap().physical_plan;
+    let scan = find_node(&plan, "Bm25SearchScan").unwrap_or_else(|| {
+        panic!(
+            "WHERE BM25_SCORE threshold must rewrite:\n{}",
+            plan.format_tree(None)
+        )
+    });
+    let details = scan.details.clone().unwrap();
+    assert!(details.contains("threshold>0.5"), "{details}");
+    assert!(
+        details.contains("rewritten from WHERE BM25_SCORE"),
+        "{details}"
+    );
+
+    // WHERE + ORDER BY + LIMIT combines the floor with top-k retrieval.
+    let q = r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+               WHERE ?s > 0.5 ORDER BY ?s DESC RETURN ?d.body, ?s LIMIT 2"#;
+    let plan = db.explain(q, false).unwrap().physical_plan;
+    let scan = find_node(&plan, "Bm25SearchScan").unwrap();
+    assert!(scan.details.clone().unwrap().contains("threshold>0.5"));
+
+    // Shapes that must keep the per-row path.
+    for q in [
+        // Inclusive zero admits indexed 0.0 rows the scan cannot emit.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           WHERE ?s >= 0 RETURN ?d.body, ?s"#,
+        // Non-literal threshold.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           WHERE ?s > 0.5 + 0 RETURN ?d.body, ?s"#,
+        // Compound predicate.
+        r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "b", "rust graph")
+           WHERE ?s > 0.5 AND ?s < 9 RETURN ?d.body, ?s"#,
+    ] {
+        let plan = db.explain(q, false).unwrap().physical_plan;
+        assert!(
+            find_node(&plan, "Bm25SearchScan").is_none(),
+            "must not rewrite: {q}\n{}",
+            plan.format_tree(None)
+        );
+    }
 }

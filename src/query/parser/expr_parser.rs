@@ -1,13 +1,24 @@
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
-use crate::catalog::{DateTime, Decimal, DistanceMetric, GraphCatalog, Value, string_tensor_syntax_error};
+use crate::catalog::{
+    DateTime, Decimal, DistanceMetric, GraphCatalog, Value, string_tensor_syntax_error,
+};
 use crate::query::expr::{EditDistanceMetric, NormalizeForm, compile_regex, validate_regex_flags};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::params::Params;
-use crate::query::parser::{MAX_PARSE_DEPTH, QueryParser};
 use crate::query::parser::lexer::{Span, Token, TokenKind, int_min_magnitude_out_of_range};
+use crate::query::parser::{MAX_PARSE_DEPTH, QueryParser};
 use crate::query::var::{VarManager, VarType};
+
+/// Parsed `BM25_SCORE` arguments: object, index name, query, and optional `k1`/`b`.
+type Bm25ScoreArgs = (
+    LogicalExpr,
+    LogicalExpr,
+    LogicalExpr,
+    Option<LogicalExpr>,
+    Option<LogicalExpr>,
+);
 
 /// Pratt parser for MQL expressions.
 pub struct ExprParser<'a, 'b> {
@@ -504,6 +515,16 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     rhs: Box::new(rhs),
                 })
             }
+            "BM25_SCORE" => {
+                let (object, index_name, query, k1, b) = self.parse_bm25_score_fn_args(span)?;
+                Ok(LogicalExpr::Bm25Score {
+                    object: Box::new(object),
+                    index_name: Box::new(index_name),
+                    query: Box::new(query),
+                    k1: k1.map(Box::new),
+                    b: b.map(Box::new),
+                })
+            }
             _ => {
                 let msg = string_tensor_syntax_error(&name)
                     .unwrap_or_else(|| format!("Unknown function '{}'", name));
@@ -609,6 +630,54 @@ impl<'a, 'b> ExprParser<'a, 'b> {
         }
         self.expect(&TokenKind::RPar)?;
         Ok((lhs, rhs))
+    }
+
+    /// `BM25_SCORE(object, index_name, query [, k1 [, b]])`: 3 required arguments,
+    /// up to 2 optional scoring-parameter overrides.
+    fn parse_bm25_score_fn_args(&mut self, span: Span) -> Result<Bm25ScoreArgs, String> {
+        if self.peek().kind == TokenKind::RPar {
+            return Err(format!(
+                "BM25_SCORE() requires 3 to 5 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        let object = self.parse(0)?;
+        if self.peek().kind != TokenKind::Comma {
+            return Err(format!(
+                "BM25_SCORE() requires 3 to 5 arguments separated by ',' at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.advance(); // consume ','
+        let index_name = self.parse(0)?;
+        if self.peek().kind != TokenKind::Comma {
+            return Err(format!(
+                "BM25_SCORE() requires 3 to 5 arguments separated by ',' at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.advance(); // consume ','
+        let query = self.parse(0)?;
+        let k1 = if self.peek().kind == TokenKind::Comma {
+            self.advance(); // consume ','
+            Some(self.parse(0)?)
+        } else {
+            None
+        };
+        let b = if self.peek().kind == TokenKind::Comma {
+            self.advance(); // consume ','
+            Some(self.parse(0)?)
+        } else {
+            None
+        };
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "BM25_SCORE() accepts at most 5 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+        Ok((object, index_name, query, k1, b))
     }
 
     fn parse_temporal_literal_args(
@@ -1141,8 +1210,7 @@ mod tests {
 
     #[test]
     fn test_parse_regex_function() {
-        let (expr, var_mgr) =
-            parse_test_expr(r#"REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i")"#);
+        let (expr, var_mgr) = parse_test_expr(r#"REGEX(?x.key, r"^\d{4}-\d{2}-\d{2}$", "i")"#);
         let x = var_mgr.vars()[0].clone();
         assert_eq!(
             expr,
@@ -1214,6 +1282,63 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_bm25_score_function() {
+        let (expr, var_mgr) = parse_test_expr(r#"BM25_SCORE(?p, "paper_bm25", "graph joins")"#);
+        let p = var_mgr.vars()[0].clone();
+        assert_eq!(
+            expr,
+            LogicalExpr::Bm25Score {
+                object: Box::new(LogicalExpr::Var(p)),
+                index_name: Box::new(LogicalExpr::Literal(Value::string("paper_bm25"))),
+                query: Box::new(LogicalExpr::Literal(Value::string("graph joins"))),
+                k1: None,
+                b: None,
+            }
+        );
+
+        // 5-arg form, case-insensitive name, $param index and query
+        let (expr2, var_mgr2) = parse_test_expr(r#"bm25_score(?p, $idx, $q, 1.5, 0.6)"#);
+        let p2 = var_mgr2.vars()[0].clone();
+        assert_eq!(
+            expr2,
+            LogicalExpr::Bm25Score {
+                object: Box::new(LogicalExpr::Var(p2)),
+                index_name: Box::new(LogicalExpr::Param("idx".to_string())),
+                query: Box::new(LogicalExpr::Param("q".to_string())),
+                k1: Some(Box::new(LogicalExpr::Literal(Value::Double(1.5)))),
+                b: Some(Box::new(LogicalExpr::Literal(Value::Double(0.6)))),
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_bm25_score_errors() {
+        for (input, expected_err) in [
+            ("BM25_SCORE()", "requires 3 to 5 arguments"),
+            ("BM25_SCORE(?p)", "requires 3 to 5 arguments"),
+            (r#"BM25_SCORE(?p, "idx")"#, "requires 3 to 5 arguments"),
+            (
+                r#"BM25_SCORE(?p, "idx", "q", 1.2, 0.75, 3)"#,
+                "accepts at most 5 arguments",
+            ),
+        ] {
+            let mut lexer = Lexer::new(input);
+            let tokens = lexer.tokenize().expect("lexing failed");
+            let mut pos = 0;
+            let mut var_mgr = VarManager::new();
+            let res = ExprParser::new(&tokens, &mut pos, &mut var_mgr).parse(0);
+            assert!(res.is_err(), "Expected error for '{}'", input);
+            let err = res.unwrap_err();
+            assert!(
+                err.contains(expected_err),
+                "Unexpected error for '{}': got '{}'",
+                input,
+                err
+            );
+        }
+    }
+
+    #[test]
     fn test_parse_edit_distance_function() {
         let (expr, var_mgr) = parse_test_expr(r#"EDIT_DISTANCE(?x.name, "Beta")"#);
         let x = var_mgr.vars()[0].clone();
@@ -1260,8 +1385,14 @@ mod tests {
         for (input, expected_err) in [
             ("EDIT_DISTANCE()", "requires 2 or 3 arguments"),
             ("EDIT_DISTANCE(?x)", "requires 2 or 3 arguments"),
-            (r#"EDIT_DISTANCE(?x, "a", "LCS", "extra")"#, "accepts at most 3 arguments"),
-            (r#"EDIT_DISTANCE(?x, "a", "BOGUS")"#, "Invalid EDIT_DISTANCE metric 'BOGUS'"),
+            (
+                r#"EDIT_DISTANCE(?x, "a", "LCS", "extra")"#,
+                "accepts at most 3 arguments",
+            ),
+            (
+                r#"EDIT_DISTANCE(?x, "a", "BOGUS")"#,
+                "Invalid EDIT_DISTANCE metric 'BOGUS'",
+            ),
         ] {
             let mut lexer = Lexer::new(input);
             let tokens = lexer.tokenize().expect("lexing failed");
@@ -1376,7 +1507,9 @@ mod tests {
                     var: x2,
                     key: "name".to_string(),
                 }),
-                form: Some(Box::new(LogicalExpr::Literal(Value::string("nfc_casefold")))),
+                form: Some(Box::new(LogicalExpr::Literal(Value::string(
+                    "nfc_casefold"
+                )))),
             }
         );
 
@@ -1395,8 +1528,14 @@ mod tests {
 
         for (input, expected_err) in [
             ("NORMALIZE()", "requires 1 or 2 arguments"),
-            (r#"NORMALIZE(?x, "NFC", "extra")"#, "accepts at most 2 arguments"),
-            (r#"NORMALIZE(?x, "BOGUS")"#, "Invalid NORMALIZE form 'BOGUS'"),
+            (
+                r#"NORMALIZE(?x, "NFC", "extra")"#,
+                "accepts at most 2 arguments",
+            ),
+            (
+                r#"NORMALIZE(?x, "BOGUS")"#,
+                "Invalid NORMALIZE form 'BOGUS'",
+            ),
         ] {
             let mut lexer = Lexer::new(input);
             let tokens = lexer.tokenize().expect("lexing failed");

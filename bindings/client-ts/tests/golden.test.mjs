@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 
 const cases = JSON.parse(
-  readFileSync(path.join(REPO_ROOT, "server", "tests", "fixtures", "wire_values.json"), "utf8"),
+  readFileSync(path.join(REPO_ROOT, "tests", "fixtures", "wire_values.json"), "utf8"),
 );
 
 function assertValue(name, got) {

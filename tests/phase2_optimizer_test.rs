@@ -5,7 +5,7 @@ use tucodb::{Database, DatabaseConfig, ImportConfig, Params, Value};
 fn create_test_db() -> (TempDir, Database) {
     let tmp = TempDir::new().unwrap();
     let db = Database::create_with_config(
-        tmp.path(),
+        tmp.path().join("opt.db"),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
     .unwrap();
@@ -47,7 +47,9 @@ fn test_top_k_fusion_and_distinct_guard() {
     );
 
     let res = db
-        .query("MATCH (?p :Person) ORDER BY ?p.age DESC, ?p.name ASC RETURN ?p.name, ?p.age LIMIT 3")
+        .query(
+            "MATCH (?p :Person) ORDER BY ?p.age DESC, ?p.name ASC RETURN ?p.name, ?p.age LIMIT 3",
+        )
         .unwrap();
     let got: Vec<(String, i64)> = res
         .rows()
@@ -240,7 +242,7 @@ fn test_datetime_range_pushdown_nodes_edges_timezones_and_null_safety() {
     let tmp = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
-        tmp.path(),
+        tmp.path().join("opt_import.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -371,7 +373,10 @@ fn test_datetime_range_pushdown_nodes_edges_timezones_and_null_safety() {
         Value::DateTime(tucodb::DateTime::parse_date("2027-01-01").unwrap()),
     );
     let q6 = "MATCH (?a)-[?e :Next]->(?b) WHERE ?e.on >= $lo AND ?e.on < $hi ORDER BY ?a.name ASC RETURN ?a.name, ?b.name";
-    let plan6 = db.explain_with_params(q6, &params, false).unwrap().to_string();
+    let plan6 = db
+        .explain_with_params(q6, &params, false)
+        .unwrap()
+        .to_string();
     assert!(
         plan6.contains("key_value_edge [DateTime]"),
         "Expected DateTime edge range scan:\n{}",
@@ -417,7 +422,7 @@ fn test_string_range_pushdown_inline_and_external_strings() {
     let tmp = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
-        tmp.path(),
+        tmp.path().join("opt_import.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -575,7 +580,7 @@ fn test_ordered_property_scan_asc_desc_offset_sparse_nulls_and_fallback() {
     let tmp = TempDir::new().unwrap();
     let (db, _) = Database::import_from_str(
         qm,
-        tmp.path(),
+        tmp.path().join("opt_import.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )
@@ -659,7 +664,7 @@ fn test_ordered_property_scan_asc_desc_offset_sparse_nulls_and_fallback() {
     let tmp_s = TempDir::new().unwrap();
     let (db_s, _) = Database::import_from_str(
         qm_sparse,
-        tmp_s.path(),
+        tmp_s.path().join("sparse.db"),
         ImportConfig::default(),
         DatabaseConfig::default().with_buffer_pool_mb(4),
     )

@@ -25,6 +25,11 @@ pub enum PostingPayload {
 /// Decouples sparse retrieval (MaxScore / WAND / selective-filter intersection) from the underlying
 /// storage backend (`BPlusTree` in v1, block-compressed segments in the future).
 pub trait PostingCursor {
+    /// Stable identifier of the term (or sparse dimension) this cursor iterates.
+    /// Per-term score contributions are summed in ascending `term_id` order so every
+    /// retrieval path produces bit-identical scores for the same (query, entity).
+    fn term_id(&self) -> u32;
+
     /// Current `entity_id` under the cursor, or `None` if exhausted.
     fn doc_id(&self) -> Option<u64>;
 
@@ -42,6 +47,18 @@ pub trait PostingCursor {
 
     /// Exact score contribution of this term for the current posting.
     fn score_current(&self) -> f64;
+
+    /// Guaranteed upper bound on this term's contribution for any document in the cursor's
+    /// current storage block (block-compressed backends). Defaults to the term-level bound.
+    fn block_max_bound(&self) -> f64 {
+        self.upper_bound()
+    }
+
+    /// Last `entity_id` of the cursor's current storage block, when the backend has blocks.
+    /// Enables whole-block skipping in retrieval; `None` for record-per-posting backends.
+    fn block_end_doc_id(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Shared entity-ID pre-filter passed into sparse and dense Top-K scans.
@@ -139,17 +156,50 @@ pub fn bm25_idf(doc_count: u64, df: u32) -> f64 {
     (1.0 + ratio.max(0.0)).ln()
 }
 
+/// Precomputed BM25 TF-normalization constants for one `(avgdl, k1, b)` snapshot.
+///
+/// The denominator `tf + k1*(1 - b + b*dl/avgdl)` is reassociated as
+/// `tf + (k1*(1-b) + (k1*b/avgdl)*dl)` so the hot scoring path does one multiply-add per
+/// posting instead of a division and several multiplications. Every scoring path (MaxScore
+/// cursors, `score_entities`, `score_entity_prepared`, upper bounds) uses this same form, so
+/// scores stay bit-identical across paths. The reassociation can shift results in the last
+/// ulp relative to the naive formula; that is intentional and covered by the oracle fixtures.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bm25Scoring {
+    k1_plus_1: f64,
+    /// `k1 * (1 - b)`
+    k1b1: f64,
+    /// `k1 * b / max(avgdl, 1e-9)`
+    k1b_avgdl: f64,
+}
+
+impl Bm25Scoring {
+    pub fn new(avgdl: f64, k1: f64, b: f64) -> Self {
+        Self {
+            k1_plus_1: k1 + 1.0,
+            k1b1: k1 * (1.0 - b),
+            k1b_avgdl: k1 * b / avgdl.max(1e-9),
+        }
+    }
+
+    /// BM25 term-frequency & document-length normalized weight for a single posting.
+    #[inline]
+    pub fn tf_norm(&self, tf: u16, doc_len: u16) -> f64 {
+        let tf_f = tf as f64;
+        let denom = tf_f + (self.k1b1 + self.k1b_avgdl * doc_len as f64);
+        if denom <= 0.0 {
+            0.0
+        } else {
+            (tf_f * self.k1_plus_1) / denom
+        }
+    }
+}
+
 /// Computes the BM25 term-frequency & document-length normalized weight for a single posting.
+/// Convenience wrapper over [`Bm25Scoring`]; hot paths should reuse one `Bm25Scoring` instead.
 #[inline]
 pub fn bm25_tf_norm(tf: u16, doc_len: u16, avgdl: f64, k1: f64, b: f64) -> f64 {
-    let tf_f = tf as f64;
-    let dl_f = doc_len as f64;
-    let denom = tf_f + k1 * (1.0 - b + b * (dl_f / avgdl.max(1e-9)));
-    if denom <= 0.0 {
-        0.0
-    } else {
-        (tf_f * (k1 + 1.0)) / denom
-    }
+    Bm25Scoring::new(avgdl, k1, b).tf_norm(tf, doc_len)
 }
 
 /// B+Tree-backed [`PostingCursor`] for a single BM25 term.
@@ -158,21 +208,16 @@ pub struct BptBm25Cursor {
     iter: BptIter<14>,
     current: Option<(u64, u16, u16)>,
     idf_weight: f64,
-    avgdl: f64,
-    k1: f64,
-    b: f64,
+    scoring: Bm25Scoring,
     upper_bound: f64,
 }
 
 impl BptBm25Cursor {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         term_id: u32,
         mut iter: BptIter<14>,
         idf_weight: f64,
-        avgdl: f64,
-        k1: f64,
-        b: f64,
+        scoring: Bm25Scoring,
         upper_bound: f64,
     ) -> Result<Self> {
         let current = match iter.next() {
@@ -188,15 +233,18 @@ impl BptBm25Cursor {
             iter,
             current,
             idf_weight,
-            avgdl,
-            k1,
-            b,
+            scoring,
             upper_bound,
         })
     }
 }
 
 impl PostingCursor for BptBm25Cursor {
+    #[inline]
+    fn term_id(&self) -> u32 {
+        self.term_id
+    }
+
     #[inline]
     fn doc_id(&self) -> Option<u64> {
         self.current.map(|(eid, _, _)| eid)
@@ -254,9 +302,7 @@ impl PostingCursor for BptBm25Cursor {
     #[inline]
     fn score_current(&self) -> f64 {
         match self.current {
-            Some((_, tf, dl)) => {
-                self.idf_weight * bm25_tf_norm(tf, dl, self.avgdl, self.k1, self.b)
-            }
+            Some((_, tf, dl)) => self.idf_weight * self.scoring.tf_norm(tf, dl),
             None => 0.0,
         }
     }
@@ -345,18 +391,58 @@ fn check_cancel(cancel: Option<&AtomicBool>) -> Result<()> {
     }
 }
 
+/// Relative ULP slack applied to traversal-order upper-bound pruning and pre-canonical
+/// admission checks. Because IEEE-754 addition is non-associative, a UB-ordered partial sum
+/// or prefix upper bound over `m` terms can round a few ULPs below the canonical ascending
+/// `term_id` sum; this slack prevents false pruning at exact `>=` boundaries and score ties.
+#[inline]
+fn ulp_slack(m: usize) -> f64 {
+    if m <= 1 {
+        1.0
+    } else {
+        1.0 + (m as f64) * 4.0 * f64::EPSILON
+    }
+}
+
+#[inline]
+fn meets_floor(score: f64, floor: Option<(f64, bool)>) -> bool {
+    match floor {
+        None => score > 0.0,
+        Some((t, false)) => score > t,
+        Some((t, true)) => score >= t,
+    }
+}
+
 /// Cancellable variant of [`maxscore_top_k`].
 ///
 /// Checks `cancel` at entry and on every candidate document in both the MaxScore loop and
 /// the selective-seek fast path, returning `Err(DatabaseError::Interrupted)` promptly.
 pub fn maxscore_top_k_with_cancel<C: PostingCursor>(
+    cursors: Vec<C>,
+    top_k: usize,
+    filter: &EntityFilter,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<(f64, u64)>> {
+    maxscore_top_k_with_floor_and_cancel(cursors, top_k, None, filter, cancel)
+}
+
+/// Exact MaxScore Top-K retrieval with an optional minimum score floor `(threshold, inclusive)`.
+///
+/// Combining a floor with Top-K starts the pruning threshold at `threshold` and continues
+/// raising it as better hits fill the `top_k` heap, avoiding full-corpus materialization
+/// for queries such as `WHERE BM25_SCORE(...) > t ORDER BY ... DESC LIMIT k`.
+pub fn maxscore_top_k_with_floor_and_cancel<C: PostingCursor>(
     mut cursors: Vec<C>,
     top_k: usize,
+    min_threshold: Option<(f64, bool)>,
     filter: &EntityFilter,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<(f64, u64)>> {
     check_cancel(cancel)?;
     if top_k == 0 || cursors.is_empty() {
+        return Ok(Vec::new());
+    }
+    if min_threshold.is_some_and(|(t, _)| t.is_nan()) {
         return Ok(Vec::new());
     }
 
@@ -370,6 +456,7 @@ pub fn maxscore_top_k_with_cancel<C: PostingCursor>(
     cursors.sort_by(|a, b| a.upper_bound().total_cmp(&b.upper_bound()));
 
     let m = cursors.len();
+    let slack = ulp_slack(m);
     let mut prefix_ub = Vec::with_capacity(m);
     let mut acc = 0.0f64;
     for c in &cursors {
@@ -377,13 +464,42 @@ pub fn maxscore_top_k_with_cancel<C: PostingCursor>(
         prefix_ub.push(acc);
     }
 
+    let floor = min_threshold.map_or(0.0, |(t, _)| t.max(0.0));
+    if floor > 0.0 && prefix_ub[m - 1] * slack < floor {
+        return Ok(Vec::new());
+    }
+
     // Fast path for highly selective sorted candidate lists: seek cursors directly to each target ID.
     if let Some(target_ids) = filter.selective_ids() {
-        return selective_seek_top_k(&mut cursors, &prefix_ub, top_k, target_ids, cancel);
+        return selective_seek_top_k(
+            &mut cursors,
+            &prefix_ub,
+            top_k,
+            min_threshold,
+            target_ids,
+            cancel,
+        );
     }
+
+    // Canonical summation order (ascending term_id), independent of the UB-sorted traversal
+    // order and of the dynamic essential/non-essential partition, so recorded scores are
+    // bit-identical to the point-probe scoring paths. The hot loop keeps the traversal-order
+    // partial sum (with ULP slack) for pruning and heap admission; only candidates that can
+    // enter the heap pay the canonical re-sum. A generation stamp marks which contributions
+    // belong to the current candidate, so no per-candidate clearing is needed.
+    let mut sum_order: Vec<usize> = (0..m).collect();
+    sum_order.sort_unstable_by_key(|&i| cursors[i].term_id());
+    let mut contrib = vec![0.0f64; m];
+    let mut stamp = vec![0u64; m];
+    let mut generation = 0u64;
 
     let mut heap: BinaryHeap<TopKEntry> = BinaryHeap::with_capacity(top_k.min(1024) + 1);
     let mut first_essential: usize = 0;
+    if floor > 0.0 {
+        while first_essential < m && prefix_ub[first_essential] * slack < floor {
+            first_essential += 1;
+        }
+    }
 
     while first_essential < m {
         check_cancel(cancel)?;
@@ -410,43 +526,64 @@ pub fn maxscore_top_k_with_cancel<C: PostingCursor>(
             continue;
         }
 
-        // Accumulate score from essential cursors at `min_doc` and advance them.
-        let mut score = 0.0f64;
-        for c in &mut cursors[first_essential..m] {
+        // Accumulate contributions from essential cursors at `min_doc` and advance them.
+        generation += 1;
+        let mut partial = 0.0f64;
+        for (off, c) in cursors[first_essential..m].iter_mut().enumerate() {
             if c.doc_id() == Some(min_doc) {
-                score += c.score_current();
+                let s = c.score_current();
+                let pos = first_essential + off;
+                contrib[pos] = s;
+                stamp[pos] = generation;
+                partial += s;
                 c.next()?;
             }
         }
 
         // Probe non-essential cursors from highest UB down to 0, pruning whenever impossible to beat theta.
-        let theta = if heap.len() >= top_k {
+        let heap_theta = if heap.len() >= top_k {
             heap.peek().map_or(0.0, |w| w.score)
         } else {
             0.0
         };
+        let theta = heap_theta.max(floor);
+        let can_prune = heap.len() >= top_k || floor > 0.0;
 
         let mut pruned = false;
         let mut i = first_essential;
         while i > 0 {
             i -= 1;
-            if heap.len() >= top_k && score + prefix_ub[i] < theta {
+            if can_prune && (partial + prefix_ub[i]) * slack < theta {
                 pruned = true;
                 break;
             }
             cursors[i].seek(min_doc)?;
             if cursors[i].doc_id() == Some(min_doc) {
-                score += cursors[i].score_current();
+                let s = cursors[i].score_current();
+                contrib[i] = s;
+                stamp[i] = generation;
+                partial += s;
             }
         }
 
-        if !pruned {
-            push_top_k(&mut heap, top_k, score, min_doc);
+        // Heap admission is gated on the traversal-order partial sum (with ULP slack);
+        // candidates that pass pay the canonical re-sum so recorded scores and exact
+        // boundary/tie checks are bit-identical across retrieval paths.
+        if !pruned && partial > 0.0 && (!can_prune || partial * slack >= theta) {
+            let mut score = 0.0f64;
+            for &i in &sum_order {
+                if stamp[i] == generation {
+                    score += contrib[i];
+                }
+            }
+            if meets_floor(score, min_threshold) && (heap.len() < top_k || score >= heap_theta) {
+                push_top_k(&mut heap, top_k, score, min_doc);
 
-            if heap.len() >= top_k {
-                let new_theta = heap.peek().map_or(0.0, |w| w.score);
-                while first_essential < m && prefix_ub[first_essential] < new_theta {
-                    first_essential += 1;
+                if heap.len() >= top_k {
+                    let new_theta = heap.peek().map_or(0.0, |w| w.score).max(floor);
+                    while first_essential < m && prefix_ub[first_essential] * slack < new_theta {
+                        first_essential += 1;
+                    }
                 }
             }
         }
@@ -455,41 +592,399 @@ pub fn maxscore_top_k_with_cancel<C: PostingCursor>(
     Ok(finish_heap(heap))
 }
 
+/// Exact MaxScore retrieval of **all** documents whose score beats a fixed floor,
+/// ordered `(score DESC, entity_id ASC)`.
+///
+/// Unlike top-k, the floor never rises, so the essential/non-essential partition is computed
+/// once up front. `inclusive` selects `score >= threshold` instead of `score > threshold`.
+/// Pruning uses the same guaranteed upper bounds as top-k, so no qualifying document is
+/// missed (strict `<` with ULP slack keeps exact-boundary candidates).
+pub fn maxscore_above_threshold_with_cancel<C: PostingCursor>(
+    mut cursors: Vec<C>,
+    threshold: f64,
+    inclusive: bool,
+    filter: &EntityFilter,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<(f64, u64)>> {
+    check_cancel(cancel)?;
+    if cursors.is_empty() || threshold.is_nan() {
+        return Ok(Vec::new());
+    }
+    cursors.retain(|c| c.doc_id().is_some() && c.upper_bound() > 0.0);
+    if cursors.is_empty() {
+        return Ok(Vec::new());
+    }
+    cursors.sort_by(|a, b| a.upper_bound().total_cmp(&b.upper_bound()));
+    let m = cursors.len();
+    let slack = ulp_slack(m);
+    let mut prefix_ub = Vec::with_capacity(m);
+    let mut acc = 0.0f64;
+    for c in &cursors {
+        acc += c.upper_bound();
+        prefix_ub.push(acc);
+    }
+
+    if prefix_ub[m - 1] * slack < threshold {
+        return Ok(Vec::new());
+    }
+
+    if let Some(target_ids) = filter.selective_ids() {
+        return selective_seek_above_threshold(
+            &mut cursors,
+            &prefix_ub,
+            threshold,
+            inclusive,
+            target_ids,
+            cancel,
+        );
+    }
+
+    // Fixed floor: the essential partition is static. If even the grand total upper bound
+    // cannot reach it, no document qualifies.
+    let mut first_essential = 0usize;
+    while first_essential < m && prefix_ub[first_essential] * slack < threshold {
+        first_essential += 1;
+    }
+    if first_essential == m {
+        return Ok(Vec::new());
+    }
+
+    let mut sum_order: Vec<usize> = (0..m).collect();
+    sum_order.sort_unstable_by_key(|&i| cursors[i].term_id());
+    let mut contrib = vec![0.0f64; m];
+    let mut stamp = vec![0u64; m];
+    let mut generation = 0u64;
+    let mut hits: Vec<(f64, u64)> = Vec::new();
+
+    loop {
+        check_cancel(cancel)?;
+        let mut min_doc = u64::MAX;
+        for c in &cursors[first_essential..m] {
+            if let Some(d) = c.doc_id()
+                && d < min_doc
+            {
+                min_doc = d;
+            }
+        }
+        if min_doc == u64::MAX {
+            break;
+        }
+        if !filter.contains(min_doc) {
+            for c in &mut cursors[first_essential..m] {
+                if c.doc_id() == Some(min_doc) {
+                    c.next()?;
+                }
+            }
+            continue;
+        }
+
+        generation += 1;
+        let mut partial = 0.0f64;
+        for (off, c) in cursors[first_essential..m].iter_mut().enumerate() {
+            if c.doc_id() == Some(min_doc) {
+                let s = c.score_current();
+                let pos = first_essential + off;
+                contrib[pos] = s;
+                stamp[pos] = generation;
+                partial += s;
+                c.next()?;
+            }
+        }
+
+        let mut pruned = false;
+        let mut i = first_essential;
+        while i > 0 {
+            i -= 1;
+            if (partial + prefix_ub[i]) * slack < threshold {
+                pruned = true;
+                break;
+            }
+            cursors[i].seek(min_doc)?;
+            if cursors[i].doc_id() == Some(min_doc) {
+                let s = cursors[i].score_current();
+                contrib[i] = s;
+                stamp[i] = generation;
+                partial += s;
+            }
+        }
+
+        if !pruned {
+            let mut score = 0.0f64;
+            for &i in &sum_order {
+                if stamp[i] == generation {
+                    score += contrib[i];
+                }
+            }
+            if score > threshold || (inclusive && score == threshold) {
+                hits.push((score, min_doc));
+            }
+        }
+    }
+
+    hits.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    Ok(hits)
+}
+
+/// Selective-seek variant of [`maxscore_above_threshold_with_cancel`] for small sorted
+/// candidate lists: every candidate is probed against the fixed floor.
+fn selective_seek_above_threshold<C: PostingCursor>(
+    cursors: &mut [C],
+    prefix_ub: &[f64],
+    threshold: f64,
+    inclusive: bool,
+    sorted_ids: &[u64],
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<(f64, u64)>> {
+    let m = cursors.len();
+    let slack = ulp_slack(m);
+    if m == 0 || prefix_ub[m - 1] * slack < threshold {
+        return Ok(Vec::new());
+    }
+    let mut sum_order: Vec<usize> = (0..m).collect();
+    sum_order.sort_unstable_by_key(|&i| cursors[i].term_id());
+    let mut contrib = vec![0.0f64; m];
+    let mut stamp = vec![0u64; m];
+    let mut generation = 0u64;
+    let mut hits: Vec<(f64, u64)> = Vec::new();
+
+    for &doc_id in sorted_ids {
+        check_cancel(cancel)?;
+        generation += 1;
+        let mut partial = 0.0f64;
+        let mut pruned = false;
+        let mut i = m;
+        while i > 0 {
+            i -= 1;
+            if (partial + prefix_ub[i]) * slack < threshold {
+                pruned = true;
+                break;
+            }
+            cursors[i].seek(doc_id)?;
+            if cursors[i].doc_id() == Some(doc_id) {
+                let s = cursors[i].score_current();
+                contrib[i] = s;
+                stamp[i] = generation;
+                partial += s;
+            }
+        }
+        if !pruned {
+            let mut score = 0.0f64;
+            for &i in &sum_order {
+                if stamp[i] == generation {
+                    score += contrib[i];
+                }
+            }
+            if score > threshold || (inclusive && score == threshold) {
+                hits.push((score, doc_id));
+            }
+        }
+    }
+
+    hits.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    Ok(hits)
+}
+
 fn selective_seek_top_k<C: PostingCursor>(
     cursors: &mut [C],
     prefix_ub: &[f64],
     top_k: usize,
+    min_threshold: Option<(f64, bool)>,
     sorted_ids: &[u64],
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<(f64, u64)>> {
     let mut heap: BinaryHeap<TopKEntry> = BinaryHeap::with_capacity(top_k.min(1024) + 1);
     let m = cursors.len();
+    let slack = ulp_slack(m);
+    let floor = min_threshold.map_or(0.0, |(t, _)| t.max(0.0));
+    if m == 0 || (floor > 0.0 && prefix_ub[m - 1] * slack < floor) {
+        return Ok(Vec::new());
+    }
+
+    // Canonical summation order, as in the general MaxScore loop: only heap-admitted
+    // candidates pay the re-sum; a generation stamp avoids per-candidate clearing.
+    let mut sum_order: Vec<usize> = (0..m).collect();
+    sum_order.sort_unstable_by_key(|&i| cursors[i].term_id());
+    let mut contrib = vec![0.0f64; m];
+    let mut stamp = vec![0u64; m];
+    let mut generation = 0u64;
 
     for &doc_id in sorted_ids {
         check_cancel(cancel)?;
-        let theta = if heap.len() >= top_k {
+        let heap_theta = if heap.len() >= top_k {
             heap.peek().map_or(0.0, |w| w.score)
         } else {
             0.0
         };
+        let theta = heap_theta.max(floor);
+        let can_prune = heap.len() >= top_k || floor > 0.0;
 
-        let mut score = 0.0f64;
+        generation += 1;
+        let mut partial = 0.0f64;
+        let mut pruned = false;
         let mut i = m;
         while i > 0 {
             i -= 1;
-            if heap.len() >= top_k && score + prefix_ub[i] < theta {
+            if can_prune && (partial + prefix_ub[i]) * slack < theta {
+                pruned = true;
                 break;
             }
             cursors[i].seek(doc_id)?;
             if cursors[i].doc_id() == Some(doc_id) {
-                score += cursors[i].score_current();
+                let s = cursors[i].score_current();
+                contrib[i] = s;
+                stamp[i] = generation;
+                partial += s;
             }
         }
 
-        if score > 0.0 {
-            push_top_k(&mut heap, top_k, score, doc_id);
+        // A pruned candidate cannot beat theta (the heap is full or floor exceeds it).
+        if !pruned && partial > 0.0 && (!can_prune || partial * slack >= theta) {
+            let mut score = 0.0f64;
+            for &i in &sum_order {
+                if stamp[i] == generation {
+                    score += contrib[i];
+                }
+            }
+            if meets_floor(score, min_threshold) && (heap.len() < top_k || score >= heap_theta) {
+                push_top_k(&mut heap, top_k, score, doc_id);
+            }
         }
     }
 
     Ok(finish_heap(heap))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockCursor {
+        term_id: u32,
+        postings: Vec<(u64, f64)>,
+        pos: usize,
+        ub: f64,
+    }
+
+    impl MockCursor {
+        fn new(term_id: u32, postings: Vec<(u64, f64)>, ub: f64) -> Self {
+            Self {
+                term_id,
+                postings,
+                pos: 0,
+                ub,
+            }
+        }
+    }
+
+    impl PostingCursor for MockCursor {
+        fn term_id(&self) -> u32 {
+            self.term_id
+        }
+        fn doc_id(&self) -> Option<u64> {
+            self.postings.get(self.pos).map(|&(d, _)| d)
+        }
+        fn payload(&self) -> PostingPayload {
+            PostingPayload::Weight(self.score_current() as f32)
+        }
+        fn next(&mut self) -> Result<()> {
+            if self.pos < self.postings.len() {
+                self.pos += 1;
+            }
+            Ok(())
+        }
+        fn seek(&mut self, target_doc_id: u64) -> Result<()> {
+            while self.pos < self.postings.len() && self.postings[self.pos].0 < target_doc_id {
+                self.pos += 1;
+            }
+            Ok(())
+        }
+        fn upper_bound(&self) -> f64 {
+            self.ub
+        }
+        fn score_current(&self) -> f64 {
+            self.postings.get(self.pos).map_or(0.0, |&(_, s)| s)
+        }
+    }
+
+    /// Non-associative IEEE-754 summation: ascending `term_id` order `(a + b) + c` exceeds
+    /// UB-descending traversal order `(c + b) + a` by 1 ULP. Neither `>=` threshold mode nor
+    /// top-k with floor may falsely prune the document at that exact boundary.
+    #[test]
+    fn ulp_non_associativity_does_not_falsely_prune() {
+        let small = 1e-16_f64;
+        let big = 1.0_f64;
+        let canonical = (small + small) + big;
+        let traversal = (big + small) + small;
+        assert!(
+            canonical > traversal,
+            "expected canonical ({canonical:?}) > traversal ({traversal:?})"
+        );
+
+        let make = || {
+            vec![
+                MockCursor::new(0, vec![(1, small)], small),
+                MockCursor::new(1, vec![(1, small)], small),
+                MockCursor::new(2, vec![(1, big)], big),
+            ]
+        };
+
+        // Inclusive threshold at exact canonical score must retain doc 1 (general & selective).
+        let hits =
+            maxscore_above_threshold_with_cancel(make(), canonical, true, &EntityFilter::All, None)
+                .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1, 1);
+        assert_eq!(hits[0].0.to_bits(), canonical.to_bits());
+
+        let sel = EntityFilter::from_sorted_ids(vec![1]);
+        let hits_sel =
+            maxscore_above_threshold_with_cancel(make(), canonical, true, &sel, None).unwrap();
+        assert_eq!(hits_sel, hits);
+
+        // Top-k with exact inclusive floor must also retain doc 1.
+        let top = maxscore_top_k_with_floor_and_cancel(
+            make(),
+            1,
+            Some((canonical, true)),
+            &EntityFilter::All,
+            None,
+        )
+        .unwrap();
+        assert_eq!(top, hits);
+    }
+
+    #[test]
+    fn top_k_with_floor_respects_strict_and_inclusive_bounds() {
+        let make = || {
+            vec![
+                MockCursor::new(0, vec![(1, 0.5), (2, 1.0), (3, 1.5), (4, 2.0)], 2.0),
+                MockCursor::new(1, vec![(1, 0.5), (2, 0.5), (3, 0.5)], 0.5),
+            ]
+        };
+        // Scores: doc1=1.0, doc2=1.5, doc3=2.0, doc4=2.0.
+        let strict = maxscore_top_k_with_floor_and_cancel(
+            make(),
+            2,
+            Some((1.5, false)),
+            &EntityFilter::All,
+            None,
+        )
+        .unwrap();
+        assert_eq!(strict, vec![(2.0, 3), (2.0, 4)]);
+
+        let inc = maxscore_top_k_with_floor_and_cancel(
+            make(),
+            3,
+            Some((1.5, true)),
+            &EntityFilter::All,
+            None,
+        )
+        .unwrap();
+        assert_eq!(inc, vec![(2.0, 3), (2.0, 4), (1.5, 2)]);
+
+        let sel = EntityFilter::from_sorted_ids(vec![1, 2, 4]);
+        let inc_sel =
+            maxscore_top_k_with_floor_and_cancel(make(), 2, Some((1.5, true)), &sel, None).unwrap();
+        assert_eq!(inc_sel, vec![(2.0, 4), (1.5, 2)]);
+    }
 }

@@ -5,7 +5,6 @@ use crate::catalog::ids::NodeId;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::BindingIdIter;
-use crate::query::executor::binding_id_iter::paths::{FxHashMap, FxHashSet};
 use crate::query::executor::binding_id_iter::paths::automaton::RpqDfa;
 use crate::query::executor::binding_id_iter::paths::index_provider::{
     PathIndexProvider, PathNeighborIter,
@@ -13,6 +12,7 @@ use crate::query::executor::binding_id_iter::paths::index_provider::{
 use crate::query::executor::binding_id_iter::paths::path_store::{
     BidirBridge, ChainNode, NO_NODE, PathArena, PathStore,
 };
+use crate::query::executor::binding_id_iter::paths::{FxHashMap, FxHashSet};
 use crate::query::explain::{OperatorKind, PlanEstimate, PlanNode};
 use crate::query::logical::path::PathSelector;
 use crate::query::logical::pattern::VarOr;
@@ -197,11 +197,21 @@ fn restrictor_label<const RESTRICTOR: u8>() -> &'static str {
 
 #[derive(Debug)]
 enum EnumSelectorState {
-    Any { reached: FxHashSet<u64> },
+    Any {
+        reached: FxHashSet<u64>,
+    },
     All,
-    AllShortest { optimal_dist: FxHashMap<u64, u32> },
-    ShortestK { k: u64, counts: FxHashMap<u64, u64> },
-    ShortestKGroups { k: u64, groups: FxHashMap<u64, (u64, u32)> },
+    AllShortest {
+        optimal_dist: FxHashMap<u64, u32>,
+    },
+    ShortestK {
+        k: u64,
+        counts: FxHashMap<u64, u64>,
+    },
+    ShortestKGroups {
+        k: u64,
+        groups: FxHashMap<u64, (u64, u32)>,
+    },
 }
 
 impl EnumSelectorState {
@@ -312,13 +322,10 @@ impl CheckSelectorState {
         let next_dist = cur_dist + 1;
         match self {
             Self::Any | Self::All => false,
-            Self::AllShortest { optimal_dist } => {
-                optimal_dist.is_some_and(|best| next_dist > best)
-            }
+            Self::AllShortest { optimal_dist } => optimal_dist.is_some_and(|best| next_dist > best),
             Self::ShortestK { k, returned } => *returned >= *k,
-            Self::ShortestKGroups { k, groups } => {
-                groups.is_some_and(|(num_groups, last_dist)| num_groups >= *k && next_dist > last_dist)
-            }
+            Self::ShortestKGroups { k, groups } => groups
+                .is_some_and(|(num_groups, last_dist)| num_groups >= *k && next_dist > last_dist),
         }
     }
 
@@ -332,9 +339,8 @@ impl CheckSelectorState {
             Self::Any | Self::All => true,
             Self::AllShortest { optimal_dist } => optimal_dist.is_none(),
             Self::ShortestK { k, returned } => *returned < *k,
-            Self::ShortestKGroups { k, groups } => {
-                groups.is_none_or(|(num_groups, last_dist)| num_groups < *k || next_dist < last_dist)
-            }
+            Self::ShortestKGroups { k, groups } => groups
+                .is_none_or(|(num_groups, last_dist)| num_groups < *k || next_dist < last_dist),
         }
     }
 
@@ -458,7 +464,8 @@ impl<const RESTRICTOR: u8> RestrictedBfsEnum<RESTRICTOR> {
     #[inline]
     fn write_end_and_path(&self, reached_id: u64, node_idx: u32, ctx: &mut ExecutionContext) {
         let b6 = NodeId::new(reached_id, ctx.graph_id).to_6_bytes();
-        ctx.binding_id.write_bytes::<6>(self.end.binding_id_pos, &b6);
+        ctx.binding_id
+            .write_bytes::<6>(self.end.binding_id_pos, &b6);
         if let Some(pv) = &self.path_var {
             if let PathArena::Chain { active_idx, .. } = ctx.path_store.slot_mut(pv.id) {
                 *active_idx = node_idx;
@@ -945,12 +952,9 @@ impl<const RESTRICTOR: u8> RestrictedBfsCheck<RESTRICTOR> {
                     let last_u = run[run.len() - 1].node_id;
 
                     for t in &dfa.from_to_connections[s as usize] {
-                        let mut cursor = self.provider.sorted_label_cursor(
-                            t.label_id,
-                            t.inverse,
-                            first_u,
-                            last_u,
-                        )?;
+                        let mut cursor = self
+                            .provider
+                            .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                         let fwd_arena = &mut self.walk_fwd;
                         let fwd_visited = &mut self.walk_fwd_visited;
                         let bwd_map = &self.bwd_map;
@@ -1019,12 +1023,9 @@ impl<const RESTRICTOR: u8> RestrictedBfsCheck<RESTRICTOR> {
                     let last_u = run[run.len() - 1].node_id;
 
                     for t in &dfa.reverse_connections[s as usize] {
-                        let mut cursor = self.provider.sorted_label_cursor(
-                            t.label_id,
-                            t.inverse,
-                            first_u,
-                            last_u,
-                        )?;
+                        let mut cursor = self
+                            .provider
+                            .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                         let bwd_arena = &mut self.walk_bwd;
                         let fwd_visited = &self.walk_fwd_visited;
                         let bwd_map = &mut self.bwd_map;
@@ -1142,12 +1143,12 @@ impl<const RESTRICTOR: u8> RestrictedBfsCheck<RESTRICTOR> {
                 (None, Some(b)) => b.saturating_sub(1),
                 (None, None) => u32::MAX,
             };
-            let work_budget: u64 = if self.max_finite_hops.is_some() || self.known_best_len.is_some()
-            {
-                65_536
-            } else {
-                16_384
-            };
+            let work_budget: u64 =
+                if self.max_finite_hops.is_some() || self.known_best_len.is_some() {
+                    65_536
+                } else {
+                    16_384
+                };
             self.expand_bwd_bounded(ctx, bwd_depth, max_bwd_depth, bwd_work, work_budget)?;
         }
 
@@ -1199,12 +1200,9 @@ impl<const RESTRICTOR: u8> RestrictedBfsCheck<RESTRICTOR> {
                     &self.dfa
                 };
                 for t in &dfa.reverse_connections[s as usize] {
-                    let mut cursor = self.provider.sorted_label_cursor(
-                        t.label_id,
-                        t.inverse,
-                        first_u,
-                        last_u,
-                    )?;
+                    let mut cursor = self
+                        .provider
+                        .sorted_label_cursor(t.label_id, t.inverse, first_u, last_u)?;
                     let bwd_map = &mut self.bwd_map;
                     let next_frontier = &mut self.walk_next_frontier;
                     cursor.scan_all_sorted::<true, _, _, _>(

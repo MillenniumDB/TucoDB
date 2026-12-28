@@ -182,9 +182,7 @@ impl BindingIter for HybridSearchScan {
         }
 
         let oversample = args.uint("oversample").max(1);
-        let candidate_k = limit
-            .saturating_mul(oversample)
-            .max(MIN_HYBRID_CANDIDATES);
+        let candidate_k = limit.saturating_mul(oversample).max(MIN_HYBRID_CANDIDATES);
 
         let sparse_k1 = args.opt_number("sparse_k1");
         let sparse_b = args.opt_number("sparse_b");
@@ -259,7 +257,10 @@ impl BindingIter for HybridSearchScan {
         let (sparse_hits_res, dense_hits_res) = std::thread::scope(|scope| {
             let sparse = scope.spawn(search_sparse);
             let dense_res = search_dense();
-            (sparse.join().expect("hybrid search sparse worker panicked"), dense_res)
+            (
+                sparse.join().expect("hybrid search sparse worker panicked"),
+                dense_res,
+            )
         });
         #[cfg(target_arch = "wasm32")]
         let (sparse_hits_res, dense_hits_res) = (search_sparse(), search_dense());
@@ -350,17 +351,11 @@ impl BindingIter for HybridSearchScan {
                     ctx.binding.set(var, Value::Double(item.hit.score));
                 }
                 "sparse_score" => {
-                    let val = item
-                        .hit
-                        .sparse_score
-                        .map_or(Value::Null, Value::Double);
+                    let val = item.hit.sparse_score.map_or(Value::Null, Value::Double);
                     ctx.binding.set(var, val);
                 }
                 "dense_score" => {
-                    let val = item
-                        .hit
-                        .dense_score
-                        .map_or(Value::Null, Value::Double);
+                    let val = item.hit.dense_score.map_or(Value::Null, Value::Double);
                     ctx.binding.set(var, val);
                 }
                 "match" => {

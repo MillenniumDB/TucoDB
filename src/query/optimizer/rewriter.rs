@@ -43,7 +43,9 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
                 if let Op::BasicGraphPattern(mut bgp) = cur {
                     pushdown_property_ranges(&mut bgp, &residual, params);
                     pushdown_property_equalities(&mut bgp, &residual, params);
-                    if let Some((hj_op, leftover)) = try_split_into_hash_join(bgp.clone(), &residual) {
+                    if let Some((hj_op, leftover)) =
+                        try_split_into_hash_join(bgp.clone(), &residual)
+                    {
                         cur = if let Some(rem) = leftover {
                             Op::Where {
                                 op: Box::new(hj_op),
@@ -86,7 +88,10 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
             op: Box::new(rewrite_logical_plan(*child, params)),
             expr,
         },
-        Op::Let { op: child, bindings } => Op::Let {
+        Op::Let {
+            op: child,
+            bindings,
+        } => Op::Let {
             op: Box::new(rewrite_logical_plan(*child, params)),
             bindings,
         },
@@ -545,8 +550,8 @@ fn try_split_into_hash_join(
     bgp: crate::query::logical::pattern::OpBasicGraphPattern,
     residual: &LogicalExpr,
 ) -> Option<(Op, Option<LogicalExpr>)> {
-    use std::collections::HashSet;
     use crate::query::logical::pattern::OpBasicGraphPattern;
+    use std::collections::HashSet;
 
     // Build variable adjacency across BGP clauses to find connected components
     let mut var_groups: Vec<HashSet<Var>> = Vec::new();
@@ -687,10 +692,15 @@ fn try_split_into_hash_join(
         }
     }
     for e in bgp.edges {
-        let in_left = [e.from.get_var(), e.to.get_var(), e.label.get_var(), e.edge.get_var()]
-            .into_iter()
-            .flatten()
-            .any(|v| left_vars.contains(v));
+        let in_left = [
+            e.from.get_var(),
+            e.to.get_var(),
+            e.label.get_var(),
+            e.edge.get_var(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| left_vars.contains(v));
         if in_left {
             left_bgp.edges.push(e);
         } else {
@@ -814,6 +824,23 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
                     rec(fl, out);
                 }
             }
+            LogicalExpr::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                rec(object, out);
+                rec(index_name, out);
+                rec(query, out);
+                if let Some(k) = k1 {
+                    rec(k, out);
+                }
+                if let Some(b) = b {
+                    rec(b, out);
+                }
+            }
         }
     }
     rec(expr, &mut out);
@@ -858,12 +885,24 @@ fn extract_range_bound(
             if let LogicalExpr::Property { var, key } = l.as_ref()
                 && let Some((fam, v)) = resolve_range_const(r, params)
             {
-                return Some((var.clone(), key.clone(), true, fam, PropertyBound::exclusive(v)));
+                return Some((
+                    var.clone(),
+                    key.clone(),
+                    true,
+                    fam,
+                    PropertyBound::exclusive(v),
+                ));
             }
             if let LogicalExpr::Property { var, key } = r.as_ref()
                 && let Some((fam, v)) = resolve_range_const(l, params)
             {
-                return Some((var.clone(), key.clone(), false, fam, PropertyBound::exclusive(v)));
+                return Some((
+                    var.clone(),
+                    key.clone(),
+                    false,
+                    fam,
+                    PropertyBound::exclusive(v),
+                ));
             }
             None
         }
@@ -871,12 +910,24 @@ fn extract_range_bound(
             if let LogicalExpr::Property { var, key } = l.as_ref()
                 && let Some((fam, v)) = resolve_range_const(r, params)
             {
-                return Some((var.clone(), key.clone(), true, fam, PropertyBound::inclusive(v)));
+                return Some((
+                    var.clone(),
+                    key.clone(),
+                    true,
+                    fam,
+                    PropertyBound::inclusive(v),
+                ));
             }
             if let LogicalExpr::Property { var, key } = r.as_ref()
                 && let Some((fam, v)) = resolve_range_const(l, params)
             {
-                return Some((var.clone(), key.clone(), false, fam, PropertyBound::inclusive(v)));
+                return Some((
+                    var.clone(),
+                    key.clone(),
+                    false,
+                    fam,
+                    PropertyBound::inclusive(v),
+                ));
             }
             None
         }
@@ -884,12 +935,24 @@ fn extract_range_bound(
             if let LogicalExpr::Property { var, key } = l.as_ref()
                 && let Some((fam, v)) = resolve_range_const(r, params)
             {
-                return Some((var.clone(), key.clone(), false, fam, PropertyBound::exclusive(v)));
+                return Some((
+                    var.clone(),
+                    key.clone(),
+                    false,
+                    fam,
+                    PropertyBound::exclusive(v),
+                ));
             }
             if let LogicalExpr::Property { var, key } = r.as_ref()
                 && let Some((fam, v)) = resolve_range_const(l, params)
             {
-                return Some((var.clone(), key.clone(), true, fam, PropertyBound::exclusive(v)));
+                return Some((
+                    var.clone(),
+                    key.clone(),
+                    true,
+                    fam,
+                    PropertyBound::exclusive(v),
+                ));
             }
             None
         }
@@ -897,12 +960,24 @@ fn extract_range_bound(
             if let LogicalExpr::Property { var, key } = l.as_ref()
                 && let Some((fam, v)) = resolve_range_const(r, params)
             {
-                return Some((var.clone(), key.clone(), false, fam, PropertyBound::inclusive(v)));
+                return Some((
+                    var.clone(),
+                    key.clone(),
+                    false,
+                    fam,
+                    PropertyBound::inclusive(v),
+                ));
             }
             if let LogicalExpr::Property { var, key } = r.as_ref()
                 && let Some((fam, v)) = resolve_range_const(l, params)
             {
-                return Some((var.clone(), key.clone(), true, fam, PropertyBound::inclusive(v)));
+                return Some((
+                    var.clone(),
+                    key.clone(),
+                    true,
+                    fam,
+                    PropertyBound::inclusive(v),
+                ));
             }
             None
         }

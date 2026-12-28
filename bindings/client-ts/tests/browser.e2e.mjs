@@ -28,14 +28,15 @@ const MIME = {
   ".map": "application/json",
 };
 
-function serverBin() {
-  const name = process.platform === "win32" ? "tucodb-server.exe" : "tucodb-server";
+function tucodbBin() {
+  const name = process.platform === "win32" ? "tucodb.exe" : "tucodb";
   return path.join(REPO_ROOT, "target", "debug", name);
 }
 
 function spawnServer(dataDir) {
   return new Promise((resolve, reject) => {
-    const child = spawn(serverBin(), [
+    const child = spawn(tucodbBin(), [
+      "serve",
       "--data-dir",
       dataDir,
       "--port",

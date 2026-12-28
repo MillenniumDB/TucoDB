@@ -59,7 +59,7 @@ fn memory_vfs_crud_transactions_and_integrity() {
     db.flush().unwrap();
     assert!(db.check_integrity().unwrap().is_empty());
 
-    // Reopen existing directory on the same MemFs (exercises resolve_graph_paths_in)
+    // Reopen existing single-file database on the same MemFs
     drop(db);
     let reopened = Database::open_with_config(
         "/graphs/demo",
@@ -84,8 +84,14 @@ fn memory_vfs_snapshot_export_and_reload_with_tensors_and_search_indexes() {
     {
         let db = Database::create_with_config("/search_db", cfg1).unwrap();
         let mut p1 = Params::new();
-        p1.insert("v1", Value::Tensor(Tensor::F32(Arc::from([1.0f32, 0.0, 0.0]))));
-        p1.insert("v2", Value::Tensor(Tensor::F32(Arc::from([0.0f32, 1.0, 0.0]))));
+        p1.insert(
+            "v1",
+            Value::Tensor(Tensor::F32(Arc::from([1.0f32, 0.0, 0.0]))),
+        );
+        p1.insert(
+            "v2",
+            Value::Tensor(Tensor::F32(Arc::from([0.0f32, 1.0, 0.0]))),
+        );
 
         db.execute_with_params(
             "INSERT (d1 :Doc {title: \"graph database engine\", emb: $v1}), (d2 :Doc {title: \"browser webassembly storage\", emb: $v2})",
@@ -101,20 +107,16 @@ fn memory_vfs_snapshot_export_and_reload_with_tensors_and_search_indexes() {
         assert!(db.check_integrity().unwrap().is_empty());
     }
 
-    // Export all files in `/search_db`: graph.db alone, tensors included.
-    let snapshot = mem1.snapshot_dir("/search_db").unwrap();
-    assert!(snapshot.iter().any(|(name, _)| name == "graph.db"));
-    assert_eq!(snapshot.len(), 1);
+    // Export the single database file directly from MemFs: tensors and indexes live inside it.
+    let raw_bytes = mem1.read_file("/search_db").unwrap();
 
-    // Load snapshot into a brand-new MemFs at a different virtual directory
+    // Load the raw bytes into a brand-new MemFs under a completely different filename
     let mem2 = MemFs::new();
-    for (name, bytes) in snapshot {
-        mem2.write_file(Path::new("/restored").join(name), bytes)
-            .unwrap();
-    }
+    mem2.write_file(Path::new("/restored/custom_name"), raw_bytes)
+        .unwrap();
 
     let db2 = Database::open_with_config(
-        "/restored",
+        "/restored/custom_name",
         DatabaseConfig::default()
             .with_buffer_pool_mb(4)
             .with_vfs(Vfs::Memory(mem2)),
@@ -130,7 +132,10 @@ fn memory_vfs_snapshot_export_and_reload_with_tensors_and_search_indexes() {
 
     // Hybrid (BM25 + dense tensor) search works after snapshot reload
     let mut hp = Params::new();
-    hp.insert("qvec", Value::Tensor(Tensor::F32(Arc::from([0.9f32, 0.1, 0.0]))));
+    hp.insert(
+        "qvec",
+        Value::Tensor(Tensor::F32(Arc::from([0.9f32, 0.1, 0.0]))),
+    );
     let hybrid_res = db2
         .query_with_params(
             r#"CALL HYBRID_SEARCH(
@@ -317,7 +322,9 @@ fn custom_vfs_backend_end_to_end() {
     .unwrap();
     db.execute("INSERT (a :Node {v: 1}), (b :Node {v: 2}), (a)-[:LINK]->(b)")
         .unwrap();
-    let explain = db.explain("MATCH (?a)-[:LINK]->(?b) RETURN ?a.v, ?b.v", true).unwrap();
+    let explain = db
+        .explain("MATCH (?a)-[:LINK]->(?b) RETURN ?a.v, ?b.v", true)
+        .unwrap();
     assert_eq!(explain.result_rows, Some(1));
     assert!(db.check_integrity().unwrap().is_empty());
 
@@ -361,7 +368,10 @@ fn interrupt_hook_cancels_query_stream_and_update() {
         .query_stream("MATCH (?n :N) RETURN ?n.id", &Params::new())
         .unwrap();
     stream.set_interrupt_hook(Some(Arc::new(move || hook_flag.load(Ordering::Relaxed))));
-    assert!(matches!(stream.collect_all(), Err(DatabaseError::Interrupted)));
+    assert!(matches!(
+        stream.collect_all(),
+        Err(DatabaseError::Interrupted)
+    ));
 
     // Hook returning true also interrupts execute_with_cancel_and_hook
     let hook_flag2 = Arc::clone(&triggered);
@@ -404,7 +414,9 @@ doc1->doc2 :CITES weight:1.5
     assert_eq!(res.len(), 1);
     assert_eq!(
         res.rows()[0].get(0),
-        Some(&Value::String(Arc::from("graph database engine in webassembly")))
+        Some(&Value::String(Arc::from(
+            "graph database engine in webassembly"
+        )))
     );
     assert_eq!(res.rows()[0].get(2), Some(&Value::Double(1.5)));
 
@@ -412,5 +424,8 @@ doc1->doc2 :CITES weight:1.5
 
     // Re-importing into the same non-empty virtual folder must be rejected
     let retry = Database::import_from_str(qm, "/imported_graph", ImportConfig::default(), cfg);
-    assert!(matches!(retry, Err(DatabaseError::ImportTargetExists(_, _))));
+    assert!(matches!(
+        retry,
+        Err(DatabaseError::ImportTargetExists(_, _))
+    ));
 }

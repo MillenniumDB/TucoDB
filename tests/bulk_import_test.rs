@@ -235,7 +235,9 @@ fn test_bulk_import_multi_pass_external_sort_matches_in_memory() {
     .unwrap();
     let mut mem_importer = BulkImporter::new(ImportConfig::default()).unwrap();
 
-    let disk_summary = disk_importer.import_from_str(&input, &db_disk_path).unwrap();
+    let disk_summary = disk_importer
+        .import_from_str(&input, &db_disk_path)
+        .unwrap();
     let mem_summary = mem_importer.import_from_str(&input, &db_mem_path).unwrap();
 
     assert_eq!(disk_summary.node_count, mem_summary.node_count);
@@ -468,7 +470,11 @@ _n18446744073709551615 :UintNode val:2
         Some(NodeName::string("MY NAME"))
     );
     assert_eq!(
-        catalog.get_node_name_typed(my_name).unwrap().unwrap().to_string(),
+        catalog
+            .get_node_name_typed(my_name)
+            .unwrap()
+            .unwrap()
+            .to_string(),
         "\"MY NAME\""
     );
 
@@ -482,13 +488,22 @@ _n18446744073709551615 :UintNode val:2
     );
 
     // 2. uint64 (_n<u64>): stored inline as ValueDiskType::Uint64, distinct from quoted "_n1"
-    let u0 = catalog.get_node_by_uint64(0).unwrap().expect("_n0 must exist");
-    let u1 = catalog.get_node_by_uint64(1).unwrap().expect("_n1 must exist");
+    let u0 = catalog
+        .get_node_by_uint64(0)
+        .unwrap()
+        .expect("_n0 must exist");
+    let u1 = catalog
+        .get_node_by_uint64(1)
+        .unwrap()
+        .expect("_n1 must exist");
     let umax = catalog
         .get_node_by_uint64(u64::MAX)
         .unwrap()
         .expect("_n(u64::MAX) must exist");
-    let str_n1 = catalog.get_node("_n1").unwrap().expect("\"_n1\" must exist");
+    let str_n1 = catalog
+        .get_node("_n1")
+        .unwrap()
+        .expect("\"_n1\" must exist");
     assert_ne!(u1, str_n1);
 
     let u1_rec = get_raw_name_rec(u1);
@@ -498,10 +513,7 @@ _n18446744073709551615 :UintNode val:2
         catalog.get_node_name_typed(u1).unwrap(),
         Some(NodeName::Uint64(1))
     );
-    assert_eq!(
-        catalog.get_node_name(u1).unwrap(),
-        Some(Value::from("_n1"))
-    );
+    assert_eq!(catalog.get_node_name(u1).unwrap(), Some(Value::from("_n1")));
     assert_eq!(
         catalog.get_node_name_typed(u0).unwrap(),
         Some(NodeName::Uint64(0))
@@ -530,7 +542,12 @@ _n18446744073709551615 :UintNode val:2
     );
     assert_eq!(
         catalog.get_node_labels(hex_facade).unwrap(),
-        vec!["HexInl", "HexInlLongZeroNorm", "HexInlSame", "HexInlZeroNorm"]
+        vec![
+            "HexInl",
+            "HexInlLongZeroNorm",
+            "HexInlSame",
+            "HexInlZeroNorm"
+        ]
     );
     let facade_rec = get_raw_name_rec(hex_facade);
     assert_eq!(
@@ -746,16 +763,31 @@ E1 -> E2 :BEFORE at: datetime("2026-12-04T09:14:00.500Z") on: date("2026-12-04")
 
     let props1 = catalog.get_node_properties(e1).unwrap();
     assert_eq!(props1["key1"].to_string(), "date(\"2026-12-04\")");
-    assert_eq!(props1["key1"].get_datetime().unwrap().kind(), DateTimeType::Date);
+    assert_eq!(
+        props1["key1"].get_datetime().unwrap().kind(),
+        DateTimeType::Date
+    );
     assert_eq!(props1["key2"].to_string(), "time(\"09:00:00\")");
-    assert_eq!(props1["key2"].get_datetime().unwrap().kind(), DateTimeType::Time);
-    assert_eq!(props1["key3"].to_string(), "datetime(\"2002-05-30T09:00:00\")");
-    assert_eq!(props1["key3"].get_datetime().unwrap().kind(), DateTimeType::DateTime);
+    assert_eq!(
+        props1["key2"].get_datetime().unwrap().kind(),
+        DateTimeType::Time
+    );
+    assert_eq!(
+        props1["key3"].to_string(),
+        "datetime(\"2002-05-30T09:00:00\")"
+    );
+    assert_eq!(
+        props1["key3"].get_datetime().unwrap().kind(),
+        DateTimeType::DateTime
+    );
 
     let props2 = catalog.get_node_properties(e2).unwrap();
     assert_eq!(props2["key1"].to_string(), "date(\"2026-12-04Z\")");
     assert_eq!(props2["key2"].to_string(), "time(\"09:14:00.500Z\")");
-    assert_eq!(props2["key3"].to_string(), "datetime(\"2026-12-04T09:14:00.500Z\")");
+    assert_eq!(
+        props2["key3"].to_string(),
+        "datetime(\"2026-12-04T09:14:00.500Z\")"
+    );
 
     let props3 = catalog.get_node_properties(e3).unwrap();
     assert_eq!(
@@ -978,7 +1010,11 @@ fn test_bulk_import_from_file_matches_str_and_handles_missing_file() {
     let missing_in = tmp_dir.path().join("does_not_exist.qm");
     let untouched_out = tmp_dir.path().join("should_not_be_created.db");
     let mut imp_missing = BulkImporter::new(ImportConfig::default()).unwrap();
-    assert!(imp_missing.import_from_file(&missing_in, &untouched_out).is_err());
+    assert!(
+        imp_missing
+            .import_from_file(&missing_in, &untouched_out)
+            .is_err()
+    );
     assert!(!untouched_out.exists());
 }
 
@@ -987,9 +1023,9 @@ fn test_bulk_import_from_file_matches_str_and_handles_missing_file() {
 // ---------------------------------------------------------------------------------------------
 
 mod repeated_properties_last_value_wins {
+    use tempfile::TempDir;
     use tucodb::catalog::import::ImportConfig;
     use tucodb::{Database, DatabaseConfig, Value};
-    use tempfile::TempDir;
 
     const QM: &str = r#"
 A :P k:1 name:"first name, external string"
@@ -1036,8 +1072,13 @@ D -> C :E w:9
     fn node_and_edge_properties_keep_last_value() {
         for (label, cfg, _spill) in configs() {
             let dir = TempDir::new().unwrap();
-            let (db, _) =
-                Database::import_from_str(QM, dir.path(), cfg, DatabaseConfig::default()).unwrap();
+            let (db, _) = Database::import_from_str(
+                QM,
+                dir.path().join("props.db"),
+                cfg,
+                DatabaseConfig::default(),
+            )
+            .unwrap();
 
             // Reads, filters and index lookups all agree on the last value.
             let mut expected = vec![
@@ -1074,7 +1115,10 @@ D -> C :E w:9
             );
             assert_eq!(
                 rows(&db, "MATCH (?x)-[?e :E]->(?y) RETURN ?e.w, ?e.tag"),
-                vec![vec![Value::Int(3), s("x")], vec![Value::Int(9), Value::Null]],
+                vec![
+                    vec![Value::Int(3), s("x")],
+                    vec![Value::Int(9), Value::Null]
+                ],
                 "{label}"
             );
 
@@ -1095,8 +1139,13 @@ A v:tensor([0.6, 0.8])
 "#;
         for (label, cfg, _spill) in configs() {
             let dir = TempDir::new().unwrap();
-            let (db, _) =
-                Database::import_from_str(qm, dir.path(), cfg, DatabaseConfig::default()).unwrap();
+            let (db, _) = Database::import_from_str(
+                qm,
+                dir.path().join("tensor_props.db"),
+                cfg,
+                DatabaseConfig::default(),
+            )
+            .unwrap();
             let top = |db: &Database| {
                 rows(
                     db,
@@ -1113,7 +1162,9 @@ LIMIT 10"#,
                 .unwrap();
             assert_eq!(
                 a.rows()[0].get(0),
-                Some(&Value::Tensor(tucodb::Tensor::F32(vec![0.6f32, 0.8].into()))),
+                Some(&Value::Tensor(tucodb::Tensor::F32(
+                    vec![0.6f32, 0.8].into()
+                ))),
                 "{label}"
             );
 
@@ -1121,7 +1172,11 @@ LIMIT 10"#,
             use tucodb::storage::tensor_store::SlotState;
             let kid = db.catalog().get_key_id("v");
             let ty = db.catalog().tensor_types(kid)[0].ty;
-            let store = db.catalog().get_tensor_store(kid, ty, false).unwrap().unwrap();
+            let store = db
+                .catalog()
+                .get_tensor_store(kid, ty, false)
+                .unwrap()
+                .unwrap();
             assert_eq!(store.slot_state(0).unwrap(), SlotState::Free, "{label}");
             db.execute(r#"INSERT (C :P {v: tensor([1.0, 1.0])})"#)
                 .unwrap();
@@ -1132,4 +1187,163 @@ LIMIT 10"#,
             assert_eq!(top(&db).len(), 3, "{label}");
         }
     }
+}
+
+#[cfg(feature = "compressed-import")]
+#[test]
+fn test_bulk_import_bz2_and_gz_files_and_readers_match_plain() {
+    use bzip2::write::BzEncoder;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    use tucodb::{Database, DatabaseConfig};
+
+    let qm = concat!(
+        "A :Person name:\"Alice\" age:30\n",
+        "B :Person name:\"Bob\" age:25\n",
+        "A -> B :KNOWS since:2022\n",
+    );
+
+    let mut bz = BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bz.write_all(qm.as_bytes()).unwrap();
+    let bz_bytes = bz.finish().unwrap();
+
+    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(qm.as_bytes()).unwrap();
+    let gz_bytes = gz.finish().unwrap();
+
+    let tmp = TempDir::new().unwrap();
+    let bz_path = tmp.path().join("sample.qm.bz2");
+    let gz_path = tmp.path().join("sample.qm.gz");
+    std::fs::write(&bz_path, &bz_bytes).unwrap();
+    std::fs::write(&gz_path, &gz_bytes).unwrap();
+
+    // Import from .qm.bz2 file
+    let (db_bz, sum_bz) = Database::import_from_file(
+        &bz_path,
+        tmp.path().join("db_bz"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_bz.node_count, 2);
+    assert_eq!(sum_bz.edge_count, 1);
+    let res = db_bz
+        .query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?a.name, ?b.name")
+        .unwrap();
+    assert_eq!(res.len(), 1);
+    assert_eq!(res.rows()[0].get(0), Some(&Value::from("Alice")));
+    assert_eq!(res.rows()[0].get(1), Some(&Value::from("Bob")));
+
+    // Import from .qm.gz file
+    let (db_gz, sum_gz) = Database::import_from_file(
+        &gz_path,
+        tmp.path().join("db_gz"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_gz.node_count, 2);
+    assert_eq!(sum_gz.edge_count, 1);
+    assert_eq!(
+        db_gz
+            .query("MATCH (?a :Person) RETURN ?a.name ORDER BY ?a.name")
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Import from reader (e.g., HTTP stream / stdin) with bz2 and gz
+    let mut bz_cursor = std::io::Cursor::new(bz_bytes);
+    let (_, sum_bz_r) = Database::import_from_reader(
+        &mut bz_cursor,
+        tmp.path().join("db_bz_reader"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_bz_r.node_count, 2);
+    assert_eq!(sum_bz_r.edge_count, 1);
+
+    let mut gz_cursor = std::io::Cursor::new(gz_bytes);
+    let (_, sum_gz_r) = Database::import_from_reader(
+        &mut gz_cursor,
+        tmp.path().join("db_gz_reader"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_gz_r.node_count, 2);
+    assert_eq!(sum_gz_r.edge_count, 1);
+
+    // Import from .qm.zst file and reader
+    let zst_bytes = ruzstd::encoding::compress_to_vec(
+        qm.as_bytes(),
+        ruzstd::encoding::CompressionLevel::Fastest,
+    );
+    let zst_path = tmp.path().join("sample.qm.zst");
+    std::fs::write(&zst_path, &zst_bytes).unwrap();
+    let (db_zst, sum_zst) = Database::import_from_file(
+        &zst_path,
+        tmp.path().join("db_zst"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_zst.node_count, 2);
+    assert_eq!(sum_zst.edge_count, 1);
+    assert_eq!(
+        db_zst
+            .query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?a.name")
+            .unwrap()
+            .rows()[0]
+            .get(0),
+        Some(&Value::from("Alice"))
+    );
+
+    let mut zst_cursor = std::io::Cursor::new(zst_bytes);
+    let (_, sum_zst_r) = Database::import_from_reader(
+        &mut zst_cursor,
+        tmp.path().join("db_zst_reader"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_zst_r.node_count, 2);
+    assert_eq!(sum_zst_r.edge_count, 1);
+
+    // Import from .qm.xz file and reader
+    let mut xz_enc =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
+    xz_enc.write_all(qm.as_bytes()).unwrap();
+    let xz_bytes = xz_enc.finish().unwrap();
+    let xz_path = tmp.path().join("sample.qm.xz");
+    std::fs::write(&xz_path, &xz_bytes).unwrap();
+    let (db_xz, sum_xz) = Database::import_from_file(
+        &xz_path,
+        tmp.path().join("db_xz"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_xz.node_count, 2);
+    assert_eq!(sum_xz.edge_count, 1);
+    assert_eq!(
+        db_xz
+            .query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?b.name")
+            .unwrap()
+            .rows()[0]
+            .get(0),
+        Some(&Value::from("Bob"))
+    );
+
+    let mut xz_cursor = std::io::Cursor::new(xz_bytes);
+    let (_, sum_xz_r) = Database::import_from_reader(
+        &mut xz_cursor,
+        tmp.path().join("db_xz_reader"),
+        ImportConfig::default(),
+        DatabaseConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(sum_xz_r.node_count, 2);
+    assert_eq!(sum_xz_r.edge_count, 1);
 }

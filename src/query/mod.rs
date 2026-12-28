@@ -3,6 +3,7 @@ pub mod context;
 pub mod executor;
 pub mod explain;
 pub mod expr;
+pub mod ipc;
 pub mod logical;
 pub mod optimizer;
 pub mod params;
@@ -33,13 +34,19 @@ pub use expr::{
     NormalizeExpr, NormalizeForm, ParamExpr, PropertiesExpr, RegexExpr, StrExpr, and, eq, gt, gte,
     labels, len, lt, lte, neq, not, or, param, properties, val, var as expr_var,
 };
+pub use ipc::{
+    ColumnEncoding, DEFAULT_IPC_BATCH_SIZE, DecodedBatch, DecodedIpcStream, IPC_MAGIC,
+    IPC_MIME_TYPE, IPC_VERSION, IpcBatchBuffer, IpcMessageType, IpcStreamWriter, decode_ipc_stream,
+    encode_ipc_batch_buffer, encode_ipc_stream, encode_record_batch_body,
+    encode_record_batch_body_columns, encode_schema_body,
+};
 pub use logical::{
     AggregateKind, AggregateSpec, DeleteTarget, DerivedExpr, DescribeFlag, DescribeFlagKind,
     DescribeTarget, EdgePattern, EdgeProperty, InsertNodeTarget, LogicalExpr, NodeLabel,
     NodeProperty, Op, OpBasicGraphPattern, PathExpr, PathMode, PathPattern, PathRestrictor,
-    PathSelector, UpdateAction, VarOr,
-    log_add, log_and, log_eq, log_gt, log_gte, log_labels, log_len, log_lt, log_lte, log_neq,
-    log_not, log_or, log_param, log_prop, log_properties, log_regex, log_sub, log_val, log_var,
+    PathSelector, UpdateAction, VarOr, log_add, log_and, log_eq, log_gt, log_gte, log_labels,
+    log_len, log_lt, log_lte, log_neq, log_not, log_or, log_param, log_prop, log_properties,
+    log_regex, log_sub, log_val, log_var,
 };
 pub use optimizer::{GreedyOptimizer, LeapfrogOptimizer, Optimizer, Plan, rewrite_logical_plan};
 pub use params::Params;

@@ -212,7 +212,11 @@ impl BindingIter for OrderedPropertyScan {
         // Probe first and last record in `key_value_node` for `key_id` (2 O(log N) probes)
         // to verify a single order-preserving ValueDiskType tag.
         let (kmin, kmax) = self.key_bounds();
-        let first_rec = self.catalog.key_value_node.get_range(&kmin, &kmax)?.peek()?;
+        let first_rec = self
+            .catalog
+            .key_value_node
+            .get_range(&kmin, &kmax)?
+            .peek()?;
         let last_rec = self
             .catalog
             .key_value_node

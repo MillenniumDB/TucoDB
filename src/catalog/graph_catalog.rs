@@ -220,7 +220,11 @@ impl GraphCatalog {
             page_allocator.clone(),
         ));
         let read_only = buffer_manager.is_read_only(graph_id)?;
-        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.clone(), graph_id, read_only));
+        let tensors = Arc::new(TensorStoreManager::new(
+            buffer_manager.clone(),
+            graph_id,
+            read_only,
+        ));
         buffer_manager.enable_catalog_free_list(graph_id);
 
         Ok(Self {
@@ -351,7 +355,11 @@ impl GraphCatalog {
         ));
         let stats = CatalogStats::load_from_pages(graph_id, &catalog_root, &buffer_manager)?;
         let read_only = buffer_manager.is_read_only(graph_id)?;
-        let tensors = Arc::new(TensorStoreManager::new(buffer_manager.clone(), graph_id, read_only));
+        let tensors = Arc::new(TensorStoreManager::new(
+            buffer_manager.clone(),
+            graph_id,
+            read_only,
+        ));
         tensors.sync_from_stats(&stats);
         buffer_manager.enable_catalog_free_list(graph_id);
 
@@ -592,7 +600,13 @@ impl GraphCatalog {
         if !key_id.is_valid() {
             return Vec::new();
         }
-        self.stats.read().unwrap().tensor_types.of_key(key_id.id).copied().collect()
+        self.stats
+            .read()
+            .unwrap()
+            .tensor_types
+            .of_key(key_id.id)
+            .copied()
+            .collect()
     }
 
     /// Whether property `key` has ever stored a tensor (it can hold other values too).
@@ -611,7 +625,13 @@ impl GraphCatalog {
         if let Some(store) = self.tensors.get_store(key_id.id, ty, is_edge) {
             return Ok(Some(store));
         }
-        let meta = self.stats.read().unwrap().tensor_types.get(key_id.id, ty).copied();
+        let meta = self
+            .stats
+            .read()
+            .unwrap()
+            .tensor_types
+            .get(key_id.id, ty)
+            .copied();
         match meta {
             Some(meta) if meta.store(is_edge).next_slot > 0 => {
                 Ok(Some(self.tensors.get_or_open_store(&meta, is_edge)?))
@@ -627,7 +647,12 @@ impl GraphCatalog {
             return Ok(0);
         }
         let store = self.tensors.get_or_open_store(meta, is_edge)?;
-        Ok(store.extents().iter().filter(|e| !e.is_released()).map(|e| e.alive).sum())
+        Ok(store
+            .extents()
+            .iter()
+            .filter(|e| !e.is_released())
+            .map(|e| e.alive)
+            .sum())
     }
 
     /// The stores of `key_id` whose tensors have `dim` elements: at most one per datatype. These
@@ -658,7 +683,9 @@ impl GraphCatalog {
     ) -> Result<Arc<TensorStore>> {
         self.get_tensor_store(key_id, ty, is_edge)?.ok_or_else(|| {
             DatabaseError::CorruptedDatabase(
-                self.buffer_manager.graph_path(self.graph_id).unwrap_or_default(),
+                self.buffer_manager
+                    .graph_path(self.graph_id)
+                    .unwrap_or_default(),
                 format!(
                     "Missing tensor store for key_id {} type {} (is_edge={})",
                     key_id.id, ty, is_edge
@@ -734,14 +761,20 @@ impl GraphCatalog {
         value: &Value,
     ) -> Result<Record<9>> {
         if let Value::Tensor(tensor) = value {
-            let validated = tensor.as_slice().validate().map_err(DatabaseError::SchemaError)?;
+            let validated = tensor
+                .as_slice()
+                .validate()
+                .map_err(DatabaseError::SchemaError)?;
             let ty = validated.tensor_type();
 
             let meta = {
                 let mut stats = self.stats.write().unwrap();
-                stats.tensor_types.find_or_add(key_id.id, ty).map_err(|msg| {
-                    DatabaseError::SchemaError(format!("Property key '{}': {}", key, msg))
-                })?
+                stats
+                    .tensor_types
+                    .find_or_add(key_id.id, ty)
+                    .map_err(|msg| {
+                        DatabaseError::SchemaError(format!("Property key '{}': {}", key, msg))
+                    })?
             };
 
             let store = self.tensors.get_or_open_store(&meta, is_edge)?;
@@ -903,7 +936,10 @@ impl GraphCatalog {
         property_key: &str,
         config: TextIndexConfig,
     ) -> Result<(SecondaryIndexMeta, TextIndexBuildSummary)> {
-        if !matches!(target, IndexTarget::NodeProperty | IndexTarget::EdgeProperty) {
+        if !matches!(
+            target,
+            IndexTarget::NodeProperty | IndexTarget::EdgeProperty
+        ) {
             return Err(DatabaseError::QueryExecution(format!(
                 "Text index target must be NodeProperty or EdgeProperty, got {}",
                 target
@@ -919,14 +955,7 @@ impl GraphCatalog {
             return Err(DatabaseError::DuplicateIndex(name.to_string()));
         }
 
-        let text_index = Arc::new(TextIndex::create(
-            self.buffer_manager.clone(),
-            self.graph_id,
-            target,
-            config,
-        )?);
-
-        let mut summary = TextIndexBuildSummary::default();
+        let mut entries: Vec<(u64, String)> = Vec::new();
         let key_id = self.get_key_id(property_key);
         if key_id.is_valid() {
             let key_bytes = key_id.to_4_bytes();
@@ -944,7 +973,6 @@ impl GraphCatalog {
                 _ => unreachable!(),
             };
 
-            let mut entries: Vec<(u64, String)> = Vec::new();
             for rec_res in tree.get_range(&Record::new(min_rec), &Record::new(max_rec))? {
                 let rec = rec_res?;
                 let val_rec = Record::<9>::from_slice(&rec[4..13]);
@@ -957,15 +985,16 @@ impl GraphCatalog {
                     entries.push((entity_id, s.to_string()));
                 }
             }
-
-            for (entity_id, text) in entries {
-                let inserted_tokens = text_index.index_str(entity_id, &text)?;
-                if inserted_tokens > 0 {
-                    summary.indexed_elements += 1;
-                    summary.indexed_tokens += inserted_tokens as u64;
-                }
-            }
         }
+
+        let (text_index, summary) = TextIndex::bulk_build(
+            self.buffer_manager.clone(),
+            self.graph_id,
+            target,
+            config,
+            entries,
+        )?;
+        let text_index = Arc::new(text_index);
 
         let meta = SecondaryIndexMeta::new(name, IndexKind::TextTrie, target, property_key)
             .with_root_page(text_index.root_page())
@@ -977,10 +1006,7 @@ impl GraphCatalog {
             let mut map = self.text_indexes.write().unwrap();
             map.insert(registered.name.clone(), text_index.clone());
         }
-        self.attach_index_hook(Arc::new(TextIndexHook::new(
-            registered.clone(),
-            text_index,
-        )));
+        self.attach_index_hook(Arc::new(TextIndexHook::new(registered.clone(), text_index)));
 
         Ok((registered, summary))
     }
@@ -1111,7 +1137,10 @@ impl GraphCatalog {
         property_key: &str,
         config: Bm25Config,
     ) -> Result<(SecondaryIndexMeta, Bm25BuildSummary)> {
-        if !matches!(target, IndexTarget::NodeProperty | IndexTarget::EdgeProperty) {
+        if !matches!(
+            target,
+            IndexTarget::NodeProperty | IndexTarget::EdgeProperty
+        ) {
             return Err(DatabaseError::QueryExecution(format!(
                 "BM25 index target must be NodeProperty or EdgeProperty, got {}",
                 target
@@ -1178,10 +1207,7 @@ impl GraphCatalog {
             let mut map = self.bm25_indexes.write().unwrap();
             map.insert(registered.name.clone(), bm25_index.clone());
         }
-        self.attach_index_hook(Arc::new(Bm25IndexHook::new(
-            registered.clone(),
-            bm25_index,
-        )));
+        self.attach_index_hook(Arc::new(Bm25IndexHook::new(registered.clone(), bm25_index)));
 
         Ok((registered, summary))
     }
@@ -1219,6 +1245,51 @@ impl GraphCatalog {
         }
 
         Ok(true)
+    }
+
+    /// Rebuilds a BM25 index's term-stats upper bounds from its postings (`REINDEX`),
+    /// restoring the tight MaxScore pruning that incremental updates only ever loosen.
+    /// Returns the number of terms. Must run inside a write transaction: the new stats
+    /// tree, the header update and the old-page reclamation are all journaled.
+    pub fn refresh_bm25_stats(&self, name: &str) -> Result<u64> {
+        let Some(meta) = self.get_secondary_index(name) else {
+            return Err(DatabaseError::QueryExecution(format!(
+                "Index \"{}\" does not exist",
+                name
+            )));
+        };
+        if meta.kind != IndexKind::Bm25 {
+            return Err(DatabaseError::QueryExecution(format!(
+                "REINDEX currently supports BM25 indexes only; \"{}\" is {}",
+                name, meta.kind
+            )));
+        }
+        let Some(idx) = self.bm25_indexes.read().unwrap().get(name).cloned() else {
+            return Err(DatabaseError::QueryExecution(format!(
+                "BM25 index \"{}\" is not live",
+                name
+            )));
+        };
+
+        let terms = idx.rebuild_term_stats()?;
+        // Reopen from the updated header so the live handle sees the new stats tree, then
+        // reclaim the old one. No readers can hold the old handle: DDL/update statements
+        // run under the write permit, and plans capture handles per execution.
+        let new_idx = Arc::new(Bm25Index::open_from_meta(
+            self.buffer_manager.clone(),
+            self.graph_id,
+            &meta,
+        )?);
+        for pg in idx.term_stats.collect_all_pages()? {
+            self.page_allocator.free_page(pg, &self.catalog_root)?;
+        }
+        {
+            let mut map = self.bm25_indexes.write().unwrap();
+            map.insert(name.to_string(), new_idx.clone());
+        }
+        self.detach_index_hook(name);
+        self.attach_index_hook(Arc::new(Bm25IndexHook::new(meta, new_idx)));
+        Ok(terms)
     }
 
     /// Looks up a live `Bm25Index` and its catalog metadata by name.
@@ -1527,9 +1598,8 @@ impl GraphCatalog {
             let record = record_res?;
             let mut val_bytes = [0u8; 9];
             val_bytes.copy_from_slice(&record[6..15]);
-            let val = Value::from_record(&Record::new(val_bytes), |offset| {
-                self.get_ext_bytes(offset)
-            })?;
+            let val =
+                Value::from_record(&Record::new(val_bytes), |offset| self.get_ext_bytes(offset))?;
             return Ok(Some(val));
         }
 
@@ -1919,7 +1989,10 @@ impl GraphCatalog {
             stats.node_count + stats.deleted_nodes
         };
         // Guard against a pre-existing user-supplied `_n<candidate>` node name
-        while self.get_node_by_name(&NodeName::Uint64(candidate))?.is_some() {
+        while self
+            .get_node_by_name(&NodeName::Uint64(candidate))?
+            .is_some()
+        {
             candidate += 1;
         }
         let (node_id, name) = {
@@ -1928,7 +2001,10 @@ impl GraphCatalog {
             let gap = next_id - (stats.node_count + stats.deleted_nodes);
             stats.deleted_nodes += gap;
             stats.node_count += 1;
-            (NodeId::new(next_id, self.graph_id), NodeName::Uint64(next_id))
+            (
+                NodeId::new(next_id, self.graph_id),
+                NodeName::Uint64(next_id),
+            )
         };
 
         self.insert_node_name_typed(node_id, &name)?;
@@ -2071,13 +2147,7 @@ impl GraphCatalog {
         let extra_old_values = self.decode_extra_values(key_id, false, &existing_recs)?;
 
         // Validate schema and encode the new value BEFORE mutating existing B+Tree entries
-        let val_rec = self.encode_property_value_for_key(
-            key,
-            key_id,
-            node_id.id,
-            false,
-            value,
-        )?;
+        let val_rec = self.encode_property_value_for_key(key, key_id, node_id.id, false, value)?;
         // The old tensor can be in another store than the new one, if the type changed.
         for rec in &existing_recs {
             let old_rec = Record::<9>::from_slice(&rec[10..19]);
@@ -2280,13 +2350,7 @@ impl GraphCatalog {
         let extra_old_values = self.decode_extra_values(key_id, true, &existing_recs)?;
 
         // Validate schema and encode the new value BEFORE mutating existing B+Tree entries
-        let val_rec = self.encode_property_value_for_key(
-            key,
-            key_id,
-            edge_id.id,
-            true,
-            value,
-        )?;
+        let val_rec = self.encode_property_value_for_key(key, key_id, edge_id.id, true, value)?;
         // The old tensor can be in another store than the new one, if the type changed.
         for rec in &existing_recs {
             let old_rec = Record::<9>::from_slice(&rec[10..19]);
@@ -2708,7 +2772,9 @@ impl GraphCatalog {
     ) -> Result<Vec<Value>> {
         recs.iter()
             .skip(1)
-            .map(|r| self.decode_property_value(key_id, is_edge, &Record::<9>::from_slice(&r[10..19])))
+            .map(|r| {
+                self.decode_property_value(key_id, is_edge, &Record::<9>::from_slice(&r[10..19]))
+            })
             .collect()
     }
 

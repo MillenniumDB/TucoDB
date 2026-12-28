@@ -94,7 +94,11 @@ fn other_type_ranges(family_rank: u8, has_min: bool, has_max: bool) -> Vec<([u8;
         family_rank
     };
     let own_tags: &[ValueDiskType] = match family_rank {
-        NUMERIC_RANK => &[ValueDiskType::Integer, ValueDiskType::Double, ValueDiskType::Decimal],
+        NUMERIC_RANK => &[
+            ValueDiskType::Integer,
+            ValueDiskType::Double,
+            ValueDiskType::Decimal,
+        ],
         DATETIME_RANK => &[ValueDiskType::DateTime],
         _ => &[ValueDiskType::StrInl, ValueDiskType::StrExt],
     };
@@ -721,7 +725,10 @@ impl NodePropertyRangePlan {
         } else {
             let union: Box<dyn BindingIdIter> = Box::new(UnionBindingIdIter::with_explain(
                 scans,
-                format!("node property range: key={}, range={}", key_desc, bound_desc),
+                format!(
+                    "node property range: key={}, range={}",
+                    key_desc, bound_desc
+                ),
                 estimate,
             ));
             Ok(if profiled {
@@ -883,7 +890,10 @@ impl EdgePropertyRangePlan {
         } else {
             let union: Box<dyn BindingIdIter> = Box::new(UnionBindingIdIter::with_explain(
                 scans,
-                format!("edge property range: key={}, range={}", key_desc, bound_desc),
+                format!(
+                    "edge property range: key={}, range={}",
+                    key_desc, bound_desc
+                ),
                 estimate,
             ));
             Ok(if profiled {
@@ -951,7 +961,10 @@ mod tests {
     #[test]
     fn rank_constants_match_value() {
         assert_eq!(Value::Int(0).type_order(), NUMERIC_RANK);
-        assert_eq!(Value::Decimal(Decimal::from_units(0)).type_order(), DECIMAL_RANK);
+        assert_eq!(
+            Value::Decimal(Decimal::from_units(0)).type_order(),
+            DECIMAL_RANK
+        );
         assert_eq!(Value::Bool(true).type_order(), BOOL_RANK);
         let dt = DateTime::parse_datetime("2000-01-01T00:00:00Z").unwrap();
         assert_eq!(Value::DateTime(dt).type_order(), DATETIME_RANK);
@@ -963,8 +976,14 @@ mod tests {
         assert_eq!(Value::Key(KeyId::new(1, 0)).type_order(), KEY_RANK);
         assert_eq!(Value::List(Vec::new()).type_order(), LIST_RANK);
         assert_eq!(Value::Dict(BTreeMap::new()).type_order(), DICT_RANK);
-        assert_eq!(Value::Tensor(crate::catalog::Tensor::F32(Arc::from([1.0f32, 2.0]))).type_order(), TENSOR_F32_RANK);
-        assert_eq!(Value::Tensor(crate::catalog::Tensor::F64(Arc::from([1.0f64, 2.0]))).type_order(), TENSOR_F64_RANK);
+        assert_eq!(
+            Value::Tensor(crate::catalog::Tensor::F32(Arc::from([1.0f32, 2.0]))).type_order(),
+            TENSOR_F32_RANK
+        );
+        assert_eq!(
+            Value::Tensor(crate::catalog::Tensor::F64(Arc::from([1.0f64, 2.0]))).type_order(),
+            TENSOR_F64_RANK
+        );
     }
 
     fn tags(ranges: &[([u8; 9], [u8; 9])]) -> Vec<(u8, u8)> {
@@ -1002,7 +1021,10 @@ mod tests {
         // graph references (ranked between strings and lists).
         assert_eq!(
             tags(&other_type_ranges(STRING_RANK, true, true)),
-            vec![(T::HexInl as u8, T::Uuid as u8), (T::Uint64 as u8, T::Uint64 as u8)]
+            vec![
+                (T::HexInl as u8, T::Uuid as u8),
+                (T::Uint64 as u8, T::Uint64 as u8)
+            ]
         );
         assert_eq!(
             tags(&other_type_ranges(STRING_RANK, true, false)),

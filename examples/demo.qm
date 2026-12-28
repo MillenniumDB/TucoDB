@@ -1,0 +1,58 @@
+Ada     :Person name:"Ada Lovelace"     born:1815 field:"computing"
+Alan    :Person name:"Alan Turing"      born:1912 field:"theory"
+Grace   :Person name:"Grace Hopper"     born:1906 field:"compilers"
+Edsger  :Person name:"Edsger Dijkstra"  born:1930 field:"algorithms"
+Edgar   :Person name:"Edgar Codd"       born:1923 field:"databases"
+Barbara :Person name:"Barbara Liskov"   born:1939 field:"systems"
+Linus   :Person name:"Linus Torvalds"   born:1969 field:"systems"
+Tim     :Person name:"Tim Berners-Lee"  born:1955 field:"web"
+P_Analytical :Paper title:"Notes on the Analytical Engine" year:1843 abstract:"first published algorithm for a programmable computing machine" emb:tensor([0.2, 0.0, 0.3, 0.9])
+P_Computable :Paper title:"On Computable Numbers" year:1936 abstract:"formal model of computation decidability and universal machines" emb:tensor([0.1, 0.0, 0.1, 1.0])
+P_Compiler   :Paper title:"The Education of a Computer" year:1952 abstract:"reusable subroutines symbolic notation and early compiler design" emb:tensor([0.1, 0.1, 0.8, 0.4])
+P_Shortest   :Paper title:"A Note on Two Problems in Connexion with Graphs" year:1959 abstract:"shortest path traversal and minimum spanning tree algorithms on graphs" emb:tensor([1.0, 0.2, 0.2, 0.5])
+P_Relational :Paper title:"A Relational Model of Data" year:1970 abstract:"relational database query independence and declarative data modeling" emb:tensor([0.7, 0.5, 0.6, 0.3])
+P_CLU        :Paper title:"Abstraction Mechanisms in CLU" year:1977 abstract:"data abstraction iterators and modular systems programming" emb:tensor([0.2, 0.1, 0.9, 0.4])
+P_WWW        :Paper title:"Information Management: A Proposal" year:1989 abstract:"hypertext graph of linked documents and global information retrieval" emb:tensor([0.8, 0.9, 0.4, 0.1])
+P_GraphDB    :Paper title:"Worst-Case Optimal Graph Joins" year:2014 abstract:"leapfrog triejoin worst case optimal joins for cyclic graph queries" emb:tensor([1.0, 0.4, 0.7, 0.6])
+P_HybridIR   :Paper title:"Hybrid Sparse and Dense Retrieval" year:2024 abstract:"combining bm25 full text search with dense vector embeddings using reciprocal rank fusion" emb:tensor([0.4, 1.0, 0.5, 0.1])
+T_Graphs  :Topic name:"Graph Algorithms"
+T_DB      :Topic name:"Databases"
+T_Search  :Topic name:"Information Retrieval"
+T_Systems :Topic name:"Systems"
+T_Theory  :Topic name:"Theory"
+Ada     -> Alan    :Inspired
+Alan    -> Grace   :Knows since:1944
+Alan    -> Edsger  :Inspired
+Grace   -> Barbara :Inspired
+Grace   -> Linus   :Inspired
+Edsger  -> Barbara :Knows since:1974
+Edgar   -> Tim     :Inspired
+Ada     -> P_Analytical :Wrote
+Alan    -> P_Computable :Wrote
+Grace   -> P_Compiler   :Wrote
+Edsger  -> P_Shortest   :Wrote
+Edgar   -> P_Relational :Wrote
+Barbara -> P_CLU        :Wrote
+Tim     -> P_WWW        :Wrote
+P_Computable -> P_Analytical :Cites
+P_Compiler   -> P_Computable :Cites
+P_Shortest   -> P_Computable :Cites
+P_Relational -> P_Computable :Cites
+P_CLU        -> P_Compiler   :Cites
+P_WWW        -> P_Relational :Cites
+P_GraphDB    -> P_Relational :Cites
+P_GraphDB    -> P_Shortest   :Cites
+P_HybridIR   -> P_WWW        :Cites
+P_HybridIR   -> P_GraphDB    :Cites
+P_Analytical -> T_Theory  :About
+P_Computable -> T_Theory  :About
+P_Compiler   -> T_Systems :About
+P_Shortest   -> T_Graphs  :About
+P_Relational -> T_DB      :About
+P_CLU        -> T_Systems :About
+P_WWW        -> T_Search  :About
+P_WWW        -> T_Graphs  :About
+P_GraphDB    -> T_Graphs  :About
+P_GraphDB    -> T_DB      :About
+P_HybridIR   -> T_Search  :About
+P_HybridIR   -> T_DB      :About

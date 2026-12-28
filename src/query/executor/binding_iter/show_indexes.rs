@@ -104,6 +104,14 @@ impl BindingIter for ShowIndexesIter {
                         );
                         options.insert("k1".to_string(), Value::Double(cfg.k1));
                         options.insert("b".to_string(), Value::Double(cfg.b));
+                        options.insert(
+                            "backend".to_string(),
+                            Value::String(Arc::from(cfg.backend.as_str())),
+                        );
+                        options.insert(
+                            "stemmer".to_string(),
+                            Value::String(Arc::from(cfg.stemmer.as_str())),
+                        );
                     }
                     if let Some((_, idx)) = ctx.catalog.get_bm25_index(&meta.name) {
                         let (indexed_elements, total_tokens) = idx.corpus_stats()?;
@@ -111,10 +119,7 @@ impl BindingIter for ShowIndexesIter {
                             "indexed_elements".to_string(),
                             u64_to_value_int(indexed_elements),
                         );
-                        stats.insert(
-                            "total_tokens".to_string(),
-                            u64_to_value_int(total_tokens),
-                        );
+                        stats.insert("total_tokens".to_string(), u64_to_value_int(total_tokens));
                     }
                 }
                 IndexKind::VectorHnsw | IndexKind::VectorIvf | IndexKind::PropertyBTree => {}

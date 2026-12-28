@@ -5,6 +5,13 @@ import {
   QueryTimeoutError,
   raiseApiError,
 } from "./errors.js";
+import {
+  ColumnarBatch,
+  IPC_MIME_TYPE,
+  IpcResult,
+  IpcStreamDecoder,
+  decodeIpcStream,
+} from "./ipc.js";
 import { formatTable } from "./table.js";
 import { Tensor } from "./tensor.js";
 import type {
@@ -14,8 +21,11 @@ import type {
   DatabaseStats,
   ExplainOptions,
   ExplainReport,
+  ImportQmOptions,
+  ListDatabasesOptions,
   MintedToken,
   MutationSummary,
+  NamespaceEntry,
   Params,
   QueryOptions,
   QueryValue,
@@ -246,9 +256,41 @@ export class RowStream implements AsyncIterable<Row>, Disposable {
     private readonly _responsePromise: Promise<Response>,
     private readonly _controller: AbortController,
     private readonly _cleanup: () => void = () => {},
+    private readonly _ipc: boolean = false,
   ) {
-    this._gen = this._frames();
+    this._gen = this._ipc ? this._ipcFrames() : this._frames();
     this._ready = this._readMeta();
+  }
+
+  private async *_ipcFrames(): AsyncGenerator<Frame> {
+    const response = await this._responsePromise;
+    if (response.status >= 400) {
+      const text = await response.text();
+      raiseApiError(response.status, text);
+    }
+    if (!response.body) return;
+    const reader = response.body.getReader();
+    const decoder = new IpcStreamDecoder();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        for (const f of decoder.push(value)) {
+          if (f.type === "schema") {
+            yield { type: "meta", columns: f.columns };
+          } else if (f.type === "batch") {
+            yield { type: "ipc_rows", rows: f.batch.toRows() };
+          } else if (f.type === "eos") {
+            yield { type: "done", row_count: f.totalRows, elapsed_ms: f.elapsedMs };
+          } else if (f.type === "error") {
+            yield { type: "error", code: f.code, message: f.message };
+          }
+        }
+      }
+      decoder.finish();
+    } finally {
+      reader.releaseLock();
+    }
   }
 
   private async *_frames(): AsyncGenerator<Frame> {
@@ -341,6 +383,13 @@ export class RowStream implements AsyncIterable<Row>, Disposable {
               throw new QueryCancelledError("Query cancelled", "CANCELLED");
             }
             yield new Row(this._columns, r.map(decodeValue));
+          }
+        } else if (value.type === "ipc_rows") {
+          for (const r of (value.rows ?? []) as QueryValue[][]) {
+            if (this._controller.signal.aborted) {
+              throw new QueryCancelledError("Query cancelled", "CANCELLED");
+            }
+            yield new Row(this._columns, r);
           }
         } else if (value.type === "done") {
           this._rowCount = value.row_count ?? this._rowCount;
@@ -450,7 +499,7 @@ export class RemoteBatchTx implements Disposable {
 interface RequestOptions {
   timeoutMs?: number;
   signal?: AbortSignalLike;
-  rawBody?: Uint8Array;
+  rawBody?: Uint8Array | Blob;
   contentType?: string;
 }
 
@@ -462,12 +511,17 @@ export class RemoteDatabase implements Disposable {
   private readonly _database: string;
   private readonly _token?: string;
   private readonly _timeoutMs: number;
+  private readonly _protocol: "json" | "ipc";
   private _closed = false;
   private _readOnly = false;
   private _serverVersion = "";
   private readonly _ready: Promise<void>;
 
   constructor(url: string, options: ConnectOptions = {}) {
+    const protocol = options.protocol ?? "json";
+    if (protocol !== "json" && protocol !== "ipc") {
+      throw new DatabaseError(`Unsupported protocol '${String(protocol)}' (expected 'json' or 'ipc')`);
+    }
     const parsed = new URL(url.includes("://") ? url : `http://${url}`);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new DatabaseError(`Unsupported URL scheme '${parsed.protocol}'`);
@@ -475,11 +529,14 @@ export class RemoteDatabase implements Disposable {
     this._scheme = parsed.protocol.replace(":", "");
     this._host = parsed.hostname || "127.0.0.1";
     this._port = parsed.port ? Number(parsed.port) : this._scheme === "https" ? 443 : 80;
-    this._database = options.database ?? "default";
+    const rawDb = (options.database ?? "default").replace(/^\/+|\/+$/g, "");
+    const rawNs = (options.namespace ?? "").replace(/^\/+|\/+$/g, "");
+    this._database = rawNs && rawDb !== "default" ? `${rawNs}/${rawDb}` : rawDb;
     const envToken = (globalThis as { process?: { env?: Record<string, string> } }).process?.env
       ?.TUCODB_TOKEN;
     this._token = options.authToken ?? envToken;
     this._timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this._protocol = protocol;
     this._ready = this._checkHealth();
   }
 
@@ -496,7 +553,7 @@ export class RemoteDatabase implements Disposable {
     return this._database === "default" ? `/v1/${suffix}` : `/v1/dbs/${this._database}/${suffix}`;
   }
 
-  private _headers(body?: Uint8Array | string, contentType?: string): Record<string, string> {
+  private _headers(body?: Uint8Array | Blob | string, contentType?: string): Record<string, string> {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (this._token) headers.Authorization = `Bearer ${this._token}`;
     if (body !== undefined) {
@@ -595,6 +652,10 @@ export class RemoteDatabase implements Disposable {
   }
 
   async query(mql: string, params?: Params, options: QueryOptions = {}): Promise<QueryResult> {
+    if (this._protocol === "ipc") {
+      const ipc = await this.queryIpc(mql, params, options);
+      return new QueryResult([...ipc.columns], ipc.toRows());
+    }
     const raw = await this.queryRaw(mql, params, options);
     return new QueryResult(raw.columns, raw.rows.map((row) => row.map(decodeValue)));
   }
@@ -617,6 +678,125 @@ export class RemoteDatabase implements Disposable {
     };
   }
 
+  /**
+   * Executes a read query using TIPC (`Accept: application/vnd.tucodb.ipc`) and returns the
+   * raw binary stream bytes (`Uint8Array`).
+   */
+  async queryIpcRaw(mql: string, params?: Params, options: QueryOptions = {}): Promise<Uint8Array> {
+    if (this._closed) throw new DatabaseError("Database is closed");
+    await this._ready;
+    const body = JSON.stringify({
+      mql,
+      params: encodeParams(params),
+      timeout_ms: options.timeoutMs ?? this._timeoutMs,
+      batch_size: options.batchSize,
+    });
+    const controller = new AbortController();
+    const timeoutMs = options.timeoutMs ?? this._timeoutMs;
+    const cleanup = this._linkSignal(controller, timeoutMs + 5000, options.signal);
+    const headers = this._headers(body);
+    headers.Accept = IPC_MIME_TYPE;
+    let resp: Response;
+    try {
+      resp = await fetch(`${this._url()}${this._graphPath("query")}`, {
+        method: "POST",
+        headers,
+        body,
+        signal: controller.signal,
+      });
+    } catch (e) {
+      cleanup();
+      throw this._mapFetchError(e, options.signal);
+    }
+    cleanup();
+    if (resp.status >= 400) raiseApiError(resp.status, await resp.text());
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+
+  /**
+   * Executes a read query and decodes the response using the columnar binary TIPC protocol
+   * (`Accept: application/vnd.tucodb.ipc`), returning zero-copy typed column views.
+   */
+  async queryIpc(mql: string, params?: Params, options: QueryOptions = {}): Promise<IpcResult> {
+    return decodeIpcStream(await this.queryIpcRaw(mql, params, options));
+  }
+
+  /** Alias for {@link queryIpc} (API parity with embedded Node/WASM/Python `queryColumnar`). */
+  async queryColumnar(mql: string, params?: Params, options: QueryOptions = {}): Promise<IpcResult> {
+    return this.queryIpc(mql, params, options);
+  }
+
+  /**
+   * Streams columnar {@link ColumnarBatch} frames over HTTP using TIPC
+   * (`POST /v1/query/stream` with `Accept: application/vnd.tucodb.ipc`).
+   */
+  async *queryIpcStream(
+    mql: string,
+    params?: Params,
+    options: QueryOptions = {},
+  ): AsyncGenerator<ColumnarBatch> {
+    if (this._closed) throw new DatabaseError("Database is closed");
+    await this._ready;
+    const controller = new AbortController();
+    const signal = options.signal;
+    const onAbort = () => controller.abort(signal?.reason);
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+    const cleanup = () => signal?.removeEventListener?.("abort", onAbort);
+    const body = JSON.stringify({
+      mql,
+      params: encodeParams(params),
+      timeout_ms: options.timeoutMs ?? this._timeoutMs,
+      batch_size: options.batchSize ?? 256,
+    });
+    const headers = this._headers(body);
+    headers.Accept = IPC_MIME_TYPE;
+    let resp: Response;
+    try {
+      resp = await fetch(`${this._url()}${this._graphPath("query/stream")}`, {
+        method: "POST",
+        headers,
+        body,
+        signal: controller.signal,
+      });
+    } catch (e) {
+      cleanup();
+      throw this._mapFetchError(e, signal);
+    }
+    if (resp.status >= 400) {
+      cleanup();
+      raiseApiError(resp.status, await resp.text());
+    }
+    if (!resp.body) {
+      cleanup();
+      return;
+    }
+    const reader = resp.body.getReader();
+    const decoder = new IpcStreamDecoder();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        for (const frame of decoder.push(value)) {
+          if (frame.type === "batch") {
+            yield frame.batch;
+          } else if (frame.type === "error") {
+            raiseApiError(400, JSON.stringify({ error: { code: frame.code, message: frame.message } }));
+          }
+        }
+      }
+      decoder.finish();
+    } catch (e) {
+      throw this._mapFetchError(e, signal);
+    } finally {
+      reader.releaseLock();
+      controller.abort();
+      cleanup();
+    }
+  }
+
   queryStream(mql: string, params?: Params, options: QueryOptions = {}): RowStream {
     if (this._closed) throw new DatabaseError("Database is closed");
     const controller = new AbortController();
@@ -636,12 +816,15 @@ export class RemoteDatabase implements Disposable {
       batch_size: options.batchSize ?? 256,
       format: "typed",
     });
+    const useIpc = this._protocol === "ipc";
+    const headers = this._headers(body);
+    if (useIpc) headers.Accept = IPC_MIME_TYPE;
     const responsePromise = (async () => {
       await this._ready;
       try {
         return await fetch(`${this._url()}${this._graphPath("query/stream")}`, {
           method: "POST",
-          headers: this._headers(body),
+          headers,
           body,
           signal: controller.signal,
         });
@@ -649,7 +832,7 @@ export class RemoteDatabase implements Disposable {
         throw this._mapFetchError(e, signal);
       }
     })();
-    return new RowStream(responsePromise, controller, cleanup);
+    return new RowStream(responsePromise, controller, cleanup, useIpc);
   }
 
   /** Alias for {@link queryStream}. */
@@ -710,38 +893,95 @@ export class RemoteDatabase implements Disposable {
     return (resp.problems as string[]) ?? [];
   }
 
-  // --- admin helpers ---
+  // --- admin & namespace helpers ---
 
-  async listDatabases(): Promise<DatabaseEntry[]> {
-    const resp = await this._get("/v1/dbs");
+  async listNamespaces(prefix?: string): Promise<NamespaceEntry[]> {
+    const q = prefix ? `?prefix=${encodeURIComponent(prefix)}` : "";
+    const resp = await this._get(`/v1/namespaces${q}`);
+    return ((resp.namespaces as Record<string, unknown>[]) ?? []).map((n) => ({
+      name: String(n.name),
+      graphCount: Number(n.graph_count ?? 0),
+      directGraphCount: Number(n.direct_graph_count ?? n.graph_count ?? 0),
+    }));
+  }
+
+  async createNamespace(name: string): Promise<void> {
+    await this._request("POST", "/v1/namespaces", { name });
+  }
+
+  async deleteNamespace(name: string, options: { force?: boolean } = {}): Promise<number> {
+    const clean = name.replace(/^\/+|\/+$/g, "");
+    const q = options.force ? "?force=true" : "";
+    const resp = await this._request("DELETE", `/v1/namespaces/${clean}${q}`);
+    return Number(resp.deleted_graphs ?? 0);
+  }
+
+  async listDatabases(options: ListDatabasesOptions = {}): Promise<DatabaseEntry[]> {
+    const params = new URLSearchParams();
+    if (options.namespace !== undefined) params.set("namespace", options.namespace);
+    if (options.recursive !== undefined) params.set("recursive", String(options.recursive));
+    const q = params.toString() ? `?${params.toString()}` : "";
+    const resp = await this._get(`/v1/dbs${q}`);
     return ((resp.databases as Record<string, unknown>[]) ?? []).map((d) => ({
       name: String(d.name),
+      namespace: String(d.namespace ?? ""),
       loaded: Boolean(d.loaded),
       readOnly: Boolean(d.read_only),
     }));
   }
 
-  async createDatabase(name: string): Promise<void> {
-    await this._request("POST", "/v1/dbs", { name });
+  async createDatabase(name: string, namespace?: string): Promise<void> {
+    const body: Record<string, unknown> = { name };
+    if (namespace) body.namespace = namespace;
+    await this._request("POST", "/v1/dbs", body);
   }
 
   async deleteDatabase(name: string): Promise<void> {
-    await this._request("DELETE", `/v1/dbs/${name}`);
+    await this._request("DELETE", `/v1/dbs/${name.replace(/^\/+|\/+$/g, "")}`);
   }
 
-  async importQm(name: string, data: Uint8Array): Promise<Record<string, unknown>> {
-    return this._request("POST", `/v1/dbs/${name}/import`, undefined, {
-      rawBody: data,
+  async importQm(
+    name: string,
+    data: Uint8Array | ArrayBuffer | Blob,
+    options: ImportQmOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const rawNs = (options.namespace ?? "").replace(/^\/+|\/+$/g, "");
+    const cleanName = name.replace(/^\/+|\/+$/g, "");
+    const target = rawNs ? `${rawNs}/${cleanName}` : cleanName;
+    const payload = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+    return this._request("POST", `/v1/dbs/${target}/import`, undefined, {
+      rawBody: payload,
       contentType: "application/octet-stream",
+      timeoutMs: options.timeoutMs ?? Math.max(this._timeoutMs, 300_000),
     });
+  }
+
+  async exportQm(name?: string): Promise<string> {
+    if (this._closed) throw new DatabaseError("Database is closed");
+    await this._ready;
+    const target = (name ?? this._database).replace(/^\/+|\/+$/g, "");
+    const controller = new AbortController();
+    const cleanup = this._linkSignal(controller, Math.max(this._timeoutMs, 300_000));
+    try {
+      const resp = await fetch(`${this._url()}/v1/dbs/${target}/export`, {
+        headers: this._headers(),
+        signal: controller.signal,
+      });
+      if (resp.status >= 400) raiseApiError(resp.status, await resp.text());
+      return await resp.text();
+    } catch (e) {
+      throw this._mapFetchError(e);
+    } finally {
+      cleanup();
+    }
   }
 
   async downloadSnapshot(name?: string): Promise<Uint8Array> {
     if (this._closed) throw new DatabaseError("Database is closed");
     await this._ready;
-    const target = name ?? this._database;
+    const target = (name ?? this._database).replace(/^\/+|\/+$/g, "");
     const controller = new AbortController();
-    const cleanup = this._linkSignal(controller, this._timeoutMs + 5000);
+    const cleanup = this._linkSignal(controller, Math.max(this._timeoutMs, 300_000));
     try {
       const resp = await fetch(`${this._url()}/v1/dbs/${target}/snapshot`, {
         headers: this._headers(),
@@ -756,10 +996,13 @@ export class RemoteDatabase implements Disposable {
     }
   }
 
-  async uploadSnapshot(name: string, data: Uint8Array): Promise<void> {
-    await this._request("POST", `/v1/dbs/${name}/snapshot`, undefined, {
-      rawBody: data,
-      contentType: "application/x-tar",
+  async uploadSnapshot(name: string, data: Uint8Array | ArrayBuffer | Blob): Promise<void> {
+    const cleanName = name.replace(/^\/+|\/+$/g, "");
+    const payload = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+    await this._request("POST", `/v1/dbs/${cleanName}/snapshot`, undefined, {
+      rawBody: payload,
+      contentType: "application/octet-stream",
+      timeoutMs: Math.max(this._timeoutMs, 300_000),
     });
   }
 
@@ -796,6 +1039,10 @@ export class RemoteDatabase implements Disposable {
 
   get isClosed(): boolean {
     return this._closed;
+  }
+
+  get protocol(): "json" | "ipc" {
+    return this._protocol;
   }
 
   get serverVersion(): string {

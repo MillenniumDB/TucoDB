@@ -12,12 +12,12 @@ name = "_tucodb"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.24", features = ["abi3-py311"] }
-tucodb = { path = "../.." }
-tucodb-server = { path = "../../server", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
+pyo3 = { version = "0.30.1", features = ["abi3-py311"] }
+tucodb = { path = "../..", default-features = false, features = ["embedded"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "sync"], optional = true }
 
 [features]
-default = ["server"]
-server = ["dep:tucodb-server", "dep:tokio"]
+default = ["server", "ui"]
+server = ["tucodb/server", "dep:tokio"]
+ui = ["server", "tucodb/ui"]
 extension-module = ["pyo3/extension-module"]

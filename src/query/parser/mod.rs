@@ -12,9 +12,7 @@ use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
 use crate::query::logical::op::{
     AggregateSpec, DescribeFlag, DescribeFlagKind, DescribeTarget, Op,
 };
-use crate::query::logical::path::{
-    PathExpr, PathMode, PathPattern, PathRestrictor, PathSelector,
-};
+use crate::query::logical::path::{PathExpr, PathMode, PathPattern, PathRestrictor, PathSelector};
 use crate::query::logical::pattern::{OpBasicGraphPattern, VarOr};
 use crate::query::logical::update::{DeleteTarget, InsertNodeTarget, UpdateAction};
 use crate::query::params::Params;
@@ -22,7 +20,9 @@ use crate::query::parser::expr_parser::ExprParser;
 use crate::query::parser::lexer::{Lexer, Token, TokenKind, int_min_magnitude_out_of_range};
 use crate::query::procedures::{self, ArgExpr, CallArgs, Procedure};
 use crate::query::var::{Var, VarManager, VarType};
-use crate::storage::sparse_search::{DEFAULT_BM25_B, DEFAULT_BM25_K1, StopwordList};
+use crate::storage::sparse_search::{
+    Bm25Backend, DEFAULT_BM25_B, DEFAULT_BM25_K1, StemmerType, StopwordList,
+};
 use crate::storage::text_search::{NormalizeType, TokenizeType};
 
 /// Maximum allowed recursion depth across nested MQL expressions, `OPTIONAL`/`EXISTS` blocks,
@@ -299,7 +299,7 @@ impl<'a> QueryParser<'a> {
                 }
                 _ => {
                     return Err(
-                        "Each branch of a UNION query must end with a RETURN clause".to_string(),
+                        "Each branch of a UNION query must end with a RETURN clause".to_string()
                     );
                 }
             };
@@ -483,6 +483,8 @@ impl<'a> QueryParser<'a> {
         let mut stopwords = StopwordList::None;
         let mut k1: f64 = DEFAULT_BM25_K1;
         let mut b: f64 = DEFAULT_BM25_B;
+        let mut backend = Bm25Backend::default();
+        let mut stemmer = StemmerType::default();
         let mut target = IndexTarget::NodeProperty;
         let mut seen_keys: HashSet<String> = HashSet::new();
 
@@ -585,10 +587,28 @@ impl<'a> QueryParser<'a> {
                         }
                         b = v;
                     }
+                    "backend" if is_bm25 => {
+                        let opt_val = self.expect_string_option(&opt_key)?;
+                        backend = Bm25Backend::from_option_str(&opt_val).ok_or_else(|| {
+                            format!(
+                                "Invalid backend: \"{}\". Expected one of: {{ bpt, blocks }}",
+                                opt_val
+                            )
+                        })?;
+                    }
+                    "stemmer" if is_bm25 => {
+                        let opt_val = self.expect_string_option(&opt_key)?;
+                        stemmer = StemmerType::from_option_str(&opt_val).ok_or_else(|| {
+                            format!(
+                                "Invalid stemmer: \"{}\". Expected one of: {{ none, en, es }}",
+                                opt_val
+                            )
+                        })?;
+                    }
                     other => {
                         if is_bm25 {
                             return Err(format!(
-                                "Unknown BM25 INDEX option: \"{}\". Expected one of: {{ property, normalization, tokenization, stopwords, k1, b, target }}",
+                                "Unknown BM25 INDEX option: \"{}\". Expected one of: {{ property, normalization, tokenization, stopwords, k1, b, target, backend, stemmer }}",
                                 other
                             ));
                         } else {
@@ -629,6 +649,8 @@ impl<'a> QueryParser<'a> {
                 stopwords,
                 k1,
                 b,
+                backend,
+                stemmer,
             }
         } else {
             UpdateAction::CreateTextIndex {
@@ -715,6 +737,26 @@ impl<'a> QueryParser<'a> {
             UpdateAction::DropTextIndex { name: index_name }
         };
         Ok(Op::update(None, vec![action]))
+    }
+
+    /// `REINDEX "name"`: rebuilds a BM25 index's term-stats upper bounds from its postings
+    /// (incremental updates only ever loosen them). Runs as an update statement inside a
+    /// write transaction, like CREATE/DROP INDEX.
+    fn parse_reindex(&mut self) -> Result<Op, String> {
+        self.expect_ident_ci("REINDEX")?;
+        let index_name = match self.advance().kind {
+            TokenKind::String(s) => s,
+            other => {
+                return Err(format!(
+                    "Expected string literal index name after REINDEX, found {:?}",
+                    other
+                ));
+            }
+        };
+        Ok(Op::update(
+            None,
+            vec![UpdateAction::Reindex { name: index_name }],
+        ))
     }
 
     fn parse_show_index(&mut self) -> Result<Op, String> {
@@ -852,15 +894,14 @@ impl<'a> QueryParser<'a> {
                         return Err(int_min_magnitude_out_of_range(tok.span));
                     }
                     TokenKind::Parameter(param_name) => {
-                        let val = self
-                            .params
-                            .and_then(|p| p.get(&param_name))
-                            .ok_or_else(|| {
+                        let val = self.params.and_then(|p| p.get(&param_name)).ok_or_else(
+                            || {
                                 format!(
                                     "Missing query parameter '${}' after LIMIT at line {}, col {}",
                                     param_name, tok.span.line, tok.span.col
                                 )
-                            })?;
+                            },
+                        )?;
                         match val {
                             Value::Int(i) if *i >= 0 => Some(*i as u64),
                             other => {
@@ -935,7 +976,10 @@ impl<'a> QueryParser<'a> {
                     let id = id_str.parse::<u64>().map_err(|_| {
                         format!(
                             "Invalid edge id '{}': value exceeds u64::MAX ({}) at line {}, col {}",
-                            name, u64::MAX, tok.span.line, tok.span.col
+                            name,
+                            u64::MAX,
+                            tok.span.line,
+                            tok.span.col
                         )
                     })?;
                     DescribeTarget::Edge(id)
@@ -1038,10 +1082,10 @@ impl<'a> QueryParser<'a> {
             headers.push(format!("?{}", flag.kind.col_name()));
             // Use fresh internal vars so section columns never collide with user variables
             // (e.g. `MATCH (?labels) DESCRIBE ?labels`).
-            out_vars.push(
-                self.var_mgr
-                    .create_var(format!(".describe_{}", flag.kind.col_name()), VarType::Variant),
-            );
+            out_vars.push(self.var_mgr.create_var(
+                format!(".describe_{}", flag.kind.col_name()),
+                VarType::Variant,
+            ));
         }
 
         Ok(Op::Describe {
@@ -1228,6 +1272,9 @@ impl<'a> QueryParser<'a> {
         if self.is_ident_ci("DROP") {
             return self.parse_drop_index();
         }
+        if self.is_ident_ci("REINDEX") {
+            return self.parse_reindex();
+        }
         if self.is_ident_ci("SHOW") {
             return self.parse_show_index();
         }
@@ -1363,7 +1410,7 @@ impl<'a> QueryParser<'a> {
                 .parse(0)?;
                 if expr_has_aggregate(&expr) {
                     return Err(
-                        "Aggregate functions are not allowed in GROUP BY clauses".to_string(),
+                        "Aggregate functions are not allowed in GROUP BY clauses".to_string()
                     );
                 }
                 items.push(expr);
@@ -1444,12 +1491,12 @@ impl<'a> QueryParser<'a> {
                         .map(|g_expr| {
                             let out_var = match g_expr {
                                 LogicalExpr::Var(v) => v.clone(),
-                                LogicalExpr::Property { var, key } => self
-                                    .var_mgr
-                                    .get_or_create_var(
+                                LogicalExpr::Property { var, key } => {
+                                    self.var_mgr.get_or_create_var(
                                         &format!("{}.{}", var.name, key),
                                         VarType::Unassigned,
-                                    ),
+                                    )
+                                }
                                 other => self
                                     .var_mgr
                                     .create_var(format!(".{}", other), VarType::Variant),
@@ -1658,16 +1705,21 @@ impl<'a> QueryParser<'a> {
             (right_node.clone(), left_node)
         };
 
-        bgp.paths.push(PathPattern::new(from, to, path_var, mode, expr));
+        bgp.paths
+            .push(PathPattern::new(from, to, path_var, mode, expr));
         Ok(right_node)
     }
 
     fn try_parse_path_restrictor(&mut self) -> Option<PathRestrictor> {
         let restrictor = match self.peek_kind() {
-            TokenKind::Ident(s) if s.eq_ignore_ascii_case("WALKS") || s.eq_ignore_ascii_case("WALK") => {
+            TokenKind::Ident(s)
+                if s.eq_ignore_ascii_case("WALKS") || s.eq_ignore_ascii_case("WALK") =>
+            {
                 PathRestrictor::Walks
             }
-            TokenKind::Ident(s) if s.eq_ignore_ascii_case("TRAILS") || s.eq_ignore_ascii_case("TRAIL") => {
+            TokenKind::Ident(s)
+                if s.eq_ignore_ascii_case("TRAILS") || s.eq_ignore_ascii_case("TRAIL") =>
+            {
                 PathRestrictor::Trails
             }
             TokenKind::Ident(s) if s.eq_ignore_ascii_case("SIMPLE") => PathRestrictor::Simple,
@@ -2122,7 +2174,9 @@ impl<'a> QueryParser<'a> {
             let val_tok = self.advance().clone();
             let val = match val_tok.kind {
                 TokenKind::Integer(i) => Value::Int(i),
-                TokenKind::IntMinMagnitude => return Err(int_min_magnitude_out_of_range(val_tok.span)),
+                TokenKind::IntMinMagnitude => {
+                    return Err(int_min_magnitude_out_of_range(val_tok.span));
+                }
                 TokenKind::Float(f) => Value::Double(f),
                 TokenKind::String(s) => Value::string(s),
                 TokenKind::True => Value::Bool(true),
@@ -2576,7 +2630,9 @@ impl<'a> QueryParser<'a> {
                         continue;
                     }
                     let prop_name = format!("{}.{}", var.name, key);
-                    let out_var = self.var_mgr.get_or_create_var(&prop_name, VarType::Unassigned);
+                    let out_var = self
+                        .var_mgr
+                        .get_or_create_var(&prop_name, VarType::Unassigned);
                     if !projection.iter().any(|(_, v)| v == &out_var) {
                         projection.push((LogicalExpr::Property { var, key }, out_var));
                     }
@@ -2632,9 +2688,7 @@ impl<'a> QueryParser<'a> {
             let out_var = if *self.peek_kind() == TokenKind::As {
                 self.advance();
                 match self.advance().kind {
-                    TokenKind::Variable(name) => {
-                        self.var_mgr.create_var(name, VarType::Variant)
-                    }
+                    TokenKind::Variable(name) => self.var_mgr.create_var(name, VarType::Variant),
                     TokenKind::Ident(name) => {
                         return Err(format!(
                             "Return alias must be a variable starting with '?' (e.g. 'AS ?{}')",
@@ -2685,15 +2739,14 @@ impl<'a> QueryParser<'a> {
                         return Err(int_min_magnitude_out_of_range(tok.span));
                     }
                     TokenKind::Parameter(param_name) => {
-                        let val = self
-                            .params
-                            .and_then(|p| p.get(&param_name))
-                            .ok_or_else(|| {
+                        let val = self.params.and_then(|p| p.get(&param_name)).ok_or_else(
+                            || {
                                 format!(
                                     "Missing query parameter '${}' after LIMIT at line {}, col {}",
                                     param_name, tok.span.line, tok.span.col
                                 )
-                            })?;
+                            },
+                        )?;
                         match val {
                             Value::Int(i) if *i >= 0 => limit = Some(*i as u64),
                             other => {
@@ -3376,9 +3429,10 @@ impl<'a> QueryParser<'a> {
                     return Err("Nested aggregate functions are not supported".to_string());
                 }
                 let inner_opt = inner.map(|b| *b);
-                if let Some(existing) = aggregates.iter().find(|a| {
-                    a.kind == kind && a.distinct == distinct && a.expr == inner_opt
-                }) {
+                if let Some(existing) = aggregates
+                    .iter()
+                    .find(|a| a.kind == kind && a.distinct == distinct && a.expr == inner_opt)
+                {
                     return Ok(LogicalExpr::Var(existing.target_var.clone()));
                 }
                 let target_var = self.var_mgr.create_anonymous_var(VarType::Variant);
@@ -3586,21 +3640,30 @@ impl<'a> QueryParser<'a> {
                     aggregates,
                 )?),
             )),
-            LogicalExpr::Not(e) => Ok(LogicalExpr::Not(Box::new(
-                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
-            ))),
+            LogicalExpr::Not(e) => Ok(LogicalExpr::Not(Box::new(self.rewrite_post_group_expr(
+                *e,
+                group_items,
+                grouped_vars,
+                aggregates,
+            )?))),
             LogicalExpr::Labels(e) => Ok(LogicalExpr::Labels(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
             LogicalExpr::Properties(e) => Ok(LogicalExpr::Properties(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
-            LogicalExpr::Str(e) => Ok(LogicalExpr::Str(Box::new(
-                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
-            ))),
-            LogicalExpr::Len(e) => Ok(LogicalExpr::Len(Box::new(
-                self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
-            ))),
+            LogicalExpr::Str(e) => Ok(LogicalExpr::Str(Box::new(self.rewrite_post_group_expr(
+                *e,
+                group_items,
+                grouped_vars,
+                aggregates,
+            )?))),
+            LogicalExpr::Len(e) => Ok(LogicalExpr::Len(Box::new(self.rewrite_post_group_expr(
+                *e,
+                group_items,
+                grouped_vars,
+                aggregates,
+            )?))),
             LogicalExpr::Normalize { expr, form } => Ok(LogicalExpr::Normalize {
                 expr: Box::new(self.rewrite_post_group_expr(
                     *expr,
@@ -3650,6 +3713,43 @@ impl<'a> QueryParser<'a> {
                     aggregates,
                 )?),
             }),
+            LogicalExpr::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => Ok(LogicalExpr::Bm25Score {
+                object: Box::new(self.rewrite_post_group_expr(
+                    *object,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                index_name: Box::new(self.rewrite_post_group_expr(
+                    *index_name,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                query: Box::new(self.rewrite_post_group_expr(
+                    *query,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                k1: k1
+                    .map(|k| {
+                        self.rewrite_post_group_expr(*k, group_items, grouped_vars, aggregates)
+                            .map(Box::new)
+                    })
+                    .transpose()?,
+                b: b.map(|b| {
+                    self.rewrite_post_group_expr(*b, group_items, grouped_vars, aggregates)
+                        .map(Box::new)
+                })
+                .transpose()?,
+            }),
             LogicalExpr::Regex {
                 text,
                 pattern,
@@ -3679,10 +3779,7 @@ impl<'a> QueryParser<'a> {
     }
 }
 
-fn substitute_return_aliases(
-    expr: LogicalExpr,
-    projection: &[(LogicalExpr, Var)],
-) -> LogicalExpr {
+fn substitute_return_aliases(expr: LogicalExpr, projection: &[(LogicalExpr, Var)]) -> LogicalExpr {
     match expr {
         LogicalExpr::Var(ref v) => {
             if let Some((p_expr, _)) = projection.iter().find(|(pe, pv)| {
@@ -3756,8 +3853,12 @@ fn substitute_return_aliases(
         LogicalExpr::Properties(e) => {
             LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
         }
-        LogicalExpr::Str(e) => LogicalExpr::Str(Box::new(substitute_return_aliases(*e, projection))),
-        LogicalExpr::Len(e) => LogicalExpr::Len(Box::new(substitute_return_aliases(*e, projection))),
+        LogicalExpr::Str(e) => {
+            LogicalExpr::Str(Box::new(substitute_return_aliases(*e, projection)))
+        }
+        LogicalExpr::Len(e) => {
+            LogicalExpr::Len(Box::new(substitute_return_aliases(*e, projection)))
+        }
         LogicalExpr::Normalize { expr, form } => LogicalExpr::Normalize {
             expr: Box::new(substitute_return_aliases(*expr, projection)),
             form: form.map(|f| Box::new(substitute_return_aliases(*f, projection))),
@@ -3771,6 +3872,19 @@ fn substitute_return_aliases(
             metric,
             lhs: Box::new(substitute_return_aliases(*lhs, projection)),
             rhs: Box::new(substitute_return_aliases(*rhs, projection)),
+        },
+        LogicalExpr::Bm25Score {
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } => LogicalExpr::Bm25Score {
+            object: Box::new(substitute_return_aliases(*object, projection)),
+            index_name: Box::new(substitute_return_aliases(*index_name, projection)),
+            query: Box::new(substitute_return_aliases(*query, projection)),
+            k1: k1.map(|k| Box::new(substitute_return_aliases(*k, projection))),
+            b: b.map(|b| Box::new(substitute_return_aliases(*b, projection))),
         },
         LogicalExpr::Regex {
             text,
@@ -3830,6 +3944,19 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
             expr_has_aggregate(text)
                 || expr_has_aggregate(pattern)
                 || flags.as_deref().is_some_and(expr_has_aggregate)
+        }
+        LogicalExpr::Bm25Score {
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } => {
+            expr_has_aggregate(object)
+                || expr_has_aggregate(index_name)
+                || expr_has_aggregate(query)
+                || k1.as_deref().is_some_and(expr_has_aggregate)
+                || b.as_deref().is_some_and(expr_has_aggregate)
         }
     }
 }
@@ -4129,7 +4256,8 @@ fn collect_and_check_path_vars_op(
                     UpdateAction::CreateTextIndex { .. }
                     | UpdateAction::DropTextIndex { .. }
                     | UpdateAction::CreateBm25Index { .. }
-                    | UpdateAction::DropBm25Index { .. } => {}
+                    | UpdateAction::DropBm25Index { .. }
+                    | UpdateAction::Reindex { .. } => {}
                 }
             }
         }
@@ -4171,9 +4299,7 @@ fn collect_and_check_path_vars_expr(
         | LogicalExpr::Properties(e)
         | LogicalExpr::Str(e)
         | LogicalExpr::Len(e)
-        | LogicalExpr::Not(e) => {
-            collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars)
-        }
+        | LogicalExpr::Not(e) => collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars),
         LogicalExpr::Aggregate { expr, .. } => {
             if let Some(e) = expr {
                 collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars)?;
@@ -4221,6 +4347,24 @@ fn collect_and_check_path_vars_expr(
             collect_and_check_path_vars_expr(pattern, seen_path_vars, non_path_vars)?;
             if let Some(fl) = flags {
                 collect_and_check_path_vars_expr(fl, seen_path_vars, non_path_vars)?;
+            }
+            Ok(())
+        }
+        LogicalExpr::Bm25Score {
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } => {
+            collect_and_check_path_vars_expr(object, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_expr(index_name, seen_path_vars, non_path_vars)?;
+            collect_and_check_path_vars_expr(query, seen_path_vars, non_path_vars)?;
+            if let Some(k) = k1 {
+                collect_and_check_path_vars_expr(k, seen_path_vars, non_path_vars)?;
+            }
+            if let Some(b) = b {
+                collect_and_check_path_vars_expr(b, seen_path_vars, non_path_vars)?;
             }
             Ok(())
         }
