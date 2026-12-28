@@ -1,14 +1,13 @@
-// Files a user can bring in, and their size limits. The Import data drawer (shell/import.js)
-// checks them here, lists them for review, then loads them through dbs.load.
+// Files a user can bring in. The Import data drawer (shell/import.js) checks them here, lists them for
+// review, then loads them through dbs.load.
 //
-// Limits in the browser:
-// - .db opens lazily from the File (the engine reads pages as it needs them), so it never has to
-//   fit in WebAssembly memory. 2 GB keeps it well inside what browsers handle reliably.
-// - .qm is read in pieces and sorted on the browser's disk (OPFS). What stays in memory is an index of
-//   the names in it: measured, about 1 GB for a file of 1 GB with 5 million nodes, and WebAssembly has
-//   4 GB at most. Without that disk everything is sorted in memory, which takes five times as much.
-// - A compressed .qm is usually 5 to 10 times bigger inside. How much is only known by reading it.
-// A server has its own limit.
+// The browser refuses none for its size, but warns about a .qm that may not fit in its memory:
+// - It is read in pieces and sorted on the browser's disk (OPFS). What stays in memory is an index of the
+//   names in it: measured, about 2 GB for 2 GB of text with 10 million nodes, and WebAssembly has 4 GB
+//   at most. Without that disk everything is sorted in memory, which takes five times as much.
+// - What counts is the text, also in a compressed file. How much it has is only known by reading it:
+//   PACKED times its size is a guess (they usually shrink 5 to 10 times).
+// A .db is read as the engine needs it, so it never has to fit. A server has its own limit.
 
 import * as dbs from "./dbs.js";
 
@@ -21,21 +20,20 @@ export const ACCEPT = { qm: ".qm,.gz,.bz2,.zst,.xz", db: ".db" };
 
 const formatOf = (file) => FORMATS.find((f) => file.name.toLowerCase().endsWith(f.ext) || (f.kind === "qm" && COMPRESSED.test(file.name)));
 
-/** The most the browser takes, in MB. */
-const limits = () => (dbs.cantSave() ? { db: 2048, qm: 256, packed: 32 } : { db: 2048, qm: 2048, packed: 256 });
+const PACKED = 5;
+/** Text, in MB, that fits in the browser with room to spare. */
+const fits = () => (dbs.cantSave() ? 256 : 2048);
 const inWords = (mb) => (mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`);
 
-/** The browser's limits for a kind, to show before choosing a file. */
-export function limitText(kind) {
-  const max = limits();
-  return `Up to ${inWords(max[kind])}${kind === "qm" ? `, or ${inWords(max.packed)} compressed (.gz, .bz2, .zst, .xz)` : ""}`;
-}
+/** What to know before choosing files of a kind for the browser. */
+export const sizeAdvice = (kind) => (kind === "qm" ? `Also compressed. Best up to ${inWords(fits())} of text` : "Of any size");
 
-/** Why the browser's engine cannot load a file that check() accepted, or null if it can. */
-export function browserLimit(file) {
+/** A warning about a file that may be too much for the browser, or null. */
+export function sizeWarning(file) {
+  if (formatOf(file).kind !== "qm") return null;
   const packed = COMPRESSED.test(file.name);
-  const max = limits()[packed ? "packed" : formatOf(file).kind];
-  return file.size > max * MB ? `Over the ${inWords(max)} limit for ${packed ? "compressed files" : `${formatOf(file).ext} files`} in the browser` : null;
+  if (file.size * (packed ? PACKED : 1) <= fits() * MB) return null;
+  return `${packed ? `It may hold more than ${inWords(fits())} of text, and not` : "It may not"} fit in the browser's memory. A server is safer`;
 }
 
 /** Split files into accepted { file, kind } and rejected { file, reason }. */

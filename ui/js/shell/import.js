@@ -11,7 +11,7 @@
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { button, drawer, dropZone, h, toast } from "../dom.js";
-import { ACCEPT, browserLimit, check, limitText, size } from "../files.js";
+import { ACCEPT, check, size, sizeAdvice, sizeWarning } from "../files.js";
 import { icon } from "../icons.js";
 import { SAMPLES } from "../samples.js";
 import * as servers from "../servers.js";
@@ -106,8 +106,8 @@ export function initImport() {
   const filesPanel = h("div", { class: "files-panel" }, drop, fileRows, rejectedBox);
   const samplesPanel = h("div", { class: "sample-list", role: "group", "aria-label": "Samples" });
 
-  /** Why a file can't go to the chosen place, or null. */
-  const fileProblem = (f) => (isServer(to) || to === undefined ? null : browserLimit(f.file));
+  /** What to warn about a file for the chosen place, or null. */
+  const warning = (f) => (isServer(to) || to === undefined ? null : sizeWarning(f.file));
 
   function drawWhat() {
     what.hidden = to === undefined && !files.length;
@@ -121,11 +121,11 @@ export function initImport() {
     if (isFiles()) {
       drop.querySelector("input").accept = ACCEPT[kind];
       dropTitle.textContent = chosen().length ? "Add more files" : `Drop .${kind} files or click to choose`;
-      limits.textContent = !isServer(to) ? limitText(kind) : kind === "qm" ? ".qm, .qm.gz, .qm.bz2, .qm.zst or .qm.xz" : "";
+      limits.textContent = !isServer(to) ? sizeAdvice(kind) : kind === "qm" ? ".qm, .qm.gz, .qm.bz2, .qm.zst or .qm.xz" : "";
     }
     fileRows.replaceChildren(...chosen().map((f) => {
-      const problem = fileProblem(f);
-      return h("div", { class: problem ? "bad" : null }, icon("file"), h("span", {}, f.file.name, problem && h("small", { text: problem })),
+      const warn = warning(f);
+      return h("div", { class: warn ? "warn" : null }, icon(warn ? "alert" : "file"), h("span", {}, f.file.name, warn && h("small", { text: warn })),
         h("small", { text: size(f.file.size) }),
         button({ icon: "x", size: "sm", title: "Remove", onClick: () => { files = files.filter((x) => x !== f); draw(); } }));
     }));
@@ -190,7 +190,7 @@ export function initImport() {
     if (isServer(to) && !servers.canCreate(to)) return `${to.label}: ${servers.noCreate(to)}`;
     if (!kind) return "Choose one of the four";
     if (!items().length) return isFiles() ? "Add a file" : "Tick a sample";
-    return isFiles() && chosen().some(fileProblem) ? "Some files can't go there" : null;
+    return null;
   }
 
   function draw() {
