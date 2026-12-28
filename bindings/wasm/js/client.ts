@@ -21,7 +21,6 @@ import type {
 import { TucoError, QueryResult, Row } from "./types.js";
 import { decodeIpcStream, type ColumnarBatch, type IpcResult } from "./ipc.js";
 import {
-  fromWire,
   onPortError,
   onPortMessage,
   toWire,
@@ -33,6 +32,8 @@ import {
 } from "./protocol.js";
 
 const DEFAULT_STREAM_BATCH_SIZE = 512;
+/** Rows per message when a whole result is loaded: between messages, `streamCancel` gets through. */
+const COLLECT_BATCH_SIZE = 8192;
 
 export interface ClientOptions {
   /**
@@ -333,10 +334,7 @@ export class TucoClient implements AsyncDisposable {
     const id = this.#nextReqId++;
     return new Promise<WorkerResponsePayload>((resolve, reject) => {
       this.#pending.set(id, {
-        resolve: (result) => {
-          if ("rows" in result) result.rows.forEach(fromWire);
-          resolve(result);
-        },
+        resolve,
         reject,
       });
       try {
@@ -597,24 +595,16 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
     this.#buffer = [];
     this.#cursor = 0;
     try {
-      const res = await this.#client._call({
-        op: "streamNextBatch",
-        streamId: this.#streamId,
-        batchSize: size - out.length,
-      });
-      if (res.op !== "streamNextBatch") {
-        throw new TucoError("ERR_TUCODB_IO", "Unexpected streamNextBatch response");
-      }
-      for (const vals of res.rows) {
-        out.push(new Row(this.#columns, vals));
-      }
-      if (res.done) {
-        this.#markClosed();
+      const bytes = await this.nextBatchIpc(size - out.length);
+      if (bytes !== null) {
+        for (const vals of decodeIpcStream(bytes).toRows()) {
+          out.push(new Row(this.#columns, vals));
+        }
       }
       return out;
     } catch (err) {
-      this.#markClosed();
-      throw remapCancelError(err, this.#ctrl);
+      await this.close();
+      throw err;
     }
   }
 
@@ -647,27 +637,15 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
   }
 
   async collect(): Promise<QueryResult> {
-    const rows: QueryValue[][] = [];
-    while (this.#cursor < this.#buffer.length) {
-      rows.push(this.#buffer[this.#cursor++]!);
-    }
+    const rows = this.#buffer.slice(this.#cursor);
     this.#buffer = [];
     this.#cursor = 0;
-    if (this.#done || this.#closed) {
-      return new QueryResult(this.#columns, rows);
+    for (;;) {
+      const bytes = await this.nextBatchIpc(COLLECT_BATCH_SIZE);
+      if (bytes === null) break;
+      for (const vals of decodeIpcStream(bytes).toRows()) rows.push(vals);
     }
-    try {
-      const res = await this.#client._call({ op: "streamCollect", streamId: this.#streamId });
-      this.#markClosed();
-      if (res.op !== "query") {
-        throw new TucoError("ERR_TUCODB_IO", "Unexpected streamCollect response");
-      }
-      for (const r of res.rows) rows.push(r);
-      return new QueryResult(this.#columns, rows);
-    } catch (err) {
-      this.#markClosed();
-      throw remapCancelError(err, this.#ctrl);
-    }
+    return new QueryResult(this.#columns, rows);
   }
 
   async cancel(): Promise<void> {
@@ -780,10 +758,10 @@ export class WriteTransaction implements AsyncDisposable {
       );
     }
     const res = await this.#client._call({ op: "txQuery", txId: this.#txId, mql, params });
-    if (res.op !== "query") {
+    if (res.op !== "queryIpc") {
       throw new TucoError("ERR_TUCODB_IO", "Unexpected txQuery response");
     }
-    return new QueryResult(res.columns, res.rows);
+    return decodeIpcStream(res.bytes).toQueryResult();
   }
 
   async commit(): Promise<void> {
@@ -866,29 +844,7 @@ export class Database implements AsyncDisposable {
 
   /** Execute an MQL read query asynchronously in the Worker. */
   async query(mql: string, params?: Params, options?: QueryOptions): Promise<QueryResult> {
-    this.#ensureOpen();
-    const ctrl = createCancelControl(options, this.#client.sabSupported, (timedOut) => {
-      if (timedOut && !this.#client.sabSupported && options?.terminateOnTimeout) {
-        this.#client._terminateForTimeout();
-      }
-    });
-    try {
-      const res = await this.#client._call({
-        op: "query",
-        dbId: this.#dbId,
-        mql,
-        params,
-        cancelFlag: ctrl.cancelFlag,
-      });
-      if (res.op !== "query") {
-        throw new TucoError("ERR_TUCODB_IO", "Unexpected query response");
-      }
-      return new QueryResult(res.columns, res.rows);
-    } catch (err) {
-      throw remapCancelError(err, ctrl);
-    } finally {
-      ctrl.cleanup();
-    }
+    return decodeIpcStream(await this.queryIpc(mql, params, options)).toQueryResult();
   }
 
   /**

@@ -93,6 +93,8 @@ t.toTypedArray(); t.toArray();        // Float32Array / Float64Array, or number[
 
 It is the same class as in the Node.js package, and queries return it. A `Float32Array` or `Float64Array` can also be a query parameter as it is. A plain array is a list value, not a tensor, so distances to it are `NULL`: wrap it in `new Tensor(...)`.
 
+Results cross the Worker boundary as [TIPC](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/ipc-protocol.md), the binary format the HTTP server uses too, whichever method you call.
+
 `toRawRows()` and `nextRawBatch()` of `@tucodb/wasm/worker` return tensors as typed arrays, which can be transferred between threads without a copy. Nodes, edges and paths are `Map`s there, in an internal format.
 
 ## Nodes, edges and paths

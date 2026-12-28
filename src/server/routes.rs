@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::ValueResolver;
+use crate::{StatementKind, ValueResolver};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::header::{
@@ -73,6 +73,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/query", post(default_query))
         .route("/v1/query/stream", post(default_query_stream))
         .route("/v1/execute", post(default_execute))
+        .route("/v1/run", post(default_run))
         .route("/v1/tx", post(default_tx))
         .route("/v1/explain", post(default_explain))
         .route("/v1/flush", post(default_flush))
@@ -766,6 +767,9 @@ async fn dbs_post_dispatch(
         Ok(handle_execute(state, headers, name.to_string(), req)
             .await?
             .into_response())
+    } else if let Some(name) = rest.strip_suffix("/run") {
+        let req = parse_stream_query_request(&headers, opts, body, json_limit).await?;
+        handle_run(state, headers, name.to_string(), req).await
     } else if let Some(name) = rest.strip_suffix("/tx") {
         let req: TxRequest = read_json_body(body, json_limit).await?;
         Ok(handle_tx(state, headers, name.to_string(), req)
@@ -1563,6 +1567,72 @@ async fn handle_execute(
     .await?;
 
     Ok(Json(resp))
+}
+
+async fn default_run(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(opts): Query<PlainQueryParams>,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let req =
+        parse_stream_query_request(&headers, opts, body, state.config.max_json_body_bytes).await?;
+    handle_run(state, headers, DEFAULT_DB_NAME.to_string(), req).await
+}
+
+/// Runs any statement, for clients that don't know what it is (such as a query editor).
+///
+/// Rows are answered like `/query/stream`, in the format the `Accept` header asks for. An update or
+/// an `EXPLAIN` is answered in JSON, with a `kind`. The statement needs the same role as at its own
+/// endpoint.
+async fn handle_run(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    name: String,
+    req: StreamQueryRequest,
+) -> Result<Response, ApiError> {
+    authenticate_headers(&state, &headers)?.require_read(&name)?;
+    let params = decode_params(req.params.as_ref())?;
+    let manager = Arc::clone(&state.db_manager);
+    let (mql, db_name) = (req.mql.clone(), name.clone());
+    let timeout = state.effective_timeout(req.timeout_ms);
+    let kind = run_blocking_with_timeout(&state, timeout, move |_, _| {
+        Ok(manager.get(&db_name)?.statement_kind(&mql, &params)?)
+    })
+    .await?;
+
+    match kind {
+        StatementKind::Query => handle_query_stream(state, headers, name, req).await,
+        StatementKind::Update => {
+            let req = ExecuteRequest {
+                mql: req.mql,
+                params: req.params,
+                timeout_ms: req.timeout_ms,
+            };
+            let Json(done) = handle_execute(state, headers, name, req).await?;
+            Ok(Json(json!({
+                "kind": "update",
+                "summary": done.summary,
+                "elapsed_ms": done.elapsed_ms,
+            }))
+            .into_response())
+        }
+        StatementKind::Explain => {
+            let req = ExplainRequest {
+                mql: req.mql,
+                params: req.params,
+                analyze: false, // `EXPLAIN ANALYZE` says so itself
+                timeout_ms: req.timeout_ms,
+            };
+            let Json(done) = handle_explain(state, headers, name, req).await?;
+            Ok(Json(json!({
+                "kind": "explain",
+                "text": done.text,
+                "report": done.report,
+            }))
+            .into_response())
+        }
+    }
 }
 
 async fn default_tx(

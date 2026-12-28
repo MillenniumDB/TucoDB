@@ -96,6 +96,7 @@ export interface WasmWriteTransactionHandle {
   readonly isActive: boolean;
   execute(mql: string, params?: unknown, options?: unknown): MutationSummary;
   query(mql: string, params?: unknown): WasmQueryResultHandle;
+  queryIpc(mql: string, params?: unknown): Uint8Array;
   commit(): void;
   rollback(): void;
   free(): void;
@@ -610,7 +611,7 @@ export function attachWorkerHost(
             mem.writeFile(`${prefix}/${name}`, new Uint8Array(await blob.arrayBuffer()));
           }
         }
-        const firstName = entries[0][0];
+        const firstName = entries[0]![0];
         const openPath = graphDir === "/" ? `/${firstName}` : `${graphDir}/${firstName}`;
         return openDbCommon("open", openPath, { ...req.options, storage });
       }
@@ -682,19 +683,6 @@ export function attachWorkerHost(
         return { op: "void" };
       }
 
-      case "query": {
-        const entry = requireDb(req.dbId);
-        const rustOpts = req.cancelFlag ? { cancelFlag: req.cancelFlag } : undefined;
-        const result = entry.db.query(req.mql, req.params, rustOpts);
-        try {
-          const columns = result.columns;
-          const rows = result.toRawRows();
-          return { op: "query", columns, rows };
-        } finally {
-          result.free();
-        }
-      }
-
       case "queryIpc": {
         const entry = requireDb(req.dbId);
         const rustOpts: Record<string, unknown> = {};
@@ -733,31 +721,6 @@ export function attachWorkerHost(
         return { op: "openStream", streamId, columns: stream.columns };
       }
 
-      case "streamNextBatch": {
-        const s = streams.get(req.streamId);
-        if (!s) {
-          return { op: "streamNextBatch", rows: [], done: true };
-        }
-        try {
-          const rows = s.stream.nextRawBatch(req.batchSize);
-          const done = s.stream.isClosed || rows.length === 0;
-          if (done) {
-            s.stream.close();
-            s.stream.free();
-            streams.delete(req.streamId);
-          }
-          return { op: "streamNextBatch", rows, done };
-        } catch (err) {
-          try {
-            s.stream.close();
-            s.stream.free();
-          } finally {
-            streams.delete(req.streamId);
-          }
-          throw err;
-        }
-      }
-
       case "streamNextBatchIpc": {
         const s = streams.get(req.streamId);
         if (!s) {
@@ -780,25 +743,6 @@ export function attachWorkerHost(
             streams.delete(req.streamId);
           }
           throw err;
-        }
-      }
-
-      case "streamCollect": {
-        const s = streams.get(req.streamId);
-        if (!s) {
-          return { op: "query", columns: [], rows: [] };
-        }
-        streams.delete(req.streamId);
-        try {
-          const result = s.stream.collect();
-          try {
-            return { op: "query", columns: result.columns, rows: result.toRawRows() };
-          } finally {
-            result.free();
-          }
-        } finally {
-          s.stream.close();
-          s.stream.free();
         }
       }
 
@@ -862,12 +806,7 @@ export function attachWorkerHost(
             "Write transaction is already closed (committed or rolled back)",
           );
         }
-        const result = t.tx.query(req.mql, req.params);
-        try {
-          return { op: "query", columns: result.columns, rows: result.toRawRows() };
-        } finally {
-          result.free();
-        }
+        return { op: "queryIpc", bytes: t.tx.queryIpc(req.mql, req.params) };
       }
 
       case "txCommit": {
@@ -932,7 +871,12 @@ export function attachWorkerHost(
             : entry.storage === "blob"
               ? entry.db.exportOverlayDir(entry.graphDir)
               : ensureMemFs().snapshotDir(entry.graphDir);
-        return { op: "exportBundle", bundle };
+        // The folder may hold other databases. A bundle is this one, under its own name
+        // (graph.db if its path has no extension, which is how folders used to be named).
+        const file = resolveGraphDir(entry.path).dbFile.split("/").pop()!;
+        const bytes = bundle[file];
+        if (!bytes) throw new TucoError("ERR_TUCODB_IO", `Database file '${file}' was not found`);
+        return { op: "exportBundle", bundle: { [file.endsWith(".db") ? file : "graph.db"]: bytes } };
       }
 
       case "shutdown": {

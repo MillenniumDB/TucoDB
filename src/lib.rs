@@ -84,7 +84,7 @@ pub use catalog::{
 };
 pub use db::{
     Database, DatabaseConfig, DatabaseStats, LabelSchema, OwnedWriteTransaction, PropertyKeySchema,
-    QueryResult, Row, RowStream, SchemaSummary, StatementOutput, TensorPropertySchema,
+    QueryResult, Row, RowStream, SchemaSummary, StatementKind, StatementOutput, TensorPropertySchema,
     WriteTransaction,
 };
 pub use error::{DatabaseError, Result};

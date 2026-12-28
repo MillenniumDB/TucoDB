@@ -1041,6 +1041,45 @@ impl WasmWriteTransaction {
         resolve_engine_result(result, tx.catalog()).map_err(to_js_err)
     }
 
+    /// Like [`Self::query`], encoded in TIPC, as [`WasmDatabase::query_ipc`] does.
+    #[wasm_bindgen(js_name = "queryIpc")]
+    pub fn query_ipc(&self, mql: &str, params: JsValue) -> Result<Uint8Array, JsValue> {
+        let tx = self.tx.as_ref().ok_or_else(|| {
+            make_coded_err(
+                "ERR_TUCODB_QUERY",
+                "Write transaction is already closed (committed or rolled back)",
+            )
+        })?;
+        let parsed_params = js_value_to_params(&params, tx.catalog().graph_id)?;
+        let started = Instant::now();
+        let result = tx
+            .query_with_params(mql, &parsed_params)
+            .map_err(to_js_err)?;
+        let columns = result.columns().to_vec();
+        let mut resolver = CoreValueResolver::new(tx.catalog());
+        let mut writer = IpcStreamWriter::new(Vec::with_capacity(4096));
+        writer.write_schema(&columns).map_err(to_js_err)?;
+        let mut batch = IpcBatchBuffer::new(columns.len(), DEFAULT_IPC_BATCH_SIZE);
+        let mut total_rows: u64 = 0;
+        for row in result.into_rows() {
+            batch
+                .push_row(row.into_values(), &mut resolver)
+                .map_err(to_js_err)?;
+            total_rows += 1;
+            if batch.num_rows() >= DEFAULT_IPC_BATCH_SIZE {
+                writer.write_batch_buffer(&batch).map_err(to_js_err)?;
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            writer.write_batch_buffer(&batch).map_err(to_js_err)?;
+        }
+        writer
+            .write_eos(total_rows, started.elapsed().as_secs_f64() * 1000.0)
+            .map_err(to_js_err)?;
+        Ok(Uint8Array::from(writer.into_inner().as_slice()))
+    }
+
     pub fn commit(&mut self) -> Result<(), JsValue> {
         let tx = self.tx.take().ok_or_else(|| {
             make_coded_err(
