@@ -1,6 +1,6 @@
 // Import data drawer. Opened by the upload button in the Explorer, the Home card, the "Import data…"
-// item of each tab's database chip and the + of each place in the Explorer, or by dropping files
-// anywhere on the page.
+// item of each tab's database chip, the + of "This browser" and the right-click menu of a server in the
+// Explorer, or by dropping files anywhere on the page.
 //
 // Two screens: where it goes and what it is (this file; "what" shows once "where" is chosen), then the
 // name of each database, where they load too (import-names.js). What it is, is one of three: files,

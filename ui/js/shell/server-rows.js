@@ -10,8 +10,6 @@ import * as servers from "../servers.js";
 import { placeMark, serverTitle } from "./place.js";
 import { treeNote, treeRow } from "./schema-tree.js";
 
-const IMPORT = "Import or create a database here";
-
 export function createServerRows({ redraw }) {
   const closed = new Set(); // ids of the rows shown collapsed
 
@@ -30,7 +28,7 @@ export function createServerRows({ redraw }) {
     const importHere = () => actions.run("openImport", "browser");
     return group("conn:browser", {
       icon: placeMark(null), name: "This browser", title: "This browser\nDatabases that live in this tab: gone when the page closes.",
-      onOpen: importHere, action: { icon: "plus", label: IMPORT },
+      onOpen: importHere, action: { icon: "plus", label: "Import or create a database here" },
       onMenu: (e) => contextMenu(e, [{ icon: "upload", label: "Import or create a database…", onClick: importHere }]),
     }, () => {
       const rows = inside();
@@ -46,7 +44,6 @@ export function createServerRows({ redraw }) {
       icon: placeMark(s), name: s.label, title: serverTitle(s), kind: `conn ${s.state}`,
       meta: servers.trouble(s) ?? (s.info.readOnly ? "read-only" : ""),
       onOpen: refresh, action: { icon: "refresh", label: "Refresh" },
-      extra: more ? [{ icon: "plus", label: IMPORT, onClick: importHere }] : [],
       onMenu: (e) => contextMenu(e, [
         { icon: "refresh", label: "Refresh", onClick: refresh },
         ...(more ? [{ icon: "upload", label: "Import or create a database…", onClick: importHere }] : []),
