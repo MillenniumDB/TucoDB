@@ -83,11 +83,12 @@ export function createResults({ headExtra = [] } = {}) {
     },
 
     /** Stop has not reached the query: offer to restart the engine. */
-    stuck(onForce) {
+    stuck(onForce, saved) {
       setTable(notice({
         variant: "warn", title: "The query is still running",
         text: "This page is not cross-origin isolated, so Stop only takes effect between batches. " +
-          "Force stop restarts the engine and drops every in-memory database.",
+          (saved ? "Force stop restarts its engine. The database is saved: only what this query had not finished is undone."
+            : "Force stop restarts the engine and drops every temporary database."),
         actions: [button({ label: "Force stop", icon: "stop", variant: "danger", size: "sm", onClick: onForce })],
       }), empty({ icon: "clock", title: "Running…", big: true }));
     },

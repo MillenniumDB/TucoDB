@@ -55,7 +55,7 @@ export type WorkerRequestBody =
   | { op: "stats"; dbId: number }
   | { op: "checkIntegrity"; dbId: number }
   | { op: "explain"; dbId: number; mql: string; params?: Params; analyze?: boolean }
-  | { op: "exportBundle"; dbId: number }
+  | { op: "exportBundle" | "exportFile"; dbId: number }
   | { op: "shutdown" };
 
 export type WorkerRequest = WorkerRequestBody & { id: number };
@@ -76,6 +76,7 @@ export type WorkerResponsePayload =
   | { op: "checkIntegrity"; problems: string[] }
   | { op: "explain"; report: ExplainReport }
   | { op: "exportBundle"; bundle: GraphBundle }
+  | { op: "exportFile"; file: Blob }
   | { op: "importQm"; summary: ImportSummary };
 
 export type WorkerResponse =

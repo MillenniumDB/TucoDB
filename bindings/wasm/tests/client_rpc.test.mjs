@@ -93,6 +93,9 @@ test("async client RPC: full CRUD, search indexes, hybrid search, and snapshot b
     const bundle = await db.exportBundle();
     assert.ok(bundle["graph.db"] instanceof Uint8Array);
     assert.deepEqual(Object.keys(bundle), ["graph.db"]);
+    // The same bytes as a Blob
+    const file = await db.exportFile();
+    assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bundle["graph.db"]);
     await db.close();
 
     const { client: client2, teardown: teardown2 } = await makeTestClient();

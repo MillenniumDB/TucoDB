@@ -8,12 +8,13 @@
 //   set.state     "running"  opening it or fetching rows
 //                 "done"     every row is loaded
 //                 "capped"   stopped at the max-rows setting
-//                 "stopped" | "timedout" | "evicted" (a write closed it) | "failed" (set.error)
+//                 "stopped" | "timedout" | "evicted" (a write closed it) | "moved" (its database
+//                 went to another tab, or was saved) | "failed" (set.error)
 //   set.columns, set.rows, set.summary (update), set.report (explain)
 //   set.activeMs  time spent running, which is what the timeout counts
 //   set.stop(), set.close()
 
-const ENDED = new Set(["done", "capped", "stopped", "timedout", "evicted", "failed"]);
+const ENDED = new Set(["done", "capped", "stopped", "timedout", "evicted", "moved", "failed"]);
 
 /** Rows fetched from the engine at a time: how often the count and the grid catch up. */
 const BATCH = 4096;
@@ -79,7 +80,7 @@ export function createResultSet(db, text, { cap, timeoutMs }) {
       if (res.kind === "explain") { set.report = res.report; return end("done"); }
       stream = res;
       set.columns = res.columns;
-      stream.onEvict = () => { if (!set.ended) end("evicted"); };
+      stream.onEvict = (reason) => { if (!set.ended) end(reason); };
       if (await fetchBatch()) loadRest(); // not awaited: start() resolves with the first rows
     } catch (err) {
       fail(err);

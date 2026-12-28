@@ -16,14 +16,17 @@ import { icon } from "../icons.js";
 import * as samples from "../samples.js";
 import * as servers from "../servers.js";
 import * as snippets from "../snippets.js";
-import { placeMark } from "./place.js";
+import { isServer, placeMark, placeTitle } from "./place.js";
 
 const LOADING = { qm: "Importing…", db: "Opening…", empty: "Creating…" };
+/** What each kind is doing while it loads there. */
+export const loadingText = (kind, { server, temporary }) => (kind !== "db" ? LOADING[kind] : server ? "Uploading…" : temporary ? LOADING.db : "Copying…");
 
 /** onChange(): the phase changed. onClose(): Done. onAgain(): back to the first screen, from scratch. isOpen(): the drawer is. */
 export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
   let phase = "off";
-  let to = null; // a server, or null for this browser
+  let place = null; // where they go (place.js)
+  let to = null; // the server, if it is one
   let rows = []; // { item, input, msg, el, state, db }
   const typed = new Map(); // item.key -> the name the user wrote: kept when going back
 
@@ -44,9 +47,10 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
     onChange();
   }
 
-  /** Ask the names of items (import.js), to be made on `server` (null: in this browser). */
-  function start(server, items) {
-    to = server;
+  /** Ask the names of items (import.js), to be made in a place. */
+  function start(where, items) {
+    place = where;
+    to = isServer(where) ? where : null;
     rows = [];
     for (const item of items) { // one at a time, so each suggested name sees the ones before it
       const input = h("input", { class: "input", type: "text", spellcheck: "false", id: `imp-name-${rows.length}`,
@@ -58,7 +62,7 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
         h("label", { for: input.id }, icon(item.icon), h("span", { text: item.from }), h("small", { text: item.detail })), input, msg) });
     }
     el.replaceChildren(
-      h("div", { class: "imp-to" }, placeMark(to), h("span", {}, `${rows.length > 1 ? `${rows.length} databases` : "One database"} to `, h("b", { text: to?.label ?? "This browser" }))),
+      h("div", { class: "imp-to" }, placeMark(place), h("span", {}, `${rows.length > 1 ? `${rows.length} databases` : "One database"} to `, h("b", { text: placeTitle(place) }))),
       ...rows.map((r) => r.el),
       // What becomes of the data is told on the first screen (import.js).
       h("p", { class: "drawer-note", text: to ? "Everyone with access to that server can use what you import." : "Nothing is uploaded." }));
@@ -98,7 +102,7 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
     set("running");
     for (const [i, r] of rows.entries()) {
       why.textContent = `${i + 1} of ${rows.length}`;
-      show(r, "loading", to && r.item.file ? "Uploading…" : LOADING[r.item.kind]);
+      show(r, "loading", to && r.item.file ? "Uploading…" : loadingText(r.item.kind, { server: to, temporary: place === "temp" }));
       try {
         const { summary } = await load(r);
         const text = [`${to ? "On" : "In"} ${placeName()}`, summary && loaded(summary), summary?.parsingErrors && `${plural(summary.parsingErrors, "line")} skipped`];
@@ -123,7 +127,7 @@ export function createImportNames({ onChange, onClose, onAgain, isOpen }) {
   async function load(r) {
     const { kind, sample } = r.item;
     const file = sample ? await samples.fetchFile(sample) : r.item.file;
-    const result = await dbs.load({ kind, file, name: r.name, server: to, sample: sample?.id, setup: sample?.setup });
+    const result = await dbs.load({ kind, file, name: r.name, server: to, temporary: place === "temp", sample: sample?.id, setup: sample?.setup });
     r.db = result.db;
     if (sample) snippets.addSampleCollection(r.name === sample.id ? sample.title : r.name, sample.examples, r.db);
     return result;

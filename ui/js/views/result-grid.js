@@ -13,6 +13,7 @@ const STATUS = {
   stopped: (n) => `Stopped after ${n}`,
   timedout: (n) => `Timed out after ${n}`,
   evicted: (n) => `${n} · a write to this database stopped the loading. Run again for all of them`,
+  moved: (n) => `${n} · the database moved while they were loading. Run again for all of them`,
 };
 
 export function createResultGrid() {
@@ -91,7 +92,7 @@ export function createResultGrid() {
   function draw() {
     const n = plural(set.rows.length, "row");
     status.textContent = (STATUS[set.state] ?? (() => (set.rows.length ? `Loading… ${n}` : "Running…")))(n);
-    status.className = `rg-status ${["stopped", "timedout", "evicted", "capped"].includes(set.state) ? "warn" : ""}`;
+    status.className = `rg-status ${["stopped", "timedout", "evicted", "moved", "capped"].includes(set.state) ? "warn" : ""}`;
     spinner.hidden = !set.running;
   }
 

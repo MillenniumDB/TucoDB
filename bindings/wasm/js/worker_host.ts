@@ -122,6 +122,8 @@ export interface WasmDatabaseHandle {
   explain(mql: string, params?: unknown, analyze?: boolean): ExplainReport;
   readonly dirtyPageCount: number;
   exportOverlayDir(dir: string): GraphBundle;
+  fileSize(file: string): number;
+  readFileChunk(file: string, offset: number, length: number): Uint8Array;
   close(): void;
   free(): void;
 }
@@ -877,6 +879,23 @@ export function attachWorkerHost(
         const bytes = bundle[file];
         if (!bytes) throw new TucoError("ERR_TUCODB_IO", `Database file '${file}' was not found`);
         return { op: "exportBundle", bundle: { [file.endsWith(".db") ? file : "graph.db"]: bytes } };
+      }
+
+      case "exportFile": {
+        const entry = requireDb(req.dbId);
+        if (!entry.readOnly) {
+          entry.db.flush();
+        }
+        // In one request, so no write gets in between. The browser keeps the pieces out of WASM memory.
+        const { dbFile } = resolveGraphDir(entry.path);
+        const size = entry.db.fileSize(dbFile);
+        const chunkBytes = 8 * 1024 * 1024;
+        const parts: Blob[] = [];
+        for (let offset = 0; offset < size; offset += chunkBytes) {
+          const bytes = entry.db.readFileChunk(dbFile, offset, Math.min(chunkBytes, size - offset));
+          parts.push(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+        }
+        return { op: "exportFile", file: new Blob(parts, { type: "application/octet-stream" }) };
       }
 
       case "shutdown": {

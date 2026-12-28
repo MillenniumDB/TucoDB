@@ -12,7 +12,8 @@ import { icon } from "../icons.js";
 import { tip } from "../platform.js";
 import * as settings from "../settings.js";
 import * as snippets from "../snippets.js";
-import { placeMark } from "../shell/place.js";
+import { takeHere } from "../shell/db-actions.js";
+import { placeMark, placeOfDb } from "../shell/place.js";
 import { saveSnippetDialog } from "../shell/snippet-dialog.js";
 import { setTabDirty } from "../shell/tab.js";
 import { splitter } from "../shell/split.js";
@@ -185,9 +186,9 @@ export function create(params = {}, api = null) {
     if (performance.now() - set.stoppedAt > STUCK_MS) {
       stuck = true;
       results.stuck(() => {
-        dbs.restartEngine();
-        toast("Engine restarted: the databases in this browser were dropped", "info");
-      });
+        dbs.restartEngine(set.db);
+        toast(set.db.storage === "saved" ? "Stopped. What the query had not finished was undone" : "Engine restarted: the temporary databases were dropped", "info", 4000);
+      }, set.db.storage === "saved");
     }
   }
 
@@ -226,7 +227,10 @@ export function create(params = {}, api = null) {
   // A tab with no database (none loaded yet, or its own was deleted) takes the next one that is loaded.
   let mine = params.db ?? dbs.inUse() ?? dbs.all().at(-1) ?? null;
   let known = new Set(dbs.all());
-  const target = () => (mine && dbs.all().includes(mine) ? mine : null);
+  const target = () => {
+    if (mine) mine = dbs.latest(mine); // it may have been saved meanwhile
+    return mine && dbs.all().includes(mine) ? mine : null;
+  };
 
   function pick(db) {
     mine = db;
@@ -247,6 +251,7 @@ export function create(params = {}, api = null) {
     if (!db) return "No database yet: import data or start an empty database to run queries";
     const trouble = dbs.trouble(db);
     if (!trouble) return null;
+    if (!db.server) return `${db.name} is open in another tab: choose "Use it here" in this menu or in the Explorer`;
     return db.server.state === "auth" ? `${db.server.label} needs a token: enter it in the Explorer`
       : `${db.server.label} is offline: it reconnects by itself when the server answers`;
   }
@@ -258,14 +263,15 @@ export function create(params = {}, api = null) {
     const loaded = dbs.all();
     const reason = cannotRun(db);
     dbChip.title = !db ? "Database this tab runs against"
-      : `This tab runs against ${db.name}, ${db.server ? `on ${db.server.label}` : "in this browser"}${reason ? `\n${reason}` : ""}`;
-    dbChip.replaceChildren(...(db ? [placeMark(db.server), h("b", { text: db.name }), h("span", { class: "chip-place", text: dbs.placeOf(db) })]
+      : `This tab runs against ${db.name}, ${db.server ? `on ${db.server.label}` : dbs.isTemporary(db) ? "temporary: gone when you close this page" : "saved in this browser"}${reason ? `\n${reason}` : ""}`;
+    dbChip.replaceChildren(...(db ? [placeMark(placeOfDb(db)), h("b", { text: db.name }), h("span", { class: "chip-place", text: dbs.placeOf(db) })]
       : [h("span", { class: "dot idle" }), "No database"]), icon("chevD"));
     dbMenu.setItems([
       ...(loaded.length
         ? loaded.map((d) => ({ icon: dbs.placeIcon(d), label: d.name, hint: [dbs.placeOf(d), dbs.trouble(d)].filter(Boolean).join(" · "), checked: d === db, onClick: () => pick(d) }))
         : [{ icon: "db", label: "No databases loaded", disabled: true }]),
       "-",
+      ...(db?.away ? [{ icon: "arrowRight", label: `Use ${db.name} here`, onClick: () => takeHere(db) }] : []),
       { icon: "upload", label: "Import data…", act: "toggleImport" },
     ]);
     if (!set?.running) setRunEnabled(!reason);

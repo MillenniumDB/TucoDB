@@ -227,11 +227,11 @@ export function swatchRow(options, value, label) {
 
 /**
  * Open a modal dialog. build(done) returns what goes under the title; done(value) closes it. Resolves
- * to that value, or to null on Esc or a click outside.
+ * to that value, or to null on Esc or a click outside. badge: an element before the title.
  */
-export function modal(title, build) {
+export function modal(title, build, { badge } = {}) {
   return new Promise((resolve) => {
-    const dlg = h("dialog", { class: "dialog", "aria-label": title }, h("h2", { text: title }));
+    const dlg = h("dialog", { class: "dialog", "aria-label": title }, badge ? h("div", { class: "dialog-head" }, badge, h("h2", { text: title })) : h("h2", { text: title }));
     const done = (value) => { dlg.close(); dlg.remove(); resolve(value); };
     append(dlg, [build(done)]);
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(null); }); // Esc
@@ -242,40 +242,6 @@ export function modal(title, build) {
     const first = dlg.querySelector("input");
     first?.focus();
     first?.select();
-  });
-}
-
-/**
- * Ask for a line of text (text: a paragraph over it; danger: a red confirm button). Resolves to the
- * trimmed text, or null if cancelled. It can't be confirmed empty ("required" says so once the field was
- * touched), nor while validate(text) returns a message (shown under the field).
- */
-export function promptDialog({ title, text, label, value = "", confirm = "OK", danger, required = "Give it a name", validate }) {
-  return modal(title, (done) => {
-    const input = h("input", { class: "input", type: "text", value, spellcheck: "false", "aria-label": label ?? title });
-    const error = h("div", { class: "dialog-error", role: "alert", hidden: true });
-    const ok = button({ label: confirm, variant: danger ? "danger" : "primary", onClick: () => { if (valid()) done(input.value.trim()); } });
-    const cancel = button({ label: "Cancel", class: "btn outline", onClick: () => done(null) });
-    let touched = false;
-    const valid = () => {
-      const none = !input.value.trim();
-      const msg = none ? (touched ? required : null) : validate?.(input.value) ?? null;
-      input.classList.toggle("bad", !!msg);
-      error.hidden = !msg;
-      error.textContent = msg ?? "";
-      ok.disabled = none || !!msg;
-      return !ok.disabled;
-    };
-    input.addEventListener("input", () => { touched = true; valid(); });
-    input.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter") return;
-      e.preventDefault();
-      touched = true;
-      if (valid()) done(input.value.trim());
-    });
-    valid();
-    return [text && h("p", { text }), label && h("label", { class: "dialog-label", text: label }), input, error,
-      h("div", { class: "dialog-foot" }, cancel, ok)];
   });
 }
 

@@ -30,8 +30,9 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 | Icons | Lucide subset in `js/icons.js`, ISC license header kept. |
 | Fonts | Manrope (interface) and JetBrains Mono (code), vendored as `woff2`. |
 | Appearance settings | Theme only: light or dark, following the system on first run. No accent or density options for users. |
-| Persistence (OPFS) | After v1. Databases live in memory for the page's lifetime. |
-| Bringing in data | One "Import data" drawer, in two screens (upload button in the Explorer, the Home card, the tab chip menu, the + of "This browser", a server's right-click menu, or files dropped on a place, anywhere on the page). First where it goes (a tile per place, all always visible; nothing chosen when there are two or more, unless the drawer was opened for one) and what, exactly one kind of four: bulk import (`.qm`, also compressed), load a `.db`, samples, or one empty database. A line under them says what will happen, which depends on the place: a `.db` file is copied to a server, but in the browser it is opened where it is and never changed (edits go to an overlay in memory). Then a name for each, checked while typing, with the place repeated on the button. Then how each went. |
+| Persistence (OPFS) | A browser database is **saved** (the default, samples too) or **temporary**, chosen where the import asks for the place. Each saved one has its own OPFS folder and its own engine, started when it is first used (`js/conn/saved.js`): tabs can use different ones at once, and Force stop on one loses nothing. One tab at a time has a database; *Use it here* takes it from another. Its page cache is 1.5 times its size, from 8 to 64 MB: with the engine's default of 8 MB, heavy queries on OPFS were up to 10 times slower. Temporary ones share one engine. |
+| Deleting a database | On a server, its name is typed over a faint copy of it. In the browser, a simple confirmation with a way to keep the data as a row inside the message, not as a third button. A file with no edits closes without asking. |
+| Bringing in data | One "Import data" drawer, in two screens (upload button in the Explorer, the Home card, the tab chip menu, the + of "This browser", a server's right-click menu, or files dropped on a place, anywhere on the page). First where it goes (two tiles for the browser, saved and temporary, and a list of servers, all always visible; nothing chosen when there is a server, unless the drawer was opened for a place) and what, exactly one kind of four: bulk import (`.qm`, also compressed), load a `.db`, samples, or one empty database. A line under them says what will happen, which depends on the place: a `.db` file is copied to a server or into the browser's storage, but as a temporary database it is opened where it is and never changed (edits go to an overlay in memory). Then a name for each, checked while typing, with the place repeated on the button. Then how each went. |
 | Samples | Home's cards always run in this browser and leave nothing else behind. Importing a sample, to the browser or a server, also makes a collection with its queries, for that database. |
 | Database names | Letters, digits, `-`, `_` and `.`, up to 64 characters, unique ignoring case among loaded databases and the review list. Defaults come from the file name (`family`, then `family-2`). Right-click a database in the Explorer (or F2 / Delete) to rename or delete it; delete asks first. |
 | No database loaded | Nothing is created behind the user's back. Run is disabled, the Explorer says there are no databases, and its upload button pings until one is loaded. |
@@ -51,7 +52,6 @@ Dev loop and folder layout: [`ui/README.md`](../../ui/README.md).
 ### Resolved conflicts in the roadmap feedback
 
 - **Settings drawer (M1)** lists theme, accent hue and density, but the decision is *theme only*. The drawer gets the theme plus the engine settings (max rows, batch size, timeout).
-- **"Databases survive a reload (OPFS)" (M6)** is ticked, but the decision is *after v1*. It moves to the backlog.
 
 ## Milestones
 
@@ -184,6 +184,5 @@ Done when CI is green and the public URL works in Chrome, Firefox and Safari.
 ## Backlog (after v1)
 
 - CSV export: rework on top of the engine's built-in CSV once it lands. Until then `views/export.js` is a stopgap (loaded rows, or the query run again and streamed), so it is not polished further
-- Databases survive a reload (OPFS)
 - Graph view
 - Paths in the grid: a richer look than the plain `(a)-[:R]->(b)` text (chips for nodes and edges, or a small inline diagram)

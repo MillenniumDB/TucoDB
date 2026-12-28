@@ -6,7 +6,7 @@
 // name of each database, where they load too (import-names.js). What it is, is one of
 // four: .qm files, .db files, samples (each at most once) or one empty database. Switching keeps what was
 // chosen in the others, but only the one shown is imported. Under them, a line says what will happen,
-// since that depends on the place.
+// since that depends on the place: this browser, where it is saved or temporary, or a server.
 
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
@@ -17,7 +17,7 @@ import { SAMPLES } from "../samples.js";
 import * as servers from "../servers.js";
 import { createImportNames } from "./import-names.js";
 import { initPageDrop } from "./page-drop.js";
-import { placeMark } from "./place.js";
+import { isServer, placeMark, placeText, placeTitle } from "./place.js";
 
 const KINDS = [
   { id: "qm", icon: "upload", title: "Bulk import", text: ".qm or compressed" },
@@ -26,20 +26,30 @@ const KINDS = [
   { id: "empty", icon: "db", title: "Empty", text: "One, from zero" },
 ];
 
-/** What happens to each kind of data, in this browser and on a server. */
+/** What happens to each kind of data in each place. */
 const EFFECTS = {
-  qm: ["Builds a new database in memory from the text of each file. It is gone when you close this page.",
-    "Builds a new database on the server from the text of each file."],
-  db: ["Opens your file where it is, without copying it. It is never changed: your edits stay in this page, and are lost when you close it.",
-    "Copies your file to the server, with its indexes and tensors. Changes there don't reach your original."],
-  samples: ["Builds each sample in memory, and saves its example queries as snippets. The data is gone when you close this page; the snippets stay.",
-    "Builds each sample on the server, and saves its example queries as snippets in this browser."],
-  empty: ["Creates a database with nothing in it, in memory. It is gone when you close this page.",
-    "Creates a database with nothing in it on the server."],
+  saved: {
+    qm: "Builds a new database from the text of each file, and saves it in this browser.",
+    db: "Copies your file into this browser and saves it there. Changes here don't reach your original.",
+    samples: "Builds each sample and saves it in this browser, with its example queries as snippets.",
+    empty: "Creates a database with nothing in it, saved in this browser.",
+  },
+  temp: {
+    qm: "Builds a new database in memory from the text of each file. It is gone when you close this page.",
+    db: "Opens your file where it is, without copying it. It is never changed: your edits are lost when you close this page.",
+    samples: "Builds each sample in memory, and saves its example queries as snippets. The data is gone when you close this page; the snippets stay.",
+    empty: "Creates a database with nothing in it, in memory. It is gone when you close this page.",
+  },
+  server: {
+    qm: "Builds a new database on the server from the text of each file.",
+    db: "Copies your file to the server, with its indexes and tensors. Changes there don't reach your original.",
+    samples: "Builds each sample on the server, and saves its example queries as snippets in this browser.",
+    empty: "Creates a database with nothing in it on the server.",
+  },
 };
 
 export function initImport() {
-  // to: undefined until chosen, null for this browser, or a server. asked: the user chose it.
+  // to: undefined until chosen, or a place (place.js). asked: the user chose it.
   let to, asked, kind, files, rejected;
   const picked = new Set(); // sample ids
   function clear() {
@@ -54,20 +64,23 @@ export function initImport() {
 
   // ---------- Where ----------
 
-  const whereTiles = h("div", { class: "tiles" });
+  // The browser as two tiles, the servers as a list: they look as different as they are.
+  const whereTiles = h("div", { class: "tiles places" });
+  const whereServers = h("div", { class: "place-list", role: "group", "aria-label": "Servers" });
   const whereNum = h("span", { class: "step-num" });
   function drawWhere() {
     const all = servers.all();
-    if (to && !all.includes(to)) { to = undefined; asked = false; }
-    // With one place to go there is nothing to ask; with more, the user says which.
-    if (!asked) to = all.some(servers.canCreate) ? undefined : null;
-    whereTiles.replaceChildren(
-      tile(placeMark(null), "This browser", "Memory, only you", to === null, () => choose(null)),
-      ...all.map((s) => {
-        const no = servers.noCreate(s);
-        return tile(placeMark(s), s.label, no ? no[0].toUpperCase() + no.slice(1) : "Saved, shared", to === s, () => choose(s), { disabled: !!no });
-      }),
-      ...(all.length ? [] : [h("button", { type: "button", class: "tile", data: { act: "connectServer" } }, icon("plus"), h("span", {}, h("b", { text: "Connect…" }), h("small", { text: "to a server" })))]));
+    const home = dbs.cantSave() ? "temp" : "saved";
+    if ((isServer(to) && !all.includes(to)) || (to === "saved" && home !== to)) { to = undefined; asked = false; }
+    // With no server, saving it here is the obvious choice; with one, the user says where.
+    if (!asked) to = all.some(servers.canCreate) ? undefined : home;
+    whereTiles.replaceChildren(...["saved", "temp"].map((p) =>
+      tile(placeMark(p), placeTitle(p), placeText(p), to === p, () => choose(p), { disabled: p === "saved" && !!dbs.cantSave() })));
+    whereServers.replaceChildren(
+      h("div", { class: "place-list-head", text: "Or on a server" }),
+      ...all.map((s) => h("button", { type: "button", "aria-pressed": String(to === s), title: s.label, disabled: !!servers.noCreate(s), onClick: () => choose(s) },
+        placeMark(s), h("b", { text: s.label }), h("small", { text: servers.noCreate(s) ?? "" }))),
+      h("button", { type: "button", data: { act: "connectServer" } }, icon("plus"), h("span", { text: "Connect to a server…" })));
     done(whereNum, 1, to !== undefined);
   }
   function choose(place) {
@@ -94,21 +107,21 @@ export function initImport() {
   const samplesPanel = h("div", { class: "sample-list", role: "group", "aria-label": "Samples" });
 
   /** Why a file can't go to the chosen place, or null. */
-  const fileProblem = (f) => (to === null ? browserLimit(f.file) : null);
+  const fileProblem = (f) => (isServer(to) || to === undefined ? null : browserLimit(f.file));
 
   function drawWhat() {
     what.hidden = to === undefined && !files.length;
     whatTiles.replaceChildren(...KINDS.map((k) => tile(icon(k.icon), k.title, k.text, kind === k.id, () => { kind = k.id; draw(); })));
     done(whatNum, 2, !!items().length);
     effect.hidden = !kind || to === undefined;
-    if (!effect.hidden) effect.textContent = EFFECTS[kind][to ? 1 : 0];
+    if (!effect.hidden) effect.textContent = EFFECTS[isServer(to) ? "server" : to][kind];
     filesPanel.hidden = !isFiles();
     samplesPanel.hidden = kind !== "samples";
 
     if (isFiles()) {
       drop.querySelector("input").accept = ACCEPT[kind];
       dropTitle.textContent = chosen().length ? "Add more files" : `Drop .${kind} files or click to choose`;
-      limits.textContent = !to ? `Up to ${limitOf(kind)}${kind === "qm" ? ", not compressed" : ""}` : kind === "qm" ? ".qm, .qm.gz, .qm.bz2, .qm.zst or .qm.xz" : "";
+      limits.textContent = !isServer(to) ? `Up to ${limitOf(kind)}${kind === "qm" ? ", not compressed" : ""}` : kind === "qm" ? ".qm, .qm.gz, .qm.bz2, .qm.zst or .qm.xz" : "";
     }
     fileRows.replaceChildren(...chosen().map((f) => {
       const problem = fileProblem(f);
@@ -154,7 +167,7 @@ export function initImport() {
 
   const heading = (num, text) => h("div", { class: "step-head" }, num, text);
   const what = h("div", { class: "step" }, heading(whatNum, "What do you want to import?"), whatTiles, effect, filesPanel, samplesPanel);
-  const pickScreen = h("div", {}, h("div", { class: "step" }, heading(whereNum, "Where should it go?"), whereTiles), what);
+  const pickScreen = h("div", {}, h("div", { class: "step" }, heading(whereNum, "Where should it go?"), whereTiles, whereServers), what);
   const why = h("span", { class: "imp-why" });
   const next = button({ label: "Next", variant: "primary", onClick: () => names.start(to, items()) });
   const pickFoot = h("div", { class: "imp-foot" }, why, next);
@@ -174,7 +187,7 @@ export function initImport() {
   /** What is missing to go on, or null. */
   function missing() {
     if (to === undefined) return "Choose a place";
-    if (to && !servers.canCreate(to)) return `${to.label}: ${servers.noCreate(to)}`;
+    if (isServer(to) && !servers.canCreate(to)) return `${to.label}: ${servers.noCreate(to)}`;
     if (!kind) return "Choose one of the four";
     if (!items().length) return isFiles() ? "Add a file" : "Tick a sample";
     return isFiles() && chosen().some(fileProblem) ? "Some files can't go there" : null;
@@ -193,15 +206,15 @@ export function initImport() {
     next.disabled = !!m;
   }
   draw();
-  servers.onChange(() => { if (names.phase === "off") draw(); else names.placesChanged(); });
+  dbs.onChange(() => { if (names.phase === "off") draw(); else names.placesChanged(); }); // servers too
 
   // ---------- Opening ----------
 
-  /** place: where to import to, already chosen: a server, or "browser". */
+  /** place: where to import to, already chosen. */
   function open(place) {
     if (names.phase === "finished") { names.reset(); clear(); }
     if (place && names.phase === "running") toast("Wait for the current import to finish", "alert");
-    else if (place) { names.reset(); choose(place === "browser" ? null : place); }
+    else if (place) { names.reset(); choose(place); }
     draw();
     panel.open();
   }

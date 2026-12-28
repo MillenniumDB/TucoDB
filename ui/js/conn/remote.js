@@ -115,6 +115,10 @@ export function createConnection(url, getToken) {
             throw failure(err, stop.signal);
           }
         },
+        async stats() {
+          const s = await getJson("GET", single ? "/stats" : `${at(name)}/stats`);
+          return s.stats ?? s;
+        },
         close: async () => {}, // nothing is held open on the server
       };
     },

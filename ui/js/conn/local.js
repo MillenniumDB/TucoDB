@@ -1,6 +1,7 @@
 // Local connection: the engine runs in this page, in a Web Worker, through @tucodb/wasm.
 // Its databases have the same interface as those of a server (conn/remote.js), so views never know
-// which one they use:
+// which one they use. The ones here are temporary: they go when the page closes. conn/saved.js uses the
+// same engine for the ones that stay.
 //
 //   const conn = await connect();
 //   conn.cancelMidQuery                 true when Stop interrupts a batch that is running
@@ -14,9 +15,14 @@
 //     res.kind === "rows"     res.columns, await res.next(n) -> { rows: value[][], done }, await res.close()
 //                             The stream may stay open between batches. A write to the same database
 //                             closes it first (the engine allows no write while one is open): then
-//                             res.evicted is true and res.onEvict() is called.
+//                             res.evicted is true and res.onEvict(reason) is called ("evicted", or
+//                             "moved" when the database itself went elsewhere).
 //     res.kind === "update"   res.summary   (already committed)
 //     res.kind === "explain"  res.report    ({ text, totalTimeMs, ... })
+//   db.edits                            how many updates ran on it
+//   await db.stats()                    { nodeCount, edgeCount, ... }
+//   await db.exportFile()               a Blob with its .db file, edits included
+//   await db.evictAll(reason)           closes its open streams
 //   await db.close(); await conn.close();
 //   conn.terminate()                    stops the engine at once, dropping every database in it:
 //                                       the last resort when Stop cannot interrupt a query
@@ -27,12 +33,12 @@ import { ConnError } from "./error.js";
 
 const ENGINE = "../../vendor/tucodb/dist/index.js";
 
-let terminated = null; // the client stopped by terminate(): its calls fail with a timeout error
+const stopped = new WeakMap(); // client -> why it was stopped: its calls fail with a timeout error
 
 /** Turn an engine error into a ConnError, without the "[CODE] " prefix in the message. */
-function wrap(err, client) {
+export function wrap(err, client) {
   if (err instanceof ConnError) return err;
-  if (client && client === terminated) return new ConnError("ERR_UI_TERMINATED", "The engine was restarted");
+  if (stopped.has(client)) return new ConnError("ERR_UI_TERMINATED", stopped.get(client));
   const code = err?.code ?? (err?.name === "AbortError" ? "ERR_TUCODB_INTERRUPTED" : "ERR_UI");
   const message = String(err?.message ?? err).replace(/^\[[A-Z_]+\]\s*/, "");
   return new ConnError(code, message);
@@ -53,7 +59,8 @@ export function connect() {
   return pending;
 }
 
-async function start() {
+/** Start an engine. options: those of createClient. */
+export async function startClient(options) {
   let engine;
   try {
     engine = await import(ENGINE);
@@ -61,19 +68,27 @@ async function start() {
     throw new ConnError("ERR_UI_NO_ENGINE",
       "This build has no browser engine. Use a database on a server, or see ui/README.md to add the engine.");
   }
-  let client;
   try {
-    client = await engine.createClient();
+    return await engine.createClient(options);
   } catch (err) {
     throw wrap(err);
   }
+}
 
+/** Kill an engine: every pending call is rejected, with this message. */
+export function stopClient(client, message = "The engine was restarted") {
+  stopped.set(client, message);
+  client._terminateForTimeout();
+}
+
+async function start() {
+  const client = await startClient();
   return {
     kind: "local",
     cancelMidQuery: client.sabSupported,
     async createMemory(name) {
       try {
-        return database(client, await client.create(nextPath(), { storage: "memory" }), name, "memory");
+        return toDatabase(client, await client.create(nextPath(), { storage: "memory" }), name, "memory");
       } catch (err) {
         throw wrap(err, client);
       }
@@ -82,7 +97,7 @@ async function start() {
       const path = `${nextPath()}/graph.db`;
       try {
         // "blob": the worker reads pages straight from the File; writes go to an overlay in memory.
-        return database(client, await client.openFromFile(path, file, { storage: "blob" }), name, "file");
+        return toDatabase(client, await client.openFromFile(path, file, { storage: "blob" }), name, "file");
       } catch (err) {
         const e = wrap(err, client);
         e.message = e.message.replaceAll(path, file.name); // the user knows the file, not our path
@@ -93,16 +108,15 @@ async function start() {
       try {
         const text = await file.text();
         const { db, summary } = await client.importQmAndOpen(text, nextPath(), { storage: "memory" });
-        return { db: database(client, db, name, "memory"), summary };
+        return { db: toDatabase(client, db, name, "memory"), summary };
       } catch (err) {
         throw wrap(err, client);
       }
     },
     close: () => client.close(),
     terminate() {
-      terminated = client;
       pending = null; // the next connect() starts a fresh engine
-      client._terminateForTimeout(); // rejects every pending call, then kills the worker
+      stopClient(client);
     },
   };
 }
@@ -110,26 +124,30 @@ async function start() {
 // The engine refuses a write while a result stream is open on the same database.
 const STREAM_BLOCKS_WRITE = /stream is still open/i;
 
-function database(client, db, name, storage) {
+/** The interface above over a database of the engine's client. */
+export function toDatabase(client, db, name, storage) {
   const open = new Set(); // result streams not yet exhausted or closed
 
   async function start(text, { timeoutMs, batchSize, signal }) {
-    try {
-      return await db.run(text, undefined, { timeoutMs: timeoutMs || undefined, batchSize, signal });
-    } catch (err) {
-      if (!STREAM_BLOCKS_WRITE.test(err?.message ?? "") || !open.size) throw wrap(err, client);
-    }
-    // A write: close the open results on this database (their views say why), then try again.
-    await Promise.all([...open].map((s) => s.evict()));
-    try {
-      return await db.run(text, undefined, { timeoutMs: timeoutMs || undefined, batchSize, signal });
-    } catch (err) {
-      throw wrap(err, client);
+    for (let tries = 5; ; tries--) {
+      try {
+        return await db.run(text, undefined, { timeoutMs: timeoutMs || undefined, batchSize, signal });
+      } catch (err) {
+        if (!STREAM_BLOCKS_WRITE.test(err?.message ?? "") || !tries || signal?.aborted) throw wrap(err, client);
+      }
+      // A write: close the open results on this database (their views say why), then try again. If none is
+      // listed, one is just opening (the Explorer reads the schema on its own): give it a moment.
+      if (!open.size) await new Promise((r) => setTimeout(r, 40));
+      await Promise.all([...open].map((s) => s.evict()));
     }
   }
 
+  /** Pass a call on, with its errors as ConnErrors. */
+  const pass = (method) => () => db[method]().catch((err) => { throw wrap(err, client); });
+
   return {
     name,
+    edits: 0,
     /** What tells this database from every other, for the history: here, its name. */
     get ref() { return this.name; },
     storage,
@@ -138,6 +156,7 @@ function database(client, db, name, storage) {
     cancelMidQuery: client.sabSupported,
     async run(text, options = {}) {
       const res = await start(text, options);
+      if (res.kind === "update") this.edits += 1;
       if (res.kind !== "rows") return res;
       const stream = {
         kind: "rows",
@@ -159,15 +178,19 @@ function database(client, db, name, storage) {
           open.delete(stream);
           await res.close();
         },
-        async evict() {
+        async evict(reason = "evicted") {
           stream.evicted = true;
-          await stream.close().catch(() => {});
-          stream.onEvict?.();
+          const closed = stream.close().catch(() => {});
+          stream.onEvict?.(reason);
+          await closed;
         },
       };
       if (!res.isClosed) open.add(stream);
       return stream;
     },
+    stats: pass("stats"),
+    exportFile: pass("exportFile"),
+    evictAll: async (reason) => { await Promise.all([...open].map((s) => s.evict(reason))); },
     close: () => db.close(),
   };
 }

@@ -1111,6 +1111,19 @@ export class Database implements AsyncDisposable {
     return res.bundle;
   }
 
+  /**
+   * The whole database as a `Blob` with the contents of its `.db` file, for a download or to store it
+   * elsewhere (`openFromFile`). Copied in pieces, so it also works for databases larger than memory.
+   */
+  async exportFile(): Promise<Blob> {
+    this.#ensureOpen();
+    const res = await this.#client._call({ op: "exportFile", dbId: this.#dbId });
+    if (res.op !== "exportFile") {
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected exportFile response");
+    }
+    return res.file;
+  }
+
   /** Close this database handle immediately, releasing Worker resources and any Web Lock. */
   async close(): Promise<void> {
     if (this.#closed) return;

@@ -5,7 +5,9 @@
 // hover. Its databases stay listed while it is offline, and it reconnects by itself (servers.js).
 
 import * as actions from "../actions.js";
+import * as dbs from "../dbs.js";
 import { contextMenu, toast } from "../dom.js";
+import { size } from "../files.js";
 import * as servers from "../servers.js";
 import { placeMark, serverTitle } from "./place.js";
 import { treeNote, treeRow } from "./schema-tree.js";
@@ -28,9 +30,11 @@ export function createServerRows({ redraw }) {
 
   /** inside() returns the rows of its databases. */
   function browser(inside) {
-    const importHere = () => actions.run("openImport", "browser");
+    const importHere = () => actions.run("openImport", dbs.cantSave() ? "temp" : "saved");
+    const used = dbs.savedBytes();
     return group("conn:browser", {
-      icon: placeMark(null), name: "This browser", title: "This browser\nDatabases that live in this tab: gone when the page closes.",
+      icon: placeMark("saved"), name: "This browser", meta: dbs.cantSave() ? "temporary only" : used ? `${size(used)} saved` : "",
+      title: `This browser\n${dbs.cantSave() ? `It can't save databases: ${dbs.cantSave().toLowerCase()}. They are gone when the page closes.` : "Its databases are saved here, for you only, except the temporary ones."}`,
       onOpen: importHere, action: { icon: "plus", label: "Import or create a database here" },
       onMenu: (e) => contextMenu(e, [{ icon: "upload", label: "Import or create a database…", onClick: importHere }]),
     }, () => {

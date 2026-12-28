@@ -201,10 +201,19 @@ and settings for each address, so they are there again the next time.
 
 **What happens to a file you import.** It depends on where it goes. Your original is never changed.
 
-| File | In this browser | On a server |
-| :--- | :--- | :--- |
-| `.db` | Opened where it is and read as needed, not copied. Edits stay in the page and are lost when it closes | Copied to the server's data directory, with its indexes and tensors. Edits are saved in that copy |
-| `.qm` | Built into a new database in memory, lost when the page closes | Built into a new database in the server's data directory |
+| File | Browser, saved | Browser, temporary | On a server |
+| :--- | :--- | :--- | :--- |
+| `.db` | Copied into the browser's storage. Edits are saved in that copy | Opened where it is and read as needed, not copied. Edits are lost when the page closes | Copied to the server's data directory, with its indexes and tensors. Edits are saved in that copy |
+| `.qm` | Built into a new database in the browser's storage | Built into a new database in memory, lost when the page closes | Built into a new database in the server's data directory |
+
+**Databases saved in the browser** stay on your computer, for you only, and are there when you come back.
+Keep a copy of what matters (right-click, *Download as .db*), because the browser owns that storage:
+
+- Clearing the site's data deletes them. The browser may also do it when the disk is almost full, and Safari
+  after seven days of use without a visit to the page.
+- They belong to the exact address of the page: another port or host has its own.
+- They need HTTPS or `localhost`, and don't work in some private windows. Temporary databases always do.
+- One browser tab at a time can have a database open. *Use it here* moves it from another tab.
 
 **Tokens.** If the server asks for a token, the UI asks you for it, and keeps it until you close the browser
 tab.

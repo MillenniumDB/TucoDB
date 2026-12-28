@@ -1,12 +1,12 @@
 // Files dragged anywhere over the page: a full-window target appears, with one area per place they can
 // go to when there is more than one.
 
+import * as dbs from "../dbs.js";
 import { h } from "../dom.js";
-import { icon } from "../icons.js";
 import * as servers from "../servers.js";
-import { placeMark } from "./place.js";
+import { placeMark, placeText, placeTitle } from "./place.js";
 
-/** onDrop(files, place): place is a server, "browser", or undefined if there was nothing to choose. */
+/** onDrop(files, place): one of place.js. */
 export function initPageDrop(onDrop) {
   const overlay = h("div", { class: "page-drop", "aria-hidden": "true" });
   document.body.append(overlay);
@@ -14,17 +14,14 @@ export function initPageDrop(onDrop) {
   let areas = new Map(); // element -> place
   let depth = 0; // dragenter/dragleave fire for every child crossed
 
-  const area = (place, mark, title, text) => {
-    const el = h("div", {}, mark, h("b", { text: title }), h("span", { text }));
+  const area = (place) => {
+    const el = h("div", {}, placeMark(place), h("b", { text: placeTitle(place) }), h("span", { text: placeText(place) }));
     areas.set(el, place);
     return el;
   };
   function show() {
-    const open = servers.all().filter(servers.canCreate);
     areas = new Map();
-    overlay.replaceChildren(...(open.length
-      ? [area("browser", placeMark(null), "This browser", "Memory, only you"), ...open.map((s) => area(s, placeMark(s), s.label, "Saved, shared"))]
-      : [area(undefined, icon("upload"), "Drop to import", ".db and .qm files")]));
+    overlay.replaceChildren(...[...(dbs.cantSave() ? [] : ["saved"]), "temp", ...servers.all().filter(servers.canCreate)].map(area));
     overlay.classList.add("on");
   }
   const at = (e) => [...areas.keys()].find((el) => el.contains(e.target));

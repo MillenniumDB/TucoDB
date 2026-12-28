@@ -20,7 +20,7 @@ use tucodb::platform::time::Instant;
 use tucodb::{
     BulkImporter, DEFAULT_IPC_BATCH_SIZE, Database, DatabaseConfig, DatabaseStats, ExplainReport,
     GraphCatalog, ImportConfig, ImportSummary, InterruptHook, IpcBatchBuffer, IpcStreamWriter,
-    MemFs, MutationSummary, OwnedWriteTransaction, QueryResult as EngineQueryResult,
+    MemFs, MutationSummary, OpenMode, OwnedWriteTransaction, QueryResult as EngineQueryResult,
     RowStream as EngineRowStream, StatementOutput, ValueResolver as CoreValueResolver, Vfs,
     encode_ipc_batch_buffer,
 };
@@ -1111,6 +1111,7 @@ pub struct WasmDatabase {
     path: String,
     read_only: bool,
     inner: Option<Arc<Database>>,
+    vfs: Vfs,
     overlay: Option<Arc<crate::overlay_vfs::CowOverlayVfs>>,
 }
 
@@ -1121,35 +1122,38 @@ impl WasmDatabase {
         options: &JsValue,
         overlay: Option<Arc<crate::overlay_vfs::CowOverlayVfs>>,
     ) -> Result<Self, JsValue> {
-        let cfg = build_db_config(vfs, options, true)?;
+        let cfg = build_db_config(vfs.clone(), options, true)?;
         let read_only = cfg.read_only;
         let db = Database::open_with_config(path, cfg).map_err(to_js_err)?;
         Ok(Self {
             path: path.to_string(),
             read_only,
             inner: Some(Arc::new(db)),
+            vfs,
             overlay,
         })
     }
 
     fn create_with_vfs(path: &str, vfs: Vfs, options: &JsValue) -> Result<Self, JsValue> {
-        let cfg = build_db_config(vfs, options, false)?;
+        let cfg = build_db_config(vfs.clone(), options, false)?;
         let db = Database::create_with_config(path, cfg).map_err(to_js_err)?;
         Ok(Self {
             path: path.to_string(),
             read_only: false,
             inner: Some(Arc::new(db)),
+            vfs,
             overlay: None,
         })
     }
 
     fn open_or_create_with_vfs(path: &str, vfs: Vfs, options: &JsValue) -> Result<Self, JsValue> {
-        let cfg = build_db_config(vfs, options, false)?;
+        let cfg = build_db_config(vfs.clone(), options, false)?;
         let db = Database::open_or_create_with_config(path, cfg).map_err(to_js_err)?;
         Ok(Self {
             path: path.to_string(),
             read_only: false,
             inner: Some(Arc::new(db)),
+            vfs,
             overlay: None,
         })
     }
@@ -1568,6 +1572,38 @@ impl WasmDatabase {
             .export_dir(Path::new(dir))
             .map_err(|e| io_err(e.to_string()))?;
         bundle_to_js(files)
+    }
+
+    /// Size in bytes of `file`, a file of this database's storage.
+    #[wasm_bindgen(js_name = "fileSize")]
+    pub fn file_size(&self, file: &str) -> Result<f64, JsValue> {
+        self.require_db()?;
+        self.vfs
+            .open(Path::new(file), OpenMode::Read)
+            .and_then(|f| f.len())
+            .map(|n| n as f64)
+            .map_err(|e| io_err(e.to_string()))
+    }
+
+    /// Reads `length` bytes of `file` at `offset`, so a database is exported in pieces and never has
+    /// to fit in WASM memory. Call `flush()` first, and allow no write between pieces.
+    #[wasm_bindgen(js_name = "readFileChunk")]
+    pub fn read_file_chunk(
+        &self,
+        file: &str,
+        offset: f64,
+        length: u32,
+    ) -> Result<Uint8Array, JsValue> {
+        self.require_db()?;
+        if !offset.is_finite() || offset < 0.0 || offset.fract() != 0.0 {
+            return Err(invalid_arg("offset must be a non-negative integer"));
+        }
+        let mut buf = vec![0u8; length as usize];
+        self.vfs
+            .open(Path::new(file), OpenMode::Read)
+            .and_then(|f| f.read_exact_at(&mut buf, offset as u64))
+            .map_err(|e| io_err(e.to_string()))?;
+        Ok(Uint8Array::from(buf.as_slice()))
     }
 
     /// Closes this database handle and releases its VFS file handles/locks immediately.

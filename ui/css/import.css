@@ -30,6 +30,22 @@
 .tile[disabled] { opacity: .55; cursor: not-allowed; }
 .tile[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); }
 .tile[aria-pressed="true"] .ic, .tiles.kinds .ic { color: var(--acc); }
+.tiles.places .tile { flex-direction: column; align-items: flex-start; gap: 7px; }
+.tiles.places .tile > span { max-width: 100%; }
+
+/* The servers, as a list under the two tiles of the browser */
+.place-list { margin-top: 10px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--s0); overflow: hidden; }
+.place-list-head { padding: 7px 12px; font-size: 11.5px; font-weight: 600; color: var(--tx3); }
+.place-list button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; border-top: 1px solid var(--line); text-align: left; color: var(--tx); }
+.place-list button:not([disabled]):hover { background: var(--s2); }
+.place-list button[disabled] { opacity: .55; cursor: not-allowed; }
+.place-list .ic { flex: none; width: 15px; height: 15px; color: var(--tx3); }
+.place-list b { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.place-list small { flex: none; margin-left: auto; font-size: 11.5px; color: var(--tx3); }
+.place-list > button > span:last-child { color: var(--tx2); }
+.place-list button[aria-pressed="true"] { background: var(--acc-soft); box-shadow: inset 3px 0 var(--acc); }
+.place-list button[aria-pressed="true"] .ic { color: var(--acc); }
+
 .imp-effect { margin: 12px 2px 14px; font-size: 12px; line-height: 1.5; color: var(--tx2); }
 
 .file-rows { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }

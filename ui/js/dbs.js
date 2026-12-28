@@ -1,11 +1,14 @@
 // The databases a tab can run against, and which one the active tab does (for the status bar): the ones
-// loaded in this page, in the browser's engine (conn/local.js), and the ones on servers (servers.js).
-// Views read them here and redraw on onChange. db.server tells them apart: null for the browser's.
+// saved in this browser (conn/saved.js), the temporary ones of this page (conn/local.js) and the ones on
+// servers (servers.js). Views read them here and redraw on onChange. db.server tells a server's apart
+// (null for the browser's) and db.storage the browser's: "saved", or "memory" and "file", temporary.
 
 import { connect } from "./conn/local.js";
+import * as saved from "./conn/saved.js";
 import * as servers from "./servers.js";
 
-const loaded = [];
+const loaded = []; // the temporary ones
+const moved = new WeakMap(); // a temporary one -> the saved one it became
 let current = null;
 let last = null; // the last database that was current
 let conn = null;
@@ -22,9 +25,12 @@ export function onChange(fn) {
   return () => listeners.delete(fn);
 }
 
+/** The browser's: the saved ones first. */
+export const local = () => [...saved.list(), ...loaded];
 /** Every database: the browser's own first. */
-export const all = () => [...loaded, ...servers.all().flatMap((s) => s.dbs)];
-export const local = () => [...loaded];
+export const all = () => [...local(), ...servers.all().flatMap((s) => s.dbs)];
+/** The one that took db's place when it was saved, or db. */
+export const latest = (db) => moved.get(db) ?? db;
 /** The database with this ref (what the history keeps), if it is here now. */
 export const byRef = (ref) => all().find((d) => d.ref === ref);
 /** The active tab's database, or null (on Home). */
@@ -34,11 +40,19 @@ export const inUse = () => current ?? (all().includes(last) ? last : null);
 servers.onChange(changed);
 
 /** Why db can't be used now ("offline", "needs a token"...), or null if it can. */
-export const trouble = (db) => (db.server ? servers.trouble(db.server) : null);
-/** Where it lives, in a word: its server's address, "file" or "memory". */
-export const placeOf = (db) => db.server?.label ?? db.storage;
-/** The icon of that place: a server, or a browser window. */
-export const placeIcon = (db) => (db.server ? "server" : "window");
+export const trouble = (db) => (db.server ? servers.trouble(db.server) : db.away ? "open in another tab" : null);
+/** In this page only: gone when it closes. */
+export const isTemporary = (db) => !db.server && db.storage !== "saved";
+/** Where it lives, in a word: its server's address, "browser" or "temporary". */
+export const placeOf = (db) => db.server?.label ?? (isTemporary(db) ? "temporary" : "browser");
+/** The icon of that place: a server, a browser window, or a clock for the temporary ones. */
+export const placeIcon = (db) => (db.server ? "server" : isTemporary(db) ? "clock" : "window");
+
+/** Find the saved ones. */
+export const init = () => saved.init(changed);
+/** Why databases can't be saved in this browser, or null if they can. */
+export const cantSave = saved.problem;
+export const savedBytes = saved.used;
 
 /** The browser engine's connection once started, else null: tells views whether Stop is instant. */
 export const connection = () => conn;
@@ -61,7 +75,7 @@ const key = (name) => name.trim().toLowerCase();
 
 /** Every name in use there: loaded databases and ones still loading, minus `except` (a db being renamed). */
 function namesInUse(except, server = null) {
-  const there = server ? server.dbs.map((d) => ({ name: d.path })) : loaded.filter((d) => d !== except);
+  const there = server ? server.dbs.map((d) => ({ name: d.path })) : local().filter((d) => d !== except);
   return [...there, ...loading.filter((j) => (j.server ?? null) === server)].map((d) => key(d.name));
 }
 
@@ -102,6 +116,7 @@ export const baseName = (file) => file.name.replace(/\.(db|qm(\.(gz|bz2|zst|xz))
 export function rename(db, name) {
   const error = nameError(name, { except: db });
   if (error) throw new Error(error);
+  if (db.storage === "saved") { saved.rename(db, name.trim()); return; }
   db.name = name.trim();
   changed();
 }
@@ -112,8 +127,9 @@ export function rename(db, name) {
 export const pending = () => [...loading];
 
 /**
- * Bring one database in. job: { kind: "db" | "qm" | "empty", file?, name, server?, sample?, setup? }.
- * server is where to create it; without one, it is loaded in the browser.
+ * Bring one database in. job: { kind: "db" | "qm" | "empty", file?, name, server?, temporary?, sample?, setup? }.
+ * server is where to create it; without one, it is saved in the browser, or kept in this page only if
+ * temporary (or if the browser can't save).
  * sample is the id of the sample it comes from; setup, statements to run before it is listed.
  * Resolves to { db, summary? } (summary for .qm imports); throws ConnError if it fails.
  */
@@ -125,8 +141,11 @@ export async function load(job) {
   changed();
   try {
     let result;
+    const save = !entry.server && !entry.temporary && !saved.problem();
     if (entry.server) {
       result = await servers.create(entry.server, entry);
+    } else if (save) {
+      result = await saved.make(entry);
     } else {
       conn = await connect();
       if (entry.kind === "qm") result = await conn.importQm(entry.name, entry.file);
@@ -136,13 +155,15 @@ export async function load(job) {
     try {
       for (const text of entry.setup ?? []) await result.db.run(text);
     } catch (err) {
-      await (entry.server ? servers.drop(result.db) : result.db.close()).catch(() => {}); // not left half made
+      await (entry.server ? servers.drop(result.db) : save ? saved.discard(result.db) : result.db.close()).catch(() => {}); // not left half made
       throw err;
     }
     if (entry.server) return result;
     result.db.sample = entry.sample ?? null;
     result.db.source = entry.file?.name ?? null; // the file it came from, for messages
-    loaded.push(result.db);
+    result.db.edits = 0;
+    if (save) saved.keep(result.db);
+    else loaded.push(result.db);
     return result;
   } finally {
     loading.splice(loading.indexOf(entry), 1);
@@ -150,13 +171,33 @@ export async function load(job) {
   }
 }
 
+/** Save a temporary database in this browser, with its edits. Tabs on it go on with the saved one. */
+export async function save(db) {
+  const file = new File([await db.exportFile()], `${db.name}.db`);
+  const { db: kept } = await saved.make({ kind: "db", name: db.name, file });
+  Object.assign(kept, { sample: db.sample, source: db.source });
+  moved.set(db, kept);
+  loaded.splice(loaded.indexOf(db), 1);
+  if (current === db) current = kept;
+  if (last === db) last = kept;
+  saved.keep(kept);
+  await db.evictAll("moved").then(() => db.close()).catch(() => {});
+}
+
+/** Use here a saved database that another tab has open. */
+export const take = saved.take;
+
 /**
- * Close db and forget it, or delete it if it is on a server. Tabs that ran against it are left with no
+ * Close db and forget it, or delete it if it is saved or on a server. Tabs that ran against it are left with no
  * database until one is loaded. Throws only if a server refuses.
  */
 export async function remove(db) {
   if (db.server) {
     await servers.drop(db);
+    return;
+  }
+  if (db.storage === "saved") {
+    await saved.discard(db);
     return;
   }
   const i = loaded.indexOf(db);
@@ -249,8 +290,8 @@ function typeName(v) {
 
 /** The labels, keys and indexes of db, loaded once and kept until schemaChanged(db). */
 export function schema(db) {
-  const epoch = db.server?.epoch;
-  if (schemas.get(db)?.epoch !== epoch) schemas.delete(db); // its server came back, or was refreshed
+  const epoch = db.server?.epoch ?? db.epoch;
+  if (schemas.get(db)?.epoch !== epoch) schemas.delete(db); // its server came back or was refreshed, or another tab had it
   if (!schemas.has(db)) {
     const p = loadSchema(db);
     p.catch(() => {}); // a failure is kept too: asking again on every redraw would never end
@@ -265,8 +306,12 @@ export function schemaChanged(db) {
   changed(); // the schema tree reloads it
 }
 
-/** Kill the browser's engine to end a query Stop cannot reach. Every database loaded in it is dropped. */
-export function restartEngine() {
+/**
+ * Kill the engine db runs in, to end a query Stop cannot reach. A saved database opens again by itself;
+ * the temporary ones share an engine, and are all dropped.
+ */
+export function restartEngine(db) {
+  if (db.storage === "saved") { saved.restart(db); return; }
   conn?.terminate();
   conn = null;
   loaded.length = 0;

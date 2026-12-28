@@ -5,20 +5,21 @@
 // Right-click a database to run or copy its query, Rename or
 // Delete; F2 renames, Delete deletes. A collection dragged onto a database becomes its own.
 //
+// What the menu does to a whole database is in db-actions.js.
+//
 // Once there is a server, a level goes on top: "This browser", then each server (server-rows.js).
 
 import * as dbs from "../dbs.js";
-import { confirmDialog, contextMenu, h, promptDialog, toast } from "../dom.js";
+import { contextMenu, h } from "../dom.js";
 import { icon } from "../icons.js";
 import * as servers from "../servers.js";
 import * as snippets from "../snippets.js";
 import { DEFAULT_QUERY } from "../views/query.js";
 import { acceptCollection } from "./collection-links.js";
+import { downloadNow, remove, saveHere, takeHere } from "./db-actions.js";
+import { loadingText } from "./import-names.js";
 import { createSchemaRows, queryActions, swapRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 import { createServerRows } from "./server-rows.js";
-
-const LOADING = { qm: "Importing…", db: "Opening…", empty: "Creating…" };
-const LOADING_ON_SERVER = { ...LOADING, db: "Uploading…" };
 
 /** Fills `list`; onEmpty(isEmpty) lets the section show its empty state and ping the import button. */
 export function initDbList(list, onEmpty) {
@@ -36,8 +37,9 @@ export function initDbList(list, onEmpty) {
     const loaded = dbs.all();
     const pending = dbs.pending();
     const connected = servers.all();
-    // On a server, only if it is the only one there: opening a database reads its schema.
-    for (const db of loaded) if (!known.has(db) && (!db.server || db.server.dbs.length === 1)) expanded.add(db);
+    // Opening a row reads its schema, so not a saved one nobody has used yet, and on a server only if it
+    // is the only one there.
+    for (const db of loaded) if (!known.has(db) && (db.server ? db.server.dbs.length === 1 : db.isOpen !== false)) expanded.add(db);
     known = new Set(loaded);
     if (editing && !loaded.includes(editing.db)) editing = null; // deleted meanwhile
     onEmpty(!loaded.length && !pending.length && !connected.length);
@@ -53,7 +55,7 @@ export function initDbList(list, onEmpty) {
         return rows;
       }),
       ...pending.filter((job) => (job.server ?? null) === server)
-        .map((job) => treeNote(depth, `${job.name} · ${(server ? LOADING_ON_SERVER : LOADING)[job.kind]}`, { spinner: true })),
+        .map((job) => treeNote(depth, `${job.name} · ${loadingText(job.kind, job)}`, { spinner: true })),
     ];
     const rows = !connected.length ? inside(null, 0)
       : [groups.browser(() => inside(null, 1)), ...connected.map((s) => groups.server(s, () => inside(s, 1)))].flat();
@@ -66,19 +68,25 @@ export function initDbList(list, onEmpty) {
     // Like every row: ▷ opens a new tab that runs its query (here the default one, every edge),
     // copy copies it.
     const acts = queryActions(db, () => DEFAULT_QUERY, db.name, "All edges");
+    const take = () => takeHere(db);
+    const main = db.away ? { onOpen: take, action: { icon: "arrowRight", label: "Use it here" }, extra: [] } : acts;
     const row = treeRow({
-      // The icon says the kind (a file opened from disk, or a database in memory); the grey text
-      // says where it lives (the file's name, or "memory").
+      // The icon says the kind (a file opened from disk, or a database); the grey text, what is
+      // special about it: temporary, in another tab, read-only.
       id: `db:${db.ref}`, depth, kind: "db", name: db.name, ...where(db),
       expanded: open,
       onToggle: () => { if (open) expanded.delete(db); else expanded.add(db); draw(); },
-      onOpen: acts.onOpen, action: acts.action, extra: acts.extra,
+      onOpen: main.onOpen, action: main.action, extra: main.extra,
       onMenu: (e) => contextMenu(e, [
+        ...(db.away ? [{ icon: "arrowRight", label: "Use it here", hint: "Another tab has it open", onClick: take }, "-"] : []),
         { icon: "play", label: "Run a query on it", kbd: "Enter", disabled: !!dbs.trouble(db), onClick: acts.onOpen },
         { icon: "copy", label: "Copy query", onClick: acts.extra[0].onClick },
         "-",
-        ...(db.server ? [] : [{ icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) }, "-"]),
-        { icon: "trash", label: db.server ? "Delete from the server…" : "Delete", disabled: !canDelete(db), kbd: "Del", danger: true, onClick: () => remove(db) },
+        ...(db.server ? [] : [
+          ...(dbs.isTemporary(db) && !dbs.cantSave() ? [{ icon: "window", label: "Save in this browser", hint: "So it is here next time", onClick: () => saveHere(db) }] : []),
+          { icon: "download", label: "Download as .db", disabled: !!db.away, onClick: () => downloadNow(db) },
+          { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) }, "-"]),
+        { icon: db.storage === "file" ? "x" : "trash", label: db.server ? "Delete from the server…" : db.storage === "file" ? "Close" : "Delete…", disabled: !canDelete(db), kbd: "Del", danger: true, onClick: () => remove(db) },
       ]),
       onKeydown: (e) => {
         if (e.key === "F2" && !db.server) { e.preventDefault(); startRename(db); }
@@ -126,40 +134,14 @@ export function initDbList(list, onEmpty) {
     input.select();
   }
 
-  async function removeFromServer(db) {
-    const typed = await promptDialog({
-      title: `Delete ${db.path} from the server?`, danger: true, confirm: "Delete", required: "Type its name",
-      text: `This deletes it on ${db.server.label}, for everyone who uses that server. It cannot be undone.`,
-      label: `Type ${db.path} to confirm`,
-      validate: (v) => (v.trim() === db.path ? null : `Type ${db.path}`),
-    });
-    if (!typed) return;
-    try {
-      await dbs.remove(db);
-      toast(`Deleted ${db.path}`, "trash");
-    } catch (err) {
-      toast(`Could not delete ${db.path}: ${err.message}`, "alert", 5000);
-    }
-  }
-
-  async function remove(db) {
-    if (db.server) { await removeFromServer(db); return; }
-    const text = db.storage === "file"
-      ? `This closes it here. ${db.source ?? "The file"} on your computer is not touched, but changes made in this tab are lost.`
-      : "It lives only in this tab, so its data will be gone for good.";
-    if (!(await confirmDialog({ title: `Delete ${db.name}?`, text, confirm: "Delete", danger: true }))) return;
-    await dbs.remove(db);
-    toast(`Deleted ${db.name}`, "trash");
-  }
-
   draw();
   dbs.onChange(draw);
 }
 
-/** A server made for one database keeps it. */
-const canDelete = (db) => !db.server || servers.canCreate(db.server);
+/** A server made for one database keeps it, and one open in another tab has to come here first. */
+const canDelete = (db) => (db.server ? servers.canCreate(db.server) : !db.away);
 
-/** Icon, grey text and tooltip for where a database lives: File, In memory or on a server. */
+/** Icon, grey text and tooltip for where a database lives. */
 function where(db) {
   if (db.server) {
     const trouble = dbs.trouble(db);
@@ -167,8 +149,11 @@ function where(db) {
   }
   if (db.storage === "file") {
     const file = db.source ?? "a .db file";
-    return { icon: "file", meta: db.source ?? "file", title: `${db.name} · File\nOpened from ${file}. Your file is never changed; edits stay in this tab.` };
+    return { icon: "file", meta: "temporary", title: `${db.name} · Temporary\nOpened from ${file}, which never changes. Edits are lost when you close this page.` };
   }
-  const from = db.source ? `Imported from ${db.source}. ` : "";
-  return { icon: "db", meta: "memory", title: `${db.name} · In memory\n${from}Lives only in this tab: gone when the page closes.` };
+  const from = db.source ? `Made from ${db.source}. ` : "";
+  if (db.storage === "saved") {
+    return { icon: "db", meta: db.away ? "in another tab" : "", title: `${db.name} · Saved in this browser\n${from}${db.away ? "Another tab has it open, and only one can." : "Changes are saved."}` };
+  }
+  return { icon: "db", meta: "temporary", title: `${db.name} · Temporary\n${from}Gone when you close this page.` };
 }

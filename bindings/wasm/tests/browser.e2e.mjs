@@ -678,6 +678,15 @@ test(`[${browserName}] zero-copy BlobVfs (read-only) and CowOverlayVfs (writes +
           .toObjects()
           .map((r) => r["p.name"]);
         const cowIntegrity = await cowDb.checkIntegrity();
+        // With its edits, as one file, copied into OPFS and out again
+        const edited = await cowDb.exportFile();
+        const kept = await client.openFromFile("/zc_kept", edited, { storage: "opfs" });
+        const keptCount = (await kept.query("MATCH (?p :Person) RETURN ?p.name")).length;
+        const again = await kept.exportFile();
+        await kept.close();
+        if (keptCount !== cowNames.length || again.size !== edited.size) {
+          throw new Error(`exportFile lost data: ${keptCount} people, ${again.size} of ${edited.size} bytes`);
+        }
         const cowStorage = cowDb.storage;
         await cowDb.close();
 
