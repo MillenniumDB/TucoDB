@@ -1005,12 +1005,59 @@ impl DatabaseManager {
         let m = self.require_multi_writable()?;
         validate_namespace_name(ns)?;
 
-        let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
         let ns_dir = path_for_segments(&m.data_dir, ns);
+        let prefix = format!("{ns}/");
+        let base_depth = ns.split('/').count();
+
+        // Snapshot candidate graph keys before taking per-graph locks in deterministic sorted
+        // order (lock order: `graph_locks` -> `loaded`), preventing races with concurrent
+        // singleflight `get()`/`create()` calls under this namespace.
+        let mut candidate_keys = BTreeSet::new();
+        {
+            let guard = m.loaded.read().unwrap_or_else(|e| e.into_inner());
+            if guard.contains_key(ns) {
+                return Err(ApiError::bad_request(
+                    "NOT_A_NAMESPACE",
+                    format!("'{ns}' is a graph, not a namespace; use DELETE /v1/dbs/{ns}"),
+                ));
+            }
+            for key in guard.keys() {
+                if key.starts_with(&prefix) {
+                    candidate_keys.insert(key.clone());
+                }
+            }
+        }
+        if ns_dir.is_dir() {
+            let mut tmp_ns = BTreeSet::new();
+            walk_data_dir(
+                &m.data_dir,
+                ns,
+                base_depth,
+                &mut candidate_keys,
+                &mut tmp_ns,
+            );
+        }
+        if let Some(store) = m.graph_store.as_deref() {
+            for g in store.list_graphs()? {
+                if g.starts_with(&prefix) {
+                    candidate_keys.insert(g);
+                }
+            }
+        }
+
+        let per_graph_arcs: Vec<Arc<Mutex<()>>> =
+            candidate_keys.iter().map(|k| m.lock_graph(k)).collect();
+        let _per_graph_guards: Vec<_> = per_graph_arcs
+            .iter()
+            .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()))
+            .collect();
+
         let exists_remote_graph = match m.graph_store.as_deref() {
             Some(s) => s.exists(ns)?,
             None => false,
         };
+
+        let mut guard = m.loaded.write().unwrap_or_else(|e| e.into_inner());
         if guard.contains_key(ns)
             || find_existing_db_file(&m.data_dir, ns).is_some()
             || exists_remote_graph
@@ -1021,10 +1068,8 @@ impl DatabaseManager {
             ));
         }
 
-        let prefix = format!("{ns}/");
         let mut all_graphs = BTreeSet::new();
         let mut child_ns = BTreeSet::new();
-        let base_depth = ns.split('/').count();
         if ns_dir.is_dir() {
             walk_data_dir(&m.data_dir, ns, base_depth, &mut all_graphs, &mut child_ns);
         }
@@ -1080,11 +1125,12 @@ impl DatabaseManager {
         }
 
         // Unload all graphs under the namespace so OS file locks are released before removal.
-        for key in &loaded_keys {
-            if let Some(entry) = guard.remove(key) {
-                drop(entry);
-            }
-        }
+        let removed_entries: Vec<Arc<LoadedGraph>> = loaded_keys
+            .iter()
+            .filter_map(|key| guard.remove(key))
+            .collect();
+        drop(guard);
+        drop(removed_entries);
 
         if let Some(store) = m.graph_store.as_deref() {
             for g in &remote_graphs {

@@ -671,3 +671,109 @@ fn deferred_sync_on_write_false_pushes_on_sync_and_unload() {
     assert!(!cache.path().join("batch.db").exists());
     assert!(!store.has_lease("batch"));
 }
+
+#[test]
+fn singleflight_deduplicates_concurrent_cold_hydrations() {
+    use std::sync::Barrier;
+
+    #[derive(Debug)]
+    struct DelayedPullStore {
+        inner: Arc<MockGraphStore>,
+        delay: Duration,
+    }
+
+    impl GraphStore for DelayedPullStore {
+        fn list_graphs(&self) -> Result<Vec<String>, ApiError> {
+            self.inner.list_graphs()
+        }
+
+        fn exists(&self, name: &str) -> Result<bool, ApiError> {
+            self.inner.exists(name)
+        }
+
+        fn pull_graph(
+            &self,
+            name: &str,
+            local_dest: &Path,
+            read_only: bool,
+        ) -> Result<Option<PulledGraph>, ApiError> {
+            std::thread::sleep(self.delay);
+            self.inner.pull_graph(name, local_dest, read_only)
+        }
+
+        fn push_graph(
+            &self,
+            name: &str,
+            local_src: &Path,
+            expected_generation: Option<&str>,
+        ) -> Result<Option<String>, ApiError> {
+            self.inner.push_graph(name, local_src, expected_generation)
+        }
+
+        fn delete_graph(&self, name: &str) -> Result<(), ApiError> {
+            self.inner.delete_graph(name)
+        }
+
+        fn release_lease(&self, name: &str) -> Result<(), ApiError> {
+            self.inner.release_lease(name)
+        }
+    }
+
+    let inner = MockGraphStore::new();
+    let seed_dir = TempDir::new().unwrap();
+    {
+        let seed_mgr = DatabaseManager::multi_with_options(
+            seed_dir.path().to_path_buf(),
+            DatabaseConfig::default(),
+            MultiDbOptions::default()
+                .with_graph_store(Arc::clone(&inner) as Arc<dyn GraphStore>)
+                .with_create_default_graph(false),
+        )
+        .unwrap();
+        let db = seed_mgr.create("acme/shared").unwrap();
+        db.execute("INSERT (S :Item {v: 42})").unwrap();
+        seed_mgr.notify_write("acme/shared").unwrap();
+        drop(db);
+        seed_mgr.shutdown_all();
+    }
+
+    let delayed: Arc<dyn GraphStore> = Arc::new(DelayedPullStore {
+        inner: Arc::clone(&inner),
+        delay: Duration::from_millis(40),
+    });
+    let pod_dir = TempDir::new().unwrap();
+    let mgr = Arc::new(
+        DatabaseManager::multi_with_options(
+            pod_dir.path().to_path_buf(),
+            DatabaseConfig::default(),
+            MultiDbOptions::default()
+                .with_graph_store(delayed)
+                .with_create_default_graph(false),
+        )
+        .unwrap(),
+    );
+
+    let threads = 8;
+    let barrier = Arc::new(Barrier::new(threads));
+    let mut handles = Vec::new();
+    for _ in 0..threads {
+        let mgr = Arc::clone(&mgr);
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            let db = mgr.get("acme/shared").unwrap();
+            let res = db.query("MATCH (?n :Item) RETURN ?n.v").unwrap();
+            assert_eq!(res.len(), 1);
+            assert_eq!(res.rows()[0].values()[0].to_string(), "42");
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let (pulls, _, _, _) = inner.stats();
+    assert_eq!(
+        pulls, 1,
+        "concurrent cold get() calls must coalesce into a single remote pull_graph()"
+    );
+}

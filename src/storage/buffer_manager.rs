@@ -1646,4 +1646,47 @@ mod tests {
             "the change made during the first flush was lost"
         );
     }
+
+    /// Concurrent cold misses on the exact same pages exercise the lock-free `read_exact_at` path
+    /// and duplicate-miss coalescing without corrupting page contents or leaking pins.
+    #[test]
+    fn concurrent_same_page_cold_misses_coalesce_safely() {
+        use std::sync::Barrier;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("concurrent.db");
+        {
+            let writer_bm = BufferManager::with_page_count(16).unwrap();
+            let g = writer_bm.register_graph(&path).unwrap();
+            for p in 0..8u8 {
+                let page = writer_bm.append_page(g).unwrap();
+                page.write().fill(p.wrapping_add(11));
+            }
+            writer_bm.flush_graph(g).unwrap();
+        }
+
+        let bm = BufferManager::with_page_count(32).unwrap();
+        let g = bm.register_graph_with_options(&path, true, false).unwrap();
+        let threads = 8;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::new();
+        for _ in 0..threads {
+            let bm = Arc::clone(&bm);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for p in 0..8u32 {
+                    let guard = bm.get_page(PageId::new(g, p)).unwrap();
+                    let expected = (p as u8).wrapping_add(11);
+                    assert!(guard.read().iter().all(|&b| b == expected));
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        // All guards dropped; unregistering must succeed cleanly (zero leaked pins).
+        bm.unregister_graph(g).unwrap();
+        assert_eq!(bm.active_graph_count(), 0);
+    }
 }

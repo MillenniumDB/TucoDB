@@ -59,6 +59,8 @@ TUCODB_ADMIN_TOKEN=change-me tucodb serve --data-dir ./graphs --ui
 In this mode you create, import (`.qm`, `.qm.bz2`, `.qm.gz`, `.qm.zst`, `.qm.xz`), delete and back up databases
 through the API or Admin UI, organized either at the root (`social`) or under arbitrary nested
 namespaces (`org/team/social`). Scoped API tokens support namespace wildcards like `"org/team/*"`.
+By default, all loaded graphs in `--data-dir` mode share a sharded `BufferManager` pool (up to 16
+shards) rather than allocating an independent buffer pool per graph.
 
 The server listens on `127.0.0.1:7687` by default. To accept connections from other machines,
 pass `--host 0.0.0.0` **and** set an admin token. The server refuses to listen on a
@@ -198,7 +200,9 @@ The [Model Context Protocol](https://modelcontextprotocol.io) server lets AI age
 query a database. It is included by default (the `mcp` feature).
 
 It provides the tools `list_databases`, `get_schema`, `query`, `explain`, `bm25_search` and
-`hybrid_search`. They only read; `--allow-writes` adds an `execute` tool.
+`hybrid_search`. They only read; `--allow-writes` adds an `execute` tool. When running over HTTP
+(`POST /mcp`) with bearer authentication enabled, every tool enforces the token's per-graph read or
+write permissions (`execute` requires a `read-write` or `admin` token scoped to the target graph).
 
 ```bash
 tucodb mcp my_graph.db                        # stdio, for local agents
@@ -212,6 +216,26 @@ For example, to add it to Claude Code:
 ```bash
 claude mcp add tucodb -- /path/to/tucodb mcp /path/to/my_graph.db
 ```
+
+## Cloud embedding: separating compute from storage
+
+When embedding `tucodb::server` in a multi-tenant cloud service (for example, stateless compute
+pods with Local NVMe cache backed by object storage such as Google Cloud Storage or S3), you can
+configure `DatabaseManager::multi_with_options` with [`MultiDbOptions`](../../src/server/db_manager.rs):
+
+- **Sharded shared buffer pool:** `with_shared_buffer_pool_bytes(bytes)` and
+  `with_shared_buffer_pool_shards(n)` bound total pod RAM across thousands of graphs while keeping
+  cross-tenant lock contention low.
+- **LRU & idle eviction:** `with_max_loaded_graphs(n)`, `with_idle_ttl(duration)`, and
+  `DatabaseManager::unload(name)` flush, sync, and unload idle graphs (with an automatic background
+  reaper when started via `start_server_with_auth`).
+- **Pluggable remote store (`GraphStore`):** implement [`GraphStore`](../../src/server/storage.rs)
+  (`pull_graph`, `push_graph` with optimistic generation fencing, `delete_graph`, `release_lease`)
+  for transparent cache-miss hydration, snapshot syncing (`with_sync_on_write(bool)` /
+  `sync_graph(name)`), per-graph singleflight deduplication, and clean shutdown draining.
+- **Pluggable authentication (`AuthProvider`):** implement [`AuthProvider`](../../src/server/auth.rs)
+  and pass it to `start_server_with_auth` to validate external JWTs, gateway headers, or
+  database-backed API keys instead of the local `_server/tokens.json` file.
 
 ## Docker
 
