@@ -4,7 +4,7 @@ A brief, complete guide to deploying a multi-tenant TucoDB server on **Google Cl
 **Google Cloud Storage (GCS)**, and creating, querying, updating, and backing up graphs.
 
 - **1 GCS bucket** (Object Versioning enabled) stores every database as `graphs/<org>/<db>.db`.
-- **1 Cloud Run service** (`tucodb-serve`, `min=0, max=1`, **\$0 compute when idle**) hydrates graphs
+- **1 Cloud Run service** (`tucodb-serve`, `min=0, max=1`, **$0 compute when idle**) hydrates graphs
   into `/tmp` RAM on demand and automatically snapshots writes back to GCS (`TUCODB_SYNC_ON_WRITE=true`).
 - No Kubernetes, no separate builder job, and no load balancer required to get started.
 
@@ -672,7 +672,7 @@ curl -s "${SERVICE_URL}/v1/health"
 ```
 
 > **Why `--min-instances=0 --max-instances=1`?**
-> `min=0` scales to zero after ~15 idle minutes (\$0 idle compute). `max=1` guarantees a single
+> `min=0` scales to zero after ~15 idle minutes ($0 idle compute). `max=1` guarantees a single
 > writer so no distributed lock service is needed. Because `TUCODB_SYNC_ON_WRITE=true`, every
 > create, import, update, and delete is pushed to GCS immediately before the response returns.
 > *(Note: `--allow-unauthenticated` only lets requests reach the container—TucoDB still enforces
