@@ -77,8 +77,7 @@ export function initDbList(list, onEmpty) {
     const take = () => takeHere(db);
     const main = db.away ? { onOpen: take, action: { icon: "arrowRight", label: "Use it here" }, extra: [] } : acts;
     const row = treeRow({
-      // The grey text is only for what limits it now: in another tab, read-only.
-      id: `db:${db.ref}`, depth, kind: "db", icon: "db", name: db.name, ...where(db),
+      id: `db:${db.ref}`, depth, kind: "db", icon: "db", name: db.name, ...about(db, schema.stats(db)),
       expanded: open,
       onToggle: () => { if (open) expanded.delete(db); else expanded.add(db); draw(); },
       onOpen: main.onOpen, action: main.action, extra: main.extra,
@@ -146,7 +145,16 @@ export function initDbList(list, onEmpty) {
   dbs.onChange(draw);
 }
 
-/** Grey text and tooltip of a database. */
+/**
+ * Grey text and tooltip of a database: what limits it now (in another tab, read-only) and what it holds.
+ * In pieces: those that don't fit are left out whole, from the end (css/schema.css).
+ */
+function about(db, stats) {
+  const { meta, title } = where(db);
+  const parts = [meta, ...(stats?.parts ?? [])].filter(Boolean);
+  return { meta: parts.length ? parts.map((p, i) => h("span", { text: i ? ` · ${p}` : p })) : null, title: stats ? `${title}\n${stats.about}` : title };
+}
+
 function where(db) {
   if (db.server) {
     const trouble = dbs.trouble(db);

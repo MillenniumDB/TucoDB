@@ -81,8 +81,8 @@ export function duration(ms) {
 }
 
 /** "1 row", "1,234 rows". */
-export function plural(n, word) {
-  return `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+export function plural(n, word, many = `${word}s`) {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? word : many}`;
 }
 
 const SUMMARY = [

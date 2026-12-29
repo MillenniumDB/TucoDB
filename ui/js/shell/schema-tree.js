@@ -138,7 +138,7 @@ export function treeKeys(e) {
 
 /**
  * The schema rows under each database. redraw() is called when something loads or toggles.
- * rows(db, depth) returns the rows for db, starting at `depth`.
+ * rows(db, depth) returns the rows for db, starting at `depth`; stats(db), the grey text for its own row.
  */
 export function createSchemaRows({ redraw }) {
   const state = new WeakMap(); // db -> { promise, data, error, open: Set, samples: Map }
@@ -149,7 +149,7 @@ export function createSchemaRows({ redraw }) {
     const promise = dbs.schema(db); // a new promise after a write: read it again
     if (s.promise !== promise) {
       Object.assign(s, { promise, data: null, error: null, samples: new Map() });
-      promise.then((d) => { if (s.promise === promise) { s.data = d; redraw(); } },
+      promise.then((d) => { if (s.promise === promise) { s.data = d; s.stats = d.stats; redraw(); } },
         (err) => { if (s.promise === promise) { s.error = err; redraw(); } });
     }
     return s;
@@ -160,26 +160,24 @@ export function createSchemaRows({ redraw }) {
     const s = stateOf(db);
     if (s.error) return [treeNote(depth, `Could not read the schema: ${s.error.message.split("\n")[0]}`)];
     if (!s.data) return treeSkeleton(depth, 2);
-    const { nodeLabels, edgeLabels, indexes, stats } = s.data;
+    const { nodeLabels, edgeLabels, indexes } = s.data;
     learnTypes(db, edgeLabels);
 
     const out = [];
     const toggle = (key) => { if (s.open.has(key)) s.open.delete(key); else s.open.add(key); redraw(); };
     const id = (key) => `${db.ref}/${key}`;
 
-    out.push(statsNote(depth, stats));
     // Both groups always show, even with none: a database with no labels can still hold nodes.
     for (const [group, title, kind, list] of [["labels", "Node labels", "node", nodeLabels], ["edges", "Edge types", "edge", edgeLabels]]) {
       const open = s.open.has(group);
       out.push(treeRow({ id: id(group), depth, name: title, meta: String(list.length), kind: "group", expanded: open, onToggle: () => toggle(group) }));
       if (!open) continue;
-      if (!list.length) out.push(treeNote(depth + 1, `No ${title.toLowerCase()}`));
       for (const { name, count } of list) {
         const key = `${kind}:${name}`;
         const isOpen = s.open.has(key);
         const spec = { kind, label: name };
         out.push(treeRow({
-          id: id(key), depth: depth + 1, icon: kind === "node" ? "tag" : edgeLine(lookOf(db, name)), name, meta: compact(count), kind,
+          id: id(key), depth: depth + 1, icon: kind === "node" ? "tag" : edgeLine(lookOf(db, name)), name, meta: amount(count, kind), kind,
           title: `${name}: ${fmt(count)} ${kind === "node" ? "nodes" : "edges"}`, expanded: isOpen,
           onToggle: () => toggle(key), ...queryActions(db, spec, name),
         }));
@@ -190,7 +188,7 @@ export function createSchemaRows({ redraw }) {
       const open = s.open.has("indexes");
       out.push(treeRow({ id: id("indexes"), depth, name: "Indexes", meta: String(indexes.length), kind: "group", expanded: open, onToggle: () => toggle("indexes") }));
       const group = (key, at, kind, { label, icon: ic, list }) => {
-        out.push(treeRow({ id: id(key), depth: at, kind, icon: ic, name: label, meta: String(list.length), expanded: s.open.has(key), onToggle: () => toggle(key) }));
+        out.push(treeRow({ id: id(key), depth: at, kind, icon: ic, name: label, meta: plural(list.length, "index", "indexes"), expanded: s.open.has(key), onToggle: () => toggle(key) }));
         return s.open.has(key);
       };
       if (open) for (const target of byTarget(indexes)) {
@@ -217,7 +215,6 @@ export function createSchemaRows({ redraw }) {
     }
     const props = s.samples.get(key);
     if (!props) return treeSkeleton(depth, 3);
-    if (!props.length) return [treeNote(depth, "No properties")];
     const noun = kind === "node" ? "nodes" : "edges";
     return props.map((p) => {
       const pct = Math.round(p.share * 100);
@@ -231,15 +228,19 @@ export function createSchemaRows({ redraw }) {
     });
   }
 
-  return { rows };
-}
+  /** What a database holds and the size of its file: { parts, about }, or null if nobody has opened it yet. */
+  function stats(db) {
+    if (state.has(db) && !dbs.trouble(db)) stateOf(db); // up to date, also while its row is closed
+    const now = state.get(db)?.stats;
+    if (!now) return null;
+    const bytes = size(Number(now.pageCount) * PAGE);
+    return {
+      parts: [amount(now.nodeCount, "node"), amount(now.edgeCount, "edge"), bytes],
+      about: `${plural(Number(now.nodeCount), "node")} and ${plural(Number(now.edgeCount), "edge")}. Its file takes ${bytes}`,
+    };
+  }
 
-/** What the whole database holds, and the size of its file. */
-function statsNote(depth, { nodeCount, edgeCount, pageCount }) {
-  const bytes = size(Number(pageCount) * PAGE);
-  const note = treeNote(depth, `${compact(nodeCount)} ${Number(nodeCount) === 1 ? "node" : "nodes"} · ${compact(edgeCount)} ${Number(edgeCount) === 1 ? "edge" : "edges"} · ${bytes}`);
-  note.title = `${plural(Number(nodeCount), "node")} and ${plural(Number(edgeCount), "edge")}. Its file takes ${bytes}`;
-  return note;
+  return { rows, stats };
 }
 
 /**
@@ -291,4 +292,6 @@ async function copy(text) {
 
 const fmt = (n) => Number(n).toLocaleString("en-US");
 /** 12.3k, 1.2M: counts that fit a narrow sidebar (the row's title has the exact one). */
+/** "3 nodes", "1.2M edges" */
+const amount = (n, word) => `${compact(n)} ${word}${Number(n) === 1 ? "" : "s"}`;
 const compact = (n) => Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(Number(n));
