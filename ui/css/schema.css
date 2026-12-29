@@ -62,7 +62,7 @@
 .tree-row.prop .tree-name { font: 12px var(--font-mono); color: var(--tx2); }
 .tree-row.prop > .ic { color: var(--syn-var); }
 
-.tree-row.index-type { color: var(--tx); }
+.tree-row:is(.index-target, .index-type) { color: var(--tx); }
 .tree-row.index-type > .ic { color: var(--acc); }
 .tree-row.index .tree-name { font: 12px var(--font-mono); }
 .tree-note { color: var(--tx3); font-size: 12px; cursor: default; }

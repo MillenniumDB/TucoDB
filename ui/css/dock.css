@@ -85,6 +85,8 @@
    (layout.css): dockview's 4px sash sits centered on the 1px line; ::before widens the grab area to
    11px, ::after is the 3px accent glow on hover and while dragging, after .15s with no delay. */
 .dockview-theme-tuco .dv-sash-container > .dv-sash { background: transparent !important; transition: none !important; }
+/* Over the panes it resizes but under menus and drawers (dockview puts it at 99) */
+.dockview-theme-tuco .dv-split-view-container .dv-sash-container .dv-sash { z-index: 6; }
 .dockview-theme-tuco .dv-sash-container > .dv-sash::before,
 .dockview-theme-tuco .dv-sash-container > .dv-sash::after { content: ""; position: absolute; }
 .dockview-theme-tuco .dv-horizontal > .dv-sash-container > .dv-sash::before { top: 0; bottom: 0; left: -4px; right: -3px; }

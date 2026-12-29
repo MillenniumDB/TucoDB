@@ -10,8 +10,9 @@
 //     ▾ Edge types             6
 //       › Father              11
 //     ▾ Indexes                1      only if there are any (schema-indexes.js)
-//       ▾ Text                 1
-//           name_text       name
+//       ▾ Nodes                1
+//         ▾ Text               1
+//             name_text     name
 //
 // Properties are sampled from up to 200 nodes or edges (types, and the share that has each).
 // Click a row to expand it. The ▷ button on hover (or Enter) opens a new tab that runs a query on it.
@@ -25,7 +26,7 @@ import { size } from "../files.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { isPlain, matchLabel, property } from "../mql-names.js";
-import { aboutIndexes, byType, createMenu, indexMenu, indexRow, searchText } from "./schema-indexes.js";
+import { INDEX_GROUPS, aboutIndexes, byTarget, createMenu, indexMenu, indexRow, searchText } from "./schema-indexes.js";
 
 const PAGE = 4096; // bytes of a page of a .db
 const COLS = 6; // properties a label's query returns as columns
@@ -144,7 +145,7 @@ export function createSchemaRows({ redraw }) {
 
   function stateOf(db) {
     let s = state.get(db);
-    if (!s) state.set(db, (s = { open: new Set(["labels", "edges", "indexes", "index:TEXT", "index:BM25"]) }));
+    if (!s) state.set(db, (s = { open: new Set(["labels", "edges", "indexes", ...INDEX_GROUPS]) }));
     const promise = dbs.schema(db); // a new promise after a write: read it again
     if (s.promise !== promise) {
       Object.assign(s, { promise, data: null, error: null, samples: new Map() });
@@ -188,10 +189,16 @@ export function createSchemaRows({ redraw }) {
     if (indexes.length) {
       const open = s.open.has("indexes");
       out.push(treeRow({ id: id("indexes"), depth, name: "Indexes", meta: String(indexes.length), kind: "group", expanded: open, onToggle: () => toggle("indexes") }));
-      if (open) for (const { type, label, icon: ic, list } of byType(indexes)) {
-        const key = `index:${type}`, isOpen = s.open.has(key);
-        out.push(treeRow({ id: id(key), depth: depth + 1, kind: "index-type", icon: ic, name: label, meta: String(list.length), expanded: isOpen, onToggle: () => toggle(key) }));
-        if (isOpen) for (const x of list) out.push(treeRow({ id: id(`${key}/${x.name}`), depth: depth + 2, kind: "index", ...indexRow(x), ...queryActions(db, () => searchText(db, x), x.name, x.name, indexMenu(db, x)) }));
+      const group = (key, at, kind, { label, icon: ic, list }) => {
+        out.push(treeRow({ id: id(key), depth: at, kind, icon: ic, name: label, meta: String(list.length), expanded: s.open.has(key), onToggle: () => toggle(key) }));
+        return s.open.has(key);
+      };
+      if (open) for (const target of byTarget(indexes)) {
+        if (!group(target.key, depth + 1, "index-target", target)) continue;
+        for (const type of target.types) {
+          if (!group(type.key, depth + 2, "index-type", type)) continue;
+          for (const x of type.list) out.push(treeRow({ id: id(`index/${x.name}`), depth: depth + 3, kind: "index", ...indexRow(x), ...queryActions(db, () => searchText(db, x), x.name, x.name, indexMenu(db, x)) }));
+        }
       }
     }
     return out;

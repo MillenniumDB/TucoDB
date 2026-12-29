@@ -1,7 +1,8 @@
-// The indexes of a database in the Explorer: their rows, grouped by type like the labels are, and what
+// The indexes of a database in the Explorer: their rows, those on nodes and those on edges, each by type, and what
 // the properties say and offer about them. The dialogs that make and delete them are in index-dialogs.js.
 
 import * as dbs from "../dbs.js";
+import { edgeLine } from "../edge-colors.js";
 import { plural } from "../format.js";
 import { isPlain } from "../mql-names.js";
 import { createIndex, deleteIndex, TYPES } from "./index-dialogs.js";
@@ -9,14 +10,24 @@ import { createIndex, deleteIndex, TYPES } from "./index-dialogs.js";
 const labelOf = (type) => TYPES[type]?.label ?? type;
 const quote = JSON.stringify; // MQL strings escape as JSON's do
 
-/** By type: [{ type, label, icon, list }], those that have any. */
-export const byType = (indexes) => [...new Set([...Object.keys(TYPES), ...indexes.map((x) => x.type)])]
-  .map((type) => ({ type, label: labelOf(type), icon: TYPES[type]?.icon ?? "search", list: indexes.filter((x) => x.type === type) }))
+const TARGETS = { node: { label: "Nodes", icon: "tag" }, edge: { label: "Edges", get icon() { return edgeLine({ color: "var(--tx3)" }); } } }; // a new element each time
+
+/** The keys of the groups, for them to start open. */
+export const INDEX_GROUPS = Object.keys(TARGETS).flatMap((t) => [`index:${t}`, ...Object.keys(TYPES).map((type) => `index:${t}:${type}`)]);
+
+const byType = (target, indexes) => [...new Set([...Object.keys(TYPES), ...indexes.map((x) => x.type)])]
+  .map((type) => ({ key: `index:${target}:${type}`, label: labelOf(type), icon: TYPES[type]?.icon ?? "search", list: indexes.filter((x) => x.type === type) }))
   .filter((g) => g.list.length);
+
+/** Those on nodes and those on edges, each by type: [{ key, label, icon, list, types: [{ key, label, icon, list }] }], those that have any. */
+export const byTarget = (indexes) => Object.entries(TARGETS)
+  .map(([target, t]) => ({ key: `index:${target}`, ...t, list: indexes.filter((x) => x.target === target) }))
+  .filter((g) => g.list.length)
+  .map((g) => ({ ...g, types: byType(g.key.slice(6), g.list) }));
 
 /** Its row's texts. */
 export const indexRow = ({ name, type, target, property, count }) => ({
-  name, meta: property + (target === "edge" ? " · edges" : ""),
+  name, meta: property,
   title: `${name}\n${labelOf(type)} index of the property ${property} of ${target}s\n${plural(Number(count ?? 0), target)} in it`,
 });
 
