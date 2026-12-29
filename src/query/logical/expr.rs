@@ -49,7 +49,10 @@ pub enum LogicalExpr {
     },
     Labels(Box<LogicalExpr>),
     Properties(Box<LogicalExpr>),
-    Str(Box<LogicalExpr>),
+    Str {
+        expr: Box<LogicalExpr>,
+        include_edges: Option<Box<LogicalExpr>>,
+    },
     Len(Box<LogicalExpr>),
     Normalize {
         expr: Box<LogicalExpr>,
@@ -83,6 +86,8 @@ pub enum LogicalExpr {
         distinct: bool,
     },
     Literal(Value),
+    List(Vec<LogicalExpr>),
+    Dict(Vec<(String, LogicalExpr)>),
     // Arithmetic
     Add(Box<LogicalExpr>, Box<LogicalExpr>),
     Sub(Box<LogicalExpr>, Box<LogicalExpr>),
@@ -122,8 +127,17 @@ impl LogicalExpr {
             }
             Self::Var(_) | Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_properties(out),
-            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_properties(out)
+            }
+            Self::Str {
+                expr,
+                include_edges,
+            } => {
+                expr.collect_properties(out);
+                if let Some(inc) = include_edges {
+                    inc.collect_properties(out);
+                }
             }
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
@@ -188,6 +202,16 @@ impl LogicalExpr {
                     b.collect_properties(out);
                 }
             }
+            Self::List(items) => {
+                for item in items {
+                    item.collect_properties(out);
+                }
+            }
+            Self::Dict(entries) => {
+                for (_, val) in entries {
+                    val.collect_properties(out);
+                }
+            }
         }
     }
 
@@ -225,7 +249,16 @@ impl LogicalExpr {
                 }
             }
             Self::Var(_) | Self::Param(_) | Self::Literal(_) | Self::Exists(_) => {}
-            Self::Str(e) | Self::Len(e) | Self::Not(e) => e.collect_derived_exprs(out),
+            Self::Len(e) | Self::Not(e) => e.collect_derived_exprs(out),
+            Self::Str {
+                expr,
+                include_edges,
+            } => {
+                expr.collect_derived_exprs(out);
+                if let Some(inc) = include_edges {
+                    inc.collect_derived_exprs(out);
+                }
+            }
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
                     e.collect_derived_exprs(out);
@@ -289,6 +322,16 @@ impl LogicalExpr {
                     b.collect_derived_exprs(out);
                 }
             }
+            Self::List(items) => {
+                for item in items {
+                    item.collect_derived_exprs(out);
+                }
+            }
+            Self::Dict(entries) => {
+                for (_, val) in entries {
+                    val.collect_derived_exprs(out);
+                }
+            }
         }
     }
     /// Appends all unique parameter names referenced in this expression in traversal order.
@@ -301,8 +344,17 @@ impl LogicalExpr {
             }
             Self::Var(_) | Self::Property { .. } | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_params(out),
-            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_params(out)
+            }
+            Self::Str {
+                expr,
+                include_edges,
+            } => {
+                expr.collect_params(out);
+                if let Some(inc) = include_edges {
+                    inc.collect_params(out);
+                }
             }
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
@@ -367,6 +419,16 @@ impl LogicalExpr {
                     b.collect_params(out);
                 }
             }
+            Self::List(items) => {
+                for item in items {
+                    item.collect_params(out);
+                }
+            }
+            Self::Dict(entries) => {
+                for (_, val) in entries {
+                    val.collect_params(out);
+                }
+            }
         }
     }
 
@@ -378,8 +440,17 @@ impl LogicalExpr {
             }
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_referenced_vars(out),
-            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_vars(out)
+            }
+            Self::Str {
+                expr,
+                include_edges,
+            } => {
+                expr.collect_vars(out);
+                if let Some(inc) = include_edges {
+                    inc.collect_vars(out);
+                }
             }
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
@@ -444,6 +515,16 @@ impl LogicalExpr {
                     b.collect_vars(out);
                 }
             }
+            Self::List(items) => {
+                for item in items {
+                    item.collect_vars(out);
+                }
+            }
+            Self::Dict(entries) => {
+                for (_, val) in entries {
+                    val.collect_vars(out);
+                }
+            }
         }
     }
 
@@ -453,8 +534,17 @@ impl LogicalExpr {
             Self::Var(v) | Self::Property { var: v, .. } => var_mgr.refresh_var(v),
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.refresh_vars(var_mgr),
-            Self::Labels(e) | Self::Properties(e) | Self::Str(e) | Self::Len(e) | Self::Not(e) => {
+            Self::Labels(e) | Self::Properties(e) | Self::Len(e) | Self::Not(e) => {
                 e.refresh_vars(var_mgr)
+            }
+            Self::Str {
+                expr,
+                include_edges,
+            } => {
+                expr.refresh_vars(var_mgr);
+                if let Some(inc) = include_edges {
+                    inc.refresh_vars(var_mgr);
+                }
             }
             Self::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
@@ -519,6 +609,16 @@ impl LogicalExpr {
                     b.refresh_vars(var_mgr);
                 }
             }
+            Self::List(items) => {
+                for item in items {
+                    item.refresh_vars(var_mgr);
+                }
+            }
+            Self::Dict(entries) => {
+                for (_, val) in entries {
+                    val.refresh_vars(var_mgr);
+                }
+            }
         }
     }
 }
@@ -531,7 +631,14 @@ impl fmt::Display for LogicalExpr {
             Self::Property { var, key } => write!(f, "{}.{}", var, key),
             Self::Labels(e) => write!(f, "LABELS({})", e),
             Self::Properties(e) => write!(f, "PROPERTIES({})", e),
-            Self::Str(e) => write!(f, "STR({})", e),
+            Self::Str {
+                expr,
+                include_edges: Some(inc),
+            } => write!(f, "STR({}, {})", expr, inc),
+            Self::Str {
+                expr,
+                include_edges: None,
+            } => write!(f, "STR({})", expr),
             Self::Len(e) => write!(f, "LEN({})", e),
             Self::Normalize {
                 expr,
@@ -589,6 +696,26 @@ impl fmt::Display for LogicalExpr {
             // Decimal's Debug shows raw units; print its value like the other literals.
             Self::Literal(Value::Decimal(d)) => write!(f, "Decimal({})", d),
             Self::Literal(val) => write!(f, "{:?}", val),
+            Self::List(items) => {
+                write!(f, "[")?;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", item)?;
+                }
+                write!(f, "]")
+            }
+            Self::Dict(entries) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}: {}", k, v)?;
+                }
+                write!(f, "}}")
+            }
             Self::Add(l, r) => write!(f, "({} + {})", l, r),
             Self::Sub(l, r) => write!(f, "({} - {})", l, r),
             Self::Mul(l, r) => write!(f, "({} * {})", l, r),
@@ -633,7 +760,10 @@ pub fn log_properties(expr: LogicalExpr) -> LogicalExpr {
 }
 
 pub fn log_str(expr: LogicalExpr) -> LogicalExpr {
-    LogicalExpr::Str(Box::new(expr))
+    LogicalExpr::Str {
+        expr: Box::new(expr),
+        include_edges: None,
+    }
 }
 
 pub fn log_len(expr: LogicalExpr) -> LogicalExpr {
@@ -673,6 +803,14 @@ pub fn log_edit_distance(
 
 pub fn log_val(val: impl Into<Value>) -> LogicalExpr {
     LogicalExpr::Literal(val.into())
+}
+
+pub fn log_list(items: Vec<LogicalExpr>) -> LogicalExpr {
+    LogicalExpr::List(items)
+}
+
+pub fn log_dict(entries: Vec<(String, LogicalExpr)>) -> LogicalExpr {
+    LogicalExpr::Dict(entries)
 }
 
 pub fn log_eq(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {

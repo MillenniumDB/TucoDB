@@ -95,7 +95,12 @@ impl ThompsonNfa {
     /// Compiles `expr` into a classical Thompson fragment `(start, accept)`.
     /// Returns `None` if the fragment recognizes the empty language (e.g., an edge label in a
     /// required position does not exist in `catalog`).
-    fn compile_with<F>(&mut self, expr: &PathExpr, resolve_label: &F) -> Option<(usize, usize)>
+    fn compile_with<F>(
+        &mut self,
+        expr: &PathExpr,
+        resolve_label: &F,
+        wildcard_labels: &[LabelId],
+    ) -> Option<(usize, usize)>
     where
         F: Fn(&str) -> Option<LabelId>,
     {
@@ -114,6 +119,24 @@ impl ThompsonNfa {
                 );
                 Some((s, e))
             }
+            PathExpr::Wildcard { inverse } => {
+                if wildcard_labels.is_empty() {
+                    return None;
+                }
+                let s = self.new_state();
+                let e = self.new_state();
+                for &lid in wildcard_labels {
+                    self.add_sym(
+                        s,
+                        Symbol {
+                            label_id: lid,
+                            inverse: *inverse,
+                        },
+                        e,
+                    );
+                }
+                Some((s, e))
+            }
             PathExpr::Seq(parts) => {
                 if parts.is_empty() {
                     let s = self.new_state();
@@ -121,9 +144,10 @@ impl ThompsonNfa {
                     self.add_eps(s, e);
                     return Some((s, e));
                 }
-                let (first_s, mut cur_e) = self.compile_with(&parts[0], resolve_label)?;
+                let (first_s, mut cur_e) =
+                    self.compile_with(&parts[0], resolve_label, wildcard_labels)?;
                 for part in &parts[1..] {
-                    let (ps, pe) = self.compile_with(part, resolve_label)?;
+                    let (ps, pe) = self.compile_with(part, resolve_label, wildcard_labels)?;
                     self.add_eps(cur_e, ps);
                     cur_e = pe;
                 }
@@ -134,7 +158,7 @@ impl ThompsonNfa {
                 let e = self.new_state();
                 let mut any = false;
                 for br in branches {
-                    if let Some((bs, be)) = self.compile_with(br, resolve_label) {
+                    if let Some((bs, be)) = self.compile_with(br, resolve_label, wildcard_labels) {
                         self.add_eps(s, bs);
                         self.add_eps(be, e);
                         any = true;
@@ -154,7 +178,7 @@ impl ThompsonNfa {
 
                 // Unroll `min` required copies
                 for _ in 0..*min {
-                    let (is, ie) = self.compile_with(inner, resolve_label)?;
+                    let (is, ie) = self.compile_with(inner, resolve_label, wildcard_labels)?;
                     self.add_eps(cur, is);
                     cur = ie;
                 }
@@ -164,7 +188,9 @@ impl ThompsonNfa {
                         // Classical Thompson Kleene star tail (0 or more repetitions)
                         let end = self.new_state();
                         self.add_eps(cur, end);
-                        if let Some((is, ie)) = self.compile_with(inner, resolve_label) {
+                        if let Some((is, ie)) =
+                            self.compile_with(inner, resolve_label, wildcard_labels)
+                        {
                             self.add_eps(cur, is);
                             self.add_eps(ie, is);
                             self.add_eps(ie, end);
@@ -176,7 +202,9 @@ impl ThompsonNfa {
                         let end = self.new_state();
                         self.add_eps(cur, end);
                         for _ in 0..extra {
-                            if let Some((is, ie)) = self.compile_with(inner, resolve_label) {
+                            if let Some((is, ie)) =
+                                self.compile_with(inner, resolve_label, wildcard_labels)
+                            {
                                 self.add_eps(cur, is);
                                 self.add_eps(ie, end);
                                 cur = ie;
@@ -223,10 +251,19 @@ impl RpqDfa {
     /// Returns `Ok(None)` if no path can ever match (empty language), and an error if the
     /// pattern needs more than [`MAX_DFA_STATES`] states.
     pub fn try_compile(expr: &PathExpr, catalog: &GraphCatalog) -> Result<Option<Self>> {
-        Self::try_compile_with(expr, |label| {
-            let lid = catalog.get_label_id(label);
-            lid.is_valid().then_some(lid)
-        })
+        let wildcard_labels = if expr.contains_wildcard() {
+            catalog.edge_label_ids()
+        } else {
+            Vec::new()
+        };
+        Self::try_compile_with_wildcard(
+            expr,
+            |label| {
+                let lid = catalog.get_label_id(label);
+                lid.is_valid().then_some(lid)
+            },
+            &wildcard_labels,
+        )
     }
 
     /// Like [`RpqDfa::try_compile`], returning `None` for an empty language.
@@ -253,9 +290,22 @@ impl RpqDfa {
     where
         F: Fn(&str) -> Option<LabelId>,
     {
+        Self::try_compile_with_wildcard(expr, resolve_label, &[])
+    }
+
+    /// Compiles `expr` using a custom label resolver and explicit wildcard label set.
+    pub fn try_compile_with_wildcard<F>(
+        expr: &PathExpr,
+        resolve_label: F,
+        wildcard_labels: &[LabelId],
+    ) -> Result<Option<Self>>
+    where
+        F: Fn(&str) -> Option<LabelId>,
+    {
         // 1. Classical Thompson NFA construction
         let mut nfa = ThompsonNfa::new();
-        let Some((nfa_start, nfa_accept)) = nfa.compile_with(expr, &resolve_label) else {
+        let Some((nfa_start, nfa_accept)) = nfa.compile_with(expr, &resolve_label, wildcard_labels)
+        else {
             return Ok(None);
         };
 

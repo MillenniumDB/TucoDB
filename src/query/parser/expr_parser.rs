@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
@@ -382,6 +383,8 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 self.expect(&TokenKind::RPar)?;
                 Ok(inner)
             }
+            TokenKind::LBracket => self.parse_list_literal(),
+            TokenKind::LBrace => self.parse_dict_literal(),
             TokenKind::Not => {
                 self.advance();
                 let inner = self.parse(30)?;
@@ -423,6 +426,90 @@ impl<'a, 'b> ExprParser<'a, 'b> {
         }
     }
 
+    fn parse_list_literal(&mut self) -> Result<LogicalExpr, String> {
+        self.expect(&TokenKind::LBracket)?;
+        let mut items = Vec::new();
+        if self.peek().kind == TokenKind::RBracket {
+            self.advance();
+            return Ok(LogicalExpr::Literal(Value::List(Vec::new())));
+        }
+        loop {
+            items.push(self.parse(0)?);
+            if self.peek().kind == TokenKind::Comma {
+                self.advance();
+                if self.peek().kind == TokenKind::RBracket {
+                    self.advance();
+                    break;
+                }
+            } else {
+                self.expect(&TokenKind::RBracket)?;
+                break;
+            }
+        }
+        if items.iter().all(|e| matches!(e, LogicalExpr::Literal(_))) {
+            let vals = items
+                .into_iter()
+                .map(|e| match e {
+                    LogicalExpr::Literal(v) => v,
+                    _ => unreachable!(),
+                })
+                .collect();
+            Ok(LogicalExpr::Literal(Value::List(vals)))
+        } else {
+            Ok(LogicalExpr::List(items))
+        }
+    }
+
+    fn parse_dict_literal(&mut self) -> Result<LogicalExpr, String> {
+        self.expect(&TokenKind::LBrace)?;
+        let mut entries = Vec::new();
+        if self.peek().kind == TokenKind::RBrace {
+            self.advance();
+            return Ok(LogicalExpr::Literal(Value::Dict(BTreeMap::new())));
+        }
+        loop {
+            let key_tok = self.advance().clone();
+            let key = match key_tok.kind {
+                TokenKind::Ident(s) | TokenKind::String(s) => s,
+                other => {
+                    return Err(format!(
+                        "Expected dict key (identifier or string literal) inside '{{...}}', found '{:?}' at line {}, col {} (quote keywords like \"key\")",
+                        other, key_tok.span.line, key_tok.span.col
+                    ));
+                }
+            };
+            self.expect(&TokenKind::Colon)?;
+            let val = self.parse(0)?;
+            entries.push((key, val));
+
+            if self.peek().kind == TokenKind::Comma {
+                self.advance();
+                if self.peek().kind == TokenKind::RBrace {
+                    self.advance();
+                    break;
+                }
+            } else {
+                self.expect(&TokenKind::RBrace)?;
+                break;
+            }
+        }
+        if entries
+            .iter()
+            .all(|(_, v)| matches!(v, LogicalExpr::Literal(_)))
+        {
+            let mut map = BTreeMap::new();
+            for (k, v) in entries {
+                let LogicalExpr::Literal(val) = v else {
+                    unreachable!();
+                };
+                map.insert(k, val);
+            }
+            Ok(LogicalExpr::Literal(Value::Dict(map)))
+        } else {
+            Ok(LogicalExpr::Dict(entries))
+        }
+    }
+
     fn parse_function_call(&mut self, name: String, span: Span) -> Result<LogicalExpr, String> {
         self.advance(); // consume function name
         self.expect(&TokenKind::LPar)?;
@@ -437,8 +524,11 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 Ok(LogicalExpr::Properties(Box::new(arg)))
             }
             "STR" => {
-                let arg = self.parse_single_fn_arg("STR", span)?;
-                Ok(LogicalExpr::Str(Box::new(arg)))
+                let (expr, include_edges) = self.parse_str_fn_args(span)?;
+                Ok(LogicalExpr::Str {
+                    expr: Box::new(expr),
+                    include_edges: include_edges.map(Box::new),
+                })
             }
             "LEN" => {
                 let arg = self.parse_single_fn_arg("LEN", span)?;
@@ -719,6 +809,42 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     fn_name, val_str, msg, span.line, span.col
                 )
             })
+    }
+
+    fn parse_str_fn_args(
+        &mut self,
+        span: Span,
+    ) -> Result<(LogicalExpr, Option<LogicalExpr>), String> {
+        if self.peek().kind == TokenKind::RPar {
+            return Err(format!(
+                "STR() requires 1 or 2 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        let expr = self.parse(0)?;
+        let include_edges = if self.peek().kind == TokenKind::Comma {
+            self.advance(); // consume ','
+            let flag = self.parse(0)?;
+            if let LogicalExpr::Literal(val) = &flag
+                && !matches!(val, Value::Bool(_))
+            {
+                return Err(format!(
+                    "STR() second argument (include_edges) must be a boolean at line {}, col {}",
+                    span.line, span.col
+                ));
+            }
+            Some(flag)
+        } else {
+            None
+        };
+        if self.peek().kind == TokenKind::Comma {
+            return Err(format!(
+                "STR() accepts at most 2 arguments at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        self.expect(&TokenKind::RPar)?;
+        Ok((expr, include_edges))
     }
 
     fn parse_single_fn_arg(&mut self, fn_name: &str, span: Span) -> Result<LogicalExpr, String> {
@@ -1414,19 +1540,39 @@ mod tests {
         let x = var_mgr.vars()[0].clone();
         assert_eq!(
             expr,
-            LogicalExpr::Str(Box::new(LogicalExpr::Property {
-                var: x,
-                key: "count".to_string(),
-            }))
+            LogicalExpr::Str {
+                expr: Box::new(LogicalExpr::Property {
+                    var: x,
+                    key: "count".to_string(),
+                }),
+                include_edges: None,
+            }
         );
 
         let (expr2, var_mgr2) = parse_test_expr("str(?n)");
         let n = var_mgr2.vars()[0].clone();
-        assert_eq!(expr2, LogicalExpr::Str(Box::new(LogicalExpr::Var(n))));
+        assert_eq!(
+            expr2,
+            LogicalExpr::Str {
+                expr: Box::new(LogicalExpr::Var(n)),
+                include_edges: None,
+            }
+        );
+
+        let (expr3, var_mgr3) = parse_test_expr("STR(?p, true)");
+        let p = var_mgr3.vars()[0].clone();
+        assert_eq!(
+            expr3,
+            LogicalExpr::Str {
+                expr: Box::new(LogicalExpr::Var(p)),
+                include_edges: Some(Box::new(LogicalExpr::Literal(Value::Bool(true)))),
+            }
+        );
 
         for (input, expected_err) in [
-            ("STR()", "requires 1 argument"),
-            ("STR(?x, ?y)", "accepts exactly 1 argument"),
+            ("STR()", "requires 1 or 2 arguments"),
+            ("STR(?x, 42)", "must be a boolean"),
+            ("STR(?x, true, false)", "accepts at most 2 arguments"),
         ] {
             let mut lexer = Lexer::new(input);
             let tokens = lexer.tokenize().expect("lexing failed");

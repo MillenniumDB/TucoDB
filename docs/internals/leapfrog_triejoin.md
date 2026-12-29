@@ -438,15 +438,20 @@ Checked index layouts:
 
 Once the first valid candidate order is selected, `build_trie_iter` constructs the `ConcreteTrieIter`s, sorts each level's `participants` by ascending `participant_est_card(rel_cards[i], iter_lvl, total_nodes)`, and extracts `LeapfrogFollower`s.
 
-### 5.4 Intentional Fallbacks to `GreedyOptimizer`
+### 5.4 Mixed BGP Plans & Fallbacks to `GreedyOptimizer`
 
-`try_build` returns `Ok(None)` (falling back cleanly to `IndexNestedLoopJoin`) whenever:
-- Fewer than 2 relations or no shared join variable (`var_counts.values().all(|&c| c < 2)`).
-- BGP contains property range scans (`NodePropertyRange` / `EdgePropertyRange`), RPQ `PathPattern`s, or `DateTime` / tensor property equality lookups.
-- A single edge relation repeats a variable (e.g., self-loop `(?a)-[:E]->(?a)` — cannot bind two columns of the same trie at one depth).
-- An unknown label, key, or value occurs (lets `GreedyOptimizer` emit `EmptyBindingIdIter`).
-- Any relation has 0 free variables (pure existence probe) or a disjoint variable exists outside all relations.
-- No candidate variable order is covered by the stored index permutations (e.g., an edge with free `(From, Label, To)` in that exact order, since `from_label_to_edge` is not materialized).
+When `try_build` returns `Ok(None)` because the BGP mixes Leapfrog-eligible relations with
+property ranges, RPQ `PathPattern`s, self-loops (`(?a)-[:E]->(?a)`), 0-free-var existence probes,
+`DateTime`/tensor property equalities, disjoint variables, or a permutation-incompatible edge,
+`LeapfrogOptimizer::try_partition_mixed` extracts the largest connected Leapfrog-eligible core
+(≥ 2 relations with a shared join variable), wraps it in [`LeapfrogPlan`](../../src/query/optimizer/plans/leapfrog_plan.rs),
+and hands `[LeapfrogPlan, ...remainder_plans]` to `GreedyOptimizer` (`IndexNestedLoopJoinId` /
+`MsBfsJoinId`). `LeapfrogPlan` preserves any anonymous variables needed by remainder plans and
+dynamically adapts if `GreedyOptimizer` places a selective remainder scan before the core.
+
+Only when no eligible connected core of ≥ 2 relations with a shared join variable exists (or an
+unknown label/key short-circuits the BGP to empty) does the planner fall back to pure
+`GreedyOptimizer`.
 
 ---
 
@@ -508,6 +513,5 @@ Equally useful for future contributors are the **rejected optimizations** that r
 
 ### 7.3 Future Work
 
-1. **Hybrid / mixed BGP plans:** Instead of falling back to `GreedyOptimizer` for the entire BGP when a single range predicate, RPQ, self-loop, or 0-free-var existence check is present, run `LeapfrogJoin` on the eligible multi-way core and attach remaining predicates via `IndexNestedLoopJoinId` (or enforce self-loop equality directly on a single `BptTrieIter`).
-2. **Optional 6th edge permutation (`from_label_to_edge`):** Would allow Leapfrog to cover free-label edge patterns ordered `(From, Label, To)` without falling back to `GreedyOptimizer`.
-3. **Batched / vectorized `BindingId` emission:** For queries returning hundreds of thousands of rows (like `clique4_link` / `triangle_dense_link`), amortizing `BGPIter::next` / `ProjectIter::next` virtual call overhead across small blocks of `BindingId` rows could reduce post-join materialization cost.
+1. **Optional 6th edge permutation (`from_label_to_edge`):** Would allow Leapfrog to cover free-label edge patterns ordered `(From, Label, To)` directly in the core instead of splitting that edge into the mixed BGP remainder.
+2. **Batched / vectorized `BindingId` emission:** For queries returning hundreds of thousands of rows (like `clique4_link` / `triangle_dense_link`), amortizing `BGPIter::next` / `ProjectIter::next` virtual call overhead across small blocks of `BindingId` rows could reduce post-join materialization cost.

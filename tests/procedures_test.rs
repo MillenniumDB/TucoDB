@@ -221,8 +221,11 @@ fn call_rejects_invalid_calls() {
             "CALL BM25_SEARCH(\"idx\", \"q\", limit=5, \"A\")",
             "Positional arguments must come before named ones in CALL BM25_SEARCH",
         ),
-        // The old `{name: value}` format.
-        ("CALL BM25_SEARCH(\"idx\", \"q\", {limit: 5})", "LBrace"),
+        // The old `{name: value}` options format is rejected (dict literals are not options maps).
+        (
+            "CALL BM25_SEARCH(\"idx\", \"q\", {\"limit\": 5})",
+            "BM25_SEARCH limit must be a non-negative integer",
+        ),
         (
             "CALL HYBRID_SEARCH(\"i\", \"q\", dense_query=1)",
             "HYBRID_SEARCH is missing the argument \"dense_property\"",

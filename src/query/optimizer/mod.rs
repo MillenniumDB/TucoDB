@@ -20,10 +20,10 @@ use crate::query::executor::binding_iter::{
     ShowTextIndexesIter, SingleResultBindingIter, Slice, TensorTopKScan, TopK, UnionIter,
 };
 use crate::query::expr::{
-    AddExpr, AndExpr, BindingExpr, Bm25IndexArg, Bm25ScoreExpr, ConstantExpr, DivExpr,
+    AddExpr, AndExpr, BindingExpr, Bm25IndexArg, Bm25ScoreExpr, ConstantExpr, DictExpr, DivExpr,
     EditDistanceExpr, EditDistanceMetric, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LenExpr,
-    LtExpr, LteExpr, ModExpr, MulExpr, NormalizeExpr, NormalizeForm, NotEqExpr, NotExpr, OrExpr,
-    ParamExpr, PropertiesExpr, RegexExpr, StrExpr, SubExpr, TensorDistanceExpr,
+    ListExpr, LtExpr, LteExpr, ModExpr, MulExpr, NormalizeExpr, NormalizeForm, NotEqExpr, NotExpr,
+    OrExpr, ParamExpr, PropertiesExpr, RegexExpr, StrExpr, SubExpr, TensorDistanceExpr,
     TensorPropDistanceExpr, TensorQueryArg, VarExpr, compile_regex,
 };
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
@@ -33,8 +33,8 @@ pub use crate::query::optimizer::join_order::{GreedyOptimizer, LeapfrogOptimizer
 pub use crate::query::optimizer::plan::Plan;
 use crate::query::optimizer::plans::property_eq::equality_value_ranges;
 use crate::query::optimizer::plans::{
-    DisjointNodePlan, EdgePlan, EdgePropertyPlan, EdgePropertyRangePlan, NodeLabelPlan,
-    NodePropertyPlan, NodePropertyRangePlan, PathPlan, TensorExactPlan,
+    DisjointNodePlan, EdgePlan, EdgePropertyPlan, EdgePropertyRangePlan, LeapfrogPlan,
+    NodeLabelPlan, NodePropertyPlan, NodePropertyRangePlan, PathPlan, TensorExactPlan,
 };
 pub use crate::query::optimizer::rewriter::rewrite_logical_plan;
 use crate::query::params::Params;
@@ -324,7 +324,17 @@ impl Optimizer {
                     Ok(Box::new(PropertiesExpr::new(self.lower_expr(inner)?)))
                 }
             }
-            LogicalExpr::Str(inner) => Ok(Box::new(StrExpr::new(self.lower_expr(inner)?))),
+            LogicalExpr::Str {
+                expr,
+                include_edges,
+            } => {
+                let inner = self.lower_expr(expr)?;
+                let inc = include_edges
+                    .as_deref()
+                    .map(|e| self.lower_expr(e))
+                    .transpose()?;
+                Ok(Box::new(StrExpr::with_include_edges(inner, inc)))
+            }
             LogicalExpr::Len(inner) => Ok(Box::new(LenExpr::new(self.lower_expr(inner)?))),
             LogicalExpr::Normalize { expr, form } => {
                 let inner = self.lower_expr(expr)?;
@@ -486,6 +496,20 @@ impl Optimizer {
                 }
             }
             LogicalExpr::Literal(val) => Ok(Box::new(ConstantExpr::new(val.clone()))),
+            LogicalExpr::List(items) => {
+                let lowered = items
+                    .iter()
+                    .map(|e| self.lower_expr(e))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Box::new(ListExpr::new(lowered)))
+            }
+            LogicalExpr::Dict(entries) => {
+                let lowered = entries
+                    .iter()
+                    .map(|(k, v)| Ok((k.clone(), self.lower_expr(v)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Box::new(DictExpr::new(lowered)))
+            }
             LogicalExpr::Eq(l, r) => Ok(Box::new(EqExpr::new(
                 self.lower_expr(l)?,
                 self.lower_expr(r)?,
@@ -549,6 +573,248 @@ impl Optimizer {
         }
     }
 
+    /// Attempts to plan an `Op::Optional`, `Op::SemiJoin`, or `Op::AntiJoin` using a
+    /// build-and-probe [`HashJoin`] (`LeftOuter` / `Semi` / `Anti`) when the right-hand subplan
+    /// cannot be efficiently indexed per outer row:
+    ///
+    /// 1. **Non-indexable RHS** (`GROUP BY`, `UNION`, `ORDER BY`, `TopK`, `RETURN`, `HashJoin`,
+    ///    optionally wrapped in `WHERE`/`HAVING`/`LET`) sharing join variable(s) with `left`.
+    /// 2. **Disconnected equi-join RHS**: `Op::Where { op: inner, expr }` where `inner` shares no
+    ///    variables with `left` and `expr` connects them only via conjunctive `L == R` equalities
+    ///    (plus optional right-only filters).
+    fn try_optimize_hash_outer_semi_anti(
+        &mut self,
+        left: &Op,
+        right: &Op,
+        kind: HashJoinKind,
+    ) -> Result<Option<Box<dyn BindingIter>>> {
+        let outer_bound = self.safe_assigned_vars.clone();
+        let left_all = left.get_all_vars();
+        let mut left_avail = outer_bound.clone();
+        left_avail.extend(left_all.iter().cloned());
+        let left_only: HashSet<Var> = left_all
+            .iter()
+            .filter(|v| !outer_bound.contains(*v))
+            .cloned()
+            .collect();
+
+        // Strategy 1: Non-indexable RHS (GroupBy, Union, OrderBy, TopK, Return, HashJoin)
+        if is_non_indexable_rhs(right) {
+            let right_out = op_output_vars(right);
+            let right_ref = right.get_referenced_vars();
+            let ignores_outer = rhs_ignores_outer_scope(right);
+
+            let (scope_vars, mut join_vars): (&HashSet<Var>, Vec<Var>) = if ignores_outer {
+                let jv: Vec<Var> = left_avail
+                    .iter()
+                    .filter(|v| right_out.contains(*v))
+                    .cloned()
+                    .collect();
+                (&left_avail, jv)
+            } else {
+                let jv: Vec<Var> = left_only
+                    .iter()
+                    .filter(|v| right_out.contains(*v))
+                    .cloned()
+                    .collect();
+                (&left_only, jv)
+            };
+            join_vars.sort_by_key(|v| v.id);
+
+            let join_set: HashSet<Var> = join_vars.iter().cloned().collect();
+            let has_non_key_corr = right_ref
+                .iter()
+                .any(|v| scope_vars.contains(v) && !join_set.contains(v));
+
+            if !join_vars.is_empty() && !has_non_key_corr {
+                let left_raw = self.optimize_inner(left)?;
+                let left_iter = self.apply_pending_properties(left_raw);
+
+                let saved_safe =
+                    std::mem::replace(&mut self.safe_assigned_vars, outer_bound.clone());
+                let saved_pending_props = std::mem::take(&mut self.pending_properties);
+                let saved_assigned_props = std::mem::take(&mut self.assigned_properties);
+                let saved_pending_labels = std::mem::take(&mut self.pending_labels);
+                let saved_assigned_labels = std::mem::take(&mut self.assigned_labels);
+                let saved_pending_ent_props = std::mem::take(&mut self.pending_entity_properties);
+                let saved_assigned_ent_props = std::mem::take(&mut self.assigned_entity_properties);
+
+                let right_raw = self.optimize_inner(right)?;
+                let right_iter = self.apply_pending_properties(right_raw);
+
+                self.safe_assigned_vars = saved_safe;
+                self.pending_properties = saved_pending_props;
+                self.assigned_properties = saved_assigned_props;
+                self.pending_labels = saved_pending_labels;
+                self.assigned_labels = saved_assigned_labels;
+                self.pending_entity_properties = saved_pending_ent_props;
+                self.assigned_entity_properties = saved_assigned_ent_props;
+
+                let mut right_out_vars: Vec<Var> = if kind == HashJoinKind::LeftOuter {
+                    right_out
+                        .into_iter()
+                        .filter(|v| !left_avail.contains(v))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                right_out_vars.sort_by_key(|v| v.id);
+
+                if kind == HashJoinKind::LeftOuter {
+                    self.safe_assigned_vars
+                        .extend(right_out_vars.iter().cloned());
+                }
+
+                return Ok(Some(
+                    self.wrap_iter(Box::new(
+                        HashJoin::new(
+                            left_iter,
+                            right_iter,
+                            join_vars.clone(),
+                            join_vars,
+                            right_out_vars,
+                            kind,
+                        )
+                        .with_match_nulls(false),
+                    )),
+                ));
+            }
+        }
+
+        // Strategy 2: Disconnected RHS `Op::Where { op: inner, expr }` connected only by `L == R`
+        if let Op::Where { op: inner, expr } = right {
+            let inner_all = inner.get_all_vars();
+            let inner_ref = inner.get_referenced_vars();
+            let disconnected = !inner_all.iter().any(|v| left_only.contains(v))
+                && !inner_ref.iter().any(|v| left_only.contains(v));
+
+            if disconnected && !left_only.is_empty() && !inner_all.is_empty() {
+                let mut right_avail = outer_bound.clone();
+                right_avail.extend(inner_all.iter().cloned());
+                let right_only: HashSet<Var> = inner_all
+                    .iter()
+                    .filter(|v| !outer_bound.contains(*v))
+                    .cloned()
+                    .collect();
+
+                let mut conjuncts = Vec::new();
+                flatten_and_ref(expr, &mut conjuncts);
+
+                let mut left_key_exprs: Vec<LogicalExpr> = Vec::new();
+                let mut right_key_exprs: Vec<LogicalExpr> = Vec::new();
+                let mut right_filters: Vec<LogicalExpr> = Vec::new();
+                let mut eligible = true;
+
+                for c in conjuncts {
+                    if let LogicalExpr::Eq(lhs, rhs) = c
+                        && !expr_has_exists_or_agg(lhs)
+                        && !expr_has_exists_or_agg(rhs)
+                    {
+                        let mut lvars = HashSet::new();
+                        lhs.collect_vars(&mut lvars);
+                        let mut rvars = HashSet::new();
+                        rhs.collect_vars(&mut rvars);
+
+                        let lhs_is_left = lvars.iter().all(|v| left_avail.contains(v))
+                            && lvars.iter().any(|v| left_only.contains(v));
+                        let rhs_is_right = rvars.iter().all(|v| right_avail.contains(v))
+                            && rvars.iter().any(|v| right_only.contains(v));
+                        let lhs_is_right = lvars.iter().all(|v| right_avail.contains(v))
+                            && lvars.iter().any(|v| right_only.contains(v));
+                        let rhs_is_left = rvars.iter().all(|v| left_avail.contains(v))
+                            && rvars.iter().any(|v| left_only.contains(v));
+
+                        if lhs_is_left && rhs_is_right {
+                            left_key_exprs.push((**lhs).clone());
+                            right_key_exprs.push((**rhs).clone());
+                            continue;
+                        }
+                        if lhs_is_right && rhs_is_left {
+                            left_key_exprs.push((**rhs).clone());
+                            right_key_exprs.push((**lhs).clone());
+                            continue;
+                        }
+                    }
+
+                    let mut cvars = HashSet::new();
+                    c.collect_vars(&mut cvars);
+                    if cvars.iter().all(|v| right_avail.contains(v))
+                        && !cvars.iter().any(|v| left_only.contains(v))
+                    {
+                        right_filters.push(c.clone());
+                    } else {
+                        eligible = false;
+                        break;
+                    }
+                }
+
+                if eligible && !left_key_exprs.is_empty() {
+                    let left_raw = self.optimize_inner(left)?;
+                    let (left_iter, left_key_vars) =
+                        self.materialize_key_exprs(left_raw, &left_key_exprs)?;
+
+                    let right_plan = if let Some(filter_expr) = rebuild_and_exprs(right_filters) {
+                        Op::Where {
+                            op: Box::new((**inner).clone()),
+                            expr: filter_expr,
+                        }
+                    } else {
+                        (**inner).clone()
+                    };
+
+                    let saved_safe =
+                        std::mem::replace(&mut self.safe_assigned_vars, outer_bound.clone());
+                    let saved_pending_props = std::mem::take(&mut self.pending_properties);
+                    let saved_assigned_props = std::mem::take(&mut self.assigned_properties);
+                    let saved_pending_labels = std::mem::take(&mut self.pending_labels);
+                    let saved_assigned_labels = std::mem::take(&mut self.assigned_labels);
+                    let saved_pending_ent_props =
+                        std::mem::take(&mut self.pending_entity_properties);
+                    let saved_assigned_ent_props =
+                        std::mem::take(&mut self.assigned_entity_properties);
+
+                    let right_raw = self.optimize_inner(&right_plan)?;
+                    let (right_iter, right_key_vars) =
+                        self.materialize_key_exprs(right_raw, &right_key_exprs)?;
+
+                    self.safe_assigned_vars = saved_safe;
+                    self.pending_properties = saved_pending_props;
+                    self.assigned_properties = saved_assigned_props;
+                    self.pending_labels = saved_pending_labels;
+                    self.assigned_labels = saved_assigned_labels;
+                    self.pending_entity_properties = saved_pending_ent_props;
+                    self.assigned_entity_properties = saved_assigned_ent_props;
+
+                    let mut right_out_vars: Vec<Var> = if kind == HashJoinKind::LeftOuter {
+                        inner_all
+                            .into_iter()
+                            .filter(|v| !left_avail.contains(v))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    right_out_vars.sort_by_key(|v| v.id);
+
+                    if kind == HashJoinKind::LeftOuter {
+                        self.safe_assigned_vars
+                            .extend(right_out_vars.iter().cloned());
+                    }
+
+                    return Ok(Some(self.wrap_iter(Box::new(HashJoin::new(
+                        left_iter,
+                        right_iter,
+                        left_key_vars,
+                        right_key_vars,
+                        right_out_vars,
+                        kind,
+                    )))));
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
     /// Optimizes a correlated subplan (used by `OPTIONAL`, `SemiJoin`, `AntiJoin`, and `ExistsExpr`)
     /// without mutating the outer scope's `safe_assigned_vars` or pending property queues.
     fn optimize_scoped_subplan(&mut self, sub_op: &Op) -> Result<Box<dyn BindingIter>> {
@@ -574,6 +840,203 @@ impl Optimizer {
         Ok(iter)
     }
 
+    /// Converts every pattern clause of `bgp` into its base [`Plan`] nodes.
+    /// Returns `Ok(None)` if any referenced label, property key, tensor, or equality value
+    /// cannot match anything in the catalog (short-circuiting the BGP to empty).
+    fn build_bgp_base_plans(
+        &self,
+        bgp: &crate::query::logical::pattern::OpBasicGraphPattern,
+    ) -> Result<Option<Vec<Box<dyn Plan>>>> {
+        let mut base_plans: Vec<Box<dyn Plan>> = Vec::new();
+
+        // 1. Node labels
+        for nl in &bgp.node_labels {
+            let label_target = match &nl.label {
+                VarOr::Var(v) => VarOr::Var(v.clone()),
+                VarOr::Term(name) => {
+                    let lid = self.catalog.get_label_id(name);
+                    if !lid.is_valid() {
+                        return Ok(None);
+                    }
+                    VarOr::Term(lid)
+                }
+            };
+            base_plans.push(Box::new(NodeLabelPlan::new(
+                self.catalog.clone(),
+                nl.node.clone(),
+                label_target,
+            )));
+        }
+
+        // 2. Edges
+        for edge in &bgp.edges {
+            let label_target = match &edge.label {
+                VarOr::Var(v) => VarOr::Var(v.clone()),
+                VarOr::Term(name) => {
+                    let lid = self.catalog.get_label_id(name);
+                    if !lid.is_valid() {
+                        return Ok(None);
+                    }
+                    VarOr::Term(lid)
+                }
+            };
+            base_plans.push(Box::new(EdgePlan::new(
+                self.catalog.clone(),
+                edge.from.clone(),
+                edge.to.clone(),
+                label_target,
+                edge.edge.clone(),
+            )));
+        }
+
+        // 3. Node properties (fixed constant property values in pattern)
+        for np in &bgp.node_properties {
+            let kid = self.catalog.get_key_id(&np.key);
+            if !kid.is_valid() {
+                return Ok(None);
+            }
+            if let Value::Tensor(tensor) = &np.value {
+                let ids = self
+                    .catalog
+                    .find_entities_with_tensor_property(kid, false, tensor)?;
+                match &np.node {
+                    VarOr::Term(nid) => {
+                        if ids.binary_search(&nid.id).is_err() {
+                            return Ok(None);
+                        }
+                    }
+                    VarOr::Var(var) => {
+                        if ids.is_empty() {
+                            return Ok(None);
+                        }
+                        base_plans.push(Box::new(TensorExactPlan::new(
+                            var.clone(),
+                            np.key.clone(),
+                            ids,
+                        )));
+                    }
+                }
+                continue;
+            }
+            let values = equality_value_ranges(&self.catalog, &np.value)?;
+            if values.is_empty() {
+                return Ok(None);
+            }
+            base_plans.push(Box::new(NodePropertyPlan::new(
+                self.catalog.clone(),
+                np.node.clone(),
+                kid,
+                values,
+            )));
+        }
+
+        // 4. Edge properties
+        for ep in &bgp.edge_properties {
+            let kid = self.catalog.get_key_id(&ep.key);
+            if !kid.is_valid() {
+                return Ok(None);
+            }
+            if let Value::Tensor(tensor) = &ep.value {
+                let ids = self
+                    .catalog
+                    .find_entities_with_tensor_property(kid, true, tensor)?;
+                match &ep.edge {
+                    VarOr::Term(eid) => {
+                        if ids.binary_search(&eid.id).is_err() {
+                            return Ok(None);
+                        }
+                    }
+                    VarOr::Var(var) => {
+                        if ids.is_empty() {
+                            return Ok(None);
+                        }
+                        base_plans.push(Box::new(TensorExactPlan::new(
+                            var.clone(),
+                            ep.key.clone(),
+                            ids,
+                        )));
+                    }
+                }
+                continue;
+            }
+            let values = equality_value_ranges(&self.catalog, &ep.value)?;
+            if values.is_empty() {
+                return Ok(None);
+            }
+            base_plans.push(Box::new(EdgePropertyPlan::new(
+                self.catalog.clone(),
+                ep.edge.clone(),
+                kid,
+                values,
+            )));
+        }
+
+        // 4b. Pushed-down property range scans
+        for nr in &bgp.node_property_ranges {
+            let kid = self.catalog.get_key_id(&nr.key);
+            if !kid.is_valid() {
+                return Ok(None);
+            }
+            base_plans.push(Box::new(NodePropertyRangePlan::new(
+                self.catalog.clone(),
+                nr.node.clone(),
+                kid,
+                nr.min.clone(),
+                nr.max.clone(),
+            )));
+        }
+        for er in &bgp.edge_property_ranges {
+            let kid = self.catalog.get_key_id(&er.key);
+            if !kid.is_valid() {
+                return Ok(None);
+            }
+            base_plans.push(Box::new(EdgePropertyRangePlan::new(
+                self.catalog.clone(),
+                er.edge.clone(),
+                kid,
+                er.min.clone(),
+                er.max.clone(),
+            )));
+        }
+
+        // 4c. Variable-length Regular Path Queries (RPQs)
+        for path in &bgp.paths {
+            let materialize_path = path
+                .path_var
+                .as_ref()
+                .is_some_and(|pv| self.path_var_usage(pv) == PathVarUsage::Full);
+            base_plans.push(Box::new(
+                PathPlan::new(
+                    self.catalog.clone(),
+                    path.from.clone(),
+                    path.to.clone(),
+                    path.path_var.clone(),
+                    path.mode,
+                    path.expr.clone(),
+                )?
+                .with_materialize_path(materialize_path),
+            ));
+        }
+
+        // 5. Disjoint vars
+        let mut join_vars = HashSet::new();
+        for plan in &base_plans {
+            for v in plan.get_vars() {
+                join_vars.insert(v);
+            }
+        }
+        for dv in &bgp.disjoint_vars {
+            if !join_vars.contains(dv) && !self.safe_assigned_vars.contains(dv) {
+                base_plans.push(Box::new(DisjointNodePlan::new(
+                    self.catalog.clone(),
+                    dv.clone(),
+                )));
+            }
+        }
+
+        Ok(Some(base_plans))
+    }
+
     pub fn optimize(&mut self, op: &Op) -> Result<Box<dyn BindingIter>> {
         self.optimize_with_params(op, &Params::new())
     }
@@ -581,198 +1044,9 @@ impl Optimizer {
     fn optimize_inner(&mut self, op: &Op) -> Result<Box<dyn BindingIter>> {
         match op {
             Op::BasicGraphPattern(bgp) => {
-                let mut base_plans: Vec<Box<dyn Plan>> = Vec::new();
-
-                // 1. Node labels
-                for nl in &bgp.node_labels {
-                    let label_target = match &nl.label {
-                        VarOr::Var(v) => VarOr::Var(v.clone()),
-                        VarOr::Term(name) => {
-                            let lid = self.catalog.get_label_id(name);
-                            if !lid.is_valid() {
-                                return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                            }
-                            VarOr::Term(lid)
-                        }
-                    };
-                    base_plans.push(Box::new(NodeLabelPlan::new(
-                        self.catalog.clone(),
-                        nl.node.clone(),
-                        label_target,
-                    )));
-                }
-
-                // 2. Edges
-                for edge in &bgp.edges {
-                    let label_target = match &edge.label {
-                        VarOr::Var(v) => VarOr::Var(v.clone()),
-                        VarOr::Term(name) => {
-                            let lid = self.catalog.get_label_id(name);
-                            if !lid.is_valid() {
-                                return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                            }
-                            VarOr::Term(lid)
-                        }
-                    };
-                    base_plans.push(Box::new(EdgePlan::new(
-                        self.catalog.clone(),
-                        edge.from.clone(),
-                        edge.to.clone(),
-                        label_target,
-                        edge.edge.clone(),
-                    )));
-                }
-
-                // 3. Node properties (fixed constant property values in pattern)
-                for np in &bgp.node_properties {
-                    let kid = self.catalog.get_key_id(&np.key);
-                    if !kid.is_valid() {
-                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                    }
-                    if let Value::Tensor(tensor) = &np.value {
-                        let ids = self.catalog.find_entities_with_tensor_property(
-                            kid,
-                            false,
-                            tensor,
-                        )?;
-                        match &np.node {
-                            VarOr::Term(nid) => {
-                                if ids.binary_search(&nid.id).is_err() {
-                                    return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                                }
-                            }
-                            VarOr::Var(var) => {
-                                if ids.is_empty() {
-                                    return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                                }
-                                base_plans.push(Box::new(TensorExactPlan::new(
-                                    var.clone(),
-                                    np.key.clone(),
-                                    ids,
-                                )));
-                            }
-                        }
-                        continue;
-                    }
-                    // Every stored encoding equal to the value under `==` (Int/Double/Decimal).
-                    let values = equality_value_ranges(&self.catalog, &np.value)?;
-                    if values.is_empty() {
-                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                    }
-                    base_plans.push(Box::new(NodePropertyPlan::new(
-                        self.catalog.clone(),
-                        np.node.clone(),
-                        kid,
-                        values,
-                    )));
-                }
-
-                // 4. Edge properties
-                for ep in &bgp.edge_properties {
-                    let kid = self.catalog.get_key_id(&ep.key);
-                    if !kid.is_valid() {
-                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                    }
-                    if let Value::Tensor(tensor) = &ep.value {
-                        let ids = self.catalog.find_entities_with_tensor_property(
-                            kid,
-                            true,
-                            tensor,
-                        )?;
-                        match &ep.edge {
-                            VarOr::Term(eid) => {
-                                if ids.binary_search(&eid.id).is_err() {
-                                    return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                                }
-                            }
-                            VarOr::Var(var) => {
-                                if ids.is_empty() {
-                                    return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                                }
-                                base_plans.push(Box::new(TensorExactPlan::new(
-                                    var.clone(),
-                                    ep.key.clone(),
-                                    ids,
-                                )));
-                            }
-                        }
-                        continue;
-                    }
-                    // Every stored encoding equal to the value under `==` (Int/Double/Decimal).
-                    let values = equality_value_ranges(&self.catalog, &ep.value)?;
-                    if values.is_empty() {
-                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                    }
-                    base_plans.push(Box::new(EdgePropertyPlan::new(
-                        self.catalog.clone(),
-                        ep.edge.clone(),
-                        kid,
-                        values,
-                    )));
-                }
-
-                // 4b. Pushed-down numeric property range scans
-                for nr in &bgp.node_property_ranges {
-                    let kid = self.catalog.get_key_id(&nr.key);
-                    if !kid.is_valid() {
-                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                    }
-                    base_plans.push(Box::new(NodePropertyRangePlan::new(
-                        self.catalog.clone(),
-                        nr.node.clone(),
-                        kid,
-                        nr.min.clone(),
-                        nr.max.clone(),
-                    )));
-                }
-                for er in &bgp.edge_property_ranges {
-                    let kid = self.catalog.get_key_id(&er.key);
-                    if !kid.is_valid() {
-                        return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
-                    }
-                    base_plans.push(Box::new(EdgePropertyRangePlan::new(
-                        self.catalog.clone(),
-                        er.edge.clone(),
-                        kid,
-                        er.min.clone(),
-                        er.max.clone(),
-                    )));
-                }
-
-                // 4c. Variable-length Regular Path Queries (RPQs)
-                for path in &bgp.paths {
-                    let materialize_path = path
-                        .path_var
-                        .as_ref()
-                        .is_some_and(|pv| self.path_var_usage(pv) == PathVarUsage::Full);
-                    base_plans.push(Box::new(
-                        PathPlan::new(
-                            self.catalog.clone(),
-                            path.from.clone(),
-                            path.to.clone(),
-                            path.path_var.clone(),
-                            path.mode,
-                            path.expr.clone(),
-                        )?
-                        .with_materialize_path(materialize_path),
-                    ));
-                }
-
-                // 5. Disjoint vars
-                let mut join_vars = HashSet::new();
-                for plan in &base_plans {
-                    for v in plan.get_vars() {
-                        join_vars.insert(v);
-                    }
-                }
-                for dv in &bgp.disjoint_vars {
-                    if !join_vars.contains(dv) && !self.safe_assigned_vars.contains(dv) {
-                        base_plans.push(Box::new(DisjointNodePlan::new(
-                            self.catalog.clone(),
-                            dv.clone(),
-                        )));
-                    }
-                }
+                let Some(mut base_plans) = self.build_bgp_base_plans(bgp)? else {
+                    return Ok(self.wrap_iter(Box::new(EmptyBindingIter::new())));
+                };
 
                 if base_plans.is_empty() {
                     return Ok(self.wrap_iter(Box::new(SingleResultBindingIter::new())));
@@ -826,6 +1100,39 @@ impl Optimizer {
                             input_vars,
                         ),
                     )));
+                }
+
+                // Mixed BGP plan: run LeapfrogJoin on the eligible connected multi-way core and
+                // let GreedyOptimizer attach remaining relations (ranges, RPQs, self-loops,
+                // 0-free-var checks, etc.) via IndexNestedLoopJoinId / MsBfsJoinId.
+                if let Some(partition) = LeapfrogOptimizer::try_partition_mixed(
+                    &self.catalog,
+                    bgp,
+                    &self.safe_assigned_vars,
+                )? && let Some(core_fallback) = self.build_bgp_base_plans(&partition.core_bgp)?
+                    && let Some(rem_plans) = self.build_bgp_base_plans(&partition.remainder_bgp)?
+                    && !rem_plans.is_empty()
+                {
+                    let keep_anon_vars = self.referenced_anon_vars.as_ref().map(|ref_anon| {
+                        let mut keep = ref_anon.clone();
+                        for rp in &rem_plans {
+                            keep.extend(rp.get_vars());
+                        }
+                        keep
+                    });
+                    let lf_plan = LeapfrogPlan::new(
+                        self.catalog.clone(),
+                        partition.core_bgp,
+                        core_fallback,
+                        self.safe_assigned_vars.clone(),
+                        keep_anon_vars,
+                        partition.estimated_core_output,
+                    );
+                    let mut mixed_plans: Vec<Box<dyn Plan>> =
+                        Vec::with_capacity(1 + rem_plans.len());
+                    mixed_plans.push(Box::new(lf_plan));
+                    mixed_plans.extend(rem_plans);
+                    base_plans = mixed_plans;
                 }
 
                 // Fallback: GreedyOptimizer (left-deep IndexNestedLoopJoin)
@@ -1101,6 +1408,12 @@ impl Optimizer {
                 Ok(current)
             }
             Op::Optional { left, right } => {
+                if let Some(hj) =
+                    self.try_optimize_hash_outer_semi_anti(left, right, HashJoinKind::LeftOuter)?
+                {
+                    return Ok(hj);
+                }
+
                 let mut left_vars = self.safe_assigned_vars.clone();
                 let left_iter = self.optimize_inner(left)?;
                 let left_iter = self.apply_pending_properties(left_iter);
@@ -1124,12 +1437,22 @@ impl Optimizer {
                 ))))
             }
             Op::SemiJoin { left, right } => {
+                if let Some(hj) =
+                    self.try_optimize_hash_outer_semi_anti(left, right, HashJoinKind::Semi)?
+                {
+                    return Ok(hj);
+                }
                 let left_iter = self.optimize_inner(left)?;
                 let left_iter = self.apply_pending_properties(left_iter);
                 let right_iter = self.optimize_scoped_subplan(right)?;
                 Ok(self.wrap_iter(Box::new(SemiAntiJoin::semi(left_iter, right_iter))))
             }
             Op::AntiJoin { left, right } => {
+                if let Some(hj) =
+                    self.try_optimize_hash_outer_semi_anti(left, right, HashJoinKind::Anti)?
+                {
+                    return Ok(hj);
+                }
                 let left_iter = self.optimize_inner(left)?;
                 let left_iter = self.apply_pending_properties(left_iter);
                 let right_iter = self.optimize_scoped_subplan(right)?;
@@ -2164,10 +2487,18 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
             LogicalExpr::Exists(sub_op) => walk_op(sub_op, referenced, bgp_seen, has_update),
             LogicalExpr::Labels(e)
             | LogicalExpr::Properties(e)
-            | LogicalExpr::Str(e)
             | LogicalExpr::Len(e)
             | LogicalExpr::Not(e) => {
                 walk_expr(e, referenced, bgp_seen, has_update);
+            }
+            LogicalExpr::Str {
+                expr,
+                include_edges,
+            } => {
+                walk_expr(expr, referenced, bgp_seen, has_update);
+                if let Some(inc) = include_edges {
+                    walk_expr(inc, referenced, bgp_seen, has_update);
+                }
             }
             LogicalExpr::Aggregate { expr, .. } => {
                 if let Some(e) = expr {
@@ -2230,6 +2561,16 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
                 }
                 if let Some(b) = b {
                     walk_expr(b, referenced, bgp_seen, has_update);
+                }
+            }
+            LogicalExpr::List(items) => {
+                for item in items {
+                    walk_expr(item, referenced, bgp_seen, has_update);
+                }
+            }
+            LogicalExpr::Dict(entries) => {
+                for (_, v) in entries {
+                    walk_expr(v, referenced, bgp_seen, has_update);
                 }
             }
         }
@@ -2442,10 +2783,18 @@ fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
             }
             LogicalExpr::Labels(e)
             | LogicalExpr::Properties(e)
-            | LogicalExpr::Str(e)
             | LogicalExpr::Len(e)
             | LogicalExpr::Not(e) => {
                 walk_expr(e, map, defined_paths, has_update);
+            }
+            LogicalExpr::Str {
+                expr,
+                include_edges,
+            } => {
+                walk_expr(expr, map, defined_paths, has_update);
+                if let Some(inc) = include_edges {
+                    walk_expr(inc, map, defined_paths, has_update);
+                }
             }
             LogicalExpr::Add(l, r)
             | LogicalExpr::Sub(l, r)
@@ -2501,6 +2850,16 @@ fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
                 }
                 if let Some(b) = b {
                     walk_expr(b, map, defined_paths, has_update);
+                }
+            }
+            LogicalExpr::List(items) => {
+                for item in items {
+                    walk_expr(item, map, defined_paths, has_update);
+                }
+            }
+            LogicalExpr::Dict(entries) => {
+                for (_, v) in entries {
+                    walk_expr(v, map, defined_paths, has_update);
                 }
             }
         }
@@ -2650,4 +3009,156 @@ fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
     let mut has_update = false;
     walk_op(op, &mut map, &mut defined_paths, &mut has_update);
     if has_update { None } else { Some(map) }
+}
+
+fn is_non_indexable_rhs(op: &Op) -> bool {
+    match op {
+        Op::GroupBy { .. }
+        | Op::Union { .. }
+        | Op::OrderBy { .. }
+        | Op::TopK { .. }
+        | Op::Return { .. }
+        | Op::HashJoin { .. } => true,
+        Op::Where { op, .. } | Op::Having { op, .. } | Op::Let { op, .. } => {
+            is_non_indexable_rhs(op)
+        }
+        _ => false,
+    }
+}
+
+fn rhs_ignores_outer_scope(op: &Op) -> bool {
+    match op {
+        Op::Union { .. } => true,
+        Op::Where { op, .. }
+        | Op::Having { op, .. }
+        | Op::Let { op, .. }
+        | Op::OrderBy { op, .. }
+        | Op::TopK { op, .. }
+        | Op::Return { op, .. } => rhs_ignores_outer_scope(op),
+        _ => false,
+    }
+}
+
+fn op_output_vars(op: &Op) -> HashSet<Var> {
+    match op {
+        Op::GroupBy {
+            group_items,
+            aggregates,
+            ..
+        } => {
+            let mut out = HashSet::new();
+            for (_, v) in group_items {
+                out.insert(v.clone());
+            }
+            for agg in aggregates {
+                out.insert(agg.target_var.clone());
+            }
+            out
+        }
+        Op::Union { out_vars, .. } => out_vars.iter().cloned().collect(),
+        Op::Return { projection, .. } => projection.iter().map(|(_, v)| v.clone()).collect(),
+        Op::Where { op, .. }
+        | Op::Having { op, .. }
+        | Op::OrderBy { op, .. }
+        | Op::TopK { op, .. } => op_output_vars(op),
+        Op::Let { op, bindings } => {
+            let mut out = op_output_vars(op);
+            for (v, _) in bindings {
+                out.insert(v.clone());
+            }
+            out
+        }
+        other => other.get_all_vars(),
+    }
+}
+
+fn flatten_and_ref<'a>(expr: &'a LogicalExpr, out: &mut Vec<&'a LogicalExpr>) {
+    match expr {
+        LogicalExpr::And(l, r) => {
+            flatten_and_ref(l, out);
+            flatten_and_ref(r, out);
+        }
+        other => out.push(other),
+    }
+}
+
+fn rebuild_and_exprs(mut exprs: Vec<LogicalExpr>) -> Option<LogicalExpr> {
+    if exprs.is_empty() {
+        return None;
+    }
+    let mut it = exprs.drain(..);
+    let mut acc = it.next().unwrap();
+    for e in it {
+        acc = LogicalExpr::And(Box::new(acc), Box::new(e));
+    }
+    Some(acc)
+}
+
+fn expr_has_exists_or_agg(expr: &LogicalExpr) -> bool {
+    match expr {
+        LogicalExpr::Exists(_) | LogicalExpr::Aggregate { .. } => true,
+        LogicalExpr::Var(_)
+        | LogicalExpr::Param(_)
+        | LogicalExpr::Property { .. }
+        | LogicalExpr::Literal(_) => false,
+        LogicalExpr::Labels(e)
+        | LogicalExpr::Properties(e)
+        | LogicalExpr::Len(e)
+        | LogicalExpr::Not(e) => expr_has_exists_or_agg(e),
+        LogicalExpr::Str {
+            expr,
+            include_edges,
+        } => {
+            expr_has_exists_or_agg(expr)
+                || include_edges.as_deref().is_some_and(expr_has_exists_or_agg)
+        }
+        LogicalExpr::Normalize { expr, form } => {
+            expr_has_exists_or_agg(expr) || form.as_deref().is_some_and(expr_has_exists_or_agg)
+        }
+        LogicalExpr::Regex {
+            text,
+            pattern,
+            flags,
+        } => {
+            expr_has_exists_or_agg(text)
+                || expr_has_exists_or_agg(pattern)
+                || flags.as_deref().is_some_and(expr_has_exists_or_agg)
+        }
+        LogicalExpr::EditDistance { lhs, rhs, metric } => {
+            expr_has_exists_or_agg(lhs)
+                || expr_has_exists_or_agg(rhs)
+                || metric.as_deref().is_some_and(expr_has_exists_or_agg)
+        }
+        LogicalExpr::Bm25Score {
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } => {
+            expr_has_exists_or_agg(object)
+                || expr_has_exists_or_agg(index_name)
+                || expr_has_exists_or_agg(query)
+                || k1.as_deref().is_some_and(expr_has_exists_or_agg)
+                || b.as_deref().is_some_and(expr_has_exists_or_agg)
+        }
+        LogicalExpr::Add(l, r)
+        | LogicalExpr::Sub(l, r)
+        | LogicalExpr::Mul(l, r)
+        | LogicalExpr::Div(l, r)
+        | LogicalExpr::Mod(l, r)
+        | LogicalExpr::Eq(l, r)
+        | LogicalExpr::Neq(l, r)
+        | LogicalExpr::Lt(l, r)
+        | LogicalExpr::Lte(l, r)
+        | LogicalExpr::Gt(l, r)
+        | LogicalExpr::Gte(l, r)
+        | LogicalExpr::And(l, r)
+        | LogicalExpr::Or(l, r)
+        | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
+            expr_has_exists_or_agg(l) || expr_has_exists_or_agg(r)
+        }
+        LogicalExpr::List(items) => items.iter().any(expr_has_exists_or_agg),
+        LogicalExpr::Dict(entries) => entries.iter().any(|(_, v)| expr_has_exists_or_agg(v)),
+    }
 }

@@ -42,11 +42,10 @@
 
 ## Development notes
 
-Active plans, design documents and the roadmap.
+Active plans and design documents.
 
 | Document | Contents |
 | :--- | :--- |
-| [Roadmap](dev/roadmap_pending.md) | What's done and what's next |
 | [Web UI plan](dev/ui_plan.md) | Design decisions and milestones for the browser playground UI |
 | [GCP production design](dev/gcp_cloud_design.md) | Cloud Run + GCS multi-tenant architecture, security and day-2 runbook |
 

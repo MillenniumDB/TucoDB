@@ -1,0 +1,9 @@
+MATCH (?p :Person)
+OPTIONAL {
+    (?p)-[:WorksAt]->(?t)
+    UNION
+    (?p)-[:ContributesTo]->(?t)
+}
+WHERE ?p.city == "Boston" OR ?p.name == "Alice" OR ?p.name == "Carol"
+RETURN ?p.name, ?t.name
+ORDER BY ?p.name ASC, ?t.name ASC

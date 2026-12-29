@@ -31,6 +31,10 @@ pub struct HashJoin {
     right_keys: Vec<Var>,
     right_out_vars: Vec<Var>,
     kind: HashJoinKind,
+    /// When `true` (default, matching MQL `==`), `Null` is an ordinary join key so
+    /// `null == null` matches. When `false` (pattern-variable `OPTIONAL` / `Semi` / `Anti`
+    /// joins), a `Null` key never matches anything.
+    match_nulls: bool,
     hash_table: HashMap<Vec<Value>, Vec<Binding>>,
     current_left: Option<Binding>,
     current_matches: Vec<Binding>,
@@ -54,6 +58,7 @@ impl HashJoin {
             right_keys,
             right_out_vars,
             kind,
+            match_nulls: true,
             hash_table: HashMap::new(),
             current_left: None,
             current_matches: Vec::new(),
@@ -61,16 +66,22 @@ impl HashJoin {
         }
     }
 
+    pub fn with_match_nulls(mut self, match_nulls: bool) -> Self {
+        self.match_nulls = match_nulls;
+        self
+    }
+
     /// The hash key of a row: values equal under `==` always get equal hash keys, but equal
     /// hash keys only mean "candidate" (see [`HashJoin::keys_match`]). Every number becomes
     /// its nearest `f64`: `==` on numbers is exact or goes through `Decimal::to_f64`, so equal
     /// numbers share it, even where `==` is not transitive (a Double equal to two different
-    /// large Decimals). Null is an ordinary key (`null == null`); a row with a NaN key matches
-    /// nothing (`NaN == NaN` is false), so it is left out of the table / never probes it.
-    fn extract_key(binding: &Binding, keys: &[Var]) -> Option<Vec<Value>> {
+    /// large Decimals). Null is an ordinary key when `match_nulls` is true (`null == null`),
+    /// and excluded otherwise; a row with a NaN key matches nothing (`NaN == NaN` is false).
+    fn extract_key(&self, binding: &Binding, keys: &[Var]) -> Option<Vec<Value>> {
         let mut tuple = Vec::with_capacity(keys.len());
         for k in keys {
             tuple.push(match binding.get(k) {
+                Value::Null if !self.match_nulls => return None,
                 Value::Double(d) if d.is_nan() => return None,
                 Value::Double(d) => Value::Double(*d),
                 Value::Int(i) => Value::Double(*i as f64),
@@ -114,7 +125,7 @@ impl BindingIter for HashJoin {
         self.right.begin(ctx)?;
         while self.right.next(ctx)? {
             ctx.check_interrupted()?;
-            if let Some(key) = Self::extract_key(&ctx.binding, &self.right_keys) {
+            if let Some(key) = self.extract_key(&ctx.binding, &self.right_keys) {
                 self.hash_table
                     .entry(key)
                     .or_default()
@@ -148,7 +159,7 @@ impl BindingIter for HashJoin {
             }
 
             let left_binding = ctx.binding.clone();
-            let probe_key = Self::extract_key(&left_binding, &self.left_keys);
+            let probe_key = self.extract_key(&left_binding, &self.left_keys);
             let bucket = probe_key
                 .as_ref()
                 .and_then(|k| self.hash_table.get(k))

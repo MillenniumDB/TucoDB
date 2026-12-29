@@ -94,13 +94,35 @@ impl GraphPath {
         self.format_with_cache(catalog, &mut NameCache::default())
     }
 
+    /// Formats the path including edge IDs on every hop, e.g.:
+    /// `(P1)-[_e0 :Knows]->(P2)<-[_e1 :Follows]-(P3)`.
+    pub fn format_with_catalog_edges(&self, catalog: &GraphCatalog) -> String {
+        self.format_with_cache_edges(catalog, &mut NameCache::default())
+    }
+
     /// Same as [`Self::format_with_catalog`], resolving node and label names through `cache` so
     /// callers formatting many paths (`STR(?p)` over millions of rows, CLI output) pay one catalog
     /// lookup per distinct node instead of one B+Tree descent per node occurrence.
     pub fn format_with_cache(&self, catalog: &GraphCatalog, cache: &mut NameCache) -> String {
-        // Typical rendered hop: `-[:Label]->(Name)`.
-        let mut out = String::with_capacity(16 + self.steps.len() * 24);
-        self.write_with_cache(&mut out, catalog, cache);
+        self.format_with_cache_options(catalog, cache, false)
+    }
+
+    /// Same as [`Self::format_with_catalog_edges`], resolving names through `cache`.
+    pub fn format_with_cache_edges(&self, catalog: &GraphCatalog, cache: &mut NameCache) -> String {
+        self.format_with_cache_options(catalog, cache, true)
+    }
+
+    /// Formats the path through `cache`, optionally including edge IDs (`_e<id>`).
+    pub fn format_with_cache_options(
+        &self,
+        catalog: &GraphCatalog,
+        cache: &mut NameCache,
+        include_edges: bool,
+    ) -> String {
+        // Typical rendered hop: `-[:Label]->(Name)` or `-[_e0 :Label]->(Name)`.
+        let per_step = if include_edges { 32 } else { 24 };
+        let mut out = String::with_capacity(16 + self.steps.len() * per_step);
+        self.write_with_cache_options(&mut out, catalog, cache, include_edges);
         out
     }
 
@@ -111,17 +133,46 @@ impl GraphPath {
         catalog: &GraphCatalog,
         cache: &mut NameCache,
     ) {
+        self.write_with_cache_options(out, catalog, cache, false);
+    }
+
+    /// Appends the edge-inclusive formatted path to `out` (see [`Self::format_with_cache_edges`]).
+    pub fn write_with_cache_edges(
+        &self,
+        out: &mut String,
+        catalog: &GraphCatalog,
+        cache: &mut NameCache,
+    ) {
+        self.write_with_cache_options(out, catalog, cache, true);
+    }
+
+    /// Appends the formatted path to `out`, optionally including edge IDs (`_e<id>`).
+    pub fn write_with_cache_options(
+        &self,
+        out: &mut String,
+        catalog: &GraphCatalog,
+        cache: &mut NameCache,
+        include_edges: bool,
+    ) {
         out.push('(');
         out.push_str(cache.node_name(self.start, catalog));
         out.push(')');
         for step in &self.steps {
             let label = cache.label_name(step.label_id, catalog);
             if step.inverse {
-                out.push_str("<-[:");
+                out.push_str("<-[");
+                if include_edges {
+                    let _ = write!(out, "_e{} ", step.edge_id.id);
+                }
+                out.push(':');
                 out.push_str(label);
                 out.push_str("]-");
             } else {
-                out.push_str("-[:");
+                out.push_str("-[");
+                if include_edges {
+                    let _ = write!(out, "_e{} ", step.edge_id.id);
+                }
+                out.push(':');
                 out.push_str(label);
                 out.push_str("]->");
             }

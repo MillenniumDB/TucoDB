@@ -94,7 +94,7 @@ RETURN ?p.name
 | Arithmetic | `+`, `-`, `*`, `/`, `%` |
 | Null tests | `IS NULL`, `IS NOT NULL` |
 | Functions | `LABELS`, `PROPERTIES`, `STR`, `LEN`, `NORMALIZE`, `REGEX`, `EDIT_DISTANCE`, and the vector distance functions |
-| Literals | `"text"`, `42`, `2.5`, `true`, `null`, `[1, 2]`, `decimal("19.99")`, `date("2024-05-01")`, `datetime(...)`, `time(...)`, `tensor([0.1, 0.2])` |
+| Literals | `"text"`, `42`, `2.5`, `true`, `null`, `[1, 2]`, `{a: 1, "b": "hi"}`, `decimal("19.99")`, `date("2024-05-01")`, `datetime(...)`, `time(...)`, `tensor([0.1, 0.2])` |
 
 `LET` names a computed value so you can reuse it:
 
@@ -153,10 +153,10 @@ OPTIONAL { (?p)-[?e :Knows]->(?f) }
 RETURN ?p, ?f, ?e.since
 ```
 
-`OPTIONAL` blocks can be nested or written one after another, and can have their own `WHERE`.
-A later `OPTIONAL` or `EXISTS` that uses a variable bound by an earlier `OPTIONAL` is joined on
-its value. If that variable is `null` because the earlier block didn't match, the later pattern
-matches nothing:
+`OPTIONAL` blocks can be nested, written one after another, contain `UNION` / `UNION ALL`
+branches, and have their own `WHERE`. A later `OPTIONAL` or `EXISTS` that uses a variable bound
+by an earlier `OPTIONAL` is joined on its value. If that variable is `null` because the earlier
+block didn't match, the later pattern matches nothing:
 
 ```text
 MATCH (?p :Person)
@@ -212,11 +212,12 @@ RETURN ?b, ?path
 | :--- | :--- |
 | `:Knows` | One edge labelled `Knows` |
 | `^:Knows` | One `Knows` edge followed backwards |
+| `:_` | One edge with any label (`^:_` followed backwards; e.g. `:_*`, `:_+`, `(:_ \| ^:_)+`) |
 | `a / b` | `a` then `b` |
 | `a \| b` | `a` or `b` |
 | `a*`, `a+`, `a?` | Zero or more, one or more, zero or one |
 | `a{2}`, `a{2,}`, `a{1,3}` | Exactly, at least, or between counts |
-| `?path` | Binds the path found (optional) |
+| `?path` | Binds the path found (optional). Use `STR(?path, true)` (or `tucodb query --path-edges`) to include edge IDs such as `(Ada)-[_e0 :Inspired]->(Alan)`. |
 
 The mode at the start chooses which paths are returned:
 

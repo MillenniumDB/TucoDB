@@ -89,6 +89,19 @@ enum LeapfrogRel {
     },
 }
 
+/// Result of extracting a Leapfrog-eligible multi-way core from a mixed BGP.
+pub struct MixedBgpPartition {
+    /// Sub-BGP containing only the connected multi-way relations covered by `LeapfrogJoin`.
+    pub core_bgp: OpBasicGraphPattern,
+    /// Remaining clauses (ranges, RPQs, self-loops, 0-free-var checks, tensor/DateTime
+    /// properties, disjoint vars, single-relation islands, or permutation-incompatible edges).
+    pub remainder_bgp: OpBasicGraphPattern,
+    /// All variables bound/touched by `core_bgp`.
+    pub core_vars: HashSet<Var>,
+    /// Estimated output cardinality of the Leapfrog core (for `GreedyOptimizer` costing).
+    pub estimated_core_output: f64,
+}
+
 /// Builds a Worst-Case Optimal [`LeapfrogJoin`] physical plan over a BGP when all relations
 /// can be covered by a consistent variable elimination ordering across the 14 B+Trees.
 ///
@@ -464,6 +477,442 @@ impl LeapfrogOptimizer {
             LeapfrogJoin::new_concrete(trie_iters, levels),
             var_order,
         )))
+    }
+
+    /// Extracts a Leapfrog-eligible connected multi-way core from a mixed BGP containing
+    /// non-Leapfrog predicates (property ranges, RPQs, self-loops, 0-free-var existence checks,
+    /// tensor/DateTime equalities, disjoint vars, or permutation-incompatible edges).
+    ///
+    /// Returns `Ok(None)` if no connected subset of at least 2 eligible relations with a shared
+    /// join variable can be compiled into a `LeapfrogJoin`.
+    pub fn try_partition_mixed(
+        catalog: &Arc<GraphCatalog>,
+        bgp: &OpBasicGraphPattern,
+        safe_assigned_vars: &HashSet<Var>,
+    ) -> Result<Option<MixedBgpPartition>> {
+        #[derive(Clone, Copy)]
+        enum CandKind {
+            NodeLabel(usize),
+            Edge(usize),
+            NodeProperty(usize),
+            EdgeProperty(usize),
+        }
+
+        let mut remainder = OpBasicGraphPattern::new();
+        remainder.node_property_ranges = bgp.node_property_ranges.clone();
+        remainder.edge_property_ranges = bgp.edge_property_ranges.clone();
+        remainder.paths = bgp.paths.clone();
+
+        let mut cand_kinds: Vec<CandKind> = Vec::new();
+        let mut cand_rels: Vec<LeapfrogRel> = Vec::new();
+
+        for (i, nl) in bgp.node_labels.iter().enumerate() {
+            let (label, label_id) = match &nl.label {
+                VarOr::Var(v) => (VarOr::Var(v.clone()), None),
+                VarOr::Term(name) => {
+                    let lid = catalog.get_label_id(name);
+                    if !lid.is_valid() {
+                        return Ok(None);
+                    }
+                    (VarOr::Term(lid.to_4_bytes()), Some(lid))
+                }
+            };
+            let node = match &nl.node {
+                VarOr::Var(v) => VarOr::Var(v.clone()),
+                VarOr::Term(nid) => VarOr::Term(nid.to_6_bytes()),
+            };
+            let rel = LeapfrogRel::NodeLabel {
+                node,
+                label,
+                label_id,
+            };
+            if rel_free_vars(&rel, safe_assigned_vars).is_empty() {
+                remainder.node_labels.push(nl.clone());
+            } else {
+                cand_kinds.push(CandKind::NodeLabel(i));
+                cand_rels.push(rel);
+            }
+        }
+
+        for (i, e) in bgp.edges.iter().enumerate() {
+            let edge_vars: Vec<&Var> = [
+                e.from.get_var(),
+                e.to.get_var(),
+                e.label.get_var(),
+                e.edge.get_var(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let unique: HashSet<&Var> = edge_vars.iter().copied().collect();
+            if unique.len() != edge_vars.len() {
+                remainder.edges.push(e.clone());
+                continue;
+            }
+            let (label, label_id) = match &e.label {
+                VarOr::Var(v) => (VarOr::Var(v.clone()), None),
+                VarOr::Term(name) => {
+                    let lid = catalog.get_label_id(name);
+                    if !lid.is_valid() {
+                        return Ok(None);
+                    }
+                    (VarOr::Term(lid.to_4_bytes()), Some(lid))
+                }
+            };
+            let from = match &e.from {
+                VarOr::Var(v) => VarOr::Var(v.clone()),
+                VarOr::Term(nid) => VarOr::Term(nid.to_6_bytes()),
+            };
+            let to = match &e.to {
+                VarOr::Var(v) => VarOr::Var(v.clone()),
+                VarOr::Term(nid) => VarOr::Term(nid.to_6_bytes()),
+            };
+            let edge = match &e.edge {
+                VarOr::Var(v) => VarOr::Var(v.clone()),
+                VarOr::Term(eid) => VarOr::Term(eid.to_6_bytes()),
+            };
+            let rel = LeapfrogRel::Edge {
+                from,
+                to,
+                label,
+                label_id,
+                edge,
+            };
+            if rel_free_vars(&rel, safe_assigned_vars).is_empty() {
+                remainder.edges.push(e.clone());
+            } else {
+                cand_kinds.push(CandKind::Edge(i));
+                cand_rels.push(rel);
+            }
+        }
+
+        for (i, np) in bgp.node_properties.iter().enumerate() {
+            if np.value.is_tensor() {
+                remainder.node_properties.push(np.clone());
+                continue;
+            }
+            let kid = catalog.get_key_id(&np.key);
+            if !kid.is_valid() {
+                return Ok(None);
+            }
+            let Some(values) = point_values(catalog, &catalog.key_value_node, kid, &np.value)?
+            else {
+                remainder.node_properties.push(np.clone());
+                continue;
+            };
+            let node = match &np.node {
+                VarOr::Var(v) => VarOr::Var(v.clone()),
+                VarOr::Term(nid) => VarOr::Term(nid.to_6_bytes()),
+            };
+            let rel = LeapfrogRel::NodeProperty {
+                node,
+                key: kid,
+                values,
+            };
+            if rel_free_vars(&rel, safe_assigned_vars).is_empty() {
+                remainder.node_properties.push(np.clone());
+            } else {
+                cand_kinds.push(CandKind::NodeProperty(i));
+                cand_rels.push(rel);
+            }
+        }
+
+        for (i, ep) in bgp.edge_properties.iter().enumerate() {
+            if ep.value.is_tensor() {
+                remainder.edge_properties.push(ep.clone());
+                continue;
+            }
+            let kid = catalog.get_key_id(&ep.key);
+            if !kid.is_valid() {
+                return Ok(None);
+            }
+            let Some(values) = point_values(catalog, &catalog.key_value_edge, kid, &ep.value)?
+            else {
+                remainder.edge_properties.push(ep.clone());
+                continue;
+            };
+            let edge = match &ep.edge {
+                VarOr::Var(v) => VarOr::Var(v.clone()),
+                VarOr::Term(eid) => VarOr::Term(eid.to_6_bytes()),
+            };
+            let rel = LeapfrogRel::EdgeProperty {
+                edge,
+                key: kid,
+                values,
+            };
+            if rel_free_vars(&rel, safe_assigned_vars).is_empty() {
+                remainder.edge_properties.push(ep.clone());
+            } else {
+                cand_kinds.push(CandKind::EdgeProperty(i));
+                cand_rels.push(rel);
+            }
+        }
+
+        if cand_rels.len() < 2 {
+            return Ok(None);
+        }
+
+        // Partition `cand_rels` into connected components on free variables so isolated
+        // single-relation islands (e.g. `(?d :Target)` linked only via an RPQ in `remainder`)
+        // stay in `remainder` instead of forcing a Cartesian product inside Leapfrog.
+        let cand_vars: Vec<Vec<Var>> = cand_rels
+            .iter()
+            .map(|r| rel_free_vars(r, safe_assigned_vars))
+            .collect();
+        let n = cand_rels.len();
+        let mut visited = vec![false; n];
+        let mut best_comp: Vec<usize> = Vec::new();
+        for start in 0..n {
+            if visited[start] {
+                continue;
+            }
+            let mut comp = vec![start];
+            visited[start] = true;
+            let mut head = 0;
+            while head < comp.len() {
+                let u = comp[head];
+                head += 1;
+                for v in 0..n {
+                    if !visited[v] && cand_vars[u].iter().any(|var| cand_vars[v].contains(var)) {
+                        visited[v] = true;
+                        comp.push(v);
+                    }
+                }
+            }
+            if comp.len() > best_comp.len() {
+                best_comp = comp;
+            }
+        }
+
+        if best_comp.len() < 2 {
+            return Ok(None);
+        }
+
+        let in_best: HashSet<usize> = best_comp.iter().copied().collect();
+
+        // Check variable ordering & B+Tree permutation coverage on `best_comp`.
+        // If all relations in `best_comp` fit some candidate order, use all of them; otherwise
+        // pick the largest connected subset (>= 2 rels with a shared join var) that fits.
+        let total_nodes = (catalog.node_count_estimation().max(1)) as f64;
+        let sub_rels: Vec<&LeapfrogRel> = best_comp.iter().map(|&i| &cand_rels[i]).collect();
+        let sub_vars: Vec<Vec<Var>> = best_comp.iter().map(|&i| cand_vars[i].clone()).collect();
+        let sub_cards: Vec<f64> = sub_rels
+            .iter()
+            .map(|r| estimate_rel_cardinality(catalog, r, safe_assigned_vars))
+            .collect::<Result<Vec<f64>>>()?;
+
+        let mut var_counts: HashMap<Var, usize> = HashMap::new();
+        for vs in &sub_vars {
+            for v in vs {
+                *var_counts.entry(v.clone()).or_insert(0) += 1;
+            }
+        }
+        if !var_counts.values().any(|&c| c >= 2) {
+            return Ok(None);
+        }
+
+        let mut join_vars: Vec<Var> = var_counts
+            .iter()
+            .filter(|(_, c)| **c >= 2)
+            .map(|(v, _)| v.clone())
+            .collect();
+        join_vars.sort_by_key(|v| v.id);
+        let mut enum_vars: Vec<Var> = var_counts
+            .iter()
+            .filter(|(_, c)| **c == 1)
+            .map(|(v, _)| v.clone())
+            .collect();
+        enum_vars.sort_by_key(|v| v.id);
+
+        let mut candidate_orders: Vec<Vec<Var>> = Vec::new();
+        let mut start_vars = join_vars.clone();
+        start_vars.sort_by(|a, b| {
+            let ca = var_min_base_card(a, &sub_vars, &sub_cards);
+            let cb = var_min_base_card(b, &sub_vars, &sub_cards);
+            ca.total_cmp(&cb)
+                .then_with(|| var_counts[b].cmp(&var_counts[a]))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        for start_v in start_vars.iter().take(start_vars.len().min(8)) {
+            let mut order = build_connected_greedy_order(
+                start_v,
+                &join_vars,
+                &sub_vars,
+                &sub_cards,
+                &var_counts,
+                total_nodes,
+            );
+            order.extend(enum_vars.iter().cloned());
+            if !candidate_orders.contains(&order) {
+                candidate_orders.push(order);
+            }
+        }
+        let mut deg_vars = join_vars.clone();
+        deg_vars.sort_by(|a, b| {
+            var_counts[b]
+                .cmp(&var_counts[a])
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let mut deg_order = deg_vars.clone();
+        deg_order.extend(enum_vars.iter().cloned());
+        if !candidate_orders.contains(&deg_order) {
+            candidate_orders.push(deg_order);
+        }
+        if deg_vars.len() > 1 && deg_vars.len() <= 8 {
+            for rot in 1..deg_vars.len() {
+                let mut rotated = deg_vars.clone();
+                rotated.rotate_left(rot);
+                rotated.extend(enum_vars.iter().cloned());
+                if !candidate_orders.contains(&rotated) {
+                    candidate_orders.push(rotated);
+                }
+            }
+        }
+
+        let mut chosen_local_idxs: Vec<usize> = Vec::new();
+        for cand in &candidate_orders {
+            let pos_map: HashMap<Var, usize> = cand
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v.clone(), i))
+                .collect();
+            let compat: Vec<usize> = (0..sub_rels.len())
+                .filter(|&k| can_build_trie_iter(sub_rels[k], safe_assigned_vars, &pos_map))
+                .collect();
+            if compat.len() == sub_rels.len() {
+                chosen_local_idxs = compat;
+                break;
+            }
+            if compat.len() > chosen_local_idxs.len() {
+                // Keep only if the compatible subset has at least one shared join variable
+                let mut c_counts: HashMap<&Var, usize> = HashMap::new();
+                for &k in &compat {
+                    for v in &sub_vars[k] {
+                        *c_counts.entry(v).or_insert(0) += 1;
+                    }
+                }
+                if c_counts.values().any(|&c| c >= 2) {
+                    chosen_local_idxs = compat;
+                }
+            }
+        }
+
+        if chosen_local_idxs.len() < 2 {
+            return Ok(None);
+        }
+
+        let selected_global: HashSet<usize> = chosen_local_idxs
+            .iter()
+            .map(|&local_i| best_comp[local_i])
+            .collect();
+
+        // Build `core_bgp` and push unselected candidates into `remainder`
+        let mut core_bgp = OpBasicGraphPattern::new();
+        let mut core_vars: HashSet<Var> = HashSet::new();
+
+        for (cand_idx, kind) in cand_kinds.iter().enumerate() {
+            let in_core = in_best.contains(&cand_idx) && selected_global.contains(&cand_idx);
+            let target = if in_core {
+                &mut core_bgp
+            } else {
+                &mut remainder
+            };
+            match *kind {
+                CandKind::NodeLabel(i) => {
+                    let nl = bgp.node_labels[i].clone();
+                    if in_core {
+                        if let Some(v) = nl.node.get_var() {
+                            core_vars.insert(v.clone());
+                        }
+                        if let Some(v) = nl.label.get_var() {
+                            core_vars.insert(v.clone());
+                        }
+                    }
+                    target.node_labels.push(nl);
+                }
+                CandKind::Edge(i) => {
+                    let e = bgp.edges[i].clone();
+                    if in_core {
+                        for v in [
+                            e.from.get_var(),
+                            e.to.get_var(),
+                            e.label.get_var(),
+                            e.edge.get_var(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            core_vars.insert(v.clone());
+                        }
+                    }
+                    target.edges.push(e);
+                }
+                CandKind::NodeProperty(i) => {
+                    let np = bgp.node_properties[i].clone();
+                    if in_core && let Some(v) = np.node.get_var() {
+                        core_vars.insert(v.clone());
+                    }
+                    target.node_properties.push(np);
+                }
+                CandKind::EdgeProperty(i) => {
+                    let ep = bgp.edge_properties[i].clone();
+                    if in_core && let Some(v) = ep.edge.get_var() {
+                        core_vars.insert(v.clone());
+                    }
+                    target.edge_properties.push(ep);
+                }
+            }
+        }
+
+        // Preserve disjoint vars not covered by `core_bgp`
+        for dv in &bgp.disjoint_vars {
+            if !core_vars.contains(dv) {
+                remainder.disjoint_vars.push(dv.clone());
+            }
+        }
+
+        // Must actually have a non-empty remainder; if nothing is left over, `try_build` handles it
+        let has_remainder = !remainder.node_labels.is_empty()
+            || !remainder.edges.is_empty()
+            || !remainder.node_properties.is_empty()
+            || !remainder.edge_properties.is_empty()
+            || !remainder.node_property_ranges.is_empty()
+            || !remainder.edge_property_ranges.is_empty()
+            || !remainder.paths.is_empty()
+            || !remainder.disjoint_vars.is_empty();
+        if !has_remainder {
+            return Ok(None);
+        }
+
+        // Estimate core output cardinality for GreedyOptimizer costing:
+        // Start from minimum relation cardinality and damp additional relations by bound vars.
+        let mut core_card_list: Vec<(f64, usize)> = chosen_local_idxs
+            .iter()
+            .map(|&k| (sub_cards[k], k))
+            .collect();
+        core_card_list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut covered: HashSet<Var> = HashSet::new();
+        let mut est_output = 1.0f64;
+        for (idx_pos, (card, k)) in core_card_list.into_iter().enumerate() {
+            let bound_count = sub_vars[k].iter().filter(|v| covered.contains(*v)).count();
+            if idx_pos == 0 {
+                est_output = card.max(1.0);
+            } else if bound_count > 0 {
+                est_output = (est_output * (card / total_nodes.powi(bound_count as i32))).max(1.0);
+            } else {
+                est_output = (est_output * card).max(1.0);
+            }
+            for v in &sub_vars[k] {
+                covered.insert(v.clone());
+            }
+        }
+
+        Ok(Some(MixedBgpPartition {
+            core_bgp,
+            remainder_bgp: remainder,
+            core_vars,
+            estimated_core_output: est_output,
+        }))
     }
 }
 

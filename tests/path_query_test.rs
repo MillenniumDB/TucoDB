@@ -4854,3 +4854,137 @@ fn test_opt10_degree_flip_1hop_and_wide_alt_fusion() {
     assert_eq!(bpt_set.len(), 79);
     assert_eq!(bpt_set, csr_set);
 }
+
+#[test]
+fn test_rpq_wildcard_edge_label_and_edge_inclusive_formatting() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("wildcard.db");
+    let db =
+        Database::create_with_config(&db_path, DatabaseConfig::default().with_buffer_pool_mb(4))
+            .unwrap();
+
+    db.execute(
+        r#"INSERT
+            (A :Node), (B :Node), (C :Node), (D :Node), (E :Node),
+            (A)-[:Knows]->(B),
+            (B)-[:Follows]->(C),
+            (D)-[:Mentors]->(C),
+            (C)-[:Likes]->(E)"#,
+    )
+    .unwrap();
+
+    let as_str = |v: &Value| -> String {
+        match v {
+            Value::String(s) => s.to_string(),
+            other => panic!("expected Value::String, got {:?}", other),
+        }
+    };
+
+    // 1. Single-hop wildcard `:_`
+    let hop1: Vec<String> = db
+        .query("MATCH (A)=[:_]=>(?t) RETURN STR(?t) ORDER BY STR(?t)")
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| as_str(r.get(0).unwrap()))
+        .collect();
+    assert_eq!(hop1, vec!["B"]);
+
+    // 2. Transitive forward wildcard `:_+` traverses :Knows -> :Follows -> :Likes
+    let fwd: Vec<(String, String)> = db
+        .query("MATCH (A)=[ANY SHORTEST ?p :_+]=>(?t) RETURN STR(?t), STR(?p) ORDER BY STR(?t)")
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| (as_str(r.get(0).unwrap()), as_str(r.get(1).unwrap())))
+        .collect();
+    assert_eq!(
+        fwd,
+        vec![
+            ("B".to_string(), "(A)-[:Knows]->(B)".to_string()),
+            (
+                "C".to_string(),
+                "(A)-[:Knows]->(B)-[:Follows]->(C)".to_string()
+            ),
+            (
+                "E".to_string(),
+                "(A)-[:Knows]->(B)-[:Follows]->(C)-[:Likes]->(E)".to_string()
+            ),
+        ]
+    );
+
+    // 3. Inverse wildcard `^:_` and undirected shortest path `(:_ | ^:_)+` reaches D via C <-[:Mentors]- D
+    let inv: Vec<String> = db
+        .query("MATCH (C)=[^:_]=>(?t) RETURN STR(?t) ORDER BY STR(?t)")
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| as_str(r.get(0).unwrap()))
+        .collect();
+    assert_eq!(inv, vec!["B", "D"]);
+
+    let undir = db
+        .query("MATCH (A)=[ANY SHORTEST ?p (:_ | ^:_)+]=>(D) RETURN STR(?p), STR(?p, false), STR(?p, true)")
+        .unwrap();
+    assert_eq!(undir.len(), 1);
+    let p_plain = as_str(undir.rows()[0].get(0).unwrap());
+    let p_false = as_str(undir.rows()[0].get(1).unwrap());
+    let p_edges = as_str(undir.rows()[0].get(2).unwrap());
+    assert_eq!(p_plain, "(A)-[:Knows]->(B)-[:Follows]->(C)<-[:Mentors]-(D)");
+    assert_eq!(p_false, p_plain);
+    assert_eq!(
+        p_edges,
+        "(A)-[_e0 :Knows]->(B)-[_e1 :Follows]->(C)<-[_e2 :Mentors]-(D)"
+    );
+
+    // 4. Rust API `GraphPath::format_with_catalog_edges` matches `STR(?p, true)`
+    let raw_p = db
+        .query("MATCH (A)=[ANY SHORTEST ?p (:_ | ^:_)+]=>(D) RETURN ?p")
+        .unwrap();
+    let Value::Path(gp) = raw_p.rows()[0].get(0).unwrap() else {
+        panic!("expected Value::Path");
+    };
+    assert_eq!(gp.format_with_catalog(db.catalog()), p_plain);
+    assert_eq!(gp.format_with_catalog_edges(db.catalog()), p_edges);
+
+    // `:*` is rejected (only `:_` is the wildcard, avoiding confusion with Kleene `*`)
+    assert!(db.query("MATCH (A)=[:*]=>(?t) RETURN ?t").is_err());
+
+    // 5. CLI `--path-edges` flag outputs edge IDs in CSV mode
+    drop(db);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tucodb"))
+        .args([
+            "query",
+            "--csv",
+            "--path-edges",
+            db_path.to_str().unwrap(),
+            "MATCH (A)=[ANY SHORTEST ?p (:_ | ^:_)+]=>(D) RETURN ?p",
+        ])
+        .output()
+        .expect("failed to run tucodb query --path-edges");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines, vec!["?p", &p_edges]);
+
+    // 6. Empty-edges graph: `:_` matches nothing, `:_*` matches 0-hop self path
+    let dir2 = TempDir::new().unwrap();
+    let db_empty = Database::create(dir2.path().join("no_edges.db")).unwrap();
+    db_empty.execute("INSERT (X :Node)").unwrap();
+    assert_eq!(
+        db_empty
+            .query("MATCH (X)=[:_]=>(?t) RETURN ?t")
+            .unwrap()
+            .len(),
+        0
+    );
+    let zero_hop = db_empty
+        .query("MATCH (X)=[:_*]=>(?t) RETURN STR(?t)")
+        .unwrap();
+    assert_eq!(zero_hop.len(), 1);
+    assert_eq!(as_str(zero_hop.rows()[0].get(0).unwrap()), "X");
+}

@@ -2782,3 +2782,116 @@ fn test_parse_show_indexes() {
         );
     }
 }
+
+#[test]
+fn test_declarative_dict_and_list_literals() {
+    use std::collections::BTreeMap;
+    use tucodb::{Database, DatabaseConfig};
+
+    let dir = TempDir::new().unwrap();
+    let db = Database::create_with_config(
+        dir.path().join("dicts.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(4),
+    )
+    .unwrap();
+
+    // 1. INSERT with nested dict and list literals
+    db.execute(
+        r#"INSERT
+            (N1 :Item {name: "Alpha", score: 10, meta: {role: "admin", tags: ["a", "b"], active: true}}),
+            (N2 :Item {name: "Beta",  score: 20, meta: {role: "guest", tags: [], active: false}})"#,
+    )
+    .unwrap();
+
+    // 2. Constant dict/list literals in standalone RETURN, trailing comma, empty dict/list
+    let res = db
+        .query(r#"RETURN {}, [], {a: 1, "b c": [2, 3,], nested: {ok: true}} AS ?d, LEN({x: 1, y: 2}) AS ?n"#)
+        .unwrap();
+    assert_eq!(res.len(), 1);
+    assert_eq!(res.rows()[0].get(0), Some(&Value::Dict(BTreeMap::new())));
+    assert_eq!(res.rows()[0].get(1), Some(&Value::List(Vec::new())));
+    let expected_d = Value::Dict(BTreeMap::from([
+        ("a".to_string(), Value::Int(1)),
+        (
+            "b c".to_string(),
+            Value::List(vec![Value::Int(2), Value::Int(3)]),
+        ),
+        (
+            "nested".to_string(),
+            Value::Dict(BTreeMap::from([("ok".to_string(), Value::Bool(true))])),
+        ),
+    ]));
+    assert_eq!(res.rows()[0].get(2), Some(&expected_d));
+    assert_eq!(res.rows()[0].get(3), Some(&Value::Int(2)));
+
+    // 3. Dynamic dict/list expressions in RETURN, LET, SET, and GROUP BY with aggregates
+    let dyn_res = db
+        .query(
+            r#"MATCH (?i :Item)
+               LET ?summary = {name: ?i.name, doubled: ?i.score * 2, pair: [?i.name, ?i.score]}
+               RETURN ?summary ORDER BY ?i.name ASC"#,
+        )
+        .unwrap();
+    assert_eq!(dyn_res.len(), 2);
+    assert_eq!(
+        dyn_res.rows()[0].get(0),
+        Some(&Value::Dict(BTreeMap::from([
+            ("doubled".to_string(), Value::Int(20)),
+            ("name".to_string(), Value::from("Alpha")),
+            (
+                "pair".to_string(),
+                Value::List(vec![Value::from("Alpha"), Value::Int(10)]),
+            ),
+        ])))
+    );
+
+    let agg_res = db
+        .query(r#"MATCH (?i :Item) RETURN {"count": COUNT(*), total: SUM(?i.score)} AS ?stats"#)
+        .unwrap();
+    assert_eq!(
+        agg_res.rows()[0].get(0),
+        Some(&Value::Dict(BTreeMap::from([
+            ("count".to_string(), Value::Int(2)),
+            ("total".to_string(), Value::Int(30)),
+        ])))
+    );
+
+    // 4. WHERE equality and inline MATCH property matching with dict/list literals
+    let where_eq = db
+        .query(r#"MATCH (?i :Item) WHERE ?i.meta == {active: true, role: "admin", tags: ["a", "b"]} RETURN ?i.name"#)
+        .unwrap();
+    assert_eq!(where_eq.len(), 1);
+    assert_eq!(where_eq.rows()[0].get(0), Some(&Value::from("Alpha")));
+
+    let inline_match = db
+        .query(
+            r#"MATCH (?i :Item {meta: {role: "guest", tags: [], active: false}}) RETURN ?i.name"#,
+        )
+        .unwrap();
+    assert_eq!(inline_match.len(), 1);
+    assert_eq!(inline_match.rows()[0].get(0), Some(&Value::from("Beta")));
+
+    // 5. SET a dynamic dict expression onto a node and read it back
+    db.execute(r#"MATCH (?i :Item) WHERE ?i.name == "Beta" SET ?i.info = {label: ?i.name, v: ?i.score + 5}"#)
+        .unwrap();
+    let updated = db
+        .query(r#"MATCH (?i :Item) WHERE ?i.name == "Beta" RETURN ?i.info"#)
+        .unwrap();
+    assert_eq!(
+        updated.rows()[0].get(0),
+        Some(&Value::Dict(BTreeMap::from([
+            ("label".to_string(), Value::from("Beta")),
+            ("v".to_string(), Value::Int(25)),
+        ])))
+    );
+
+    // 6. Malformed dict/list literals produce clean parse errors
+    for bad in [
+        "RETURN { count: 1 }",
+        "RETURN { a 1 }",
+        "RETURN { a: 1",
+        "RETURN [1, 2",
+    ] {
+        assert!(db.query(bad).is_err(), "expected parse error for '{bad}'");
+    }
+}

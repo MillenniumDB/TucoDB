@@ -558,6 +558,19 @@ impl GraphCatalog {
             .map_or(0, |info| info.edge_count)
     }
 
+    /// Returns all label IDs that appear on at least one edge in the graph, sorted by ID.
+    pub fn edge_label_ids(&self) -> Vec<LabelId> {
+        let stats = self.stats.read().unwrap();
+        let mut ids: Vec<LabelId> = stats
+            .labels
+            .values()
+            .filter(|info| info.edge_count > 0)
+            .map(|info| LabelId::new(info.id, self.graph_id))
+            .collect();
+        ids.sort_unstable_by_key(|lid| lid.id);
+        ids
+    }
+
     pub fn nodes_with_key_count(&self, key_id: KeyId) -> u64 {
         let stats = self.stats.read().unwrap();
         stats
