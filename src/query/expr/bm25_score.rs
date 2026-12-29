@@ -46,7 +46,7 @@ struct CachedPrepared {
 /// of the object's indexed text under the named index, bit-identical to the score
 /// `CALL BM25_SEARCH` gives the same entity.
 ///
-/// Semantics (see `docs/dev/bm25_score_plan.md` §4):
+/// Semantics:
 /// - `NULL` when the object is null, of the wrong node/edge kind for the index, or has no
 ///   value the index holds postings for;
 /// - `0.0` when the object is indexed but matches no query term;

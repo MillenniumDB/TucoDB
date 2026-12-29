@@ -1,6 +1,6 @@
-//! Structural integrity check of a graph's single `.db` file
-//! (`docs/dev/crash_simulator_plan.md` §5). Used by the crash tests after every reopen, and
-//! available to callers through [`crate::Database::check_integrity`].
+//! Structural integrity check of a graph's single `.db` file.
+//! Used by the crash tests after every reopen, and available to callers through
+//! [`crate::Database::check_integrity`].
 //!
 //! Checks, collecting every problem found rather than stopping at the first:
 //! - **B+trees:** every tree passes [`BPlusTree::verify`] (key order, separator bounds, equal

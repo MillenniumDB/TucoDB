@@ -465,7 +465,7 @@ LIMIT 5
 }
 
 // ---------------------------------------------------------------------------------------------
-// Reused free slots inside write transactions (finding T1 in docs/dev/review_findings.md)
+// Reused free slots inside write transactions
 // ---------------------------------------------------------------------------------------------
 
 mod reused_free_slot_transactions {

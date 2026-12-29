@@ -50,7 +50,7 @@ flowchart TD
 
 ## 2. Buffer Manager Architecture
 
-The [`BufferManager`](../../src/storage/buffer_manager.rs) controls memory allocation and eviction for disk pages. It owns the database's file layer, [`Vfs`](../../src/storage/vfs.rs): the main `.db` file and the rollback journal are opened through it as `DbFile`s, never through `std::fs` directly. Today the only backend is the operating system's; the layer exists so that crash tests can substitute a simulated file system (see `docs/crash_simulator_plan.md`). All disk reads and writes occur in fixed units of **4096 bytes** (`PAGE_SIZE`).
+The [`BufferManager`](../../src/storage/buffer_manager.rs) controls memory allocation and eviction for disk pages. It owns the database's file layer, [`Vfs`](../../src/storage/vfs.rs): the main `.db` file and the rollback journal are opened through it as `DbFile`s, never through `std::fs` directly. Alongside the OS backend, the layer supports in-memory storage (for WebAssembly) and a simulated file system for crash testing ([`sim.rs`](../../src/storage/vfs/sim.rs), [`crash_tests.rs`](../../src/storage/vfs/crash_tests.rs)). All disk reads and writes occur in fixed units of **4096 bytes** (`PAGE_SIZE`).
 
 ### 2.1 Page Identification (`PageId`)
 A page is globally addressed by [`PageId`](../../src/storage/page.rs):

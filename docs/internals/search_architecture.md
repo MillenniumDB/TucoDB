@@ -267,7 +267,7 @@ Unlike offline `bulk_load` (which writes contiguous page ranges to `W: Write`), 
 
 ### 4.6 Declarative Scoring (`BM25_SCORE`)
 
-Files: [`src/query/expr/bm25_score.rs`](../../src/query/expr/bm25_score.rs), [`src/query/parser/expr_parser.rs`](../../src/query/parser/expr_parser.rs), [`src/query/optimizer/mod.rs`](../../src/query/optimizer/mod.rs). Design and roadmap: [`docs/dev/bm25_score_plan.md`](../dev/bm25_score_plan.md).
+Files: [`src/query/expr/bm25_score.rs`](../../src/query/expr/bm25_score.rs), [`src/query/parser/expr_parser.rs`](../../src/query/parser/expr_parser.rs), [`src/query/optimizer/mod.rs`](../../src/query/optimizer/mod.rs).
 
 - **Syntax**: `BM25_SCORE(object, index_name, query [, k1 [, b]])` → `LogicalExpr::Bm25Score`, lowered by `Optimizer::lower_expr` to `Bm25ScoreExpr`. A **literal index name resolves at plan time** (`Bm25IndexArg::Fixed`, unknown names error with the `CALL BM25_SEARCH` message); dynamic names resolve per row (`Bm25IndexArg::Dynamic`).
 - **Semantics**: Index resolution, query string type check, and `k1`/`b` validation run up front (so invalid arguments error consistently even on `NULL` or wrong-kind objects). Then returns `NULL` for a null object, wrong node/edge kind vs the index target, or no indexed value; `0.0` for an indexed entity matching no query term; exact `Double` otherwise. The zero-score case reads the property value and checks `has_indexable_content` to distinguish `0.0` from `NULL`; matched rows pay only the posting probes.
