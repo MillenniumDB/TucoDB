@@ -73,20 +73,26 @@ sequenceDiagram
     App->>CR: POST /v1/dbs/acme/kb/query (Bearer ro:acme)
     CR->>Tmp: Lookup acme/kb (cache miss, singleflight lock)
     CR->>GCS: GET graphs/acme/kb.db (atomic .part download)
-    GCS-->>CR: 200 OK + x-goog-generation: G1 (~50-150 ms / 100 MB)
-    CR->>Tmp: Rename to /tmp/tucodb/acme/kb.db & open
+    GCS-->>CR: 200 OK + x-goog-generation G1 (~50-150 ms / 100 MB)
+    CR->>Tmp: Rename to /tmp/tucodb/acme/kb.db and open
     CR-->>App: Query results (~10-300 us on subsequent reads)
 
-    Note over App,GCS: 2. Infrequent Live Update (Fast local commit, no GCS round-trip)
+    Note over App,GCS: 2. Infrequent Live Update
     App->>CR: POST /v1/dbs/acme/kb/execute (Bearer rw:acme)
     CR->>Tmp: ACID commit + live BM25/Text/Vector update (~2-3 ms)
-    CR-->>App: 200 OK (marked dirty in memory; GCS untouched)
+    alt Option A - Scale-to-Zero (sync_on_write=true)
+        CR->>GCS: Auto-push graphs/acme/kb.db?ifGenerationMatch=G1
+        GCS-->>CR: 200 OK + generation G2 (G1 auto-archived)
+        CR-->>App: 200 OK (snapshotted to GCS before scale-to-zero)
+    else Option B - Always-On (sync_on_write=false)
+        CR-->>App: 200 OK (dirty in /tmp RAM, GCS untouched)
+    end
 
-    Note over App,GCS: 3. Explicit Snapshot (Durable checkpoint)
+    Note over App,GCS: 3. Explicit Snapshot (Option B checkpoint)
     App->>CR: POST /v1/dbs/acme/kb/flush (Bearer rw:acme)
     CR->>GCS: POST graphs/acme/kb.db?ifGenerationMatch=G1
-    GCS-->>CR: 200 OK + new generation G2 (G1 auto-archived as backup!)
-    CR-->>App: 200 OK {"ok": true}
+    GCS-->>CR: 200 OK + generation G2 (G1 auto-archived as backup)
+    CR-->>App: 200 OK (snapshot persisted)
 ```
 
 ### 1.3 Consistency, Durability, RPO & RTO Summary
