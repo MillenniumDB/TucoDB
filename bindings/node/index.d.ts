@@ -413,8 +413,7 @@ export declare const ColumnEncoding: {
   readonly Node: 10;
   readonly FixedTensorF32: 11;
   readonly FixedTensorF64: 12;
-  readonly VarTensor: 13;
-  readonly Mixed: 14;
+  readonly Mixed: 13;
 };
 
 export type ColumnEncoding = (typeof ColumnEncoding)[keyof typeof ColumnEncoding];

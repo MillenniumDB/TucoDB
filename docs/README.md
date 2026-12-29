@@ -9,7 +9,7 @@
 | [Python](../bindings/python/README.md) | The embedded database, the remote client and the server in Python |
 | [Node.js / TypeScript](../bindings/node/README.md) | The native embedded addon |
 | [Browser / WebAssembly](../bindings/wasm/README.md) | `@tucodb/wasm`, with Web Workers and OPFS storage |
-| [Server](guides/server.md) | `tucodb serve`, authentication, snapshots, Docker, admin UI, MCP |
+| [Server](guides/server.md) | `tucodb serve`, authentication, snapshots, Docker, web UI, MCP |
 | [TypeScript client](../bindings/client-ts/README.md) | `@tucodb/client`, for Node.js and browsers |
 | [Importing data](guides/importing-data.md) | The `.qm` file format and bulk import |
 | [Full-text and hybrid search](guides/full-text-search.md) | BM25 from import to ranked search, `BM25_SCORE`, stemming, fusion, `REINDEX` |

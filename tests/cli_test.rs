@@ -947,7 +947,7 @@ fn test_cli_ui_serves_embedded_admin_ui_in_process() {
     assert!(ui_resp.starts_with("HTTP/1.1 200 OK"), "ui_resp: {ui_resp}");
     assert!(ui_resp.contains("<!DOCTYPE html>") || ui_resp.contains("<html"));
 
-    let js_resp = http_get("/ui/app.js");
+    let js_resp = http_get("/ui/js/main.js");
     assert!(js_resp.starts_with("HTTP/1.1 200 OK"));
 
     let health_resp = http_get("/v1/health");

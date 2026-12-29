@@ -1,12 +1,15 @@
+use std::collections::HashMap;
 use std::io::{self, BufWriter, Write};
+use std::iter::Peekable;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::catalog::graph_catalog::GraphCatalog;
-use crate::catalog::ids::{EdgeId, LabelId, NodeId};
+use crate::catalog::ids::{KeyId, LabelId, NodeId};
 use crate::catalog::node_name::NodeName;
 use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
-use crate::storage::bplus_tree::Record;
+use crate::storage::bplus_tree::{BPlusTree, BptIter, Record};
 
 /// Summary statistics returned by [`export_qm`] and [`crate::Database::export_qm_to_writer`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -15,10 +18,69 @@ pub struct ExportSummary {
     pub edge_count: u64,
 }
 
-/// Direct-mapped cache size for formatted `.qm` node names during edge export.
-/// Bounded to O(1) memory (~256 KB typical) while eliminating repeated `node_name` B+Tree
-/// lookups for high-degree hub nodes.
-const NODE_NAME_CACHE_SLOTS: usize = 4096;
+/// Most slots of the direct-mapped cache for formatted `.qm` node names during edge export.
+/// Smaller graphs get a slot per node, so each name is looked up once; for bigger ones it bounds the
+/// memory (some 60 MB) and still spares most lookups of high-degree hub nodes.
+const MAX_NAME_CACHE_SLOTS: u64 = 1 << 20;
+
+/// Reads a tree whose records start with an entity ID next to a scan of the entities in the same
+/// order: one pass over both, instead of a lookup in the tree for each entity.
+struct Follower<const N: usize>(Peekable<BptIter<N>>);
+
+impl<const N: usize> Follower<N> {
+    fn new(tree: &BPlusTree<N>) -> Result<Self> {
+        let iter = tree.get_range(&Record::new([0x00; N]), &Record::new([0xFF; N]))?;
+        Ok(Self(iter.peekable()))
+    }
+
+    /// The next record of the entity `id`. IDs must be asked for in ascending order.
+    fn next_of(&mut self, id: &[u8; 6]) -> Result<Option<Record<N>>> {
+        while let Some(rec) = self
+            .0
+            .next_if(|rec| rec.as_ref().map_or(true, |rec| rec[0..6] <= id[..]))
+        {
+            let rec = rec?;
+            if rec[0..6] == id[..] {
+                return Ok(Some(rec));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Writes the properties of the entity `id`, sorted by name. `names` caches those of the keys.
+fn write_properties<W: Write>(
+    out: &mut W,
+    catalog: &GraphCatalog,
+    records: &mut Follower<19>,
+    id: &[u8; 6],
+    is_edge: bool,
+    names: &mut HashMap<u32, Option<Arc<str>>>,
+) -> Result<()> {
+    let mut props: Vec<(Arc<str>, Value)> = Vec::new();
+    // EntityId(6) + KeyId(4) + Value(9)
+    while let Some(rec) = records.next_of(id)? {
+        let mut key_b = [0u8; 4];
+        key_b.copy_from_slice(&rec[6..10]);
+        let key_id = KeyId::from_4_bytes(&key_b, catalog.graph_id);
+        let name = names
+            .entry(key_id.id)
+            .or_insert_with(|| catalog.get_key_name(key_id).map(Arc::from));
+        if let Some(name) = name {
+            let record = Record::<9>::from_slice(&rec[10..19]);
+            let value = catalog.decode_property_value(key_id, is_edge, &record)?;
+            props.push((Arc::clone(name), value));
+        }
+    }
+    props.sort_by(|a, b| a.0.cmp(&b.0));
+    for (key, value) in &props {
+        out.write_all(b" ")?;
+        write_qm_key(out, key)?;
+        out.write_all(b":")?;
+        write_qm_value(out, value)?;
+    }
+    Ok(())
+}
 
 /// Returns whether `s` can be written as an unquoted `.qm` identifier (labels and property keys).
 fn is_valid_qm_identifier(s: &str) -> bool {
@@ -178,9 +240,14 @@ pub fn export_qm_with_cancel<W: Write>(
     let mut out = BufWriter::with_capacity(256 * 1024, writer);
     let mut summary = ExportSummary::default();
 
+    let mut key_names = HashMap::new();
+
     // 1. Stream all nodes from `node_name` (`NodeId(6) + NodeName(9)`).
     let min_node = Record::new([0x00u8; 15]);
     let max_node = Record::new([0xFFu8; 15]);
+    let mut node_labels = Follower::new(&catalog.node_label)?;
+    let mut node_props = Follower::new(&catalog.node_key_value)?;
+    let mut labels: Vec<String> = Vec::new();
     for rec_res in catalog.node_name.get_range(&min_node, &max_node)? {
         if let Some(flag) = cancel
             && (summary.node_count & 0xFF) == 0
@@ -192,37 +259,51 @@ pub fn export_qm_with_cancel<W: Write>(
         let rec = rec_res?;
         let mut id_bytes = [0u8; 6];
         id_bytes.copy_from_slice(&rec[0..6]);
-        let node_id = NodeId::from_6_bytes(&id_bytes, catalog.graph_id);
 
         let name_rec = Record::<9>::from_slice(&rec[6..15]);
         let node_name = NodeName::from_record(&name_rec, |off| catalog.get_ext_bytes(off))?;
         write_qm_node_name(&mut out, &node_name)?;
 
-        for label in catalog.get_node_labels(node_id)? {
+        // `NodeId(6) + LabelId(4)`
+        while let Some(rec) = node_labels.next_of(&id_bytes)? {
+            let mut label_b = [0u8; 4];
+            label_b.copy_from_slice(&rec[6..10]);
+            labels
+                .extend(catalog.get_label_name(LabelId::from_4_bytes(&label_b, catalog.graph_id)));
+        }
+        labels.sort();
+        for label in labels.drain(..) {
             out.write_all(b" :")?;
             write_qm_label(&mut out, &label)?;
         }
 
-        for (key, value) in catalog.get_node_properties(node_id)? {
-            out.write_all(b" ")?;
-            write_qm_key(&mut out, &key)?;
-            out.write_all(b":")?;
-            write_qm_value(&mut out, &value)?;
-        }
+        write_properties(
+            &mut out,
+            catalog,
+            &mut node_props,
+            &id_bytes,
+            false,
+            &mut key_names,
+        )?;
 
         out.write_all(b"\n")?;
         summary.node_count += 1;
     }
 
     // 2. Stream all edges from `edge_from_to_label` (`Edge(6) + From(6) + To(6) + Label(4)`).
-    let mut name_cache: Vec<Option<(u64, String)>> = vec![None; NODE_NAME_CACHE_SLOTS];
+    let mut edge_props = Follower::new(&catalog.edge_key_value)?;
+    let slots = summary
+        .node_count
+        .clamp(1, MAX_NAME_CACHE_SLOTS)
+        .next_power_of_two() as usize;
+    let mut name_cache: Vec<Option<(u64, Arc<str>)>> = vec![None; slots];
     let resolve_node =
-        |node_id: NodeId, cache: &mut Vec<Option<(u64, String)>>| -> Result<String> {
-            let slot = (node_id.id as usize) & (NODE_NAME_CACHE_SLOTS - 1);
+        |node_id: NodeId, cache: &mut Vec<Option<(u64, Arc<str>)>>| -> Result<Arc<str>> {
+            let slot = (node_id.id as usize) & (slots - 1);
             if let Some((cached_id, ref formatted)) = cache[slot]
                 && cached_id == node_id.id
             {
-                return Ok(formatted.clone());
+                return Ok(Arc::clone(formatted));
             }
             let name = catalog.get_node_name_typed(node_id)?.ok_or_else(|| {
                 DatabaseError::InvalidNodeFormat(
@@ -233,8 +314,8 @@ pub fn export_qm_with_cancel<W: Write>(
                     ),
                 )
             })?;
-            let formatted = format_qm_node_name(&name);
-            cache[slot] = Some((node_id.id, formatted.clone()));
+            let formatted: Arc<str> = format_qm_node_name(&name).into();
+            cache[slot] = Some((node_id.id, Arc::clone(&formatted)));
             Ok(formatted)
         };
 
@@ -258,7 +339,6 @@ pub fn export_qm_with_cancel<W: Write>(
         let mut label_b = [0u8; 4];
         label_b.copy_from_slice(&rec[18..22]);
 
-        let edge_id = EdgeId::from_6_bytes(&edge_b, catalog.graph_id);
         let from_id = NodeId::from_6_bytes(&from_b, catalog.graph_id);
         let to_id = NodeId::from_6_bytes(&to_b, catalog.graph_id);
         let label_id = LabelId::from_4_bytes(&label_b, catalog.graph_id);
@@ -281,12 +361,14 @@ pub fn export_qm_with_cancel<W: Write>(
         out.write_all(b" :")?;
         write_qm_label(&mut out, &label)?;
 
-        for (key, value) in catalog.get_edge_properties(edge_id)? {
-            out.write_all(b" ")?;
-            write_qm_key(&mut out, &key)?;
-            out.write_all(b":")?;
-            write_qm_value(&mut out, &value)?;
-        }
+        write_properties(
+            &mut out,
+            catalog,
+            &mut edge_props,
+            &edge_b,
+            true,
+            &mut key_names,
+        )?;
 
         out.write_all(b"\n")?;
         summary.edge_count += 1;

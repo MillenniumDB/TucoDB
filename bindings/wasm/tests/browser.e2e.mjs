@@ -678,6 +678,15 @@ test(`[${browserName}] zero-copy BlobVfs (read-only) and CowOverlayVfs (writes +
           .toObjects()
           .map((r) => r["p.name"]);
         const cowIntegrity = await cowDb.checkIntegrity();
+        // With its edits, as one file, copied into OPFS and out again
+        const edited = await cowDb.exportFile();
+        const kept = await client.openFromFile("/zc_kept", edited, { storage: "opfs" });
+        const keptCount = (await kept.query("MATCH (?p :Person) RETURN ?p.name")).length;
+        const again = await kept.exportFile();
+        await kept.close();
+        if (keptCount !== cowNames.length || again.size !== edited.size) {
+          throw new Error(`exportFile lost data: ${keptCount} people, ${again.size} of ${edited.size} bytes`);
+        }
         const cowStorage = cowDb.storage;
         await cowDb.close();
 
@@ -805,6 +814,70 @@ test(`[${browserName}] zero-copy openFromFiles mounts graph.db with tensors for 
     assert.equal(res.topAfter.length, 3);
     assert.equal(res.topAfter[0]["d.title"], "gamma");
     assert.deepEqual(res.integrity, []);
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test(`[${browserName}] importQm reads a File in pieces, also gzipped, sorts it on disk and reports progress`, async () => {
+  const context = await newContext();
+  try {
+    const { page, pageErrors } = await openHarness(context, { coi: false });
+    const result = await page.evaluate(async (dir) => {
+      const { createClient } = window.tucodb;
+      // 200k nodes with 3 properties each: more records than an import keeps in memory.
+      const parts = [];
+      for (let i = 0; i < 200_000; i++) {
+        parts.push(`n${i} :P a:${(i * 7919) % 200_000} b:${i % 97} c:"a longer text, number ${i % 5000}"\nn${i} -> n${(i * 31) % 200_000} :T\n`);
+      }
+      const plain = new Blob(parts);
+      const gz = await new Response(plain.stream().pipeThrough(new CompressionStream("gzip"))).blob();
+      const bad = new Blob([await gz.slice(0, gz.size / 2).arrayBuffer()]);
+
+      const out = {};
+      for (const [name, file, storage] of [["opfs", plain, "opfs"], ["opfsGz", gz, "opfs"], ["memoryGz", gz, "memory"]]) {
+        const client = await createClient({ opfsPoolDir: `${dir}_${name}`, opfsPoolCapacity: 8 });
+        try {
+          const seen = [];
+          const { db, summary } = await client.importQmAndOpen(file, "/big", { storage, onProgress: (p) => seen.push(p) });
+          const found = (await db.query("MATCH (?n :P) WHERE ?n.a = 77 RETURN COUNT(*) AS ?c")).toObjects();
+          const reads = seen.filter((p) => p.phase === "read");
+          const builds = seen.filter((p) => p.phase === "build");
+          out[name] = {
+            nodes: summary.nodeCount, edges: summary.edgeCount, errors: summary.parsingErrors,
+            found: Number(found[0]["c"] ?? Object.values(found[0])[0]),
+            integrity: await db.checkIntegrity(),
+            readAll: reads.at(-1).done === file.size && reads.every((p) => p.total === file.size),
+            inOrder: seen.findIndex((p) => p.phase === "build") >= reads.length - 1,
+            built: builds.map((p) => p.done), of: builds[0].total,
+          };
+          await db.close();
+        } finally {
+          await client.close();
+        }
+      }
+
+      // A cut file fails, and leaves the place free for another try.
+      const client = await createClient({ opfsPoolDir: `${dir}_bad`, opfsPoolCapacity: 8 });
+      try {
+        out.cut = await client.importQm(bad, "/big", { storage: "opfs" }).then(() => "imported", () => "failed");
+        out.retry = (await client.importQm(new Blob(["a :N\n"]), "/big", { storage: "opfs" })).nodeCount;
+      } finally {
+        await client.close();
+      }
+      return out;
+    }, `e2e_pieces_${Date.now()}`);
+
+    for (const name of ["opfs", "opfsGz", "memoryGz"]) {
+      const r = result[name];
+      assert.deepEqual([r.nodes, r.edges, r.errors, r.found], [200_000, 200_000, 0, 1], name);
+      assert.deepEqual(r.integrity, [], name);
+      assert.ok(r.readAll && r.inOrder, `${name}: ${JSON.stringify(r)}`);
+      assert.deepEqual(r.built, Array.from({ length: r.of + 1 }, (_, i) => i), name);
+    }
+    assert.equal(result.cut, "failed");
+    assert.equal(result.retry, 1);
     assert.deepEqual(pageErrors, []);
   } finally {
     await context.close();

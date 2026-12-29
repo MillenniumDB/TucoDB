@@ -10,7 +10,7 @@ The `/v1` JSON API of `tucodb serve`. To run the server, see the [server guide](
   when passing `$params`.
 - `/query` and `/query/stream` return RFC 4180 **CSV by default** (`Content-Type: text/csv; charset=utf-8`,
   streamed in batches on `/query/stream`). Pass `Accept: application/json` (or `application/x-ndjson`
-  for streaming) to receive JSON/NDJSON instead (which the official Python/TS clients and Admin UI do automatically).
+  for streaming) to receive JSON/NDJSON instead (which the official Python/TS clients do automatically).
 - With authentication on, send `Authorization: Bearer <token>`. Each endpoint needs the role
   shown in its **Scope** column; `admin` can do everything. See
   [tokens](../guides/server.md#authentication-and-tokens).
@@ -52,9 +52,23 @@ The `/v1` JSON API of `tucodb serve`. To run the server, see the [server guide](
 | `POST .../query/stream` | `read-only` | Streaming MQL read query (CSV or NDJSON) | Raw MQL (`text/plain` / `application/mql`) or JSON `{ "mql": "...", "params": {...}, "timeout_ms": 30000, "batch_size": 256, "format": "typed" \| "plain" }` | `text/csv` stream (default) or `application/x-ndjson` stream (`Accept: application/json` / `application/x-ndjson`) |
 | `POST .../execute` | `read-write` | Single auto-committed mutation / index DDL | Raw MQL (`text/plain` / `application/mql`) or JSON `{ "mql": "...", "params": {...}, "timeout_ms": 30000 }` | `{ "summary": { ... }, "elapsed_ms": 2.1 }` |
 | `POST .../tx` | `read-write` | Atomic multi-statement write transaction | `{ "statements": [{ "mql": "...", "params": {...}, "mode": "execute" \| "query" }], "timeout_ms": 30000 }` | `{ "results": [...], "elapsed_ms": 5.0 }` |
+| `POST .../run` | by statement | Any single statement: a query, a mutation or an `EXPLAIN` | As `.../query/stream` | A query: as `.../query/stream`. A mutation: `{ "kind": "update", "summary": { ... }, "elapsed_ms": 2.1 }`. An `EXPLAIN`: `{ "kind": "explain", "text": "...", "report": { ... } }` |
 | `POST .../explain` | `read-only` | Query plan / `EXPLAIN ANALYZE` | Raw MQL (`text/plain` / `application/mql`, `?analyze=true`) or JSON `{ "mql": "...", "params": {...}, "analyze": false }` | `{ "text": "...", "report": { ... } }` |
 | `POST .../flush` | `read-write` | Flush dirty pages to disk | `{}` | `{ "ok": true }` |
 | `POST .../check-integrity` | `admin` | Structural DB integrity check | `{}` | `{ "ok": true, "problems": [] }` |
+
+`export` and `snapshot` answer in pieces, without a `Content-Length`. If the server can't finish the file
+(it runs out of time, for example), it breaks the connection instead of ending the answer, so a client never
+takes a cut file for a whole one.
+
+## Any statement (`POST .../run`)
+
+For clients that send whatever a person typed, such as the web UI: the server parses the statement and
+answers according to what it is. A mutation needs the `read-write` role and is refused with `403`
+otherwise; queries and `EXPLAIN` need `read-only`. Errors in the statement are a plain `400`, also when
+the answer would have been a stream.
+
+In one-database mode, `GET /v1/dbs` also gives the `file` name of the database, whose `name` is `default`.
 
 ## Streaming (`POST .../query/stream`)
 
@@ -75,7 +89,7 @@ If an error or timeout happens after the `200 OK` headers were sent, the stream 
 
 ### Columnar Binary IPC (`Accept: application/vnd.tucodb.ipc`)
 
-Both `POST /v1/query` and `POST /v1/query/stream` support TucoDB's Arrow-IPC-inspired columnar binary protocol (**TIPC**) via `Accept: application/vnd.tucodb.ipc` (with optional `batch_size` query parameter or JSON body field). Numeric, tensor, edge, and node-ID columns are 8-byte aligned for zero-copy decoding in Python, Node.js, browsers, and WebAssembly. See [Columnar IPC Protocol](ipc-protocol.md) for the full wire specification and client examples.
+`POST /v1/query`, `POST /v1/query/stream` and `POST /v1/run` support TucoDB's Arrow-IPC-inspired columnar binary protocol (**TIPC**) via `Accept: application/vnd.tucodb.ipc` (with optional `batch_size` query parameter or JSON body field). Numeric, tensor, edge, and node-ID columns are 8-byte aligned for zero-copy decoding in Python, Node.js, browsers, and WebAssembly. See [Columnar IPC Protocol](ipc-protocol.md) for the full wire specification and client examples.
 
 ## How values are encoded
 

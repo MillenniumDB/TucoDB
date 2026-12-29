@@ -27,7 +27,7 @@ tucodb = "0.1"
 | `bulk-import` | yes | Sorting through temporary files, for imports larger than memory. Turns on `os-fs`. |
 | `compressed-import` | yes | Streaming decompression for `.qm.bz2`, `.qm.gz`, `.qm.zst`, and `.qm.xz`. |
 | `server` | yes | Embedded HTTP/JSON server (`tucodb::server`, `tucodb serve`). |
-| `ui` | yes | Embedded browser Admin UI at `/ui` (`tucodb ui`, `--ui`). |
+| `ui` | yes | Embedded web UI at `/ui` (`tucodb ui`, `--ui`). |
 | `mcp` | yes | Built-in Model Context Protocol server (`tucodb mcp`, `POST /mcp`). |
 | `crash-sim` | no | A simulated file system for crash testing. |
 

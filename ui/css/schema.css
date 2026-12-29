@@ -1,0 +1,180 @@
+/* The Explorer tree: databases and their schema (js/shell/db-list.js, schema-tree.js).
+   Each level indents 14px; a guide line runs down the middle of each ancestor's caret. */
+
+.tree { display: flex; flex-direction: column; gap: 0; --indent: 14px; --pad: 8px; container-type: inline-size; }
+
+.tree-row, .tree-note {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px;
+  padding: 3px 6px 3px calc(var(--pad) + var(--depth) * var(--indent));
+  font-size: 12.5px; text-align: left; color: var(--tx2);
+  /* guide lines: one 1px line per ancestor level, at the center of its caret */
+  background-image: repeating-linear-gradient(to right,
+    transparent 0 6px, var(--line-2) 6px 7px, transparent 7px var(--indent));
+  background-size: calc(var(--depth) * var(--indent)) 100%;
+  background-position: var(--pad) 0;
+  background-repeat: no-repeat;
+}
+.tree-row { border-radius: var(--r2); cursor: pointer; user-select: none; }
+.tree-row:hover { background-color: var(--s2); color: var(--tx); }
+.tree-row:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.tree-row .ic { flex: none; width: 14px; height: 14px; color: var(--tx3); } /* even size: crisp in 26px rows */
+.tree-caret { flex: none; width: 14px; height: 14px; display: grid; place-items: center; color: var(--tx3); }
+.tree-caret .ic { width: 12px !important; height: 12px !important; transition: transform .15s var(--ease); }
+.tree-caret.open .ic { transform: rotate(90deg); }
+
+/* The name wins: the grey text on the right shrinks first (its shrink weight dwarfs the name's),
+   and is hidden when the tree is narrow. Rows keep the full text in their title. */
+.tree-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-meta {
+  flex: 0 1000 auto; min-width: 0; margin-left: auto; padding-left: 8px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 11px var(--font-mono); color: var(--tx3); font-variant-numeric: tabular-nums;
+}
+@container (max-width: 190px) { .tree-meta { display: none; } }
+
+/* The row's actions (copy, ▷ run, ...): one group at its end, shown on hover or focus in place of
+   the grey text */
+.tree-acts { display: none; flex: none; margin-left: auto; gap: 2px; margin-block: -2px; }
+.tree-act { display: grid; width: 20px; height: 20px; place-items: center; border-radius: var(--r1); color: var(--tx2); }
+.tree-act .ic { width: 13px !important; height: 13px !important; color: inherit !important; }
+.tree-act:hover { background: var(--acc-soft); color: var(--acc); }
+.tree-row:is(:hover, :focus-visible, :has(.tree-act:is(.busy, .done))) > .tree-acts { display: flex; }
+.tree-act.busy { color: var(--acc); }
+.tree-act.busy .ic { animation: spin .8s linear infinite; }
+.tree-act.done { color: var(--ok); }
+.tree-row:has(.tree-act:is(.busy, .done)) > .tree-meta,
+.tree-row:has(> .tree-acts):hover > .tree-meta,
+.tree-row:has(> .tree-acts):focus-visible > .tree-meta { display: none; }
+
+/* Databases: the top rows */
+.tree-row.db { color: var(--tx); font-weight: 550; }
+/* What it holds, in pieces: those that don't fit wrap to a second line, which is hidden */
+.tree-row.db > .tree-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; height: 16px; font: 11px/16px var(--font-ui); }
+.tree-row.db > .tree-meta > span { white-space: pre; }
+.tree-row.db > .tree-meta::before { content: ""; height: 16px; } /* so that the first piece can wrap too */
+@container (max-width: 190px) { .tree-row.db > .tree-meta { display: none; } }
+
+/* Node labels / Edge types */
+.tree-row.group { font: 650 10.5px var(--font-ui); letter-spacing: .05em; text-transform: uppercase; color: var(--tx3); }
+.tree-row.group:hover { color: var(--tx2); }
+.tree-row.group > .tree-meta { letter-spacing: 0; text-transform: none; }
+
+/* Labels and edge types in mono, with their syntax colors on the icon */
+.tree-row.node .tree-name, .tree-row.edge .tree-name { font: 12px var(--font-mono); color: var(--tx); }
+.tree-row.node > .ic { color: var(--syn-lab); }
+.tree-row > .edge-line { margin: 0 -2px; } /* as wide as an icon, so names line up */
+
+/* Properties: leaves, so an empty caret keeps them one level in */
+.tree-row.prop .tree-name { font: 12px var(--font-mono); color: var(--tx2); }
+.tree-row.prop > .ic { color: var(--syn-var); }
+
+.tree-row:is(.index-target, .index-type) { color: var(--tx); }
+.tree-row.index-type > .ic { color: var(--acc); }
+.tree-row.index .tree-name { font: 12px var(--font-mono); }
+.tree-note { color: var(--tx3); font-size: 12px; cursor: default; }
+.tree-note .spinner { flex: none; }
+
+/* History (js/shell/history-list.js): the query's first line in mono, status icons */
+.tree-row.hist { cursor: default; } /* only its ▷ button acts */
+.tree-row.hist .tree-caret { display: none; }
+.tree-row.hist .tree-name { font: 12px var(--font-mono); color: var(--tx); }
+.tree-row.hist.ok > .ic { color: var(--ok); }
+.tree-row.hist.bad > .ic { color: var(--bad); }
+.tree-row.hist.warn > .ic { color: var(--warn); }
+
+/* Snippets (js/shell/snippet-list.js): like History rows, the bookmark in the accent */
+.tree-row.snip { cursor: default; } /* only its buttons act */
+.tree-row.snip .tree-caret { display: none; }
+.tree-row.snip > .ic { color: var(--acc); }
+
+/* Loading: skeleton rows, grey bars with a soft shimmer, where the rows will be */
+.tree-skel {
+  display: flex; align-items: center; gap: 8px; min-height: 26px;
+  padding: 3px 6px 3px calc(var(--pad) + var(--depth) * var(--indent) + 20px);
+  background-image: repeating-linear-gradient(to right, transparent 0 6px, var(--line-2) 6px 7px, transparent 7px var(--indent));
+  background-size: calc(var(--depth) * var(--indent)) 100%; background-position: var(--pad) 0; background-repeat: no-repeat;
+}
+.tree-skel .bar {
+  height: 9px; border-radius: 5px;
+  background: linear-gradient(90deg, var(--s2) 0 35%, var(--s3) 50%, var(--s2) 65% 100%) 0 0 / 300% 100%;
+  animation: skel 1.2s ease-in-out infinite;
+}
+.tree-skel .ic-bar { flex: none; width: 12px; height: 12px; border-radius: 3px; }
+.tree-skel + .tree-skel .bar { animation-delay: .12s; }
+@keyframes skel { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+/* Expanding and collapsing: rows unfold one after another, and fold away (js: swapRows) */
+.tree-enter { overflow: hidden; animation: tree-in .16s var(--ease) both; animation-delay: calc(var(--i, 0) * 14ms); }
+.tree-leave { overflow: hidden; animation: tree-out .12s var(--ease) both; pointer-events: none; }
+@keyframes tree-in {
+  from { opacity: 0; min-height: 0; height: 0; padding-block: 0; transform: translateY(-3px); }
+  to { opacity: 1; min-height: 26px; height: 26px; transform: none; }
+}
+@keyframes tree-out {
+  from { opacity: 1; min-height: 26px; height: 26px; }
+  to { opacity: 0; min-height: 0; height: 0; padding-block: 0; }
+}
+
+/* Query hover card (js/shell/query-card.js), for snippets and history: to the right of the sidebar.
+   It pops in (fade, slight slide and scale), then glides from row to row. */
+.qcard {
+  position: fixed; z-index: 70; width: max-content; min-width: 240px; max-width: min(520px, 50vw); padding: 10px 12px;
+  border: 1px solid var(--line-2); border-radius: var(--r2); background: var(--s0); box-shadow: var(--pop-shadow);
+  pointer-events: none; display: flex; flex-direction: column; gap: 8px; transform-origin: left center;
+}
+.qcard[hidden] { display: none; }
+.qcard.in { animation: qcard-in .16s var(--ease); }
+.qcard.moving { transition: top .14s var(--ease); }
+@keyframes qcard-in { from { opacity: 0; transform: translateX(-6px) scale(.98); } }
+.qcard-head { display: flex; align-items: baseline; gap: 12px; }
+.qcard-head b { font: 600 12.5px var(--font-ui); color: var(--tx); }
+.qcard-head small { margin-left: auto; font-size: 11px; color: var(--tx3); white-space: nowrap; }
+.qcard-code { max-height: 280px; overflow: hidden; }
+.qcard-code .cm-editor { font-size: 12px; }
+.qcard-meta { display: flex; gap: 6px 12px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--tx2); }
+.qcard-meta[hidden] { display: none; }
+.qcard-meta .ok { color: var(--ok); }
+.qcard-meta .bad { color: var(--bad); }
+.qcard-meta .warn { color: var(--warn); }
+
+/* Snippet collections: their color on the collection's icon and on its snippets' bookmarks, and where
+   a dragged snippet would land */
+.tree-row.coll > .ic { color: var(--coll, var(--tx2)); fill: color-mix(in oklch, var(--coll, transparent) 22%, transparent); }
+.tree-row.snip[class*="coll-"] > .ic { color: var(--coll); }
+.tree-row.snip[draggable="true"] { cursor: grab; }
+.tree-row.snip.dragging { opacity: .45; }
+.tree-row.drop-over { background-color: var(--acc-soft); box-shadow: inset 0 0 0 1px var(--acc-line); color: var(--tx); }
+.sec-body.snips-body { min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; }
+.sec-body.snips-body > .tree.snips:not(:empty) { flex: 1; }
+.tree.snips.drop-over { box-shadow: inset 0 0 0 1px var(--acc-line); border-radius: var(--r2); }
+/* The folder opens and closes it, so there is no caret: what is inside starts under its name */
+.tree.snips { --indent: 20px; }
+.tree-row.coll { color: var(--tx); font-weight: 550; }
+.tree-row.coll .tree-caret { display: none; }
+.tree-row.snip:not([class*="coll-"]) > .ic { color: var(--tx); }
+.coll-db { display: inline-flex; align-items: center; gap: 4px; font: 11px var(--font-ui); vertical-align: top; }
+.tree-row .coll-db .ic { width: 11px; height: 11px; color: inherit; }
+.coll-db.now { color: var(--acc); }
+.coll-db.gone { opacity: .6; }
+/* The card's list of runs (History entries run more than once) */
+.qcard-runs { padding-top: 6px; border-top: 1px solid var(--line); font-size: 11.5px; }
+.qcard-runs[hidden] { display: none; }
+.qcard-runs-head { margin-bottom: 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--tx3); }
+.qcard-run { display: grid; grid-template-columns: 8px 34px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 2px 0; color: var(--tx2); }
+.qcard-run .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.qcard-run.bad .dot { background: var(--bad); }
+.qcard-run.warn .dot { background: var(--warn); }
+.qcard-run.bad .note { color: var(--bad); }
+.qcard-run .when { color: var(--tx3); }
+.qcard-run .note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qcard-run .ms { color: var(--tx3); font-variant-numeric: tabular-nums; }
+
+/* "This browser" and the servers, over their databases (js/shell/server-rows.js) */
+.tree-row.conn { color: var(--tx); font-weight: 600; }
+.tree-row.conn:not(:first-child) { margin-top: 6px; }
+.tree-row.conn .tree-meta { font: 11px var(--font-ui); }
+.tree-row.conn.failed > .tree-meta { color: var(--bad); }
+.tree-row.conn.auth > .tree-meta { color: var(--warn); }
+.tree-row.away, .tree-row.away:hover { opacity: .5; }
+.tree-row.link { color: var(--acc); }
+.tree-note.wrap { white-space: pre-line; overflow-wrap: anywhere; }

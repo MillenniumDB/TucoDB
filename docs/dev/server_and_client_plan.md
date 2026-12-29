@@ -349,6 +349,8 @@ When `bindings/python` compiles with the `tucodb-server` Rust crate embedded:
 
 ## 7. Embedded Admin UI (`/ui`)
 
+> Replaced: `/ui` now serves the web UI of `ui/`. See [ui_plan.md](ui_plan.md).
+
 Provide an optional, self-contained web studio inspired by **PocketBase / Qdrant Dashboard / Neo4j Browser** (rather than a heavy enterprise pgAdmin clone).
 
 ### 7.1 Packaging & Security

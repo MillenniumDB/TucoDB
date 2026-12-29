@@ -8,8 +8,9 @@
 //! - **Per-batch physical column encoding:** MQL is schema-optional, so each `RecordBatch` picks
 //!   the tightest homogeneous Arrow-style encoding per column (`Bool`, `Int64`, `Float64`,
 //!   `Decimal`, `DateTime`, `Utf8`, `Label`, `Key`, `Edge`, `Node`, `FixedTensorF32`,
-//!   `FixedTensorF64`, `VarTensor`, `Null`), seamlessly falling back to compact binary `Mixed`
-//!   only for heterogeneous columns or nested `List`/`Dict`/`Path` values.
+//!   `FixedTensorF64`, `Null`), seamlessly falling back to compact binary `Mixed`
+//!   for heterogeneous columns, tensors that differ in type or dimension, or nested
+//!   `List`/`Dict`/`Path` values.
 //! - **Zero external dependencies:** Compiles identically on native targets and `wasm32`.
 
 use std::collections::BTreeMap;
@@ -88,8 +89,7 @@ pub enum ColumnEncoding {
     Node = 10,
     FixedTensorF32 = 11,
     FixedTensorF64 = 12,
-    VarTensor = 13,
-    Mixed = 14,
+    Mixed = 13,
 }
 
 impl TryFrom<u8> for ColumnEncoding {
@@ -110,8 +110,7 @@ impl TryFrom<u8> for ColumnEncoding {
             10 => Ok(Self::Node),
             11 => Ok(Self::FixedTensorF32),
             12 => Ok(Self::FixedTensorF64),
-            13 => Ok(Self::VarTensor),
-            14 => Ok(Self::Mixed),
+            13 => Ok(Self::Mixed),
             other => Err(DatabaseError::QueryExecution(format!(
                 "Unknown TIPC column encoding: {other}"
             ))),
@@ -134,7 +133,7 @@ mod dt_kind {
     pub const TIME: u8 = 2;
 }
 
-/// Tensor dtype tags used in `VarTensor` and `Mixed` values.
+/// Tensor dtype tags used in `Mixed` values.
 mod tensor_dtype {
     pub const F32: u8 = 0;
     pub const F64: u8 = 1;
@@ -494,29 +493,14 @@ fn infer_column_encoding_slice(col: &[ResolvedValue]) -> (ColumnEncoding, u16, u
                     Tensor::F32(v) => (ColumnEncoding::FixedTensorF32, v.len()),
                     Tensor::F64(v) => (ColumnEncoding::FixedTensorF64, v.len()),
                 };
-                if dim == 0 || dim > 65_536 {
-                    enc = merge_tensor_enc(enc, ColumnEncoding::VarTensor);
-                    tensor_dim = None;
-                } else {
-                    match enc {
-                        None => {
-                            enc = Some(want_enc);
-                            tensor_dim = Some(dim);
-                        }
-                        Some(cur) if cur == want_enc && tensor_dim == Some(dim) => {}
-                        Some(
-                            ColumnEncoding::FixedTensorF32
-                            | ColumnEncoding::FixedTensorF64
-                            | ColumnEncoding::VarTensor,
-                        ) => {
-                            enc = Some(ColumnEncoding::VarTensor);
-                            tensor_dim = None;
-                        }
-                        Some(_) => {
-                            enc = Some(ColumnEncoding::Mixed);
-                            tensor_dim = None;
-                        }
+                match enc {
+                    // `extra` holds `dim - 1` in 16 bits.
+                    None if (1..=65_536).contains(&dim) => {
+                        enc = Some(want_enc);
+                        tensor_dim = Some(dim);
                     }
+                    Some(cur) if cur == want_enc && tensor_dim == Some(dim) => {}
+                    _ => enc = Some(ColumnEncoding::Mixed),
                 }
             }
             ResolvedValue::List(_) | ResolvedValue::Dict(_) | ResolvedValue::Path(_) => {
@@ -548,19 +532,6 @@ fn merge_enc(cur: Option<ColumnEncoding>, next: ColumnEncoding) -> Option<Column
     match cur {
         None => Some(next),
         Some(c) if c == next => Some(c),
-        Some(_) => Some(ColumnEncoding::Mixed),
-    }
-}
-
-#[inline]
-fn merge_tensor_enc(cur: Option<ColumnEncoding>, next: ColumnEncoding) -> Option<ColumnEncoding> {
-    match cur {
-        None
-        | Some(
-            ColumnEncoding::FixedTensorF32
-            | ColumnEncoding::FixedTensorF64
-            | ColumnEncoding::VarTensor,
-        ) => Some(next),
         Some(_) => Some(ColumnEncoding::Mixed),
     }
 }
@@ -947,34 +918,6 @@ fn encode_column_into_body(
                 to_u32(start, "tensor f64 offset")?,
                 to_u32(total_bytes, "tensor f64 len")?,
             );
-        }
-        ColumnEncoding::VarTensor => {
-            pad_arena_8(body);
-            let b0_start = body.len();
-            let b0_len = (n + 1) * 4;
-            body.resize(b0_start + b0_len, 0);
-
-            pad_arena_8(body);
-            let b1_start = body.len();
-            for i in 0..n {
-                if let Some(ResolvedValue::Tensor(t)) = col.get(i) {
-                    write_tensor_payload(body, t)?;
-                }
-                let rel = to_u32(body.len() - b1_start, "var tensor buffer")?;
-                let off_pos = b0_start + (i + 1) * 4;
-                body[off_pos..off_pos + 4].copy_from_slice(&rel.to_le_bytes());
-            }
-            let b1_len = body.len() - b1_start;
-            b0_desc = (
-                to_u32(b0_start, "var tensor offsets")?,
-                to_u32(b0_len, "var tensor offsets len")?,
-            );
-            if b1_len > 0 {
-                b1_desc = (
-                    to_u32(b1_start, "var tensor data")?,
-                    to_u32(b1_len, "var tensor data len")?,
-                );
-            }
         }
         ColumnEncoding::Mixed => {
             pad_arena_8(body);
@@ -1613,22 +1556,6 @@ fn decode_record_batch_body(body: &[u8]) -> Result<DecodedBatch> {
                     }
                 }
             }
-            ColumnEncoding::VarTensor => {
-                require_buf_len(
-                    b0,
-                    checked_byte_len(num_rows + 1, 4, "VarTensor offsets")?,
-                    "VarTensor offsets",
-                )?;
-                for i in 0..num_rows {
-                    if !is_valid(validity, i) {
-                        col_vals.push(ResolvedValue::Null);
-                    } else {
-                        let slice = read_offset_slice(b0, b1, i)?;
-                        let mut r = SliceReader::new(slice);
-                        col_vals.push(ResolvedValue::Tensor(read_tensor_payload(&mut r)?));
-                    }
-                }
-            }
             ColumnEncoding::Mixed => {
                 require_buf_len(
                     b0,
@@ -2020,7 +1947,7 @@ mod tests {
                 ColumnEncoding::Node,
                 ColumnEncoding::FixedTensorF32,
                 ColumnEncoding::FixedTensorF64,
-                ColumnEncoding::VarTensor,
+                ColumnEncoding::Mixed,
                 ColumnEncoding::Mixed,
             ]
         );
@@ -2221,9 +2148,9 @@ mod tests {
         assert!(decode_record_batch_body(&bad_enc).is_err());
     }
 
-    /// Canonical golden TIPC stream covering ALL 15 column encodings, multi-byte bitmaps (19 rows
+    /// Canonical golden TIPC stream covering all 14 column encodings, multi-byte bitmaps (19 rows
     /// in batch 0 + 1 row in batch 1), BigInt precision (> 2^53), NaN/±Infinity, all 4 NodeName
-    /// kinds, forward + inverse Path steps, VarTensor, and nested List/Dict.
+    /// kinds, forward + inverse Path steps, tensors of different sizes, and nested List/Dict.
     ///
     /// Shared with Python, Node.js, `@tucodb/client`, and `@tucodb/wasm` golden tests via
     /// `tests/fixtures/ipc_golden.tipc`.
@@ -2462,7 +2389,7 @@ mod tests {
                 ColumnEncoding::Node,
                 ColumnEncoding::FixedTensorF32,
                 ColumnEncoding::FixedTensorF64,
-                ColumnEncoding::VarTensor,
+                ColumnEncoding::Mixed,
                 ColumnEncoding::Mixed,
             ]
         );

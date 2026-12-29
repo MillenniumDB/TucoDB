@@ -40,7 +40,7 @@ pub use db_manager::{
     validate_namespace_name,
 };
 pub use error::ApiError;
-pub use state::{AppState, DEFAULT_PORT, ServerConfig};
+pub use state::{AppState, DEFAULT_PORT, DEFAULT_UI_PORT, ServerConfig};
 pub use storage::{GraphStore, PulledGraph};
 
 /// Handle to a running background TucoDB HTTP server.

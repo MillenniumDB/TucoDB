@@ -1,0 +1,4807 @@
+// IMFD (Millennium Institute Foundational Research on Data, Chile): its researchers, a selection of their most cited and most recent papers, and frequent co-authors. Sources: imfd.cl and OpenAlex (CC0), 24 December 2026.
+JuanReutter :Person :IMFD name:"Juan Reutter" role:"director"
+AidanHogan :Person :IMFD name:"Aidan Hogan" role:"director"
+BenjaminBustos :Person :IMFD name:"Benjamín Bustos" role:"associate"
+DiegoArroyuelo :Person :IMFD name:"Diego Arroyuelo" role:"associate"
+DomagojVrgoc :Person :IMFD name:"Domagoj Vrgoč" role:"associate"
+EricTanter :Person :IMFD name:"Éric Tanter" role:"associate"
+GonzaloNavarro :Person :IMFD name:"Gonzalo Navarro" role:"associate"
+JuanPabloLuna :Person :IMFD name:"Juan Pablo Luna" role:"associate"
+MagdalenaSaldana :Person :IMFD name:"Magdalena Saldaña" role:"associate"
+MarceloArenas :Person :IMFD name:"Marcelo Arenas" role:"associate"
+MarceloMendoza :Person :IMFD name:"Marcelo Mendoza" role:"associate"
+SebastianValenzuela :Person :IMFD name:"Sebastián Valenzuela" role:"associate"
+SergioToro :Person :IMFD name:"Sergio Toro" role:"associate"
+SusanaEyheramendy :Person :IMFD name:"Susana Eyheramendy" role:"associate"
+CarlaAlberti :Person :IMFD name:"Carla Alberti" role:"young"
+CristianRiveros :Person :IMFD name:"Cristian Riveros" role:"young"
+FedericoOlmedo :Person :IMFD name:"Federico Olmedo" role:"young"
+FelipeBravoMarquez :Person :IMFD name:"Felipe Bravo-Marquez" role:"young"
+HansLobel :Person :IMFD name:"Hans Löbel" role:"young"
+JocelynDunstan :Person :IMFD name:"Jocelyn Dunstan" role:"young"
+JoseFuentesSepulveda :Person :IMFD name:"José Fuentes-Sepúlveda" role:"young"
+MatiasToro :Person :IMFD name:"Matías Toro" role:"young"
+NaimBro :Person :IMFD name:"Naim Bro" role:"young"
+SebastianFerrada :Person :IMFD name:"Sebastián Ferrada" role:"young"
+AndreaRodriguezTastets :Person :IMFD name:"Andrea Rodríguez-Tastets" role:"senior"
+ClaudioGutierrez :Person :IMFD name:"Claudio Gutiérrez" role:"senior"
+LeopoldoBertossi :Person :IMFD name:"Leopoldo Bertossi" role:"senior"
+RicardoBaezaYates :Person :IMFD name:"Ricardo Baeza-Yates" role:"senior"
+AlejandroHevia :Person :IMFD name:"Alejandro Hevia" role:"adjunct"
+DenisParra :Person :IMFD name:"Denis Parra" role:"adjunct"
+JorgeBaier :Person :IMFD name:"Jorge Baier" role:"adjunct"
+RenzoAngles :Person :IMFD name:"Renzo Angles" role:"adjunct"
+AdrianGomezBrandon :Person :IMFD name:"Adrián Gómez-Brandón" role:"collaborator"
+AndresAbeliuk :Person :IMFD name:"Andrés Abeliuk" role:"collaborator"
+DomingoMery :Person :IMFD name:"Domingo Mery" role:"collaborator"
+HugoRojas :Person :IMFD name:"Hugo Rojas" role:"collaborator"
+PabloBarcelo :Person :IMFD name:"Pablo Barceló"
+JorgePerez :Person :IMFD name:"Jorge Pérez"
+BarbaraPoblete :Person :IMFD name:"Bárbara Poblete"
+MartinUgarte :Person :IMFD name:"Martín Ugarte"
+DiegoSeco :Person :IMFD name:"Diego Seco"
+VicenteCalisto :Person :IMFD name:"Vicente Calisto" role:"engineer"
+CarlosRojas :Person :IMFD name:"Carlos Rojas" role:"engineer"
+BenjaminFarias :Person :IMFD name:"Benjamín Farías" role:"engineer"
+P1 :Paper title:"A new approach to text searching" year:1992
+FieldMathematics :Field name:"Mathematics"
+TopicStringMatching :Topic name:"string matching"
+TopicPatternMatching :Topic name:"pattern matching"
+TopicTextSearch :Topic name:"text search"
+P2 :Paper title:"Information Retrieval: Data Structures and Algorithms" year:1992
+TopicInformationRetrieval :Topic name:"information retrieval"
+TopicDataStructures :Topic name:"data structures"
+TopicAlgorithms :Topic name:"algorithms"
+P3 :Paper title:"Searching in the Plane" year:1993
+P4 :Paper title:"Assessing Semantic Similarities among Geospatial Feature Class Definitions" year:1999
+MaxJEgenhofer :Person name:"Max J. Egenhofer"
+FieldComputerScience :Field name:"Computer Science"
+TopicSemanticSimilarity :Topic name:"semantic similarity"
+TopicFeatureMatching :Topic name:"feature matching"
+TopicHypernymy :Topic name:"hypernymy"
+TopicPartWholeRelations :Topic name:"part-whole relations"
+P5 :Paper title:"Consistent query answers in inconsistent databases" year:1999
+JanChomicki :Person name:"Jan Chomicki"
+TopicInconsistentDatabases :Topic name:"inconsistent databases"
+TopicIntegrityConstraints :Topic name:"integrity constraints"
+TopicDatabaseRepair :Topic name:"database repair"
+TopicRelationalDatabases :Topic name:"relational databases"
+P6 :Paper title:"Modern Information Retrieval" year:1999
+TopicGraphicalUserInterface :Topic name:"graphical user interface"
+P7 :Paper title:"Strength of two data encryption standard implementations under timing attacks" year:1999
+MarcosAKiwi :Person name:"Marcos A. Kiwi"
+P8 :Paper title:"A guided tour to approximate string matching" year:2001
+TopicApproximateStringMatching :Topic name:"approximate string matching"
+TopicComputationalBiology :Topic name:"computational biology"
+TopicAlgorithmComparison :Topic name:"algorithm comparison"
+P9 :Paper title:"Searching in metric spaces" year:2001
+EdgarChavez :Person name:"Edgar Chávez"
+TopicNearestNeighborSearch :Topic name:"nearest neighbor search"
+TopicSimilaritySearch :Topic name:"similarity search"
+TopicIntrinsicDimension :Topic name:"intrinsic dimension"
+P10 :Paper title:"A Practice-Oriented Treatment of Pseudorandom Number Generators" year:2002
+P11 :Paper title:"Automated flaw detection in aluminum castings based on the tracking of potential defects in a radioscopic image sequence" year:2002
+FieldEngineering :Field name:"Engineering"
+P12 :Paper title:"Flexible Pattern Matching in Strings: Practical On-Line Search Algorithms for Texts and Biological Sequences" year:2002
+TopicRegularExpressions :Topic name:"regular expressions"
+P13 :Paper title:"Searching in metric spaces by spatial approximation" year:2002
+TopicMetricSpaces :Topic name:"metric spaces"
+P14 :Paper title:"The Provable Security of Graph-Based One-Time Signatures and Extensions to Algebraic Signature Schemes" year:2002
+DanieleMicciancio :Person name:"Daniele Micciancio"
+P15 :Paper title:"Answer sets for consistent query answering in inconsistent databases" year:2003
+TopicConsistentQueryAnswering :Topic name:"consistent query answering"
+TopicStableModelSemantics :Topic name:"stable model semantics"
+P16 :Paper title:"Determining semantic similarity among entity classes from different ontologies" year:2003
+P17 :Paper title:"Logic programs for consistently querying data integration systems" year:2003
+LoretoBravo :Person name:"Loreto Bravo"
+TopicDataIntegration :Topic name:"data integration"
+TopicQueryAnswering :Topic name:"query answering"
+TopicConsistency :Topic name:"consistency"
+P18 :Paper title:"Mapping data in peer-to-peer systems: semantics and algorithmic issues" year:2003
+TopicComputationalComplexity :Topic name:"computational complexity"
+P19 :Paper title:"Partial behavioral reflection: spatial and temporal selection of reification" year:2003
+JacquesNoye :Person name:"Jacques Noyé"
+TopicReflexes :Topic name:"reflexes"
+TopicJava :Topic name:"java"
+TopicAspectOrientedProgramming :Topic name:"aspect-oriented programming"
+P20 :Paper title:"Pivot selection techniques for proximity searching in metric spaces" year:2003
+TopicPivotSelection :Topic name:"pivot selection"
+P21 :Paper title:"Scalar aggregation in inconsistent databases" year:2003
+P22 :Paper title:"A normal form for XML documents" year:2004
+LeonidOLibkin :Person name:"Leonid O. Libkin"
+P23 :Paper title:"Comparing geospatial entity classes: an asymmetric and context-dependent similarity measure" year:2004
+P24 :Paper title:"Foundations of semantic web databases" year:2004
+CarlosAHurtado :Person name:"Carlos A. Hurtado"
+TopicSemanticWeb :Topic name:"semantic web"
+TopicRdf :Topic name:"rdf"
+TopicQueryLanguages :Topic name:"query languages"
+TopicQueryContainment :Topic name:"query containment"
+P25 :Paper title:"Query Answering in Inconsistent Databases" year:2004
+TopicQueryTransformation :Topic name:"query transformation"
+P26 :Paper title:"Query Recommendation Using Query Logs in Search Engines" year:2004
+TopicQueryLogs :Topic name:"query logs"
+TopicUserPreferences :Topic name:"user preferences"
+P27 :Paper title:"Scheduling algorithms for web crawling" year:2004
+CarlosCastillo :Person name:"Carlos Castillo"
+MauricioMarin :Person name:"Mauricio Marín"
+TopicWebCrawling :Topic name:"web crawling"
+P28 :Paper title:"Segmentation of colour food images using a robust algorithm" year:2004
+FrancoPedreschi :Person name:"Franco Pedreschi"
+P29 :Paper title:"A spatio-temporal access method based on snapshots and events" year:2005
+TopicSpatialIndexing :Topic name:"spatial indexing"
+P30 :Paper title:"A Versatile Kernel for Multi-language AOP" year:2005
+P31 :Paper title:"Crawling a country: better strategies than breadth-first for web page ordering" year:2005
+P32 :Paper title:"Feature-based similarity search in 3D object databases" year:2005
+DanielAKeim :Person name:"Daniel A. Keim"
+DietmarSaupe :Person name:"Dietmar Saupe"
+TobiasSchreck :Person name:"Tobias Schreck"
+Topic3dModelRetrieval :Topic name:"3d model retrieval"
+P33 :Paper title:"Political Representation in Latin America: A Study of Elite-Mass Congruence in Nine Countries" year:2005
+ElizabethJZechmeister :Person name:"Elizabeth J. Zechmeister"
+FieldSocialSciences :Field name:"Social Sciences"
+TopicPoliticalRepresentation :Topic name:"political representation"
+TopicPartySystemInstitutionalization :Topic name:"party system institutionalization"
+P34 :Paper title:"Querying RDF Data from a Graph Database Perspective" year:2005
+TopicGraphDatabases :Topic name:"graph databases"
+TopicRdfQueryLanguage :Topic name:"rdf query language"
+TopicDatabaseModel :Topic name:"database model"
+P35 :Paper title:"Reform to the Criminal Justice System in Chile: Evaluation and Challenges" year:2005
+P36 :Paper title:"Surviving internet catastrophes" year:2005
+P37 :Paper title:"Color measurement in L∗a∗b∗ units from RGB digital images" year:2006
+FieldPhysicsAndAstronomy :Field name:"Physics and Astronomy"
+TopicCielabColorSpace :Topic name:"cielab color space"
+TopicRgbToCielabConversion :Topic name:"rgb to cielab conversion"
+TopicColorimetry :Topic name:"colorimetry"
+P38 :Paper title:"Complexity of Consistent Query Answering in Databases Under Cardinality-Based and Incremental Repair Semantics" year:2006
+P39 :Paper title:"Consistent query answering in databases" year:2006
+P40 :Paper title:"Development of a computer vision system to measure the color of potato chips" year:2006
+P41 :Paper title:"Planning with first-order temporally extended goals using heuristic search" year:2006
+SheilaAMcIlraith :Person name:"Sheila A. McIlraith"
+TopicHeuristicSearch :Topic name:"heuristic search"
+P42 :Paper title:"Reducing the Space Requirement of LZ-Index" year:2006
+KunihikoSadakane :Person name:"Kunihiko Sadakane"
+TopicSpaceComplexity :Topic name:"space complexity"
+TopicSearchTime :Topic name:"search time"
+TopicTextIndexing :Topic name:"text indexing"
+P43 :Paper title:"A second generation human haplotype map of over 3.1 million SNPs" year:2007
+AlbertVSmith :Person name:"Albert V. Smith"
+FieldBiochemistryGeneticsAndMolecularBiology :Field name:"Biochemistry, Genetics and Molecular Biology"
+TopicSingleNucleotidePolymorphisms :Topic name:"single nucleotide polymorphisms"
+P44 :Paper title:"Compressed full-text indexes" year:2007
+VeliMakinen :Person name:"Veli Mäkinen"
+TopicSpaceEfficientIndexing :Topic name:"space-efficient indexing"
+P45 :Paper title:"Compressed representations of sequences and full-text indexes" year:2007
+TopicSpaceEfficientDataStructures :Topic name:"space-efficient data structures"
+P46 :Paper title:"Conducta legislativa ante las iniciativas del ejecutivo: unidad de los bloques políticos en Chile" year:2007
+P47 :Paper title:"Content-Based 3D Object Retrieval" year:2007
+P48 :Paper title:"Exploiting procedural domain control knowledge in state-of-the-art planners" year:2007
+P49 :Paper title:"Frente Amplio and the Crafting of a Social Democratic Alternative in Uruguay" year:2007
+TopicPoliticalDiscontent :Topic name:"political discontent"
+P50 :Paper title:"Introducing Time into RDF" year:2007
+TopicTemporalQueryLanguages :Topic name:"temporal query languages"
+TopicQueryEvaluationComplexity :Topic name:"query evaluation complexity"
+P51 :Paper title:"La inscripción electoral de los jóvenes en Chile: Factores de incidencia y aproximaciones al debate" year:2007
+TopicElectoralParticipation :Topic name:"electoral participation"
+TopicPoliticalParticipation :Topic name:"political participation"
+P52 :Paper title:"Scalable omniscient debugging" year:2007
+GuillaumePothier :Person name:"Guillaume Pothier"
+TopicExecutionTraces :Topic name:"execution traces"
+TopicScalability :Topic name:"scalability"
+P53 :Paper title:"YARS2: A Federated Repository for Querying Graph Structured Data from the Web" year:2007
+AndreasHarth :Person name:"Andreas Harth"
+JurgenUmbrich :Person name:"Jürgen Umbrich"
+StefanDecker :Person name:"Stefan Decker"
+TopicGraphDataModel :Topic name:"graph data model"
+P54 :Paper title:"A heuristic search approach to planning with temporally extended preferences" year:2008
+TopicInternationalPlanningCompetition :Topic name:"international planning competition"
+P55 :Paper title:"An Indistinguishability-Based Characterization of Anonymous Channels" year:2008
+P56 :Paper title:"Clustering-Based Similarity Search in Metric Spaces with Sparse Spatial Centers" year:2008
+NievesRBrisaboa :Person name:"Nieves R. Brisaboa"
+TopicClustering :Topic name:"clustering"
+P57 :Paper title:"De lo épico a lo cotidiano: Jóvenes y generaciones políticas en Chile" year:2008
+TopicChileanPolitics :Topic name:"chilean politics"
+P58 :Paper title:"Identification of ten loci associated with height highlights new biological pathways in human growth" year:2008
+AnneJackson :Person name:"Anne Jackson"
+ChristianGieger :Person name:"Christian Gieger"
+BenjaminFVoight :Person name:"Benjamin F. Voight"
+MichaelBoehnke :Person name:"Michael Boehnke"
+LeifCGroop :Person name:"Leif C. Groop"
+FrankBHu :Person name:"Frank B. Hu"
+LeenaPeltonen :Person name:"Leena Peltonen"
+GoncaloRochaAbecasis :Person name:"Gonçalo Rocha Abecasis"
+HErichWichmann :Person name:"H.-Erich Wichmann"
+KarenLMohlke :Person name:"Karen L. Mohlke"
+TopicGeneticLoci :Topic name:"genetic loci"
+P59 :Paper title:"Liquid–solid-like transition in quasi-one-dimensional driven granular media" year:2008
+P60 :Paper title:"Planning with Preferences" year:2008
+P61 :Paper title:"SLC2A9 Is a High-Capacity Urate Transporter in Humans" year:2008
+MarkJCaulfield :Person name:"Mark J. Caulfield"
+PatriciaBMunroe :Person name:"Patricia B. Munroe"
+SueShawHawkins :Person name:"Sue Shaw-Hawkins"
+ChrisWallace :Person name:"Chris Wallace"
+StephenJNewhouse :Person name:"Stephen J. Newhouse"
+MJBrown :Person name:"M J Brown"
+JohnConnell :Person name:"John Connell"
+AnnaFDominiczak :Person name:"Anna F. Dominiczak"
+MartinFarrall :Person name:"Martin Farrall"
+MarkGLathrop :Person name:"Mark G. Lathrop"
+NileshJSamani :Person name:"Nilesh J. Samani"
+JohnCampbellChambers :Person name:"John Campbell Chambers"
+PaulElliott :Person name:"Paul Elliott"
+MarisLaan :Person name:"Maris Laan"
+ElinOrg :Person name:"Elin Org"
+GudrunVeldre :Person name:"Gudrun Veldre"
+FieldMedicine :Field name:"Medicine"
+TopicHypertension :Topic name:"hypertension"
+P62 :Paper title:"Strong Accumulators from Collision-Resistant Hashing" year:2008
+PhilippeCamacho :Person name:"Philippe Camacho"
+TopicMembershipProofs :Topic name:"membership proofs"
+P63 :Paper title:"Survey of graph database models" year:2008
+TopicSpatialDatabases :Topic name:"spatial databases"
+P64 :Paper title:"The Expressive Power of SPARQL" year:2008
+TopicSparql :Topic name:"sparql"
+TopicExpressiveness :Topic name:"expressiveness"
+TopicNegation :Topic name:"negation"
+TopicRelationalAlgebra :Topic name:"relational algebra"
+P65 :Paper title:"Back to the Future: Omniscient Debugging" year:2009
+P66 :Paper title:"Being Immersed in Social Networking Environment: Facebook Groups, Uses and Gratifications, and Social Outcomes" year:2009
+KerkFKee :Person name:"Kerk F. Kee"
+TopicSocialNetworkingSites :Topic name:"social networking sites"
+TopicUniversityStudents :Topic name:"university students"
+TopicCitizenParticipation :Topic name:"citizen participation"
+P67 :Paper title:"Formally Certifying the Security of Digital Signature Schemes" year:2009
+SantiagoZanellaBeguelin :Person name:"Santiago Zanella-Béguelin"
+GillesBarthe :Person name:"Gilles Barthe"
+TopicMachineCheckedProofs :Topic name:"machine-checked proofs"
+TopicCoq :Topic name:"coq"
+P68 :Paper title:"Foundations of RDF Databases" year:2009
+TopicRdfDatabases :Topic name:"rdf databases"
+TopicQueryOptimization :Topic name:"query optimization"
+P69 :Paper title:"Genome-wide association study identifies eight loci associated with blood pressure" year:2009
+ChristopherHNewtonCheh :Person name:"Christopher H Newton-Cheh"
+TobyJohnson :Person name:"Toby Johnson"
+MartinDTobin :Person name:"Martin D. Tobin"
+MurielleBochud :Person name:"Murielle Bochud"
+JingHuaZhao :Person name:"Jing Hua Zhao"
+SimonCharlesHeath :Person name:"Simon Charles Heath"
+LauraJScott :Person name:"Laura J. Scott"
+ToshikoTanaka :Person name:"Toshiko Tanaka"
+KayTeeKhaw :Person name:"Kay-Tee Khaw"
+PimVanDerHarst :Person name:"Pim van der Harst"
+LouiseVWain :Person name:"Louise V. Wain"
+AlexanderTeumer :Person name:"Alexander Teumer"
+JiananLuan :Person name:"Jian’an Luan"
+GavinLucas :Person name:"Gavin Lucas"
+WendyLMcArdle :Person name:"Wendy L. McArdle"
+SvenBergmann :Person name:"Sven Bergmann"
+PeterVollenweider :Person name:"Péter Vollenweider"
+GerardWaeber :Person name:"Gérard Waeber"
+InesBarroso :Person name:"Inês Barroso"
+HeatherMStringham :Person name:"Heather M. Stringham"
+SekarKathiresan :Person name:"Sekar Kathiresan"
+ChristopherJODonnell :Person name:"Christopher J. O’Donnell"
+DavidSSiscovick :Person name:"David S. Siscovick"
+PaulFOReilly :Person name:"Paul F. O’Reilly"
+AnneliMPouta :Person name:"Anneli M. Pouta"
+HaroldSnieder :Person name:"Harold Snieder"
+AnujGoel :Person name:"Anuj Goel"
+JohnFPeden :Person name:"John F. Peden"
+TopicBloodPressure :Topic name:"blood pressure"
+TopicSystolicBloodPressure :Topic name:"systolic blood pressure"
+TopicDiastolicBloodPressure :Topic name:"diastolic blood pressure"
+P70 :Paper title:"HTN planning with preferences" year:2009
+ShirinSohrabi :Person name:"Shirin Sohrabi"
+P71 :Paper title:"Inverting schema mappings: bridging the gap between theory and practice" year:2009
+TopicDataExchange :Topic name:"data exchange"
+TopicTupleGeneratingDependencies :Topic name:"tuple-generating dependencies"
+TopicMetadataManagement :Topic name:"metadata management"
+P72 :Paper title:"Is There Social Capital in a Social Network Site?: Facebook Use and College Students' Life Satisfaction, Trust, and Participation" year:2009
+TopicFacebook :Topic name:"facebook"
+TopicSocialCapital :Topic name:"social capital"
+TopicSocialNetworkSites :Topic name:"social network sites"
+P73 :Paper title:"Libertad sindical y derechos humanos : análisis de los informes del Comité de Libertad Sindical de la O.I.T. (1973-1990)" year:2009
+TopicHumanRights :Topic name:"human rights"
+P74 :Paper title:"On the Semantics of SPARQL" year:2009
+TopicFormalSemantics :Topic name:"formal semantics"
+TopicBlankNodes :Topic name:"blank nodes"
+TopicGraphPatterns :Topic name:"graph patterns"
+P75 :Paper title:"Partidos y sistemas de partidos en América Latina: Aproximaciones desde la encuesta a expertos 2009" year:2009
+DavidAltman :Person name:"David Altman"
+TopicPoliticalParties :Topic name:"political parties"
+TopicLatinAmerica :Topic name:"latin america"
+P76 :Paper title:"Semantics and complexity of SPARQL" year:2009
+TopicGraphPatternMatching :Topic name:"graph pattern matching"
+TopicCompositionalSemantics :Topic name:"compositional semantics"
+P77 :Paper title:"The recovery of a schema mapping: Bringing exchanged data back" year:2009
+TopicSchemaMapping :Topic name:"schema mapping"
+P78 :Paper title:"A robust 3D interest points detector based on Harris operator" year:2010
+IvanSipiran :Person name:"Ivan Sipiran"
+P79 :Paper title:"Composition and inversion of schema mappings" year:2010
+P80 :Paper title:"Exploiting geographic references of documents in a geographical information retrieval system using an ontology-based index" year:2010
+MiguelRLuaces :Person name:"Miguel R. Luaces"
+TopicInvertedIndex :Topic name:"inverted index"
+TopicIndexStructures :Topic name:"index structures"
+P81 :Paper title:"Foundations of schema mapping management" year:2010
+TopicSchemaEvolution :Topic name:"schema evolution"
+P82 :Paper title:"Genome-Wide Association Study of Blood Pressure Extremes Identifies Variant near UMOD Associated with Hypertension" year:2010
+GerjanJNavis :Person name:"Gerjan J Navis"
+PankajKumarArora :Person name:"Pankaj Kumar Arora"
+NicoleSoranzo :Person name:"Nicole Soranzo"
+TimDSpector :Person name:"Tim D. Spector"
+RuthJFLoos :Person name:"Ruth J. F. Loos"
+NicholasJWareham :Person name:"Nicholas J. Wareham"
+BrendaWJHPenninx :Person name:"Brenda W.J.H. Penninx"
+IljaMariaNolte :Person name:"Ilja Maria Nolte"
+TopicEstimatedGlomerularFiltrationRate :Topic name:"estimated glomerular filtration rate"
+TopicRenalFunction :Topic name:"renal function"
+P83 :Paper title:"Latent semantic analysis and keyword extraction for phishing classification" year:2010
+P84 :Paper title:"Latin American Party Systems" year:2010
+P85 :Paper title:"nSPARQL: A navigational language for RDF" year:2010
+TopicGraphTraversal :Topic name:"graph traversal"
+P86 :Paper title:"On the Impossibility of Batch Update for Cryptographic Accumulators" year:2010
+TopicLowerBounds :Topic name:"lower bounds"
+P87 :Paper title:"Query Languages for Data Exchange: Beyond Unions of Conjunctive Queries" year:2010
+TopicUnionsOfConjunctiveQueries :Topic name:"unions of conjunctive queries"
+TopicDatalog :Topic name:"datalog"
+TopicCertainAnswers :Topic name:"certain answers"
+P88 :Paper title:"Segmented Party–Voter Linkages in Latin America: The Case of the UDI" year:2010
+P89 :Paper title:"Stronger Lempel-Ziv Based Compressed Text Indexing" year:2010
+P90 :Paper title:"Succinct Trees in Practice" year:2010
+TopicSuccinctDataStructures :Topic name:"succinct data structures"
+TopicSpaceTimeTradeoff :Topic name:"space-time tradeoff"
+P91 :Paper title:"The Mediating Path to a Stronger Citizenship: Online and Offline Networks, Weak Ties, and Civic Engagement" year:2010
+HomeroGilDeZuniga :Person name:"Homero Gil de Zúñiga"
+P92 :Paper title:"Twitter under crisis: can we trust what we RT?" year:2010
+TopicTwitter :Topic name:"twitter"
+TopicRumorPropagation :Topic name:"rumor propagation"
+TopicRumorDetection :Topic name:"rumor detection"
+P93 :Paper title:"Visual-semantic graphs: using queries to reduce the semantic gap in web image retrieval" year:2010
+TopicImageSimilarity :Topic name:"image similarity"
+TopicGraphRepresentation :Topic name:"graph representation"
+P94 :Paper title:"Automated fish bone detection using X-ray imaging" year:2011
+IvanLillo :Person name:"Iván Lillo"
+VladimirRiffo :Person name:"Vladimir Riffo"
+AlvaroSoto :Person name:"Álvaro Soto"
+P95 :Paper title:"Condiciones culturales en la constitución de identidades políticas en el Chile actual: Algunas reflexiones a partir del caso del movimiento estudiantil secundario de 2006" year:2011
+TopicSubjectivity :Topic name:"subjectivity"
+P96 :Paper title:"Database Repairing and Consistent Query Answering" year:2011
+P97 :Paper title:"Distributed search based on self-indexed compressed text" year:2011
+TopicQueryProcessing :Topic name:"query processing"
+P98 :Paper title:"Do all birds tweet the same?" year:2011
+TopicSocialMediaUse :Topic name:"social media use"
+TopicCrossNationalComparison :Topic name:"cross-national comparison"
+TopicSentimentAnalysis :Topic name:"sentiment analysis"
+P99 :Paper title:"Enhanced Diffusion due to Active Swimmers at a Solid Surface" year:2011
+GastonLeonardoMino :Person name:"Gastón Leonardo Miño"
+RodrigoSoto :Person name:"Rodrigo Soto"
+AnnieRousselet :Person name:"Annie Rousselet"
+EricClement :Person name:"Éric Clément"
+TopicEscherichiaColi :Topic name:"escherichia coli"
+P100 :Paper title:"Genetic variants in novel pathways influence blood pressure and cardiovascular disease risk" year:2011
+GeorgBEhret :Person name:"Georg B. Ehret"
+VasylPihur :Person name:"Vasyl Pihur"
+KennethMRice :Person name:"Kenneth M. Rice"
+AndrewDJohnson :Person name:"Andrew D. Johnson"
+ShihJenHwang :Person name:"Shih-Jen Hwang"
+ThomasJWang :Person name:"Thomas J. Wang"
+RamachandranSriniVasan :Person name:"Ramachandran Srini Vasan"
+MartinGLarson :Person name:"Martin G. Larson"
+DanielIChasman :Person name:"Daniel I. Chasman"
+ThorAspelund :Person name:"Thor Aspelund"
+GermaineCVerwoert :Person name:"Germaine C. Verwoert"
+NajafAmin :Person name:"Najaf Amin"
+YuriiSAulchenko :Person name:"Yurii S. Aulchenko"
+AbbasDehghan :Person name:"Abbas Dehghan"
+AlbertHofman :Person name:"Albert Hofman"
+FrancescoUSMattaceRaso :Person name:"Francesco U.S. Mattace-Raso"
+AyseDemirkan :Person name:"Ayşe Demirkan"
+AaronJIsaacs :Person name:"Aaron J. Isaacs"
+FernandoRivadeneira :Person name:"Fernando Rivadeneira"
+EricJGSijbrands :Person name:"Eric J.G. Sijbrands"
+AndreGerardusUitterlinden :Person name:"André Gerardus Uitterlinden"
+CorneliaMVanDuijn :Person name:"Cornelia M. van Duijn"
+JenniferLBraggGresham :Person name:"Jennifer L. Bragg-Gresham"
+UweVolker :Person name:"Uwe Völker"
+NicoleLGlazer :Person name:"Nicole L. Glazer"
+JoshuaCBis :Person name:"Joshua C. Bis"
+TamaraBHarris :Person name:"Tamara B. Harris"
+SiimSober :Person name:"Siim Sõber"
+AlanRShuldiner :Person name:"Alan R. Shuldiner"
+CristianPattaro :Person name:"Cristian Pattaro"
+YuriMilaneschi :Person name:"Yuri Milaneschi"
+P101 :Paper title:"Genome-wide association study identifies six new loci influencing pulse pressure and mean arterial pressure" year:2011
+GiorgioPistis :Person name:"Giorgio Pistis"
+HelenaSchmidt :Person name:"Helena Schmidt"
+AlannaCMorrison :Person name:"Alanna C. Morrison"
+CinziaFelicitaSala :Person name:"Cinzia Felicita Sala"
+P102 :Paper title:"Harris 3D: a robust extension of the Harris operator for interest point detection on 3D meshes" year:2011
+TopicFeatureDetection :Topic name:"feature detection"
+P103 :Paper title:"Information credibility on twitter" year:2011
+TopicInformationCredibility :Topic name:"information credibility"
+TopicMicroblogging :Topic name:"microblogging"
+TopicMisinformation :Topic name:"misinformation"
+P104 :Paper title:"Movimiento social, nuevas formas de hacer política y enclaves autoritarios: Los debates del Consejo Asesor para la Educación en el gobierno de Michelle Bachelet en Chile" year:2011
+P105 :Paper title:"Preferred Explanations: Theory and Generation via Planning" year:2011
+P106 :Paper title:"Querying semantic web data with SPARQL" year:2011
+TopicOpenWorldSemantics :Topic name:"open-world semantics"
+TopicGraphNavigation :Topic name:"graph navigation"
+P107 :Paper title:"Searching and browsing Linked Data with SWSE: The Semantic Web Search Engine" year:2011
+AxelPolleres :Person name:"Axel Polleres"
+TopicLinkedData :Topic name:"linked data"
+TopicIndexing :Topic name:"indexing"
+P108 :Paper title:"SHREC '11: Robust Feature Detection and Description Benchmark" year:2011
+DirkSmeets :Person name:"Dirk Smeets"
+PaulSuetens :Person name:"Paul Suetens"
+DirkVandermeulen :Person name:"Dirk Vandermeulen"
+TopicBenchmark :Topic name:"benchmark"
+P109 :Paper title:"Space Efficient Wavelet Tree Construction" year:2011
+TopicWaveletTree :Topic name:"wavelet tree"
+TopicBigData :Topic name:"big data"
+P110 :Paper title:"Space-efficient construction of Lempel–Ziv compressed text indexes" year:2011
+P111 :Paper title:"Uprooted but Stable: Chilean Parties and the Concept of Party System Institutionalization" year:2011
+P112 :Paper title:"A Comparison of Current Graph Database Models" year:2012
+TopicGraphDataModeling :Topic name:"graph data modeling"
+TopicGraphQueryLanguages :Topic name:"graph query languages"
+TopicGraphQueries :Topic name:"graph queries"
+P113 :Paper title:"A comparison of methods for non-rigid 3D shape retrieval" year:2012
+AfzalGodil :Person name:"Afzal Godil"
+RyutarouOhbuchi :Person name:"Ryutarou Ohbuchi"
+P114 :Paper title:"An empirical survey of Linked Data conformance" year:2012
+P115 :Paper title:"Do static type systems improve the maintainability of software systems? An empirical study" year:2012
+SebastianKleinschmager :Person name:"Sebastian Kleinschmager"
+RomainRobbes :Person name:"Romain Robbes"
+AndreasStefik :Person name:"Andreas Stefik"
+StefanHanenberg :Person name:"Stefan Hanenberg"
+TopicStaticTypeSystems :Topic name:"static type systems"
+TopicSoftwareMaintainability :Topic name:"software maintainability"
+TopicTypeSystems :Topic name:"type systems"
+TopicSemanticErrors :Topic name:"semantic errors"
+P116 :Paper title:"Expressive Languages for Path Queries over Graph-Structured Data" year:2012
+AnthonyWidjajaLin :Person name:"Anthony Widjaja Lin"
+TopicPathQueries :Topic name:"path queries"
+TopicRdfGraphs :Topic name:"rdf graphs"
+TopicDataComplexity :Topic name:"data complexity"
+P117 :Paper title:"Improving accessibility to mathematical formulas: the Wikipedia Math Accessor" year:2012
+LeoFerres :Person name:"Leo Ferres"
+P118 :Paper title:"Opinion Dynamics of Elections in Twitter" year:2012
+DanielGayoAvello :Person name:"Daniel Gayo-Avello"
+TopicOpinionDynamics :Topic name:"opinion dynamics"
+P119 :Paper title:"Probabilistic relational reasoning for differential privacy" year:2012
+TopicDifferentialPrivacy :Topic name:"differential privacy"
+TopicApproximateDifferentialPrivacy :Topic name:"approximate differential privacy"
+TopicRandomizedAlgorithms :Topic name:"randomized algorithms"
+P120 :Paper title:"Regular path queries on graphs with data" year:2012
+TopicRegularPathQueries :Topic name:"regular path queries"
+TopicRegisterAutomata :Topic name:"register automata"
+P121 :Paper title:"Social Media Use for News and Individuals' Social Capital, Civic Engagement and Political Participation" year:2012
+P122 :Paper title:"The Social Media Basis of Youth Protest Behavior: The Case of Chile" year:2012
+P123 :Paper title:"Torture in Chile (1973-1990): Analysis of One Hundred Survivors' Testimonies" year:2012
+TopicPinochetDictatorship :Topic name:"pinochet dictatorship"
+TopicStateTerrorism :Topic name:"state terrorism"
+P124 :Paper title:"A comparison of methods for sketch-based 3D shape retrieval" year:2013
+JoseManuelSaavedra :Person name:"José Manuel Saavedra"
+P125 :Paper title:"An empirical study on the impact of static typing on software maintainability" year:2013
+P126 :Paper title:"Beyond Differential Privacy: Composition Theorems and Relational Logic for f-divergences between Probabilistic Programs" year:2013
+TopicProbabilisticPrograms :Topic name:"probabilistic programs"
+P127 :Paper title:"Binary RDF representation for publication and exchange (HDT)" year:2013
+P128 :Paper title:"Combining strengths, emotions and polarities for boosting Twitter sentiment analysis" year:2013
+TopicTwitterSentimentAnalysis :Topic name:"twitter sentiment analysis"
+TopicSentimentClassification :Topic name:"sentiment classification"
+P129 :Paper title:"Data exchange beyond complete data" year:2013
+TopicIncompleteInformation :Topic name:"incomplete information"
+P130 :Paper title:"Induced diffusion of tracers in a bacterial suspension: theory and experiments" year:2013
+P131 :Paper title:"Long-memory time series ensembles for concept shift detection" year:2013
+TopicTimeSeriesForecasting :Topic name:"time series forecasting"
+P132 :Paper title:"Modeling consistency of spatio-temporal graphs" year:2013
+P133 :Paper title:"Predicting information credibility in time-sensitive social media" year:2013
+P134 :Paper title:"Querying graph databases" year:2013
+TopicSimplePaths :Topic name:"simple paths"
+P135 :Paper title:"Querying Semantic Data on the Web?" year:2013
+JuanFSequeda :Person name:"Juan F. Sequeda"
+P136 :Paper title:"Schema mappings and data exchange for graph databases" year:2013
+TopicInteroperability :Topic name:"interoperability"
+P137 :Paper title:"Space-efficient representations of rectangle datasets supporting orthogonal range querying" year:2013
+TopicGeospatialData :Topic name:"geospatial data"
+P138 :Paper title:"SPARQL Web-Querying Infrastructure: Ready for Action?" year:2013
+CarlosBuilAranda :Person :IMFD name:"Carlos Buil-Aranda"
+TopicSparqlEndpoint :Topic name:"sparql endpoint"
+P139 :Paper title:"The Chilean Database Group" year:2013
+TopicAccessControlPolicies :Topic name:"access control policies"
+P140 :Paper title:"The language of plain SO-tgds: Composition, inversion and structural properties" year:2013
+TopicConjunctiveQueries :Topic name:"conjunctive queries"
+P141 :Paper title:"Unpacking the Use of Social Media for Protest Behavior: The Roles of Information, Opinion Expression, and Activism" year:2013
+P142 :Paper title:"Visualizing recommendations to support exploration, transparency and controllability" year:2013
+KatrienVerbert :Person name:"Katrien Verbert"
+PeterLBrusilovsky :Person name:"Peter L. Brusilovsky"
+P143 :Paper title:"A novel deterministic approach for aspect-based opinion mining in tourism products reviews" year:2014
+P144 :Paper title:"Efficient Wavelet Tree Construction and Querying for Multicore Architectures" year:2014
+ErickElejalde :Person name:"Erick Elejalde"
+TopicMultiCoreProcessors :Topic name:"multi-core processors"
+TopicParallelAlgorithms :Topic name:"parallel algorithms"
+TopicDomainDecomposition :Topic name:"domain decomposition"
+P145 :Paper title:"Foundations of Typestate-Oriented Programming" year:2014
+RonaldGarcia :Person name:"Ronald Garcia"
+TopicGradualTyping :Topic name:"gradual typing"
+P146 :Paper title:"Fully Functional Static and Dynamic Succinct Trees" year:2014
+TopicBurrowsWheelerTransform :Topic name:"burrows-wheeler transform"
+P147 :Paper title:"Meta-level sentiment models for big social data analysis" year:2014
+TopicEmotionRecognition :Topic name:"emotion recognition"
+P148 :Paper title:"On Minimum- and Maximum-Weight Minimum Spanning Trees with Neighborhoods" year:2014
+MengHe :Person name:"Meng He"
+P149 :Paper title:"See what you want to see: visual user-driven approach for hybrid recommendation" year:2014
+TopicUserExperience :Topic name:"user experience"
+P150 :Paper title:"Segmented Representation: Political Party Strategies in Unequal Democracies" year:2014
+TopicElectoralStrategy :Topic name:"electoral strategy"
+TopicDemocraticBacksliding :Topic name:"democratic backsliding"
+P151 :Paper title:"The Resilience of the Latin American Right" year:2014
+P152 :Paper title:"Assortment optimization under a multinomial logit model with position bias and social influence" year:2015
+ManuelCebrian :Person name:"Manuel Cebrián"
+FieldDecisionSciences :Field name:"Decision Sciences"
+P153 :Paper title:"Consolidating Power in Multiethnic Societies: The MAS and the ambivalence of collective mobilization in Bolivia" year:2015
+TopicMovimientoAlSocialismoMas :Topic name:"movimiento al socialismo (mas)"
+P154 :Paper title:"CONSTRUCT Queries in SPARQL" year:2015
+EgorVKostylev :Person name:"Egor V. Kostylev"
+P155 :Paper title:"Customizable gradual polymorphic effects for Scala" year:2015
+P156 :Paper title:"Data structures for temporal graphs based on compact sequence representations" year:2015
+TopicDynamicGraphs :Topic name:"dynamic graphs"
+TopicDataCompression :Topic name:"data compression"
+P157 :Paper title:"European Public Sphere| Social Media as a Public Space for Politics: Cross-National Comparison of News Consumption and Participatory Behaviors in the United States and the United Kingdom" year:2015
+TopicSocialMedia :Topic name:"social media"
+TopicNewsConsumption :Topic name:"news consumption"
+P158 :Paper title:"GDXray: The Database of X-ray Images for Nondestructive Testing" year:2015
+P159 :Paper title:"La experiencia de intercambio estudiantil en el extranjero: Análisis de las percepciones de chilenos que en su adolescencia participaron en programas de youth for understanding" year:2015
+TopicCulturalDiversity :Topic name:"cultural diversity"
+P160 :Paper title:"Understanding Probabilistic Programs" year:2015
+JoostPieterKatoen :Person name:"Joost-Pieter Katoen"
+FriedrichGretz :Person name:"Friedrich Gretz"
+NilsJansen :Person name:"Nils Jansen"
+BenjaminLucienKaminski :Person name:"Benjamin Lucien Kaminski"
+TopicOperationalSemantics :Topic name:"operational semantics"
+TopicConditioning :Topic name:"conditioning"
+P161 :Paper title:"User-controllable personalization: A case study with SetFusion" year:2015
+TopicRecommendationTrust :Topic name:"recommendation trust"
+P162 :Paper title:"A framework for annotating CSV-like data" year:2016
+TopicExtendedRegularExpressions :Topic name:"extended regular expressions"
+P163 :Paper title:"Bolivia: La democracia a una década del gobierno del MAS" year:2016
+TopicEvoMorales :Topic name:"evo morales"
+P164 :Paper title:"Chile’s Crisis of Representation" year:2016
+TopicInequality :Topic name:"inequality"
+P165 :Paper title:"Compact Data Structures: A Practical Approach" year:2016
+TopicCompactDataStructures :Topic name:"compact data structures"
+TopicCompressedDataStructures :Topic name:"compressed data structures"
+P166 :Paper title:"Foundations of JSON Schema" year:2016
+TopicJsonSchema :Topic name:"json schema"
+TopicJson :Topic name:"json"
+P167 :Paper title:"Genetic associations at 53 loci highlight cell types and biological pathways relevant for kidney function" year:2016
+P168 :Paper title:"GraCT: A Grammar Based Compressed Representation of Trajectories" year:2016
+JoseRamonParama :Person name:"José Ramón Paramá"
+TopicMovingObjectTrajectories :Topic name:"moving object trajectories"
+TopicSpatioTemporalQueries :Topic name:"spatio-temporal queries"
+TopicGrammarBasedCompression :Topic name:"grammar-based compression"
+P169 :Paper title:"IMGpedia: Enriching the Web of Data with Image Content Analysis." year:2016
+P170 :Paper title:"Interactive recommender systems: A survey of the state of the art and future research challenges and opportunities" year:2016
+TopicTransparency :Topic name:"transparency"
+P171 :Paper title:"Modern Computer Vision Techniques for X-Ray Testing in Baggage Inspection" year:2016
+P172 :Paper title:"Moodplay: Interactive Mood-based Music Discovery and Recommendation" year:2016
+IvanaAndjelkovic :Person name:"Ivana Andjelkovic"
+JohnODonovan :Person name:"John O’Donovan"
+P173 :Paper title:"Parallel construction of wavelet trees on multicore architectures" year:2016
+P174 :Paper title:"Querying Graphs with Data" year:2016
+WimMartens :Person name:"Wim Martens"
+P175 :Paper title:"Querying Wikidata: Comparing SPARQL, Relational and Graph Databases" year:2016
+TopicWikidata :Topic name:"wikidata"
+TopicQueryPerformance :Topic name:"query performance"
+TopicVirtuoso :Topic name:"virtuoso"
+P176 :Paper title:"Reasoning about Recursive Probabilistic Programs" year:2016
+ChristophMatheja :Person name:"Christoph Matheja"
+TopicWeakestPreconditions :Topic name:"weakest preconditions"
+P177 :Paper title:"Regular Queries on Graph Databases" year:2016
+MiguelRomero :Person name:"Miguel Romero"
+P178 :Paper title:"Sharing the Stage: Analysis of social media adoption by Latin American journalists" year:2016
+TopicJournalists :Topic name:"journalists"
+P179 :Paper title:"The research space: using career paths to predict the evolution of the research output of individuals, institutions, and nations" year:2016
+P180 :Paper title:"Using QR codes to increase user engagement in museum-like spaces" year:2016
+MarPerezSanagustin :Person name:"Mar Pérez-Sanagustín"
+P181 :Paper title:"Weakest Precondition Reasoning for Expected Run–Times of Probabilistic Programs" year:2016
+TopicAlmostSureTermination :Topic name:"almost-sure termination"
+TopicLoopBounds :Topic name:"loop bounds"
+P182 :Paper title:"A Gradual Interpretation of Union Types" year:2017
+TopicTypeSafety :Topic name:"type safety"
+P183 :Paper title:"Answering Visuo-Semantic Queries with IMGpedia." year:2017
+TopicLinkedDatasets :Topic name:"linked datasets"
+TopicVisualSimilarity :Topic name:"visual similarity"
+TopicWikimediaCommons :Topic name:"wikimedia commons"
+P184 :Paper title:"Behavioral Effects of Framing on Social Media Users: How Conflict, Economic, Human Interest, and Morality Frames Drive News Sharing" year:2017
+TopicNewsFraming :Topic name:"news framing"
+TopicNewsSharing :Topic name:"news sharing"
+P185 :Paper title:"Complex Event Recognition Languages" year:2017
+StijnVansummeren :Person name:"Stijn Vansummeren"
+TopicComplexEventRecognition :Topic name:"complex event recognition"
+P186 :Paper title:"Emotion Intensities in Tweets" year:2017
+SaifMMohammad :Person name:"Saif M. Mohammad"
+TopicEmotionalIntensity :Topic name:"emotional intensity"
+TopicTweets :Topic name:"tweets"
+TopicBestWorstScaling :Topic name:"best-worst scaling"
+TopicAnger :Topic name:"anger"
+TopicFear :Topic name:"fear"
+P187 :Paper title:"Evaluating Navigational RDF Queries over the Web" year:2017
+TopicNavigationalQueries :Topic name:"navigational queries"
+P188 :Paper title:"FA*IR: A Fair Top-k Ranking Algorithm" year:2017
+P189 :Paper title:"Foundations of Modern Query Languages for Graph Databases" year:2017
+TopicPropertyGraphs :Topic name:"property graphs"
+TopicQuerySemantics :Topic name:"query semantics"
+P190 :Paper title:"IMGpedia: A Linked Dataset with Content-Based Analysis of Wikimedia Images" year:2017
+TopicDbpedia :Topic name:"dbpedia"
+P191 :Paper title:"JSON: Data model, Query languages and Schema specification" year:2017
+PierreBourhis :Person name:"Pierre Bourhis"
+TopicJsonDocuments :Topic name:"json documents"
+P192 :Paper title:"Non-Deterministic Planning with Temporally Extended Goals: LTL over Finite and Infinite Traces" year:2017
+P193 :Paper title:"The Dynamic Yannakakis Algorithm: Compact and Efficient Query Processing Under Updates" year:2017
+TopicConstantDelayEnumeration :Topic name:"constant delay enumeration"
+P194 :Paper title:"WASSA-2017 Shared Task on Emotion Intensity" year:2017
+P195 :Paper title:"A Computational Model of Commonsense Moral Decision Making" year:2018
+IyadRahwan :Person name:"Iyad Rahwan"
+FieldNeuroscience :Field name:"Neuroscience"
+P196 :Paper title:"Bias on the web" year:2018
+TopicAlgorithmicBias :Topic name:"algorithmic bias"
+TopicAlgorithmicFairness :Topic name:"algorithmic fairness"
+P197 :Paper title:"Chile 2017: ambiciones, estrategias y expectativas en el estreno de las nuevas reglas electorales" year:2018
+TopicChile :Topic name:"chile"
+P198 :Paper title:"Conditioning in Probabilistic Programming" year:2018
+P199 :Paper title:"Constant Delay Algorithms for Regular Document Spanners" year:2018
+FernandoFlorenzano :Person name:"Fernando Florenzano"
+TopicRuleBasedExtraction :Topic name:"rule-based extraction"
+P200 :Paper title:"Document Spanners for Extracting Incomplete Information: Expressiveness and Complexity" year:2018
+P201 :Paper title:"Evaluating the 2014 sugar-sweetened beverage tax in Chile: An observational study in urban areas" year:2018
+P202 :Paper title:"Explaining subjective perceptions of public spaces as a function of the built environment: A massive data approach" year:2018
+TomasRossetti :Person name:"Tomás Rossetti"
+RicardoHurtubia :Person name:"Ricardo Hurtubia"
+TopicSemanticSegmentation :Topic name:"semantic segmentation"
+TopicUrbanPlanning :Topic name:"urban planning"
+P203 :Paper title:"G-CORE: A Core for Future Graph Query Languages" year:2018
+PeterABoncz :Person name:"Peter A. Boncz"
+GeorgeHLFletcher :Person name:"George H. L. Fletcher"
+TobiasLindaaker :Person name:"Tobias Lindaaker"
+StefanPlantikow :Person name:"Stefan Plantikow"
+OskarVanRest :Person name:"Oskar van Rest"
+HannesVoigt :Person name:"Hannes Voigt"
+P204 :Paper title:"Information extraction meets the Semantic Web: A survey" year:2018
+TopicEntityRecognition :Topic name:"entity recognition"
+TopicEntityLinking :Topic name:"entity linking"
+P205 :Paper title:"Moodplay: Interactive music recommendation based on Artists’ mood similarity" year:2018
+P206 :Paper title:"Querying Wikimedia Images using Wikidata Facts" year:2018
+P207 :Paper title:"Reporting in Latin America: Issues and Perspectives on Investigative Journalism in the Region" year:2018
+TopicInvestigativeJournalism :Topic name:"investigative journalism"
+TopicJournalistSafety :Topic name:"journalist safety"
+TopicCensorship :Topic name:"censorship"
+P208 :Paper title:"Semantics and Complexity of GraphQL" year:2018
+OlafHartig :Person name:"Olaf Hartig"
+P209 :Paper title:"Semantics and Validation of Recursive SHACL" year:2018
+OgnjenSavkovic :Person name:"Ognjen Savković"
+P210 :Paper title:"SemEval-2018 Task 1: Affect in Tweets" year:2018
+P211 :Paper title:"Tactical distribution in local funding: The value of an aligned mayor" year:2018
+TopicPoliticalAlignment :Topic name:"political alignment"
+P212 :Paper title:"The Property Graph Database Model." year:2018
+P213 :Paper title:"Type-Driven Gradual Security with References" year:2018
+TopicTypeSoundness :Topic name:"type soundness"
+P214 :Paper title:"Weakest Precondition Reasoning for Expected Runtimes of Randomized Algorithms" year:2018
+P215 :Paper title:"A Formal Framework for Complex Event Processing" year:2019
+AlejandroGrez :Person :IMFD name:"Alejandro Grez"
+TopicDenotationalSemantics :Topic name:"denotational semantics"
+TopicSelectionStrategies :Topic name:"selection strategies"
+TopicEventStreams :Topic name:"event streams"
+P216 :Paper title:"A Worst-Case Optimal Join Algorithm for SPARQL" year:2019
+AdrianSoto :Person :IMFD name:"Adrián Soto"
+P217 :Paper title:"Dijkstra monads for all" year:2019
+KenjiMaillard :Person name:"Kenji Maillard"
+TopicDependentTypeTheory :Topic name:"dependent type theory"
+P218 :Paper title:"General dynamic Yannakakis: conjunctive queries with theta joins under updates" year:2019
+P219 :Paper title:"Getting Prepared to Be Prepared: How Interpersonal Skills Aid Fieldwork in Challenging Contexts" year:2019
+P220 :Paper title:"GraCT: A Grammar-based Compressed Index for Trajectory Data" year:2019
+TopicNearestNeighborQueries :Topic name:"nearest neighbor queries"
+P221 :Paper title:"Gradual parametricity, revisited" year:2019
+ElizabethLabrada :Person name:"Elizabeth Labrada"
+TopicParametricPolymorphism :Topic name:"parametric polymorphism"
+TopicSystemF :Topic name:"system f"
+TopicRelationalParametricity :Topic name:"relational parametricity"
+TopicMetatheory :Topic name:"metatheory"
+P222 :Paper title:"Hate Speech Detection is Not as Easy as You May Think: A Closer Look at Model Validation" year:2019
+AymeArango :Person name:"Aymé Arango"
+TopicHateSpeechDetection :Topic name:"hate speech detection"
+TopicModelValidation :Topic name:"model validation"
+TopicDataBias :Topic name:"data bias"
+TopicOverfitting :Topic name:"overfitting"
+TopicSamplingBias :Topic name:"sampling bias"
+TopicGeneralizability :Topic name:"generalizability"
+P223 :Paper title:"Implementing the Topological Model Succinctly" year:2019
+P224 :Paper title:"JSON: Data model and query languages" year:2019
+P225 :Paper title:"Microservice-Oriented Platform for Internet of Big Data Analytics: A Proof of Concept" year:2019
+P226 :Paper title:"On Low-Resolution Face Recognition in the Wild: Comparisons and New Techniques" year:2019
+P227 :Paper title:"On the Turing Completeness of Modern Neural Network Architectures" year:2019
+JavierMarinkovic :Person name:"Javier Marinković"
+TopicTuringCompleteness :Topic name:"turing completeness"
+TopicAttentionMechanism :Topic name:"attention mechanism"
+TopicConvolutionalNeuralNetworks :Topic name:"convolutional neural networks"
+P228 :Paper title:"Populist Multiculturalism in the Andes: Balancing Political Control and Societal Autonomy" year:2019
+P229 :Paper title:"Predicting nationwide obesity from food sales using machine learning" year:2019
+MagdalenaBastias :Person name:"Magdalena Bastías"
+P230 :Paper title:"Prolonged wait time is associated with increased mortality for Chilean waiting list patients with non-prioritized conditions" year:2019
+P231 :Paper title:"Proof-of-Learning: A Blockchain Consensus Mechanism Based on Machine Learning Competitions" year:2019
+P232 :Paper title:"Registration and Documentation of State Violence as Judicial Evidence in Human Rights Trials" year:2019
+TopicStateViolence :Topic name:"state violence"
+P233 :Paper title:"Space-Efficient Computation of the Burrows-Wheeler Transform" year:2019
+TopicMemoryEfficientAlgorithms :Topic name:"memory-efficient algorithms"
+P234 :Paper title:"The Paradox of Participation Versus Misinformation: Social Media, Political Engagement, and the Spread of Misinformation" year:2019
+P235 :Paper title:"Using Twitter to Infer User Satisfaction With Public Transport: The Case of Santiago, Chile" year:2019
+P236 :Paper title:"WekaDeeplearning4j: A deep learning package for Weka based on Deeplearning4j" year:2019
+TopicDeepLearning :Topic name:"deep learning"
+P237 :Paper title:"A MOOC‐based flipped experience: Scaffolding SRL strategies improves learners’ time management and engagement" year:2020
+IsabelHilliger :Person name:"Isabel Hilliger"
+P238 :Paper title:"An efficient algorithm for approximated self-similarity joins in metric spaces" year:2020
+TopicSimilarityJoin :Topic name:"similarity join"
+TopicKNearestNeighbors :Topic name:"k-nearest neighbors"
+TopicApproximateNearestNeighborSearch :Topic name:"approximate nearest neighbor search"
+P239 :Paper title:"An index for moving objects with constant-time access to their compressed trajectories" year:2020
+TravisGagie :Person name:"Travis Gagie"
+P240 :Paper title:"Automatic document screening of medical literature using word and text embeddings in an active learning setting" year:2020
+AndresCarvallo :Person :IMFD name:"Andrés Carvallo"
+TopicBert :Topic name:"bert"
+P241 :Paper title:"Cryptocurrency Mining Games with Economic Discount and Decreasing Rewards" year:2020
+EtienneToussaint :Person name:"Etienne Toussaint"
+TopicBitcoin :Topic name:"bitcoin"
+P242 :Paper title:"Efficient Enumeration Algorithms for Regular Document Spanners" year:2020
+TopicEnumerationAlgorithms :Topic name:"enumeration algorithms"
+P243 :Paper title:"Extending SPARQL with Similarity Joins" year:2020
+P244 :Paper title:"Fast and compact planar embeddings" year:2020
+TopicPlanarEmbedding :Topic name:"planar embedding"
+P245 :Paper title:"Friendship paradox biases perceptions in directed networks" year:2020
+P246 :Paper title:"Hate speech detection is not as easy as you may think: A closer look at model validation (extended version)" year:2020
+P247 :Paper title:"Model Interpretability through the Lens of Computational Complexity" year:2020
+MikaelMonet :Person :IMFD name:"Mikaël Monet"
+JorgeAPerez :Person :IMFD name:"Jorge A. Pérez"
+TopicModelInterpretability :Topic name:"model interpretability"
+P248 :Paper title:"Moral Framing and Ideological Bias of News" year:2020
+KristinaLerman :Person name:"Kristina Lerman"
+P249 :Paper title:"Peripheral elaboration model: The impact of incidental news exposure on political participation" year:2020
+P250 :Paper title:"ResiliNet: Failure-Resilient Inference in Distributed Neural Networks" year:2020
+P251 :Paper title:"Stronger and Safer Together: Motivations for and Challenges of (Trans)National Collaboration in Investigative Reporting in Latin America" year:2020
+P252 :Paper title:"The Expressive Power of Graph Neural Networks as a Query Language" year:2020
+JuanPabloSilva :Person name:"Juan-Pablo Silva"
+TopicGraphNeuralNetworks :Topic name:"graph neural networks"
+TopicWeisfeilerLehmanTest :Topic name:"weisfeiler-lehman test"
+TopicGraphIsomorphism :Topic name:"graph isomorphism"
+P253 :Paper title:"THE LOGICAL EXPRESSIVENESS OF GRAPH NEURAL NETWORKS" year:2020
+TopicKnowledgeRepresentation :Topic name:"knowledge representation"
+P254 :Paper title:"Three success stories about compact data structures" year:2020
+P255 :Paper title:"A Formal Framework for Complex Event Recognition" year:2021
+P256 :Paper title:"A survey of RDF stores & SPARQL engines for querying knowledge graphs" year:2021
+AxelCyrilleNgongaNgomo :Person name:"Axel-Cyrille Ngonga Ngomo"
+TopicKnowledgeGraphs :Topic name:"knowledge graphs"
+P257 :Paper title:"aplicaciones de trazabilidad de contactos y notificación de exposición como apoyo a la gestión de la pandemia" year:2021
+P258 :Paper title:"Attention is Turing-Complete" year:2021
+P259 :Paper title:"Auditing Algorithmic Bias on Twitter" year:2021
+P260 :Paper title:"Chillin’ Effects of Fake News: Changes in Practices Related to Accountability and Transparency in American Newsrooms Under the Influence of Misinformation and Accusations Against the News Media" year:2021
+HongTienVu :Person name:"Hong Tien Vu"
+TopicFakeNews :Topic name:"fake news"
+P261 :Paper title:"Compact Representation of Spatial Hierarchies and Topological Relationships" year:2021
+DiegoGatica :Person :IMFD name:"Diego Gatica"
+TopicSpatialHierarchy :Topic name:"spatial hierarchy"
+TopicTopologicalRelations :Topic name:"topological relations"
+P262 :Paper title:"Foundations of Symbolic Languages for Model Interpretability" year:2021
+DanielBaez :Person :IMFD name:"Daniel Báez"
+P263 :Paper title:"Gendered bureaucracies: Women mayors and the size and composition of local governments" year:2021
+DiegoDiazRioseco :Person name:"Diego Díaz Rioseco"
+GiancarloVisconti :Person name:"Giancarlo Visconti"
+TopicLocalGovernment :Topic name:"local government"
+P264 :Paper title:"Historia y evoluación de la inteligencia artificial" year:2021
+TopicArtificialIntelligence :Topic name:"artificial intelligence"
+P265 :Paper title:"Human Rights and Transitional Justice in Chile" year:2021
+TopicTransitionalJustice :Topic name:"transitional justice"
+P266 :Paper title:"Implementing Secure Reporting of Sexual Misconduct - Revisiting WhoToo" year:2021
+P267 :Paper title:"Is it Possible to Verify if a Transaction is Spendable?" year:2021
+P268 :Paper title:"Knowledge Graphs" year:2021
+P269 :Paper title:"Lossless compression of industrial time series with direct access" year:2021
+TopicLosslessCompression :Topic name:"lossless compression"
+TopicDirectAccess :Topic name:"direct access"
+P270 :Paper title:"Measuring heterogeneous perception of urban space with massive data and machine learning: An application to safety" year:2021
+TopicObjectDetection :Topic name:"object detection"
+P271 :Paper title:"Much Ado About Facebook? Evidence from 80 Congressional Campaigns in Chile" year:2021
+CristianPerezMunoz :Person name:"Cristian Pérez-Muñoz"
+FernandoRosenblatt :Person name:"Fernando Rosenblatt"
+DanielAlcatruz :Person :IMFD name:"Daniel Alcatruz"
+P272 :Paper title:"On the Complexity of SHAP-Score-Based Explanations: Tractability via Knowledge Compilation and Non-Approximability Results" year:2021
+TopicShapleyValue :Topic name:"shapley value"
+TopicExplainableAi :Topic name:"explainable ai"
+TopicKnowledgeCompilation :Topic name:"knowledge compilation"
+TopicBooleanCircuits :Topic name:"boolean circuits"
+TopicModelCounting :Topic name:"model counting"
+P273 :Paper title:"Overcoming Catastrophic Forgetting Using Sparse Coding and Meta Learning" year:2021
+JulioHurtado :Person :IMFD name:"Julio Hurtado"
+P274 :Paper title:"Past Human Rights Violations and the Question of Indifference: The Case of Chile" year:2021
+P275 :Paper title:"Screening of COVID-19 cases through a Bayesian network symptoms model and psychophysical olfactory test" year:2021
+NicolasSalas :Person :IMFD name:"Nicolás Salas"
+PedroBahamondes :Person :IMFD name:"Pedro Bahamondes"
+P276 :Paper title:"Superintelligence Cannot be Contained: Lessons from Computability Theory" year:2021
+P277 :Paper title:"Surname affinity in Santiago, Chile: A network-based approach that uncovers urban segregation" year:2021
+TopicSocioeconomicStatus :Topic name:"socioeconomic status"
+TopicSantiagoDeChile :Topic name:"santiago de chile"
+P278 :Paper title:"The future is big graphs: a community view on graph processing systems" year:2021
+AngelaBonifati :Person name:"Angela Bonifati"
+StefaniaDumbrava :Person name:"Stefania Dumbrava"
+JanHidders :Person name:"Jan Hidders"
+KatjaHose :Person name:"Katja Hose"
+PetraSelmer :Person name:"Petra Selmer"
+TopicLargeScaleGraphs :Topic name:"large-scale graphs"
+P279 :Paper title:"The Tractability of SHAP-Score-Based Explanations for Classification over Deterministic and Decomposable Boolean Circuits" year:2021
+P280 :Paper title:"Worst-Case Optimal Graph Joins in Almost No Space" year:2021
+JavielRojasLedesma :Person :IMFD name:"Javiel Rojas-Ledesma"
+TopicJoinOfGraphs :Topic name:"join of graphs"
+TopicGraphIndexing :Topic name:"graph indexing"
+TopicSublinearSpace :Topic name:"sublinear space"
+P281 :Paper title:"You Are Fake News! Factors Impacting Journalists’ Debunking Behaviors on Social Media" year:2021
+P282 :Paper title:"A Survey on Deep Learning and Explainability for Automatic Report Generation from Medical Images" year:2022
+PabloMessina :Person name:"Pablo Messina"
+PabloPino :Person :IMFD name:"Pablo Pino"
+CeciliaBesa :Person name:"Cecilia Besa"
+SergioAUribe :Person name:"Sergio A. Uribe"
+P283 :Paper title:"Amplifying Counter-Public Spheres on Social Media: News Sharing of Alternative Versus Traditional Media After the 2019 Chilean Uprising" year:2022
+P284 :Paper title:"Can political alignment reduce crime? Evidence from Chile" year:2022
+P285 :Paper title:"Converting property graphs to RDF: a preliminary study of the practical impact of different mappings" year:2022
+TopicRdfStar :Topic name:"rdf-star"
+P286 :Paper title:"Expressiveness and Approximation Properties of Graph Neural Networks" year:2022
+P287 :Paper title:"Gradual System F" year:2022
+P288 :Paper title:"Graph Pattern Matching in GQL and SQL/PGQ" year:2022
+AlastairGreen :Person name:"Alastair Green"
+BeiLi :Person name:"Bei Li"
+VictorMarsault :Person name:"Victor Marsault"
+FilipMurlak :Person name:"Filip Murlak"
+MingxiWu :Person name:"Mingxi Wu"
+P289 :Paper title:"Incorporating Natural Language Processing models in Mexico City's 311 Locatel" year:2022
+P290 :Paper title:"Learning to cluster urban areas: two competitive approaches and an empirical validation" year:2022
+CamilaVera :Person :IMFD name:"Camila Vera"
+JanDimter :Person :IMFD name:"Jan Dimter"
+AxelReyes :Person :IMFD name:"Axel Reyes"
+HernanValdivieso :Person :IMFD name:"Hernan Valdivieso"
+TopicUrbanClustering :Topic name:"urban clustering"
+TopicGaussianMixtureModel :Topic name:"gaussian mixture model"
+P291 :Paper title:"Multilayer graphs: a unified data model for graph databases" year:2022
+OraLassila :Person name:"Ora Lassila"
+P292 :Paper title:"Navigating planar topologies in near-optimal space and time" year:2022
+TopicPlanarGraphs :Topic name:"planar graphs"
+TopicTopologicalQueries :Topic name:"topological queries"
+P293 :Paper title:"Optimal Joins Using Compressed Quadtrees" year:2022
+P294 :Paper title:"People are more engaged on Facebook as they get older, especially in politics: evidence from users in 46 countries" year:2022
+GabrielKessler :Person name:"Gabriel Kessler"
+GabrielVommaro :Person name:"Gabriel Vommaro"
+P295 :Paper title:"Plausible sealing for gradual parametricity" year:2022
+P296 :Paper title:"Resources for Multilingual Hate Speech Detection" year:2022
+ValentinaProust :Person name:"Valentina Proust"
+P297 :Paper title:"The structure of political conflict. The oligarchs and the bourgeoisie in the Chilean Congress, 1834–1894" year:2022
+TopicPoliticalElites :Topic name:"political elites"
+TopicChileanCongress :Topic name:"chilean congress"
+P298 :Paper title:"Time- and Space-Efficient Regular Path Queries" year:2022
+TopicLabeledGraphs :Topic name:"labeled graphs"
+TopicProductGraphs :Topic name:"product graphs"
+P299 :Paper title:"Two-Dimensional Block Trees" year:2022
+P300 :Paper title:"WDBench: A Wikidata Graph Query Benchmark" year:2022
+P301 :Paper title:"‘Does she know how to read?’ An intersectional perspective to explore Twitter users’ portrayal of women Mapuche leaders" year:2023
+XimenaOrchard :Person name:"Ximena Orchard"
+P302 :Paper title:"“El contexto te lo requiere”: Pandemia, agencia docente e inclusión en Chile" year:2023
+TopicCovid19Pandemic :Topic name:"covid-19 pandemic"
+P303 :Paper title:"AI: Can It Make a Difference to the Predictive Value of Ultrasound Breast Biopsy?" year:2023
+P304 :Paper title:"Compact representations of spatial hierarchical structures with support for topological queries" year:2023
+P305 :Paper title:"Contextual Linear Types for Differential Privacy" year:2023
+P306 :Paper title:"Cross-Lingual and Cross-Domain Crisis Classification for Low-Resource Scenarios" year:2023
+CinthiaSanchez :Person :IMFD name:"Cinthia Sánchez"
+HernanSarmiento :Person :IMFD name:"Hernan Sarmiento"
+TopicLowResourceLanguages :Topic name:"low-resource languages"
+P307 :Paper title:"Local Government, Social Media and Management of COVID-19: The Case of Chilean Mayoral Communication" year:2023
+P308 :Paper title:"Los delitos del estallido social y el rol de la Defensoría Penal Pública en Chile en 2019" year:2023
+P309 :Paper title:"MillenniumDB path query challenge" year:2023
+P310 :Paper title:"MillenniumDB: An Open-Source Graph Database System" year:2023
+TopicQueryPlanning :Topic name:"query planning"
+P311 :Paper title:"Modularity of food-sharing networks minimises the risk for individual and group starvation in hunter-gatherer societies" year:2023
+P312 :Paper title:"Optimizing RPQs over a compact graph representation" year:2023
+P313 :Paper title:"PG-Schema: Schemas for Property Graphs" year:2023
+P314 :Paper title:"Representing Paths in Graph Database Pattern Matching" year:2023
+MatthiasNiewerth :Person name:"Matthias Niewerth"
+TinaPopp :Person name:"Tina Popp"
+TopicCountingQueries :Topic name:"counting queries"
+P315 :Paper title:"Spanish Pre-trained BERT Model and Evaluation Data" year:2023
+P316 :Paper title:"State Responses to Autonomy Demands: Indigenous Movements and Regional Threats in Bolivia and Ecuador" year:2023
+TopicIndigenousMovements :Topic name:"indigenous movements"
+P317 :Paper title:"The long memory of the land: Pre-colonial origins of Mapuche mobilization in Chile" year:2023
+TopicMapuche :Topic name:"mapuche"
+P318 :Paper title:"Votación electrónica remota para la Universidad de chile" year:2023
+P319 :Paper title:"A systematic review and meta-analysis of artificial intelligence versus clinicians for skin cancer diagnosis" year:2024
+LeonelHidalgo :Person name:"Leonel Hidalgo"
+CristianNavarreteDechent :Person name:"Cristián Navarrete-Dechent"
+P320 :Paper title:"Automatic knowledge-graph creation from historical documents: The Chilean dictatorship as a case study" year:2024
+AntoniaFonckLarrain :Person name:"Antonia Fonck Larraín"
+TopicKnowledgeGraphConstruction :Topic name:"knowledge graph construction"
+TopicRelationExtraction :Topic name:"relation extraction"
+TopicLargeLanguageModels :Topic name:"large language models"
+P321 :Paper title:"Clustering-based compression for raster time series" year:2024
+MartitaMunoz :Person :IMFD name:"Martita Muñoz"
+P322 :Paper title:"Compact Path Representations for Graph Database Pattern Matching" year:2024
+TopicCypher :Topic name:"cypher"
+P323 :Paper title:"CVQA: Culturally-diverse Multilingual Visual Question Answering Benchmark" year:2024
+VladimirAraujo :Person :IMFD name:"Vladimir Araujo"
+P324 :Paper title:"Demonstrating REmatch: A Novel RegEx Engine for Finding all Matches" year:2024
+KyleBossonney :Person name:"Kyle Bossonney"
+P325 :Paper title:"ERDoc: A Web Interface for Entity-Relation Modelling" year:2024
+P326 :Paper title:"Evaluating regular path queries on compressed adjacency matrices" year:2024
+P327 :Paper title:"Gradual Differentially Private Programming" year:2024
+P328 :Paper title:"MillenniumDB: A Multi-modal, Multi-model Graph Database" year:2024
+AlexanderPintoDeLaGala :Person name:"Alexander Pinto-De la Gala"
+HenryRosalesMendez :Person name:"Henry Rosales-Méndez"
+TopicMultimodalKnowledgeGraphs :Topic name:"multimodal knowledge graphs"
+P329 :Paper title:"PathFinder Demo: Returning Paths in Graph Queries" year:2024
+P330 :Paper title:"PathFinder: Returning Paths in Graph Queries" year:2024
+P331 :Paper title:"Physics-informed neural networks for parameter estimation in blood flow models" year:2024
+P332 :Paper title:"Repetitive Patterns Recognition in Textures of Ancient Peruvian Pottery" year:2024
+P333 :Paper title:"Similarity joins and clustering for SPARQL" year:2024
+P334 :Paper title:"Space & Time Efficient Leapfrog Triejoin" year:2024
+DanielaCampos :Person name:"Daniela Campos"
+P335 :Paper title:"Space‐efficient data structures for the inference of subsumption and disjointness relations" year:2024
+P336 :Paper title:"SpatialCluster: A Python library for urban clustering" year:2024
+P337 :Paper title:"Tackling Challenges in Implementing Large-Scale Graph Databases" year:2024
+P338 :Paper title:"Telar and TelarKG: Data-Driven Insights into Chile's Constitutional Process" year:2024
+IvaniaDonosoGuzman :Person name:"Ivania Donoso-Guzmán"
+TopicChileanConstitutionalProcess :Topic name:"chilean constitutional process"
+TopicConstitutionalReform :Topic name:"constitutional reform"
+TopicSocialMediaData :Topic name:"social media data"
+P339 :Paper title:"TelarKG: a Knowledge Graph of Chile's Constitutional Process" year:2024
+P340 :Paper title:"The economics of ethnic marriages: Endogamy and the social status of minority groups" year:2024
+P341 :Paper title:"The Ring: Worst-case Optimal Joins in Graph Databases using (Almost) No Extra Space" year:2024
+TopicJoinQueries :Topic name:"join queries"
+P342 :Paper title:"Worst-Case-Optimal Similarity Joins on Graph Databases" year:2024
+P343 :Paper title:"A frustratingly easy way of extracting political networks from text" year:2025
+TopicGpt4 :Topic name:"gpt-4"
+P344 :Paper title:"A Study of Data Anonymization in Chile’s Public Sector" year:2025
+P345 :Paper title:"Answering Constraint Path Queries over Graphs" year:2025
+P346 :Paper title:"Bridging Inequality Gaps: Sustainable Journalism in the News Coverage of Education Policies" year:2025
+TopicPoliticalPolarization :Topic name:"political polarization"
+P347 :Paper title:"CompactLTJ: Space & Time Efficient Leapfrog Triejoin on Graph Databases" year:2025
+P348 :Paper title:"CORE+: A Complex Event Recognition Engine in C++" year:2025
+NicolasBuzeta :Person name:"Nicolás Buzeta"
+P349 :Paper title:"Criminalidad y Democracia en América Latina" year:2025
+TopicDemocracy :Topic name:"democracy"
+TopicRuleOfLaw :Topic name:"rule of law"
+P350 :Paper title:"Elucidating Type Conversions in SQL Engines" year:2025
+WenjiaYe :Person name:"Wenjia Ye"
+BrunoCDSOliveira :Person name:"Bruno C. d. S. Oliveira"
+TopicAbstractOperators :Topic name:"abstract operators"
+TopicQueryTranslation :Topic name:"query translation"
+P351 :Paper title:"Explaining k -Nearest Neighbors: Abductive and Counterfactual Explanations" year:2025
+AlexanderKozachinskiy :Person :IMFD name:"Alexander Kozachinskiy"
+P352 :Paper title:"Flexible and Expressive Typed Path Patterns for GQL" year:2025
+TomasDiaz :Person name:"Tomás Díaz"
+P353 :Paper title:"Formalization and Scalable Processing of Spatially-Embedded Time Series" year:2025
+CarlosQuijadaFuentes :Person :IMFD name:"Carlos Quijada-Fuentes"
+P354 :Paper title:"Graph Querying or Similarity Search? Both!" year:2025
+JavierSanchez :Person :IMFD name:"Javier Sánchez"
+P355 :Paper title:"Heuristic-based computation of tailored spanning trees to speed up compact planar graphs" year:2025
+AyleenIrribarraCortes :Person :IMFD name:"Ayleen Irribarra-Cortés"
+P356 :Paper title:"Joint model shows association of Mapuche genetic ancestry and longitudinal BMI with early menarche" year:2025
+CristianMeza :Person name:"Cristian Meza"
+P357 :Paper title:"Large Language Models in Crisis Informatics for Zero and Few-Shot Classification" year:2025
+P358 :Paper title:"New compressed indices for multijoins on graph databases" year:2025
+P359 :Paper title:"Reducing urban speed limits decreases work-related traffic injury severity: Evidence from Santiago, Chile" year:2025
+P360 :Paper title:"SHREC 2025: Partial retrieval benchmark" year:2025
+P361 :Paper title:"Simulating conversations on social media with generative agent-based models" year:2025
+MiguelFernandez :Person :IMFD name:"Miguel Fernández"
+P362 :Paper title:"SISAP Indexing Challenge 2025 – Solution for Task 2 Using Root Join" year:2025
+P363 :Paper title:"Transparencia y corrupción en América Latina. Repensando estrategias para enfrentar los problemas de la región" year:2025
+P364 :Paper title:"Use of Generative Artificial Intelligence tools in higher education environments" year:2025
+TopicGenerativeAi :Topic name:"generative ai"
+P365 :Paper title:"Worst-Case-Optimal Joins on Graphs with Topological Relations" year:2025
+P366 :Paper title:"A Compositional Language for Property Graphs" year:2026
+P367 :Paper title:"A Formal Framework for Typing and Cast Semantics in SQL Engines" year:2026
+P368 :Paper title:"Active Learning of Symbolic Automata over Rational Numbers" year:2026
+MartinMunoz :Person :IMFD name:"Martín Muñoz"
+RodrigoToroIcarte :Person name:"Rodrigo Toro Icarte"
+P369 :Paper title:"Adapting social bias assessment to different domains through generative models" year:2026
+TamaraQuiroga :Person :IMFD name:"Tamara Quiroga"
+ValentinBarriere :Person name:"Valentin Barrière"
+TopicDomainAdaptation :Topic name:"domain adaptation"
+P370 :Paper title:"Adaptive Set Intersection via Trie Partition Certificates" year:2026
+JoseMCazorla :Person :IMFD name:"José M. Cazorla"
+P371 :Paper title:"Advancing a Research Agenda Amid Misinformation: Platform Companies, Professional Fact-Checkers, and Publics" year:2026
+P372 :Paper title:"Adversarial Creation and Detection of AI-Generated Social Bot Content" year:2026
+P373 :Paper title:"An FPRAS for Counting No-broken-circuit Bases via Weighted Flags" year:2026
+P374 :Paper title:"An optimized nanopore-based bioinformatic pipeline for PKD1 variant detection: development and validation with clinical samples" year:2026
+P375 :Paper title:"Artificial intelligence, judicial archives, and transitional justice: analysis of the Quiñones Case in Chile" year:2026
+DarwinSanhueza :Person name:"Darwin Sanhueza"
+TopicGraphrag :Topic name:"graphrag"
+P376 :Paper title:"Assessing the Ability of Large Language Models to Detect and Classify Errors in SQL Queries" year:2026
+P377 :Paper title:"Auditing socio-demographic and cross-societal fairness in LLM-simulated public opinion" year:2026
+P378 :Paper title:"Between Accuracy and Empathy: Competing Role Expectations of Disaster Journalism in Chile" year:2026
+P379 :Paper title:"Beyond single identifiers: multi-entity privacy leakage in differentially private clinical text generation" year:2026
+LuisMiranda :Person :IMFD name:"Luis Miranda"
+TopicElectronicHealthRecords :Topic name:"electronic health records"
+TopicClinicalTextGeneration :Topic name:"clinical text generation"
+P380 :Paper title:"Beyond Time on Task: A Novel Analytical Framework for Assessing Student Workload and Its Relationship with Learning" year:2026
+P381 :Paper title:"Bolivian politics under the new MAS: polarization and internal divisions" year:2026
+P382 :Paper title:"Boosting Graph Joins and Matrix Multiplications in Little Space" year:2026
+P383 :Paper title:"Bounded Sort Polymorphism with Elimination Constraints" year:2026
+NicolasTabareau :Person name:"Nicolas Tabareau"
+TheoWinterhalter :Person name:"Théo Winterhalter"
+TopicProofAssistants :Topic name:"proof assistants"
+P384 :Paper title:"Chile: A Brief Political History" year:2026
+P385 :Paper title:"Clinical-ShiftEval: a framework for simulating and evaluating model adaptation in dynamic clinical NLP tasks" year:2026
+FabianVillena :Person :IMFD name:"Fabián Villena"
+P386 :Paper title:"Co-designing GenAI Teacher-Focused Tools for Competency Annotation" year:2026
+P387 :Paper title:"Companion of the Proceedings of the 13th Knowledge Capture Conference" year:2026
+P388 :Paper title:"Computer vision in transitional justice informatics: A review of technologies, ethics, and forensic applications" year:2026
+P389 :Paper title:"Conditional synthesis of training data for clinical NLP tasks in Spanish and English" year:2026
+ClaudioAracena :Person :IMFD name:"Claudio Aracena"
+P390 :Paper title:"CRAFT: Learn the Schema, Execute the Plan" year:2026
+TopicLlmAgents :Topic name:"llm agents"
+P391 :Paper title:"CUPA: Towards Computer-Using Personal Agents" year:2026
+P392 :Paper title:"d-DNNF is Not Polynomially Closed Under Negation" year:2026
+TopicBrevity :Topic name:"brevity"
+P393 :Paper title:"Database Querying under Missing Values Governed by Missingness Mechanisms" year:2026
+FaroukToumani :Person name:"Farouk Toumani"
+TopicMissingData :Topic name:"missing data"
+TopicMissingDataMechanisms :Topic name:"missing data mechanisms"
+TopicBayesianNetworks :Topic name:"bayesian networks"
+TopicProbabilisticDatabases :Topic name:"probabilistic databases"
+P394 :Paper title:"Databases with Missing Values that are Governed by Missingness Mechanisms" year:2026
+P395 :Paper title:"Definitional Proof Irrelevance Made Accessible" year:2026
+P396 :Paper title:"Delegating Knowledge: Belief in AI Sufficiency and its Consequences for How People Process Information" year:2026
+FieldPsychology :Field name:"Psychology"
+P397 :Paper title:"Democracy, autocracy, and legislative structure in Latin America: a historical analysis of unicameral and bicameral design" year:2026
+P398 :Paper title:"Do Experts Agree About Misinformation? Evidence From Three Annual Surveys" year:2026
+P399 :Paper title:"El Departamento de Estudios Humanísticos de la Facultad de Ciencias Físicas y Matemáticas" year:2026
+P400 :Paper title:"Elitism in the aisle: A long-run surname measure of legislative elite composition in Chile, 1834–2020" year:2026
+P401 :Paper title:"Embroidering a New Constitution for Chile: The Textile Artists of the Salvador Allende Solidarity Museum" year:2026
+Topic2019ChileanProtests :Topic name:"2019 chilean protests"
+P402 :Paper title:"Emotional reactions to referendum campaigns: how news consumption and political orientations made Chileans feel about the constitutional process" year:2026
+P403 :Paper title:"Evaluating Knowledge Graph Construction from Text Without Supervision" year:2026
+VicenteLermanda :Person :IMFD name:"Vicente Lermanda"
+MaximilianoOjeda :Person :IMFD name:"Maximiliano Ojeda"
+P404 :Paper title:"Extending Weighted Heuristic Search to Bi-Objective Search Problems" year:2026
+P405 :Paper title:"FALAA: Framework for the Abstraction of Language Agent Architectures" year:2026
+NicolasBrandstetter :Person :IMFD name:"Nicolas Brandstetter"
+P406 :Paper title:"Fitting Conjunctive Queries under Bag Semantics" year:2026
+MatthiasLanzinger :Person name:"Matthias Lanzinger"
+P407 :Paper title:"Formación de capacidades para el intercambio de conocimiento con el Congreso Nacional: Una innovación pedagógica para fortalecer el compromiso y aporte académico a las políticas públicas" year:2026
+P408 :Paper title:"froGQL: Worst-Case Optimal Joins and Type-Driven Optimization for Lightweight GQL" year:2026
+P409 :Paper title:"From Embedded Properties to Trait Nodes: A Design Method for Identifying Reusable Metadata in Property Graph Schemas" year:2026
+YahyaSad :Person name:"Yahya Sa'd"
+VojtechMerunka :Person name:"Vojtěch Merunka"
+RobertoGarcia :Person :IMFD name:"Roberto García"
+TopicSchemaDesign :Topic name:"schema design"
+TopicRuleBasedClassification :Topic name:"rule-based classification"
+P410 :Paper title:"GPU-accelerated processing of polygonal meshes in compact space." year:2026
+P411 :Paper title:"GraphRAG for the Chilean dictatorship: A knowledge graph approach to human rights archives" year:2026
+FieldArtsAndHumanities :Field name:"Arts and Humanities"
+P412 :Paper title:"iAR: An R Package for Autoregressive Modeling Irregularly Observed Time Series" year:2026
+P413 :Paper title:"Identifying Reusable Metadata Candidates in Property Graph Schemas: A 5GNF-Oriented Design Method" year:2026
+P414 :Paper title:"If you're concerned about the spread of AI-generated content, Dec 2 is a date to watch." year:2026
+P415 :Paper title:"Interactive catalogue and online taxonomic facility of the geometrid moths of the world: updated taxonomy, enhanced infrastructure, and new tools" year:2026
+FieldAgriculturalAndBiologicalSciences :Field name:"Agricultural and Biological Sciences"
+P416 :Paper title:"La transdisciplina en la Facultad de Ciencias Fïsicas y Matemáticas de la Universidad de Chile: el aporte desde las humanidades y las ciencias sociales" year:2026
+P417 :Paper title:"Leveraging transfer learning for predicting acute graft- versus -host disease in stem cell transplantation" year:2026
+P418 :Paper title:"MAGFIND-CXR: A Multi-Task VLM for Multi-View Grounding of Findings and Anatomy in Chest X-rays" year:2026
+TopicVisionLanguageModels :Topic name:"vision-language models"
+P419 :Paper title:"Message Passing on the Edge: Towards Scalable and Expressive GNNs" year:2026
+P420 :Paper title:"Metadata-driven analysis for skin cancer classification using machine learning" year:2026
+AlmaPedro :Person name:"Alma Pedro"
+AtsukoGalaz :Person name:"Atsuko Galaz"
+P421 :Paper title:"Modality-Dependent Instability of ITA in Dermatology AI Fairness Audits: Implications for Universal Skin Classification" year:2026
+P422 :Paper title:"Multilevel Politeness Control for Context Stylistic Adaptation" year:2026
+P423 :Paper title:"NeuralZip: Reusable Setup for Fast Lossless Compression" year:2026
+P424 :Paper title:"Opinion Dynamics Across Coupled Topics: A Multidimensional Friedkin-Johnsen Model of Polarization, Disagreement, and Algorithmic Filtering" year:2026
+P425 :Paper title:"Optimal-Time Contextual Pattern Matching in Compressed Space" year:2026
+FranciscoJavierVidalOlivares :Person name:"Francisco Javier Vidal Olivares"
+P426 :Paper title:"Output bounds for conjunctions of path queries" year:2026
+P427 :Paper title:"Practical Linear-Time Computation of Smallest Suffixient Sets" year:2026
+P428 :Paper title:"Quantifying Social Biases in Language Model Classifiers is Domain-Dependent" year:2026
+P429 :Paper title:"Quantifying uncertainty in deep learning models for urban safety perception: An MC Dropout approach" year:2026
+P430 :Paper title:"Reconciling Consistency-Based Diagnosis with Actual-Causality-Based Explanations" year:2026
+P431 :Paper title:"Relational Programming in Rel" year:2026
+P432 :Paper title:"RML 1.2: Aligning RML with RDF 1.2 Triple Terms and Reifying Triples" year:2026
+P433 :Paper title:"Seeing to Generalize: How Visual Data Corrects Binding Shortcuts" year:2026
+FelipeDelRio :Person :IMFD name:"Felipe del Rio"
+P434 :Paper title:"Set-Circuits: A Unifying Perspective on Factorised Representations" year:2026
+P435 :Paper title:"State violence, the rule of law, and social uprising in transitional Chile" year:2026
+P436 :Paper title:"String Processing and Information Retrieval: 33rd International Symposium, SPIRE 2026, Hamilton, ON, Canada, October 13–15, 2026, Proceedings" year:2026
+P437 :Paper title:"Structural Indexing of Relational Databases for the Evaluation of Free-Connex Acyclic Conjunctive Queries" year:2026
+P438 :Paper title:"The Social Underpinnings of Political Discontent in Latin America" year:2026
+P439 :Paper title:"Tight Asymptotic Bounds on the Size of Order Graphs" year:2026
+P440 :Paper title:"Tunnels: Compressing the Solution Subgraph of Regular Path Queries" year:2026
+P441 :Paper title:"Unrethinking the Semantic Web" year:2026
+P442 :Paper title:"Unveiling Teaching Practices in Higher Education: Leveraging Open-Ended Student Comments in Learning Analytics" year:2026
+P443 :Paper title:"Uplifting the Superpowers of Worst-Case-Optimal Join Algorithms" year:2026
+P444 :Paper title:"Using Generative AI to Scale Peer Feedback in Software Engineering Capstone Courses" year:2026
+P445 :Paper title:"Worst-Case Optimal BGPs on Temporal Graphs" year:2026
+P446 :Paper title:"XAI Evaluation Cards: A Practical Method for Designing Human-Centred XAI Evaluations" year:2026
+P447 :Paper title:"A Differential Abundance Analysis Framework for the Indoor Microbiome in Asthma" year:2027
+RicardoBaezaYates->P1 :Wrote
+P1->FieldMathematics :In
+P1->TopicStringMatching :About
+P1->TopicPatternMatching :About
+P1->TopicTextSearch :About
+RicardoBaezaYates->P2 :Wrote
+P2->FieldMathematics :In
+P2->TopicInformationRetrieval :About
+P2->TopicDataStructures :About
+P2->TopicAlgorithms :About
+P2->P1 :Cites
+RicardoBaezaYates->P3 :Wrote
+P3->FieldMathematics :In
+AndreaRodriguezTastets->P4 :Wrote
+MaxJEgenhofer->P4 :Wrote
+P4->FieldComputerScience :In
+P4->TopicSemanticSimilarity :About
+P4->TopicFeatureMatching :About
+P4->TopicHypernymy :About
+P4->TopicPartWholeRelations :About
+MarceloArenas->P5 :Wrote
+LeopoldoBertossi->P5 :Wrote
+JanChomicki->P5 :Wrote
+P5->FieldComputerScience :In
+P5->TopicInconsistentDatabases :About
+P5->TopicIntegrityConstraints :About
+P5->TopicDatabaseRepair :About
+P5->TopicRelationalDatabases :About
+RicardoBaezaYates->P6 :Wrote
+P6->FieldComputerScience :In
+P6->TopicInformationRetrieval :About
+P6->TopicGraphicalUserInterface :About
+AlejandroHevia->P7 :Wrote
+MarcosAKiwi->P7 :Wrote
+P7->FieldComputerScience :In
+GonzaloNavarro->P8 :Wrote
+P8->FieldMathematics :In
+P8->TopicApproximateStringMatching :About
+P8->TopicInformationRetrieval :About
+P8->TopicComputationalBiology :About
+P8->TopicAlgorithmComparison :About
+P8->P6 :Cites
+P8->P1 :Cites
+EdgarChavez->P9 :Wrote
+GonzaloNavarro->P9 :Wrote
+RicardoBaezaYates->P9 :Wrote
+P9->FieldComputerScience :In
+P9->TopicNearestNeighborSearch :About
+P9->TopicSimilaritySearch :About
+P9->TopicIntrinsicDimension :About
+P9->TopicInformationRetrieval :About
+P9->P6 :Cites
+P9->P2 :Cites
+AlejandroHevia->P10 :Wrote
+P10->FieldComputerScience :In
+DomingoMery->P11 :Wrote
+P11->FieldEngineering :In
+GonzaloNavarro->P12 :Wrote
+P12->FieldMathematics :In
+P12->TopicStringMatching :About
+P12->TopicApproximateStringMatching :About
+P12->TopicRegularExpressions :About
+P12->TopicTextSearch :About
+P12->TopicInformationRetrieval :About
+P12->P8 :Cites
+GonzaloNavarro->P13 :Wrote
+P13->FieldComputerScience :In
+P13->TopicMetricSpaces :About
+P13->TopicNearestNeighborSearch :About
+P13->TopicDataStructures :About
+P13->P8 :Cites
+P13->P9 :Cites
+AlejandroHevia->P14 :Wrote
+DanieleMicciancio->P14 :Wrote
+P14->FieldComputerScience :In
+MarceloArenas->P15 :Wrote
+LeopoldoBertossi->P15 :Wrote
+JanChomicki->P15 :Wrote
+P15->FieldComputerScience :In
+P15->TopicInconsistentDatabases :About
+P15->TopicConsistentQueryAnswering :About
+P15->TopicStableModelSemantics :About
+P15->P5 :Cites
+AndreaRodriguezTastets->P16 :Wrote
+MaxJEgenhofer->P16 :Wrote
+P16->FieldComputerScience :In
+P16->TopicSemanticSimilarity :About
+P16->TopicFeatureMatching :About
+LoretoBravo->P17 :Wrote
+LeopoldoBertossi->P17 :Wrote
+P17->FieldComputerScience :In
+P17->TopicDataIntegration :About
+P17->TopicQueryAnswering :About
+P17->TopicStableModelSemantics :About
+P17->TopicDatabaseRepair :About
+P17->TopicConsistency :About
+P17->P5 :Cites
+MarceloArenas->P18 :Wrote
+P18->FieldComputerScience :In
+P18->TopicComputationalComplexity :About
+EricTanter->P19 :Wrote
+JacquesNoye->P19 :Wrote
+P19->FieldComputerScience :In
+P19->TopicReflexes :About
+P19->TopicJava :About
+P19->TopicAspectOrientedProgramming :About
+BenjaminBustos->P20 :Wrote
+GonzaloNavarro->P20 :Wrote
+EdgarChavez->P20 :Wrote
+P20->FieldComputerScience :In
+P20->TopicPivotSelection :About
+P20->TopicMetricSpaces :About
+P20->TopicNearestNeighborSearch :About
+P20->P9 :Cites
+MarceloArenas->P21 :Wrote
+LeopoldoBertossi->P21 :Wrote
+JanChomicki->P21 :Wrote
+P21->FieldComputerScience :In
+P21->TopicInconsistentDatabases :About
+P21->TopicDatabaseRepair :About
+P21->TopicComputationalComplexity :About
+P21->P5 :Cites
+MarceloArenas->P22 :Wrote
+LeonidOLibkin->P22 :Wrote
+P22->FieldComputerScience :In
+AndreaRodriguezTastets->P23 :Wrote
+MaxJEgenhofer->P23 :Wrote
+P23->FieldComputerScience :In
+P23->TopicSemanticSimilarity :About
+P23->TopicHypernymy :About
+P23->TopicPartWholeRelations :About
+P23->P4 :Cites
+P23->P16 :Cites
+ClaudioGutierrez->P24 :Wrote
+CarlosAHurtado->P24 :Wrote
+P24->FieldComputerScience :In
+P24->TopicSemanticWeb :About
+P24->TopicRdf :About
+P24->TopicQueryLanguages :About
+P24->TopicQueryContainment :About
+LeopoldoBertossi->P25 :Wrote
+JanChomicki->P25 :Wrote
+P25->FieldComputerScience :In
+P25->TopicQueryAnswering :About
+P25->TopicInconsistentDatabases :About
+P25->TopicDatabaseRepair :About
+P25->TopicQueryTransformation :About
+P25->P17 :Cites
+P25->P5 :Cites
+P25->P15 :Cites
+P25->P21 :Cites
+RicardoBaezaYates->P26 :Wrote
+CarlosAHurtado->P26 :Wrote
+MarceloMendoza->P26 :Wrote
+P26->FieldComputerScience :In
+P26->TopicQueryLogs :About
+P26->TopicSemanticSimilarity :About
+P26->TopicUserPreferences :About
+CarlosCastillo->P27 :Wrote
+MauricioMarin->P27 :Wrote
+AndreaRodriguezTastets->P27 :Wrote
+P27->FieldComputerScience :In
+P27->TopicWebCrawling :About
+DomingoMery->P28 :Wrote
+FrancoPedreschi->P28 :Wrote
+P28->FieldComputerScience :In
+GonzaloNavarro->P29 :Wrote
+AndreaRodriguezTastets->P29 :Wrote
+P29->FieldComputerScience :In
+P29->TopicSpatialIndexing :About
+EricTanter->P30 :Wrote
+JacquesNoye->P30 :Wrote
+P30->FieldComputerScience :In
+P30->TopicAspectOrientedProgramming :About
+P30->TopicReflexes :About
+P30->P19 :Cites
+RicardoBaezaYates->P31 :Wrote
+CarlosCastillo->P31 :Wrote
+MauricioMarin->P31 :Wrote
+AndreaRodriguezTastets->P31 :Wrote
+P31->FieldComputerScience :In
+P31->TopicWebCrawling :About
+P31->P27 :Cites
+BenjaminBustos->P32 :Wrote
+DanielAKeim->P32 :Wrote
+DietmarSaupe->P32 :Wrote
+TobiasSchreck->P32 :Wrote
+P32->FieldComputerScience :In
+P32->Topic3dModelRetrieval :About
+P32->P6 :Cites
+P32->P9 :Cites
+JuanPabloLuna->P33 :Wrote
+ElizabethJZechmeister->P33 :Wrote
+P33->FieldSocialSciences :In
+P33->TopicPoliticalRepresentation :About
+P33->TopicPartySystemInstitutionalization :About
+RenzoAngles->P34 :Wrote
+ClaudioGutierrez->P34 :Wrote
+P34->FieldComputerScience :In
+P34->TopicRdf :About
+P34->TopicGraphDatabases :About
+P34->TopicRdfQueryLanguage :About
+P34->TopicDatabaseModel :About
+P34->P24 :Cites
+HugoRojas->P35 :Wrote
+P35->FieldSocialSciences :In
+AlejandroHevia->P36 :Wrote
+P36->FieldComputerScience :In
+DomingoMery->P37 :Wrote
+FrancoPedreschi->P37 :Wrote
+P37->FieldPhysicsAndAstronomy :In
+P37->TopicCielabColorSpace :About
+P37->TopicRgbToCielabConversion :About
+P37->TopicColorimetry :About
+P37->P28 :Cites
+LeopoldoBertossi->P38 :Wrote
+P38->FieldComputerScience :In
+P38->TopicConsistentQueryAnswering :About
+P38->TopicInconsistentDatabases :About
+P38->TopicIntegrityConstraints :About
+P38->TopicComputationalComplexity :About
+P38->P25 :Cites
+P38->P5 :Cites
+P38->P15 :Cites
+P38->P21 :Cites
+LeopoldoBertossi->P39 :Wrote
+P39->FieldComputerScience :In
+P39->TopicConsistentQueryAnswering :About
+P39->TopicIntegrityConstraints :About
+P39->P25 :Cites
+P39->P17 :Cites
+P39->P5 :Cites
+P39->P15 :Cites
+P39->P21 :Cites
+FrancoPedreschi->P40 :Wrote
+DomingoMery->P40 :Wrote
+P40->FieldPhysicsAndAstronomy :In
+P40->TopicColorimetry :About
+P40->TopicCielabColorSpace :About
+P40->TopicRgbToCielabConversion :About
+P40->P37 :Cites
+P40->P28 :Cites
+JorgeBaier->P41 :Wrote
+SheilaAMcIlraith->P41 :Wrote
+P41->FieldComputerScience :In
+P41->TopicHeuristicSearch :About
+DiegoArroyuelo->P42 :Wrote
+GonzaloNavarro->P42 :Wrote
+KunihikoSadakane->P42 :Wrote
+P42->FieldMathematics :In
+P42->TopicSpaceComplexity :About
+P42->TopicPatternMatching :About
+P42->TopicSearchTime :About
+P42->TopicTextIndexing :About
+AlbertVSmith->P43 :Wrote
+P43->FieldBiochemistryGeneticsAndMolecularBiology :In
+P43->TopicSingleNucleotidePolymorphisms :About
+GonzaloNavarro->P44 :Wrote
+VeliMakinen->P44 :Wrote
+P44->FieldMathematics :In
+P44->TopicSpaceEfficientIndexing :About
+P44->TopicSearchTime :About
+VeliMakinen->P45 :Wrote
+GonzaloNavarro->P45 :Wrote
+P45->FieldMathematics :In
+P45->TopicPatternMatching :About
+P45->TopicSpaceEfficientDataStructures :About
+SergioToro->P46 :Wrote
+P46->FieldSocialSciences :In
+BenjaminBustos->P47 :Wrote
+DanielAKeim->P47 :Wrote
+DietmarSaupe->P47 :Wrote
+TobiasSchreck->P47 :Wrote
+P47->FieldComputerScience :In
+P47->Topic3dModelRetrieval :About
+P47->P9 :Cites
+P47->P32 :Cites
+JorgeBaier->P48 :Wrote
+SheilaAMcIlraith->P48 :Wrote
+P48->FieldComputerScience :In
+P48->P41 :Cites
+JuanPabloLuna->P49 :Wrote
+P49->FieldSocialSciences :In
+P49->TopicPartySystemInstitutionalization :About
+P49->TopicPoliticalDiscontent :About
+ClaudioGutierrez->P50 :Wrote
+CarlosAHurtado->P50 :Wrote
+P50->FieldComputerScience :In
+P50->TopicRdf :About
+P50->TopicTemporalQueryLanguages :About
+P50->TopicQueryEvaluationComplexity :About
+P50->TopicComputationalComplexity :About
+P50->P24 :Cites
+SergioToro->P51 :Wrote
+P51->FieldSocialSciences :In
+P51->TopicElectoralParticipation :About
+P51->TopicPoliticalParticipation :About
+P51->P33 :Cites
+GuillaumePothier->P52 :Wrote
+EricTanter->P52 :Wrote
+P52->FieldComputerScience :In
+P52->TopicExecutionTraces :About
+P52->TopicScalability :About
+P52->TopicJava :About
+P52->P19 :Cites
+AndreasHarth->P53 :Wrote
+JurgenUmbrich->P53 :Wrote
+AidanHogan->P53 :Wrote
+StefanDecker->P53 :Wrote
+P53->FieldComputerScience :In
+P53->TopicGraphDataModel :About
+P53->TopicQueryAnswering :About
+P53->P34 :Cites
+JorgeBaier->P54 :Wrote
+SheilaAMcIlraith->P54 :Wrote
+P54->FieldComputerScience :In
+P54->TopicHeuristicSearch :About
+P54->TopicInternationalPlanningCompetition :About
+P54->P41 :Cites
+AlejandroHevia->P55 :Wrote
+DanieleMicciancio->P55 :Wrote
+P55->FieldComputerScience :In
+NievesRBrisaboa->P56 :Wrote
+DiegoSeco->P56 :Wrote
+P56->FieldComputerScience :In
+P56->TopicSimilaritySearch :About
+P56->TopicMetricSpaces :About
+P56->TopicClustering :About
+P56->TopicPivotSelection :About
+P56->TopicSpatialIndexing :About
+P56->TopicIntrinsicDimension :About
+P56->P9 :Cites
+P56->P20 :Cites
+SergioToro->P57 :Wrote
+P57->FieldSocialSciences :In
+P57->TopicPoliticalParticipation :About
+P57->TopicElectoralParticipation :About
+P57->TopicChileanPolitics :About
+P57->P51 :Cites
+AnneJackson->P58 :Wrote
+ChristianGieger->P58 :Wrote
+SusanaEyheramendy->P58 :Wrote
+BenjaminFVoight->P58 :Wrote
+MichaelBoehnke->P58 :Wrote
+LeifCGroop->P58 :Wrote
+FrankBHu->P58 :Wrote
+LeenaPeltonen->P58 :Wrote
+GoncaloRochaAbecasis->P58 :Wrote
+HErichWichmann->P58 :Wrote
+KarenLMohlke->P58 :Wrote
+P58->FieldBiochemistryGeneticsAndMolecularBiology :In
+P58->TopicGeneticLoci :About
+JocelynDunstan->P59 :Wrote
+P59->FieldEngineering :In
+JorgeBaier->P60 :Wrote
+SheilaAMcIlraith->P60 :Wrote
+P60->FieldComputerScience :In
+P60->TopicUserPreferences :About
+MarkJCaulfield->P61 :Wrote
+PatriciaBMunroe->P61 :Wrote
+SusanaEyheramendy->P61 :Wrote
+SueShawHawkins->P61 :Wrote
+ChrisWallace->P61 :Wrote
+StephenJNewhouse->P61 :Wrote
+MJBrown->P61 :Wrote
+JohnConnell->P61 :Wrote
+AnnaFDominiczak->P61 :Wrote
+MartinFarrall->P61 :Wrote
+MarkGLathrop->P61 :Wrote
+NileshJSamani->P61 :Wrote
+JohnCampbellChambers->P61 :Wrote
+PaulElliott->P61 :Wrote
+MarisLaan->P61 :Wrote
+ElinOrg->P61 :Wrote
+GudrunVeldre->P61 :Wrote
+P61->FieldMedicine :In
+P61->TopicHypertension :About
+PhilippeCamacho->P62 :Wrote
+AlejandroHevia->P62 :Wrote
+MarcosAKiwi->P62 :Wrote
+P62->FieldComputerScience :In
+P62->TopicMembershipProofs :About
+RenzoAngles->P63 :Wrote
+ClaudioGutierrez->P63 :Wrote
+P63->FieldComputerScience :In
+P63->TopicQueryLanguages :About
+P63->TopicIntegrityConstraints :About
+P63->TopicSpatialDatabases :About
+P63->P34 :Cites
+RenzoAngles->P64 :Wrote
+ClaudioGutierrez->P64 :Wrote
+P64->FieldComputerScience :In
+P64->TopicSparql :About
+P64->TopicExpressiveness :About
+P64->TopicNegation :About
+P64->TopicRelationalAlgebra :About
+P64->TopicQueryTransformation :About
+P64->TopicQueryLanguages :About
+P64->P76 :Cites
+GuillaumePothier->P65 :Wrote
+EricTanter->P65 :Wrote
+P65->FieldComputerScience :In
+P65->TopicExecutionTraces :About
+P65->TopicJava :About
+P65->P52 :Cites
+KerkFKee->P66 :Wrote
+SebastianValenzuela->P66 :Wrote
+P66->FieldSocialSciences :In
+P66->TopicSocialNetworkingSites :About
+P66->TopicUniversityStudents :About
+P66->TopicCitizenParticipation :About
+P66->TopicPoliticalParticipation :About
+SantiagoZanellaBeguelin->P67 :Wrote
+GillesBarthe->P67 :Wrote
+FedericoOlmedo->P67 :Wrote
+P67->FieldComputerScience :In
+P67->TopicMachineCheckedProofs :About
+P67->TopicCoq :About
+MarceloArenas->P68 :Wrote
+ClaudioGutierrez->P68 :Wrote
+JorgePerez->P68 :Wrote
+P68->FieldComputerScience :In
+P68->TopicRdfDatabases :About
+P68->TopicRdf :About
+P68->TopicSparql :About
+P68->TopicRdfQueryLanguage :About
+P68->TopicQueryEvaluationComplexity :About
+P68->TopicQueryOptimization :About
+P68->P76 :Cites
+P68->P64 :Cites
+P68->P85 :Cites
+P68->P24 :Cites
+P68->P63 :Cites
+ChristopherHNewtonCheh->P69 :Wrote
+TobyJohnson->P69 :Wrote
+MartinDTobin->P69 :Wrote
+MurielleBochud->P69 :Wrote
+JingHuaZhao->P69 :Wrote
+SimonCharlesHeath->P69 :Wrote
+SusanaEyheramendy->P69 :Wrote
+BenjaminFVoight->P69 :Wrote
+LauraJScott->P69 :Wrote
+MartinFarrall->P69 :Wrote
+ToshikoTanaka->P69 :Wrote
+ChrisWallace->P69 :Wrote
+JohnCampbellChambers->P69 :Wrote
+KayTeeKhaw->P69 :Wrote
+PimVanDerHarst->P69 :Wrote
+LouiseVWain->P69 :Wrote
+AlexanderTeumer->P69 :Wrote
+JiananLuan->P69 :Wrote
+GavinLucas->P69 :Wrote
+WendyLMcArdle->P69 :Wrote
+AnnaFDominiczak->P69 :Wrote
+StephenJNewhouse->P69 :Wrote
+NileshJSamani->P69 :Wrote
+SvenBergmann->P69 :Wrote
+PeterVollenweider->P69 :Wrote
+GerardWaeber->P69 :Wrote
+LeifCGroop->P69 :Wrote
+InesBarroso->P69 :Wrote
+MichaelBoehnke->P69 :Wrote
+KarenLMohlke->P69 :Wrote
+HeatherMStringham->P69 :Wrote
+ChristianGieger->P69 :Wrote
+ElinOrg->P69 :Wrote
+HErichWichmann->P69 :Wrote
+SekarKathiresan->P69 :Wrote
+ChristopherJODonnell->P69 :Wrote
+DavidSSiscovick->P69 :Wrote
+PaulFOReilly->P69 :Wrote
+LeenaPeltonen->P69 :Wrote
+AnneliMPouta->P69 :Wrote
+HaroldSnieder->P69 :Wrote
+AnujGoel->P69 :Wrote
+JohnFPeden->P69 :Wrote
+P69->FieldBiochemistryGeneticsAndMolecularBiology :In
+P69->TopicBloodPressure :About
+P69->TopicHypertension :About
+P69->TopicSystolicBloodPressure :About
+P69->TopicDiastolicBloodPressure :About
+P69->TopicGeneticLoci :About
+P69->TopicSingleNucleotidePolymorphisms :About
+ShirinSohrabi->P70 :Wrote
+JorgeBaier->P70 :Wrote
+SheilaAMcIlraith->P70 :Wrote
+P70->FieldComputerScience :In
+P70->TopicInternationalPlanningCompetition :About
+P70->P54 :Cites
+MarceloArenas->P71 :Wrote
+JuanReutter->P71 :Wrote
+CristianRiveros->P71 :Wrote
+P71->FieldComputerScience :In
+P71->TopicDataExchange :About
+P71->TopicTupleGeneratingDependencies :About
+P71->TopicMetadataManagement :About
+P71->P77 :Cites
+SebastianValenzuela->P72 :Wrote
+KerkFKee->P72 :Wrote
+P72->FieldSocialSciences :In
+P72->TopicFacebook :About
+P72->TopicSocialCapital :About
+P72->TopicSocialNetworkSites :About
+P72->TopicUniversityStudents :About
+HugoRojas->P73 :Wrote
+P73->FieldSocialSciences :In
+P73->TopicHumanRights :About
+MarceloArenas->P74 :Wrote
+ClaudioGutierrez->P74 :Wrote
+JorgePerez->P74 :Wrote
+P74->FieldComputerScience :In
+P74->TopicSparql :About
+P74->TopicRdf :About
+P74->TopicFormalSemantics :About
+P74->TopicQueryLanguages :About
+P74->TopicBlankNodes :About
+P74->TopicGraphPatterns :About
+P74->P76 :Cites
+P74->P64 :Cites
+P74->P24 :Cites
+DavidAltman->P75 :Wrote
+JuanPabloLuna->P75 :Wrote
+SergioToro->P75 :Wrote
+P75->FieldSocialSciences :In
+P75->TopicPoliticalParties :About
+P75->TopicLatinAmerica :About
+P75->P84 :Cites
+P75->P33 :Cites
+JorgePerez->P76 :Wrote
+MarceloArenas->P76 :Wrote
+ClaudioGutierrez->P76 :Wrote
+P76->FieldComputerScience :In
+P76->TopicSparql :About
+P76->TopicRdfQueryLanguage :About
+P76->TopicGraphPatternMatching :About
+P76->TopicCompositionalSemantics :About
+P76->TopicQueryEvaluationComplexity :About
+P76->P64 :Cites
+P76->P24 :Cites
+MarceloArenas->P77 :Wrote
+CristianRiveros->P77 :Wrote
+P77->FieldComputerScience :In
+P77->TopicSchemaMapping :About
+P77->TopicDataExchange :About
+P77->TopicTupleGeneratingDependencies :About
+IvanSipiran->P78 :Wrote
+BenjaminBustos->P78 :Wrote
+P78->FieldComputerScience :In
+MarceloArenas->P79 :Wrote
+JorgePerez->P79 :Wrote
+JuanReutter->P79 :Wrote
+CristianRiveros->P79 :Wrote
+P79->FieldComputerScience :In
+P79->TopicSchemaMapping :About
+P79->TopicDataExchange :About
+P79->TopicTupleGeneratingDependencies :About
+P79->TopicComputationalComplexity :About
+P79->P77 :Cites
+P79->P71 :Cites
+NievesRBrisaboa->P80 :Wrote
+MiguelRLuaces->P80 :Wrote
+DiegoSeco->P80 :Wrote
+P80->FieldComputerScience :In
+P80->TopicInvertedIndex :About
+P80->TopicSpatialIndexing :About
+P80->TopicIndexStructures :About
+MarceloArenas->P81 :Wrote
+JorgePerez->P81 :Wrote
+JuanReutter->P81 :Wrote
+CristianRiveros->P81 :Wrote
+P81->FieldComputerScience :In
+P81->TopicSchemaMapping :About
+P81->TopicMetadataManagement :About
+P81->TopicSchemaEvolution :About
+P81->P77 :Cites
+P81->P79 :Cites
+P81->P71 :Cites
+TobyJohnson->P82 :Wrote
+GerjanJNavis->P82 :Wrote
+PimVanDerHarst->P82 :Wrote
+MurielleBochud->P82 :Wrote
+HaroldSnieder->P82 :Wrote
+JohnConnell->P82 :Wrote
+MJBrown->P82 :Wrote
+NileshJSamani->P82 :Wrote
+MartinFarrall->P82 :Wrote
+SusanaEyheramendy->P82 :Wrote
+HErichWichmann->P82 :Wrote
+MarisLaan->P82 :Wrote
+PeterVollenweider->P82 :Wrote
+AlexanderTeumer->P82 :Wrote
+ChristopherHNewtonCheh->P82 :Wrote
+PankajKumarArora->P82 :Wrote
+NicoleSoranzo->P82 :Wrote
+TimDSpector->P82 :Wrote
+GavinLucas->P82 :Wrote
+SekarKathiresan->P82 :Wrote
+DavidSSiscovick->P82 :Wrote
+JiananLuan->P82 :Wrote
+RuthJFLoos->P82 :Wrote
+NicholasJWareham->P82 :Wrote
+BrendaWJHPenninx->P82 :Wrote
+IljaMariaNolte->P82 :Wrote
+PatriciaBMunroe->P82 :Wrote
+MarkJCaulfield->P82 :Wrote
+AnnaFDominiczak->P82 :Wrote
+P82->FieldMedicine :In
+P82->TopicHypertension :About
+P82->TopicEstimatedGlomerularFiltrationRate :About
+P82->TopicRenalFunction :About
+P82->P69 :Cites
+AlejandroHevia->P83 :Wrote
+P83->FieldComputerScience :In
+JuanPabloLuna->P84 :Wrote
+ElizabethJZechmeister->P84 :Wrote
+P84->FieldSocialSciences :In
+P84->TopicPoliticalParties :About
+P84->P49 :Cites
+JorgePerez->P85 :Wrote
+MarceloArenas->P85 :Wrote
+ClaudioGutierrez->P85 :Wrote
+P85->FieldComputerScience :In
+P85->TopicRdfQueryLanguage :About
+P85->TopicGraphTraversal :About
+P85->TopicQueryEvaluationComplexity :About
+P85->P24 :Cites
+P85->P63 :Cites
+P85->P76 :Cites
+PhilippeCamacho->P86 :Wrote
+AlejandroHevia->P86 :Wrote
+P86->FieldComputerScience :In
+P86->TopicMembershipProofs :About
+P86->TopicLowerBounds :About
+MarceloArenas->P87 :Wrote
+PabloBarcelo->P87 :Wrote
+JuanReutter->P87 :Wrote
+P87->FieldComputerScience :In
+P87->TopicDataExchange :About
+P87->TopicQueryLanguages :About
+P87->TopicUnionsOfConjunctiveQueries :About
+P87->TopicDatalog :About
+P87->TopicNegation :About
+P87->TopicCertainAnswers :About
+JuanPabloLuna->P88 :Wrote
+P88->FieldSocialSciences :In
+P88->TopicChileanPolitics :About
+P88->P49 :Cites
+DiegoArroyuelo->P89 :Wrote
+GonzaloNavarro->P89 :Wrote
+KunihikoSadakane->P89 :Wrote
+P89->FieldMathematics :In
+P89->TopicPatternMatching :About
+P89->TopicSpaceEfficientIndexing :About
+P89->TopicSearchTime :About
+P89->P42 :Cites
+P89->P44 :Cites
+P89->P45 :Cites
+DiegoArroyuelo->P90 :Wrote
+GonzaloNavarro->P90 :Wrote
+KunihikoSadakane->P90 :Wrote
+P90->FieldMathematics :In
+P90->TopicSuccinctDataStructures :About
+P90->TopicSpaceTimeTradeoff :About
+P90->P146 :Cites
+HomeroGilDeZuniga->P91 :Wrote
+SebastianValenzuela->P91 :Wrote
+P91->FieldSocialSciences :In
+P91->TopicCitizenParticipation :About
+P91->P72 :Cites
+MarceloMendoza->P92 :Wrote
+BarbaraPoblete->P92 :Wrote
+CarlosCastillo->P92 :Wrote
+P92->FieldSocialSciences :In
+P92->TopicTwitter :About
+P92->TopicRumorPropagation :About
+P92->TopicRumorDetection :About
+BarbaraPoblete->P93 :Wrote
+BenjaminBustos->P93 :Wrote
+MarceloMendoza->P93 :Wrote
+P93->FieldComputerScience :In
+P93->TopicImageSimilarity :About
+P93->TopicGraphRepresentation :About
+DomingoMery->P94 :Wrote
+IvanLillo->P94 :Wrote
+HansLobel->P94 :Wrote
+VladimirRiffo->P94 :Wrote
+AlvaroSoto->P94 :Wrote
+P94->FieldEngineering :In
+NaimBro->P95 :Wrote
+P95->FieldSocialSciences :In
+P95->TopicSubjectivity :About
+LeopoldoBertossi->P96 :Wrote
+P96->FieldComputerScience :In
+P96->TopicConsistentQueryAnswering :About
+P96->TopicIntegrityConstraints :About
+P96->TopicInconsistentDatabases :About
+P96->P17 :Cites
+P96->P39 :Cites
+P96->P5 :Cites
+P96->P15 :Cites
+P96->P21 :Cites
+DiegoArroyuelo->P97 :Wrote
+MauricioMarin->P97 :Wrote
+P97->FieldMathematics :In
+P97->TopicInvertedIndex :About
+P97->TopicQueryProcessing :About
+P97->P6 :Cites
+P97->P44 :Cites
+BarbaraPoblete->P98 :Wrote
+MarceloMendoza->P98 :Wrote
+P98->FieldSocialSciences :In
+P98->TopicTwitter :About
+P98->TopicSocialMediaUse :About
+P98->TopicCrossNationalComparison :About
+P98->TopicSocialNetworkingSites :About
+P98->TopicSentimentAnalysis :About
+P98->P103 :Cites
+GastonLeonardoMino->P99 :Wrote
+JocelynDunstan->P99 :Wrote
+RodrigoSoto->P99 :Wrote
+AnnieRousselet->P99 :Wrote
+EricClement->P99 :Wrote
+P99->FieldPhysicsAndAstronomy :In
+P99->TopicEscherichiaColi :About
+GeorgBEhret->P100 :Wrote
+VasylPihur->P100 :Wrote
+PatriciaBMunroe->P100 :Wrote
+SueShawHawkins->P100 :Wrote
+MarkJCaulfield->P100 :Wrote
+TobyJohnson->P100 :Wrote
+KennethMRice->P100 :Wrote
+AndrewDJohnson->P100 :Wrote
+ShihJenHwang->P100 :Wrote
+ThomasJWang->P100 :Wrote
+RamachandranSriniVasan->P100 :Wrote
+MartinGLarson->P100 :Wrote
+DanielIChasman->P100 :Wrote
+ChristopherJODonnell->P100 :Wrote
+AlbertVSmith->P100 :Wrote
+ThorAspelund->P100 :Wrote
+MartinDTobin->P100 :Wrote
+LouiseVWain->P100 :Wrote
+GermaineCVerwoert->P100 :Wrote
+NajafAmin->P100 :Wrote
+YuriiSAulchenko->P100 :Wrote
+AbbasDehghan->P100 :Wrote
+AlbertHofman->P100 :Wrote
+FrancescoUSMattaceRaso->P100 :Wrote
+AyseDemirkan->P100 :Wrote
+AaronJIsaacs->P100 :Wrote
+FernandoRivadeneira->P100 :Wrote
+EricJGSijbrands->P100 :Wrote
+AndreGerardusUitterlinden->P100 :Wrote
+CorneliaMVanDuijn->P100 :Wrote
+PeterVollenweider->P100 :Wrote
+PaulFOReilly->P100 :Wrote
+JohnCampbellChambers->P100 :Wrote
+PaulElliott->P100 :Wrote
+JenniferLBraggGresham->P100 :Wrote
+GoncaloRochaAbecasis->P100 :Wrote
+AlexanderTeumer->P100 :Wrote
+UweVolker->P100 :Wrote
+NicoleLGlazer->P100 :Wrote
+JoshuaCBis->P100 :Wrote
+TamaraBHarris->P100 :Wrote
+JingHuaZhao->P100 :Wrote
+JiananLuan->P100 :Wrote
+RuthJFLoos->P100 :Wrote
+NicholasJWareham->P100 :Wrote
+SimonCharlesHeath->P100 :Wrote
+MarkGLathrop->P100 :Wrote
+SiimSober->P100 :Wrote
+ElinOrg->P100 :Wrote
+GudrunVeldre->P100 :Wrote
+MarisLaan->P100 :Wrote
+AlanRShuldiner->P100 :Wrote
+PankajKumarArora->P100 :Wrote
+SekarKathiresan->P100 :Wrote
+ChristopherHNewtonCheh->P100 :Wrote
+TimDSpector->P100 :Wrote
+NicoleSoranzo->P100 :Wrote
+GavinLucas->P100 :Wrote
+CristianPattaro->P100 :Wrote
+AnneJackson->P100 :Wrote
+LauraJScott->P100 :Wrote
+HeatherMStringham->P100 :Wrote
+MichaelBoehnke->P100 :Wrote
+JohnFPeden->P100 :Wrote
+AnujGoel->P100 :Wrote
+MartinFarrall->P100 :Wrote
+YuriMilaneschi->P100 :Wrote
+P100->FieldBiochemistryGeneticsAndMolecularBiology :In
+P100->TopicBloodPressure :About
+P100->TopicHypertension :About
+P100->TopicSystolicBloodPressure :About
+P100->TopicDiastolicBloodPressure :About
+P100->P69 :Cites
+LouiseVWain->P101 :Wrote
+GermaineCVerwoert->P101 :Wrote
+PaulFOReilly->P101 :Wrote
+TobyJohnson->P101 :Wrote
+AndrewDJohnson->P101 :Wrote
+MurielleBochud->P101 :Wrote
+KennethMRice->P101 :Wrote
+AlbertVSmith->P101 :Wrote
+GeorgBEhret->P101 :Wrote
+NajafAmin->P101 :Wrote
+MartinGLarson->P101 :Wrote
+JoshuaCBis->P101 :Wrote
+ThorAspelund->P101 :Wrote
+JingHuaZhao->P101 :Wrote
+SimonCharlesHeath->P101 :Wrote
+MarisLaan->P101 :Wrote
+GiorgioPistis->P101 :Wrote
+JiananLuan->P101 :Wrote
+PankajKumarArora->P101 :Wrote
+GavinLucas->P101 :Wrote
+JohnFPeden->P101 :Wrote
+HelenaSchmidt->P101 :Wrote
+ToshikoTanaka->P101 :Wrote
+YuriMilaneschi->P101 :Wrote
+DanielIChasman->P101 :Wrote
+JenniferLBraggGresham->P101 :Wrote
+JohnCampbellChambers->P101 :Wrote
+AlannaCMorrison->P101 :Wrote
+VasylPihur->P101 :Wrote
+AlbertHofman->P101 :Wrote
+FrancescoUSMattaceRaso->P101 :Wrote
+FernandoRivadeneira->P101 :Wrote
+EricJGSijbrands->P101 :Wrote
+AndreGerardusUitterlinden->P101 :Wrote
+ShihJenHwang->P101 :Wrote
+RamachandranSriniVasan->P101 :Wrote
+ThomasJWang->P101 :Wrote
+SvenBergmann->P101 :Wrote
+PeterVollenweider->P101 :Wrote
+GerardWaeber->P101 :Wrote
+AnneliMPouta->P101 :Wrote
+WendyLMcArdle->P101 :Wrote
+UweVolker->P101 :Wrote
+NicoleLGlazer->P101 :Wrote
+TamaraBHarris->P101 :Wrote
+YuriiSAulchenko->P101 :Wrote
+InesBarroso->P101 :Wrote
+KayTeeKhaw->P101 :Wrote
+MarkGLathrop->P101 :Wrote
+SusanaEyheramendy->P101 :Wrote
+ElinOrg->P101 :Wrote
+SiimSober->P101 :Wrote
+IljaMariaNolte->P101 :Wrote
+BrendaWJHPenninx->P101 :Wrote
+CinziaFelicitaSala->P101 :Wrote
+LeifCGroop->P101 :Wrote
+P101->FieldBiochemistryGeneticsAndMolecularBiology :In
+P101->TopicBloodPressure :About
+P101->TopicSystolicBloodPressure :About
+P101->TopicDiastolicBloodPressure :About
+P101->TopicGeneticLoci :About
+P101->P100 :Cites
+P101->P69 :Cites
+IvanSipiran->P102 :Wrote
+BenjaminBustos->P102 :Wrote
+P102->FieldComputerScience :In
+P102->TopicFeatureDetection :About
+P102->P78 :Cites
+CarlosCastillo->P103 :Wrote
+MarceloMendoza->P103 :Wrote
+BarbaraPoblete->P103 :Wrote
+P103->FieldSocialSciences :In
+P103->TopicInformationCredibility :About
+P103->TopicTwitter :About
+P103->TopicMicroblogging :About
+P103->TopicMisinformation :About
+P103->TopicRumorPropagation :About
+P103->P92 :Cites
+NaimBro->P104 :Wrote
+P104->FieldSocialSciences :In
+P104->TopicCitizenParticipation :About
+ShirinSohrabi->P105 :Wrote
+JorgeBaier->P105 :Wrote
+SheilaAMcIlraith->P105 :Wrote
+P105->FieldComputerScience :In
+P105->P54 :Cites
+P105->P41 :Cites
+P105->P60 :Cites
+MarceloArenas->P106 :Wrote
+JorgePerez->P106 :Wrote
+P106->FieldComputerScience :In
+P106->TopicSparql :About
+P106->TopicRdf :About
+P106->TopicSemanticWeb :About
+P106->TopicRdfDatabases :About
+P106->TopicOpenWorldSemantics :About
+P106->TopicGraphNavigation :About
+P106->P76 :Cites
+P106->P64 :Cites
+P106->P63 :Cites
+P106->P85 :Cites
+P106->P116 :Cites
+P106->P24 :Cites
+AidanHogan->P107 :Wrote
+AndreasHarth->P107 :Wrote
+JurgenUmbrich->P107 :Wrote
+AxelPolleres->P107 :Wrote
+StefanDecker->P107 :Wrote
+P107->FieldComputerScience :In
+P107->TopicLinkedData :About
+P107->TopicRdf :About
+P107->TopicWebCrawling :About
+P107->TopicIndexing :About
+P107->P53 :Cites
+BenjaminBustos->P108 :Wrote
+IvanSipiran->P108 :Wrote
+DirkSmeets->P108 :Wrote
+PaulSuetens->P108 :Wrote
+DirkVandermeulen->P108 :Wrote
+P108->FieldComputerScience :In
+P108->TopicFeatureDetection :About
+P108->TopicBenchmark :About
+P108->P78 :Cites
+DiegoSeco->P109 :Wrote
+P109->FieldMathematics :In
+P109->TopicWaveletTree :About
+P109->TopicSpaceEfficientDataStructures :About
+P109->TopicBigData :About
+P109->TopicSuccinctDataStructures :About
+P109->P90 :Cites
+P109->P110 :Cites
+P109->P44 :Cites
+P109->P45 :Cites
+DiegoArroyuelo->P110 :Wrote
+GonzaloNavarro->P110 :Wrote
+P110->FieldMathematics :In
+P110->TopicTextIndexing :About
+P110->P90 :Cites
+P110->P42 :Cites
+P110->P89 :Cites
+P110->P44 :Cites
+P110->P45 :Cites
+JuanPabloLuna->P111 :Wrote
+DavidAltman->P111 :Wrote
+P111->FieldSocialSciences :In
+P111->TopicPartySystemInstitutionalization :About
+P111->TopicPoliticalParties :About
+RenzoAngles->P112 :Wrote
+P112->FieldComputerScience :In
+P112->TopicGraphDatabases :About
+P112->TopicGraphDataModeling :About
+P112->TopicGraphQueryLanguages :About
+P112->TopicIntegrityConstraints :About
+P112->TopicGraphQueries :About
+P112->P34 :Cites
+P112->P63 :Cites
+P112->P116 :Cites
+AfzalGodil->P113 :Wrote
+BenjaminBustos->P113 :Wrote
+RyutarouOhbuchi->P113 :Wrote
+IvanSipiran->P113 :Wrote
+DirkSmeets->P113 :Wrote
+PaulSuetens->P113 :Wrote
+DirkVandermeulen->P113 :Wrote
+P113->FieldComputerScience :In
+P113->TopicBenchmark :About
+P113->P78 :Cites
+AidanHogan->P114 :Wrote
+JurgenUmbrich->P114 :Wrote
+AndreasHarth->P114 :Wrote
+AxelPolleres->P114 :Wrote
+StefanDecker->P114 :Wrote
+P114->FieldComputerScience :In
+P114->TopicLinkedData :About
+P114->P107 :Cites
+SebastianKleinschmager->P115 :Wrote
+RomainRobbes->P115 :Wrote
+AndreasStefik->P115 :Wrote
+StefanHanenberg->P115 :Wrote
+EricTanter->P115 :Wrote
+P115->FieldComputerScience :In
+P115->TopicStaticTypeSystems :About
+P115->TopicSoftwareMaintainability :About
+P115->TopicTypeSystems :About
+P115->TopicSemanticErrors :About
+PabloBarcelo->P116 :Wrote
+LeonidOLibkin->P116 :Wrote
+AnthonyWidjajaLin->P116 :Wrote
+P116->FieldComputerScience :In
+P116->TopicGraphQueries :About
+P116->TopicPathQueries :About
+P116->TopicRdfGraphs :About
+P116->TopicQueryProcessing :About
+P116->TopicDataComplexity :About
+P116->P85 :Cites
+JoseFuentesSepulveda->P117 :Wrote
+LeoFerres->P117 :Wrote
+P117->FieldComputerScience :In
+FelipeBravoMarquez->P118 :Wrote
+DanielGayoAvello->P118 :Wrote
+MarceloMendoza->P118 :Wrote
+BarbaraPoblete->P118 :Wrote
+P118->FieldComputerScience :In
+P118->TopicOpinionDynamics :About
+P118->TopicTwitter :About
+GillesBarthe->P119 :Wrote
+FedericoOlmedo->P119 :Wrote
+SantiagoZanellaBeguelin->P119 :Wrote
+P119->FieldComputerScience :In
+P119->TopicDifferentialPrivacy :About
+P119->TopicCoq :About
+P119->TopicMachineCheckedProofs :About
+P119->TopicApproximateDifferentialPrivacy :About
+P119->TopicRandomizedAlgorithms :About
+LeonidOLibkin->P120 :Wrote
+DomagojVrgoc->P120 :Wrote
+P120->FieldComputerScience :In
+P120->TopicRegularPathQueries :About
+P120->TopicGraphDatabases :About
+P120->TopicGraphDataModel :About
+P120->TopicRegisterAutomata :About
+P120->TopicDataComplexity :About
+P120->P63 :Cites
+P120->P116 :Cites
+P120->P76 :Cites
+P120->P24 :Cites
+HomeroGilDeZuniga->P121 :Wrote
+SebastianValenzuela->P121 :Wrote
+P121->FieldSocialSciences :In
+P121->TopicSocialMediaUse :About
+P121->TopicSocialCapital :About
+P121->TopicCitizenParticipation :About
+P121->TopicPoliticalParticipation :About
+P121->TopicSocialNetworkSites :About
+P121->P66 :Cites
+P121->P72 :Cites
+P121->P91 :Cites
+SebastianValenzuela->P122 :Wrote
+P122->FieldSocialSciences :In
+P122->TopicSocialMediaUse :About
+P122->TopicFacebook :About
+P122->TopicPoliticalParticipation :About
+P122->P66 :Cites
+P122->P91 :Cites
+HugoRojas->P123 :Wrote
+P123->FieldSocialSciences :In
+P123->TopicPinochetDictatorship :About
+P123->TopicStateTerrorism :About
+AfzalGodil->P124 :Wrote
+TobiasSchreck->P124 :Wrote
+BenjaminBustos->P124 :Wrote
+RyutarouOhbuchi->P124 :Wrote
+JoseManuelSaavedra->P124 :Wrote
+P124->FieldComputerScience :In
+StefanHanenberg->P125 :Wrote
+SebastianKleinschmager->P125 :Wrote
+RomainRobbes->P125 :Wrote
+EricTanter->P125 :Wrote
+AndreasStefik->P125 :Wrote
+P125->FieldComputerScience :In
+P125->TopicSoftwareMaintainability :About
+P125->TopicTypeSystems :About
+P125->TopicSemanticErrors :About
+P125->P115 :Cites
+GillesBarthe->P126 :Wrote
+FedericoOlmedo->P126 :Wrote
+P126->FieldComputerScience :In
+P126->TopicDifferentialPrivacy :About
+P126->TopicApproximateDifferentialPrivacy :About
+P126->TopicProbabilisticPrograms :About
+P126->P119 :Cites
+ClaudioGutierrez->P127 :Wrote
+AxelPolleres->P127 :Wrote
+P127->FieldComputerScience :In
+P127->TopicLinkedData :About
+P127->TopicDataExchange :About
+P127->P76 :Cites
+P127->P24 :Cites
+FelipeBravoMarquez->P128 :Wrote
+MarceloMendoza->P128 :Wrote
+BarbaraPoblete->P128 :Wrote
+P128->FieldComputerScience :In
+P128->TopicTwitterSentimentAnalysis :About
+P128->TopicSentimentClassification :About
+P128->TopicSubjectivity :About
+MarceloArenas->P129 :Wrote
+JorgePerez->P129 :Wrote
+JuanReutter->P129 :Wrote
+P129->FieldComputerScience :In
+P129->TopicDataExchange :About
+P129->TopicIncompleteInformation :About
+P129->TopicQueryAnswering :About
+P129->TopicExpressiveness :About
+P129->P77 :Cites
+P129->P81 :Cites
+P129->P140 :Cites
+P129->P71 :Cites
+GastonLeonardoMino->P130 :Wrote
+JocelynDunstan->P130 :Wrote
+AnnieRousselet->P130 :Wrote
+EricClement->P130 :Wrote
+RodrigoSoto->P130 :Wrote
+P130->FieldPhysicsAndAstronomy :In
+P130->TopicEscherichiaColi :About
+P130->P99 :Cites
+MarceloMendoza->P131 :Wrote
+BarbaraPoblete->P131 :Wrote
+FelipeBravoMarquez->P131 :Wrote
+DanielGayoAvello->P131 :Wrote
+P131->FieldComputerScience :In
+P131->TopicTimeSeriesForecasting :About
+P131->P118 :Cites
+AndreaRodriguezTastets->P132 :Wrote
+LoretoBravo->P132 :Wrote
+P132->FieldComputerScience :In
+P132->TopicIntegrityConstraints :About
+CarlosCastillo->P133 :Wrote
+MarceloMendoza->P133 :Wrote
+BarbaraPoblete->P133 :Wrote
+P133->FieldSocialSciences :In
+P133->TopicInformationCredibility :About
+P133->TopicTwitter :About
+P133->TopicMicroblogging :About
+P133->TopicRumorDetection :About
+PabloBarcelo->P134 :Wrote
+P134->FieldComputerScience :In
+P134->TopicGraphDatabases :About
+P134->TopicGraphQueryLanguages :About
+P134->TopicRegularPathQueries :About
+P134->TopicExpressiveness :About
+P134->TopicComputationalComplexity :About
+P134->TopicSimplePaths :About
+P134->P106 :Cites
+P134->P120 :Cites
+P134->P63 :Cites
+P134->P116 :Cites
+P134->P85 :Cites
+MarceloArenas->P135 :Wrote
+ClaudioGutierrez->P135 :Wrote
+JorgePerez->P135 :Wrote
+JuanFSequeda->P135 :Wrote
+P135->FieldComputerScience :In
+P135->TopicSemanticWeb :About
+P135->TopicRdf :About
+P135->TopicSparql :About
+P135->TopicQueryLanguages :About
+P135->P76 :Cites
+P135->P85 :Cites
+PabloBarcelo->P136 :Wrote
+JorgePerez->P136 :Wrote
+JuanReutter->P136 :Wrote
+P136->FieldComputerScience :In
+P136->TopicSchemaMapping :About
+P136->TopicDataExchange :About
+P136->TopicGraphDatabases :About
+P136->TopicInteroperability :About
+P136->TopicRegularPathQueries :About
+P136->TopicCertainAnswers :About
+P136->P129 :Cites
+P136->P85 :Cites
+P136->P116 :Cites
+P136->P79 :Cites
+P136->P87 :Cites
+NievesRBrisaboa->P137 :Wrote
+MiguelRLuaces->P137 :Wrote
+GonzaloNavarro->P137 :Wrote
+DiegoSeco->P137 :Wrote
+P137->FieldComputerScience :In
+P137->TopicGeospatialData :About
+P137->TopicSpatialIndexing :About
+P137->P90 :Cites
+P137->P45 :Cites
+P137->P109 :Cites
+CarlosBuilAranda->P138 :Wrote
+AidanHogan->P138 :Wrote
+JurgenUmbrich->P138 :Wrote
+P138->FieldComputerScience :In
+P138->TopicSparqlEndpoint :About
+P138->TopicInteroperability :About
+P138->P114 :Cites
+MarceloArenas->P139 :Wrote
+PabloBarcelo->P139 :Wrote
+LoretoBravo->P139 :Wrote
+ClaudioGutierrez->P139 :Wrote
+JorgePerez->P139 :Wrote
+JuanReutter->P139 :Wrote
+AndreaRodriguezTastets->P139 :Wrote
+P139->FieldComputerScience :In
+P139->TopicGraphDatabases :About
+P139->TopicDataExchange :About
+P139->TopicAccessControlPolicies :About
+P139->TopicSpatialDatabases :About
+P139->P68 :Cites
+P139->P77 :Cites
+P139->P106 :Cites
+P139->P132 :Cites
+P139->P134 :Cites
+P139->P5 :Cites
+P139->P135 :Cites
+P139->P129 :Cites
+P139->P24 :Cites
+P139->P63 :Cites
+P139->P116 :Cites
+P139->P81 :Cites
+P139->P85 :Cites
+P139->P140 :Cites
+P139->P76 :Cites
+P139->P16 :Cites
+P139->P79 :Cites
+P139->P87 :Cites
+P139->P71 :Cites
+P139->P136 :Cites
+MarceloArenas->P140 :Wrote
+JorgePerez->P140 :Wrote
+JuanReutter->P140 :Wrote
+CristianRiveros->P140 :Wrote
+P140->FieldComputerScience :In
+P140->TopicSchemaMapping :About
+P140->TopicConjunctiveQueries :About
+P140->TopicDataExchange :About
+P140->TopicDataIntegration :About
+P140->P77 :Cites
+P140->P129 :Cites
+P140->P79 :Cites
+P140->P71 :Cites
+SebastianValenzuela->P141 :Wrote
+P141->FieldSocialSciences :In
+P141->TopicSocialMediaUse :About
+P141->TopicPoliticalParticipation :About
+P141->P66 :Cites
+P141->P72 :Cites
+P141->P122 :Cites
+P141->P91 :Cites
+P141->P121 :Cites
+KatrienVerbert->P142 :Wrote
+DenisParra->P142 :Wrote
+PeterLBrusilovsky->P142 :Wrote
+P142->FieldComputerScience :In
+FelipeBravoMarquez->P143 :Wrote
+P143->FieldComputerScience :In
+P143->TopicSentimentClassification :About
+JoseFuentesSepulveda->P144 :Wrote
+ErickElejalde->P144 :Wrote
+LeoFerres->P144 :Wrote
+DiegoSeco->P144 :Wrote
+P144->FieldMathematics :In
+P144->TopicWaveletTree :About
+P144->TopicMultiCoreProcessors :About
+P144->TopicParallelAlgorithms :About
+P144->TopicDomainDecomposition :About
+P144->P97 :Cites
+P144->P137 :Cites
+P144->P45 :Cites
+P144->P109 :Cites
+RonaldGarcia->P145 :Wrote
+EricTanter->P145 :Wrote
+P145->FieldComputerScience :In
+P145->TopicGradualTyping :About
+GonzaloNavarro->P146 :Wrote
+KunihikoSadakane->P146 :Wrote
+P146->FieldMathematics :In
+P146->TopicSuccinctDataStructures :About
+P146->TopicBurrowsWheelerTransform :About
+P146->P90 :Cites
+P146->P45 :Cites
+FelipeBravoMarquez->P147 :Wrote
+MarceloMendoza->P147 :Wrote
+BarbaraPoblete->P147 :Wrote
+P147->FieldComputerScience :In
+P147->TopicTwitterSentimentAnalysis :About
+P147->TopicEmotionRecognition :About
+P147->P128 :Cites
+MengHe->P148 :Wrote
+DiegoSeco->P148 :Wrote
+P148->FieldComputerScience :In
+DenisParra->P149 :Wrote
+PeterLBrusilovsky->P149 :Wrote
+P149->FieldComputerScience :In
+P149->TopicUserExperience :About
+P149->P142 :Cites
+JuanPabloLuna->P150 :Wrote
+P150->FieldSocialSciences :In
+P150->TopicElectoralStrategy :About
+P150->TopicDemocraticBacksliding :About
+JuanPabloLuna->P151 :Wrote
+P151->FieldSocialSciences :In
+AndresAbeliuk->P152 :Wrote
+ManuelCebrian->P152 :Wrote
+P152->FieldDecisionSciences :In
+CarlaAlberti->P153 :Wrote
+P153->FieldSocialSciences :In
+P153->TopicMovimientoAlSocialismoMas :About
+EgorVKostylev->P154 :Wrote
+JuanReutter->P154 :Wrote
+MartinUgarte->P154 :Wrote
+P154->FieldComputerScience :In
+P154->TopicSparql :About
+P154->TopicRdf :About
+P154->TopicQueryLanguages :About
+P154->TopicDataExchange :About
+P154->TopicBlankNodes :About
+P154->P64 :Cites
+P154->P106 :Cites
+P154->P134 :Cites
+P154->P85 :Cites
+P154->P76 :Cites
+MatiasToro->P155 :Wrote
+EricTanter->P155 :Wrote
+P155->FieldComputerScience :In
+P155->TopicTypeSystems :About
+P155->P145 :Cites
+AndreaRodriguezTastets->P156 :Wrote
+NievesRBrisaboa->P156 :Wrote
+P156->FieldMathematics :In
+P156->TopicDynamicGraphs :About
+P156->TopicDataCompression :About
+P156->TopicWaveletTree :About
+P156->TopicInvertedIndex :About
+P156->P44 :Cites
+P156->P137 :Cites
+P156->P50 :Cites
+MagdalenaSaldana->P157 :Wrote
+HomeroGilDeZuniga->P157 :Wrote
+P157->FieldSocialSciences :In
+P157->TopicSocialMedia :About
+P157->TopicNewsConsumption :About
+P157->TopicPoliticalParticipation :About
+P157->P91 :Cites
+P157->P121 :Cites
+DomingoMery->P158 :Wrote
+VladimirRiffo->P158 :Wrote
+IvanLillo->P158 :Wrote
+HansLobel->P158 :Wrote
+P158->FieldEngineering :In
+P158->P94 :Cites
+P158->P11 :Cites
+HugoRojas->P159 :Wrote
+P159->FieldSocialSciences :In
+P159->TopicCulturalDiversity :About
+JoostPieterKatoen->P160 :Wrote
+FriedrichGretz->P160 :Wrote
+NilsJansen->P160 :Wrote
+BenjaminLucienKaminski->P160 :Wrote
+FedericoOlmedo->P160 :Wrote
+P160->FieldComputerScience :In
+P160->TopicProbabilisticPrograms :About
+P160->TopicOperationalSemantics :About
+P160->TopicConditioning :About
+P160->P198 :Cites
+P160->P119 :Cites
+DenisParra->P161 :Wrote
+PeterLBrusilovsky->P161 :Wrote
+P161->FieldComputerScience :In
+P161->TopicUserExperience :About
+P161->TopicRecommendationTrust :About
+P161->P149 :Cites
+P161->P142 :Cites
+MarceloArenas->P162 :Wrote
+CristianRiveros->P162 :Wrote
+DomagojVrgoc->P162 :Wrote
+P162->FieldComputerScience :In
+P162->TopicExtendedRegularExpressions :About
+P162->TopicDataExchange :About
+CarlaAlberti->P163 :Wrote
+P163->FieldSocialSciences :In
+P163->TopicEvoMorales :About
+JuanPabloLuna->P164 :Wrote
+P164->FieldSocialSciences :In
+P164->TopicPoliticalRepresentation :About
+P164->TopicInequality :About
+P164->P111 :Cites
+P164->P150 :Cites
+GonzaloNavarro->P165 :Wrote
+P165->FieldMathematics :In
+P165->TopicCompactDataStructures :About
+P165->TopicCompressedDataStructures :About
+P165->TopicBigData :About
+JuanReutter->P166 :Wrote
+MartinUgarte->P166 :Wrote
+DomagojVrgoc->P166 :Wrote
+P166->FieldComputerScience :In
+P166->TopicJsonSchema :About
+P166->TopicJson :About
+P166->TopicFormalSemantics :About
+CristianPattaro->P167 :Wrote
+AlexanderTeumer->P167 :Wrote
+AndrewDJohnson->P167 :Wrote
+AaronJIsaacs->P167 :Wrote
+AbbasDehghan->P167 :Wrote
+IljaMariaNolte->P167 :Wrote
+AlanRShuldiner->P167 :Wrote
+AlannaCMorrison->P167 :Wrote
+AlbertHofman->P167 :Wrote
+AlbertVSmith->P167 :Wrote
+AndreGerardusUitterlinden->P167 :Wrote
+AyseDemirkan->P167 :Wrote
+CinziaFelicitaSala->P167 :Wrote
+CorneliaMVanDuijn->P167 :Wrote
+DavidSSiscovick->P167 :Wrote
+ChristianGieger->P167 :Wrote
+FernandoRivadeneira->P167 :Wrote
+FrankBHu->P167 :Wrote
+GerjanJNavis->P167 :Wrote
+GiorgioPistis->P167 :Wrote
+HErichWichmann->P167 :Wrote
+HelenaSchmidt->P167 :Wrote
+P167->FieldBiochemistryGeneticsAndMolecularBiology :In
+P167->TopicEstimatedGlomerularFiltrationRate :About
+P167->TopicGeneticLoci :About
+P167->TopicRenalFunction :About
+P167->P100 :Cites
+NievesRBrisaboa->P168 :Wrote
+AdrianGomezBrandon->P168 :Wrote
+GonzaloNavarro->P168 :Wrote
+JoseRamonParama->P168 :Wrote
+P168->FieldComputerScience :In
+P168->TopicMovingObjectTrajectories :About
+P168->TopicSpatioTemporalQueries :About
+P168->TopicGrammarBasedCompression :About
+P168->TopicCompressedDataStructures :About
+P168->P29 :Cites
+SebastianFerrada->P169 :Wrote
+BenjaminBustos->P169 :Wrote
+AidanHogan->P169 :Wrote
+P169->FieldComputerScience :In
+DenisParra->P170 :Wrote
+KatrienVerbert->P170 :Wrote
+P170->FieldComputerScience :In
+P170->TopicRecommendationTrust :About
+P170->TopicTransparency :About
+P170->TopicUserExperience :About
+P170->P161 :Cites
+P170->P149 :Cites
+P170->P142 :Cites
+DomingoMery->P171 :Wrote
+VladimirRiffo->P171 :Wrote
+JoseManuelSaavedra->P171 :Wrote
+P171->FieldComputerScience :In
+P171->P158 :Cites
+IvanaAndjelkovic->P172 :Wrote
+DenisParra->P172 :Wrote
+JohnODonovan->P172 :Wrote
+P172->FieldComputerScience :In
+P172->TopicUserExperience :About
+P172->P149 :Cites
+P172->P142 :Cites
+P172->P170 :Cites
+JoseFuentesSepulveda->P173 :Wrote
+ErickElejalde->P173 :Wrote
+LeoFerres->P173 :Wrote
+DiegoSeco->P173 :Wrote
+P173->FieldMathematics :In
+P173->TopicWaveletTree :About
+P173->TopicParallelAlgorithms :About
+P173->TopicMultiCoreProcessors :About
+P173->TopicDomainDecomposition :About
+P173->TopicSpaceComplexity :About
+P173->P97 :Cites
+P173->P137 :Cites
+P173->P45 :Cites
+P173->P144 :Cites
+P173->P109 :Cites
+LeonidOLibkin->P174 :Wrote
+WimMartens->P174 :Wrote
+DomagojVrgoc->P174 :Wrote
+P174->FieldComputerScience :In
+P174->TopicGraphDatabases :About
+P174->TopicGraphQueries :About
+P174->TopicPathQueries :About
+P174->TopicRegisterAutomata :About
+P174->TopicExtendedRegularExpressions :About
+P174->P120 :Cites
+P174->P134 :Cites
+P174->P63 :Cites
+P174->P116 :Cites
+P174->P85 :Cites
+P174->P76 :Cites
+P174->P24 :Cites
+AidanHogan->P175 :Wrote
+CristianRiveros->P175 :Wrote
+CarlosRojas->P175 :Wrote
+P175->FieldComputerScience :In
+P175->TopicWikidata :About
+P175->TopicSparql :About
+P175->TopicQueryPerformance :About
+P175->TopicGraphDatabases :About
+P175->TopicRelationalDatabases :About
+P175->TopicVirtuoso :About
+FedericoOlmedo->P176 :Wrote
+BenjaminLucienKaminski->P176 :Wrote
+JoostPieterKatoen->P176 :Wrote
+ChristophMatheja->P176 :Wrote
+P176->FieldComputerScience :In
+P176->TopicProbabilisticPrograms :About
+P176->TopicWeakestPreconditions :About
+P176->P181 :Cites
+JuanReutter->P177 :Wrote
+MiguelRomero->P177 :Wrote
+P177->FieldComputerScience :In
+P177->TopicGraphDatabases :About
+P177->TopicRegularPathQueries :About
+P177->TopicUnionsOfConjunctiveQueries :About
+P177->TopicDatalog :About
+P177->TopicQueryContainment :About
+P177->P106 :Cites
+P177->P134 :Cites
+P177->P135 :Cites
+P177->P63 :Cites
+P177->P116 :Cites
+P177->P85 :Cites
+MagdalenaSaldana->P178 :Wrote
+P178->FieldSocialSciences :In
+P178->TopicJournalists :About
+P178->TopicLatinAmerica :About
+P178->TopicTwitter :About
+P178->TopicFacebook :About
+MarceloMendoza->P179 :Wrote
+P179->FieldSocialSciences :In
+MarPerezSanagustin->P180 :Wrote
+DenisParra->P180 :Wrote
+P180->FieldComputerScience :In
+BenjaminLucienKaminski->P181 :Wrote
+JoostPieterKatoen->P181 :Wrote
+ChristophMatheja->P181 :Wrote
+FedericoOlmedo->P181 :Wrote
+P181->FieldComputerScience :In
+P181->TopicWeakestPreconditions :About
+P181->TopicProbabilisticPrograms :About
+P181->TopicAlmostSureTermination :About
+P181->TopicLoopBounds :About
+P181->TopicOperationalSemantics :About
+MatiasToro->P182 :Wrote
+EricTanter->P182 :Wrote
+P182->FieldComputerScience :In
+P182->TopicGradualTyping :About
+P182->TopicTypeSafety :About
+SebastianFerrada->P183 :Wrote
+BenjaminBustos->P183 :Wrote
+AidanHogan->P183 :Wrote
+P183->FieldComputerScience :In
+P183->TopicSparqlEndpoint :About
+P183->TopicLinkedDatasets :About
+P183->TopicImageSimilarity :About
+P183->TopicVisualSimilarity :About
+P183->TopicWikimediaCommons :About
+SebastianValenzuela->P184 :Wrote
+P184->FieldSocialSciences :In
+P184->TopicNewsFraming :About
+P184->TopicNewsSharing :About
+P184->TopicSocialMedia :About
+P184->TopicFacebook :About
+P184->TopicTwitter :About
+MartinUgarte->P185 :Wrote
+StijnVansummeren->P185 :Wrote
+P185->FieldComputerScience :In
+P185->TopicComplexEventRecognition :About
+P185->TopicAlgorithmComparison :About
+SaifMMohammad->P186 :Wrote
+FelipeBravoMarquez->P186 :Wrote
+P186->FieldComputerScience :In
+P186->TopicEmotionalIntensity :About
+P186->TopicTweets :About
+P186->TopicBestWorstScaling :About
+P186->TopicAnger :About
+P186->TopicFear :About
+P186->P194 :Cites
+JorgeBaier->P187 :Wrote
+JuanReutter->P187 :Wrote
+DomagojVrgoc->P187 :Wrote
+P187->FieldComputerScience :In
+P187->TopicNavigationalQueries :About
+P187->TopicRdf :About
+P187->TopicSparql :About
+P187->TopicOpenWorldSemantics :About
+P187->TopicQueryProcessing :About
+P187->P114 :Cites
+P187->P134 :Cites
+P187->P63 :Cites
+CarlosCastillo->P188 :Wrote
+RicardoBaezaYates->P188 :Wrote
+P188->FieldComputerScience :In
+RenzoAngles->P189 :Wrote
+MarceloArenas->P189 :Wrote
+PabloBarcelo->P189 :Wrote
+AidanHogan->P189 :Wrote
+JuanReutter->P189 :Wrote
+DomagojVrgoc->P189 :Wrote
+P189->FieldComputerScience :In
+P189->TopicGraphQueryLanguages :About
+P189->TopicGraphDatabases :About
+P189->TopicPropertyGraphs :About
+P189->TopicGraphPatterns :About
+P189->TopicQuerySemantics :About
+P189->TopicComputationalComplexity :About
+P189->P64 :Cites
+P189->P120 :Cites
+P189->P134 :Cites
+P189->P174 :Cites
+P189->P63 :Cites
+P189->P116 :Cites
+P189->P85 :Cites
+P189->P76 :Cites
+P189->P112 :Cites
+P189->P136 :Cites
+P189->P154 :Cites
+SebastianFerrada->P190 :Wrote
+BenjaminBustos->P190 :Wrote
+AidanHogan->P190 :Wrote
+P190->FieldComputerScience :In
+P190->TopicLinkedDatasets :About
+P190->TopicWikimediaCommons :About
+P190->TopicVisualSimilarity :About
+P190->TopicDbpedia :About
+P190->TopicSemanticWeb :About
+P190->P169 :Cites
+PierreBourhis->P191 :Wrote
+JuanReutter->P191 :Wrote
+DomagojVrgoc->P191 :Wrote
+P191->FieldComputerScience :In
+P191->TopicJson :About
+P191->TopicQueryLanguages :About
+P191->TopicJsonSchema :About
+P191->TopicComputationalComplexity :About
+P191->TopicJsonDocuments :About
+P191->P174 :Cites
+P191->P166 :Cites
+JorgeBaier->P192 :Wrote
+SheilaAMcIlraith->P192 :Wrote
+P192->FieldComputerScience :In
+P192->P48 :Cites
+P192->P41 :Cites
+MartinUgarte->P193 :Wrote
+StijnVansummeren->P193 :Wrote
+P193->FieldComputerScience :In
+P193->TopicConstantDelayEnumeration :About
+SaifMMohammad->P194 :Wrote
+FelipeBravoMarquez->P194 :Wrote
+P194->FieldComputerScience :In
+P194->TopicEmotionalIntensity :About
+P194->TopicTweets :About
+P194->TopicBestWorstScaling :About
+P194->TopicAnger :About
+P194->TopicFear :About
+P194->P186 :Cites
+P194->P210 :Cites
+AndresAbeliuk->P195 :Wrote
+IyadRahwan->P195 :Wrote
+P195->FieldNeuroscience :In
+RicardoBaezaYates->P196 :Wrote
+P196->FieldComputerScience :In
+P196->TopicAlgorithmicBias :About
+P196->TopicAlgorithmicFairness :About
+SergioToro->P197 :Wrote
+P197->FieldSocialSciences :In
+P197->TopicElectoralStrategy :About
+P197->TopicChile :About
+P197->P46 :Cites
+FedericoOlmedo->P198 :Wrote
+FriedrichGretz->P198 :Wrote
+NilsJansen->P198 :Wrote
+BenjaminLucienKaminski->P198 :Wrote
+JoostPieterKatoen->P198 :Wrote
+P198->FieldComputerScience :In
+P198->TopicConditioning :About
+P198->TopicWeakestPreconditions :About
+P198->TopicOperationalSemantics :About
+P198->P119 :Cites
+P198->P176 :Cites
+P198->P160 :Cites
+FernandoFlorenzano->P199 :Wrote
+CristianRiveros->P199 :Wrote
+MartinUgarte->P199 :Wrote
+StijnVansummeren->P199 :Wrote
+DomagojVrgoc->P199 :Wrote
+P199->FieldComputerScience :In
+P199->TopicConstantDelayEnumeration :About
+P199->TopicRegularExpressions :About
+P199->TopicRuleBasedExtraction :About
+P199->P162 :Cites
+P199->P200 :Cites
+CristianRiveros->P200 :Wrote
+DomagojVrgoc->P200 :Wrote
+P200->FieldComputerScience :In
+P200->TopicIncompleteInformation :About
+P200->TopicRuleBasedExtraction :About
+P200->TopicRegularExpressions :About
+P200->TopicExpressiveness :About
+P200->P76 :Cites
+P200->P162 :Cites
+JocelynDunstan->P201 :Wrote
+P201->FieldMedicine :In
+P201->TopicChile :About
+TomasRossetti->P202 :Wrote
+HansLobel->P202 :Wrote
+RicardoHurtubia->P202 :Wrote
+P202->FieldSocialSciences :In
+P202->TopicSemanticSegmentation :About
+P202->TopicUrbanPlanning :About
+RenzoAngles->P203 :Wrote
+MarceloArenas->P203 :Wrote
+PabloBarcelo->P203 :Wrote
+PeterABoncz->P203 :Wrote
+GeorgeHLFletcher->P203 :Wrote
+ClaudioGutierrez->P203 :Wrote
+TobiasLindaaker->P203 :Wrote
+StefanPlantikow->P203 :Wrote
+JuanFSequeda->P203 :Wrote
+OskarVanRest->P203 :Wrote
+HannesVoigt->P203 :Wrote
+P203->FieldComputerScience :In
+P203->TopicGraphQueryLanguages :About
+P203->TopicGraphDatabases :About
+P203->TopicPathQueries :About
+P203->TopicQueryEvaluationComplexity :About
+P203->P134 :Cites
+P203->P63 :Cites
+P203->P116 :Cites
+P203->P76 :Cites
+P203->P112 :Cites
+P203->P177 :Cites
+P203->P189 :Cites
+AidanHogan->P204 :Wrote
+P204->FieldComputerScience :In
+P204->TopicEntityRecognition :About
+P204->TopicEntityLinking :About
+IvanaAndjelkovic->P205 :Wrote
+DenisParra->P205 :Wrote
+JohnODonovan->P205 :Wrote
+P205->FieldComputerScience :In
+P205->P161 :Cites
+P205->P149 :Cites
+P205->P142 :Cites
+P205->P170 :Cites
+P205->P172 :Cites
+SebastianFerrada->P206 :Wrote
+BenjaminBustos->P206 :Wrote
+AidanHogan->P206 :Wrote
+P206->FieldComputerScience :In
+P206->TopicWikidata :About
+P206->TopicDbpedia :About
+P206->TopicImageSimilarity :About
+P206->TopicSparql :About
+P206->P190 :Cites
+MagdalenaSaldana->P207 :Wrote
+P207->FieldSocialSciences :In
+P207->TopicInvestigativeJournalism :About
+P207->TopicLatinAmerica :About
+P207->TopicJournalistSafety :About
+P207->TopicCensorship :About
+OlafHartig->P208 :Wrote
+JorgePerez->P208 :Wrote
+P208->FieldComputerScience :In
+P208->TopicGraphQueryLanguages :About
+P208->TopicQuerySemantics :About
+P208->TopicConstantDelayEnumeration :About
+P208->TopicQueryEvaluationComplexity :About
+JuanReutter->P209 :Wrote
+OgnjenSavkovic->P209 :Wrote
+P209->FieldComputerScience :In
+P209->TopicFormalSemantics :About
+P209->P68 :Cites
+SaifMMohammad->P210 :Wrote
+FelipeBravoMarquez->P210 :Wrote
+P210->FieldComputerScience :In
+P210->TopicEmotionRecognition :About
+P210->TopicTweets :About
+P210->TopicSentimentAnalysis :About
+P210->P194 :Cites
+SergioToro->P211 :Wrote
+P211->FieldSocialSciences :In
+P211->TopicPoliticalAlignment :About
+RenzoAngles->P212 :Wrote
+P212->FieldComputerScience :In
+P212->TopicPropertyGraphs :About
+P212->TopicGraphDatabases :About
+P212->TopicDatabaseModel :About
+P212->TopicGraphDataModeling :About
+P212->P63 :Cites
+P212->P189 :Cites
+MatiasToro->P213 :Wrote
+RonaldGarcia->P213 :Wrote
+EricTanter->P213 :Wrote
+P213->FieldComputerScience :In
+P213->TopicGradualTyping :About
+P213->TopicTypeSoundness :About
+P213->TopicTypeSafety :About
+P213->P145 :Cites
+P213->P155 :Cites
+P213->P182 :Cites
+BenjaminLucienKaminski->P214 :Wrote
+JoostPieterKatoen->P214 :Wrote
+ChristophMatheja->P214 :Wrote
+FedericoOlmedo->P214 :Wrote
+P214->FieldComputerScience :In
+P214->TopicWeakestPreconditions :About
+P214->TopicRandomizedAlgorithms :About
+P214->TopicAlmostSureTermination :About
+P214->TopicLoopBounds :About
+P214->TopicOperationalSemantics :About
+P214->P181 :Cites
+P214->P176 :Cites
+AlejandroGrez->P215 :Wrote
+CristianRiveros->P215 :Wrote
+MartinUgarte->P215 :Wrote
+P215->FieldComputerScience :In
+P215->TopicDenotationalSemantics :About
+P215->TopicCompositionalSemantics :About
+P215->TopicSelectionStrategies :About
+P215->TopicConstantDelayEnumeration :About
+P215->TopicEventStreams :About
+P215->P185 :Cites
+AidanHogan->P216 :Wrote
+CristianRiveros->P216 :Wrote
+CarlosRojas->P216 :Wrote
+AdrianSoto->P216 :Wrote
+P216->FieldComputerScience :In
+P216->TopicRdfDatabases :About
+P216->P138 :Cites
+KenjiMaillard->P217 :Wrote
+EricTanter->P217 :Wrote
+P217->FieldComputerScience :In
+P217->TopicDependentTypeTheory :About
+MartinUgarte->P218 :Wrote
+StijnVansummeren->P218 :Wrote
+HannesVoigt->P218 :Wrote
+P218->FieldComputerScience :In
+P218->TopicSuccinctDataStructures :About
+P218->P193 :Cites
+CarlaAlberti->P219 :Wrote
+P219->FieldSocialSciences :In
+NievesRBrisaboa->P220 :Wrote
+AdrianGomezBrandon->P220 :Wrote
+GonzaloNavarro->P220 :Wrote
+JoseRamonParama->P220 :Wrote
+P220->FieldComputerScience :In
+P220->TopicMovingObjectTrajectories :About
+P220->TopicGrammarBasedCompression :About
+P220->TopicSpatioTemporalQueries :About
+P220->TopicNearestNeighborQueries :About
+P220->P29 :Cites
+P220->P168 :Cites
+P220->P165 :Cites
+MatiasToro->P221 :Wrote
+ElizabethLabrada->P221 :Wrote
+EricTanter->P221 :Wrote
+P221->FieldComputerScience :In
+P221->TopicGradualTyping :About
+P221->TopicParametricPolymorphism :About
+P221->TopicSystemF :About
+P221->TopicRelationalParametricity :About
+P221->TopicMetatheory :About
+P221->P145 :Cites
+P221->P182 :Cites
+P221->P213 :Cites
+P221->P287 :Cites
+AymeArango->P222 :Wrote
+JorgePerez->P222 :Wrote
+BarbaraPoblete->P222 :Wrote
+P222->FieldComputerScience :In
+P222->TopicHateSpeechDetection :About
+P222->TopicModelValidation :About
+P222->TopicDataBias :About
+P222->TopicOverfitting :About
+P222->TopicSamplingBias :About
+P222->TopicGeneralizability :About
+JoseFuentesSepulveda->P223 :Wrote
+GonzaloNavarro->P223 :Wrote
+DiegoSeco->P223 :Wrote
+P223->FieldMathematics :In
+P223->TopicSuccinctDataStructures :About
+P223->P45 :Cites
+P223->P146 :Cites
+P223->P244 :Cites
+P223->P165 :Cites
+PierreBourhis->P224 :Wrote
+JuanReutter->P224 :Wrote
+DomagojVrgoc->P224 :Wrote
+P224->FieldComputerScience :In
+P224->TopicJson :About
+P224->TopicQueryLanguages :About
+P224->TopicJsonDocuments :About
+P224->TopicComputationalComplexity :About
+P224->TopicExpressiveness :About
+P224->P174 :Cites
+P224->P166 :Cites
+DiegoSeco->P225 :Wrote
+P225->FieldComputerScience :In
+DomingoMery->P226 :Wrote
+P226->FieldComputerScience :In
+JorgePerez->P227 :Wrote
+JavierMarinkovic->P227 :Wrote
+PabloBarcelo->P227 :Wrote
+P227->FieldComputerScience :In
+P227->TopicTuringCompleteness :About
+P227->TopicAttentionMechanism :About
+P227->TopicConvolutionalNeuralNetworks :About
+CarlaAlberti->P228 :Wrote
+P228->FieldSocialSciences :In
+P228->TopicMovimientoAlSocialismoMas :About
+JocelynDunstan->P229 :Wrote
+MagdalenaBastias->P229 :Wrote
+P229->FieldMedicine :In
+MagdalenaBastias->P230 :Wrote
+JocelynDunstan->P230 :Wrote
+P230->FieldMedicine :In
+FelipeBravoMarquez->P231 :Wrote
+MartinUgarte->P231 :Wrote
+P231->FieldComputerScience :In
+HugoRojas->P232 :Wrote
+P232->FieldSocialSciences :In
+P232->TopicStateViolence :About
+JoseFuentesSepulveda->P233 :Wrote
+GonzaloNavarro->P233 :Wrote
+P233->FieldMathematics :In
+P233->TopicBurrowsWheelerTransform :About
+P233->TopicMemoryEfficientAlgorithms :About
+P233->TopicParallelAlgorithms :About
+P233->TopicSpaceTimeTradeoff :About
+SebastianValenzuela->P234 :Wrote
+P234->FieldSocialSciences :In
+P234->TopicMisinformation :About
+P234->TopicPoliticalParticipation :About
+P234->TopicSocialMedia :About
+P234->TopicNewsConsumption :About
+P234->TopicFacebook :About
+P234->P121 :Cites
+P234->P141 :Cites
+P234->P184 :Cites
+HansLobel->P235 :Wrote
+DenisParra->P235 :Wrote
+P235->FieldComputerScience :In
+P235->TopicTwitter :About
+FelipeBravoMarquez->P236 :Wrote
+P236->FieldComputerScience :In
+P236->TopicDeepLearning :About
+P236->TopicGraphicalUserInterface :About
+P236->TopicConvolutionalNeuralNetworks :About
+MarPerezSanagustin->P237 :Wrote
+IsabelHilliger->P237 :Wrote
+JorgeBaier->P237 :Wrote
+P237->FieldComputerScience :In
+SebastianFerrada->P238 :Wrote
+BenjaminBustos->P238 :Wrote
+P238->FieldComputerScience :In
+P238->TopicSimilarityJoin :About
+P238->TopicMetricSpaces :About
+P238->TopicKNearestNeighbors :About
+P238->TopicApproximateNearestNeighborSearch :About
+P238->P9 :Cites
+P238->P190 :Cites
+NievesRBrisaboa->P239 :Wrote
+TravisGagie->P239 :Wrote
+AdrianGomezBrandon->P239 :Wrote
+GonzaloNavarro->P239 :Wrote
+JoseRamonParama->P239 :Wrote
+P239->FieldComputerScience :In
+P239->TopicMovingObjectTrajectories :About
+P239->TopicNearestNeighborQueries :About
+P239->P29 :Cites
+P239->P220 :Cites
+P239->P165 :Cites
+AndresCarvallo->P240 :Wrote
+DenisParra->P240 :Wrote
+HansLobel->P240 :Wrote
+AlvaroSoto->P240 :Wrote
+P240->FieldComputerScience :In
+P240->TopicBert :About
+MarceloArenas->P241 :Wrote
+JuanReutter->P241 :Wrote
+EtienneToussaint->P241 :Wrote
+MartinUgarte->P241 :Wrote
+DomagojVrgoc->P241 :Wrote
+P241->FieldComputerScience :In
+P241->TopicBitcoin :About
+FernandoFlorenzano->P242 :Wrote
+CristianRiveros->P242 :Wrote
+MartinUgarte->P242 :Wrote
+StijnVansummeren->P242 :Wrote
+DomagojVrgoc->P242 :Wrote
+P242->FieldComputerScience :In
+P242->TopicEnumerationAlgorithms :About
+P242->TopicRegularExpressions :About
+P242->TopicRuleBasedExtraction :About
+P242->P162 :Cites
+P242->P199 :Cites
+P242->P200 :Cites
+SebastianFerrada->P243 :Wrote
+BenjaminBustos->P243 :Wrote
+AidanHogan->P243 :Wrote
+P243->FieldComputerScience :In
+P243->TopicSimilarityJoin :About
+P243->TopicSparql :About
+P243->TopicRdfGraphs :About
+P243->TopicQueryOptimization :About
+P243->P76 :Cites
+P243->P190 :Cites
+LeoFerres->P244 :Wrote
+JoseFuentesSepulveda->P244 :Wrote
+TravisGagie->P244 :Wrote
+MengHe->P244 :Wrote
+GonzaloNavarro->P244 :Wrote
+P244->FieldMathematics :In
+P244->TopicPlanarEmbedding :About
+P244->TopicGraphRepresentation :About
+P244->TopicGraphNavigation :About
+P244->P146 :Cites
+P244->P165 :Cites
+AndresAbeliuk->P245 :Wrote
+P245->FieldPhysicsAndAstronomy :In
+P245->TopicTwitter :About
+AymeArango->P246 :Wrote
+JorgePerez->P246 :Wrote
+BarbaraPoblete->P246 :Wrote
+P246->FieldComputerScience :In
+P246->TopicHateSpeechDetection :About
+P246->TopicModelValidation :About
+P246->TopicGeneralizability :About
+P246->TopicDataBias :About
+P246->TopicOverfitting :About
+P246->TopicSamplingBias :About
+P246->P222 :Cites
+PabloBarcelo->P247 :Wrote
+MikaelMonet->P247 :Wrote
+JorgeAPerez->P247 :Wrote
+P247->FieldComputerScience :In
+P247->TopicModelInterpretability :About
+P247->TopicComputationalComplexity :About
+AndresAbeliuk->P248 :Wrote
+KristinaLerman->P248 :Wrote
+P248->FieldComputerScience :In
+P248->TopicTwitter :About
+MagdalenaSaldana->P249 :Wrote
+HomeroGilDeZuniga->P249 :Wrote
+P249->FieldSocialSciences :In
+P249->TopicPoliticalParticipation :About
+P249->P121 :Cites
+HansLobel->P250 :Wrote
+P250->FieldComputerScience :In
+MagdalenaSaldana->P251 :Wrote
+P251->FieldSocialSciences :In
+P251->TopicInvestigativeJournalism :About
+P251->TopicJournalistSafety :About
+P251->TopicCensorship :About
+P251->P178 :Cites
+P251->P207 :Cites
+PabloBarcelo->P252 :Wrote
+EgorVKostylev->P252 :Wrote
+MikaelMonet->P252 :Wrote
+JorgePerez->P252 :Wrote
+JuanReutter->P252 :Wrote
+JuanPabloSilva->P252 :Wrote
+P252->FieldComputerScience :In
+P252->TopicGraphNeuralNetworks :About
+P252->TopicExpressiveness :About
+P252->TopicWeisfeilerLehmanTest :About
+P252->TopicGraphIsomorphism :About
+P252->P134 :Cites
+P252->P253 :Cites
+PabloBarcelo->P253 :Wrote
+EgorVKostylev->P253 :Wrote
+MikaelMonet->P253 :Wrote
+JorgePerez->P253 :Wrote
+JuanReutter->P253 :Wrote
+JuanPabloSilva->P253 :Wrote
+P253->FieldComputerScience :In
+P253->TopicGraphNeuralNetworks :About
+P253->TopicWeisfeilerLehmanTest :About
+P253->TopicGraphIsomorphism :About
+P253->TopicKnowledgeRepresentation :About
+DiegoArroyuelo->P254 :Wrote
+JoseFuentesSepulveda->P254 :Wrote
+DiegoSeco->P254 :Wrote
+P254->FieldMathematics :In
+P254->TopicCompactDataStructures :About
+P254->TopicSuccinctDataStructures :About
+P254->TopicDataCompression :About
+P254->TopicMemoryEfficientAlgorithms :About
+P254->P90 :Cites
+P254->P110 :Cites
+P254->P146 :Cites
+P254->P244 :Cites
+P254->P223 :Cites
+P254->P165 :Cites
+AlejandroGrez->P255 :Wrote
+CristianRiveros->P255 :Wrote
+MartinUgarte->P255 :Wrote
+StijnVansummeren->P255 :Wrote
+P255->FieldComputerScience :In
+P255->TopicComplexEventRecognition :About
+P255->TopicDenotationalSemantics :About
+P255->TopicCompositionalSemantics :About
+P255->TopicSelectionStrategies :About
+P255->TopicEventStreams :About
+P255->TopicQueryProcessing :About
+P255->P185 :Cites
+P255->P215 :Cites
+AidanHogan->P256 :Wrote
+AxelCyrilleNgongaNgomo->P256 :Wrote
+P256->FieldComputerScience :In
+P256->TopicKnowledgeGraphs :About
+P256->TopicRdf :About
+P256->TopicQueryProcessing :About
+P256->TopicIndexing :About
+P256->P138 :Cites
+P256->P53 :Cites
+P256->P127 :Cites
+P256->P76 :Cites
+P256->P187 :Cites
+P256->P189 :Cites
+P256->P216 :Cites
+P256->P280 :Cites
+AlejandroHevia->P257 :Wrote
+DiegoSeco->P257 :Wrote
+P257->FieldComputerScience :In
+PabloBarcelo->P258 :Wrote
+JavierMarinkovic->P258 :Wrote
+P258->FieldComputerScience :In
+P258->TopicAttentionMechanism :About
+P258->TopicTuringCompleteness :About
+P258->P227 :Cites
+AndresAbeliuk->P259 :Wrote
+KristinaLerman->P259 :Wrote
+P259->FieldComputerScience :In
+P259->TopicAlgorithmicBias :About
+P259->TopicTwitter :About
+P259->P196 :Cites
+HongTienVu->P260 :Wrote
+MagdalenaSaldana->P260 :Wrote
+P260->FieldSocialSciences :In
+P260->TopicFakeNews :About
+P260->TopicMisinformation :About
+JoseFuentesSepulveda->P261 :Wrote
+DiegoGatica->P261 :Wrote
+GonzaloNavarro->P261 :Wrote
+AndreaRodriguezTastets->P261 :Wrote
+DiegoSeco->P261 :Wrote
+P261->FieldComputerScience :In
+P261->TopicSpatialHierarchy :About
+P261->TopicTopologicalRelations :About
+P261->TopicPlanarEmbedding :About
+P261->P244 :Cites
+P261->P223 :Cites
+P261->P165 :Cites
+MarceloArenas->P262 :Wrote
+DanielBaez->P262 :Wrote
+PabloBarcelo->P262 :Wrote
+JorgePerez->P262 :Wrote
+P262->FieldComputerScience :In
+P262->TopicModelInterpretability :About
+P262->TopicComputationalComplexity :About
+P262->P247 :Cites
+CarlaAlberti->P263 :Wrote
+DiegoDiazRioseco->P263 :Wrote
+GiancarloVisconti->P263 :Wrote
+P263->FieldSocialSciences :In
+P263->TopicLocalGovernment :About
+AndresAbeliuk->P264 :Wrote
+ClaudioGutierrez->P264 :Wrote
+P264->FieldComputerScience :In
+P264->TopicArtificialIntelligence :About
+HugoRojas->P265 :Wrote
+P265->FieldSocialSciences :In
+P265->TopicTransitionalJustice :About
+P265->TopicHumanRights :About
+P265->TopicPinochetDictatorship :About
+P265->TopicChile :About
+P265->TopicStateTerrorism :About
+AlejandroHevia->P266 :Wrote
+P266->FieldComputerScience :In
+MarceloArenas->P267 :Wrote
+JuanReutter->P267 :Wrote
+DomagojVrgoc->P267 :Wrote
+P267->FieldComputerScience :In
+P267->TopicBitcoin :About
+P267->TopicFormalSemantics :About
+AidanHogan->P268 :Wrote
+ClaudioGutierrez->P268 :Wrote
+AxelCyrilleNgongaNgomo->P268 :Wrote
+AxelPolleres->P268 :Wrote
+JuanFSequeda->P268 :Wrote
+P268->FieldComputerScience :In
+P268->TopicKnowledgeGraphs :About
+P268->TopicKnowledgeRepresentation :About
+P268->P138 :Cites
+P268->P114 :Cites
+P268->P127 :Cites
+P268->P63 :Cites
+P268->P50 :Cites
+P268->P189 :Cites
+P268->P203 :Cites
+P268->P196 :Cites
+P268->P212 :Cites
+P268->P209 :Cites
+P268->P204 :Cites
+P268->P253 :Cites
+AdrianGomezBrandon->P269 :Wrote
+JoseRamonParama->P269 :Wrote
+NievesRBrisaboa->P269 :Wrote
+P269->FieldMathematics :In
+P269->TopicLosslessCompression :About
+P269->TopicDirectAccess :About
+P269->P165 :Cites
+RicardoHurtubia->P270 :Wrote
+HansLobel->P270 :Wrote
+TomasRossetti->P270 :Wrote
+P270->FieldSocialSciences :In
+P270->TopicSemanticSegmentation :About
+P270->TopicObjectDetection :About
+P270->P202 :Cites
+JuanPabloLuna->P271 :Wrote
+CristianPerezMunoz->P271 :Wrote
+SergioToro->P271 :Wrote
+FernandoRosenblatt->P271 :Wrote
+BarbaraPoblete->P271 :Wrote
+SebastianValenzuela->P271 :Wrote
+NaimBro->P271 :Wrote
+DanielAlcatruz->P271 :Wrote
+P271->FieldSocialSciences :In
+P271->TopicFacebook :About
+P271->P150 :Cites
+MarceloArenas->P272 :Wrote
+PabloBarcelo->P272 :Wrote
+LeopoldoBertossi->P272 :Wrote
+MikaelMonet->P272 :Wrote
+P272->FieldComputerScience :In
+P272->TopicShapleyValue :About
+P272->TopicExplainableAi :About
+P272->TopicKnowledgeCompilation :About
+P272->TopicBooleanCircuits :About
+P272->TopicModelCounting :About
+P272->P279 :Cites
+JulioHurtado->P273 :Wrote
+HansLobel->P273 :Wrote
+AlvaroSoto->P273 :Wrote
+P273->FieldComputerScience :In
+HugoRojas->P274 :Wrote
+P274->FieldSocialSciences :In
+P274->TopicTransitionalJustice :About
+P274->TopicChile :About
+SusanaEyheramendy->P275 :Wrote
+NicolasSalas->P275 :Wrote
+PedroBahamondes->P275 :Wrote
+MartinUgarte->P275 :Wrote
+PabloBarcelo->P275 :Wrote
+MarceloArenas->P275 :Wrote
+P275->FieldMedicine :In
+ManuelCebrian->P276 :Wrote
+AndresAbeliuk->P276 :Wrote
+IyadRahwan->P276 :Wrote
+P276->FieldComputerScience :In
+NaimBro->P277 :Wrote
+MarceloMendoza->P277 :Wrote
+P277->FieldSocialSciences :In
+P277->TopicSocioeconomicStatus :About
+P277->TopicSantiagoDeChile :About
+AngelaBonifati->P278 :Wrote
+HannesVoigt->P278 :Wrote
+RenzoAngles->P278 :Wrote
+MarceloArenas->P278 :Wrote
+PeterABoncz->P278 :Wrote
+StefaniaDumbrava->P278 :Wrote
+OlafHartig->P278 :Wrote
+JanHidders->P278 :Wrote
+KatjaHose->P278 :Wrote
+WimMartens->P278 :Wrote
+StefanPlantikow->P278 :Wrote
+PetraSelmer->P278 :Wrote
+JuanFSequeda->P278 :Wrote
+P278->FieldComputerScience :In
+P278->TopicLargeScaleGraphs :About
+P278->TopicGraphDatabases :About
+P278->P189 :Cites
+P278->P203 :Cites
+MarceloArenas->P279 :Wrote
+PabloBarcelo->P279 :Wrote
+LeopoldoBertossi->P279 :Wrote
+MikaelMonet->P279 :Wrote
+P279->FieldComputerScience :In
+P279->TopicShapleyValue :About
+P279->TopicExplainableAi :About
+P279->TopicBooleanCircuits :About
+P279->TopicComputationalComplexity :About
+P279->TopicModelCounting :About
+DiegoArroyuelo->P280 :Wrote
+AidanHogan->P280 :Wrote
+GonzaloNavarro->P280 :Wrote
+JuanReutter->P280 :Wrote
+JavielRojasLedesma->P280 :Wrote
+AdrianSoto->P280 :Wrote
+P280->FieldComputerScience :In
+P280->TopicJoinOfGraphs :About
+P280->TopicGraphIndexing :About
+P280->TopicSublinearSpace :About
+P280->TopicGraphRepresentation :About
+P280->TopicWikidata :About
+P280->P127 :Cites
+P280->P45 :Cites
+P280->P216 :Cites
+MagdalenaSaldana->P281 :Wrote
+HongTienVu->P281 :Wrote
+P281->FieldSocialSciences :In
+P281->TopicMisinformation :About
+P281->TopicFakeNews :About
+P281->TopicJournalists :About
+P281->TopicSocialMedia :About
+P281->P178 :Cites
+PabloMessina->P282 :Wrote
+PabloPino->P282 :Wrote
+DenisParra->P282 :Wrote
+AlvaroSoto->P282 :Wrote
+CeciliaBesa->P282 :Wrote
+SergioAUribe->P282 :Wrote
+P282->FieldComputerScience :In
+JuanPabloLuna->P283 :Wrote
+SergioToro->P283 :Wrote
+SebastianValenzuela->P283 :Wrote
+P283->FieldSocialSciences :In
+P283->TopicNewsSharing :About
+P283->TopicSocialMediaUse :About
+P283->P57 :Cites
+P283->P141 :Cites
+P283->P184 :Cites
+P283->P150 :Cites
+P283->P294 :Cites
+CarlaAlberti->P284 :Wrote
+DiegoDiazRioseco->P284 :Wrote
+GiancarloVisconti->P284 :Wrote
+P284->FieldSocialSciences :In
+P284->TopicPoliticalAlignment :About
+P284->TopicLocalGovernment :About
+SebastianFerrada->P285 :Wrote
+OlafHartig->P285 :Wrote
+P285->FieldComputerScience :In
+P285->TopicPropertyGraphs :About
+P285->TopicRdf :About
+P285->TopicRdfStar :About
+P285->TopicQueryPerformance :About
+P285->P175 :Cites
+P285->P189 :Cites
+JuanReutter->P286 :Wrote
+P286->FieldComputerScience :In
+P286->TopicGraphNeuralNetworks :About
+P286->TopicExpressiveness :About
+P286->TopicGraphIsomorphism :About
+P286->P253 :Cites
+ElizabethLabrada->P287 :Wrote
+MatiasToro->P287 :Wrote
+EricTanter->P287 :Wrote
+P287->FieldComputerScience :In
+P287->TopicGradualTyping :About
+P287->TopicSystemF :About
+P287->TopicParametricPolymorphism :About
+P287->TopicRelationalParametricity :About
+P287->TopicMetatheory :About
+P287->P145 :Cites
+P287->P182 :Cites
+P287->P221 :Cites
+P287->P213 :Cites
+P287->P295 :Cites
+AlastairGreen->P288 :Wrote
+BeiLi->P288 :Wrote
+LeonidOLibkin->P288 :Wrote
+TobiasLindaaker->P288 :Wrote
+VictorMarsault->P288 :Wrote
+WimMartens->P288 :Wrote
+FilipMurlak->P288 :Wrote
+StefanPlantikow->P288 :Wrote
+PetraSelmer->P288 :Wrote
+OskarVanRest->P288 :Wrote
+HannesVoigt->P288 :Wrote
+DomagojVrgoc->P288 :Wrote
+MingxiWu->P288 :Wrote
+P288->FieldComputerScience :In
+P288->TopicGraphPatternMatching :About
+P288->TopicGraphQueryLanguages :About
+P288->TopicPropertyGraphs :About
+P288->TopicGraphDatabases :About
+P288->P134 :Cites
+P288->P174 :Cites
+P288->P116 :Cites
+P288->P189 :Cites
+P288->P203 :Cites
+P288->P268 :Cites
+P288->P278 :Cites
+JorgePerez->P289 :Wrote
+P289->FieldComputerScience :In
+P289->TopicDeepLearning :About
+CamilaVera->P290 :Wrote
+NaimBro->P290 :Wrote
+MarceloMendoza->P290 :Wrote
+HansLobel->P290 :Wrote
+JanDimter->P290 :Wrote
+AxelReyes->P290 :Wrote
+HernanValdivieso->P290 :Wrote
+SergioToro->P290 :Wrote
+P290->FieldComputerScience :In
+P290->TopicUrbanClustering :About
+P290->TopicGaussianMixtureModel :About
+P290->TopicUrbanPlanning :About
+P290->P202 :Cites
+P290->P270 :Cites
+P290->P277 :Cites
+RenzoAngles->P291 :Wrote
+AidanHogan->P291 :Wrote
+OraLassila->P291 :Wrote
+CarlosRojas->P291 :Wrote
+DomagojVrgoc->P291 :Wrote
+P291->FieldComputerScience :In
+P291->TopicGraphDatabases :About
+P291->TopicRdf :About
+P291->TopicPropertyGraphs :About
+P291->TopicKnowledgeGraphs :About
+P291->P134 :Cites
+P291->P63 :Cites
+P291->P189 :Cites
+P291->P203 :Cites
+P291->P268 :Cites
+P291->P310 :Cites
+JoseFuentesSepulveda->P292 :Wrote
+GonzaloNavarro->P292 :Wrote
+DiegoSeco->P292 :Wrote
+P292->FieldMathematics :In
+P292->TopicPlanarGraphs :About
+P292->TopicSuccinctDataStructures :About
+P292->TopicTopologicalQueries :About
+P292->P146 :Cites
+P292->P244 :Cites
+P292->P223 :Cites
+P292->P165 :Cites
+DiegoArroyuelo->P293 :Wrote
+GonzaloNavarro->P293 :Wrote
+JuanReutter->P293 :Wrote
+JavielRojasLedesma->P293 :Wrote
+P293->FieldComputerScience :In
+P293->TopicDataComplexity :About
+P293->TopicRelationalAlgebra :About
+P293->P146 :Cites
+P293->P216 :Cites
+P293->P280 :Cites
+P293->P165 :Cites
+GabrielKessler->P294 :Wrote
+GabrielVommaro->P294 :Wrote
+JuanPabloLuna->P294 :Wrote
+SergioToro->P294 :Wrote
+P294->FieldSocialSciences :In
+P294->TopicFacebook :About
+P294->TopicMisinformation :About
+P294->TopicCrossNationalComparison :About
+ElizabethLabrada->P295 :Wrote
+MatiasToro->P295 :Wrote
+EricTanter->P295 :Wrote
+P295->FieldComputerScience :In
+P295->TopicSystemF :About
+P295->P221 :Cites
+P295->P213 :Cites
+AymeArango->P296 :Wrote
+JorgePerez->P296 :Wrote
+BarbaraPoblete->P296 :Wrote
+MagdalenaSaldana->P296 :Wrote
+ValentinaProust->P296 :Wrote
+P296->FieldComputerScience :In
+P296->TopicHateSpeechDetection :About
+P296->P246 :Cites
+NaimBro->P297 :Wrote
+P297->FieldSocialSciences :In
+P297->TopicPoliticalElites :About
+P297->TopicChileanCongress :About
+DiegoArroyuelo->P298 :Wrote
+AidanHogan->P298 :Wrote
+GonzaloNavarro->P298 :Wrote
+JavielRojasLedesma->P298 :Wrote
+P298->FieldComputerScience :In
+P298->TopicRegularPathQueries :About
+P298->TopicRdfGraphs :About
+P298->TopicLabeledGraphs :About
+P298->TopicWaveletTree :About
+P298->TopicProductGraphs :About
+P298->TopicQueryProcessing :About
+P298->P187 :Cites
+P298->P189 :Cites
+P298->P203 :Cites
+P298->P280 :Cites
+NievesRBrisaboa->P299 :Wrote
+TravisGagie->P299 :Wrote
+AdrianGomezBrandon->P299 :Wrote
+GonzaloNavarro->P299 :Wrote
+P299->FieldMathematics :In
+P299->TopicDirectAccess :About
+P299->TopicSpaceEfficientDataStructures :About
+P299->P165 :Cites
+RenzoAngles->P300 :Wrote
+AidanHogan->P300 :Wrote
+CarlosRojas->P300 :Wrote
+DomagojVrgoc->P300 :Wrote
+P300->FieldComputerScience :In
+P300->TopicWikidata :About
+P300->TopicKnowledgeGraphs :About
+P300->TopicGraphDatabases :About
+P300->TopicQueryLogs :About
+P300->TopicVirtuoso :About
+P300->P134 :Cites
+P300->P76 :Cites
+P300->P175 :Cites
+P300->P187 :Cites
+P300->P189 :Cites
+P300->P216 :Cites
+P300->P268 :Cites
+P300->P256 :Cites
+P300->P310 :Cites
+XimenaOrchard->P301 :Wrote
+MagdalenaSaldana->P301 :Wrote
+P301->FieldSocialSciences :In
+P301->TopicTwitter :About
+JoseFuentesSepulveda->P302 :Wrote
+P302->FieldSocialSciences :In
+P302->TopicCovid19Pandemic :About
+JorgePerez->P303 :Wrote
+P303->FieldComputerScience :In
+JoseFuentesSepulveda->P304 :Wrote
+DiegoGatica->P304 :Wrote
+GonzaloNavarro->P304 :Wrote
+AndreaRodriguezTastets->P304 :Wrote
+DiegoSeco->P304 :Wrote
+P304->FieldComputerScience :In
+P304->TopicSpatialHierarchy :About
+P304->TopicPlanarEmbedding :About
+P304->TopicTopologicalQueries :About
+P304->TopicSpaceEfficientDataStructures :About
+P304->P137 :Cites
+P304->P45 :Cites
+P304->P146 :Cites
+P304->P244 :Cites
+P304->P220 :Cites
+P304->P223 :Cites
+P304->P261 :Cites
+P304->P165 :Cites
+P304->P292 :Cites
+MatiasToro->P305 :Wrote
+FedericoOlmedo->P305 :Wrote
+EricTanter->P305 :Wrote
+P305->FieldComputerScience :In
+P305->TopicDifferentialPrivacy :About
+P305->TopicTypeSystems :About
+P305->P119 :Cites
+CinthiaSanchez->P306 :Wrote
+HernanSarmiento->P306 :Wrote
+AndresAbeliuk->P306 :Wrote
+JorgePerez->P306 :Wrote
+BarbaraPoblete->P306 :Wrote
+P306->FieldSocialSciences :In
+P306->TopicLowResourceLanguages :About
+P306->TopicSocialMedia :About
+P306->P246 :Cites
+JuanPabloLuna->P307 :Wrote
+DanielAlcatruz->P307 :Wrote
+CristianPerezMunoz->P307 :Wrote
+FernandoRosenblatt->P307 :Wrote
+SergioToro->P307 :Wrote
+SebastianValenzuela->P307 :Wrote
+P307->FieldSocialSciences :In
+P307->TopicLocalGovernment :About
+P307->TopicSocialMedia :About
+P307->TopicCovid19Pandemic :About
+P307->P271 :Cites
+P307->P283 :Cites
+HugoRojas->P308 :Wrote
+P308->FieldSocialSciences :In
+P308->P35 :Cites
+BenjaminFarias->P309 :Wrote
+DomagojVrgoc->P309 :Wrote
+P309->FieldComputerScience :In
+P309->TopicRegularPathQueries :About
+P309->TopicGraphQueryLanguages :About
+P309->TopicSimplePaths :About
+P309->P134 :Cites
+P309->P189 :Cites
+P309->P268 :Cites
+P309->P288 :Cites
+P309->P300 :Cites
+P309->P314 :Cites
+P309->P310 :Cites
+DomagojVrgoc->P310 :Wrote
+CarlosRojas->P310 :Wrote
+RenzoAngles->P310 :Wrote
+MarceloArenas->P310 :Wrote
+DiegoArroyuelo->P310 :Wrote
+CarlosBuilAranda->P310 :Wrote
+AidanHogan->P310 :Wrote
+GonzaloNavarro->P310 :Wrote
+CristianRiveros->P310 :Wrote
+P310->FieldComputerScience :In
+P310->TopicGraphDatabases :About
+P310->TopicKnowledgeGraphs :About
+P310->TopicGraphIndexing :About
+P310->TopicQueryPlanning :About
+P310->TopicWikidata :About
+P310->P134 :Cites
+P310->P63 :Cites
+P310->P76 :Cites
+P310->P187 :Cites
+P310->P189 :Cites
+P310->P203 :Cites
+P310->P216 :Cites
+P310->P268 :Cites
+P310->P256 :Cites
+P310->P280 :Cites
+P310->P291 :Cites
+JorgePerez->P311 :Wrote
+AndresAbeliuk->P311 :Wrote
+P311->FieldSocialSciences :In
+DiegoArroyuelo->P312 :Wrote
+AdrianGomezBrandon->P312 :Wrote
+AidanHogan->P312 :Wrote
+GonzaloNavarro->P312 :Wrote
+JavielRojasLedesma->P312 :Wrote
+P312->FieldComputerScience :In
+P312->TopicRegularPathQueries :About
+P312->TopicRdfGraphs :About
+P312->TopicLabeledGraphs :About
+P312->TopicQueryProcessing :About
+P312->TopicGraphIndexing :About
+P312->P85 :Cites
+P312->P187 :Cites
+P312->P189 :Cites
+P312->P203 :Cites
+P312->P280 :Cites
+P312->P288 :Cites
+P312->P298 :Cites
+RenzoAngles->P313 :Wrote
+AngelaBonifati->P313 :Wrote
+StefaniaDumbrava->P313 :Wrote
+GeorgeHLFletcher->P313 :Wrote
+AlastairGreen->P313 :Wrote
+JanHidders->P313 :Wrote
+BeiLi->P313 :Wrote
+LeonidOLibkin->P313 :Wrote
+VictorMarsault->P313 :Wrote
+WimMartens->P313 :Wrote
+FilipMurlak->P313 :Wrote
+StefanPlantikow->P313 :Wrote
+OgnjenSavkovic->P313 :Wrote
+JuanFSequeda->P313 :Wrote
+HannesVoigt->P313 :Wrote
+DomagojVrgoc->P313 :Wrote
+MingxiWu->P313 :Wrote
+P313->FieldComputerScience :In
+P313->TopicPropertyGraphs :About
+P313->TopicGraphQueryLanguages :About
+P313->P203 :Cites
+P313->P208 :Cites
+P313->P209 :Cites
+P313->P278 :Cites
+P313->P288 :Cites
+WimMartens->P314 :Wrote
+MatthiasNiewerth->P314 :Wrote
+TinaPopp->P314 :Wrote
+CarlosRojas->P314 :Wrote
+StijnVansummeren->P314 :Wrote
+DomagojVrgoc->P314 :Wrote
+P314->FieldComputerScience :In
+P314->TopicGraphDatabases :About
+P314->TopicRegularPathQueries :About
+P314->TopicCountingQueries :About
+P314->TopicGraphQueryLanguages :About
+P314->P134 :Cites
+P314->P116 :Cites
+P314->P193 :Cites
+P314->P203 :Cites
+P314->P218 :Cites
+P314->P242 :Cites
+P314->P278 :Cites
+P314->P288 :Cites
+P314->P300 :Cites
+P314->P310 :Cites
+JorgePerez->P315 :Wrote
+P315->FieldComputerScience :In
+P315->TopicBert :About
+CarlaAlberti->P316 :Wrote
+P316->FieldSocialSciences :In
+P316->TopicIndigenousMovements :About
+P316->P228 :Cites
+CarlaAlberti->P317 :Wrote
+JuanPabloLuna->P317 :Wrote
+SergioToro->P317 :Wrote
+P317->FieldSocialSciences :In
+P317->TopicMapuche :About
+AlejandroHevia->P318 :Wrote
+P318->FieldComputerScience :In
+LeonelHidalgo->P319 :Wrote
+DomingoMery->P319 :Wrote
+CristianNavarreteDechent->P319 :Wrote
+P319->FieldMedicine :In
+P319->TopicArtificialIntelligence :About
+JocelynDunstan->P320 :Wrote
+AntoniaFonckLarrain->P320 :Wrote
+AlejandroGrez->P320 :Wrote
+DomingoMery->P320 :Wrote
+JuanReutter->P320 :Wrote
+HugoRojas->P320 :Wrote
+P320->FieldComputerScience :In
+P320->TopicKnowledgeGraphConstruction :About
+P320->TopicPinochetDictatorship :About
+P320->TopicEntityRecognition :About
+P320->TopicRelationExtraction :About
+P320->TopicLargeLanguageModels :About
+P320->P268 :Cites
+P320->P265 :Cites
+MartitaMunoz->P321 :Wrote
+JoseFuentesSepulveda->P321 :Wrote
+GonzaloNavarro->P321 :Wrote
+DiegoSeco->P321 :Wrote
+P321->FieldComputerScience :In
+P321->TopicClustering :About
+P321->P165 :Cites
+WimMartens->P322 :Wrote
+MatthiasNiewerth->P322 :Wrote
+TinaPopp->P322 :Wrote
+CarlosRojas->P322 :Wrote
+StijnVansummeren->P322 :Wrote
+DomagojVrgoc->P322 :Wrote
+P322->FieldComputerScience :In
+P322->TopicGraphDatabases :About
+P322->TopicRegularPathQueries :About
+P322->TopicQueryProcessing :About
+P322->TopicCypher :About
+P322->TopicGraphQueryLanguages :About
+P322->P278 :Cites
+P322->P288 :Cites
+P322->P314 :Cites
+P322->P330 :Cites
+JocelynDunstan->P323 :Wrote
+VladimirAraujo->P323 :Wrote
+P323->FieldComputerScience :In
+P323->TopicCulturalDiversity :About
+P323->TopicLowResourceLanguages :About
+KyleBossonney->P324 :Wrote
+VicenteCalisto->P324 :Wrote
+CristianRiveros->P324 :Wrote
+DomagojVrgoc->P324 :Wrote
+P324->FieldMathematics :In
+P324->TopicEnumerationAlgorithms :About
+P324->P242 :Cites
+SebastianFerrada->P325 :Wrote
+AidanHogan->P325 :Wrote
+P325->FieldComputerScience :In
+DiegoArroyuelo->P326 :Wrote
+AdrianGomezBrandon->P326 :Wrote
+GonzaloNavarro->P326 :Wrote
+P326->FieldComputerScience :In
+P326->TopicRegularPathQueries :About
+P326->TopicSparql :About
+P326->TopicGraphQueryLanguages :About
+P326->TopicGraphIndexing :About
+P326->TopicSpaceTimeTradeoff :About
+P326->P134 :Cites
+P326->P189 :Cites
+P326->P203 :Cites
+P326->P216 :Cites
+P326->P280 :Cites
+P326->P293 :Cites
+P326->P165 :Cites
+P326->P288 :Cites
+P326->P298 :Cites
+P326->P314 :Cites
+P326->P312 :Cites
+P326->P341 :Cites
+MatiasToro->P327 :Wrote
+FedericoOlmedo->P327 :Wrote
+EricTanter->P327 :Wrote
+P327->FieldComputerScience :In
+P327->TopicDifferentialPrivacy :About
+P327->TopicGradualTyping :About
+P327->TopicTypeSystems :About
+P327->P119 :Cites
+P327->P305 :Cites
+DomagojVrgoc->P328 :Wrote
+CarlosRojas->P328 :Wrote
+RenzoAngles->P328 :Wrote
+MarceloArenas->P328 :Wrote
+VicenteCalisto->P328 :Wrote
+BenjaminFarias->P328 :Wrote
+SebastianFerrada->P328 :Wrote
+AidanHogan->P328 :Wrote
+GonzaloNavarro->P328 :Wrote
+AlexanderPintoDeLaGala->P328 :Wrote
+JuanReutter->P328 :Wrote
+HenryRosalesMendez->P328 :Wrote
+P328->FieldComputerScience :In
+P328->TopicGraphDatabases :About
+P328->TopicMultimodalKnowledgeGraphs :About
+P328->TopicPropertyGraphs :About
+P328->TopicRdf :About
+P328->TopicCypher :About
+P328->TopicSparql :About
+P328->P189 :Cites
+P328->P216 :Cites
+P328->P291 :Cites
+P328->P288 :Cites
+P328->P310 :Cites
+VicenteCalisto->P329 :Wrote
+BenjaminFarias->P329 :Wrote
+WimMartens->P329 :Wrote
+DomagojVrgoc->P329 :Wrote
+P329->FieldComputerScience :In
+P329->TopicPathQueries :About
+P329->TopicGraphQueryLanguages :About
+P329->TopicPropertyGraphs :About
+P329->TopicWikidata :About
+P329->TopicRdf :About
+P329->P134 :Cites
+P329->P189 :Cites
+P329->P278 :Cites
+P329->P288 :Cites
+P329->P314 :Cites
+P329->P310 :Cites
+P329->P330 :Cites
+BenjaminFarias->P330 :Wrote
+WimMartens->P330 :Wrote
+CarlosRojas->P330 :Wrote
+DomagojVrgoc->P330 :Wrote
+P330->FieldComputerScience :In
+P330->TopicPathQueries :About
+P330->TopicGraphQueryLanguages :About
+P330->TopicSparql :About
+P330->TopicCypher :About
+P330->TopicProductGraphs :About
+P330->TopicWikidata :About
+P330->P134 :Cites
+P330->P76 :Cites
+P330->P189 :Cites
+P330->P203 :Cites
+P330->P268 :Cites
+P330->P242 :Cites
+P330->P278 :Cites
+P330->P288 :Cites
+P330->P300 :Cites
+P330->P314 :Cites
+P330->P310 :Cites
+JocelynDunstan->P331 :Wrote
+SergioAUribe->P331 :Wrote
+P331->FieldPhysicsAndAstronomy :In
+BenjaminBustos->P332 :Wrote
+IvanSipiran->P332 :Wrote
+P332->FieldComputerScience :In
+P332->TopicObjectDetection :About
+SebastianFerrada->P333 :Wrote
+BenjaminBustos->P333 :Wrote
+AidanHogan->P333 :Wrote
+P333->FieldComputerScience :In
+P333->TopicSparql :About
+P333->TopicSimilarityJoin :About
+P333->TopicClustering :About
+P333->P76 :Cites
+P333->P190 :Cites
+P333->P243 :Cites
+DiegoArroyuelo->P334 :Wrote
+DanielaCampos->P334 :Wrote
+AdrianGomezBrandon->P334 :Wrote
+GonzaloNavarro->P334 :Wrote
+CarlosRojas->P334 :Wrote
+DomagojVrgoc->P334 :Wrote
+P334->FieldComputerScience :In
+P334->TopicGraphDatabases :About
+P334->TopicCompactDataStructures :About
+P334->TopicSpaceEfficientIndexing :About
+P334->P146 :Cites
+P334->P216 :Cites
+P334->P280 :Cites
+P334->P310 :Cites
+JoseFuentesSepulveda->P335 :Wrote
+DiegoGatica->P335 :Wrote
+GonzaloNavarro->P335 :Wrote
+AndreaRodriguezTastets->P335 :Wrote
+DiegoSeco->P335 :Wrote
+P335->FieldComputerScience :In
+P335->TopicSpaceEfficientDataStructures :About
+P335->P146 :Cites
+P335->P165 :Cites
+AxelReyes->P336 :Wrote
+MarceloMendoza->P336 :Wrote
+CamilaVera->P336 :Wrote
+JanDimter->P336 :Wrote
+NaimBro->P336 :Wrote
+HansLobel->P336 :Wrote
+P336->FieldComputerScience :In
+P336->TopicUrbanClustering :About
+P336->TopicGaussianMixtureModel :About
+P336->TopicKNearestNeighbors :About
+P336->P202 :Cites
+P336->P270 :Cites
+P336->P277 :Cites
+P336->P290 :Cites
+DiegoArroyuelo->P337 :Wrote
+AidanHogan->P337 :Wrote
+GonzaloNavarro->P337 :Wrote
+JuanReutter->P337 :Wrote
+DomagojVrgoc->P337 :Wrote
+P337->FieldComputerScience :In
+P337->TopicGraphDatabases :About
+P337->TopicLargeScaleGraphs :About
+P337->TopicScalability :About
+P337->P189 :Cites
+P337->P216 :Cites
+P337->P268 :Cites
+P337->P256 :Cites
+P337->P12 :Cites
+P337->P312 :Cites
+P337->P310 :Cites
+P337->P341 :Cites
+P337->P342 :Cites
+RenzoAngles->P338 :Wrote
+NaimBro->P338 :Wrote
+IvaniaDonosoGuzman->P338 :Wrote
+JuanPabloLuna->P338 :Wrote
+AidanHogan->P338 :Wrote
+JuanReutter->P338 :Wrote
+HenryRosalesMendez->P338 :Wrote
+SergioToro->P338 :Wrote
+P338->FieldSocialSciences :In
+P338->TopicChileanConstitutionalProcess :About
+P338->TopicConstitutionalReform :About
+P338->TopicKnowledgeGraphs :About
+P338->TopicSocialMediaData :About
+P338->TopicCitizenParticipation :About
+RenzoAngles->P339 :Wrote
+VicenteCalisto->P339 :Wrote
+SebastianFerrada->P339 :Wrote
+AidanHogan->P339 :Wrote
+AlexanderPintoDeLaGala->P339 :Wrote
+JuanReutter->P339 :Wrote
+CarlosRojas->P339 :Wrote
+HenryRosalesMendez->P339 :Wrote
+HernanSarmiento->P339 :Wrote
+EtienneToussaint->P339 :Wrote
+DomagojVrgoc->P339 :Wrote
+P339->FieldComputerScience :In
+P339->TopicKnowledgeGraphs :About
+P339->TopicChileanConstitutionalProcess :About
+P339->TopicEntityLinking :About
+P339->TopicSocialMediaData :About
+P339->P285 :Cites
+P339->P291 :Cites
+P339->P310 :Cites
+NaimBro->P340 :Wrote
+P340->FieldSocialSciences :In
+P340->TopicSocioeconomicStatus :About
+P340->TopicMapuche :About
+P340->P277 :Cites
+P340->P317 :Cites
+DiegoArroyuelo->P341 :Wrote
+AdrianGomezBrandon->P341 :Wrote
+AidanHogan->P341 :Wrote
+GonzaloNavarro->P341 :Wrote
+JuanReutter->P341 :Wrote
+JavielRojasLedesma->P341 :Wrote
+AdrianSoto->P341 :Wrote
+P341->FieldComputerScience :In
+P341->TopicGraphDatabases :About
+P341->TopicJoinQueries :About
+P341->TopicWaveletTree :About
+P341->TopicSublinearSpace :About
+P341->TopicQueryPlanning :About
+P341->P127 :Cites
+P341->P45 :Cites
+P341->P189 :Cites
+P341->P216 :Cites
+P341->P280 :Cites
+P341->P165 :Cites
+P341->P312 :Cites
+DiegoArroyuelo->P342 :Wrote
+BenjaminBustos->P342 :Wrote
+AdrianGomezBrandon->P342 :Wrote
+AidanHogan->P342 :Wrote
+GonzaloNavarro->P342 :Wrote
+JuanReutter->P342 :Wrote
+P342->FieldComputerScience :In
+P342->TopicSimilarityJoin :About
+P342->TopicGraphDatabases :About
+P342->TopicKNearestNeighbors :About
+P342->TopicQueryProcessing :About
+P342->P63 :Cites
+P342->P189 :Cites
+P342->P190 :Cites
+P342->P216 :Cites
+P342->P243 :Cites
+P342->P280 :Cites
+P342->P293 :Cites
+P342->P288 :Cites
+NaimBro->P343 :Wrote
+P343->FieldSocialSciences :In
+P343->TopicGpt4 :About
+P343->TopicLargeLanguageModels :About
+P343->TopicEntityRecognition :About
+P343->TopicRelationExtraction :About
+P343->TopicEntityLinking :About
+FedericoOlmedo->P344 :Wrote
+MatiasToro->P344 :Wrote
+P344->FieldComputerScience :In
+AnthonyWidjajaLin->P345 :Wrote
+DomagojVrgoc->P345 :Wrote
+P345->FieldComputerScience :In
+P345->TopicPropertyGraphs :About
+P345->TopicRegularPathQueries :About
+P345->TopicGraphQueryLanguages :About
+P345->P134 :Cites
+P345->P174 :Cites
+P345->P189 :Cites
+P345->P288 :Cites
+P345->P310 :Cites
+P345->P330 :Cites
+MagdalenaSaldana->P346 :Wrote
+ValentinaProust->P346 :Wrote
+P346->FieldSocialSciences :In
+P346->TopicPoliticalPolarization :About
+P346->TopicInequality :About
+P346->TopicNewsFraming :About
+P346->P184 :Cites
+DiegoArroyuelo->P347 :Wrote
+DanielaCampos->P347 :Wrote
+AdrianGomezBrandon->P347 :Wrote
+GonzaloNavarro->P347 :Wrote
+CarlosRojas->P347 :Wrote
+DomagojVrgoc->P347 :Wrote
+P347->FieldComputerScience :In
+P347->TopicGraphDatabases :About
+P347->TopicCompactDataStructures :About
+P347->TopicSpaceEfficientIndexing :About
+P347->P44 :Cites
+P347->P216 :Cites
+P347->P293 :Cites
+P347->P165 :Cites
+P347->P312 :Cites
+P347->P310 :Cites
+P347->P341 :Cites
+P347->P334 :Cites
+KyleBossonney->P348 :Wrote
+NicolasBuzeta->P348 :Wrote
+VicenteCalisto->P348 :Wrote
+CristianRiveros->P348 :Wrote
+StijnVansummeren->P348 :Wrote
+P348->FieldComputerScience :In
+P348->TopicComplexEventRecognition :About
+P348->P255 :Cites
+JuanPabloLuna->P349 :Wrote
+P349->FieldSocialSciences :In
+P349->TopicDemocracy :About
+P349->TopicLatinAmerica :About
+P349->TopicRuleOfLaw :About
+WenjiaYe->P350 :Wrote
+MatiasToro->P350 :Wrote
+ClaudioGutierrez->P350 :Wrote
+BrunoCDSOliveira->P350 :Wrote
+EricTanter->P350 :Wrote
+P350->FieldComputerScience :In
+P350->TopicTypeSafety :About
+P350->TopicAbstractOperators :About
+P350->TopicQueryTranslation :About
+PabloBarcelo->P351 :Wrote
+AlexanderKozachinskiy->P351 :Wrote
+MiguelRomero->P351 :Wrote
+P351->FieldComputerScience :In
+P351->TopicKNearestNeighbors :About
+P351->TopicComputationalComplexity :About
+WenjiaYe->P352 :Wrote
+MatiasToro->P352 :Wrote
+TomasDiaz->P352 :Wrote
+BrunoCDSOliveira->P352 :Wrote
+ClaudioGutierrez->P352 :Wrote
+DomagojVrgoc->P352 :Wrote
+P352->FieldComputerScience :In
+P352->TopicGraphQueryLanguages :About
+P352->TopicTypeSystems :About
+P352->TopicTypeSafety :About
+P352->TopicSchemaEvolution :About
+P352->P134 :Cites
+P352->P174 :Cites
+P352->P63 :Cites
+P352->P268 :Cites
+P352->P288 :Cites
+P352->P313 :Cites
+CarlosQuijadaFuentes->P353 :Wrote
+AndreaRodriguezTastets->P353 :Wrote
+DiegoSeco->P353 :Wrote
+P353->FieldComputerScience :In
+P353->TopicCompactDataStructures :About
+P353->TopicSpatialIndexing :About
+P353->P165 :Cites
+VicenteCalisto->P354 :Wrote
+SebastianFerrada->P354 :Wrote
+GonzaloNavarro->P354 :Wrote
+JuanReutter->P354 :Wrote
+JavierSanchez->P354 :Wrote
+DomagojVrgoc->P354 :Wrote
+P354->FieldComputerScience :In
+P354->TopicMultimodalKnowledgeGraphs :About
+P354->TopicSimilaritySearch :About
+P354->TopicGraphDatabases :About
+P354->P6 :Cites
+P354->P9 :Cites
+P354->P190 :Cites
+P354->P216 :Cites
+P354->P268 :Cites
+P354->P310 :Cites
+P354->P342 :Cites
+P354->P328 :Cites
+P354->P339 :Cites
+AyleenIrribarraCortes->P355 :Wrote
+JoseFuentesSepulveda->P355 :Wrote
+DiegoSeco->P355 :Wrote
+P355->FieldComputerScience :In
+P355->TopicNavigationalQueries :About
+P355->TopicSpatialIndexing :About
+P355->P90 :Cites
+P355->P146 :Cites
+P355->P244 :Cites
+P355->P254 :Cites
+P355->P165 :Cites
+P355->P292 :Cites
+CristianMeza->P356 :Wrote
+SusanaEyheramendy->P356 :Wrote
+P356->FieldMedicine :In
+CinthiaSanchez->P357 :Wrote
+AndresAbeliuk->P357 :Wrote
+BarbaraPoblete->P357 :Wrote
+P357->FieldSocialSciences :In
+P357->TopicLargeLanguageModels :About
+P357->P306 :Cites
+DiegoArroyuelo->P358 :Wrote
+AdrianGomezBrandon->P358 :Wrote
+GonzaloNavarro->P358 :Wrote
+P358->FieldComputerScience :In
+P358->TopicGraphDatabases :About
+P358->TopicSpaceTimeTradeoff :About
+P358->P44 :Cites
+P358->P216 :Cites
+P358->P280 :Cites
+P358->P310 :Cites
+P358->P341 :Cites
+MatiasToro->P359 :Wrote
+JocelynDunstan->P359 :Wrote
+P359->FieldEngineering :In
+IvanSipiran->P360 :Wrote
+BenjaminBustos->P360 :Wrote
+P360->FieldComputerScience :In
+P360->Topic3dModelRetrieval :About
+MarceloMendoza->P361 :Wrote
+MiguelFernandez->P361 :Wrote
+AndresCarvallo->P361 :Wrote
+AndresAbeliuk->P361 :Wrote
+P361->FieldSocialSciences :In
+P361->TopicLargeLanguageModels :About
+BenjaminBustos->P362 :Wrote
+P362->FieldComputerScience :In
+P362->TopicApproximateNearestNeighborSearch :About
+P362->P238 :Cites
+SergioToro->P363 :Wrote
+P363->FieldSocialSciences :In
+P363->TopicTransparency :About
+P363->TopicLatinAmerica :About
+DiegoSeco->P364 :Wrote
+P364->FieldSocialSciences :In
+P364->TopicGenerativeAi :About
+JoseFuentesSepulveda->P365 :Wrote
+AdrianGomezBrandon->P365 :Wrote
+AidanHogan->P365 :Wrote
+AyleenIrribarraCortes->P365 :Wrote
+GonzaloNavarro->P365 :Wrote
+JuanReutter->P365 :Wrote
+P365->FieldComputerScience :In
+P365->TopicTopologicalRelations :About
+P365->TopicKnowledgeGraphs :About
+P365->TopicGeospatialData :About
+P365->TopicQueryProcessing :About
+P365->P63 :Cites
+P365->P146 :Cites
+P365->P189 :Cites
+P365->P216 :Cites
+P365->P268 :Cites
+P365->P280 :Cites
+P365->P165 :Cites
+P365->P310 :Cites
+P365->P341 :Cites
+MarceloArenas->P366 :Wrote
+LeonidOLibkin->P366 :Wrote
+WimMartens->P366 :Wrote
+P366->FieldComputerScience :In
+P366->TopicPropertyGraphs :About
+P366->TopicGraphQueryLanguages :About
+P366->TopicRegularPathQueries :About
+P366->TopicDatalog :About
+P366->TopicKnowledgeGraphs :About
+P366->P76 :Cites
+P366->P85 :Cites
+P366->P203 :Cites
+P366->P288 :Cites
+P366->P314 :Cites
+P366->P330 :Cites
+WenjiaYe->P367 :Wrote
+MatiasToro->P367 :Wrote
+ClaudioGutierrez->P367 :Wrote
+BrunoCDSOliveira->P367 :Wrote
+EricTanter->P367 :Wrote
+P367->FieldComputerScience :In
+P367->TopicAbstractOperators :About
+P367->TopicTypeSafety :About
+P367->TopicTypeSoundness :About
+P367->TopicQueryTranslation :About
+P367->P350 :Cites
+P367->P352 :Cites
+MartinMunoz->P368 :Wrote
+CristianRiveros->P368 :Wrote
+RodrigoToroIcarte->P368 :Wrote
+P368->FieldComputerScience :In
+TamaraQuiroga->P369 :Wrote
+FelipeBravoMarquez->P369 :Wrote
+ValentinBarriere->P369 :Wrote
+P369->FieldComputerScience :In
+P369->TopicAlgorithmicFairness :About
+P369->TopicDomainAdaptation :About
+P369->TopicTwitter :About
+DiegoArroyuelo->P370 :Wrote
+JoseMCazorla->P370 :Wrote
+P370->FieldMathematics :In
+P370->TopicSpaceTimeTradeoff :About
+P370->P293 :Cites
+P370->P165 :Cites
+MagdalenaSaldana->P371 :Wrote
+P371->FieldSocialSciences :In
+P371->TopicMisinformation :About
+P371->TopicAlgorithms :About
+P371->TopicArtificialIntelligence :About
+RicardoBaezaYates->P372 :Wrote
+P372->FieldComputerScience :In
+P372->TopicLargeLanguageModels :About
+MarceloArenas->P373 :Wrote
+P373->FieldComputerScience :In
+BarbaraPoblete->P374 :Wrote
+P374->FieldBiochemistryGeneticsAndMolecularBiology :In
+HugoRojas->P375 :Wrote
+AntoniaFonckLarrain->P375 :Wrote
+DarwinSanhueza->P375 :Wrote
+DomingoMery->P375 :Wrote
+JocelynDunstan->P375 :Wrote
+P375->FieldSocialSciences :In
+P375->TopicArtificialIntelligence :About
+P375->TopicTransitionalJustice :About
+P375->TopicGraphrag :About
+P375->TopicKnowledgeGraphs :About
+P375->P265 :Cites
+P375->P411 :Cites
+RenzoAngles->P376 :Wrote
+P376->FieldComputerScience :In
+P376->TopicLargeLanguageModels :About
+P376->TopicSemanticErrors :About
+AndresAbeliuk->P377 :Wrote
+NaimBro->P377 :Wrote
+P377->FieldComputerScience :In
+P377->TopicLargeLanguageModels :About
+P377->TopicChile :About
+SebastianValenzuela->P378 :Wrote
+P378->FieldSocialSciences :In
+P378->TopicJournalists :About
+LuisMiranda->P379 :Wrote
+MatiasToro->P379 :Wrote
+FedericoOlmedo->P379 :Wrote
+JocelynDunstan->P379 :Wrote
+P379->FieldComputerScience :In
+P379->TopicDifferentialPrivacy :About
+P379->TopicElectronicHealthRecords :About
+P379->TopicLargeLanguageModels :About
+P379->TopicClinicalTextGeneration :About
+IsabelHilliger->P380 :Wrote
+JorgeBaier->P380 :Wrote
+P380->FieldComputerScience :In
+CarlaAlberti->P381 :Wrote
+P381->FieldSocialSciences :In
+P381->TopicMovimientoAlSocialismoMas :About
+P381->TopicEvoMorales :About
+P381->TopicPoliticalPolarization :About
+P381->TopicIndigenousMovements :About
+P381->P228 :Cites
+P381->P316 :Cites
+DiegoArroyuelo->P382 :Wrote
+JoseMCazorla->P382 :Wrote
+GonzaloNavarro->P382 :Wrote
+P382->FieldComputerScience :In
+P382->TopicJoinOfGraphs :About
+P382->TopicGraphDatabases :About
+P382->TopicRegularPathQueries :About
+P382->TopicWikidata :About
+P382->P189 :Cites
+P382->P216 :Cites
+P382->P293 :Cites
+P382->P341 :Cites
+TomasDiaz->P383 :Wrote
+KenjiMaillard->P383 :Wrote
+NicolasTabareau->P383 :Wrote
+EricTanter->P383 :Wrote
+TheoWinterhalter->P383 :Wrote
+P383->FieldComputerScience :In
+P383->TopicDependentTypeTheory :About
+P383->TopicCoq :About
+P383->TopicProofAssistants :About
+P383->TopicMetatheory :About
+SergioToro->P384 :Wrote
+P384->FieldSocialSciences :In
+P384->TopicPoliticalParties :About
+P384->P57 :Cites
+P384->P283 :Cites
+FabianVillena->P385 :Wrote
+FelipeBravoMarquez->P385 :Wrote
+JocelynDunstan->P385 :Wrote
+P385->FieldComputerScience :In
+P385->TopicElectronicHealthRecords :About
+IvaniaDonosoGuzman->P386 :Wrote
+DenisParra->P386 :Wrote
+KatrienVerbert->P386 :Wrote
+P386->FieldSocialSciences :In
+P386->TopicLargeLanguageModels :About
+SebastianFerrada->P387 :Wrote
+P387->FieldComputerScience :In
+DomingoMery->P388 :Wrote
+HugoRojas->P388 :Wrote
+JocelynDunstan->P388 :Wrote
+P388->FieldComputerScience :In
+P388->TopicTransitionalJustice :About
+P388->P375 :Cites
+P388->P411 :Cites
+LuisMiranda->P389 :Wrote
+ClaudioAracena->P389 :Wrote
+FabianVillena->P389 :Wrote
+JocelynDunstan->P389 :Wrote
+P389->FieldComputerScience :In
+P389->TopicClinicalTextGeneration :About
+P389->TopicLargeLanguageModels :About
+BarbaraPoblete->P390 :Wrote
+P390->FieldComputerScience :In
+P390->TopicSchemaEvolution :About
+P390->TopicLlmAgents :About
+AndreasHarth->P391 :Wrote
+OlafHartig->P391 :Wrote
+AidanHogan->P391 :Wrote
+KatjaHose->P391 :Wrote
+P391->FieldComputerScience :In
+P391->TopicAccessControlPolicies :About
+P391->TopicInteroperability :About
+MarceloArenas->P392 :Wrote
+P392->FieldComputerScience :In
+P392->TopicNegation :About
+P392->TopicBrevity :About
+P392->P272 :Cites
+LeopoldoBertossi->P393 :Wrote
+FaroukToumani->P393 :Wrote
+P393->FieldComputerScience :In
+P393->TopicMissingData :About
+P393->TopicMissingDataMechanisms :About
+P393->TopicQueryAnswering :About
+P393->TopicRelationalDatabases :About
+P393->TopicBayesianNetworks :About
+P393->TopicProbabilisticDatabases :About
+LeopoldoBertossi->P394 :Wrote
+FaroukToumani->P394 :Wrote
+P394->FieldComputerScience :In
+P394->TopicMissingData :About
+P394->TopicMissingDataMechanisms :About
+P394->TopicRelationalDatabases :About
+P394->TopicBayesianNetworks :About
+P394->TopicProbabilisticDatabases :About
+NicolasTabareau->P395 :Wrote
+EricTanter->P395 :Wrote
+TheoWinterhalter->P395 :Wrote
+P395->FieldComputerScience :In
+P395->TopicConsistency :About
+P395->TopicProofAssistants :About
+P395->TopicCoq :About
+SebastianValenzuela->P396 :Wrote
+P396->FieldPsychology :In
+P396->TopicGenerativeAi :About
+SergioToro->P397 :Wrote
+P397->FieldSocialSciences :In
+P397->TopicDemocracy :About
+SebastianValenzuela->P398 :Wrote
+P398->FieldSocialSciences :In
+P398->TopicMisinformation :About
+P398->TopicSocialMedia :About
+ClaudioGutierrez->P399 :Wrote
+P399->FieldSocialSciences :In
+NaimBro->P400 :Wrote
+JuanPabloLuna->P400 :Wrote
+P400->FieldSocialSciences :In
+P400->TopicChileanCongress :About
+P400->TopicSocioeconomicStatus :About
+P400->TopicPoliticalRepresentation :About
+P400->P277 :Cites
+P400->P297 :Cites
+P400->P340 :Cites
+HugoRojas->P401 :Wrote
+P401->FieldSocialSciences :In
+P401->Topic2019ChileanProtests :About
+P401->TopicConstitutionalReform :About
+P401->P265 :Cites
+XimenaOrchard->P402 :Wrote
+MagdalenaSaldana->P402 :Wrote
+P402->FieldSocialSciences :In
+P402->TopicNewsConsumption :About
+VicenteLermanda->P403 :Wrote
+MaximilianoOjeda->P403 :Wrote
+JuanReutter->P403 :Wrote
+P403->FieldComputerScience :In
+P403->TopicKnowledgeGraphConstruction :About
+P403->P268 :Cites
+JorgeBaier->P404 :Wrote
+P404->FieldComputerScience :In
+NicolasBrandstetter->P405 :Wrote
+FelipeBravoMarquez->P405 :Wrote
+FedericoOlmedo->P405 :Wrote
+P405->FieldComputerScience :In
+P405->TopicLargeLanguageModels :About
+PabloBarcelo->P406 :Wrote
+MatthiasLanzinger->P406 :Wrote
+MiguelRomero->P406 :Wrote
+P406->FieldComputerScience :In
+P406->TopicConjunctiveQueries :About
+P406->TopicUnionsOfConjunctiveQueries :About
+AndreaRodriguezTastets->P407 :Wrote
+P407->FieldSocialSciences :In
+SebastianFerrada->P408 :Wrote
+MatiasToro->P408 :Wrote
+P408->FieldComputerScience :In
+P408->TopicGraphQueryLanguages :About
+P408->TopicPropertyGraphs :About
+P408->TopicGraphDatabases :About
+P408->TopicStaticTypeSystems :About
+P408->TopicQueryOptimization :About
+P408->P174 :Cites
+P408->P63 :Cites
+P408->P177 :Cites
+P408->P189 :Cites
+P408->P216 :Cites
+P408->P268 :Cites
+P408->P288 :Cites
+P408->P313 :Cites
+P408->P310 :Cites
+P408->P328 :Cites
+P408->P352 :Cites
+YahyaSad->P409 :Wrote
+RenzoAngles->P409 :Wrote
+VojtechMerunka->P409 :Wrote
+RobertoGarcia->P409 :Wrote
+P409->FieldComputerScience :In
+P409->TopicSchemaDesign :About
+P409->TopicRuleBasedClassification :About
+P409->P212 :Cites
+P409->P313 :Cites
+JoseFuentesSepulveda->P410 :Wrote
+P410->FieldComputerScience :In
+P410->TopicCompactDataStructures :About
+P410->TopicPlanarGraphs :About
+DarwinSanhueza->P411 :Wrote
+DomingoMery->P411 :Wrote
+AntoniaFonckLarrain->P411 :Wrote
+HugoRojas->P411 :Wrote
+JocelynDunstan->P411 :Wrote
+P411->FieldArtsAndHumanities :In
+P411->TopicGraphrag :About
+P411->TopicKnowledgeGraphs :About
+P411->TopicPinochetDictatorship :About
+P411->P268 :Cites
+SusanaEyheramendy->P412 :Wrote
+P412->FieldMathematics :In
+P412->TopicTimeSeriesForecasting :About
+YahyaSad->P413 :Wrote
+RenzoAngles->P413 :Wrote
+VojtechMerunka->P413 :Wrote
+P413->FieldComputerScience :In
+P413->TopicSchemaDesign :About
+P413->TopicRuleBasedClassification :About
+P413->P212 :Cites
+P413->P313 :Cites
+RicardoBaezaYates->P414 :Wrote
+P414->FieldSocialSciences :In
+HansLobel->P415 :Wrote
+P415->FieldAgriculturalAndBiologicalSciences :In
+ClaudioGutierrez->P416 :Wrote
+P416->FieldSocialSciences :In
+P416->TopicPinochetDictatorship :About
+JocelynDunstan->P417 :Wrote
+P417->FieldMedicine :In
+P417->TopicDomainAdaptation :About
+PabloMessina->P418 :Wrote
+CeciliaBesa->P418 :Wrote
+DenisParra->P418 :Wrote
+AlvaroSoto->P418 :Wrote
+P418->FieldComputerScience :In
+P418->TopicVisionLanguageModels :About
+P418->TopicLlmAgents :About
+PabloBarcelo->P419 :Wrote
+AlexanderKozachinskiy->P419 :Wrote
+MatthiasLanzinger->P419 :Wrote
+P419->FieldComputerScience :In
+P419->TopicGraphNeuralNetworks :About
+P419->P253 :Cites
+AlmaPedro->P420 :Wrote
+AtsukoGalaz->P420 :Wrote
+DomingoMery->P420 :Wrote
+P420->FieldMedicine :In
+AlmaPedro->P421 :Wrote
+AtsukoGalaz->P421 :Wrote
+LeonelHidalgo->P421 :Wrote
+CristianNavarreteDechent->P421 :Wrote
+DomingoMery->P421 :Wrote
+P421->FieldMedicine :In
+P421->P319 :Cites
+MarceloMendoza->P422 :Wrote
+JorgeBaier->P422 :Wrote
+P422->FieldComputerScience :In
+GonzaloNavarro->P423 :Wrote
+AndresAbeliuk->P423 :Wrote
+P423->FieldMathematics :In
+P423->TopicLosslessCompression :About
+P423->P165 :Cites
+AndresAbeliuk->P424 :Wrote
+P424->FieldPhysicsAndAstronomy :In
+P424->TopicOpinionDynamics :About
+GonzaloNavarro->P425 :Wrote
+FranciscoJavierVidalOlivares->P425 :Wrote
+P425->FieldMathematics :In
+JuanReutter->P426 :Wrote
+DomagojVrgoc->P426 :Wrote
+P426->FieldComputerScience :In
+P426->TopicRegularPathQueries :About
+P426->TopicLowerBounds :About
+P426->TopicGraphDatabases :About
+P426->P63 :Cites
+P426->P76 :Cites
+P426->P177 :Cites
+P426->P189 :Cites
+P426->P216 :Cites
+P426->P280 :Cites
+P426->P365 :Cites
+FranciscoJavierVidalOlivares->P427 :Wrote
+GonzaloNavarro->P427 :Wrote
+P427->FieldMathematics :In
+P427->TopicPatternMatching :About
+P427->TopicSpaceTimeTradeoff :About
+TamaraQuiroga->P428 :Wrote
+FelipeBravoMarquez->P428 :Wrote
+ValentinBarriere->P428 :Wrote
+P428->FieldComputerScience :In
+P428->TopicAlgorithmicFairness :About
+P428->TopicLargeLanguageModels :About
+P428->TopicDomainAdaptation :About
+P428->P210 :Cites
+HansLobel->P429 :Wrote
+P429->FieldComputerScience :In
+P429->TopicSantiagoDeChile :About
+P429->P202 :Cites
+P429->P270 :Cites
+LeopoldoBertossi->P430 :Wrote
+P430->FieldComputerScience :In
+P430->TopicExplainableAi :About
+P430->P38 :Cites
+P430->P96 :Cites
+P430->P272 :Cites
+LeonidOLibkin->P431 :Wrote
+VictorMarsault->P431 :Wrote
+WimMartens->P431 :Wrote
+FilipMurlak->P431 :Wrote
+DomagojVrgoc->P431 :Wrote
+P431->FieldComputerScience :In
+P431->P76 :Cites
+P431->P288 :Cites
+SebastianFerrada->P432 :Wrote
+OlafHartig->P432 :Wrote
+P432->FieldComputerScience :In
+P432->TopicRdfStar :About
+NicolasBuzeta->P433 :Wrote
+FelipeDelRio->P433 :Wrote
+DenisParra->P433 :Wrote
+HansLobel->P433 :Wrote
+RodrigoToroIcarte->P433 :Wrote
+P433->FieldComputerScience :In
+P433->TopicVisionLanguageModels :About
+P433->TopicLargeLanguageModels :About
+CristianRiveros->P434 :Wrote
+P434->FieldComputerScience :In
+P434->TopicBrevity :About
+P434->TopicKnowledgeCompilation :About
+P434->TopicComputationalComplexity :About
+P434->P314 :Cites
+HugoRojas->P435 :Wrote
+P435->FieldSocialSciences :In
+P435->Topic2019ChileanProtests :About
+P435->TopicStateViolence :About
+P435->TopicRuleOfLaw :About
+P435->P308 :Cites
+RicardoBaezaYates->P436 :Wrote
+P436->FieldMathematics :In
+P436->TopicInformationRetrieval :About
+P436->TopicComputationalBiology :About
+CristianRiveros->P437 :Wrote
+P437->FieldComputerScience :In
+P437->TopicQueryProcessing :About
+P437->TopicCountingQueries :About
+P437->TopicRelationalDatabases :About
+P437->P193 :Cites
+P437->P189 :Cites
+P437->P280 :Cites
+GabrielKessler->P438 :Wrote
+GabrielVommaro->P438 :Wrote
+JuanPabloLuna->P438 :Wrote
+CarlaAlberti->P438 :Wrote
+P438->FieldSocialSciences :In
+P438->TopicPoliticalDiscontent :About
+P438->TopicDemocraticBacksliding :About
+P438->TopicLatinAmerica :About
+P438->TopicPoliticalElites :About
+AdrianGomezBrandon->P439 :Wrote
+GonzaloNavarro->P439 :Wrote
+P439->FieldComputerScience :In
+P439->TopicJoinQueries :About
+P439->TopicLowerBounds :About
+P439->P280 :Cites
+P439->P341 :Cites
+AdrianGomezBrandon->P440 :Wrote
+GonzaloNavarro->P440 :Wrote
+P440->FieldComputerScience :In
+P440->TopicRegularPathQueries :About
+P440->TopicGraphTraversal :About
+P440->P216 :Cites
+P440->P280 :Cites
+P440->P288 :Cites
+P440->P298 :Cites
+P440->P314 :Cites
+P440->P312 :Cites
+P440->P330 :Cites
+AidanHogan->P441 :Wrote
+OraLassila->P441 :Wrote
+P441->FieldComputerScience :In
+P441->TopicSemanticWeb :About
+P441->TopicArtificialIntelligence :About
+P441->P391 :Cites
+IsabelHilliger->P442 :Wrote
+JorgeBaier->P442 :Wrote
+P442->FieldSocialSciences :In
+AdrianGomezBrandon->P443 :Wrote
+AidanHogan->P443 :Wrote
+GonzaloNavarro->P443 :Wrote
+P443->FieldComputerScience :In
+P443->TopicSparql :About
+P443->TopicGraphQueryLanguages :About
+P443->TopicPropertyGraphs :About
+P443->TopicQueryOptimization :About
+P443->P127 :Cites
+P443->P175 :Cites
+P443->P189 :Cites
+P443->P212 :Cites
+P443->P216 :Cites
+P443->P293 :Cites
+P443->P165 :Cites
+P443->P288 :Cites
+P443->P312 :Cites
+P443->P310 :Cites
+P443->P341 :Cites
+P443->P347 :Cites
+P443->P358 :Cites
+MarceloMendoza->P444 :Wrote
+P444->FieldSocialSciences :In
+P444->TopicGenerativeAi :About
+P444->TopicGpt4 :About
+DiegoArroyuelo->P445 :Wrote
+GonzaloNavarro->P445 :Wrote
+JuanReutter->P445 :Wrote
+P445->FieldComputerScience :In
+P445->TopicDynamicGraphs :About
+P445->TopicIndexStructures :About
+P445->TopicTemporalQueryLanguages :About
+P445->P189 :Cites
+P445->P216 :Cites
+P445->P341 :Cites
+P445->P347 :Cites
+IvaniaDonosoGuzman->P446 :Wrote
+DenisParra->P446 :Wrote
+KatrienVerbert->P446 :Wrote
+P446->FieldComputerScience :In
+P446->TopicExplainableAi :About
+CristianMeza->P447 :Wrote
+SusanaEyheramendy->P447 :Wrote
+P447->FieldBiochemistryGeneticsAndMolecularBiology :In

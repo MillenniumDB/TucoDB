@@ -33,7 +33,7 @@ ORDER BY ?p.name
   joins and weighting lexical against vector evidence, with optional stemming (EN/ES), a
   block-compressed backend for large corpora, and `REINDEX` maintenance.
 - **ACID transactions:** one writer and many readers, with a journal for crash recovery.
-- **Optional server:** an HTTP/JSON server with remote clients, a browser admin UI and an
+- **Optional server:** an HTTP/JSON server with remote clients, a web UI and an
   MCP server for AI agents.
 
 ## Try it in 60 seconds
@@ -81,11 +81,11 @@ with tucodb.open_or_create("demo.db") as db:
         print(row["object.title"], round(row["score"], 4))
 ```
 
-**Command line & Admin UI** (using the bundled sample dataset [examples/demo.qm](examples/demo.qm)):
+**Command line & web UI** (using the bundled sample dataset [examples/demo.qm](examples/demo.qm)):
 
 ```bash
 tucodb import examples/demo.qm demo.db
-tucodb ui demo.db           # opens demo.db in the browser Admin UI
+tucodb ui demo.db           # opens demo.db in the web UI
 ```
 
 ## Get started
@@ -99,7 +99,7 @@ Pick the guide for how you want to use TucoDB:
 | Embed it in **Python** (or talk to a server from Python) | [Python guide](bindings/python/README.md) |
 | Embed it in **Node.js / TypeScript** | [Node.js guide](bindings/node/README.md) |
 | Run it **in the browser** with WebAssembly | [Browser guide](bindings/wasm/README.md) |
-| Run it as a **server** (HTTP API, Docker, admin UI, MCP) | [Server guide](docs/guides/server.md) |
+| Run it as a **server** (HTTP API, Docker, web UI, MCP) | [Server guide](docs/guides/server.md) |
 | Talk to a server from **TypeScript / the browser** | [TypeScript client](bindings/client-ts/README.md) |
 
 > **Installation.** TucoDB is distributed on PyPI (`pip install tucodb`), npm (`tucodb`,

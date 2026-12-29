@@ -99,7 +99,9 @@ jobs:
 
   build-cli:
     name: Build CLI & Server (${{ matrix.target }})
-    needs: verify-version
+    needs:
+      - verify-version
+      - build-wasm
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -134,12 +136,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      # tucodb embeds the Admin UI assets (assets/ui) at compile time via the default `ui` feature.
-      - name: Build Admin UI assets
-        working-directory: ui
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-        run: npm install && npm run build
+      # tucodb embeds ui/ at compile time (`ui` feature): this is its browser engine, built by build-wasm.
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-engine
+          path: ui/vendor/tucodb
       - name: Build CLI (Linux glibc ${{ matrix.glibc }})
         if: matrix.glibc
         run: cargo zigbuild --release --locked --bin tucodb --target ${{ matrix.target }}.${{ matrix.glibc }}
@@ -177,7 +178,9 @@ jobs:
 
   build-python-wheels:
     name: Build Python Wheel (${{ matrix.target }})
-    needs: verify-version
+    needs:
+      - verify-version
+      - build-wasm
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -194,6 +197,11 @@ jobs:
             manylinux: ""
     steps:
       - uses: actions/checkout@v4
+      # tucodb embeds ui/ at compile time (`ui` feature): this is its browser engine, built by build-wasm.
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-engine
+          path: ui/vendor/tucodb
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -210,10 +218,17 @@ jobs:
 
   build-python-sdist:
     name: Build Python sdist
-    needs: verify-version
+    needs:
+      - verify-version
+      - build-wasm
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # tucodb embeds ui/ at compile time (`ui` feature): this is its browser engine, built by build-wasm.
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-engine
+          path: ui/vendor/tucodb
       - name: Build sdist
         uses: PyO3/maturin-action@v1
         with:
@@ -226,7 +241,9 @@ jobs:
 
   build-node-addons:
     name: Build Node Addon (${{ matrix.triple }})
-    needs: verify-version
+    needs:
+      - verify-version
+      - build-wasm
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -245,6 +262,11 @@ jobs:
             triple: win32-x64-msvc
     steps:
       - uses: actions/checkout@v4
+      # tucodb embeds ui/ at compile time (`ui` feature): this is its browser engine, built by build-wasm.
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-engine
+          path: ui/vendor/tucodb
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_target }}
@@ -278,7 +300,9 @@ jobs:
   # macOS ARM64 runner queue; pass use_hosted_macos=true on workflow_dispatch to use macos-latest.
   build-macos:
     name: Build macOS (CLI, Server, Node, Python)
-    needs: verify-version
+    needs:
+      - verify-version
+      - build-wasm
     runs-on: ${{ inputs.use_hosted_macos && 'macos-latest' || fromJSON('["self-hosted", "macOS", "ARM64"]') }}
     steps:
       - uses: actions/checkout@v4
@@ -307,11 +331,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Build Admin UI assets
-        working-directory: ui
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-        run: npm install && npm run build
+      # tucodb embeds ui/ at compile time (`ui` feature): this is its browser engine, built by build-wasm.
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-engine
+          path: ui/vendor/tucodb
       - name: Build & package macOS CLI (arm64 + x64)
         shell: bash
         env:
@@ -432,6 +456,13 @@ jobs:
       - name: Typecheck and run Node WASM tests
         working-directory: bindings/wasm
         run: npm run typecheck && npm test
+      - name: Copy the engine for the web UI, which the other builds embed
+        run: node ui/scripts/vendor-wasm.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-engine
+          path: ui/vendor/tucodb
+          if-no-files-found: error
       - name: Stage @tucodb/wasm npm package
         shell: bash
         run: |
@@ -614,6 +645,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # tucodb embeds ui/ at compile time (`ui` feature): this is its browser engine, built by build-wasm.
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-engine
+          path: ui/vendor/tucodb
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Verify crate tarball

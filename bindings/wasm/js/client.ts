@@ -6,6 +6,8 @@ import type {
   GraphBundle,
   GraphFileMap,
   GraphFilesInput,
+  ExportProgress,
+  ImportProgress,
   ImportQmOptions,
   ImportSummary,
   MutationSummary,
@@ -21,7 +23,6 @@ import type {
 import { TucoError, QueryResult, Row } from "./types.js";
 import { decodeIpcStream, type ColumnarBatch, type IpcResult } from "./ipc.js";
 import {
-  fromWire,
   onPortError,
   onPortMessage,
   toWire,
@@ -33,6 +34,8 @@ import {
 } from "./protocol.js";
 
 const DEFAULT_STREAM_BATCH_SIZE = 512;
+/** Rows per message when a whole result is loaded: between messages, `streamCancel` gets through. */
+const COLLECT_BATCH_SIZE = 8192;
 
 export interface ClientOptions {
   /**
@@ -55,7 +58,11 @@ export interface ClientOptions {
 type PendingCall = {
   resolve: (res: WorkerResponsePayload) => void;
   reject: (err: Error) => void;
+  onProgress?: (progress: ImportProgress | ExportProgress) => void;
 };
+
+/** Each request only gets the progress of its own kind. */
+type ProgressListener = ((progress: ImportProgress | ExportProgress) => void) | undefined;
 
 type CleanupTarget =
   | { kind: "db"; dbId: number }
@@ -227,6 +234,10 @@ export class TucoClient implements AsyncDisposable {
       const msg = raw as WorkerResponse;
       const call = this.#pending.get(msg.id);
       if (!call) return;
+      if ("progress" in msg) {
+        call.onProgress?.(msg.progress);
+        return;
+      }
       this.#pending.delete(msg.id);
       if (msg.ok) {
         call.resolve(msg.result);
@@ -326,18 +337,20 @@ export class TucoClient implements AsyncDisposable {
   }
 
   /** @internal */
-  _call(reqWithoutId: WorkerRequestBody, transfer?: Transferable[]): Promise<WorkerResponsePayload> {
+  _call(
+    reqWithoutId: WorkerRequestBody,
+    transfer?: Transferable[],
+    onProgress?: (progress: ImportProgress | ExportProgress) => void,
+  ): Promise<WorkerResponsePayload> {
     if (this.#closed) {
       return Promise.reject(new TucoError("ERR_TUCODB_IO", "TucoClient is closed"));
     }
     const id = this.#nextReqId++;
     return new Promise<WorkerResponsePayload>((resolve, reject) => {
       this.#pending.set(id, {
-        resolve: (result) => {
-          if ("rows" in result) result.rows.forEach(fromWire);
-          resolve(result);
-        },
+        resolve,
         reject,
+        onProgress,
       });
       try {
         const req = { ...reqWithoutId, id } as WorkerRequest;
@@ -466,26 +479,27 @@ export class TucoClient implements AsyncDisposable {
     return new Database(this, res.dbId, res.path, res.readOnly, res.storage);
   }
 
-  /** Bulk-import a Quad Model (`.qm`) string directly into OPFS or Memory storage in the Worker. */
+  /** Bulk-import Quad Model (`.qm`) data, as a string or a `File`/`Blob` (also compressed, read in pieces), directly into OPFS or Memory storage in the Worker. */
   async importQm(
-    qmText: string,
+    source: string | Blob,
     path: string,
     options?: ImportQmOptions,
   ): Promise<ImportSummary> {
-    const res = await this._call({ op: "importQm", qmText, path, options });
+    const { onProgress, ...rest } = options ?? {};
+    const res = await this._call({ op: "importQm", source, path, options: rest }, undefined, onProgress as ProgressListener);
     if (res.op !== "importQm") {
       throw new TucoError("ERR_TUCODB_IO", "Unexpected importQm response");
     }
     return res.summary;
   }
 
-  /** Bulk-import a Quad Model (`.qm`) string into `path` and immediately open the resulting database. */
+  /** Bulk-import Quad Model (`.qm`) data, as a string or a `File`/`Blob` (also compressed, read in pieces), into `path` and immediately open the resulting database. */
   async importQmAndOpen(
-    qmText: string,
+    source: string | Blob,
     path: string,
     options?: ImportQmOptions,
   ): Promise<{ db: Database; summary: ImportSummary }> {
-    const summary = await this.importQm(qmText, path, options);
+    const summary = await this.importQm(source, path, options);
     const db = await this.open(path, {
       storage: options?.storage,
       bufferPoolMb: options?.bufferPoolMb,
@@ -597,24 +611,16 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
     this.#buffer = [];
     this.#cursor = 0;
     try {
-      const res = await this.#client._call({
-        op: "streamNextBatch",
-        streamId: this.#streamId,
-        batchSize: size - out.length,
-      });
-      if (res.op !== "streamNextBatch") {
-        throw new TucoError("ERR_TUCODB_IO", "Unexpected streamNextBatch response");
-      }
-      for (const vals of res.rows) {
-        out.push(new Row(this.#columns, vals));
-      }
-      if (res.done) {
-        this.#markClosed();
+      const bytes = await this.nextBatchIpc(size - out.length);
+      if (bytes !== null) {
+        for (const vals of decodeIpcStream(bytes).toRows()) {
+          out.push(new Row(this.#columns, vals));
+        }
       }
       return out;
     } catch (err) {
-      this.#markClosed();
-      throw remapCancelError(err, this.#ctrl);
+      await this.close();
+      throw err;
     }
   }
 
@@ -647,27 +653,15 @@ export class AsyncRowStream implements AsyncIterable<Row>, AsyncDisposable {
   }
 
   async collect(): Promise<QueryResult> {
-    const rows: QueryValue[][] = [];
-    while (this.#cursor < this.#buffer.length) {
-      rows.push(this.#buffer[this.#cursor++]!);
-    }
+    const rows = this.#buffer.slice(this.#cursor);
     this.#buffer = [];
     this.#cursor = 0;
-    if (this.#done || this.#closed) {
-      return new QueryResult(this.#columns, rows);
+    for (;;) {
+      const bytes = await this.nextBatchIpc(COLLECT_BATCH_SIZE);
+      if (bytes === null) break;
+      for (const vals of decodeIpcStream(bytes).toRows()) rows.push(vals);
     }
-    try {
-      const res = await this.#client._call({ op: "streamCollect", streamId: this.#streamId });
-      this.#markClosed();
-      if (res.op !== "query") {
-        throw new TucoError("ERR_TUCODB_IO", "Unexpected streamCollect response");
-      }
-      for (const r of res.rows) rows.push(r);
-      return new QueryResult(this.#columns, rows);
-    } catch (err) {
-      this.#markClosed();
-      throw remapCancelError(err, this.#ctrl);
-    }
+    return new QueryResult(this.#columns, rows);
   }
 
   async cancel(): Promise<void> {
@@ -780,10 +774,10 @@ export class WriteTransaction implements AsyncDisposable {
       );
     }
     const res = await this.#client._call({ op: "txQuery", txId: this.#txId, mql, params });
-    if (res.op !== "query") {
+    if (res.op !== "queryIpc") {
       throw new TucoError("ERR_TUCODB_IO", "Unexpected txQuery response");
     }
-    return new QueryResult(res.columns, res.rows);
+    return decodeIpcStream(res.bytes).toQueryResult();
   }
 
   async commit(): Promise<void> {
@@ -866,29 +860,7 @@ export class Database implements AsyncDisposable {
 
   /** Execute an MQL read query asynchronously in the Worker. */
   async query(mql: string, params?: Params, options?: QueryOptions): Promise<QueryResult> {
-    this.#ensureOpen();
-    const ctrl = createCancelControl(options, this.#client.sabSupported, (timedOut) => {
-      if (timedOut && !this.#client.sabSupported && options?.terminateOnTimeout) {
-        this.#client._terminateForTimeout();
-      }
-    });
-    try {
-      const res = await this.#client._call({
-        op: "query",
-        dbId: this.#dbId,
-        mql,
-        params,
-        cancelFlag: ctrl.cancelFlag,
-      });
-      if (res.op !== "query") {
-        throw new TucoError("ERR_TUCODB_IO", "Unexpected query response");
-      }
-      return new QueryResult(res.columns, res.rows);
-    } catch (err) {
-      throw remapCancelError(err, ctrl);
-    } finally {
-      ctrl.cleanup();
-    }
+    return decodeIpcStream(await this.queryIpc(mql, params, options)).toQueryResult();
   }
 
   /**
@@ -1155,6 +1127,36 @@ export class Database implements AsyncDisposable {
     return res.bundle;
   }
 
+  /**
+   * The whole database as a `Blob` with the contents of its `.db` file, for a download or to store it
+   * elsewhere (`openFromFile`). Copied in pieces, so it also works for databases larger than memory.
+   */
+  async exportFile(): Promise<Blob> {
+    this.#ensureOpen();
+    const res = await this.#client._call({ op: "exportFile", dbId: this.#dbId });
+    if (res.op !== "exportFile") {
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected exportFile response");
+    }
+    return res.file;
+  }
+
+  /**
+   * The graph as `.qm` text in a `Blob`: nodes, edges and their properties, tensors included, but not
+   * the secondary indexes. `onProgress` tells how much is written. To cancel it, terminate the client.
+   */
+  async exportQm(options?: { onProgress?: (progress: ExportProgress) => void }): Promise<Blob> {
+    this.#ensureOpen();
+    const res = await this.#client._call(
+      { op: "exportQm", dbId: this.#dbId },
+      undefined,
+      options?.onProgress as ProgressListener,
+    );
+    if (res.op !== "exportQm") {
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected exportQm response");
+    }
+    return res.file;
+  }
+
   /** Close this database handle immediately, releasing Worker resources and any Web Lock. */
   async close(): Promise<void> {
     if (this.#closed) return;
@@ -1249,20 +1251,20 @@ export async function openFromBundle(
   return (await getDefaultClient()).openFromBundle(path, bundle, options);
 }
 
-/** Bulk-import a Quad Model (`.qm`) string into the default Dedicated Web Worker. */
+/** Bulk-import Quad Model (`.qm`) data, as a string or a `File`/`Blob` (also compressed, read in pieces), into the default Dedicated Web Worker. */
 export async function importQm(
-  qmText: string,
+  source: string | Blob,
   path: string,
   options?: ImportQmOptions,
 ): Promise<ImportSummary> {
-  return (await getDefaultClient()).importQm(qmText, path, options);
+  return (await getDefaultClient()).importQm(source, path, options);
 }
 
-/** Bulk-import a Quad Model (`.qm`) string into the default Dedicated Web Worker and open it. */
+/** Bulk-import Quad Model (`.qm`) data, as a string or a `File`/`Blob` (also compressed, read in pieces), into the default Dedicated Web Worker and open it. */
 export async function importQmAndOpen(
-  qmText: string,
+  source: string | Blob,
   path: string,
   options?: ImportQmOptions,
 ): Promise<{ db: Database; summary: ImportSummary }> {
-  return (await getDefaultClient()).importQmAndOpen(qmText, path, options);
+  return (await getDefaultClient()).importQmAndOpen(source, path, options);
 }

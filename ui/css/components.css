@@ -1,0 +1,450 @@
+/* Reusable components. Panels build these through js/dom.js; add new ones here first. */
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: var(--ctl-h); padding: 0 10px;
+  border-radius: var(--r2);
+  color: var(--tx2); white-space: nowrap;
+  transition: background .15s, color .15s, transform .1s;
+}
+.btn:hover { background: var(--s2); color: var(--tx); }
+.btn:active { transform: translateY(1px); }
+.btn[disabled] { opacity: .4; pointer-events: none; }
+.btn.icon { width: var(--ctl-h); padding: 0; justify-content: center; }
+.btn.sm { height: calc(var(--ctl-h) - 6px); padding: 0 7px; font-size: .92em; }
+.btn.sm.icon { width: calc(var(--ctl-h) - 6px); padding: 0; }
+.btn.primary {
+  background: var(--acc); color: var(--acc-tx); font-weight: 650;
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / .2), 0 4px 14px -6px var(--acc);
+}
+.btn.primary:hover { background: var(--acc-2); color: var(--acc-tx); }
+.btn.danger { background: color-mix(in oklch, var(--bad) 16%, transparent); color: var(--bad); font-weight: 600; }
+.btn.outline { border: 1px solid var(--line-2); }
+.btn kbd { margin-left: 2px; }
+.btn.block { width: 100%; justify-content: center; height: calc(var(--ctl-h) + 6px); font-weight: 600; color: var(--tx); }
+.btn.block .ic { color: var(--acc); }
+
+/* Ping: a button that is the next step pulses a ring and wears the accent until used. */
+.btn.ping { position: relative; color: var(--acc); background: var(--acc-soft); }
+.btn.ping::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 0 0 var(--acc); animation: ping 1.8s var(--ease) infinite;
+}
+@keyframes ping { 0% { box-shadow: 0 0 0 0 var(--acc-line); } 70%, 100% { box-shadow: 0 0 0 8px transparent; } }
+@media (prefers-reduced-motion: reduce) { .btn.ping::after { animation: none; box-shadow: 0 0 0 2px var(--acc-line); } }
+
+/* ---------- Find widget (editor, Ctrl+F) ----------
+   A small frosted card floating at the editor's top right. The option toggles sit inside the
+   find field, like a search box with its own switches. */
+.find-bar {
+  display: flex; align-items: stretch; gap: 2px; padding: 5px 5px 5px 2px;
+  border-radius: var(--r3); background: var(--glass); box-shadow: var(--pop-shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5);
+  font-family: var(--font-ui); animation: pop .14s var(--ease);
+}
+.find-expand { width: 18px; display: grid; place-items: center; border-radius: var(--r1); color: var(--tx3); }
+.find-expand:hover { background: var(--s2); color: var(--tx); }
+.find-expand .ic { width: 13px; height: 13px; transition: transform .15s var(--ease); }
+.find-expand[aria-expanded="true"] .ic { transform: rotate(90deg); }
+.find-rows { display: flex; flex-direction: column; gap: 4px; }
+.find-row { display: flex; align-items: center; gap: 2px; }
+.find-row[hidden] { display: none; }
+
+.find-field {
+  display: flex; align-items: center; gap: 1px; width: 260px; height: 26px; padding: 0 3px 0 8px; margin-right: 4px;
+  border-radius: var(--r2); border: 1px solid var(--line); background: var(--s0); cursor: text;
+  transition: border-color .15s, box-shadow .15s;
+}
+.find-field:focus-within { border-color: var(--acc-line); box-shadow: 0 0 0 3px var(--acc-soft); }
+.find-field.bad, .find-field.bad:focus-within { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 15%, transparent); }
+.find-field input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; font: 12.5px var(--font-mono); color: var(--tx); }
+.find-field input::placeholder { color: var(--tx3); font-family: var(--font-ui); }
+
+.find-opt {
+  height: 20px; min-width: 22px; padding: 0 4px; border-radius: var(--r1);
+  font: 600 11px var(--font-ui); color: var(--tx3); transition: background .15s, color .15s;
+}
+.find-opt:hover { background: var(--s2); color: var(--tx); }
+.find-opt[aria-pressed="true"] { background: var(--acc-soft); color: var(--acc); box-shadow: inset 0 0 0 1px var(--acc-line); }
+.find-opt.word { text-decoration: underline; text-underline-offset: 2px; }
+.find-opt.re { font-family: var(--font-mono); }
+
+/* Fixed width, sized for its longest text ("No results", "999/999+"), so the buttons never shift. */
+.find-count { flex: none; box-sizing: content-box; width: 10ch; padding: 0 4px; text-align: center; overflow: hidden; font: 500 11.5px var(--font-mono); color: var(--tx3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.find-count.none { color: var(--bad); }
+
+.split-btn { display: inline-flex; }
+.split-btn > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-btn > .menu-wrap > .btn { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 5px; border-left: 1px solid oklch(0 0 0 / .18); }
+
+.sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; flex: none; }
+.grow { flex: 1; min-width: 8px; }
+
+/* ---------- Badges, chips, dots ---------- */
+.badge {
+  display: inline-flex; align-items: center; height: 17px; padding: 0 6px;
+  border-radius: 99px; font: 600 10px var(--font-ui); letter-spacing: .03em;
+  background: var(--s3); color: var(--tx2); text-transform: uppercase;
+}
+.badge.acc { background: var(--acc-soft); color: var(--acc); }
+.count { font: 500 11px var(--font-mono); color: var(--tx3); margin-left: auto; }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: calc(var(--ctl-h) - 4px); padding: 0 9px;
+  border-radius: 99px; border: 1px solid var(--line);
+  background: var(--s2); color: var(--tx2); font-size: .95em;
+}
+.chip:hover { border-color: var(--line-2); color: var(--tx); }
+
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ok) 20%, transparent); }
+.dot.idle { background: var(--tx3); box-shadow: none; }
+.dot.bad { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 20%, transparent); }
+.chip b { font-weight: 600; color: var(--tx); }
+.chip :is(b, .chip-place) { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-place { font-size: .92em; color: var(--tx3); }
+.chip .ic { width: 14px; height: 14px; }
+
+/* The icon of a server with how it is doing on its corner (shell/place.js) */
+.srv-ic { position: relative; flex: none; display: inline-grid; place-items: center; }
+.srv-ic > i { position: absolute; right: -2px; bottom: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--tx3); box-shadow: 0 0 0 1.5px var(--s1); }
+.srv-ic.ready > i { background: var(--ok); }
+.srv-ic.failed > i { background: var(--bad); }
+.srv-ic.auth > i { background: var(--warn); }
+
+/* ---------- Inputs ---------- */
+.input {
+  height: var(--ctl-h); min-width: 0; padding: 0 9px;
+  border-radius: var(--r2); border: 1px solid var(--line);
+  background: var(--s0); outline: 0;
+  transition: border-color .15s, box-shadow .15s;
+}
+.input:focus { border-color: var(--acc-line); box-shadow: 0 0 0 3px var(--acc-soft); }
+.input-ic { position: relative; display: flex; align-items: center; }
+.input-ic .ic { position: absolute; left: 9px; width: 14px; height: 14px; color: var(--tx3); pointer-events: none; }
+.input-ic .input { width: 100%; padding-left: 29px; }
+
+.field { margin-bottom: 14px; }
+.field > label { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 12px; color: var(--tx2); }
+.field .input { width: 100%; }
+.field small { display: block; margin-top: 5px; font-size: 11px; color: var(--tx3); }
+
+/* ---------- Segmented control ---------- */
+.seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--r2); background: var(--s0); border: 1px solid var(--line); }
+.seg button { height: calc(var(--ctl-h) - 6px); padding: 0 10px; border-radius: calc(var(--r2) - 2px); color: var(--tx3); font-size: .92em; display: inline-flex; align-items: center; gap: 6px; }
+.seg button:hover { color: var(--tx); }
+.seg button[aria-pressed="true"] { background: var(--s2); color: var(--tx); box-shadow: 0 1px 2px oklch(0 0 0 / .15), inset 0 0 0 1px var(--line-2); }
+
+/* ---------- Tabs (small, inside a panel) ---------- */
+.tabs { display: flex; align-items: center; gap: 2px; }
+.tabs > button {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: calc(var(--ctl-h) - 2px); padding: 0 10px;
+  border-radius: var(--r2); color: var(--tx3); white-space: nowrap;
+}
+.tabs > button:hover { color: var(--tx); background: var(--s2); }
+.tabs > button[aria-selected="true"] { color: var(--tx); background: var(--s2); box-shadow: inset 0 0 0 1px var(--line); }
+.tabs .badge { height: 16px; }
+
+/* ---------- Menus ---------- */
+.menu-wrap { position: relative; display: inline-flex; }
+.menu {
+  display: none; position: absolute; top: calc(100% + 6px); left: 0; z-index: 40;
+  min-width: 230px; padding: 5px;
+  border-radius: var(--r3); background: var(--s1); box-shadow: var(--pop-shadow);
+  animation: pop .14s var(--ease);
+}
+.menu.right { left: auto; right: 0; }
+.menu-wrap.open > .menu { display: block; }
+.menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px; border-radius: var(--r2); color: var(--tx2); text-align: left; }
+.menu button:hover { background: var(--s2); color: var(--tx); }
+.menu button[disabled] { opacity: .45; pointer-events: none; }
+.menu button small { display: block; font-size: 11px; color: var(--tx3); }
+.menu button kbd { margin-left: auto; }
+.menu button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.menu button .tick { color: var(--acc); }
+.menu button[aria-checked="true"] { color: var(--tx); }
+.menu hr { border: 0; height: 1px; margin: 4px 2px; background: var(--line); }
+@keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+
+/* ---------- Explorer sections (js/shell/sections.js, on dockview's Paneview) ---------- */
+/* Headers are full-width bands, so sections read as containers and not as more rows of the tree. */
+.sections .dv-pane-header { background: var(--s2); border-block: 1px solid var(--line); cursor: pointer; }
+.sections .dv-view:not(:first-child) .dv-pane > .dv-pane-header { border-top: 0; }
+.sections .dv-pane-header:hover { background: color-mix(in oklch, var(--s2) 70%, var(--tx) 6%); }
+.sec-head {
+  display: flex; align-items: center; gap: 6px; height: 100%; padding: 0 8px 0 12px; box-sizing: border-box;
+  font: 700 11px/1 var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--tx2);
+}
+.dv-pane-header:hover .sec-head { color: var(--tx); }
+.sec-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sec-head .chev { flex: none; width: 14px; height: 14px; color: var(--tx3); transition: transform .2s var(--ease); }
+.sec-head.open .chev { transform: rotate(90deg); }
+.sec-head .btn { margin-left: auto; }
+.sec-head .count + .btn { margin-left: 4px; }
+.sec-head .count { margin-left: auto; }
+.sec-body { padding: 4px 6px 10px; }
+/* Opening or closing animates: dockview sets dv-animated for 200 ms then (not while dragging a line),
+   and places each section by top and height. Not on the first layout, while saved sizes are applied. */
+.sections.sections-ready .dv-pane-container.dv-animated .dv-view { transition: top .2s var(--ease), height .2s var(--ease); }
+.sections:not(.sections-ready) .dv-view { transition: none !important; }
+
+/* ---------- Empty states ---------- */
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 18px 12px; text-align: center; color: var(--tx3); font-size: 12px; }
+.empty > .ic { width: 22px; height: 22px; color: var(--tx2); }
+.empty b { color: var(--tx2); font-weight: 600; font-size: 13px; }
+.empty.big { height: 100%; min-height: 160px; font-size: 13px; }
+.empty.big > .ic { width: 28px; height: 28px; }
+.empty > .btn { margin-top: 8px; }
+
+/* ---------- Toast ---------- */
+.toast {
+  position: fixed; left: 50%; bottom: 22px; z-index: 90;
+  display: flex; align-items: center; gap: 8px; padding: 9px 14px;
+  border-radius: var(--r3); background: var(--s3); color: var(--tx); box-shadow: var(--pop-shadow);
+  opacity: 0; transform: translate(-50%, 20px); pointer-events: none;
+  transition: .25s var(--ease);
+}
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+.toast .ic { color: var(--acc); }
+
+/* ---------- Tasks: downloads and checks going on (js/shell/tasks.js), above the toast ---------- */
+.tasks { position: fixed; left: 50%; bottom: 66px; z-index: 90; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.task {
+  display: flex; align-items: center; gap: 9px; padding: 6px 7px 6px 13px; max-width: min(560px, 92vw);
+  border: 1px solid var(--line-2); border-radius: var(--r3); background: var(--s3); color: var(--tx); box-shadow: var(--pop-shadow);
+}
+.task > span:not(.spinner) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task small { flex: none; min-width: 52px; font-variant-numeric: tabular-nums; color: var(--tx3); }
+.task small:empty { display: none; }
+
+/* ---------- Notices (inline errors and notes) ---------- */
+.notice {
+  display: flex; gap: 10px; margin: 10px; padding: 10px 12px;
+  border-radius: var(--r2); border: 1px solid var(--line); background: var(--s0); color: var(--tx2);
+}
+.notice > .ic { flex: none; width: 16px; height: 16px; margin-top: 1px; }
+.notice > div { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.notice b { color: var(--tx); font-weight: 650; }
+.notice pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: var(--fs-code)/1.55 var(--font-mono); color: var(--tx); }
+.notice.bad { border-color: color-mix(in oklch, var(--bad) 40%, transparent); background: color-mix(in oklch, var(--bad) 8%, var(--s1)); }
+.notice.bad > .ic { color: var(--bad); }
+.notice.warn > .ic { color: var(--warn); }
+.notice.ok > .ic { color: var(--ok); }
+.notice-actions { display: flex; gap: 6px; margin-top: 4px; }
+.notice.warn { border-color: color-mix(in oklch, var(--warn) 40%, transparent); }
+.notice.info > .ic { color: var(--acc); }
+
+/* ---------- Drop zone (the whole zone is clickable) ---------- */
+.drop {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 14px; text-align: center; font-size: 12px; color: var(--tx3); cursor: pointer;
+  border: 1.5px dashed var(--line-2); border-radius: var(--r3); outline: 0;
+  transition: border-color .2s, background .2s, color .2s;
+}
+.drop .ic { width: 20px; height: 20px; margin-bottom: 4px; color: var(--tx2); transition: color .2s, transform .2s var(--ease); }
+.drop b { color: var(--acc); font-weight: 600; }
+.drop small { font-size: 11.5px; }
+.drop:hover, .drop:focus-visible, .drop.over { border-color: var(--acc-line); background: var(--acc-soft); color: var(--tx2); }
+.drop:hover .ic, .drop:focus-visible .ic, .drop.over .ic { color: var(--acc); }
+.drop.over { border-style: solid; }
+.drop.over .ic { transform: translateY(-2px); }
+
+/* ---------- Lists (sidebar items) ---------- */
+.list { display: flex; flex-direction: column; gap: 1px; }
+:is(.list, .tree) .item {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px 5px 26px;
+  border-radius: var(--r2); color: var(--tx2); text-align: left;
+}
+:is(.list, .tree) .item .ic { width: 14px; height: 14px; color: var(--tx3); }
+:is(.list, .tree) .item:hover { background: var(--s2); color: var(--tx); }
+:is(.list, .tree) .item[aria-current="true"] { background: var(--acc-soft); color: var(--tx); }
+:is(.list, .tree) .item[aria-current="true"] .ic { color: var(--acc); }
+:is(.list, .tree) .item.loading, :is(.list, .tree) .item.loading:hover { background: none; color: var(--tx3); cursor: default; }
+:is(.list, .tree) .item .muted { font-size: 11px; color: var(--tx3); }
+
+/* Small spinner, the size of a list icon */
+.spinner {
+  flex: none; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--acc); animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+
+.v-null { color: var(--tx3); font-style: italic; }
+.v-num { color: var(--syn-num); text-align: right !important; font-variant-numeric: tabular-nums; }
+.v-str { color: var(--tx); }
+.v-bool { color: var(--syn-kw); }
+.v-node, .v-edge, .v-path { color: var(--syn-lab); }
+.v-list, .v-dict, .v-tensor { color: var(--syn-fn); }
+
+/* ---------- Messages ---------- */
+.msgs { display: flex; flex-direction: column; }
+.msg { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid var(--line); color: var(--tx2); }
+.msg .ic { flex: none; width: 14px; height: 14px; }
+.msg time { font: 500 11.5px var(--font-mono); color: var(--tx3); }
+.msg.ok .ic { color: var(--ok); }
+.msg.bad .ic { color: var(--bad); }
+.msg.warn .ic { color: var(--warn); }
+.msg .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .took { font: 500 11.5px var(--font-mono); color: var(--tx3); font-variant-numeric: tabular-nums; }
+
+/* ---------- Context menu and confirm dialog (dom.js) ---------- */
+.menu-wrap.ctx { position: fixed; z-index: 80; display: block; }
+.menu-wrap.ctx > .menu { position: static; display: block; margin: 0; }
+.menu button.danger, .menu button.danger .ic { color: var(--bad); }
+.menu button.danger:hover { background: color-mix(in oklch, var(--bad) 12%, transparent); }
+
+.dialog {
+  width: min(400px, calc(100vw - 32px)); padding: 20px 20px 16px; border: 1px solid var(--line); border-radius: var(--r4);
+  background: var(--s1); color: var(--tx); box-shadow: var(--pop-shadow); animation: pop .16s var(--ease);
+}
+.dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(var(--backdrop-blur)); backdrop-filter: blur(var(--backdrop-blur)); }
+.dialog { overflow: visible; } /* a dropdown's list may reach past it */
+.dialog h2 { margin: 0 0 8px; font: 700 15px var(--font-ui); }
+.dialog p { margin: 0; color: var(--tx2); line-height: 1.5; }
+:is(.dialog, .dialog-new) > .input { width: 100%; }
+:is(.dialog, .dialog-new) > :is(.input, .pick-wrap, .dialog-error) + .dialog-label { margin-top: 14px; }
+.dialog-new { margin-top: 14px; }
+/* Collections to save a snippet in (shell/snippet-dialog.js), grouped by the database they are for */
+.pick-list { max-height: 260px; overflow-y: auto; padding: 5px; border: 1px solid var(--line); border-radius: var(--r3); background: var(--s0); }
+.pick-list button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 9px; border-radius: var(--r2); text-align: left; color: var(--tx2); }
+.pick-list button:hover { background: var(--s2); color: var(--tx); }
+.pick-list button > span { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
+.pick-list button small { font-size: 11px; color: var(--tx3); }
+.pick-list button .tick { visibility: hidden; color: var(--acc); }
+.pick-list button[aria-checked="true"] { background: var(--acc-soft); color: var(--tx); }
+.pick-list button[aria-checked="true"] .tick { visibility: visible; }
+.pick-list hr { border: 0; height: 1px; margin: 5px 2px; background: var(--line); }
+/* A dropdown that looks like a field (shell/picker.js) */
+.pick-wrap { display: flex; }
+.input.pick { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; cursor: pointer; }
+.pick-face { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.pick-face > b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-face > small { flex: none; font-size: 11.5px; color: var(--tx3); }
+.pick-face > .ic { flex: none; width: 15px; height: 15px; color: var(--tx2); }
+.pick-chev { flex: none; width: 14px; height: 14px; color: var(--tx3); transition: transform .15s var(--ease); }
+.pick-wrap.open .pick-chev { transform: rotate(180deg); }
+.pick-wrap > .menu { width: 100%; min-width: 0; max-height: 240px; overflow-y: auto; }
+.pick-list small .ic { width: 11px; height: 11px; margin-right: 4px; vertical-align: -1px; color: inherit; }
+.pick-group .ic { width: 12px; height: 12px; }
+.pick-group b { font-weight: 650; color: var(--tx); }
+.pick-group { display: flex; align-items: center; gap: 5px; padding: 7px 9px 3px; font-size: 11px; font-weight: 600; color: var(--tx3); }
+.optional { margin-left: 6px; color: var(--tx3); font-size: 11px; }
+/* An icon in a collection's color (menus, lists of them) */
+:is(.menu, .pick-list) .ic[class*="coll-"] { color: var(--coll); fill: color-mix(in oklch, var(--coll) 22%, transparent); }
+.dialog .input.bad { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 16%, transparent); }
+/* A row of color swatches (dom.js swatchRow): the picked one ringed */
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.swatch-pick {
+  width: 22px; height: 22px; border-radius: 50%; background: var(--coll); cursor: pointer;
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, black 12%, transparent); transition: box-shadow .12s, transform .12s;
+}
+.swatch-pick:hover { transform: scale(1.1); }
+.swatch-pick[aria-checked="true"] { box-shadow: 0 0 0 2px var(--s1), 0 0 0 4px var(--coll); }
+.swatch-pick:focus-visible { outline: 2px solid var(--acc); outline-offset: 5px; }
+.dialog-error { margin-top: 6px; white-space: pre-line; font-size: 12px; color: var(--bad); }
+.dialog-label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--tx2); }
+.dialog-form .input { width: 100%; }
+.dialog-form .input + .dialog-label { margin-top: 14px; }
+.dialog-form small { display: block; margin-top: 5px; font-size: 11px; color: var(--tx3); }
+.dialog > p + .dialog-label { margin-top: 14px; }
+.dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.dialog-foot .btn { min-width: 84px; justify-content: center; }
+.dialog .btn.danger { background: var(--bad); color: oklch(1 0 0); box-shadow: 0 4px 14px -6px var(--bad); }
+.dialog .btn.danger:hover { background: color-mix(in oklch, var(--bad) 88%, black); }
+
+/* Dialogs about losing a database (shell/db-actions.js): what goes, a way to keep it, typing its name */
+.dialog-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.dialog-head h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.dialog-badge { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: color-mix(in oklch, var(--bad) 16%, transparent); color: var(--bad); }
+.dialog-badge .ic { width: 17px; height: 17px; }
+.lose {
+  padding: 10px 12px; border: 1px solid color-mix(in oklch, var(--bad) 35%, transparent); border-radius: var(--r2);
+  background: color-mix(in oklch, var(--bad) 8%, transparent); font-size: 12.5px; line-height: 1.55; color: var(--tx2); overflow-wrap: anywhere;
+}
+.lose b, .dialog p b { color: var(--tx); font-weight: 650; }
+.lose + .dialog-label { margin-top: 14px; }
+.keep-row {
+  display: flex; align-items: center; gap: 11px; width: 100%; margin-top: 12px; padding: 9px 12px; text-align: left;
+  border: 1px solid var(--line-2); border-radius: var(--r2); background: var(--s0); color: var(--tx); transition: border-color .15s;
+}
+.keep-rows .keep-row { margin-top: 6px; }
+.keep-work { position: relative; }
+.keep-work.busy .keep-row { padding-right: 44px; }
+.keep-cancel { position: absolute; right: 8px; bottom: 0; top: 6px; width: 28px; height: 28px; margin: auto 0; display: grid; place-items: center; border-radius: var(--r2); color: var(--tx2); }
+.keep-cancel:hover { background: var(--s2); color: var(--tx); }
+.keep-cancel .ic { width: 14px; height: 14px; }
+.keep-work:not(.busy) .keep-cancel { display: none; }
+.keep-row:not([disabled]):hover { border-color: var(--acc); }
+.keep-row .ic { flex: none; width: 16px; height: 16px; color: var(--acc); }
+.keep-row > span { min-width: 0; overflow-wrap: anywhere; }
+.keep-row b { display: block; font-size: 12.5px; font-weight: 650; }
+.keep-row small { font-size: 11.5px; color: var(--tx3); }
+.keep-row.ok :is(.ic, b) { color: var(--ok); }
+.dialog .problems { max-height: 220px; overflow: auto; margin: 12px 0 0; padding: 9px 11px; border-radius: var(--r2); background: var(--s0); font: 12px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+/* Deleting all of a place: what goes, and a button to hold, which fills up meanwhile */
+.all-list { max-height: 150px; overflow-y: auto; margin: 10px 0 0; padding: 0 12px; list-style: none; font-size: 12.5px; }
+.all-list li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.all-list .ic { flex: none; width: 14px; height: 14px; color: var(--tx3); }
+.all-list span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog p.all-kept { margin: 8px 0 0; font-size: 12px; color: var(--tx3); }
+.btn.hold { position: relative; overflow: hidden; touch-action: none; user-select: none; }
+.btn.hold > span { position: relative; }
+.btn.hold > i { position: absolute; inset: 0; background: oklch(0 0 0 / .32); transform: scaleX(0); transform-origin: left; transition: transform .2s var(--ease); }
+.btn.hold.holding > i { transform: scaleX(1); transition: transform var(--hold) linear; }
+.dialog-label.also-label { margin-top: 14px; }
+.also-list { max-height: 172px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: var(--r2); background: var(--s0); }
+.also-row { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 12px; text-align: left; color: var(--tx); font-size: 12.5px; }
+.also-row + .also-row { border-top: 1px solid var(--line); }
+.also-row:hover { background: var(--s2); }
+.also-row > .ic { flex: none; width: 15px; height: 15px; color: var(--coll); }
+.also-row b { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.also-row small { flex: none; font-size: 11.5px; color: var(--tx3); }
+.type-over { position: relative; font: 600 16px var(--font-mono); letter-spacing: .05em; }
+.type-over input {
+  width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r2); outline: none;
+  background: var(--s0); color: transparent; caret-color: var(--bad); font: inherit; letter-spacing: inherit;
+}
+.type-over input::selection { color: transparent; background: color-mix(in oklch, var(--bad) 30%, transparent); }
+.type-over input:focus { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 16%, transparent); }
+.type-over-clip { position: absolute; inset: 0 13px; z-index: 1; display: flex; align-items: center; overflow: hidden; pointer-events: none; }
+.type-over-text { white-space: pre; color: color-mix(in oklch, var(--tx3) 65%, transparent); }
+.type-over-text .right { color: var(--bad); }
+.type-over-text .wrong { border-radius: 3px; background: var(--bad); color: oklch(1 0 0); }
+.type-over-bar { height: 3px; margin-top: 7px; border-radius: 2px; background: var(--s2); overflow: hidden; }
+.type-over-bar i { display: block; height: 100%; width: 0; background: var(--bad); transition: width .12s; }
+
+/* Inline rename in a list (Explorer) */
+:is(.list, .tree) .item.editing { padding-top: 3px; padding-bottom: 3px; background: none; }
+:is(.list, .tree) .item.editing .input { flex: 1; height: 24px; padding: 0 6px; font: 12.5px var(--font-mono); }
+:is(.list, .tree) .item.editing.bad .input { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 12%, transparent); }
+:is(.list, .tree) .item-error { margin: 0 8px 4px 26px; font-size: 11px; color: var(--bad); }
+
+/* A toggle-like button that is on (the query toolbar's bookmark, when the tab is a saved snippet) */
+.btn.on { color: var(--acc); }
+.btn.on .ic { fill: currentColor; }
+
+/* Submenus (an entry with items, js/dom.js): open to the right, or the left if there is no room */
+.menu-sub { position: relative; }
+.menu-sub > .menu.sub { max-height: min(60vh, 420px); overflow-y: auto; top: -5px; left: calc(100% + 2px); min-width: 190px; }
+.menu-sub.open > .menu.sub { display: block; }
+.menu-sub.flip > .menu.sub { left: auto; right: calc(100% + 2px); }
+.menu-sub.open > button { background: var(--s2); color: var(--tx); }
+.menu button .sub-chev { width: 13px; height: 13px; margin-left: auto; color: var(--tx3); }
+
+/* Collection colors (snippets.js COLORS): --coll for whatever shows one; .swatch is a dot of it */
+.coll-red    { --coll: light-dark(oklch(0.6 0.19 25),  oklch(0.72 0.16 25)); }
+.coll-orange { --coll: light-dark(oklch(0.66 0.17 55), oklch(0.76 0.15 55)); }
+.coll-yellow { --coll: light-dark(oklch(0.72 0.15 90), oklch(0.84 0.14 92)); }
+.coll-green  { --coll: light-dark(oklch(0.6 0.15 150), oklch(0.76 0.15 150)); }
+.coll-teal   { --coll: light-dark(oklch(0.6 0.11 195), oklch(0.76 0.11 195)); }
+.coll-blue   { --coll: light-dark(oklch(0.56 0.16 255), oklch(0.72 0.14 255)); }
+.coll-purple { --coll: light-dark(oklch(0.56 0.17 300), oklch(0.74 0.14 300)); }
+.coll-pink   { --coll: light-dark(oklch(0.62 0.18 350), oklch(0.76 0.14 350)); }
+.ic.swatch { display: grid; place-items: center; }
+.ic.swatch::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--coll); }
+
+/* A collapsed section shows only its title and count: its buttons appear when it is open */
+.sec-head:not(.open) .btn { display: none; }

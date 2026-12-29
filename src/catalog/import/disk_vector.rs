@@ -1,34 +1,25 @@
-#[cfg(feature = "bulk-import")]
 use std::cmp::Reverse;
-#[cfg(feature = "bulk-import")]
 use std::collections::BinaryHeap;
-#[cfg(feature = "bulk-import")]
-use std::fs::File;
-use std::io::Write;
-#[cfg(feature = "bulk-import")]
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-#[cfg(feature = "bulk-import")]
-use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
 
+use super::spill::{SpillDir, SpillFile};
 use crate::error::Result;
 use crate::platform::time::Instant;
 use crate::storage::bplus_tree::Record;
-#[cfg(feature = "bulk-import")]
-use crate::storage::bplus_tree::bulk_load::bulk_load_fallible;
-use crate::storage::bplus_tree::bulk_load::{BulkLoadResult, StatsProcessor, bulk_load};
+use crate::storage::bplus_tree::bulk_load::{
+    BulkLoadResult, StatsProcessor, bulk_load, bulk_load_fallible,
+};
+use crate::storage::vfs::Vfs;
 
 /// Maximum number of sorted runs merged in a single pass.
-#[cfg(feature = "bulk-import")]
 const MAX_MERGE_WAYS: usize = 64;
 /// Upper bound on records buffered per stream/run during merging and B+Tree streaming.
-#[cfg(feature = "bulk-import")]
 const MAX_IO_BUFFER_TUPLES: usize = 16_384;
 
 /// A contiguous sorted run stored inside a temporary runs file.
-#[cfg(feature = "bulk-import")]
 #[derive(Clone, Copy)]
 struct RunSpan {
     byte_offset: u64,
@@ -36,7 +27,6 @@ struct RunSpan {
 }
 
 /// Chunked reader for a single sorted run inside a shared runs file.
-#[cfg(feature = "bulk-import")]
 struct RunCursor<const N: usize> {
     next_byte_offset: u64,
     remaining_tuples: u64,
@@ -44,7 +34,6 @@ struct RunCursor<const N: usize> {
     pos: usize,
 }
 
-#[cfg(feature = "bulk-import")]
 impl<const N: usize> RunCursor<N> {
     fn new(span: RunSpan, buf_cap: usize) -> Self {
         let initial_cap = (span.tuple_count.min(buf_cap as u64)) as usize;
@@ -56,7 +45,7 @@ impl<const N: usize> RunCursor<N> {
         }
     }
 
-    fn next_record(&mut self, file: &mut File, buf_cap: usize) -> Result<Option<[u8; N]>> {
+    fn next_record(&mut self, file: &mut SpillFile, buf_cap: usize) -> Result<Option<[u8; N]>> {
         if self.pos < self.buf.len() {
             let rec = self.buf[self.pos];
             self.pos += 1;
@@ -79,18 +68,16 @@ impl<const N: usize> RunCursor<N> {
 }
 
 /// Buffered streaming iterator over `Record<N>` entries stored sequentially in a file.
-#[cfg(feature = "bulk-import")]
 struct DiskRecordIter<'a, const N: usize> {
-    file: &'a mut File,
+    file: &'a mut SpillFile,
     remaining_tuples: u64,
     buf_cap: usize,
     buf: Vec<[u8; N]>,
     pos: usize,
 }
 
-#[cfg(feature = "bulk-import")]
 impl<'a, const N: usize> DiskRecordIter<'a, N> {
-    fn new(file: &'a mut File, total_tuples: u64, buf_cap: usize) -> Self {
+    fn new(file: &'a mut SpillFile, total_tuples: u64, buf_cap: usize) -> Self {
         let buf_cap = buf_cap.max(1);
         let initial_cap = (total_tuples.min(buf_cap as u64)) as usize;
         Self {
@@ -103,7 +90,6 @@ impl<'a, const N: usize> DiskRecordIter<'a, N> {
     }
 }
 
-#[cfg(feature = "bulk-import")]
 impl<const N: usize> Iterator for DiskRecordIter<'_, N> {
     type Item = Result<Record<N>>;
 
@@ -601,38 +587,32 @@ fn keep_last_by_prefix<const N: usize>(
 
 /// Merge-heap entry ordered by `(rec[..key_len], run_idx)`. Runs are numbered in input order,
 /// so among equal keys the entry from the earliest input pops first.
-#[cfg(feature = "bulk-import")]
 struct MergeEntry<const N: usize> {
     rec: [u8; N],
     run_idx: usize,
     key_len: usize,
 }
 
-#[cfg(feature = "bulk-import")]
 impl<const N: usize> MergeEntry<N> {
     fn key(&self) -> (&[u8], usize) {
         (&self.rec[..self.key_len], self.run_idx)
     }
 }
 
-#[cfg(feature = "bulk-import")]
 impl<const N: usize> PartialEq for MergeEntry<N> {
     fn eq(&self, other: &Self) -> bool {
         self.key() == other.key()
     }
 }
 
-#[cfg(feature = "bulk-import")]
 impl<const N: usize> Eq for MergeEntry<N> {}
 
-#[cfg(feature = "bulk-import")]
 impl<const N: usize> PartialOrd for MergeEntry<N> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-#[cfg(feature = "bulk-import")]
 impl<const N: usize> Ord for MergeEntry<N> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.key().cmp(&other.key())
@@ -641,11 +621,10 @@ impl<const N: usize> Ord for MergeEntry<N> {
 
 /// Merges a batch of sorted, locally deduplicated runs from `runs_file` into `out_file`,
 /// deduplicating across runs according to `mode` (`Skip` is treated as `Full`).
-#[cfg(feature = "bulk-import")]
 fn merge_batch<const N: usize>(
-    runs_file: &mut File,
+    runs_file: &mut SpillFile,
     batch: &[RunSpan],
-    out_file: &mut File,
+    out_file: &mut SpillFile,
     per_buf_tuples: usize,
     mode: DedupMode,
     on_discard: &mut dyn FnMut(&[u8; N]),
@@ -754,13 +733,12 @@ fn merge_batch<const N: usize>(
 /// Records can be permuted, externally sorted, deduplicated, and streamed into B+Trees.
 pub struct DiskVector<const N: usize> {
     records: Vec<[u8; N]>,
-    #[cfg(feature = "bulk-import")]
-    tmp_dir: Option<PathBuf>,
-    #[cfg(feature = "bulk-import")]
-    tmp_file: Option<File>,
+    /// Where to spill; `None` keeps everything in memory.
+    spill: Option<SpillDir>,
+    /// Holds the records once they were spilled. `None` while they are all in `records`.
+    tmp_file: Option<SpillFile>,
     current_permutation: [usize; N],
     total_tuples: u64,
-    #[cfg(feature = "bulk-import")]
     mem_limit_tuples: usize,
 }
 
@@ -773,13 +751,10 @@ impl<const N: usize> DiskVector<N> {
         }
         Self {
             records: Vec::new(),
-            #[cfg(feature = "bulk-import")]
-            tmp_dir: None,
-            #[cfg(feature = "bulk-import")]
+            spill: None,
             tmp_file: None,
             current_permutation: perm,
             total_tuples: 0,
-            #[cfg(feature = "bulk-import")]
             mem_limit_tuples: usize::MAX,
         }
     }
@@ -791,7 +766,8 @@ impl<const N: usize> DiskVector<N> {
     pub fn new_with_temp_dir<P: AsRef<Path>>(temp_dir: P, mem_limit_tuples: usize) -> Result<Self> {
         let mem_limit_tuples = mem_limit_tuples.max(1);
         let tmp_dir = temp_dir.as_ref().to_path_buf();
-        let file = tempfile::tempfile_in(&tmp_dir)?;
+        let spill = SpillDir::Os(tmp_dir);
+        let file = spill.create()?;
 
         let mut perm = [0usize; N];
         for (i, p) in perm.iter_mut().enumerate() {
@@ -800,7 +776,7 @@ impl<const N: usize> DiskVector<N> {
 
         Ok(Self {
             records: Vec::with_capacity(mem_limit_tuples.min(100_000)),
-            tmp_dir: Some(tmp_dir),
+            spill: Some(spill),
             tmp_file: Some(file),
             current_permutation: perm,
             total_tuples: 0,
@@ -820,6 +796,19 @@ impl<const N: usize> DiskVector<N> {
         )))
     }
 
+    /// Like [`Self::new_with_temp_dir`], with the temporary files in `dir` of `vfs`. They are only
+    /// created once there are more than `mem_limit_tuples` records: fewer are sorted in memory.
+    pub fn new_with_vfs_dir(vfs: Vfs, dir: &Path, mem_limit_tuples: usize) -> Self {
+        Self {
+            spill: Some(SpillDir::Vfs {
+                vfs,
+                dir: dir.to_path_buf(),
+            }),
+            mem_limit_tuples: mem_limit_tuples.max(1),
+            ..Self::new_in_memory()
+        }
+    }
+
     pub fn len(&self) -> u64 {
         self.total_tuples
     }
@@ -833,26 +822,28 @@ impl<const N: usize> DiskVector<N> {
         self.records.push(record.0);
         self.total_tuples += 1;
 
-        #[cfg(feature = "bulk-import")]
-        if self.tmp_file.is_some() && self.records.len() >= self.mem_limit_tuples {
+        if self.spill.is_some() && self.records.len() >= self.mem_limit_tuples {
             self.flush_records_to_file()?;
         }
         Ok(())
     }
 
-    #[cfg(feature = "bulk-import")]
     fn flush_records_to_file(&mut self) -> Result<()> {
-        if let Some(file) = &mut self.tmp_file {
-            file.seek(SeekFrom::End(0))?;
-            file.write_all(self.records.as_flattened())?;
-            self.records.clear();
-        }
+        let Some(spill) = &self.spill else {
+            return Ok(());
+        };
+        let file = match &mut self.tmp_file {
+            Some(file) => file,
+            none => none.insert(spill.create()?),
+        };
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(self.records.as_flattened())?;
+        self.records.clear();
         Ok(())
     }
 
     /// Finalizes appends, ensuring all in-memory records are synced if disk-backed.
     pub fn finish_appends(&mut self) -> Result<()> {
-        #[cfg(feature = "bulk-import")]
         if self.tmp_file.is_some() {
             if !self.records.is_empty() {
                 self.flush_records_to_file()?;
@@ -896,13 +887,7 @@ impl<const N: usize> DiskVector<N> {
 
         let needs_reorder = self.current_permutation != *new_permutation;
 
-        #[cfg(feature = "bulk-import")]
-        let is_disk = self.tmp_file.is_some();
-        #[cfg(not(feature = "bulk-import"))]
-        let is_disk = false;
-
-        if is_disk {
-            #[cfg(feature = "bulk-import")]
+        if self.tmp_file.is_some() {
             self.reorder_and_sort_disk(&map_idx, needs_reorder, mode, on_discard)?;
         } else {
             // Pure in-memory vector: fused parallel permute + MSD radix sort
@@ -926,7 +911,6 @@ impl<const N: usize> DiskVector<N> {
         Ok(())
     }
 
-    #[cfg(feature = "bulk-import")]
     fn reorder_and_sort_disk(
         &mut self,
         map_idx: &[usize; N],
@@ -948,17 +932,17 @@ impl<const N: usize> DiskVector<N> {
             return Ok(());
         }
 
-        let tmp_dir = self
-            .tmp_dir
+        let spill = self
+            .spill
             .as_ref()
-            .expect("disk-backed DiskVector must have tmp_dir");
+            .expect("disk-backed DiskVector must have a spill directory");
         let mut source_file = self
             .tmp_file
             .take()
             .expect("disk-backed DiskVector must have tmp_file");
 
         // Phase 1: Split input into sorted, locally deduplicated runs of at most mem_limit_tuples.
-        let mut runs_file = tempfile::tempfile_in(tmp_dir)?;
+        let mut runs_file = spill.create()?;
         let mut runs: Vec<RunSpan> = Vec::new();
 
         source_file.seek(SeekFrom::Start(0))?;
@@ -996,7 +980,7 @@ impl<const N: usize> DiskVector<N> {
         let max_ways = self.mem_limit_tuples.clamp(2, MAX_MERGE_WAYS);
 
         while runs.len() > 1 {
-            let mut next_runs_file = tempfile::tempfile_in(tmp_dir)?;
+            let mut next_runs_file = spill.create()?;
             let mut next_runs = Vec::with_capacity(runs.len().div_ceil(max_ways));
 
             for batch in runs.chunks(max_ways) {
@@ -1086,7 +1070,6 @@ impl<const N: usize> DiskVector<N> {
             };
             self.reorder_and_sort_mode(new_permutation, mode, &mut |_| {})?;
         } else {
-            #[cfg(feature = "bulk-import")]
             if self.tmp_file.is_some() && !self.records.is_empty() {
                 self.flush_records_to_file()?;
             }
@@ -1138,7 +1121,6 @@ impl<const N: usize> DiskVector<N> {
         S: StatsProcessor<N>,
     {
         let t_write = Instant::now();
-        #[cfg(feature = "bulk-import")]
         let res = if let Some(file) = &mut self.tmp_file {
             file.seek(SeekFrom::Start(0))?;
             let buf_cap = self.mem_limit_tuples.clamp(1, MAX_IO_BUFFER_TUPLES);
@@ -1152,13 +1134,6 @@ impl<const N: usize> DiskVector<N> {
                 stat_processor,
             )?
         };
-        #[cfg(not(feature = "bulk-import"))]
-        let res = bulk_load(
-            writer,
-            self.records.iter().copied().map(Record::new),
-            first_leaf_page,
-            stat_processor,
-        )?;
         let write_secs = t_write.elapsed().as_secs_f64();
         Ok((res, write_secs))
     }
@@ -1214,6 +1189,36 @@ mod tests {
         );
         assert_eq!(disk_res, mem_res);
         assert_eq!(disk_bpt, mem_bpt);
+    }
+
+    #[test]
+    fn test_spill_into_a_vfs_only_past_the_limit_and_leave_no_files() {
+        let fs = crate::storage::vfs::mem::MemFs::new();
+        let vfs = Vfs::Memory(fs);
+        let dir = Path::new("/spill");
+        for (count, spills) in [(3u32, false), (250, true)] {
+            let mut disk_vec = DiskVector::<8>::new_with_vfs_dir(vfs.clone(), dir, 4);
+            let mut mem_vec = DiskVector::<8>::new_in_memory();
+            for i in 0..count {
+                let rec = make_record_8((i * 37) % 50, (i * 13) % 10);
+                disk_vec.push(rec).unwrap();
+                mem_vec.push(rec).unwrap();
+            }
+            disk_vec.finish_appends().unwrap();
+            assert_eq!(disk_vec.tmp_file.is_some(), spills);
+            for perm in [[0, 1, 2, 3, 4, 5, 6, 7], [4, 5, 6, 7, 0, 1, 2, 3]] {
+                let (mut disk_bpt, mut mem_bpt) = (Vec::new(), Vec::new());
+                let disk_res = disk_vec.create_bpt(&mut disk_bpt, &perm, 0, NoStat);
+                let mem_res = mem_vec.create_bpt(&mut mem_bpt, &perm, 0, NoStat);
+                assert_eq!(disk_res.unwrap(), mem_res.unwrap());
+                assert_eq!(disk_bpt, mem_bpt);
+            }
+            drop(disk_vec);
+            assert!(
+                vfs.read_dir_names(dir)
+                    .map_or(true, |names| names.is_empty())
+            );
+        }
     }
 
     #[test]

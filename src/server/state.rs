@@ -10,6 +10,8 @@ use super::db_manager::DatabaseManager;
 use super::error::ApiError;
 
 pub const DEFAULT_PORT: u16 = 7687;
+/// Port of `tucodb ui`, unless another program uses it.
+pub const DEFAULT_UI_PORT: u16 = 7688;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_MAX_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_MAX_JSON_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -42,7 +44,7 @@ pub struct ServerConfig {
     /// embedding a server around an already-open `Database` whose owner controls durability:
     /// flushing acquires the exclusive write gate and would block on an owner-held write tx.
     pub flush_on_shutdown: bool,
-    /// Serve the embedded Admin UI at `/ui` (only effective when compiled with the `ui` feature).
+    /// Serve the embedded web UI at `/ui` (only effective when compiled with the `ui` feature).
     pub serve_ui: bool,
     /// Allow the MCP `execute` (write) tool. MCP is read-only by default (`mcp` feature).
     pub mcp_allow_writes: bool,

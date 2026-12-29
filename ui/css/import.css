@@ -1,0 +1,135 @@
+/* The Import data drawer (js/shell/import.js, import-names.js) and the target for dropped files */
+.drawer-head h2 { flex: none; }
+.drawer-head h2 + small { font-size: 12px; color: var(--tx3); }
+.drawer-head .btn { margin-left: auto; }
+
+.step { margin-top: 14px; }
+.step + .step { margin-top: 24px; animation: step-in .22s var(--ease); }
+@keyframes step-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .step + .step { animation: none; } }
+.step-head { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; font-weight: 650; }
+.step-num {
+  flex: none; width: 19px; height: 19px; display: grid; place-items: center; border-radius: 50%;
+  font: 700 11px var(--font-ui); background: var(--acc-soft); color: var(--acc);
+}
+.step-num.ok { background: var(--acc); color: var(--acc-tx); }
+.step-num .ic { width: 11px; height: 11px; stroke-width: 3; }
+
+/* Choices as tiles, two in a row: the places, and the kinds of data */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tile {
+  display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; text-align: left;
+  border: 1px solid var(--line); border-radius: var(--r2); background: var(--s0); color: var(--tx);
+  transition: border-color .15s, background .15s;
+}
+.tile > span:last-child { min-width: 0; }
+.tile b { display: block; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile small { display: block; font-size: 11.5px; color: var(--tx3); overflow: hidden; text-overflow: ellipsis; }
+.tile .ic { flex: none; width: 18px; height: 18px; color: var(--tx3); }
+.tile:not([disabled], [aria-pressed="true"]):hover { border-color: var(--line-2); background: var(--s2); }
+.tile[disabled] { opacity: .55; cursor: not-allowed; }
+.tile[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); }
+.tile[aria-pressed="true"] .ic, .tiles.kinds .ic { color: var(--acc); }
+.tiles.places .tile { flex-direction: column; align-items: flex-start; gap: 7px; }
+.tiles.places .tile > span { max-width: 100%; }
+
+/* The servers, as a list under the two tiles of the browser */
+.place-list { margin-top: 10px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--s0); overflow: hidden; }
+.place-list-head { padding: 7px 12px; font-size: 11.5px; font-weight: 600; color: var(--tx3); }
+.place-list button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; border-top: 1px solid var(--line); text-align: left; color: var(--tx); }
+.place-list button:not([disabled]):hover { background: var(--s2); }
+.place-list button[disabled] { opacity: .55; cursor: not-allowed; }
+.place-list .ic { flex: none; width: 15px; height: 15px; color: var(--tx3); }
+.place-list b { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.place-list small { flex: none; margin-left: auto; font-size: 11.5px; color: var(--tx3); }
+.place-list > button > span:last-child { color: var(--tx2); }
+.place-list button[aria-pressed="true"] { background: var(--acc-soft); box-shadow: inset 3px 0 var(--acc); }
+.place-list button[aria-pressed="true"] .ic { color: var(--acc); }
+
+.imp-effect { margin: 12px 2px 14px; font-size: 12px; line-height: 1.5; color: var(--tx2); }
+
+/* The drop area takes the room left in the drawer, less once there are files under it */
+.imp-pick:not([hidden]) { display: flex; flex-direction: column; min-height: 100%; }
+.step.what:not([hidden]) { flex: 1; display: flex; flex-direction: column; }
+.files-panel:not([hidden]) { flex: 1; display: flex; flex-direction: column; }
+.files-panel .drop { flex: 1 0 auto; justify-content: center; min-height: 180px; font-size: 13px; }
+.files-panel .drop .ic { width: 28px; height: 28px; margin-bottom: 8px; }
+.files-panel .drop:has(+ .file-rows > *) { flex: none; min-height: 120px; }
+
+.file-rows { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.file-rows > div { display: flex; align-items: center; gap: 9px; padding: 4px 5px 4px 11px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--s0); }
+.file-rows .ic { flex: none; width: 14px; height: 14px; color: var(--tx3); }
+.file-rows span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.file-rows small { flex: none; font-size: 11.5px; color: var(--tx3); }
+.file-rows span small { display: block; color: var(--warn); }
+.file-rows .warn { border-color: color-mix(in oklch, var(--warn) 45%, transparent); }
+.file-rows .warn > .ic { color: var(--warn); }
+
+.sample-row.on, .sample-row.on:hover { background: var(--acc-soft); }
+.check-box { flex: none; width: 17px; height: 17px; display: grid; place-items: center; border: 1.5px solid var(--line-2); border-radius: var(--r1); }
+.on > .check-box { border-color: var(--acc); background: var(--acc); }
+.check-box .ic { width: 12px; height: 12px; stroke-width: 3; color: var(--acc-tx); }
+
+.imp-rejected {
+  display: flex; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: var(--r2);
+  border: 1px solid color-mix(in oklch, var(--warn) 40%, transparent); background: color-mix(in oklch, var(--warn) 8%, var(--s1));
+  font-size: 12px; color: var(--tx2);
+}
+.imp-rejected[hidden] { display: none; }
+.imp-rejected > .ic { flex: none; width: 15px; height: 15px; margin-top: 1px; color: var(--warn); }
+.imp-rejected > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.imp-rejected b { color: var(--tx); font-weight: 650; }
+
+/* Names: where they go, then a field for each */
+.imp-names { padding-top: 10px; }
+.imp-to { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; padding: 10px 12px; border-radius: var(--r2); background: var(--acc-soft); }
+.imp-to .ic { width: 16px; height: 16px; color: var(--acc); }
+.imp-name { margin-bottom: 14px; }
+.imp-name label { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; font-size: 12px; color: var(--tx2); }
+.imp-name label .ic { flex: none; width: 14px; height: 14px; color: var(--acc); }
+.imp-name label span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-name label small { color: var(--tx3); }
+.imp-name .input { width: 100%; font: 13px var(--font-mono); }
+.imp-name .input.bad { border-color: var(--bad); box-shadow: 0 0 0 3px color-mix(in oklch, var(--bad) 12%, transparent); }
+.imp-name .imp-msg { display: block; margin-top: 4px; font-size: 11.5px; color: var(--bad); }
+.imp-name .imp-msg:empty { display: none; }
+
+/* How each one went */
+.imp-result { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--s0); }
+.imp-result > span:nth-child(2) { flex: 1; min-width: 0; }
+.imp-result b { display: block; font-weight: 650; overflow-wrap: anywhere; }
+.imp-result small { font-size: 11.5px; color: var(--tx3); overflow-wrap: anywhere; }
+.imp-status { flex: none; width: 16px; height: 16px; display: grid; place-items: center; }
+.imp-status .ic { width: 16px; height: 16px; }
+.imp-result > .btn[hidden] { display: none; }
+.imp-bar { height: 4px; margin-top: 7px; border-radius: 2px; background: var(--s3); overflow: hidden; }
+.imp-bar[hidden] { display: none; }
+.imp-bar > i { display: block; width: 0; height: 100%; border-radius: 2px; background: var(--acc); transition: width .25s linear; }
+.imp-bar.busy > i { animation: imp-busy 1.2s ease-in-out infinite alternate; }
+@keyframes imp-busy { from { opacity: 1; } to { opacity: .35; } }
+.imp-result[data-state="cancelled"] { color: var(--tx2); }
+.imp-result[data-state="done"] .imp-status { color: var(--ok); }
+.imp-result[data-state="warn"] .imp-status { color: var(--warn); }
+.imp-result[data-state="failed"] :is(.imp-status, small) { color: var(--bad); }
+
+.imp-foot { display: flex; align-items: center; gap: 8px; width: 100%; }
+.imp-foot[hidden] { display: none; }
+.imp-foot .btn { flex: none; min-width: 80px; max-width: 75%; }
+.imp-why { flex: 1; min-width: 0; font-size: 12px; color: var(--tx3); }
+
+/* Files dragged over the page: an area per place */
+.page-drop {
+  position: fixed; inset: 0; z-index: 95; display: flex; gap: 18px; padding: 18px;
+  background: var(--scrim); -webkit-backdrop-filter: blur(var(--backdrop-blur)); backdrop-filter: blur(var(--backdrop-blur));
+  opacity: 0; visibility: hidden; transition: opacity .2s var(--ease), visibility .2s;
+}
+.page-drop.on { opacity: 1; visibility: visible; }
+.page-drop > div {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 10px;
+  border: 2px dashed var(--acc-line); border-radius: var(--r3); background: color-mix(in oklch, var(--acc) 6%, var(--glass));
+  color: var(--tx2); text-align: center; overflow-wrap: anywhere;
+}
+.page-drop > div * { pointer-events: none; }
+.page-drop > .over { border-style: solid; border-color: var(--acc); background: color-mix(in oklch, var(--acc) 16%, var(--glass)); }
+.page-drop .ic { width: 34px; height: 34px; color: var(--acc); }
+.page-drop b { font-size: 1.3em; color: var(--tx); }

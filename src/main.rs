@@ -18,7 +18,7 @@ fn print_usage(prog: &str) {
     eprintln!("  query     Execute an MQL query or launch the interactive REPL (local or --url)");
     eprintln!("  inspect   Inspect database statistics, dictionaries, and B+Tree contents");
     eprintln!("  serve     Launch the TucoDB HTTP/JSON server");
-    eprintln!("  ui        Open a database in the embedded browser Admin UI");
+    eprintln!("  ui        Open a database in the embedded web UI");
     eprintln!("  mcp       Run the stdio MCP server for AI agents");
     eprintln!("  help      Show help for a command");
     eprintln!();

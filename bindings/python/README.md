@@ -171,20 +171,20 @@ with tucodb.connect("http://127.0.0.1:7687", protocol="ipc") as remote:
         print(b["?n.vec"].as_float32())
 ```
 
-## Running a server & Admin UI
+## Running a server & web UI
 
-`tucodb.Server` runs the HTTP server in a background thread (with the embedded Admin UI built in).
+`tucodb.Server` runs the HTTP server in a background thread (with the embedded web UI built in).
 It doesn't hold the GIL.
 
 ```python
 import tucodb
 
-# Launch a multi-graph server with the Admin UI and open it in the browser:
+# Launch a multi-graph server with the web UI and open it in the browser:
 tucodb.ui(data_dir="./graphs", port=7687)
 
-# Or run in the background (notebooks / scripts) with Admin UI enabled:
+# Or run in the background (notebooks / scripts) with the web UI enabled:
 with tucodb.Server(data_dir="./graphs", port=0, ui=True) as srv:
-    print("Admin UI:", srv.ui_url)
+    print("Web UI:", srv.ui_url)
     admin = tucodb.connect(srv.url)
     admin.import_qm_file("people", "people.qm.bz2", namespace="org/team")
 

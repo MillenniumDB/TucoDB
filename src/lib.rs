@@ -51,7 +51,7 @@
 //! | `bulk-import` | yes | On-disk external-sort spillover (`tempfile`) for large bulk imports (enables `os-fs`). |
 //! | `compressed-import` | yes | Streaming decompression for `.qm.bz2`, `.qm.gz`, `.qm.zst`, and `.qm.xz`. |
 //! | `server` | yes | Embedded HTTP/JSON server (`server` module and `tucodb serve`). |
-//! | `ui` | yes | Embedded browser Admin UI served at `/ui` (`tucodb ui`, `--ui`). |
+//! | `ui` | yes | Embedded web UI served at `/ui` (`tucodb ui`, `--ui`). |
 //! | `mcp` | yes | Built-in Model Context Protocol server (`tucodb mcp` and `POST /mcp`). |
 //! | `crash-sim` | no | Simulated filesystem for crash-consistency testing. |
 //!
@@ -76,16 +76,16 @@ pub mod storage;
 pub use catalog::{
     BulkImporter, CURRENT_FORMAT_VERSION, Catalog, CatalogStats, CompactConfig, CompactSummary,
     DateTime, DateTimeType, Decimal, DeleteEdgeOutcome, DeleteNodeOutcome, EdgeId, ExportSummary,
-    FormatVersion, GraphCatalog, GraphPath, ImportConfig, ImportSummary, IndexKind, IndexTarget,
-    KeyId, LabelId, MutationEvent, NodeId, NodeName, PageAllocator, PathStep, PropertyChange,
-    ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue, SecondaryIndex,
+    FormatVersion, GraphCatalog, GraphPath, IMPORT_TREES, ImportConfig, ImportSummary, IndexKind,
+    IndexTarget, KeyId, LabelId, MutationEvent, NodeId, NodeName, PageAllocator, PathStep,
+    PropertyChange, ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue, SecondaryIndex,
     SecondaryIndexMeta, StatInfo, StatType, StringManager, Tensor, TensorDType, Value,
     ValueDiskType, ValueResolver, compact_catalog_to_file, export_qm, export_qm_with_cancel,
 };
 pub use db::{
     Database, DatabaseConfig, DatabaseStats, LabelSchema, OwnedWriteTransaction, PropertyKeySchema,
-    QueryResult, Row, RowStream, SchemaSummary, StatementOutput, TensorPropertySchema,
-    WriteTransaction,
+    QueryResult, Row, RowStream, SchemaSummary, StatementKind, StatementOutput,
+    TensorPropertySchema, WriteTransaction,
 };
 pub use error::{DatabaseError, Result};
 pub use query::explain::ExplainReport;
