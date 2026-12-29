@@ -11,8 +11,8 @@ import { task } from "./tasks.js";
 
 /** What each type is called and for. */
 export const TYPES = {
-  TEXT: { label: "Text", icon: "search", text: "Finds words by how they start, or with typos" },
-  BM25: { label: "BM25", icon: "align", text: "Ranks long texts by how well they match some words" },
+  TEXT: { label: "Text", icon: "letters", text: "Finds words by how they start, or with typos" },
+  BM25: { label: "BM25", icon: "ranked", text: "Ranks long texts by how well they match some words" },
 };
 const LANGUAGES = [["none", "None"], ["en", "English"], ["es", "Spanish"]];
 
