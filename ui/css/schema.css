@@ -62,10 +62,9 @@
 .tree-row.prop .tree-name { font: 12px var(--font-mono); color: var(--tx2); }
 .tree-row.prop > .ic { color: var(--syn-var); }
 
-.tree-row.index > .ic { color: var(--tx3); }
-.tree-row.index .tree-name { font: 12px var(--font-mono); color: var(--tx); }
-.tree-index { display: inline-flex; margin-right: 5px; vertical-align: -1px; }
-.tree-index .ic { width: 11px; height: 11px; color: var(--acc); }
+.tree-row.index-type { color: var(--tx); }
+.tree-row.index-type > .ic { color: var(--acc); }
+.tree-row.index .tree-name { font: 12px var(--font-mono); }
 .tree-note { color: var(--tx3); font-size: 12px; cursor: default; }
 .tree-note .spinner { flex: none; }
 

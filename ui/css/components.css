@@ -371,6 +371,15 @@
   border: 1px solid var(--line-2); border-radius: var(--r2); background: var(--s0); color: var(--tx); transition: border-color .15s;
 }
 .keep-rows .keep-row { margin-top: 6px; }
+.keep-work { position: relative; }
+.keep-work.busy .keep-row { padding-right: 44px; }
+.keep-cancel { position: absolute; right: 8px; bottom: 0; top: 6px; width: 28px; height: 28px; margin: auto 0; display: grid; place-items: center; border-radius: var(--r2); color: var(--tx2); }
+.keep-cancel:hover { background: var(--s2); color: var(--tx); }
+.keep-cancel .ic { width: 14px; height: 14px; }
+.keep-work:not(.busy) .keep-cancel { display: none; }
+.dialog .index-types { margin-top: 12px; }
+.dialog-more { margin-top: 14px; }
+.dialog-foot > .ghost { margin-right: auto; }
 .keep-row:not([disabled]):hover { border-color: var(--acc); }
 .keep-row .ic { flex: none; width: 16px; height: 16px; color: var(--acc); }
 .keep-row > span { min-width: 0; overflow-wrap: anywhere; }

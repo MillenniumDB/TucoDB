@@ -1,21 +1,23 @@
-// The indexes of a database in the Explorer: the Indexes group, the mark on the properties that have one,
-// and the statements that create and delete them. Those open in a query tab, for the user to run.
+// The indexes of a database in the Explorer: their rows, grouped by type like the labels are, and what
+// the properties say and offer about them. The dialogs that make and delete them are in index-dialogs.js.
 
-import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
-import { h } from "../dom.js";
 import { plural } from "../format.js";
-import { icon } from "../icons.js";
 import { isPlain } from "../mql-names.js";
+import { createIndex, deleteIndex, TYPES } from "./index-dialogs.js";
 
-const KINDS = { TEXT: "Text", BM25: "BM25" };
-const WHAT = { TEXT: "to find words by their start or with typos", BM25: "to rank long texts by the words in them" };
+const labelOf = (type) => TYPES[type]?.label ?? type;
 const quote = JSON.stringify; // MQL strings escape as JSON's do
 
-/** Its row's texts: what it is called, its type, and all about it. */
+/** By type: [{ type, label, icon, list }], those that have any. */
+export const byType = (indexes) => [...new Set([...Object.keys(TYPES), ...indexes.map((x) => x.type)])]
+  .map((type) => ({ type, label: labelOf(type), icon: TYPES[type]?.icon ?? "search", list: indexes.filter((x) => x.type === type) }))
+  .filter((g) => g.list.length);
+
+/** Its row's texts. */
 export const indexRow = ({ name, type, target, property, count }) => ({
-  icon: "search", name, meta: KINDS[type] ?? type,
-  title: `${name}\n${KINDS[type] ?? type} index of ${property}, on ${target}s: ${WHAT[type] ?? ""}\n${plural(Number(count ?? 0), target)} in it`,
+  name, meta: property + (target === "edge" ? " · edges" : ""),
+  title: `${name}\n${labelOf(type)} index of the property ${property} of ${target}s\n${plural(Number(count ?? 0), target)} in it`,
 });
 
 /** A search on an index, for a word of its own data: so it finds something. */
@@ -27,33 +29,13 @@ export async function searchText(db, { name, type, target, property }) {
     : `CALL TEXT_SEARCH(${quote(name)}, ${quote(word)}, "prefix") YIELD ?object\nRETURN ?object${value}\nLIMIT 100`;
 }
 
-const statement = (db, text, title) => actions.run("openQueryOn", db, { text, title });
-
 /** Menu entries of an index. */
-export const indexMenu = (db, { name, type }) => (db.readOnly ? [] : ["-", {
-  icon: "trash", label: "Delete it…", hint: "Opens the statement, for you to run", danger: true,
-  onClick: () => statement(db, `DROP ${type} INDEX ${quote(name)}`, `Delete ${name}`),
-}]);
+export const indexMenu = (db, index) => (db.readOnly ? [] : ["-", { icon: "trash", label: "Delete…", danger: true, onClick: () => deleteIndex(db, index) }]);
 
-const covers = (kind, key) => (x) => x.target === kind && x.property === key;
+/** The indexes of a property, for its tooltip. */
+export const aboutIndexes = (indexes, target, key) => indexes.filter((x) => x.target === target && x.property === key)
+  .map((x) => `\n${labelOf(x.type)} index: ${x.name}`).join("");
 
-/** The mark on a property that has indexes, or null; about: the same in words. */
-export function indexMark(indexes, kind, key) {
-  const own = indexes.filter(covers(kind, key));
-  return own.length ? { el: h("span", { class: "tree-index" }, icon("search")), about: own.map((x) => `\n${KINDS[x.type] ?? x.type} index: ${x.name}`).join("") } : null;
-}
-
-/** Menu entries of a property with text: to create the indexes it doesn't have. */
-export function createMenu(db, indexes, kind, { key, types }) {
-  if (db.readOnly || !types.includes("string")) return [];
-  const own = new Set(indexes.filter(covers(kind, key)).map((x) => x.type));
-  const taken = new Set(indexes.map((x) => x.name));
-  const items = Object.keys(KINDS).filter((type) => !own.has(type)).map((type) => {
-    const base = `${key}_${type.toLowerCase()}`;
-    const name = taken.has(base) ? `${kind}_${base}` : base;
-    const target = kind === "edge" ? `,\n  target: "edge"` : "";
-    return { icon: "plus", label: `Create a ${KINDS[type] === "Text" ? "text" : KINDS[type]} index…`, hint: `${WHAT[type][0].toUpperCase()}${WHAT[type].slice(1)}`,
-      onClick: () => statement(db, `CREATE ${type} INDEX ${quote(name)} WITH {\n  property: ${quote(key)}${target}\n}`, `Index ${key}`) };
-  });
-  return items.length ? ["-", ...items] : [];
-}
+/** Menu entries of a property that has text. */
+export const createMenu = (db, indexes, target, { key, types }) => (db.readOnly || !types.includes("string") ? []
+  : ["-", { icon: "plus", label: "Create an index…", hint: "To search its text", onClick: () => createIndex(db, { property: key, target }, indexes) }]);

@@ -34,6 +34,9 @@ async function onCopy(db, signal, text, use) {
   });
 }
 
+/** Its .db file, in a Blob. */
+export const exportFile = (db, { signal } = {}) => until(signal, db.exportFile());
+
 /** The graph as .qm text, in a Blob. onProgress({ done }): bytes written. */
 export const exportQm = (db, { signal, onProgress } = {}) =>
   onCopy(db, signal, "It doesn't fit in this browser's memory", (copy) => copy.exportQm({ onProgress }));

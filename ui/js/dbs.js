@@ -190,6 +190,9 @@ export async function save(db) {
   await db.evictAll("moved").then(() => db.close()).catch(() => {});
 }
 
+/** Its .db file, in a Blob. options: { signal, onProgress({ done }) in bytes, only for a server's }. */
+export const exportFile = (db, options) => (db.server ? db.exportFile(options) : copy.exportFile(db, options));
+
 /** Its graph as .qm text, in a Blob. options: { signal, onProgress({ done }) in bytes }. */
 export const exportQm = (db, options) => (db.server ? db.exportQm(options) : copy.exportQm(db, options));
 
@@ -252,8 +255,8 @@ async function loadSchema(db) {
   const nodeLabels = await list("NODE_LABELS");
   const edgeLabels = await list("EDGE_LABELS");
   const keys = await list("PROPERTY_KEYS");
-  const indexes = (await rowsOf(db, "SHOW INDEX")).map(([name, type, target, property, , stats]) =>
-    ({ name, type, target, property, count: stats?.indexed_elements }));
+  const indexes = (await rowsOf(db, "SHOW INDEX")).map(([name, type, target, property, options, stats]) =>
+    ({ name, type, target, property, options, count: stats?.indexed_elements }));
   return { nodeLabels, edgeLabels, keys, indexes, stats: await db.stats(), samples: new Map() };
 }
 
@@ -296,11 +299,14 @@ export async function sampleProperties(db, kind, label) {
   return s.samples.get(id);
 }
 
+// Dates come as text (TIPC): told apart by their format.
+const DATES = [["date", /^\d{4}-\d\d-\d\d$/], ["time", /^\d\d:\d\d:\d\d(\.\d+)?$/], ["datetime", /^\d{4}-\d\d-\d\dT\d\d:\d\d/]];
+
 function typeName(v) {
   if (v == null) return "null";
   if (typeof v === "bigint") return "int";
   if (typeof v === "number") return Number.isInteger(v) ? "int" : "float";
-  if (typeof v === "string") return "string";
+  if (typeof v === "string") return DATES.find(([, format]) => format.test(v))?.[0] ?? "string";
   if (typeof v === "boolean") return "bool";
   if (Array.isArray(v)) return "list";
   if (v instanceof Date) return "datetime";
@@ -319,6 +325,12 @@ export function schema(db) {
     schemas.set(db, { p, epoch });
   }
   return schemas.get(db).p;
+}
+
+/** Run a statement that changes db, with no time limit of ours. options: { signal }. */
+export async function execute(db, text, { signal } = {}) {
+  await db.run(text, { signal, limitMs: 0 });
+  schemaChanged(db);
 }
 
 /** Forget db's schema after a write, so the next request reloads it. */

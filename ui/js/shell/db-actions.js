@@ -15,6 +15,7 @@ import { icon } from "../icons.js";
 import { isUntouched } from "../samples.js";
 import * as servers from "../servers.js";
 import * as snippets from "../snippets.js";
+import { foot, keepRow, trashBadge, workRow } from "./dialog-parts.js";
 import { placeTitle } from "./place.js";
 import { task } from "./tasks.js";
 
@@ -31,7 +32,7 @@ const fileName = (db, ext = "db") => `${db.name.split("/").pop()}.${ext}`;
 
 /** Give the user its .db or .qm file. options: { signal, onProgress }. Resolves to its size. */
 async function download(db, ext, options) {
-  const blob = await (ext === "qm" ? dbs.exportQm(db, options) : db.exportFile(options));
+  const blob = await (ext === "qm" ? dbs.exportQm(db, options) : dbs.exportFile(db, options));
   const url = URL.createObjectURL(blob);
   h("a", { href: url, download: fileName(db, ext) }).click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -130,15 +131,6 @@ function losing(db, rest) {
   return h("div", { class: "lose" }, what, rest);
 }
 
-/** The row that offers a way to keep the data. */
-function keepRow(name, title, text, onClick) {
-  const row = h("button", { type: "button", class: "keep-row" });
-  const show = (ic, t, x) => row.replaceChildren(icon(ic), h("span", {}, h("b", { text: t }), h("small", { text: x })));
-  show(name, title, text);
-  row.addEventListener("click", () => onClick(row, show));
-  return row;
-}
-
 /** The collections made for these databases, each with a tick. names(of): the ticked ones, of those databases. */
 function collectionPicks(...list) {
   const picked = new Set();
@@ -163,53 +155,52 @@ function collectionPicks(...list) {
   };
 }
 
-const trashBadge = () => h("span", { class: "dialog-badge" }, icon("trash"));
-const foot = (done, action) => h("div", { class: "dialog-foot" },
-  button({ label: "Cancel", class: "btn outline", onClick: () => done(null) }), action);
-
 /** What each format is for. */
 export const FORMATS = {
   db: { icon: "db", label: ".db file", text: "Everything, with its indexes. The best backup" },
   qm: { icon: "file", label: ".qm text", text: "Nodes and edges as text you can read and edit. Without the indexes" },
 };
 
-/** The rows that download it in each format, to keep it before it is deleted. */
-const downloadRows = (db) => h("div", { class: "keep-rows" },
-  h("div", { class: "dialog-label also-label", text: "Download a copy first?" }),
-  Object.entries(FORMATS).map(([ext, format]) => keepRow(format.icon, format.label, format.text, async (row, show) => {
-    row.disabled = true;
-    try {
-      show("download", `Downloading ${fileName(db, ext)}…`, "");
-      await download(db, ext, { onProgress: ({ done }) => show("download", `Downloading ${fileName(db, ext)}…`, size(done)) });
-      row.classList.add("ok");
-      show("check", `Downloaded ${fileName(db, ext)}`, "You can delete it now");
-    } catch (err) {
-      row.disabled = false;
-      show("alert", "Could not download it", err.message);
-    }
-  })));
+/** The row that downloads it in a format, to keep it before it goes. next: what can be done then. */
+const downloadRow = (db, ext, { icon: name, label, text }, next, onBusy) => {
+  const file = fileName(db, ext);
+  return workRow({ icon: name, title: label, text, working: `Downloading ${file}…` }, async ({ signal, onProgress }) => {
+    await download(db, ext, { signal, onProgress: ({ done }) => onProgress(size(done)) });
+    return { title: `Downloaded ${file}`, text: next };
+  }, onBusy);
+};
+
+/** A row for each format. onBusy(busy): deleting has to wait while one downloads. Returns { el, stop() }. */
+function downloadRows(db, onBusy) {
+  const rows = Object.entries(FORMATS).map(([ext, format]) => downloadRow(db, ext, format, "You can delete it now", () => onBusy(rows.some((r) => r.busy))));
+  return {
+    el: h("div", { class: "keep-rows" }, h("div", { class: "dialog-label also-label", text: "Download a copy first?" }), rows.map((r) => r.el)),
+    stop: () => rows.forEach((r) => r.stop()),
+  };
+}
 
 function askDelete(db) {
   const picks = collectionPicks(db);
+  const ok = button({ label: `Delete ${db.name}`, variant: "danger" });
+  const copies = downloadRows(db, (busy) => { ok.disabled = busy; });
   return modal(`Delete ${db.name}?`, (done) => [
     losing(db, dbs.isTemporary(db) ? " will be deleted. It can't be undone." : " will be deleted from this browser. It can't be undone."),
-    downloadRows(db),
+    copies.el,
     picks.el,
-    foot(done, button({ label: `Delete ${db.name}`, variant: "danger", onClick: () => done({ remove: true, collections: picks.names() }) })),
-  ], { badge: trashBadge() });
+    foot(done, (ok.addEventListener("click", () => done({ remove: true, collections: picks.names() })), ok)),
+  ], { badge: trashBadge() }).finally(copies.stop);
 }
 
 function askClose(db) {
   const changes = plural(db.edits, "change");
+  const copy = downloadRow(db, "db", { icon: "download", label: "Download it with them", text: `${db.name}.db, with your ${changes}` }, "You can close it now");
   return modal(`Close ${db.name}?`, (done) => [
     h("p", {}, `Your file ${db.source ?? ""} stays as it is. The `, h("b", { text: changes }), " you made here will be lost."),
     dbs.cantSave()
-      ? keepRow("download", "Download it with them", `${db.name}.db, with your ${changes}`, (row, show) => {
-        download(db, "db").then(() => { row.classList.add("ok"); show("check", `Downloaded ${db.name}.db`, "You can close it now"); }, (err) => show("alert", "Could not download it", err.message));
-      })
+      ? copy.el
       : keepRow("window", "Save it in this browser", `Keeps your ${changes}`, () => done("save")),
     foot(done, button({ label: "Close it", variant: "primary", onClick: () => done({ remove: true, collections: [] }) })),
-  ]);
+  ]).finally(copy.stop);
 }
 
 /** Resolves to the collection picks, or null. kept: how many of the place can't be deleted from here. */
@@ -251,13 +242,15 @@ function holdButton(label, ms, act) {
 function askServer(db) {
   const name = db.path;
   const picks = collectionPicks(db);
+  let copying = false, draw = () => {};
+  const copies = downloadRows(db, (busy) => { copying = busy; draw(); });
   return modal(`Delete ${name}?`, (done) => {
     const under = h("div", { class: "type-over-text", "aria-hidden": "true" });
     const input = h("input", { type: "text", spellcheck: "false", autocomplete: "off", "aria-label": `Type ${name} to confirm` });
     const fill = h("i");
     const confirm = () => done({ remove: true, collections: picks.names() });
     const ok = button({ label: `Delete ${name}`, variant: "danger", onClick: confirm });
-    const draw = () => {
+    draw = () => {
       const typed = input.value;
       let right = 0;
       while (right < typed.length && typed[right] === name[right]) right += 1;
@@ -267,7 +260,7 @@ function askServer(db) {
         h("span", { text: name.slice(typed.length) }));
       under.style.transform = `translateX(${-input.scrollLeft}px)`;
       fill.style.width = `${(100 * right) / name.length}%`;
-      ok.disabled = typed !== name;
+      ok.disabled = typed !== name || copying;
     };
     input.addEventListener("input", draw);
     input.addEventListener("scroll", draw);
@@ -275,12 +268,12 @@ function askServer(db) {
     draw();
     return [
       losing(db, [" will be deleted from ", h("b", { text: db.server.label }), ", for everyone who uses it. It can't be undone."]),
-      downloadRows(db),
+      copies.el,
       picks.el,
       h("div", { class: "dialog-label also-label", text: "Type its name to confirm" }),
       h("div", { class: "type-over" }, h("div", { class: "type-over-clip" }, under), input),
       h("div", { class: "type-over-bar" }, fill),
       foot(done, ok),
     ];
-  }, { badge: trashBadge() });
+  }, { badge: trashBadge() }).finally(copies.stop);
 }
