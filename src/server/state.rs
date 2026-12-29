@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::auth::TokenStore;
+use super::auth::{AuthProvider, TokenStore};
 use super::db_manager::DatabaseManager;
 use super::error::ApiError;
 
@@ -48,6 +48,14 @@ pub struct ServerConfig {
     pub serve_ui: bool,
     /// Allow the MCP `execute` (write) tool. MCP is read-only by default (`mcp` feature).
     pub mcp_allow_writes: bool,
+    /// Optional cap on the number of rows materialized by non-streaming `POST /v1/query`
+    /// responses (JSON/CSV). Queries exceeding this limit abort immediately with `413` instead of
+    /// buffering unbounded rows in memory. `None` = unlimited.
+    pub max_result_rows: Option<usize>,
+    /// Optional cap on rows returned by MCP `query` / search tool calls. When exceeded, stops
+    /// streaming immediately and marks `"truncated": true` in the tool output. Falls back to
+    /// `max_result_rows` when `None`.
+    pub mcp_max_result_rows: Option<usize>,
 }
 
 impl Default for ServerConfig {
@@ -69,6 +77,8 @@ impl Default for ServerConfig {
             flush_on_shutdown: true,
             serve_ui: false,
             mcp_allow_writes: false,
+            max_result_rows: None,
+            mcp_max_result_rows: None,
         }
     }
 }
@@ -128,14 +138,30 @@ impl ServerConfig {
         self.mcp_allow_writes = allow;
         self
     }
+
+    pub fn with_max_result_rows(mut self, max_rows: usize) -> Self {
+        self.max_result_rows = Some(max_rows.max(1));
+        self
+    }
+
+    pub fn with_mcp_max_result_rows(mut self, max_rows: usize) -> Self {
+        self.mcp_max_result_rows = Some(max_rows.max(1));
+        self
+    }
+
+    /// Returns the effective row cap for MCP `query` tool calls.
+    pub fn effective_mcp_max_result_rows(&self) -> Option<usize> {
+        self.mcp_max_result_rows.or(self.max_result_rows)
+    }
 }
 
 /// Shared runtime state held by all Axum route handlers.
 pub struct AppState {
     pub db_manager: Arc<DatabaseManager>,
-    pub tokens: Arc<TokenStore>,
+    pub auth: Arc<dyn AuthProvider>,
     pub concurrency: Arc<Semaphore>,
     pub config: ServerConfig,
+    draining: AtomicBool,
     active_cancels: Mutex<Vec<Weak<AtomicBool>>>,
 }
 
@@ -145,14 +171,39 @@ impl AppState {
         tokens: Arc<TokenStore>,
         config: ServerConfig,
     ) -> Self {
+        Self::with_auth(db_manager, tokens, config)
+    }
+
+    pub fn with_auth(
+        db_manager: Arc<DatabaseManager>,
+        auth: Arc<dyn AuthProvider>,
+        config: ServerConfig,
+    ) -> Self {
         let concurrency = Arc::new(Semaphore::new(config.max_concurrent_queries.max(1)));
         Self {
             db_manager,
-            tokens,
+            auth,
             concurrency,
             config,
+            draining: AtomicBool::new(false),
             active_cancels: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Marks the server as draining (causes `GET /v1/health` to return `503 Service Unavailable`
+    /// so load balancers stop routing new traffic during graceful shutdown).
+    pub fn mark_draining(&self) {
+        self.draining.store(true, Ordering::Release);
+    }
+
+    /// Returns `true` once graceful shutdown draining has begun.
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::Acquire)
+    }
+
+    /// Returns the number of currently available concurrency slots.
+    pub fn available_concurrency_permits(&self) -> usize {
+        self.concurrency.available_permits()
     }
 
     /// Computes the effective timeout for a request, clamping to `[1ms, max_timeout]`.

@@ -503,7 +503,7 @@ pub fn run_serve(prog: &str, args: &[String]) {
             handle.url(),
             handle.state().db_manager.mode_name(),
             handle.state().db_manager.is_read_only(),
-            handle.state().tokens.is_auth_enabled(),
+            handle.state().auth.is_auth_enabled(),
         );
         if cli.serve_ui && cfg!(feature = "ui") {
             println!("Web UI available at {}/ui/", handle.url());

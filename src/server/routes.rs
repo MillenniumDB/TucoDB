@@ -27,7 +27,8 @@ use super::codec::{
     SchemaSummaryDto, decode_params, encode_resolved_value, format_csv_cell, write_csv_row,
 };
 use super::db_manager::{
-    DEFAULT_DB_NAME, DatabaseEntry, NamespaceEntry, join_db_name, split_namespace, validate_db_name,
+    DEFAULT_DB_NAME, DatabaseEntry, ManagerMetrics, NamespaceEntry, join_db_name, split_namespace,
+    validate_db_name,
 };
 use super::error::ApiError;
 use super::state::AppState;
@@ -57,6 +58,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
     let api_routes = Router::new()
         .route("/v1/health", get(health))
+        .route("/v1/metrics", get(metrics))
         .route(
             "/v1/namespaces",
             get(list_namespaces).post(create_namespace),
@@ -180,7 +182,7 @@ fn apply_cors_headers(headers: &mut HeaderMap, allowed_origin: Option<&str>) {
 
 fn authenticate_headers(state: &AppState, headers: &HeaderMap) -> Result<AuthIdentity, ApiError> {
     let auth_header = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
-    state.tokens.authenticate(extract_bearer(auth_header))
+    state.auth.authenticate(extract_bearer(auth_header))
 }
 
 struct RequestCancelGuard {
@@ -256,6 +258,15 @@ struct HealthResponse {
     read_only: bool,
     auth_enabled: bool,
     ui_enabled: bool,
+}
+
+#[derive(Serialize)]
+struct MetricsResponse {
+    draining: bool,
+    max_concurrent_queries: usize,
+    available_concurrency_permits: usize,
+    #[serde(flatten)]
+    manager: ManagerMetrics,
 }
 
 #[derive(Serialize)]
@@ -819,16 +830,39 @@ async fn dbs_delete_dispatch(
 
 // --- Server & Admin Handlers ---
 
-async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok",
-        version: SERVER_VERSION,
-        protocol: PROTOCOL_VERSION,
-        mode: state.db_manager.mode_name(),
-        read_only: state.db_manager.is_read_only(),
-        auth_enabled: state.tokens.is_auth_enabled(),
-        ui_enabled: cfg!(feature = "ui") && state.config.serve_ui,
-    })
+async fn health(State(state): State<Arc<AppState>>) -> (StatusCode, Json<HealthResponse>) {
+    let draining = state.is_draining();
+    let status_code = if draining {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    (
+        status_code,
+        Json(HealthResponse {
+            status: if draining { "draining" } else { "ok" },
+            version: SERVER_VERSION,
+            protocol: PROTOCOL_VERSION,
+            mode: state.db_manager.mode_name(),
+            read_only: state.db_manager.is_read_only(),
+            auth_enabled: state.auth.is_auth_enabled(),
+            ui_enabled: cfg!(feature = "ui") && state.config.serve_ui,
+        }),
+    )
+}
+
+async fn metrics(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<MetricsResponse>, ApiError> {
+    let identity = authenticate_headers(&state, &headers)?;
+    identity.require_admin()?;
+    Ok(Json(MetricsResponse {
+        draining: state.is_draining(),
+        max_concurrent_queries: state.config.max_concurrent_queries,
+        available_concurrency_permits: state.available_concurrency_permits(),
+        manager: state.db_manager.metrics(),
+    }))
 }
 
 async fn list_namespaces(
@@ -910,11 +944,21 @@ async fn list_databases(
     Query(query): Query<ListDatabasesQuery>,
 ) -> Result<Json<ListDatabasesResponse>, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
-    let all = state.db_manager.list()?;
     let ns_filter = query
         .namespace
         .as_deref()
         .map(|s| s.trim().trim_matches('/'));
+    let identity_prefix = identity.list_prefix_hint();
+    let query_prefix = ns_filter.filter(|s| !s.is_empty()).map(|s| format!("{s}/"));
+    // Pick the narrower prefix between the query's namespace filter and the token's scope hint
+    // so remote GraphStore implementations avoid full-bucket scans.
+    let list_prefix = match (query_prefix.as_deref(), identity_prefix.as_deref()) {
+        (Some(qp), Some(ip)) => Some(if qp.len() >= ip.len() { qp } else { ip }),
+        (Some(qp), None) => Some(qp),
+        (None, Some(ip)) => Some(ip),
+        (None, None) => None,
+    };
+    let all = state.db_manager.list_with_prefix(list_prefix)?;
     let recursive = query.recursive;
     let databases = all
         .into_iter()
@@ -1246,7 +1290,7 @@ async fn list_tokens(
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
     Ok(Json(ListTokensResponse {
-        tokens: state.tokens.list(),
+        tokens: state.auth.list()?,
     }))
 }
 
@@ -1257,7 +1301,7 @@ async fn mint_token(
 ) -> Result<(StatusCode, Json<MintTokenResponse>), ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
-    let (metadata, token) = state.tokens.mint(req.label, req.role, req.graphs)?;
+    let (metadata, token) = state.auth.mint(req.label, req.role, req.graphs)?;
     Ok((
         StatusCode::CREATED,
         Json(MintTokenResponse { metadata, token }),
@@ -1271,7 +1315,7 @@ async fn revoke_token(
 ) -> Result<Json<JsonValue>, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
     identity.require_admin()?;
-    let revoked = state.tokens.revoke(&id)?;
+    let revoked = state.auth.revoke(&id)?;
     if !revoked {
         return Err(ApiError::not_found(
             "TOKEN_NOT_FOUND",
@@ -1372,22 +1416,32 @@ async fn handle_query(
     }
 
     if resp_fmt == QueryResponseFormat::Csv {
+        let max_rows = state.config.max_result_rows;
         let csv = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
             let db = manager.get(&name)?;
-            let result = db
-                .query_with_cancel(&mql, &params, Arc::clone(&cancel))
+            let mut stream = db
+                .query_stream_with_cancel(&mql, &params, Arc::clone(&cancel))
                 .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
 
             let mut out = String::new();
-            write_csv_row(&mut out, result.columns());
+            write_csv_row(&mut out, stream.columns());
             let mut resolver = ValueResolver::new(db.catalog());
-            for (idx, row) in result.into_rows().into_iter().enumerate() {
-                if (idx & 0xFF) == 0 && cancel.load(Ordering::Relaxed) {
+            for (row_count, row_res) in (&mut stream).enumerate() {
+                if (row_count & 0xFF) == 0 && cancel.load(Ordering::Relaxed) {
                     return Err(if timed_out.load(Ordering::Relaxed) {
                         ApiError::timeout("Query timed out")
                     } else {
                         ApiError::cancelled("Query cancelled")
                     });
+                }
+                let row = row_res
+                    .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+                if let Some(limit) = max_rows
+                    && row_count >= limit
+                {
+                    return Err(ApiError::payload_too_large(format!(
+                        "Query result exceeded maximum limit of {limit} rows; add LIMIT or use /query/stream"
+                    )));
                 }
                 let resolved = resolver
                     .resolve_vec(row.into_values())
@@ -1407,23 +1461,33 @@ async fn handle_query(
         return Ok(resp);
     }
 
+    let max_rows = state.config.max_result_rows;
     let resp = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
         let started = Instant::now();
         let db = manager.get(&name)?;
-        let result = db
-            .query_with_cancel(&mql, &params, Arc::clone(&cancel))
+        let mut stream = db
+            .query_stream_with_cancel(&mql, &params, Arc::clone(&cancel))
             .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
 
-        let columns = result.columns().to_vec();
+        let columns = stream.columns().to_vec();
         let mut resolver = ValueResolver::new(db.catalog());
-        let mut rows = Vec::with_capacity(result.len());
-        for (idx, row) in result.into_rows().into_iter().enumerate() {
+        let mut rows = Vec::new();
+        for (idx, row_res) in (&mut stream).enumerate() {
             if (idx & 0xFF) == 0 && cancel.load(Ordering::Relaxed) {
                 return Err(if timed_out.load(Ordering::Relaxed) {
                     ApiError::timeout("Query timed out")
                 } else {
                     ApiError::cancelled("Query cancelled")
                 });
+            }
+            let row =
+                row_res.map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+            if let Some(limit) = max_rows
+                && rows.len() >= limit
+            {
+                return Err(ApiError::payload_too_large(format!(
+                    "Query result exceeded maximum limit of {limit} rows; add LIMIT or use /query/stream"
+                )));
             }
             let resolved = resolver
                 .resolve_vec(row.into_values())
@@ -1559,6 +1623,7 @@ async fn handle_execute(
         let summary = db
             .execute_with_cancel(&mql, &params, cancel)
             .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+        manager.notify_write(&name)?;
         Ok(ExecuteResponse {
             summary: MutationSummaryDto::from(summary),
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -1720,6 +1785,7 @@ async fn handle_tx(
 
         tx.commit()
             .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+        manager.notify_write(&name)?;
 
         Ok(TxResponse {
             results,
@@ -1794,6 +1860,7 @@ async fn handle_flush(
     run_blocking_with_timeout(&state, state.config.default_timeout, move |_, _| {
         let db = manager.get(&name)?;
         db.flush()?;
+        manager.sync_graph(&name)?;
         Ok(())
     })
     .await?;
@@ -1845,12 +1912,14 @@ async fn mcp_endpoint(
     let allow_writes = state.config.mcp_allow_writes;
     let default_timeout = state.config.default_timeout;
     let max_timeout = state.config.max_timeout;
+    let max_result_rows = state.config.effective_mcp_max_result_rows();
     let is_initialize = body.get("method").and_then(JsonValue::as_str) == Some("initialize");
 
     let resp = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let server =
-            super::mcp::McpServer::new(manager, allow_writes, default_timeout, max_timeout);
+            super::mcp::McpServer::new(manager, allow_writes, default_timeout, max_timeout)
+                .with_max_result_rows(max_result_rows);
         server.handle(&body, &identity)
     })
     .await

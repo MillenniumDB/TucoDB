@@ -10,6 +10,7 @@
 | [Node.js / TypeScript](../bindings/node/README.md) | The native embedded addon |
 | [Browser / WebAssembly](../bindings/wasm/README.md) | `@tucodb/wasm`, with Web Workers and OPFS storage |
 | [Server](guides/server.md) | `tucodb serve`, authentication, snapshots, Docker, web UI, MCP |
+| [Deploy on GCP (Cloud Run + GCS)](guides/gcp-cloud-run.md) | Step-by-step serverless Cloud Run + GCS deployment and HTTP/MCP usage guide |
 | [TypeScript client](../bindings/client-ts/README.md) | `@tucodb/client`, for Node.js and browsers |
 | [Importing data](guides/importing-data.md) | The `.qm` file format and bulk import |
 | [Full-text and hybrid search](guides/full-text-search.md) | BM25 from import to ranked search, `BM25_SCORE`, stemming, fusion, `REINDEX` |
