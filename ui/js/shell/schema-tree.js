@@ -23,11 +23,11 @@ import { edgeLine, learnTypes, lookOf } from "../edge-colors.js";
 import { size } from "../files.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
+import { isPlain, matchLabel, property } from "../mql-names.js";
 import { createMenu, indexMark, indexMenu, indexRow, searchText } from "./schema-indexes.js";
 
 const PAGE = 4096; // bytes of a page of a .db
 const COLS = 6; // properties a label's query returns as columns
-const IDENT = /^[A-Za-z_]\w*$/; // keys usable as ?n.key
 const RUN = { icon: "play", label: "Run a query on it" };
 const COPY = { icon: "copy", label: "Copy query" };
 
@@ -261,20 +261,12 @@ function starterTitle({ kind, label, key }) {
 
 /** The query on a label, edge type or property that its row's ▷ runs (and copy copies). */
 async function starterText(db, { kind, label, key }) {
-  let text;
-  if (key) {
-    text = kind === "node"
-      ? `MATCH (?n :${label})\nWHERE ?n.${key} IS NOT NULL\nRETURN ?n, ?n.${key}\nLIMIT 100`
-      : `MATCH (?from)-[?edge :${label}]->(?to)\nWHERE ?edge.${key} IS NOT NULL\nRETURN ?from, ?edge, ?to, ?edge.${key}\nLIMIT 100`;
-  } else {
-    // Its most common properties as columns, so the grid shows the data, not just ids.
-    const props = (await dbs.sampleProperties(db, kind, label).catch(() => []))
-      .map((p) => p.key).filter((k) => IDENT.test(k)).slice(0, COLS);
-    text = kind === "node"
-      ? `MATCH (?n :${label})\nRETURN ?n${props.map((k) => `, ?n.${k}`).join("")}\nLIMIT 100`
-      : `MATCH (?from)-[?edge :${label}]->(?to)\nRETURN ?from, ?edge, ?to${props.map((k) => `, ?edge.${k}`).join("")}\nLIMIT 100`;
-  }
-  return text;
+  const v = kind === "node" ? "?n" : "?edge";
+  // Its most common properties as columns, so the grid shows the data, not just ids.
+  const keys = key ? [key] : (await dbs.sampleProperties(db, kind, label).catch(() => []))
+    .map((p) => p.key).filter(isPlain).slice(0, COLS);
+  const columns = [...(kind === "node" ? [v] : ["?from", v, "?to"]), ...keys.map((k) => property(v, k))];
+  return `${matchLabel(kind, label, v, { from: "?from", to: "?to" }, key)}\nRETURN ${columns.join(", ")}\nLIMIT 100`;
 }
 
 async function copy(text) {

@@ -7,6 +7,7 @@ import { buildFile } from "./conn/build.js";
 import * as copy from "./conn/copy.js";
 import { connect } from "./conn/local.js";
 import * as saved from "./conn/saved.js";
+import { isPlain, matchLabel } from "./mql-names.js";
 import * as servers from "./servers.js";
 
 const loaded = []; // the temporary ones
@@ -258,7 +259,7 @@ async function loadSchema(db) {
 
 /** A word in that property of some node or edge (target), or null: to try a search with. */
 export async function sampleWord(db, target, key) {
-  if (!/^[A-Za-z_]\w*$/.test(key)) return null;
+  if (!isPlain(key)) return null;
   const x = target === "edge" ? "()-[?x]->()" : "(?x)";
   const [row] = await rowsOf(db, `MATCH ${x} WHERE ?x.${key} IS NOT NULL RETURN ?x.${key} LIMIT 1`);
   return typeof row?.[0] === "string" ? (row[0].match(/[\p{L}\p{N}]{3,}/u)?.[0] ?? null) : null;
@@ -275,9 +276,7 @@ export async function sampleProperties(db, kind, label) {
   const s = await schema(db);
   const id = `${kind}:${label}`;
   if (!s.samples.has(id)) {
-    const text = kind === "node"
-      ? `MATCH (?x :${label}) RETURN PROPERTIES(?x) LIMIT ${SAMPLE}`
-      : `MATCH ()-[?x :${label}]->() RETURN PROPERTIES(?x) LIMIT ${SAMPLE}`;
+    const text = `${matchLabel(kind, label, "?x")} RETURN PROPERTIES(?x) LIMIT ${SAMPLE}`;
     const p = rowsOf(db, text).then((rows) => {
       const seen = new Map(); // key -> { n, types:Set }
       for (const [props] of rows) {

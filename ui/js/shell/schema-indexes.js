@@ -6,6 +6,7 @@ import * as dbs from "../dbs.js";
 import { h } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
+import { isPlain } from "../mql-names.js";
 
 const KINDS = { TEXT: "Text", BM25: "BM25" };
 const WHAT = { TEXT: "to find words by their start or with typos", BM25: "to rank long texts by the words in them" };
@@ -20,7 +21,7 @@ export const indexRow = ({ name, type, target, property, count }) => ({
 /** A search on an index, for a word of its own data: so it finds something. */
 export async function searchText(db, { name, type, target, property }) {
   const word = await dbs.sampleWord(db, target, property).catch(() => null) ?? "word";
-  const value = /^[A-Za-z_]\w*$/.test(property) ? `, ?object.${property}` : "";
+  const value = isPlain(property) ? `, ?object.${property}` : "";
   return type === "BM25"
     ? `CALL BM25_SEARCH(${quote(name)}, ${quote(word)}, 100) YIELD ?object, ?score\nRETURN ?object${value}, ?score`
     : `CALL TEXT_SEARCH(${quote(name)}, ${quote(word)}, "prefix") YIELD ?object\nRETURN ?object${value}\nLIMIT 100`;
