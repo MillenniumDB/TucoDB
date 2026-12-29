@@ -6,6 +6,7 @@ import type {
   GraphBundle,
   GraphFileMap,
   GraphFilesInput,
+  ExportProgress,
   ImportProgress,
   ImportQmOptions,
   ImportSummary,
@@ -57,8 +58,11 @@ export interface ClientOptions {
 type PendingCall = {
   resolve: (res: WorkerResponsePayload) => void;
   reject: (err: Error) => void;
-  onProgress?: (progress: ImportProgress) => void;
+  onProgress?: (progress: ImportProgress | ExportProgress) => void;
 };
+
+/** Each request only gets the progress of its own kind. */
+type ProgressListener = ((progress: ImportProgress | ExportProgress) => void) | undefined;
 
 type CleanupTarget =
   | { kind: "db"; dbId: number }
@@ -336,7 +340,7 @@ export class TucoClient implements AsyncDisposable {
   _call(
     reqWithoutId: WorkerRequestBody,
     transfer?: Transferable[],
-    onProgress?: (progress: ImportProgress) => void,
+    onProgress?: (progress: ImportProgress | ExportProgress) => void,
   ): Promise<WorkerResponsePayload> {
     if (this.#closed) {
       return Promise.reject(new TucoError("ERR_TUCODB_IO", "TucoClient is closed"));
@@ -482,7 +486,7 @@ export class TucoClient implements AsyncDisposable {
     options?: ImportQmOptions,
   ): Promise<ImportSummary> {
     const { onProgress, ...rest } = options ?? {};
-    const res = await this._call({ op: "importQm", source, path, options: rest }, undefined, onProgress);
+    const res = await this._call({ op: "importQm", source, path, options: rest }, undefined, onProgress as ProgressListener);
     if (res.op !== "importQm") {
       throw new TucoError("ERR_TUCODB_IO", "Unexpected importQm response");
     }
@@ -1132,6 +1136,23 @@ export class Database implements AsyncDisposable {
     const res = await this.#client._call({ op: "exportFile", dbId: this.#dbId });
     if (res.op !== "exportFile") {
       throw new TucoError("ERR_TUCODB_IO", "Unexpected exportFile response");
+    }
+    return res.file;
+  }
+
+  /**
+   * The graph as `.qm` text in a `Blob`: nodes, edges and their properties, tensors included, but not
+   * the secondary indexes. `onProgress` tells how much is written. To cancel it, terminate the client.
+   */
+  async exportQm(options?: { onProgress?: (progress: ExportProgress) => void }): Promise<Blob> {
+    this.#ensureOpen();
+    const res = await this.#client._call(
+      { op: "exportQm", dbId: this.#dbId },
+      undefined,
+      options?.onProgress as ProgressListener,
+    );
+    if (res.op !== "exportQm") {
+      throw new TucoError("ERR_TUCODB_IO", "Unexpected exportQm response");
     }
     return res.file;
   }

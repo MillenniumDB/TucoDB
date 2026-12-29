@@ -211,13 +211,17 @@ compressed, and up to three times that of free disk space meanwhile. A browser h
 most, so the import warns above 2 GB: a server is safer there. If it doesn't fit, only that import fails.
 
 **Databases saved in the browser** stay on your computer, for you only, and are there when you come back.
-Keep a copy of what matters (right-click, *Download as .db*), because the browser owns that storage:
+Keep a copy of what matters (right-click, *Download*), because the browser owns that storage:
 
 - Clearing the site's data deletes them. The browser may also do it when the disk is almost full, and Safari
   after seven days of use without a visit to the page.
 - They belong to the exact address of the page: another port or host has its own.
 - They need HTTPS or `localhost`, and don't work in some private windows. Temporary databases always do.
 - One browser tab at a time can have a database open. *Use it here* moves it from another tab.
+
+**Download and check.** Right-click a database: *Download* gives you its `.db` file, or its nodes and edges as `.qm`
+text, without the indexes. To restore one, import it. *Check integrity* looks for damage in the file; it needs
+about 3.5 times the size of the file in memory. On a server with tokens, the `.db` and the check need an admin one.
 
 **Tokens.** If the server asks for a token, the UI asks you for it, and keeps it until you close the browser
 tab.

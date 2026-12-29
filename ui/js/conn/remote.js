@@ -19,6 +19,7 @@ import { ConnError } from "./error.js";
 
 const PROTOCOL = 1;
 const ANSWER_MS = 8000; // a server that takes longer to say it is there counts as offline
+const PIECE = 8 * 1024 * 1024; // bytes of a download joined at a time: the browser keeps them out of memory
 const NO_LIMIT = 2 ** 31; // ms: more than any server allows, so it applies its own maximum
 
 export function createConnection(url, getToken) {
@@ -60,6 +61,29 @@ export function createConnection(url, getToken) {
       signal?.addEventListener("abort", abort);
       xhr.send(file);
     });
+  }
+
+  /** GET a file as a Blob. The server breaks the connection if it can't finish it, so it is never cut short. */
+  async function download(path, { signal, onProgress } = {}) {
+    const res = await call("GET", path, { accept: "*/*", signal });
+    const parts = [];
+    let piece = [], held = 0, done = 0;
+    const join = () => { parts.push(new Blob(piece)); piece = []; held = 0; };
+    try {
+      const reader = res.body.getReader();
+      for (let r = await reader.read(); !r.done; r = await reader.read()) {
+        piece.push(r.value);
+        held += r.value.length;
+        done += r.value.length;
+        if (held >= PIECE) join();
+        onProgress?.({ done });
+      }
+    } catch (err) {
+      if (signal?.aborted) throw failure(err, signal);
+      throw new ConnError("ERR_UI_CUT", `The server stopped before the end, after ${Math.round(done / 1024 / 1024)} MB`);
+    }
+    join();
+    return new Blob(parts);
   }
 
   /** What a server's refusal says. */
@@ -147,6 +171,9 @@ export function createConnection(url, getToken) {
           const s = await getJson("GET", single ? "/stats" : `${at(name)}/stats`);
           return s.stats ?? s;
         },
+        exportFile: (options) => download(`${base}/snapshot`, options),
+        exportQm: (options) => download(`${base}/export`, options),
+        checkIntegrity: async ({ signal } = {}) => (await getJson("POST", `${base}/check-integrity`, { json: {}, signal })).problems,
         close: async () => {}, // nothing is held open on the server
       };
     },

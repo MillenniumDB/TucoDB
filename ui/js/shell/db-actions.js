@@ -1,5 +1,6 @@
 // What can be done to a whole database from the Explorer's menu: save a temporary one in this browser,
-// download it, use here one that another tab has open, and delete it, with the dialogs that ask first.
+// download it (as .db or .qm), check its integrity, use here one that another tab has open, and delete it,
+// with the dialogs that ask first.
 //
 // Deleting lists every collection of snippets made for the database, to delete with it: ticked if it is
 // a sample's, just as it came, since importing the sample again brings it back. Deleting from a server asks for its name, since others
@@ -8,24 +9,55 @@
 
 import * as dbs from "../dbs.js";
 import { button, h, modal, toast } from "../dom.js";
+import { size } from "../files.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { isUntouched } from "../samples.js";
 import * as servers from "../servers.js";
 import * as snippets from "../snippets.js";
 import { placeTitle } from "./place.js";
+import { task } from "./tasks.js";
 
 const HOLD_MS = 1500, HOLD_SERVER_MS = 3000; // to delete all: longer where others use them
 
-const failed = (what) => (err) => toast(`Could not ${what}: ${err.message}`, "alert", 5000);
+// Checking a database reads all its records into memory: measured, 1.3 GB for a file of 370 MB.
+const CHECK_TIMES = 3.5, PAGE = 4096;
+const CHECK_ASK = 1024 ** 3; // bytes: a server that would need more than this is asked about first
 
-export async function download(db) {
-  const blob = await db.exportFile();
+const failed = (what) => (err) => (err.cancelled ? toast("Cancelled", "x") : toast(`Could not ${what}: ${err.message}`, "alert", 5000));
+
+/** What its downloads are called: a server's name may have folders. */
+const fileName = (db, ext = "db") => `${db.name.split("/").pop()}.${ext}`;
+
+/** Give the user its .db or .qm file. options: { signal, onProgress }. Resolves to its size. */
+async function download(db, ext, options) {
+  const blob = await (ext === "qm" ? dbs.exportQm(db, options) : db.exportFile(options));
   const url = URL.createObjectURL(blob);
-  h("a", { href: url, download: `${db.name}.db` }).click();
+  h("a", { href: url, download: fileName(db, ext) }).click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return blob.size;
 }
-export const downloadNow = (db) => download(db).catch(failed(`download ${db.name}`));
+
+export async function downloadNow(db, ext) {
+  const file = fileName(db, ext);
+  try {
+    const bytes = await task(`Downloading ${file}`, (options) => download(db, ext, options));
+    toast(`Downloaded ${file} (${size(bytes)})`, "download");
+  } catch (err) { failed(`download ${file}`)(err); }
+}
+
+/** Look for damage in its file, and say what there is. */
+export async function check(db) {
+  try {
+    if (db.server) {
+      const needs = Number((await db.stats()).pageCount) * PAGE * CHECK_TIMES;
+      if (needs > CHECK_ASK && !(await askCheck(db, needs))) return;
+    }
+    const problems = await task(`Checking ${db.name}`, (options) => dbs.checkIntegrity(db, options));
+    if (problems.length) await showProblems(db, problems);
+    else toast(`${db.name} is intact`, "check", 3000);
+  } catch (err) { failed(`check ${db.name}`)(err); }
+}
 
 export async function saveHere(db) {
   try {
@@ -78,6 +110,19 @@ export async function removeAll(place, all) {
 
 // ---------- The dialogs ----------
 
+const askCheck = (db, needs) => modal(`Check ${db.name}?`, (done) => [
+  h("p", {}, "It is a big database: ", h("b", { text: db.server.label }), " will need about ", h("b", { text: `${size(needs)} of memory` }), " while it checks, and others may find it slow."),
+  foot(done, button({ label: "Check it", variant: "primary", onClick: () => done(true) })),
+]);
+
+const showProblems = (db, problems) => modal(`${db.name} has ${plural(problems.length, "problem")}`, (done) => [
+  h("p", { text: "Its file is damaged, so some results may be wrong. To try to rebuild it, download it as .qm and import that as a new database." }),
+  h("pre", { class: "problems", text: problems.join("\n") }),
+  h("div", { class: "dialog-foot" },
+    button({ label: "Download .qm", class: "btn outline", onClick: () => { done(null); downloadNow(db, "qm"); } }),
+    button({ label: "Close", variant: "primary", onClick: () => done(null) })),
+], { badge: h("span", { class: "dialog-badge" }, icon("alert")) });
+
 /** What will be lost, in red. The counts come when the database answers. */
 function losing(db, rest) {
   const what = h("b", { text: "Everything in it" });
@@ -122,21 +167,25 @@ const trashBadge = () => h("span", { class: "dialog-badge" }, icon("trash"));
 const foot = (done, action) => h("div", { class: "dialog-foot" },
   button({ label: "Cancel", class: "btn outline", onClick: () => done(null) }), action);
 
+/** The row that downloads its .db, to keep it before it is deleted. */
+const downloadRow = (db) => keepRow("download", "Download a copy", `${fileName(db)}, to keep or load again`, async (row, show) => {
+  row.disabled = true;
+  try {
+    show("download", "Downloading…", fileName(db));
+    await download(db, "db", { onProgress: ({ done }) => show("download", "Downloading…", size(done)) });
+    row.classList.add("ok");
+    show("check", `Downloaded ${fileName(db)}`, "You can delete it now");
+  } catch (err) {
+    row.disabled = false;
+    show("alert", "Could not download it", err.message);
+  }
+});
+
 function askDelete(db) {
   const picks = collectionPicks(db);
   return modal(`Delete ${db.name}?`, (done) => [
     losing(db, dbs.isTemporary(db) ? " will be deleted. It can't be undone." : " will be deleted from this browser. It can't be undone."),
-    keepRow("download", "Download a copy", `${db.name}.db, to keep or load again`, async (row, show) => {
-      row.disabled = true;
-      try {
-        await download(db);
-        row.classList.add("ok");
-        show("check", `Downloaded ${db.name}.db`, "You can delete it now");
-      } catch (err) {
-        row.disabled = false;
-        show("alert", "Could not download it", err.message);
-      }
-    }),
+    downloadRow(db),
     picks.el,
     foot(done, button({ label: `Delete ${db.name}`, variant: "danger", onClick: () => done({ remove: true, collections: picks.names() }) })),
   ], { badge: trashBadge() });
@@ -148,7 +197,7 @@ function askClose(db) {
     h("p", {}, `Your file ${db.source ?? ""} stays as it is. The `, h("b", { text: changes }), " you made here will be lost."),
     dbs.cantSave()
       ? keepRow("download", "Download it with them", `${db.name}.db, with your ${changes}`, (row, show) => {
-        download(db).then(() => { row.classList.add("ok"); show("check", `Downloaded ${db.name}.db`, "You can close it now"); }, (err) => show("alert", "Could not download it", err.message));
+        download(db, "db").then(() => { row.classList.add("ok"); show("check", `Downloaded ${db.name}.db`, "You can close it now"); }, (err) => show("alert", "Could not download it", err.message));
       })
       : keepRow("window", "Save it in this browser", `Keeps your ${changes}`, () => done("save")),
     foot(done, button({ label: "Close it", variant: "primary", onClick: () => done({ remove: true, collections: [] }) })),
@@ -218,6 +267,7 @@ function askServer(db) {
     draw();
     return [
       losing(db, [" will be deleted from ", h("b", { text: db.server.label }), ", for everyone who uses it. It can't be undone."]),
+      downloadRow(db),
       picks.el,
       h("div", { class: "dialog-label also-label", text: "Type its name to confirm" }),
       h("div", { class: "type-over" }, h("div", { class: "type-over-clip" }, under), input),

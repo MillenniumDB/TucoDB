@@ -5,6 +5,7 @@ import type {
   GraphBundle,
   GraphFileMap,
   ImportQmOptions,
+  ExportProgress,
   ImportProgress,
   ImportSummary,
   MutationSummary,
@@ -56,7 +57,7 @@ export type WorkerRequestBody =
   | { op: "stats"; dbId: number }
   | { op: "checkIntegrity"; dbId: number }
   | { op: "explain"; dbId: number; mql: string; params?: Params; analyze?: boolean }
-  | { op: "exportBundle" | "exportFile"; dbId: number }
+  | { op: "exportBundle" | "exportFile" | "exportQm"; dbId: number }
   | { op: "shutdown" };
 
 export type WorkerRequest = WorkerRequestBody & { id: number };
@@ -77,12 +78,12 @@ export type WorkerResponsePayload =
   | { op: "checkIntegrity"; problems: string[] }
   | { op: "explain"; report: ExplainReport }
   | { op: "exportBundle"; bundle: GraphBundle }
-  | { op: "exportFile"; file: Blob }
+  | { op: "exportFile" | "exportQm"; file: Blob }
   | { op: "importQm"; summary: ImportSummary };
 
 export type WorkerResponse =
   /** Not the answer yet: how far the request is. */
-  | { id: number; progress: ImportProgress }
+  | { id: number; progress: ImportProgress | ExportProgress }
   | { id: number; ok: true; result: WorkerResponsePayload }
   | { id: number; ok: false; error: SerializedError };
 

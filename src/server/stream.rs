@@ -20,14 +20,14 @@ use super::codec::{OutputFormat, encode_resolved_value, format_csv_cell, write_c
 use super::error::ApiError;
 
 /// Stream wrapper that signals query cancellation immediately when dropped (e.g. client disconnect).
-struct CancelOnDropStream {
-    inner: ReceiverStream<Result<Bytes, Infallible>>,
+struct CancelOnDropStream<E = Infallible> {
+    inner: ReceiverStream<Result<Bytes, E>>,
     cancel_token: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
     timeout_handle: Option<tokio::task::JoinHandle<()>>,
 }
 
-impl Drop for CancelOnDropStream {
+impl<E> Drop for CancelOnDropStream<E> {
     fn drop(&mut self) {
         self.cancel_token.store(true, Ordering::Relaxed);
         self.cancel_notify.notify_waiters();
@@ -37,8 +37,8 @@ impl Drop for CancelOnDropStream {
     }
 }
 
-impl Stream for CancelOnDropStream {
-    type Item = Result<Bytes, Infallible>;
+impl<E> Stream for CancelOnDropStream<E> {
+    type Item = Result<Bytes, E>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         Pin::new(&mut self.inner).poll_next(cx)
@@ -588,7 +588,7 @@ const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 /// Synchronous [`Write`] adapter that streams buffered chunks into a bounded Tokio `mpsc` channel,
 /// aborting immediately on client disconnect or timeout.
 struct ChannelWriter {
-    tx: mpsc::Sender<Result<Bytes, Infallible>>,
+    tx: mpsc::Sender<io::Result<Bytes>>,
     rt: Handle,
     cancel: Arc<AtomicBool>,
     notify: Arc<Notify>,
@@ -597,7 +597,7 @@ struct ChannelWriter {
 
 impl ChannelWriter {
     fn new(
-        tx: mpsc::Sender<Result<Bytes, Infallible>>,
+        tx: mpsc::Sender<io::Result<Bytes>>,
         rt: Handle,
         cancel: Arc<AtomicBool>,
         notify: Arc<Notify>,
@@ -657,6 +657,17 @@ impl Write for ChannelWriter {
     }
 }
 
+/// Ends a file download that could not finish with an error, which breaks the connection: a clean end
+/// would make the client take a cut file for a whole one. Sent from a task of its own, so a client that
+/// stopped reading holds no thread.
+fn break_download(tx: mpsc::Sender<io::Result<Bytes>>, rt: &Handle) {
+    rt.spawn(async move {
+        let _ = tx
+            .send(Err(io::Error::other("the download could not finish")))
+            .await;
+    });
+}
+
 /// Spawns a bounded-memory streaming `.qm` export driven inside a `spawn_blocking` task while
 /// holding a shared read permit on `db`.
 pub fn spawn_qm_export_stream(
@@ -665,7 +676,7 @@ pub fn spawn_qm_export_stream(
     cancel_token: Arc<AtomicBool>,
     permit: OwnedSemaphorePermit,
 ) -> Body {
-    let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(16);
+    let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(16);
     let cancel_notify = Arc::new(Notify::new());
 
     let timeout_handle = {
@@ -685,12 +696,18 @@ pub fn spawn_qm_export_stream(
 
     tokio::task::spawn_blocking(move || {
         let _concurrency_permit = permit;
-        let mut writer = ChannelWriter::new(tx, rt, Arc::clone(&worker_cancel), worker_notify);
-        if db
+        let mut writer = ChannelWriter::new(
+            tx.clone(),
+            rt.clone(),
+            Arc::clone(&worker_cancel),
+            worker_notify,
+        );
+        let done = db
             .export_qm_to_writer_with_cancel(&mut writer, worker_cancel)
             .is_ok()
-        {
-            let _ = writer.flush();
+            && writer.flush().is_ok();
+        if !done {
+            break_download(tx, &rt);
         }
         timeout_abort.abort();
     });
@@ -713,7 +730,7 @@ pub fn spawn_snapshot_stream(
     cancel_token: Arc<AtomicBool>,
     permit: OwnedSemaphorePermit,
 ) -> Body {
-    let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(16);
+    let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(16);
     let cancel_notify = Arc::new(Notify::new());
 
     let timeout_handle = {
@@ -734,20 +751,22 @@ pub fn spawn_snapshot_stream(
     tokio::task::spawn_blocking(move || {
         let _concurrency_permit = permit;
         if !db.config().read_only && db.flush().is_err() {
+            break_download(tx, &rt);
             timeout_abort.abort();
             return;
         }
 
-        let _ = db.with_read_lock(|| {
+        // Whether the whole file was sent.
+        let sent_all = db.with_read_lock(|| {
             let mut file = File::open(&graph_db_path)?;
             let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
             loop {
                 if worker_cancel.load(Ordering::Relaxed) {
-                    break;
+                    return Ok(false);
                 }
                 let n = file.read(&mut buf)?;
                 if n == 0 {
-                    break;
+                    return Ok(true);
                 }
                 let chunk = Bytes::copy_from_slice(&buf[..n]);
                 let sent = rt.block_on(async {
@@ -761,11 +780,13 @@ pub fn spawn_snapshot_stream(
                     }
                 });
                 if !sent {
-                    break;
+                    return Ok(false);
                 }
             }
-            Ok(())
         });
+        if !matches!(sent_all, Ok(true)) {
+            break_download(tx, &rt);
+        }
 
         timeout_abort.abort();
     });
@@ -777,4 +798,50 @@ pub fn spawn_snapshot_stream(
         timeout_handle: Some(timeout_handle),
     };
     Body::from_stream(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_stream::StreamExt;
+
+    /// The downloaded bytes, or the error that cut it.
+    async fn read(body: Body) -> Result<usize, axum::Error> {
+        let mut stream = body.into_data_stream();
+        let mut total = 0;
+        while let Some(chunk) = stream.next().await {
+            total += chunk?.len();
+        }
+        Ok(total)
+    }
+
+    /// A download that runs out of time must not look like a whole file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cut_download_ends_with_an_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("g.db");
+        let db = Arc::new(Database::create(&path).unwrap());
+        db.execute("INSERT (a :Person {name: \"Ada\"})").unwrap();
+        let permits = Arc::new(tokio::sync::Semaphore::new(4));
+        let whole = Duration::from_secs(60);
+
+        for cut in [false, true] {
+            // Cancelled from the start: as when the time is over.
+            let cancel = || Arc::new(AtomicBool::new(cut));
+            let permit = || Arc::clone(&permits).try_acquire_owned().unwrap();
+            let qm = spawn_qm_export_stream(Arc::clone(&db), whole, cancel(), permit());
+            let file =
+                spawn_snapshot_stream(Arc::clone(&db), path.clone(), whole, cancel(), permit());
+            let (qm, file) = (read(qm).await, read(file).await);
+            if cut {
+                assert!(qm.is_err() && file.is_err());
+            } else {
+                assert!(qm.unwrap() > 0);
+                assert_eq!(
+                    file.unwrap() as u64,
+                    std::fs::metadata(&path).unwrap().len()
+                );
+            }
+        }
+    }
 }

@@ -14,6 +14,12 @@ export function explain(err) {
   return e;
 }
 
+/** How an engine that ran out of memory dies, as text; any other error as it is. */
+export function noMemory(err, client, text) {
+  const e = wrap(err, client);
+  return /unreachable|out of (memory|bounds)|allocation/i.test(e.message) ? new ConnError("ERR_UI_NO_MEMORY", text) : e;
+}
+
 /** Start an engine that signal stops, and use it: use(client). It is stopped if that fails. */
 export async function withEngine(options, signal, use) {
   if (signal?.aborted) throw new ConnError("CANCELLED", "Cancelled");
@@ -37,12 +43,7 @@ export async function importInto(client, file, path, { storage, onProgress }) {
   try {
     return await client.importQm(file, path, { storage, onProgress });
   } catch (err) {
-    const e = wrap(err, client);
-    // How an engine that ran out of memory dies.
-    if (/unreachable|out of (memory|bounds)|allocation/i.test(e.message)) {
-      throw new ConnError("ERR_UI_NO_MEMORY", "It doesn't fit in this browser's memory. Import it on a server");
-    }
-    throw e;
+    throw noMemory(err, client, "It doesn't fit in this browser's memory. Import it on a server");
   }
 }
 

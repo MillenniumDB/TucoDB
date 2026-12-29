@@ -1238,7 +1238,9 @@ impl WasmDatabase {
     pub fn open_blob(path: &str, blob: JsValue, options: JsValue) -> Result<WasmDatabase, JsValue> {
         #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
         {
-            use crate::overlay_vfs::{BlobReadOnlySource, CowOverlayBackend, CowOverlayVfs};
+            use crate::overlay_vfs::{
+                BlobReadOnlySource, ChunkedSource, CowOverlayBackend, CowOverlayVfs,
+            };
             use wasm_bindgen::JsCast;
 
             let blob: web_sys::Blob = blob
@@ -1246,7 +1248,7 @@ impl WasmDatabase {
                 .map_err(|_| invalid_arg("blob must be a browser File or Blob instance"))?;
             let read_only = get_opt_bool(&options, "readOnly")?.unwrap_or(false);
             let db_file = std::path::PathBuf::from(path);
-            let source = BlobReadOnlySource::new(blob)?;
+            let source = ChunkedSource::new(BlobReadOnlySource::new(blob)?);
             let overlay = CowOverlayVfs::from_single_source(&db_file, source, !read_only);
             let vfs = Vfs::custom(CowOverlayBackend::new(Arc::clone(&overlay)));
             Self::open_with_vfs(path, vfs, &options, Some(overlay))
@@ -1272,7 +1274,7 @@ impl WasmDatabase {
         #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
         {
             use crate::overlay_vfs::{
-                BlobReadOnlySource, CowOverlayBackend, CowOverlayVfs, ReadOnlySource,
+                BlobReadOnlySource, ChunkedSource, CowOverlayBackend, CowOverlayVfs, ReadOnlySource,
             };
             use std::path::PathBuf;
             use wasm_bindgen::JsCast;
@@ -1302,7 +1304,7 @@ impl WasmDatabase {
                 let blob: web_sys::Blob = val.dyn_into().map_err(|_| {
                     invalid_arg(format!("Entry '{}' must be a File or Blob instance", name))
                 })?;
-                let src = BlobReadOnlySource::new(blob)?;
+                let src = ChunkedSource::new(BlobReadOnlySource::new(blob)?);
                 sources.push((base_dir.join(name), src));
             }
             if sources.is_empty() {
@@ -1641,10 +1643,38 @@ impl WasmDatabase {
         Ok(Uint8Array::from(buf.as_slice()))
     }
 
+    /// Writes the graph as `.qm` text (UTF-8), calling `onChunk(Uint8Array)` with each piece.
+    #[wasm_bindgen(js_name = "exportQm")]
+    pub fn export_qm(&self, on_chunk: Function) -> Result<(), JsValue> {
+        const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+        let mut writer = std::io::BufWriter::with_capacity(CHUNK_BYTES, ChunkWriter(on_chunk));
+        self.require_db()?
+            .export_qm_to_writer(&mut writer)
+            .map_err(to_js_err)?;
+        Ok(())
+    }
+
     /// Closes this database handle and releases its VFS file handles/locks immediately.
     pub fn close(&mut self) {
         self.inner = None;
         self.overlay = None;
+    }
+}
+
+/// Hands what is written to a JS function, as `Uint8Array`s of their own.
+struct ChunkWriter(Function);
+
+impl std::io::Write for ChunkWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .call1(&JsValue::NULL, &Uint8Array::from(bytes))
+            .map_err(|_| std::io::Error::other("onChunk failed"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

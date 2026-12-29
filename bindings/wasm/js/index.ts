@@ -43,6 +43,7 @@ export {
   type GraphFilesInput,
   type GraphPathStep,
   type ImportQmOptions,
+  type ExportProgress,
   type ImportProgress,
   type ImportSummary,
   type MutationSummary,

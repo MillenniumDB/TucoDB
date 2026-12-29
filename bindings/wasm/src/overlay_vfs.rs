@@ -41,6 +41,64 @@ pub trait ReadOnlySource: Send + Sync + fmt::Debug {
     fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()>;
 }
 
+const CHUNK_BYTES: u64 = 64 * 1024;
+const CHUNKS: usize = 64;
+
+/// Reads another source in chunks and keeps the last ones (4 MB at most). Each read of a `Blob` is
+/// a round trip that costs about the same for a page as for a chunk, and pages that are next to
+/// each other are usually read together.
+pub struct ChunkedSource<S> {
+    source: S,
+    /// Chunk number and bytes, at `number % CHUNKS`.
+    chunks: Mutex<Vec<Option<(u64, Box<[u8]>)>>>,
+}
+
+impl<S: ReadOnlySource> ChunkedSource<S> {
+    pub fn new(source: S) -> Arc<Self> {
+        Arc::new(Self {
+            source,
+            chunks: Mutex::new((0..CHUNKS).map(|_| None).collect()),
+        })
+    }
+}
+
+impl<S: fmt::Debug> fmt::Debug for ChunkedSource<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ChunkedSource").field(&self.source).finish()
+    }
+}
+
+impl<S: ReadOnlySource> ReadOnlySource for ChunkedSource<S> {
+    fn len(&self) -> u64 {
+        self.source.len()
+    }
+
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        let number = offset / CHUNK_BYTES;
+        let start = number * CHUNK_BYTES;
+        let end = (start + CHUNK_BYTES).min(self.len());
+        // Across chunks, or past the end, which is the source's error to give.
+        if offset
+            .checked_add(buf.len() as u64)
+            .is_none_or(|to| to > end)
+        {
+            return self.source.read_exact_at(buf, offset);
+        }
+        let mut chunks = self.chunks.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = &mut chunks[number as usize % CHUNKS];
+        if slot.as_ref().is_none_or(|(have, _)| *have != number) {
+            let mut bytes = vec![0u8; (end - start) as usize].into_boxed_slice();
+            self.source.read_exact_at(&mut bytes, start)?;
+            *slot = Some((number, bytes));
+        }
+        if let Some((_, bytes)) = slot {
+            let at = (offset - start) as usize;
+            buf.copy_from_slice(&bytes[at..at + buf.len()]);
+        }
+        Ok(())
+    }
+}
+
 fn normalize_path(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -813,22 +871,22 @@ mod blob_wasm {
     }
 
     impl BlobReadOnlySource {
-        pub fn new(blob: Blob) -> Result<Arc<Self>, JsValue> {
+        pub fn new(blob: Blob) -> Result<Self, JsValue> {
             let reader = FileReaderSync::new().map_err(|_| {
                 io_err("FileReaderSync is only available inside a Dedicated Web Worker")
             })?;
             let size = blob.size() as u64;
-            Ok(Arc::new(Self {
+            Ok(Self {
                 blob: WorkerLocal(blob),
                 reader: WorkerLocal(reader),
                 size,
-            }))
+            })
         }
     }
 
     /// Reads a `BlobReadOnlySource` from start to end, telling `on_read` how far it is.
     pub struct BlobReader {
-        source: Arc<BlobReadOnlySource>,
+        source: BlobReadOnlySource,
         pos: u64,
         on_read: Box<dyn FnMut(u64, u64)>,
     }
@@ -936,10 +994,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn chunked_source_gives_the_same_bytes() {
+        let raw: Vec<u8> = (0..CHUNK_BYTES as usize * (CHUNKS + 2) + 777)
+            .map(|i| (i / 251 + i) as u8)
+            .collect();
+        let source = ChunkedSource::new(VecReadOnlySource(raw.clone()));
+        let chunk = CHUNK_BYTES as usize;
+        // Twice; two chunks that share a slot; across chunks; the last, shorter one
+        for (at, len) in [
+            (4096, 4096),
+            (4096, 4096),
+            (chunk * CHUNKS + 5, 100),
+            (5, 100),
+            (chunk - 10, 20),
+            (raw.len() - 700, 700),
+        ] {
+            let mut buf = vec![0u8; len];
+            source.read_exact_at(&mut buf, at as u64).unwrap();
+            assert_eq!(buf, raw[at..at + len], "{len} bytes at {at}");
+        }
+        let past = raw.len() as u64 - 5;
+        assert!(source.read_exact_at(&mut [0u8; 10], past).is_err());
+    }
+
     fn build_sample_db_bytes() -> Vec<u8> {
         let mem = MemFs::new();
         let cfg = DatabaseConfig::default().with_vfs(Vfs::Memory(Arc::clone(&mem)));
-        let db = Database::create_with_config("/seed", cfg).unwrap();
+        let db = Database::create_with_config("/seed/graph.db", cfg).unwrap();
         db.execute("INSERT (a :Person {name: 'Alice', age: 30}), (b :Person {name: 'Bob', age: 25}), (a)-[:KNOWS]->(b)")
             .unwrap();
         drop(db);
@@ -957,7 +1039,7 @@ mod tests {
                 &vfs,
             )))));
 
-        let db = Database::open_with_config("/ro", cfg).unwrap();
+        let db = Database::open_with_config("/ro/graph.db", cfg).unwrap();
         let res = db
             .query("MATCH (?a :Person)-[:KNOWS]->(?b :Person) RETURN ?a.name, ?b.name")
             .unwrap();
@@ -977,7 +1059,7 @@ mod tests {
             CowOverlayBackend::new(Arc::clone(&vfs)),
         )));
 
-        let db = Database::open_with_config("/cow", cfg).unwrap();
+        let db = Database::open_with_config("/cow/graph.db", cfg).unwrap();
         assert_eq!(vfs.dirty_page_count(), 0);
 
         // Committed write modifies only touched pages in the CoW overlay
@@ -1026,7 +1108,7 @@ mod tests {
     fn cow_overlay_mounts_tensors_and_supports_vector_queries_and_updates() {
         let mem = MemFs::new();
         let seed_cfg = DatabaseConfig::default().with_vfs(Vfs::Memory(Arc::clone(&mem)));
-        let seed = Database::create_with_config("/tseed", seed_cfg).unwrap();
+        let seed = Database::create_with_config("/tseed/graph.db", seed_cfg).unwrap();
         seed.execute(
             r#"INSERT
                 (d1 :Doc {title: "alpha", emb: tensor([1.0, 0.0, 0.0])}),
@@ -1054,7 +1136,7 @@ mod tests {
         let cfg = DatabaseConfig::default().with_vfs(Vfs::Custom(Arc::new(
             CowOverlayBackend::new(Arc::clone(&vfs)),
         )));
-        let db = Database::open_with_config("/tdir", cfg).unwrap();
+        let db = Database::open_with_config("/tdir/graph.db", cfg).unwrap();
 
         // Read existing tensors zero-copy (0 dirty pages)
         let r1 = db

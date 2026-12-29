@@ -21,6 +21,8 @@
 //   db.edits                            how many updates ran on it
 //   await db.stats()                    { nodeCount, edgeCount, ... }
 //   await db.exportFile()               a Blob with its .db file, edits included
+//                                       A server's also takes { signal, onProgress }, and has exportQm and
+//                                       checkIntegrity; conn/copy.js does those for the browser's
 //   await db.evictAll(reason)           closes its open streams
 //   await db.close(); await conn.close();
 //   conn.terminate()                    stops the engine at once, dropping every database in it:

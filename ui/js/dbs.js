@@ -4,6 +4,7 @@
 // (null for the browser's) and db.storage the browser's: "saved", or "memory" and "file", temporary.
 
 import { buildFile } from "./conn/build.js";
+import * as copy from "./conn/copy.js";
 import { connect } from "./conn/local.js";
 import * as saved from "./conn/saved.js";
 import * as servers from "./servers.js";
@@ -190,6 +191,12 @@ export async function save(db) {
   saved.keep(kept);
   await db.evictAll("moved").then(() => db.close()).catch(() => {});
 }
+
+/** Its graph as .qm text, in a Blob. options: { signal, onProgress({ done }) in bytes }. */
+export const exportQm = (db, options) => (db.server ? db.exportQm(options) : copy.exportQm(db, options));
+
+/** The problems in its structure, none if it is intact. options: { signal }. */
+export const checkIntegrity = (db, options) => (db.server ? db.checkIntegrity(options) : copy.checkIntegrity(db, options));
 
 /** Use here a saved database that another tab has open. */
 export const take = saved.take;

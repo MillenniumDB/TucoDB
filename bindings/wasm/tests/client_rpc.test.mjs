@@ -96,6 +96,14 @@ test("async client RPC: full CRUD, search indexes, hybrid search, and snapshot b
     // The same bytes as a Blob
     const file = await db.exportFile();
     assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bundle["graph.db"]);
+    // And as text, which gives the same text once it is imported again
+    const progress = [];
+    const text = await (await db.exportQm({ onProgress: (p) => progress.push(p) })).text();
+    assert.match(text, /"graph database engine"/);
+    assert.deepEqual(progress.at(-1), { phase: "write", done: new TextEncoder().encode(text).length });
+    const { db: copy } = await client.importQmAndOpen(text, "/docs_copy", { storage: "memory" });
+    assert.equal(await (await copy.exportQm()).text(), text);
+    await copy.close();
     await db.close();
 
     const { client: client2, teardown: teardown2 } = await makeTestClient();

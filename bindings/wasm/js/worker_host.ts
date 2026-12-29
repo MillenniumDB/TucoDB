@@ -129,6 +129,7 @@ export interface WasmDatabaseHandle {
   exportOverlayDir(dir: string): GraphBundle;
   fileSize(file: string): number;
   readFileChunk(file: string, offset: number, length: number): Uint8Array;
+  exportQm(onChunk: (bytes: Uint8Array) => void): void;
   close(): void;
   free(): void;
 }
@@ -914,6 +915,19 @@ export function attachWorkerHost(
           parts.push(new Blob([bytes as Uint8Array<ArrayBuffer>]));
         }
         return { op: "exportFile", file: new Blob(parts, { type: "application/octet-stream" }) };
+      }
+
+      case "exportQm": {
+        const { db } = requireDb(req.dbId);
+        const parts: Blob[] = [];
+        let done = 0;
+        db.exportQm((bytes) => {
+          parts.push(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+          done += bytes.length;
+          const msg: WorkerResponse = { id: req.id, progress: { phase: "write", done } };
+          port.postMessage(msg);
+        });
+        return { op: "exportQm", file: new Blob(parts, { type: "text/plain" }) };
       }
 
       case "shutdown": {

@@ -57,6 +57,10 @@ The `/v1` JSON API of `tucodb serve`. To run the server, see the [server guide](
 | `POST .../flush` | `read-write` | Flush dirty pages to disk | `{}` | `{ "ok": true }` |
 | `POST .../check-integrity` | `admin` | Structural DB integrity check | `{}` | `{ "ok": true, "problems": [] }` |
 
+`export` and `snapshot` answer in pieces, without a `Content-Length`. If the server can't finish the file
+(it runs out of time, for example), it breaks the connection instead of ending the answer, so a client never
+takes a cut file for a whole one.
+
 ## Any statement (`POST .../run`)
 
 For clients that send whatever a person typed, such as the web UI: the server parses the statement and

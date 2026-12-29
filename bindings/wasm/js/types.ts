@@ -91,6 +91,12 @@ export interface ImportQmOptions {
   onProgress?: (progress: ImportProgress) => void;
 }
 
+/** How far `exportQm()` is: `done` bytes of text written. The total is not known beforehand. */
+export interface ExportProgress {
+  phase: "write";
+  done: number;
+}
+
 /**
  * How far an import is. `"read"`: `done` of `total` bytes of the file (as it is, compressed or not).
  * Then `"build"`: `done` of `total` parts of the database, which take different times.
