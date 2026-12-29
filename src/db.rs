@@ -857,11 +857,9 @@ impl Database {
     }
 
     fn same_file_path(&self, other: &Path) -> bool {
-        if self.path == other {
-            return true;
-        }
         #[cfg(feature = "os-fs")]
-        if matches!(self.config.vfs, Vfs::Os)
+        if self.path != other
+            && matches!(self.config.vfs, Vfs::Os)
             && let (Ok(a), Ok(b)) = (
                 std::fs::canonicalize(&self.path),
                 std::fs::canonicalize(other),
@@ -869,7 +867,7 @@ impl Database {
         {
             return a == b;
         }
-        false
+        self.path == other
     }
 
     /// Returns the filesystem path backing this database.

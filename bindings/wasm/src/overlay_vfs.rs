@@ -44,13 +44,16 @@ pub trait ReadOnlySource: Send + Sync + fmt::Debug {
 const CHUNK_BYTES: u64 = 64 * 1024;
 const CHUNKS: usize = 64;
 
+/// Its number and its bytes.
+type Chunk = (u64, Box<[u8]>);
+
 /// Reads another source in chunks and keeps the last ones (4 MB at most). Each read of a `Blob` is
 /// a round trip that costs about the same for a page as for a chunk, and pages that are next to
 /// each other are usually read together.
 pub struct ChunkedSource<S> {
     source: S,
-    /// Chunk number and bytes, at `number % CHUNKS`.
-    chunks: Mutex<Vec<Option<(u64, Box<[u8]>)>>>,
+    /// Each at `number % CHUNKS`.
+    chunks: Mutex<Vec<Option<Chunk>>>,
 }
 
 impl<S: ReadOnlySource> ChunkedSource<S> {
