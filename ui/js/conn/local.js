@@ -4,12 +4,12 @@
 // same engine for the ones that stay.
 //
 //   const conn = await connect();
-//   conn.cancelMidQuery                 true when Stop interrupts a batch that is running
 //   const db = await conn.createMemory(name);
 //   const db = await conn.openFile(name, file)          a .db File, read on demand, never copied
 //   const db = await conn.openBuilt(name, blob)         one just built from a .qm (conn/build.js)
 //   db.name (yours to change), db.storage   "memory" or "file" (changes to a file stay in this tab)
-//   db.ref, db.readOnly, db.server (null here), db.cancelMidQuery
+//   db.ref, db.readOnly, db.server (null here)
+//   db.cancelMidQuery                   true when Stop interrupts a batch that is running
 //   const res = await db.run(text, { timeoutMs, batchSize, signal });
 //     res.kind === "rows"     res.columns, await res.next(n) -> { rows: value[][], done }, await res.close()
 //                             The stream may stay open between batches. A write to the same database
@@ -104,7 +104,6 @@ async function start() {
 
   return {
     kind: "local",
-    cancelMidQuery: client.sabSupported,
     async createMemory(name) {
       try {
         return toDatabase(client, await client.create(nextPath(), { storage: "memory" }), name, "memory");

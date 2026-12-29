@@ -56,9 +56,6 @@ export const init = () => saved.init(changed);
 export const cantSave = saved.problem;
 export const savedBytes = saved.used;
 
-/** The browser engine's connection once started, else null: tells views whether Stop is instant. */
-export const connection = () => conn;
-
 /** Set by the dock when the active tab, or the active tab's database, changes. */
 export function setCurrent(db) {
   if (current === db) return;
@@ -254,7 +251,17 @@ async function loadSchema(db) {
   const nodeLabels = await list("NODE_LABELS");
   const edgeLabels = await list("EDGE_LABELS");
   const keys = await list("PROPERTY_KEYS");
-  return { nodeLabels, edgeLabels, keys, samples: new Map() };
+  const indexes = (await rowsOf(db, "SHOW INDEX")).map(([name, type, target, property, , stats]) =>
+    ({ name, type, target, property, count: stats?.indexed_elements }));
+  return { nodeLabels, edgeLabels, keys, indexes, stats: await db.stats(), samples: new Map() };
+}
+
+/** A word in that property of some node or edge (target), or null: to try a search with. */
+export async function sampleWord(db, target, key) {
+  if (!/^[A-Za-z_]\w*$/.test(key)) return null;
+  const x = target === "edge" ? "()-[?x]->()" : "(?x)";
+  const [row] = await rowsOf(db, `MATCH ${x} WHERE ?x.${key} IS NOT NULL RETURN ?x.${key} LIMIT 1`);
+  return typeof row?.[0] === "string" ? (row[0].match(/[\p{L}\p{N}]{3,}/u)?.[0] ?? null) : null;
 }
 
 const SAMPLE = 200; // nodes or edges read to find the properties of one label
@@ -299,7 +306,8 @@ function typeName(v) {
   if (Array.isArray(v)) return "list";
   if (v instanceof Date) return "datetime";
   if (v instanceof Uint8Array) return "bytes";
-  return { GraphNode: "node", GraphEdge: "edge", GraphPath: "path", Tensor: "tensor" }[v.constructor?.name] ?? "dict";
+  if (v.constructor?.name === "Tensor") return `tensor[${v.dim}]`;
+  return { GraphNode: "node", GraphEdge: "edge", GraphPath: "path" }[v.constructor?.name] ?? "dict";
 }
 
 /** The labels, keys and indexes of db, loaded once and kept until schemaChanged(db). */

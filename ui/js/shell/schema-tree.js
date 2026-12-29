@@ -1,13 +1,16 @@
 // The Explorer's tree: rows with a caret, an icon, a name and a note on the right, indented with a
 // guide line per level. db-list.js draws one database per top row; this module draws what is in it:
 //
-//   ▾ family                FILE
+//   ▾ family
+//     18 nodes · 40 edges · 120 KB
 //     ▾ Node labels            3
 //       ▾ Person              18
 //           ⚷ age            int
 //           ⚷ name        string
 //     ▾ Edge types             6
 //       › Father              11
+//     ▾ Indexes                1      only if there are any (schema-indexes.js)
+//       ⌕ name_text         Text
 //
 // Properties are sampled from up to 200 nodes or edges (types, and the share that has each).
 // Click a row to expand it. The ▷ button on hover (or Enter) opens a new tab that runs a query on it.
@@ -17,8 +20,12 @@ import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { contextMenu, h, toast } from "../dom.js";
 import { edgeLine, learnTypes, lookOf } from "../edge-colors.js";
+import { size } from "../files.js";
+import { plural } from "../format.js";
 import { icon } from "../icons.js";
+import { createMenu, indexMark, indexMenu, indexRow, searchText } from "./schema-indexes.js";
 
+const PAGE = 4096; // bytes of a page of a .db
 const COLS = 6; // properties a label's query returns as columns
 const IDENT = /^[A-Za-z_]\w*$/; // keys usable as ?n.key
 const RUN = { icon: "play", label: "Run a query on it" };
@@ -136,7 +143,7 @@ export function createSchemaRows({ redraw }) {
 
   function stateOf(db) {
     let s = state.get(db);
-    if (!s) state.set(db, (s = { open: new Set(["labels", "edges"]) }));
+    if (!s) state.set(db, (s = { open: new Set(["labels", "edges", "indexes"]) }));
     const promise = dbs.schema(db); // a new promise after a write: read it again
     if (s.promise !== promise) {
       Object.assign(s, { promise, data: null, error: null, samples: new Map() });
@@ -151,13 +158,14 @@ export function createSchemaRows({ redraw }) {
     const s = stateOf(db);
     if (s.error) return [treeNote(depth, `Could not read the schema: ${s.error.message.split("\n")[0]}`)];
     if (!s.data) return treeSkeleton(depth, 2);
-    const { nodeLabels, edgeLabels } = s.data;
+    const { nodeLabels, edgeLabels, indexes, stats } = s.data;
     learnTypes(db, edgeLabels);
 
     const out = [];
     const toggle = (key) => { if (s.open.has(key)) s.open.delete(key); else s.open.add(key); redraw(); };
     const id = (key) => `${db.ref}/${key}`;
 
+    out.push(statsNote(depth, stats));
     // Both groups always show, even with none: a database with no labels can still hold nodes.
     for (const [group, title, kind, list] of [["labels", "Node labels", "node", nodeLabels], ["edges", "Edge types", "edge", edgeLabels]]) {
       const open = s.open.has(group);
@@ -175,6 +183,11 @@ export function createSchemaRows({ redraw }) {
         }));
         if (isOpen) out.push(...properties(db, s, kind, name, depth + 2));
       }
+    }
+    if (indexes.length) {
+      const open = s.open.has("indexes");
+      out.push(treeRow({ id: id("indexes"), depth, name: "Indexes", meta: String(indexes.length), kind: "group", expanded: open, onToggle: () => toggle("indexes") }));
+      if (open) for (const x of indexes) out.push(treeRow({ id: id(`index:${x.name}`), depth: depth + 1, kind: "index", ...indexRow(x), ...queryActions(db, () => searchText(db, x), x.name, x.name, indexMenu(db, x)) }));
     }
     return out;
   }
@@ -196,11 +209,13 @@ export function createSchemaRows({ redraw }) {
     const noun = kind === "node" ? "nodes" : "edges";
     return props.map((p) => {
       const pct = Math.round(p.share * 100);
+      const mark = indexMark(s.data.indexes, kind, p.key);
+      const type = p.types[0] + (p.types.length > 1 ? ` +${p.types.length - 1}` : "") + (p.share < 1 ? ` · ${pct}%` : "");
       return treeRow({
         id: `${db.ref}/${key}.${p.key}`, depth, icon: "key", name: p.key, kind: "prop",
-        meta: p.types[0] + (p.types.length > 1 ? ` +${p.types.length - 1}` : "") + (p.share < 1 ? ` · ${pct}%` : ""),
-        title: `${p.key}: ${p.types.join(" or ")}, in ${pct}% of the sampled ${noun}`,
-        ...queryActions(db, { kind, label, key: p.key }, p.key),
+        meta: mark ? [mark.el, type] : type,
+        title: `${p.key}: ${p.types.join(" or ")}, in ${pct}% of the sampled ${noun}${mark?.about ?? ""}`,
+        ...queryActions(db, { kind, label, key: p.key }, p.key, undefined, createMenu(db, s.data.indexes, kind, p)),
       });
     });
   }
@@ -208,11 +223,19 @@ export function createSchemaRows({ redraw }) {
   return { rows };
 }
 
+/** What the whole database holds, and the size of its file. */
+function statsNote(depth, { nodeCount, edgeCount, pageCount }) {
+  const bytes = size(Number(pageCount) * PAGE);
+  const note = treeNote(depth, `${compact(nodeCount)} ${Number(nodeCount) === 1 ? "node" : "nodes"} · ${compact(edgeCount)} ${Number(edgeCount) === 1 ? "edge" : "edges"} · ${bytes}`);
+  note.title = `${plural(Number(nodeCount), "node")} and ${plural(Number(edgeCount), "edge")}. Its file takes ${bytes}`;
+  return note;
+}
+
 /**
  * A row's actions on a query: ▷ (and Enter) opens a new tab on db that runs it, the copy button copies
- * it; the right-click menu has both, plus Copy name. getText() builds the query (it may sample).
+ * it; the right-click menu has both, plus Copy name and more. getText() builds the query (it may sample).
  */
-export function queryActions(db, getText, name, title) {
+export function queryActions(db, getText, name, title, more = []) {
   if (typeof getText !== "function") {
     const spec = getText;
     getText = () => starterText(db, spec);
@@ -226,6 +249,7 @@ export function queryActions(db, getText, name, title) {
       { icon: "play", label: "Run a query on it", kbd: "Enter", onClick: run },
       { icon: "copy", label: "Copy query", onClick: copyQuery },
       { icon: "tag", label: "Copy name", onClick: () => copy(name) },
+      ...more,
     ]),
   };
 }
