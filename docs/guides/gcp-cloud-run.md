@@ -569,6 +569,14 @@ async fn main() {
     let idle_ttl_secs = env_u64("TUCODB_IDLE_TTL_SECS", 900);
     let max_rows = env_u64("TUCODB_MAX_RESULT_ROWS", 10_000) as usize;
     let mcp_max_rows = env_u64("TUCODB_MCP_MAX_RESULT_ROWS", 500) as usize;
+    let max_timeout_secs = env_u64("TUCODB_MAX_TIMEOUT_SECS", 55);
+    let cors_origins: Vec<String> = std::env::var("TUCODB_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
 
     let db_config = DatabaseConfig::default()
         .with_read_only(read_only)
@@ -593,10 +601,11 @@ async fn main() {
     let server_cfg = ServerConfig::default()
         .with_bind_addr(([0, 0, 0, 0], port).into())
         .with_default_timeout(Duration::from_secs(10))
-        .with_max_timeout(Duration::from_secs(30))
+        .with_max_timeout(Duration::from_secs(max_timeout_secs))
         .with_max_result_rows(max_rows)
         .with_mcp_max_result_rows(mcp_max_rows)
         .with_mcp_allow_writes(mcp_allow_writes)
+        .with_cors_origins(cors_origins)
         .with_flush_on_shutdown(flush_on_shutdown);
 
     let auth: Arc<dyn AuthProvider> = Arc::new(EnvAuthProvider { admin_token });
@@ -833,9 +842,33 @@ tucodb query --url "${SERVICE_URL}" --db acme/kb --token "${ADMIN_TOKEN}" \
   'MATCH (?d :Document) RETURN ?d.title LIMIT 10'
 ```
 
-*(Python `tucodb.connect(url, db="acme/kb", token=...)` and TypeScript `@tucodb/client` work identically.)*
+*(Python `tucodb.connect(url, db="acme/kb", token=...)` and TypeScript `@tucodb/client` work identically. Interactive clients such as the Web UI also use `POST /v1/dbs/acme/kb/run`, which accepts any query, mutation, or `EXPLAIN` on one endpoint.)*
 
-### 5. Use with AI Agents (MCP)
+### 5. Connect the TucoDB Web UI (Optional)
+
+You can browse, import, and query your Cloud Run databases from the local Web UI (`tucodb ui`):
+
+```bash
+# 1. Allow your local Web UI origin on Cloud Run
+gcloud run services update tucodb-serve \
+  --region="${REGION}" \
+  --update-env-vars="TUCODB_CORS_ORIGINS=http://127.0.0.1:7688"
+
+# 2. Launch the local Web UI (opens http://127.0.0.1:7688/ui/)
+tucodb ui
+```
+
+In the Web UI, click **Connect to a server**, enter `${SERVICE_URL}`, and paste `${ADMIN_TOKEN}`
+(or a tenant token).
+
+> **Scale-to-zero note:** While a Web UI tab stays open, it polls `GET /v1/health` and `GET /v1/dbs`
+> every 5 seconds, which keeps Cloud Run awake (preventing scale-to-zero) and triggers GCS list
+> calls. Close or disconnect the tab when you are done to return to $0 idle compute.
+> *(Alternatively, to serve the UI directly from Cloud Run at `${SERVICE_URL}/ui/` with no CORS
+> setup, enable `features = ["server", "ui", "mcp"]` in `cloud/serve/Cargo.toml`, copy `build.rs`
+> and `ui/` in `cloud/serve/Dockerfile`, and call `.with_serve_ui(true)`.)*
+
+### 6. Use with AI Agents (MCP)
 
 The same Cloud Run service exposes Streamable HTTP MCP at `${SERVICE_URL}/mcp` (read-only by default):
 
@@ -847,14 +880,16 @@ curl -s -X POST "${SERVICE_URL}/mcp" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-### 6. Download backups, roll back a mistake, or delete a database
+### 7. Download backups, roll back a mistake, or delete a database
 
-**Download a local backup (`.db` binary or `.qm` text):**
+**Download a local backup (`.db` binary requires `admin`; `.qm` text works with `read-only`):**
 
 ```bash
+# Binary .db snapshot (admin token required)
 curl -s -H "Authorization: Bearer ${ADMIN_TOKEN}" \
   -o kb-backup.db "${SERVICE_URL}/v1/dbs/acme/kb/snapshot"
 
+# Portable .qm export (read-only or admin token)
 curl -s -H "Authorization: Bearer ${ADMIN_TOKEN}" \
   -o kb-backup.qm "${SERVICE_URL}/v1/dbs/acme/kb/export"
 ```

@@ -171,9 +171,10 @@ via short-lived Workload Identity OAuth tokens minted by the GCE Metadata Server
 | Endpoint / Tool | `Unauthenticated` | `ReadOnly` (`org/*`) | `ReadWrite` (`org/*`) | `Admin` |
 | :--- | :---: | :---: | :---: | :---: |
 | `GET /v1/health` | Allow (probe only) | Allow | Allow | Allow |
-| `POST /v1/dbs/{org}/{g}/query`, `/query/stream`, `/explain`, `GET /stats`, `/schema`, `/export`, `/snapshot` | Deny (401) | Allow (own `org/*`) | Allow (own `org/*`) | Allow |
+| `POST /v1/dbs/{org}/{g}/query`, `/query/stream`, `/explain`, `GET /stats`, `/schema`, `/export` | Deny (401) | Allow (own `org/*`) | Allow (own `org/*`) | Allow |
+| `POST /v1/dbs/{org}/{g}/run` *(used by Web UI)* | Deny (401) | Query / `EXPLAIN` only (own `org/*`) | Query, `EXPLAIN` & mutations (own `org/*`) | Allow |
 | `POST /v1/dbs/{org}/{g}/execute`, `/tx`, `/flush` | Deny (401) | Deny (403) | Allow (own `org/*`) | Allow |
-| `POST /v1/dbs`, `DELETE /v1/dbs/*`, `/namespaces`, `/check-integrity`, `GET /v1/metrics` | Deny (401) | Deny (403) | Deny (403) | Allow |
+| `POST /v1/dbs`, `DELETE /v1/dbs/*`, `POST /import`, `GET`/`POST /snapshot`, `/namespaces`, `/check-integrity`, `GET /v1/metrics` | Deny (401) | Deny (403) | Deny (403) | Allow |
 | `POST /mcp` (`list_databases`, `get_schema`, `query`, `explain`, `bm25_search`, `hybrid_search`) | Deny (401) | Allow (own `org/*`) | Allow (own `org/*`) | Allow |
 | `POST /mcp` (`execute`) | Deny (401) | Deny (even if enabled) | Allow **only if** `TUCODB_MCP_ALLOW_WRITES=true` | Allow **only if** `TUCODB_MCP_ALLOW_WRITES=true` |
 
@@ -234,8 +235,17 @@ spill files in `/tmp/spill` + output `.db`.)*
 | `TUCODB_MAX_CACHE_MB` | `10752` | Byte cap on loaded `.db` files in `/tmp` (~65% of container RAM; LRU evicts above this) |
 | `TUCODB_MAX_LOADED_GRAPHS` | `200` | Count cap on simultaneously open graphs (LRU evicts oldest idle graphs) |
 | `TUCODB_IDLE_TTL_SECS` | `900` | Unload idle graphs after N seconds (pushes dirty graphs to GCS before deleting `/tmp` copy) |
-| `TUCODB_MAX_RESULT_ROWS` | `10000` | Max rows for non-streaming HTTP `/v1/query` (`413` if exceeded) |
+| `TUCODB_MAX_RESULT_ROWS` | `10000` | Max rows for buffered HTTP `/v1/query` (`413` if exceeded); streaming `/query/stream` and `/run` are bounded by query timeout |
 | `TUCODB_MCP_MAX_RESULT_ROWS` | `500` | Max rows for MCP `query` tool (stops streaming and returns `"truncated": true`) |
+| `TUCODB_MAX_TIMEOUT_SECS` | `55` | Upper cap on per-request `timeout_ms` (set just below Cloud Run's `60s` request timeout; used by Web UI DDL/index builds) |
+| `TUCODB_CORS_ORIGINS` | *(empty)* | Comma-separated allowed browser origins (e.g. `http://127.0.0.1:7688` or your hosted Web UI URL) for connecting the TucoDB Web UI |
+
+> **Web UI + Cloud Run Note:** You can connect the TucoDB Web UI to `tucodb-serve` either from a
+> local/hosted UI by setting `TUCODB_CORS_ORIGINS`, or on the same origin at `<SERVICE_URL>/ui/`
+> by enabling the `"ui"` Cargo feature (copying `build.rs` and `ui/` in `cloud/serve/Dockerfile`
+> and calling `.with_serve_ui(true)`). **Note for Option A (Scale-to-Zero):** while a Web UI tab
+> stays open, `ui/js/servers.js` polls `GET /v1/health` and `GET /v1/dbs` every 5 seconds, which
+> prevents Cloud Run from scaling to zero and triggers GCS list calls until the tab is closed.
 
 ### 3.3 Step-by-Step GCP Provisioning
 
@@ -1199,6 +1209,14 @@ async fn main() {
     let idle_ttl_secs = env_u64("TUCODB_IDLE_TTL_SECS", 900);
     let max_rows = env_u64("TUCODB_MAX_RESULT_ROWS", 10_000) as usize;
     let mcp_max_rows = env_u64("TUCODB_MCP_MAX_RESULT_ROWS", 500) as usize;
+    let max_timeout_secs = env_u64("TUCODB_MAX_TIMEOUT_SECS", 55);
+    let cors_origins: Vec<String> = std::env::var("TUCODB_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
 
     let db_config = DatabaseConfig::default()
         .with_read_only(read_only)
@@ -1223,10 +1241,11 @@ async fn main() {
     let server_cfg = ServerConfig::default()
         .with_bind_addr(([0, 0, 0, 0], port).into())
         .with_default_timeout(Duration::from_secs(10))
-        .with_max_timeout(Duration::from_secs(30))
+        .with_max_timeout(Duration::from_secs(max_timeout_secs))
         .with_max_result_rows(max_rows)
         .with_mcp_max_result_rows(mcp_max_rows)
         .with_mcp_allow_writes(mcp_allow_writes)
+        .with_cors_origins(cors_origins)
         .with_flush_on_shutdown(flush_on_shutdown);
 
     let auth: Arc<dyn AuthProvider> = Arc::new(EnvAuthProvider { admin_token });
