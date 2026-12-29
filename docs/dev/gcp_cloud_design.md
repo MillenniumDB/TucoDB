@@ -623,6 +623,16 @@ restore tight BM25 MaxScore pruning bounds.)*
 
 ## Appendix A: Builder Job Artifacts (`cloud/builder/`)
 
+These two files work together to build **one container image (`tucodb-builder`)** for the on-demand
+Cloud Run Job. Unlike the serving image in Appendix B, the builder needs **no custom Rust code**—it
+compiles the standard `tucodb` CLI and wraps it with a shell script:
+
+```text
+cloud/builder/
+  build_graph.sh   # Container ENTRYPOINT: downloads .qm, runs `tucodb import` + DDL + `inspect --check`, uploads .db
+  Dockerfile       # Compiles the standard `tucodb` CLI binary and installs `build_graph.sh` on top of gcloud CLI
+```
+
 ### `cloud/builder/build_graph.sh`
 
 ```bash
@@ -716,6 +726,25 @@ ENTRYPOINT ["/usr/local/bin/build_graph.sh"]
 ---
 
 ## Appendix B: Server Artifacts (`cloud/serve/`)
+
+> **How these 3 files fit together (one server, not separate launch modes):**
+> The core `tucodb` binary is intentionally cloud-agnostic—it does not bundle a GCS client or your
+> application's JWT/tenant auth logic. Instead, `tucodb` exposes `GraphStore` and `AuthProvider` as
+> Rust library traits.
+>
+> `cloud/serve/` is therefore a **single thin Rust wrapper crate** (`tucodb-cloud-serve`) packaged
+> by `cloud/serve/Dockerfile` into the `tucodb-serve` Cloud Run container image:
+>
+> ```text
+> cloud/serve/
+>   Cargo.toml     # Wrapper crate manifest: imports `tucodb` as a library + `reqwest` for GCS HTTP API
+>   src/main.rs    # Binary source code: implements GcsGraphStore, AuthProvider, and SIGTERM drain
+>   Dockerfile     # Compiles Cargo.toml + src/main.rs -> /usr/local/bin/tucodb-serve & runs it on port 8080
+> ```
+>
+> In short: **`Cargo.toml` + `src/main.rs` are the server's source code**, and **`Dockerfile` is
+> what compiles and launches that binary** on Cloud Run (via `cargo build --release --manifest-path
+> cloud/serve/Cargo.toml`, copying the resulting binary to `/usr/local/bin/tucodb-serve`).
 
 ### `cloud/serve/Cargo.toml`
 
