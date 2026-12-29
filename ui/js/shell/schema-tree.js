@@ -170,7 +170,7 @@ export function createSchemaRows({ redraw }) {
     // Both groups always show, even with none: a database with no labels can still hold nodes.
     for (const [group, title, kind, list] of [["labels", "Node labels", "node", nodeLabels], ["edges", "Edge types", "edge", edgeLabels]]) {
       const open = s.open.has(group);
-      out.push(treeRow({ id: id(group), depth, name: title, meta: String(list.length), kind: "group", expanded: open, onToggle: () => toggle(group) }));
+      out.push(treeRow({ id: id(group), depth, name: title, meta: plural(list.length, kind === "node" ? "label" : "type"), kind: "group", expanded: open, onToggle: () => toggle(group) }));
       if (!open) continue;
       for (const { name, count } of list) {
         const key = `${kind}:${name}`;
@@ -186,7 +186,7 @@ export function createSchemaRows({ redraw }) {
     }
     if (indexes.length) {
       const open = s.open.has("indexes");
-      out.push(treeRow({ id: id("indexes"), depth, name: "Indexes", meta: String(indexes.length), kind: "group", expanded: open, onToggle: () => toggle("indexes") }));
+      out.push(treeRow({ id: id("indexes"), depth, name: "Indexes", meta: plural(indexes.length, "index", "indexes"), kind: "group", expanded: open, onToggle: () => toggle("indexes") }));
       const group = (key, at, kind, { label, icon: ic, list }) => {
         out.push(treeRow({ id: id(key), depth: at, kind, icon: ic, name: label, meta: plural(list.length, "index", "indexes"), expanded: s.open.has(key), onToggle: () => toggle(key) }));
         return s.open.has(key);

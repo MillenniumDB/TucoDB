@@ -1,5 +1,5 @@
 // The indexes of a database in the Explorer: their rows, those on nodes and those on edges, each by type, and what
-// the properties say and offer about them. The dialogs that make and delete them are in index-dialogs.js.
+// the properties say and offer about them. Making and deleting them is in index-dialogs.js.
 
 import * as dbs from "../dbs.js";
 import { edgeLine } from "../edge-colors.js";
@@ -27,7 +27,7 @@ export const byTarget = (indexes) => Object.entries(TARGETS)
 
 /** Its row's texts. */
 export const indexRow = ({ name, type, target, property, count }) => ({
-  name, meta: property,
+  icon: "contents", name, meta: property,
   title: `${name}\n${labelOf(type)} index of the property ${property} of ${target}s\n${plural(Number(count ?? 0), target)} in it`,
 });
 
@@ -49,4 +49,5 @@ export const aboutIndexes = (indexes, target, key) => indexes.filter((x) => x.ta
 
 /** Menu entries of a property that has text. */
 export const createMenu = (db, indexes, target, { key, types }) => (db.readOnly || !types.includes("string") ? []
-  : ["-", { icon: "plus", label: "Create an index…", hint: "To search its text", onClick: () => createIndex(db, { property: key, target }, indexes) }]);
+  : ["-", { icon: "plus", label: "Create index", items: Object.entries(TYPES).map(([type, t]) =>
+    ({ icon: t.icon, label: t.label, hint: t.text, onClick: () => createIndex(db, { type, property: key, target }, indexes) })) }]);

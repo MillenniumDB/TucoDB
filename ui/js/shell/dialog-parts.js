@@ -5,9 +5,9 @@ import { icon } from "../icons.js";
 
 export const trashBadge = () => h("span", { class: "dialog-badge" }, icon("trash"));
 
-/** Cancel and the button that goes on; more: something at their left. */
-export const foot = (done, action, more = null) => h("div", { class: "dialog-foot" },
-  more, button({ label: "Cancel", class: "btn outline", onClick: () => done(null) }), action);
+/** Cancel and the button that goes on. */
+export const foot = (done, action) => h("div", { class: "dialog-foot" },
+  button({ label: "Cancel", class: "btn outline", onClick: () => done(null) }), action);
 
 /** A row that offers a way to keep what is about to go. onClick(row, show): show(icon, title, text) changes it. */
 export function keepRow(name, title, text, onClick) {

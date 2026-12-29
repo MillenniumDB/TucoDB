@@ -377,9 +377,6 @@
 .keep-cancel:hover { background: var(--s2); color: var(--tx); }
 .keep-cancel .ic { width: 14px; height: 14px; }
 .keep-work:not(.busy) .keep-cancel { display: none; }
-.dialog .index-types { margin-top: 12px; }
-.dialog-more { margin-top: 14px; }
-.dialog-foot > .ghost { margin-right: auto; }
 .keep-row:not([disabled]):hover { border-color: var(--acc); }
 .keep-row .ic { flex: none; width: 16px; height: 16px; color: var(--acc); }
 .keep-row > span { min-width: 0; overflow-wrap: anywhere; }

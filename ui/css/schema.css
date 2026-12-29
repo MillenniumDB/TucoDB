@@ -57,6 +57,7 @@
 /* Node labels / Edge types */
 .tree-row.group { font: 650 10.5px var(--font-ui); letter-spacing: .05em; text-transform: uppercase; color: var(--tx3); }
 .tree-row.group:hover { color: var(--tx2); }
+.tree-row.group > .tree-meta { letter-spacing: 0; text-transform: none; }
 
 /* Labels and edge types in mono, with their syntax colors on the icon */
 .tree-row.node .tree-name, .tree-row.edge .tree-name { font: 12px var(--font-mono); color: var(--tx); }
