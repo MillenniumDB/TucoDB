@@ -167,25 +167,33 @@ const trashBadge = () => h("span", { class: "dialog-badge" }, icon("trash"));
 const foot = (done, action) => h("div", { class: "dialog-foot" },
   button({ label: "Cancel", class: "btn outline", onClick: () => done(null) }), action);
 
-/** The row that downloads its .db, to keep it before it is deleted. */
-const downloadRow = (db) => keepRow("download", "Download a copy", `${fileName(db)}, to keep or load again`, async (row, show) => {
-  row.disabled = true;
-  try {
-    show("download", "Downloading…", fileName(db));
-    await download(db, "db", { onProgress: ({ done }) => show("download", "Downloading…", size(done)) });
-    row.classList.add("ok");
-    show("check", `Downloaded ${fileName(db)}`, "You can delete it now");
-  } catch (err) {
-    row.disabled = false;
-    show("alert", "Could not download it", err.message);
-  }
-});
+/** What each format is for. */
+export const FORMATS = {
+  db: { icon: "db", label: ".db file", text: "Everything, with its indexes. The best backup" },
+  qm: { icon: "file", label: ".qm text", text: "Nodes and edges as text you can read and edit. Without the indexes" },
+};
+
+/** The rows that download it in each format, to keep it before it is deleted. */
+const downloadRows = (db) => h("div", { class: "keep-rows" },
+  h("div", { class: "dialog-label also-label", text: "Download a copy first?" }),
+  Object.entries(FORMATS).map(([ext, format]) => keepRow(format.icon, format.label, format.text, async (row, show) => {
+    row.disabled = true;
+    try {
+      show("download", `Downloading ${fileName(db, ext)}…`, "");
+      await download(db, ext, { onProgress: ({ done }) => show("download", `Downloading ${fileName(db, ext)}…`, size(done)) });
+      row.classList.add("ok");
+      show("check", `Downloaded ${fileName(db, ext)}`, "You can delete it now");
+    } catch (err) {
+      row.disabled = false;
+      show("alert", "Could not download it", err.message);
+    }
+  })));
 
 function askDelete(db) {
   const picks = collectionPicks(db);
   return modal(`Delete ${db.name}?`, (done) => [
     losing(db, dbs.isTemporary(db) ? " will be deleted. It can't be undone." : " will be deleted from this browser. It can't be undone."),
-    downloadRow(db),
+    downloadRows(db),
     picks.el,
     foot(done, button({ label: `Delete ${db.name}`, variant: "danger", onClick: () => done({ remove: true, collections: picks.names() }) })),
   ], { badge: trashBadge() });
@@ -267,7 +275,7 @@ function askServer(db) {
     draw();
     return [
       losing(db, [" will be deleted from ", h("b", { text: db.server.label }), ", for everyone who uses it. It can't be undone."]),
-      downloadRow(db),
+      downloadRows(db),
       picks.el,
       h("div", { class: "dialog-label also-label", text: "Type its name to confirm" }),
       h("div", { class: "type-over" }, h("div", { class: "type-over-clip" }, under), input),

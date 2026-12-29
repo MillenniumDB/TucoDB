@@ -18,7 +18,7 @@ import { placeOfDb } from "./place.js";
 import * as snippets from "../snippets.js";
 import { DEFAULT_QUERY } from "../views/query.js";
 import { acceptCollection } from "./collection-links.js";
-import { canDelete, check, downloadNow, remove, saveHere, takeHere } from "./db-actions.js";
+import { canDelete, check, downloadNow, FORMATS, remove, saveHere, takeHere } from "./db-actions.js";
 import { loadingText } from "./import-names.js";
 import { createSchemaRows, queryActions, swapRows, treeKeys, treeNote, treeRow } from "./schema-tree.js";
 import { createServerRows } from "./server-rows.js";
@@ -90,10 +90,8 @@ export function initDbList(list, onEmpty) {
         ...(db.server ? [] : [
           ...(dbs.isTemporary(db) && !dbs.cantSave() ? [{ icon: "window", label: "Save in this browser", hint: "So it is here next time", onClick: () => saveHere(db) }] : []),
           { icon: "pencil", label: "Rename", kbd: "F2", onClick: () => startRename(db) }]),
-        { icon: "download", label: "Download", disabled: !!dbs.trouble(db), items: [
-          { label: ".db file", hint: "The whole database, to load it again", onClick: () => downloadNow(db, "db") },
-          { label: ".qm text", hint: "Nodes and edges, without the indexes", onClick: () => downloadNow(db, "qm") },
-        ] },
+        { icon: "download", label: "Download", disabled: !!dbs.trouble(db), items: Object.entries(FORMATS).map(([ext, f]) =>
+          ({ icon: f.icon, label: f.label, hint: f.text, onClick: () => downloadNow(db, ext) })) },
         { icon: "shield", label: "Check integrity", hint: "Looks for damage in its file", disabled: !!dbs.trouble(db), onClick: () => check(db) },
         "-",
         { icon: db.storage === "file" ? "x" : "trash", label: db.server ? "Delete from the server…" : db.storage === "file" ? "Close" : "Delete…", disabled: !canDelete(db), kbd: "Del", danger: true, onClick: () => remove(db) },
