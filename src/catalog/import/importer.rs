@@ -346,6 +346,7 @@ pub(crate) fn write_tensor_extents(
 #[derive(Debug, Clone)]
 pub struct ImportConfig {
     /// Directory for temporary sort spillover files. If None, in-memory vectors are used.
+    /// It is on the importer's [`Vfs`], like the database.
     pub temp_dir: Option<PathBuf>,
     /// Memory threshold in tuples before spilling to disk.
     pub mem_limit_tuples: usize,
@@ -396,6 +397,23 @@ pub struct ImportSummary {
     pub timings: ImportTimings,
 }
 
+/// How many B+Trees an import builds once the input is read.
+pub const IMPORT_TREES: usize = 14;
+
+/// A vector to sort records in, which spills where the configuration says.
+fn sort_vector<const N: usize>(config: &ImportConfig, vfs: &Vfs) -> Result<DiskVector<N>> {
+    match (&config.temp_dir, vfs) {
+        (None, _) => Ok(DiskVector::new_in_memory()),
+        #[cfg(feature = "os-fs")]
+        (Some(dir), Vfs::Os) => DiskVector::new_with_temp_dir(dir, config.mem_limit_tuples),
+        (Some(dir), _) => Ok(DiskVector::new_with_vfs_dir(
+            vfs.clone(),
+            dir,
+            config.mem_limit_tuples,
+        )),
+    }
+}
+
 /// Orchestrates end-to-end bulk import from Quad Model text streams into graph database files.
 pub struct BulkImporter {
     config: ImportConfig,
@@ -430,6 +448,7 @@ pub struct BulkImporter {
     graph_dir: PathBuf,
     /// Files and folders this import created or claimed, removed again if it fails.
     output: ImportOutput,
+    on_tree: Option<Box<dyn FnMut(usize) + Send>>,
 }
 
 /// What an import has written so far, so a failed import can restore the target to how it was.
@@ -457,26 +476,12 @@ impl BulkImporter {
 
     /// Creates a new `BulkImporter` that writes the database (and its temporary tensor spill files) onto `vfs`.
     pub fn new_with_vfs(config: ImportConfig, vfs: Vfs) -> Result<Self> {
-        let (node_name, node_label, node_key_value, edge_key_value, from_to_label_edge, ext2id) =
-            if let Some(temp_dir) = &config.temp_dir {
-                (
-                    DiskVector::new_with_temp_dir(temp_dir, config.mem_limit_tuples)?,
-                    DiskVector::new_with_temp_dir(temp_dir, config.mem_limit_tuples)?,
-                    DiskVector::new_with_temp_dir(temp_dir, config.mem_limit_tuples)?,
-                    DiskVector::new_with_temp_dir(temp_dir, config.mem_limit_tuples)?,
-                    DiskVector::new_with_temp_dir(temp_dir, config.mem_limit_tuples)?,
-                    DiskVector::new_with_temp_dir(temp_dir, config.mem_limit_tuples)?,
-                )
-            } else {
-                (
-                    DiskVector::new_in_memory(),
-                    DiskVector::new_in_memory(),
-                    DiskVector::new_in_memory(),
-                    DiskVector::new_in_memory(),
-                    DiskVector::new_in_memory(),
-                    DiskVector::new_in_memory(),
-                )
-            };
+        let node_name = sort_vector(&config, &vfs)?;
+        let node_label = sort_vector(&config, &vfs)?;
+        let node_key_value = sort_vector(&config, &vfs)?;
+        let edge_key_value = sort_vector(&config, &vfs)?;
+        let from_to_label_edge = sort_vector(&config, &vfs)?;
+        let ext2id = sort_vector(&config, &vfs)?;
 
         Ok(Self {
             config,
@@ -504,7 +509,14 @@ impl BulkImporter {
             discarded_tensor_slots: HashMap::new(),
             graph_dir: PathBuf::new(),
             output: ImportOutput::default(),
+            on_tree: None,
         })
+    }
+
+    /// Calls `hook` with how many of the [`IMPORT_TREES`] are built: 0 once the whole input is
+    /// read, then after each one. For progress reports.
+    pub fn on_tree_built(&mut self, hook: impl FnMut(usize) + Send + 'static) {
+        self.on_tree = Some(Box::new(hook));
     }
 
     pub fn config(&self) -> &ImportConfig {
@@ -853,9 +865,11 @@ impl BulkImporter {
             bytes_read,
             parse_secs,
             ext2id_prep_secs,
-            trees: Vec::with_capacity(14),
+            trees: Vec::with_capacity(IMPORT_TREES),
             ..Default::default()
         };
+        let mut on_tree = self.on_tree.take().unwrap_or_else(|| Box::new(|_| {}));
+        on_tree(0);
         let mut record_tree = |name: &'static str, sort_s: f64, write_s: f64, pages: u32| {
             timings.bpt_sort_secs += sort_s;
             timings.bpt_write_secs += write_s;
@@ -865,6 +879,7 @@ impl BulkImporter {
                 write_secs: write_s,
                 pages,
             });
+            on_tree(timings.trees.len());
         };
 
         // 1. ext2id: Bpt<16> (unique records emitted on external-string miss)

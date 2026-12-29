@@ -15,16 +15,20 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use js_sys::{Array, Object, Reflect, Uint8Array};
+use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use tucodb::platform::time::Instant;
 use tucodb::{
     BulkImporter, DEFAULT_IPC_BATCH_SIZE, Database, DatabaseConfig, DatabaseStats, ExplainReport,
     GraphCatalog, ImportConfig, ImportSummary, InterruptHook, IpcBatchBuffer, IpcStreamWriter,
-    MemFs, MutationSummary, OwnedWriteTransaction, QueryResult as EngineQueryResult,
+    MemFs, MutationSummary, OpenMode, OwnedWriteTransaction, QueryResult as EngineQueryResult,
     RowStream as EngineRowStream, StatementOutput, ValueResolver as CoreValueResolver, Vfs,
     encode_ipc_batch_buffer,
 };
 use wasm_bindgen::prelude::*;
+
+/// Records of each of the six kinds that an OPFS import keeps in memory before it sorts them on
+/// disk: at most some 70 MB in all.
+const SORT_IN_MEMORY: usize = 500_000;
 
 use crate::errors::{invalid_arg, io_err, make_coded_err, to_js_err};
 use crate::opfs_sah_pool::{OpfsSahPoolBackend, OpfsSahPoolVfs};
@@ -1041,6 +1045,45 @@ impl WasmWriteTransaction {
         resolve_engine_result(result, tx.catalog()).map_err(to_js_err)
     }
 
+    /// Like [`Self::query`], encoded in TIPC, as [`WasmDatabase::query_ipc`] does.
+    #[wasm_bindgen(js_name = "queryIpc")]
+    pub fn query_ipc(&self, mql: &str, params: JsValue) -> Result<Uint8Array, JsValue> {
+        let tx = self.tx.as_ref().ok_or_else(|| {
+            make_coded_err(
+                "ERR_TUCODB_QUERY",
+                "Write transaction is already closed (committed or rolled back)",
+            )
+        })?;
+        let parsed_params = js_value_to_params(&params, tx.catalog().graph_id)?;
+        let started = Instant::now();
+        let result = tx
+            .query_with_params(mql, &parsed_params)
+            .map_err(to_js_err)?;
+        let columns = result.columns().to_vec();
+        let mut resolver = CoreValueResolver::new(tx.catalog());
+        let mut writer = IpcStreamWriter::new(Vec::with_capacity(4096));
+        writer.write_schema(&columns).map_err(to_js_err)?;
+        let mut batch = IpcBatchBuffer::new(columns.len(), DEFAULT_IPC_BATCH_SIZE);
+        let mut total_rows: u64 = 0;
+        for row in result.into_rows() {
+            batch
+                .push_row(row.into_values(), &mut resolver)
+                .map_err(to_js_err)?;
+            total_rows += 1;
+            if batch.num_rows() >= DEFAULT_IPC_BATCH_SIZE {
+                writer.write_batch_buffer(&batch).map_err(to_js_err)?;
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            writer.write_batch_buffer(&batch).map_err(to_js_err)?;
+        }
+        writer
+            .write_eos(total_rows, started.elapsed().as_secs_f64() * 1000.0)
+            .map_err(to_js_err)?;
+        Ok(Uint8Array::from(writer.into_inner().as_slice()))
+    }
+
     pub fn commit(&mut self) -> Result<(), JsValue> {
         let tx = self.tx.take().ok_or_else(|| {
             make_coded_err(
@@ -1072,6 +1115,7 @@ pub struct WasmDatabase {
     path: String,
     read_only: bool,
     inner: Option<Arc<Database>>,
+    vfs: Vfs,
     overlay: Option<Arc<crate::overlay_vfs::CowOverlayVfs>>,
 }
 
@@ -1082,35 +1126,38 @@ impl WasmDatabase {
         options: &JsValue,
         overlay: Option<Arc<crate::overlay_vfs::CowOverlayVfs>>,
     ) -> Result<Self, JsValue> {
-        let cfg = build_db_config(vfs, options, true)?;
+        let cfg = build_db_config(vfs.clone(), options, true)?;
         let read_only = cfg.read_only;
         let db = Database::open_with_config(path, cfg).map_err(to_js_err)?;
         Ok(Self {
             path: path.to_string(),
             read_only,
             inner: Some(Arc::new(db)),
+            vfs,
             overlay,
         })
     }
 
     fn create_with_vfs(path: &str, vfs: Vfs, options: &JsValue) -> Result<Self, JsValue> {
-        let cfg = build_db_config(vfs, options, false)?;
+        let cfg = build_db_config(vfs.clone(), options, false)?;
         let db = Database::create_with_config(path, cfg).map_err(to_js_err)?;
         Ok(Self {
             path: path.to_string(),
             read_only: false,
             inner: Some(Arc::new(db)),
+            vfs,
             overlay: None,
         })
     }
 
     fn open_or_create_with_vfs(path: &str, vfs: Vfs, options: &JsValue) -> Result<Self, JsValue> {
-        let cfg = build_db_config(vfs, options, false)?;
+        let cfg = build_db_config(vfs.clone(), options, false)?;
         let db = Database::open_or_create_with_config(path, cfg).map_err(to_js_err)?;
         Ok(Self {
             path: path.to_string(),
             read_only: false,
             inner: Some(Arc::new(db)),
+            vfs,
             overlay: None,
         })
     }
@@ -1191,7 +1238,9 @@ impl WasmDatabase {
     pub fn open_blob(path: &str, blob: JsValue, options: JsValue) -> Result<WasmDatabase, JsValue> {
         #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
         {
-            use crate::overlay_vfs::{BlobReadOnlySource, CowOverlayBackend, CowOverlayVfs};
+            use crate::overlay_vfs::{
+                BlobReadOnlySource, ChunkedSource, CowOverlayBackend, CowOverlayVfs,
+            };
             use wasm_bindgen::JsCast;
 
             let blob: web_sys::Blob = blob
@@ -1199,7 +1248,7 @@ impl WasmDatabase {
                 .map_err(|_| invalid_arg("blob must be a browser File or Blob instance"))?;
             let read_only = get_opt_bool(&options, "readOnly")?.unwrap_or(false);
             let db_file = std::path::PathBuf::from(path);
-            let source = BlobReadOnlySource::new(blob)?;
+            let source = ChunkedSource::new(BlobReadOnlySource::new(blob)?);
             let overlay = CowOverlayVfs::from_single_source(&db_file, source, !read_only);
             let vfs = Vfs::custom(CowOverlayBackend::new(Arc::clone(&overlay)));
             Self::open_with_vfs(path, vfs, &options, Some(overlay))
@@ -1225,7 +1274,7 @@ impl WasmDatabase {
         #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
         {
             use crate::overlay_vfs::{
-                BlobReadOnlySource, CowOverlayBackend, CowOverlayVfs, ReadOnlySource,
+                BlobReadOnlySource, ChunkedSource, CowOverlayBackend, CowOverlayVfs, ReadOnlySource,
             };
             use std::path::PathBuf;
             use wasm_bindgen::JsCast;
@@ -1255,7 +1304,7 @@ impl WasmDatabase {
                 let blob: web_sys::Blob = val.dyn_into().map_err(|_| {
                     invalid_arg(format!("Entry '{}' must be a File or Blob instance", name))
                 })?;
-                let src = BlobReadOnlySource::new(blob)?;
+                let src = ChunkedSource::new(BlobReadOnlySource::new(blob)?);
                 sources.push((base_dir.join(name), src));
             }
             if sources.is_empty() {
@@ -1307,6 +1356,37 @@ impl WasmDatabase {
             BulkImporter::new_with_vfs(ImportConfig::default(), vfs).map_err(to_js_err)?;
         let summary = importer.import_from_str(qm_text, path).map_err(to_js_err)?;
         import_summary_to_js(summary, start.elapsed().as_secs_f64())
+    }
+
+    /// Bulk-imports a `.qm` `File` or `Blob` (plain, gzip, bzip2, zstd or xz) into `path` inside
+    /// `mem_fs`, reading it in pieces. Calls `on_progress(phase, done, total)`: `"read"` with
+    /// bytes of the file, then `"build"` with parts of the database.
+    #[wasm_bindgen(js_name = "importQmBlobMemory")]
+    pub fn import_qm_blob_memory(
+        blob: JsValue,
+        path: &str,
+        mem_fs: &WasmMemFs,
+        on_progress: Function,
+    ) -> Result<JsValue, JsValue> {
+        let vfs = Vfs::Memory(Arc::clone(&mem_fs.fs));
+        import_qm_blob(blob, path, vfs, ImportConfig::default(), on_progress)
+    }
+
+    /// Like `importQmBlobMemory`, into `opfs_pool`. What does not fit in memory while sorting goes
+    /// to temporary files in the pool too: that takes up to 8 more free slots.
+    #[wasm_bindgen(js_name = "importQmBlobOpfs")]
+    pub fn import_qm_blob_opfs(
+        blob: JsValue,
+        path: &str,
+        opfs_pool: &WasmOpfsPool,
+        on_progress: Function,
+    ) -> Result<JsValue, JsValue> {
+        let vfs = Vfs::custom(OpfsSahPoolBackend::new(Arc::clone(&opfs_pool.pool)));
+        let config = ImportConfig {
+            temp_dir: Some("/.sort".into()),
+            mem_limit_tuples: SORT_IN_MEMORY,
+        };
+        import_qm_blob(blob, path, vfs, config, on_progress)
     }
 
     #[wasm_bindgen(getter)]
@@ -1531,9 +1611,118 @@ impl WasmDatabase {
         bundle_to_js(files)
     }
 
+    /// Size in bytes of `file`, a file of this database's storage.
+    #[wasm_bindgen(js_name = "fileSize")]
+    pub fn file_size(&self, file: &str) -> Result<f64, JsValue> {
+        self.require_db()?;
+        self.vfs
+            .open(Path::new(file), OpenMode::Read)
+            .and_then(|f| f.len())
+            .map(|n| n as f64)
+            .map_err(|e| io_err(e.to_string()))
+    }
+
+    /// Reads `length` bytes of `file` at `offset`, so a database is exported in pieces and never has
+    /// to fit in WASM memory. Call `flush()` first, and allow no write between pieces.
+    #[wasm_bindgen(js_name = "readFileChunk")]
+    pub fn read_file_chunk(
+        &self,
+        file: &str,
+        offset: f64,
+        length: u32,
+    ) -> Result<Uint8Array, JsValue> {
+        self.require_db()?;
+        if !offset.is_finite() || offset < 0.0 || offset.fract() != 0.0 {
+            return Err(invalid_arg("offset must be a non-negative integer"));
+        }
+        let mut buf = vec![0u8; length as usize];
+        self.vfs
+            .open(Path::new(file), OpenMode::Read)
+            .and_then(|f| f.read_exact_at(&mut buf, offset as u64))
+            .map_err(|e| io_err(e.to_string()))?;
+        Ok(Uint8Array::from(buf.as_slice()))
+    }
+
+    /// Writes the graph as `.qm` text (UTF-8), calling `onChunk(Uint8Array)` with each piece.
+    #[wasm_bindgen(js_name = "exportQm")]
+    pub fn export_qm(&self, on_chunk: Function) -> Result<(), JsValue> {
+        const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+        let mut writer = std::io::BufWriter::with_capacity(CHUNK_BYTES, ChunkWriter(on_chunk));
+        self.require_db()?
+            .export_qm_to_writer(&mut writer)
+            .map_err(to_js_err)?;
+        Ok(())
+    }
+
     /// Closes this database handle and releases its VFS file handles/locks immediately.
     pub fn close(&mut self) {
         self.inner = None;
         self.overlay = None;
     }
+}
+
+/// Hands what is written to a JS function, as `Uint8Array`s of their own.
+struct ChunkWriter(Function);
+
+impl std::io::Write for ChunkWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .call1(&JsValue::NULL, &Uint8Array::from(bytes))
+            .map_err(|_| std::io::Error::other("onChunk failed"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+fn import_qm_blob(
+    blob: JsValue,
+    path: &str,
+    vfs: Vfs,
+    config: ImportConfig,
+    on_progress: Function,
+) -> Result<JsValue, JsValue> {
+    use crate::overlay_vfs::{BlobReader, WorkerLocal};
+    use wasm_bindgen::JsCast;
+
+    const READ_BYTES: usize = 4 * 1024 * 1024;
+
+    let blob: web_sys::Blob = blob
+        .dyn_into()
+        .map_err(|_| invalid_arg("the file must be a browser File or Blob instance"))?;
+    let start = Instant::now();
+    let report = move |phase: &str, done: f64, total: f64| {
+        let _ = on_progress.call3(&JsValue::NULL, &phase.into(), &done.into(), &total.into());
+    };
+    let mut importer = BulkImporter::new_with_vfs(config, vfs).map_err(to_js_err)?;
+    let on_tree = WorkerLocal(report.clone());
+    importer.on_tree_built(move |built| {
+        let on_tree = &on_tree; // the whole wrapper, not only the closure in it
+        (on_tree.0)("build", built as f64, tucodb::IMPORT_TREES as f64)
+    });
+    let reader = BlobReader::new(blob, move |done, total| {
+        report("read", done as f64, total as f64)
+    })?;
+    let mut reader = std::io::BufReader::with_capacity(READ_BYTES, reader);
+    let summary = importer
+        .import_from_reader(&mut reader, path)
+        .map_err(to_js_err)?;
+    import_summary_to_js(summary, start.elapsed().as_secs_f64())
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
+fn import_qm_blob(
+    _blob: JsValue,
+    _path: &str,
+    _vfs: Vfs,
+    _config: ImportConfig,
+    _on_progress: Function,
+) -> Result<JsValue, JsValue> {
+    Err(io_err(
+        "importing a Blob is only supported on single-threaded wasm32 Web Workers",
+    ))
 }

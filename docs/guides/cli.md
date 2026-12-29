@@ -16,7 +16,7 @@ and TucoDB verifies the file header magic number).
 Download the archive for your platform from
 [GitHub Releases](https://github.com/MillenniumDB/TucoDB/releases) (Linux x86-64/ARM64,
 macOS Apple Silicon/Intel, Windows x86-64). Each archive contains the single self-contained
-`tucodb` binary (with the HTTP server, Admin UI, and MCP server built in), so `tucodb serve`,
+`tucodb` binary (with the HTTP server, web UI, and MCP server built in), so `tucodb serve`,
 `tucodb ui`, and `tucodb mcp` work out of the box once extracted to a folder on your `PATH`.
 
 > **macOS note:** Beta binaries are unsigned. If Gatekeeper blocks them on first run, clear the
@@ -38,7 +38,7 @@ cd TucoDB
 cargo install --path .         # or `cargo build --release` for target/release/tucodb
 ```
 
-Default features include the HTTP server, embedded Admin UI, and MCP server, so `tucodb serve`,
+Default features include the HTTP server, embedded web UI, and MCP server, so `tucodb serve`,
 `tucodb ui`, and `tucodb mcp` work out of the box from the single `tucodb` binary. To build a
 smaller CLI without server/UI/MCP support, pass `--no-default-features --features embedded`.
 
@@ -260,7 +260,7 @@ tucodb inspect --check people.db   # check every structure; exits with 1 if a pr
 
 ### `serve`, `ui`, `mcp`
 
-These start the HTTP server, the browser admin UI and the MCP server for AI agents. They are
+These start the HTTP server, the web UI and the MCP server for AI agents. They are
 covered in the [server guide](server.md).
 
 ## The database file and backups

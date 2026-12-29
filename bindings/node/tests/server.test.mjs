@@ -21,11 +21,10 @@ test("embedded Server with Admin UI, nested namespaces, and compressed .qm.gz im
     assert.equal(uiResp.status, 200);
     const html = await uiResp.text();
     assert.match(html, /TucoDB/);
-    assert.match(html, /Namespaces/);
 
-    const jsResp = await fetch(`${srv.url}/ui/app.js`);
+    const jsResp = await fetch(`${srv.url}/ui/js/main.js`);
     assert.equal(jsResp.status, 200);
-    assert.ok((await jsResp.text()).length > 1000);
+    assert.ok((await jsResp.text()).length > 100);
 
     // Create nested namespace and stream-import a gzipped .qm file
     const headers = { Authorization: "Bearer adm" };

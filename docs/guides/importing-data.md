@@ -90,7 +90,7 @@ runs to `--temp-dir`. Without `--temp-dir`, everything is sorted in memory. See 
 | Rust | `Database::import_from_file(qm_path, db_path, ImportConfig::default(), DatabaseConfig::default())`; also `import_from_reader` and `import_from_str` |
 | Python | `tucodb.import_file("data.qm", "my_graph.db", temp_dir=None, mem_limit_tuples=2_000_000)`, `tucodb.import_stdin("my_graph.db")` |
 | Node.js | `importFile` / `importFileAsync("data.qm", "my_graph.db", { tempDir, memLimitTuples })`, `importStdin` / `importStdinAsync` |
-| Browser | `importQm(qmText, "/graphs/my_graph.db")`, `importQmAndOpen(...)` |
+| Browser | `importQm(source, "/graphs/my_graph.db", { onProgress })`, `importQmAndOpen(...)`. `source` is the text, or a `File` or `Blob` (also compressed), which is read in pieces and, with OPFS storage, sorted on disk |
 | Server | `POST /v1/dbs/{name}/import` with the `.qm` text as the body (admin token required). See the [HTTP API](../reference/http-api.md). |
 
 Each returns a summary with the number of nodes, edges, labels and properties imported, and the

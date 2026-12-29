@@ -29,6 +29,9 @@ pub struct DatabaseEntry {
     pub namespace: String,
     pub loaded: bool,
     pub read_only: bool,
+    /// Its file name, in single-database mode, where `name` is always `default`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// Summary entry returned by `GET /v1/namespaces`.
@@ -370,7 +373,7 @@ impl DatabaseManager {
     /// Creates a multi-graph manager backed by `data_dir`.
     ///
     /// When writable, automatically ensures the default (root) namespace contains an empty
-    /// `default` graph so `/v1/query` and the Admin UI work immediately on a fresh data directory.
+    /// `default` graph so `/v1/query` and the web UI work immediately on a fresh data directory.
     pub fn multi(data_dir: PathBuf, db_config: DatabaseConfig) -> Result<Self, ApiError> {
         if !db_config.read_only {
             fs::create_dir_all(&data_dir).map_err(|e| {
@@ -423,12 +426,18 @@ impl DatabaseManager {
     pub fn list(&self) -> Result<Vec<DatabaseEntry>, ApiError> {
         match &self.mode {
             ManagerMode::Single { db, read_only } => {
-                let loaded = db.read().unwrap_or_else(|e| e.into_inner()).is_some();
+                let guard = db.read().unwrap_or_else(|e| e.into_inner());
+                let loaded = guard.is_some();
+                let file = guard
+                    .as_ref()
+                    .and_then(|db| db.path().file_name())
+                    .map(|name| name.to_string_lossy().into_owned());
                 Ok(vec![DatabaseEntry {
                     name: DEFAULT_DB_NAME.to_string(),
                     namespace: String::new(),
                     loaded,
                     read_only: *read_only,
+                    file,
                 }])
             }
             ManagerMode::Multi {
@@ -451,6 +460,7 @@ impl DatabaseManager {
                             name,
                             loaded: is_loaded,
                             read_only: db_config.read_only,
+                            file: None,
                         }
                     })
                     .collect())

@@ -21,6 +21,7 @@ Read only the doc(s) and run only the test binary relevant to the subsystem you 
 | Columnar IPC (`TIPC`) | `src/query/ipc.rs`, `src/server/stream.rs`, `bindings/*/ipc.*` | `docs/internals/ipc_architecture.md`, `docs/reference/ipc-protocol.md` | `cargo test -q --lib query::ipc && cargo test -q --test http_api_test test_query_and_stream_ipc_protocol` |
 | Search, Tensors & Hybrid | `src/storage/text_search/`, `src/storage/sparse_search/`, `src/storage/tensor_store.rs` | `docs/internals/search_architecture.md`, `docs/reference/search.md` | `cargo test -q --test bm25_hybrid_test --test text_index_test --test tensor_test` |
 | Python & Node Bindings | `bindings/python/`, `bindings/node/` | `bindings/python/README.md`, `bindings/node/README.md` | `pytest bindings/python/tests` / `npm test` (in `bindings/node`) |
+| Browser Playground UI | `ui/` | `docs/dev/ui_plan.md`, `ui/README.md` | `node ui/scripts/vendor-wasm.mjs && node ui/scripts/serve.mjs` (no build step; `cargo build` embeds it for `tucodb ui`; no Playwright tests yet) |
 | WebAssembly Bindings | `bindings/wasm/`, `src/storage/vfs/mem.rs`, `src/platform/` | `bindings/wasm/README.md` | `npm test` & `npm run test:browser` (in `bindings/wasm`) |
 | E2E MQL Integration | `integration_tests/` | Skill: `add-integration-test` | `./scripts/run-tests.sh --no-color --failures-only [FILTER]` |
 

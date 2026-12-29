@@ -108,8 +108,7 @@ class ColumnEncoding(enum.IntEnum):
     NODE = 10
     FIXED_TENSOR_F32 = 11
     FIXED_TENSOR_F64 = 12
-    VAR_TENSOR = 13
-    MIXED = 14
+    MIXED = 13
 
 
 def _align8(n: int) -> int:
@@ -472,12 +471,6 @@ class ColumnView:
             assert dim is not None
             raw = self._buf0[i * dim * 8 : (i + 1) * dim * 8]
             return _decode_tensor_raw(1, dim, raw)
-        if enc == ColumnEncoding.VAR_TENSOR:
-            offsets = self._get_offsets(self._buf0)
-            cell = self._buf1[offsets[i] : offsets[i + 1]]
-            dtype = cell[0]
-            (dim,) = _U32_STRUCT.unpack_from(cell, 1)
-            return _decode_tensor_raw(dtype, dim, cell[5:])
         if enc == ColumnEncoding.MIXED:
             offsets = self._get_offsets(self._buf0)
             val, _ = _decode_mixed_at(self._buf1[offsets[i] : offsets[i + 1]], 0)
@@ -846,7 +839,6 @@ def _validate_column_buffers(
         ColumnEncoding.UTF8,
         ColumnEncoding.LABEL,
         ColumnEncoding.KEY,
-        ColumnEncoding.VAR_TENSOR,
         ColumnEncoding.MIXED,
     ):
         req(b0, (num_rows + 1) * 4, "offsets")

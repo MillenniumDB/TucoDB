@@ -178,9 +178,9 @@ def test_server_admin_ui_namespaces_and_compressed_import(tmp_path: Path) -> Non
             html = resp.read().decode("utf-8")
             assert "TucoDB" in html
 
-        with urllib.request.urlopen(f"{srv.url}/ui/app.js") as resp:
+        with urllib.request.urlopen(f"{srv.url}/ui/js/main.js") as resp:
             assert resp.status == 200
-            assert len(resp.read()) > 1000
+            assert len(resp.read()) > 100
 
         qm = b'A :Person name:"Ada"\nB :Person name:"Alan"\nA -> B :KNOWS\n'
         bz_bytes = bz2.compress(qm)

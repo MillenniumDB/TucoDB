@@ -21,22 +21,22 @@ readme = "README.md"
 keywords = ["graph-database", "database", "embedded", "mql", "vector-search"]
 categories = ["database-implementations"]
 default-run = "tucodb"
-exclude = [
-    "/integration_tests/",
-    "/bindings/",
-    "/docs/",
-    "/scripts/",
-    "/ui/",
-    "/.agents/",
-    "/.claude/",
-    "/.github/",
-    "/.vscode/",
-    ".editorconfig",
-    ".git-blame-ignore-revs",
-    ".gitattributes",
-    "AGENTS.md",
-    "CONTRIBUTING.md",
-    "Dockerfile",
+# An explicit list, so that it also takes the UI's WebAssembly engine, which git ignores.
+include = [
+    "/src/**",
+    "/benches/**",
+    "/tests/**",
+    "/build.rs",
+    "/ui/index.html",
+    "/ui/manifest.webmanifest",
+    "/ui/css/**",
+    "/ui/icons/**",
+    "/ui/js/**",
+    "/ui/samples/**",
+    "/ui/vendor/**",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
 ]
 
 [[bin]]
@@ -94,7 +94,7 @@ server = [
     "dep:tokio",
     "dep:tokio-stream",
 ]
-# Embeds the built Admin UI assets (`assets/ui`) and serves them at `/ui` (`tucodb ui`, `--ui`).
+# Embeds the web UI (`ui/`) and serves it at `/ui` (`tucodb ui`, `--ui`). See build.rs.
 ui = ["server"]
 # Built-in Model Context Protocol server: stdio (`tucodb mcp`) and Streamable HTTP (`/mcp`).
 mcp = ["server"]

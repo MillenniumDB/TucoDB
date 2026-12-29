@@ -234,7 +234,7 @@ def test_golden_fixture_edge_cases_and_malformed_inputs(tmp_path: Path) -> None:
         tucodb.ColumnEncoding.NODE,
         tucodb.ColumnEncoding.FIXED_TENSOR_F32,
         tucodb.ColumnEncoding.FIXED_TENSOR_F64,
-        tucodb.ColumnEncoding.VAR_TENSOR,
+        tucodb.ColumnEncoding.MIXED,
         tucodb.ColumnEncoding.MIXED,
     ]
 
@@ -260,7 +260,7 @@ def test_golden_fixture_edge_cases_and_malformed_inputs(tmp_path: Path) -> None:
     assert b0["?str_col"][0] == ""
     assert b0["?str_col"][2] == "h\u00e9llo \U0001f680"
 
-    # All 4 NodeName kinds + Edge + Path (forward & inverse) + VarTensor
+    # All 4 NodeName kinds + Edge + Path (forward & inverse) + tensors of different sizes
     assert b0["?edge_col"][0] == "_e100"
     assert b0["?node_col"][0] == "Alice"
     assert b0["?node_col"][1] == "_n12345"

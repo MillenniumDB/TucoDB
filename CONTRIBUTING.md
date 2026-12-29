@@ -7,7 +7,7 @@ the repository. To learn how the engine works, start with [docs/internals](docs/
 
 - **Rust 1.89 or newer** (edition 2024).
 - For the Python package: **Python 3.11+**, `maturin` and `pytest`.
-- For the Node.js package, the TypeScript client and the admin UI: **Node.js 18+** (20+ for
+- For the Node.js package, the TypeScript client and the web UI: **Node.js 18+** (20+ for
   WebAssembly).
 - For WebAssembly: `rustup target add wasm32-unknown-unknown`, a `wasm-bindgen-cli` with the same
   version as the `wasm-bindgen` crate in `Cargo.lock`, and optionally `wasm-opt` (binaryen).
@@ -18,7 +18,7 @@ the repository. To learn how the engine works, start with [docs/internals](docs/
 ```bash
 cargo build --release                                                    # tucodb CLI & library (includes serve, ui, mcp)
 cargo build --release --no-default-features --features embedded          # lean CLI/library without HTTP server
-(cd ui && npm install && npm run build)                                  # rebuild admin UI assets in assets/ui/
+node ui/scripts/vendor-wasm.mjs --build                                  # optional, before cargo build: the browser engine for the web UI
 ```
 
 The bindings are built from their own folders; see the "Development" section of each package
@@ -70,7 +70,6 @@ open.
 ```bash
 cargo test -q --test http_api_test --test cli_serve_test                # HTTP server & CLI serve
 cargo test -q --test mcp_test                                           # MCP
-(cd ui && npm install && npm run build && npm test)                     # admin UI (Playwright)
 pytest bindings/python/tests                                            # Python, incl. the remote client
 (cd bindings/node && npm install && npm run build && npm test)          # Node.js
 (cd bindings/client-ts && npm install && npm test)                      # TypeScript client
@@ -100,10 +99,9 @@ src/
   catalog/          ids, values, strings, dictionaries, statistics, bulk importer (import/)
   query/            lexer and parser, logical plans, optimizer, executor, CALL procedures
   cli/              the tucodb subcommands
-  server/           embedded HTTP API, auth, snapshots, admin UI (`ui` feature), MCP (`mcp` feature)
+  server/           embedded HTTP API, auth, snapshots, web UI (`ui` feature), MCP (`mcp` feature)
   db.rs             the embedded Database API
-assets/ui/          prebuilt Admin UI bundle embedded by the `ui` feature
-ui/                 admin UI single-page app source (TypeScript)
+ui/                 web UI, plain JavaScript with no build step; embedded by the `ui` feature
 bindings/
   python/           PyO3 package: embedded database, remote client, embedded server
   node/             napi-rs addon

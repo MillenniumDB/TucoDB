@@ -1,0 +1,60 @@
+// Settings drawer: theme, plus the engine settings that later milestones read from settings.js.
+
+import * as actions from "../actions.js";
+import { button, drawer, h, segmented, toast } from "../dom.js";
+import * as settings from "../settings.js";
+import { onThemeChange, setTheme, themeChoice } from "../theme.js";
+
+const NUMBERS = [
+  { key: "maxRows", label: "Max rows in memory", min: 1000, max: 10_000_000, step: 1000,
+    help: "A result stops loading at this many rows. Higher values use more memory." },
+  { key: "timeoutSec", label: "Query timeout (seconds)", min: 0, max: 3600, step: 1,
+    help: "Stop a query after this long. 0 means no limit." },
+];
+
+export function initDrawer() {
+  const theme = segmented({
+    label: "Theme",
+    value: themeChoice(),
+    options: [
+      { value: "system", label: "System", icon: "monitor" },
+      { value: "light", label: "Light", icon: "sun" },
+      { value: "dark", label: "Dark", icon: "moon" },
+    ],
+    onChange: setTheme,
+  });
+  onThemeChange(() => theme.set(themeChoice()));
+
+  const inputs = {};
+  const fields = NUMBERS.map((f) => {
+    const input = inputs[f.key] = h("input", {
+      class: "input mono", type: "number", id: `set-${f.key}`, min: f.min, max: f.max, step: f.step,
+      value: settings.get(f.key),
+      onChange: () => {
+        const n = Math.round(Number(input.value));
+        const clamped = Number.isFinite(n) ? Math.min(Math.max(n, f.min), f.max) : settings.DEFAULTS[f.key];
+        input.value = clamped;
+        settings.set(f.key, clamped);
+      },
+    });
+    return h("div", { class: "field" }, h("label", { for: input.id, text: f.label }), input, h("small", { text: f.help }));
+  });
+
+  const panel = drawer({
+    title: "Settings",
+    toggles: '[data-act="openSettings"]',
+    body: [
+      h("div", { class: "dsec", text: "Appearance" }),
+      h("div", { class: "field" }, h("label", { text: "Theme" }), theme),
+      h("div", { class: "dsec", text: "Engine" }),
+      fields,
+    ],
+    foot: button({ label: "Reset engine settings", icon: "undo", variant: "outline", onClick: () => {
+      settings.resetEngine();
+      for (const f of NUMBERS) inputs[f.key].value = settings.get(f.key);
+      toast("Engine settings reset");
+    } }),
+  });
+
+  actions.register("openSettings", panel.toggle);
+}

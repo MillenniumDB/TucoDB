@@ -11,7 +11,7 @@ TucoDB provides a lean, Arrow-IPC-inspired columnar binary wire protocol (**TIPC
 
 - **Zero external dependencies:** Implemented directly in the core Rust crate (`src/query/ipc.rs`) and decoded with pure stdlib Python (`struct` + `memoryview`) and pure JS/TS (`DataView` + TypedArrays) so WASM and client bundles stay tiny.
 - **Zero-copy numeric & tensor buffers:** The stream header, every message frame, and every column buffer inside a `RecordBatch` start on an **8-byte aligned** offset relative to byte `0` of the stream. Decoders map `BigInt64Array` / `Float64Array` / `Float32Array` / `BigUint64Array` (JS) and `memoryview.cast(...)` (Python) directly over the received buffer without copying or per-cell object allocation.
-- **Native property-graph & dynamic types:** Supports homogeneous columns (`Int64`, `Float64`, `Bool`, `Decimal`, `DateTime`, `Utf8`, `Label`, `Key`, `Edge`, `Node`, flat `FixedTensorF32` / `FixedTensorF64` matrices, `VarTensor`) as well as `Mixed` columns (heterogeneous cells, `List`, `Dict`, and `Path`) inferred per batch.
+- **Native property-graph & dynamic types:** Supports homogeneous columns (`Int64`, `Float64`, `Bool`, `Decimal`, `DateTime`, `Utf8`, `Label`, `Key`, `Edge`, `Node`, flat `FixedTensorF32` / `FixedTensorF64` matrices) as well as `Mixed` columns (heterogeneous cells, `List`, `Dict`, and `Path`) inferred per batch.
 - **Streaming-first:** Results flow as a sequence of self-contained `RecordBatch` frames with an explicit `EndOfStream` summary or in-stream `Error` frame if execution fails or times out mid-stream.
 
 ---
@@ -69,7 +69,7 @@ Typical stream sequence:
 
 | Rel. Offset | Size | Type | Description |
 | :--- | :--- | :--- | :--- |
-| `0` | 1 | `u8` | `encoding` (`ColumnEncoding`, `0..=14`) |
+| `0` | 1 | `u8` | `encoding` (`ColumnEncoding`, `0..=13`) |
 | `1` | 1 | `u8` | `flags` (`0x01 = HAS_VALIDITY`; if `0`, column has no nulls and `validity_len == 0`) |
 | `2` | 2 | `u16` | `extra` (for `FixedTensorF32` / `FixedTensorF64`: `dim - 1`; otherwise `0`) |
 | `4` | 4 | `u32` | `null_count` |
@@ -99,8 +99,7 @@ The encoder inspects each column within a `RecordBatch` and picks the tightest p
 | `10` | `Node` | `node_ids: u64[n]` LE | `offsets: u32[n+1]` | Per-valid-row `[name_kind: u8, payload...]` | `name_kind`: `0=UTF-8`, `1=u64 LE (8B)`, `2=raw hex bytes`, `3=16B UUID` |
 | `11` | `FixedTensorF32` | Flat `f32[n * dim]` LE | — | — | `dim = extra + 1`; zero-copy `(n, dim)` matrix! |
 | `12` | `FixedTensorF64` | Flat `f64[n * dim]` LE | — | — | `dim = extra + 1`; zero-copy `(n, dim)` matrix! |
-| `13` | `VarTensor` | `offsets: u32[n+1]` | Per-valid-row `(dtype: u8, dim: u32, floats LE)` | — | `dtype`: `0=F32`, `1=F64`; used when dim/dtype varies |
-| `14` | `Mixed` | `offsets: u32[n+1]` | Per-valid-row `[val_tag: u8, payload...]` | — | Heterogeneous columns, `List`, `Dict`, `Path` |
+| `13` | `Mixed` | `offsets: u32[n+1]` | Per-valid-row `[val_tag: u8, payload...]` | — | Heterogeneous columns, tensors that differ in type or dimension, `List`, `Dict`, `Path` |
 
 #### `Mixed` Value Tags (`val_tag: u8`)
 

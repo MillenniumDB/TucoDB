@@ -708,7 +708,6 @@ class ColumnEncoding(int):
     NODE: ColumnEncoding
     FIXED_TENSOR_F32: ColumnEncoding
     FIXED_TENSOR_F64: ColumnEncoding
-    VAR_TENSOR: ColumnEncoding
     MIXED: ColumnEncoding
 
 class ColumnView:

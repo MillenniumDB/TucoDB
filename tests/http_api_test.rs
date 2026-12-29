@@ -157,6 +157,9 @@ async fn test_single_db_crud_typed_values_tensors_explain_and_shutdown_unlocks()
     assert_eq!(hj["status"], "ok");
     assert_eq!(hj["mode"], "single");
     assert_eq!(hj["read_only"], false);
+    let listed = json_req(addr, "GET", "/v1/dbs", None, None).await.json();
+    assert_eq!(listed["databases"][0]["name"], "default");
+    assert_eq!(listed["databases"][0]["file"], "test.db");
 
     // 2. Execute with typed params: FLOAT32 tensor via b64, FLOAT64 tensor via values,
     //    Decimal, DateTime, huge i64, and a Dict containing a literal "$t" key.
@@ -1842,5 +1845,93 @@ async fn test_query_and_stream_ipc_protocol() {
         Some("text/csv; charset=utf-8")
     );
 
+    srv.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_run_answers_any_statement_and_checks_its_role() {
+    let tmp = TempDir::new().unwrap();
+    let srv = start_server_multi(
+        tmp.path().join("data"),
+        DatabaseConfig::default(),
+        ephemeral_cfg().with_admin_token("adm"),
+    )
+    .await
+    .unwrap();
+    let addr = srv.addr();
+    let admin = [("Authorization", "Bearer adm")];
+    let run = async |auth: &str, path: &str, mql: &str| {
+        let headers = [
+            ("Authorization", auth),
+            ("Content-Type", "application/json"),
+            ("Accept", tucodb::IPC_MIME_TYPE),
+        ];
+        let body = serde_json::to_vec(&json!({ "mql": mql })).unwrap();
+        http_request(addr, "POST", path, &headers, &body).await
+    };
+    let created = http_request(
+        addr,
+        "POST",
+        "/v1/dbs",
+        &[admin[0], ("Content-Type", "application/json")],
+        br#"{"name":"org/people"}"#,
+    )
+    .await;
+    assert_eq!(created.status, 201, "{}", created.text());
+    let path = "/v1/dbs/org/people/run";
+
+    let update = run(
+        "Bearer adm",
+        path,
+        r#"INSERT (A :P {n: 1})-[:KNOWS]->(B :P {n: 2})"#,
+    )
+    .await;
+    assert_eq!(update.status, 200, "{}", update.text());
+    assert_eq!(update.json()["kind"], "update");
+    assert_eq!(update.json()["summary"]["nodes_created"], 2);
+
+    let rows = run(
+        "Bearer adm",
+        path,
+        "MATCH (?p :P) RETURN ?p.n ORDER BY ?p.n",
+    )
+    .await;
+    assert_eq!(rows.headers["content-type"], tucodb::IPC_MIME_TYPE);
+    let decoded = tucodb::decode_ipc_stream(&rows.body).unwrap();
+    assert_eq!(decoded.total_rows, 2);
+
+    let explain = run(
+        "Bearer adm",
+        path,
+        "EXPLAIN ANALYZE MATCH (?p :P) RETURN ?p",
+    )
+    .await;
+    assert_eq!(explain.json()["kind"], "explain");
+    assert_eq!(explain.json()["report"]["analyze"], true);
+
+    let bad = run("Bearer adm", path, "MATCH (").await;
+    assert_eq!(bad.status, 400);
+    assert_eq!(bad.json()["error"]["code"], "PARSE_ERROR");
+
+    // A read-only token can read and explain, but not write, not even through EXPLAIN ANALYZE.
+    let minted = http_request(
+        addr,
+        "POST",
+        "/v1/tokens",
+        &[admin[0], ("Content-Type", "application/json")],
+        br#"{"label":"r","role":"read-only","graphs":["org/*"]}"#,
+    )
+    .await
+    .json();
+    let reader = format!("Bearer {}", minted["token"].as_str().unwrap());
+    assert_eq!(run(&reader, path, "MATCH (?p) RETURN ?p").await.status, 200);
+    assert_eq!(run(&reader, path, "INSERT (C :P)").await.status, 403);
+    run(&reader, path, "EXPLAIN ANALYZE INSERT (C :P)").await;
+    let after = run(&reader, path, "MATCH (?p :P) RETURN ?p").await;
+    assert_eq!(
+        tucodb::decode_ipc_stream(&after.body).unwrap().total_rows,
+        2
+    );
+    assert_eq!(run("Bearer nope", path, "RETURN 1").await.status, 401);
     srv.shutdown().await;
 }

@@ -3,6 +3,7 @@ import type {
   DatabaseStats,
   ExplainReport,
   GraphBundle,
+  ImportProgress,
   ImportSummary,
   MutationSummary,
   OpenOptions,
@@ -41,8 +42,12 @@ export interface WasmBindingsModule {
     openBlobDir(dirPath: string, files: Record<string, Blob>, options?: unknown): WasmDatabaseHandle;
     importQmMemory(qmText: string, path: string, memFs: WasmMemFsHandle): ImportSummary;
     importQmOpfs(qmText: string, path: string, pool: WasmOpfsPoolHandle): ImportSummary;
+    importQmBlobMemory(blob: Blob, path: string, memFs: WasmMemFsHandle, onProgress: OnProgress): ImportSummary;
+    importQmBlobOpfs(blob: Blob, path: string, pool: WasmOpfsPoolHandle, onProgress: OnProgress): ImportSummary;
   };
 }
+
+type OnProgress = (phase: ImportProgress["phase"], done: number, total: number) => void;
 
 export interface WasmMemFsHandle {
   writeFile(path: string, bytes: Uint8Array): void;
@@ -96,6 +101,7 @@ export interface WasmWriteTransactionHandle {
   readonly isActive: boolean;
   execute(mql: string, params?: unknown, options?: unknown): MutationSummary;
   query(mql: string, params?: unknown): WasmQueryResultHandle;
+  queryIpc(mql: string, params?: unknown): Uint8Array;
   commit(): void;
   rollback(): void;
   free(): void;
@@ -121,6 +127,9 @@ export interface WasmDatabaseHandle {
   explain(mql: string, params?: unknown, analyze?: boolean): ExplainReport;
   readonly dirtyPageCount: number;
   exportOverlayDir(dir: string): GraphBundle;
+  fileSize(file: string): number;
+  readFileChunk(file: string, offset: number, length: number): Uint8Array;
+  exportQm(onChunk: (bytes: Uint8Array) => void): void;
   close(): void;
   free(): void;
 }
@@ -610,7 +619,7 @@ export function attachWorkerHost(
             mem.writeFile(`${prefix}/${name}`, new Uint8Array(await blob.arrayBuffer()));
           }
         }
-        const firstName = entries[0][0];
+        const firstName = entries[0]![0];
         const openPath = graphDir === "/" ? `/${firstName}` : `${graphDir}/${firstName}`;
         return openDbCommon("open", openPath, { ...req.options, storage });
       }
@@ -649,6 +658,11 @@ export function attachWorkerHost(
           req.options?.storage ?? (hasOpfsSupport() ? "opfs" : "memory");
         const lockFile = req.options?.lockFile ?? true;
         const { graphDir } = resolveGraphDir(req.path);
+        const { source } = req;
+        const onProgress: OnProgress = (phase, done, total) => {
+          const msg: WorkerResponse = { id: req.id, progress: { phase, done, total } };
+          port.postMessage(msg);
+        };
 
         if (storage === "opfs") {
           let releaseLock: (() => void) | undefined;
@@ -661,18 +675,26 @@ export function attachWorkerHost(
           }
           try {
             const pool = await ensureOpfsPool();
-            // Reserve room for graph.db, its journal and the tensor spill files of the import.
-            if (pool.freeCount < 8) {
-              await pool.replenish(12);
+            // Room for graph.db, its journal, the tensor spill files of the import and, for a Blob,
+            // the files it sorts in: at most 8 at once.
+            const slots = typeof source === "string" ? 8 : 16;
+            if (pool.freeCount < slots) {
+              await pool.replenish(slots + 4);
             }
-            const summary = mod.WasmDatabase.importQmOpfs(req.qmText, req.path, pool);
+            const summary =
+              typeof source === "string"
+                ? mod.WasmDatabase.importQmOpfs(source, req.path, pool)
+                : mod.WasmDatabase.importQmBlobOpfs(source, req.path, pool, onProgress);
             return { op: "importQm", summary };
           } finally {
             releaseIdleOpfsPool();
             releaseLock?.();
           }
         } else {
-          const summary = mod.WasmDatabase.importQmMemory(req.qmText, req.path, ensureMemFs());
+          const summary =
+            typeof source === "string"
+              ? mod.WasmDatabase.importQmMemory(source, req.path, ensureMemFs())
+              : mod.WasmDatabase.importQmBlobMemory(source, req.path, ensureMemFs(), onProgress);
           return { op: "importQm", summary };
         }
       }
@@ -680,19 +702,6 @@ export function attachWorkerHost(
       case "closeDb": {
         closeDbEntry(req.dbId);
         return { op: "void" };
-      }
-
-      case "query": {
-        const entry = requireDb(req.dbId);
-        const rustOpts = req.cancelFlag ? { cancelFlag: req.cancelFlag } : undefined;
-        const result = entry.db.query(req.mql, req.params, rustOpts);
-        try {
-          const columns = result.columns;
-          const rows = result.toRawRows();
-          return { op: "query", columns, rows };
-        } finally {
-          result.free();
-        }
       }
 
       case "queryIpc": {
@@ -733,31 +742,6 @@ export function attachWorkerHost(
         return { op: "openStream", streamId, columns: stream.columns };
       }
 
-      case "streamNextBatch": {
-        const s = streams.get(req.streamId);
-        if (!s) {
-          return { op: "streamNextBatch", rows: [], done: true };
-        }
-        try {
-          const rows = s.stream.nextRawBatch(req.batchSize);
-          const done = s.stream.isClosed || rows.length === 0;
-          if (done) {
-            s.stream.close();
-            s.stream.free();
-            streams.delete(req.streamId);
-          }
-          return { op: "streamNextBatch", rows, done };
-        } catch (err) {
-          try {
-            s.stream.close();
-            s.stream.free();
-          } finally {
-            streams.delete(req.streamId);
-          }
-          throw err;
-        }
-      }
-
       case "streamNextBatchIpc": {
         const s = streams.get(req.streamId);
         if (!s) {
@@ -780,25 +764,6 @@ export function attachWorkerHost(
             streams.delete(req.streamId);
           }
           throw err;
-        }
-      }
-
-      case "streamCollect": {
-        const s = streams.get(req.streamId);
-        if (!s) {
-          return { op: "query", columns: [], rows: [] };
-        }
-        streams.delete(req.streamId);
-        try {
-          const result = s.stream.collect();
-          try {
-            return { op: "query", columns: result.columns, rows: result.toRawRows() };
-          } finally {
-            result.free();
-          }
-        } finally {
-          s.stream.close();
-          s.stream.free();
         }
       }
 
@@ -862,12 +827,7 @@ export function attachWorkerHost(
             "Write transaction is already closed (committed or rolled back)",
           );
         }
-        const result = t.tx.query(req.mql, req.params);
-        try {
-          return { op: "query", columns: result.columns, rows: result.toRawRows() };
-        } finally {
-          result.free();
-        }
+        return { op: "queryIpc", bytes: t.tx.queryIpc(req.mql, req.params) };
       }
 
       case "txCommit": {
@@ -932,7 +892,42 @@ export function attachWorkerHost(
             : entry.storage === "blob"
               ? entry.db.exportOverlayDir(entry.graphDir)
               : ensureMemFs().snapshotDir(entry.graphDir);
-        return { op: "exportBundle", bundle };
+        // The folder may hold other databases. A bundle is this one, under its own name
+        // (graph.db if its path has no extension, which is how folders used to be named).
+        const file = resolveGraphDir(entry.path).dbFile.split("/").pop()!;
+        const bytes = bundle[file];
+        if (!bytes) throw new TucoError("ERR_TUCODB_IO", `Database file '${file}' was not found`);
+        return { op: "exportBundle", bundle: { [file.endsWith(".db") ? file : "graph.db"]: bytes } };
+      }
+
+      case "exportFile": {
+        const entry = requireDb(req.dbId);
+        if (!entry.readOnly) {
+          entry.db.flush();
+        }
+        // In one request, so no write gets in between. The browser keeps the pieces out of WASM memory.
+        const { dbFile } = resolveGraphDir(entry.path);
+        const size = entry.db.fileSize(dbFile);
+        const chunkBytes = 8 * 1024 * 1024;
+        const parts: Blob[] = [];
+        for (let offset = 0; offset < size; offset += chunkBytes) {
+          const bytes = entry.db.readFileChunk(dbFile, offset, Math.min(chunkBytes, size - offset));
+          parts.push(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+        }
+        return { op: "exportFile", file: new Blob(parts, { type: "application/octet-stream" }) };
+      }
+
+      case "exportQm": {
+        const { db } = requireDb(req.dbId);
+        const parts: Blob[] = [];
+        let done = 0;
+        db.exportQm((bytes) => {
+          parts.push(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+          done += bytes.length;
+          const msg: WorkerResponse = { id: req.id, progress: { phase: "write", done } };
+          port.postMessage(msg);
+        });
+        return { op: "exportQm", file: new Blob(parts, { type: "text/plain" }) };
       }
 
       case "shutdown": {

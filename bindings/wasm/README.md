@@ -12,7 +12,7 @@ npm install @tucodb/wasm
 
 - **Main-thread client (`@tucodb/wasm`)**: 100% `async` (`Promise` / `AsyncIterable`). Automatically spawns a Dedicated Web Worker so queries, indexing, and I/O never freeze UI rendering or input.
 - **Persistent OPFS storage**: Uses a synchronous OPFS `FileSystemSyncAccessHandle` pool inside the Dedicated Worker (no `COOP`/`COEP` headers required, no Asyncify overhead) plus browser **Web Locks API** (`navigator.locks`) for multi-tab shared/exclusive locking. Safari does not allow OPFS in Private Browsing: opening OPFS storage there fails with `ERR_TUCODB_IO` ("OPFS is not available in this browser context"), so use in-memory storage instead.
-- **In-memory storage & snapshots**: Works everywhere (including Private Browsing and edge runtimes) with zero-copy `exportBundle()` / `openFromBundle()` / `openFromBytes()` for `graph.db` (tensors included).
+- **In-memory storage & snapshots**: Works everywhere (including Private Browsing and edge runtimes) with zero-copy `exportBundle()` / `openFromBundle()` / `openFromBytes()` for `graph.db` (tensors included). `db.exportFile()` gives the same file as a `Blob`, copied in pieces, for databases of any size and storage. `db.exportQm()` gives the graph as `.qm` text, without its secondary indexes.
 - **Cooperative cancellation**: Supports `AbortSignal`, `CancelToken`, and `timeoutMs`. Automatically upgrades to mid-query `SharedArrayBuffer` cancellation (`Atomics.store` / `Atomics.load`) when the page is cross-origin isolated, and falls back cleanly to batched stream cancellation (plus optional `terminateOnTimeout`) otherwise.
 - **Direct Worker entrypoint (`@tucodb/wasm/worker`)**: Exposes synchronous `WasmDatabase`, `WasmMemFs`, `WasmOpfsPool`, and `attachWorkerHost` for custom Workers, Service Workers, Deno, Bun, Cloudflare Workers, or Node.js.
 
@@ -93,6 +93,8 @@ t.toTypedArray(); t.toArray();        // Float32Array / Float64Array, or number[
 
 It is the same class as in the Node.js package, and queries return it. A `Float32Array` or `Float64Array` can also be a query parameter as it is. A plain array is a list value, not a tensor, so distances to it are `NULL`: wrap it in `new Tensor(...)`.
 
+Results cross the Worker boundary as [TIPC](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/ipc-protocol.md), the binary format the HTTP server uses too, whichever method you call.
+
 `toRawRows()` and `nextRawBatch()` of `@tucodb/wasm/worker` return tensors as typed arrays, which can be transferred between threads without a copy. Nodes, edges and paths are `Map`s there, in an internal format.
 
 ## Nodes, edges and paths
@@ -163,7 +165,7 @@ Prerequisites:
 - Rust target: `rustup target add wasm32-unknown-unknown`
 - `wasm-bindgen-cli` matching the workspace `wasm-bindgen` version
 - Node.js >= 20 (`npm install` inside `bindings/wasm`)
-- Optional: `wasm-opt` (from `binaryen`) for smaller release binaries
+- Optional: `wasm-opt` (from `binaryen`) to optimize release binaries further
 
 ```bash
 cd bindings/wasm
@@ -182,7 +184,7 @@ npm run test:browser:webkit
 
 - [MQL reference](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/mql.md)
 - [Search: text, BM25, vector and hybrid](https://github.com/MillenniumDB/TucoDB/blob/master/docs/reference/search.md)
-- [Importing data](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/importing-data.md) (`importQm` takes the same `.qm` format)
+- [Importing data](https://github.com/MillenniumDB/TucoDB/blob/master/docs/guides/importing-data.md) (`importQm` takes the same `.qm` format, as text or as a `File`/`Blob`, also compressed)
 - [All documentation](https://github.com/MillenniumDB/TucoDB/blob/master/docs/README.md)
 
 ## License

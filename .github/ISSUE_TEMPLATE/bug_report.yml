@@ -19,7 +19,7 @@ body:
         - Browser / WebAssembly (`@tucodb/wasm`)
         - HTTP server / Docker (`tucodb serve`)
         - TypeScript client (`@tucodb/client`)
-        - Admin UI / MCP
+        - Web UI / MCP
         - Documentation
     validations:
       required: true

@@ -31,7 +31,7 @@ pub use export::{ExportSummary, export_qm, export_qm_with_cancel};
 pub use graph_catalog::{DeleteEdgeOutcome, DeleteNodeOutcome, GraphCatalog, PropertyChange};
 pub use header::*;
 pub use ids::{EdgeId, KeyId, LabelId, NodeId};
-pub use import::{BulkImporter, ImportConfig, ImportSummary};
+pub use import::{BulkImporter, IMPORT_TREES, ImportConfig, ImportSummary};
 pub use index_hook::{MutationEvent, SecondaryIndex};
 pub use node_name::NodeName;
 pub use page_allocator::PageAllocator;

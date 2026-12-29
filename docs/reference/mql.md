@@ -60,6 +60,7 @@ case-insensitive. `//` starts a comment that runs to the end of the line.
 | `(?b)<-[:Knows]-(?a)` | The same, written right to left |
 | `(?a)-[?e :Knows]->(?b)` | Binds the edge to `?e`, so you can read `?e.since` |
 | `(?a)-[?e]->(?b)`, `(?a)->(?b)` | An edge with any label |
+| `(?a)-[?e :?type]->(?b)` | An edge with any label, binding its label to `?type` (a string such as `"Knows"`) |
 | `(?a)-[:Knows {since: 1944}]->(?b)` | An edge with a property value |
 | `-[_e0]->` | The edge with id 0 |
 

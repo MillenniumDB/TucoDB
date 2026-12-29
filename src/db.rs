@@ -557,6 +557,17 @@ pub enum StatementOutput {
     Explain(Box<ExplainReport>),
 }
 
+/// What an MQL statement does, from [`Database::statement_kind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementKind {
+    /// Reads and returns rows.
+    Query,
+    /// Changes the database: `INSERT`, `SET`, `REMOVE`, `[DETACH] DELETE`, or DDL.
+    Update,
+    /// `EXPLAIN` or `EXPLAIN ANALYZE`.
+    Explain,
+}
+
 /// High-level embedded property graph database handle.
 ///
 /// Thread-safe (`Send + Sync`) facade over [`BufferManager`], [`GraphCatalog`], and the MQL
@@ -846,11 +857,9 @@ impl Database {
     }
 
     fn same_file_path(&self, other: &Path) -> bool {
-        if self.path == other {
-            return true;
-        }
         #[cfg(feature = "os-fs")]
-        if matches!(self.config.vfs, Vfs::Os)
+        if self.path != other
+            && matches!(self.config.vfs, Vfs::Os)
             && let (Ok(a), Ok(b)) = (
                 std::fs::canonicalize(&self.path),
                 std::fs::canonicalize(other),
@@ -858,7 +867,7 @@ impl Database {
         {
             return a == b;
         }
-        false
+        self.path == other
     }
 
     /// Returns the filesystem path backing this database.
@@ -1338,6 +1347,21 @@ impl Database {
         ipc.write_eos(total_rows, started.elapsed().as_secs_f64() * 1000.0)?;
         ipc.flush()?;
         Ok(total_rows)
+    }
+
+    /// Parses `mql` to tell what it does, without running it: for callers that must decide first
+    /// whether to allow it.
+    pub fn statement_kind(&self, mql: &str, params: &Params) -> Result<StatementKind> {
+        let _guard = self.rw_gate.acquire_read()?;
+        self.buffer_manager.check_usable(self.catalog.graph_id)?;
+        let mut var_mgr = VarManager::new();
+        let op = parse_query_with_params(mql, &mut var_mgr, self.catalog.clone(), params)
+            .map_err(DatabaseError::ParseError)?;
+        Ok(match op {
+            Op::Explain { .. } => StatementKind::Explain,
+            Op::Update { .. } => StatementKind::Update,
+            _ => StatementKind::Query,
+        })
     }
 
     /// Executes an arbitrary MQL statement — a read query, an auto-committed transactional

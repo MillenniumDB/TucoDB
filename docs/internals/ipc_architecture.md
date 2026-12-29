@@ -77,7 +77,7 @@ Scans the column slice for the current batch and computes `(ColumnEncoding, extr
 - **Tensor promotion lattice:**
   - All non-null cells are `Tensor::F32` with identical `dim` in `1..=65_536` -> `FixedTensorF32` with `extra = (dim - 1) as u16` (stored as a single flat `f32[num_rows * dim]` matrix!).
   - All non-null cells are `Tensor::F64` with identical `dim` in `1..=65_536` -> `FixedTensorF64` with `extra = (dim - 1) as u16`.
-  - Mixed `F32`/`F64`, varying dimensions, `dim == 0`, or `dim > 65_536` -> widens to `VarTensor`.
+  - Mixed `F32`/`F64`, varying dimensions, `dim == 0`, or `dim > 65_536` -> widens to `Mixed`, which stores each tensor with its own type and dimension.
   - Tensor mixed with any non-tensor type -> widens to `Mixed`.
 - **Composite or heterogeneous columns:** Any `List`, `Dict`, `Path`, or two incompatible scalar encodings widen immediately to `Mixed`, then finish counting remaining `Null`s so `null_count` is exact.
 
@@ -93,7 +93,7 @@ Inside `encode_record_batch_body`:
    - If `null_count == 0`, omits the validity bitmap entirely (`flags = 0`, `validity = (0, 0)`).
    - If `null_count > 0` (and encoding is not `Null`), emits an LSB-first bitmask of `ceil(num_rows / 8)` bytes (`flags = COL_FLAG_HAS_VALIDITY (0x01)`).
    - For fixed-width buffers (`Int64`, `Float64`, `Decimal`, `Edge`, `Node` IDs, `FixedTensorF32/F64`), null slots are zero-filled so the array always has length `num_rows` (or `num_rows * dim`) and can be indexed directly by row index `r` without compacting.
-   - For offset-indexed buffers (`Utf8`, `Label`, `Key`, `DateTime`, `Node` names, `VarTensor`, `Mixed`), `offsets` has length `num_rows + 1` (`u32` LE), and null rows emit a zero-length span (`offsets[r + 1] == offsets[r]`).
+   - For offset-indexed buffers (`Utf8`, `Label`, `Key`, `DateTime`, `Node` names, `Mixed`), `offsets` has length `num_rows + 1` (`u32` LE), and null rows emit a zero-length span (`offsets[r + 1] == offsets[r]`).
 3. Writes each 40-byte descriptor back into `[8 + c * 40 .. 8 + (c + 1) * 40]`.
 
 ---
@@ -170,7 +170,7 @@ Each binding decodes TIPC columns into the **exact same host-language types** as
 
 When modifying TIPC or adding a new `Value` variant to TucoDB:
 
-1. **Never break existing tags in v1:** Existing `IpcMessageType` (`1..=4`), `ColumnEncoding` (`0..=14`), and `Mixed` value tags (`0..=14`) are wire-stable for `IPC_VERSION = 1`.
+1. **Never break existing tags in v1:** Existing `IpcMessageType` (`1..=4`), `ColumnEncoding` (`0..=13`), and `Mixed` value tags (`0..=14`) are wire-stable for `IPC_VERSION = 1` from the first release on. Until then (alpha) they can change, with every client and the golden fixture updated together.
 2. **Adding a new type:** Either allocate a new `Mixed` tag / `ColumnEncoding` tag and bump `IPC_VERSION` (if non-backwards-compatible) or negotiate via stream header `flags: u16`.
 3. **Preserve 8-byte alignment:** Any new frame type or `RecordBatch` buffer must keep `STREAM_HEADER_SIZE`, `MESSAGE_HEADER_SIZE`, descriptor stride (`40`), and per-buffer offsets multiples of 8.
 4. **Update all four decoders in lockstep:**

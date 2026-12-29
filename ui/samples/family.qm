@@ -1,0 +1,57 @@
+JohnDoe :Person age:10 name:"John Doe"
+JohnSenior :Person age:60 name:"John Senior"
+JaneDoe :Person age:50 name:"Jane Doe"
+ArthurDoe :Person age:85 name:"Arthur Doe"
+EleanorDoe :Person age:82 name:"Eleanor Doe"
+RobertSmith :Person age:78 name:"Robert Smith"
+MargaretSmith :Person age:75 name:"Margaret Smith"
+MichaelDoe :Person age:55 name:"Michael Doe"
+LauraDoe :Person age:53 name:"Laura Doe"
+DavidBrown :Person age:48 name:"David Brown"
+SarahBrown :Person age:45 name:"Sarah Brown"
+DanielDoe :Person age:32 name:"Daniel Doe"
+EmilyDoe :Person age:30 name:"Emily Doe"
+LucasBrown :Person age:27 name:"Lucas Brown"
+SophiaDoe :Person age:24 name:"Sophia Doe"
+OliviaBrown :Person age:19 name:"Olivia Brown"
+LiamDoe :Person age:7 name:"Liam Doe"
+MiaDoe :Person age:4 name:"Mia Doe"
+Springfield :City name:"Springfield" country:"USA"
+Shelbyville :City name:"Shelbyville" country:"USA"
+Boston :City name:"Boston" country:"USA"
+Seattle :City name:"Seattle" country:"USA"
+Santiago :City :Capital name:"Santiago" country:"Chile"
+JohnSenior->JaneDoe :Married date:"2020-01-01" valid:true
+JohnSenior->JohnDoe :Father
+JaneDoe->JohnDoe :Mother
+ArthurDoe->EleanorDoe :Married date:"1962-06-15" valid:true
+ArthurDoe->JohnSenior :Father
+EleanorDoe->JohnSenior :Mother
+ArthurDoe->MichaelDoe :Father
+EleanorDoe->MichaelDoe :Mother
+ArthurDoe->SarahBrown :Father
+EleanorDoe->SarahBrown :Mother
+RobertSmith->MargaretSmith :Married date:"1968-09-20" valid:true
+RobertSmith->JaneDoe :Father
+MargaretSmith->JaneDoe :Mother
+MichaelDoe->LauraDoe :Married date:"1991-04-12" valid:true
+MichaelDoe->DanielDoe :Father
+LauraDoe->DanielDoe :Mother
+MichaelDoe->SophiaDoe :Father
+LauraDoe->SophiaDoe :Mother
+DavidBrown->SarahBrown :Married date:"1996-11-03" valid:true
+DavidBrown->LucasBrown :Father
+SarahBrown->LucasBrown :Mother
+DavidBrown->OliviaBrown :Father
+SarahBrown->OliviaBrown :Mother
+DanielDoe->EmilyDoe :Married date:"2018-08-22" valid:true
+DanielDoe->LiamDoe :Father
+EmilyDoe->LiamDoe :Mother
+DanielDoe->MiaDoe :Father
+EmilyDoe->MiaDoe :Mother
+DanielDoe->SophiaDoe :Sibling
+LucasBrown->OliviaBrown :Sibling
+JohnSenior->Springfield :LivesIn
+ArthurDoe->Shelbyville :LivesIn
+MichaelDoe->Boston :LivesIn
+DanielDoe->Seattle :LivesIn

@@ -87,6 +87,24 @@ export interface ImportQmOptions {
   lockFile?: boolean;
   /** Buffer pool size in megabytes when immediately opening via `importQmAndOpen()`. */
   bufferPoolMb?: number;
+  /** Called while a `File` or `Blob` is imported. To cancel an import, terminate its client. */
+  onProgress?: (progress: ImportProgress) => void;
+}
+
+/** How far `exportQm()` is: `done` bytes of text written. The total is not known beforehand. */
+export interface ExportProgress {
+  phase: "write";
+  done: number;
+}
+
+/**
+ * How far an import is. `"read"`: `done` of `total` bytes of the file (as it is, compressed or not).
+ * Then `"build"`: `done` of `total` parts of the database, which take different times.
+ */
+export interface ImportProgress {
+  phase: "read" | "build";
+  done: number;
+  total: number;
 }
 
 export interface ImportSummary {

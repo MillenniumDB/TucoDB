@@ -251,6 +251,34 @@ fn test_bulk_import_multi_pass_external_sort_matches_in_memory() {
     let disk_bytes = std::fs::read(&db_disk_path).unwrap();
     let mem_bytes = std::fs::read(&db_mem_path).unwrap();
     assert_eq!(disk_bytes, mem_bytes);
+
+    // The same with the temporary files in another file system, as the browser does, from a
+    // compressed stream. It leaves only the database, and reports each tree.
+    let fs = tucodb::MemFs::new();
+    let vfs = tucodb::Vfs::Memory(std::sync::Arc::clone(&fs));
+    let config = ImportConfig {
+        temp_dir: Some("/.sort".into()),
+        mem_limit_tuples: 3,
+    };
+    let mut importer = BulkImporter::new_with_vfs(config, vfs.clone()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    importer.on_tree_built(move |n| tx.send(n).unwrap());
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gz, input.as_bytes()).unwrap();
+    let mut packed = std::io::Cursor::new(gz.finish().unwrap());
+    importer
+        .import_from_reader(&mut packed, "/db/graph.db")
+        .unwrap();
+    drop(importer);
+    assert_eq!(fs.read_file("/db/graph.db").unwrap(), mem_bytes);
+    assert_eq!(
+        rx.iter().collect::<Vec<_>>(),
+        (0..=tucodb::IMPORT_TREES).collect::<Vec<_>>()
+    );
+    let left = vfs
+        .read_dir_names(std::path::Path::new("/.sort"))
+        .unwrap_or_default();
+    assert!(left.is_empty(), "sort files left behind: {left:?}");
 }
 
 #[test]

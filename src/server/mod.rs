@@ -38,7 +38,7 @@ pub use db_manager::{
     validate_db_name, validate_namespace_name,
 };
 pub use error::ApiError;
-pub use state::{AppState, DEFAULT_PORT, ServerConfig};
+pub use state::{AppState, DEFAULT_PORT, DEFAULT_UI_PORT, ServerConfig};
 
 /// Handle to a running background TucoDB HTTP server.
 pub struct ServerHandle {
