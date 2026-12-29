@@ -1,31 +1,22 @@
-// The Results pane for rows: a status bar (row count, selection, filter, CSV export) and the grid, and
-// copying what is selected in it. show(set) binds it to a result set (result-set.js).
+// The Results pane for rows: the grid, a floating filter over it, copying what is selected and exporting to
+// CSV. `tools` are its buttons, which results.js puts in the tab row. show(set) binds it to a result set
+// (result-set.js). How many rows there are is in the tab's status bar (tab-status.js).
 
 import { button, contextMenu, h, toast } from "../dom.js";
-import { plainValue, plural, toTsv } from "../format.js";
+import { plainValue, plural, shortCount, toTsv } from "../format.js";
 import { icon } from "../icons.js";
+import { tip } from "../platform.js";
 import { exportCsv } from "./export.js";
 import { createGrid } from "./grid.js";
 
-const STATUS = {
-  done: (n) => n,
-  capped: (n) => `${n} · stopped at the max rows setting`,
-  stopped: (n) => `Stopped after ${n}`,
-  timedout: (n) => `Timed out after ${n}`,
-  evicted: (n) => `${n} · a write to this database stopped the loading. Run again for all of them`,
-  moved: (n) => `${n} · the database moved while they were loading. Run again for all of them`,
-};
-
-export function createResultGrid() {
+/** onSelect({ rows, cols }): how many are selected (null: nothing). */
+export function createResultGrid({ onSelect } = {}) {
   let set = null;
   let off = null;
   let exporting = null; // AbortController while an export runs
 
   const grid = createGrid({
-    onSelect: (size) => {
-      const many = size && size.rows * size.cols > 1;
-      selected.textContent = many ? `${plural(size.rows, "row")} × ${plural(size.cols, "column")} selected` : "";
-    },
+    onSelect,
     onCopy: () => copy(),
     onMenu: (e) => contextMenu(e, [
       { icon: "copy", label: "Copy", kbd: "Ctrl+C", onClick: () => copy() },
@@ -34,23 +25,43 @@ export function createResultGrid() {
     ]),
   });
 
-  const status = h("span", { class: "rg-status" });
-  const spinner = h("span", { class: "spinner", hidden: true });
-  const filterInput = h("input", { class: "input sm", type: "search", placeholder: "Filter loaded rows", "aria-label": "Filter loaded rows" });
-  const selected = h("span", { class: "rg-matches" });
-  const matches = h("span", { class: "rg-matches" });
-  const exportBtn = button({ label: "Export CSV", icon: "download", size: "sm", onClick: () => runExport() });
-  const bar = h("div", { class: "rg-bar" }, spinner, status, h("div", { class: "grow" }), selected, matches,
-    h("label", { class: "input-ic rg-filter" }, icon("search"), filterInput), exportBtn);
+  const filterInput = h("input", { type: "search", placeholder: "Filter loaded rows", "aria-label": "Filter loaded rows" });
+  const matches = h("span", { class: "find-count", "aria-live": "polite" });
+  const filterBar = h("div", { class: "find-bar rg-filter", hidden: true },
+    h("label", { class: "find-field" }, icon("search"), filterInput), matches,
+    button({ icon: "x", size: "sm", title: "Close (Esc)", onClick: () => closeFilter() }));
+  const filterBtn = button({ icon: "search", size: "sm", title: tip("Filter loaded rows", "Ctrl+F"), onClick: () => (filterBar.hidden ? openFilter() : closeFilter()) });
+  const exportText = h("span", { hidden: true });
+  const exportBtn = button({ icon: "download", size: "sm", title: "Export CSV", onClick: () => runExport() });
+  exportBtn.append(exportText);
+  const tools = h("div", { class: "rg-tools" }, filterBtn, exportBtn);
 
-  const el = h("div", { class: "rg" }, bar, h("div", { class: "rg-main" }, grid.el));
-  // Ctrl+F filters: the browser's own search would only see the rows on screen.
-  el.addEventListener("keydown", (e) => {
-    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "f") return;
-    e.preventDefault();
+  const el = h("div", { class: "rg" }, h("div", { class: "rg-main" }, grid.el), filterBar);
+
+  function openFilter() {
+    if (!el.isConnected) return; // a query is running and has no rows yet
+    filterBar.hidden = false;
+    filterBtn.setAttribute("aria-expanded", "true");
     filterInput.focus();
     filterInput.select();
-  });
+  }
+
+  /** Close it and show every row again. */
+  function closeFilter({ focus = true } = {}) {
+    if (filterBar.hidden) return;
+    filterBar.hidden = true;
+    filterBtn.setAttribute("aria-expanded", "false");
+    filterInput.value = "";
+    applyFilter();
+    if (focus) grid.focus();
+  }
+
+  function showMatches(n) {
+    const on = !!filtered.trim();
+    matches.textContent = on ? `${shortCount(n)} ${n === 1 ? "match" : "matches"}` : "";
+    matches.title = on ? plural(n, "matching row") : "";
+    matches.classList.toggle("none", on && !n);
+  }
 
   let filterTimer = 0;
   let filtered = ""; // the filter applied
@@ -58,14 +69,20 @@ export function createResultGrid() {
     clearTimeout(filterTimer);
     if (filterInput.value === filtered) return;
     filtered = filterInput.value;
-    const n = grid.setFilter(filtered);
-    matches.textContent = filtered.trim() ? `${n.toLocaleString("en-US")} ${n === 1 ? "match" : "matches"}` : "";
+    showMatches(grid.setFilter(filtered));
   }
   filterInput.addEventListener("input", () => {
     clearTimeout(filterTimer);
     filterTimer = setTimeout(applyFilter, 120);
   });
-  filterInput.addEventListener("keydown", (e) => { // on to the rows
+  filterInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { // closes this, and does not stop the query
+      e.preventDefault();
+      e.stopPropagation();
+      closeFilter();
+      return;
+    }
+    // On to the rows
     if (e.key !== "Enter" && e.key !== "ArrowDown") return;
     e.preventDefault();
     applyFilter();
@@ -89,44 +106,44 @@ export function createResultGrid() {
     }
   }
 
-  function draw() {
-    const n = plural(set.rows.length, "row");
-    status.textContent = (STATUS[set.state] ?? (() => (set.rows.length ? `Loading… ${n}` : "Running…")))(n);
-    status.className = `rg-status ${["stopped", "timedout", "evicted", "moved", "capped"].includes(set.state) ? "warn" : ""}`;
-    spinner.hidden = !set.running;
-  }
-
   async function runExport() {
     if (exporting) { exporting.abort(); return; }
+    if (!el.isConnected) return; // a query is running and has no rows yet
     exporting = new AbortController();
-    const label = exportBtn.lastChild;
+    const progress = (rows) => {
+      exportBtn.classList.remove("icon");
+      exportBtn.title = `${plural(rows, "row")} exported. Click to cancel`;
+      exportText.hidden = false;
+      exportText.textContent = `Exporting ${shortCount(rows)}… Cancel`;
+    };
     try {
-      const n = await exportCsv(set, { signal: exporting.signal, onProgress: (rows) => { label.textContent = `Exporting ${rows.toLocaleString("en-US")}… (click to cancel)`; } });
+      const n = await exportCsv(set, { signal: exporting.signal, onProgress: progress });
       if (n != null) toast(`Exported ${plural(n, "row")}`, "check", 3000);
     } catch (err) {
       toast(err.name === "AbortError" || err.cancelled ? "Export cancelled" : `Export failed: ${err.message}`, "alert", 4000);
     } finally {
       exporting = null;
-      label.textContent = "Export CSV";
+      exportBtn.classList.add("icon");
+      exportBtn.title = "Export CSV";
+      exportText.hidden = true;
     }
   }
 
   return {
     el,
+    tools,
+    openFilter,
     focus: grid.focus,
     /** Show set's rows; the grid follows it as more rows load. */
     show(next) {
       off?.();
       set = next;
-      filterInput.value = filtered = "";
-      matches.textContent = "";
+      closeFilter({ focus: false });
       grid.setData(set.columns, set.rows, set.db);
       let shown = set.rows.length;
       off = set.onChange(() => {
-        if (set.rows.length !== shown) { shown = set.rows.length; grid.update(); }
-        draw();
+        if (set.rows.length !== shown) { shown = set.rows.length; showMatches(grid.update()); }
       });
-      draw();
     },
     dispose: () => off?.(),
   };

@@ -8,7 +8,6 @@ import { initImport } from "./shell/import.js";
 import { initKeys } from "./shell/keys.js";
 import { initShortcuts } from "./shell/shortcuts.js";
 import { initSidebar } from "./shell/sidebar.js";
-import { initStatus } from "./shell/status.js";
 import * as dbs from "./dbs.js";
 import * as servers from "./servers.js";
 
@@ -20,6 +19,5 @@ initImport();
 initDock();
 initKeys();
 initShortcuts();
-initStatus();
 dbs.init(); // last: these find databases, which every part above shows
 servers.init();

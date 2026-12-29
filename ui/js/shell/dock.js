@@ -13,6 +13,9 @@ import { initTabActions } from "./tab-actions.js";
 
 const VIEWS = { home, query };
 const HOME = "home";
+// The least height of a pane when they are stacked: tabs, toolbar, status bar, and the minimums of the editor and the
+// results (views/query.js). So dragging the line between two panes never hides the results of one.
+const PANE_MIN = 330;
 
 class ViewRenderer {
   constructor(name) {
@@ -51,6 +54,7 @@ let tabActions;
 let counter = 0;  // panel ids
 let untitled = 0; // "Untitled-N" titles
 const instances = new Map(); // panel id -> view instance
+const limits = new WeakMap(); // group -> the minimum height it has
 
 /** The view instance of the active tab, if it has the method `name`. */
 function activeWith(name) {
@@ -111,7 +115,7 @@ export function initDock() {
   // For a tab's tooltip: the name of the database it runs against.
   actions.register("tabDbName", (id) => instances.get(id)?.db?.()?.name ?? null);
 
-  // The status bar shows the database of the active tab (none on Home).
+  // The database in use is the active tab's (none on Home): new tabs and snippets start on it.
   const syncDb = () => dbs.setCurrent(instances.get(dock.activePanel?.id)?.db?.() ?? null);
   actions.register("syncDb", syncDb); // a tab whose database changed
   dock.onDidActivePanelChange(syncDb);
@@ -122,7 +126,32 @@ export function initDock() {
   actions.register("switchPane", () => activeWith("switchPane")?.switchPane());
   actions.register("analyzeQuery", () => !!activeWith("run")?.run("analyze"));
   actions.register("stopQuery", () => !!activeWith("stop")?.stop());
+  dock.onDidLayoutChange(limitPanes);
+  new ResizeObserver(limitPanes).observe(document.getElementById("dock"));
   return dock;
+}
+
+/** How many panes the tallest stack has, one over another. */
+function stacked() {
+  const rects = dock.groups.map((g) => g.element.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+  const depth = [];
+  rects.forEach((r, i) => {
+    const above = depth.filter((_, j) => rects[j].bottom <= r.top + 1 && rects[j].left < r.right - 1 && r.left < rects[j].right - 1);
+    depth[i] = 1 + Math.max(0, ...above);
+  });
+  return Math.max(1, ...depth);
+}
+
+/** Keep every pane at PANE_MIN or more, or at an equal part of the height if they don't all fit. */
+function limitPanes() {
+  const height = document.getElementById("dock").clientHeight;
+  if (!height) return;
+  const minimumHeight = Math.min(PANE_MIN, Math.floor(height / stacked()));
+  for (const group of dock.groups) {
+    if (limits.get(group) === minimumHeight) continue;
+    limits.set(group, minimumHeight);
+    group.api.setConstraints({ minimumHeight });
+  }
 }
 
 /** title, or "title 2", "title 3"... if a tab already has it. */

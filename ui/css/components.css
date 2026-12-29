@@ -145,7 +145,7 @@
 }
 .tabs > button:hover { color: var(--tx); background: var(--s2); }
 .tabs > button[aria-selected="true"] { color: var(--tx); background: var(--s2); box-shadow: inset 0 0 0 1px var(--line); }
-.tabs .badge { height: 16px; }
+.tabs .badge { height: 16px; font-variant-numeric: tabular-nums; }
 
 /* ---------- Menus ---------- */
 .menu-wrap { position: relative; display: inline-flex; }

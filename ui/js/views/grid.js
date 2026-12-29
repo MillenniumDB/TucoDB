@@ -425,7 +425,7 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
       pathHover.clear();
       select.clear(); // and draws
     },
-    /** More rows arrived (rows is the same array, longer). */
+    /** More rows arrived (rows is the same array, longer). Returns how many match the filter. */
     update() {
       const before = numeric.map(Boolean).join();
       updateStats();
@@ -434,6 +434,7 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
       template();
       schedule();
       tellSelection(); // whole columns grow with the rows
+      return count();
     },
     selection() {
       const b = select.box();

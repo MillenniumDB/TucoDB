@@ -1,13 +1,12 @@
 /* Results grid (js/views/grid.js) and the pane around it (js/views/result-grid.js). */
 
-.rg { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.rg-bar { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--tx2); }
-.rg-bar .spinner { width: 12px; height: 12px; }
-.rg-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.rg-status.warn { color: var(--warn); }
-.rg-matches { font: 500 11.5px var(--font-mono); color: var(--tx3); white-space: nowrap; }
-.rg-filter { width: 210px; flex: none; }
-.rg-filter .input { height: 26px; font-size: 12px; }
+.rg { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.rg-tools { flex: none; display: flex; align-items: center; gap: 4px; }
+/* The filter floats over the rows, like the editor's Find (components.css) */
+.rg-filter { position: absolute; top: 8px; right: 20px; z-index: 6; align-items: center; padding: 5px; }
+.rg-filter .find-field { gap: 6px; width: 210px; }
+.rg-filter .find-field .ic { flex: none; width: 13px; height: 13px; color: var(--tx3); }
+.rg-filter .find-count { width: 12ch; }
 .rg-main { flex: 1; min-height: 0; display: flex; }
 
 /* ---------- Grid ---------- */

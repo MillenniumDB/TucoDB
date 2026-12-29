@@ -31,7 +31,8 @@ const theme = EditorView.theme({
   ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.7" },
   ".cm-content": { padding: "10px 0", caretColor: "var(--acc)" },
   ".cm-line": { padding: "0 16px 0 8px" },
-  ".cm-gutters": { backgroundColor: "transparent", color: "var(--tx3)", border: "none" },
+  // Solid: a long line scrolled sideways goes under the line numbers, which stay in place
+  ".cm-gutters": { backgroundColor: "var(--code-bg)", color: "var(--tx3)", border: "none" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 4px 0 14px", minWidth: "28px" },
   ".cm-activeLine": { backgroundColor: "color-mix(in oklch, var(--s2) 55%, transparent)" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--tx2)" },

@@ -69,13 +69,19 @@
 /* ---------- Main ---------- */
 .main { display: flex; flex-direction: column; }
 .dock { flex: 1; min-height: 0; }
+/* The status bar of a query tab (views/tab-status.js) */
 .status {
-  flex: none; display: flex; align-items: center; gap: 14px; height: var(--status-h); padding: 0 12px;
+  flex: none; display: flex; align-items: center; gap: 18px; height: var(--status-h); padding: 0 12px;
   border-top: 1px solid var(--line); background: var(--s0);
-  font-size: 11.5px; color: var(--tx3); white-space: nowrap; overflow: hidden;
+  font-size: 11.5px; color: var(--tx3); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums;
 }
-.status span { display: inline-flex; align-items: center; gap: 6px; }
-.status .ic { width: 13px; height: 13px; }
+.st-db { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.st-facts { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.st-facts > * + *::before { content: "·"; margin: 0 7px; font-weight: 400; color: var(--tx3); }
+.st-facts .st-main { font-weight: 600; color: var(--tx2); }
+.st-facts .st-warn { font-weight: 600; color: var(--warn); }
+.st-facts .st-bad { font-weight: 600; color: var(--bad); }
+.st-sel { flex: none; color: var(--tx2); }
 
 /* ---------- Drawers (Settings, Import data) ---------- */
 /* Glass sheet: the drawer is translucent and blurs what is behind it. The page behind sinks back a
@@ -152,19 +158,33 @@ body.drawer-open .app { transform: scale(.985); }
 
 /* ---------- Query view ---------- */
 .query-view { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+/* Editor over results, sharing the height by --editor-share (set per tab in views/query.js). In a pane too
+   small for both minimums, the editor gives way first, down to one line. */
+.query-split { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 7px 8px; border-bottom: 1px solid var(--line); }
-.timer { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font: 500 12px var(--font-mono); color: var(--tx3); font-variant-numeric: tabular-nums; }
-.editor { flex: none; height: var(--editor-h); min-height: 60px; display: flex; background: var(--code-bg); }
+.editor { flex: var(--editor-share) 1 0; min-height: clamp(var(--editor-line), 100% - var(--results-min) - 1px, var(--editor-min)); display: flex; background: var(--code-bg); }
 /* CodeMirror fills the editor box; its look is in js/editor/editor.js, built from the tokens. */
 .editor > .cm-editor { flex: 1; min-width: 0; }
-.results { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.res-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+.results { flex: calc(1 - var(--editor-share)) 1 0; min-height: min(var(--results-min), 100% - var(--editor-line) - 1px); display: flex; flex-direction: column; }
+.res-head { position: relative; container: res-head / inline-size; flex: none; display: flex; align-items: center; gap: 4px; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+/* A streak of light going side to side along the line under the tabs while a query runs or its rows load. The
+   delay keeps it from blinking on quick queries. */
+.ray { position: absolute; left: 0; right: 0; bottom: -2px; z-index: 5; height: 3px; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .25s; }
+.loading .ray { opacity: 1; transition-delay: .15s; }
+.ray i {
+  position: absolute; inset: 0 auto 0 0; width: 28%;
+  background: linear-gradient(90deg, transparent, var(--acc), transparent);
+  animation: ray 1.5s ease-in-out infinite alternate paused;
+}
+.loading .ray i { animation-play-state: running; }
+@keyframes ray { from { transform: translateX(-35%); } to { transform: translateX(292%); } }
+@media (prefers-reduced-motion: reduce) { .ray i { animation: none; width: 100%; background: var(--acc-line); } }
+@container res-head (width < 520px) { .res-head .tab-label { display: none; } }
 .res-body { flex: 1; min-height: 0; overflow: auto; }
-.query-view.res-collapsed .editor { flex: 1; height: auto; }
-.query-view.res-collapsed .results { flex: none; }
-.query-view.res-collapsed .res-body, .query-view.res-collapsed .hsplit { display: none; }
+.query-view.res-collapsed .editor { flex: 1; min-height: 0; }
+.query-view.res-collapsed .results { flex: none; min-height: 0; }
+.query-view.res-collapsed .res-body, .query-view.res-collapsed .hsplit, .query-view.res-collapsed .rg-tools { display: none; }
 .query-view.res-collapsed .collapse-btn .ic { transform: rotate(180deg); }
-.timer.running { color: var(--acc); }
 .res-body > .pane { min-height: 100%; display: flex; flex-direction: column; align-items: flex-start; }
 .res-body > .pane > * { align-self: stretch; }
 .res-body > .pane.has-grid, .res-body > .pane:has(> .plan) { height: 100%; min-height: 0; }

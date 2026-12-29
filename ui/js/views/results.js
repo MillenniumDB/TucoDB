@@ -3,12 +3,12 @@
 
 import { button, empty, h, notice, tabs } from "../dom.js";
 import { icon } from "../icons.js";
-import { clock, duration, mutationSummary, plural } from "../format.js";
+import { clock, duration, mutationSummary, plural, shortCount } from "../format.js";
 import { createPlanView } from "./plan.js";
 import { createResultGrid } from "./result-grid.js";
 
-/** headExtra: elements added at the right of the tab bar (the collapse button). */
-export function createResults({ headExtra = [] } = {}) {
+/** headExtra: elements added at the right of the tab bar (the collapse button); onSelect: see result-grid.js. */
+export function createResults({ headExtra = [], onSelect } = {}) {
   const panes = {
     table: h("div", { class: "pane" }),
     plan: h("div", { class: "pane" }),
@@ -26,22 +26,40 @@ export function createResults({ headExtra = [] } = {}) {
     onChange: show,
   });
 
+  const grid = createResultGrid({ onSelect });
+  let hasGrid = false; // the Results tab shows rows (or did, while the next run has none yet)
+  let offSet = null; // stops following the result set shown before
+
+  // The ray runs along the line under the tabs while a query runs or its rows load.
   const el = h("div", { class: "results" },
-    h("div", { class: "res-head" }, bar.el, h("div", { class: "grow" }), headExtra),
+    h("div", { class: "res-head" }, bar.el, h("div", { class: "grow" }), grid.tools, headExtra, h("div", { class: "ray" }, h("i"))),
     h("div", { class: "res-body" }, Object.values(panes)));
 
   function show(id) {
     bar.select(id);
     for (const [key, pane] of Object.entries(panes)) pane.hidden = key !== id;
+    grid.tools.hidden = id !== "table" || !hasGrid;
   }
 
-  const grid = createResultGrid();
-  let offSet = null; // stops following the result set shown before
+  // Ctrl+F filters: the browser's own search would only see the rows on screen.
+  el.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "f" || grid.tools.hidden) return;
+    e.preventDefault();
+    grid.openFilter();
+  });
+
+  /** Stop following the last result. */
+  function letGo() {
+    offSet?.();
+    offSet = null;
+    grid.dispose();
+  }
 
   function setTable(...children) {
-    if (!children.includes(grid.el)) { offSet?.(); offSet = null; grid.dispose(); }
+    hasGrid = children.includes(grid.el);
+    if (!hasGrid) letGo();
     panes.table.replaceChildren(...children.filter(Boolean));
-    panes.table.classList.toggle("has-grid", children.includes(grid.el));
+    panes.table.classList.toggle("has-grid", hasGrid);
     show("table");
   }
 
@@ -78,8 +96,18 @@ export function createResults({ headExtra = [] } = {}) {
       if (first === noResults || first === noDb) setTable(has ? noResults : noDb);
     },
 
+    /** A run starts: nothing in the pane until it gives something. The buttons stay, so they don't blink. */
     running() {
-      setTable(empty({ icon: "clock", title: "Running…", text: "Press Esc or Stop to cancel.", big: true }));
+      letGo();
+      panes.table.replaceChildren();
+      bar.setBadge("table", "");
+      show("table");
+    },
+
+    /** Whether a query is running or its rows are loading: the ray. */
+    setLoading(on) {
+      el.classList.toggle("loading", on);
+      el.setAttribute("aria-busy", String(on));
     },
 
     /** Stop has not reached the query: offer to restart the engine. */
@@ -90,7 +118,7 @@ export function createResults({ headExtra = [] } = {}) {
           (saved ? "Force stop restarts its engine. The database is saved: only what this query had not finished is undone."
             : "Force stop restarts the engine and drops every temporary database."),
         actions: [button({ label: "Force stop", icon: "stop", variant: "danger", size: "sm", onClick: onForce })],
-      }), empty({ icon: "clock", title: "Running…", big: true }));
+      }));
     },
 
     /** The query was stopped or timed out before any row arrived. */
@@ -102,7 +130,8 @@ export function createResults({ headExtra = [] } = {}) {
     /** A rows result (result-set.js): the grid shows it and follows it as more rows load. */
     rows(set) {
       offSet?.();
-      const badge = () => bar.setBadge("table", `${set.rows.length.toLocaleString("en-US")}${set.running ? "+" : ""}`);
+      // Not done: there are, or may be, more rows than these (still loading, stopped, at the max rows...).
+      const badge = () => bar.setBadge("table", shortCount(set.rows.length, set.state !== "done"), plural(set.rows.length, "row"));
       badge();
       offSet = set.onChange(badge);
       if (!set.columns.length) {

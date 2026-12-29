@@ -71,6 +71,18 @@ function isPlainObject(v) {
   return proto === Object.prototype || proto === null;
 }
 
+/**
+ * 999, 4K, 45.3K+, 1.2M+: short and rounded down, with a "+" if there are more than it says: 100,000 is
+ * 100K and 100,001 is 100K+. more: n itself is not all of them (rows still loading, say), so always "+".
+ */
+export function shortCount(n, more = false) {
+  if (n < 1000) return `${n}${more ? "+" : ""}`;
+  const [unit, suffix] = n < 1e6 ? [1e3, "K"] : n < 1e9 ? [1e6, "M"] : [1e9, "B"];
+  const digits = n < 100 * unit ? 10 : 1; // one decimal under 100
+  const shown = Math.floor((n * digits) / unit);
+  return `${shown / digits}${suffix}${more || shown * unit < n * digits ? "+" : ""}`;
+}
+
 /** 0.4 ms, 12 ms, 1.24 s, 2m 05s. */
 export function duration(ms) {
   if (ms < 1) return `${ms.toFixed(1)} ms`;

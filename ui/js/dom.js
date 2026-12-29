@@ -55,17 +55,23 @@ export function segmented({ options, value, onChange, label }) {
 
 /**
  * Small tab bar inside a panel. items: [{ id, label, icon, badge }].
- * Returns { el, select(id), setBadge(id, text) }.
+ * Returns { el, select(id), setBadge(id, text, title) }; an empty text hides the badge.
+ * In a narrow panel only the icons show (components.css), so the title names the tab.
  */
 export function tabs({ items, active, onChange }) {
   const badges = {};
   const el = h("div", { class: "tabs", role: "tablist" },
-    items.map((t) => h("button", { type: "button", role: "tab", data: { id: t.id }, onClick: () => { api.select(t.id); onChange?.(t.id); } },
-      t.icon && icon(t.icon), t.label, t.badge != null && (badges[t.id] = badge(t.badge, t.badgeVariant)))));
+    items.map((t) => h("button", { type: "button", role: "tab", title: t.label, data: { id: t.id }, onClick: () => { api.select(t.id); onChange?.(t.id); } },
+      t.icon && icon(t.icon), h("span", { class: "tab-label", text: t.label }), t.badge != null && (badges[t.id] = badge(t.badge, t.badgeVariant)))));
   const api = {
     el,
     select: (id) => el.querySelectorAll("[role=tab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.id === id))),
-    setBadge: (id, text) => { if (badges[id]) badges[id].textContent = text; },
+    setBadge: (id, text, title = "") => {
+      if (!badges[id]) return;
+      badges[id].textContent = text;
+      badges[id].title = title;
+      badges[id].hidden = !text;
+    },
   };
   api.select(active ?? items[0].id);
   return api;

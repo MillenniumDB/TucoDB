@@ -7,14 +7,15 @@ export const DEFAULTS = {
   timeoutSec: 30,     // query timeout, 0 = none
   sideWidth: 288,
   sideCollapsed: false,
-  editorHeight: 250,
-  resultsCollapsed: false,
+  editorShare: 0.4, // of the height, over the results: where new query tabs start; each tab then has its own
 };
 
 let values = { ...DEFAULTS };
 try {
   const stored = JSON.parse(localStorage.getItem(KEY) ?? "{}");
   delete stored.batchSize; // no longer a setting: fixed in result-set.js
+  delete stored.resultsCollapsed; // nor these: each tab has its own split, kept as a share
+  delete stored.editorHeight;
   values = { ...DEFAULTS, ...stored };
 } catch {
   // Unreadable or unavailable storage: start from the defaults.

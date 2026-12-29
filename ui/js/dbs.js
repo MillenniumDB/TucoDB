@@ -36,8 +36,6 @@ export const all = () => [...local(), ...servers.all().flatMap((s) => s.dbs)];
 export const latest = (db) => moved.get(db) ?? db;
 /** The database with this ref (what the history keeps), if it is here now. */
 export const byRef = (ref) => all().find((d) => d.ref === ref);
-/** The active tab's database, or null (on Home). */
-export const getCurrent = () => current;
 /** The active tab's database, or on Home the last one a tab was on; null if there is none yet. */
 export const inUse = () => current ?? (all().includes(last) ? last : null);
 servers.onChange(changed);

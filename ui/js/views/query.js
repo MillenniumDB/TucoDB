@@ -1,6 +1,7 @@
 // Query tab: toolbar, editor on top, results below, with a resizable split between them.
 // Run sends the editor text (or the selection) to the tab's database; Stop cancels it.
-// Rows show in the grid (result-grid.js), plans in the plan view (plan.js).
+// Rows show in the grid (result-grid.js), plans in the plan view (plan.js), and the tab's own status bar
+// (tab-status.js) at the bottom has its database and the facts of its last run.
 
 import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
@@ -19,12 +20,15 @@ import { setTabDirty } from "../shell/tab.js";
 import { splitter } from "../shell/split.js";
 import { createResultSet } from "./result-set.js";
 import { createResults } from "./results.js";
+import { createTabStatus } from "./tab-status.js";
 
 export const DEFAULT_QUERY = "MATCH (?from)-[?edge :?type]->(?to)\nRETURN *\nLIMIT 100";
 /** The query without a leading EXPLAIN or EXPLAIN ANALYZE. */
 const stripExplain = (text) => text.replace(/^\s*EXPLAIN(\s+ANALYZE)?\b\s*/i, "");
+// The least the split gives each side, as in layout.css (--editor-min, --results-min): about 2 lines, and
+// the results' header with a few rows. Dragging past half of RESULTS_MIN collapses the results.
 const EDITOR_MIN = 60;
-const RESULTS_MIN = 90; // dragging the split closer than this to the bottom collapses the results
+const RESULTS_MIN = 160;
 const STUCK_MS = 3000; // after Stop or the timeout, wait this long before offering a force stop
 
 export function create(params = {}, api = null) {
@@ -41,15 +45,13 @@ export function create(params = {}, api = null) {
   ]);
   const explainBtn = button({ label: "Explain", icon: "tree", size: "sm", title: tip("Explain: the plan, without running", "Alt+X"), onClick: () => run("explain") });
   const analyzeBtn = button({ label: "Analyze", icon: "gauge", size: "sm", title: tip("Explain analyze", "Ctrl+Shift+Enter"), onClick: () => run("analyze") });
-  const timerText = h("span", { text: "—" });
-  const timer = h("span", { class: "timer", title: "Total query time" }, icon("clock"), timerText);
   const dbChip = h("button", { type: "button", class: "chip", title: "Database this tab runs against" });
   const dbMenu = menu(dbChip, []);
 
   const saveBtn = button({ icon: "bookmark", size: "sm", title: tip("Save as snippet", "Ctrl+S"), onClick: (e) => onSaveClick(e) });
   const toolbar = h("div", { class: "toolbar" },
     h("div", { class: "split-btn" }, runBtn, runMenu),
-    stopBtn, timer,
+    stopBtn,
     h("div", { class: "sep" }),
     dbMenu,
     h("div", { class: "grow" }),
@@ -71,10 +73,12 @@ export function create(params = {}, api = null) {
   });
 
   const collapseBtn = button({ icon: "chevD", size: "sm", class: "btn sm icon collapse-btn", title: "Collapse results", onClick: () => setCollapsed(!view.classList.contains("res-collapsed")) });
-  const results = createResults({ headExtra: [collapseBtn] });
+  const status = createTabStatus({ run: () => set, whyTimedOut: (s) => whyStopped(s) });
+  const results = createResults({ headExtra: [collapseBtn], onSelect: status.setSelection });
 
   const hsplit = h("div", { class: "hsplit", role: "separator", "aria-orientation": "horizontal", title: "Drag to resize · double-click to reset" });
-  const view = h("div", { class: "query-view" }, toolbar, editor, hsplit, results.el);
+  const split = h("div", { class: "query-split" }, editor, hsplit, results.el);
+  const view = h("div", { class: "query-view" }, toolbar, split, status.el);
 
   // ---------- Running ----------
 
@@ -112,9 +116,14 @@ export function create(params = {}, api = null) {
       timeoutMs: settings.get("timeoutSec") * 1000,
     });
     set = current;
-    // Stop, the timer and Run follow the run until every row is in (rows keep loading after the
+    // Stop, Run and the status bar follow the run until every row is in (rows keep loading after the
     // first batch shows).
-    current.onChange(() => { if (set === current && current.running !== running) setRunning(current.running); });
+    current.onChange(() => {
+      if (set !== current) return;
+      if (current.running !== running) setRunning(current.running);
+      status.draw();
+    });
+    status.setSelection(null);
     setRunning(true);
     results.running();
     await current.start();
@@ -175,7 +184,7 @@ export function create(params = {}, api = null) {
   function stop() {
     if (!set?.running || !set.stop()) return false;
     stopBtn.disabled = true;
-    timerText.textContent = "Stopping…";
+    status.draw();
     return true;
   }
 
@@ -204,15 +213,15 @@ export function create(params = {}, api = null) {
     running = on;
     setRunEnabled(!on && !cannotRun(target()));
     stopBtn.disabled = !on;
-    timer.classList.toggle("running", on);
+    results.setLoading(on);
     clearInterval(tick);
     if (on) {
       tick = setInterval(() => {
-        if (!set.stoppedAt) timerText.textContent = duration(set.elapsed());
+        status.draw();
         watchdog();
       }, 100);
     }
-    timerText.textContent = duration(set.elapsed());
+    status.draw();
   }
 
   function copy() {
@@ -235,7 +244,7 @@ export function create(params = {}, api = null) {
   function pick(db) {
     mine = db;
     showDb();
-    actions.run("syncDb"); // if this is the active tab, the status bar and schema follow it
+    actions.run("syncDb"); // if this is the active tab, what is in use follows it
   }
 
   function onDbsChange() {
@@ -279,43 +288,44 @@ export function create(params = {}, api = null) {
     runBtn.title = reason ? "" : tip("Run", "Ctrl+Enter");
     runBtn.parentElement.title = reason ?? "";
     results.setHasDb(!!db);
+    status.setDb(db);
   }
   showDb();
   const offDbs = dbs.onChange(onDbsChange);
 
   // ---------- Layout ----------
 
-  function setHeight(px) {
-    view.style.setProperty("--editor-h", px + "px");
-    settings.set("editorHeight", px);
+  // Each tab has its own split, kept as the editor's share of the height, so both sides shrink and grow
+  // with the pane. The last one set in any tab is only where new tabs start.
+  let editorShare;
+  const splitHeight = () => split.clientHeight - 1; // without the line between them
+
+  function setShare(share) {
+    editorShare = share;
+    split.style.setProperty("--editor-share", share);
+  }
+  setShare(settings.get("editorShare"));
+
+  function resize(share) {
+    setShare(share);
+    settings.set("editorShare", share);
   }
   function setCollapsed(collapsed) {
     view.classList.toggle("res-collapsed", collapsed);
     collapseBtn.title = collapsed ? "Show results" : "Collapse results";
-    settings.set("resultsCollapsed", collapsed);
   }
 
   splitter(hsplit, {
-    host: view,
-    size: (e) => e.clientY - editor.getBoundingClientRect().top,
+    host: split,
+    size: (e) => e.clientY - split.getBoundingClientRect().top,
     min: EDITOR_MIN,
-    max: () => view.clientHeight - toolbar.offsetHeight - RESULTS_MIN,
-    collapseAbove: () => view.clientHeight - toolbar.offsetHeight - RESULTS_MIN / 2,
+    max: () => Math.max(EDITOR_MIN, splitHeight() - RESULTS_MIN),
+    collapseAbove: () => splitHeight() - RESULTS_MIN / 2,
     isCollapsed: () => view.classList.contains("res-collapsed"),
-    current: () => settings.get("editorHeight"),
-    apply: setHeight,
+    current: () => editorShare * splitHeight(),
+    apply: (px) => resize(px / splitHeight()),
     collapse: setCollapsed,
-    reset: () => { setCollapsed(false); setHeight(settings.DEFAULTS.editorHeight); },
-  });
-
-  // All query tabs share one split, so a change in one shows in the others.
-  const sync = () => {
-    view.style.setProperty("--editor-h", settings.get("editorHeight") + "px");
-    view.classList.toggle("res-collapsed", settings.get("resultsCollapsed"));
-  };
-  sync();
-  const offSettings = settings.onChange((key) => {
-    if (key === "editorHeight" || key === "resultsCollapsed") sync();
+    reset: () => { setCollapsed(false); resize(settings.DEFAULTS.editorShare); },
   });
 
   /** Alt+R: from the editor to the results (opened if collapsed), and back. */
@@ -406,7 +416,6 @@ export function create(params = {}, api = null) {
       set?.close(); // frees an open result stream too
       ed.destroy();
       offDbs();
-      offSettings();
       offSnippets();
       offTitle?.dispose?.();
     },
