@@ -181,7 +181,7 @@ Done when CI is green and the public URL works in Chrome, Firefox and Safari.
 ## Versions after the merge with the server
 
 - [x] **1. Works with a server**: see "Browser and servers" above; create, import and delete databases on a server
-- [ ] **2. Manage databases**: namespaces as folders; `.qm` export, `.db` download and restore, integrity check; indexes, tensors and stats in the schema tree
+- [ ] **2. Manage databases**: `.qm` export, `.db` download and restore, integrity check; indexes, tensors and stats in the schema tree
 - [ ] **3. Access and parameters**: manage tokens, adapt to what a token allows, query parameters per tab, Playwright tests in CI
 - [ ] **4. Graph view**, from mockups
 
