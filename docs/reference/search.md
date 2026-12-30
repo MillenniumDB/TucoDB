@@ -56,7 +56,7 @@ DROP TEXT INDEX "place_name_idx"
 ### 2.2 Querying with `CALL TEXT_SEARCH`
 
 ```mql
-CALL TEXT_SEARCH(index_name, query [, mode [, max_errors]])
+CALL TEXT_SEARCH(index_name, query [, mode [, max_errors [, tokens]]])
   YIELD ?object, ?match, ?score, ?errors
 ```
 
@@ -67,7 +67,10 @@ CALL TEXT_SEARCH(index_name, query [, mode [, max_errors]])
   - `"match_errors"` (or `"fuzzy"`): fuzzy exact match (`max_errors` defaults to `1`).
   - `"prefix_errors"` (or `"fuzzy_prefix"`): fuzzy prefix match (`max_errors` defaults to `1`).
 - **`max_errors`**: Optional Levenshtein edit distance limit (`0..=255`).
-- Arguments can also be given by name, after the positional ones, as in `CALL TEXT_SEARCH("place_name_idx", "san", max_errors=1)`. This works for every procedure. To use the default of an optional argument, leave it out: `NULL` is a type error. Procedure, argument and `YIELD` names ignore case.
+- **`tokens`** (default `"all"`): How multi-token queries combine per-token matches:
+  - `"all"`: Every distinct query token must match (intersection / AND).
+  - `"any"`: Any query token may match (union / OR), ranked by matched token count first.
+- Arguments can also be given by name, after the positional ones, as in `CALL TEXT_SEARCH("place_name_idx", "san", max_errors=1)` or `CALL TEXT_SEARCH("place_name_idx", "san jose", tokens="any")`. This works for every procedure. To use the default of an optional argument, leave it out: `NULL` is a type error. Procedure, argument and `YIELD` names ignore case.
 - **Yield slots**:
   - `?object`: Matched node or edge (can be joined in downstream `MATCH` clauses; alias with `YIELD ?object AS ?place`).
   - `?match`: Matched property value.
@@ -80,6 +83,14 @@ CALL TEXT_SEARCH(index_name, query [, mode [, max_errors]])
 ```mql
 // Prefix autocomplete with Spanish accent/ñ normalization
 CALL TEXT_SEARCH("place_name_idx", "san", "prefix") YIELD ?object, ?match
+RETURN ?match
+
+// Multi-token lookup requiring all tokens (default: tokens="all")
+CALL TEXT_SEARCH("doc_idx", "602-2025") YIELD ?object, ?match
+RETURN ?match
+
+// Multi-token search matching any token, ranked by matched token count first
+CALL TEXT_SEARCH("place_name_idx", "san valparaiso", tokens="any") YIELD ?object, ?match
 RETURN ?match
 
 // Fuzzy search allowing up to 1 character edit, joined with graph traversal

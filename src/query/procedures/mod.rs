@@ -121,6 +121,7 @@ static PROCEDURES: &[Procedure] = &[
             Arg::default("mode", DefaultValue::String("prefix")),
             // Without it, the mode decides.
             Arg::optional("max_errors", Type::UInt),
+            Arg::default("tokens", DefaultValue::String("all")),
         ],
         columns: &[
             Column::entity("object"),

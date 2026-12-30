@@ -203,15 +203,15 @@ fn call_rejects_invalid_calls() {
         ),
         (
             "CALL TEXT_SEARCH(\"idx\", \"q\", nope=1)",
-            "TEXT_SEARCH has no argument \"nope\". Arguments: index_name, query, mode, max_errors",
+            "TEXT_SEARCH has no argument \"nope\". Arguments: index_name, query, mode, max_errors, tokens",
         ),
         (
             "CALL TEXT_SEARCH(\"idx\", \"q\", query=\"r\")",
             "TEXT_SEARCH got the argument \"query\" more than once",
         ),
         (
-            "CALL TEXT_SEARCH(\"idx\", \"q\", \"match\", 0, 1)",
-            "TEXT_SEARCH takes at most 4 argument(s), got 5",
+            "CALL TEXT_SEARCH(\"idx\", \"q\", \"match\", 0, \"all\", 1)",
+            "TEXT_SEARCH takes at most 5 argument(s), got 6",
         ),
         (
             "CALL BM25_SEARCH(\"idx\", \"q\", label=\"A\", labels=\"B\")",
@@ -245,6 +245,10 @@ fn call_rejects_invalid_calls() {
         (
             "CALL TEXT_SEARCH(\"idx\", \"q\", \"match\", 256)",
             "max_errors must be at most 255",
+        ),
+        (
+            "CALL TEXT_SEARCH(\"idx\", \"q\", tokens=\"neither\")",
+            "Invalid TEXT_SEARCH tokens \"neither\". Expected one of: all, any",
         ),
         (
             "CALL NODE_LABELS() YIELD ?nope",

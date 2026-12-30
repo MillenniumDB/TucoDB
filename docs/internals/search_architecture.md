@@ -73,7 +73,7 @@ Files: [`src/storage/text_search/trie.rs`](../../src/storage/text_search/trie.rs
 
 ### 3.2 Retrieval & Mutation
 - Single-token exact match streams directly in `(score ASC, entity_id ASC)` order from `BPlusTree<14>`.
-- Multi-token and fuzzy/prefix searches accumulate into a `HashMap<u64, EntityAccum>` and rank by `(matched_tokens DESC, missing_weight ASC, total_errors ASC, avg_score ASC, avg_matched_chars ASC, entity_id ASC)`.
+- Multi-token searches deduplicate normalized query tokens (preserving first-occurrence order) and combine per-token matches according to `TokenMatch`: `TokenMatch::All` (default, `tokens="all"`) intersects candidates starting from the rarest token (`sum(doc_count)` across each token's `TrieMatch`es) with fast-fail on empty tokens, while `TokenMatch::Any` (`tokens="any"`) unions matches into `HashMap<u64, EntityAccum>`. Both rank by `(matched_tokens DESC, missing_weight ASC, total_errors ASC, avg_score ASC, avg_matched_chars ASC, entity_id ASC)`.
 - `TextIndexHook` implements `SecondaryIndex::on_event` for `NodePropertySet/Removed` and `EdgePropertySet/Removed`. Deletes reconstruct exact `(trie_id, score, entity_id)` tuples from `old_value` (no forward index required).
 
 ---

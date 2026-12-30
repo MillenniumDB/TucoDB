@@ -1,2 +1,2 @@
-CALL TEXT_SEARCH("name_idx", "ÑUÑOA avila peñalolen", "match") YIELD ?object, ?match
+CALL TEXT_SEARCH("name_idx", "ÑUÑOA avila peñalolen", "match", tokens="any") YIELD ?object, ?match
 RETURN ?match

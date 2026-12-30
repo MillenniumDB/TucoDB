@@ -173,13 +173,35 @@ fn test_relevance_scoring_and_multitoken_priority() {
     assert!(scores[1] < scores[2]);
     assert!(scores[2] < scores[3]);
 
-    // Multi-token search "hello world":
+    // Multi-token search "hello world" (default tokens="all"):
+    // - Only docs matching BOTH tokens ("hello world", "hello beautiful world") are returned
+    // - Tighter match ("hello world") ranks ahead of ("hello beautiful world")
+    let multi_all = db
+        .query(
+            r#"CALL TEXT_SEARCH("doc_idx", "hello world", "match") YIELD ?object, ?match
+               RETURN ?match"#,
+        )
+        .unwrap();
+    let multi_all_texts: Vec<&str> = multi_all
+        .rows()
+        .iter()
+        .map(|r| match r.get(0).unwrap() {
+            Value::String(s) => s.as_ref(),
+            _ => panic!("expected string"),
+        })
+        .collect();
+    assert_eq!(
+        multi_all_texts,
+        vec!["hello world", "hello beautiful world"]
+    );
+
+    // Multi-token search "hello world" with tokens="any":
     // - Match 1 token is enough (union includes N1, N3, N4 as well as N2, N5)
     // - Docs matching BOTH tokens ("hello world", "hello beautiful world") come first
     // - Among 1-token matches, matching the FIRST token ("hello") beats matching only the second ("world peace")!
     let multi = db
         .query(
-            r#"CALL TEXT_SEARCH("doc_idx", "hello world", "match") YIELD ?object, ?match
+            r#"CALL TEXT_SEARCH("doc_idx", "hello world", "match", tokens="any") YIELD ?object, ?match
                RETURN ?match"#,
         )
         .unwrap();
@@ -602,5 +624,111 @@ fn test_tokenizer_variants_and_wildcard_search() {
     assert_eq!(
         alias_res.rows()[0].get(0),
         Some(&Value::String(Arc::from("Spider-Man 3 (2007)")))
+    );
+}
+
+#[test]
+fn test_text_search_tokens_all_vs_any() {
+    let (_file, db) = temp_db();
+
+    db.execute(
+        r#"INSERT
+            (D1 :Doc {code: "602-2025"}),
+            (D2 :Doc {code: "607-2025"}),
+            (D3 :Doc {code: "401-2025"}),
+            (D4 :Doc {code: "602-2024"}),
+            (D5 :Doc {code: "Resolucion 602-2025 final"})"#,
+    )
+    .unwrap();
+
+    db.execute(
+        r#"CREATE TEXT INDEX "code_idx" WITH {
+            "property" = "code",
+            "normalization" = "nfkdCasefold",
+            "tokenization" = "wsSplitPunc"
+        }"#,
+    )
+    .unwrap();
+
+    let collect_strings = |q: &str| -> Vec<String> {
+        db.query(q)
+            .unwrap()
+            .rows()
+            .iter()
+            .map(|r| match r.get(0).unwrap() {
+                Value::String(s) => s.to_string(),
+                other => panic!("expected string, got {other:?}"),
+            })
+            .collect()
+    };
+
+    // Default (tokens="all"): "602-2025" splits to ["602", "2025"] and matches only docs with BOTH
+    assert_eq!(
+        collect_strings(
+            r#"CALL TEXT_SEARCH("code_idx", "602-2025") YIELD ?object, ?match RETURN ?match"#
+        ),
+        vec!["602-2025", "Resolucion 602-2025 final"]
+    );
+
+    // Explicit tokens="all" (case-insensitive)
+    assert_eq!(
+        collect_strings(
+            r#"CALL TEXT_SEARCH("code_idx", "602-2025", tokens="ALL") YIELD ?object, ?match RETURN ?match"#
+        ),
+        vec!["602-2025", "Resolucion 602-2025 final"]
+    );
+
+    // Explicit tokens="any": returns union of "602" and "2025" matches, 2-token matches first
+    let any_hits = collect_strings(
+        r#"CALL TEXT_SEARCH("code_idx", "602-2025", tokens="any") YIELD ?object, ?match RETURN ?match"#,
+    );
+    assert_eq!(any_hits.len(), 5);
+    assert_eq!(any_hits[0], "602-2025");
+    assert_eq!(any_hits[1], "Resolucion 602-2025 final");
+    // First-token ("602") match ranks ahead of second-token-only ("2025") matches
+    assert_eq!(any_hits[2], "602-2024");
+
+    // Positional 5th argument also works
+    assert_eq!(
+        collect_strings(
+            r#"CALL TEXT_SEARCH("code_idx", "602-2025", "match", 0, "any") YIELD ?object, ?match RETURN ?match"#
+        )
+        .len(),
+        5
+    );
+
+    // Fast-fail when any token is absent in tokens="all" mode
+    assert!(
+        collect_strings(
+            r#"CALL TEXT_SEARCH("code_idx", "999-2025", "match") YIELD ?object, ?match RETURN ?match"#
+        )
+        .is_empty()
+    );
+
+    // Duplicate query tokens deduplicate cleanly
+    assert_eq!(
+        collect_strings(
+            r#"CALL TEXT_SEARCH("code_idx", "602 602-2025", "match") YIELD ?object, ?match RETURN ?match"#
+        ),
+        vec!["602-2025", "Resolucion 602-2025 final"]
+    );
+
+    // Fuzzy multi-token intersection: "602" + "202" with 1 error on exact token matches "602-2025" & "602-2024"
+    let fuzzy_all = collect_strings(
+        r#"CALL TEXT_SEARCH("code_idx", "602 2025", "match_errors", 1) YIELD ?object, ?match RETURN ?match"#,
+    );
+    assert_eq!(fuzzy_all[0], "602-2025");
+    assert!(fuzzy_all.contains(&"602-2024".to_string()));
+    assert!(fuzzy_all.contains(&"607-2025".to_string()));
+    assert!(!fuzzy_all.contains(&"401-2025".to_string()));
+
+    // Invalid tokens value returns a clean query execution error
+    let err = db
+        .query(r#"CALL TEXT_SEARCH("code_idx", "602-2025", tokens="bogus") YIELD ?object RETURN ?object"#)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Invalid TEXT_SEARCH tokens \"bogus\""),
+        "unexpected error: {err}"
     );
 }

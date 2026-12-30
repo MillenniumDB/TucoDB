@@ -1,0 +1,2 @@
+CALL TEXT_SEARCH("name_idx", "hello world", tokens="invalid") YIELD ?object
+RETURN ?object
