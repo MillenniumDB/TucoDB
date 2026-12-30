@@ -2075,3 +2075,286 @@ fn review_regression_blocks_repeated_keys_midpoint_split_and_seek() {
     cur.seek(999).unwrap();
     assert_eq!(cur.doc_id(), None);
 }
+
+/// End-to-end BMW whole-block skipping tests on real `BlockStore` pages and full `Database`
+/// queries: verifies skipped blocks are never decoded AND `"blocks"` matches `"bpt"` bit-for-bit
+/// across top-k, thresholds, filters, `k1`/`b` overrides, mutations, and `REINDEX`.
+#[test]
+fn bmw_whole_block_skipping_decodes_subset_and_matches_bpt_exact() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tucodb::storage::sparse_search::blocks::{BLOCK_CAPACITY, BlockStore};
+    use tucodb::storage::sparse_search::cursor::maxscore_above_threshold_with_cancel;
+    use tucodb::storage::sparse_search::{
+        Bm25Scoring, BmwBm25Cursor, EntityFilter, PostingCursor, PostingPayload, maxscore_top_k,
+    };
+
+    // Thin wrapper reporting `BmwBm25Cursor::blocks_decoded()` on drop so we can assert
+    // the exact number of 4 KB posting pages decoded by real BMW retrieval.
+    struct TrackedCursor {
+        inner: BmwBm25Cursor,
+        total_decoded: Arc<AtomicUsize>,
+    }
+    impl Drop for TrackedCursor {
+        fn drop(&mut self) {
+            self.total_decoded
+                .fetch_add(self.inner.blocks_decoded(), Ordering::Relaxed);
+        }
+    }
+    impl PostingCursor for TrackedCursor {
+        fn term_id(&self) -> u32 {
+            self.inner.term_id()
+        }
+        fn doc_id(&self) -> Option<u64> {
+            self.inner.doc_id()
+        }
+        fn payload(&self) -> PostingPayload {
+            self.inner.payload()
+        }
+        fn next(&mut self) -> tucodb::Result<()> {
+            self.inner.next()
+        }
+        fn seek(&mut self, target_doc_id: u64) -> tucodb::Result<()> {
+            self.inner.seek(target_doc_id)
+        }
+        fn upper_bound(&self) -> f64 {
+            self.inner.upper_bound()
+        }
+        fn score_current(&self) -> f64 {
+            self.inner.score_current()
+        }
+        fn block_max_bound(&self) -> f64 {
+            self.inner.block_max_bound()
+        }
+        fn block_end_doc_id(&self) -> Option<u64> {
+            self.inner.block_end_doc_id()
+        }
+        fn shallow_seek(&mut self, target_doc_id: u64) -> tucodb::Result<()> {
+            self.inner.shallow_seek(target_doc_id)
+        }
+        fn ensure_current_decoded(&mut self) -> tucodb::Result<()> {
+            self.inner.ensure_current_decoded()
+        }
+    }
+
+    // --- Part A: Real BlockStore decode-count verification ---
+    {
+        let (_dir, db) = temp_db();
+        let cat = db.catalog();
+        let num_blocks = 20usize;
+        let total_docs = (num_blocks * BLOCK_CAPACITY) as u64; // 2560 docs
+        let mut postings = Vec::new();
+        for tid in 0..3u32 {
+            for doc in 0..total_docs {
+                let (tf, dl) = if doc < BLOCK_CAPACITY as u64 {
+                    (8u16, 10u16) // block 0: high-scoring
+                } else if doc == total_docs - 50 {
+                    (12u16, 8u16) // last block: highest-scoring winner
+                } else {
+                    (1u16, 200u16) // blocks 1..18 + rest of 19: low-scoring
+                };
+                postings.push((tid, doc, tf, dl));
+            }
+        }
+        let store =
+            BlockStore::bulk_build(cat.buffer_manager.clone(), cat.graph_id, &postings).unwrap();
+        let scoring = Bm25Scoring::new(180.0, 1.2, 0.75);
+        let ub = scoring.tf_norm(12, 8);
+
+        // Cold fallback check: score_current/payload work even without ensure_current_decoded().
+        let fresh = BmwBm25Cursor::new(&store, 0, 1.0, scoring, ub).unwrap();
+        assert_eq!(fresh.blocks_decoded(), 0);
+        assert_eq!(fresh.doc_id(), Some(0));
+        assert_eq!(fresh.payload(), PostingPayload::Bm25 { tf: 8, doc_len: 10 });
+        assert_eq!(
+            fresh.score_current().to_bits(),
+            scoring.tf_norm(8, 10).to_bits()
+        );
+
+        // Multi-term Top-10 over 60 blocks (20 per term): must skip all 18 middle blocks × 3.
+        let total_decoded = Arc::new(AtomicUsize::new(0));
+        let cursors: Vec<TrackedCursor> = (0..3u32)
+            .map(|tid| TrackedCursor {
+                inner: BmwBm25Cursor::new(&store, tid, 1.0 + tid as f64 * 0.1, scoring, ub * 1.2)
+                    .unwrap(),
+                total_decoded: total_decoded.clone(),
+            })
+            .collect();
+        let top = maxscore_top_k(cursors, 10, &EntityFilter::All).unwrap();
+        assert_eq!(top.len(), 10);
+        assert_eq!(top[0].1, total_docs - 50, "must find late high-scoring doc");
+        let dec = total_decoded.load(Ordering::Relaxed);
+        assert!(
+            dec <= 9,
+            "expected BMW to decode <= 9 of 60 blocks, decoded {dec}"
+        );
+
+        // Fixed threshold scan over 60 blocks: must also skip middle blocks.
+        let total_decoded = Arc::new(AtomicUsize::new(0));
+        let cursors: Vec<TrackedCursor> = (0..3u32)
+            .map(|tid| TrackedCursor {
+                inner: BmwBm25Cursor::new(&store, tid, 1.0 + tid as f64 * 0.1, scoring, ub * 1.2)
+                    .unwrap(),
+                total_decoded: total_decoded.clone(),
+            })
+            .collect();
+        let thr = top[0].0 - 0.001;
+        let hits =
+            maxscore_above_threshold_with_cancel(cursors, thr, false, &EntityFilter::All, None)
+                .unwrap();
+        assert_eq!(hits, vec![top[0]]);
+        let dec = total_decoded.load(Ordering::Relaxed);
+        assert!(
+            dec <= 6,
+            "expected threshold BMW to decode <= 6 of 60 blocks, decoded {dec}"
+        );
+    }
+
+    // --- Part B: Full Database A/B bit-identical parity ("blocks" vs "bpt") ---
+    let dir = TempDir::new().unwrap();
+    let mut qm = String::new();
+    let n_docs = 1_600usize;
+    let filler =
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi";
+    for i in 0..n_docs {
+        let extra_label = if i % 5 == 0 {
+            " :Hot"
+        } else if i < 20 {
+            " :Tiny"
+        } else {
+            ""
+        };
+        let body = if i < 15 || i == 1550 || i == 1599 {
+            format!("rust graph search rust graph search rust doc{i}")
+        } else if i % 7 == 0 {
+            format!("rust graph {filler} {filler} {filler} doc{i}")
+        } else if i % 3 == 0 {
+            format!("search {filler} {filler} {filler} {filler} doc{i}")
+        } else {
+            format!("rust {filler} {filler} {filler} {filler} doc{i}")
+        };
+        qm.push_str(&format!("D{i} :Doc{extra_label} id:{i} body:\"{body}\"\n"));
+    }
+    let mut reader = std::io::Cursor::new(qm.as_bytes());
+    let (db, _) = Database::import_from_reader(
+        &mut reader,
+        dir.path().join("bmw_ab.db"),
+        tucodb::ImportConfig::default(),
+        tucodb::DatabaseConfig::default(),
+    )
+    .unwrap();
+
+    db.execute(r#"CREATE BM25 INDEX "idx_bpt" WITH { property: "body", backend: "bpt" }"#)
+        .unwrap();
+    db.execute(r#"CREATE BM25 INDEX "idx_blocks" WITH { property: "body", backend: "blocks" }"#)
+        .unwrap();
+
+    let extract_pairs = |q: &str| -> Vec<(String, u64)> {
+        db.query(q)
+            .unwrap()
+            .rows()
+            .iter()
+            .map(|r| {
+                let id = r.get(0).unwrap().to_string();
+                let score_bits = match r.get(1).unwrap() {
+                    Value::Double(f) => f.to_bits(),
+                    other => panic!("expected Double score, got {other:?}"),
+                };
+                (id, score_bits)
+            })
+            .collect()
+    };
+
+    let assert_ab_parity = |label: &str, q_bpt: &str, q_blocks: &str| {
+        let bpt = extract_pairs(q_bpt);
+        let blk = extract_pairs(q_blocks);
+        assert_eq!(bpt, blk, "bpt vs blocks mismatch for {label}");
+    };
+
+    // Single-term & multi-term top-k (CALL and rewritten BM25_SCORE), plus k1/b overrides.
+    assert_ab_parity(
+        "single_term_top10",
+        r#"CALL BM25_SEARCH("idx_bpt", "rust", 10) YIELD ?object, ?score RETURN ?object, ?score"#,
+        r#"CALL BM25_SEARCH("idx_blocks", "rust", 10) YIELD ?object, ?score RETURN ?object, ?score"#,
+    );
+    assert_ab_parity(
+        "multi_term_top10",
+        r#"CALL BM25_SEARCH("idx_bpt", "rust graph search", 10) YIELD ?object, ?score RETURN ?object, ?score"#,
+        r#"CALL BM25_SEARCH("idx_blocks", "rust graph search", 10) YIELD ?object, ?score RETURN ?object, ?score"#,
+    );
+    assert_ab_parity(
+        "multi_term_top50_override",
+        r#"CALL BM25_SEARCH("idx_bpt", "rust graph search", 50, k1=2.0, b=0.3) YIELD ?object, ?score RETURN ?object, ?score"#,
+        r#"CALL BM25_SEARCH("idx_blocks", "rust graph search", 50, k1=2.0, b=0.3) YIELD ?object, ?score RETURN ?object, ?score"#,
+    );
+    assert_ab_parity(
+        "k1_zero_b_zero",
+        r#"CALL BM25_SEARCH("idx_bpt", "rust graph", 10, k1=0.0, b=0.0) YIELD ?object, ?score RETURN ?object, ?score"#,
+        r#"CALL BM25_SEARCH("idx_blocks", "rust graph", 10, k1=0.0, b=0.0) YIELD ?object, ?score RETURN ?object, ?score"#,
+    );
+    assert_ab_parity(
+        "bitset_label_filter",
+        r#"CALL BM25_SEARCH("idx_bpt", "rust graph search", 15, labels=["Hot"]) YIELD ?object, ?score RETURN ?object, ?score"#,
+        r#"CALL BM25_SEARCH("idx_blocks", "rust graph search", 15, labels=["Hot"]) YIELD ?object, ?score RETURN ?object, ?score"#,
+    );
+    assert_ab_parity(
+        "selective_label_filter",
+        r#"CALL BM25_SEARCH("idx_bpt", "rust graph search", 10, labels=["Tiny"]) YIELD ?object, ?score RETURN ?object, ?score"#,
+        r#"CALL BM25_SEARCH("idx_blocks", "rust graph search", 10, labels=["Tiny"]) YIELD ?object, ?score RETURN ?object, ?score"#,
+    );
+
+    // Threshold (> and >=) and floor + top-k rewrites.
+    let top20 = extract_pairs(
+        r#"CALL BM25_SEARCH("idx_bpt", "rust graph search", 20) YIELD ?object, ?score RETURN ?object, ?score"#,
+    );
+    assert_eq!(top20.len(), 20);
+    let mid_score = f64::from_bits(top20[10].1);
+    assert_ab_parity(
+        "threshold_strict",
+        &format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx_bpt", "rust graph search") WHERE ?s > {mid_score:.17} RETURN ?d, ?s"#
+        ),
+        &format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx_blocks", "rust graph search") WHERE ?s > {mid_score:.17} RETURN ?d, ?s"#
+        ),
+    );
+    assert_ab_parity(
+        "threshold_inclusive",
+        &format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx_bpt", "rust graph search") WHERE ?s >= {mid_score:.17} RETURN ?d, ?s"#
+        ),
+        &format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx_blocks", "rust graph search") WHERE ?s >= {mid_score:.17} RETURN ?d, ?s"#
+        ),
+    );
+    assert_ab_parity(
+        "floor_and_topk",
+        &format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx_bpt", "rust graph search") WHERE ?s >= {mid_score:.17} ORDER BY ?s DESC RETURN ?d, ?s LIMIT 8"#
+        ),
+        &format!(
+            r#"MATCH (?d :Doc) LET ?s = BM25_SCORE(?d, "idx_blocks", "rust graph search") WHERE ?s >= {mid_score:.17} ORDER BY ?s DESC RETURN ?d, ?s LIMIT 8"#
+        ),
+    );
+
+    // Live updates (modify high-scoring docs, delete some, add a new winner) + REINDEX.
+    db.execute(r#"MATCH (?d :Doc) WHERE ?d.id < 5 SET ?d.body = "unrelated words only""#)
+        .unwrap();
+    db.execute(r#"MATCH (?d :Doc) WHERE ?d.id == 1550 DELETE ?d"#)
+        .unwrap();
+    db.execute(r#"INSERT (D9999 :Doc :Hot { id: 9999, body: "rust graph search rust graph search rust graph search" })"#)
+        .unwrap();
+    assert_ab_parity(
+        "post_mutation_top10",
+        r#"CALL BM25_SEARCH("idx_bpt", "rust graph search", 10) YIELD ?object, ?score RETURN ?object, ?score"#,
+        r#"CALL BM25_SEARCH("idx_blocks", "rust graph search", 10) YIELD ?object, ?score RETURN ?object, ?score"#,
+    );
+
+    db.execute(r#"REINDEX "idx_bpt""#).unwrap();
+    db.execute(r#"REINDEX "idx_blocks""#).unwrap();
+    assert_ab_parity(
+        "post_reindex_top10",
+        r#"CALL BM25_SEARCH("idx_bpt", "rust graph search", 10) YIELD ?object, ?score RETURN ?object, ?score"#,
+        r#"CALL BM25_SEARCH("idx_blocks", "rust graph search", 10) YIELD ?object, ?score RETURN ?object, ?score"#,
+    );
+}

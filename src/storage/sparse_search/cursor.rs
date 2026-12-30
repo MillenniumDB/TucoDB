@@ -59,6 +59,23 @@ pub trait PostingCursor {
     fn block_end_doc_id(&self) -> Option<u64> {
         None
     }
+
+    /// Advances the cursor at block granularity (without decoding block pages) to the first
+    /// block with `block_end_doc_id() >= Some(target_doc_id)`, or exhausts it if none exists.
+    ///
+    /// Must be a no-op if already exhausted or if the current block already covers
+    /// `target_doc_id`, and must never advance past any posting with `doc_id >= target_doc_id`.
+    #[inline]
+    fn shallow_seek(&mut self, _target_doc_id: u64) -> Result<()> {
+        Ok(())
+    }
+
+    /// Ensures the current posting's block is decoded before reading `score_current()` or
+    /// `payload()`. No-op for eagerly decoded or non-block backends.
+    #[inline]
+    fn ensure_current_decoded(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Shared entity-ID pre-filter passed into sparse and dense Top-K scans.
@@ -392,15 +409,133 @@ fn check_cancel(cancel: Option<&AtomicBool>) -> Result<()> {
 }
 
 /// Relative ULP slack applied to traversal-order upper-bound pruning and pre-canonical
-/// admission checks. Because IEEE-754 addition is non-associative, a UB-ordered partial sum
-/// or prefix upper bound over `m` terms can round a few ULPs below the canonical ascending
-/// `term_id` sum; this slack prevents false pruning at exact `>=` boundaries and score ties.
+/// admission checks. Because IEEE-754 addition is non-associative (and `tf_norm` can differ
+/// by 1 ULP under extreme `k1`/`b`), a UB-ordered partial sum or block/prefix upper bound
+/// over `m` terms can round a few ULPs below the canonical ascending `term_id` sum; this
+/// slack prevents false pruning at exact `>=` boundaries and score ties.
 #[inline]
 fn ulp_slack(m: usize) -> f64 {
-    if m <= 1 {
-        1.0
-    } else {
-        1.0 + (m as f64) * 4.0 * f64::EPSILON
+    1.0 + (m.max(1) as f64) * 4.0 * f64::EPSILON
+}
+
+/// Cached Block-Max MaxScore (BMW) window over `[min_doc, end]`.
+///
+/// Tracks per-block upper bounds for non-essential cursors (`bmax` and prefix sums
+/// `rem_bmax`) across the full overlapping block span `[min_doc, end]`, so recomputation
+/// runs at most once per block boundary (or when `theta` / `first_essential` advances).
+/// Only allocated/used when at least one cursor exposes storage blocks
+/// (`block_end_doc_id().is_some()`), keeping record-per-posting backends on a zero-overhead path.
+struct BmwWindow {
+    end: u64,
+    valid: bool,
+    slack: f64,
+    bmax: Vec<f64>,
+    rem_bmax: Vec<f64>,
+}
+
+enum WindowAction {
+    /// No document in `[min_doc, skip_end]` can reach `theta`; skip essential cursors past
+    /// `skip_end` (or terminate if `skip_end == u64::MAX`).
+    Skip(u64),
+    /// Window cannot be skipped as a whole; `self.bmax` / `self.rem_bmax` are valid for
+    /// per-document non-essential pruning up through `self.end`.
+    Evaluate,
+}
+
+impl BmwWindow {
+    fn new(m: usize, enabled: bool, slack: f64) -> Self {
+        let cap = if enabled { m } else { 0 };
+        Self {
+            end: 0,
+            valid: false,
+            slack,
+            bmax: vec![0.0; cap],
+            rem_bmax: vec![0.0; cap],
+        }
+    }
+
+    #[inline]
+    fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    /// Recomputes the block-max window at `min_doc` using only directory-level metadata
+    /// (`doc_id`, `block_max_bound`, `block_end_doc_id`, `shallow_seek`).
+    ///
+    /// Bounds every cursor active anywhere in the overlapping block span `[min_doc, win_end]`
+    /// (cursors whose next posting lies past `win_end` contribute `0.0`). If the combined
+    /// block-max bound cannot reach `theta`, skips the whole span without decoding any skipped
+    /// block; otherwise caches `bmax` / `rem_bmax` for the entire span `[min_doc, win_end]`.
+    fn recompute<C: PostingCursor>(
+        &mut self,
+        cursors: &mut [C],
+        prefix_ub: &[f64],
+        first_essential: usize,
+        min_doc: u64,
+        min_unskipped: u64,
+        theta: f64,
+    ) -> Result<WindowAction> {
+        let m = cursors.len();
+        let mut win_end = u64::MAX;
+        for c in &cursors[first_essential..m] {
+            if let Some(d) = c.doc_id()
+                && d.max(min_unskipped) == min_doc
+                && let Some(end) = c.block_end_doc_id()
+            {
+                win_end = win_end.min(end);
+            }
+        }
+
+        let mut ess_ub = 0.0f64;
+        for c in &cursors[first_essential..m] {
+            if let Some(d) = c.doc_id()
+                && d.max(min_unskipped) <= win_end
+            {
+                ess_ub += c.block_max_bound();
+                if let Some(end) = c.block_end_doc_id() {
+                    win_end = win_end.min(end);
+                }
+            }
+        }
+
+        // Fast skip: if essential block-max bounds plus the global upper bounds of all
+        // non-essential cursors already cannot reach `theta`, skip `[min_doc, win_end]`
+        // immediately without touching non-essential cursors or letting them shrink `win_end`.
+        let global_ne_ub = if first_essential > 0 {
+            prefix_ub[first_essential - 1]
+        } else {
+            0.0
+        };
+        if (ess_ub + global_ne_ub) * self.slack < theta {
+            self.valid = false;
+            return Ok(WindowAction::Skip(win_end));
+        }
+
+        let mut ne_acc = 0.0f64;
+        for (i, c) in cursors[..first_essential].iter_mut().enumerate() {
+            c.shallow_seek(min_doc)?;
+            let b = match c.doc_id() {
+                Some(d) if d <= win_end => {
+                    if let Some(end) = c.block_end_doc_id() {
+                        win_end = win_end.min(end);
+                    }
+                    c.block_max_bound()
+                }
+                _ => 0.0,
+            };
+            self.bmax[i] = b;
+            ne_acc += b;
+            self.rem_bmax[i] = ne_acc;
+        }
+
+        if (ess_ub + ne_acc) * self.slack < theta {
+            self.valid = false;
+            return Ok(WindowAction::Skip(win_end));
+        }
+
+        self.end = win_end;
+        self.valid = true;
+        Ok(WindowAction::Evaluate)
     }
 }
 
@@ -501,19 +636,89 @@ pub fn maxscore_top_k_with_floor_and_cancel<C: PostingCursor>(
         }
     }
 
+    let has_blocks = cursors.iter().any(|c| c.block_end_doc_id().is_some());
+    let mut win = BmwWindow::new(m, has_blocks, slack);
+    let mut min_unskipped = 0u64;
+    let mut has_deferred_essential = false;
+
     while first_essential < m {
         check_cancel(cancel)?;
-        // Find minimum doc_id across all essential cursors.
+        // Find minimum doc_id across all essential cursors (clamped to `min_unskipped` for
+        // deferred essential cursors whose undecoded block spans past a prior skip).
         let mut min_doc = u64::MAX;
         for c in &cursors[first_essential..m] {
-            if let Some(d) = c.doc_id()
-                && d < min_doc
-            {
-                min_doc = d;
+            if let Some(d) = c.doc_id() {
+                let eff = d.max(min_unskipped);
+                if eff < min_doc {
+                    min_doc = eff;
+                }
             }
         }
         if min_doc == u64::MAX {
             break;
+        }
+
+        let heap_theta = if heap.len() >= top_k {
+            heap.peek().map_or(0.0, |w| w.score)
+        } else {
+            0.0
+        };
+        let theta = heap_theta.max(floor);
+        let can_prune = heap.len() >= top_k || floor > 0.0;
+
+        if has_blocks
+            && can_prune
+            && (!win.valid || min_doc > win.end)
+            && let WindowAction::Skip(skip_end) = win.recompute(
+                &mut cursors,
+                &prefix_ub,
+                first_essential,
+                min_doc,
+                min_unskipped,
+                theta,
+            )?
+        {
+            if skip_end == u64::MAX {
+                break;
+            }
+            let skip_to = skip_end + 1;
+            min_unskipped = min_unskipped.max(skip_to);
+            for c in &mut cursors[first_essential..m] {
+                if c.doc_id().is_some_and(|d| d <= skip_end) {
+                    if c.block_end_doc_id().is_none_or(|end| end <= skip_end) {
+                        c.seek(skip_to)?;
+                    } else {
+                        has_deferred_essential = true;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Materialize any essential cursors left undecoded across a prior skip before
+        // evaluating candidates inside the active window.
+        if has_deferred_essential {
+            has_deferred_essential = false;
+            for c in &mut cursors[first_essential..m] {
+                if c.doc_id().is_some_and(|d| d < min_unskipped) {
+                    c.seek(min_unskipped)?;
+                }
+            }
+            min_doc = u64::MAX;
+            for c in &cursors[first_essential..m] {
+                if let Some(d) = c.doc_id()
+                    && d < min_doc
+                {
+                    min_doc = d;
+                }
+            }
+            if min_doc == u64::MAX {
+                break;
+            }
+            if win.valid && min_doc > win.end {
+                win.invalidate();
+                continue;
+            }
         }
 
         // Skip entities rejected by the pre-filter without touching non-essential lists.
@@ -523,6 +728,9 @@ pub fn maxscore_top_k_with_floor_and_cancel<C: PostingCursor>(
                     c.next()?;
                 }
             }
+            if win.valid && min_doc == win.end {
+                win.invalidate();
+            }
             continue;
         }
 
@@ -531,6 +739,7 @@ pub fn maxscore_top_k_with_floor_and_cancel<C: PostingCursor>(
         let mut partial = 0.0f64;
         for (off, c) in cursors[first_essential..m].iter_mut().enumerate() {
             if c.doc_id() == Some(min_doc) {
+                c.ensure_current_decoded()?;
                 let s = c.score_current();
                 let pos = first_essential + off;
                 contrib[pos] = s;
@@ -541,24 +750,25 @@ pub fn maxscore_top_k_with_floor_and_cancel<C: PostingCursor>(
         }
 
         // Probe non-essential cursors from highest UB down to 0, pruning whenever impossible to beat theta.
-        let heap_theta = if heap.len() >= top_k {
-            heap.peek().map_or(0.0, |w| w.score)
-        } else {
-            0.0
-        };
-        let theta = heap_theta.max(floor);
-        let can_prune = heap.len() >= top_k || floor > 0.0;
-
         let mut pruned = false;
         let mut i = first_essential;
         while i > 0 {
             i -= 1;
-            if can_prune && (partial + prefix_ub[i]) * slack < theta {
+            let rem = if win.valid {
+                win.rem_bmax[i]
+            } else {
+                prefix_ub[i]
+            };
+            if can_prune && (partial + rem) * slack < theta {
                 pruned = true;
                 break;
             }
+            if win.valid && win.bmax[i] == 0.0 {
+                continue;
+            }
             cursors[i].seek(min_doc)?;
             if cursors[i].doc_id() == Some(min_doc) {
+                cursors[i].ensure_current_decoded()?;
                 let s = cursors[i].score_current();
                 contrib[i] = s;
                 stamp[i] = generation;
@@ -577,15 +787,25 @@ pub fn maxscore_top_k_with_floor_and_cancel<C: PostingCursor>(
                 }
             }
             if meets_floor(score, min_threshold) && (heap.len() < top_k || score >= heap_theta) {
+                let prev_full = heap.len() >= top_k;
                 push_top_k(&mut heap, top_k, score, min_doc);
 
                 if heap.len() >= top_k {
-                    let new_theta = heap.peek().map_or(0.0, |w| w.score).max(floor);
+                    let new_heap_theta = heap.peek().map_or(0.0, |w| w.score);
+                    if !prev_full || new_heap_theta > heap_theta {
+                        win.invalidate();
+                    }
+                    let new_theta = new_heap_theta.max(floor);
                     while first_essential < m && prefix_ub[first_essential] * slack < new_theta {
                         first_essential += 1;
+                        win.invalidate();
                     }
                 }
             }
+        }
+
+        if win.valid && min_doc == win.end {
+            win.invalidate();
         }
     }
 
@@ -656,24 +876,88 @@ pub fn maxscore_above_threshold_with_cancel<C: PostingCursor>(
     let mut generation = 0u64;
     let mut hits: Vec<(f64, u64)> = Vec::new();
 
+    let has_blocks = cursors.iter().any(|c| c.block_end_doc_id().is_some());
+    let can_prune = threshold > 0.0;
+    let mut win = BmwWindow::new(m, has_blocks && can_prune, slack);
+    let mut min_unskipped = 0u64;
+    let mut has_deferred_essential = false;
+
     loop {
         check_cancel(cancel)?;
         let mut min_doc = u64::MAX;
         for c in &cursors[first_essential..m] {
-            if let Some(d) = c.doc_id()
-                && d < min_doc
-            {
-                min_doc = d;
+            if let Some(d) = c.doc_id() {
+                let eff = d.max(min_unskipped);
+                if eff < min_doc {
+                    min_doc = eff;
+                }
             }
         }
         if min_doc == u64::MAX {
             break;
         }
+
+        if has_blocks
+            && can_prune
+            && (!win.valid || min_doc > win.end)
+            && let WindowAction::Skip(skip_end) = win.recompute(
+                &mut cursors,
+                &prefix_ub,
+                first_essential,
+                min_doc,
+                min_unskipped,
+                threshold,
+            )?
+        {
+            if skip_end == u64::MAX {
+                break;
+            }
+            let skip_to = skip_end + 1;
+            min_unskipped = min_unskipped.max(skip_to);
+            for c in &mut cursors[first_essential..m] {
+                if c.doc_id().is_some_and(|d| d <= skip_end) {
+                    if c.block_end_doc_id().is_none_or(|end| end <= skip_end) {
+                        c.seek(skip_to)?;
+                    } else {
+                        has_deferred_essential = true;
+                    }
+                }
+            }
+            continue;
+        }
+
+        if has_deferred_essential {
+            has_deferred_essential = false;
+            for c in &mut cursors[first_essential..m] {
+                if c.doc_id().is_some_and(|d| d < min_unskipped) {
+                    c.seek(min_unskipped)?;
+                }
+            }
+            min_doc = u64::MAX;
+            for c in &cursors[first_essential..m] {
+                if let Some(d) = c.doc_id()
+                    && d < min_doc
+                {
+                    min_doc = d;
+                }
+            }
+            if min_doc == u64::MAX {
+                break;
+            }
+            if win.valid && min_doc > win.end {
+                win.invalidate();
+                continue;
+            }
+        }
+
         if !filter.contains(min_doc) {
             for c in &mut cursors[first_essential..m] {
                 if c.doc_id() == Some(min_doc) {
                     c.next()?;
                 }
+            }
+            if win.valid && min_doc == win.end {
+                win.invalidate();
             }
             continue;
         }
@@ -682,6 +966,7 @@ pub fn maxscore_above_threshold_with_cancel<C: PostingCursor>(
         let mut partial = 0.0f64;
         for (off, c) in cursors[first_essential..m].iter_mut().enumerate() {
             if c.doc_id() == Some(min_doc) {
+                c.ensure_current_decoded()?;
                 let s = c.score_current();
                 let pos = first_essential + off;
                 contrib[pos] = s;
@@ -695,12 +980,21 @@ pub fn maxscore_above_threshold_with_cancel<C: PostingCursor>(
         let mut i = first_essential;
         while i > 0 {
             i -= 1;
-            if (partial + prefix_ub[i]) * slack < threshold {
+            let rem = if win.valid {
+                win.rem_bmax[i]
+            } else {
+                prefix_ub[i]
+            };
+            if (partial + rem) * slack < threshold {
                 pruned = true;
                 break;
             }
+            if win.valid && win.bmax[i] == 0.0 {
+                continue;
+            }
             cursors[i].seek(min_doc)?;
             if cursors[i].doc_id() == Some(min_doc) {
+                cursors[i].ensure_current_decoded()?;
                 let s = cursors[i].score_current();
                 contrib[i] = s;
                 stamp[i] = generation;
@@ -718,6 +1012,10 @@ pub fn maxscore_above_threshold_with_cancel<C: PostingCursor>(
             if score > threshold || (inclusive && score == threshold) {
                 hits.push((score, min_doc));
             }
+        }
+
+        if win.valid && min_doc == win.end {
+            win.invalidate();
         }
     }
 
@@ -761,6 +1059,7 @@ fn selective_seek_above_threshold<C: PostingCursor>(
             }
             cursors[i].seek(doc_id)?;
             if cursors[i].doc_id() == Some(doc_id) {
+                cursors[i].ensure_current_decoded()?;
                 let s = cursors[i].score_current();
                 contrib[i] = s;
                 stamp[i] = generation;
@@ -830,6 +1129,7 @@ fn selective_seek_top_k<C: PostingCursor>(
             }
             cursors[i].seek(doc_id)?;
             if cursors[i].doc_id() == Some(doc_id) {
+                cursors[i].ensure_current_decoded()?;
                 let s = cursors[i].score_current();
                 contrib[i] = s;
                 stamp[i] = generation;
@@ -986,5 +1286,541 @@ mod tests {
         let inc_sel =
             maxscore_top_k_with_floor_and_cancel(make(), 2, Some((1.5, true)), &sel, None).unwrap();
         assert_eq!(inc_sel, vec![(2.0, 4), (1.5, 2)]);
+    }
+
+    use std::sync::atomic::AtomicUsize;
+
+    /// Block-structured mock cursor mirroring `BmwBm25Cursor`'s lazy-decoding contract.
+    /// Increments `decoded_counter` whenever a block is decoded and panics if `score_current()`
+    /// or `payload()` is called without decoding the current block first.
+    struct MockBlockCursor {
+        term_id: u32,
+        blocks: Vec<Vec<(u64, f64)>>,
+        block_ubs: Vec<f64>,
+        block_ends: Vec<u64>,
+        block_idx: usize,
+        pos: usize,
+        decoded: bool,
+        ub: f64,
+        decoded_counter: Arc<AtomicUsize>,
+    }
+
+    impl MockBlockCursor {
+        fn new(
+            term_id: u32,
+            blocks: Vec<Vec<(u64, f64)>>,
+            decoded_counter: Arc<AtomicUsize>,
+        ) -> Self {
+            let blocks: Vec<Vec<(u64, f64)>> =
+                blocks.into_iter().filter(|b| !b.is_empty()).collect();
+            let block_ubs: Vec<f64> = blocks
+                .iter()
+                .map(|b| b.iter().map(|&(_, s)| s).fold(0.0f64, f64::max))
+                .collect();
+            let block_ends: Vec<u64> = blocks.iter().map(|b| b.last().unwrap().0).collect();
+            let ub = block_ubs.iter().copied().fold(0.0f64, f64::max);
+            Self {
+                term_id,
+                blocks,
+                block_ubs,
+                block_ends,
+                block_idx: 0,
+                pos: 0,
+                decoded: false,
+                ub,
+                decoded_counter,
+            }
+        }
+
+        fn with_custom_ends(mut self, ends: Vec<u64>) -> Self {
+            self.block_ends = ends;
+            self
+        }
+
+        fn decode_current(&mut self) {
+            if !self.decoded && self.block_idx < self.blocks.len() {
+                self.decoded = true;
+                self.decoded_counter.fetch_add(1, AtomicOrdering::Relaxed);
+            }
+        }
+    }
+
+    impl PostingCursor for MockBlockCursor {
+        fn term_id(&self) -> u32 {
+            self.term_id
+        }
+
+        fn doc_id(&self) -> Option<u64> {
+            let blk = self.blocks.get(self.block_idx)?;
+            if self.decoded {
+                blk.get(self.pos).map(|&(d, _)| d)
+            } else {
+                Some(blk[0].0)
+            }
+        }
+
+        fn payload(&self) -> PostingPayload {
+            assert!(
+                self.decoded,
+                "payload() called on undecoded MockBlockCursor"
+            );
+            PostingPayload::Weight(self.score_current() as f32)
+        }
+
+        fn next(&mut self) -> Result<()> {
+            let Some(blk) = self.blocks.get(self.block_idx) else {
+                return Ok(());
+            };
+            if !self.decoded {
+                if blk.len() <= 1 {
+                    self.block_idx += 1;
+                    self.pos = 0;
+                    return Ok(());
+                }
+                self.decode_current();
+            }
+            self.pos += 1;
+            if self.pos >= self.blocks[self.block_idx].len() {
+                self.block_idx += 1;
+                self.pos = 0;
+                self.decoded = false;
+            }
+            Ok(())
+        }
+
+        fn seek(&mut self, target_doc_id: u64) -> Result<()> {
+            if let Some(cur) = self.doc_id() {
+                if cur >= target_doc_id {
+                    return Ok(());
+                }
+            } else {
+                return Ok(());
+            }
+            if target_doc_id <= self.block_ends[self.block_idx] {
+                self.decode_current();
+                let blk = &self.blocks[self.block_idx];
+                let rel = blk[self.pos..].partition_point(|&(d, _)| d < target_doc_id);
+                self.pos += rel;
+                if self.pos >= blk.len() {
+                    self.block_idx += 1;
+                    self.pos = 0;
+                    self.decoded = false;
+                }
+                return Ok(());
+            }
+            self.block_idx += 1;
+            while self.block_idx < self.blocks.len()
+                && self.block_ends[self.block_idx] < target_doc_id
+            {
+                self.block_idx += 1;
+            }
+            self.pos = 0;
+            self.decoded = false;
+            if self.block_idx < self.blocks.len()
+                && target_doc_id > self.blocks[self.block_idx][0].0
+            {
+                self.decode_current();
+                let blk = &self.blocks[self.block_idx];
+                self.pos = blk.partition_point(|&(d, _)| d < target_doc_id);
+                if self.pos >= blk.len() {
+                    self.block_idx += 1;
+                    self.pos = 0;
+                    self.decoded = false;
+                }
+            }
+            Ok(())
+        }
+
+        fn upper_bound(&self) -> f64 {
+            self.ub
+        }
+
+        fn score_current(&self) -> f64 {
+            assert!(
+                self.decoded,
+                "score_current() called on undecoded MockBlockCursor"
+            );
+            self.blocks
+                .get(self.block_idx)
+                .and_then(|b| b.get(self.pos))
+                .map_or(0.0, |&(_, s)| s)
+        }
+
+        fn block_max_bound(&self) -> f64 {
+            self.block_ubs.get(self.block_idx).copied().unwrap_or(0.0)
+        }
+
+        fn block_end_doc_id(&self) -> Option<u64> {
+            self.block_ends.get(self.block_idx).copied()
+        }
+
+        fn shallow_seek(&mut self, target_doc_id: u64) -> Result<()> {
+            if self.block_idx >= self.blocks.len()
+                || target_doc_id <= self.block_ends[self.block_idx]
+            {
+                return Ok(());
+            }
+            self.block_idx += 1;
+            while self.block_idx < self.blocks.len()
+                && self.block_ends[self.block_idx] < target_doc_id
+            {
+                self.block_idx += 1;
+            }
+            self.pos = 0;
+            self.decoded = false;
+            Ok(())
+        }
+
+        fn ensure_current_decoded(&mut self) -> Result<()> {
+            self.decode_current();
+            Ok(())
+        }
+    }
+
+    fn brute_force_rank(
+        terms: &[(u32, Vec<(u64, f64)>)],
+        filter: &EntityFilter,
+    ) -> Vec<(f64, u64)> {
+        use std::collections::BTreeMap;
+        let mut sorted: Vec<&(u32, Vec<(u64, f64)>)> = terms.iter().collect();
+        sorted.sort_by_key(|(tid, _)| *tid);
+        let mut scores: BTreeMap<u64, f64> = BTreeMap::new();
+        for (_, postings) in sorted {
+            for &(doc, s) in postings {
+                if filter.contains(doc) {
+                    *scores.entry(doc).or_insert(0.0) += s;
+                }
+            }
+        }
+        let mut out: Vec<(f64, u64)> = scores
+            .into_iter()
+            .filter(|&(_, s)| s > 0.0)
+            .map(|(d, s)| (s, d))
+            .collect();
+        out.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        out
+    }
+
+    #[test]
+    fn bmw_skips_low_scoring_blocks_without_decoding() {
+        // 1. Single-term top-k: block 0 has high scores, blocks 1..=20 have low scores,
+        //    block 21 has one winning doc. All 20 middle blocks must be skipped undecoded.
+        let mut blocks = Vec::new();
+        blocks.push((0..16u64).map(|d| (d, 5.0)).collect());
+        for b in 1..=20u64 {
+            let start = b * 16;
+            blocks.push((start..start + 16).map(|d| (d, 0.5)).collect());
+        }
+        blocks.push(vec![(400, 9.0)]);
+        let decoded = Arc::new(AtomicUsize::new(0));
+        let cur = MockBlockCursor::new(0, blocks.clone(), decoded.clone());
+        let top = maxscore_top_k(vec![cur], 5, &EntityFilter::All).unwrap();
+        assert_eq!(top.len(), 5);
+        assert_eq!(top[0], (9.0, 400));
+        assert_eq!(
+            decoded.load(AtomicOrdering::Relaxed),
+            2,
+            "only block 0 and block 21 should be decoded"
+        );
+
+        // 2. Multi-term top-k with staggered block boundaries: 3 terms × 22 blocks = 66 blocks.
+        let decoded = Arc::new(AtomicUsize::new(0));
+        let mut cursors = Vec::new();
+        let mut raw_terms = Vec::new();
+        for t in 0..3u32 {
+            let mut t_blocks = Vec::new();
+            let mut flat = Vec::new();
+            let offset = t as u64 * 3;
+            let b0: Vec<(u64, f64)> = (0..16u64)
+                .map(|i| (i + offset, 3.0 + t as f64 * 0.2))
+                .collect();
+            flat.extend_from_slice(&b0);
+            t_blocks.push(b0);
+            for b in 1..=20u64 {
+                let start = b * 32 + offset;
+                let blk: Vec<(u64, f64)> = (start..start + 16).map(|d| (d, 0.25)).collect();
+                flat.extend_from_slice(&blk);
+                t_blocks.push(blk);
+            }
+            let last = vec![(1000, 6.0)];
+            flat.extend_from_slice(&last);
+            t_blocks.push(last);
+            raw_terms.push((t, flat));
+            cursors.push(MockBlockCursor::new(t, t_blocks, decoded.clone()));
+        }
+        let expected: Vec<(f64, u64)> = brute_force_rank(&raw_terms, &EntityFilter::All)
+            .into_iter()
+            .take(5)
+            .collect();
+        let got = maxscore_top_k(cursors, 5, &EntityFilter::All).unwrap();
+        assert_eq!(got, expected);
+        let dec = decoded.load(AtomicOrdering::Relaxed);
+        assert!(
+            dec <= 9,
+            "expected <= 9 decoded blocks out of 66, got {dec}"
+        );
+
+        // 3. Fixed-threshold scan skips all low blocks without decoding.
+        let decoded = Arc::new(AtomicUsize::new(0));
+        let cur = MockBlockCursor::new(0, blocks, decoded.clone());
+        let hits =
+            maxscore_above_threshold_with_cancel(vec![cur], 5.0, false, &EntityFilter::All, None)
+                .unwrap();
+        assert_eq!(hits, vec![(9.0, 400)]);
+        assert_eq!(
+            decoded.load(AtomicOrdering::Relaxed),
+            2,
+            "threshold > 5.0 decodes only block 0 (bmax == 5.0) and block 21 (bmax == 9.0)"
+        );
+    }
+
+    #[test]
+    fn bmw_handles_doc_id_zero_gaps_mixed_cursors_and_u64_max_end() {
+        let decoded = Arc::new(AtomicUsize::new(0));
+        // Cursor 0 starts at doc_id 0, followed by a large gap and a block whose end is u64::MAX.
+        let c0 = MockBlockCursor::new(
+            0,
+            vec![vec![(0, 4.0)], vec![(500, 0.2), (501, 0.2)]],
+            decoded.clone(),
+        )
+        .with_custom_ends(vec![0, u64::MAX]);
+        // Cursor 1 has a gap across doc 0 and starts at 500 with low score.
+        let c1 = MockBlockCursor::new(1, vec![vec![(500, 0.1)]], decoded.clone());
+        let got = maxscore_top_k(vec![c0, c1], 1, &EntityFilter::All).unwrap();
+        assert_eq!(got, vec![(4.0, 0)]);
+        // Block [500, u64::MAX] was skipped via `skip_end == u64::MAX => break` with 0 decodes!
+        assert_eq!(decoded.load(AtomicOrdering::Relaxed), 1);
+
+        // Exact inclusive threshold at doc 0.
+        let decoded = Arc::new(AtomicUsize::new(0));
+        let c0 = MockBlockCursor::new(0, vec![vec![(0, 4.0)], vec![(500, 0.2)]], decoded.clone())
+            .with_custom_ends(vec![0, u64::MAX]);
+        let hits =
+            maxscore_above_threshold_with_cancel(vec![c0], 4.0, true, &EntityFilter::All, None)
+                .unwrap();
+        assert_eq!(hits, vec![(4.0, 0)]);
+        assert_eq!(decoded.load(AtomicOrdering::Relaxed), 1);
+    }
+
+    #[test]
+    fn bmw_ulp_boundary_and_cancellation() {
+        let small = 1e-16_f64;
+        let big = 1.0_f64;
+        let canonical = (small + small) + big;
+        let decoded = Arc::new(AtomicUsize::new(0));
+        let make = || {
+            vec![
+                MockBlockCursor::new(0, vec![vec![(1, small)]], decoded.clone()),
+                MockBlockCursor::new(1, vec![vec![(1, small)]], decoded.clone()),
+                MockBlockCursor::new(2, vec![vec![(1, big)]], decoded.clone()),
+            ]
+        };
+
+        let hits =
+            maxscore_above_threshold_with_cancel(make(), canonical, true, &EntityFilter::All, None)
+                .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1, 1);
+        assert_eq!(hits[0].0.to_bits(), canonical.to_bits());
+
+        let top = maxscore_top_k_with_floor_and_cancel(
+            make(),
+            1,
+            Some((canonical, true)),
+            &EntityFilter::All,
+            None,
+        )
+        .unwrap();
+        assert_eq!(top, hits);
+
+        let sel = EntityFilter::from_sorted_ids(vec![1]);
+        let top_sel =
+            maxscore_top_k_with_floor_and_cancel(make(), 1, Some((canonical, true)), &sel, None)
+                .unwrap();
+        assert_eq!(top_sel, hits);
+
+        // Cancellation flag set before entry returns Interrupted.
+        let cancel = AtomicBool::new(true);
+        let err =
+            maxscore_top_k_with_cancel(make(), 1, &EntityFilter::All, Some(&cancel)).unwrap_err();
+        assert!(matches!(err, DatabaseError::Interrupted));
+    }
+
+    #[test]
+    fn bmw_randomized_exact_parity_against_brute_force() {
+        struct SplitMix(u64);
+        impl SplitMix {
+            fn next(&mut self) -> u64 {
+                self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+                let mut z = self.0;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+                z ^ (z >> 31)
+            }
+            fn range(&mut self, n: usize) -> usize {
+                (self.next() as usize) % n
+            }
+            fn f64_unit(&mut self) -> f64 {
+                ((self.next() >> 11) as f64) / ((1u64 << 53) as f64)
+            }
+        }
+
+        type TermBlocks = (u32, Vec<Vec<(u64, f64)>>);
+        let mut rng = SplitMix(0xB10C_4A55_2026_0001);
+        for case in 0..400usize {
+            let num_terms = 1 + rng.range(5);
+            let mut term_blocks: Vec<TermBlocks> = Vec::with_capacity(num_terms);
+            let mut raw_terms: Vec<(u32, Vec<(u64, f64)>)> = Vec::with_capacity(num_terms);
+
+            // Shuffle term_ids so canonical summation order differs from UB order.
+            let mut tids: Vec<u32> = (0..num_terms as u32).collect();
+            for i in (1..tids.len()).rev() {
+                let j = rng.range(i + 1);
+                tids.swap(i, j);
+            }
+
+            let mut max_doc = 0u64;
+            for tid in tids {
+                let num_blocks = 1 + rng.range(10);
+                let mut doc = if rng.range(4) == 0 {
+                    0
+                } else {
+                    rng.range(20) as u64
+                };
+                let mut blocks = Vec::with_capacity(num_blocks);
+                let mut flat = Vec::new();
+                for _ in 0..num_blocks {
+                    let bsize = 1 + rng.range(12);
+                    // Skew block amplitude sharply so BMW frequently skips blocks.
+                    let amp = if rng.range(5) == 0 {
+                        5.0 + rng.f64_unit() * 5.0
+                    } else {
+                        0.05 + rng.f64_unit() * 0.8
+                    };
+                    let mut blk = Vec::with_capacity(bsize);
+                    for _ in 0..bsize {
+                        let s = (0.01 + rng.f64_unit()) * amp;
+                        blk.push((doc, s));
+                        flat.push((doc, s));
+                        max_doc = max_doc.max(doc);
+                        doc += 1 + rng.range(4) as u64;
+                    }
+                    blocks.push(blk);
+                    doc += rng.range(30) as u64;
+                }
+                term_blocks.push((tid, blocks));
+                raw_terms.push((tid, flat));
+            }
+
+            let filter = match case % 4 {
+                0 => EntityFilter::All,
+                1 => {
+                    // Selective sorted IDs (< 256)
+                    let mut ids = Vec::new();
+                    for d in 0..=max_doc {
+                        if rng.range(5) == 0 && ids.len() < 40 {
+                            ids.push(d);
+                        }
+                    }
+                    EntityFilter::from_sorted_ids(ids)
+                }
+                2 => {
+                    // Force Bitset path directly
+                    let words_len = (max_doc as usize / 64) + 1;
+                    let mut words = vec![0u64; words_len];
+                    for d in 0..=max_doc {
+                        if rng.range(2) == 0 {
+                            words[(d as usize) >> 6] |= 1u64 << (d & 63);
+                        }
+                    }
+                    EntityFilter::Bitset {
+                        words: Arc::new(words),
+                    }
+                }
+                _ => {
+                    // SortedIds with > 0 elements (non-selective or selective)
+                    let mut ids = Vec::new();
+                    for d in 0..=max_doc {
+                        if rng.range(3) == 0 {
+                            ids.push(d);
+                        }
+                    }
+                    EntityFilter::SortedIds(Arc::new(ids))
+                }
+            };
+
+            let all_ranked = brute_force_rank(&raw_terms, &filter);
+            let top_k = 1 + rng.range(15);
+
+            let make_cursors = || {
+                let ctr = Arc::new(AtomicUsize::new(0));
+                term_blocks
+                    .iter()
+                    .map(|(tid, blks)| MockBlockCursor::new(*tid, blks.clone(), ctr.clone()))
+                    .collect::<Vec<_>>()
+            };
+
+            let assert_bit_eq = |label: &str, got: &[(f64, u64)], exp: &[(f64, u64)]| {
+                assert_eq!(
+                    got.len(),
+                    exp.len(),
+                    "case {case} ({label}): len mismatch got={} exp={}",
+                    got.len(),
+                    exp.len()
+                );
+                for (idx, (&(gs, gd), &(es, ed))) in got.iter().zip(exp.iter()).enumerate() {
+                    assert_eq!(
+                        (gd, gs.to_bits()),
+                        (ed, es.to_bits()),
+                        "case {case} ({label}) idx {idx}: got=({gd}, {gs:?}) exp=({ed}, {es:?})"
+                    );
+                }
+            };
+
+            // 1. Plain top-k
+            let got = maxscore_top_k(make_cursors(), top_k, &filter).unwrap();
+            let exp: Vec<(f64, u64)> = all_ranked.iter().copied().take(top_k).collect();
+            assert_bit_eq("top_k", &got, &exp);
+
+            // 2. Threshold (exact doc score, strict & inclusive) + top-k with floor
+            let threshold = if !all_ranked.is_empty() {
+                all_ranked[rng.range(all_ranked.len())].0
+            } else {
+                0.5
+            };
+            let inclusive = case % 2 == 0;
+            let exp_thr: Vec<(f64, u64)> = all_ranked
+                .iter()
+                .copied()
+                .filter(|&(s, _)| {
+                    if inclusive {
+                        s >= threshold
+                    } else {
+                        s > threshold
+                    }
+                })
+                .collect();
+
+            let got_thr = maxscore_above_threshold_with_cancel(
+                make_cursors(),
+                threshold,
+                inclusive,
+                &filter,
+                None,
+            )
+            .unwrap();
+            assert_bit_eq("threshold", &got_thr, &exp_thr);
+
+            let got_floor_topk = maxscore_top_k_with_floor_and_cancel(
+                make_cursors(),
+                top_k,
+                Some((threshold, inclusive)),
+                &filter,
+                None,
+            )
+            .unwrap();
+            let exp_floor_topk: Vec<(f64, u64)> = exp_thr.into_iter().take(top_k).collect();
+            assert_bit_eq("floor_top_k", &got_floor_topk, &exp_floor_topk);
+        }
     }
 }

@@ -453,6 +453,22 @@ impl PostingCursor for Bm25Cursor {
             Self::Blocks(c) => c.block_end_doc_id(),
         }
     }
+
+    #[inline]
+    fn shallow_seek(&mut self, target_doc_id: u64) -> Result<()> {
+        match self {
+            Self::Bpt(c) => c.shallow_seek(target_doc_id),
+            Self::Blocks(c) => c.shallow_seek(target_doc_id),
+        }
+    }
+
+    #[inline]
+    fn ensure_current_decoded(&mut self) -> Result<()> {
+        match self {
+            Self::Bpt(c) => c.ensure_current_decoded(),
+            Self::Blocks(c) => c.ensure_current_decoded(),
+        }
+    }
 }
 
 /// A single entity hit returned by [`Bm25Index::search_top_k`].
