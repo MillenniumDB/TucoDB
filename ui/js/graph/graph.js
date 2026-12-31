@@ -157,10 +157,10 @@ export function createGraph({ source, ref, onError }) {
     }
     if (crowded) onError(new Error(`Only ${MAX_EDGES.toLocaleString("en-US")} edges fit in view: some were left out`));
     if (!added.length && !joined) return { nodes: 0, edges: 0 };
-    if (!known.size) { relink(); placing.first(); }
+    if (added.length) { relink(); placing.first(added, !known.size); } // before anything is drawn
     changed();
     if (added.length) {
-      placing.added(added, !known.size);
+      placing.added(!known.size);
       // On its own time: nothing waits for it
       if (graph.nodes.length <= COUNTED) graph.count(added).catch(onError);
       else graph.countLater();

@@ -5,11 +5,12 @@ import * as dbs from "../dbs.js";
 import { button, h } from "../dom.js";
 import { icon } from "../icons.js";
 import { removeEdges } from "./ask.js";
-import { fade, inOrder, labelColor, slices, typeColor } from "./colors.js";
+import { inOrder, labelColor, typeColor } from "./colors.js";
+import { glyph as drawGlyph } from "./glyph.js";
 import { holdButton } from "./hold.js";
 import { createNeighbors } from "./neighbors.js";
 import { keepFocus } from "./refocus.js";
-import { hideTensor } from "./tensor.js";
+import { hideTensor } from "../tensor.js";
 import { copyWith, propertyRows } from "./values.js";
 
 const FILTER = 12; // properties before there is a filter for them
@@ -31,14 +32,7 @@ export function createCard({ graph, getDb, show }) {
 
   // ---------- Pieces ----------
 
-  function glyph(node, big = false) {
-    const colors = slices(getDb(), node).map((c) => fade(c));
-    const part = 360 / colors.length;
-    const gap = big ? 5 : 0;
-    const wheel = colors.map((c, i) => `${c} ${i * part + gap}deg ${(i + 1) * part - gap}deg, var(--s1) ${(i + 1) * part - gap}deg ${(i + 1) * part + gap}deg`);
-    return h("i", { class: big ? "g-glyph big" : "g-glyph", "aria-hidden": "true", style: { background: colors.length < 2 ? colors[0] : `conic-gradient(from ${45 - part / 2}deg, ${wheel.join(", ")})` } });
-  }
-
+  const glyph = (node, big) => drawGlyph(getDb(), node, big);
   const chip = (text, color) => h("span", { class: "g-chip", style: { "--c": color }, text });
   const closeBtn = () => button({ icon: "x", size: "sm", title: "Close (Esc)", onClick: () => graph.select(null) });
   /** What is pointed at in the card is shown on the graph. */

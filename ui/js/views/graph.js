@@ -63,7 +63,7 @@ export function create(params = {}) {
     note.hidden = !(hidden || (none && !graph.reading));
     if (note.hidden) return;
     note.replaceChildren(...(hidden ? [h("b", { text: "Everything is hidden" }), h("span", { text: "Bring it back from the legend." })]
-      : [h("b", { text: "Nothing here yet" }), h("span", { text: "Run a query and press Graph over its results." })]));
+      : [h("b", { text: "Nothing here yet" }), h("span", { text: "Search the database, or run a query and press Graph over its results." })]));
   }
 
   function drawStatus() {
@@ -98,6 +98,11 @@ export function create(params = {}) {
   // ---------- Keys ----------
 
   function onKey(e) {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      toolbar.search();
+      return;
+    }
     if (e.target.matches("input") || e.ctrlKey || e.metaKey || e.altKey) return;
     const { selected } = graph;
     if (e.key === "Escape" && selected && !document.querySelector(".menu-wrap.open")) { graph.select(null); stage.focus(); }

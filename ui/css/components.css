@@ -168,6 +168,7 @@
 .menu button[aria-checked="true"] { color: var(--tx); }
 .menu button.strong { font-weight: 650; color: var(--tx); }
 .menu button[style*="--ink"] > .ic { color: var(--ink); }
+.menu .ic.mark { display: grid; place-items: center; }
 .menu-note { margin: 0; padding: 5px 9px 7px; font-size: 12px; color: var(--tx3); }
 .menu hr { border: 0; height: 1px; margin: 4px 2px; background: var(--line); }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }

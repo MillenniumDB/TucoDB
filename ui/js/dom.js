@@ -102,7 +102,7 @@ export function menu(trigger, items, { align } = {}) {
 /**
  * Menu entries: { icon, label, hint, kbd, act, checked, disabled, danger, onClick } or "-".
  * kbd: its shortcut, written "Ctrl+Shift+Enter" (platform.js).
- * count: how many things it is about, at the right.
+ * mark: an element in the icon's place. count: how many things it is about, at the right.
  * { heading } is a title over the entries after it, and { note } a line that only says something.
  * strong: it stands out from those after it; ink: a CSS color for its icon.
  * An entry with items: [...] is a submenu, opened on hover, click or Right arrow (Left closes it).
@@ -110,8 +110,8 @@ export function menu(trigger, items, { align } = {}) {
  */
 function menuItems(items, close) {
   // If any entry has an icon, the others get an empty slot, so all labels line up.
-  const slot = items.some((it) => it !== "-" && (it.icon || it.swatch)) ? () => h("i", { class: "ic", "aria-hidden": "true" }) : () => null; // an <i>: menu spans stretch
-  const lead = (it) => (it.icon ? icon(it.icon, it.color ? `coll-${it.color}` : "") : it.swatch ? h("i", { class: `ic swatch coll-${it.swatch}`, "aria-hidden": "true" }) : slot());
+  const slot = items.some((it) => it !== "-" && (it.icon || it.swatch || it.mark)) ? () => h("i", { class: "ic", "aria-hidden": "true" }) : () => null; // an <i>: menu spans stretch
+  const lead = (it) => (it.mark ? h("i", { class: "ic mark", "aria-hidden": "true" }, it.mark) : it.icon ? icon(it.icon, it.color ? `coll-${it.color}` : "") : it.swatch ? h("i", { class: `ic swatch coll-${it.swatch}`, "aria-hidden": "true" }) : slot());
   return items.map((it) => it === "-" ? h("hr") : it.heading ? h("div", { class: "pick-group", text: it.heading }) : it.note ? menuNote(it) : it.items ? submenu(it, slot, close) : h("button", {
     type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
     class: [it.danger && "danger", it.strong && "strong"].filter(Boolean).join(" ") || null, style: it.ink ? { "--ink": it.ink } : null, disabled: it.disabled, data: it.act ? { act: it.act } : null,

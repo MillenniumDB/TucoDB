@@ -6,12 +6,11 @@ import { typeName } from "../dbs.js";
 import { button, h } from "../dom.js";
 import { copyText, formatValue, plainValue } from "../format.js";
 import { icon } from "../icons.js";
-import { tensorBars } from "./tensor.js";
+import { hasBars, isTensor, tensorBars } from "../tensor.js";
 
 const LONG = 220; // characters shown before "Show all"
 const ITEMS = 5;  // and items of a list
 
-const isTensor = (v) => v?.constructor?.name === "Tensor";
 const isDict = (v) => v !== null && typeof v === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 const none = (text) => h("i", { class: "g-none", text });
 const inline = (v) => (v === null ? none("null") : Array.isArray(v) || isDict(v) ? JSON.stringify(plainValue(v)) : copyText(v));
@@ -20,7 +19,7 @@ const inline = (v) => (v === null ? none("null") : Array.isArray(v) || isDict(v)
 const fold = ({ open, toggle }, more) => h("button", { type: "button", class: "g-more", text: open ? "Show less" : more, onClick: toggle });
 
 const DRAWINGS = [
-  { is: isTensor, draw: (v, { name }) => ({ el: v.dim <= 8 ? h("code", { class: "g-few", text: `[${v.toArray().map((x) => +x.toFixed(4)).join(", ")}]` }) : tensorBars(v, name), wide: true }) },
+  { is: isTensor, draw: (v, { name }) => ({ el: !hasBars(v) ? h("code", { class: "g-few", text: `[${v.toArray().map((x) => +x.toFixed(4)).join(", ")}]` }) : tensorBars(v, name), wide: true }) },
   { is: Array.isArray, draw: drawList },
   { is: isDict, draw: (v) => (Object.keys(v).length ? { el: tree(v), wide: true } : { el: none("empty") }) },
   { is: (v) => typeof v === "string", draw: drawText },

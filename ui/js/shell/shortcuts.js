@@ -36,6 +36,11 @@ const GROUPS = [
     ["Copy", "Ctrl+C"],
     ["Show the full value", "Enter"],
   ]],
+  ["Graph", [
+    ["Search the database", "Ctrl+F"],
+    ["Fit to view", "F"],
+    ["Remove from view", "Del"],
+  ]],
   ["General", [
     ["Import data", "Alt+I"],
     ["Sidebar", "Ctrl+B"],

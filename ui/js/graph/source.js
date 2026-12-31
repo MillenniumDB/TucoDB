@@ -18,7 +18,7 @@ const FASTER = 25; // a scan reads this many edges or nodes in the time of one l
 
 /** A node as MQL writes it in a pattern: ("Ada Lovelace"), (_n42), (0xfacade) or a UUID. */
 const FIXED = /^(_n\d+|0x[0-9a-f]+|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
-const at = (node) => {
+export const at = (node) => {
   const name = String(node.ref);
   return `(${FIXED.test(name) ? name : JSON.stringify(name)})`;
 };

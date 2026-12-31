@@ -187,8 +187,9 @@ Done when CI is green and the public URL works in Chrome, Firefox and Safari.
 - [ ] **3. Access and parameters**: manage tokens, adapt to what a token allows, query parameters per tab, Playwright tests in CI
 - [ ] **4. Graph view**, from mockups
   - [x] Graph tab: nodes and edges of a query's result (Graph button), of a database (Explorer, rail) or none; legend with ticks, Fade and Hide; names; card of a node or edge; expand one node or all, arrange, remove unconnected nodes, clear view. Drawn with sigma.js 4 at every size, up to 100,000 nodes
-  - [ ] Search and suggestions
-  - [ ] Tensor bars in the results table
+  - [x] Search: one box for IDs, words and values, with Nodes/Edges, Regex and filters; it adds what is picked
+  - [x] Suggestions: one list over the graph (`js/graph/suggestions.js`)
+  - [x] Tensor bars in the results table
   - [x] Places are found by our own layout (`js/graph/layout/`) in a worker, for every size
 
 ## Backlog (after v1)

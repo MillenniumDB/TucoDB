@@ -42,9 +42,9 @@ export function createSuggestions({ graph }) {
 
   function row(one) {
     const { text, label } = one.read();
-    const close = () => { graph.unsuggest(one.key); one.close?.(); };
+    const close = (e) => { e.currentTarget.closest(".g-stage").focus({ preventScroll: true }); graph.unsuggest(one.key); one.close?.(); };
     return h("div", { class: "g-tip g-glass", data: { key: one.key } }, h("span", { text }),
-      label && h("button", { type: "button", class: "g-mini", disabled: graph.reading, text: label, onClick: () => one.act() }),
+      label && h("button", { type: "button", class: "g-mini", disabled: graph.reading, text: label, onClick: (e) => { e.currentTarget.closest(".g-stage").focus({ preventScroll: true }); one.act(); } }),
       one.key !== "said" && button({ icon: "x", size: "sm", title: "Close", onClick: close }));
   }
 

@@ -231,15 +231,15 @@ export async function remove(db) {
 const schemas = new WeakMap(); // db -> { p: Promise<{ nodeLabels, edgeLabels, keys }>, epoch: its server's then }
 
 /** Run a read query and return all its rows. */
-export async function rowsOf(db, text) {
+export async function rowsOf(db, text, options) {
   const rows = [];
-  await eachRow(db, text, (row) => rows.push(row));
+  await eachRow(db, text, (row) => rows.push(row), options);
   return rows;
 }
 
-/** Call fn with every row of a statement, without keeping them. */
-export async function eachRow(db, text, fn) {
-  const res = await db.run(text, { batchSize: 10_000 });
+/** Call fn with every row of a statement, without keeping them. options: { signal }. */
+export async function eachRow(db, text, fn, { signal } = {}) {
+  const res = await db.run(text, { batchSize: 10_000, signal });
   try {
     for (let b = await res.next(10_000); b.rows.length; b = await res.next(10_000)) {
       b.rows.forEach(fn);

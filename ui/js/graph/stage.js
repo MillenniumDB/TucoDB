@@ -138,9 +138,10 @@ export function createStage({ graph, getDb, covered, beside, onExpand, onMenu, o
     else fitNext = true; // not on screen yet
   }
 
-  /** Go to a node or edge if it can't be seen now, or anyway. */
+  /** Go to a node or edge if it can't be seen now, or anyway; null: only give the stage the keys. */
   function show(x, anyway = false) {
-    if (!on) return;
+    if (!x) el.focus({ preventScroll: true });
+    if (!on || !x) return;
     const ends = (x.node ? [x.node] : [x.edge.s, x.edge.t]).map(graph.placeOf);
     if (!anyway && !ends.some(on.cam.outside)) return;
     const [a, b] = [ends[0], ends.at(-1)];

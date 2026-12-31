@@ -1,21 +1,22 @@
 // Where nodes are and where they go. The places are found in a worker (layout/), so the page never waits for them;
 // when they are ready everything goes there at once, gliding if the graph is not too large.
 
-import { arrange } from "./layout/arrange.js";
+import { arrange, arrangeApart } from "./layout/arrange.js";
 
 const ROUGH = 1000;  // nodes: more, when they are the first ones, are shown in rough places meanwhile
+const FEW = 150;     // new nodes on their own: these get their place at once
 const GLIDE = 4000;  // nodes and edges: with more, moving all of them on every frame is too slow
 
 /** A graph as layout/arrange.js wants it. */
-function problem(nodes, isKnown) {
+function problem(nodes, isKnown, placeOf) {
   const at = new Map(nodes.map((n, i) => [n, i]));
   const pairs = [];
   for (const [n, i] of at) for (const m of n.near) if (at.get(m) > i) pairs.push(i, at.get(m));
   return {
     count: nodes.length,
     pairs: Int32Array.from(pairs),
-    x: Float64Array.from(nodes, (n) => n.x),
-    y: Float64Array.from(nodes, (n) => n.y),
+    x: Float64Array.from(nodes, (n) => placeOf(n)[0]),
+    y: Float64Array.from(nodes, (n) => placeOf(n)[1]),
     known: isKnown && Uint8Array.from(nodes, (n) => (isKnown(n) ? 1 : 0)),
   };
 }
@@ -80,9 +81,19 @@ export function addPlacing(graph, { tell, onError }) {
     if (!nodes.length) return;
     open();
     running = { nodes, all, what: all ? "arranged" : "placed" };
-    const data = problem(nodes, all ? null : (n) => !loose.has(n));
+    const data = problem(nodes, all ? null : (n) => !loose.has(n), graph.placeOf);
     worker.postMessage(data, [data.pairs.buffer, data.x.buffer, data.y.buffer]);
     tell("placing");
+  }
+
+  /** New nodes that nothing joins to the others appear where they stay. */
+  function putApart() {
+    const nodes = graph.nodes.filter((n) => !n.off);
+    const data = problem(nodes, (n) => !loose.has(n), graph.placeOf);
+    for (const i of arrangeApart(data, FEW)) {
+      [nodes[i].x, nodes[i].y] = [data.x[i], data.y[i]];
+      loose.delete(nodes[i]);
+    }
   }
 
   /** Whether places are being found. */
@@ -103,17 +114,19 @@ export function addPlacing(graph, { tell, onError }) {
   };
 
   return {
-    /** Call when new nodes are there and joined, before anything is drawn. */
-    first() {
-      if (graph.nodes.length <= ROUGH) return;
-      const data = problem(graph.nodes, null);
+    /** Call when new nodes are there and joined, before anything is drawn. alone: there are no others. */
+    first(added, alone) {
+      for (const n of added) loose.add(n);
+      if (!alone && !running) putApart();
+      if (!alone || graph.nodes.length <= ROUGH) return;
+      const data = problem(graph.nodes, null, graph.placeOf);
       arrange({ ...data, rough: true });
       graph.nodes.forEach((n, i) => { [n.x, n.y] = [data.x[i], data.y[i]]; });
     },
-    /** Find a place for these new nodes. alone: there are no others. */
-    added(nodes, alone) {
-      for (const n of nodes) loose.add(n);
-      find(alone);
+    /** Then, find a place for those that don't have one yet. */
+    added(alone) {
+      if (alone || loose.size) find(alone);
+      else setTimeout(() => tell("placed")); // once whoever added them is done
     },
   };
 }

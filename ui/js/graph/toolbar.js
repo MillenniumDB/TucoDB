@@ -5,6 +5,7 @@ import { icon } from "../icons.js";
 import { typeColor } from "./colors.js";
 import { holdButton } from "./hold.js";
 import { createNamesPanel } from "./names-panel.js";
+import { createSearchBox } from "./search-box.js";
 
 const upTo = (n) => `+${n.toLocaleString("en-US")}`;
 
@@ -22,7 +23,8 @@ function expandItems(graph, db) {
   ];
 }
 
-export function createToolbar({ graph, getDb }) {
+export function createToolbar({ graph, getDb, show }) {
+  const search = createSearchBox({ graph, getDb, show });
   const panel = createNamesPanel({ graph });
   const namesBtn = h("button", { type: "button", class: "btn sm", title: "What nodes and edges are called", "aria-haspopup": "dialog", "aria-expanded": "false", onClick: () => openNames(panel.el.hidden) },
     icon("tag"), "Names", icon("chevD", "small"));
@@ -33,7 +35,7 @@ export function createToolbar({ graph, getDb }) {
   expandBtn.addEventListener("click", () => { drawExpand(); if (graph.uncounted()) graph.reads(graph.countAll); });
   const looseBtn = button({ icon: "broom", label: "Remove unconnected nodes", size: "sm", onClick: () => graph.removeUnconnected() });
   const clearBtn = holdButton({ icon: "x", label: "Clear view", title: "Hold to take everything out of view. The database doesn't change.", onDone: () => graph.clear() });
-  const el = h("div", { class: "toolbar g-tools" }, namesWrap, expandMenu, arrangeBtn, looseBtn, h("div", { class: "grow" }), clearBtn);
+  const el = h("div", { class: "toolbar g-tools" }, search.el, namesWrap, expandMenu, arrangeBtn, looseBtn, h("div", { class: "grow" }), clearBtn);
 
   function openNames(on) {
     panel.el.hidden = !on;
@@ -62,6 +64,6 @@ export function createToolbar({ graph, getDb }) {
   }
   const off = graph.on((what) => { if (what === "graph") draw(); if (what === "counts" && expandMenu.classList.contains("open")) drawExpand(); });
   draw();
-  return { el, dispose() { document.removeEventListener("pointerdown", onDown, true); panel.dispose(); off(); } };
+  return { el, search: search.focus, dispose() { search.dispose(); document.removeEventListener("pointerdown", onDown, true); panel.dispose(); off(); } };
 }
 
