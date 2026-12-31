@@ -1,7 +1,5 @@
 # Multi-Graph Queries in MQL — User Guide & Specification
 
-> **Status:** Draft user guide and language specification. Multi-graph MQL is not yet implemented; this document defines the user-facing rules, syntax, and border cases before implementation begins.
-
 TucoDB keeps a strict **`1 .db = 1 graph`** storage rule. Every `.db` file remains a self-contained property graph in the existing `v1.0` format. Multi-graph MQL lets a single query read from (and optionally write to one of) multiple named `.db` graphs at once—without changing the on-disk format or breaking any existing single-graph query.
 
 **Contents:**

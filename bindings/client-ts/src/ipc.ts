@@ -13,6 +13,41 @@ const STREAM_HEADER_SIZE = 8;
 const MESSAGE_HEADER_SIZE = 8;
 const COL_DESC_SIZE = 40;
 const COL_FLAG_HAS_VALIDITY = 0x01;
+const COL_FLAG_HAS_GRAPH = 0x02;
+
+function formatScopedEdge(id: bigint, graph: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(graph)) {
+    return `_e${id.toString()}@${graph}`;
+  }
+  const escaped = graph.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `_e${id.toString()}@"${escaped}"`;
+}
+
+function decodeEdgeGraphDict(buf: Uint8Array): string[] {
+  if (buf.byteLength < 2) {
+    throw new DatabaseError("Truncated TIPC edge graph dictionary", "ERR_TUCODB_IPC");
+  }
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const count = dv.getUint16(0, true);
+  if (count === 0) {
+    throw new DatabaseError("Empty TIPC edge graph dictionary", "ERR_TUCODB_IPC");
+  }
+  let pos = 2;
+  const out: string[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    if (pos + 4 > buf.byteLength) {
+      throw new DatabaseError("Truncated TIPC edge graph dictionary entry", "ERR_TUCODB_IPC");
+    }
+    const glen = dv.getUint32(pos, true);
+    pos += 4;
+    if (pos + glen > buf.byteLength) {
+      throw new DatabaseError("Truncated TIPC edge graph name", "ERR_TUCODB_IPC");
+    }
+    out[i] = utf8Decoder.decode(buf.subarray(pos, pos + glen));
+    pos += glen;
+  }
+  return out;
+}
 
 const MSG_SCHEMA = 1;
 const MSG_RECORD_BATCH = 2;
@@ -191,6 +226,15 @@ function decodeMixedAt(bytes: Uint8Array, state: { pos: number }): QueryValue {
       state.pos += 8;
       return `_e${id.toString()}`;
     }
+    case 15: {
+      const id = dv.getBigUint64(state.pos, true);
+      state.pos += 8;
+      const glen = dv.getUint32(state.pos, true);
+      state.pos += 4;
+      const graph = utf8Decoder.decode(bytes.subarray(state.pos, state.pos + glen));
+      state.pos += glen;
+      return formatScopedEdge(id, graph);
+    }
     case 10: {
       // Node: id(u64) + name_kind(u8) + name_len(u32) + payload
       state.pos += 8; // skip internal u64 id
@@ -246,7 +290,12 @@ function decodeMixedAt(bytes: Uint8Array, state: { pos: number }): QueryValue {
       }
       return out;
     }
-    case 14: {
+    case 14:
+    case 16: {
+      if (tag === 16) {
+        const glen = dv.getUint32(state.pos, true);
+        state.pos += 4 + glen;
+      }
       const nNodes = dv.getUint32(state.pos, true);
       state.pos += 4;
       const nodes: string[] = new Array(nNodes);
@@ -318,6 +367,8 @@ export class ColumnView implements Iterable<QueryValue> {
   private _f64?: Float64Array;
   private _f32?: Float32Array;
   private _offsets?: Uint32Array;
+  private readonly _graphDict: string[] | null;
+  private _graphIndices?: Uint16Array;
 
   constructor(
     name: string,
@@ -329,6 +380,7 @@ export class ColumnView implements Iterable<QueryValue> {
     buf0: Uint8Array,
     buf1: Uint8Array,
     buf2: Uint8Array,
+    graphDict: string[] | null = null,
   ) {
     this.name = name;
     this.encoding = encoding;
@@ -339,6 +391,7 @@ export class ColumnView implements Iterable<QueryValue> {
     this._buf0 = buf0;
     this._buf1 = buf1;
     this._buf2 = buf2;
+    this._graphDict = graphDict;
   }
 
   /** Returns `true` if row `index` is non-null. */
@@ -459,8 +512,23 @@ export class ColumnView implements Iterable<QueryValue> {
         const offsets = this._getOffsets(this._buf0);
         return utf8Decoder.decode(this._buf1.subarray(offsets[i], offsets[i + 1]));
       }
-      case ColumnEncoding.Edge:
-        return `_e${this.asUint64()![i].toString()}`;
+      case ColumnEncoding.Edge: {
+        const id = this.asUint64()![i];
+        if (this._graphDict !== null) {
+          let graph: string;
+          if (this._graphDict.length === 1 || this._buf2.byteLength === 0) {
+            graph = this._graphDict[0];
+          } else {
+            if (!this._graphIndices) {
+              const b = alignedSlice(this._buf2, 2);
+              this._graphIndices = new Uint16Array(b.buffer, b.byteOffset, this.length);
+            }
+            graph = this._graphDict[this._graphIndices[i]];
+          }
+          return formatScopedEdge(id, graph);
+        }
+        return `_e${id.toString()}`;
+      }
       case ColumnEncoding.Node: {
         const offsets = this._getOffsets(this._buf1);
         return decodeNodeName(this._buf2.subarray(offsets[i], offsets[i + 1]));
@@ -711,6 +779,13 @@ function decodeRecordBatchBody(columns: readonly string[], body: Uint8Array): Co
     const b1 = sliceBuf(b1Off, b1Len);
     const b2 = sliceBuf(b2Off, b2Len);
     validateColumnBuffers(encoding, numRows, dim, b0, b1);
+    let graphDict: string[] | null = null;
+    if (encoding === ColumnEncoding.Edge && (flags & COL_FLAG_HAS_GRAPH) !== 0) {
+      graphDict = decodeEdgeGraphDict(b1);
+      if (graphDict.length > 1 && b2.byteLength < numRows * 2) {
+        throw new DatabaseError("Truncated TIPC Edge graph indices buffer", "ERR_TUCODB_IPC");
+      }
+    }
 
     views[c] = new ColumnView(
       columns[c] ?? `col${c}`,
@@ -722,6 +797,7 @@ function decodeRecordBatchBody(columns: readonly string[], body: Uint8Array): Co
       b0,
       b1,
       b2,
+      graphDict,
     );
   }
   return new ColumnarBatch(columns, numRows, views);

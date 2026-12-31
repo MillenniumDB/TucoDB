@@ -198,6 +198,58 @@ impl ResolvedValue {
         })
     }
 
+    /// Converts a self-contained core [`tucodb::ResolvedValue`] (from [`tucodb::GraphWorkspace`])
+    /// into this binding's `ResolvedValue`.
+    pub fn from_core(value: tucodb::ResolvedValue) -> Self {
+        match value {
+            tucodb::ResolvedValue::Null => Self::Null,
+            tucodb::ResolvedValue::Int(i) => Self::Int(i),
+            tucodb::ResolvedValue::Double(f) => Self::Double(f),
+            tucodb::ResolvedValue::Decimal(d) => Self::Decimal(d),
+            tucodb::ResolvedValue::Bool(b) => Self::Bool(b),
+            tucodb::ResolvedValue::DateTime(dt) => Self::DateTime(dt),
+            tucodb::ResolvedValue::String(s)
+            | tucodb::ResolvedValue::Label(s)
+            | tucodb::ResolvedValue::Key(s) => Self::String(s),
+            tucodb::ResolvedValue::Node(n) => match &n.name {
+                NodeName::String(s) => Self::String(Arc::from(s.as_str())),
+                NodeName::Uint64(v) => Self::String(Arc::from(format!("_n{v}"))),
+                NodeName::Hex(bytes) => Self::HexBytes(bytes.clone()),
+                NodeName::Uuid(bytes) => Self::Uuid(*bytes),
+            },
+            tucodb::ResolvedValue::Edge(id) => Self::Edge(id),
+            tucodb::ResolvedValue::ScopedEdge { id, graph } => {
+                Self::String(Arc::from(tucodb::format_scoped_edge(id, Some(&graph))))
+            }
+            tucodb::ResolvedValue::List(items) => {
+                Self::List(items.into_iter().map(Self::from_core).collect())
+            }
+            tucodb::ResolvedValue::Dict(map) => Self::Dict(
+                map.into_iter()
+                    .map(|(k, v)| (k, Self::from_core(v)))
+                    .collect(),
+            ),
+            tucodb::ResolvedValue::Tensor(t) => Self::Tensor(t),
+            tucodb::ResolvedValue::Path(p) => {
+                if p.nodes.is_empty() {
+                    return Self::String(Arc::from("()"));
+                }
+                let mut out = format!("({})", p.nodes[0].name);
+                for (i, step) in p.steps.iter().enumerate() {
+                    if step.inverse {
+                        out.push_str(&format!("<-[:{}]-", step.label));
+                    } else {
+                        out.push_str(&format!("-[:{}]->", step.label));
+                    }
+                    if let Some(next_node) = p.nodes.get(i + 1) {
+                        out.push_str(&format!("({})", next_node.name));
+                    }
+                }
+                Self::String(Arc::from(out))
+            }
+        }
+    }
+
     /// Converts this resolved value into a native JavaScript value.
     pub fn to_js<'env>(&self, env: &'env Env) -> NapiResult<Unknown<'env>> {
         match self {

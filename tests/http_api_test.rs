@@ -1935,3 +1935,295 @@ async fn test_run_answers_any_statement_and_checks_its_role() {
     assert_eq!(run("Bearer nope", path, "RETURN 1").await.status, 401);
     srv.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_multi_graph_http_tipc_and_rbac() {
+    let dir = TempDir::new().unwrap();
+    let srv = start_server_multi(
+        dir.path().join("data"),
+        DatabaseConfig::default(),
+        ephemeral_cfg().with_admin_token("adm"),
+    )
+    .await
+    .unwrap();
+    let addr = srv.addr();
+    let admin = ("Authorization", "Bearer adm");
+
+    // Create 3 graphs (`social`, `org/finance`, `hr`) with NO `default` DB.
+    for (ns, name) in [(None, "social"), (Some("org"), "finance"), (None, "hr")] {
+        let body = match ns {
+            Some(n) => json!({ "namespace": n, "name": name }),
+            None => json!({ "name": name }),
+        };
+        let r = http_request(
+            addr,
+            "POST",
+            "/v1/dbs",
+            &[admin, ("Content-Type", "application/json")],
+            &serde_json::to_vec(&body).unwrap(),
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", r.text());
+    }
+
+    // Seed social, org/finance, hr
+    for (db_path, mql) in [
+        (
+            "/v1/dbs/social/execute",
+            r#"INSERT (Ada :Person {name: "Ada Lovelace"}), (Alan :Person {name: "Alan Turing"}), (Ada)-[:Knows]->(Alan)"#,
+        ),
+        (
+            "/v1/dbs/org/finance/execute",
+            r#"INSERT (Ada :Customer {tier: "gold"}), (Alan :Customer {tier: "silver"}), (Ada)-[:Paid {amount: 250}]->(Alan)"#,
+        ),
+        (
+            "/v1/dbs/hr/execute",
+            r#"INSERT (Ada :Employee {dept: "R&D"})"#,
+        ),
+    ] {
+        let r = http_request(
+            addr,
+            "POST",
+            db_path,
+            &[admin, ("Content-Type", "text/plain")],
+            mql.as_bytes(),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+    }
+
+    // 1. Single-graph `USE social` on `/v1/query`: edge MUST NOT carry `"graph"` field!
+    let single = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[
+            admin,
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &serde_json::to_vec(&json!({
+            "mql": "USE social MATCH (?a)-[?e :Knows]->(?b) RETURN ?e"
+        }))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(single.status, 200, "{}", single.text());
+    let single_edge = &single.json()["rows"][0][0];
+    assert_eq!(single_edge["$t"], "edge");
+    assert!(
+        single_edge.get("graph").is_none(),
+        "single-graph edge must omit graph: {single_edge}"
+    );
+
+    // 2. Multi-graph `POST /v1/query` typed JSON: edge MUST carry canonical `"graph": "org/finance"`!
+    let multi_q = r#"USE social
+        MATCH (?p :Person), GRAPH "org/finance" AS fin { (?p)-[?tx :Paid]->(?to) }
+        RETURN ?p@social.name AS ?name, ?tx, ?p@fin.tier AS ?tier"#;
+    let multi_json = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[
+            admin,
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &serde_json::to_vec(&json!({ "mql": multi_q })).unwrap(),
+    )
+    .await;
+    assert_eq!(multi_json.status, 200, "{}", multi_json.text());
+    let mrow = &multi_json.json()["rows"][0];
+    assert_eq!(mrow[0], "Ada Lovelace");
+    assert_eq!(mrow[1]["$t"], "edge");
+    assert_eq!(mrow[1]["graph"], "org/finance");
+    assert_eq!(mrow[2], "gold");
+
+    // 3. Multi-graph CSV formatting quotes namespaced edge graph (`_e0@"org/finance"`)
+    let multi_csv = http_request(
+        addr,
+        "POST",
+        "/v1/query",
+        &[
+            admin,
+            ("Content-Type", "text/plain"),
+            ("Accept", "text/csv"),
+        ],
+        multi_q.as_bytes(),
+    )
+    .await;
+    assert_eq!(multi_csv.status, 200, "{}", multi_csv.text());
+    assert!(
+        multi_csv.text().contains("_e0@\"\"org/finance\"\""),
+        "expected RFC4180-quoted namespaced edge in CSV: {}",
+        multi_csv.text()
+    );
+
+    // 4. Multi-graph TIPC unary & streaming (`UNION` of edges from 2 graphs -> ColumnEncoding::Edge + COL_FLAG_HAS_GRAPH)
+    let union_edges_q = r#"USE social MATCH (?a)-[?e :Knows]->(?b) RETURN ?e
+        UNION
+        USE "org/finance" MATCH (?a)-[?e :Paid]->(?b) RETURN ?e"#;
+    for endpoint in ["/v1/query", "/v1/query/stream"] {
+        let ipc_resp = http_request(
+            addr,
+            "POST",
+            endpoint,
+            &[
+                admin,
+                ("Content-Type", "text/plain"),
+                ("Accept", tucodb::IPC_MIME_TYPE),
+            ],
+            union_edges_q.as_bytes(),
+        )
+        .await;
+        assert_eq!(ipc_resp.status, 200, "{endpoint}: {}", ipc_resp.text());
+        let decoded = tucodb::decode_ipc_stream(&ipc_resp.body).unwrap();
+        assert!(decoded.error.is_none());
+        assert_eq!(decoded.total_rows, 2);
+        assert_eq!(
+            decoded.batches[0].encodings,
+            vec![tucodb::ColumnEncoding::Edge]
+        );
+        let rows = decoded.into_rows();
+        let graphs: Vec<String> = rows
+            .into_iter()
+            .map(|r| match &r[0] {
+                tucodb::ResolvedValue::ScopedEdge { graph, .. } => graph.to_string(),
+                other => panic!("expected ScopedEdge, got {other:?}"),
+            })
+            .collect();
+        assert!(graphs.contains(&"social".to_string()));
+        assert!(graphs.contains(&"org/finance".to_string()));
+    }
+
+    // 5. Multi-graph EXPLAIN & cross-graph ETL execute via `/v1/run`
+    let exp = http_request(
+        addr,
+        "POST",
+        "/v1/explain",
+        &[admin, ("Content-Type", "text/plain")],
+        multi_q.as_bytes(),
+    )
+    .await;
+    assert_eq!(exp.status, 200, "{}", exp.text());
+    assert!(exp.json()["text"].as_str().unwrap().contains("GraphScope"));
+
+    let etl = http_request(
+        addr,
+        "POST",
+        "/v1/run",
+        &[admin, ("Content-Type", "text/plain")],
+        br#"USE social MATCH (?p :Person), GRAPH "org/finance" { (?p) WHERE ?p.tier == "gold" } SET ?p.vip = true"#,
+    )
+    .await;
+    assert_eq!(etl.status, 200, "{}", etl.text());
+    assert_eq!(etl.json()["kind"], "update");
+    assert_eq!(etl.json()["summary"]["properties_set"], 1);
+
+    // 6. RBAC: token scoped to `social` ONLY can read `social`, but gets 403 on `org/finance` and `$g = "hr"`.
+    let tok_social = http_request(
+        addr,
+        "POST",
+        "/v1/tokens",
+        &[admin, ("Content-Type", "application/json")],
+        br#"{"label":"social-only","role":"read-only","graphs":["social"]}"#,
+    )
+    .await
+    .json();
+    let bearer_social = format!("Bearer {}", tok_social["token"].as_str().unwrap());
+
+    assert_eq!(
+        http_request(
+            addr,
+            "POST",
+            "/v1/query",
+            &[
+                ("Authorization", bearer_social.as_str()),
+                ("Content-Type", "text/plain"),
+            ],
+            b"USE social MATCH (?p :Person) RETURN ?p",
+        )
+        .await
+        .status,
+        200
+    );
+    assert_eq!(
+        http_request(
+            addr,
+            "POST",
+            "/v1/query",
+            &[
+                ("Authorization", bearer_social.as_str()),
+                ("Content-Type", "text/plain"),
+            ],
+            multi_q.as_bytes(),
+        )
+        .await
+        .status,
+        403
+    );
+
+    // Token scoped to `social` + `org/finance` read-only: can join them, CANNOT read `hr` via `$g`, CANNOT write!
+    let tok_pair = http_request(
+        addr,
+        "POST",
+        "/v1/tokens",
+        &[admin, ("Content-Type", "application/json")],
+        br#"{"label":"pair-ro","role":"read-only","graphs":["social","org/finance"]}"#,
+    )
+    .await
+    .json();
+    let bearer_pair = format!("Bearer {}", tok_pair["token"].as_str().unwrap());
+
+    assert_eq!(
+        http_request(
+            addr,
+            "POST",
+            "/v1/query",
+            &[
+                ("Authorization", bearer_pair.as_str()),
+                ("Content-Type", "text/plain"),
+            ],
+            multi_q.as_bytes(),
+        )
+        .await
+        .status,
+        200
+    );
+    assert_eq!(
+        http_request(
+            addr,
+            "POST",
+            "/v1/query",
+            &[
+                ("Authorization", bearer_pair.as_str()),
+                ("Content-Type", "application/json"),
+            ],
+            &serde_json::to_vec(&json!({
+                "mql": "USE social MATCH (?p :Person), GRAPH $g { (?p) } RETURN ?p",
+                "params": { "g": "hr" }
+            }))
+            .unwrap(),
+        )
+        .await
+        .status,
+        403
+    );
+    assert_eq!(
+        http_request(
+            addr,
+            "POST",
+            "/v1/execute",
+            &[
+                ("Authorization", bearer_pair.as_str()),
+                ("Content-Type", "text/plain"),
+            ],
+            br#"USE social MATCH (?p :Person), GRAPH "org/finance" { (?p) } SET ?p.x = 1"#,
+        )
+        .await
+        .status,
+        403
+    );
+
+    srv.shutdown().await;
+}

@@ -19,10 +19,10 @@ use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use tucodb::platform::time::Instant;
 use tucodb::{
     BulkImporter, DEFAULT_IPC_BATCH_SIZE, Database, DatabaseConfig, DatabaseStats, ExplainReport,
-    GraphCatalog, ImportConfig, ImportSummary, InterruptHook, IpcBatchBuffer, IpcStreamWriter,
-    MemFs, MutationSummary, OpenMode, OwnedWriteTransaction, QueryResult as EngineQueryResult,
-    RowStream as EngineRowStream, StatementOutput, ValueResolver as CoreValueResolver, Vfs,
-    encode_ipc_batch_buffer,
+    GraphCatalog, GraphWorkspace, ImportConfig, ImportSummary, InterruptHook, IpcBatchBuffer,
+    IpcStreamWriter, MemFs, MutationSummary, OpenMode, OwnedWriteTransaction,
+    QueryResult as EngineQueryResult, RowStream as EngineRowStream, StatementOutput,
+    ValueResolver as CoreValueResolver, Vfs, encode_ipc_batch_buffer,
 };
 use wasm_bindgen::prelude::*;
 
@@ -1659,6 +1659,112 @@ impl WasmDatabase {
     pub fn close(&mut self) {
         self.inner = None;
         self.overlay = None;
+    }
+}
+
+/// Multi-graph workspace mapping logical graph names to open `WasmDatabase` handles.
+#[wasm_bindgen]
+pub struct WasmWorkspace {
+    inner: Arc<GraphWorkspace>,
+}
+
+#[wasm_bindgen]
+impl WasmWorkspace {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(GraphWorkspace::new()),
+        }
+    }
+
+    pub fn attach(&self, name: &str, db: &WasmDatabase) -> Result<(), JsValue> {
+        let handle = Arc::clone(db.require_db()?);
+        self.inner.attach(name, handle).map_err(to_js_err)
+    }
+
+    pub fn detach(&self, name: &str) -> bool {
+        self.inner.detach(name).is_some()
+    }
+
+    #[wasm_bindgen(js_name = "setDefault")]
+    pub fn set_default(&self, name: &str) -> Result<(), JsValue> {
+        self.inner.set_default(name).map_err(to_js_err)
+    }
+
+    #[wasm_bindgen(js_name = "graphNames")]
+    pub fn graph_names(&self) -> Array {
+        let arr = Array::new();
+        for name in self.inner.list() {
+            arr.push(&JsValue::from_str(&name));
+        }
+        arr
+    }
+
+    pub fn query(&self, mql: &str, params: JsValue) -> Result<WasmQueryResult, JsValue> {
+        let rust_params = js_value_to_params(&params, 0)?;
+        let res = self
+            .inner
+            .query_with_params(mql, &rust_params)
+            .map_err(to_js_err)?;
+        let columns: Arc<[String]> = Arc::from(res.columns());
+        let rows: Vec<Vec<ResolvedValue>> = res
+            .into_rows()
+            .into_iter()
+            .map(|r| r.into_iter().map(ResolvedValue::from_core).collect())
+            .collect();
+        Ok(WasmQueryResult { columns, rows })
+    }
+
+    #[wasm_bindgen(js_name = "queryIpc")]
+    pub fn query_ipc(
+        &self,
+        mql: &str,
+        params: JsValue,
+        batch_size: Option<u32>,
+    ) -> Result<Uint8Array, JsValue> {
+        let rust_params = js_value_to_params(&params, 0)?;
+        let bsize = batch_size
+            .map(|b| b as usize)
+            .unwrap_or(DEFAULT_IPC_BATCH_SIZE);
+        let bytes = self
+            .inner
+            .query_ipc_with_params_and_cancel(
+                mql,
+                &rust_params,
+                bsize,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .map_err(to_js_err)?;
+        Ok(Uint8Array::from(bytes.as_slice()))
+    }
+
+    pub fn execute(&self, mql: &str, params: JsValue) -> Result<JsValue, JsValue> {
+        let rust_params = js_value_to_params(&params, 0)?;
+        let summary = self
+            .inner
+            .execute_with_params(mql, &rust_params)
+            .map_err(to_js_err)?;
+        mutation_summary_to_js(summary)
+    }
+
+    pub fn explain(
+        &self,
+        mql: &str,
+        params: JsValue,
+        analyze: Option<bool>,
+    ) -> Result<JsValue, JsValue> {
+        let rust_params = js_value_to_params(&params, 0)?;
+        let report = self
+            .inner
+            .explain_with_params(mql, &rust_params, analyze.unwrap_or(false))
+            .map_err(to_js_err)?;
+        explain_report_to_js(report)
+    }
+}
+
+impl Default for WasmWorkspace {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

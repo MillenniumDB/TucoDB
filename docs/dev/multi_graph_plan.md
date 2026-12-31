@@ -1,6 +1,6 @@
 # Multi-Graph MQL — Implementation Plan
 
-> **Companion specification:** [`multi_graph_guide.md`](multi_graph_guide.md)
+> **Companion specification:** [`../guides/multi-graph.md`](../guides/multi-graph.md)
 > **Branch:** `multi-graph`
 
 This document breaks down the implementation of multi-graph MQL (`1 .db = 1 graph`, coexisting `USE <g>`, `GRAPH <g> { ... }`, `CALL { [USE <g>] [WITH ...] ... }`, `@graph` qualification, `$param` graph names, and `COALESCE`) into six incremental milestones. Every milestone lands green with targeted tests and preserves zero-overhead single-graph execution.
@@ -78,16 +78,16 @@ Inside a single-graph `BGPIter`, `BindingId` and `Value::Node(NodeId)` use 6-byt
 - [x] **Tests:** Single-graph and multi-graph `CALL { ... }` tests (per-group Top-K, correlated aggregation, `OPTIONAL CALL`, `CALL BM25_SEARCH` enrichment, `UNION` inside `CALL`, nested `CALL`, and cross-graph ETL writes) in `tests/parser_test.rs` & `tests/multi_graph_test.rs`.
 
 ### Milestone 5 — Output Formatting, `TIPC`, Server, CLI, & Bindings
-- [ ] **Formatting & HTTP JSON** (`src/catalog/resolved.rs`, `src/server/codec.rs`, `src/query/expr/str_fn.rs`):
+- [x] **Formatting & HTTP JSON** (`src/catalog/resolved.rs`, `src/server/codec.rs`, `src/query/expr/str_fn.rs`, `src/cli/remote.rs`):
   - Keep `_e0`, `(Ada)-[_e0 :Paid]->(Alan)`, and `{"$t": "edge", "id": 0}` when the query touches 1 graph.
-  - Format `_e0@finance` (or `_e0@"org/team/finance"` using canonical graph name), `(Ada)-[_e0@finance :Paid]->(Alan)`, and `{"$t": "edge", "id": 0, "graph": "finance"}` when the query touches 2+ graphs.
-- [ ] **TIPC Wire Protocol** (`src/query/ipc.rs`, `bindings/{python,node,client-ts,wasm}/`, `ui/vendor/tipc/`, `docs/reference/ipc-protocol.md`):
-  - Single-graph streams remain byte-identical TIPC v1.
+  - Format `_e0@finance` (or `_e0@"org/team/finance"` using canonical graph name), `(Ada)-[_e0@finance :Paid]->(Alan)`, `{"$t": "edge", "id": 0, "graph": "finance"}`, and `"graph"` on multi-graph `Path` envelopes when the query touches 2+ graphs.
+- [x] **TIPC Wire Protocol** (`src/query/ipc.rs`, `bindings/{python,node,client-ts,wasm}/`, `ui/vendor/tipc/`, `docs/reference/ipc-protocol.md`):
+  - Single-graph streams remain byte-identical TIPC v1 (verified by `ipc_golden.tipc`).
   - Multi-graph streams set `COL_FLAG_HAS_GRAPH = 0x02` on `ColumnEncoding::Edge` (`buf1` = graph dictionary, `buf2` = `u16[n]` indices or empty when 1 graph) and emit `val_tag::QUALIFIED_EDGE` (`15`) / `val_tag::QUALIFIED_PATH` (`16`) in `Mixed`.
-- [ ] **Server, CLI, & Bindings** (`src/server/routes.rs`, `src/server/db_manager.rs`, `src/server/auth.rs`, `src/cli/query.rs`, `bindings/`):
-  - Server multi-graph query route & pre-execution RBAC checks on every referenced graph + sorted locking.
-  - CLI `--graph name=path.db` and `--dir <folder>` on `tucodb query`.
+- [x] **Server, CLI, & Bindings** (`src/server/routes.rs`, `src/server/stream.rs`, `src/cli/query.rs`, `bindings/{python,node,wasm}/`):
+  - Server multi-graph execution, NDJSON/CSV/TIPC streaming, & pre-execution RBAC checks on every referenced graph + canonical sorted locking.
+  - CLI `--graph name=path.db`, `--dir <folder>`, and `--default <name>` on `tucodb query`.
   - Embedded `Workspace` bindings in Python, Node.js, and WASM.
-- [ ] **Docs & E2E Tests:**
-  - Promote `docs/dev/multi_graph_guide.md` to `docs/guides/multi-graph.md`, update `docs/README.md` and `docs/reference/mql.md`.
-  - Add E2E multi-graph test fixtures under `integration_tests/`.
+- [x] **Docs & Tests:**
+  - Promoted `docs/dev/multi_graph_guide.md` to `docs/guides/multi-graph.md`, updated `docs/README.md`, `docs/reference/mql.md`, `docs/reference/ipc-protocol.md`, `docs/reference/http-api.md`, and `docs/guides/cli.md`.
+  - Added multi-graph HTTP/TIPC/RBAC tests in `tests/http_api_test.rs`, CLI `--graph`/`--dir` tests in `tests/cli_test.rs`, and TIPC round-trip tests in `src/query/ipc.rs`.

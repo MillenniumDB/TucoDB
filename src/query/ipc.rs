@@ -13,7 +13,7 @@
 //!   `List`/`Dict`/`Path` values.
 //! - **Zero external dependencies:** Compiles identically on native targets and `wasm32`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -45,6 +45,10 @@ pub const COLUMN_DESC_SIZE: usize = 40;
 
 /// Column flag indicating that a non-empty LSB-first validity bitmap is present (`null_count > 0`).
 pub const COL_FLAG_HAS_VALIDITY: u8 = 0x01;
+/// Column flag on `ColumnEncoding::Edge` indicating multi-graph provenance is present:
+/// `buf1` holds a graph-name dictionary (`count: u16` + `count` entries of `len: u32 + UTF-8`),
+/// and `buf2` holds `u16[n]` dictionary indices (empty when `count == 1`).
+pub const COL_FLAG_HAS_GRAPH: u8 = 0x02;
 
 /// Top-level message type tags inside a TIPC stream.
 #[repr(u8)]
@@ -156,6 +160,8 @@ mod val_tag {
     pub const LIST: u8 = 12;
     pub const DICT: u8 = 13;
     pub const PATH: u8 = 14;
+    pub const QUALIFIED_EDGE: u8 = 15;
+    pub const QUALIFIED_PATH: u8 = 16;
 }
 
 #[inline]
@@ -467,10 +473,11 @@ fn encode_schema_body_into(columns: &[String], body: &mut Vec<u8>) -> Result<()>
 
 /// Infers the tightest physical [`ColumnEncoding`] (and optional fixed tensor dim) from a
 /// contiguous column slice.
-fn infer_column_encoding_slice(col: &[ResolvedValue]) -> (ColumnEncoding, u16, u32) {
+fn infer_column_encoding_slice(col: &[ResolvedValue]) -> (ColumnEncoding, u16, u32, bool) {
     let mut enc: Option<ColumnEncoding> = None;
     let mut tensor_dim: Option<usize> = None;
     let mut null_count: u32 = 0;
+    let mut edge_has_graph: Option<bool> = None;
 
     for (row_idx, val) in col.iter().enumerate() {
         match val {
@@ -486,8 +493,20 @@ fn infer_column_encoding_slice(col: &[ResolvedValue]) -> (ColumnEncoding, u16, u
             ResolvedValue::String(_) => enc = merge_enc(enc, ColumnEncoding::Utf8),
             ResolvedValue::Label(_) => enc = merge_enc(enc, ColumnEncoding::Label),
             ResolvedValue::Key(_) => enc = merge_enc(enc, ColumnEncoding::Key),
-            ResolvedValue::Edge(_) => enc = merge_enc(enc, ColumnEncoding::Edge),
-            ResolvedValue::ScopedEdge { .. } => enc = Some(ColumnEncoding::Mixed),
+            ResolvedValue::Edge(_) => match edge_has_graph {
+                None | Some(false) => {
+                    edge_has_graph = Some(false);
+                    enc = merge_enc(enc, ColumnEncoding::Edge);
+                }
+                Some(true) => enc = Some(ColumnEncoding::Mixed),
+            },
+            ResolvedValue::ScopedEdge { .. } => match edge_has_graph {
+                None | Some(true) => {
+                    edge_has_graph = Some(true);
+                    enc = merge_enc(enc, ColumnEncoding::Edge);
+                }
+                Some(false) => enc = Some(ColumnEncoding::Mixed),
+            },
             ResolvedValue::Node(_) => enc = merge_enc(enc, ColumnEncoding::Node),
             ResolvedValue::Tensor(t) => {
                 let (want_enc, dim) = match t {
@@ -514,7 +533,7 @@ fn infer_column_encoding_slice(col: &[ResolvedValue]) -> (ColumnEncoding, u16, u
                     null_count += 1;
                 }
             }
-            return (ColumnEncoding::Mixed, 0, null_count);
+            return (ColumnEncoding::Mixed, 0, null_count, false);
         }
     }
 
@@ -525,7 +544,8 @@ fn infer_column_encoding_slice(col: &[ResolvedValue]) -> (ColumnEncoding, u16, u
         }
         _ => 0,
     };
-    (final_enc, extra, null_count)
+    let has_graph = final_enc == ColumnEncoding::Edge && edge_has_graph == Some(true);
+    (final_enc, extra, null_count, has_graph)
 }
 
 #[inline]
@@ -601,6 +621,7 @@ fn pad_arena_8(body: &mut Vec<u8>) {
 
 struct ColDescriptor {
     encoding: ColumnEncoding,
+    extra_flags: u8,
     extra: u16,
     null_count: u32,
     validity: (u32, u32),
@@ -611,11 +632,11 @@ struct ColDescriptor {
 
 #[inline]
 fn write_col_descriptor(body: &mut [u8], d: usize, desc: ColDescriptor) {
-    let flags = if desc.validity.1 > 0 {
+    let flags = (if desc.validity.1 > 0 {
         COL_FLAG_HAS_VALIDITY
     } else {
         0
-    };
+    }) | desc.extra_flags;
     body[d] = desc.encoding as u8;
     body[d + 1] = flags;
     body[d + 2..d + 4].copy_from_slice(&desc.extra.to_le_bytes());
@@ -636,7 +657,7 @@ fn encode_column_into_body(
     desc_off: usize,
     body: &mut Vec<u8>,
 ) -> Result<()> {
-    let (encoding, extra, inferred_nulls) = infer_column_encoding_slice(col);
+    let (encoding, extra, inferred_nulls, has_graph) = infer_column_encoding_slice(col);
     let missing_tail = n.saturating_sub(col.len()) as u32;
     let null_count = inferred_nulls + missing_tail;
 
@@ -646,6 +667,7 @@ fn encode_column_into_body(
             desc_off,
             ColDescriptor {
                 encoding: ColumnEncoding::Null,
+                extra_flags: 0,
                 extra: 0,
                 null_count: n as u32,
                 validity: (0, 0),
@@ -822,17 +844,83 @@ fn encode_column_into_body(
             pad_arena_8(body);
             let start = body.len();
             body.reserve(n * 8);
-            for v in col {
-                let id = match v {
-                    ResolvedValue::Edge(id) => *id,
-                    _ => 0,
-                };
-                body.extend_from_slice(&id.to_le_bytes());
+            if has_graph {
+                let mut dict_list: Vec<&str> = Vec::new();
+                let mut dict_map: HashMap<&str, u16> = HashMap::new();
+                let mut row_indices: Vec<u16> = Vec::with_capacity(n);
+
+                for v in col {
+                    match v {
+                        ResolvedValue::ScopedEdge { id, graph } => {
+                            body.extend_from_slice(&id.to_le_bytes());
+                            let idx = if let Some(&existing) = dict_map.get(graph.as_ref()) {
+                                existing
+                            } else {
+                                let new_idx = u16::try_from(dict_list.len()).map_err(|_| {
+                                    DatabaseError::QueryExecution(
+                                        "TIPC edge graph dictionary exceeds u16::MAX entries"
+                                            .into(),
+                                    )
+                                })?;
+                                dict_list.push(graph.as_ref());
+                                dict_map.insert(graph.as_ref(), new_idx);
+                                new_idx
+                            };
+                            row_indices.push(idx);
+                        }
+                        _ => {
+                            body.extend_from_slice(&0u64.to_le_bytes());
+                            row_indices.push(0);
+                        }
+                    }
+                }
+                if missing_tail > 0 {
+                    body.resize(start + n * 8, 0);
+                    row_indices.resize(n, 0);
+                }
+                b0_desc = (to_u32(start, "edge offset")?, to_u32(n * 8, "edge len")?);
+
+                // b1: graph dictionary (`count: u16` + `count` entries of `len: u32 + UTF-8`)
+                pad_arena_8(body);
+                let b1_start = body.len();
+                let count_u16 = dict_list.len() as u16;
+                body.extend_from_slice(&count_u16.to_le_bytes());
+                for g in &dict_list {
+                    body.extend_from_slice(&to_u32(g.len(), "edge graph name")?.to_le_bytes());
+                    body.extend_from_slice(g.as_bytes());
+                }
+                let b1_len = body.len() - b1_start;
+                b1_desc = (
+                    to_u32(b1_start, "edge graph dict offset")?,
+                    to_u32(b1_len, "edge graph dict len")?,
+                );
+
+                // b2: per-row u16 indices ONLY when > 1 distinct graph appears in this batch
+                if dict_list.len() > 1 {
+                    pad_arena_8(body);
+                    let b2_start = body.len();
+                    body.reserve(n * 2);
+                    for idx in row_indices {
+                        body.extend_from_slice(&idx.to_le_bytes());
+                    }
+                    b2_desc = (
+                        to_u32(b2_start, "edge graph idx offset")?,
+                        to_u32(n * 2, "edge graph idx len")?,
+                    );
+                }
+            } else {
+                for v in col {
+                    let id = match v {
+                        ResolvedValue::Edge(id) => *id,
+                        _ => 0,
+                    };
+                    body.extend_from_slice(&id.to_le_bytes());
+                }
+                if missing_tail > 0 {
+                    body.resize(start + n * 8, 0);
+                }
+                b0_desc = (to_u32(start, "edge offset")?, to_u32(n * 8, "edge len")?);
             }
-            if missing_tail > 0 {
-                body.resize(start + n * 8, 0);
-            }
-            b0_desc = (to_u32(start, "edge offset")?, to_u32(n * 8, "edge len")?);
         }
         ColumnEncoding::Node => {
             // b0: ids[n] (u64), b1: offsets[n+1] (u32), b2: name payloads
@@ -957,6 +1045,7 @@ fn encode_column_into_body(
         desc_off,
         ColDescriptor {
             encoding,
+            extra_flags: if has_graph { COL_FLAG_HAS_GRAPH } else { 0 },
             extra,
             null_count,
             validity: validity_desc,
@@ -1087,11 +1176,10 @@ fn write_mixed_value(out: &mut Vec<u8>, val: &ResolvedValue) -> Result<()> {
             out.extend_from_slice(&id.to_le_bytes());
         }
         ResolvedValue::ScopedEdge { id, graph } => {
-            // Temporary fallback until Milestone 5 introduces dedicated QUALIFIED_EDGE wire tags.
-            let formatted = crate::workspace::format_scoped_edge(*id, Some(graph));
-            out.push(val_tag::STRING);
-            out.extend_from_slice(&to_u32(formatted.len(), "scoped edge")?.to_le_bytes());
-            out.extend_from_slice(formatted.as_bytes());
+            out.push(val_tag::QUALIFIED_EDGE);
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&to_u32(graph.len(), "scoped edge graph")?.to_le_bytes());
+            out.extend_from_slice(graph.as_bytes());
         }
         ResolvedValue::Node(node) => {
             out.push(val_tag::NODE);
@@ -1118,7 +1206,13 @@ fn write_mixed_value(out: &mut Vec<u8>, val: &ResolvedValue) -> Result<()> {
             }
         }
         ResolvedValue::Path(path) => {
-            out.push(val_tag::PATH);
+            if let Some(graph) = &path.graph {
+                out.push(val_tag::QUALIFIED_PATH);
+                out.extend_from_slice(&to_u32(graph.len(), "path graph")?.to_le_bytes());
+                out.extend_from_slice(graph.as_bytes());
+            } else {
+                out.push(val_tag::PATH);
+            }
             out.extend_from_slice(&to_u32(path.nodes.len(), "path nodes")?.to_le_bytes());
             for node in &path.nodes {
                 write_mixed_node(out, node)?;
@@ -1493,12 +1587,58 @@ fn decode_record_batch_body(body: &[u8]) -> Result<DecodedBatch> {
             }
             ColumnEncoding::Edge => {
                 require_buf_len(b0, checked_byte_len(num_rows, 8, "Edge")?, "Edge")?;
-                for i in 0..num_rows {
-                    if !is_valid(validity, i) {
-                        col_vals.push(ResolvedValue::Null);
-                    } else {
-                        let id = u64::from_le_bytes(b0[i * 8..i * 8 + 8].try_into().unwrap());
-                        col_vals.push(ResolvedValue::Edge(id));
+                if (flags & COL_FLAG_HAS_GRAPH) != 0 {
+                    let mut dr = SliceReader::new(b1);
+                    let dict_count =
+                        u16::from_le_bytes(dr.read_bytes(2)?.try_into().unwrap()) as usize;
+                    if dict_count == 0 {
+                        return Err(DatabaseError::QueryExecution(
+                            "TIPC Edge column has COL_FLAG_HAS_GRAPH set with empty graph dictionary"
+                                .into(),
+                        ));
+                    }
+                    let mut dict: Vec<Arc<str>> = Vec::with_capacity(dict_count);
+                    for _ in 0..dict_count {
+                        let glen = dr.read_u32()? as usize;
+                        dict.push(Arc::from(dr.read_str(glen)?));
+                    }
+                    if dict_count > 1 {
+                        require_buf_len(
+                            b2,
+                            checked_byte_len(num_rows, 2, "Edge graph indices")?,
+                            "Edge graph indices",
+                        )?;
+                    }
+                    for i in 0..num_rows {
+                        if !is_valid(validity, i) {
+                            col_vals.push(ResolvedValue::Null);
+                        } else {
+                            let id = u64::from_le_bytes(b0[i * 8..i * 8 + 8].try_into().unwrap());
+                            let gidx = if dict_count == 1 || b2.is_empty() {
+                                0usize
+                            } else {
+                                u16::from_le_bytes(b2[i * 2..i * 2 + 2].try_into().unwrap())
+                                    as usize
+                            };
+                            let graph = dict.get(gidx).ok_or_else(|| {
+                                DatabaseError::QueryExecution(format!(
+                                    "TIPC Edge graph index {gidx} out of bounds (dict len {dict_count})"
+                                ))
+                            })?;
+                            col_vals.push(ResolvedValue::ScopedEdge {
+                                id,
+                                graph: Arc::clone(graph),
+                            });
+                        }
+                    }
+                } else {
+                    for i in 0..num_rows {
+                        if !is_valid(validity, i) {
+                            col_vals.push(ResolvedValue::Null);
+                        } else {
+                            let id = u64::from_le_bytes(b0[i * 8..i * 8 + 8].try_into().unwrap());
+                            col_vals.push(ResolvedValue::Edge(id));
+                        }
                     }
                 }
             }
@@ -1730,7 +1870,8 @@ fn read_mixed_node(r: &mut SliceReader<'_>) -> Result<ResolvedNode> {
 }
 
 fn read_mixed_value(r: &mut SliceReader<'_>) -> Result<ResolvedValue> {
-    match r.read_u8()? {
+    let tag = r.read_u8()?;
+    match tag {
         val_tag::NULL => Ok(ResolvedValue::Null),
         val_tag::BOOL => Ok(ResolvedValue::Bool(r.read_u8()? != 0)),
         val_tag::INT => Ok(ResolvedValue::Int(r.read_i64()?)),
@@ -1755,6 +1896,12 @@ fn read_mixed_value(r: &mut SliceReader<'_>) -> Result<ResolvedValue> {
             Ok(ResolvedValue::Key(Arc::from(r.read_str(len)?)))
         }
         val_tag::EDGE => Ok(ResolvedValue::Edge(r.read_u64()?)),
+        val_tag::QUALIFIED_EDGE => {
+            let id = r.read_u64()?;
+            let glen = r.read_u32()? as usize;
+            let graph = Arc::from(r.read_str(glen)?);
+            Ok(ResolvedValue::ScopedEdge { id, graph })
+        }
         val_tag::NODE => Ok(ResolvedValue::Node(Arc::new(read_mixed_node(r)?))),
         val_tag::TENSOR => Ok(ResolvedValue::Tensor(read_tensor_payload(r)?)),
         val_tag::LIST => {
@@ -1776,7 +1923,13 @@ fn read_mixed_value(r: &mut SliceReader<'_>) -> Result<ResolvedValue> {
             }
             Ok(ResolvedValue::Dict(map))
         }
-        val_tag::PATH => {
+        val_tag::PATH | val_tag::QUALIFIED_PATH => {
+            let graph = if tag == val_tag::QUALIFIED_PATH {
+                let glen = r.read_u32()? as usize;
+                Some(Arc::from(r.read_str(glen)?))
+            } else {
+                None
+            };
             let n_nodes = r.read_u32()? as usize;
             let mut nodes = Vec::with_capacity(n_nodes);
             for _ in 0..n_nodes {
@@ -1798,7 +1951,7 @@ fn read_mixed_value(r: &mut SliceReader<'_>) -> Result<ResolvedValue> {
             Ok(ResolvedValue::Path(Box::new(ResolvedPath {
                 nodes,
                 steps,
-                graph: None,
+                graph,
             })))
         }
         other => Err(DatabaseError::QueryExecution(format!(
@@ -2432,5 +2585,105 @@ mod tests {
             decoded.batches[0].columns[3][4],
             ResolvedValue::Double(f64::NEG_INFINITY)
         );
+    }
+
+    #[test]
+    fn round_trips_multi_graph_scoped_edges_and_qualified_paths() {
+        let cols: Vec<String> = [
+            "plain_edge",
+            "one_graph_edge",
+            "multi_graph_edge",
+            "mixed_col",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let n1 = Arc::new(ResolvedNode {
+            id: 0,
+            name: NodeName::String("Ada".into()),
+        });
+        let n2 = Arc::new(ResolvedNode {
+            id: 0,
+            name: NodeName::String("Alan".into()),
+        });
+        let qpath = ResolvedValue::Path(Box::new(ResolvedPath {
+            nodes: vec![Arc::clone(&n1), Arc::clone(&n2)],
+            steps: vec![ResolvedPathStep {
+                edge_id: 7,
+                label: Arc::from("Paid"),
+                inverse: false,
+            }],
+            graph: Some(Arc::from("org/team/finance")),
+        }));
+        let plain_path = ResolvedValue::Path(Box::new(ResolvedPath {
+            nodes: vec![Arc::clone(&n1), Arc::clone(&n2)],
+            steps: vec![ResolvedPathStep {
+                edge_id: 1,
+                label: Arc::from("Knows"),
+                inverse: false,
+            }],
+            graph: None,
+        }));
+
+        let rows = vec![
+            vec![
+                ResolvedValue::Edge(0),
+                ResolvedValue::ScopedEdge {
+                    id: 10,
+                    graph: Arc::from("finance"),
+                },
+                ResolvedValue::ScopedEdge {
+                    id: 1,
+                    graph: Arc::from("social"),
+                },
+                qpath.clone(),
+            ],
+            vec![
+                ResolvedValue::Null,
+                ResolvedValue::Null,
+                ResolvedValue::ScopedEdge {
+                    id: 2,
+                    graph: Arc::from("org/team/finance"),
+                },
+                ResolvedValue::List(vec![
+                    ResolvedValue::ScopedEdge {
+                        id: 99,
+                        graph: Arc::from("finance"),
+                    },
+                    ResolvedValue::Edge(5),
+                ]),
+            ],
+            vec![
+                ResolvedValue::Edge(42),
+                ResolvedValue::ScopedEdge {
+                    id: 11,
+                    graph: Arc::from("finance"),
+                },
+                ResolvedValue::Null,
+                plain_path.clone(),
+            ],
+        ];
+
+        let mut buf = Vec::new();
+        let mut writer = IpcStreamWriter::new(&mut buf);
+        writer.write_schema(&cols).unwrap();
+        writer.write_batch(cols.len(), &rows).unwrap();
+        writer.write_eos(rows.len() as u64, 1.5).unwrap();
+
+        let decoded = decode_ipc_stream(&buf).unwrap();
+        assert_eq!(decoded.columns, cols);
+        assert_eq!(decoded.batches.len(), 1);
+        assert_eq!(
+            decoded.batches[0].encodings,
+            vec![
+                ColumnEncoding::Edge,
+                ColumnEncoding::Edge,
+                ColumnEncoding::Edge,
+                ColumnEncoding::Mixed,
+            ]
+        );
+        let got_rows = decoded.into_rows();
+        assert_eq!(got_rows, rows);
     }
 }

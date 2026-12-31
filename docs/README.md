@@ -13,6 +13,7 @@
 | [Deploy on GCP (Cloud Run + GCS)](guides/gcp-cloud-run.md) | Step-by-step serverless Cloud Run + GCS deployment and HTTP/MCP usage guide |
 | [TypeScript client](../bindings/client-ts/README.md) | `@tucodb/client`, for Node.js and browsers |
 | [Importing data](guides/importing-data.md) | The `.qm` file format and bulk import |
+| [Multi-graph queries](guides/multi-graph.md) | Querying and joining across multiple `.db` files (`USE`, `GRAPH`, `CALL`, `@graph`, `COALESCE`) |
 | [Full-text and hybrid search](guides/full-text-search.md) | BM25 from import to ranked search, `BM25_SCORE`, stemming, fusion, `REINDEX` |
 
 ## Reference

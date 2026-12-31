@@ -113,8 +113,15 @@ export function decodeValue(v: unknown): QueryValue {
         return decodeDateTime(obj.kind as string, obj.v as string);
       case "node":
         return decodeNode(obj);
-      case "edge":
+      case "edge": {
+        const g = obj.graph;
+        if (typeof g === "string") {
+          if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(g)) return `_e${obj.id}@${g}`;
+          const escaped = g.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          return `_e${obj.id}@"${escaped}"`;
+        }
         return `_e${obj.id}`;
+      }
       case "label":
       case "key":
         return obj.v as string;

@@ -432,14 +432,24 @@ export class GraphEdge {
   declare private readonly _kind: "edge";
   /** Identifies the edge inside its database. */
   readonly id: number;
+  /** Canonical graph name in multi-graph queries (`undefined` for single-graph queries). */
+  readonly graph?: string;
 
-  constructor(id: number) {
+  constructor(id: number, graph?: string) {
     this.id = id;
+    if (graph !== undefined) {
+      this.graph = graph;
+    }
   }
 
-  /** The identifier of the edge in MQL, such as `_e12`. */
+  /** The identifier of the edge in MQL, such as `_e12` or `_e12@finance`. */
   toString(): string {
-    return `_e${this.id}`;
+    if (this.graph === undefined) return `_e${this.id}`;
+    if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(this.graph)) {
+      return `_e${this.id}@${this.graph}`;
+    }
+    const escaped = this.graph.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return `_e${this.id}@"${escaped}"`;
   }
 }
 
@@ -455,10 +465,15 @@ export interface GraphPathStep {
 export class GraphPath {
   readonly nodes: readonly GraphNode[];
   readonly steps: readonly GraphPathStep[];
+  /** Canonical graph name in multi-graph queries (`undefined` for single-graph queries). */
+  readonly graph?: string;
 
-  constructor(nodes: readonly GraphNode[], steps: readonly GraphPathStep[]) {
+  constructor(nodes: readonly GraphNode[], steps: readonly GraphPathStep[], graph?: string) {
     this.nodes = nodes;
     this.steps = steps;
+    if (graph !== undefined) {
+      this.graph = graph;
+    }
   }
 
   get start(): GraphNode {

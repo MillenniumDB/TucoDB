@@ -16,9 +16,10 @@ use napi::bindgen_prelude::{Array, AsyncTask, Buffer, JsObjectValue, Object, Unk
 use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
 use tucodb::{
-    BulkImporter, Database, DatabaseConfig, DatabaseError as RustDatabaseError, DatabaseStats,
-    ExplainReport, GraphCatalog, ImportConfig, ImportSummary, IpcBatchBuffer, MutationSummary,
-    OwnedWriteTransaction, Params, QueryResult as EngineQueryResult, RowStream as EngineRowStream,
+    BulkImporter, DEFAULT_IPC_BATCH_SIZE, Database, DatabaseConfig,
+    DatabaseError as RustDatabaseError, DatabaseStats, ExplainReport, GraphCatalog, GraphWorkspace,
+    ImportConfig, ImportSummary, IpcBatchBuffer, MutationSummary, OwnedWriteTransaction, Params,
+    QueryResult as EngineQueryResult, RowStream as EngineRowStream,
     ValueResolver as CoreValueResolver, encode_ipc_batch_buffer,
 };
 
@@ -1573,6 +1574,145 @@ impl JsDatabase {
     #[napi(getter)]
     pub fn is_closed(&self) -> bool {
         self.inner.is_none()
+    }
+}
+
+/// Multi-graph workspace mapping logical graph names to open `Database` handles.
+#[napi(js_name = "Workspace")]
+pub struct JsWorkspace {
+    inner: Arc<GraphWorkspace>,
+}
+
+#[napi]
+impl JsWorkspace {
+    #[napi(constructor)]
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(GraphWorkspace::new()),
+        }
+    }
+
+    #[napi]
+    pub fn attach(&self, name: String, db: &JsDatabase) -> Result<()> {
+        let handle = db.active_db()?;
+        self.inner.attach(&name, handle).map_err(to_napi_err)
+    }
+
+    #[napi]
+    pub fn detach(&self, name: String) -> bool {
+        self.inner.detach(&name).is_some()
+    }
+
+    #[napi]
+    pub fn set_default(&self, name: String) -> Result<()> {
+        self.inner.set_default(&name).map_err(to_napi_err)
+    }
+
+    #[napi]
+    pub fn graph_names(&self) -> Vec<String> {
+        self.inner.list()
+    }
+
+    #[napi]
+    pub fn query(
+        &self,
+        mql: String,
+        params: Option<Object<'_>>,
+        cancel_token: Option<&JsCancelToken>,
+    ) -> Result<QueryResult> {
+        let rust_params = match params {
+            Some(obj) => js_object_to_params(&obj)?,
+            None => Params::new(),
+        };
+        let cancel = cancel_token
+            .map(|t| Arc::clone(&t.flag))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let res = self
+            .inner
+            .query_with_params_and_cancel(&mql, &rust_params, cancel)
+            .map_err(to_napi_err)?;
+        let columns: Arc<[String]> = Arc::from(res.columns());
+        let rows: Vec<Vec<ResolvedValue>> = res
+            .into_rows()
+            .into_iter()
+            .map(|r| r.into_iter().map(ResolvedValue::from_core).collect())
+            .collect();
+        Ok(QueryResult { columns, rows })
+    }
+
+    #[napi]
+    pub fn query_ipc(
+        &self,
+        mql: String,
+        params: Option<Object<'_>>,
+        batch_size: Option<u32>,
+        cancel_token: Option<&JsCancelToken>,
+    ) -> Result<Buffer> {
+        let rust_params = match params {
+            Some(obj) => js_object_to_params(&obj)?,
+            None => Params::new(),
+        };
+        let cancel = cancel_token
+            .map(|t| Arc::clone(&t.flag))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let bsize = batch_size
+            .map(|b| b as usize)
+            .unwrap_or(DEFAULT_IPC_BATCH_SIZE);
+        let bytes = self
+            .inner
+            .query_ipc_with_params_and_cancel(&mql, &rust_params, bsize, cancel)
+            .map_err(to_napi_err)?;
+        Ok(Buffer::from(bytes))
+    }
+
+    #[napi]
+    pub fn execute(
+        &self,
+        mql: String,
+        params: Option<Object<'_>>,
+        cancel_token: Option<&JsCancelToken>,
+    ) -> Result<JsMutationSummary> {
+        let rust_params = match params {
+            Some(obj) => js_object_to_params(&obj)?,
+            None => Params::new(),
+        };
+        let cancel = cancel_token
+            .map(|t| Arc::clone(&t.flag))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let summary = self
+            .inner
+            .execute_with_params_and_cancel(&mql, &rust_params, cancel)
+            .map_err(to_napi_err)?;
+        Ok(JsMutationSummary::from_rust(summary))
+    }
+
+    #[napi]
+    pub fn explain(
+        &self,
+        mql: String,
+        params: Option<Object<'_>>,
+        options: Option<ExplainOptions>,
+        cancel_token: Option<&JsCancelToken>,
+    ) -> Result<JsExplainReport> {
+        let rust_params = match params {
+            Some(obj) => js_object_to_params(&obj)?,
+            None => Params::new(),
+        };
+        let analyze = options.and_then(|o| o.analyze).unwrap_or(false);
+        let cancel = cancel_token
+            .map(|t| Arc::clone(&t.flag))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let report = self
+            .inner
+            .explain_with_params_and_cancel(&mql, &rust_params, analyze, cancel)
+            .map_err(to_napi_err)?;
+        Ok(JsExplainReport::from_rust(report))
+    }
+}
+
+impl Default for JsWorkspace {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

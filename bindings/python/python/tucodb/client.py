@@ -186,6 +186,14 @@ def _decode_value(v: Any) -> Any:
             if tag == "node":
                 return _decode_node(v)
             if tag == "edge":
+                g = v.get("graph")
+                if isinstance(g, str):
+                    if g and (g[0].isalpha() or g[0] == "_") and all(
+                        ch.isalnum() or ch in ("_", "-") for ch in g
+                    ):
+                        return f"_e{v['id']}@{g}"
+                    escaped = g.replace("\\", "\\\\").replace('"', '\\"')
+                    return f'_e{v["id"]}@"{escaped}"'
                 return f"_e{v['id']}"
             if tag in ("label", "key"):
                 return v["v"]

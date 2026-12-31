@@ -192,21 +192,36 @@ export class GraphNode {
 export class GraphEdge {
     /** Identifies the edge inside its database. */
     id;
-    constructor(id) {
+    /** Canonical graph name in multi-graph queries (`undefined` for single-graph queries). */
+    graph;
+    constructor(id, graph) {
         this.id = id;
+        if (graph !== undefined) {
+            this.graph = graph;
+        }
     }
-    /** The identifier of the edge in MQL, such as `_e12`. */
+    /** The identifier of the edge in MQL, such as `_e12` or `_e12@finance`. */
     toString() {
-        return `_e${this.id}`;
+        if (this.graph === undefined)
+            return `_e${this.id}`;
+        if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(this.graph)) {
+            return `_e${this.id}@${this.graph}`;
+        }
+        const escaped = this.graph.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        return `_e${this.id}@"${escaped}"`;
     }
 }
 /** A path in a result: `steps[i]` joins `nodes[i]` and `nodes[i + 1]`. */
 export class GraphPath {
     nodes;
     steps;
-    constructor(nodes, steps) {
+    graph;
+    constructor(nodes, steps, graph) {
         this.nodes = nodes;
         this.steps = steps;
+        if (graph !== undefined) {
+            this.graph = graph;
+        }
     }
     get start() {
         return this.nodes[0];

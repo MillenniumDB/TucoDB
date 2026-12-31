@@ -476,3 +476,20 @@ export declare class IpcStreamDecoder {
 }
 
 export declare function decodeIpcStream(bytes: Uint8Array): IpcResult;
+
+export declare class Workspace {
+  constructor();
+  attach(name: string, db: Database): void;
+  detach(name: string): boolean;
+  setDefault(name: string): void;
+  graphNames(): string[];
+  query(mql: string, params?: Params, cancelToken?: CancelToken): QueryResult;
+  queryIpc(mql: string, params?: Params, batchSize?: number, cancelToken?: CancelToken): Buffer;
+  execute(mql: string, params?: Params, cancelToken?: CancelToken): MutationSummary;
+  explain(
+    mql: string,
+    params?: Params,
+    options?: ExplainOptions,
+    cancelToken?: CancelToken,
+  ): ExplainReport;
+}

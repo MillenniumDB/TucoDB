@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{StatementKind, ValueResolver};
+use crate::query::logical::graph::{ScannedGraphs, scan_query_graphs};
+use crate::query::parser::lexer::{Lexer, TokenKind};
+use crate::{GraphWorkspace, Params, StatementKind, ValueResolver, query_uses_multi_graph_syntax};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::header::{
@@ -34,7 +36,8 @@ use super::error::ApiError;
 use super::state::AppState;
 use super::stream::{
     spawn_csv_query_stream, spawn_ipc_query_stream, spawn_ndjson_query_stream,
-    spawn_qm_export_stream, spawn_snapshot_stream,
+    spawn_qm_export_stream, spawn_snapshot_stream, spawn_workspace_csv_stream,
+    spawn_workspace_ipc_stream, spawn_workspace_ndjson_stream,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
@@ -1375,6 +1378,75 @@ async fn handle_schema(
     Ok(Json(dto))
 }
 
+/// Detects multi-graph MQL syntax (`USE`, `GRAPH { ... }`, `@graph`), enforces RBAC across every
+/// referenced graph before opening any database, and builds an ephemeral [`GraphWorkspace`].
+///
+/// Returns `Ok(None)` for ordinary single-graph statements so single-graph routes keep their
+/// zero-overhead fast path.
+async fn prepare_multi_graph_workspace(
+    state: &Arc<AppState>,
+    identity: &AuthIdentity,
+    default_db_name: &str,
+    mql: &str,
+    params: &Params,
+    require_write: bool,
+) -> Result<Option<(Arc<GraphWorkspace>, ScannedGraphs)>, ApiError> {
+    if !query_uses_multi_graph_syntax(mql) {
+        return Ok(None);
+    }
+
+    let scanned = scan_query_graphs(mql, params, Some(default_db_name))
+        .map_err(|e| ApiError::bad_request("PARSE_ERROR", e))?;
+
+    // Pre-execution RBAC: verify read permission on EVERY referenced graph and write permission
+    // on the single write target (when executing a write statement).
+    for g in &scanned.read_graphs {
+        identity.require_read(g)?;
+    }
+    if require_write {
+        if state.db_manager.is_read_only() {
+            return Err(ApiError::forbidden(
+                "READ_ONLY",
+                "Server is running in read-only mode",
+            ));
+        }
+        let write_target = scanned.write_graph.as_deref().ok_or_else(|| {
+            ApiError::bad_request(
+                "QUERY_EXECUTION",
+                "Execute endpoint requires an update statement (INSERT/SET/REMOVE/DELETE/DDL)",
+            )
+        })?;
+        identity.require_write(write_target)?;
+    }
+
+    let mut graph_names = scanned.read_graphs.clone();
+    if let Some(ref wg) = scanned.write_graph
+        && !graph_names.iter().any(|n| n == wg)
+    {
+        graph_names.push(wg.clone());
+    }
+    graph_names.sort();
+    graph_names.dedup();
+
+    let manager = Arc::clone(&state.db_manager);
+    let default_owned = default_db_name.to_string();
+    let ws = run_blocking_with_timeout(state, state.config.default_timeout, move |_, _| {
+        let ws = GraphWorkspace::new();
+        for g in &graph_names {
+            let db = manager.get(g)?;
+            ws.attach(g, db).map_err(|e| ApiError::from_db(e, false))?;
+        }
+        if graph_names.iter().any(|n| n == &default_owned) {
+            ws.set_default(&default_owned)
+                .map_err(|e| ApiError::from_db(e, false))?;
+        }
+        Ok(Arc::new(ws))
+    })
+    .await?;
+
+    Ok(Some((ws, scanned)))
+}
+
 async fn default_query(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1392,13 +1464,91 @@ async fn handle_query(
     req: QueryRequest,
 ) -> Result<Response, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
-    identity.require_read(&name)?;
     let resp_fmt = negotiate_query_format(&headers);
     let params = decode_params(req.params.as_ref())?;
     let timeout = state.effective_timeout(req.timeout_ms);
     let format = req.format;
     let batch_size = req.batch_size.unwrap_or(crate::DEFAULT_IPC_BATCH_SIZE);
     let mql = req.mql;
+
+    if let Some((ws, _)) =
+        prepare_multi_graph_workspace(&state, &identity, &name, &mql, &params, false).await?
+    {
+        if resp_fmt == QueryResponseFormat::Ipc {
+            let bytes = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
+                ws.query_ipc_with_params_and_cancel(&mql, &params, batch_size, cancel)
+                    .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))
+            })
+            .await?;
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            resp.headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(crate::IPC_MIME_TYPE));
+            return Ok(resp);
+        }
+
+        let max_rows = state.config.max_result_rows;
+        if resp_fmt == QueryResponseFormat::Csv {
+            let csv = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
+                let res = ws
+                    .query_with_params_and_cancel(&mql, &params, cancel)
+                    .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+                if let Some(limit) = max_rows
+                    && res.len() > limit
+                {
+                    return Err(ApiError::payload_too_large(format!(
+                        "Query result exceeded maximum limit of {limit} rows; add LIMIT or use /query/stream"
+                    )));
+                }
+                let mut out = String::new();
+                write_csv_row(&mut out, res.columns());
+                for row in res.into_rows() {
+                    let cells: Vec<String> = row.iter().map(format_csv_cell).collect();
+                    write_csv_row(&mut out, &cells);
+                }
+                Ok(out)
+            })
+            .await?;
+            let mut resp = (StatusCode::OK, csv).into_response();
+            resp.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/csv; charset=utf-8"),
+            );
+            return Ok(resp);
+        }
+
+        let resp = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
+            let started = Instant::now();
+            let res = ws
+                .query_with_params_and_cancel(&mql, &params, cancel)
+                .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+            if let Some(limit) = max_rows
+                && res.len() > limit
+            {
+                return Err(ApiError::payload_too_large(format!(
+                    "Query result exceeded maximum limit of {limit} rows; add LIMIT or use /query/stream"
+                )));
+            }
+            let columns = res.columns().to_vec();
+            let rows: Vec<Vec<JsonValue>> = res
+                .into_rows()
+                .into_iter()
+                .map(|r| {
+                    r.iter()
+                        .map(|v| encode_resolved_value(v, format))
+                        .collect()
+                })
+                .collect();
+            Ok(QueryResponse {
+                columns,
+                rows,
+                elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            })
+        })
+        .await?;
+        return Ok(Json(resp).into_response());
+    }
+
+    identity.require_read(&name)?;
     let manager = Arc::clone(&state.db_manager);
 
     if resp_fmt == QueryResponseFormat::Ipc {
@@ -1528,10 +1678,60 @@ async fn handle_query_stream(
     req: StreamQueryRequest,
 ) -> Result<Response, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
-    identity.require_read(&name)?;
     let resp_fmt = negotiate_query_format(&headers);
     let params = decode_params(req.params.as_ref())?;
     let timeout = state.effective_timeout(req.timeout_ms);
+
+    if let Some((ws, _)) =
+        prepare_multi_graph_workspace(&state, &identity, &name, &req.mql, &params, false).await?
+    {
+        let permit = state.acquire_permit().await?;
+        let cancel_token = state.new_cancel_token();
+        let (body, content_type) = match resp_fmt {
+            QueryResponseFormat::Ipc => (
+                spawn_workspace_ipc_stream(
+                    ws,
+                    req.mql,
+                    params,
+                    req.batch_size,
+                    timeout,
+                    cancel_token,
+                    permit,
+                ),
+                HeaderValue::from_static(crate::IPC_MIME_TYPE),
+            ),
+            QueryResponseFormat::Csv => (
+                spawn_workspace_csv_stream(
+                    ws,
+                    req.mql,
+                    params,
+                    req.batch_size,
+                    timeout,
+                    cancel_token,
+                    permit,
+                ),
+                HeaderValue::from_static("text/csv; charset=utf-8"),
+            ),
+            QueryResponseFormat::Json => (
+                spawn_workspace_ndjson_stream(
+                    ws,
+                    req.mql,
+                    params,
+                    req.format,
+                    req.batch_size,
+                    timeout,
+                    cancel_token,
+                    permit,
+                ),
+                HeaderValue::from_static("application/x-ndjson"),
+            ),
+        };
+        let mut resp = Response::new(body);
+        resp.headers_mut().insert(CONTENT_TYPE, content_type);
+        return Ok(resp);
+    }
+
+    identity.require_read(&name)?;
 
     // Resolve the database handle up front so 404/validation errors return proper HTTP status codes
     // before streaming headers are committed.
@@ -1605,6 +1805,30 @@ async fn handle_execute(
     req: ExecuteRequest,
 ) -> Result<Json<ExecuteResponse>, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
+    let params = decode_params(req.params.as_ref())?;
+    let timeout = state.effective_timeout(req.timeout_ms);
+    let mql = req.mql;
+
+    if let Some((ws, scanned)) =
+        prepare_multi_graph_workspace(&state, &identity, &name, &mql, &params, true).await?
+    {
+        let write_target = scanned.write_graph.unwrap_or_else(|| name.clone());
+        let manager = Arc::clone(&state.db_manager);
+        let resp = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
+            let started = Instant::now();
+            let summary = ws
+                .execute_with_params_and_cancel(&mql, &params, cancel)
+                .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+            manager.notify_write(&write_target)?;
+            Ok(ExecuteResponse {
+                summary: MutationSummaryDto::from(summary),
+                elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            })
+        })
+        .await?;
+        return Ok(Json(resp));
+    }
+
     identity.require_write(&name)?;
     if state.db_manager.is_read_only() {
         return Err(ApiError::forbidden(
@@ -1612,9 +1836,6 @@ async fn handle_execute(
             "Server is running in read-only mode",
         ));
     }
-    let params = decode_params(req.params.as_ref())?;
-    let timeout = state.effective_timeout(req.timeout_ms);
-    let mql = req.mql;
     let manager = Arc::clone(&state.db_manager);
 
     let resp = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
@@ -1656,15 +1877,36 @@ async fn handle_run(
     name: String,
     req: StreamQueryRequest,
 ) -> Result<Response, ApiError> {
-    authenticate_headers(&state, &headers)?.require_read(&name)?;
+    let identity = authenticate_headers(&state, &headers)?;
     let params = decode_params(req.params.as_ref())?;
-    let manager = Arc::clone(&state.db_manager);
-    let (mql, db_name) = (req.mql.clone(), name.clone());
-    let timeout = state.effective_timeout(req.timeout_ms);
-    let kind = run_blocking_with_timeout(&state, timeout, move |_, _| {
-        Ok(manager.get(&db_name)?.statement_kind(&mql, &params)?)
-    })
-    .await?;
+    let kind = if query_uses_multi_graph_syntax(&req.mql) {
+        let tokens = Lexer::new(&req.mql)
+            .tokenize()
+            .map_err(|e| ApiError::bad_request("PARSE_ERROR", e))?;
+        if matches!(
+            tokens.first().map(|t| &t.kind),
+            Some(TokenKind::Ident(s)) if s.eq_ignore_ascii_case("EXPLAIN")
+        ) {
+            StatementKind::Explain
+        } else {
+            let scanned = scan_query_graphs(&req.mql, &params, Some(&name))
+                .map_err(|e| ApiError::bad_request("PARSE_ERROR", e))?;
+            if scanned.write_graph.is_some() {
+                StatementKind::Update
+            } else {
+                StatementKind::Query
+            }
+        }
+    } else {
+        identity.require_read(&name)?;
+        let manager = Arc::clone(&state.db_manager);
+        let (mql, db_name) = (req.mql.clone(), name.clone());
+        let timeout = state.effective_timeout(req.timeout_ms);
+        run_blocking_with_timeout(&state, timeout, move |_, _| {
+            Ok(manager.get(&db_name)?.statement_kind(&mql, &params)?)
+        })
+        .await?
+    };
 
     match kind {
         StatementKind::Query => handle_query_stream(state, headers, name, req).await,
@@ -1814,11 +2056,28 @@ async fn handle_explain(
     req: ExplainRequest,
 ) -> Result<Json<ExplainResponse>, ApiError> {
     let identity = authenticate_headers(&state, &headers)?;
-    identity.require_read(&name)?;
     let params = decode_params(req.params.as_ref())?;
     let timeout = state.effective_timeout(req.timeout_ms);
     let mql = req.mql;
     let analyze = req.analyze;
+
+    if let Some((ws, _)) =
+        prepare_multi_graph_workspace(&state, &identity, &name, &mql, &params, false).await?
+    {
+        let report_dto = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
+            let report = ws
+                .explain_with_params_and_cancel(&mql, &params, analyze, cancel)
+                .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))?;
+            Ok(ExplainReportDto::from(report))
+        })
+        .await?;
+        return Ok(Json(ExplainResponse {
+            text: report_dto.text.clone(),
+            report: report_dto,
+        }));
+    }
+
+    identity.require_read(&name)?;
     let manager = Arc::clone(&state.db_manager);
 
     let report_dto = run_blocking_with_timeout(&state, timeout, move |_, timed_out| {

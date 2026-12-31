@@ -15,10 +15,11 @@ use pyo3::exceptions::{PyIndexError, PyKeyError, PyTimeoutError, PyTypeError, Py
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyDict, PyList};
 use tucodb::{
-    BulkImporter, Database, DatabaseConfig, DatabaseError as RustDatabaseError, DatabaseStats,
-    ExplainReport, GraphCatalog, ImportConfig, ImportSummary, IpcBatchBuffer, MutationSummary,
-    OwnedWriteTransaction, Params, QueryResult, RowStream as EngineRowStream,
-    ValueResolver as CoreValueResolver, encode_ipc_batch_buffer,
+    BulkImporter, DEFAULT_IPC_BATCH_SIZE, Database, DatabaseConfig,
+    DatabaseError as RustDatabaseError, DatabaseStats, ExplainReport, GraphCatalog, GraphWorkspace,
+    ImportConfig, ImportSummary, IpcBatchBuffer, MutationSummary, OwnedWriteTransaction, Params,
+    QueryResult, RowStream as EngineRowStream, ValueResolver as CoreValueResolver,
+    encode_ipc_batch_buffer,
 };
 
 use crate::errors::{DatabaseError, QueryCancelledError, register_exceptions, to_py_err};
@@ -1478,6 +1479,144 @@ fn import_stdin(
     Ok(PyImportSummary::from_rust(summary, total_secs))
 }
 
+/// Multi-graph workspace mapping logical graph names to open [`Database`] handles.
+#[pyclass(name = "Workspace")]
+pub struct PyWorkspace {
+    inner: Arc<GraphWorkspace>,
+}
+
+#[pymethods]
+impl PyWorkspace {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(GraphWorkspace::new()),
+        }
+    }
+
+    /// Attaches an open [`Database`] under `name` (plain identifier or `org/team/name`).
+    fn attach(&self, name: &str, db: &PyDatabase) -> PyResult<()> {
+        let handle = db.active_db()?;
+        self.inner.attach(name, handle).map_err(to_py_err)
+    }
+
+    /// Detaches `name`, returning `True` if it was attached.
+    fn detach(&self, name: &str) -> bool {
+        self.inner.detach(name).is_some()
+    }
+
+    /// Sets the default graph used for unqualified `MATCH` / updates without `USE`.
+    fn set_default(&self, name: &str) -> PyResult<()> {
+        self.inner.set_default(name).map_err(to_py_err)
+    }
+
+    /// Returns the sorted list of attached graph names.
+    fn graph_names(&self) -> Vec<String> {
+        self.inner.list()
+    }
+
+    /// Executes a single- or multi-graph read query (`USE`, `GRAPH { ... }`, `CALL { ... }`, `@graph`).
+    #[pyo3(signature = (mql, params=None, *, cancel_token=None))]
+    fn query(
+        &self,
+        py: Python<'_>,
+        mql: String,
+        params: Option<&Bound<'_, PyDict>>,
+        cancel_token: Option<&PyCancelToken>,
+    ) -> PyResult<PyQueryResult> {
+        let rust_params = match params {
+            Some(dict) => py_dict_to_params(dict)?,
+            None => Params::new(),
+        };
+        let cancel = cancel_token
+            .map(|t| Arc::clone(&t.flag))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let ws = Arc::clone(&self.inner);
+        let res = py
+            .detach(move || ws.query_with_params_and_cancel(&mql, &rust_params, cancel))
+            .map_err(to_py_err)?;
+        let columns: Arc<[String]> = Arc::from(res.columns());
+        let rows: Vec<Vec<ResolvedValue>> = res
+            .into_rows()
+            .into_iter()
+            .map(|r| r.into_iter().map(ResolvedValue::from_core).collect())
+            .collect();
+        Ok(PyQueryResult { columns, rows })
+    }
+
+    /// Executes a single- or multi-graph read query and returns raw TIPC binary bytes.
+    #[pyo3(signature = (mql, params=None, *, batch_size=None, cancel_token=None))]
+    fn query_ipc(
+        &self,
+        py: Python<'_>,
+        mql: String,
+        params: Option<&Bound<'_, PyDict>>,
+        batch_size: Option<usize>,
+        cancel_token: Option<&PyCancelToken>,
+    ) -> PyResult<Py<PyBytes>> {
+        let rust_params = match params {
+            Some(dict) => py_dict_to_params(dict)?,
+            None => Params::new(),
+        };
+        let cancel = cancel_token
+            .map(|t| Arc::clone(&t.flag))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let bsize = batch_size.unwrap_or(DEFAULT_IPC_BATCH_SIZE);
+        let ws = Arc::clone(&self.inner);
+        let bytes = py
+            .detach(move || ws.query_ipc_with_params_and_cancel(&mql, &rust_params, bsize, cancel))
+            .map_err(to_py_err)?;
+        Ok(PyBytes::new(py, &bytes).unbind())
+    }
+
+    /// Executes a single- or multi-graph update statement (atomic on its single write target).
+    #[pyo3(signature = (mql, params=None, *, cancel_token=None))]
+    fn execute(
+        &self,
+        py: Python<'_>,
+        mql: String,
+        params: Option<&Bound<'_, PyDict>>,
+        cancel_token: Option<&PyCancelToken>,
+    ) -> PyResult<PyMutationSummary> {
+        let rust_params = match params {
+            Some(dict) => py_dict_to_params(dict)?,
+            None => Params::new(),
+        };
+        let cancel = cancel_token
+            .map(|t| Arc::clone(&t.flag))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let ws = Arc::clone(&self.inner);
+        let summary = py
+            .detach(move || ws.execute_with_params_and_cancel(&mql, &rust_params, cancel))
+            .map_err(to_py_err)?;
+        Ok(PyMutationSummary::from_rust(summary))
+    }
+
+    /// Explains a single- or multi-graph query plan (`analyze=True` runs `EXPLAIN ANALYZE`).
+    #[pyo3(signature = (mql, params=None, *, analyze=false, cancel_token=None))]
+    fn explain(
+        &self,
+        py: Python<'_>,
+        mql: String,
+        params: Option<&Bound<'_, PyDict>>,
+        analyze: bool,
+        cancel_token: Option<&PyCancelToken>,
+    ) -> PyResult<PyExplainReport> {
+        let rust_params = match params {
+            Some(dict) => py_dict_to_params(dict)?,
+            None => Params::new(),
+        };
+        let cancel = cancel_token
+            .map(|t| Arc::clone(&t.flag))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let ws = Arc::clone(&self.inner);
+        let report = py
+            .detach(move || ws.explain_with_params_and_cancel(&mql, &rust_params, analyze, cancel))
+            .map_err(to_py_err)?;
+        Ok(PyExplainReport::from_rust(report))
+    }
+}
+
 /// Validates a non-empty query string? Not needed; exposed for testing only if wanted.
 #[pymodule]
 fn _tucodb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -1492,6 +1631,7 @@ fn _tucodb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyRow>()?;
     m.add_class::<PyRowStream>()?;
     m.add_class::<PyTensor>()?;
+    m.add_class::<PyWorkspace>()?;
     m.add_class::<PyWriteTransaction>()?;
     m.add_function(wrap_pyfunction!(create, m)?)?;
     m.add_function(wrap_pyfunction!(import_file, m)?)?;

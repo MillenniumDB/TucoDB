@@ -112,12 +112,16 @@ Plain JSON values are used where they are exact; other types are wrapped in an o
 | `Decimal(d)` | `{"$t":"dec","v":"123.45"}` | Lossless string representation |
 | `DateTime(dt)` | `{"$t":"dt","kind":"date"\|"datetime"\|"time","v":"2026-01-01T00:00:00"}` | ISO-8601 lexical value; `kind` matches `DateTimeType` |
 | `Node(id)` | `{"$t":"node","id":1,"kind":"string"\|"uint64"\|"hex"\|"uuid","v":"N1"}` | `id` is the internal numeric ID; `v` is the resolved name (`uint64`/`hex`/`uuid` render as decimal / `0x…` / canonical UUID) |
-| `Edge(id)` | `{"$t":"edge","id":5}` | Internal numeric edge ID |
+| `Edge(id)` | `{"$t":"edge","id":5}` *(or `{"$t":"edge","id":5,"graph":"finance"}` in multi-graph queries)* | Internal numeric edge ID; `"graph"` is omitted on single-graph queries and carries the canonical graph name on multi-graph queries |
 | `Label(id)` / `Key(id)` | `{"$t":"label","v":"Person"}` / `{"$t":"key","v":"age"}` | Resolved dictionary string |
 | `List(xs)` | `[...]` | Recursive wire values |
 | `Dict(map)` | `{"$t":"dict","v":{...}}` | Always wrapped, so a user dict may carry a literal `"$t"` key |
 | `Tensor(t)` | `{"$t":"tensor","dtype":"FLOAT32"\|"FLOAT64","dim":384,"b64":"..."}` | Little-endian raw float bytes in base64; requests may also use `{"$t":"tensor","dtype":"FLOAT32","values":[...]}` for human/curl convenience |
-| `Path(p)` | `{"$t":"path","nodes":[<node>...],"steps":[{"edge_id":5,"label":"KNOWS","inverse":false}]}` | `nodes` are typed node envelopes; `steps` carry edge ID, resolved label, and direction |
+| `Path(p)` | `{"$t":"path","nodes":[<node>...],"steps":[{"edge_id":5,"label":"KNOWS","inverse":false}]}` *(adds `"graph":"finance"` on multi-graph queries)* | `nodes` are typed node envelopes; `steps` carry edge ID, resolved label, and direction |
+
+### Multi-graph queries (`USE`, `GRAPH { ... }`, `CALL { ... }`)
+
+In multi-database (`--data-dir`) mode, `/v1/query`, `/v1/query/stream`, `/v1/execute`, `/v1/run`, and `/v1/explain` (as well as `/v1/dbs/{*name}/...`, where `{*name}` acts as the default ambient graph) accept multi-graph MQL directly. The server enforces bearer-token RBAC on **every** referenced graph before opening any database (`read-only` on all read graphs, `read-write` on the single write target), acquires locks in canonical sorted order, and streams results in JSON, CSV, or TIPC with graph provenance on edges and paths. See the [Multi-graph guide](../guides/multi-graph.md).
 
 **Request-side (`params`) decoding rule.** An object is treated as a tagged envelope **only** when its `"$t"` value is one of the recognized tags (`i64`, `f64`, `dec`, `dt`, `dict`, `node`, `edge`, `tensor`). Any other object — including one with a literal `"$t"` key such as `{"$t":"hello","x":1}` — decodes as a plain dict. A dict that itself looks exactly like an envelope (e.g. `{"$t":"i64","v":"42"}`) must be wrapped as `{"$t":"dict","v":{"$t":"i64","v":"42"}}` to disambiguate; note that values *inside* a dict envelope are still decoded recursively, so an envelope-shaped nested value is interpreted as its tagged type.
 

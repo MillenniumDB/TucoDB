@@ -44,7 +44,7 @@ extern "C" {
     type JsGraphEdge;
 
     #[wasm_bindgen(constructor, js_class = "GraphEdge")]
-    fn new(id: f64) -> JsGraphEdge;
+    fn new(id: f64, graph: Option<&str>) -> JsGraphEdge;
 
     #[wasm_bindgen(method, getter)]
     fn id(this: &JsGraphEdge) -> JsValue;
@@ -53,7 +53,7 @@ extern "C" {
     type JsGraphPath;
 
     #[wasm_bindgen(constructor, js_class = "GraphPath")]
-    fn new(nodes: &Array, steps: &Array) -> JsGraphPath;
+    fn new(nodes: &Array, steps: &Array, graph: Option<&str>) -> JsGraphPath;
 }
 
 /// How [`ResolvedValue::to_js`] returns tensors and graph objects.
@@ -87,6 +87,7 @@ struct ResolvedStep {
 pub struct ResolvedPath {
     nodes: Vec<Arc<ResolvedNode>>,
     steps: Vec<ResolvedStep>,
+    graph: Option<Arc<str>>,
 }
 
 /// Self-contained query result value with graph entity IDs already resolved via `GraphCatalog`.
@@ -103,10 +104,76 @@ pub enum ResolvedValue {
     Uuid([u8; 16]),
     Node(Arc<ResolvedNode>),
     Edge(u64),
+    ScopedEdge { id: u64, graph: Arc<str> },
     Path(Box<ResolvedPath>),
     List(Vec<ResolvedValue>),
     Dict(BTreeMap<String, ResolvedValue>),
     Tensor(Tensor),
+}
+
+impl ResolvedValue {
+    pub fn from_core(value: tucodb::ResolvedValue) -> Self {
+        match value {
+            tucodb::ResolvedValue::Null => Self::Null,
+            tucodb::ResolvedValue::Int(i) => Self::Int(i),
+            tucodb::ResolvedValue::Double(f) => Self::Double(f),
+            tucodb::ResolvedValue::Decimal(d) => Self::Decimal(d),
+            tucodb::ResolvedValue::Bool(b) => Self::Bool(b),
+            tucodb::ResolvedValue::DateTime(dt) => Self::DateTime(dt),
+            tucodb::ResolvedValue::String(s)
+            | tucodb::ResolvedValue::Label(s)
+            | tucodb::ResolvedValue::Key(s) => Self::String(s),
+            tucodb::ResolvedValue::Node(n) => {
+                let name = match &n.name {
+                    NodeName::String(s) => Self::String(Arc::from(s.as_str())),
+                    NodeName::Uint64(v) => Self::String(Arc::from(format!("_n{v}"))),
+                    NodeName::Hex(bytes) => Self::HexBytes(bytes.clone()),
+                    NodeName::Uuid(bytes) => Self::Uuid(*bytes),
+                };
+                Self::Node(Arc::new(ResolvedNode { id: n.id, name }))
+            }
+            tucodb::ResolvedValue::Edge(id) => Self::Edge(id),
+            tucodb::ResolvedValue::ScopedEdge { id, graph } => Self::ScopedEdge { id, graph },
+            tucodb::ResolvedValue::List(items) => {
+                Self::List(items.into_iter().map(Self::from_core).collect())
+            }
+            tucodb::ResolvedValue::Dict(map) => Self::Dict(
+                map.into_iter()
+                    .map(|(k, v)| (k, Self::from_core(v)))
+                    .collect(),
+            ),
+            tucodb::ResolvedValue::Tensor(t) => Self::Tensor(t),
+            tucodb::ResolvedValue::Path(p) => {
+                let nodes = p
+                    .nodes
+                    .into_iter()
+                    .map(|n| {
+                        let name = match &n.name {
+                            NodeName::String(s) => Self::String(Arc::from(s.as_str())),
+                            NodeName::Uint64(v) => Self::String(Arc::from(format!("_n{v}"))),
+                            NodeName::Hex(bytes) => Self::HexBytes(bytes.clone()),
+                            NodeName::Uuid(bytes) => Self::Uuid(*bytes),
+                        };
+                        Arc::new(ResolvedNode { id: n.id, name })
+                    })
+                    .collect();
+                let steps = p
+                    .steps
+                    .into_iter()
+                    .map(|s| ResolvedStep {
+                        edge_id: s.edge_id,
+                        label: s.label.to_string(),
+                        inverse: s.inverse,
+                    })
+                    .collect();
+                Self::Path(Box::new(ResolvedPath {
+                    nodes,
+                    steps,
+                    graph: p.graph,
+                }))
+            }
+        }
+    }
 }
 
 /// Resolves engine [`Value`]s: names of nodes, labels and keys.
@@ -182,7 +249,11 @@ impl<'a> ValueResolver<'a> {
                         inverse: step.inverse,
                     })
                     .collect();
-                ResolvedValue::Path(Box::new(ResolvedPath { nodes, steps }))
+                ResolvedValue::Path(Box::new(ResolvedPath {
+                    nodes,
+                    steps,
+                    graph: None,
+                }))
             }
         })
     }
@@ -228,10 +299,16 @@ impl ResolvedNode {
     }
 }
 
-fn edge_to_js(id: u64, output: JsOutput) -> JsValue {
+fn edge_to_js(id: u64, graph: Option<&str>, output: JsOutput) -> JsValue {
     match output {
-        JsOutput::Class => JsGraphEdge::new(id as f64).into(),
-        JsOutput::Wire => wire_object("edge", &[JsValue::from_f64(id as f64)]),
+        JsOutput::Class => JsGraphEdge::new(id as f64, graph).into(),
+        JsOutput::Wire => match graph {
+            Some(g) => wire_object(
+                "edge",
+                &[JsValue::from_f64(id as f64), JsValue::from_str(g)],
+            ),
+            None => wire_object("edge", &[JsValue::from_f64(id as f64)]),
+        },
     }
 }
 
@@ -253,7 +330,11 @@ impl ResolvedPath {
                         (here, next)
                     };
                     let obj = Object::new();
-                    Reflect::set(&obj, &"edge".into(), &edge_to_js(step.edge_id, output))?;
+                    Reflect::set(
+                        &obj,
+                        &"edge".into(),
+                        &edge_to_js(step.edge_id, self.graph.as_deref(), output),
+                    )?;
                     Reflect::set(&obj, &"label".into(), &label)?;
                     Reflect::set(&obj, &"from".into(), &from)?;
                     Reflect::set(&obj, &"to".into(), &to)?;
@@ -267,8 +348,11 @@ impl ResolvedPath {
             steps.push(&js_step);
         }
         Ok(match output {
-            JsOutput::Class => JsGraphPath::new(&nodes, &steps).into(),
-            JsOutput::Wire => wire_object("path", &[nodes.into(), steps.into()]),
+            JsOutput::Class => JsGraphPath::new(&nodes, &steps, self.graph.as_deref()).into(),
+            JsOutput::Wire => match &self.graph {
+                Some(g) => wire_object("path", &[nodes.into(), steps.into(), JsValue::from_str(g)]),
+                None => wire_object("path", &[nodes.into(), steps.into()]),
+            },
         })
     }
 
@@ -303,7 +387,8 @@ impl ResolvedValue {
             Self::HexBytes(bytes) => Uint8Array::from(bytes.as_slice()).into(),
             Self::Uuid(bytes) => JsValue::from_str(&format_uuid_bytes(bytes)),
             Self::Node(node) => node.to_js(output)?,
-            Self::Edge(id) => edge_to_js(*id, output),
+            Self::Edge(id) => edge_to_js(*id, None, output),
+            Self::ScopedEdge { id, graph } => edge_to_js(*id, Some(graph), output),
             Self::Path(path) => path.to_js(output)?,
             Self::List(items) => {
                 let arr = Array::new_with_length(items.len() as u32);
@@ -346,6 +431,7 @@ impl ResolvedValue {
             Self::Uuid(bytes) => format_uuid_bytes(bytes),
             Self::Node(node) => node.name.format_cell(),
             Self::Edge(id) => format!("_e{}", id),
+            Self::ScopedEdge { id, graph } => tucodb::format_scoped_edge(*id, Some(graph)),
             Self::Path(path) => path.format(),
             Self::List(items) => {
                 let parts: Vec<String> = items.iter().map(Self::format_nested).collect();

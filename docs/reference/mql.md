@@ -21,13 +21,15 @@ Grace -> Linus :Inspired
 [Optional patterns, subqueries and union](#optional-patterns-subqueries-and-union) ·
 [Path queries](#path-queries) · [Parameters](#parameters) · [Updates](#updates) ·
 [Looking at the data](#looking-at-the-data) · [Query plans](#query-plans) ·
-[Search](#search)
+[Search](#search) · [Multi-graph queries](../guides/multi-graph.md)
 
 ## Query shape
 
 ```text
-MATCH <patterns>
+[USE <graph> [AS <alias>]]
+MATCH <patterns | GRAPH <graph> [AS <alias>] { ... }>
 [OPTIONAL { <patterns> [WHERE ...] }]...
+[[OPTIONAL] CALL { [USE <graph>] [WITH ?v1, ...] <subquery> }]...
 [LET ?var = <expr>, ...]
 [WHERE <condition>]
 [GROUP BY <exprs> [HAVING <condition>]]

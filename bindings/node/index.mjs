@@ -15,6 +15,7 @@ export const {
   RowStream,
   Server,
   Tensor,
+  Workspace,
   WriteTransaction,
   create,
   decodeIpcStream,

@@ -800,6 +800,9 @@ fn classify_statement(mql: &str) -> StatementKind {
             || w.eq_ignore_ascii_case("DELETE")
             || w.eq_ignore_ascii_case("DETACH")
             || w.eq_ignore_ascii_case("INSERT")
+            || w.eq_ignore_ascii_case("CREATE")
+            || w.eq_ignore_ascii_case("DROP")
+            || w.eq_ignore_ascii_case("REINDEX")
         {
             return StatementKind::Execute;
         }

@@ -8,11 +8,16 @@ use std::time::Instant;
 use std::collections::HashMap;
 use std::env;
 
-use tucodb::catalog::{GraphCatalog, NameCache, Value};
+use std::sync::Arc;
+
+use tucodb::catalog::{GraphCatalog, NameCache, ResolvedValue, Value};
 use tucodb::query::params::Params;
 use tucodb::storage::buffer_manager::DEFAULT_EMBEDDED_BUFFER_POOL_BYTES;
 use tucodb::storage::resolve_existing_db_file;
-use tucodb::{Database, DatabaseConfig, DatabaseError, StatementOutput};
+use tucodb::{
+    Database, DatabaseConfig, DatabaseError, GraphWorkspace, StatementOutput,
+    WorkspaceStatementOutput, format_scoped_edge,
+};
 
 use crate::cli::remote::{RemoteClient, RemoteOutcome, format_remote_cell};
 
@@ -466,6 +471,7 @@ fn execute_query(
 
 enum QueryTarget {
     Local(Database),
+    Workspace(GraphWorkspace),
     Remote(RemoteClient),
 }
 
@@ -477,8 +483,200 @@ fn execute_target_query(
 ) -> Result<(), DatabaseError> {
     match target {
         QueryTarget::Local(db) => execute_query(db, query_str, format, path_edges),
+        QueryTarget::Workspace(ws) => execute_workspace_query(ws, query_str, format, path_edges),
         QueryTarget::Remote(client) => execute_remote_query(client, query_str, format),
     }
+}
+
+fn format_resolved_cell(val: &ResolvedValue, format: OutputFormat, path_edges: bool) -> String {
+    match val {
+        ResolvedValue::Null => "null".to_string(),
+        ResolvedValue::Bool(b) => b.to_string(),
+        ResolvedValue::Int(i) => i.to_string(),
+        ResolvedValue::Double(f) => format!("{f}"),
+        ResolvedValue::Decimal(d) => d.to_string(),
+        ResolvedValue::DateTime(dt) => dt.to_iso_string(),
+        ResolvedValue::String(s) => match format {
+            OutputFormat::Table => format!("\"{s}\""),
+            OutputFormat::Csv => s.to_string(),
+        },
+        ResolvedValue::Label(s) | ResolvedValue::Key(s) => s.to_string(),
+        ResolvedValue::Node(n) => n.name.to_string(),
+        ResolvedValue::Edge(id) => format!("_e{id}"),
+        ResolvedValue::ScopedEdge { id, graph } => format_scoped_edge(*id, Some(graph)),
+        ResolvedValue::Tensor(t) => match format {
+            OutputFormat::Table => t.summary(),
+            OutputFormat::Csv => format!("{t}"),
+        },
+        ResolvedValue::Path(p) => {
+            if p.nodes.is_empty() {
+                return "()".to_string();
+            }
+            let mut out = format!("({})", p.nodes[0].name);
+            for (i, step) in p.steps.iter().enumerate() {
+                let edge_prefix = if path_edges {
+                    format!("{} ", format_scoped_edge(step.edge_id, p.graph.as_deref()))
+                } else {
+                    String::new()
+                };
+                if step.inverse {
+                    let _ = write!(out, "<-[{edge_prefix}:{}]-", step.label);
+                } else {
+                    let _ = write!(out, "-[{edge_prefix}:{}]->", step.label);
+                }
+                if let Some(next_node) = p.nodes.get(i + 1) {
+                    let _ = write!(out, "({})", next_node.name);
+                }
+            }
+            out
+        }
+        ResolvedValue::List(items) => {
+            let mut out = String::from("[");
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&format_resolved_nested(item, format, path_edges));
+            }
+            out.push(']');
+            out
+        }
+        ResolvedValue::Dict(map) => {
+            let mut out = String::from("{");
+            for (i, (k, v)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push('"');
+                out.push_str(k);
+                out.push_str("\": ");
+                out.push_str(&format_resolved_nested(v, format, path_edges));
+            }
+            out.push('}');
+            out
+        }
+    }
+}
+
+fn format_resolved_nested(val: &ResolvedValue, format: OutputFormat, path_edges: bool) -> String {
+    match val {
+        ResolvedValue::String(s) => format!("\"{s}\""),
+        other => format_resolved_cell(other, format, path_edges),
+    }
+}
+
+fn execute_workspace_query(
+    ws: &GraphWorkspace,
+    query_str: &str,
+    format: OutputFormat,
+    path_edges: bool,
+) -> Result<(), DatabaseError> {
+    let start = Instant::now();
+    let cancel_guard = ctrl_c::ActiveQueryCancel::begin();
+    let output = ws.execute_statement_with_params_and_cancel(
+        query_str,
+        &Params::new(),
+        cancel_guard.token(),
+    )?;
+
+    match output {
+        WorkspaceStatementOutput::Explain(report) => {
+            let mut out = BufWriter::new(io::stdout().lock());
+            writeln!(out, "{}", report)?;
+            out.flush()?;
+            Ok(())
+        }
+        WorkspaceStatementOutput::Update(summary) => {
+            let elapsed = start.elapsed();
+            let mut out = BufWriter::new(io::stdout().lock());
+            writeln!(
+                out,
+                "OK ({} in {:.3} ms)",
+                summary,
+                elapsed.as_secs_f64() * 1000.0
+            )?;
+            out.flush()?;
+            Ok(())
+        }
+        WorkspaceStatementOutput::Query(result) => {
+            let headers: Vec<String> = result.columns().to_vec();
+            if format == OutputFormat::Csv {
+                let mut out = BufWriter::with_capacity(1 << 16, io::stdout().lock());
+                if !headers.is_empty() {
+                    write_csv_header(&mut out, &headers)?;
+                    for row in result.into_rows() {
+                        for (i, val) in row.iter().enumerate() {
+                            if i > 0 {
+                                out.write_all(b",")?;
+                            }
+                            let cell = format_resolved_cell(val, format, path_edges);
+                            write_csv_field(&mut out, &cell)?;
+                        }
+                        out.write_all(b"\n")?;
+                    }
+                }
+                out.flush()?;
+                return Ok(());
+            }
+
+            let rows: Vec<Vec<String>> = result
+                .into_rows()
+                .into_iter()
+                .map(|r| {
+                    r.iter()
+                        .map(|v| format_resolved_cell(v, format, path_edges))
+                        .collect()
+                })
+                .collect();
+            let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
+            {
+                let mut out = BufWriter::new(io::stdout().lock());
+                print_table(&mut out, &header_refs, &rows)?;
+                out.flush()?;
+            }
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "({} row{} in {:.3} ms)\n",
+                rows.len(),
+                if rows.len() == 1 { "" } else { "s" },
+                elapsed_ms
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Recursively discovers `*.db` files under `root`, producing `(logical_name, path)` pairs.
+fn discover_dir_graphs(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+) -> io::Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        if path.is_dir() {
+            discover_dir_graphs(root, &path, out)?;
+        } else if path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            let stem_path = rel.with_extension("");
+            let name = stem_path
+                .components()
+                .filter_map(|c| c.as_os_str().to_str())
+                .collect::<Vec<_>>()
+                .join("/");
+            if !name.is_empty() {
+                out.push((name, path));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn execute_remote_query(
@@ -567,12 +765,17 @@ fn execute_remote_query(
 
 pub fn print_usage(prog: &str) {
     eprintln!("Usage:");
-    eprintln!("  1. Single query execution (local or remote):");
+    eprintln!("  1. Single query execution (local, multi-graph workspace, or remote):");
     eprintln!("     {} query [OPTIONS] <db_file> \"<query>\"", prog);
     eprintln!(
         "     {} query [OPTIONS] <db_file> --file <query_file>",
         prog
     );
+    eprintln!(
+        "     {} query --graph social=social.db --graph finance=finance.db \"<query>\"",
+        prog
+    );
+    eprintln!("     {} query --dir ./graphs [OPTIONS] \"<query>\"", prog);
     eprintln!(
         "     {} query --url http://127.0.0.1:7687 [OPTIONS] \"<query>\"",
         prog
@@ -584,6 +787,7 @@ pub fn print_usage(prog: &str) {
     eprintln!();
     eprintln!("  2. Interactive query shell (REPL):");
     eprintln!("     {} query [OPTIONS] <db_file>", prog);
+    eprintln!("     {} query --dir ./graphs [OPTIONS]", prog);
     eprintln!("     {} query --url http://127.0.0.1:7687 [OPTIONS]", prog);
     eprintln!();
     eprintln!("Options:");
@@ -591,6 +795,13 @@ pub fn print_usage(prog: &str) {
     eprintln!("  --format <table|csv>   Output format (default: table)");
     eprintln!("  --path-edges           Include edge IDs (_e<id>) when formatting paths");
     eprintln!("  -f, --file <path>      Read query from file");
+    eprintln!(
+        "  --graph <name>=<path>  Attach a local .db file as <name> (repeatable, multi-graph)"
+    );
+    eprintln!(
+        "  --dir <folder>         Recursively attach all *.db files under <folder> (multi-graph)"
+    );
+    eprintln!("  --default <name>       Default graph name when using --graph or --dir");
     eprintln!("  --url <http://...>     Connect to a remote TucoDB server instead of a local file");
     eprintln!("  --db <name>            Remote database name (default: default)");
     eprintln!("  --token <bearer>       Bearer token for remote auth (or env TUCODB_TOKEN)");
@@ -649,6 +860,9 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut remote_db = String::from("default");
     let mut remote_token: Option<String> = env::var("TUCODB_TOKEN").ok().filter(|s| !s.is_empty());
     let mut remote_timeout_ms: Option<u64> = None;
+    let mut graph_specs: Vec<(String, PathBuf)> = Vec::new();
+    let mut graph_dir: Option<PathBuf> = None;
+    let mut default_graph_name: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -729,6 +943,39 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
                     }
                 }
             }
+            "--graph" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Error: --graph requires <name>=<path.db>.");
+                    process::exit(1);
+                }
+                let spec = &args[i];
+                let Some((gname, gpath)) = spec.split_once('=') else {
+                    eprintln!("Error: --graph expects <name>=<path.db>, got '{}'.", spec);
+                    process::exit(1);
+                };
+                if gname.is_empty() || gpath.is_empty() {
+                    eprintln!("Error: --graph expects non-empty <name>=<path.db>.");
+                    process::exit(1);
+                }
+                graph_specs.push((gname.to_string(), PathBuf::from(gpath)));
+            }
+            "--dir" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Error: --dir requires a folder path.");
+                    process::exit(1);
+                }
+                graph_dir = Some(PathBuf::from(&args[i]));
+            }
+            "--default" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Error: --default requires a graph name.");
+                    process::exit(1);
+                }
+                default_graph_name = Some(args[i].clone());
+            }
             "-f" | "--file" => {
                 i += 1;
                 if i >= args.len() {
@@ -749,6 +996,12 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
         i += 1;
     }
 
+    let is_workspace_mode = !graph_specs.is_empty() || graph_dir.is_some();
+    if is_workspace_mode && remote_url.is_some() {
+        eprintln!("Error: Cannot combine --url with --graph or --dir.");
+        process::exit(1);
+    }
+
     let (target, display_target, inline_query) = if let Some(url) = remote_url {
         if positional.len() > 1 || (query_file.is_some() && !positional.is_empty()) {
             eprintln!("Error: Too many arguments.");
@@ -765,6 +1018,57 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
         let label = client.display_target();
         let inline = positional.into_iter().next();
         (QueryTarget::Remote(client), label, inline)
+    } else if is_workspace_mode {
+        if positional.len() > 1 || (query_file.is_some() && !positional.is_empty()) {
+            eprintln!("Error: Too many arguments.");
+            print_usage(prog);
+            process::exit(1);
+        }
+        let mut all_graphs: Vec<(String, PathBuf)> = Vec::new();
+        if let Some(ref dir) = graph_dir {
+            if !dir.is_dir() {
+                eprintln!("Error: --dir '{}' is not a directory.", dir.display());
+                process::exit(1);
+            }
+            discover_dir_graphs(dir, dir, &mut all_graphs)?;
+        }
+        all_graphs.extend(graph_specs);
+        if all_graphs.is_empty() {
+            eprintln!("Error: No .db files found to attach.");
+            process::exit(1);
+        }
+
+        let ws = GraphWorkspace::new();
+        let mut attached_names = Vec::with_capacity(all_graphs.len());
+        for (gname, raw_path) in all_graphs {
+            let db_path = match resolve_existing_db_file(&raw_path) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Error opening graph '{}': {}", gname, e);
+                    process::exit(1);
+                }
+            };
+            let pool_bytes = match buffer_pool_mb {
+                Some(mb) => mb.saturating_mul(1024 * 1024),
+                None => default_pool_bytes(&db_path),
+            };
+            let db = Database::open_with_config(
+                &db_path,
+                DatabaseConfig::default()
+                    .with_buffer_pool_bytes(pool_bytes)
+                    .with_read_only(read_only),
+            )?;
+            ws.attach(&gname, Arc::new(db))?;
+            attached_names.push(gname);
+        }
+        if let Some(ref def) = default_graph_name {
+            ws.set_default(def)?;
+        } else if attached_names.iter().any(|n| n == "default") {
+            ws.set_default("default")?;
+        }
+        let label = format!("workspace [{}]", attached_names.join(", "));
+        let inline = positional.into_iter().next();
+        (QueryTarget::Workspace(ws), label, inline)
     } else {
         if positional.is_empty() {
             print_usage(prog);

@@ -774,3 +774,40 @@ class IpcStreamDecoder:
 
 def decode_ipc_stream(data: bytes | bytearray | memoryview) -> IpcResult: ...
 
+class Workspace:
+    def __init__(self) -> None: ...
+    def attach(self, name: str, db: Database) -> None: ...
+    def detach(self, name: str) -> bool: ...
+    def set_default(self, name: str) -> None: ...
+    def graph_names(self) -> list[str]: ...
+    def query(
+        self,
+        mql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        cancel_token: CancelToken | None = None,
+    ) -> QueryResult: ...
+    def query_ipc(
+        self,
+        mql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        batch_size: int | None = None,
+        cancel_token: CancelToken | None = None,
+    ) -> bytes: ...
+    def execute(
+        self,
+        mql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        cancel_token: CancelToken | None = None,
+    ) -> MutationSummary: ...
+    def explain(
+        self,
+        mql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        analyze: bool = False,
+        cancel_token: CancelToken | None = None,
+    ) -> ExplainReport: ...
+

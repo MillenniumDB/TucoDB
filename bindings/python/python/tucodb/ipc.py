@@ -54,6 +54,7 @@ _STREAM_HEADER_SIZE = 8
 _MESSAGE_HEADER_SIZE = 8
 _COL_DESC_SIZE = 40
 _COL_FLAG_HAS_VALIDITY = 0x01
+_COL_FLAG_HAS_GRAPH = 0x02
 
 _MSG_SCHEMA = 1
 _MSG_RECORD_BATCH = 2
@@ -64,6 +65,7 @@ _DESC_STRUCT = struct.Struct("<BBHI8I")
 _MSG_HDR_STRUCT = struct.Struct("<B3xI")
 _EOS_STRUCT = struct.Struct("<Qd")
 _ERR_HDR_STRUCT = struct.Struct("<II")
+_U16_STRUCT = struct.Struct("<H")
 _U32_STRUCT = struct.Struct("<I")
 _I64_STRUCT = struct.Struct("<q")
 _U64_STRUCT = struct.Struct("<Q")
@@ -234,6 +236,13 @@ def _decode_mixed_at(buf: memoryview, pos: int) -> tuple[Any, int]:
     if tag == 9:
         (eid,) = _U64_STRUCT.unpack_from(buf, pos)
         return f"_e{eid}", pos + 8
+    if tag == 15:
+        (eid,) = _U64_STRUCT.unpack_from(buf, pos)
+        pos += 8
+        (glen,) = _U32_STRUCT.unpack_from(buf, pos)
+        pos += 4
+        graph = bytes(buf[pos : pos + glen]).decode("utf-8")
+        return _format_scoped_edge(eid, graph), pos + glen
     if tag == 10:
         pos += 8  # internal node id
         kind = buf[pos]
@@ -280,7 +289,10 @@ def _decode_mixed_at(buf: memoryview, pos: int) -> tuple[Any, int]:
             val, pos = _decode_mixed_at(buf, pos)
             out[key] = val
         return out, pos
-    if tag == 14:
+    if tag in (14, 16):
+        if tag == 16:
+            (glen,) = _U32_STRUCT.unpack_from(buf, pos)
+            pos += 4 + glen  # graph name (textual path without edge IDs omits @graph)
         (n_nodes,) = _U32_STRUCT.unpack_from(buf, pos)
         pos += 4
         nodes: list[str] = []
@@ -311,6 +323,35 @@ def _decode_mixed_at(buf: memoryview, pos: int) -> tuple[Any, int]:
     raise DatabaseError(f"Unknown Mixed tag {tag} in TIPC stream")
 
 
+def _format_scoped_edge(eid: int, graph: str) -> str:
+    if graph and (graph[0].isalpha() or graph[0] == "_") and all(
+        ch.isalnum() or ch in ("_", "-") for ch in graph
+    ):
+        return f"_e{eid}@{graph}"
+    escaped = graph.replace("\\", "\\\\").replace('"', '\\"')
+    return f'_e{eid}@"{escaped}"'
+
+
+def _decode_edge_graph_dict(buf: memoryview) -> tuple[str, ...]:
+    if len(buf) < 2:
+        raise DatabaseError("Truncated TIPC edge graph dictionary")
+    (count,) = _U16_STRUCT.unpack_from(buf, 0)
+    if count == 0:
+        raise DatabaseError("Empty TIPC edge graph dictionary")
+    pos = 2
+    out: list[str] = []
+    for _ in range(count):
+        if pos + 4 > len(buf):
+            raise DatabaseError("Truncated TIPC edge graph dictionary entry")
+        (glen,) = _U32_STRUCT.unpack_from(buf, pos)
+        pos += 4
+        if pos + glen > len(buf):
+            raise DatabaseError("Truncated TIPC edge graph name")
+        out.append(bytes(buf[pos : pos + glen]).decode("utf-8"))
+        pos += glen
+    return tuple(out)
+
+
 def _cast_view(buf: memoryview, fmt: str) -> memoryview:
     if _IS_LITTLE_ENDIAN:
         return buf.cast(fmt)
@@ -339,6 +380,8 @@ class ColumnView:
         "_f64",
         "_f32",
         "_offsets",
+        "_graph_dict",
+        "_graph_indices",
     )
 
     def __init__(
@@ -352,6 +395,7 @@ class ColumnView:
         buf0: memoryview,
         buf1: memoryview,
         buf2: memoryview,
+        graph_dict: tuple[str, ...] | None = None,
     ) -> None:
         self.name = name
         self.encoding = encoding
@@ -367,6 +411,8 @@ class ColumnView:
         self._f64: memoryview | None = None
         self._f32: memoryview | None = None
         self._offsets: memoryview | None = None
+        self._graph_dict = graph_dict
+        self._graph_indices: memoryview | None = None
 
     def __len__(self) -> int:
         return self.length
@@ -457,7 +503,16 @@ class ColumnView:
         if enc == ColumnEncoding.EDGE:
             view = self.as_uint64()
             assert view is not None
-            return f"_e{int(view[i])}"
+            eid = int(view[i])
+            if self._graph_dict is not None:
+                if len(self._graph_dict) == 1 or len(self._buf2) == 0:
+                    graph = self._graph_dict[0]
+                else:
+                    if self._graph_indices is None:
+                        self._graph_indices = _cast_view(self._buf2[: self.length * 2], "H")
+                    graph = self._graph_dict[int(self._graph_indices[i])]
+                return _format_scoped_edge(eid, graph)
+            return f"_e{eid}"
         if enc == ColumnEncoding.NODE:
             offsets = self._get_offsets(self._buf1)
             return _decode_node_name(self._buf2[offsets[i] : offsets[i + 1]])
@@ -795,6 +850,11 @@ def _decode_record_batch_body(columns: tuple[str, ...], body: memoryview) -> Col
         b1 = slice_buf(b1_off, b1_len)
         b2 = slice_buf(b2_off, b2_len)
         _validate_column_buffers(encoding, num_rows, dim, b0, b1)
+        graph_dict: tuple[str, ...] | None = None
+        if encoding == ColumnEncoding.EDGE and (flags & _COL_FLAG_HAS_GRAPH):
+            graph_dict = _decode_edge_graph_dict(b1)
+            if len(graph_dict) > 1 and len(b2) < num_rows * 2:
+                raise DatabaseError("Truncated TIPC Edge graph indices buffer")
         col_name = columns[c] if c < len(columns) else f"col{c}"
         views.append(
             ColumnView(
@@ -807,6 +867,7 @@ def _decode_record_batch_body(columns: tuple[str, ...], body: memoryview) -> Col
                 buf0=b0,
                 buf1=b1,
                 buf2=b2,
+                graph_dict=graph_dict,
             )
         )
     return ColumnarBatch(columns, num_rows, tuple(views))

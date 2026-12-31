@@ -15,6 +15,41 @@ const STREAM_HEADER_SIZE = 8;
 const MESSAGE_HEADER_SIZE = 8;
 const COL_DESC_SIZE = 40;
 const COL_FLAG_HAS_VALIDITY = 0x01;
+const COL_FLAG_HAS_GRAPH = 0x02;
+
+function formatScopedEdge(id, graph) {
+  if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(graph)) {
+    return `_e${id.toString()}@${graph}`;
+  }
+  const escaped = graph.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `_e${id.toString()}@"${escaped}"`;
+}
+
+function decodeEdgeGraphDict(buf) {
+  if (buf.byteLength < 2) {
+    throw new Error("[ERR_TUCODB_IPC] Truncated TIPC edge graph dictionary");
+  }
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const count = dv.getUint16(0, true);
+  if (count === 0) {
+    throw new Error("[ERR_TUCODB_IPC] Empty TIPC edge graph dictionary");
+  }
+  let pos = 2;
+  const out = new Array(count);
+  for (let i = 0; i < count; i++) {
+    if (pos + 4 > buf.byteLength) {
+      throw new Error("[ERR_TUCODB_IPC] Truncated TIPC edge graph dictionary entry");
+    }
+    const glen = dv.getUint32(pos, true);
+    pos += 4;
+    if (pos + glen > buf.byteLength) {
+      throw new Error("[ERR_TUCODB_IPC] Truncated TIPC edge graph name");
+    }
+    out[i] = utf8Decoder.decode(buf.subarray(pos, pos + glen));
+    pos += glen;
+  }
+  return out;
+}
 
 const MSG_SCHEMA = 1;
 const MSG_RECORD_BATCH = 2;
@@ -193,6 +228,15 @@ function createIpcModule(TensorCtor) {
         state.pos += 8;
         return `_e${id.toString()}`;
       }
+      case 15: {
+        const id = dv.getBigUint64(state.pos, true);
+        state.pos += 8;
+        const glen = dv.getUint32(state.pos, true);
+        state.pos += 4;
+        const graph = utf8Decoder.decode(bytes.subarray(state.pos, state.pos + glen));
+        state.pos += glen;
+        return formatScopedEdge(id, graph);
+      }
       case 10: {
         state.pos += 8;
         const nameKind = bytes[state.pos++];
@@ -247,7 +291,12 @@ function createIpcModule(TensorCtor) {
         }
         return out;
       }
-      case 14: {
+      case 14:
+      case 16: {
+        if (tag === 16) {
+          const glen = dv.getUint32(state.pos, true);
+          state.pos += 4 + glen;
+        }
         const nNodes = dv.getUint32(state.pos, true);
         state.pos += 4;
         const nodes = new Array(nNodes);
@@ -282,7 +331,7 @@ function createIpcModule(TensorCtor) {
   }
 
   class ColumnView {
-    constructor(name, encoding, length, nullCount, dim, validity, buf0, buf1, buf2) {
+    constructor(name, encoding, length, nullCount, dim, validity, buf0, buf1, buf2, graphDict = null) {
       this.name = name;
       this.encoding = encoding;
       this.length = length;
@@ -292,6 +341,8 @@ function createIpcModule(TensorCtor) {
       this._buf0 = buf0;
       this._buf1 = buf1;
       this._buf2 = buf2;
+      this._graphDict = graphDict;
+      this._graphIndices = undefined;
       this._i64 = undefined;
       this._u64 = undefined;
       this._f64 = undefined;
@@ -397,8 +448,23 @@ function createIpcModule(TensorCtor) {
           const offsets = this._getOffsets(this._buf0);
           return utf8Decoder.decode(this._buf1.subarray(offsets[i], offsets[i + 1]));
         }
-        case ColumnEncoding.Edge:
-          return `_e${this.asUint64()[i].toString()}`;
+        case ColumnEncoding.Edge: {
+          const id = this.asUint64()[i];
+          if (this._graphDict !== null) {
+            let graph;
+            if (this._graphDict.length === 1 || this._buf2.byteLength === 0) {
+              graph = this._graphDict[0];
+            } else {
+              if (!this._graphIndices) {
+                const b = alignedSlice(this._buf2, 2);
+                this._graphIndices = new Uint16Array(b.buffer, b.byteOffset, this.length);
+              }
+              graph = this._graphDict[this._graphIndices[i]];
+            }
+            return formatScopedEdge(id, graph);
+          }
+          return `_e${id.toString()}`;
+        }
         case ColumnEncoding.Node: {
           const offsets = this._getOffsets(this._buf1);
           return decodeNodeName(this._buf2.subarray(offsets[i], offsets[i + 1]));
@@ -613,6 +679,13 @@ function createIpcModule(TensorCtor) {
       const b1 = sliceBuf(b1Off, b1Len);
       const b2 = sliceBuf(b2Off, b2Len);
       validateColumnBuffers(encoding, numRows, dim, b0, b1);
+      let graphDict = null;
+      if (encoding === ColumnEncoding.Edge && (flags & COL_FLAG_HAS_GRAPH) !== 0) {
+        graphDict = decodeEdgeGraphDict(b1);
+        if (graphDict.length > 1 && b2.byteLength < numRows * 2) {
+          throw new Error("[ERR_TUCODB_IPC] Truncated TIPC Edge graph indices buffer");
+        }
+      }
       views[c] = new ColumnView(
         columns[c] ?? `col${c}`,
         encoding,
@@ -623,6 +696,7 @@ function createIpcModule(TensorCtor) {
         b0,
         b1,
         b2,
+        graphDict,
       );
     }
     return new ColumnarBatch(columns, numRows, views);

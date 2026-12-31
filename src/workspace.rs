@@ -15,13 +15,60 @@ use crate::error::{DatabaseError, Result};
 use crate::platform::time::Instant;
 use crate::query::executor::update::{MutationSummary, execute_update_with_graphs};
 use crate::query::explain::ExplainReport;
+use crate::query::ipc::{IpcBatchBuffer, IpcStreamWriter};
 use crate::query::logical::graph::scan_query_graphs;
 use crate::query::logical::op::Op;
 use crate::query::optimizer::Optimizer;
 use crate::query::params::Params;
+use crate::query::parser::lexer::{Lexer, TokenKind};
 use crate::query::parser::parse_query_with_graphs;
 use crate::query::var::VarManager;
 use crate::storage::buffer_manager::BufferPoolStats;
+
+/// Output of [`GraphWorkspace::execute_statement_with_params_and_cancel`].
+#[derive(Debug)]
+pub enum WorkspaceStatementOutput {
+    Query(ResolvedQueryResult),
+    Update(MutationSummary),
+    Explain(Box<ExplainReport>),
+}
+
+/// Fast lexical check returning `true` if `mql` contains multi-graph syntax (`USE`, `GRAPH`, or `@`).
+///
+/// Single-graph queries without these tokens skip multi-graph workspace orchestration altogether.
+pub fn query_uses_multi_graph_syntax(mql: &str) -> bool {
+    let Ok(tokens) = Lexer::new(mql).tokenize() else {
+        return false;
+    };
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    for tok in &tokens {
+        match &tok.kind {
+            TokenKind::LPar => paren_depth += 1,
+            TokenKind::RPar => paren_depth = paren_depth.saturating_sub(1),
+            TokenKind::LBracket | TokenKind::DashBracket | TokenKind::LeftArrowBracket => {
+                bracket_depth += 1;
+            }
+            TokenKind::RBracket
+            | TokenKind::BracketDash
+            | TokenKind::BracketRightArrow
+            | TokenKind::BracketEqArrow
+            | TokenKind::BracketEq => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+            }
+            TokenKind::At => return true,
+            TokenKind::Ident(s)
+                if paren_depth == 0
+                    && bracket_depth == 0
+                    && (s.eq_ignore_ascii_case("USE") || s.eq_ignore_ascii_case("GRAPH")) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
 
 /// Maximum number of `/`-separated segments in a logical graph name (matches `tucodb serve`).
 pub const MAX_GRAPH_PATH_DEPTH: usize = 8;
@@ -274,6 +321,16 @@ impl GraphWorkspace {
     /// Executes a parameterized single- or multi-graph read query (`USE`, `GRAPH { ... }`,
     /// `@graph`, `$param` graph names, `COALESCE`, `UNION`, `DESCRIBE`, etc.).
     pub fn query_with_params(&self, mql: &str, params: &Params) -> Result<ResolvedQueryResult> {
+        self.query_with_params_and_cancel(mql, params, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Executes a parameterized single- or multi-graph read query with cooperative cancellation.
+    pub fn query_with_params_and_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<ResolvedQueryResult> {
         let default_name = self.default_graph().map(|(n, _)| n.to_string());
         let scanned = scan_query_graphs(mql, params, default_name.as_deref())
             .map_err(DatabaseError::ParseError)?;
@@ -324,6 +381,7 @@ impl GraphWorkspace {
         let mut ctx = optimizer
             .create_context()
             .with_params(Arc::new(params.clone()));
+        ctx.interruption_requested = cancel;
 
         plan.begin(&mut ctx)?;
         let mut resolver = ValueResolver::with_graphs(&base_catalog, locks.entries());
@@ -342,6 +400,42 @@ impl GraphWorkspace {
         })
     }
 
+    /// Executes a parameterized single- or multi-graph read query and encodes the result directly
+    /// as a TIPC binary stream (preserving TIPC v1 bytes on single-graph queries and emitting
+    /// `COL_FLAG_HAS_GRAPH` / `QUALIFIED_EDGE` / `QUALIFIED_PATH` on multi-graph queries).
+    pub fn query_ipc_with_params_and_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        batch_size: usize,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Vec<u8>> {
+        let started = Instant::now();
+        let res = self.query_with_params_and_cancel(mql, params, cancel)?;
+        let batch_size = batch_size.clamp(1, 65_536);
+        let cols: Vec<String> = res.columns().to_vec();
+        let total_rows = res.len() as u64;
+
+        let mut buf = Vec::new();
+        let mut writer = IpcStreamWriter::new(&mut buf);
+        writer.write_schema(&cols)?;
+
+        let mut batch = IpcBatchBuffer::new(cols.len(), batch_size);
+        for row in res.into_rows() {
+            batch.push_resolved_row(row);
+            if batch.num_rows() >= batch_size {
+                writer.write_batch_buffer(&batch)?;
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            writer.write_batch_buffer(&batch)?;
+            batch.clear();
+        }
+        writer.write_eos(total_rows, started.elapsed().as_secs_f64() * 1000.0)?;
+        Ok(buf)
+    }
+
     /// Executes a single- or multi-graph update statement (`INSERT`, `SET`, `REMOVE`,
     /// `[DETACH] DELETE`, or DDL) atomically against its single write target graph.
     pub fn execute(&self, mql: &str) -> Result<MutationSummary> {
@@ -351,6 +445,16 @@ impl GraphWorkspace {
     /// Executes a parameterized single- or multi-graph update statement (reading from any number
     /// of attached graphs and mutating at most one write target graph inside an ACID transaction).
     pub fn execute_with_params(&self, mql: &str, params: &Params) -> Result<MutationSummary> {
+        self.execute_with_params_and_cancel(mql, params, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Executes a parameterized single- or multi-graph update statement with cooperative cancellation.
+    pub fn execute_with_params_and_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<MutationSummary> {
         let default_name = self.default_graph().map(|(n, _)| n.to_string());
         let scanned = scan_query_graphs(mql, params, default_name.as_deref())
             .map_err(DatabaseError::ParseError)?;
@@ -399,7 +503,7 @@ impl GraphWorkspace {
             input.as_deref(),
             &actions,
             Arc::new(params.clone()),
-            Arc::new(AtomicBool::new(false)),
+            cancel,
             None,
         );
         match res {
@@ -425,6 +529,17 @@ impl GraphWorkspace {
         mql: &str,
         params: &Params,
         analyze: bool,
+    ) -> Result<ExplainReport> {
+        self.explain_with_params_and_cancel(mql, params, analyze, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Generates a parameterized `EXPLAIN` (or `EXPLAIN ANALYZE`) report with cooperative cancellation.
+    pub fn explain_with_params_and_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        analyze: bool,
+        cancel: Arc<AtomicBool>,
     ) -> Result<ExplainReport> {
         let default_name = self.default_graph().map(|(n, _)| n.to_string());
         let scanned = scan_query_graphs(mql, params, default_name.as_deref())
@@ -469,6 +584,7 @@ impl GraphWorkspace {
             let mut ctx = optimizer
                 .create_context()
                 .with_params(Arc::new(params.clone()));
+            ctx.interruption_requested = cancel;
             let t_exec = Instant::now();
             plan.begin(&mut ctx)?;
             let mut count = 0u64;
@@ -506,6 +622,37 @@ impl GraphWorkspace {
             buffer_pool_exec,
         })
     }
+
+    /// Executes any MQL statement (read query, update/DDL, or `EXPLAIN [ANALYZE]`) against this
+    /// workspace with cooperative cancellation.
+    pub fn execute_statement_with_params_and_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<WorkspaceStatementOutput> {
+        let tokens = Lexer::new(mql)
+            .tokenize()
+            .map_err(DatabaseError::ParseError)?;
+        if matches!(
+            tokens.first().map(|t| &t.kind),
+            Some(TokenKind::Ident(s)) if s.eq_ignore_ascii_case("EXPLAIN")
+        ) {
+            let report = self.explain_with_params_and_cancel(mql, params, false, cancel)?;
+            return Ok(WorkspaceStatementOutput::Explain(Box::new(report)));
+        }
+
+        let default_name = self.default_graph().map(|(n, _)| n.to_string());
+        let scanned = scan_query_graphs(mql, params, default_name.as_deref())
+            .map_err(DatabaseError::ParseError)?;
+        if scanned.write_graph.is_some() {
+            let summary = self.execute_with_params_and_cancel(mql, params, cancel)?;
+            return Ok(WorkspaceStatementOutput::Update(summary));
+        }
+
+        let result = self.query_with_params_and_cancel(mql, params, cancel)?;
+        Ok(WorkspaceStatementOutput::Query(result))
+    }
 }
 
 /// Self-contained result set returned by [`GraphWorkspace::query`] and
@@ -519,6 +666,10 @@ pub struct ResolvedQueryResult {
 impl ResolvedQueryResult {
     pub fn columns(&self) -> &[String] {
         &self.columns
+    }
+
+    pub fn into_rows(self) -> Vec<Vec<ResolvedValue>> {
+        self.rows
     }
 
     pub fn rows(&self) -> &[Vec<ResolvedValue>] {

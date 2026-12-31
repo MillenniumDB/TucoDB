@@ -999,3 +999,102 @@ fn test_cli_mcp_runs_in_process_over_stdio() {
         "expected initialize response, got: {stdout}"
     );
 }
+
+#[test]
+fn test_cli_query_multi_graph_flags_and_dir() {
+    let tmp = tempdir().unwrap();
+    let social_path = tmp.path().join("social.db");
+    let fin_dir = tmp.path().join("org");
+    std::fs::create_dir_all(&fin_dir).unwrap();
+    let fin_path = fin_dir.join("finance.db");
+
+    let social = tucodb::Database::create(&social_path).unwrap();
+    social
+        .execute(
+            r#"INSERT (Ada :Person {name: "Ada Lovelace"}), (Alan :Person {name: "Alan Turing"}), (Ada)-[:Knows]->(Alan)"#,
+        )
+        .unwrap();
+    drop(social);
+
+    let fin = tucodb::Database::create(&fin_path).unwrap();
+    fin.execute(
+        r#"INSERT (Ada :Customer {tier: "gold"}), (Alan :Customer {tier: "silver"}), (Ada)-[:Paid {amount: 250}]->(Alan)"#,
+    )
+    .unwrap();
+    drop(fin);
+
+    // 1. Explicit `--graph name=path.db` flags with `--csv`
+    let out = Command::new(CLI_BIN)
+        .args([
+            "query",
+            "--graph",
+            &format!("social={}", social_path.display()),
+            "--graph",
+            &format!("org/finance={}", fin_path.display()),
+            "--csv",
+            r#"MATCH GRAPH social { (?p :Person) }, GRAPH "org/finance" AS fin { (?p)-[?tx :Paid]->(?to) } RETURN ?p@social.name AS ?name, ?tx, ?p@fin.tier AS ?tier"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "cli --graph failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let csv = String::from_utf8_lossy(&out.stdout);
+    assert!(csv.contains("Ada Lovelace"), "csv:\n{csv}");
+    assert!(csv.contains("_e0@\"\"org/finance\"\""), "csv:\n{csv}");
+    assert!(csv.contains("gold"), "csv:\n{csv}");
+
+    // 2. Recursive `--dir` discovery + `--default social` + `--path-edges`
+    let out_dir = Command::new(CLI_BIN)
+        .args([
+            "query",
+            "--dir",
+            tmp.path().to_str().unwrap(),
+            "--default",
+            "social",
+            "--csv",
+            "--path-edges",
+            r#"MATCH (?p :Person), GRAPH "org/finance" { (?p)=[ANY SHORTEST ?path :Paid+]=>(?to) } RETURN ?p, ?path"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_dir.status.success(),
+        "cli --dir failed: {}",
+        String::from_utf8_lossy(&out_dir.stderr)
+    );
+    let csv_dir = String::from_utf8_lossy(&out_dir.stdout);
+    assert!(
+        csv_dir.contains("(Ada)-[_e0@\"\"org/finance\"\" :Paid]->(Alan)"),
+        "expected qualified path edge in CSV:\n{csv_dir}"
+    );
+
+    // 3. Cross-graph ETL write via `--dir`
+    let out_etl = Command::new(CLI_BIN)
+        .args([
+            "query",
+            "--dir",
+            tmp.path().to_str().unwrap(),
+            r#"USE social MATCH (?p :Person), GRAPH "org/finance" { (?p) WHERE ?p.tier == "gold" } SET ?p.vip = true"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_etl.status.success(),
+        "cli multi-graph ETL failed: {}",
+        String::from_utf8_lossy(&out_etl.stderr)
+    );
+    let check_vip = Command::new(CLI_BIN)
+        .args([
+            "query",
+            "--csv",
+            social_path.to_str().unwrap(),
+            "MATCH (?p :Person) WHERE ?p.vip == true RETURN ?p",
+        ])
+        .output()
+        .unwrap();
+    assert!(check_vip.status.success());
+    assert!(String::from_utf8_lossy(&check_vip.stdout).contains("Ada"));
+}

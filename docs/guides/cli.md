@@ -221,16 +221,21 @@ preserved verbatim. In Rust, the same operations are available via `Database::co
 ### `query`: run MQL
 
 ```bash
-tucodb query [OPTIONS] <db_file> "<query>"     # one query
-tucodb query [OPTIONS] <db_file> --file q.mql  # query from a file
-tucodb query [OPTIONS] <db_file>               # interactive shell
+tucodb query [OPTIONS] <db_file> "<query>"                          # one query
+tucodb query [OPTIONS] <db_file> --file q.mql                       # query from a file
+tucodb query [OPTIONS] <db_file>                                    # interactive shell
+tucodb query --graph social=social.db --graph finance=finance.db "<query>"  # multi-graph
+tucodb query --dir ./graphs [--default social] "<query>"            # recursive .db discovery
 ```
 
 | Option | Meaning |
 | :--- | :--- |
 | `--csv` or `--format csv` | Print CSV instead of a table. |
-| `--path-edges` | Include edge IDs (`_e<id>`) when formatting path values (e.g. `(Ada)-[_e0 :Inspired]->(Alan)`). |
+| `--path-edges` | Include edge IDs (`_e<id>`, or `_e<id>@<graph>` in multi-graph queries) when formatting path values. |
 | `-f, --file <path>` | Read the query from a file. |
+| `--graph <name>=<path>` | Attach a local `.db` file under logical graph `<name>` (repeatable; enables multi-graph MQL). |
+| `--dir <folder>` | Recursively discover and attach all `*.db` files under `<folder>` (subdirectories become `/`-separated namespaces). |
+| `--default <name>` | Set the default graph when using `--graph` or `--dir`. |
 | `--read-only` | Open without write access, so other readers can use the database at the same time. |
 | `--buffer-pool-mb <MB>` | Page cache size. The default is 1.5 × the database file size, between 4 and 64 MB. Raise it for large updates. |
 | `--url <http://…>` | Query a running server instead of a local file (see the [server guide](server.md#from-the-command-line)). |

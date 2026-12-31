@@ -143,11 +143,19 @@ fn encode_typed_path(path: &ResolvedPath) -> JsonValue {
             })
         })
         .collect();
-    json!({
-        "$t": "path",
-        "nodes": nodes,
-        "steps": steps,
-    })
+    match &path.graph {
+        Some(g) => json!({
+            "$t": "path",
+            "graph": g.as_ref(),
+            "nodes": nodes,
+            "steps": steps,
+        }),
+        None => json!({
+            "$t": "path",
+            "nodes": nodes,
+            "steps": steps,
+        }),
+    }
 }
 
 fn encode_plain(val: &ResolvedValue) -> JsonValue {
@@ -213,7 +221,10 @@ fn encode_plain(val: &ResolvedValue) -> JsonValue {
                     })
                 })
                 .collect();
-            json!({ "nodes": nodes, "steps": steps })
+            match &p.graph {
+                Some(g) => json!({ "graph": g.as_ref(), "nodes": nodes, "steps": steps }),
+                None => json!({ "nodes": nodes, "steps": steps }),
+            }
         }
     }
 }
