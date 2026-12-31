@@ -91,7 +91,10 @@ impl PageGuard {
     /// Explicitly marks the page as dirty so it will be flushed to disk on eviction or shutdown.
     #[inline]
     pub fn make_dirty(&self) {
-        self.frame.dirty.store(true, Ordering::Release);
+        if !self.frame.dirty.swap(true, Ordering::AcqRel) {
+            self.buffer_manager
+                .mark_frame_dirty(self.page_id.graph_id, self.frame.index);
+        }
     }
 }
 

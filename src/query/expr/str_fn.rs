@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use crate::catalog::tensor::TensorElement;
 use crate::catalog::{GraphCatalog, NameCache, Tensor, Value};
-use crate::error::Result;
+use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
 use crate::query::expr::BindingExpr;
 
@@ -19,6 +19,17 @@ pub fn value_to_str_cached(
     val: &Value,
     catalog: &GraphCatalog,
     names: &mut NameCache,
+) -> Result<Option<String>> {
+    value_to_str_cached_options(val, catalog, names, false)
+}
+
+/// Like [`value_to_str_cached`], optionally formatting [`Value::Path`] hops with edge IDs
+/// (`-[_e0 :Label]->`).
+pub fn value_to_str_cached_options(
+    val: &Value,
+    catalog: &GraphCatalog,
+    names: &mut NameCache,
+    include_edges: bool,
 ) -> Result<Option<String>> {
     let s = match val {
         Value::Null => return Ok(None),
@@ -45,16 +56,21 @@ pub fn value_to_str_cached(
         Value::Key(kid) => catalog
             .get_key_name(*kid)
             .unwrap_or_else(|| format!("Key({})", kid)),
-        Value::List(items) => format_list(items, catalog, names)?,
-        Value::Dict(map) => format_dict(map, catalog, names)?,
+        Value::List(items) => format_list(items, catalog, names, include_edges)?,
+        Value::Dict(map) => format_dict(map, catalog, names, include_edges)?,
         Value::Tensor(Tensor::F32(vals)) => format_tensor(vals),
         Value::Tensor(Tensor::F64(vals)) => format_tensor(vals),
-        Value::Path(p) => p.format_with_cache(catalog, names),
+        Value::Path(p) => p.format_with_cache_options(catalog, names, include_edges),
     };
     Ok(Some(s))
 }
 
-fn format_nested(val: &Value, catalog: &GraphCatalog, names: &mut NameCache) -> Result<String> {
+fn format_nested(
+    val: &Value,
+    catalog: &GraphCatalog,
+    names: &mut NameCache,
+    include_edges: bool,
+) -> Result<String> {
     match val {
         Value::Node(nid) => Ok(match catalog.get_node_name_typed(*nid)? {
             Some(name) => name.to_string(),
@@ -67,21 +83,26 @@ fn format_nested(val: &Value, catalog: &GraphCatalog, names: &mut NameCache) -> 
         Value::Key(kid) => Ok(catalog
             .get_key_name(*kid)
             .unwrap_or_else(|| format!("Key({})", kid))),
-        Value::List(items) => format_list(items, catalog, names),
-        Value::Dict(map) => format_dict(map, catalog, names),
-        Value::Path(p) => Ok(p.format_with_cache(catalog, names)),
+        Value::List(items) => format_list(items, catalog, names, include_edges),
+        Value::Dict(map) => format_dict(map, catalog, names, include_edges),
+        Value::Path(p) => Ok(p.format_with_cache_options(catalog, names, include_edges)),
         Value::Double(d) if *d == 0.0 => Ok("0".to_string()),
         other => Ok(format!("{}", other)),
     }
 }
 
-fn format_list(items: &[Value], catalog: &GraphCatalog, names: &mut NameCache) -> Result<String> {
+fn format_list(
+    items: &[Value],
+    catalog: &GraphCatalog,
+    names: &mut NameCache,
+    include_edges: bool,
+) -> Result<String> {
     let mut out = String::from("[");
     for (i, item) in items.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        out.push_str(&format_nested(item, catalog, names)?);
+        out.push_str(&format_nested(item, catalog, names, include_edges)?);
     }
     out.push(']');
     Ok(out)
@@ -91,6 +112,7 @@ fn format_dict(
     map: &std::collections::BTreeMap<String, Value>,
     catalog: &GraphCatalog,
     names: &mut NameCache,
+    include_edges: bool,
 ) -> Result<String> {
     let mut out = String::from("{");
     for (i, (k, v)) in map.iter().enumerate() {
@@ -100,7 +122,7 @@ fn format_dict(
         out.push('"');
         out.push_str(k);
         out.push_str("\": ");
-        out.push_str(&format_nested(v, catalog, names)?);
+        out.push_str(&format_nested(v, catalog, names, include_edges)?);
     }
     out.push('}');
     Ok(out)
@@ -118,7 +140,7 @@ fn format_tensor<T: TensorElement>(vals: &[T]) -> String {
     out
 }
 
-/// Evaluates `STR(expr)`, converting any non-null value to `Value::String`
+/// Evaluates `STR(expr [, include_edges])`, converting any non-null value to `Value::String`
 /// and propagating `Value::Null`.
 ///
 /// Keeps a per-statement [`NameCache`] so formatting paths over many rows resolves each distinct
@@ -126,6 +148,7 @@ fn format_tensor<T: TensorElement>(vals: &[T]) -> String {
 #[derive(Debug)]
 pub struct StrExpr {
     pub inner: Box<dyn BindingExpr>,
+    pub include_edges: Option<Box<dyn BindingExpr>>,
     names: Mutex<NameCache>,
 }
 
@@ -133,6 +156,18 @@ impl StrExpr {
     pub fn new(inner: Box<dyn BindingExpr>) -> Self {
         Self {
             inner,
+            include_edges: None,
+            names: Mutex::new(NameCache::default()),
+        }
+    }
+
+    pub fn with_include_edges(
+        inner: Box<dyn BindingExpr>,
+        include_edges: Option<Box<dyn BindingExpr>>,
+    ) -> Self {
+        Self {
+            inner,
+            include_edges,
             names: Mutex::new(NameCache::default()),
         }
     }
@@ -140,12 +175,27 @@ impl StrExpr {
 
 impl fmt::Display for StrExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "STR({})", self.inner)
+        match &self.include_edges {
+            Some(inc) => write!(f, "STR({}, {})", self.inner, inc),
+            None => write!(f, "STR({})", self.inner),
+        }
     }
 }
 
 impl BindingExpr for StrExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let include_edges = match &self.include_edges {
+            None => false,
+            Some(flag_expr) => match &*flag_expr.eval(ctx)? {
+                Value::Bool(b) => *b,
+                other => {
+                    return Err(DatabaseError::QueryExecution(format!(
+                        "STR() second argument (include_edges) must be a boolean, got {:?}",
+                        other
+                    )));
+                }
+            },
+        };
         let val = self.inner.eval(ctx)?;
         match &*val {
             Value::Null => Ok(Cow::Owned(Value::Null)),
@@ -153,7 +203,7 @@ impl BindingExpr for StrExpr {
             other => {
                 let s = {
                     let mut names = self.names.lock().unwrap_or_else(|e| e.into_inner());
-                    value_to_str_cached(other, &ctx.catalog, &mut names)?
+                    value_to_str_cached_options(other, &ctx.catalog, &mut names, include_edges)?
                 };
                 match s {
                     Some(s) => Ok(Cow::Owned(Value::string(s))),

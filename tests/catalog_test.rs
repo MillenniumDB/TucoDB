@@ -466,7 +466,7 @@ fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// String store append cursor (finding C1 in docs/dev/review_findings.md)
+// String store append cursor regression tests
 // ---------------------------------------------------------------------------------------------
 
 mod string_store_append_cursor {

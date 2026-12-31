@@ -375,6 +375,61 @@ impl<'a> QueryParser<'a> {
     }
 
     fn parse_pattern_block_inner(&mut self) -> Result<Op, String> {
+        let first = self.parse_single_pattern_block()?;
+        if *self.peek_kind() != TokenKind::Union {
+            return Ok(first);
+        }
+
+        let mut branch_ops = vec![first];
+        let mut all_flag: Option<bool> = None;
+
+        while *self.peek_kind() == TokenKind::Union {
+            self.advance();
+            let is_all = if *self.peek_kind() == TokenKind::All {
+                self.advance();
+                true
+            } else {
+                false
+            };
+            match all_flag {
+                None => all_flag = Some(is_all),
+                Some(prev) if prev != is_all => {
+                    return Err(
+                        "Cannot mix UNION and UNION ALL in the same pattern block".to_string()
+                    );
+                }
+                _ => {}
+            }
+            branch_ops.push(self.parse_single_pattern_block()?);
+        }
+
+        let mut var_set: HashSet<Var> = HashSet::new();
+        for bop in &branch_ops {
+            for v in bop.get_all_vars() {
+                if !v.is_anonymous() {
+                    var_set.insert(v);
+                }
+            }
+        }
+        let mut out_vars: Vec<Var> = var_set.into_iter().collect();
+        out_vars.sort_by_key(|v| v.id);
+        let headers: Vec<String> = out_vars.iter().map(|v| format!("{}", v)).collect();
+        let branches: Vec<(Op, Vec<Var>)> = branch_ops
+            .into_iter()
+            .map(|bop| (bop, out_vars.clone()))
+            .collect();
+
+        Ok(Op::Union {
+            branches,
+            out_vars,
+            headers,
+            all: all_flag.unwrap_or(false),
+            limit: None,
+            offset: None,
+        })
+    }
+
+    fn parse_single_pattern_block(&mut self) -> Result<Op, String> {
         let bgp = self.parse_match()?;
         let mut op = Op::bgp(bgp);
 
@@ -1949,16 +2004,24 @@ impl<'a> QueryParser<'a> {
         match self.peek_kind().clone() {
             TokenKind::Label(label) => {
                 self.advance();
-                Ok(PathExpr::Label { label, inverse })
+                if label == "_" {
+                    Ok(PathExpr::Wildcard { inverse })
+                } else {
+                    Ok(PathExpr::Label { label, inverse })
+                }
             }
             TokenKind::Colon => {
                 self.advance();
                 match self.advance().kind.clone() {
                     TokenKind::Ident(label) | TokenKind::Label(label) => {
-                        Ok(PathExpr::Label { label, inverse })
+                        if label == "_" {
+                            Ok(PathExpr::Wildcard { inverse })
+                        } else {
+                            Ok(PathExpr::Label { label, inverse })
+                        }
                     }
                     other => Err(format!(
-                        "Expected edge label after ':' in RPQ, found {:?}",
+                        "Expected edge label or '_' after ':' in RPQ, found {:?}",
                         other
                     )),
                 }
@@ -1970,7 +2033,7 @@ impl<'a> QueryParser<'a> {
                 Ok(if inverse { inner.invert() } else { inner })
             }
             other => Err(format!(
-                "Expected ':Label', '^:Label', or '(' in RPQ expression, found {:?}",
+                "Expected ':Label', ':_', '^:Label', '^:_', or '(' in RPQ expression, found {:?}",
                 other
             )),
         }
@@ -2171,142 +2234,7 @@ impl<'a> QueryParser<'a> {
 
             self.expect(&TokenKind::Colon)?;
 
-            let val_tok = self.advance().clone();
-            let val = match val_tok.kind {
-                TokenKind::Integer(i) => Value::Int(i),
-                TokenKind::IntMinMagnitude => {
-                    return Err(int_min_magnitude_out_of_range(val_tok.span));
-                }
-                TokenKind::Float(f) => Value::Double(f),
-                TokenKind::String(s) => Value::string(s),
-                TokenKind::True => Value::Bool(true),
-                TokenKind::False => Value::Bool(false),
-                TokenKind::Null => Value::Null,
-                TokenKind::Parameter(param_name) => {
-                    let Some(params) = self.params else {
-                        return Err(format!(
-                            "Parameter '${}' used in property '{}' without bound parameters",
-                            param_name, key
-                        ));
-                    };
-                    params.get(&param_name).cloned().ok_or_else(|| {
-                        format!(
-                            "Missing query parameter '${}' referenced in property '{}'",
-                            param_name, key
-                        )
-                    })?
-                }
-                TokenKind::Minus => {
-                    // Check next token for negative number
-                    let next = self.advance().clone();
-                    match next.kind {
-                        TokenKind::Integer(i) => Value::Int(-i),
-                        TokenKind::IntMinMagnitude => Value::Int(i64::MIN),
-                        TokenKind::Float(f) => Value::Double(-f),
-                        other => {
-                            return Err(format!(
-                                "Expected number after '-' in property value, found {:?}",
-                                other
-                            ));
-                        }
-                    }
-                }
-                TokenKind::Ident(name)
-                    if name.eq_ignore_ascii_case("decimal")
-                        && *self.peek_kind() == TokenKind::LPar =>
-                {
-                    self.advance(); // consume '('
-                    let tok = self.advance().clone();
-                    let parsed = match tok.kind {
-                        TokenKind::String(s) => Decimal::parse(&s),
-                        TokenKind::Integer(i) => Decimal::from_int(i)
-                            .ok_or_else(|| format!("'{}' is out of the decimal range", i)),
-                        TokenKind::IntMinMagnitude => {
-                            return Err(int_min_magnitude_out_of_range(tok.span));
-                        }
-                        TokenKind::Float(f) => Decimal::from_f64(f)
-                            .ok_or_else(|| format!("'{}' is out of the decimal range", f)),
-                        TokenKind::Minus => {
-                            let next = self.advance().clone();
-                            match next.kind {
-                                TokenKind::Integer(i) => Decimal::from_int(-i)
-                                    .ok_or_else(|| format!("'{}' is out of the decimal range", -i)),
-                                TokenKind::IntMinMagnitude => Decimal::from_int(i64::MIN)
-                                    .ok_or_else(|| {
-                                        format!("'{}' is out of the decimal range", i64::MIN)
-                                    }),
-                                TokenKind::Float(f) => Decimal::from_f64(-f)
-                                    .ok_or_else(|| format!("'{}' is out of the decimal range", -f)),
-                                other => {
-                                    return Err(format!(
-                                        "Expected number after '-' inside {}(...) for property '{}', found {:?} at line {}, col {}",
-                                        name, key, other, next.span.line, next.span.col
-                                    ));
-                                }
-                            }
-                        }
-                        other => {
-                            return Err(format!(
-                                "Expected string or number literal inside {}(...) for property '{}', found {:?} at line {}, col {}",
-                                name, key, other, tok.span.line, tok.span.col
-                            ));
-                        }
-                    };
-                    self.expect(&TokenKind::RPar)?;
-                    Value::Decimal(parsed.map_err(|msg| {
-                        format!("Invalid {} literal for property '{}': {}", name, key, msg)
-                    })?)
-                }
-                TokenKind::Ident(name)
-                    if DateTime::is_temporal_type_name(&name)
-                        && *self.peek_kind() == TokenKind::LPar =>
-                {
-                    self.advance(); // consume '('
-                    let tok = self.peek().clone();
-                    let val_str = match tok.kind {
-                        TokenKind::String(s) => {
-                            self.advance();
-                            s
-                        }
-                        other => {
-                            return Err(format!(
-                                "Expected string literal inside {}(...) for property '{}', found {:?} at line {}, col {}",
-                                name, key, other, tok.span.line, tok.span.col
-                            ));
-                        }
-                    };
-                    self.expect(&TokenKind::RPar)?;
-                    let dt = DateTime::parse_typed(&name, &val_str)
-                        .expect("temporal constructor checked above")
-                        .map_err(|msg| {
-                            format!(
-                                "Invalid {} literal '{}' for property '{}': {}",
-                                name, val_str, key, msg
-                            )
-                        })?;
-                    Value::DateTime(dt)
-                }
-                TokenKind::Tensor(value) => value,
-                TokenKind::Ident(name)
-                    if *self.peek_kind() == TokenKind::LPar
-                        && string_tensor_syntax_error(&name).is_some() =>
-                {
-                    return Err(format!(
-                        "{} for property '{}' at line {}, col {}",
-                        string_tensor_syntax_error(&name).expect("checked above"),
-                        key,
-                        val_tok.span.line,
-                        val_tok.span.col
-                    ));
-                }
-                other => {
-                    return Err(format!(
-                        "Expected literal value for property '{}', found {:?}",
-                        key, other
-                    ));
-                }
-            };
-
+            let val = self.parse_property_value(&key)?;
             props.push((key, val));
 
             if *self.peek_kind() == TokenKind::Comma {
@@ -2328,6 +2256,191 @@ impl<'a> QueryParser<'a> {
         }
 
         Ok(props)
+    }
+
+    fn parse_property_value(&mut self, key: &str) -> Result<Value, String> {
+        let val_tok = self.advance().clone();
+        match val_tok.kind {
+            TokenKind::Integer(i) => Ok(Value::Int(i)),
+            TokenKind::IntMinMagnitude => Err(int_min_magnitude_out_of_range(val_tok.span)),
+            TokenKind::Float(f) => Ok(Value::Double(f)),
+            TokenKind::String(s) => Ok(Value::string(s)),
+            TokenKind::True => Ok(Value::Bool(true)),
+            TokenKind::False => Ok(Value::Bool(false)),
+            TokenKind::Null => Ok(Value::Null),
+            TokenKind::LBracket => {
+                let mut items = Vec::new();
+                if *self.peek_kind() == TokenKind::RBracket {
+                    self.advance();
+                    return Ok(Value::List(items));
+                }
+                loop {
+                    items.push(self.parse_property_value(key)?);
+                    if *self.peek_kind() == TokenKind::Comma {
+                        self.advance();
+                        if *self.peek_kind() == TokenKind::RBracket {
+                            self.advance();
+                            break;
+                        }
+                    } else {
+                        self.expect(&TokenKind::RBracket)?;
+                        break;
+                    }
+                }
+                Ok(Value::List(items))
+            }
+            TokenKind::LBrace => {
+                let mut map = std::collections::BTreeMap::new();
+                if *self.peek_kind() == TokenKind::RBrace {
+                    self.advance();
+                    return Ok(Value::Dict(map));
+                }
+                loop {
+                    let k = match self.advance().kind.clone() {
+                        TokenKind::Ident(s) | TokenKind::PropertyKey(s) | TokenKind::String(s) => s,
+                        other => {
+                            return Err(format!(
+                                "Expected dict key inside '{{...}}' for property '{}', found {:?}",
+                                key, other
+                            ));
+                        }
+                    };
+                    self.expect(&TokenKind::Colon)?;
+                    let v = self.parse_property_value(&k)?;
+                    map.insert(k, v);
+                    if *self.peek_kind() == TokenKind::Comma {
+                        self.advance();
+                        if *self.peek_kind() == TokenKind::RBrace {
+                            self.advance();
+                            break;
+                        }
+                    } else {
+                        self.expect(&TokenKind::RBrace)?;
+                        break;
+                    }
+                }
+                Ok(Value::Dict(map))
+            }
+            TokenKind::Parameter(param_name) => {
+                let Some(params) = self.params else {
+                    return Err(format!(
+                        "Parameter '${}' used in property '{}' without bound parameters",
+                        param_name, key
+                    ));
+                };
+                params.get(&param_name).cloned().ok_or_else(|| {
+                    format!(
+                        "Missing query parameter '${}' referenced in property '{}'",
+                        param_name, key
+                    )
+                })
+            }
+            TokenKind::Minus => {
+                // Check next token for negative number
+                let next = self.advance().clone();
+                match next.kind {
+                    TokenKind::Integer(i) => Ok(Value::Int(-i)),
+                    TokenKind::IntMinMagnitude => Ok(Value::Int(i64::MIN)),
+                    TokenKind::Float(f) => Ok(Value::Double(-f)),
+                    other => Err(format!(
+                        "Expected number after '-' in property value, found {:?}",
+                        other
+                    )),
+                }
+            }
+            TokenKind::Ident(name)
+                if name.eq_ignore_ascii_case("decimal") && *self.peek_kind() == TokenKind::LPar =>
+            {
+                self.advance(); // consume '('
+                let tok = self.advance().clone();
+                let parsed = match tok.kind {
+                    TokenKind::String(s) => Decimal::parse(&s),
+                    TokenKind::Integer(i) => Decimal::from_int(i)
+                        .ok_or_else(|| format!("'{}' is out of the decimal range", i)),
+                    TokenKind::IntMinMagnitude => {
+                        return Err(int_min_magnitude_out_of_range(tok.span));
+                    }
+                    TokenKind::Float(f) => Decimal::from_f64(f)
+                        .ok_or_else(|| format!("'{}' is out of the decimal range", f)),
+                    TokenKind::Minus => {
+                        let next = self.advance().clone();
+                        match next.kind {
+                            TokenKind::Integer(i) => Decimal::from_int(-i)
+                                .ok_or_else(|| format!("'{}' is out of the decimal range", -i)),
+                            TokenKind::IntMinMagnitude => {
+                                Decimal::from_int(i64::MIN).ok_or_else(|| {
+                                    format!("'{}' is out of the decimal range", i64::MIN)
+                                })
+                            }
+                            TokenKind::Float(f) => Decimal::from_f64(-f)
+                                .ok_or_else(|| format!("'{}' is out of the decimal range", -f)),
+                            other => {
+                                return Err(format!(
+                                    "Expected number after '-' inside {}(...) for property '{}', found {:?} at line {}, col {}",
+                                    name, key, other, next.span.line, next.span.col
+                                ));
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "Expected string or number literal inside {}(...) for property '{}', found {:?} at line {}, col {}",
+                            name, key, other, tok.span.line, tok.span.col
+                        ));
+                    }
+                };
+                self.expect(&TokenKind::RPar)?;
+                Ok(Value::Decimal(parsed.map_err(|msg| {
+                    format!("Invalid {} literal for property '{}': {}", name, key, msg)
+                })?))
+            }
+            TokenKind::Ident(name)
+                if DateTime::is_temporal_type_name(&name)
+                    && *self.peek_kind() == TokenKind::LPar =>
+            {
+                self.advance(); // consume '('
+                let tok = self.peek().clone();
+                let val_str = match tok.kind {
+                    TokenKind::String(s) => {
+                        self.advance();
+                        s
+                    }
+                    other => {
+                        return Err(format!(
+                            "Expected string literal inside {}(...) for property '{}', found {:?} at line {}, col {}",
+                            name, key, other, tok.span.line, tok.span.col
+                        ));
+                    }
+                };
+                self.expect(&TokenKind::RPar)?;
+                let dt = DateTime::parse_typed(&name, &val_str)
+                    .expect("temporal constructor checked above")
+                    .map_err(|msg| {
+                        format!(
+                            "Invalid {} literal '{}' for property '{}': {}",
+                            name, val_str, key, msg
+                        )
+                    })?;
+                Ok(Value::DateTime(dt))
+            }
+            TokenKind::Tensor(value) => Ok(value),
+            TokenKind::Ident(name)
+                if *self.peek_kind() == TokenKind::LPar
+                    && string_tensor_syntax_error(&name).is_some() =>
+            {
+                Err(format!(
+                    "{} for property '{}' at line {}, col {}",
+                    string_tensor_syntax_error(&name).expect("checked above"),
+                    key,
+                    val_tok.span.line,
+                    val_tok.span.col
+                ))
+            }
+            other => Err(format!(
+                "Expected literal value for property '{}', found {:?}",
+                key, other
+            )),
+        }
     }
 
     fn parse_edge_pattern(
@@ -3652,12 +3765,23 @@ impl<'a> QueryParser<'a> {
             LogicalExpr::Properties(e) => Ok(LogicalExpr::Properties(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
-            LogicalExpr::Str(e) => Ok(LogicalExpr::Str(Box::new(self.rewrite_post_group_expr(
-                *e,
-                group_items,
-                grouped_vars,
-                aggregates,
-            )?))),
+            LogicalExpr::Str {
+                expr,
+                include_edges,
+            } => Ok(LogicalExpr::Str {
+                expr: Box::new(self.rewrite_post_group_expr(
+                    *expr,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                include_edges: include_edges
+                    .map(|inc| {
+                        self.rewrite_post_group_expr(*inc, group_items, grouped_vars, aggregates)
+                            .map(Box::new)
+                    })
+                    .transpose()?,
+            }),
             LogicalExpr::Len(e) => Ok(LogicalExpr::Len(Box::new(self.rewrite_post_group_expr(
                 *e,
                 group_items,
@@ -3750,6 +3874,21 @@ impl<'a> QueryParser<'a> {
                 })
                 .transpose()?,
             }),
+            LogicalExpr::List(items) => Ok(LogicalExpr::List(
+                items
+                    .into_iter()
+                    .map(|e| self.rewrite_post_group_expr(e, group_items, grouped_vars, aggregates))
+                    .collect::<Result<Vec<_>, _>>()?,
+            )),
+            LogicalExpr::Dict(entries) => Ok(LogicalExpr::Dict(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| {
+                        self.rewrite_post_group_expr(v, group_items, grouped_vars, aggregates)
+                            .map(|v| (k, v))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            )),
             LogicalExpr::Regex {
                 text,
                 pattern,
@@ -3853,9 +3992,14 @@ fn substitute_return_aliases(expr: LogicalExpr, projection: &[(LogicalExpr, Var)
         LogicalExpr::Properties(e) => {
             LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
         }
-        LogicalExpr::Str(e) => {
-            LogicalExpr::Str(Box::new(substitute_return_aliases(*e, projection)))
-        }
+        LogicalExpr::Str {
+            expr,
+            include_edges,
+        } => LogicalExpr::Str {
+            expr: Box::new(substitute_return_aliases(*expr, projection)),
+            include_edges: include_edges
+                .map(|inc| Box::new(substitute_return_aliases(*inc, projection))),
+        },
         LogicalExpr::Len(e) => {
             LogicalExpr::Len(Box::new(substitute_return_aliases(*e, projection)))
         }
@@ -3895,6 +4039,18 @@ fn substitute_return_aliases(expr: LogicalExpr, projection: &[(LogicalExpr, Var)
             pattern: Box::new(substitute_return_aliases(*pattern, projection)),
             flags: flags.map(|fl| Box::new(substitute_return_aliases(*fl, projection))),
         },
+        LogicalExpr::List(items) => LogicalExpr::List(
+            items
+                .into_iter()
+                .map(|e| substitute_return_aliases(e, projection))
+                .collect(),
+        ),
+        LogicalExpr::Dict(entries) => LogicalExpr::Dict(
+            entries
+                .into_iter()
+                .map(|(k, v)| (k, substitute_return_aliases(v, projection)))
+                .collect(),
+        ),
         other => other,
     }
 }
@@ -3909,9 +4065,12 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
         | LogicalExpr::Exists(_) => false,
         LogicalExpr::Labels(e)
         | LogicalExpr::Properties(e)
-        | LogicalExpr::Str(e)
         | LogicalExpr::Len(e)
         | LogicalExpr::Not(e) => expr_has_aggregate(e),
+        LogicalExpr::Str {
+            expr,
+            include_edges,
+        } => expr_has_aggregate(expr) || include_edges.as_deref().is_some_and(expr_has_aggregate),
         LogicalExpr::Add(l, r)
         | LogicalExpr::Sub(l, r)
         | LogicalExpr::Mul(l, r)
@@ -3958,6 +4117,8 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
                 || k1.as_deref().is_some_and(expr_has_aggregate)
                 || b.as_deref().is_some_and(expr_has_aggregate)
         }
+        LogicalExpr::List(items) => items.iter().any(expr_has_aggregate),
+        LogicalExpr::Dict(entries) => entries.iter().any(|(_, v)| expr_has_aggregate(v)),
     }
 }
 
@@ -4297,9 +4458,18 @@ fn collect_and_check_path_vars_expr(
         | LogicalExpr::Literal(_) => Ok(()),
         LogicalExpr::Labels(e)
         | LogicalExpr::Properties(e)
-        | LogicalExpr::Str(e)
         | LogicalExpr::Len(e)
         | LogicalExpr::Not(e) => collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars),
+        LogicalExpr::Str {
+            expr,
+            include_edges,
+        } => {
+            collect_and_check_path_vars_expr(expr, seen_path_vars, non_path_vars)?;
+            if let Some(inc) = include_edges {
+                collect_and_check_path_vars_expr(inc, seen_path_vars, non_path_vars)?;
+            }
+            Ok(())
+        }
         LogicalExpr::Aggregate { expr, .. } => {
             if let Some(e) = expr {
                 collect_and_check_path_vars_expr(e, seen_path_vars, non_path_vars)?;
@@ -4365,6 +4535,18 @@ fn collect_and_check_path_vars_expr(
             }
             if let Some(b) = b {
                 collect_and_check_path_vars_expr(b, seen_path_vars, non_path_vars)?;
+            }
+            Ok(())
+        }
+        LogicalExpr::List(items) => {
+            for item in items {
+                collect_and_check_path_vars_expr(item, seen_path_vars, non_path_vars)?;
+            }
+            Ok(())
+        }
+        LogicalExpr::Dict(entries) => {
+            for (_, v) in entries {
+                collect_and_check_path_vars_expr(v, seen_path_vars, non_path_vars)?;
             }
             Ok(())
         }

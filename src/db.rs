@@ -246,9 +246,10 @@ pub struct RowStream {
     ctx: ExecutionContext,
     started: bool,
     finished: bool,
-    // Must remain the last field so `plan` (which may hold pinned pages and query caches)
-    // and `ctx` are dropped before the read permit is released.
+    // Must remain near the end so `plan` (which may hold pinned pages and query caches)
+    // and `ctx` are dropped before the read permit and graph registration are released.
     _read_permit: Option<OwnedReadPermit>,
+    _graph_lease: Option<Arc<GraphLease>>,
 }
 
 impl RowStream {
@@ -568,6 +569,19 @@ pub enum StatementKind {
     Explain,
 }
 
+/// RAII guard that unregisters a graph from its [`BufferManager`] when the last [`Database`]
+/// and [`RowStream`] referencing it are dropped.
+struct GraphLease {
+    buffer_manager: Arc<BufferManager>,
+    graph_id: u32,
+}
+
+impl Drop for GraphLease {
+    fn drop(&mut self) {
+        let _ = self.buffer_manager.unregister_graph(self.graph_id);
+    }
+}
+
 /// High-level embedded property graph database handle.
 ///
 /// Thread-safe (`Send + Sync`) facade over [`BufferManager`], [`GraphCatalog`], and the MQL
@@ -576,10 +590,13 @@ pub enum StatementKind {
 pub struct Database {
     path: PathBuf,
     config: DatabaseConfig,
-    buffer_manager: Arc<BufferManager>,
     catalog: Arc<GraphCatalog>,
+    buffer_manager: Arc<BufferManager>,
     /// Coordinates single-writer / multi-reader access for transactional mutations.
     rw_gate: Arc<RwGate>,
+    /// Must remain the last field so `catalog` (which pins Page 0) drops before
+    /// unregistering `graph_id` from `buffer_manager`.
+    graph_lease: Arc<GraphLease>,
 }
 
 impl std::fmt::Debug for Database {
@@ -604,37 +621,56 @@ impl Database {
     ///
     /// Any filename is accepted; TucoDB verifies the database magic number in Page 0.
     pub fn open_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
-        let (_parent_dir, db_file) = resolve_db_path_in(&config.vfs, path.as_ref())?;
-        if !config.vfs.exists(&db_file) {
+        let buffer_manager =
+            BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
+        Self::open_with_buffer_manager(path, config, buffer_manager)
+    }
+
+    /// Opens an existing single-file database backed by an existing (optionally shared)
+    /// [`BufferManager`].
+    ///
+    /// When the returned [`Database`] (and any [`RowStream`] created from it) is dropped, its
+    /// `graph_id` is automatically unregistered from `buffer_manager`, releasing cached frames
+    /// and OS file locks while keeping the pool alive for other graphs.
+    pub fn open_with_buffer_manager<P: AsRef<Path>>(
+        path: P,
+        mut config: DatabaseConfig,
+        buffer_manager: Arc<BufferManager>,
+    ) -> Result<Self> {
+        let vfs = buffer_manager.vfs().clone();
+        config.vfs = vfs.clone();
+        let (_parent_dir, db_file) = resolve_db_path_in(&vfs, path.as_ref())?;
+        if !vfs.exists(&db_file) {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("Database file '{}' does not exist", db_file.display()),
             )));
         }
-        if !config.vfs.exists(&journal_path_for(&db_file))
-            && !has_tucodb_magic_in(&config.vfs, &db_file)?
-        {
+        if !vfs.exists(&journal_path_for(&db_file)) && !has_tucodb_magic_in(&vfs, &db_file)? {
             return Err(DatabaseError::CorruptedDatabase(
                 db_file,
                 "Invalid magic number in Page 0 (not a TucoDB database file)".into(),
             ));
         }
 
-        let buffer_manager =
-            BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
         let graph_id = buffer_manager.register_graph_with_options(
             &db_file,
             config.read_only,
             config.lock_file,
         )?;
+        let graph_lease = Arc::new(GraphLease {
+            buffer_manager: Arc::clone(&buffer_manager),
+            graph_id,
+        });
         let catalog = Arc::new(GraphCatalog::open(buffer_manager.clone(), graph_id)?);
 
         Ok(Self {
             path: db_file,
             config,
-            buffer_manager,
             catalog,
+            buffer_manager,
             rw_gate: Arc::new(RwGate::new()),
+            graph_lease,
         })
     }
 
@@ -647,6 +683,18 @@ impl Database {
     /// Creates a new empty single-file database with explicit [`DatabaseConfig`].
     /// Any filename is accepted; parent directories are created automatically if missing.
     pub fn create_with_config<P: AsRef<Path>>(path: P, config: DatabaseConfig) -> Result<Self> {
+        let buffer_manager =
+            BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
+        Self::create_with_buffer_manager(path, config, buffer_manager)
+    }
+
+    /// Creates a new empty single-file database backed by an existing (optionally shared)
+    /// [`BufferManager`].
+    pub fn create_with_buffer_manager<P: AsRef<Path>>(
+        path: P,
+        mut config: DatabaseConfig,
+        buffer_manager: Arc<BufferManager>,
+    ) -> Result<Self> {
         if config.read_only {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -654,9 +702,11 @@ impl Database {
             )));
         }
 
-        let (parent_dir, db_file) = resolve_db_path_in(&config.vfs, path.as_ref())?;
-        let db_len = config.vfs.file_len(&db_file).unwrap_or(0);
-        if let Some(reason) = existing_database_reason(&config.vfs, &db_file, db_len)? {
+        let vfs = buffer_manager.vfs().clone();
+        config.vfs = vfs.clone();
+        let (parent_dir, db_file) = resolve_db_path_in(&vfs, path.as_ref())?;
+        let db_len = vfs.file_len(&db_file).unwrap_or(0);
+        if let Some(reason) = existing_database_reason(&vfs, &db_file, db_len)? {
             return Err(DatabaseError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
@@ -666,29 +716,30 @@ impl Database {
             )));
         }
 
-        let new_dirs = config.vfs.missing_dirs(&parent_dir);
-        config.vfs.create_dir_all(&parent_dir)?;
+        let new_dirs = vfs.missing_dirs(&parent_dir);
+        vfs.create_dir_all(&parent_dir)?;
 
-        let buffer_manager =
-            BufferManager::new_with_vfs(config.buffer_pool_bytes, config.vfs.clone())?;
         let graph_id =
             buffer_manager.register_graph_with_options(&db_file, false, config.lock_file)?;
+        let graph_lease = Arc::new(GraphLease {
+            buffer_manager: Arc::clone(&buffer_manager),
+            graph_id,
+        });
         let catalog = Arc::new(GraphCatalog::create(buffer_manager.clone(), graph_id)?);
-        buffer_manager.flush_all()?;
-        // `flush_all` synced the file's contents; make its directory entry, and those of the
+        buffer_manager.flush_graph(graph_id)?;
+        // `flush_graph` synced the file's contents; make its directory entry, and those of the
         // folders created above, durable too. Without this a power loss can take the whole new
         // database away, including transactions it committed (each commit syncs only the
         // database's own folder).
-        config
-            .vfs
-            .make_new_files_durable(std::slice::from_ref(&db_file), &new_dirs)?;
+        vfs.make_new_files_durable(std::slice::from_ref(&db_file), &new_dirs)?;
 
         Ok(Self {
             path: db_file,
             config,
-            buffer_manager,
             catalog,
+            buffer_manager,
             rw_gate: Arc::new(RwGate::new()),
+            graph_lease,
         })
     }
 
@@ -752,6 +803,21 @@ impl Database {
         let mut importer = BulkImporter::new_with_vfs(import_config, db_config.vfs.clone())?;
         let summary = importer.import_from_reader(reader, &db_path)?;
         let db = Self::open_with_config(db_path, db_config)?;
+        Ok((db, summary))
+    }
+
+    /// Like [`Self::import_from_reader`], opening the imported database on an existing
+    /// (optionally shared) [`BufferManager`].
+    pub fn import_from_reader_with_buffer_manager<R: std::io::BufRead, P: AsRef<Path>>(
+        reader: &mut R,
+        db_path: P,
+        import_config: ImportConfig,
+        db_config: DatabaseConfig,
+        buffer_manager: Arc<BufferManager>,
+    ) -> Result<(Self, ImportSummary)> {
+        let mut importer = BulkImporter::new_with_vfs(import_config, buffer_manager.vfs().clone())?;
+        let summary = importer.import_from_reader(reader, &db_path)?;
+        let db = Self::open_with_buffer_manager(db_path, db_config, buffer_manager)?;
         Ok((db, summary))
     }
 
@@ -888,6 +954,16 @@ impl Database {
     /// Returns a reference to the underlying [`BufferManager`].
     pub fn buffer_manager(&self) -> &Arc<BufferManager> {
         &self.buffer_manager
+    }
+
+    /// Returns the `graph_id` assigned to this database within its [`BufferManager`].
+    pub fn graph_id(&self) -> u32 {
+        self.catalog.graph_id
+    }
+
+    /// Returns `true` if this database currently has any unflushed dirty pages in memory.
+    pub fn has_dirty_pages(&self) -> bool {
+        self.buffer_manager.has_dirty_pages(self.catalog.graph_id)
     }
 
     /// Returns the on-disk storage format version recorded in Page 0 of the database file.
@@ -1284,6 +1360,7 @@ impl Database {
             started: false,
             finished: false,
             _read_permit: read_permit,
+            _graph_lease: Some(Arc::clone(&self.graph_lease)),
         })
     }
 
@@ -1446,6 +1523,7 @@ impl Database {
             started: false,
             finished: false,
             _read_permit: Some(permit),
+            _graph_lease: Some(Arc::clone(&self.graph_lease)),
         };
         if interrupt_hook.is_some() {
             stream.set_interrupt_hook(interrupt_hook);

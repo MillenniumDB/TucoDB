@@ -47,6 +47,7 @@ ui/
     settings.js       user settings and remembered sizes (localStorage)
     theme.js          system / light / dark
     edge-colors.js    the color and arrowhead of each edge type, in the Explorer and in paths
+    tensor.js         a tensor as small bars, and the card with a bar for every number
     platform.js       key names in tooltips and menus (⌘ and ⌥ on a Mac)
     format.js         text for values, durations and update summaries
     dbs.js            every database, in the browser and on servers, and the current one

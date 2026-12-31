@@ -1,0 +1,2 @@
+CALL TEXT_SEARCH("name_idx", "hello world", "match") YIELD ?object, ?match
+RETURN ?match

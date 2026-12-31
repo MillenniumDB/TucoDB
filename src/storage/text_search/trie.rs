@@ -35,6 +35,7 @@ impl fmt::Display for SearchType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrieMatch {
     pub trie_id: u32,
+    pub doc_count: u32,
     pub errors: u8,
     pub matched_chars: u16,
 }
@@ -826,6 +827,7 @@ impl PagedTrie {
         let matched_chars = query.chars().count().min(u16::MAX as usize) as u16;
         Ok(vec![TrieMatch {
             trie_id,
+            doc_count,
             errors: 0,
             matched_chars,
         }])
@@ -887,6 +889,7 @@ impl PagedTrie {
             if node.doc_count > 0 {
                 results.push(TrieMatch {
                     trie_id: node.trie_id,
+                    doc_count: node.doc_count,
                     errors: 0,
                     matched_chars: chars_so_far,
                 });
@@ -957,6 +960,7 @@ impl PagedTrie {
                 if node.doc_count > 0 && frame.utf8_len == 0 {
                     results.push(TrieMatch {
                         trie_id: node.trie_id,
+                        doc_count: node.doc_count,
                         errors: 0,
                         matched_chars: frame.matched_chars,
                     });
@@ -999,6 +1003,7 @@ impl PagedTrie {
                         if row_end <= max_err_u16 {
                             results.push(TrieMatch {
                                 trie_id: node.trie_id,
+                                doc_count: node.doc_count,
                                 errors: row_end as u8,
                                 matched_chars: frame.matched_chars,
                             });
@@ -1014,6 +1019,7 @@ impl PagedTrie {
                         if let Some(err) = best {
                             results.push(TrieMatch {
                                 trie_id: node.trie_id,
+                                doc_count: node.doc_count,
                                 errors: err,
                                 matched_chars: frame.matched_chars,
                             });

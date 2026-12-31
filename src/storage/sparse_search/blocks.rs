@@ -183,7 +183,7 @@ impl DecodedBlock {
         data[BLK_PAYLOAD..BLK_PAYLOAD + payload.len()].copy_from_slice(&payload);
     }
 
-    fn decode_page(page: &PageGuard) -> Result<Self> {
+    fn decode_page_into(page: &PageGuard, docs: &mut Vec<(u64, u16, u16)>) -> Result<()> {
         let data = page.read();
         let num_docs =
             u16::from_le_bytes(data[BLK_NUM_DOCS..BLK_NUM_DOCS + 2].try_into().unwrap()) as usize;
@@ -196,7 +196,8 @@ impl DecodedBlock {
                 ),
             ));
         }
-        let mut docs = Vec::with_capacity(num_docs);
+        docs.clear();
+        docs.reserve(num_docs);
         let mut pos = BLK_PAYLOAD;
         let mut prev = 0u64;
         for _ in 0..num_docs {
@@ -207,6 +208,12 @@ impl DecodedBlock {
             docs.push((doc, tf as u16, dl as u16));
             prev = doc;
         }
+        Ok(())
+    }
+
+    fn decode_page(page: &PageGuard) -> Result<Self> {
+        let mut docs = Vec::new();
+        Self::decode_page_into(page, &mut docs)?;
         Ok(Self { docs })
     }
 
@@ -313,6 +320,13 @@ impl BlockStore {
             .buffer_manager
             .get_page(PageId::new(self.graph_id, desc.page))?;
         DecodedBlock::decode_page(&page)
+    }
+
+    fn load_block_into(&self, desc: &BlockDescriptor, block: &mut DecodedBlock) -> Result<()> {
+        let page = self
+            .buffer_manager
+            .get_page(PageId::new(self.graph_id, desc.page))?;
+        DecodedBlock::decode_page_into(&page, &mut block.docs)
     }
 
     /// The block with the largest `first_doc <= doc_id`, if any (one reverse-range probe).
@@ -591,8 +605,9 @@ impl Iterator for BlockScan {
     }
 }
 
-/// [`PostingCursor`] over one term's blocks: decoding amortizes one page read over up to
-/// 128 postings, and monotonic seeks mostly stay inside the decoded block.
+/// [`PostingCursor`] over one term's blocks with lazy page decoding: directory records
+/// supply `doc_id()`, `block_max_bound()`, `block_end_doc_id()`, and `shallow_seek()`
+/// without touching any 4 KB block page, so blocks skipped by BMW are never read or decoded.
 pub struct BmwBm25Cursor {
     term_id: u32,
     store: BlockStore,
@@ -600,9 +615,12 @@ pub struct BmwBm25Cursor {
     desc: Option<BlockDescriptor>,
     block: DecodedBlock,
     pos: usize,
+    decoded: bool,
     idf_weight: f64,
     scoring: Bm25Scoring,
     upper_bound: f64,
+    block_ub: f64,
+    blocks_decoded: usize,
 }
 
 impl BmwBm25Cursor {
@@ -620,34 +638,145 @@ impl BmwBm25Cursor {
             desc: None,
             block: DecodedBlock::default(),
             pos: 0,
+            decoded: false,
             idf_weight,
             scoring,
             upper_bound,
+            block_ub: 0.0,
+            blocks_decoded: 0,
         };
-        cursor.load_next_block()?;
+        cursor.advance_dir_only()?;
         Ok(cursor)
     }
 
-    fn load_next_block(&mut self) -> Result<()> {
+    /// Number of 4 KB posting block pages decoded so far by this cursor.
+    pub fn blocks_decoded(&self) -> usize {
+        self.blocks_decoded
+    }
+
+    #[inline]
+    fn compute_block_ub(&self, desc: &BlockDescriptor) -> f64 {
+        self.idf_weight * self.scoring.tf_norm(desc.max_tf, desc.min_doc_len.max(1))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn advance_dir_only(&mut self) -> Result<()> {
         match self.dir_iter.next() {
             Some(Ok(rec)) => {
                 let desc = decode_dir_record(&rec);
-                self.block = self.store.load_block(&desc)?;
+                self.block_ub = self.compute_block_ub(&desc);
                 self.desc = Some(desc);
+                self.decoded = false;
                 self.pos = 0;
             }
             Some(Err(e)) => return Err(e),
             None => {
                 self.desc = None;
-                self.block = DecodedBlock::default();
+                self.block_ub = 0.0;
+                self.decoded = false;
                 self.pos = 0;
             }
         }
         Ok(())
     }
 
+    #[inline]
+    fn ensure_decoded(&mut self) -> Result<()> {
+        if !self.decoded {
+            self.decode_current_block()?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn decode_current_block(&mut self) -> Result<()> {
+        if let Some(desc) = self.desc {
+            self.store.load_block_into(&desc, &mut self.block)?;
+            self.decoded = true;
+            self.blocks_decoded += 1;
+        }
+        Ok(())
+    }
+
+    #[inline]
     fn current_doc(&self) -> Option<u64> {
-        self.block.docs.get(self.pos).map(|&(d, _, _)| d)
+        if self.decoded {
+            self.block.docs.get(self.pos).map(|&(d, _, _)| d)
+        } else {
+            self.desc.map(|d| d.first_doc)
+        }
+    }
+
+    /// Cold fallback for callers that read `score_current()` / `payload()` on an undecoded
+    /// cursor without calling `ensure_current_decoded()` first.
+    #[cold]
+    #[inline(never)]
+    fn decode_first_fallback(&self) -> Option<(u16, u16)> {
+        let desc = self.desc?;
+        let block = self.store.load_block(&desc).ok()?;
+        block.docs.first().map(|&(_, tf, dl)| (tf, dl))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn next_undecoded(&mut self) -> Result<()> {
+        let Some(desc) = self.desc else {
+            return Ok(());
+        };
+        if desc.num_docs <= 1 {
+            return self.advance_dir_only();
+        }
+        self.decode_current_block()?;
+        self.pos = 1;
+        if self.pos >= self.block.docs.len() {
+            self.advance_dir_only()?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn seek_slow(&mut self, target_doc_id: u64) -> Result<()> {
+        let Some(desc) = self.desc else {
+            return Ok(());
+        };
+        if target_doc_id <= desc.last_doc {
+            self.decode_current_block()?;
+            let rel = self.block.docs[self.pos..].partition_point(|&(d, _, _)| d < target_doc_id);
+            self.pos += rel;
+            return Ok(());
+        }
+        // Skip directory entries using only their 26-byte descriptors; stay lazy if the
+        // target block already begins at or after `target_doc_id` so chain-skipping
+        // multiple blocks reads zero block pages.
+        loop {
+            match self.dir_iter.next() {
+                Some(Ok(rec)) => {
+                    let next_desc = decode_dir_record(&rec);
+                    if next_desc.last_doc >= target_doc_id {
+                        self.block_ub = self.compute_block_ub(&next_desc);
+                        self.desc = Some(next_desc);
+                        self.decoded = false;
+                        self.pos = 0;
+                        if target_doc_id > next_desc.first_doc {
+                            self.decode_current_block()?;
+                            self.pos = self.block.lower_bound(target_doc_id);
+                        }
+                        return Ok(());
+                    }
+                }
+                Some(Err(e)) => return Err(e),
+                None => {
+                    self.desc = None;
+                    self.block_ub = 0.0;
+                    self.decoded = false;
+                    self.pos = 0;
+                    return Ok(());
+                }
+            }
+        }
     }
 }
 
@@ -664,57 +793,49 @@ impl PostingCursor for BmwBm25Cursor {
 
     #[inline]
     fn payload(&self) -> PostingPayload {
-        match self.block.docs.get(self.pos) {
-            Some(&(_, tf, dl)) => PostingPayload::Bm25 { tf, doc_len: dl },
-            None => PostingPayload::Bm25 { tf: 0, doc_len: 0 },
-        }
-    }
-
-    fn next(&mut self) -> Result<()> {
-        if self.desc.is_none() {
-            return Ok(());
-        }
-        self.pos += 1;
-        if self.pos >= self.block.docs.len() {
-            self.load_next_block()?;
-        }
-        Ok(())
-    }
-
-    fn seek(&mut self, target_doc_id: u64) -> Result<()> {
-        match self.current_doc() {
-            None => return Ok(()),
-            Some(cur) if cur >= target_doc_id => return Ok(()),
-            _ => {}
-        }
-        if let Some(desc) = &self.desc
-            && target_doc_id <= desc.last_doc
-        {
-            self.pos = self.block.lower_bound(target_doc_id);
-            return Ok(());
-        }
-        // Skip directory entries using only their 26-byte descriptors; read and decode
-        // a block page only once we reach the block that can contain `target_doc_id`.
-        loop {
-            match self.dir_iter.next() {
-                Some(Ok(rec)) => {
-                    let desc = decode_dir_record(&rec);
-                    if desc.last_doc >= target_doc_id {
-                        self.block = self.store.load_block(&desc)?;
-                        self.pos = self.block.lower_bound(target_doc_id);
-                        self.desc = Some(desc);
-                        return Ok(());
-                    }
-                }
-                Some(Err(e)) => return Err(e),
-                None => {
-                    self.desc = None;
-                    self.block = DecodedBlock::default();
-                    self.pos = 0;
-                    return Ok(());
-                }
+        if self.decoded {
+            match self.block.docs.get(self.pos) {
+                Some(&(_, tf, dl)) => PostingPayload::Bm25 { tf, doc_len: dl },
+                None => PostingPayload::Bm25 { tf: 0, doc_len: 0 },
+            }
+        } else {
+            match self.decode_first_fallback() {
+                Some((tf, doc_len)) => PostingPayload::Bm25 { tf, doc_len },
+                None => PostingPayload::Bm25 { tf: 0, doc_len: 0 },
             }
         }
+    }
+
+    #[inline]
+    fn next(&mut self) -> Result<()> {
+        if self.decoded {
+            self.pos += 1;
+            if self.pos < self.block.docs.len() {
+                return Ok(());
+            }
+            return self.advance_dir_only();
+        }
+        self.next_undecoded()
+    }
+
+    #[inline]
+    fn seek(&mut self, target_doc_id: u64) -> Result<()> {
+        if let Some(cur) = self.current_doc() {
+            if cur >= target_doc_id {
+                return Ok(());
+            }
+            if self.decoded
+                && let Some(desc) = self.desc
+                && target_doc_id <= desc.last_doc
+            {
+                let rel =
+                    self.block.docs[self.pos..].partition_point(|&(d, _, _)| d < target_doc_id);
+                self.pos += rel;
+                return Ok(());
+            }
+            return self.seek_slow(target_doc_id);
+        }
+        Ok(())
     }
 
     #[inline]
@@ -724,20 +845,62 @@ impl PostingCursor for BmwBm25Cursor {
 
     #[inline]
     fn score_current(&self) -> f64 {
-        match self.block.docs.get(self.pos) {
-            Some(&(_, tf, dl)) => self.idf_weight * self.scoring.tf_norm(tf, dl),
-            None => 0.0,
+        if self.decoded {
+            match self.block.docs.get(self.pos) {
+                Some(&(_, tf, dl)) => self.idf_weight * self.scoring.tf_norm(tf, dl),
+                None => 0.0,
+            }
+        } else {
+            match self.decode_first_fallback() {
+                Some((tf, dl)) => self.idf_weight * self.scoring.tf_norm(tf, dl),
+                None => 0.0,
+            }
         }
     }
 
+    #[inline]
     fn block_max_bound(&self) -> f64 {
-        match &self.desc {
-            Some(d) => self.idf_weight * self.scoring.tf_norm(d.max_tf, d.min_doc_len.max(1)),
-            None => 0.0,
+        self.block_ub
+    }
+
+    #[inline]
+    fn block_end_doc_id(&self) -> Option<u64> {
+        self.desc.map(|d| d.last_doc)
+    }
+
+    fn shallow_seek(&mut self, target_doc_id: u64) -> Result<()> {
+        let Some(desc) = self.desc else {
+            return Ok(());
+        };
+        if target_doc_id <= desc.last_doc {
+            return Ok(());
+        }
+        loop {
+            match self.dir_iter.next() {
+                Some(Ok(rec)) => {
+                    let next_desc = decode_dir_record(&rec);
+                    if next_desc.last_doc >= target_doc_id {
+                        self.block_ub = self.compute_block_ub(&next_desc);
+                        self.desc = Some(next_desc);
+                        self.decoded = false;
+                        self.pos = 0;
+                        return Ok(());
+                    }
+                }
+                Some(Err(e)) => return Err(e),
+                None => {
+                    self.desc = None;
+                    self.block_ub = 0.0;
+                    self.decoded = false;
+                    self.pos = 0;
+                    return Ok(());
+                }
+            }
         }
     }
 
-    fn block_end_doc_id(&self) -> Option<u64> {
-        self.desc.as_ref().map(|d| d.last_doc)
+    #[inline]
+    fn ensure_current_decoded(&mut self) -> Result<()> {
+        self.ensure_decoded()
     }
 }

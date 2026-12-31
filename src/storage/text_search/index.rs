@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::Arc;
 
 use crate::catalog::graph_catalog::GraphCatalog;
@@ -68,6 +69,31 @@ impl TextIndexConfig {
 pub struct TextIndexBuildSummary {
     pub indexed_elements: u64,
     pub indexed_tokens: u64,
+}
+
+/// How multi-token queries combine per-token matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TokenMatch {
+    /// Every distinct query token must match (intersection / AND, default).
+    #[default]
+    All,
+    /// Any query token may match (union / OR), ranked by matched token count first.
+    Any,
+}
+
+impl TokenMatch {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Any => "any",
+        }
+    }
+}
+
+impl fmt::Display for TokenMatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
 }
 
 /// A single entity hit returned by [`TextIndex::search`].
@@ -384,28 +410,44 @@ impl TextIndex {
         Ok(removed)
     }
 
-    /// Searches the text index for `query` using `search_type` (`Match` or `Prefix`) and up to
-    /// `max_errors` Levenshtein character edits per token.
-    ///
-    /// - Single-token queries are ordered by `(errors ASC, matched_chars ASC, score ASC, entity_id ASC)`.
-    /// - Multi-token queries return the union of entities matching at least one token, ranked by:
-    ///   1. More matched query tokens first
-    ///   2. Higher priority for earlier tokens (first token weighted highest)
-    ///   3. Lower total edit distance
-    ///   4. Better (lower, closer to 0) B+Tree relevance score
+    /// Searches the text index for `query` using `search_type` (`Match` or `Prefix`), up to
+    /// `max_errors` Levenshtein character edits per token, and default [`TokenMatch::All`]
+    /// semantics for multi-token queries.
     pub fn search(
         &self,
         query: &str,
         search_type: SearchType,
         max_errors: u8,
     ) -> Result<Vec<TextSearchHit>> {
+        self.search_with_token_match(query, search_type, max_errors, TokenMatch::All)
+    }
+
+    /// Searches the text index for `query` using `search_type` (`Match` or `Prefix`), up to
+    /// `max_errors` Levenshtein character edits per token, and the given [`TokenMatch`] mode:
+    ///
+    /// - Single-token queries are ordered by `(errors ASC, matched_chars ASC, score ASC, entity_id ASC)`.
+    /// - Multi-token queries deduplicate distinct normalized tokens (preserving first-occurrence
+    ///   order) and either intersect (`TokenMatch::All`) or union (`TokenMatch::Any`) per-token
+    ///   matches, ranked by:
+    ///   1. More matched query tokens first
+    ///   2. Higher priority for earlier tokens (first token weighted highest)
+    ///   3. Lower total edit distance
+    ///   4. Better (lower, closer to 0) B+Tree relevance score
+    pub fn search_with_token_match(
+        &self,
+        query: &str,
+        search_type: SearchType,
+        max_errors: u8,
+        token_match: TokenMatch,
+    ) -> Result<Vec<TextSearchHit>> {
+        let mut seen = HashSet::new();
         let query_tokens: Vec<String> = self
             .config
             .tokenize
             .tokenize(query)
             .into_iter()
             .map(|t| self.config.normalize.normalize(&t))
-            .filter(|t| !t.is_empty())
+            .filter(|t| !t.is_empty() && seen.insert(t.clone()))
             .collect();
 
         if query_tokens.is_empty() {
@@ -416,7 +458,7 @@ impl TextIndex {
             return self.search_single_token(&query_tokens[0], search_type, max_errors);
         }
 
-        self.search_multi_token(&query_tokens, search_type, max_errors)
+        self.search_multi_token(&query_tokens, search_type, max_errors, token_match)
     }
 
     fn search_single_token(
@@ -493,6 +535,7 @@ impl TextIndex {
         query_tokens: &[String],
         search_type: SearchType,
         max_errors: u8,
+        token_match: TokenMatch,
     ) -> Result<Vec<TextSearchHit>> {
         let k = query_tokens.len();
 
@@ -504,21 +547,87 @@ impl TextIndex {
 
         let mut accums: HashMap<u64, EntityAccum> = HashMap::new();
 
-        for (tok_idx, tok) in query_tokens.iter().enumerate() {
-            let trie_matches = self.trie.search(tok, search_type, max_errors)?;
-            for m in trie_matches {
-                let min = encode_bpt_record(m.trie_id, 0, 0);
-                let max = encode_bpt_record(m.trie_id, u32::MAX, MAX_ENTITY_ID);
-                for rec_res in self.bpt.get_range(&min, &max)? {
-                    let rec = rec_res?;
-                    let (_, score, entity_id) = decode_bpt_record(&rec);
-                    let candidate = (m.errors, m.matched_chars, score);
-                    let entry = accums.entry(entity_id).or_insert_with(|| EntityAccum {
-                        per_token: vec![None; k],
-                    });
-                    match entry.per_token[tok_idx] {
-                        Some(prev) if prev <= candidate => {}
-                        _ => entry.per_token[tok_idx] = Some(candidate),
+        match token_match {
+            TokenMatch::All => {
+                // Resolve trie matches for every query token first; fail fast if any token has none.
+                let mut token_matches = Vec::with_capacity(k);
+                for (tok_idx, tok) in query_tokens.iter().enumerate() {
+                    let trie_matches = self.trie.search(tok, search_type, max_errors)?;
+                    if trie_matches.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    let est_postings: u64 = trie_matches.iter().map(|m| m.doc_count as u64).sum();
+                    token_matches.push((est_postings, tok_idx, trie_matches));
+                }
+
+                // Intersect starting from the rarest token so subsequent scans only probe
+                // existing candidates without inserting non-matching entities.
+                token_matches.sort_unstable_by_key(|&(est, tok_idx, _)| (est, tok_idx));
+
+                let mut iter = token_matches.into_iter();
+                if let Some((_, first_idx, first_matches)) = iter.next() {
+                    for m in first_matches {
+                        let min = encode_bpt_record(m.trie_id, 0, 0);
+                        let max = encode_bpt_record(m.trie_id, u32::MAX, MAX_ENTITY_ID);
+                        for rec_res in self.bpt.get_range(&min, &max)? {
+                            let rec = rec_res?;
+                            let (_, score, entity_id) = decode_bpt_record(&rec);
+                            let candidate = (m.errors, m.matched_chars, score);
+                            let entry = accums.entry(entity_id).or_insert_with(|| EntityAccum {
+                                per_token: vec![None; k],
+                            });
+                            match entry.per_token[first_idx] {
+                                Some(prev) if prev <= candidate => {}
+                                _ => entry.per_token[first_idx] = Some(candidate),
+                            }
+                        }
+                    }
+                }
+                if accums.is_empty() {
+                    return Ok(Vec::new());
+                }
+
+                for (_, tok_idx, trie_matches) in iter {
+                    for m in trie_matches {
+                        let min = encode_bpt_record(m.trie_id, 0, 0);
+                        let max = encode_bpt_record(m.trie_id, u32::MAX, MAX_ENTITY_ID);
+                        for rec_res in self.bpt.get_range(&min, &max)? {
+                            let rec = rec_res?;
+                            let (_, score, entity_id) = decode_bpt_record(&rec);
+                            let Some(entry) = accums.get_mut(&entity_id) else {
+                                continue;
+                            };
+                            let candidate = (m.errors, m.matched_chars, score);
+                            match entry.per_token[tok_idx] {
+                                Some(prev) if prev <= candidate => {}
+                                _ => entry.per_token[tok_idx] = Some(candidate),
+                            }
+                        }
+                    }
+                    accums.retain(|_, acc| acc.per_token[tok_idx].is_some());
+                    if accums.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                }
+            }
+            TokenMatch::Any => {
+                for (tok_idx, tok) in query_tokens.iter().enumerate() {
+                    let trie_matches = self.trie.search(tok, search_type, max_errors)?;
+                    for m in trie_matches {
+                        let min = encode_bpt_record(m.trie_id, 0, 0);
+                        let max = encode_bpt_record(m.trie_id, u32::MAX, MAX_ENTITY_ID);
+                        for rec_res in self.bpt.get_range(&min, &max)? {
+                            let rec = rec_res?;
+                            let (_, score, entity_id) = decode_bpt_record(&rec);
+                            let candidate = (m.errors, m.matched_chars, score);
+                            let entry = accums.entry(entity_id).or_insert_with(|| EntityAccum {
+                                per_token: vec![None; k],
+                            });
+                            match entry.per_token[tok_idx] {
+                                Some(prev) if prev <= candidate => {}
+                                _ => entry.per_token[tok_idx] = Some(candidate),
+                            }
+                        }
                     }
                 }
             }

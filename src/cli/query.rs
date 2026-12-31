@@ -253,6 +253,7 @@ fn print_table<W: Write>(out: &mut W, headers: &[&str], rows: &[Vec<String>]) ->
 struct CellFormatter<'a> {
     catalog: &'a GraphCatalog,
     format: OutputFormat,
+    path_edges: bool,
     /// Path and table-cell names (`Display` of the typed node name).
     names: NameCache,
     /// CSV node cells (plain string name, else `_n{id}`).
@@ -260,10 +261,11 @@ struct CellFormatter<'a> {
 }
 
 impl<'a> CellFormatter<'a> {
-    fn new(catalog: &'a GraphCatalog, format: OutputFormat) -> Self {
+    fn new(catalog: &'a GraphCatalog, format: OutputFormat, path_edges: bool) -> Self {
         Self {
             catalog,
             format,
+            path_edges,
             names: NameCache::default(),
             csv_nodes: HashMap::new(),
         }
@@ -309,10 +311,13 @@ impl<'a> CellFormatter<'a> {
                     val,
                     self.catalog,
                     self.format,
+                    self.path_edges,
                     &mut self.names,
                 ));
             }
-            (_, Value::Path(p)) => p.write_with_cache(buf, self.catalog, &mut self.names),
+            (_, Value::Path(p)) => {
+                p.write_with_cache_options(buf, self.catalog, &mut self.names, self.path_edges)
+            }
             (OutputFormat::Table, Value::Tensor(t)) => buf.push_str(&t.summary()),
             (_, other) => {
                 let _ = write!(buf, "{}", other);
@@ -331,6 +336,7 @@ fn format_nested_value(
     val: &Value,
     catalog: &GraphCatalog,
     format: OutputFormat,
+    path_edges: bool,
     names: &mut NameCache,
 ) -> String {
     match val {
@@ -342,7 +348,9 @@ fn format_nested_value(
                 if i > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&format_nested_value(item, catalog, format, names));
+                out.push_str(&format_nested_value(
+                    item, catalog, format, path_edges, names,
+                ));
             }
             out.push(']');
             out
@@ -356,12 +364,12 @@ fn format_nested_value(
                 out.push('"');
                 out.push_str(k);
                 out.push_str("\": ");
-                out.push_str(&format_nested_value(v, catalog, format, names));
+                out.push_str(&format_nested_value(v, catalog, format, path_edges, names));
             }
             out.push('}');
             out
         }
-        Value::Path(p) => p.format_with_cache(catalog, names),
+        Value::Path(p) => p.format_with_cache_options(catalog, names, path_edges),
         Value::Tensor(t) if format == OutputFormat::Table => t.summary(),
         other => format!("{}", other),
     }
@@ -371,6 +379,7 @@ fn execute_query(
     db: &Database,
     query_str: &str,
     format: OutputFormat,
+    path_edges: bool,
 ) -> Result<(), DatabaseError> {
     let start = Instant::now();
     let cancel_guard = ctrl_c::ActiveQueryCancel::begin();
@@ -399,7 +408,7 @@ fn execute_query(
         StatementOutput::Query(mut stream) => {
             let catalog = db.catalog();
             let headers: Vec<String> = stream.columns().to_vec();
-            let mut cells = CellFormatter::new(catalog, format);
+            let mut cells = CellFormatter::new(catalog, format, path_edges);
 
             if format == OutputFormat::Csv {
                 // CSV needs no column widths: stream rows as they are produced (constant memory,
@@ -464,9 +473,10 @@ fn execute_target_query(
     target: &QueryTarget,
     query_str: &str,
     format: OutputFormat,
+    path_edges: bool,
 ) -> Result<(), DatabaseError> {
     match target {
-        QueryTarget::Local(db) => execute_query(db, query_str, format),
+        QueryTarget::Local(db) => execute_query(db, query_str, format, path_edges),
         QueryTarget::Remote(client) => execute_remote_query(client, query_str, format),
     }
 }
@@ -579,6 +589,7 @@ pub fn print_usage(prog: &str) {
     eprintln!("Options:");
     eprintln!("  --csv                  Output results in CSV format");
     eprintln!("  --format <table|csv>   Output format (default: table)");
+    eprintln!("  --path-edges           Include edge IDs (_e<id>) when formatting paths");
     eprintln!("  -f, --file <path>      Read query from file");
     eprintln!("  --url <http://...>     Connect to a remote TucoDB server instead of a local file");
     eprintln!("  --db <name>            Remote database name (default: default)");
@@ -630,6 +641,7 @@ fn default_pool_bytes(db_path: &Path) -> usize {
 
 pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut format = OutputFormat::Table;
+    let mut path_edges = false;
     let mut query_file: Option<PathBuf> = None;
     let mut buffer_pool_mb: Option<usize> = None;
     let mut read_only = false;
@@ -648,6 +660,9 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             }
             "--csv" => {
                 format = OutputFormat::Csv;
+            }
+            "--path-edges" => {
+                path_edges = true;
             }
             "--format" => {
                 i += 1;
@@ -790,7 +805,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     if let Some(qfile) = query_file {
         let query = fs::read_to_string(&qfile)
             .map_err(|e| format!("Failed to read query file '{}': {}", qfile.display(), e))?;
-        match execute_target_query(&target, &query, format) {
+        match execute_target_query(&target, &query, format, path_edges) {
             Ok(()) => return Ok(()),
             Err(DatabaseError::Interrupted) => {
                 eprintln!("Error: Query cancelled.");
@@ -805,7 +820,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
 
     // If query string is passed directly as positional argument
     if let Some(query) = inline_query {
-        match execute_target_query(&target, &query, format) {
+        match execute_target_query(&target, &query, format, path_edges) {
             Ok(()) => return Ok(()),
             Err(DatabaseError::Interrupted) => {
                 eprintln!("Error: Query cancelled.");
@@ -903,7 +918,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             break;
         }
 
-        match execute_target_query(&target, trimmed, format) {
+        match execute_target_query(&target, trimmed, format, path_edges) {
             Ok(()) => {}
             Err(DatabaseError::Interrupted) => {
                 eprintln!("Query cancelled.\n");
@@ -932,7 +947,7 @@ mod tests {
     fn long_tensors_are_shortened_only_in_tables() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::create(dir.path().join("g")).unwrap();
-        let show = |v: &Value, f| CellFormatter::new(db.catalog(), f).format_cell(v);
+        let show = |v: &Value, f| CellFormatter::new(db.catalog(), f, false).format_cell(v);
         let tensor =
             |n: usize| Value::Tensor(Tensor::F32((0..n).map(|i| i as f32 / 2.0).collect()));
 

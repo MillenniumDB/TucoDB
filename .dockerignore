@@ -1,0 +1,14 @@
+.git/
+target/
+**/node_modules/
+bindings/wasm/dist/
+bindings/wasm/pkg/
+ui/vendor/tucodb/
+.venv/
+**/__pycache__/
+*.db
+*.db-journal
+data/
+tmp_data/
+integration_tests/
+docs/

@@ -17,6 +17,7 @@ pub use self::regex::{RegexExpr, compile_regex, validate_regex_flags};
 pub use self::str_fn::{StrExpr, value_to_str};
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Mutex;
 
@@ -103,6 +104,76 @@ impl fmt::Display for ConstantExpr {
 impl BindingExpr for ConstantExpr {
     fn eval<'a>(&'a self, _ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         Ok(Cow::Borrowed(&self.val))
+    }
+}
+
+/// Evaluates a dynamic list literal `[expr1, expr2, ...]` into `Value::List`.
+#[derive(Debug)]
+pub struct ListExpr {
+    pub items: Vec<Box<dyn BindingExpr>>,
+}
+
+impl ListExpr {
+    pub fn new(items: Vec<Box<dyn BindingExpr>>) -> Self {
+        Self { items }
+    }
+}
+
+impl fmt::Display for ListExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[")?;
+        for (i, item) in self.items.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{}", item)?;
+        }
+        write!(f, "]")
+    }
+}
+
+impl BindingExpr for ListExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let mut out = Vec::with_capacity(self.items.len());
+        for item in &self.items {
+            out.push(item.eval(ctx)?.into_owned());
+        }
+        Ok(Cow::Owned(Value::List(out)))
+    }
+}
+
+/// Evaluates a dynamic dictionary literal `{ key: expr, ... }` into `Value::Dict`.
+#[derive(Debug)]
+pub struct DictExpr {
+    pub entries: Vec<(String, Box<dyn BindingExpr>)>,
+}
+
+impl DictExpr {
+    pub fn new(entries: Vec<(String, Box<dyn BindingExpr>)>) -> Self {
+        Self { entries }
+    }
+}
+
+impl fmt::Display for DictExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{{")?;
+        for (i, (k, v)) in self.entries.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{}: {}", k, v)?;
+        }
+        write!(f, "}}")
+    }
+}
+
+impl BindingExpr for DictExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let mut map = BTreeMap::new();
+        for (k, v) in &self.entries {
+            map.insert(k.clone(), v.eval(ctx)?.into_owned());
+        }
+        Ok(Cow::Owned(Value::Dict(map)))
     }
 }
 

@@ -229,6 +229,7 @@ tucodb query [OPTIONS] <db_file>               # interactive shell
 | Option | Meaning |
 | :--- | :--- |
 | `--csv` or `--format csv` | Print CSV instead of a table. |
+| `--path-edges` | Include edge IDs (`_e<id>`) when formatting path values (e.g. `(Ada)-[_e0 :Inspired]->(Alan)`). |
 | `-f, --file <path>` | Read the query from a file. |
 | `--read-only` | Open without write access, so other readers can use the database at the same time. |
 | `--buffer-pool-mb <MB>` | Page cache size. The default is 1.5 × the database file size, between 4 and 64 MB. Raise it for large updates. |

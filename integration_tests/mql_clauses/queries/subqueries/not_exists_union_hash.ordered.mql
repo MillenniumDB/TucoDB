@@ -1,0 +1,8 @@
+MATCH (?p :Person)
+WHERE NOT EXISTS {
+    (?p)-[:Knows]->(?x)
+    UNION
+    (?p)-[:WorksAt]->(?x)
+}
+RETURN ?p.name
+ORDER BY ?p.name ASC

@@ -8,14 +8,20 @@ COPY --from=node:20-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/nod
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && rustup target add wasm32-unknown-unknown
 WORKDIR /src
-COPY Cargo.toml Cargo.lock build.rs ./
+COPY Cargo.lock ./
 RUN cargo install --locked wasm-bindgen-cli --version \
     "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')"
+COPY Cargo.toml build.rs ./
 COPY src ./src
 COPY benches ./benches
-COPY bindings ./bindings
+COPY scripts ./scripts
+COPY bindings/python/Cargo.toml ./bindings/python/Cargo.toml
+COPY bindings/node/Cargo.toml ./bindings/node/Cargo.toml
+COPY bindings/wasm ./bindings/wasm
 COPY ui ./ui
-RUN cd bindings/wasm && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install && npm run build:release \
+RUN mkdir -p bindings/python/src bindings/node/src \
+    && touch bindings/python/src/lib.rs bindings/node/src/lib.rs \
+    && cd bindings/wasm && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install && npm run build:release \
     && node /src/ui/scripts/vendor-wasm.mjs
 
 FROM rust:1.89-slim-bookworm AS builder

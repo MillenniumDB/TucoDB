@@ -11,7 +11,7 @@ use crate::query::explain::PlanNode;
 use crate::query::expr::BindingExpr;
 use crate::query::procedures::CallArgs;
 use crate::query::var::Var;
-use crate::storage::text_search::{SearchType, TextIndexConfig, TextSearchHit};
+use crate::storage::text_search::{SearchType, TextIndexConfig, TextSearchHit, TokenMatch};
 
 #[derive(Debug, Clone)]
 struct ResolvedHit {
@@ -52,6 +52,17 @@ impl TextSearchScan {
             ))),
         }
     }
+
+    fn parse_tokens(tokens_str: &str) -> Result<TokenMatch> {
+        match tokens_str.to_ascii_lowercase().as_str() {
+            "all" => Ok(TokenMatch::All),
+            "any" => Ok(TokenMatch::Any),
+            other => Err(DatabaseError::QueryExecution(format!(
+                "Invalid TEXT_SEARCH tokens \"{}\". Expected one of: all, any",
+                other
+            ))),
+        }
+    }
 }
 
 impl BindingIter for TextSearchScan {
@@ -71,12 +82,14 @@ impl BindingIter for TextSearchScan {
             })?,
             None => default_errors,
         };
+        let token_match = Self::parse_tokens(args.string("tokens"))?;
 
         if index_name == "*" {
             let all_indexes = ctx.catalog.list_text_indexes();
             let mut merged = Vec::new();
             for (meta, idx) in all_indexes {
-                let hits = idx.search(query, search_type, max_errors)?;
+                let hits =
+                    idx.search_with_token_match(query, search_type, max_errors, token_match)?;
                 for hit in hits {
                     merged.push(ResolvedHit {
                         target: meta.target,
@@ -101,7 +114,7 @@ impl BindingIter for TextSearchScan {
                     index_name
                 )));
             };
-            let hits = idx.search(query, search_type, max_errors)?;
+            let hits = idx.search_with_token_match(query, search_type, max_errors, token_match)?;
             self.results = hits
                 .into_iter()
                 .map(|hit| ResolvedHit {

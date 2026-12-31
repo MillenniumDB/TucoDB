@@ -1,0 +1,6 @@
+MATCH (S2)=[ANY SHORTEST ?p :_+]=>(?t)
+RETURN
+    STR(?t) AS ?t,
+    STR(?p) AS ?plain,
+    REGEX(STR(?p, true), r"^\(S2\)-\[_e[0-9]+ :Q\]->\(S1\)") AS ?has_edge_ids
+ORDER BY ?t ASC

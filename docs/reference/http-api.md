@@ -26,7 +26,8 @@ The `/v1` JSON API of `tucodb serve`. To run the server, see the [server guide](
 
 | Method & Path | Scope | Purpose | Response Body |
 | :--- | :--- | :--- | :--- |
-| `GET /v1/health` | public | Liveness & server metadata | `{ "status": "ok", "version": "0.1.0", "protocol": 1, "mode": "single" \| "multi", "read_only": false, "auth_enabled": true, "ui_enabled": true }` |
+| `GET /v1/health` | public | Liveness & server metadata (`503` with `"status": "draining"` during graceful shutdown) | `{ "status": "ok" \| "draining", "version": "0.1.0", "protocol": 1, "mode": "single" \| "multi", "read_only": false, "auth_enabled": true, "ui_enabled": true }` |
+| `GET /v1/metrics` | `admin` | Runtime concurrency, drain state, and `DatabaseManager` cache/hydration/eviction counters | `{ "draining": false, "max_concurrent_queries": 8, "available_concurrency_permits": 8, "loaded_graphs": 3, "cached_bytes": ..., ... }` |
 | `GET /v1/namespaces` | auth | List accessible namespaces and their graph counts (optional `?prefix=org`) | `{ "namespaces": [{ "name": "org/team", "graph_count": 2, "direct_graph_count": 2 }] }` |
 | `POST /v1/namespaces` | `admin` | Create a (possibly nested) namespace (`{ "name": "org/team" }`) with an empty `default` graph | `{ "name": "org/team", "created": true }` |
 | `DELETE /v1/namespaces/{*name}` | `admin` | Delete an empty namespace (pass `?force=true` to delete all graphs inside it) | `{ "name": "org/team", "deleted": true, "deleted_graphs": 0 }` |
@@ -36,9 +37,9 @@ The `/v1` JSON API of `tucodb serve`. To run the server, see the [server guide](
 | `POST /v1/dbs/{*name}/import` | `admin` | Stream-import a `.qm`, `.qm.bz2`, `.qm.gz`, `.qm.zst`, or `.qm.xz` body into a new graph (auto-detected by magic bytes, pipelined decompression) | `{ "name": "...", "namespace": "...", "summary": { ... } }` |
 | `GET /v1/dbs/{*name}/snapshot` | `admin` | Flush + hold read permit while streaming the raw binary database file (tensors and secondary indexes included) | `application/octet-stream` (`<short>.db`) |
 | `POST /v1/dbs/{*name}/snapshot` | `admin` | Stream-restore a raw TucoDB database file (verified by magic number) or legacy `.tar` snapshot into a new graph | `{ "name": "...", "namespace": "...", "restored": true }` |
-| `GET /v1/tokens` | `admin` | List token metadata (ID, label, role, graphs, created_at — never secrets) | `{ "tokens": [...] }` |
-| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["org/team/*"] }`) | `{ "id": "tok_...", "token": "tdb_...", ... }` (the token is shown only once) |
-| `DELETE /v1/tokens/{id}` | `admin` | Revoke a token immediately | `{ "id": "...", "revoked": true }` |
+| `GET /v1/tokens` | `admin` | List token metadata (ID, label, role, graphs, created_at — never secrets; `501` with a custom `AuthProvider`) | `{ "tokens": [...] }` |
+| `POST /v1/tokens` | `admin` | Mint a scoped API token (`{ "label": "...", "role": "read-only", "graphs": ["org/team/*"] }`; `501` with a custom `AuthProvider`) | `{ "id": "tok_...", "token": "tdb_...", ... }` (the token is shown only once) |
+| `DELETE /v1/tokens/{id}` | `admin` | Revoke a token immediately (`501` with a custom `AuthProvider`) | `{ "id": "...", "revoked": true }` |
 
 ### Each database (`/v1/dbs/{*name}/...`, or `/v1/...` in single-database mode)
 

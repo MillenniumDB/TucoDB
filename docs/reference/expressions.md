@@ -83,6 +83,8 @@ Because `null` is falsy, `NOT null` evaluates to `true`.
 | **Time** | `time("09:00:00")`, `time("09:14:00.500Z")` | `Value::DateTime(DateTime)` | XSD `xsd:time` (`hh:mm:ss[.s+][Z|[+-]HH:MM]`). Case-insensitive constructor. |
 | **DateTime** | `datetime("2026-12-04T09:14:00.500Z")`, `dateTime("2002-05-30T09:00:00")` | `Value::DateTime(DateTime)` | XSD `xsd:dateTime` (also `dateTimeStamp("...")` requiring an explicit timezone). |
 | **Decimal** | `decimal("19.99")`, `DECIMAL(42)`, `decimal(2.675)` | `Value::Decimal(Decimal)` | Exact fixed-point number with 4 fractional digits (range about ±922 trillion). A string argument (`[+-]digits[.digits]`, no exponent) is parsed exactly; a Double argument uses its shortest decimal digits, so `decimal(2.675)` is exactly `2.675`. Digits past the 4th round half-to-even (`decimal("0.00005")` is `0`, `decimal("0.00015")` is `0.0002`). Invalid or out-of-range input is a query error. Displayed without trailing zeros (`2.75`, `3`). Case-insensitive constructor; also accepted in `INSERT` property maps and `.qm` import. |
+| **List** | `[]`, `[1, "two", ?x.score + 1]` | `Value::List(Vec<Value>)` | Comma-separated expressions (optional trailing comma). Constant lists fold at parse time; dynamic elements evaluate per row. Also accepted in `MATCH` inline properties and `INSERT`/`SET`. |
+| **Dict** | `{}`, `{a: 1, "b c": ?x.name}` | `Value::Dict(BTreeMap<String, Value>)` | Comma-separated `key: expr` pairs (identifier or string keys; quote keywords like `"count"`; optional trailing comma; last key wins on duplicates). Constant dicts fold at parse time; dynamic values evaluate per row. Also accepted in `MATCH` inline properties and `INSERT`/`SET`. |
 | **Tensor** | `tensor([1.0, 2.5])`, `tensor([1, 2], FLOAT64)` | `Value::Tensor(Tensor)` | Dense vector of 2 to 65,536 finite number literals. The optional datatype is `FLOAT32` (default, alias `F32`) or `FLOAT64` (aliases `F64`, `DOUBLE`). Displayed in the same form, always with the datatype: `tensor([1.0, 2.5], FLOAT32)`; shell tables shorten tensors of more than 8 elements, CSV output does not. Case-insensitive; also accepted in `INSERT` property maps and `.qm` import. |
 
 **Example:**
@@ -165,9 +167,9 @@ WHERE PROPERTIES(?x) != PROPERTIES(?y)
 RETURN *
 ```
 
-#### `STR(<expr>)`
+#### `STR(<expr>[, <include_edges>])`
 
-- **Syntax:** `STR(<expr>)` (case-insensitive function name, single argument)
+- **Syntax:** `STR(<expr>)` or `STR(<expr>, <include_edges>)` (case-insensitive function name, 1 or 2 arguments; `<include_edges>` must be a boolean, default `false`)
 - **Behavior:**
   - Converts any non-null value into a `Value::String`:
     - `String` — returned unchanged (no extra quotes).
@@ -175,7 +177,8 @@ RETURN *
     - `DateTime` / `Date` / `Time` — ISO-8601 lexical string without wrapper (e.g. `"2026-01-15"`, `"12:30:00"`).
     - `Node` — plain node name (`"I1"`, `"_n42"`, `"0xDEADBEEF"`, or UUID string).
     - `Edge` — `"_e<id>"`.
-    - `List`, `Dict`, `Tensor` — formatted collection/array string (e.g. `["Item"]`, `{"a": 1}`, and `[1.0, 2.0]` for a tensor).
+    - `Path` — `(A)-[:Knows]->(B)` by default, or `(A)-[_e0 :Knows]->(B)` when `<include_edges>` is `true`.
+    - `List`, `Dict`, `Tensor` — formatted collection/array string (e.g. `["Item"]`, `{"a": 1}`, and `[1.0, 2.0]` for a tensor); nested paths honor `<include_edges>`.
   - Returns `null` when `<expr>` evaluates to `null`.
 
 **Examples:**
@@ -183,6 +186,9 @@ RETURN *
 MATCH (?i :Item)
 WHERE REGEX(STR(?i.count), r"^1")
 RETURN STR(?i) AS ?id, STR(?i.count) AS ?count_str
+
+MATCH (A)=[ANY SHORTEST ?p :_+]=>(?b)
+RETURN STR(?p, true) AS ?path_with_edges
 ```
 
 #### `LEN(<expr>)`

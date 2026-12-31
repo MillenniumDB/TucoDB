@@ -1,10 +1,9 @@
-//! Regression tests for bugs found in the December 2026 code review (see `docs/dev/review_findings.md`).
+//! Regression tests for previously fixed engine bugs (from the December 2026 code review).
 //!
-//! Every test in this file is EXPECTED TO FAIL until the corresponding bug is fixed.
-//! Each test name carries the finding ID from the report (e.g. `s3_...` = finding S3).
+//! Each test name carries its original finding ID (e.g. `s3_...`).
 //!
-//! The leaf-split abort (finding S2) lives in `tests/known_bugs_leaf_split_test.rs` because it
-//! aborts the whole test process.
+//! The leaf-split regression test (`s2_...`) lives in `tests/regression_leaf_split_test.rs`
+//! because the original bug aborted the whole test process.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

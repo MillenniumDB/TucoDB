@@ -10,6 +10,7 @@
 | [Node.js / TypeScript](../bindings/node/README.md) | The native embedded addon |
 | [Browser / WebAssembly](../bindings/wasm/README.md) | `@tucodb/wasm`, with Web Workers and OPFS storage |
 | [Server](guides/server.md) | `tucodb serve`, authentication, snapshots, Docker, web UI, MCP |
+| [Deploy on GCP (Cloud Run + GCS)](guides/gcp-cloud-run.md) | Step-by-step serverless Cloud Run + GCS deployment and HTTP/MCP usage guide |
 | [TypeScript client](../bindings/client-ts/README.md) | `@tucodb/client`, for Node.js and browsers |
 | [Importing data](guides/importing-data.md) | The `.qm` file format and bulk import |
 | [Full-text and hybrid search](guides/full-text-search.md) | BM25 from import to ranked search, `BM25_SCORE`, stemming, fusion, `REINDEX` |
@@ -41,16 +42,11 @@
 
 ## Development notes
 
-Plans, audits and the roadmap. These describe the project at the date written in each one, and
-may be out of date.
+Active plans and design documents.
 
 | Document | Contents |
 | :--- | :--- |
-| [Roadmap](dev/roadmap_pending.md) | What's done and what's next |
-| [BM25_SCORE plan](dev/bm25_score_plan.md) | Declarative BM25 scoring: design, semantics, rewrites and the BM25 improvement roadmap |
-| [Server and client plan](dev/server_and_client_plan.md) | The design and phases of the server, clients, UI and MCP |
-| [Crash simulator plan](dev/crash_simulator_plan.md) | Testing crash consistency on a simulated file system |
-| [Review findings](dev/review_findings.md) | Code review of the whole engine (2026-12-11) |
-| [Path review findings](dev/path_review_findings.md) | Audit of path queries (2026-12-14) |
+| [Web UI plan](dev/ui_plan.md) | Design decisions and milestones for the browser playground UI |
+| [GCP production design](dev/gcp_cloud_design.md) | Cloud Run + GCS multi-tenant architecture, security and day-2 runbook |
 
 To build, test or contribute, see [CONTRIBUTING.md](../CONTRIBUTING.md).

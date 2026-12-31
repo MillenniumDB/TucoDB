@@ -111,6 +111,6 @@ pub use storage::sparse_search::{
 };
 pub use storage::text_search::{
     NormalizeType, PagedTrie, SearchType, TextIndex, TextIndexBuildSummary, TextIndexConfig,
-    TextIndexHook, TextSearchHit, TokenizeType,
+    TextIndexHook, TextSearchHit, TokenMatch, TokenizeType,
 };
 pub use storage::vfs::{DbFile, FileBackend, MemFile, MemFs, OpenMode, Vfs, VfsBackend};

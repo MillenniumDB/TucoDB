@@ -7,7 +7,7 @@
 //!   it can't be an MQL integration test.
 //!
 //! The other path bugs from the audit (P1, P3, P4, P5) have MQL regression tests in
-//! `integration_tests/known_bugs_paths/`.
+//! `integration_tests/regression_paths/`.
 
 use std::fs;
 use std::process::Command;

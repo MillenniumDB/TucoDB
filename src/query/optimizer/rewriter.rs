@@ -775,9 +775,17 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
             LogicalExpr::Literal(_) | LogicalExpr::Param(_) | LogicalExpr::Exists(_) => {}
             LogicalExpr::Labels(inner)
             | LogicalExpr::Properties(inner)
-            | LogicalExpr::Str(inner)
             | LogicalExpr::Len(inner)
             | LogicalExpr::Not(inner) => rec(inner, out),
+            LogicalExpr::Str {
+                expr,
+                include_edges,
+            } => {
+                rec(expr, out);
+                if let Some(inc) = include_edges {
+                    rec(inc, out);
+                }
+            }
             LogicalExpr::Aggregate { expr, .. } => {
                 if let Some(inner) = expr {
                     rec(inner, out);
@@ -839,6 +847,16 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
                 }
                 if let Some(b) = b {
                     rec(b, out);
+                }
+            }
+            LogicalExpr::List(items) => {
+                for item in items {
+                    rec(item, out);
+                }
+            }
+            LogicalExpr::Dict(entries) => {
+                for (_, v) in entries {
+                    rec(v, out);
                 }
             }
         }

@@ -104,6 +104,8 @@ impl fmt::Display for PathMode {
 pub enum PathExpr {
     /// Single edge label (`:Label` or inverse `^:Label`).
     Label { label: String, inverse: bool },
+    /// Wildcard matching any edge label (`:_` or inverse `^:_`).
+    Wildcard { inverse: bool },
     /// Sequence (`A / B`).
     Seq(Vec<PathExpr>),
     /// Alternation (`A | B`).
@@ -117,6 +119,16 @@ pub enum PathExpr {
 }
 
 impl PathExpr {
+    /// Returns `true` if this path expression contains any wildcard (`:_` / `^:_`).
+    pub fn contains_wildcard(&self) -> bool {
+        match self {
+            Self::Wildcard { .. } => true,
+            Self::Label { .. } => false,
+            Self::Seq(parts) | Self::Alt(parts) => parts.iter().any(Self::contains_wildcard),
+            Self::Repeat { inner, .. } => inner.contains_wildcard(),
+        }
+    }
+
     /// Returns the structurally inverted path expression `R^-1` matching the exact reverse paths.
     pub fn invert(&self) -> Self {
         match self {
@@ -124,6 +136,7 @@ impl PathExpr {
                 label: label.clone(),
                 inverse: !inverse,
             },
+            Self::Wildcard { inverse } => Self::Wildcard { inverse: !inverse },
             Self::Seq(parts) => Self::Seq(parts.iter().rev().map(Self::invert).collect()),
             Self::Alt(branches) => Self::Alt(branches.iter().map(Self::invert).collect()),
             Self::Repeat { inner, min, max } => Self::Repeat {
@@ -143,6 +156,13 @@ impl fmt::Display for PathExpr {
                     write!(f, "^:{}", label)
                 } else {
                     write!(f, ":{}", label)
+                }
+            }
+            Self::Wildcard { inverse } => {
+                if *inverse {
+                    write!(f, "^:_")
+                } else {
+                    write!(f, ":_")
                 }
             }
             Self::Seq(parts) => {

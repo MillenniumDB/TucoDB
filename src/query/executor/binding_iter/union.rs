@@ -27,6 +27,9 @@ impl UnionIter {
 impl BindingIter for UnionIter {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         self.current_idx = 0;
+        for v in &self.out_vars {
+            ctx.binding.set(v, Value::Null);
+        }
         if let Some((first, _)) = self.branches.first_mut() {
             first.begin(ctx)?;
         }
@@ -48,6 +51,9 @@ impl BindingIter for UnionIter {
                 return Ok(true);
             }
             self.current_idx += 1;
+            for v in &self.out_vars {
+                ctx.binding.set(v, Value::Null);
+            }
             if let Some((next_iter, _)) = self.branches.get_mut(self.current_idx) {
                 next_iter.begin(ctx)?;
             }

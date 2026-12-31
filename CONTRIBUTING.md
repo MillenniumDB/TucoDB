@@ -62,8 +62,7 @@ scripts\run-tests.cmd --no-color --failures-only           # Windows cmd / Power
 | `-j, --jobs <N>` | How many datasets to run at once (default: CPU cores) |
 | `[FILTER]` | Only datasets or query paths that contain this text |
 
-The `integration_tests/known_bugs_*` datasets hold reproductions of known bugs that are still
-open.
+The `integration_tests/regression_*` datasets hold regression tests for previously fixed bugs.
 
 ### Server, clients, UI and bindings
 

@@ -1,0 +1,4 @@
+MATCH (?d :Doc)
+WHERE ?d.meta == {a: 2, m: 3, z: 1}
+RETURN ?d, {node: STR(?d), matched: ?d.tags == ["alpha", "beta"], empty: {}} AS ?out
+ORDER BY STR(?d) ASC

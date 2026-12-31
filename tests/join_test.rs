@@ -453,3 +453,152 @@ fn test_edge_self_loop_same_source_and_target_var() {
     assert_eq!(opt_rows.rows()[1].get(1).unwrap(), &Value::Null);
     assert_eq!(opt_rows.rows()[2].get(1).unwrap(), &Value::Null);
 }
+
+#[test]
+fn test_mixed_bgp_leapfrog_with_ranges_rpq_self_loops_and_existence() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create_with_config(
+        tmp.path().join("mixed_leapfrog.db"),
+        DatabaseConfig::default().with_buffer_pool_mb(8),
+    )
+    .unwrap();
+
+    db.execute(
+        r#"INSERT
+            (N1 :Node {name: "N1", score: 10}),
+            (N2 :Node {name: "N2", score: 20}),
+            (N3 :Node {name: "N3", score: 30}),
+            (N4 :Node {name: "N4", score: 40}),
+            (N5 :Node {name: "N5", score: 50}),
+            (T1 :Target {name: "T1"}),
+            (T2 :Target {name: "T2"}),
+            (N1)-[:E {w: 5}]->(N2),
+            (N1)-[:E {w: 15}]->(N3),
+            (N2)-[:E {w: 10}]->(N3),
+            (N2)-[:E {w: 25}]->(N4),
+            (N3)-[:E {w: 30}]->(N4),
+            (N1)-[:E {w: 40}]->(N4),
+            (N1)-[:Self]->(N1),
+            (N2)-[:Self]->(N2),
+            (N3)-[:Hop]->(T1),
+            (N4)-[:Hop]->(N5),
+            (N5)-[:Hop]->(T2),
+            (N1)-[:Flag]->(N2)"#,
+    )
+    .unwrap();
+
+    // 1. Triangle core + pushed-down node property range (`?a.score >= 20`)
+    let q_range = "MATCH (?a :Node)-[:E]->(?b :Node), (?b)-[:E]->(?c :Node), (?a)-[:E]->(?c) \
+                   WHERE ?a.score >= 20 RETURN ?a.name, ?b.name, ?c.name";
+    let explain_range = db.explain(q_range, true).unwrap().to_string();
+    assert!(
+        explain_range.contains("LeapfrogJoin"),
+        "Expected mixed BGP plan with LeapfrogJoin for triangle + range:\n{}",
+        explain_range
+    );
+    let rows_range = db.query(q_range).unwrap();
+    assert_eq!(rows_range.len(), 1);
+    assert_eq!(
+        rows_range.rows()[0].values(),
+        &[
+            Value::String("N2".into()),
+            Value::String("N3".into()),
+            Value::String("N4".into()),
+        ]
+    );
+
+    // 2. Triangle core + edge property range (edge var shared between Leapfrog core and range)
+    let q_edge_range = "MATCH (?a)-[?e :E]->(?b), (?b)-[:E]->(?c), (?a)-[:E]->(?c) \
+         WHERE ?e.w >= 10 RETURN ?a.name, ?b.name, ?c.name ORDER BY ?a.name, ?b.name, ?c.name";
+    let explain_er = db.explain(q_edge_range, false).unwrap().to_string();
+    assert!(
+        explain_er.contains("LeapfrogJoin"),
+        "Expected mixed BGP plan with LeapfrogJoin for triangle + edge range:\n{}",
+        explain_er
+    );
+    let rows_er: Vec<(String, String, String)> = db
+        .query(q_edge_range)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(
+            |r| match (r.get(0).unwrap(), r.get(1).unwrap(), r.get(2).unwrap()) {
+                (Value::String(a), Value::String(b), Value::String(c)) => {
+                    (a.to_string(), b.to_string(), c.to_string())
+                }
+                other => panic!("Unexpected: {:?}", other),
+            },
+        )
+        .collect();
+    assert_eq!(
+        rows_er,
+        vec![
+            ("N1".to_string(), "N3".to_string(), "N4".to_string()),
+            ("N2".to_string(), "N3".to_string(), "N4".to_string()),
+        ]
+    );
+
+    // 3. Triangle core + RPQ + target label (isolated `(?t :Target)` stays outside Leapfrog core)
+    let q_rpq = "MATCH (?a)-[:E]->(?b), (?b)-[:E]->(?c), (?a)-[:E]->(?c), \
+         (?c)=[ANY SHORTEST :Hop+]=>(?t :Target) \
+         RETURN ?a.name, ?b.name, ?c.name, ?t.name ORDER BY ?a.name, ?b.name, ?c.name, ?t.name";
+    let explain_rpq = db.explain(q_rpq, false).unwrap().to_string();
+    assert!(
+        explain_rpq.contains("LeapfrogJoin"),
+        "Expected mixed BGP plan with LeapfrogJoin for triangle + RPQ:\n{}",
+        explain_rpq
+    );
+    let rows_rpq: Vec<Vec<Value>> = db
+        .query(q_rpq)
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|r| r.values().to_vec())
+        .collect();
+    assert_eq!(
+        rows_rpq,
+        vec![
+            vec![
+                Value::from("N1"),
+                Value::from("N2"),
+                Value::from("N3"),
+                Value::from("T1"),
+            ],
+            vec![
+                Value::from("N1"),
+                Value::from("N2"),
+                Value::from("N4"),
+                Value::from("T2"),
+            ],
+            vec![
+                Value::from("N1"),
+                Value::from("N3"),
+                Value::from("N4"),
+                Value::from("T2"),
+            ],
+            vec![
+                Value::from("N2"),
+                Value::from("N3"),
+                Value::from("N4"),
+                Value::from("T2"),
+            ],
+        ]
+    );
+
+    // 4. Triangle core + self-loop + 0-free-var constant existence check
+    let q_self = "MATCH (?a)-[:E]->(?b), (?b)-[:E]->(?c), (?a)-[:E]->(?c), \
+                  (?a)-[:Self]->(?a), (N1)-[:Flag]->(N2) \
+                  RETURN ?a.name, ?b.name, ?c.name ORDER BY ?a.name, ?b.name, ?c.name";
+    let explain_self = db.explain(q_self, false).unwrap().to_string();
+    assert!(
+        explain_self.contains("LeapfrogJoin"),
+        "Expected mixed BGP plan with LeapfrogJoin for triangle + self-loop + existence:\n{}",
+        explain_self
+    );
+    assert_eq!(db.query(q_self).unwrap().len(), 4);
+
+    // False 0-free-var existence check yields 0 rows
+    let q_false_exists = "MATCH (?a)-[:E]->(?b), (?b)-[:E]->(?c), (?a)-[:E]->(?c), \
+                          (N2)-[:Flag]->(N1) RETURN ?a.name";
+    assert_eq!(db.query(q_false_exists).unwrap().len(), 0);
+}
