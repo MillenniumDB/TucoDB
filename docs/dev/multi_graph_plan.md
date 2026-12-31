@@ -1,0 +1,92 @@
+# Multi-Graph MQL — Implementation Plan
+
+> **Companion specification:** [`multi_graph_guide.md`](multi_graph_guide.md)
+> **Branch:** `multi-graph`
+
+This document breaks down the implementation of multi-graph MQL (`1 .db = 1 graph`, coexisting `USE <g>`, `GRAPH <g> { ... }`, `CALL { [USE <g>] [WITH ...] ... }`, `@graph` qualification, `$param` graph names, and `COALESCE`) into six incremental milestones. Every milestone lands green with targeted tests and preserves zero-overhead single-graph execution.
+
+---
+
+## Core Architectural Strategy
+
+Inside a single-graph `BGPIter`, `BindingId` and `Value::Node(NodeId)` use 6-byte `.db`-local integer IDs for fast B+Tree seeks and Leapfrog Triejoin. Rather than paying an ID-remapping cost on single-graph queries, multi-graph queries introduce an explicit **`GraphScope` boundary**:
+
+- **Inside `GraphScope(slot)`:** `LeapfrogOptimizer`, `GreedyOptimizer`, RPQs, and all 14 B+Trees run **unchanged** against `catalog(slot)`'s local `NodeId`s.
+- **Crossing a `GraphScope` boundary (multi-graph queries only):** `GraphScopeIter` converts exported nodes `NodeId ↔ Value::NodeName` (portable across `.db` files, cached per iterator) and tags exported edges/paths with `GraphSlot(u16)`.
+- **Single-graph queries:** Emit no `GraphScope`, keep `ExecutionContext::graphs = None`, keep `Value::Node(NodeId)` / `Value::Edge(EdgeId)`, keep `EXPLAIN` unchanged, and keep `_e0` + TIPC v1 byte-identical.
+
+---
+
+## Milestones
+
+### Milestone 0 — `COALESCE` Expression *(Standalone)*
+- [ ] **Parser & Logical AST** (`src/query/parser/expr_parser.rs`, `src/query/logical/expr.rs`):
+  - Parse case-insensitive `COALESCE(expr_1[, expr_2, ...])` (1+ arguments; 0 args is a parse error).
+  - Add `LogicalExpr::Coalesce(Vec<LogicalExpr>)` with variable/property collection, `Display`, and `GroupBy` validation support.
+- [ ] **Physical Expression & Optimizer** (`src/query/expr/mod.rs`, `src/query/optimizer/mod.rs`, `src/query/optimizer/rewriter.rs`):
+  - Add short-circuiting `CoalesceExpr(Vec<Box<dyn BindingExpr>>)`: returns the first argument `!= Value::Null` (preserving falsy non-null values `0`, `0.0`, `false`, `""`, `[]`, `{}`), or `Value::Null` if all are `Null`.
+  - Support `COALESCE` in `RETURN`, `LET`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `INSERT`, and `SET`.
+- [ ] **Docs & Tests:**
+  - Document `COALESCE` in `docs/reference/expressions.md` and `docs/reference/mql.md`.
+  - Add unit tests in `tests/parser_test.rs` and E2E cases in `integration_tests/expressions/`.
+
+### Milestone 1 — `GraphWorkspace`, `GraphSlot`, & Portable Multi-Graph `Value`s
+- [ ] **Workspace & Locking** (`src/db.rs`, new `src/workspace.rs` or module):
+  - Introduce `GraphSlot(u16)` and a `GraphWorkspace` / `GraphResolver` registry mapping logical graph names (plain or namespaced `org/team/name`) to open `Database` handles plus an optional default graph.
+  - Implement canonical sorted lock acquisition (shared read locks for read-only graphs, exclusive write lock for at most 1 write target, deduplicated when two references resolve to the same graph).
+- [ ] **Execution Context** (`src/query/context.rs`):
+  - Add `pub graphs: Option<Arc<Vec<(Arc<str>, Arc<GraphCatalog>)>>>` (`None` in single-graph mode; slot `0` = ambient/default in multi-graph mode).
+- [ ] **Portable Multi-Graph Runtime Values** (`src/catalog/value.rs`, `src/catalog/resolved.rs`):
+  - Add `Value::NodeName(Arc<NodeName>)`, `Value::ScopedEdge(GraphSlot, EdgeId)`, and `Value::ScopedPath(GraphSlot, Box<GraphPath>)`.
+  - Define `Eq`/`Ord` for portable values: canonical `NodeName` ordering for nodes, `(slot, edge_id)` equality for scoped edges.
+  - Update `ResolvedValue::Edge` and `ResolvedPath` to carry `graph: Option<Arc<str>>` (`None` for single-graph queries, `Some(canonical_name)` for multi-graph queries) and update `ValueResolver` for multi-catalog resolution.
+
+### Milestone 2 — Parser, Logical AST, & Static Scope Analyzer (`USE`, `GRAPH { }`, `@graph`, `$param`)
+- [ ] **Lexer** (`src/query/parser/lexer.rs`):
+  - Add `TokenKind::At` (`@`). Keep `USE`, `GRAPH`, and `WITH` as contextual `TokenKind::Ident` so existing node names `(USE)`, `(GRAPH)`, `(WITH)`, labels `:GRAPH`, and properties `?p.use` remain valid.
+- [ ] **Parser & AST** (`src/query/parser/mod.rs`, `src/query/parser/expr_parser.rs`, `src/query/logical/op.rs`, `src/query/logical/expr.rs`):
+  - Parse `USE <GraphRef> [AS <alias>]` and `GRAPH <GraphRef> [AS <alias>] { <EmbeddedPatternBlock> }` where `GraphRef ::= Ident | StringLiteral | Parameter` (`?var` rejected).
+  - Resolve `$param` in `GraphRef` against `Params` (must be bound and `Value::String`, validated with graph path rules).
+  - Parse `@<GraphRef>` tightly bound before `.key` (`?p@social.name`, `LABELS(?p@social)`, `PROPERTIES(?p@social)`, `BM25_SCORE(?p@social, ...)`, `DESCRIBE ?p@social`, `Ada@social.name`, `_e0@finance`).
+  - Add `Op::GraphScope { graph: GraphSlot, op: Box<Op> }` and `graph: Option<GraphSlot>` on `LogicalExpr::Property`, `Labels`, `Properties`, `Bm25Score`, `DerivedExpr`, and `DescribeTarget`.
+- [ ] **Static Scope Analyzer:**
+  - Enforce single-graph vs. multi-graph scope rules (`|G_scope| == 1` vs `>= 2`, treating distinct `$g1`/`$g2` as multi-graph statically even when bound to the same string).
+  - Enforce mandatory `@graph` on graph-dependent ops in multi-graph outer scopes, edge graph-locality (no cross-graph edge variable reuse, no wrong-graph edge qualifier, no unqualified `_e0`), alias uniqueness, single-writer rule, and foreign-edge mutation rejection.
+- [ ] **Tests:** Exhaustive parser & negative error-case tests in `tests/parser_test.rs`.
+
+### Milestone 3 — Physical Multi-Graph Execution, Cross-Graph Joins, & ETL Writes
+- [ ] **`GraphScopeIter`** (`src/query/executor/binding_iter/graph_scope.rs`):
+  - On `begin()`: resolves any incoming outer-bound `Value::NodeName` variables into `slot`-local `NodeId` via `catalog(slot)`'s `NameNode` B+Tree (short-circuiting to 0 rows if absent).
+  - On `next()`: converts exported `NodeId` → cached `Value::NodeName`, tags exported edges/paths with `GraphSlot`.
+- [ ] **Optimizer & Rewriter** (`src/query/optimizer/mod.rs`, `src/query/optimizer/rewriter.rs`, `src/query/explain.rs`):
+  - Switch active `self.catalog` when lowering `Op::GraphScope(slot, child)` so `LeapfrogOptimizer`, `GreedyOptimizer`, RPQs, and range scans run natively on each `.db`.
+  - Plan cross-graph joins between sibling `GraphScope` blocks via `HashJoin` (already `Value`-based) or a new `CrossGraphNameProbe` (`IndexNestedLoopJoin` probing `NameNode` in $O(|A| \log |B|)$ when one side is selective).
+  - Key lazy `AssignProperties` / `Labels` / `Properties` caches by `(Option<GraphSlot>, Var, Key)` so multiple `?p@finance.*` accesses share a single `NameNode` probe per row.
+  - Support multi-graph `OPTIONAL`, `EXISTS`/`NOT EXISTS`, `UNION [ALL]`, `GROUP BY`/`HAVING`, `DESCRIBE ?p@g`, direct `@other` enrichment, and `EXPLAIN [ANALYZE]` (`GraphScope(<name>)` omitted on single-graph queries).
+- [ ] **Cross-Graph ETL Updates** (`src/query/executor/update.rs`):
+  - Allow reading from $N$ graphs in `MATCH`/`OPTIONAL`/`WHERE` while applying mutations atomically to the single write target's `WriteTransaction` (eager Halloween-safe read materialization).
+- [ ] **Tests:** Comprehensive Rust integration suite `tests/multi_graph_test.rs` covering all examples and border cases in `multi_graph_guide.md`.
+
+### Milestone 4 — Correlated `CALL { [USE <g>] [WITH ...] ... }` Subqueries
+- [ ] **Parser & Logical AST** (`src/query/parser/mod.rs`, `src/query/logical/op.rs`):
+  - Parse `[OPTIONAL] CALL { [USE <GraphRef> [AS <alias>]] [WITH ?v1, ...] <QueryBody> }` (LL(1)-disambiguated from `CALL proc(...)` by `{`).
+  - Add `Op::CallSubquery { input, subquery, imported_vars, optional }`.
+- [ ] **Physical Operator** (`src/query/executor/binding_iter/correlated_apply.rs`):
+  - Implement `CorrelatedApplyIter` (inner & left-outer semantics, injecting `WITH`-imported outer bindings per outer row).
+  - Preserve outer single-graph context when a `CALL` only returns plain scalar outputs (e.g., `SUM`, `COUNT`, `BM25_SEARCH` scores).
+- [ ] **Tests:** Single-graph and multi-graph `CALL { ... }` tests (per-group Top-K, correlated aggregation, `CALL BM25_SEARCH` enrichment).
+
+### Milestone 5 — Output Formatting, `TIPC`, Server, CLI, & Bindings
+- [ ] **Formatting & HTTP JSON** (`src/catalog/resolved.rs`, `src/server/codec.rs`, `src/query/expr/str_fn.rs`):
+  - Keep `_e0`, `(Ada)-[_e0 :Paid]->(Alan)`, and `{"$t": "edge", "id": 0}` when the query touches 1 graph.
+  - Format `_e0@finance` (or `_e0@"org/team/finance"` using canonical graph name), `(Ada)-[_e0@finance :Paid]->(Alan)`, and `{"$t": "edge", "id": 0, "graph": "finance"}` when the query touches 2+ graphs.
+- [ ] **TIPC Wire Protocol** (`src/query/ipc.rs`, `bindings/{python,node,client-ts,wasm}/`, `ui/vendor/tipc/`, `docs/reference/ipc-protocol.md`):
+  - Single-graph streams remain byte-identical TIPC v1.
+  - Multi-graph streams set `COL_FLAG_HAS_GRAPH = 0x02` on `ColumnEncoding::Edge` (`buf1` = graph dictionary, `buf2` = `u16[n]` indices or empty when 1 graph) and emit `val_tag::QUALIFIED_EDGE` (`15`) / `val_tag::QUALIFIED_PATH` (`16`) in `Mixed`.
+- [ ] **Server, CLI, & Bindings** (`src/server/routes.rs`, `src/server/db_manager.rs`, `src/server/auth.rs`, `src/cli/query.rs`, `bindings/`):
+  - Server multi-graph query route & pre-execution RBAC checks on every referenced graph + sorted locking.
+  - CLI `--graph name=path.db` and `--dir <folder>` on `tucodb query`.
+  - Embedded `Workspace` bindings in Python, Node.js, and WASM.
+- [ ] **Docs & E2E Tests:**
+  - Promote `docs/dev/multi_graph_guide.md` to `docs/guides/multi-graph.md`, update `docs/README.md` and `docs/reference/mql.md`.
+  - Add E2E multi-graph test fixtures under `integration_tests/`.
