@@ -45,12 +45,17 @@ pub fn is_truthy(val: &Value) -> bool {
         Value::Double(d) => *d != 0.0 && !d.is_nan(),
         Value::Decimal(d) => d.0 != 0,
         Value::String(s) => !s.is_empty(),
-        Value::Node(_) | Value::Edge(_) | Value::Label(_) | Value::Key(_) => true,
+        Value::Node(_)
+        | Value::NodeName(_)
+        | Value::Edge(_)
+        | Value::ScopedEdge(_, _)
+        | Value::Label(_)
+        | Value::Key(_) => true,
         Value::DateTime(_) => true,
         Value::List(l) => !l.is_empty(),
         Value::Dict(d) => !d.is_empty(),
         Value::Tensor(t) => t.as_slice().dim() > 0,
-        Value::Path(_) => true,
+        Value::Path(_) | Value::ScopedPath(_, _) => true,
     }
 }
 

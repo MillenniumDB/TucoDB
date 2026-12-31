@@ -31,15 +31,15 @@ Inside a single-graph `BGPIter`, `BindingId` and `Value::Node(NodeId)` use 6-byt
   - Add unit tests in `src/query/parser/expr_parser.rs` & `src/query/expr/mod.rs` and E2E cases in `integration_tests/expressions/`.
 
 ### Milestone 1 — `GraphWorkspace`, `GraphSlot`, & Portable Multi-Graph `Value`s
-- [ ] **Workspace & Locking** (`src/db.rs`, new `src/workspace.rs` or module):
+- [x] **Workspace & Locking** (`src/db.rs`, `src/workspace.rs`):
   - Introduce `GraphSlot(u16)` and a `GraphWorkspace` / `GraphResolver` registry mapping logical graph names (plain or namespaced `org/team/name`) to open `Database` handles plus an optional default graph.
   - Implement canonical sorted lock acquisition (shared read locks for read-only graphs, exclusive write lock for at most 1 write target, deduplicated when two references resolve to the same graph).
-- [ ] **Execution Context** (`src/query/context.rs`):
-  - Add `pub graphs: Option<Arc<Vec<(Arc<str>, Arc<GraphCatalog>)>>>` (`None` in single-graph mode; slot `0` = ambient/default in multi-graph mode).
-- [ ] **Portable Multi-Graph Runtime Values** (`src/catalog/value.rs`, `src/catalog/resolved.rs`):
-  - Add `Value::NodeName(Arc<NodeName>)`, `Value::ScopedEdge(GraphSlot, EdgeId)`, and `Value::ScopedPath(GraphSlot, Box<GraphPath>)`.
+- [x] **Execution Context** (`src/query/context.rs`):
+  - Add `pub graphs: Option<Arc<Vec<GraphContextEntry>>>` (`None` in single-graph mode; slot `0` = ambient/default in multi-graph mode).
+- [x] **Portable Multi-Graph Runtime Values** (`src/catalog/value.rs`, `src/catalog/resolved.rs`):
+  - Add `Value::NodeName(Arc<NodeName>)`, `Value::ScopedEdge(GraphSlot, EdgeId)`, and `Value::ScopedPath(GraphSlot, Arc<GraphPath>)`.
   - Define `Eq`/`Ord` for portable values: canonical `NodeName` ordering for nodes, `(slot, edge_id)` equality for scoped edges.
-  - Update `ResolvedValue::Edge` and `ResolvedPath` to carry `graph: Option<Arc<str>>` (`None` for single-graph queries, `Some(canonical_name)` for multi-graph queries) and update `ValueResolver` for multi-catalog resolution.
+  - Update `ResolvedValue` (`ScopedEdge`) and `ResolvedPath` (`graph: Option<Arc<str>>`) (`None` for single-graph queries, `Some(canonical_name)` for multi-graph queries) and update `ValueResolver` for multi-catalog resolution.
 
 ### Milestone 2 — Parser, Logical AST, & Static Scope Analyzer (`USE`, `GRAPH { }`, `@graph`, `$param`)
 - [ ] **Lexer** (`src/query/parser/lexer.rs`):

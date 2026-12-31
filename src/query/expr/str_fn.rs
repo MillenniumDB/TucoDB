@@ -49,7 +49,9 @@ pub fn value_to_str_cached_options(
             Some(name) => name.to_plain_string(),
             None => format!("_n{}", nid.id),
         },
+        Value::NodeName(name) => name.to_plain_string(),
         Value::Edge(eid) => format!("_e{}", eid.id),
+        Value::ScopedEdge(slot, eid) => format!("_e{}@{}", eid.id, slot),
         Value::Label(lid) => catalog
             .get_label_name(*lid)
             .unwrap_or_else(|| format!("Label({})", lid)),
@@ -60,7 +62,9 @@ pub fn value_to_str_cached_options(
         Value::Dict(map) => format_dict(map, catalog, names, include_edges)?,
         Value::Tensor(Tensor::F32(vals)) => format_tensor(vals),
         Value::Tensor(Tensor::F64(vals)) => format_tensor(vals),
-        Value::Path(p) => p.format_with_cache_options(catalog, names, include_edges),
+        Value::Path(p) | Value::ScopedPath(_, p) => {
+            p.format_with_cache_options(catalog, names, include_edges)
+        }
     };
     Ok(Some(s))
 }
@@ -76,7 +80,9 @@ fn format_nested(
             Some(name) => name.to_string(),
             None => format!("_n{}", nid.id),
         }),
+        Value::NodeName(name) => Ok(name.to_string()),
         Value::Edge(eid) => Ok(format!("_e{}", eid.id)),
+        Value::ScopedEdge(slot, eid) => Ok(format!("_e{}@{}", eid.id, slot)),
         Value::Label(lid) => Ok(catalog
             .get_label_name(*lid)
             .unwrap_or_else(|| format!("Label({})", lid))),
@@ -85,7 +91,9 @@ fn format_nested(
             .unwrap_or_else(|| format!("Key({})", kid))),
         Value::List(items) => format_list(items, catalog, names, include_edges),
         Value::Dict(map) => format_dict(map, catalog, names, include_edges),
-        Value::Path(p) => Ok(p.format_with_cache_options(catalog, names, include_edges)),
+        Value::Path(p) | Value::ScopedPath(_, p) => {
+            Ok(p.format_with_cache_options(catalog, names, include_edges))
+        }
         Value::Double(d) if *d == 0.0 => Ok("0".to_string()),
         other => Ok(format!("{}", other)),
     }

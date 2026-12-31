@@ -135,7 +135,19 @@ impl<'a> ValueResolver<'a> {
             Value::DateTime(dt) => ResolvedValue::DateTime(dt),
             Value::String(s) => ResolvedValue::String(s),
             Value::Node(nid) => ResolvedValue::Node(self.node(nid)?),
-            Value::Edge(eid) => ResolvedValue::Edge(eid.id),
+            Value::NodeName(name) => {
+                let name_val = match name.as_ref() {
+                    NodeName::String(s) => ResolvedValue::String(Arc::from(s.as_str())),
+                    NodeName::Uint64(n) => ResolvedValue::String(Arc::from(format!("_n{}", n))),
+                    NodeName::Hex(bytes) => ResolvedValue::HexBytes(bytes.clone()),
+                    NodeName::Uuid(bytes) => ResolvedValue::Uuid(*bytes),
+                };
+                ResolvedValue::Node(Arc::new(ResolvedNode {
+                    id: 0,
+                    name: name_val,
+                }))
+            }
+            Value::Edge(eid) | Value::ScopedEdge(_, eid) => ResolvedValue::Edge(eid.id),
             Value::Label(lid) => ResolvedValue::String(Arc::from(self.label(lid))),
             Value::Key(kid) => {
                 let name = self
@@ -156,7 +168,7 @@ impl<'a> ValueResolver<'a> {
                     .collect::<tucodb::Result<_>>()?,
             ),
             Value::Tensor(t) => ResolvedValue::Tensor(t),
-            Value::Path(p) => {
+            Value::Path(p) | Value::ScopedPath(_, p) => {
                 let nodes = p
                     .nodes()
                     .map(|n| self.node(n))

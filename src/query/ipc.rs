@@ -487,6 +487,7 @@ fn infer_column_encoding_slice(col: &[ResolvedValue]) -> (ColumnEncoding, u16, u
             ResolvedValue::Label(_) => enc = merge_enc(enc, ColumnEncoding::Label),
             ResolvedValue::Key(_) => enc = merge_enc(enc, ColumnEncoding::Key),
             ResolvedValue::Edge(_) => enc = merge_enc(enc, ColumnEncoding::Edge),
+            ResolvedValue::ScopedEdge { .. } => enc = Some(ColumnEncoding::Mixed),
             ResolvedValue::Node(_) => enc = merge_enc(enc, ColumnEncoding::Node),
             ResolvedValue::Tensor(t) => {
                 let (want_enc, dim) = match t {
@@ -1084,6 +1085,13 @@ fn write_mixed_value(out: &mut Vec<u8>, val: &ResolvedValue) -> Result<()> {
         ResolvedValue::Edge(id) => {
             out.push(val_tag::EDGE);
             out.extend_from_slice(&id.to_le_bytes());
+        }
+        ResolvedValue::ScopedEdge { id, graph } => {
+            // Temporary fallback until Milestone 5 introduces dedicated QUALIFIED_EDGE wire tags.
+            let formatted = crate::workspace::format_scoped_edge(*id, Some(graph));
+            out.push(val_tag::STRING);
+            out.extend_from_slice(&to_u32(formatted.len(), "scoped edge")?.to_le_bytes());
+            out.extend_from_slice(formatted.as_bytes());
         }
         ResolvedValue::Node(node) => {
             out.push(val_tag::NODE);
@@ -1787,7 +1795,11 @@ fn read_mixed_value(r: &mut SliceReader<'_>) -> Result<ResolvedValue> {
                     inverse,
                 });
             }
-            Ok(ResolvedValue::Path(Box::new(ResolvedPath { nodes, steps })))
+            Ok(ResolvedValue::Path(Box::new(ResolvedPath {
+                nodes,
+                steps,
+                graph: None,
+            })))
         }
         other => Err(DatabaseError::QueryExecution(format!(
             "Unknown TIPC mixed value tag: {other}"
@@ -1844,6 +1856,7 @@ mod tests {
                 label: Arc::from("KNOWS"),
                 inverse: false,
             }],
+            graph: None,
         }));
 
         let rows = vec![
@@ -2214,6 +2227,7 @@ mod tests {
                     inverse: true,
                 },
             ],
+            graph: None,
         }));
 
         let mut dict_val = BTreeMap::new();

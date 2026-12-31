@@ -24,7 +24,7 @@ pub fn value_len(val: &Value) -> Option<i64> {
         Value::List(items) => items.len(),
         Value::Dict(map) => map.len(),
         Value::Tensor(t) => t.as_slice().dim(),
-        Value::Path(p) => p.len(),
+        Value::Path(p) | Value::ScopedPath(_, p) => p.len(),
         Value::Null
         | Value::Int(_)
         | Value::Double(_)
@@ -32,7 +32,9 @@ pub fn value_len(val: &Value) -> Option<i64> {
         | Value::Bool(_)
         | Value::DateTime(_)
         | Value::Node(_)
+        | Value::NodeName(_)
         | Value::Edge(_)
+        | Value::ScopedEdge(_, _)
         | Value::Label(_)
         | Value::Key(_) => return None,
     };

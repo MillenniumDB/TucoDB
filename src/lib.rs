@@ -72,15 +72,16 @@ pub mod query;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod storage;
+pub mod workspace;
 
 pub use catalog::{
     BulkImporter, CURRENT_FORMAT_VERSION, Catalog, CatalogStats, CompactConfig, CompactSummary,
     DateTime, DateTimeType, Decimal, DeleteEdgeOutcome, DeleteNodeOutcome, EdgeId, ExportSummary,
-    FormatVersion, GraphCatalog, GraphPath, IMPORT_TREES, ImportConfig, ImportSummary, IndexKind,
-    IndexTarget, KeyId, LabelId, MutationEvent, NodeId, NodeName, PageAllocator, PathStep,
-    PropertyChange, ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue, SecondaryIndex,
-    SecondaryIndexMeta, StatInfo, StatType, StringManager, Tensor, TensorDType, Value,
-    ValueDiskType, ValueResolver, compact_catalog_to_file, export_qm, export_qm_with_cancel,
+    FormatVersion, GraphCatalog, GraphPath, GraphSlot, IMPORT_TREES, ImportConfig, ImportSummary,
+    IndexKind, IndexTarget, KeyId, LabelId, MutationEvent, NodeId, NodeName, PageAllocator,
+    PathStep, PropertyChange, ResolvedNode, ResolvedPath, ResolvedPathStep, ResolvedValue,
+    SecondaryIndex, SecondaryIndexMeta, StatInfo, StatType, StringManager, Tensor, TensorDType,
+    Value, ValueDiskType, ValueResolver, compact_catalog_to_file, export_qm, export_qm_with_cancel,
 };
 pub use db::{
     Database, DatabaseConfig, DatabaseStats, LabelSchema, OwnedWriteTransaction, PropertyKeySchema,
@@ -114,3 +115,8 @@ pub use storage::text_search::{
     TextIndexHook, TextSearchHit, TokenMatch, TokenizeType,
 };
 pub use storage::vfs::{DbFile, FileBackend, MemFile, MemFs, OpenMode, Vfs, VfsBackend};
+pub use workspace::{
+    GraphContextEntry, GraphLockSet, GraphResolver, GraphWorkspace, MAX_GRAPH_PATH_DEPTH,
+    MAX_GRAPH_PATH_LEN, acquire_graph_locks, format_graph_ref, format_scoped_edge,
+    validate_graph_name,
+};

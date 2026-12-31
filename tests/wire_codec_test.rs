@@ -91,6 +91,7 @@ fn value_for(name: &str) -> ResolvedValue {
                 label: "KNOWS".into(),
                 inverse: false,
             }],
+            graph: None,
         })),
         other => panic!("no ResolvedValue construction for fixture case '{other}'"),
     }

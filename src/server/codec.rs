@@ -72,6 +72,9 @@ fn encode_typed(val: &ResolvedValue) -> JsonValue {
         }
         ResolvedValue::Node(n) => encode_typed_node(n),
         ResolvedValue::Edge(id) => json!({ "$t": "edge", "id": id }),
+        ResolvedValue::ScopedEdge { id, graph } => {
+            json!({ "$t": "edge", "id": id, "graph": graph.as_ref() })
+        }
         ResolvedValue::Label(s) => json!({ "$t": "label", "v": s.as_ref() }),
         ResolvedValue::Key(s) => json!({ "$t": "key", "v": s.as_ref() }),
         ResolvedValue::List(items) => JsonValue::Array(items.iter().map(encode_typed).collect()),
@@ -162,6 +165,9 @@ fn encode_plain(val: &ResolvedValue) -> JsonValue {
         ResolvedValue::DateTime(dt) => JsonValue::String(dt.to_iso_string()),
         ResolvedValue::Node(n) => JsonValue::String(n.name.to_string()),
         ResolvedValue::Edge(id) => JsonValue::String(format!("_e{id}")),
+        ResolvedValue::ScopedEdge { id, graph } => {
+            JsonValue::String(crate::workspace::format_scoped_edge(*id, Some(graph)))
+        }
         ResolvedValue::List(items) => JsonValue::Array(items.iter().map(encode_plain).collect()),
         ResolvedValue::Dict(map) => {
             let mut obj = Map::with_capacity(map.len());
@@ -224,6 +230,9 @@ pub fn format_csv_cell(val: &ResolvedValue) -> String {
         ResolvedValue::DateTime(dt) => dt.to_iso_string(),
         ResolvedValue::Node(n) => n.name.to_string(),
         ResolvedValue::Edge(id) => format!("_e{id}"),
+        ResolvedValue::ScopedEdge { id, graph } => {
+            crate::workspace::format_scoped_edge(*id, Some(graph))
+        }
         ResolvedValue::Path(p) => {
             if p.nodes.is_empty() {
                 return "()".to_string();

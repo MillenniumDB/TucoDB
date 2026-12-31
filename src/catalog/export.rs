@@ -212,7 +212,14 @@ fn write_qm_value<W: Write>(w: &mut W, value: &Value) -> Result<()> {
             }
             w.write_all(b"}")?;
         }
-        Value::Node(_) | Value::Edge(_) | Value::Label(_) | Value::Key(_) | Value::Path(_) => {
+        Value::Node(_)
+        | Value::NodeName(_)
+        | Value::Edge(_)
+        | Value::ScopedEdge(_, _)
+        | Value::Label(_)
+        | Value::Key(_)
+        | Value::Path(_)
+        | Value::ScopedPath(_, _) => {
             return Err(DatabaseError::QueryExecution(format!(
                 "Cannot export internal value {:?} to .qm format",
                 value

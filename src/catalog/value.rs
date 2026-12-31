@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 pub use crate::catalog::datetime::{DateTime, DateTimeType};
 pub use crate::catalog::decimal::Decimal;
-use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
+use crate::catalog::ids::{EdgeId, GraphSlot, KeyId, LabelId, NodeId};
+use crate::catalog::node_name::NodeName;
 use crate::catalog::path::GraphPath;
 use crate::catalog::strings::write_size;
 use crate::catalog::tensor::{MAX_TENSOR_DIM, Tensor, TensorDType, TensorElement, TensorType};
@@ -91,13 +92,23 @@ pub enum Value {
     DateTime(DateTime),
     String(Arc<str>),
     Node(NodeId),
+    /// Portable graph-independent node identity used across `GraphScope` boundaries in
+    /// multi-graph queries. Single-graph queries continue to use `Value::Node(NodeId)`.
+    NodeName(Arc<NodeName>),
     Edge(EdgeId),
+    /// Graph-scoped edge identifier produced when crossing a `GraphScope` boundary in a
+    /// multi-graph query. Edges from different `GraphSlot`s are never equal even when they
+    /// share the same local `EdgeId`.
+    ScopedEdge(GraphSlot, EdgeId),
     Label(LabelId),
     Key(KeyId),
     List(Vec<Value>),
     Dict(BTreeMap<String, Value>),
     Tensor(Tensor),
     Path(Arc<GraphPath>),
+    /// Graph-scoped path value produced when crossing a `GraphScope` boundary in a
+    /// multi-graph query.
+    ScopedPath(GraphSlot, Arc<GraphPath>),
 }
 
 impl Value {
@@ -114,15 +125,15 @@ impl Value {
             Self::Bool(_) => 4,
             Self::DateTime(_) => 5,
             Self::String(_) => 6,
-            Self::Node(_) => 7,
-            Self::Edge(_) => 8,
+            Self::Node(_) | Self::NodeName(_) => 7,
+            Self::Edge(_) | Self::ScopedEdge(_, _) => 8,
             Self::Label(_) => 9,
             Self::Key(_) => 10,
             Self::List(_) => 11,
             Self::Dict(_) => 12,
             Self::Tensor(Tensor::F32(_)) => 13,
             Self::Tensor(Tensor::F64(_)) => 14,
-            Self::Path(_) => 15,
+            Self::Path(_) | Self::ScopedPath(_, _) => 15,
         }
     }
 
@@ -204,11 +215,11 @@ impl Value {
     }
 
     pub fn is_node(&self) -> bool {
-        matches!(self, Self::Node(_))
+        matches!(self, Self::Node(_) | Self::NodeName(_))
     }
 
     pub fn is_edge(&self) -> bool {
-        matches!(self, Self::Edge(_))
+        matches!(self, Self::Edge(_) | Self::ScopedEdge(_, _))
     }
 
     pub fn is_label(&self) -> bool {
@@ -283,9 +294,25 @@ impl Value {
         }
     }
 
+    pub fn get_node_name(&self) -> Option<&NodeName> {
+        if let Self::NodeName(v) = self {
+            Some(v.as_ref())
+        } else {
+            None
+        }
+    }
+
     pub fn get_edge(&self) -> Option<EdgeId> {
         if let Self::Edge(v) = self {
             Some(*v)
+        } else {
+            None
+        }
+    }
+
+    pub fn get_scoped_edge(&self) -> Option<(GraphSlot, EdgeId)> {
+        if let Self::ScopedEdge(slot, e) = self {
+            Some((*slot, *e))
         } else {
             None
         }
@@ -588,7 +615,13 @@ impl Value {
                     "Tensor values must be encoded via a key-scoped tensor store".into(),
                 ));
             }
-            Self::Path(_) => {
+            Self::NodeName(_) | Self::ScopedEdge(_, _) => {
+                return Err(DatabaseError::QueryExecution(
+                    "Multi-graph entity references must be resolved to the target graph before storing as a property"
+                        .into(),
+                ));
+            }
+            Self::Path(_) | Self::ScopedPath(_, _) => {
                 return Err(DatabaseError::QueryExecution(
                     "Path values cannot be stored as graph properties".into(),
                 ));
@@ -602,7 +635,7 @@ impl Value {
     fn reject_nested_path(value: &Value) -> Result<()> {
         fn has_path(v: &Value) -> bool {
             match v {
-                Value::Path(_) => true,
+                Value::Path(_) | Value::ScopedPath(_, _) => true,
                 Value::List(elems) => elems.iter().any(has_path),
                 Value::Dict(map) => map.values().any(has_path),
                 _ => false,
@@ -867,7 +900,13 @@ fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
             out.push(TAG_NODE);
             out.extend_from_slice(&n.to_6_bytes());
         }
-        Value::Edge(e) => {
+        Value::NodeName(name) => {
+            let s = name.to_plain_string();
+            out.push(TAG_STRING);
+            write_size(s.len(), out);
+            out.extend_from_slice(s.as_bytes());
+        }
+        Value::Edge(e) | Value::ScopedEdge(_, e) => {
             out.push(TAG_EDGE);
             out.extend_from_slice(&e.to_6_bytes());
         }
@@ -881,7 +920,7 @@ fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
         }
         Value::Tensor(Tensor::F32(vals)) => encode_tensor_elements(TAG_TENSOR_F32, vals, out),
         Value::Tensor(Tensor::F64(vals)) => encode_tensor_elements(TAG_TENSOR_F64, vals, out),
-        Value::Path(p) => {
+        Value::Path(p) | Value::ScopedPath(_, p) => {
             let s = p.to_string();
             out.push(TAG_STRING);
             write_size(s.len(), out);
@@ -1070,7 +1109,9 @@ impl fmt::Display for Value {
             Self::DateTime(v) => write!(f, "{}", v),
             Self::String(v) => write!(f, "\"{}\"", v),
             Self::Node(v) => write!(f, "_n{}", v),
+            Self::NodeName(v) => write!(f, "{}", v),
             Self::Edge(v) => write!(f, "_e{}", v),
+            Self::ScopedEdge(slot, v) => write!(f, "_e{}@{}", v, slot),
             Self::Label(v) => write!(f, "Label({})", v),
             Self::Key(v) => write!(f, "Key({})", v),
             Self::List(l) => {
@@ -1095,6 +1136,7 @@ impl fmt::Display for Value {
             }
             Self::Tensor(t) => write!(f, "{}", t),
             Self::Path(p) => write!(f, "{}", p),
+            Self::ScopedPath(slot, p) => write!(f, "{}@{}", p, slot),
         }
     }
 }
@@ -1123,13 +1165,22 @@ impl std::hash::Hash for Value {
             Self::DateTime(dt) => dt.hash(state),
             Self::String(s) => s.hash(state),
             Self::Node(n) => n.hash(state),
+            Self::NodeName(n) => n.hash(state),
             Self::Edge(e) => e.hash(state),
+            Self::ScopedEdge(slot, e) => {
+                slot.hash(state);
+                e.id.hash(state);
+            }
             Self::Label(l) => l.hash(state),
             Self::Key(k) => k.hash(state),
             Self::List(l) => l.hash(state),
             Self::Dict(d) => d.hash(state),
             Self::Tensor(t) => t.hash(state),
             Self::Path(p) => p.hash(state),
+            Self::ScopedPath(slot, p) => {
+                slot.hash(state);
+                p.hash(state);
+            }
         }
     }
 }
@@ -1237,13 +1288,16 @@ impl PartialEq for Value {
             (Self::DateTime(a), Self::DateTime(b)) => a == b,
             (Self::String(a), Self::String(b)) => a == b,
             (Self::Node(a), Self::Node(b)) => a == b,
+            (Self::NodeName(a), Self::NodeName(b)) => a == b,
             (Self::Edge(a), Self::Edge(b)) => a == b,
+            (Self::ScopedEdge(sa, a), Self::ScopedEdge(sb, b)) => sa == sb && a.id == b.id,
             (Self::Label(a), Self::Label(b)) => a == b,
             (Self::Key(a), Self::Key(b)) => a == b,
             (Self::List(a), Self::List(b)) => a == b,
             (Self::Dict(a), Self::Dict(b)) => a == b,
             (Self::Tensor(a), Self::Tensor(b)) => a == b,
             (Self::Path(a), Self::Path(b)) => a == b,
+            (Self::ScopedPath(sa, a), Self::ScopedPath(sb, b)) => sa == sb && a == b,
             _ => false,
         }
     }
@@ -1274,13 +1328,24 @@ impl PartialOrd for Value {
             (Self::DateTime(a), Self::DateTime(b)) => a.partial_cmp(b),
             (Self::String(a), Self::String(b)) => a.partial_cmp(b),
             (Self::Node(a), Self::Node(b)) => a.partial_cmp(b),
+            (Self::NodeName(a), Self::NodeName(b)) => a.partial_cmp(b),
+            (Self::Node(_), Self::NodeName(_)) => Some(Ordering::Less),
+            (Self::NodeName(_), Self::Node(_)) => Some(Ordering::Greater),
             (Self::Edge(a), Self::Edge(b)) => a.partial_cmp(b),
+            (Self::ScopedEdge(sa, a), Self::ScopedEdge(sb, b)) => {
+                (sa, a.id).partial_cmp(&(sb, b.id))
+            }
+            (Self::Edge(_), Self::ScopedEdge(_, _)) => Some(Ordering::Less),
+            (Self::ScopedEdge(_, _), Self::Edge(_)) => Some(Ordering::Greater),
             (Self::Label(a), Self::Label(b)) => a.partial_cmp(b),
             (Self::Key(a), Self::Key(b)) => a.partial_cmp(b),
             (Self::List(a), Self::List(b)) => a.partial_cmp(b),
             (Self::Dict(a), Self::Dict(b)) => a.partial_cmp(b),
             (Self::Tensor(a), Self::Tensor(b)) => a.partial_cmp(b),
             (Self::Path(a), Self::Path(b)) => a.partial_cmp(b),
+            (Self::ScopedPath(sa, a), Self::ScopedPath(sb, b)) => (sa, a).partial_cmp(&(sb, b)),
+            (Self::Path(_), Self::ScopedPath(_, _)) => Some(Ordering::Less),
+            (Self::ScopedPath(_, _), Self::Path(_)) => Some(Ordering::Greater),
 
             (a, b) => a.type_order().partial_cmp(&b.type_order()),
         }

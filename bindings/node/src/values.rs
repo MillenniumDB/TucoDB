@@ -158,7 +158,13 @@ impl ResolvedValue {
                 Some(NodeName::Uuid(bytes)) => Self::Uuid(bytes),
                 None => Self::String(Arc::from(format!("_n{}", nid.id))),
             },
-            Value::Edge(eid) => Self::Edge(eid.id),
+            Value::NodeName(name) => match name.as_ref() {
+                NodeName::String(s) => Self::String(Arc::from(s.as_str())),
+                NodeName::Uint64(n) => Self::String(Arc::from(format!("_n{}", n))),
+                NodeName::Hex(bytes) => Self::HexBytes(bytes.clone()),
+                NodeName::Uuid(bytes) => Self::Uuid(*bytes),
+            },
+            Value::Edge(eid) | Value::ScopedEdge(_, eid) => Self::Edge(eid.id),
             Value::Label(lid) => {
                 let name = catalog
                     .get_label_name(lid)
@@ -186,7 +192,9 @@ impl ResolvedValue {
                 Self::Dict(resolved)
             }
             Value::Tensor(t) => Self::Tensor(t),
-            Value::Path(p) => Self::String(Arc::from(p.format_with_catalog(catalog))),
+            Value::Path(p) | Value::ScopedPath(_, p) => {
+                Self::String(Arc::from(p.format_with_catalog(catalog)))
+            }
         })
     }
 

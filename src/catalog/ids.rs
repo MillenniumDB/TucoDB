@@ -1,5 +1,32 @@
 use std::fmt;
 
+/// Query-local 0-based slot index identifying one graph attached to a multi-graph query
+/// execution context (`ExecutionContext::graphs`). Slot `0` is the ambient/default graph when one
+/// is present.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GraphSlot(pub u16);
+
+impl GraphSlot {
+    pub const DEFAULT: Self = Self(0);
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl fmt::Debug for GraphSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "GraphSlot({})", self.0)
+    }
+}
+
+impl fmt::Display for GraphSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "g{}", self.0)
+    }
+}
+
 /// A 48-bit Node identifier within a graph (up to 281 trillion nodes).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId {

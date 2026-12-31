@@ -523,7 +523,7 @@ impl Drop for ReadPermit<'_> {
     }
 }
 
-struct OwnedReadPermit {
+pub(crate) struct OwnedReadPermit {
     gate: Arc<RwGate>,
     owner_thread: ThreadId,
 }
@@ -534,7 +534,7 @@ impl Drop for OwnedReadPermit {
     }
 }
 
-struct WritePermit {
+pub(crate) struct WritePermit {
     gate: Arc<RwGate>,
 }
 
@@ -571,7 +571,7 @@ pub enum StatementKind {
 
 /// RAII guard that unregisters a graph from its [`BufferManager`] when the last [`Database`]
 /// and [`RowStream`] referencing it are dropped.
-struct GraphLease {
+pub(crate) struct GraphLease {
     buffer_manager: Arc<BufferManager>,
     graph_id: u32,
 }
@@ -946,9 +946,26 @@ impl Database {
         &self.config
     }
 
+    /// Returns `true` if this database was opened in read-only mode.
+    pub fn is_read_only(&self) -> bool {
+        self.config.read_only
+    }
+
     /// Returns a reference to the underlying [`GraphCatalog`].
     pub fn catalog(&self) -> &Arc<GraphCatalog> {
         &self.catalog
+    }
+
+    pub(crate) fn acquire_read_permit_owned(&self) -> Result<OwnedReadPermit> {
+        RwGate::acquire_read_owned(&self.rw_gate)
+    }
+
+    pub(crate) fn acquire_write_permit(&self) -> Result<WritePermit> {
+        RwGate::acquire_write(&self.rw_gate)
+    }
+
+    pub(crate) fn graph_lease_arc(&self) -> Arc<GraphLease> {
+        Arc::clone(&self.graph_lease)
     }
 
     /// Returns a reference to the underlying [`BufferManager`].
