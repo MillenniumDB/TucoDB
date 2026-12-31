@@ -1,0 +1,18 @@
+/* Tensors as small bars, in the results and in the card of a node, and the card with every number (js/tensor.js) */
+.tensor { height: 34px; border-radius: var(--r1); background: var(--s2); cursor: crosshair; }
+.tensor svg { display: block; width: 100%; height: 100%; }
+.tensor path, .tensor-card path { fill: var(--syn-fn); }
+.tensor rect { fill: var(--acc); opacity: .35; }
+.tensor-card { position: fixed; z-index: 90; box-sizing: border-box; padding: 10px 12px; border-radius: var(--r3); background: var(--s1); box-shadow: var(--pop-shadow); pointer-events: none; font-size: 12px; }
+.tensor-card[hidden] { display: none; }
+.tensor-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 7px; }
+.tensor-head small { font: 11px var(--font-mono); color: var(--tx3); }
+.tensor-card svg { display: block; }
+.tensor-card path { opacity: .35; }
+.tensor-card path.now { fill: var(--acc); opacity: 1; }
+.tensor-card text { font: 10px var(--font-mono); fill: var(--tx3); }
+.tensor-foot { min-height: 38px; margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); line-height: 1.6; color: var(--tx3); }
+.tensor-foot code { font: 11.5px var(--font-mono); color: var(--tx); }
+
+/* In a cell of the results */
+.gc .tensor { height: calc(100% - 4px); margin: 2px 0; background: none; }

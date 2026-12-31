@@ -17,7 +17,7 @@
 //
 // Which tab has a database is known by the lock the engine holds on it (Web Locks).
 
-import { buildFile, importInto, withEngine } from "./build.js";
+import { buildFile, explain, importInto, withEngine } from "./build.js";
 import { ConnError } from "./error.js";
 import { cacheMb, stopClient, toDatabase } from "./local.js";
 
