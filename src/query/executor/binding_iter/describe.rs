@@ -292,7 +292,7 @@ impl BindingIter for DescribeIter {
                     self.row = Some(Self::describe_edge(&self.flags, ctx, eid, &label)?);
                 }
             }
-            DescribeTarget::Var(_) => {}
+            DescribeTarget::Var(_) | DescribeTarget::Qualified { .. } => {}
         }
         Ok(())
     }

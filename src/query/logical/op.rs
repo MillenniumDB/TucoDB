@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use crate::catalog::GraphSlot;
 use crate::query::logical::expr::{AggregateKind, DerivedExpr, LogicalExpr};
+use crate::query::logical::graph::GraphRef;
 use crate::query::logical::pattern::OpBasicGraphPattern;
 use crate::query::logical::update::UpdateAction;
 use crate::query::procedures::CallArgs;
@@ -69,6 +71,11 @@ pub enum DescribeTarget {
     Edge(u64),
     /// Variable bound by a preceding query pipeline (e.g. `MATCH (?x) DESCRIBE ?x`).
     Var(Var),
+    /// Graph-qualified target (e.g. `DESCRIBE Ada@finance`, `DESCRIBE ?p@finance`).
+    Qualified {
+        target: Box<DescribeTarget>,
+        graph: GraphRef,
+    },
 }
 
 impl fmt::Display for DescribeTarget {
@@ -80,6 +87,7 @@ impl fmt::Display for DescribeTarget {
             Self::UuidNode(uuid) => write!(f, "{}", uuid),
             Self::Edge(id) => write!(f, "_e{}", id),
             Self::Var(v) => write!(f, "{}", v),
+            Self::Qualified { target, graph } => write!(f, "{}@{}", target, graph),
         }
     }
 }
@@ -97,6 +105,14 @@ pub struct AggregateSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     BasicGraphPattern(OpBasicGraphPattern),
+    /// Scopes a sub-plan to a specific named graph (`USE <g>` or `GRAPH <g> { ... }`).
+    GraphScope {
+        graph: GraphRef,
+        alias: Option<String>,
+        resolved_name: Option<String>,
+        slot: Option<GraphSlot>,
+        op: Box<Op>,
+    },
     Where {
         op: Box<Op>,
         expr: LogicalExpr,
@@ -205,6 +221,21 @@ pub enum Op {
 impl Op {
     pub fn bgp(bgp: OpBasicGraphPattern) -> Self {
         Self::BasicGraphPattern(bgp)
+    }
+
+    pub fn graph_scope(
+        graph: GraphRef,
+        alias: Option<String>,
+        resolved_name: Option<String>,
+        op: Self,
+    ) -> Self {
+        Self::GraphScope {
+            graph,
+            alias,
+            resolved_name,
+            slot: None,
+            op: Box::new(op),
+        }
     }
 
     pub fn unit_table() -> Self {
@@ -327,6 +358,7 @@ impl Op {
     pub fn refresh_vars(&mut self, var_mgr: &VarManager) {
         match self {
             Self::BasicGraphPattern(bgp) => bgp.refresh_vars(var_mgr),
+            Self::GraphScope { op, .. } => op.refresh_vars(var_mgr),
             Self::Where { op, expr } | Self::Having { op, expr } => {
                 op.refresh_vars(var_mgr);
                 expr.refresh_vars(var_mgr);
@@ -453,6 +485,10 @@ impl Op {
                 }
                 if let DescribeTarget::Var(v) = target {
                     var_mgr.refresh_var(v);
+                } else if let DescribeTarget::Qualified { target: inner, .. } = target
+                    && let DescribeTarget::Var(v) = inner.as_mut()
+                {
+                    var_mgr.refresh_var(v);
                 }
                 for v in out_vars {
                     var_mgr.refresh_var(v);
@@ -486,6 +522,14 @@ impl Op {
     pub(crate) fn collect_params(&self, out: &mut Vec<String>) {
         match self {
             Self::BasicGraphPattern(_) | Self::UnitTable => {}
+            Self::GraphScope { graph, op, .. } => {
+                if let GraphRef::Param(p) = graph
+                    && !out.contains(p)
+                {
+                    out.push(p.clone());
+                }
+                op.collect_params(out);
+            }
             Self::Where { op, expr } | Self::Having { op, expr } => {
                 op.collect_params(out);
                 expr.collect_params(out);
@@ -584,9 +628,17 @@ impl Op {
             Self::ShowIndexes { .. }
             | Self::ShowTextIndexes { .. }
             | Self::ShowBm25Indexes { .. } => {}
-            Self::Describe { input, .. } => {
+            Self::Describe { input, target, .. } => {
                 if let Some(child) = input {
                     child.collect_params(out);
+                }
+                if let DescribeTarget::Qualified {
+                    graph: GraphRef::Param(p),
+                    ..
+                } = target
+                    && !out.contains(p)
+                {
+                    out.push(p.clone());
                 }
             }
         }
@@ -672,6 +724,9 @@ impl Op {
             }
             Self::Union { .. } => {}
             Self::Explain { op, .. } => {
+                op.collect_derived_exprs(out);
+            }
+            Self::GraphScope { op, .. } => {
                 op.collect_derived_exprs(out);
             }
             Self::Update { input, .. } => {
@@ -778,6 +833,9 @@ impl Op {
                 }
             }
             Self::Explain { op, .. } => {
+                op.collect_properties(out);
+            }
+            Self::GraphScope { op, .. } => {
                 op.collect_properties(out);
             }
             Self::Update { input, actions } => {
@@ -915,6 +973,9 @@ impl Op {
             Self::Explain { op, .. } => {
                 op.collect_vars(out);
             }
+            Self::GraphScope { op, .. } => {
+                op.collect_vars(out);
+            }
             Self::Update { input, .. } => {
                 if let Some(op) = input {
                     op.collect_vars(out);
@@ -942,6 +1003,10 @@ impl Op {
                     child.collect_vars(out);
                 }
                 if let DescribeTarget::Var(v) = target {
+                    out.insert(v.clone());
+                } else if let DescribeTarget::Qualified { target: inner, .. } = target
+                    && let DescribeTarget::Var(v) = inner.as_ref()
+                {
                     out.insert(v.clone());
                 }
                 for v in out_vars {
@@ -1044,6 +1109,7 @@ impl Op {
                 }
             }
             Self::Explain { op, .. } => op.collect_referenced_vars(out),
+            Self::GraphScope { op, .. } => op.collect_referenced_vars(out),
             Self::Update { input, .. } => {
                 if let Some(op) = input {
                     op.collect_referenced_vars(out);
@@ -1074,6 +1140,10 @@ impl Op {
                     child.collect_referenced_vars(out);
                 }
                 if let DescribeTarget::Var(v) = target {
+                    out.insert(v.clone());
+                } else if let DescribeTarget::Qualified { target: inner, .. } = target
+                    && let DescribeTarget::Var(v) = inner.as_ref()
+                {
                     out.insert(v.clone());
                 }
                 for v in out_vars {
@@ -1307,6 +1377,25 @@ impl Op {
             }
             Self::UnitTable => {
                 writeln!(f, "{}OpUnitTable", pad)
+            }
+            Self::GraphScope {
+                graph,
+                alias,
+                resolved_name,
+                op,
+                ..
+            } => {
+                write!(f, "{}OpGraphScope({}", pad, graph)?;
+                if let Some(res) = resolved_name
+                    && matches!(graph, GraphRef::Param(_))
+                {
+                    write!(f, "={}", res)?;
+                }
+                if let Some(a) = alias {
+                    write!(f, " AS {}", a)?;
+                }
+                writeln!(f, ")")?;
+                op.print_indent(f, indent + 2)
             }
             Self::Explain { op, analyze } => {
                 if *analyze {

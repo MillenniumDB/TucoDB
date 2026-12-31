@@ -1723,6 +1723,9 @@ fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>)
                             vars.push(props_var.clone());
                         }
                     }
+                    DerivedExpr::QualifiedProperty { .. }
+                    | DerivedExpr::QualifiedLabels { .. }
+                    | DerivedExpr::QualifiedProperties { .. } => {}
                 }
             }
             (headers, vars)

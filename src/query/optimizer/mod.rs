@@ -308,6 +308,12 @@ impl Optimizer {
                 let prop_var = self.request_property(var.clone(), key);
                 Ok(Box::new(VarExpr::new(prop_var)))
             }
+            LogicalExpr::Qualified { .. } | LogicalExpr::QualifiedProperty { .. } => {
+                Err(crate::error::DatabaseError::QueryExecution(
+                    "Multi-graph qualified expressions (@graph) require multi-graph execution (Milestone 3)"
+                        .into(),
+                ))
+            }
             LogicalExpr::Labels(inner) => {
                 if let LogicalExpr::Var(var) = inner.as_ref() {
                     let labels_var = self.request_labels(var.clone());
@@ -1610,6 +1616,10 @@ impl Optimizer {
                 }
                 Ok(self.wrap_iter(iter))
             }
+            Op::GraphScope { .. } => Err(crate::error::DatabaseError::QueryExecution(
+                "Multi-graph USE / GRAPH execution requires GraphWorkspace planning (Milestone 3)"
+                    .into(),
+            )),
             Op::ShowIndexes { out_vars, .. } => {
                 for v in out_vars {
                     self.safe_assigned_vars.insert(v.clone());
@@ -2492,6 +2502,10 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
             }
             LogicalExpr::Param(_) | LogicalExpr::Literal(_) => {}
             LogicalExpr::Exists(sub_op) => walk_op(sub_op, referenced, bgp_seen, has_update),
+            LogicalExpr::Qualified { target, .. }
+            | LogicalExpr::QualifiedProperty { target, .. } => {
+                walk_expr(target, referenced, bgp_seen, has_update);
+            }
             LogicalExpr::Labels(e)
             | LogicalExpr::Properties(e)
             | LogicalExpr::Len(e)
@@ -2687,7 +2701,9 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
                     }
                 }
             }
-            Op::Explain { op, .. } => walk_op(op, referenced, bgp_seen, has_update),
+            Op::Explain { op, .. } | Op::GraphScope { op, .. } => {
+                walk_op(op, referenced, bgp_seen, has_update)
+            }
             Op::Update { .. } => {
                 *has_update = true;
             }
@@ -2787,6 +2803,10 @@ fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
                 } else if let Some(e) = expr {
                     walk_expr(e, map, defined_paths, has_update);
                 }
+            }
+            LogicalExpr::Qualified { target, .. }
+            | LogicalExpr::QualifiedProperty { target, .. } => {
+                walk_expr(target, map, defined_paths, has_update);
             }
             LogicalExpr::Labels(e)
             | LogicalExpr::Properties(e)
@@ -2987,7 +3007,9 @@ fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
                     mark(map, v, PathVarUsage::Full);
                 }
             }
-            Op::Explain { op, .. } => walk_op(op, map, defined_paths, has_update),
+            Op::Explain { op, .. } | Op::GraphScope { op, .. } => {
+                walk_op(op, map, defined_paths, has_update)
+            }
             Op::Update { .. } => {
                 *has_update = true;
             }
@@ -3108,6 +3130,9 @@ fn expr_has_exists_or_agg(expr: &LogicalExpr) -> bool {
         | LogicalExpr::Param(_)
         | LogicalExpr::Property { .. }
         | LogicalExpr::Literal(_) => false,
+        LogicalExpr::Qualified { target, .. } | LogicalExpr::QualifiedProperty { target, .. } => {
+            expr_has_exists_or_agg(target)
+        }
         LogicalExpr::Labels(e)
         | LogicalExpr::Properties(e)
         | LogicalExpr::Len(e)

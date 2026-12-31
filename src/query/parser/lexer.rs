@@ -93,6 +93,7 @@ pub enum TokenKind {
     Comma,
     Colon,
     Dot,
+    At,
     Semicolon,
     Star,
     Plus,
@@ -187,6 +188,7 @@ impl fmt::Display for TokenKind {
             Self::Comma => write!(f, ","),
             Self::Colon => write!(f, ":"),
             Self::Dot => write!(f, "."),
+            Self::At => write!(f, "@"),
             Self::Semicolon => write!(f, ";"),
             Self::Star => write!(f, "*"),
             Self::Plus => write!(f, "+"),
@@ -610,6 +612,15 @@ impl<'a> Lexer<'a> {
             let end = self.current_byte_pos();
             return Ok(Token::new(
                 TokenKind::Dot,
+                Span::new(start_line, start_col, start_pos, end),
+            ));
+        }
+
+        if c == '@' {
+            self.advance();
+            let end = self.current_byte_pos();
+            return Ok(Token::new(
+                TokenKind::At,
                 Span::new(start_line, start_col, start_pos, end),
             ));
         }

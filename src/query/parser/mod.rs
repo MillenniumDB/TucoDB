@@ -9,6 +9,7 @@ use crate::catalog::{
     DateTime, Decimal, GraphCatalog, IndexTarget, NodeName, Value, string_tensor_syntax_error,
 };
 use crate::query::logical::expr::{DerivedExpr, LogicalExpr};
+use crate::query::logical::graph::{GraphRef, validate_multi_graph_op};
 use crate::query::logical::op::{
     AggregateSpec, DescribeFlag, DescribeFlagKind, DescribeTarget, Op,
 };
@@ -199,6 +200,7 @@ impl<'a> QueryParser<'a> {
             self.check_node_edge_conflict()?;
             inner.refresh_vars(self.var_mgr);
             validate_path_vars(&inner)?;
+            validate_multi_graph_op(&inner, self.params)?;
             return Ok(Op::explain(inner, analyze));
         }
 
@@ -206,6 +208,7 @@ impl<'a> QueryParser<'a> {
         self.check_node_edge_conflict()?;
         op.refresh_vars(self.var_mgr);
         validate_path_vars(&op)?;
+        validate_multi_graph_op(&op, self.params)?;
         Ok(op)
     }
 
@@ -275,6 +278,10 @@ impl<'a> QueryParser<'a> {
         // branch. A `LIMIT` inside an earlier branch can only belong to that branch.
         let (union_limit, union_offset) = match branches_raw.last_mut() {
             Some(Op::Return { limit, offset, .. }) => (limit.take(), offset.take()),
+            Some(Op::GraphScope { op, .. }) => match op.as_mut() {
+                Op::Return { limit, offset, .. } => (limit.take(), offset.take()),
+                _ => (None, None),
+            },
             _ => (None, None),
         };
 
@@ -282,7 +289,11 @@ impl<'a> QueryParser<'a> {
         let mut expected_headers: Option<Vec<String>> = None;
 
         for branch_op in branches_raw {
-            let (b_headers, b_vars) = match &branch_op {
+            let return_op = match &branch_op {
+                Op::GraphScope { op, .. } => op.as_ref(),
+                other => other,
+            };
+            let (b_headers, b_vars) = match return_op {
                 Op::Return { projection, .. } => {
                     let mut hs = Vec::with_capacity(projection.len());
                     let mut vs = Vec::with_capacity(projection.len());
@@ -430,38 +441,104 @@ impl<'a> QueryParser<'a> {
     }
 
     fn parse_single_pattern_block(&mut self) -> Result<Op, String> {
-        let bgp = self.parse_match()?;
-        let mut op = Op::bgp(bgp);
+        let mut op = self.parse_match_op()?;
 
-        while *self.peek_kind() == TokenKind::Optional {
-            self.advance();
-            self.expect(&TokenKind::LBrace)?;
-            let right = self.parse_pattern_block()?;
-            self.expect(&TokenKind::RBrace)?;
-            op = op.optional(right);
-        }
-
-        if *self.peek_kind() == TokenKind::Where {
-            self.advance();
-            let expr = ExprParser::with_context(
-                &self.tokens,
-                &mut self.pos,
-                self.var_mgr,
-                self.catalog.clone(),
-                self.params,
-            )
-            .with_depth(self.depth)
-            .parse(0)?;
-            if expr_has_aggregate(&expr) {
-                return Err(
-                    "Aggregate functions are not allowed in WHERE clauses (use HAVING instead)"
-                        .to_string(),
-                );
+        loop {
+            if *self.peek_kind() == TokenKind::Optional {
+                self.advance();
+                self.expect(&TokenKind::LBrace)?;
+                let right = self.parse_pattern_block()?;
+                self.expect(&TokenKind::RBrace)?;
+                op = op.optional(right);
+            } else if *self.peek_kind() == TokenKind::Let {
+                self.advance();
+                let bindings = self.parse_let_bindings()?;
+                op = op.let_bindings(bindings);
+            } else if *self.peek_kind() == TokenKind::Where {
+                self.advance();
+                let expr = ExprParser::with_context(
+                    &self.tokens,
+                    &mut self.pos,
+                    self.var_mgr,
+                    self.catalog.clone(),
+                    self.params,
+                )
+                .with_depth(self.depth)
+                .parse(0)?;
+                if expr_has_aggregate(&expr) {
+                    return Err(
+                        "Aggregate functions are not allowed in WHERE clauses (use HAVING instead)"
+                            .to_string(),
+                    );
+                }
+                op = op.r#where(expr);
+            } else {
+                break;
             }
-            op = op.r#where(expr);
         }
 
         Ok(op)
+    }
+
+    fn parse_graph_ref(&mut self, context: &str) -> Result<GraphRef, String> {
+        let tok = self.peek().clone();
+        match tok.kind {
+            TokenKind::Ident(name) | TokenKind::String(name) => {
+                self.advance();
+                Ok(GraphRef::Name(name))
+            }
+            TokenKind::Parameter(param) => {
+                self.advance();
+                Ok(GraphRef::Param(param))
+            }
+            TokenKind::Variable(v) => Err(format!(
+                "Graph variables (?{}) are not supported in {}; use a graph name or $param at line {}, col {}",
+                v, context, tok.span.line, tok.span.col
+            )),
+            other => Err(format!(
+                "Expected graph name or $param in {}, found '{:?}' at line {}, col {}",
+                context, other, tok.span.line, tok.span.col
+            )),
+        }
+    }
+
+    fn parse_optional_graph_alias(&mut self) -> Result<Option<String>, String> {
+        if *self.peek_kind() != TokenKind::As {
+            return Ok(None);
+        }
+        self.advance();
+        let tok = self.peek().clone();
+        match tok.kind {
+            TokenKind::Ident(name) => {
+                self.advance();
+                Ok(Some(name))
+            }
+            other => Err(format!(
+                "Expected plain identifier alias after 'AS', found '{:?}' at line {}, col {}",
+                other, tok.span.line, tok.span.col
+            )),
+        }
+    }
+
+    fn resolve_graph_ref_name(&self, gref: &GraphRef) -> Option<String> {
+        match gref {
+            GraphRef::Name(s) => Some(s.clone()),
+            GraphRef::Param(p) => self.params.and_then(|ps| match ps.get(p) {
+                Some(Value::String(s)) => Some(s.to_string()),
+                _ => None,
+            }),
+        }
+    }
+
+    fn parse_graph_block(&mut self) -> Result<Op, String> {
+        self.expect_ident_ci("GRAPH")?;
+        let graph = self.parse_graph_ref("GRAPH")?;
+        let alias = self.parse_optional_graph_alias()?;
+        let resolved_name = self.resolve_graph_ref_name(&graph);
+        self.expect(&TokenKind::LBrace)?;
+        let inner = self.parse_pattern_block()?;
+        self.expect(&TokenKind::RBrace)?;
+        Ok(Op::graph_scope(graph, alias, resolved_name, inner))
     }
 
     fn is_ident_ci(&self, kw: &str) -> bool {
@@ -1068,6 +1145,17 @@ impl<'a> QueryParser<'a> {
             }
         };
 
+        let target = if *self.peek_kind() == TokenKind::At {
+            self.advance();
+            let graph = self.parse_graph_ref("DESCRIBE")?;
+            DescribeTarget::Qualified {
+                target: Box::new(target),
+                graph,
+            }
+        } else {
+            target
+        };
+
         let headers: Vec<String> = flags
             .iter()
             .map(|f| format!("?{}", f.kind.col_name()))
@@ -1127,12 +1215,23 @@ impl<'a> QueryParser<'a> {
                 )
             })?;
 
+        let describe_target = if *self.peek_kind() == TokenKind::At {
+            self.advance();
+            let graph = self.parse_graph_ref("DESCRIBE")?;
+            DescribeTarget::Qualified {
+                target: Box::new(DescribeTarget::Var(target_var.clone())),
+                graph,
+            }
+        } else {
+            DescribeTarget::Var(target_var.clone())
+        };
+
         let (limit, offset) = self.parse_limit_offset()?;
 
         let mut headers = Vec::with_capacity(1 + flags.len());
         let mut out_vars = Vec::with_capacity(1 + flags.len());
         headers.push(format!("?{}", target_var.name));
-        out_vars.push(target_var.clone());
+        out_vars.push(target_var);
         for flag in &flags {
             headers.push(format!("?{}", flag.kind.col_name()));
             // Use fresh internal vars so section columns never collide with user variables
@@ -1145,7 +1244,7 @@ impl<'a> QueryParser<'a> {
 
         Ok(Op::Describe {
             input: Some(Box::new(input)),
-            target: DescribeTarget::Var(target_var),
+            target: describe_target,
             flags,
             out_vars,
             headers,
@@ -1320,6 +1419,22 @@ impl<'a> QueryParser<'a> {
     }
 
     fn parse_query_body(&mut self) -> Result<Op, String> {
+        // Optional leading `USE <graph> [AS <alias>]` ambient graph selector
+        if self.is_ident_ci("USE") {
+            self.advance();
+            let graph = self.parse_graph_ref("USE")?;
+            let alias = self.parse_optional_graph_alias()?;
+            let resolved_name = self.resolve_graph_ref_name(&graph);
+            if self.is_ident_ci("USE") {
+                return Err("Duplicate USE clause in the same query scope".to_string());
+            }
+            let body = self.parse_query_body_without_use()?;
+            return Ok(Op::graph_scope(graph, alias, resolved_name, body));
+        }
+        self.parse_query_body_without_use()
+    }
+
+    fn parse_query_body_without_use(&mut self) -> Result<Op, String> {
         // DDL / metadata statements
         if self.is_ident_ci("CREATE") {
             return self.parse_create_index();
@@ -1342,8 +1457,7 @@ impl<'a> QueryParser<'a> {
         loop {
             if *self.peek_kind() == TokenKind::Match {
                 self.advance();
-                let bgp = self.parse_match()?;
-                let mut op = Op::bgp(bgp);
+                let mut op = self.parse_match_op()?;
                 while *self.peek_kind() == TokenKind::Optional {
                     self.advance();
                     self.expect(&TokenKind::LBrace)?;
@@ -1639,20 +1753,7 @@ impl<'a> QueryParser<'a> {
         Ok(current_op)
     }
 
-    fn parse_match(&mut self) -> Result<OpBasicGraphPattern, String> {
-        let mut bgp = OpBasicGraphPattern::new();
-        let mut all_nodes = HashSet::new();
-
-        loop {
-            self.parse_linear_pattern(&mut bgp, &mut all_nodes)?;
-            if *self.peek_kind() == TokenKind::Comma {
-                self.advance();
-            } else {
-                break;
-            }
-        }
-
-        // Mark any completely disjoint node variable (no label, no edge)
+    fn finalize_bgp(mut bgp: OpBasicGraphPattern, all_nodes: HashSet<Var>) -> OpBasicGraphPattern {
         let mut connected_vars = HashSet::new();
         for nl in &bgp.node_labels {
             if let Some(v) = nl.node.get_var() {
@@ -1675,14 +1776,48 @@ impl<'a> QueryParser<'a> {
                 connected_vars.insert(v.clone());
             }
         }
-
         for v in all_nodes {
             if !connected_vars.contains(&v) {
                 bgp.add_disjoint_var(v);
             }
         }
+        bgp
+    }
 
-        Ok(bgp)
+    /// Parses comma-separated `MATCH` items: plain linear graph patterns and/or
+    /// `GRAPH <graph> [AS <alias>] { ... }` scoped blocks.
+    fn parse_match_op(&mut self) -> Result<Op, String> {
+        let mut parts: Vec<Op> = Vec::new();
+        let mut cur_bgp: Option<(OpBasicGraphPattern, HashSet<Var>)> = None;
+
+        loop {
+            if self.is_ident_ci("GRAPH") {
+                if let Some((bgp, nodes)) = cur_bgp.take() {
+                    parts.push(Op::bgp(Self::finalize_bgp(bgp, nodes)));
+                }
+                parts.push(self.parse_graph_block()?);
+            } else {
+                let (bgp, nodes) =
+                    cur_bgp.get_or_insert_with(|| (OpBasicGraphPattern::new(), HashSet::new()));
+                self.parse_linear_pattern(bgp, nodes)?;
+            }
+
+            if *self.peek_kind() == TokenKind::Comma {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        if let Some((bgp, nodes)) = cur_bgp.take() {
+            parts.push(Op::bgp(Self::finalize_bgp(bgp, nodes)));
+        }
+
+        match parts.len() {
+            0 => Ok(Op::unit_table()),
+            1 => Ok(parts.pop().unwrap()),
+            _ => Ok(Op::Sequence(parts)),
+        }
     }
 
     fn parse_linear_pattern(
@@ -2780,6 +2915,61 @@ impl<'a> QueryParser<'a> {
                         ));
                     }
                 }
+                DerivedExpr::QualifiedProperty { var, graph, key } => {
+                    if var.is_anonymous() {
+                        continue;
+                    }
+                    let prop_name = format!("{}@{}.{}", var.name, graph, key);
+                    let out_var = self
+                        .var_mgr
+                        .get_or_create_var(&prop_name, VarType::Unassigned);
+                    if !projection.iter().any(|(_, v)| v == &out_var) {
+                        projection.push((
+                            LogicalExpr::QualifiedProperty {
+                                target: Box::new(LogicalExpr::Var(var)),
+                                graph,
+                                key,
+                            },
+                            out_var,
+                        ));
+                    }
+                }
+                DerivedExpr::QualifiedLabels { var, graph } => {
+                    if var.is_anonymous() {
+                        continue;
+                    }
+                    let labels_name = format!(".LABELS({}@{})", var, graph);
+                    let out_var = self
+                        .var_mgr
+                        .get_or_create_var(&labels_name, VarType::Variant);
+                    if !projection.iter().any(|(_, v)| v == &out_var) {
+                        projection.push((
+                            LogicalExpr::Labels(Box::new(LogicalExpr::Qualified {
+                                target: Box::new(LogicalExpr::Var(var)),
+                                graph,
+                            })),
+                            out_var,
+                        ));
+                    }
+                }
+                DerivedExpr::QualifiedProperties { var, graph } => {
+                    if var.is_anonymous() {
+                        continue;
+                    }
+                    let props_name = format!(".PROPERTIES({}@{})", var, graph);
+                    let out_var = self
+                        .var_mgr
+                        .get_or_create_var(&props_name, VarType::Variant);
+                    if !projection.iter().any(|(_, v)| v == &out_var) {
+                        projection.push((
+                            LogicalExpr::Properties(Box::new(LogicalExpr::Qualified {
+                                target: Box::new(LogicalExpr::Var(var)),
+                                graph,
+                            })),
+                            out_var,
+                        ));
+                    }
+                }
             }
         }
 
@@ -3762,6 +3952,27 @@ impl<'a> QueryParser<'a> {
             LogicalExpr::Labels(e) => Ok(LogicalExpr::Labels(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
+            LogicalExpr::Qualified { target, graph } => Ok(LogicalExpr::Qualified {
+                target: Box::new(self.rewrite_post_group_expr(
+                    *target,
+                    group_items,
+                    grouped_vars,
+                    aggregates,
+                )?),
+                graph,
+            }),
+            LogicalExpr::QualifiedProperty { target, graph, key } => {
+                Ok(LogicalExpr::QualifiedProperty {
+                    target: Box::new(self.rewrite_post_group_expr(
+                        *target,
+                        group_items,
+                        grouped_vars,
+                        aggregates,
+                    )?),
+                    graph,
+                    key,
+                })
+            }
             LogicalExpr::Properties(e) => Ok(LogicalExpr::Properties(Box::new(
                 self.rewrite_post_group_expr(*e, group_items, grouped_vars, aggregates)?,
             ))),
@@ -3994,6 +4205,15 @@ fn substitute_return_aliases(expr: LogicalExpr, projection: &[(LogicalExpr, Var)
         LogicalExpr::Labels(e) => {
             LogicalExpr::Labels(Box::new(substitute_return_aliases(*e, projection)))
         }
+        LogicalExpr::Qualified { target, graph } => LogicalExpr::Qualified {
+            target: Box::new(substitute_return_aliases(*target, projection)),
+            graph,
+        },
+        LogicalExpr::QualifiedProperty { target, graph, key } => LogicalExpr::QualifiedProperty {
+            target: Box::new(substitute_return_aliases(*target, projection)),
+            graph,
+            key,
+        },
         LogicalExpr::Properties(e) => {
             LogicalExpr::Properties(Box::new(substitute_return_aliases(*e, projection)))
         }
@@ -4073,6 +4293,9 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
         | LogicalExpr::Property { .. }
         | LogicalExpr::Literal(_)
         | LogicalExpr::Exists(_) => false,
+        LogicalExpr::Qualified { target, .. } | LogicalExpr::QualifiedProperty { target, .. } => {
+            expr_has_aggregate(target)
+        }
         LogicalExpr::Labels(e)
         | LogicalExpr::Properties(e)
         | LogicalExpr::Len(e)
@@ -4371,7 +4594,7 @@ fn collect_and_check_path_vars_op(
             }
         }
         Op::Union { .. } => validate_path_vars(op)?,
-        Op::Explain { op, .. } => {
+        Op::Explain { op, .. } | Op::GraphScope { op, .. } => {
             collect_and_check_path_vars_op(op, seen_path_vars, non_path_vars)?;
         }
         Op::Update { input, actions } => {
@@ -4468,6 +4691,9 @@ fn collect_and_check_path_vars_expr(
         | LogicalExpr::Param(_)
         | LogicalExpr::Property { .. }
         | LogicalExpr::Literal(_) => Ok(()),
+        LogicalExpr::Qualified { target, .. } | LogicalExpr::QualifiedProperty { target, .. } => {
+            collect_and_check_path_vars_expr(target, seen_path_vars, non_path_vars)
+        }
         LogicalExpr::Labels(e)
         | LogicalExpr::Properties(e)
         | LogicalExpr::Len(e)

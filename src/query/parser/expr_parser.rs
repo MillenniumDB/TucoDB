@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
 use crate::catalog::{
-    DateTime, Decimal, DistanceMetric, GraphCatalog, Value, string_tensor_syntax_error,
+    DateTime, Decimal, DistanceMetric, GraphCatalog, NodeName, Value, string_tensor_syntax_error,
 };
 use crate::query::expr::{EditDistanceMetric, NormalizeForm, compile_regex, validate_regex_flags};
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
+use crate::query::logical::graph::GraphRef;
 use crate::query::params::Params;
 use crate::query::parser::lexer::{Span, Token, TokenKind, int_min_magnitude_out_of_range};
 use crate::query::parser::{MAX_PARSE_DEPTH, QueryParser};
@@ -197,6 +198,16 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             }
             TokenKind::Hex(hex_str) => {
                 let hex_str = hex_str.clone();
+                if self.peek_next().is_some_and(|t| t.kind == TokenKind::At) {
+                    let node_name = NodeName::hex_from_str(&hex_str).map_err(|e| {
+                        format!(
+                            "Invalid hex node '{}' at line {}, col {}: {}",
+                            hex_str, tok.span.line, tok.span.col, e
+                        )
+                    })?;
+                    self.advance();
+                    return Ok(LogicalExpr::Literal(Value::NodeName(Arc::new(node_name))));
+                }
                 if let Some(catalog) = self.catalog_ref() {
                     match catalog.get_node_by_hex(&hex_str) {
                         Ok(Some(nid)) => {
@@ -226,6 +237,16 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             }
             TokenKind::Uuid(uuid_str) => {
                 let uuid_str = uuid_str.clone();
+                if self.peek_next().is_some_and(|t| t.kind == TokenKind::At) {
+                    let node_name = NodeName::uuid_from_str(&uuid_str).map_err(|e| {
+                        format!(
+                            "Invalid UUID node '{}' at line {}, col {}: {}",
+                            uuid_str, tok.span.line, tok.span.col, e
+                        )
+                    })?;
+                    self.advance();
+                    return Ok(LogicalExpr::Literal(Value::NodeName(Arc::new(node_name))));
+                }
                 if let Some(catalog) = self.catalog_ref() {
                     match catalog.get_node_by_uuid(&uuid_str) {
                         Ok(Some(nid)) => {
@@ -336,6 +357,12 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                             tok.span.col
                         )
                     })?;
+                    if self.peek_next().is_some_and(|t| t.kind == TokenKind::At) {
+                        self.advance();
+                        return Ok(LogicalExpr::Literal(Value::NodeName(Arc::new(
+                            NodeName::Uint64(id),
+                        ))));
+                    }
                     if let Some(catalog) = self.catalog_ref() {
                         match catalog.get_node_by_uint64(id) {
                             Ok(Some(nid)) => {
@@ -365,6 +392,11 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 {
                     self.advance();
                     return Ok(LogicalExpr::Literal(Value::Edge(EdgeId::new(id, graph_id))));
+                }
+                if self.peek_next().is_some_and(|t| t.kind == TokenKind::At) {
+                    let node_name = NodeName::string(name.clone());
+                    self.advance();
+                    return Ok(LogicalExpr::Literal(Value::NodeName(Arc::new(node_name))));
                 }
                 if let Some(catalog) = self.catalog_ref()
                     && let Ok(Some(nid)) = catalog.get_node(name)
@@ -1019,18 +1051,58 @@ impl<'a, 'b> ExprParser<'a, 'b> {
 
     fn apply_postfix(&mut self, lhs: LogicalExpr, op_token: Token) -> Result<LogicalExpr, String> {
         match op_token.kind {
-            TokenKind::PropertyKey(key) => {
-                let var = match lhs {
-                    LogicalExpr::Var(v) => v,
-                    _ => {
+            TokenKind::At => {
+                let valid_target = matches!(
+                    &lhs,
+                    LogicalExpr::Var(_)
+                        | LogicalExpr::Literal(
+                            Value::Node(_) | Value::NodeName(_) | Value::Edge(_)
+                        )
+                );
+                if !valid_target {
+                    return Err(format!(
+                        "Graph qualifier '@' is only supported on variables or fixed node/edge identifiers at line {}, col {}",
+                        op_token.span.line, op_token.span.col
+                    ));
+                }
+                let next = self.peek().clone();
+                let graph = match next.kind {
+                    TokenKind::Ident(name) | TokenKind::String(name) => {
+                        self.advance();
+                        GraphRef::Name(name)
+                    }
+                    TokenKind::Parameter(param) => {
+                        self.advance();
+                        GraphRef::Param(param)
+                    }
+                    TokenKind::Variable(v) => {
                         return Err(format!(
-                            "Property access '.{}' is only supported on variables at line {}, col {}",
-                            key, op_token.span.line, op_token.span.col
+                            "Graph variables (?{}) are not supported after '@'; use a graph name or $param at line {}, col {}",
+                            v, next.span.line, next.span.col
+                        ));
+                    }
+                    other => {
+                        return Err(format!(
+                            "Expected graph name or $param after '@', found '{:?}' at line {}, col {}",
+                            other, next.span.line, next.span.col
                         ));
                     }
                 };
-                Ok(LogicalExpr::Property { var, key })
+                Ok(LogicalExpr::Qualified {
+                    target: Box::new(lhs),
+                    graph,
+                })
             }
+            TokenKind::PropertyKey(key) => match lhs {
+                LogicalExpr::Var(var) => Ok(LogicalExpr::Property { var, key }),
+                LogicalExpr::Qualified { target, graph } => {
+                    Ok(LogicalExpr::QualifiedProperty { target, graph, key })
+                }
+                _ => Err(format!(
+                    "Property access '.{}' is only supported on variables or graph-qualified entities at line {}, col {}",
+                    key, op_token.span.line, op_token.span.col
+                )),
+            },
             TokenKind::Dot => {
                 let next = self.peek().clone();
                 let key = match next.kind {
@@ -1045,16 +1117,16 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                         ));
                     }
                 };
-                let var = match lhs {
-                    LogicalExpr::Var(v) => v,
-                    _ => {
-                        return Err(format!(
-                            "Property access '.{}' is only supported on variables at line {}, col {}",
-                            key, op_token.span.line, op_token.span.col
-                        ));
+                match lhs {
+                    LogicalExpr::Var(var) => Ok(LogicalExpr::Property { var, key }),
+                    LogicalExpr::Qualified { target, graph } => {
+                        Ok(LogicalExpr::QualifiedProperty { target, graph, key })
                     }
-                };
-                Ok(LogicalExpr::Property { var, key })
+                    _ => Err(format!(
+                        "Property access '.{}' is only supported on variables or graph-qualified entities at line {}, col {}",
+                        key, op_token.span.line, op_token.span.col
+                    )),
+                }
             }
             TokenKind::Is => {
                 let next = self.peek().clone();
@@ -1115,6 +1187,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
 
 fn postfix_binding_power(kind: &TokenKind) -> Option<u8> {
     match kind {
+        TokenKind::At => Some(90),
         TokenKind::PropertyKey(_) | TokenKind::Dot => Some(80),
         TokenKind::Is => Some(40),
         _ => None,

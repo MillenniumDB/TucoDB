@@ -2895,3 +2895,327 @@ fn test_declarative_dict_and_list_literals() {
         assert!(db.query(bad).is_err(), "expected parse error for '{bad}'");
     }
 }
+
+#[test]
+fn test_multi_graph_contextual_keywords_backwards_compat() {
+    // USE, GRAPH, and WITH remain contextual keywords: fixed nodes, labels, and property keys
+    // with those names still work cleanly in single-graph queries without emitting GraphScope.
+    let db = tucodb::Database::create_with_config(
+        "contextual_kw.db",
+        tucodb::DatabaseConfig::default()
+            .with_vfs(tucodb::Vfs::memory())
+            .with_buffer_pool_bytes(16 * 4096)
+            .with_lock_file(false),
+    )
+    .unwrap();
+    db.execute(
+        r#"INSERT (USE :GRAPH {use: 1, graph: "ok", with: true}), (GRAPH :USE), (WITH :WITH)"#,
+    )
+    .unwrap();
+
+    let res = db
+        .query("MATCH (USE :GRAPH), (?n :GRAPH) WHERE ?n.use == 1 RETURN ?n.graph, ?n.with")
+        .unwrap();
+    assert_eq!(res.len(), 1);
+    assert_eq!(res.rows()[0].get(0), Some(&Value::from("ok")));
+    assert_eq!(res.rows()[0].get(1), Some(&Value::Bool(true)));
+}
+
+#[test]
+fn test_multi_graph_parser_valid_queries() {
+    use tucodb::Params;
+    use tucodb::query::logical::op::Op;
+    use tucodb::query::parser::parse_query_with_params;
+
+    let ok_queries = [
+        // Single-graph USE allows bare property access
+        "USE finance MATCH (?c :Customer) WHERE ?c.balance >= 5000 RETURN ?c, ?c.name, ?c.balance",
+        // Single GRAPH block in scope allows bare property access inside and outside
+        r#"MATCH GRAPH social { (?p :Person) WHERE ?p.city == "London" } RETURN ?p.name"#,
+        // Same graph referenced twice stays single-graph
+        "MATCH GRAPH social { (?a)-[:Knows]->(?b) }, GRAPH social { (?b)-[:Knows]->(?c) } RETURN ?a.name, ?c.name",
+        // Multi-graph join: bare .prop allowed inside each GRAPH, @graph required outside
+        r#"MATCH GRAPH social { (?a :Person)-[:Knows]->(?b) WHERE ?a.city == "London" },
+                 GRAPH finance { (?a)-[?tx :Paid]->(?b) WHERE ?tx.amount > 100 }
+           RETURN ?a, ?b, COALESCE(?a@finance.name, ?a@social.name) AS ?name, ?tx@finance.amount"#,
+        // Namespaced quoted paths + AS aliases (both alias and canonical name valid)
+        r#"USE "org/team/social" AS soc
+           MATCH (?p :Person),
+                 GRAPH "org/team/finance" AS fin { (?p)-[?tx :Paid]->(?m) }
+           RETURN ?p@soc.name, ?p@"org/team/finance".tier, ?tx@fin.amount"#,
+        // Direct @other enrichment without a GRAPH block
+        "USE social MATCH (?p :Person) RETURN ?p, ?p@social.name, ?p@finance.tier",
+        // Default graph mixed with GRAPH block
+        "MATCH (?p :Person) OPTIONAL { GRAPH finance { (?p)-[:Paid]->(?m) } } RETURN ?p@default.name, ?m@finance.name",
+        // Qualified fixed entities, LABELS, PROPERTIES, BM25_SCORE
+        r#"MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p)-[?tx :Paid]->(?m) }
+           WHERE ?tx == _e0@finance AND BM25_SCORE(?p@social, "bio_bm25", "pioneer") > 0.0
+           RETURN COALESCE(Ada@finance.name, Ada@social.name) AS ?ada_name,
+                  LABELS(?p@social) AS ?soc_labels,
+                  PROPERTIES(?p@finance) AS ?fin_props"#,
+        // GROUP BY + HAVING with qualified properties
+        "MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p)-[?tx :Paid]->(?m) }
+         GROUP BY ?p
+         HAVING SUM(?tx@finance.amount) >= 200
+         RETURN ?p, ?p@social.name AS ?name, SUM(?tx@finance.amount) AS ?total",
+        // UNION ALL across independent single-graph USE branches
+        r#"USE social MATCH (?p :Person) RETURN ?p, ?p.name AS ?name, "social" AS ?src
+           UNION ALL
+           USE finance MATCH (?p :Customer) RETURN ?p, COALESCE(?p.name, "(unnamed)") AS ?name, "finance" AS ?src"#,
+        // DESCRIBE qualified standalone and pipeline
+        "DESCRIBE Ada@finance",
+        "MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p) } DESCRIBE LABELS PROPERTIES ?p@finance LIMIT 5",
+        // Nested GRAPH inside OPTIONAL with single-graph inner WHERE
+        r#"MATCH GRAPH social {
+             (?a :Person)-[:Knows]->(?b :Person)
+             WHERE ?a.city == "London"
+             OPTIONAL {
+               GRAPH finance {
+                 (?a)-[?tx :Paid]->(?b)
+                 WHERE ?tx.amount > 100
+               }
+             }
+           }
+           RETURN ?a, ?b, ?a@social.name, ?tx@finance.amount"#,
+        // Cross-graph ETL updates (single write target = USE graph)
+        r#"USE prod
+           MATCH GRAPH staging { (?p :Person) WHERE ?p.verified == true },
+                 GRAPH finance { (?p) WHERE ?p.tier == "gold" }
+           LET ?name = COALESCE(?p@finance.name, ?p@staging.name)
+           INSERT (?p :VipCustomer {name: ?name, tier: ?p@finance.tier})"#,
+        r#"USE social
+           MATCH (?p :Person), GRAPH finance { (?p) WHERE ?p.tier == "gold" }
+           SET ?p.vip = true, ?p.balance_snapshot = ?p@finance.balance"#,
+        // EXPLAIN over multi-graph query
+        "EXPLAIN MATCH GRAPH social { (?p) }, GRAPH finance { (?p) } RETURN ?p, ?p@social.name",
+        // Parameterized graph names (parsed without Params)
+        "USE $src MATCH (?p :Person), GRAPH $dst AS dst { (?p)-[?tx :Paid]->(?m) } RETURN ?p@$src.name, ?tx@dst.amount",
+        // Same $param used twice stays single-graph
+        "MATCH GRAPH $g { (?a)-[:Knows]->(?b) }, GRAPH $g { (?b)-[:Knows]->(?c) } RETURN ?a.name",
+    ];
+
+    for q in ok_queries {
+        let mut vm = VarManager::new();
+        let parsed = parse_query(q, &mut vm);
+        assert!(
+            parsed.is_ok(),
+            "Expected query to parse:\n{q}\nError: {:?}",
+            parsed.err()
+        );
+    }
+
+    // RETURN * preserves qualified derived headers
+    let mut vm_star = VarManager::new();
+    let star_op = parse_query(
+        r#"MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p)-[?tx :Paid]->(?m) }
+           WHERE ?p@social.name == "Ada" AND LABELS(?p@social) != LABELS(?m@finance)
+           RETURN *"#,
+        &mut vm_star,
+    )
+    .expect("RETURN * multi-graph parse failed");
+    if let Op::Return { projection, .. } = star_op {
+        let headers: Vec<String> = projection.iter().map(|(_, v)| format!("{v}")).collect();
+        assert!(
+            headers.contains(&"?p@social.name".to_string()),
+            "{headers:?}"
+        );
+        assert!(
+            headers.contains(&"?.LABELS(?p@social)".to_string()),
+            "{headers:?}"
+        );
+        assert!(
+            headers.contains(&"?.LABELS(?m@finance)".to_string()),
+            "{headers:?}"
+        );
+    } else {
+        panic!("expected Op::Return");
+    }
+
+    // Valid parameterized graph names with Params bound
+    let db = tucodb::Database::create_with_config(
+        "param_graph_ok.db",
+        tucodb::DatabaseConfig::default()
+            .with_vfs(tucodb::Vfs::memory())
+            .with_buffer_pool_bytes(16 * 4096)
+            .with_lock_file(false),
+    )
+    .unwrap();
+    let params = Params::new()
+        .set("src", "org/team/social")
+        .set("dst", "org/team/finance");
+    let mut vm_p = VarManager::new();
+    let op_p = parse_query_with_params(
+        "USE $src MATCH (?p :Person), GRAPH $dst { (?p) } RETURN ?p@$src.name, ?p@$dst.tier",
+        &mut vm_p,
+        db.catalog().clone(),
+        &params,
+    );
+    assert!(
+        op_p.is_ok(),
+        "Expected parameterized multi-graph query to parse: {:?}",
+        op_p.err()
+    );
+}
+
+#[test]
+fn test_multi_graph_static_validation_errors() {
+    use tucodb::Params;
+    use tucodb::query::parser::parse_query_with_params;
+
+    let error_cases = [
+        // Ambiguous bare property in multi-graph RETURN / WHERE / ORDER BY / SET RHS
+        (
+            "MATCH GRAPH social { (?p) }, GRAPH finance { (?p) } RETURN ?p.name",
+            "Ambiguous property access",
+        ),
+        (
+            "USE social MATCH (?p) OPTIONAL { GRAPH finance { (?p)-[:Paid]->(?m) } } RETURN ?p.name",
+            "Ambiguous property access",
+        ),
+        (
+            "USE social MATCH (?p) WHERE NOT EXISTS { GRAPH finance { (?p)-[:Paid]->(?x) } } RETURN ?p.name",
+            "Ambiguous property access",
+        ),
+        (
+            "USE social MATCH (?p :Person) RETURN ?p.name, ?p@finance.tier",
+            "Ambiguous property access",
+        ),
+        (
+            "USE social MATCH (?p), GRAPH finance { (?p) } SET ?p.x = ?p.y",
+            "Ambiguous property access",
+        ),
+        (
+            r#"MATCH GRAPH social { (?a)-[:Knows]->(?b) OPTIONAL { GRAPH finance { (?a)-[:Paid]->(?b) } } WHERE ?a.city == "London" } RETURN ?a"#,
+            "Ambiguous property access",
+        ),
+        // Ambiguous bare LABELS / PROPERTIES / BM25_SCORE / fixed edge / DESCRIBE
+        (
+            "MATCH GRAPH social { (?p) }, GRAPH finance { (?p) } RETURN LABELS(?p)",
+            "Ambiguous LABELS",
+        ),
+        (
+            "MATCH GRAPH social { (?p) }, GRAPH finance { (?p) } RETURN PROPERTIES(?p)",
+            "Ambiguous PROPERTIES",
+        ),
+        (
+            r#"MATCH GRAPH social { (?p) }, GRAPH finance { (?p) } RETURN BM25_SCORE(?p, "idx", "q")"#,
+            "Ambiguous BM25_SCORE",
+        ),
+        (
+            "MATCH GRAPH social { (?a)-[?e]->(?b) }, GRAPH finance { (?a) } WHERE ?e == _e0 RETURN ?a",
+            "Unqualified edge ID",
+        ),
+        (
+            "MATCH GRAPH social { (?p) }, GRAPH finance { (?p) } DESCRIBE ?p",
+            "Ambiguous DESCRIBE",
+        ),
+        // Graph variables (?g) rejected everywhere
+        (
+            "USE ?g MATCH (?p) RETURN ?p",
+            "Graph variables (?g) are not supported",
+        ),
+        (
+            "MATCH GRAPH ?g { (?p) } RETURN ?p",
+            "Graph variables (?g) are not supported",
+        ),
+        (
+            "MATCH (?p) RETURN ?p@?g.name",
+            "Graph variables (?g) are not supported",
+        ),
+        // Edge variable spanning multiple graphs
+        (
+            "MATCH GRAPH social { (?a)-[?e]->(?b) }, GRAPH finance { (?a)-[?e]->(?b) } RETURN ?a",
+            "cannot span multiple graphs",
+        ),
+        // Edge variable qualified with the wrong graph
+        (
+            "MATCH GRAPH social { (?a)-[:Knows]->(?b) }, GRAPH finance { (?a)-[?tx :Paid]->(?b) } RETURN ?tx@social.amount",
+            "is bound in graph 'finance', not 'social'",
+        ),
+        // Duplicate alias bound to two different graphs
+        (
+            "USE social AS g MATCH GRAPH finance AS g { (?p) } RETURN ?p",
+            "Duplicate graph alias 'g'",
+        ),
+        // Duplicate USE clause
+        (
+            "USE social USE finance MATCH (?p) RETURN ?p",
+            "Duplicate USE",
+        ),
+        // Invalid @ target
+        ("MATCH (?p) RETURN (1 + 2)@social", "Graph qualifier '@'"),
+        // Foreign edge mutation rejected
+        (
+            "USE social MATCH GRAPH finance { (?a)-[?e :Paid]->(?b) } DELETE ?e",
+            "Cannot modify edge ?e bound in graph 'finance' when writing to 'social'",
+        ),
+        (
+            "USE social MATCH GRAPH finance { (?a)-[?e :Paid]->(?b) } SET ?e.x = 1",
+            "Cannot modify edge ?e bound in graph 'finance' when writing to 'social'",
+        ),
+        // Invalid graph name path
+        (
+            r#"USE "../secret" MATCH (?p) RETURN ?p"#,
+            "Invalid graph name",
+        ),
+    ];
+
+    for (query, expected_substr) in error_cases {
+        let mut vm = VarManager::new();
+        let res = parse_query(query, &mut vm);
+        assert!(res.is_err(), "Expected error for query:\n{query}");
+        let err = res.unwrap_err();
+        assert!(
+            err.contains(expected_substr),
+            "For query:\n{query}\nExpected error containing '{expected_substr}', got: '{err}'"
+        );
+    }
+
+    // Parameterized graph name error cases (missing, non-string, invalid path, and distinct $g1/$g2
+    // bound to the SAME graph still enforcing multi-graph rules statically!)
+    let db = tucodb::Database::create_with_config(
+        "param_graph_err.db",
+        tucodb::DatabaseConfig::default()
+            .with_vfs(tucodb::Vfs::memory())
+            .with_buffer_pool_bytes(16 * 4096)
+            .with_lock_file(false),
+    )
+    .unwrap();
+
+    for (query, params, expected_substr) in [
+        (
+            "USE $g MATCH (?p) RETURN ?p",
+            Params::new(),
+            "Missing parameter '$g'",
+        ),
+        (
+            "USE $g MATCH (?p) RETURN ?p",
+            Params::new().set("g", 42_i64),
+            "must be a string",
+        ),
+        (
+            "USE $g MATCH (?p) RETURN ?p",
+            Params::new().set("g", "../escape"),
+            "Invalid graph name",
+        ),
+        (
+            "MATCH GRAPH $g1 { (?p) }, GRAPH $g2 { (?p) } RETURN ?p.name",
+            Params::new().set("g1", "social").set("g2", "social"),
+            "Ambiguous property access",
+        ),
+        (
+            "MATCH GRAPH $g1 { (?a)-[?e]->(?b) }, GRAPH $g2 { (?a)-[?e]->(?b) } RETURN ?a",
+            Params::new().set("g1", "social").set("g2", "social"),
+            "cannot span multiple graphs",
+        ),
+    ] {
+        let mut vm = VarManager::new();
+        let res = parse_query_with_params(query, &mut vm, db.catalog().clone(), &params);
+        assert!(res.is_err(), "Expected error for query:\n{query}");
+        let err = res.unwrap_err();
+        assert!(
+            err.contains(expected_substr),
+            "For query:\n{query}\nExpected error containing '{expected_substr}', got: '{err}'"
+        );
+    }
+}

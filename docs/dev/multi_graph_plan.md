@@ -42,17 +42,17 @@ Inside a single-graph `BGPIter`, `BindingId` and `Value::Node(NodeId)` use 6-byt
   - Update `ResolvedValue` (`ScopedEdge`) and `ResolvedPath` (`graph: Option<Arc<str>>`) (`None` for single-graph queries, `Some(canonical_name)` for multi-graph queries) and update `ValueResolver` for multi-catalog resolution.
 
 ### Milestone 2 — Parser, Logical AST, & Static Scope Analyzer (`USE`, `GRAPH { }`, `@graph`, `$param`)
-- [ ] **Lexer** (`src/query/parser/lexer.rs`):
+- [x] **Lexer** (`src/query/parser/lexer.rs`):
   - Add `TokenKind::At` (`@`). Keep `USE`, `GRAPH`, and `WITH` as contextual `TokenKind::Ident` so existing node names `(USE)`, `(GRAPH)`, `(WITH)`, labels `:GRAPH`, and properties `?p.use` remain valid.
-- [ ] **Parser & AST** (`src/query/parser/mod.rs`, `src/query/parser/expr_parser.rs`, `src/query/logical/op.rs`, `src/query/logical/expr.rs`):
+- [x] **Parser & AST** (`src/query/parser/mod.rs`, `src/query/parser/expr_parser.rs`, `src/query/logical/graph.rs`, `src/query/logical/op.rs`, `src/query/logical/expr.rs`):
   - Parse `USE <GraphRef> [AS <alias>]` and `GRAPH <GraphRef> [AS <alias>] { <EmbeddedPatternBlock> }` where `GraphRef ::= Ident | StringLiteral | Parameter` (`?var` rejected).
   - Resolve `$param` in `GraphRef` against `Params` (must be bound and `Value::String`, validated with graph path rules).
   - Parse `@<GraphRef>` tightly bound before `.key` (`?p@social.name`, `LABELS(?p@social)`, `PROPERTIES(?p@social)`, `BM25_SCORE(?p@social, ...)`, `DESCRIBE ?p@social`, `Ada@social.name`, `_e0@finance`).
-  - Add `Op::GraphScope { graph: GraphSlot, op: Box<Op> }` and `graph: Option<GraphSlot>` on `LogicalExpr::Property`, `Labels`, `Properties`, `Bm25Score`, `DerivedExpr`, and `DescribeTarget`.
-- [ ] **Static Scope Analyzer:**
+  - Add `Op::GraphScope` and `LogicalExpr::Qualified` / `LogicalExpr::QualifiedProperty` / `DerivedExpr::Qualified*` / `DescribeTarget::Qualified`.
+- [x] **Static Scope Analyzer** (`src/query/logical/graph.rs`):
   - Enforce single-graph vs. multi-graph scope rules (`|G_scope| == 1` vs `>= 2`, treating distinct `$g1`/`$g2` as multi-graph statically even when bound to the same string).
   - Enforce mandatory `@graph` on graph-dependent ops in multi-graph outer scopes, edge graph-locality (no cross-graph edge variable reuse, no wrong-graph edge qualifier, no unqualified `_e0`), alias uniqueness, single-writer rule, and foreign-edge mutation rejection.
-- [ ] **Tests:** Exhaustive parser & negative error-case tests in `tests/parser_test.rs`.
+- [x] **Tests:** Exhaustive parser & negative error-case tests in `tests/parser_test.rs`.
 
 ### Milestone 3 — Physical Multi-Graph Execution, Cross-Graph Joins, & ETL Writes
 - [ ] **`GraphScopeIter`** (`src/query/executor/binding_iter/graph_scope.rs`):

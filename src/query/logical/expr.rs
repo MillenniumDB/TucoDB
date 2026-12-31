@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::catalog::{DistanceMetric, Value};
+use crate::query::logical::graph::GraphRef;
 use crate::query::logical::op::Op;
 use crate::query::var::{Var, VarManager};
 
@@ -9,9 +10,25 @@ use crate::query::var::{Var, VarManager};
 /// that should be projected by `RETURN *`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DerivedExpr {
-    Property { var: Var, key: String },
+    Property {
+        var: Var,
+        key: String,
+    },
     Labels(Var),
     Properties(Var),
+    QualifiedProperty {
+        var: Var,
+        graph: GraphRef,
+        key: String,
+    },
+    QualifiedLabels {
+        var: Var,
+        graph: GraphRef,
+    },
+    QualifiedProperties {
+        var: Var,
+        graph: GraphRef,
+    },
 }
 
 /// Supported MQL aggregate functions.
@@ -45,6 +62,17 @@ pub enum LogicalExpr {
     Param(String),
     Property {
         var: Var,
+        key: String,
+    },
+    /// Graph-qualified entity reference (`?p@social`, `Ada@social`, `_e0@finance`).
+    Qualified {
+        target: Box<LogicalExpr>,
+        graph: GraphRef,
+    },
+    /// Graph-qualified property access (`?p@social.name`, `Ada@social.name`).
+    QualifiedProperty {
+        target: Box<LogicalExpr>,
+        graph: GraphRef,
         key: String,
     },
     Labels(Box<LogicalExpr>),
@@ -127,6 +155,9 @@ impl LogicalExpr {
                 }
             }
             Self::Var(_) | Self::Param(_) | Self::Literal(_) => {}
+            Self::Qualified { target, .. } | Self::QualifiedProperty { target, .. } => {
+                target.collect_properties(out)
+            }
             Self::Exists(op) => op.collect_properties(out),
             Self::Labels(e) | Self::Properties(e) | Self::Len(e) | Self::Not(e) => {
                 e.collect_properties(out)
@@ -235,6 +266,16 @@ impl LogicalExpr {
                     if !out.contains(&item) {
                         out.push(item);
                     }
+                } else if let Self::Qualified { target, graph } = inner.as_ref()
+                    && let Self::Var(var) = target.as_ref()
+                {
+                    let item = DerivedExpr::QualifiedLabels {
+                        var: var.clone(),
+                        graph: graph.clone(),
+                    };
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
                 } else {
                     inner.collect_derived_exprs(out);
                 }
@@ -245,10 +286,35 @@ impl LogicalExpr {
                     if !out.contains(&item) {
                         out.push(item);
                     }
+                } else if let Self::Qualified { target, graph } = inner.as_ref()
+                    && let Self::Var(var) = target.as_ref()
+                {
+                    let item = DerivedExpr::QualifiedProperties {
+                        var: var.clone(),
+                        graph: graph.clone(),
+                    };
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
                 } else {
                     inner.collect_derived_exprs(out);
                 }
             }
+            Self::QualifiedProperty { target, graph, key } => {
+                if let Self::Var(var) = target.as_ref() {
+                    let item = DerivedExpr::QualifiedProperty {
+                        var: var.clone(),
+                        graph: graph.clone(),
+                        key: key.clone(),
+                    };
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                } else {
+                    target.collect_derived_exprs(out);
+                }
+            }
+            Self::Qualified { target, .. } => target.collect_derived_exprs(out),
             Self::Var(_) | Self::Param(_) | Self::Literal(_) | Self::Exists(_) => {}
             Self::Len(e) | Self::Not(e) => e.collect_derived_exprs(out),
             Self::Str {
@@ -342,6 +408,14 @@ impl LogicalExpr {
                 if !out.contains(name) {
                     out.push(name.clone());
                 }
+            }
+            Self::Qualified { target, graph } | Self::QualifiedProperty { target, graph, .. } => {
+                if let GraphRef::Param(p) = graph
+                    && !out.contains(p)
+                {
+                    out.push(p.clone());
+                }
+                target.collect_params(out);
             }
             Self::Var(_) | Self::Property { .. } | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_params(out),
@@ -439,6 +513,9 @@ impl LogicalExpr {
             Self::Var(v) | Self::Property { var: v, .. } => {
                 out.insert(v.clone());
             }
+            Self::Qualified { target, .. } | Self::QualifiedProperty { target, .. } => {
+                target.collect_vars(out);
+            }
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.collect_referenced_vars(out),
             Self::Labels(e) | Self::Properties(e) | Self::Len(e) | Self::Not(e) => {
@@ -533,6 +610,9 @@ impl LogicalExpr {
     pub fn refresh_vars(&mut self, var_mgr: &VarManager) {
         match self {
             Self::Var(v) | Self::Property { var: v, .. } => var_mgr.refresh_var(v),
+            Self::Qualified { target, .. } | Self::QualifiedProperty { target, .. } => {
+                target.refresh_vars(var_mgr);
+            }
             Self::Param(_) | Self::Literal(_) => {}
             Self::Exists(op) => op.refresh_vars(var_mgr),
             Self::Labels(e) | Self::Properties(e) | Self::Len(e) | Self::Not(e) => {
@@ -630,6 +710,10 @@ impl fmt::Display for LogicalExpr {
             Self::Var(v) => write!(f, "{}", v),
             Self::Param(name) => write!(f, "${}", name),
             Self::Property { var, key } => write!(f, "{}.{}", var, key),
+            Self::Qualified { target, graph } => write!(f, "{}@{}", target, graph),
+            Self::QualifiedProperty { target, graph, key } => {
+                write!(f, "{}@{}.{}", target, graph, key)
+            }
             Self::Labels(e) => write!(f, "LABELS({})", e),
             Self::Properties(e) => write!(f, "PROPERTIES({})", e),
             Self::Str {

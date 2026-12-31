@@ -84,6 +84,19 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
 
             cur
         }
+        Op::GraphScope {
+            graph,
+            alias,
+            resolved_name,
+            slot,
+            op: child,
+        } => Op::GraphScope {
+            graph,
+            alias,
+            resolved_name,
+            slot,
+            op: Box::new(rewrite_logical_plan(*child, params)),
+        },
         Op::Having { op: child, expr } => Op::Having {
             op: Box::new(rewrite_logical_plan(*child, params)),
             expr,
@@ -773,6 +786,8 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
                 }
             }
             LogicalExpr::Literal(_) | LogicalExpr::Param(_) | LogicalExpr::Exists(_) => {}
+            LogicalExpr::Qualified { target, .. }
+            | LogicalExpr::QualifiedProperty { target, .. } => rec(target, out),
             LogicalExpr::Labels(inner)
             | LogicalExpr::Properties(inner)
             | LogicalExpr::Len(inner)
