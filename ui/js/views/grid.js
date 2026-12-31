@@ -9,7 +9,8 @@
 //   onCopy()                      Ctrl+C
 //   onMenu(event)                 right-click, once what is under the pointer is selected
 //
-// Paths are drawn as metro lines (path-line.js), with a card of their own (path-card.js).
+// Paths are drawn as metro lines (path-line.js), with a card of their own (path-card.js), and tensors as bars, also
+// with a card (tensor.js).
 // Selecting is in grid-select.js. Hovering a cell whose text is cut off shows all of it (value-card.js).
 // Keys: arrows, Page Up/Down, Home/End (Ctrl for the first/last row), with Shift to stretch the
 // selection; Ctrl+A, Ctrl+C; Enter shows the cell's full value.
@@ -17,6 +18,7 @@
 import { h } from "../dom.js";
 import { loadTypes } from "../edge-colors.js";
 import { formatValue } from "../format.js";
+import { hasBars, hideTensor, tensorBars } from "../tensor.js";
 import { createSelection } from "./grid-select.js";
 import { pathCard } from "./path-card.js";
 import { createPathHover, isPath, legendChars, lineLegend, lineWidth, pathLine, sortTypes } from "./path-line.js";
@@ -28,6 +30,7 @@ const SAMPLE = 500;            // rows looked at to size columns
 const COL_MIN = 64;
 const COL_MAX = 420;
 const PATH_MAX = 600;          // paths may take more
+const TENSOR = 240;            // px of a column with tensors
 const HEAD_TYPES = 6;          // edge types a column makes room for in its header
 const CELL_CHARS = 300;        // a cell draws at most this much text
 
@@ -52,6 +55,7 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
   let rowH = 28;
   let charW = 7.8;
   let frame = 0;
+  let drawnFirst = 0;         // the row pool[0] shows
   const pathHover = createPathHover(body);
   let typeHover = null; // { c, type }: the edge type hovered in a header, lit until the pointer leaves it
 
@@ -82,10 +86,12 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
       return Math.round(Math.min(PATH_MAX, Math.max(widest + 24, header)));
     }
     let chars = columns[c].length + 2;
+    let least = COL_MIN;
     for (let i = 0; i < Math.min(rows.length, SAMPLE); i++) {
+      if (hasBars(rows[i][c])) { least = TENSOR; continue; }
       chars = Math.max(chars, Math.min(formatValue(rows[i][c]).text.length, 80));
     }
-    return Math.round(Math.min(COL_MAX, Math.max(COL_MIN, chars * charW + 26)));
+    return Math.round(Math.min(COL_MAX, Math.max(least, chars * charW + 26)));
   }
 
   function template() {
@@ -218,6 +224,19 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
     while (pool.length < n) pool.push(makeRow());
     body.style.transform = `translateY(${scroller.scrollTop + first * rowH - vTop}px)`;
 
+    // Rows still in view keep their element, so only those that come in are drawn
+    const by = first - drawnFirst;
+    drawnFirst = first;
+    if (by > 0 && by < pool.length) {
+      const gone = pool.splice(0, by);
+      pool.push(...gone);
+      body.append(...gone);
+    } else if (by < 0 && -by < pool.length) {
+      const gone = pool.splice(by);
+      pool.unshift(...gone);
+      body.prepend(...gone);
+    }
+
     let newTypes = false;
     for (let i = 0; i < pool.length; i++) {
       const rowEl = pool[i];
@@ -242,8 +261,14 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
   const edges = (b, r, c) => ` sel${r === b.r0 ? " st" : ""}${r === b.r1 ? " sb" : ""}${c === b.c0 ? " sl" : ""}${c === b.c1 ? " sr" : ""}`;
 
   function fillCell(cell, value, c, selected) {
-    const { text, kind } = formatValue(value);
-    if (kind === "path") {
+    const bars = hasBars(value);
+    const { text, kind } = bars ? { text: "", kind: "tensor" } : formatValue(value); // writing all its numbers takes long
+    if (cell._tensor && cell._tensor !== value) cell._tensor = null;
+    if (bars) {
+      if (!cell._tensor) cell.replaceChildren(tensorBars(value, columns[c]));
+      cell._tensor = value;
+      if (cell._path) cell.ariaLabel = cell._path = null;
+    } else if (kind === "path") {
       if (cell._path !== value || cell._width !== widths[c]) { // drawn again only if it changed
         cell.replaceChildren(pathLine(value, widths[c] - 21, charW, db));
         cell._path = value;
@@ -330,6 +355,7 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
     cardOpen = false;
     pathHover.clear();
     if (cell?._path) return; // pointermove takes it from here
+    if (cell?._tensor) { leaveValue(); return; } // it shows its own card
     const cut = cell && (cell.scrollWidth > cell.clientWidth || cell.textContent.length > CELL_CHARS);
     if (!cut || e.buttons || e.pointerType === "touch") { leaveValue(); return; }
     showValue(cell, cellData(Number(cell.parentElement.dataset.r), [...cell.parentElement.children].indexOf(cell) - 1));
@@ -347,8 +373,8 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
   });
   const unhover = () => { hovered = stop = null; cardOpen = false; pathHover.clear(); };
   scroller.addEventListener("pointerleave", () => { hoverType(null); unhover(); leaveValue(); });
-  scroller.addEventListener("pointerdown", () => { unhover(); hideValue(); }, true);
-  scroller.addEventListener("scroll", () => { unhover(); hideValue(); schedule(); }, { passive: true });
+  scroller.addEventListener("pointerdown", () => { unhover(); hideValue(); hideTensor(); }, true);
+  scroller.addEventListener("scroll", () => { unhover(); hideValue(); hideTensor(); schedule(); }, { passive: true });
   scroller.addEventListener("blur", () => { unhover(); hideValue(); });
 
   /** The card of a path, with stop `at` lit (-1: none). */
@@ -421,6 +447,7 @@ export function createGrid({ onSelect, onCopy, onMenu }) {
       scroller.scrollTop = 0;
       scroller.scrollLeft = 0;
       hideValue();
+      hideTensor();
       typeHover = null;
       pathHover.clear();
       select.clear(); // and draws
