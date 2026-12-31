@@ -167,6 +167,9 @@ pub fn op_uses_multi_graph(op: &Op) -> bool {
                 || actions.iter().any(action_uses_multi_graph)
         }
         Op::Call { args, .. } => args.exprs().any(expr_uses_multi_graph),
+        Op::CallSubquery {
+            input, subquery, ..
+        } => op_uses_multi_graph(input) || op_uses_multi_graph(subquery),
         Op::Describe { input, target, .. } => {
             input.as_deref().is_some_and(op_uses_multi_graph)
                 || matches!(target, DescribeTarget::Qualified { .. })
@@ -344,6 +347,23 @@ impl<'a> ScopeState<'a> {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+fn validate_subquery_scope(
+    op: &Op,
+    inherited_ambient: Option<GraphKey>,
+    params: Option<&Params>,
+    parent_aliases: &HashMap<String, GraphKey>,
+) -> Result<(), String> {
+    match op {
+        Op::Union { branches, .. } => {
+            for (branch, _) in branches {
+                validate_query_scope(branch, inherited_ambient.clone(), params, parent_aliases)?;
+            }
+            Ok(())
+        }
+        other => validate_query_scope(other, inherited_ambient, params, parent_aliases),
     }
 }
 
@@ -543,6 +563,11 @@ fn collect_scope_info(
                 collect_expr_graphs(e, ambient, state)?;
             }
             Ok(())
+        }
+        Op::CallSubquery { input, .. } => {
+            // Do NOT pull graphs encapsulated inside `CALL { USE h ... }` into the outer scope's
+            // `graphs_in_scope`: the subquery is an isolated graph context.
+            collect_scope_info(input, ambient, state)
         }
         Op::Describe { input, target, .. } => {
             if let Some(inp) = input {
@@ -858,6 +883,12 @@ fn check_op_rules(
             }
             Ok(())
         }
+        Op::CallSubquery {
+            input, subquery, ..
+        } => {
+            check_op_rules(input, ambient, is_multi_graph, state)?;
+            validate_subquery_scope(subquery, ambient.clone(), state.params, &state.aliases)
+        }
         Op::Describe { input, target, .. } => {
             if let Some(inp) = input {
                 check_op_rules(inp, ambient, is_multi_graph, state)?;
@@ -877,6 +908,10 @@ fn check_op_rules(
                     "Ambiguous DESCRIBE target '{}' in multi-graph context ({}); qualify with '@<graph>' (e.g., 'DESCRIBE {}@<graph>')",
                     target,
                     state.format_graphs(),
+                    target
+                )),
+                _ if state.graphs_in_scope.is_empty() && ambient.is_none() => Err(format!(
+                    "No active graph in scope for DESCRIBE target '{}'; add USE <graph> or qualify with '@<graph>'",
                     target
                 )),
                 _ => Ok(()),
@@ -937,6 +972,12 @@ fn check_expr_rules(
                     var.name
                 ));
             }
+            if state.graphs_in_scope.is_empty() && ambient.is_none() {
+                return Err(format!(
+                    "No active graph in scope for '?{}.{key}'; add USE <graph> or qualify with '@<graph>' (e.g., '?{}@<graph>.{key}')",
+                    var.name, var.name
+                ));
+            }
             Ok(())
         }
         LogicalExpr::Qualified { target, graph } => {
@@ -960,6 +1001,14 @@ fn check_expr_rules(
                     state.format_graphs()
                 ));
             }
+            if state.graphs_in_scope.is_empty()
+                && ambient.is_none()
+                && !matches!(inner.as_ref(), LogicalExpr::Qualified { .. })
+            {
+                return Err(format!(
+                    "No active graph in scope for LABELS({inner}); add USE <graph> or qualify with '@<graph>'"
+                ));
+            }
             check_expr_rules(inner, ambient, is_multi_graph, state)
         }
         LogicalExpr::Properties(inner) => {
@@ -967,6 +1016,14 @@ fn check_expr_rules(
                 return Err(format!(
                     "Ambiguous PROPERTIES({inner}) in multi-graph context ({}); qualify the entity with '@<graph>' (e.g., 'PROPERTIES({inner}@<graph>)')",
                     state.format_graphs()
+                ));
+            }
+            if state.graphs_in_scope.is_empty()
+                && ambient.is_none()
+                && !matches!(inner.as_ref(), LogicalExpr::Qualified { .. })
+            {
+                return Err(format!(
+                    "No active graph in scope for PROPERTIES({inner}); add USE <graph> or qualify with '@<graph>'"
                 ));
             }
             check_expr_rules(inner, ambient, is_multi_graph, state)
@@ -982,6 +1039,14 @@ fn check_expr_rules(
                 return Err(format!(
                     "Ambiguous BM25_SCORE({object}, ...) in multi-graph context ({}); qualify the entity with '@<graph>' (e.g., 'BM25_SCORE({object}@<graph>, ...)')",
                     state.format_graphs()
+                ));
+            }
+            if state.graphs_in_scope.is_empty()
+                && ambient.is_none()
+                && !matches!(object.as_ref(), LogicalExpr::Qualified { .. })
+            {
+                return Err(format!(
+                    "No active graph in scope for BM25_SCORE({object}, ...); add USE <graph> or qualify with '@<graph>'"
                 ));
             }
             check_expr_rules(object, ambient, is_multi_graph, state)?;
@@ -1174,11 +1239,27 @@ pub fn scan_query_graphs(
     };
 
     let mut i = 0;
+    let mut brace_depth: usize = 0;
+    // Stack tracking whether each open `{ ... }` already has an explicit graph scope (`GRAPH g {`
+    // or `CALL { USE g ... }`), so bare patterns inside it don't falsely pull in `default`.
+    let mut brace_scoped: Vec<bool> = Vec::new();
+    let mut next_brace_is_graph = false;
+
     while i < tokens.len() {
         let tok = &tokens[i];
+        let in_scoped_brace = brace_scoped.iter().any(|&b| b);
         match &tok.kind {
             TokenKind::LPar => paren_depth += 1,
             TokenKind::RPar => paren_depth = paren_depth.saturating_sub(1),
+            TokenKind::LBrace => {
+                brace_depth += 1;
+                brace_scoped.push(next_brace_is_graph);
+                next_brace_is_graph = false;
+            }
+            TokenKind::RBrace => {
+                brace_depth = brace_depth.saturating_sub(1);
+                brace_scoped.pop();
+            }
             TokenKind::LBracket | TokenKind::DashBracket | TokenKind::LeftArrowBracket => {
                 bracket_depth += 1;
             }
@@ -1190,7 +1271,9 @@ pub fn scan_query_graphs(
                 bracket_depth = bracket_depth.saturating_sub(1);
             }
             TokenKind::Union => {
-                seen_union = true;
+                if brace_depth == 0 {
+                    seen_union = true;
+                }
             }
             TokenKind::Insert
             | TokenKind::Set
@@ -1217,8 +1300,14 @@ pub fn scan_query_graphs(
                 if i + 1 < tokens.len() {
                     let gname = resolve_tok(&tokens[i + 1], &aliases, &mut param_graphs)?;
                     read_set.insert(gname.clone());
-                    if is_use && !seen_union && top_use.is_none() {
-                        top_use = Some(gname.clone());
+                    if is_use {
+                        if brace_depth == 0 && !seen_union && top_use.is_none() {
+                            top_use = Some(gname.clone());
+                        } else if let Some(top) = brace_scoped.last_mut() {
+                            *top = true;
+                        }
+                    } else {
+                        next_brace_is_graph = true;
                     }
                     i += 2;
                     if i + 1 < tokens.len()
@@ -1241,17 +1330,22 @@ pub fn scan_query_graphs(
             }
             TokenKind::Match => {
                 // If `MATCH` is immediately followed by `(` rather than `GRAPH`, a bare pattern
-                // uses the ambient/default graph.
-                if i + 1 < tokens.len() && tokens[i + 1].kind == TokenKind::LPar {
+                // uses the ambient/default graph (unless already inside a scoped `GRAPH`/`CALL { USE }`).
+                if !in_scoped_brace && i + 1 < tokens.len() && tokens[i + 1].kind == TokenKind::LPar
+                {
                     has_bare_pattern_or_stmt = true;
                 }
             }
             TokenKind::Ident(s)
                 if paren_depth == 0
                     && bracket_depth == 0
+                    && !in_scoped_brace
                     && (s.eq_ignore_ascii_case("SHOW")
                         || s.eq_ignore_ascii_case("DESCRIBE")
-                        || s.eq_ignore_ascii_case("CALL")) =>
+                        || (s.eq_ignore_ascii_case("CALL")
+                            && tokens
+                                .get(i + 1)
+                                .is_none_or(|t| t.kind != TokenKind::LBrace))) =>
             {
                 has_bare_pattern_or_stmt = true;
             }
@@ -1405,6 +1499,12 @@ pub fn op_is_self_contained_in_slot(
         Op::Call { args, .. } => args
             .exprs()
             .all(|e| expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)),
+        Op::CallSubquery {
+            input, subquery, ..
+        } => {
+            op_is_self_contained_in_slot(input, target_slot, ref_to_slot, default_slot)
+                && op_is_self_contained_in_slot(subquery, target_slot, ref_to_slot, default_slot)
+        }
         Op::Describe { input, target, .. } => {
             input.as_deref().is_none_or(|c| {
                 op_is_self_contained_in_slot(c, target_slot, ref_to_slot, default_slot)

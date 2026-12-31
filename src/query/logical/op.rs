@@ -195,6 +195,19 @@ pub enum Op {
         /// Pairs of `(canonical_output_name, target_var)`, e.g. `("object", ?object)`.
         yield_vars: Vec<(String, Var)>,
     },
+    /// Correlated or uncorrelated subquery: `[OPTIONAL] CALL { [USE <g>] [WITH ?v1, ...] <subquery> }`.
+    CallSubquery {
+        /// Preceding pipeline feeding outer rows into the subquery (`Op::UnitTable` if leading).
+        input: Box<Op>,
+        /// Subquery body (wrapped in `Op::GraphScope` when it has a leading `USE <g>`).
+        subquery: Box<Op>,
+        /// `(outer_var, inner_var)` pairs declared by `WITH ?v1, ...`.
+        imported_vars: Vec<(Var, Var)>,
+        /// `(inner_out_var, outer_out_var)` pairs projected out of the subquery's `RETURN` / `UNION`.
+        exported_vars: Vec<(Var, Var)>,
+        /// If `true` (`OPTIONAL CALL { ... }`), unmatched outer rows are preserved with `Null` exports.
+        optional: bool,
+    },
     ShowIndexes {
         out_vars: Vec<Var>,
         headers: Vec<String>,
@@ -467,6 +480,24 @@ impl Op {
                     var_mgr.refresh_var(v);
                 }
             }
+            Self::CallSubquery {
+                input,
+                subquery,
+                imported_vars,
+                exported_vars,
+                ..
+            } => {
+                input.refresh_vars(var_mgr);
+                subquery.refresh_vars(var_mgr);
+                for (outer, inner) in imported_vars {
+                    var_mgr.refresh_var(outer);
+                    var_mgr.refresh_var(inner);
+                }
+                for (inner, outer) in exported_vars {
+                    var_mgr.refresh_var(inner);
+                    var_mgr.refresh_var(outer);
+                }
+            }
             Self::ShowIndexes { out_vars, .. }
             | Self::ShowTextIndexes { out_vars, .. }
             | Self::ShowBm25Indexes { out_vars, .. } => {
@@ -625,6 +656,12 @@ impl Op {
                     arg.collect_params(out);
                 }
             }
+            Self::CallSubquery {
+                input, subquery, ..
+            } => {
+                input.collect_params(out);
+                subquery.collect_params(out);
+            }
             Self::ShowIndexes { .. }
             | Self::ShowTextIndexes { .. }
             | Self::ShowBm25Indexes { .. } => {}
@@ -739,6 +776,9 @@ impl Op {
                     arg.collect_derived_exprs(out);
                 }
             }
+            Self::CallSubquery { input, .. } => {
+                input.collect_derived_exprs(out);
+            }
             Self::ShowIndexes { .. }
             | Self::ShowTextIndexes { .. }
             | Self::ShowBm25Indexes { .. } => {}
@@ -850,6 +890,12 @@ impl Op {
                 for arg in args.exprs() {
                     arg.collect_properties(out);
                 }
+            }
+            Self::CallSubquery {
+                input, subquery, ..
+            } => {
+                input.collect_properties(out);
+                subquery.collect_properties(out);
             }
             Self::ShowIndexes { .. }
             | Self::ShowTextIndexes { .. }
@@ -984,6 +1030,16 @@ impl Op {
             Self::Call { yield_vars, .. } => {
                 for (_, v) in yield_vars {
                     out.insert(v.clone());
+                }
+            }
+            Self::CallSubquery {
+                input,
+                exported_vars,
+                ..
+            } => {
+                input.collect_vars(out);
+                for (_, outer) in exported_vars {
+                    out.insert(outer.clone());
                 }
             }
             Self::ShowIndexes { out_vars, .. }
@@ -1121,6 +1177,20 @@ impl Op {
                 }
                 for (_, v) in yield_vars {
                     out.insert(v.clone());
+                }
+            }
+            Self::CallSubquery {
+                input,
+                imported_vars,
+                exported_vars,
+                ..
+            } => {
+                input.collect_referenced_vars(out);
+                for (outer, _) in imported_vars {
+                    out.insert(outer.clone());
+                }
+                for (_, outer) in exported_vars {
+                    out.insert(outer.clone());
                 }
             }
             Self::ShowIndexes { out_vars, .. }
@@ -1424,6 +1494,36 @@ impl Op {
                     write!(f, "{} AS {}", slot, var)?;
                 }
                 writeln!(f, "])")
+            }
+            Self::CallSubquery {
+                input,
+                subquery,
+                imported_vars,
+                exported_vars,
+                optional,
+            } => {
+                write!(
+                    f,
+                    "{}{}OpCallSubquery(with=[",
+                    pad,
+                    if *optional { "Optional" } else { "" }
+                )?;
+                for (i, (outer, _)) in imported_vars.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{outer}")?;
+                }
+                write!(f, "] -> [")?;
+                for (i, (_, outer)) in exported_vars.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{outer}")?;
+                }
+                writeln!(f, "])")?;
+                input.print_indent(f, indent + 2)?;
+                subquery.print_indent(f, indent + 2)
             }
             Self::ShowIndexes { .. } => {
                 writeln!(f, "{}OpShowIndexes", pad)

@@ -608,3 +608,313 @@ fn test_cross_graph_etl_updates_and_rollback_isolation() {
         4
     );
 }
+
+#[test]
+fn test_call_subquery_single_graph_top_k_and_optional() {
+    // Runs directly on a single `Database` (no GraphWorkspace!) with correlated per-node Top-K.
+    let db = mem_db("single_call.db");
+    db.execute(
+        r#"INSERT
+        (Ada   :Person {name: "Ada"}),
+        (Alan  :Person {name: "Alan"}),
+        (Linus :Person {name: "Linus"}),
+        (M1    :Merchant {name: "M1"}),
+        (M2    :Merchant {name: "M2"}),
+        (M3    :Merchant {name: "M3"}),
+        (Ada)-[:Paid {amount: 100}]->(M1),
+        (Ada)-[:Paid {amount: 500}]->(M2),
+        (Ada)-[:Paid {amount: 300}]->(M3),
+        (Alan)-[:Paid {amount: 200}]->(M1),
+        (Alan)-[:Paid {amount: 800}]->(M3)"#,
+    )
+    .unwrap();
+
+    let mut resolver = tucodb::ValueResolver::new(db.catalog());
+    let mut cell = |res: &tucodb::QueryResult, r: usize, c: usize| -> ResolvedValue {
+        resolver
+            .resolve(res.rows()[r].get(c).unwrap().clone())
+            .unwrap()
+    };
+
+    // Inner CALL { ... } drops Linus (0 payments) and returns Top-2 payments for Ada & Alan.
+    let top2 = db
+        .query(
+            r#"MATCH (?p :Person)
+               CALL {
+                 WITH ?p
+                 MATCH (?p)-[?tx :Paid]->(?m)
+                 ORDER BY ?tx.amount DESC
+                 RETURN ?m AS ?top_m, ?tx.amount AS ?amt
+                 LIMIT 2
+               }
+               ORDER BY ?p ASC, ?amt DESC
+               RETURN ?p, ?p.name, ?top_m, ?amt"#,
+        )
+        .unwrap();
+    assert_eq!(top2.len(), 4);
+    assert_eq!(cell(&top2, 0, 1), ResolvedValue::String("Ada".into()));
+    assert_eq!(node_str(&cell(&top2, 0, 2)), "M2");
+    assert_eq!(cell(&top2, 0, 3), ResolvedValue::Int(500));
+    assert_eq!(cell(&top2, 1, 1), ResolvedValue::String("Ada".into()));
+    assert_eq!(node_str(&cell(&top2, 1, 2)), "M3");
+    assert_eq!(cell(&top2, 1, 3), ResolvedValue::Int(300));
+    assert_eq!(cell(&top2, 2, 1), ResolvedValue::String("Alan".into()));
+    assert_eq!(node_str(&cell(&top2, 2, 2)), "M3");
+    assert_eq!(cell(&top2, 2, 3), ResolvedValue::Int(800));
+    assert_eq!(cell(&top2, 3, 1), ResolvedValue::String("Alan".into()));
+    assert_eq!(node_str(&cell(&top2, 3, 2)), "M1");
+    assert_eq!(cell(&top2, 3, 3), ResolvedValue::Int(200));
+
+    // OPTIONAL CALL { ... } preserves Linus with Null exports!
+    let opt = db
+        .query(
+            r#"MATCH (?p :Person)
+               OPTIONAL CALL {
+                 WITH ?p
+                 MATCH (?p)-[?tx :Paid]->(?m)
+                 ORDER BY ?tx.amount DESC
+                 RETURN ?m AS ?top_m, ?tx.amount AS ?amt
+                 LIMIT 1
+               }
+               ORDER BY ?p ASC
+               RETURN ?p, ?top_m, ?amt"#,
+        )
+        .unwrap();
+    assert_eq!(opt.len(), 3);
+    assert_eq!(node_str(&cell(&opt, 0, 0)), "Ada");
+    assert_eq!(cell(&opt, 0, 2), ResolvedValue::Int(500));
+    assert_eq!(node_str(&cell(&opt, 1, 0)), "Alan");
+    assert_eq!(cell(&opt, 1, 2), ResolvedValue::Int(800));
+    assert_eq!(node_str(&cell(&opt, 2, 0)), "Linus");
+    assert_eq!(cell(&opt, 2, 1), ResolvedValue::Null);
+    assert_eq!(cell(&opt, 2, 2), ResolvedValue::Null);
+}
+
+#[test]
+fn test_call_subquery_correlated_aggregation_across_graphs() {
+    let ws = sample_workspace();
+
+    // Example 4 from multi_graph_guide.md:
+    // Outer scope stays single-graph `social` (so bare `?p.name` works!), while CALL computes
+    // per-person COUNT/SUM inside `finance`, returning (0, null -> 0) even for Linus (absent from finance).
+    let query = r#"USE social
+        MATCH (?p :Person)
+        CALL {
+          USE finance
+          WITH ?p
+          MATCH (?p)-[?tx :Paid]->(?to)
+          RETURN COUNT(?tx) AS ?n_tx, SUM(?tx.amount) AS ?total
+        }
+        ORDER BY ?p ASC
+        RETURN ?p, ?p.name AS ?name, ?n_tx, COALESCE(?total, 0) AS ?total_paid"#;
+
+    let res = ws.query(query).unwrap();
+    assert_eq!(res.len(), 4);
+
+    // Ada: 1 payment (250)
+    assert_eq!(node_str(res.get(0, 0).unwrap()), "Ada");
+    assert_eq!(
+        res.get(0, 1),
+        Some(&ResolvedValue::String("Ada Lovelace".into()))
+    );
+    assert_eq!(res.get(0, 2), Some(&ResolvedValue::Int(1)));
+    assert_eq!(res.get(0, 3), Some(&ResolvedValue::Int(250)));
+
+    // Alan: 1 payment (900)
+    assert_eq!(node_str(res.get(1, 0).unwrap()), "Alan");
+    assert_eq!(res.get(1, 2), Some(&ResolvedValue::Int(1)));
+    assert_eq!(res.get(1, 3), Some(&ResolvedValue::Int(900)));
+
+    // Grace: 1 payment (400)
+    assert_eq!(node_str(res.get(2, 0).unwrap()), "Grace");
+    assert_eq!(res.get(2, 2), Some(&ResolvedValue::Int(1)));
+    assert_eq!(res.get(2, 3), Some(&ResolvedValue::Int(400)));
+
+    // Linus: absent from `finance`, global COUNT/SUM still emits 1 row (0, 0)
+    assert_eq!(node_str(res.get(3, 0).unwrap()), "Linus");
+    assert_eq!(
+        res.get(3, 1),
+        Some(&ResolvedValue::String("Linus Torvalds".into()))
+    );
+    assert_eq!(res.get(3, 2), Some(&ResolvedValue::Int(0)));
+    assert_eq!(res.get(3, 3), Some(&ResolvedValue::Int(0)));
+
+    let plan = ws.explain(query, false).unwrap().to_string();
+    assert!(plan.contains("CorrelatedApply"), "plan:\n{plan}");
+    assert!(plan.contains("GraphScope(social)"), "plan:\n{plan}");
+    assert!(plan.contains("GraphScope(finance)"), "plan:\n{plan}");
+}
+
+#[test]
+fn test_call_subquery_optional_drop_and_variable_isolation() {
+    let ws = sample_workspace();
+
+    // Inner CALL drops Linus (absent from finance), while outer `?to` is NOT clobbered by inner `?to`!
+    let inner = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)-[:Knows]->(?to)
+               CALL {
+                 USE finance
+                 WITH ?p
+                 MATCH (?p)-[?tx :Paid]->(?to)
+                 RETURN ?to AS ?payee, ?tx.amount AS ?amt
+               }
+               ORDER BY ?p ASC
+               RETURN ?p, ?to, ?payee, ?amt"#,
+        )
+        .unwrap();
+    assert_eq!(inner.len(), 3);
+    // Grace knows Linus in `social`, but paid BankX in `finance` — outer `?to` MUST stay Linus!
+    assert_eq!(node_str(inner.get(2, 0).unwrap()), "Grace");
+    assert_eq!(node_str(inner.get(2, 1).unwrap()), "Linus");
+    assert_eq!(node_str(inner.get(2, 2).unwrap()), "BankX");
+    assert_eq!(inner.get(2, 3), Some(&ResolvedValue::Int(400)));
+
+    // OPTIONAL CALL across graphs keeps Linus with Null exports
+    let opt = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               OPTIONAL CALL {
+                 USE finance
+                 WITH ?p
+                 MATCH (?p)-[?tx :Paid]->(?m)
+                 ORDER BY ?tx.amount DESC
+                 RETURN ?m AS ?top_payee, ?tx.amount AS ?top_amt
+                 LIMIT 1
+               }
+               ORDER BY ?p ASC
+               RETURN ?p, ?p.name, ?top_payee, ?top_amt"#,
+        )
+        .unwrap();
+    assert_eq!(opt.len(), 4);
+    assert_eq!(node_str(opt.get(3, 0).unwrap()), "Linus");
+    assert_eq!(
+        opt.get(3, 1),
+        Some(&ResolvedValue::String("Linus Torvalds".into()))
+    );
+    assert_eq!(opt.get(3, 2), Some(&ResolvedValue::Null));
+    assert_eq!(opt.get(3, 3), Some(&ResolvedValue::Null));
+}
+
+#[test]
+fn test_call_subquery_bm25_search_enrichment_without_default_graph() {
+    let ws = sample_workspace();
+    ws.get("social")
+        .unwrap()
+        .execute(r#"CREATE BM25 INDEX "bio_bm25" WITH { property: "bio" }"#)
+        .unwrap();
+    // Test with NO default graph configured (like Example 5 in multi_graph_guide.md!)
+    let ws_no_default = GraphWorkspace::new();
+    ws_no_default
+        .attach("social", ws.get("social").unwrap())
+        .unwrap();
+    ws_no_default
+        .attach("finance", ws.get("finance").unwrap())
+        .unwrap();
+
+    let res = ws_no_default
+        .query(
+            r#"CALL {
+                 USE social
+                 CALL BM25_SEARCH("bio_bm25", "analytical pioneer", 10)
+                 YIELD ?object AS ?p, ?score
+                 RETURN ?p, ?score
+               }
+               OPTIONAL { GRAPH finance { (?p) } }
+               RETURN ?p, ?score, ?p@social.name AS ?name, COALESCE(?p@finance.tier, "none") AS ?tier
+               ORDER BY ?score DESC"#,
+        )
+        .unwrap();
+    assert_eq!(res.len(), 1);
+    assert_eq!(node_str(res.get(0, 0).unwrap()), "Ada");
+    assert!(matches!(res.get(0, 1), Some(ResolvedValue::Double(s)) if *s > 0.0));
+    assert_eq!(
+        res.get(0, 2),
+        Some(&ResolvedValue::String("Ada Lovelace".into()))
+    );
+    assert_eq!(res.get(0, 3), Some(&ResolvedValue::String("gold".into())));
+}
+
+#[test]
+fn test_call_subquery_union_nested_and_etl_write() {
+    let ws = sample_workspace();
+
+    // 1. CALL containing UNION across social & finance with WITH ?p
+    let union_res = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               WHERE ?p == Grace
+               CALL {
+                 WITH ?p
+                 USE social MATCH (?p)-[:Knows]->(?nbr) RETURN ?nbr
+                 UNION
+                 USE finance MATCH (?p)-[:Paid]->(?nbr) RETURN ?nbr
+               }
+               ORDER BY ?nbr ASC
+               RETURN ?p, ?nbr"#,
+        )
+        .unwrap();
+    let nbrs: Vec<&str> = (0..union_res.len())
+        .map(|i| node_str(union_res.get(i, 1).unwrap()))
+        .collect();
+    assert_eq!(nbrs, vec!["BankX", "Linus"]);
+
+    // 2. Nested CALL: social -> finance -> hr
+    let nested = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               CALL {
+                 USE finance
+                 WITH ?p
+                 MATCH (?p)-[:Paid]->(?to)
+                 CALL {
+                   USE hr
+                   WITH ?to
+                   MATCH (?to :Employee)
+                   RETURN ?to.dept AS ?dept
+                 }
+                 RETURN ?to AS ?payee, ?dept
+               }
+               ORDER BY ?p ASC
+               RETURN ?p, ?p.name, ?payee, ?dept"#,
+        )
+        .unwrap();
+    // Alan paid Grace (Employee in hr, dept="Systems"); Ada paid Alan (not in hr); Grace paid BankX (not in hr)
+    assert_eq!(nested.len(), 1);
+    assert_eq!(node_str(nested.get(0, 0).unwrap()), "Alan");
+    assert_eq!(
+        nested.get(0, 1),
+        Some(&ResolvedValue::String("Alan Turing".into()))
+    );
+    assert_eq!(node_str(nested.get(0, 2).unwrap()), "Grace");
+    assert_eq!(
+        nested.get(0, 3),
+        Some(&ResolvedValue::String("Systems".into()))
+    );
+
+    // 3. Cross-graph ETL write using correlated CALL subquery (writes to ambient `social`, NOT `finance`!)
+    ws.execute(
+        r#"MATCH (?p :Person)
+           CALL {
+             USE finance
+             WITH ?p
+             MATCH (?p)-[?tx :Paid]->(?to)
+             RETURN SUM(?tx.amount) AS ?spent
+           }
+           SET ?p.total_spent = COALESCE(?spent, 0)"#,
+    )
+    .unwrap();
+
+    let updated = ws
+        .query("USE social MATCH (?p :Person) ORDER BY ?p ASC RETURN ?p, ?p.total_spent")
+        .unwrap();
+    assert_eq!(updated.len(), 4);
+    assert_eq!(updated.get(0, 1), Some(&ResolvedValue::Int(250))); // Ada
+    assert_eq!(updated.get(1, 1), Some(&ResolvedValue::Int(900))); // Alan
+    assert_eq!(updated.get(2, 1), Some(&ResolvedValue::Int(400))); // Grace
+    assert_eq!(updated.get(3, 1), Some(&ResolvedValue::Int(0))); // Linus
+}

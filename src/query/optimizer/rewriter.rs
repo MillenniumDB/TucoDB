@@ -97,6 +97,19 @@ pub fn rewrite_logical_plan(op: Op, params: &Params) -> Op {
             slot,
             op: Box::new(rewrite_logical_plan(*child, params)),
         },
+        Op::CallSubquery {
+            input,
+            subquery,
+            imported_vars,
+            exported_vars,
+            optional,
+        } => Op::CallSubquery {
+            input: Box::new(rewrite_logical_plan(*input, params)),
+            subquery: Box::new(rewrite_logical_plan(*subquery, params)),
+            imported_vars,
+            exported_vars,
+            optional,
+        },
         Op::Having { op: child, expr } => Op::Having {
             op: Box::new(rewrite_logical_plan(*child, params)),
             expr,

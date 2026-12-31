@@ -13,11 +13,12 @@ use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::ProfiledBindingIdIter;
 use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
-    AssignProperties, BGPIter, BindingIter, Bm25SearchScan, DescribeIter, DistinctHash,
-    EmptyBindingIter, ExprEvaluator, Filter, GraphScopeIter, HashGroupBy, HashJoin, HashJoinKind,
-    IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, OrderedPropertyScan, PhysicalAggregate,
-    ProcedureRows, ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowIndexesIter,
-    ShowTextIndexesIter, SingleResultBindingIter, Slice, TensorTopKScan, TopK, UnionIter,
+    AssignProperties, BGPIter, BindingIter, Bm25SearchScan, CorrelatedApplyIter, DescribeIter,
+    DistinctHash, EmptyBindingIter, ExprEvaluator, Filter, GraphScopeIter, HashGroupBy, HashJoin,
+    HashJoinKind, IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, OrderedPropertyScan,
+    PhysicalAggregate, ProcedureRows, ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter,
+    ShowIndexesIter, ShowTextIndexesIter, SingleResultBindingIter, Slice, TensorTopKScan, TopK,
+    UnionIter,
 };
 use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, Bm25IndexArg, Bm25ScoreExpr, CoalesceExpr, ConstantExpr,
@@ -370,6 +371,18 @@ impl Optimizer {
             LogicalExpr::Var(v) => Ok(Box::new(VarExpr::new(v.clone()))),
             LogicalExpr::Param(name) => Ok(Box::new(ParamExpr::new(name.clone()))),
             LogicalExpr::Property { var, key } => {
+                if self.is_multi_graph()
+                    && !self.inside_graph_scope
+                    && let Some(slot) = self.active_slot
+                    && let Some(entry) = self.graphs.as_ref().and_then(|g| g.get(slot.index()))
+                {
+                    return Ok(Box::new(ScopedPropertyExpr::new(
+                        Box::new(VarExpr::new(var.clone())),
+                        slot,
+                        Arc::clone(&entry.name),
+                        key.clone(),
+                    )));
+                }
                 let prop_var = self.request_property(var.clone(), key);
                 Ok(Box::new(VarExpr::new(prop_var)))
             }
@@ -398,6 +411,17 @@ impl Optimizer {
                         slot,
                         gname,
                     )))
+                } else if self.is_multi_graph()
+                    && !self.inside_graph_scope
+                    && let Some(slot) = self.active_slot
+                    && let Some(entry) = self.graphs.as_ref().and_then(|g| g.get(slot.index()))
+                {
+                    let gname = Arc::clone(&entry.name);
+                    Ok(Box::new(ScopedLabelsExpr::new(
+                        self.lower_expr(inner)?,
+                        slot,
+                        gname,
+                    )))
                 } else if let LogicalExpr::Var(var) = inner.as_ref() {
                     let labels_var = self.request_labels(var.clone());
                     Ok(Box::new(VarExpr::new(labels_var)))
@@ -410,6 +434,17 @@ impl Optimizer {
                     let (slot, gname, _) = self.resolve_graph_slot(graph, None)?;
                     Ok(Box::new(ScopedPropertiesExpr::new(
                         self.lower_expr(target)?,
+                        slot,
+                        gname,
+                    )))
+                } else if self.is_multi_graph()
+                    && !self.inside_graph_scope
+                    && let Some(slot) = self.active_slot
+                    && let Some(entry) = self.graphs.as_ref().and_then(|g| g.get(slot.index()))
+                {
+                    let gname = Arc::clone(&entry.name);
+                    Ok(Box::new(ScopedPropertiesExpr::new(
+                        self.lower_expr(inner)?,
                         slot,
                         gname,
                     )))
@@ -531,6 +566,11 @@ impl Optimizer {
                     if let LogicalExpr::Qualified { target, graph } = object.as_ref() {
                         let (slot, _, cat) = self.resolve_graph_slot(graph, None)?;
                         (self.lower_expr(target)?, cat, Some(slot))
+                    } else if self.is_multi_graph()
+                        && !self.inside_graph_scope
+                        && let Some(slot) = self.active_slot
+                    {
+                        (self.lower_expr(object)?, self.catalog.clone(), Some(slot))
                     } else {
                         (self.lower_expr(object)?, self.catalog.clone(), None)
                     };
@@ -1233,6 +1273,7 @@ impl Optimizer {
             && !matches!(
                 op,
                 Op::GraphScope { .. }
+                    | Op::CallSubquery { .. }
                     | Op::UnitTable
                     | Op::Return { .. }
                     | Op::OrderBy { .. }
@@ -1763,24 +1804,29 @@ impl Optimizer {
                 ..
             } => {
                 let mut compiled = Vec::with_capacity(branches.len());
+                let outer_safe = self.safe_assigned_vars.clone();
+                let saved_assigned_props = std::mem::take(&mut self.assigned_properties);
+                let saved_assigned_labels = std::mem::take(&mut self.assigned_labels);
+                let saved_assigned_ent_props = std::mem::take(&mut self.assigned_entity_properties);
+
                 for (branch_op, branch_vars) in branches {
-                    // Each UNION branch is planned independently
-                    let saved_safe = std::mem::take(&mut self.safe_assigned_vars);
-                    let saved_assigned_props = std::mem::take(&mut self.assigned_properties);
-                    let saved_assigned_labels = std::mem::take(&mut self.assigned_labels);
-                    let saved_assigned_ent_props =
-                        std::mem::take(&mut self.assigned_entity_properties);
+                    // Each UNION branch inherits correlated outer bindings (e.g., CALL { WITH ?p })
+                    // without leaking bindings between sibling branches.
+                    self.safe_assigned_vars = outer_safe.clone();
+                    self.assigned_properties.clear();
+                    self.assigned_labels.clear();
+                    self.assigned_entity_properties.clear();
 
                     let b_iter = self.optimize_inner(branch_op)?;
                     let b_iter = self.apply_pending_properties(b_iter);
 
-                    self.safe_assigned_vars = saved_safe;
-                    self.assigned_properties = saved_assigned_props;
-                    self.assigned_labels = saved_assigned_labels;
-                    self.assigned_entity_properties = saved_assigned_ent_props;
-
                     compiled.push((b_iter, branch_vars.clone()));
                 }
+
+                self.safe_assigned_vars = outer_safe;
+                self.assigned_properties = saved_assigned_props;
+                self.assigned_labels = saved_assigned_labels;
+                self.assigned_entity_properties = saved_assigned_ent_props;
 
                 let mut current: Box<dyn BindingIter> =
                     self.wrap_iter(Box::new(UnionIter::new(compiled, out_vars.clone())));
@@ -1812,6 +1858,69 @@ impl Optimizer {
                     self.safe_assigned_vars.insert(v.clone());
                 }
                 Ok(self.wrap_iter(iter))
+            }
+            Op::CallSubquery {
+                input,
+                subquery,
+                imported_vars,
+                exported_vars,
+                optional,
+            } => {
+                let outer_iter = self.optimize_inner(input)?;
+                let outer_iter = self.apply_pending_properties(outer_iter);
+                let outer_bound_before_call = self.safe_assigned_vars.clone();
+
+                let saved_safe = std::mem::take(&mut self.safe_assigned_vars);
+                let saved_assigned_props = std::mem::take(&mut self.assigned_properties);
+                let saved_assigned_labels = std::mem::take(&mut self.assigned_labels);
+                let saved_assigned_ent_props = std::mem::take(&mut self.assigned_entity_properties);
+                let saved_pending_props = std::mem::take(&mut self.pending_properties);
+                let saved_pending_labels = std::mem::take(&mut self.pending_labels);
+                let saved_pending_ent_props = std::mem::take(&mut self.pending_entity_properties);
+                let saved_inside = self.inside_graph_scope;
+
+                for (_, inner_var) in imported_vars {
+                    self.safe_assigned_vars.insert(inner_var.clone());
+                }
+                self.inside_graph_scope = false;
+
+                let inner_res = self
+                    .optimize_inner(subquery)
+                    .map(|it| self.apply_pending_properties(it));
+
+                self.safe_assigned_vars = saved_safe;
+                self.assigned_properties = saved_assigned_props;
+                self.assigned_labels = saved_assigned_labels;
+                self.assigned_entity_properties = saved_assigned_ent_props;
+                self.pending_properties = saved_pending_props;
+                self.pending_labels = saved_pending_labels;
+                self.pending_entity_properties = saved_pending_ent_props;
+                self.inside_graph_scope = saved_inside;
+
+                let inner_iter = inner_res?;
+
+                let mut export_specs = Vec::with_capacity(exported_vars.len());
+                for (inner_out, outer_out) in exported_vars {
+                    let already_bound = outer_bound_before_call.contains(outer_out);
+                    if !already_bound {
+                        self.assigned_properties.retain(|(pv, _)| pv != outer_out);
+                        self.assigned_labels.retain(|lv| lv != outer_out);
+                        self.assigned_entity_properties
+                            .retain(|epv| epv != outer_out);
+                        if !*optional {
+                            self.safe_assigned_vars.insert(outer_out.clone());
+                        }
+                    }
+                    export_specs.push((inner_out.clone(), outer_out.clone(), already_bound));
+                }
+
+                Ok(self.wrap_iter(Box::new(CorrelatedApplyIter::new(
+                    outer_iter,
+                    inner_iter,
+                    imported_vars.clone(),
+                    export_specs,
+                    *optional,
+                ))))
             }
             Op::GraphScope {
                 graph,
@@ -1848,6 +1957,17 @@ impl Optimizer {
                     self.catalog = prev_cat;
                     r
                 } else if !self.inside_graph_scope
+                    && !matches!(
+                        child.as_ref(),
+                        Op::Return { .. }
+                            | Op::GroupBy { .. }
+                            | Op::Having { .. }
+                            | Op::OrderBy { .. }
+                            | Op::TopK { .. }
+                            | Op::Union { .. }
+                            | Op::CallSubquery { .. }
+                            | Op::Describe { .. }
+                    )
                     && op_is_self_contained_in_slot(
                         child,
                         target_slot,
@@ -1957,7 +2077,9 @@ impl Optimizer {
             return Ok(None);
         }
         // Only activate when no outer correlated scope is active (top-level query)
-        if !self.safe_assigned_vars.is_empty() {
+        if !self.safe_assigned_vars.is_empty()
+            || (self.is_multi_graph() && !self.inside_graph_scope)
+        {
             return Ok(None);
         }
 
@@ -2164,7 +2286,9 @@ impl Optimizer {
         if items.len() != 1 || ascending.len() != 1 || ascending[0] {
             return Ok(None);
         }
-        if !self.safe_assigned_vars.is_empty() {
+        if !self.safe_assigned_vars.is_empty()
+            || (self.is_multi_graph() && !self.inside_graph_scope)
+        {
             return Ok(None);
         }
 
@@ -2251,7 +2375,9 @@ impl Optimizer {
         child_op: &Op,
         expr: &LogicalExpr,
     ) -> Result<Option<Box<dyn BindingIter>>> {
-        if !self.safe_assigned_vars.is_empty() {
+        if !self.safe_assigned_vars.is_empty()
+            || (self.is_multi_graph() && !self.inside_graph_scope)
+        {
             return Ok(None);
         }
         // LET ?s = BM25_SCORE(...) below the WHERE, predicate on ?s or on the expression.
@@ -2574,7 +2700,11 @@ impl Optimizer {
         limit: u64,
         offset: u64,
     ) -> Result<Option<Box<dyn BindingIter>>> {
-        if items.len() != 1 || ascending.len() != 1 || !self.safe_assigned_vars.is_empty() {
+        if items.len() != 1
+            || ascending.len() != 1
+            || !self.safe_assigned_vars.is_empty()
+            || (self.is_multi_graph() && !self.inside_graph_scope)
+        {
             return Ok(None);
         }
 
@@ -2991,6 +3121,32 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
                     }
                 }
             }
+            Op::CallSubquery {
+                input,
+                subquery,
+                imported_vars,
+                exported_vars,
+                ..
+            } => {
+                walk_op(input, referenced, bgp_seen, has_update);
+                walk_op(subquery, referenced, bgp_seen, has_update);
+                for (outer, inner) in imported_vars {
+                    if outer.is_anonymous() {
+                        referenced.insert(outer.clone());
+                    }
+                    if inner.is_anonymous() {
+                        referenced.insert(inner.clone());
+                    }
+                }
+                for (inner, outer) in exported_vars {
+                    if inner.is_anonymous() {
+                        referenced.insert(inner.clone());
+                    }
+                    if outer.is_anonymous() {
+                        referenced.insert(outer.clone());
+                    }
+                }
+            }
             Op::Describe { input, target, .. } => {
                 if let Some(child) = input {
                     walk_op(child, referenced, bgp_seen, has_update);
@@ -3290,6 +3446,24 @@ fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
             Op::Call { args, .. } => {
                 for e in args.exprs() {
                     walk_expr(e, map, defined_paths, has_update);
+                }
+            }
+            Op::CallSubquery {
+                input,
+                subquery,
+                imported_vars,
+                exported_vars,
+                ..
+            } => {
+                walk_op(input, map, defined_paths, has_update);
+                walk_op(subquery, map, defined_paths, has_update);
+                for (outer, inner) in imported_vars {
+                    mark(map, outer, PathVarUsage::Full);
+                    mark(map, inner, PathVarUsage::Full);
+                }
+                for (inner, outer) in exported_vars {
+                    mark(map, inner, PathVarUsage::Full);
+                    mark(map, outer, PathVarUsage::Full);
                 }
             }
             Op::Describe { input, target, .. } => {

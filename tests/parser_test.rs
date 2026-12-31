@@ -3219,3 +3219,145 @@ fn test_multi_graph_static_validation_errors() {
         );
     }
 }
+
+#[test]
+fn test_call_subquery_parsing_and_validation() {
+    let valid_queries = [
+        // Single-graph correlated Top-K subquery
+        r#"MATCH (?p :Person)
+           CALL {
+             WITH ?p
+             MATCH (?p)-[?tx :Paid]->(?to)
+             ORDER BY ?tx.amount DESC
+             RETURN ?to AS ?top_payee, ?tx.amount AS ?top_amt
+             LIMIT 2
+           }
+           RETURN ?p, ?p.name, ?top_payee, ?top_amt"#,
+        // Single-graph OPTIONAL CALL
+        r#"MATCH (?p :Person)
+           OPTIONAL CALL {
+             WITH ?p
+             MATCH (?p)-[:Knows]->(?f)
+             RETURN ?f AS ?friend
+           }
+           RETURN ?p, ?friend"#,
+        // Multi-graph correlated aggregation: outer stays single-graph `social`, so `?p.name` is valid!
+        r#"USE social
+           MATCH (?p :Person {city: "London"})
+           CALL {
+             USE finance
+             WITH ?p
+             MATCH (?p)-[?tx :Paid]->(?to)
+             RETURN COUNT(?tx) AS ?n_tx, SUM(?tx.amount) AS ?total
+           }
+           RETURN ?p, ?p.name, ?n_tx, COALESCE(?total, 0) AS ?total_paid"#,
+        // Leading CALL + OPTIONAL { GRAPH ... } enrichment (Example 5)
+        r#"CALL {
+             USE social
+             CALL BM25_SEARCH("bio_bm25", "analytical pioneer", 10)
+             YIELD ?object AS ?p, ?score
+             RETURN ?p, ?score
+           }
+           OPTIONAL { GRAPH finance { (?p) } }
+           RETURN ?p, ?score, ?p@social.name AS ?name, COALESCE(?p@finance.tier, "none") AS ?tier
+           ORDER BY ?score DESC"#,
+        // CALL containing UNION across graphs with WITH import
+        r#"USE social
+           MATCH (?p :Person)
+           CALL {
+             WITH ?p
+             USE social MATCH (?p)-[:Knows]->(?nbr) RETURN ?nbr
+             UNION
+             USE finance MATCH (?p)-[:Paid]->(?nbr) RETURN ?nbr
+           }
+           RETURN ?p, ?p.name, ?nbr"#,
+        // Nested CALL subqueries
+        r#"USE social
+           MATCH (?p :Person)
+           CALL {
+             USE finance
+             WITH ?p
+             MATCH (?p)-[:Paid]->(?to)
+             CALL {
+               USE hr
+               WITH ?to
+               MATCH (?to :Employee)
+               RETURN ?to.dept AS ?dept
+             }
+             RETURN ?to AS ?payee, ?dept
+           }
+           RETURN ?p, ?p.name, ?payee, ?dept"#,
+        // WITH before USE inside CALL
+        r#"USE social
+           MATCH (?p :Person)
+           CALL {
+             WITH ?p
+             USE finance
+             MATCH (?p)-[?tx :Paid]->(?to)
+             RETURN COUNT(?tx) AS ?cnt
+           }
+           RETURN ?p, ?cnt"#,
+        // Contextual keyword safety: WITH as label and property
+        "MATCH (?p :WITH) RETURN ?p.with",
+    ];
+
+    for query in valid_queries {
+        let mut vm = VarManager::new();
+        let res = parse_query(query, &mut vm);
+        assert!(
+            res.is_ok(),
+            "Expected valid CALL subquery to parse:\n{query}\nError: {:?}",
+            res.err()
+        );
+    }
+
+    let error_cases = [
+        (
+            "MATCH (?p :Person) CALL { WITH ?missing MATCH (?missing) RETURN ?missing } RETURN ?p",
+            "unbound outer variable ?missing",
+        ),
+        (
+            "MATCH (?p :Person) CALL { WITH ?p, ?p MATCH (?p) RETURN ?p } RETURN ?p",
+            "Duplicate variable ?p",
+        ),
+        (
+            "MATCH (?p :Person) CALL { WITH ?p MATCH (?p) RETURN ?p.name } RETURN ?p",
+            "must have an explicit alias",
+        ),
+        (
+            "MATCH (?p :Person) CALL { WITH ?p MATCH (?p)-[:E]->(?x) RETURN COUNT(?x) } RETURN ?p",
+            "must have an explicit alias",
+        ),
+        (
+            "MATCH (?p :Person) CALL { WITH ?p MATCH (?p) INSERT (?p :Bad) } RETURN ?p",
+            "not allowed inside CALL",
+        ),
+        (
+            "MATCH (?p :Person) CALL { WITH ?p MATCH (?p) } RETURN ?p",
+            "must end with a RETURN clause",
+        ),
+        (
+            "CALL { USE social MATCH (?p :Person) RETURN ?p } RETURN ?p.name",
+            "No active graph in scope",
+        ),
+        (
+            "CALL { USE social MATCH (?p :Person) RETURN ?p } RETURN LABELS(?p)",
+            "No active graph in scope",
+        ),
+        (
+            "USE social MATCH (?p) CALL { USE finance WITH ?p MATCH GRAPH social { (?p) }, GRAPH finance { (?p) } RETURN ?p.name AS ?n } RETURN ?p",
+            "Ambiguous property access",
+        ),
+    ];
+
+    for (query, expected_substr) in error_cases {
+        let mut vm = VarManager::new();
+        let res = parse_query(query, &mut vm);
+        assert!(res.is_err(), "Expected error for query:\n{query}");
+        let err = res.unwrap_err();
+        assert!(
+            err.contains(expected_substr),
+            "For query:\n{query}\nExpected error containing '{expected_substr}', got: '{err}'"
+        );
+    }
+}

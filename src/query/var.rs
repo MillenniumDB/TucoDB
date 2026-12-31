@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,14 +75,15 @@ impl fmt::Display for Var {
 }
 
 /// Manages variable allocation, variable ID assignments, and offsets within `BindingId`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct VarManager {
     vars: Vec<Var>,
     next_id: usize,
     next_binding_id_pos: usize,
-    /// Name lookups only see `vars[scope_start..]`. Each `UNION` branch starts a new scope, so
-    /// the same name in two branches gets two independent variables (each with its own type).
-    scope_start: usize,
+    /// Lexical name-visibility stack mapping `var_name -> var.id` per active scope.
+    /// Each `UNION` branch or `CALL { ... }` subquery pushes a fresh frame so internal variables
+    /// cannot collide with or leak into outer scopes.
+    scopes: Vec<HashMap<String, usize>>,
     /// Name of the first variable used both as a node and as an edge, if any. Such a pattern can
     /// never match, and reading one as the other would alias unrelated IDs (P4).
     node_edge_conflict: Option<String>,
@@ -90,9 +92,28 @@ pub struct VarManager {
     undecided_entities: Vec<usize>,
 }
 
+impl Default for VarManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VarManager {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            vars: Vec::new(),
+            next_id: 0,
+            next_binding_id_pos: 0,
+            scopes: vec![HashMap::new()],
+            node_edge_conflict: None,
+            undecided_entities: Vec::new(),
+        }
+    }
+
+    /// Looks up an existing variable by name in the current lexical scope without creating one.
+    pub fn lookup_var(&self, name: &str) -> Option<Var> {
+        let &id = self.scopes.last()?.get(name)?;
+        self.vars.get(id).cloned()
     }
 
     /// Looks up an existing variable by name or allocates a new one.
@@ -102,12 +123,10 @@ impl VarManager {
     /// `Edge`, `Label`), its type and `binding_id_pos` are upgraded in place so `BindingId`
     /// has space for it.
     pub fn get_or_create_var(&mut self, name: &str, var_type: VarType) -> Var {
-        if let Some(v) = self.vars[self.scope_start..]
-            .iter_mut()
-            .find(|v| v.name == name)
-        {
+        if let Some(&id) = self.scopes.last().and_then(|s| s.get(name)) {
+            let v = &mut self.vars[id];
             if matches!(var_type, VarType::Node | VarType::Edge)
-                && let Some(i) = self.undecided_entities.iter().position(|&id| id == v.id)
+                && let Some(i) = self.undecided_entities.iter().position(|&eid| eid == v.id)
             {
                 // Node and edge slots are both 6 bytes, so the slot stays where it is.
                 self.undecided_entities.swap_remove(i);
@@ -138,18 +157,18 @@ impl VarManager {
         self.create_var(name, var_type)
     }
 
-    /// Starts a new name scope: variables created so far keep their IDs and `BindingId` slots, but
-    /// [`VarManager::get_or_create_var`] no longer finds them by name. Used between `UNION`
-    /// branches.
+    /// Starts a new nested name scope: variables created in outer scopes keep their IDs and
+    /// `BindingId` slots, while [`VarManager::get_or_create_var`] only sees variables declared
+    /// in the new scope. Used for `UNION` branches and `CALL { ... }` subqueries.
     pub fn begin_scope(&mut self) {
-        self.scope_start = self.vars.len();
+        self.scopes.push(HashMap::new());
     }
 
     /// Looks up or creates a variable for an entity that may be a node or an edge (a procedure's
     /// `YIELD` column). A new one reserves a node-sized slot and takes the kind of its first node
     /// or edge pattern position.
     pub fn get_or_create_entity_var(&mut self, name: &str) -> Var {
-        let existed = self.vars[self.scope_start..].iter().any(|v| v.name == name);
+        let existed = self.scopes.last().is_some_and(|s| s.contains_key(name));
         let var = self.get_or_create_var(name, VarType::Node);
         if !existed {
             self.undecided_entities.push(var.id);
@@ -162,9 +181,19 @@ impl VarManager {
         self.node_edge_conflict.take()
     }
 
-    /// Makes every variable visible to name lookups again.
+    /// Pops the current lexical scope, restoring visibility to the enclosing scope.
     pub fn end_scope(&mut self) {
-        self.scope_start = 0;
+        if self.scopes.len() > 1 {
+            self.scopes.pop();
+        }
+    }
+
+    /// Makes an already-allocated `var` visible by name in the current lexical scope
+    /// (used to share `WITH`-imported variables across `UNION` branches inside `CALL { ... }`).
+    pub fn bind_in_current_scope(&mut self, var: &Var) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(var.name.clone(), var.id);
+        }
     }
 
     /// Updates `var` in place with the canonical `Var` stored for `var.id`, if present.
@@ -185,6 +214,9 @@ impl VarManager {
         self.next_binding_id_pos += var_type.size();
 
         let var = Var::new(id, name, var_type, binding_id_pos);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.entry(var.name.clone()).or_insert(id);
+        }
         self.vars.push(var.clone());
         var
     }

@@ -1350,6 +1350,314 @@ impl<'a> QueryParser<'a> {
         Ok(Op::Call { args, yield_vars })
     }
 
+    /// Parses `[OPTIONAL] CALL { [USE <graph> [AS <alias>]] [WITH ?v1, ...] <subquery> }`.
+    fn parse_call_subquery(&mut self, input: Op, optional: bool) -> Result<Op, String> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(format!(
+                "Maximum query nesting depth ({MAX_PARSE_DEPTH}) exceeded"
+            ));
+        }
+        self.depth += 1;
+        let res = self.parse_call_subquery_inner(input, optional);
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_call_subquery_inner(&mut self, input: Op, optional: bool) -> Result<Op, String> {
+        self.expect_ident_ci("CALL")?;
+        self.expect(&TokenKind::LBrace)?;
+
+        let saved_aliases = self.graph_aliases.clone();
+        let mut saved_catalog: Option<Option<Arc<GraphCatalog>>> = None;
+
+        // Optional leading `USE <graph> [AS <alias>]` inside `CALL { ... }`
+        let leading_use = if self.is_ident_ci("USE") {
+            self.advance();
+            let graph = self.parse_graph_ref("USE")?;
+            let alias = self.parse_optional_graph_alias()?;
+            let resolved_name = self.resolve_graph_ref_name(&graph);
+            if let (Some(a), Some(r)) = (&alias, &resolved_name) {
+                self.graph_aliases.insert(a.clone(), r.clone());
+            }
+            if self.is_ident_ci("USE") {
+                self.graph_aliases = saved_aliases;
+                return Err("Duplicate USE clause in the same CALL subquery".to_string());
+            }
+            if let Some(cat) = self.lookup_catalog_for(resolved_name.as_deref()) {
+                saved_catalog = Some(self.catalog.replace(cat));
+            }
+            Some((graph, alias, resolved_name))
+        } else {
+            None
+        };
+
+        // Optional `WITH ?v1, ?v2, ...` declaring outer variables imported into the subquery.
+        let mut outer_imports: Vec<Var> = Vec::new();
+        if self.is_ident_ci("WITH") {
+            self.advance();
+            let mut seen_names: HashSet<String> = HashSet::new();
+            loop {
+                let var_name = match self.advance().kind {
+                    TokenKind::Variable(name) => name,
+                    other => {
+                        self.graph_aliases = saved_aliases;
+                        if let Some(prev) = saved_catalog {
+                            self.catalog = prev;
+                        }
+                        return Err(format!(
+                            "Expected variable '?name' in CALL {{ WITH ... }}, found {:?}",
+                            other
+                        ));
+                    }
+                };
+                if !seen_names.insert(var_name.clone()) {
+                    self.graph_aliases = saved_aliases;
+                    if let Some(prev) = saved_catalog {
+                        self.catalog = prev;
+                    }
+                    return Err(format!(
+                        "Duplicate variable ?{var_name} in CALL {{ WITH ... }}"
+                    ));
+                }
+                let Some(outer_var) = self.var_mgr.lookup_var(&var_name) else {
+                    self.graph_aliases = saved_aliases;
+                    if let Some(prev) = saved_catalog {
+                        self.catalog = prev;
+                    }
+                    return Err(format!(
+                        "CALL {{ WITH ?{var_name} ... }} references unbound outer variable ?{var_name}"
+                    ));
+                };
+                outer_imports.push(outer_var);
+                if *self.peek_kind() == TokenKind::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // Start an isolated inner lexical scope with fresh inner Vars for imported variables.
+        self.var_mgr.begin_scope();
+        let mut imported_vars: Vec<(Var, Var)> = Vec::with_capacity(outer_imports.len());
+        for outer_var in outer_imports {
+            let inner_var = self
+                .var_mgr
+                .create_var(outer_var.name.clone(), outer_var.var_type);
+            imported_vars.push((outer_var, inner_var));
+        }
+
+        let sub_res = self.parse_call_subquery_body(leading_use.is_some(), &imported_vars);
+
+        self.var_mgr.end_scope();
+        self.graph_aliases = saved_aliases;
+        if let Some(prev) = saved_catalog {
+            self.catalog = prev;
+        }
+
+        let mut subquery = sub_res?;
+        if *self.peek_kind() == TokenKind::Semicolon {
+            self.advance();
+        }
+        self.expect(&TokenKind::RBrace)?;
+
+        if let Some((graph, alias, resolved_name)) = leading_use {
+            subquery = Op::graph_scope(graph, alias, resolved_name, subquery);
+        }
+
+        // Extract exported columns from the subquery's RETURN or UNION.
+        let inner_exports = Self::extract_subquery_exports(&subquery)?;
+        let mut exported_vars: Vec<(Var, Var)> = Vec::with_capacity(inner_exports.len());
+        let mut seen_exports: HashSet<String> = HashSet::new();
+        for (export_name, inner_out_var) in inner_exports {
+            if !seen_exports.insert(export_name.clone()) {
+                return Err(format!(
+                    "Duplicate output column ?{export_name} in CALL {{ ... }} RETURN clause"
+                ));
+            }
+            let outer_type = if inner_out_var.var_type == VarType::Unassigned {
+                VarType::Variant
+            } else {
+                inner_out_var.var_type
+            };
+            let outer_out_var = self.var_mgr.get_or_create_var(&export_name, outer_type);
+            exported_vars.push((inner_out_var, outer_out_var));
+        }
+
+        Ok(Op::CallSubquery {
+            input: Box::new(input),
+            subquery: Box::new(subquery),
+            imported_vars,
+            exported_vars,
+            optional,
+        })
+    }
+
+    fn parse_call_subquery_body(
+        &mut self,
+        had_leading_use: bool,
+        imported_vars: &[(Var, Var)],
+    ) -> Result<Op, String> {
+        let first = if had_leading_use {
+            if self.is_ident_ci("USE") {
+                return Err("Duplicate USE clause in the same CALL subquery".to_string());
+            }
+            self.parse_query_body_without_use()?
+        } else {
+            self.parse_query_body()?
+        };
+
+        if *self.peek_kind() != TokenKind::Union {
+            return Ok(first);
+        }
+
+        let mut branches_raw = vec![first];
+        let mut all_flag: Option<bool> = None;
+
+        while *self.peek_kind() == TokenKind::Union {
+            self.advance();
+            let is_all = if *self.peek_kind() == TokenKind::All {
+                self.advance();
+                true
+            } else {
+                false
+            };
+            if let Some(prev) = all_flag
+                && prev != is_all
+            {
+                return Err("Cannot mix UNION and UNION ALL in the same CALL subquery".to_string());
+            }
+            all_flag = Some(is_all);
+            self.var_mgr.begin_scope();
+            for (_, inner_var) in imported_vars {
+                self.var_mgr.bind_in_current_scope(inner_var);
+            }
+            let branch = self.parse_query_body();
+            self.var_mgr.end_scope();
+            branches_raw.push(branch?);
+        }
+
+        let (union_limit, union_offset) = match branches_raw.last_mut() {
+            Some(Op::Return { limit, offset, .. }) => (limit.take(), offset.take()),
+            Some(Op::GraphScope { op, .. }) => match op.as_mut() {
+                Op::Return { limit, offset, .. } => (limit.take(), offset.take()),
+                _ => (None, None),
+            },
+            _ => (None, None),
+        };
+
+        let mut branches: Vec<(Op, Vec<Var>)> = Vec::with_capacity(branches_raw.len());
+        let mut expected_headers: Option<Vec<String>> = None;
+
+        for branch_op in branches_raw {
+            let return_op = match &branch_op {
+                Op::GraphScope { op, .. } => op.as_ref(),
+                other => other,
+            };
+            let (b_headers, b_vars) = match return_op {
+                Op::Return { projection, .. } => {
+                    let mut hs = Vec::with_capacity(projection.len());
+                    let mut vs = Vec::with_capacity(projection.len());
+                    for (expr, var) in projection {
+                        let header = if !var.is_anonymous() {
+                            format!("?{}", var.name)
+                        } else {
+                            format!("{}", expr)
+                        };
+                        hs.push(header);
+                        vs.push(var.clone());
+                    }
+                    (hs, vs)
+                }
+                _ => {
+                    return Err(
+                        "Each branch of a UNION inside CALL { ... } must end with a RETURN clause"
+                            .to_string(),
+                    );
+                }
+            };
+            if let Some(ref exp) = expected_headers {
+                if exp.len() != b_headers.len() {
+                    return Err(format!(
+                        "UNION branches inside CALL {{ ... }} must return the same number of columns ({} vs {})",
+                        exp.len(),
+                        b_headers.len()
+                    ));
+                }
+            } else {
+                expected_headers = Some(b_headers);
+            }
+            branches.push((branch_op, b_vars));
+        }
+
+        let headers = expected_headers.unwrap_or_default();
+        let out_vars: Vec<Var> = headers
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let clean = h.strip_prefix('?').unwrap_or(h);
+                self.var_mgr
+                    .create_var(format!(".union_{}_{}", i, clean), VarType::Variant)
+            })
+            .collect();
+
+        Ok(Op::Union {
+            branches,
+            out_vars,
+            headers,
+            all: all_flag.unwrap_or(false),
+            limit: union_limit,
+            offset: union_offset,
+        })
+    }
+
+    fn extract_subquery_exports(subquery: &Op) -> Result<Vec<(String, Var)>, String> {
+        let unwrapped = match subquery {
+            Op::GraphScope { op, .. } => op.as_ref(),
+            other => other,
+        };
+        match unwrapped {
+            Op::Return { projection, .. } => {
+                let mut exports = Vec::with_capacity(projection.len());
+                for (expr, var) in projection {
+                    if !var.is_anonymous() && !var.name.contains('.') {
+                        exports.push((var.name.clone(), var.clone()));
+                    } else if let LogicalExpr::Var(v) = expr
+                        && !v.is_anonymous()
+                        && !v.name.contains('.')
+                    {
+                        exports.push((v.name.clone(), var.clone()));
+                    } else {
+                        return Err(format!(
+                            "CALL {{ ... }} RETURN expression '{expr}' must have an explicit alias (e.g., '{expr} AS ?name')"
+                        ));
+                    }
+                }
+                Ok(exports)
+            }
+            Op::Union {
+                out_vars, headers, ..
+            } => {
+                let mut exports = Vec::with_capacity(out_vars.len());
+                for (header, var) in headers.iter().zip(out_vars) {
+                    if let Some(name) = header.strip_prefix('?') {
+                        exports.push((name.to_string(), var.clone()));
+                    } else {
+                        return Err(format!(
+                            "CALL {{ ... }} UNION RETURN column '{header}' must be a named variable or alias (e.g., 'AS ?name')"
+                        ));
+                    }
+                }
+                Ok(exports)
+            }
+            Op::Update { .. } => Err(
+                "Update statements (INSERT/SET/REMOVE/DELETE) are not allowed inside CALL { ... } subqueries"
+                    .to_string(),
+            ),
+            _ => Err("CALL { ... } subquery must end with a RETURN clause".to_string()),
+        }
+    }
+
     /// Parses `(value, ..., name=value, ...)`: positional arguments, then named ones.
     fn parse_call_args(
         &mut self,
@@ -1514,13 +1822,16 @@ impl<'a> QueryParser<'a> {
             return self.parse_describe();
         }
 
-        // Parse sequence of primitive statements: MATCH ... [OPTIONAL ...], CALL ... [YIELD ...], WHERE ...
+        // Parse sequence of primitive statements: MATCH ... [OPTIONAL ...], CALL ... [YIELD ...],
+        // [OPTIONAL] CALL { ... }, OPTIONAL { ... }, LET ..., WHERE ...
         let mut sequence: Vec<Op> = Vec::new();
         loop {
             if *self.peek_kind() == TokenKind::Match {
                 self.advance();
                 let mut op = self.parse_match_op()?;
-                while *self.peek_kind() == TokenKind::Optional {
+                while *self.peek_kind() == TokenKind::Optional
+                    && self.peek_next_kind() == Some(&TokenKind::LBrace)
+                {
                     self.advance();
                     self.expect(&TokenKind::LBrace)?;
                     let right = self.parse_pattern_block()?;
@@ -1528,9 +1839,43 @@ impl<'a> QueryParser<'a> {
                     op = op.optional(right);
                 }
                 sequence.push(op);
-            } else if self.is_ident_ci("CALL") {
-                let call_op = self.parse_call_statement()?;
+            } else if *self.peek_kind() == TokenKind::Optional
+                && matches!(self.peek_next_kind(), Some(TokenKind::Ident(s)) if s.eq_ignore_ascii_case("CALL"))
+            {
+                self.advance(); // consume OPTIONAL
+                let base = match sequence.len() {
+                    0 => Op::unit_table(),
+                    1 => sequence.pop().unwrap(),
+                    _ => Op::Sequence(std::mem::take(&mut sequence)),
+                };
+                let call_op = self.parse_call_subquery(base, true)?;
                 sequence.push(call_op);
+            } else if *self.peek_kind() == TokenKind::Optional
+                && self.peek_next_kind() == Some(&TokenKind::LBrace)
+            {
+                self.advance(); // consume OPTIONAL
+                self.expect(&TokenKind::LBrace)?;
+                let right = self.parse_pattern_block()?;
+                self.expect(&TokenKind::RBrace)?;
+                let base = match sequence.len() {
+                    0 => Op::unit_table(),
+                    1 => sequence.pop().unwrap(),
+                    _ => Op::Sequence(std::mem::take(&mut sequence)),
+                };
+                sequence.push(base.optional(right));
+            } else if self.is_ident_ci("CALL") {
+                if self.peek_next_kind() == Some(&TokenKind::LBrace) {
+                    let base = match sequence.len() {
+                        0 => Op::unit_table(),
+                        1 => sequence.pop().unwrap(),
+                        _ => Op::Sequence(std::mem::take(&mut sequence)),
+                    };
+                    let call_op = self.parse_call_subquery(base, false)?;
+                    sequence.push(call_op);
+                } else {
+                    let call_op = self.parse_call_statement()?;
+                    sequence.push(call_op);
+                }
             } else if *self.peek_kind() == TokenKind::Let {
                 self.advance();
                 let bindings = self.parse_let_bindings()?;
@@ -1600,7 +1945,7 @@ impl<'a> QueryParser<'a> {
             if *self.peek_kind() == TokenKind::Semicolon {
                 self.advance();
             }
-            if *self.peek_kind() != TokenKind::Eof {
+            if !matches!(self.peek_kind(), TokenKind::Eof | TokenKind::RBrace) {
                 let tok = self.peek();
                 return Err(format!(
                     "Unexpected token '{:?}' at line {}, col {}",
@@ -4677,6 +5022,12 @@ fn collect_and_check_path_vars_op(
             for (_, v) in yield_vars {
                 non_path_vars.insert(v.name.clone());
             }
+        }
+        Op::CallSubquery {
+            input, subquery, ..
+        } => {
+            collect_and_check_path_vars_op(input, seen_path_vars, non_path_vars)?;
+            validate_path_vars(subquery)?;
         }
         Op::Describe { input, .. } => {
             if let Some(child) = input {

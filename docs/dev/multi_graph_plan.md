@@ -68,13 +68,14 @@ Inside a single-graph `BGPIter`, `BindingId` and `Value::Node(NodeId)` use 6-byt
 - [x] **Tests:** Comprehensive Rust integration suite `tests/multi_graph_test.rs` covering all examples and border cases in `multi_graph_guide.md`.
 
 ### Milestone 4 — Correlated `CALL { [USE <g>] [WITH ...] ... }` Subqueries
-- [ ] **Parser & Logical AST** (`src/query/parser/mod.rs`, `src/query/logical/op.rs`):
-  - Parse `[OPTIONAL] CALL { [USE <GraphRef> [AS <alias>]] [WITH ?v1, ...] <QueryBody> }` (LL(1)-disambiguated from `CALL proc(...)` by `{`).
-  - Add `Op::CallSubquery { input, subquery, imported_vars, optional }`.
-- [ ] **Physical Operator** (`src/query/executor/binding_iter/correlated_apply.rs`):
-  - Implement `CorrelatedApplyIter` (inner & left-outer semantics, injecting `WITH`-imported outer bindings per outer row).
-  - Preserve outer single-graph context when a `CALL` only returns plain scalar outputs (e.g., `SUM`, `COUNT`, `BM25_SEARCH` scores).
-- [ ] **Tests:** Single-graph and multi-graph `CALL { ... }` tests (per-group Top-K, correlated aggregation, `CALL BM25_SEARCH` enrichment).
+- [x] **Parser & Logical AST** (`src/query/var.rs`, `src/query/parser/mod.rs`, `src/query/logical/op.rs`, `src/query/logical/graph.rs`):
+  - Upgrade `VarManager` to nested lexical scopes so `CALL { ... }` inner variables never collide with or leak into outer scopes.
+  - Parse `[OPTIONAL] CALL { [USE <GraphRef> [AS <alias>]] [WITH ?v1, ...] <QueryBody> }` (LL(1)-disambiguated from `CALL proc(...)` by `{`), plus `OPTIONAL { ... }` chaining after `CALL { ... }`.
+  - Add `Op::CallSubquery { input, subquery, imported_vars, exported_vars, optional }`.
+- [x] **Physical Operator & Optimizer** (`src/query/executor/binding_iter/correlated_apply.rs`, `src/query/optimizer/mod.rs`, `src/query/optimizer/rewriter.rs`):
+  - Implement `CorrelatedApplyIter` (inner & left-outer semantics, isolated `inner_binding`/`inner_binding_id` buffer swapping so `HashGroupBy`/`OrderBy`/`TopK`/`UnionIter` never clobber outer bindings).
+  - Preserve outer single-graph context when a `CALL` only returns plain scalar outputs (e.g., `SUM`, `COUNT`, `BM25_SEARCH` scores) while keeping global `GroupBy` above `GraphScopeIter` so missing nodes still yield `(0, null)`.
+- [x] **Tests:** Single-graph and multi-graph `CALL { ... }` tests (per-group Top-K, correlated aggregation, `OPTIONAL CALL`, `CALL BM25_SEARCH` enrichment, `UNION` inside `CALL`, nested `CALL`, and cross-graph ETL writes) in `tests/parser_test.rs` & `tests/multi_graph_test.rs`.
 
 ### Milestone 5 — Output Formatting, `TIPC`, Server, CLI, & Bindings
 - [ ] **Formatting & HTTP JSON** (`src/catalog/resolved.rs`, `src/server/codec.rs`, `src/query/expr/str_fn.rs`):

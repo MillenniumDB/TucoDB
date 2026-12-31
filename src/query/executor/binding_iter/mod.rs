@@ -1,6 +1,7 @@
 pub mod assign_properties;
 pub mod bgp_iter;
 pub mod bm25_search_scan;
+pub mod correlated_apply;
 pub mod describe;
 pub mod distinct_hash;
 pub mod empty;
@@ -32,6 +33,7 @@ use crate::query::explain::PlanNode;
 pub use assign_properties::AssignProperties;
 pub use bgp_iter::BGPIter;
 pub use bm25_search_scan::{Bm25SearchScan, ShowBm25IndexesIter};
+pub use correlated_apply::CorrelatedApplyIter;
 pub use describe::DescribeIter;
 pub use distinct_hash::DistinctHash;
 pub use empty::EmptyBindingIter;
