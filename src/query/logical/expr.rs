@@ -88,6 +88,7 @@ pub enum LogicalExpr {
     Literal(Value),
     List(Vec<LogicalExpr>),
     Dict(Vec<(String, LogicalExpr)>),
+    Coalesce(Vec<LogicalExpr>),
     // Arithmetic
     Add(Box<LogicalExpr>, Box<LogicalExpr>),
     Sub(Box<LogicalExpr>, Box<LogicalExpr>),
@@ -202,7 +203,7 @@ impl LogicalExpr {
                     b.collect_properties(out);
                 }
             }
-            Self::List(items) => {
+            Self::List(items) | Self::Coalesce(items) => {
                 for item in items {
                     item.collect_properties(out);
                 }
@@ -322,7 +323,7 @@ impl LogicalExpr {
                     b.collect_derived_exprs(out);
                 }
             }
-            Self::List(items) => {
+            Self::List(items) | Self::Coalesce(items) => {
                 for item in items {
                     item.collect_derived_exprs(out);
                 }
@@ -419,7 +420,7 @@ impl LogicalExpr {
                     b.collect_params(out);
                 }
             }
-            Self::List(items) => {
+            Self::List(items) | Self::Coalesce(items) => {
                 for item in items {
                     item.collect_params(out);
                 }
@@ -515,7 +516,7 @@ impl LogicalExpr {
                     b.collect_vars(out);
                 }
             }
-            Self::List(items) => {
+            Self::List(items) | Self::Coalesce(items) => {
                 for item in items {
                     item.collect_vars(out);
                 }
@@ -609,7 +610,7 @@ impl LogicalExpr {
                     b.refresh_vars(var_mgr);
                 }
             }
-            Self::List(items) => {
+            Self::List(items) | Self::Coalesce(items) => {
                 for item in items {
                     item.refresh_vars(var_mgr);
                 }
@@ -716,6 +717,16 @@ impl fmt::Display for LogicalExpr {
                 }
                 write!(f, "}}")
             }
+            Self::Coalesce(args) => {
+                write!(f, "COALESCE(")?;
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", arg)?;
+                }
+                write!(f, ")")
+            }
             Self::Add(l, r) => write!(f, "({} + {})", l, r),
             Self::Sub(l, r) => write!(f, "({} - {})", l, r),
             Self::Mul(l, r) => write!(f, "({} * {})", l, r),
@@ -811,6 +822,10 @@ pub fn log_list(items: Vec<LogicalExpr>) -> LogicalExpr {
 
 pub fn log_dict(entries: Vec<(String, LogicalExpr)>) -> LogicalExpr {
     LogicalExpr::Dict(entries)
+}
+
+pub fn log_coalesce(args: Vec<LogicalExpr>) -> LogicalExpr {
+    LogicalExpr::Coalesce(args)
 }
 
 pub fn log_eq(left: LogicalExpr, right: LogicalExpr) -> LogicalExpr {

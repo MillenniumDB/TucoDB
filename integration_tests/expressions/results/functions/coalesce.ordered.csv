@@ -1,0 +1,7 @@
+?i,?label,?tag_or_note,?num,?is_active
+I1,long external string,short,10,true
+I11,no tag here,no tag here,15,true
+I13,missing count,only_dbl,4.5,true
+I2,,,0,false
+I5,Epsilon,none,-99,true
+I6,,z,1,true

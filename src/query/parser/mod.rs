@@ -3880,6 +3880,11 @@ impl<'a> QueryParser<'a> {
                     .map(|e| self.rewrite_post_group_expr(e, group_items, grouped_vars, aggregates))
                     .collect::<Result<Vec<_>, _>>()?,
             )),
+            LogicalExpr::Coalesce(args) => Ok(LogicalExpr::Coalesce(
+                args.into_iter()
+                    .map(|e| self.rewrite_post_group_expr(e, group_items, grouped_vars, aggregates))
+                    .collect::<Result<Vec<_>, _>>()?,
+            )),
             LogicalExpr::Dict(entries) => Ok(LogicalExpr::Dict(
                 entries
                     .into_iter()
@@ -4045,6 +4050,11 @@ fn substitute_return_aliases(expr: LogicalExpr, projection: &[(LogicalExpr, Var)
                 .map(|e| substitute_return_aliases(e, projection))
                 .collect(),
         ),
+        LogicalExpr::Coalesce(args) => LogicalExpr::Coalesce(
+            args.into_iter()
+                .map(|e| substitute_return_aliases(e, projection))
+                .collect(),
+        ),
         LogicalExpr::Dict(entries) => LogicalExpr::Dict(
             entries
                 .into_iter()
@@ -4117,7 +4127,9 @@ fn expr_has_aggregate(expr: &LogicalExpr) -> bool {
                 || k1.as_deref().is_some_and(expr_has_aggregate)
                 || b.as_deref().is_some_and(expr_has_aggregate)
         }
-        LogicalExpr::List(items) => items.iter().any(expr_has_aggregate),
+        LogicalExpr::List(items) | LogicalExpr::Coalesce(items) => {
+            items.iter().any(expr_has_aggregate)
+        }
         LogicalExpr::Dict(entries) => entries.iter().any(|(_, v)| expr_has_aggregate(v)),
     }
 }
@@ -4538,7 +4550,7 @@ fn collect_and_check_path_vars_expr(
             }
             Ok(())
         }
-        LogicalExpr::List(items) => {
+        LogicalExpr::List(items) | LogicalExpr::Coalesce(items) => {
             for item in items {
                 collect_and_check_path_vars_expr(item, seen_path_vars, non_path_vars)?;
             }

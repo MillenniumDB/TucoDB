@@ -1,0 +1,9 @@
+MATCH (?i :Item)
+WHERE ?i == I1 OR ?i == I2 OR ?i == I5 OR ?i == I6 OR ?i == I11 OR ?i == I13
+ORDER BY STR(?i) ASC
+RETURN
+    ?i,
+    COALESCE(?i.note, ?i.tag, ?i.name) AS ?label,
+    coalesce(?i.tag, ?i.note, "none") AS ?tag_or_note,
+    COALESCE(?i.count, ?i.score, -99) AS ?num,
+    COALESCE(?i.active, true) AS ?is_active

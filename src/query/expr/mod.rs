@@ -142,6 +142,45 @@ impl BindingExpr for ListExpr {
     }
 }
 
+/// Evaluates `COALESCE(expr1, expr2, ...)` left-to-right with short-circuiting, returning the
+/// first argument that is not `Value::Null` (preserving falsy non-null values such as `0`, `0.0`,
+/// `false`, `""`, `[]`, and `{}`). Returns `Value::Null` if every argument evaluates to `Null`.
+#[derive(Debug)]
+pub struct CoalesceExpr {
+    pub args: Vec<Box<dyn BindingExpr>>,
+}
+
+impl CoalesceExpr {
+    pub fn new(args: Vec<Box<dyn BindingExpr>>) -> Self {
+        Self { args }
+    }
+}
+
+impl fmt::Display for CoalesceExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "COALESCE(")?;
+        for (i, arg) in self.args.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{}", arg)?;
+        }
+        write!(f, ")")
+    }
+}
+
+impl BindingExpr for CoalesceExpr {
+    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        for arg in &self.args {
+            let val = arg.eval(ctx)?;
+            if !matches!(val.as_ref(), Value::Null) {
+                return Ok(val);
+            }
+        }
+        Ok(Cow::Owned(Value::Null))
+    }
+}
+
 /// Evaluates a dynamic dictionary literal `{ key: expr, ... }` into `Value::Dict`.
 #[derive(Debug)]
 pub struct DictExpr {
@@ -878,6 +917,95 @@ pub fn len(inner: Box<dyn BindingExpr>) -> Box<dyn BindingExpr> {
     Box::new(LenExpr::new(inner))
 }
 
+pub fn coalesce(args: Vec<Box<dyn BindingExpr>>) -> Box<dyn BindingExpr> {
+    Box::new(CoalesceExpr::new(args))
+}
+
 pub fn param(name: impl Into<String>) -> Box<dyn BindingExpr> {
     Box::new(ParamExpr::new(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::catalog::GraphCatalog;
+    use crate::storage::buffer_manager::BufferManager;
+    use crate::storage::vfs::Vfs;
+
+    #[derive(Debug)]
+    struct CountingExpr {
+        calls: Arc<AtomicUsize>,
+        value: Value,
+    }
+
+    impl fmt::Display for CountingExpr {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "counting({})", self.value)
+        }
+    }
+
+    impl BindingExpr for CountingExpr {
+        fn eval<'a>(&'a self, _ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Cow::Borrowed(&self.value))
+        }
+    }
+
+    fn dummy_ctx() -> ExecutionContext {
+        let bm = BufferManager::with_page_count_and_vfs(16, Vfs::memory()).unwrap();
+        let graph_id = bm.register_graph("coalesce_unit.db").unwrap();
+        let catalog = Arc::new(GraphCatalog::create(bm, graph_id).unwrap());
+        ExecutionContext::new(catalog, 0, 0)
+    }
+
+    #[test]
+    fn test_coalesce_short_circuits_and_preserves_falsy_values() {
+        let ctx = dummy_ctx();
+        let skipped = Arc::new(AtomicUsize::new(0));
+
+        // Null is skipped; falsy non-null 0 stops evaluation immediately.
+        let expr = CoalesceExpr::new(vec![
+            Box::new(ConstantExpr::new(Value::Null)),
+            Box::new(ConstantExpr::new(Value::Int(0))),
+            Box::new(CountingExpr {
+                calls: skipped.clone(),
+                value: Value::Int(99),
+            }),
+        ]);
+        assert_eq!(expr.eval(&ctx).unwrap().into_owned(), Value::Int(0));
+        assert_eq!(skipped.load(Ordering::SeqCst), 0);
+
+        // Falsy non-null values (false, "", 0.0, [], {}) are all preserved.
+        for falsy in [
+            Value::Bool(false),
+            Value::string(""),
+            Value::Double(0.0),
+            Value::List(vec![]),
+            Value::Dict(BTreeMap::new()),
+        ] {
+            let e = CoalesceExpr::new(vec![
+                Box::new(ConstantExpr::new(falsy.clone())),
+                Box::new(CountingExpr {
+                    calls: skipped.clone(),
+                    value: Value::Int(1),
+                }),
+            ]);
+            assert_eq!(e.eval(&ctx).unwrap().into_owned(), falsy);
+            assert_eq!(skipped.load(Ordering::SeqCst), 0);
+        }
+
+        // All-null evaluates every argument and returns Value::Null.
+        let all_null = CoalesceExpr::new(vec![
+            Box::new(ConstantExpr::new(Value::Null)),
+            Box::new(CountingExpr {
+                calls: skipped.clone(),
+                value: Value::Null,
+            }),
+        ]);
+        assert_eq!(all_null.eval(&ctx).unwrap().into_owned(), Value::Null);
+        assert_eq!(skipped.load(Ordering::SeqCst), 1);
+    }
 }

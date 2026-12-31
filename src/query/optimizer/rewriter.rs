@@ -849,7 +849,7 @@ fn expr_referenced_vars(expr: &LogicalExpr) -> Vec<Var> {
                     rec(b, out);
                 }
             }
-            LogicalExpr::List(items) => {
+            LogicalExpr::List(items) | LogicalExpr::Coalesce(items) => {
                 for item in items {
                     rec(item, out);
                 }

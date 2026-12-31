@@ -20,15 +20,15 @@ Inside a single-graph `BGPIter`, `BindingId` and `Value::Node(NodeId)` use 6-byt
 ## Milestones
 
 ### Milestone 0 — `COALESCE` Expression *(Standalone)*
-- [ ] **Parser & Logical AST** (`src/query/parser/expr_parser.rs`, `src/query/logical/expr.rs`):
+- [x] **Parser & Logical AST** (`src/query/parser/expr_parser.rs`, `src/query/logical/expr.rs`):
   - Parse case-insensitive `COALESCE(expr_1[, expr_2, ...])` (1+ arguments; 0 args is a parse error).
   - Add `LogicalExpr::Coalesce(Vec<LogicalExpr>)` with variable/property collection, `Display`, and `GroupBy` validation support.
-- [ ] **Physical Expression & Optimizer** (`src/query/expr/mod.rs`, `src/query/optimizer/mod.rs`, `src/query/optimizer/rewriter.rs`):
+- [x] **Physical Expression & Optimizer** (`src/query/expr/mod.rs`, `src/query/optimizer/mod.rs`, `src/query/optimizer/rewriter.rs`):
   - Add short-circuiting `CoalesceExpr(Vec<Box<dyn BindingExpr>>)`: returns the first argument `!= Value::Null` (preserving falsy non-null values `0`, `0.0`, `false`, `""`, `[]`, `{}`), or `Value::Null` if all are `Null`.
   - Support `COALESCE` in `RETURN`, `LET`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `INSERT`, and `SET`.
-- [ ] **Docs & Tests:**
+- [x] **Docs & Tests:**
   - Document `COALESCE` in `docs/reference/expressions.md` and `docs/reference/mql.md`.
-  - Add unit tests in `tests/parser_test.rs` and E2E cases in `integration_tests/expressions/`.
+  - Add unit tests in `src/query/parser/expr_parser.rs` & `src/query/expr/mod.rs` and E2E cases in `integration_tests/expressions/`.
 
 ### Milestone 1 — `GraphWorkspace`, `GraphSlot`, & Portable Multi-Graph `Value`s
 - [ ] **Workspace & Locking** (`src/db.rs`, new `src/workspace.rs` or module):

@@ -20,11 +20,11 @@ use crate::query::executor::binding_iter::{
     ShowTextIndexesIter, SingleResultBindingIter, Slice, TensorTopKScan, TopK, UnionIter,
 };
 use crate::query::expr::{
-    AddExpr, AndExpr, BindingExpr, Bm25IndexArg, Bm25ScoreExpr, ConstantExpr, DictExpr, DivExpr,
-    EditDistanceExpr, EditDistanceMetric, EqExpr, ExistsExpr, GtExpr, GteExpr, LabelsExpr, LenExpr,
-    ListExpr, LtExpr, LteExpr, ModExpr, MulExpr, NormalizeExpr, NormalizeForm, NotEqExpr, NotExpr,
-    OrExpr, ParamExpr, PropertiesExpr, RegexExpr, StrExpr, SubExpr, TensorDistanceExpr,
-    TensorPropDistanceExpr, TensorQueryArg, VarExpr, compile_regex,
+    AddExpr, AndExpr, BindingExpr, Bm25IndexArg, Bm25ScoreExpr, CoalesceExpr, ConstantExpr,
+    DictExpr, DivExpr, EditDistanceExpr, EditDistanceMetric, EqExpr, ExistsExpr, GtExpr, GteExpr,
+    LabelsExpr, LenExpr, ListExpr, LtExpr, LteExpr, ModExpr, MulExpr, NormalizeExpr, NormalizeForm,
+    NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, RegexExpr, StrExpr, SubExpr,
+    TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg, VarExpr, compile_regex,
 };
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
 use crate::query::logical::op::Op;
@@ -509,6 +509,13 @@ impl Optimizer {
                     .map(|(k, v)| Ok((k.clone(), self.lower_expr(v)?)))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(Box::new(DictExpr::new(lowered)))
+            }
+            LogicalExpr::Coalesce(args) => {
+                let lowered = args
+                    .iter()
+                    .map(|e| self.lower_expr(e))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Box::new(CoalesceExpr::new(lowered)))
             }
             LogicalExpr::Eq(l, r) => Ok(Box::new(EqExpr::new(
                 self.lower_expr(l)?,
@@ -2563,7 +2570,7 @@ fn collect_referenced_anon_vars(op: &Op) -> Option<HashSet<Var>> {
                     walk_expr(b, referenced, bgp_seen, has_update);
                 }
             }
-            LogicalExpr::List(items) => {
+            LogicalExpr::List(items) | LogicalExpr::Coalesce(items) => {
                 for item in items {
                     walk_expr(item, referenced, bgp_seen, has_update);
                 }
@@ -2852,7 +2859,7 @@ fn collect_path_var_usage(op: &Op) -> Option<HashMap<Var, PathVarUsage>> {
                     walk_expr(b, map, defined_paths, has_update);
                 }
             }
-            LogicalExpr::List(items) => {
+            LogicalExpr::List(items) | LogicalExpr::Coalesce(items) => {
                 for item in items {
                     walk_expr(item, map, defined_paths, has_update);
                 }
@@ -3158,7 +3165,9 @@ fn expr_has_exists_or_agg(expr: &LogicalExpr) -> bool {
         | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
             expr_has_exists_or_agg(l) || expr_has_exists_or_agg(r)
         }
-        LogicalExpr::List(items) => items.iter().any(expr_has_exists_or_agg),
+        LogicalExpr::List(items) | LogicalExpr::Coalesce(items) => {
+            items.iter().any(expr_has_exists_or_agg)
+        }
         LogicalExpr::Dict(entries) => entries.iter().any(|(_, v)| expr_has_exists_or_agg(v)),
     }
 }

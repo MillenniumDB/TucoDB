@@ -534,6 +534,10 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 let arg = self.parse_single_fn_arg("LEN", span)?;
                 Ok(LogicalExpr::Len(Box::new(arg)))
             }
+            "COALESCE" => {
+                let args = self.parse_coalesce_fn_args(span)?;
+                Ok(LogicalExpr::Coalesce(args))
+            }
             "NORMALIZE" => {
                 let (expr, form) = self.parse_normalize_fn_args(span)?;
                 Ok(LogicalExpr::Normalize {
@@ -690,6 +694,22 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 msg, span.line, span.col
             )
         })
+    }
+
+    fn parse_coalesce_fn_args(&mut self, span: Span) -> Result<Vec<LogicalExpr>, String> {
+        if self.peek().kind == TokenKind::RPar {
+            return Err(format!(
+                "COALESCE() requires at least 1 argument at line {}, col {}",
+                span.line, span.col
+            ));
+        }
+        let mut args = vec![self.parse(0)?];
+        while self.peek().kind == TokenKind::Comma {
+            self.advance();
+            args.push(self.parse(0)?);
+        }
+        self.expect(&TokenKind::RPar)?;
+        Ok(args)
     }
 
     fn parse_two_fn_args(
@@ -1614,6 +1634,50 @@ mod tests {
         for (input, expected_err) in [
             ("LEN()", "requires 1 argument"),
             ("LEN(?x, ?y)", "accepts exactly 1 argument"),
+        ] {
+            let mut lexer = Lexer::new(input);
+            let tokens = lexer.tokenize().expect("lexing failed");
+            let mut pos = 0;
+            let mut vm = VarManager::new();
+            let res = ExprParser::new(&tokens, &mut pos, &mut vm).parse(0);
+            assert!(res.is_err(), "Expected error for '{}'", input);
+            assert!(
+                res.unwrap_err().contains(expected_err),
+                "Unexpected error for '{}'",
+                input
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_coalesce_function() {
+        let (expr, var_mgr) = parse_test_expr(r#"COALESCE(?x.a, ?x.b, "default")"#);
+        let x = var_mgr.vars()[0].clone();
+        assert_eq!(
+            expr,
+            LogicalExpr::Coalesce(vec![
+                LogicalExpr::Property {
+                    var: x.clone(),
+                    key: "a".to_string(),
+                },
+                LogicalExpr::Property {
+                    var: x,
+                    key: "b".to_string(),
+                },
+                LogicalExpr::Literal(Value::string("default")),
+            ])
+        );
+
+        let (expr_single, var_mgr2) = parse_test_expr("coalesce(?p)");
+        let p = var_mgr2.vars()[0].clone();
+        assert_eq!(
+            expr_single,
+            LogicalExpr::Coalesce(vec![LogicalExpr::Var(p)])
+        );
+
+        for (input, expected_err) in [
+            ("COALESCE()", "requires at least 1 argument"),
+            ("COALESCE(?x,)", "Unexpected token"),
         ] {
             let mut lexer = Lexer::new(input);
             let tokens = lexer.tokenize().expect("lexing failed");

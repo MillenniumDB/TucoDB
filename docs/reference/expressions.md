@@ -27,7 +27,7 @@ Operators are listed from **highest precedence** (binds tightest) to **lowest pr
 
 | Precedence (Binding Power) | Operator(s) | Fixity / Associativity | Category |
 | :---: | :--- | :--- | :--- |
-| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `STR(<expr>)`, `LEN(<expr>)`, `NORMALIZE(<expr>[, <form>])`, `REGEX(<text>, <pattern>[, <flags>])`, `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`, `(expr)` | Atomic / Call / Grouping | Primary |
+| Primary | Literals, `?var`, `NodeName` (`I1`, `_n<id>`, `0x...`, UUID), `_e<id>`, `LABELS(<expr>)`, `PROPERTIES(<expr>)`, `STR(<expr>)`, `LEN(<expr>)`, `COALESCE(<expr1>[, ...])`, `NORMALIZE(<expr>[, <form>])`, `REGEX(<text>, <pattern>[, <flags>])`, `EDIT_DISTANCE(<expr1>, <expr2>[, <metric>])`, `(expr)` | Atomic / Call / Grouping | Primary |
 | 80 | `.key` | Postfix | Property access |
 | 60 | `+expr`, `-expr` | Prefix (unary) | Unary sign |
 | 55 | `*`, `/`, `%` | Infix, left-associative | Arithmetic (multiplicative) |
@@ -213,6 +213,24 @@ RETURN ?i, ?i.name, LEN(?i.name) AS ?name_len, LEN(PROPERTIES(?i)) AS ?prop_coun
 MATCH (A)=[ALL SHORTEST WALKS ?p :Knows*]=>(?b)
 WHERE LEN(?p) <= 3
 RETURN ?b, LEN(?p) AS ?hops
+```
+
+#### `COALESCE(<expr1>[, <expr2>, ...])`
+
+- **Syntax:** `COALESCE(<expr1>[, <expr2>, ...])` (case-insensitive function name, 1 or more arguments)
+- **Behavior:**
+  - Evaluates arguments left to right with **short-circuiting** and returns the first argument that is not `null`.
+  - Returns `null` if every argument evaluates to `null`.
+  - Checks `IS NOT NULL` rather than [truthiness](#3-truthiness-rules): falsy non-null values (`0`, `0.0`, `false`, `""`, `[]`, `{}`) are returned immediately and do **not** fall through to later arguments.
+  - Usable anywhere an expression is accepted (`RETURN`, `LET`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `INSERT`, and `SET`).
+
+**Examples:**
+```mql
+MATCH (?i :Item)
+LET ?display = COALESCE(?i.note, ?i.tag, ?i.name, "unnamed")
+WHERE COALESCE(?i.count, 0) >= 0
+ORDER BY COALESCE(?i.score, -1.0) DESC
+RETURN ?i, ?display, COALESCE(?i.active, true) AS ?is_active
 ```
 
 #### `NORMALIZE(<expr>[, <form>])`

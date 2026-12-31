@@ -93,7 +93,7 @@ RETURN ?p.name
 | Logic | `AND`, `OR`, `NOT` |
 | Arithmetic | `+`, `-`, `*`, `/`, `%` |
 | Null tests | `IS NULL`, `IS NOT NULL` |
-| Functions | `LABELS`, `PROPERTIES`, `STR`, `LEN`, `NORMALIZE`, `REGEX`, `EDIT_DISTANCE`, and the vector distance functions |
+| Functions | `LABELS`, `PROPERTIES`, `STR`, `LEN`, `COALESCE`, `NORMALIZE`, `REGEX`, `EDIT_DISTANCE`, and the vector distance functions |
 | Literals | `"text"`, `42`, `2.5`, `true`, `null`, `[1, 2]`, `{a: 1, "b": "hi"}`, `decimal("19.99")`, `date("2024-05-01")`, `datetime(...)`, `time(...)`, `tensor([0.1, 0.2])` |
 
 `LET` names a computed value so you can reuse it:

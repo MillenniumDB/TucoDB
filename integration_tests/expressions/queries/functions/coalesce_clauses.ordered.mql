@@ -1,0 +1,6 @@
+MATCH (?i :Item)
+LET ?eff_active = COALESCE(?i.active, true)
+GROUP BY ?eff_active
+HAVING COALESCE(SUM(?i.count), 0) > 0
+ORDER BY ?eff_active DESC
+RETURN ?eff_active, COUNT(*) AS ?n, SUM(COALESCE(?i.count, 0)) AS ?total

@@ -1,0 +1,12 @@
+RETURN
+    COALESCE(42) AS ?single,
+    COALESCE(null) AS ?single_null,
+    COALESCE(null, null, "fallback") AS ?skip_nulls,
+    COALESCE(null, null) AS ?all_null,
+    coalesce(0, 99) AS ?zero_int,
+    Coalesce(0.0, 9.5) AS ?zero_dbl,
+    COALESCE(false, true) AS ?false_bool,
+    COALESCE("", "nonempty") AS ?empty_str,
+    COALESCE([], [1]) AS ?empty_list,
+    COALESCE({}, {a: 1}) AS ?empty_dict,
+    COALESCE(null, COALESCE(null, "nested"), "outer") AS ?nested
