@@ -7,14 +7,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::catalog::stats::IndexTarget;
-use crate::catalog::{GraphCatalog, Value};
-use crate::error::Result;
+use crate::catalog::{GraphCatalog, GraphSlot, NodeName, Value};
+use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_id_iter::ProfiledBindingIdIter;
 use crate::query::executor::binding_iter::assign_properties::PropertyRequest;
 use crate::query::executor::binding_iter::{
     AssignProperties, BGPIter, BindingIter, Bm25SearchScan, DescribeIter, DistinctHash,
-    EmptyBindingIter, ExprEvaluator, Filter, HashGroupBy, HashJoin, HashJoinKind,
+    EmptyBindingIter, ExprEvaluator, Filter, GraphScopeIter, HashGroupBy, HashJoin, HashJoinKind,
     IndexLeftOuterJoin, IndexNestedLoopJoin, OrderBy, OrderedPropertyScan, PhysicalAggregate,
     ProcedureRows, ProfiledBindingIter, SemiAntiJoin, ShowBm25IndexesIter, ShowIndexesIter,
     ShowTextIndexesIter, SingleResultBindingIter, Slice, TensorTopKScan, TopK, UnionIter,
@@ -23,11 +23,13 @@ use crate::query::expr::{
     AddExpr, AndExpr, BindingExpr, Bm25IndexArg, Bm25ScoreExpr, CoalesceExpr, ConstantExpr,
     DictExpr, DivExpr, EditDistanceExpr, EditDistanceMetric, EqExpr, ExistsExpr, GtExpr, GteExpr,
     LabelsExpr, LenExpr, ListExpr, LtExpr, LteExpr, ModExpr, MulExpr, NormalizeExpr, NormalizeForm,
-    NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, RegexExpr, StrExpr, SubExpr,
+    NotEqExpr, NotExpr, OrExpr, ParamExpr, PropertiesExpr, RegexExpr, ScopedEdgeLiteralExpr,
+    ScopedLabelsExpr, ScopedPropertiesExpr, ScopedPropertyExpr, StrExpr, SubExpr,
     TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg, VarExpr, compile_regex,
 };
 use crate::query::logical::expr::{AggregateKind, LogicalExpr};
-use crate::query::logical::op::Op;
+use crate::query::logical::graph::{GraphRef, op_is_self_contained_in_slot, resolve_ref_to_slot};
+use crate::query::logical::op::{DescribeTarget, Op};
 use crate::query::logical::pattern::VarOr;
 pub use crate::query::optimizer::join_order::{GreedyOptimizer, LeapfrogOptimizer};
 pub use crate::query::optimizer::plan::Plan;
@@ -40,6 +42,7 @@ pub use crate::query::optimizer::rewriter::rewrite_logical_plan;
 use crate::query::params::Params;
 use crate::query::procedures::{ArgExpr, CallArgs, Run};
 use crate::query::var::{Var, VarManager, VarType};
+use crate::workspace::GraphContextEntry;
 
 type PreparedOrderCriteria = (Box<dyn BindingIter>, Vec<(Var, bool)>);
 
@@ -87,6 +90,16 @@ pub struct Optimizer {
     referenced_anon_vars: Option<HashSet<Var>>,
     /// Per-query usage classification for `VarType::Path` variables (`None` = conservative `Full`).
     path_var_usage: Option<HashMap<Var, PathVarUsage>>,
+    /// Multi-graph execution slots indexed by [`GraphSlot`] (`None` for single-graph queries).
+    graphs: Option<Arc<Vec<GraphContextEntry>>>,
+    /// Maps canonical graph names, aliases, and `$param` strings (`"$src"`) to their [`GraphSlot`].
+    ref_to_slot: HashMap<String, GraphSlot>,
+    /// Slot for `"default"` / ambient default graph, if configured.
+    default_slot: Option<GraphSlot>,
+    /// Active [`GraphSlot`] when lowering inside an `Op::GraphScope`.
+    active_slot: Option<GraphSlot>,
+    /// `true` while lowering inside a self-contained single-graph subtree wrapped by `GraphScopeIter`.
+    inside_graph_scope: bool,
     profile: bool,
 }
 
@@ -107,8 +120,56 @@ impl Optimizer {
             entity_properties_var_cache: HashMap::new(),
             referenced_anon_vars: None,
             path_var_usage: None,
+            graphs: None,
+            ref_to_slot: HashMap::new(),
+            default_slot: None,
+            active_slot: None,
+            inside_graph_scope: false,
             profile: false,
         }
+    }
+
+    /// Creates an optimizer configured for multi-graph (or workspace-scoped) execution.
+    pub fn with_graphs(
+        catalog: Arc<GraphCatalog>,
+        var_manager: VarManager,
+        graphs: Arc<Vec<GraphContextEntry>>,
+        ref_to_slot: HashMap<String, GraphSlot>,
+        default_slot: Option<GraphSlot>,
+    ) -> Self {
+        let mut opt = Self::new(catalog, var_manager);
+        opt.graphs = Some(graphs);
+        opt.ref_to_slot = ref_to_slot;
+        opt.default_slot = default_slot;
+        opt.active_slot = default_slot;
+        opt
+    }
+
+    #[inline]
+    fn is_multi_graph(&self) -> bool {
+        self.graphs.as_ref().is_some_and(|g| g.len() > 1)
+    }
+
+    fn resolve_graph_slot(
+        &self,
+        gref: &GraphRef,
+        resolved_name: Option<&str>,
+    ) -> Result<(GraphSlot, Arc<str>, Arc<GraphCatalog>)> {
+        let slot = resolve_ref_to_slot(gref, &self.ref_to_slot, self.default_slot)
+            .or_else(|| resolved_name.and_then(|rn| self.ref_to_slot.get(rn).copied()))
+            .ok_or_else(|| {
+                DatabaseError::QueryExecution(format!(
+                    "Graph '{}' is not attached to this workspace/query",
+                    gref
+                ))
+            })?;
+        let graphs = self.graphs.as_ref().ok_or_else(|| {
+            DatabaseError::QueryExecution("Multi-graph execution requires a GraphWorkspace".into())
+        })?;
+        let entry = graphs.get(slot.index()).ok_or_else(|| {
+            DatabaseError::QueryExecution(format!("Invalid graph slot {}", slot.0))
+        })?;
+        Ok((slot, Arc::clone(&entry.name), Arc::clone(&entry.catalog)))
     }
 
     fn path_var_usage(&self, var: &Var) -> PathVarUsage {
@@ -175,7 +236,11 @@ impl Optimizer {
     }
 
     pub fn create_context(&self) -> ExecutionContext {
-        self.var_manager.create_context(self.catalog.clone())
+        let ctx = self.var_manager.create_context(self.catalog.clone());
+        match &self.graphs {
+            Some(g) => ctx.with_graphs(Arc::clone(g)),
+            None => ctx,
+        }
     }
 
     pub fn get_property_var(&self, var: &Var, key: &str) -> Option<&Var> {
@@ -308,14 +373,32 @@ impl Optimizer {
                 let prop_var = self.request_property(var.clone(), key);
                 Ok(Box::new(VarExpr::new(prop_var)))
             }
-            LogicalExpr::Qualified { .. } | LogicalExpr::QualifiedProperty { .. } => {
-                Err(crate::error::DatabaseError::QueryExecution(
-                    "Multi-graph qualified expressions (@graph) require multi-graph execution (Milestone 3)"
-                        .into(),
-                ))
+            LogicalExpr::Qualified { target, graph } => {
+                let (slot, gname, _) = self.resolve_graph_slot(graph, None)?;
+                if let LogicalExpr::Literal(Value::Edge(eid)) = target.as_ref() {
+                    return Ok(Box::new(ScopedEdgeLiteralExpr::new(slot, gname, eid.id)));
+                }
+                self.lower_expr(target)
+            }
+            LogicalExpr::QualifiedProperty { target, graph, key } => {
+                let (slot, gname, _) = self.resolve_graph_slot(graph, None)?;
+                let target_expr = self.lower_expr(target)?;
+                Ok(Box::new(ScopedPropertyExpr::new(
+                    target_expr,
+                    slot,
+                    gname,
+                    key.clone(),
+                )))
             }
             LogicalExpr::Labels(inner) => {
-                if let LogicalExpr::Var(var) = inner.as_ref() {
+                if let LogicalExpr::Qualified { target, graph } = inner.as_ref() {
+                    let (slot, gname, _) = self.resolve_graph_slot(graph, None)?;
+                    Ok(Box::new(ScopedLabelsExpr::new(
+                        self.lower_expr(target)?,
+                        slot,
+                        gname,
+                    )))
+                } else if let LogicalExpr::Var(var) = inner.as_ref() {
                     let labels_var = self.request_labels(var.clone());
                     Ok(Box::new(VarExpr::new(labels_var)))
                 } else {
@@ -323,7 +406,14 @@ impl Optimizer {
                 }
             }
             LogicalExpr::Properties(inner) => {
-                if let LogicalExpr::Var(var) = inner.as_ref() {
+                if let LogicalExpr::Qualified { target, graph } = inner.as_ref() {
+                    let (slot, gname, _) = self.resolve_graph_slot(graph, None)?;
+                    Ok(Box::new(ScopedPropertiesExpr::new(
+                        self.lower_expr(target)?,
+                        slot,
+                        gname,
+                    )))
+                } else if let LogicalExpr::Var(var) = inner.as_ref() {
                     let props_var = self.request_entity_properties(var.clone());
                     Ok(Box::new(VarExpr::new(props_var)))
                 } else {
@@ -437,12 +527,19 @@ impl Optimizer {
                 k1,
                 b,
             } => {
+                let (obj_expr, target_catalog, target_slot) =
+                    if let LogicalExpr::Qualified { target, graph } = object.as_ref() {
+                        let (slot, _, cat) = self.resolve_graph_slot(graph, None)?;
+                        (self.lower_expr(target)?, cat, Some(slot))
+                    } else {
+                        (self.lower_expr(object)?, self.catalog.clone(), None)
+                    };
                 // A literal index name resolves at plan time so a typo errors immediately
                 // (same message as CALL BM25_SEARCH); dynamic names resolve per row.
                 let index_arg = match index_name.as_ref() {
                     LogicalExpr::Literal(Value::String(name)) => {
-                        let Some((meta, idx)) = self.catalog.get_bm25_index(name) else {
-                            return Err(crate::error::DatabaseError::QueryExecution(format!(
+                        let Some((meta, idx)) = target_catalog.get_bm25_index(name) else {
+                            return Err(DatabaseError::QueryExecution(format!(
                                 "BM25 index \"{}\" does not exist",
                                 name
                             )));
@@ -456,13 +553,17 @@ impl Optimizer {
                     }
                     _ => Bm25IndexArg::Dynamic(self.lower_expr(index_name)?),
                 };
-                Ok(Box::new(Bm25ScoreExpr::new(
-                    self.lower_expr(object)?,
+                let expr = Bm25ScoreExpr::new(
+                    obj_expr,
                     index_arg,
                     self.lower_expr(query)?,
                     k1.as_ref().map(|e| self.lower_expr(e)).transpose()?,
                     b.as_ref().map(|e| self.lower_expr(e)).transpose()?,
-                )))
+                );
+                Ok(Box::new(match target_slot {
+                    Some(slot) => expr.with_graph_slot(slot),
+                    None => expr,
+                }))
             }
             LogicalExpr::Regex {
                 text,
@@ -501,7 +602,22 @@ impl Optimizer {
                     }
                 }
             }
-            LogicalExpr::Literal(val) => Ok(Box::new(ConstantExpr::new(val.clone()))),
+            LogicalExpr::Literal(val) => {
+                // In the outer multi-graph layer (outside any single-graph GraphScopeIter),
+                // nodes are represented as portable `Value::NodeName` rather than local `NodeId`,
+                // so convert fixed node literals to match `==` / ordering comparisons.
+                if self.is_multi_graph()
+                    && !self.inside_graph_scope
+                    && let Value::Node(nid) = val
+                {
+                    let name = self
+                        .catalog
+                        .get_node_name_typed(*nid)?
+                        .unwrap_or(NodeName::Uint64(nid.id));
+                    return Ok(Box::new(ConstantExpr::new(Value::NodeName(Arc::new(name)))));
+                }
+                Ok(Box::new(ConstantExpr::new(val.clone())))
+            }
             LogicalExpr::List(items) => {
                 let lowered = items
                     .iter()
@@ -601,6 +717,9 @@ impl Optimizer {
         right: &Op,
         kind: HashJoinKind,
     ) -> Result<Option<Box<dyn BindingIter>>> {
+        if self.is_multi_graph() && !self.inside_graph_scope {
+            return Ok(None);
+        }
         let outer_bound = self.safe_assigned_vars.clone();
         let left_all = left.get_all_vars();
         let mut left_avail = outer_bound.clone();
@@ -1054,7 +1173,85 @@ impl Optimizer {
         self.optimize_with_params(op, &Params::new())
     }
 
+    fn optimize_self_contained_scope(
+        &mut self,
+        slot: GraphSlot,
+        graph_name: Arc<str>,
+        target_catalog: Arc<GraphCatalog>,
+        child: &Op,
+        export_portable: bool,
+    ) -> Result<Box<dyn BindingIter>> {
+        let outer_bound = self.safe_assigned_vars.clone();
+        let input_vars: Vec<Var> = child
+            .get_referenced_vars()
+            .into_iter()
+            .filter(|v| outer_bound.contains(v))
+            .collect();
+
+        let prev_cat = std::mem::replace(&mut self.catalog, target_catalog);
+        let prev_slot = self.active_slot.replace(slot);
+        let prev_inside = std::mem::replace(&mut self.inside_graph_scope, true);
+        let saved_pending_props = std::mem::take(&mut self.pending_properties);
+        let saved_pending_labels = std::mem::take(&mut self.pending_labels);
+        let saved_pending_ent_props = std::mem::take(&mut self.pending_entity_properties);
+
+        let child_res = self
+            .optimize_inner(child)
+            .map(|it| self.apply_pending_properties(it));
+
+        self.pending_properties = saved_pending_props;
+        self.pending_labels = saved_pending_labels;
+        self.pending_entity_properties = saved_pending_ent_props;
+        self.inside_graph_scope = prev_inside;
+        self.active_slot = prev_slot;
+        self.catalog = prev_cat;
+
+        let child_iter = child_res?;
+        let input_set: HashSet<&Var> = input_vars.iter().collect();
+        let export_vars: Vec<Var> = child
+            .get_all_vars()
+            .into_iter()
+            .filter(|v| !input_set.contains(v))
+            .collect();
+
+        Ok(self.wrap_iter(Box::new(GraphScopeIter::new(
+            slot,
+            graph_name,
+            child_iter,
+            input_vars,
+            export_vars,
+            export_portable,
+        ))))
+    }
+
     fn optimize_inner(&mut self, op: &Op) -> Result<Box<dyn BindingIter>> {
+        // In multi-graph mode, wrap any maximal self-contained single-graph pattern subtree
+        // (e.g., a bare BGP or `Where(BGP, ...)` under an ambient `USE` / `default` graph)
+        // inside a `GraphScopeIter` that switches `ctx.catalog` and exports portable values.
+        if self.is_multi_graph()
+            && !self.inside_graph_scope
+            && !matches!(
+                op,
+                Op::GraphScope { .. }
+                    | Op::UnitTable
+                    | Op::Return { .. }
+                    | Op::OrderBy { .. }
+                    | Op::TopK { .. }
+                    | Op::GroupBy { .. }
+                    | Op::Having { .. }
+                    | Op::Union { .. }
+                    | Op::Explain { .. }
+                    | Op::Update { .. }
+                    | Op::Describe { .. }
+            )
+            && let Some(slot) = self.active_slot
+            && op_is_self_contained_in_slot(op, slot, &self.ref_to_slot, self.default_slot)
+            && let Some(graphs) = &self.graphs
+            && let Some(entry) = graphs.get(slot.index()).cloned()
+        {
+            return self.optimize_self_contained_scope(slot, entry.name, entry.catalog, op, true);
+        }
+
         match op {
             Op::BasicGraphPattern(bgp) => {
                 let Some(mut base_plans) = self.build_bgp_base_plans(bgp)? else {
@@ -1616,10 +1813,78 @@ impl Optimizer {
                 }
                 Ok(self.wrap_iter(iter))
             }
-            Op::GraphScope { .. } => Err(crate::error::DatabaseError::QueryExecution(
-                "Multi-graph USE / GRAPH execution requires GraphWorkspace planning (Milestone 3)"
-                    .into(),
-            )),
+            Op::GraphScope {
+                graph,
+                alias,
+                resolved_name,
+                slot: explicit_slot,
+                op: child,
+            } => {
+                let (target_slot, target_name, target_cat) = if let Some(s) = explicit_slot {
+                    let graphs = self.graphs.as_ref().ok_or_else(|| {
+                        DatabaseError::QueryExecution(
+                            "Multi-graph execution requires a GraphWorkspace".into(),
+                        )
+                    })?;
+                    let entry = graphs.get(s.index()).ok_or_else(|| {
+                        DatabaseError::QueryExecution(format!("Invalid graph slot {}", s.0))
+                    })?;
+                    (*s, Arc::clone(&entry.name), Arc::clone(&entry.catalog))
+                } else {
+                    self.resolve_graph_slot(graph, resolved_name.as_deref())?
+                };
+
+                let prev_alias = alias
+                    .as_ref()
+                    .map(|a| (a.clone(), self.ref_to_slot.insert(a.clone(), target_slot)));
+
+                let res = if !self.is_multi_graph() {
+                    // Single-graph USE / GRAPH: switch catalog with zero portable-value overhead
+                    // (keeps `_e0` and single-graph fast path!).
+                    let prev_cat = std::mem::replace(&mut self.catalog, target_cat);
+                    let prev_slot = self.active_slot.replace(target_slot);
+                    let r = self.optimize_inner(child);
+                    self.active_slot = prev_slot;
+                    self.catalog = prev_cat;
+                    r
+                } else if !self.inside_graph_scope
+                    && op_is_self_contained_in_slot(
+                        child,
+                        target_slot,
+                        &self.ref_to_slot,
+                        self.default_slot,
+                    )
+                {
+                    self.optimize_self_contained_scope(
+                        target_slot,
+                        target_name,
+                        target_cat,
+                        child,
+                        true,
+                    )
+                } else {
+                    // Outer `USE` or `GRAPH` containing nested other-graph references: set ambient
+                    // slot/catalog and let each maximal single-graph subtree wrap itself.
+                    let prev_cat = std::mem::replace(&mut self.catalog, target_cat);
+                    let prev_slot = self.active_slot.replace(target_slot);
+                    let r = self.optimize_inner(child);
+                    self.active_slot = prev_slot;
+                    self.catalog = prev_cat;
+                    r
+                };
+
+                if let Some((a, old)) = prev_alias {
+                    match old {
+                        Some(v) => {
+                            self.ref_to_slot.insert(a, v);
+                        }
+                        None => {
+                            self.ref_to_slot.remove(&a);
+                        }
+                    }
+                }
+                res
+            }
             Op::ShowIndexes { out_vars, .. } => {
                 for v in out_vars {
                     self.safe_assigned_vars.insert(v.clone());
@@ -1657,14 +1922,23 @@ impl Optimizer {
                 for v in out_vars {
                     self.safe_assigned_vars.insert(v.clone());
                 }
-                Ok(self.wrap_iter(Box::new(DescribeIter::new(
+                let mut iter = DescribeIter::new(
                     child,
                     target.clone(),
                     flags.clone(),
                     out_vars.clone(),
                     *limit,
                     *offset,
-                ))))
+                );
+                if let DescribeTarget::Qualified { graph, .. } = target {
+                    let (slot, _, _) = self.resolve_graph_slot(graph, None)?;
+                    iter = iter.with_graph_slot(slot);
+                } else if let Some(slot) = self.active_slot
+                    && self.is_multi_graph()
+                {
+                    iter = iter.with_graph_slot(slot);
+                }
+                Ok(self.wrap_iter(Box::new(iter)))
             }
         }
     }

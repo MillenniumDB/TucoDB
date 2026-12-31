@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use crate::catalog::{EdgeId, GraphCatalog, IndexTarget, NodeId, Value};
+use crate::catalog::{EdgeId, GraphCatalog, GraphSlot, IndexTarget, NodeId, Value};
 use crate::error::{DatabaseError, Result};
 use crate::query::context::InterruptHook;
 use crate::query::executor::binding::Binding;
@@ -15,6 +15,7 @@ use crate::query::params::Params;
 use crate::query::var::{Var, VarManager};
 use crate::storage::sparse_search::{Bm25Config, StopwordList};
 use crate::storage::text_search::{NormalizeType, TextIndexConfig, TokenizeType};
+use crate::workspace::GraphContextEntry;
 
 /// Counters summarizing the graph mutations performed by an MQL update statement or transaction.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -180,8 +181,60 @@ pub fn execute_update_with_hook(
     cancel_token: Arc<AtomicBool>,
     interrupt_hook: Option<InterruptHook>,
 ) -> Result<MutationSummary> {
-    let mut optimizer = Optimizer::new(catalog.clone(), var_mgr);
+    let optimizer = Optimizer::new(catalog.clone(), var_mgr);
+    execute_update_with_optimizer(
+        catalog,
+        optimizer,
+        input,
+        actions,
+        params,
+        cancel_token,
+        interrupt_hook,
+    )
+}
 
+/// Executes a multi-graph ETL update statement (reading from any number of attached graphs in
+/// `graphs`, mutating only the single write target `catalog`).
+#[allow(clippy::too_many_arguments)]
+pub fn execute_update_with_graphs(
+    write_catalog: Arc<GraphCatalog>,
+    graphs: Arc<Vec<GraphContextEntry>>,
+    ref_to_slot: HashMap<String, GraphSlot>,
+    default_slot: Option<GraphSlot>,
+    var_mgr: VarManager,
+    input: Option<&Op>,
+    actions: &[UpdateAction],
+    params: Arc<Params>,
+    cancel_token: Arc<AtomicBool>,
+    interrupt_hook: Option<InterruptHook>,
+) -> Result<MutationSummary> {
+    let optimizer = Optimizer::with_graphs(
+        write_catalog.clone(),
+        var_mgr,
+        graphs,
+        ref_to_slot,
+        default_slot,
+    );
+    execute_update_with_optimizer(
+        write_catalog,
+        optimizer,
+        input,
+        actions,
+        params,
+        cancel_token,
+        interrupt_hook,
+    )
+}
+
+fn execute_update_with_optimizer(
+    catalog: Arc<GraphCatalog>,
+    mut optimizer: Optimizer,
+    input: Option<&Op>,
+    actions: &[UpdateAction],
+    params: Arc<Params>,
+    cancel_token: Arc<AtomicBool>,
+    interrupt_hook: Option<InterruptHook>,
+) -> Result<MutationSummary> {
     // 1. Optimize input query (if any) before lowering action expressions so property requests attach cleanly
     let base_iter = if let Some(input_op) = input {
         Some(optimizer.optimize(input_op)?)
@@ -408,7 +461,15 @@ pub fn execute_update_with_hook(
                 }
                 LoweredAction::SetProperty { target, key, value } => {
                     let val = value.eval(&ctx)?.into_owned();
-                    match ctx.binding.get(target).clone() {
+                    let resolved = match ctx.binding.get(target).clone() {
+                        Value::NodeName(name) => match catalog.get_node_by_name(&name)? {
+                            Some(nid) => Value::Node(nid),
+                            None => Value::Null,
+                        },
+                        Value::ScopedEdge(_, eid) => Value::Edge(eid),
+                        other => other,
+                    };
+                    match resolved {
                         Value::Node(nid) => {
                             if deleted_nodes_in_stmt.contains(&nid.id) {
                                 continue;
@@ -441,7 +502,14 @@ pub fn execute_update_with_hook(
                     }
                 }
                 LoweredAction::SetLabel { target, label } => {
-                    match ctx.binding.get(target).clone() {
+                    let resolved = match ctx.binding.get(target).clone() {
+                        Value::NodeName(name) => match catalog.get_node_by_name(&name)? {
+                            Some(nid) => Value::Node(nid),
+                            None => Value::Null,
+                        },
+                        other => other,
+                    };
+                    match resolved {
                         Value::Node(nid) => {
                             if deleted_nodes_in_stmt.contains(&nid.id) {
                                 continue;
@@ -460,7 +528,15 @@ pub fn execute_update_with_hook(
                     }
                 }
                 LoweredAction::RemoveProperty { target, key } => {
-                    match ctx.binding.get(target).clone() {
+                    let resolved = match ctx.binding.get(target).clone() {
+                        Value::NodeName(name) => match catalog.get_node_by_name(&name)? {
+                            Some(nid) => Value::Node(nid),
+                            None => Value::Null,
+                        },
+                        Value::ScopedEdge(_, eid) => Value::Edge(eid),
+                        other => other,
+                    };
+                    match resolved {
                         Value::Node(nid) => {
                             if deleted_nodes_in_stmt.contains(&nid.id) {
                                 continue;
@@ -487,7 +563,14 @@ pub fn execute_update_with_hook(
                     }
                 }
                 LoweredAction::RemoveLabel { target, label } => {
-                    match ctx.binding.get(target).clone() {
+                    let resolved = match ctx.binding.get(target).clone() {
+                        Value::NodeName(name) => match catalog.get_node_by_name(&name)? {
+                            Some(nid) => Value::Node(nid),
+                            None => Value::Null,
+                        },
+                        other => other,
+                    };
+                    match resolved {
                         Value::Node(nid) => {
                             if deleted_nodes_in_stmt.contains(&nid.id) {
                                 continue;
@@ -508,40 +591,52 @@ pub fn execute_update_with_hook(
                 LoweredAction::Delete { targets, detach } => {
                     for target in targets {
                         match target {
-                            DeleteTarget::Var(var) => match ctx.binding.get(var).clone() {
-                                Value::Node(nid) => {
-                                    if !deleted_nodes_in_stmt.insert(nid.id) {
-                                        continue;
+                            DeleteTarget::Var(var) => {
+                                let resolved = match ctx.binding.get(var).clone() {
+                                    Value::NodeName(name) => {
+                                        match catalog.get_node_by_name(&name)? {
+                                            Some(nid) => Value::Node(nid),
+                                            None => Value::Null,
+                                        }
                                     }
-                                    let out = catalog.delete_node(nid, *detach)?;
-                                    // DETACH also removed incident edges: later actions on them
-                                    // in this statement must be skipped like explicit deletes.
-                                    deleted_edges_in_stmt.extend(&out.deleted_edge_ids);
-                                    if out.deleted {
-                                        summary.nodes_deleted += 1;
-                                        summary.edges_deleted += out.edges_deleted;
-                                        summary.labels_removed += out.labels_removed;
-                                        summary.properties_removed += out.properties_removed;
+                                    Value::ScopedEdge(_, eid) => Value::Edge(eid),
+                                    other => other,
+                                };
+                                match resolved {
+                                    Value::Node(nid) => {
+                                        if !deleted_nodes_in_stmt.insert(nid.id) {
+                                            continue;
+                                        }
+                                        let out = catalog.delete_node(nid, *detach)?;
+                                        // DETACH also removed incident edges: later actions on them
+                                        // in this statement must be skipped like explicit deletes.
+                                        deleted_edges_in_stmt.extend(&out.deleted_edge_ids);
+                                        if out.deleted {
+                                            summary.nodes_deleted += 1;
+                                            summary.edges_deleted += out.edges_deleted;
+                                            summary.labels_removed += out.labels_removed;
+                                            summary.properties_removed += out.properties_removed;
+                                        }
+                                    }
+                                    Value::Edge(eid) => {
+                                        if !deleted_edges_in_stmt.insert(eid.id) {
+                                            continue;
+                                        }
+                                        let out = catalog.delete_edge(eid)?;
+                                        if out.deleted {
+                                            summary.edges_deleted += 1;
+                                            summary.properties_removed += out.properties_removed;
+                                        }
+                                    }
+                                    Value::Null => {}
+                                    other => {
+                                        return Err(DatabaseError::QueryExecution(format!(
+                                            "DELETE {} requires a node or edge, found {:?}",
+                                            var, other
+                                        )));
                                     }
                                 }
-                                Value::Edge(eid) => {
-                                    if !deleted_edges_in_stmt.insert(eid.id) {
-                                        continue;
-                                    }
-                                    let out = catalog.delete_edge(eid)?;
-                                    if out.deleted {
-                                        summary.edges_deleted += 1;
-                                        summary.properties_removed += out.properties_removed;
-                                    }
-                                }
-                                Value::Null => {}
-                                other => {
-                                    return Err(DatabaseError::QueryExecution(format!(
-                                        "DELETE {} requires a node or edge, found {:?}",
-                                        var, other
-                                    )));
-                                }
-                            },
+                            }
                             DeleteTarget::Node(name) => {
                                 if let Some(nid) = catalog.get_node_by_name(name)? {
                                     if !deleted_nodes_in_stmt.insert(nid.id) {
@@ -651,6 +746,13 @@ fn resolve_or_create_insert_node(
                 )))
             }
             Value::Node(nid) => Ok(nid),
+            Value::NodeName(name) => {
+                let (nid, created) = catalog.get_or_create_node(&name)?;
+                if created {
+                    summary.nodes_created += 1;
+                }
+                Ok(nid)
+            }
             Value::Null => {
                 let nid = catalog.create_anonymous_node()?;
                 summary.nodes_created += 1;

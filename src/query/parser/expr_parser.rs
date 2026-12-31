@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
@@ -29,6 +29,8 @@ pub struct ExprParser<'a, 'b> {
     var_mgr: &'b mut VarManager,
     catalog: Option<&'b GraphCatalog>,
     catalog_arc: Option<Arc<GraphCatalog>>,
+    catalogs: Option<&'b HashMap<String, Arc<GraphCatalog>>>,
+    graph_aliases: Option<&'b HashMap<String, String>>,
     params: Option<&'b Params>,
     depth: usize,
 }
@@ -41,6 +43,8 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             var_mgr,
             catalog: None,
             catalog_arc: None,
+            catalogs: None,
+            graph_aliases: None,
             params: None,
             depth: 0,
         }
@@ -58,6 +62,8 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             var_mgr,
             catalog,
             catalog_arc: None,
+            catalogs: None,
+            graph_aliases: None,
             params: None,
             depth: 0,
         }
@@ -76,9 +82,21 @@ impl<'a, 'b> ExprParser<'a, 'b> {
             var_mgr,
             catalog: None,
             catalog_arc,
+            catalogs: None,
+            graph_aliases: None,
             params,
             depth: 0,
         }
+    }
+
+    pub(crate) fn with_graphs(
+        mut self,
+        catalogs: Option<&'b HashMap<String, Arc<GraphCatalog>>>,
+        graph_aliases: &'b HashMap<String, String>,
+    ) -> Self {
+        self.catalogs = catalogs;
+        self.graph_aliases = Some(graph_aliases);
+        self
     }
 
     pub(crate) fn with_depth(mut self, depth: usize) -> Self {
@@ -289,6 +307,8 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     self.pos,
                     self.var_mgr,
                     self.catalog_arc.clone(),
+                    self.catalogs,
+                    self.graph_aliases,
                     self.params,
                     self.depth,
                 )?;

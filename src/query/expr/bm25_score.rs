@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use crate::catalog::GraphSlot;
 use crate::catalog::stats::IndexTarget;
 use crate::catalog::value::Value;
 use crate::error::{DatabaseError, Result};
@@ -62,6 +63,7 @@ pub struct Bm25ScoreExpr {
     query: Box<dyn BindingExpr>,
     k1: Option<Box<dyn BindingExpr>>,
     b: Option<Box<dyn BindingExpr>>,
+    graph_slot: Option<GraphSlot>,
     cache: Mutex<Option<CachedPrepared>>,
 }
 
@@ -79,8 +81,14 @@ impl Bm25ScoreExpr {
             query,
             k1,
             b,
+            graph_slot: None,
             cache: Mutex::new(None),
         }
+    }
+
+    pub fn with_graph_slot(mut self, slot: GraphSlot) -> Self {
+        self.graph_slot = Some(slot);
+        self
     }
 }
 
@@ -123,6 +131,16 @@ fn eval_param(
 
 impl BindingExpr for Bm25ScoreExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
+        let catalog = match self.graph_slot {
+            Some(slot) => ctx.catalog_for(slot).ok_or_else(|| {
+                DatabaseError::QueryExecution(format!(
+                    "Graph slot {} is not attached to ExecutionContext",
+                    slot.0
+                ))
+            })?,
+            None => &ctx.catalog,
+        };
+
         // Resolve the index and validate query/k1/b upfront so invalid arguments always
         // error consistently, even when `object` is NULL or of the wrong entity kind.
         let (index_name, index_target, property_key, idx) = match &self.index {
@@ -144,7 +162,7 @@ impl BindingExpr for Bm25ScoreExpr {
                         "BM25_SCORE() index name must be a string".into(),
                     ));
                 };
-                let Some((meta, idx)) = ctx.catalog.get_bm25_index(name) else {
+                let Some((meta, idx)) = catalog.get_bm25_index(name) else {
                     return Err(DatabaseError::QueryExecution(format!(
                         "BM25 index \"{}\" does not exist",
                         name
@@ -192,7 +210,14 @@ impl BindingExpr for Bm25ScoreExpr {
         let object = self.object.eval(ctx)?;
         let (target, entity_id) = match &*object {
             Value::Node(nid) => (IndexTarget::NodeProperty, nid.id),
+            Value::NodeName(name) => match catalog.get_node_by_name(name)? {
+                Some(nid) => (IndexTarget::NodeProperty, nid.id),
+                None => return Ok(Cow::Owned(Value::Null)),
+            },
             Value::Edge(eid) => (IndexTarget::EdgeProperty, eid.id),
+            Value::ScopedEdge(eslot, eid) if self.graph_slot.is_none_or(|s| s == *eslot) => {
+                (IndexTarget::EdgeProperty, eid.id)
+            }
             _ => return Ok(Cow::Owned(Value::Null)),
         };
         if index_target != target {
@@ -208,9 +233,7 @@ impl BindingExpr for Bm25ScoreExpr {
 
         // Score 0: "indexed but no match" is 0.0; "not in the index" is NULL. An entity is
         // in the index exactly when its stored value analyzes to at least one kept token.
-        let value =
-            ctx.catalog
-                .get_entity_property(index_target, entity_id, property_key.as_ref())?;
+        let value = catalog.get_entity_property(index_target, entity_id, property_key.as_ref())?;
         match value {
             Some(v) if idx.has_indexable_content(&v) => Ok(Cow::Owned(Value::Double(0.0))),
             _ => Ok(Cow::Owned(Value::Null)),

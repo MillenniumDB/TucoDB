@@ -55,17 +55,17 @@ Inside a single-graph `BGPIter`, `BindingId` and `Value::Node(NodeId)` use 6-byt
 - [x] **Tests:** Exhaustive parser & negative error-case tests in `tests/parser_test.rs`.
 
 ### Milestone 3 — Physical Multi-Graph Execution, Cross-Graph Joins, & ETL Writes
-- [ ] **`GraphScopeIter`** (`src/query/executor/binding_iter/graph_scope.rs`):
+- [x] **`GraphScopeIter`** (`src/query/executor/binding_iter/graph_scope.rs`):
   - On `begin()`: resolves any incoming outer-bound `Value::NodeName` variables into `slot`-local `NodeId` via `catalog(slot)`'s `NameNode` B+Tree (short-circuiting to 0 rows if absent).
   - On `next()`: converts exported `NodeId` → cached `Value::NodeName`, tags exported edges/paths with `GraphSlot`.
-- [ ] **Optimizer & Rewriter** (`src/query/optimizer/mod.rs`, `src/query/optimizer/rewriter.rs`, `src/query/explain.rs`):
+- [x] **Optimizer, Scoped Expressions, & Workspace API** (`src/query/optimizer/mod.rs`, `src/query/expr/scoped.rs`, `src/query/expr/bm25_score.rs`, `src/query/expr/str_fn.rs`, `src/query/executor/binding_iter/describe.rs`, `src/workspace.rs`):
   - Switch active `self.catalog` when lowering `Op::GraphScope(slot, child)` so `LeapfrogOptimizer`, `GreedyOptimizer`, RPQs, and range scans run natively on each `.db`.
-  - Plan cross-graph joins between sibling `GraphScope` blocks via `HashJoin` (already `Value`-based) or a new `CrossGraphNameProbe` (`IndexNestedLoopJoin` probing `NameNode` in $O(|A| \log |B|)$ when one side is selective).
-  - Key lazy `AssignProperties` / `Labels` / `Properties` caches by `(Option<GraphSlot>, Var, Key)` so multiple `?p@finance.*` accesses share a single `NameNode` probe per row.
-  - Support multi-graph `OPTIONAL`, `EXISTS`/`NOT EXISTS`, `UNION [ALL]`, `GROUP BY`/`HAVING`, `DESCRIBE ?p@g`, direct `@other` enrichment, and `EXPLAIN [ANALYZE]` (`GraphScope(<name>)` omitted on single-graph queries).
-- [ ] **Cross-Graph ETL Updates** (`src/query/executor/update.rs`):
+  - Plan cross-graph joins between sibling `GraphScope` blocks via `HashJoin` (`Value`-based) and correlated `IndexNestedLoopJoin`/`IndexLeftOuterJoin`/`SemiAntiJoin` probing `GraphScopeIter`'s `NameNode` B+Tree.
+  - Lower `@graph`-qualified property, `LABELS`, `PROPERTIES`, `BM25_SCORE`, `DESCRIBE`, and edge literal expressions against `ctx.catalog_for(slot)`.
+  - Support multi-graph `OPTIONAL`, `EXISTS`/`NOT EXISTS`, `UNION [ALL]`, `GROUP BY`/`HAVING`, `DESCRIBE ?p@g`, direct `@other` enrichment, `EXPLAIN [ANALYZE]` (`GraphScope(<name>)` omitted on single-graph queries), and `GraphWorkspace::query`/`execute`/`explain`.
+- [x] **Cross-Graph ETL Updates** (`src/query/executor/update.rs`):
   - Allow reading from $N$ graphs in `MATCH`/`OPTIONAL`/`WHERE` while applying mutations atomically to the single write target's `WriteTransaction` (eager Halloween-safe read materialization).
-- [ ] **Tests:** Comprehensive Rust integration suite `tests/multi_graph_test.rs` covering all examples and border cases in `multi_graph_guide.md`.
+- [x] **Tests:** Comprehensive Rust integration suite `tests/multi_graph_test.rs` covering all examples and border cases in `multi_graph_guide.md`.
 
 ### Milestone 4 — Correlated `CALL { [USE <g>] [WITH ...] ... }` Subqueries
 - [ ] **Parser & Logical AST** (`src/query/parser/mod.rs`, `src/query/logical/op.rs`):

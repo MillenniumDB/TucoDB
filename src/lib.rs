@@ -117,6 +117,6 @@ pub use storage::text_search::{
 pub use storage::vfs::{DbFile, FileBackend, MemFile, MemFs, OpenMode, Vfs, VfsBackend};
 pub use workspace::{
     GraphContextEntry, GraphLockSet, GraphResolver, GraphWorkspace, MAX_GRAPH_PATH_DEPTH,
-    MAX_GRAPH_PATH_LEN, acquire_graph_locks, format_graph_ref, format_scoped_edge,
-    validate_graph_name,
+    MAX_GRAPH_PATH_LEN, ResolvedQueryResult, acquire_graph_locks, format_graph_ref,
+    format_scoped_edge, validate_graph_name,
 };

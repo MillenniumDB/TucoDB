@@ -12,12 +12,13 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
-use crate::catalog::Value;
+use crate::catalog::{GraphSlot, Value};
 use crate::query::logical::expr::LogicalExpr;
 use crate::query::logical::op::{DescribeTarget, Op};
 use crate::query::logical::pattern::OpBasicGraphPattern;
 use crate::query::logical::update::{DeleteTarget, UpdateAction};
 use crate::query::params::Params;
+use crate::query::parser::lexer::{Lexer, TokenKind};
 use crate::workspace::{format_graph_ref, validate_graph_name};
 
 /// A syntactic reference to a graph in `USE`, `GRAPH { ... }`, or `@<graph>`.
@@ -1081,6 +1082,447 @@ fn check_expr_rules(
         | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
             check_expr_rules(l, ambient, is_multi_graph, state)?;
             check_expr_rules(r, ambient, is_multi_graph, state)
+        }
+    }
+}
+
+/// Result of pre-scanning a query's tokens to determine which logical graphs must be locked
+/// before parsing and execution begin (eliminating catalog read/write races).
+#[derive(Debug, Clone)]
+pub struct ScannedGraphs {
+    /// All distinct logical graph names referenced anywhere in the query (read or write).
+    pub read_graphs: Vec<String>,
+    /// The single logical write target graph if the statement performs mutations/DDL.
+    pub write_graph: Option<String>,
+    /// The top-level ambient graph (from leading `USE` or `default_graph`).
+    pub ambient_graph: Option<String>,
+    /// Alias -> canonical graph name mappings declared via `USE g AS a` / `GRAPH g AS a`.
+    pub aliases: HashMap<String, String>,
+    /// Parameter name (without `$`) -> resolved graph name mappings.
+    pub param_graphs: HashMap<String, String>,
+}
+
+/// Lightweight token pre-scanner that extracts all graph names (static names, aliases, and
+/// `$param` graph references) and detects whether the statement mutates its ambient graph.
+///
+/// Runs before acquiring [`GraphLockSet`](crate::GraphLockSet) so all subsequent catalog lookups
+/// during parsing, optimization, and execution happen safely under held read/write locks.
+pub fn scan_query_graphs(
+    input: &str,
+    params: &Params,
+    default_graph: Option<&str>,
+) -> Result<ScannedGraphs, String> {
+    let mut lexer = Lexer::new(input);
+    let tokens = lexer.tokenize()?;
+
+    let mut read_set: BTreeSet<String> = BTreeSet::new();
+    let mut aliases: HashMap<String, String> = HashMap::new();
+    let mut param_graphs: HashMap<String, String> = HashMap::new();
+    let mut top_use: Option<String> = None;
+    let mut has_write = false;
+    let mut has_bare_pattern_or_stmt = false;
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    let mut seen_union = false;
+
+    let resolve_tok = |tok: &crate::query::parser::lexer::Token,
+                       aliases: &HashMap<String, String>,
+                       param_graphs: &mut HashMap<String, String>|
+     -> Result<String, String> {
+        match &tok.kind {
+            TokenKind::Ident(name) | TokenKind::String(name) => {
+                if let Some(target) = aliases.get(name) {
+                    return Ok(target.clone());
+                }
+                if name == "default" {
+                    return default_graph
+                        .map(str::to_string)
+                        .ok_or_else(|| "No default graph configured in workspace".to_string());
+                }
+                validate_graph_name(name).map_err(|e| e.to_string())?;
+                Ok(name.clone())
+            }
+            TokenKind::Parameter(p) => {
+                let val = params
+                    .get(p)
+                    .ok_or_else(|| format!("Missing parameter '${p}' for graph name"))?;
+                let Value::String(s) = val else {
+                    return Err(format!(
+                        "Graph name parameter '${p}' must be a string, got {val}"
+                    ));
+                };
+                let resolved = if s.as_ref() == "default" {
+                    default_graph
+                        .map(str::to_string)
+                        .ok_or_else(|| "No default graph configured in workspace".to_string())?
+                } else {
+                    validate_graph_name(s.as_ref()).map_err(|e| e.to_string())?;
+                    s.to_string()
+                };
+                param_graphs.insert(p.clone(), resolved.clone());
+                Ok(resolved)
+            }
+            TokenKind::Variable(v) => Err(format!(
+                "Graph variables (?{v}) are not supported; use a graph name or $param at line {}, col {}",
+                tok.span.line, tok.span.col
+            )),
+            other => Err(format!(
+                "Expected graph name or $param, found '{:?}' at line {}, col {}",
+                other, tok.span.line, tok.span.col
+            )),
+        }
+    };
+
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        match &tok.kind {
+            TokenKind::LPar => paren_depth += 1,
+            TokenKind::RPar => paren_depth = paren_depth.saturating_sub(1),
+            TokenKind::LBracket | TokenKind::DashBracket | TokenKind::LeftArrowBracket => {
+                bracket_depth += 1;
+            }
+            TokenKind::RBracket
+            | TokenKind::BracketDash
+            | TokenKind::BracketRightArrow
+            | TokenKind::BracketEqArrow
+            | TokenKind::BracketEq => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+            }
+            TokenKind::Union => {
+                seen_union = true;
+            }
+            TokenKind::Insert
+            | TokenKind::Set
+            | TokenKind::Remove
+            | TokenKind::Delete
+            | TokenKind::Detach => {
+                has_write = true;
+            }
+            TokenKind::Ident(s)
+                if paren_depth == 0
+                    && bracket_depth == 0
+                    && (s.eq_ignore_ascii_case("CREATE")
+                        || s.eq_ignore_ascii_case("DROP")
+                        || s.eq_ignore_ascii_case("REINDEX")) =>
+            {
+                has_write = true;
+            }
+            TokenKind::Ident(s)
+                if paren_depth == 0
+                    && bracket_depth == 0
+                    && (s.eq_ignore_ascii_case("USE") || s.eq_ignore_ascii_case("GRAPH")) =>
+            {
+                let is_use = s.eq_ignore_ascii_case("USE");
+                if i + 1 < tokens.len() {
+                    let gname = resolve_tok(&tokens[i + 1], &aliases, &mut param_graphs)?;
+                    read_set.insert(gname.clone());
+                    if is_use && !seen_union && top_use.is_none() {
+                        top_use = Some(gname.clone());
+                    }
+                    i += 2;
+                    if i + 1 < tokens.len()
+                        && tokens[i].kind == TokenKind::As
+                        && let TokenKind::Ident(alias) = &tokens[i + 1].kind
+                    {
+                        aliases.insert(alias.clone(), gname);
+                        i += 2;
+                    }
+                    continue;
+                }
+            }
+            TokenKind::At => {
+                if i + 1 < tokens.len() {
+                    let gname = resolve_tok(&tokens[i + 1], &aliases, &mut param_graphs)?;
+                    read_set.insert(gname);
+                    i += 2;
+                    continue;
+                }
+            }
+            TokenKind::Match => {
+                // If `MATCH` is immediately followed by `(` rather than `GRAPH`, a bare pattern
+                // uses the ambient/default graph.
+                if i + 1 < tokens.len() && tokens[i + 1].kind == TokenKind::LPar {
+                    has_bare_pattern_or_stmt = true;
+                }
+            }
+            TokenKind::Ident(s)
+                if paren_depth == 0
+                    && bracket_depth == 0
+                    && (s.eq_ignore_ascii_case("SHOW")
+                        || s.eq_ignore_ascii_case("DESCRIBE")
+                        || s.eq_ignore_ascii_case("CALL")) =>
+            {
+                has_bare_pattern_or_stmt = true;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let ambient_graph = top_use.or_else(|| default_graph.map(str::to_string));
+    if (has_bare_pattern_or_stmt || has_write || read_set.is_empty())
+        && let Some(ref amb) = ambient_graph
+    {
+        read_set.insert(amb.clone());
+    }
+
+    let write_graph = if has_write {
+        Some(ambient_graph.clone().ok_or_else(|| {
+            "Cannot execute update without an active graph (specify USE <graph> or configure a default graph)"
+                .to_string()
+        })?)
+    } else {
+        None
+    };
+
+    Ok(ScannedGraphs {
+        read_graphs: read_set.into_iter().collect(),
+        write_graph,
+        ambient_graph,
+        aliases,
+        param_graphs,
+    })
+}
+
+/// Resolves a `GraphRef` to its assigned [`GraphSlot`] using canonical names, aliases, and
+/// parameter bindings.
+pub fn resolve_ref_to_slot(
+    gref: &GraphRef,
+    ref_to_slot: &HashMap<String, GraphSlot>,
+    default_slot: Option<GraphSlot>,
+) -> Option<GraphSlot> {
+    match gref {
+        GraphRef::Name(name) => {
+            if let Some(&slot) = ref_to_slot.get(name) {
+                Some(slot)
+            } else if name == "default" {
+                default_slot
+            } else {
+                None
+            }
+        }
+        GraphRef::Param(p) => ref_to_slot.get(&format!("${p}")).copied(),
+    }
+}
+
+/// Returns `true` if `op` runs entirely inside a single graph `target_slot` (contains no nested
+/// `Op::GraphScope` targeting a different slot and no `@other` expression referencing another slot).
+pub fn op_is_self_contained_in_slot(
+    op: &Op,
+    target_slot: GraphSlot,
+    ref_to_slot: &HashMap<String, GraphSlot>,
+    default_slot: Option<GraphSlot>,
+) -> bool {
+    match op {
+        Op::GraphScope {
+            graph, op: child, ..
+        } => {
+            resolve_ref_to_slot(graph, ref_to_slot, default_slot) == Some(target_slot)
+                && op_is_self_contained_in_slot(child, target_slot, ref_to_slot, default_slot)
+        }
+        Op::BasicGraphPattern(_)
+        | Op::UnitTable
+        | Op::ShowIndexes { .. }
+        | Op::ShowTextIndexes { .. }
+        | Op::ShowBm25Indexes { .. } => true,
+        Op::Where { op, expr } | Op::Having { op, expr } => {
+            op_is_self_contained_in_slot(op, target_slot, ref_to_slot, default_slot)
+                && expr_is_self_contained_in_slot(expr, target_slot, ref_to_slot, default_slot)
+        }
+        Op::Let { op, bindings } => {
+            op_is_self_contained_in_slot(op, target_slot, ref_to_slot, default_slot)
+                && bindings.iter().all(|(_, e)| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        Op::OrderBy { op, items, .. } => {
+            op_is_self_contained_in_slot(op, target_slot, ref_to_slot, default_slot)
+                && items.iter().all(|e| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        Op::TopK {
+            op,
+            items,
+            distinct_exprs,
+            ..
+        } => {
+            op_is_self_contained_in_slot(op, target_slot, ref_to_slot, default_slot)
+                && items.iter().chain(distinct_exprs.iter()).all(|e| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        Op::GroupBy {
+            op,
+            group_items,
+            aggregates,
+        } => {
+            op_is_self_contained_in_slot(op, target_slot, ref_to_slot, default_slot)
+                && group_items.iter().all(|(e, _)| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+                && aggregates.iter().all(|a| {
+                    a.expr.as_ref().is_none_or(|e| {
+                        expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                    })
+                })
+        }
+        Op::Return { op, projection, .. } => {
+            op_is_self_contained_in_slot(op, target_slot, ref_to_slot, default_slot)
+                && projection.iter().all(|(e, _)| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        Op::Sequence(ops) => ops
+            .iter()
+            .all(|c| op_is_self_contained_in_slot(c, target_slot, ref_to_slot, default_slot)),
+        Op::Optional { left, right }
+        | Op::SemiJoin { left, right }
+        | Op::AntiJoin { left, right } => {
+            op_is_self_contained_in_slot(left, target_slot, ref_to_slot, default_slot)
+                && op_is_self_contained_in_slot(right, target_slot, ref_to_slot, default_slot)
+        }
+        Op::HashJoin {
+            left,
+            right,
+            left_keys,
+            right_keys,
+        } => {
+            op_is_self_contained_in_slot(left, target_slot, ref_to_slot, default_slot)
+                && op_is_self_contained_in_slot(right, target_slot, ref_to_slot, default_slot)
+                && left_keys.iter().chain(right_keys.iter()).all(|e| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        Op::Union { branches, .. } => branches
+            .iter()
+            .all(|(b, _)| op_is_self_contained_in_slot(b, target_slot, ref_to_slot, default_slot)),
+        Op::Explain { op, .. } => {
+            op_is_self_contained_in_slot(op, target_slot, ref_to_slot, default_slot)
+        }
+        Op::Update { .. } => false,
+        Op::Call { args, .. } => args
+            .exprs()
+            .all(|e| expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)),
+        Op::Describe { input, target, .. } => {
+            input.as_deref().is_none_or(|c| {
+                op_is_self_contained_in_slot(c, target_slot, ref_to_slot, default_slot)
+            }) && match target {
+                DescribeTarget::Qualified { graph, .. } => {
+                    resolve_ref_to_slot(graph, ref_to_slot, default_slot) == Some(target_slot)
+                }
+                _ => true,
+            }
+        }
+    }
+}
+
+fn expr_is_self_contained_in_slot(
+    expr: &LogicalExpr,
+    target_slot: GraphSlot,
+    ref_to_slot: &HashMap<String, GraphSlot>,
+    default_slot: Option<GraphSlot>,
+) -> bool {
+    match expr {
+        LogicalExpr::Qualified { target, graph }
+        | LogicalExpr::QualifiedProperty { target, graph, .. } => {
+            resolve_ref_to_slot(graph, ref_to_slot, default_slot) == Some(target_slot)
+                && expr_is_self_contained_in_slot(target, target_slot, ref_to_slot, default_slot)
+        }
+        LogicalExpr::Exists(sub_op) => {
+            op_is_self_contained_in_slot(sub_op, target_slot, ref_to_slot, default_slot)
+        }
+        LogicalExpr::Var(_)
+        | LogicalExpr::Param(_)
+        | LogicalExpr::Property { .. }
+        | LogicalExpr::Literal(_) => true,
+        LogicalExpr::Labels(e)
+        | LogicalExpr::Properties(e)
+        | LogicalExpr::Len(e)
+        | LogicalExpr::Not(e) => {
+            expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+        }
+        LogicalExpr::Str {
+            expr,
+            include_edges,
+        } => {
+            expr_is_self_contained_in_slot(expr, target_slot, ref_to_slot, default_slot)
+                && include_edges.as_deref().is_none_or(|e| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        LogicalExpr::Normalize { expr, form } => {
+            expr_is_self_contained_in_slot(expr, target_slot, ref_to_slot, default_slot)
+                && form.as_deref().is_none_or(|e| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        LogicalExpr::Regex {
+            text,
+            pattern,
+            flags,
+        } => {
+            expr_is_self_contained_in_slot(text, target_slot, ref_to_slot, default_slot)
+                && expr_is_self_contained_in_slot(pattern, target_slot, ref_to_slot, default_slot)
+                && flags.as_deref().is_none_or(|e| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        LogicalExpr::EditDistance { lhs, rhs, metric } => {
+            expr_is_self_contained_in_slot(lhs, target_slot, ref_to_slot, default_slot)
+                && expr_is_self_contained_in_slot(rhs, target_slot, ref_to_slot, default_slot)
+                && metric.as_deref().is_none_or(|e| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        LogicalExpr::Bm25Score {
+            object,
+            index_name,
+            query,
+            k1,
+            b,
+        } => {
+            expr_is_self_contained_in_slot(object, target_slot, ref_to_slot, default_slot)
+                && expr_is_self_contained_in_slot(
+                    index_name,
+                    target_slot,
+                    ref_to_slot,
+                    default_slot,
+                )
+                && expr_is_self_contained_in_slot(query, target_slot, ref_to_slot, default_slot)
+                && k1.as_deref().is_none_or(|e| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+                && b.as_deref().is_none_or(|e| {
+                    expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+                })
+        }
+        LogicalExpr::Aggregate { expr, .. } => expr.as_deref().is_none_or(|e| {
+            expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+        }),
+        LogicalExpr::List(items) | LogicalExpr::Coalesce(items) => items
+            .iter()
+            .all(|e| expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)),
+        LogicalExpr::Dict(entries) => entries.iter().all(|(_, e)| {
+            expr_is_self_contained_in_slot(e, target_slot, ref_to_slot, default_slot)
+        }),
+        LogicalExpr::Add(l, r)
+        | LogicalExpr::Sub(l, r)
+        | LogicalExpr::Mul(l, r)
+        | LogicalExpr::Div(l, r)
+        | LogicalExpr::Mod(l, r)
+        | LogicalExpr::Eq(l, r)
+        | LogicalExpr::Neq(l, r)
+        | LogicalExpr::Lt(l, r)
+        | LogicalExpr::Lte(l, r)
+        | LogicalExpr::Gt(l, r)
+        | LogicalExpr::Gte(l, r)
+        | LogicalExpr::And(l, r)
+        | LogicalExpr::Or(l, r)
+        | LogicalExpr::TensorDistance { lhs: l, rhs: r, .. } => {
+            expr_is_self_contained_in_slot(l, target_slot, ref_to_slot, default_slot)
+                && expr_is_self_contained_in_slot(r, target_slot, ref_to_slot, default_slot)
         }
     }
 }

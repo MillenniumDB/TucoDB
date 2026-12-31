@@ -1,0 +1,610 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use tucodb::{Database, DatabaseConfig, GraphWorkspace, NodeName, Params, ResolvedValue, Vfs};
+
+fn mem_db(name: &str) -> Arc<Database> {
+    Arc::new(
+        Database::create_with_config(
+            name,
+            DatabaseConfig::default()
+                .with_vfs(Vfs::memory())
+                .with_buffer_pool_bytes(32 * 4096)
+                .with_lock_file(false),
+        )
+        .unwrap(),
+    )
+}
+
+/// Builds the 3 sample graphs (`social`, `finance`, `hr`) from `docs/dev/multi_graph_guide.md`.
+fn sample_workspace() -> GraphWorkspace {
+    let social = mem_db("social.db");
+    social
+        .execute(
+            r#"INSERT
+            (Ada   :Person {name: "Ada Lovelace",   city: "London",   bio: "analytical engine pioneer"}),
+            (Alan  :Person {name: "Alan Turing",    city: "London",   email: "alan@bletchley.uk"}),
+            (Grace :Person {name: "Grace Hopper",   city: "New York", verified: false}),
+            (Linus :Person {name: "Linus Torvalds", city: "Portland"}),
+            (Ada)-[:Knows {since: 1940}]->(Alan),
+            (Alan)-[:Knows {since: 1944}]->(Grace),
+            (Grace)-[:Knows {since: 1991}]->(Linus)"#,
+        )
+        .unwrap();
+
+    let finance = mem_db("finance.db");
+    finance
+        .execute(
+            r#"INSERT
+            (Ada   :Customer {name: "A. Lovelace",  tier: "gold",   risk: 0.0, balance: 5000}),
+            (Alan  :Customer {                      tier: "silver", risk: 0.2, balance: 1200}),
+            (Grace :Customer {name: "G. M. Hopper", tier: "gold",   risk: 0.1, balance: 8000, verified: true}),
+            (BankX :Merchant {name: "Bank X"}),
+            (Blank),
+            (Ada)-[:Paid {amount: 250, year: 1941}]->(Alan),
+            (Alan)-[:Paid {amount: 900, year: 1945}]->(Grace),
+            (Grace)-[:Paid {amount: 400, year: 1950}]->(BankX)"#,
+        )
+        .unwrap();
+
+    let hr = mem_db("hr.db");
+    hr.execute(
+        r#"INSERT
+        (Ada   :Employee {name: "Ada Byron",      dept: "R&D"}),
+        (Grace :Employee {name: "Admiral Hopper", dept: "Systems"})"#,
+    )
+    .unwrap();
+
+    let ws = GraphWorkspace::new();
+    ws.attach("social", social).unwrap();
+    ws.attach("finance", finance).unwrap();
+    ws.attach("hr", hr).unwrap();
+    ws.set_default("social").unwrap();
+    ws
+}
+
+fn node_str(val: &ResolvedValue) -> &str {
+    match val {
+        ResolvedValue::Node(n) => match &n.name {
+            NodeName::String(s) => s.as_str(),
+            other => panic!("expected String NodeName, got {other:?}"),
+        },
+        other => panic!("expected ResolvedValue::Node, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_single_graph_use_keeps_plain_edges_without_at_graph() {
+    let ws = sample_workspace();
+    let res = ws
+        .query("USE finance MATCH (?a :Customer)-[?tx :Paid]->(?b) RETURN ?a, ?tx, ?tx.amount ORDER BY ?tx.amount ASC")
+        .unwrap();
+    assert_eq!(res.len(), 3);
+    assert_eq!(node_str(res.get(0, 0).unwrap()), "Ada");
+    // Single-graph query: edge has NO @graph suffix (ResolvedValue::Edge, not ScopedEdge).
+    assert!(matches!(res.get(0, 1), Some(ResolvedValue::Edge(_))));
+    assert_eq!(res.get(0, 2), Some(&ResolvedValue::Int(250)));
+}
+
+#[test]
+fn test_cross_graph_inner_join_and_scoped_edge_output() {
+    let ws = sample_workspace();
+    let res = ws
+        .query(
+            r#"MATCH
+                 GRAPH social  { (?a :Person)-[:Knows]->(?b :Person) },
+                 GRAPH finance { (?a)-[?tx :Paid]->(?b) }
+               RETURN ?a, ?b,
+                      ?a@social.name AS ?from_name,
+                      ?b@social.name AS ?to_name,
+                      ?tx@finance.amount AS ?amount,
+                      ?tx,
+                      STR(?tx) AS ?tx_str
+               ORDER BY ?amount DESC"#,
+        )
+        .unwrap();
+
+    assert_eq!(res.len(), 2);
+    assert_eq!(node_str(res.get(0, 0).unwrap()), "Alan");
+    assert_eq!(node_str(res.get(0, 1).unwrap()), "Grace");
+    assert_eq!(
+        res.get(0, 2),
+        Some(&ResolvedValue::String("Alan Turing".into()))
+    );
+    assert_eq!(
+        res.get(0, 3),
+        Some(&ResolvedValue::String("Grace Hopper".into()))
+    );
+    assert_eq!(res.get(0, 4), Some(&ResolvedValue::Int(900)));
+    assert!(matches!(
+        res.get(0, 5),
+        Some(ResolvedValue::ScopedEdge { graph, .. }) if graph.as_ref() == "finance"
+    ));
+    assert!(matches!(
+        res.get(0, 6),
+        Some(ResolvedValue::String(s)) if s.ends_with("@finance")
+    ));
+
+    assert_eq!(node_str(res.get(1, 0).unwrap()), "Ada");
+    assert_eq!(node_str(res.get(1, 1).unwrap()), "Alan");
+    assert_eq!(res.get(1, 4), Some(&ResolvedValue::Int(250)));
+}
+
+#[test]
+fn test_three_graph_optional_coalesce_priority_and_falsy_values() {
+    let ws = sample_workspace();
+    let res = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               OPTIONAL { GRAPH finance { (?p) } }
+               OPTIONAL { GRAPH hr      { (?p) } }
+               LET ?display_name = COALESCE(?p@hr.name, ?p@finance.name, ?p@social.name, "Unknown")
+               LET ?tier         = COALESCE(?p@finance.tier, "none")
+               LET ?risk         = COALESCE(?p@finance.risk, 1.0)
+               LET ?verified     = COALESCE(?p@social.verified, ?p@finance.verified)
+               RETURN ?p, ?display_name, ?tier, ?risk, ?verified, ?p@social.city AS ?city
+               ORDER BY ?p ASC"#,
+        )
+        .unwrap();
+
+    assert_eq!(res.len(), 4);
+    let rows: Vec<_> = (0..4)
+        .map(|i| {
+            (
+                node_str(res.get(i, 0).unwrap()).to_string(),
+                res.get(i, 1).unwrap().clone(),
+                res.get(i, 2).unwrap().clone(),
+                res.get(i, 3).unwrap().clone(),
+                res.get(i, 4).unwrap().clone(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "Ada".into(),
+                ResolvedValue::String("Ada Byron".into()),
+                ResolvedValue::String("gold".into()),
+                // 0.0 is non-null falsy -> preserved by COALESCE!
+                ResolvedValue::Double(0.0),
+                ResolvedValue::Null,
+            ),
+            (
+                "Alan".into(),
+                // Alan has no name in hr or finance -> falls back to social
+                ResolvedValue::String("Alan Turing".into()),
+                ResolvedValue::String("silver".into()),
+                ResolvedValue::Double(0.2),
+                ResolvedValue::Null,
+            ),
+            (
+                "Grace".into(),
+                ResolvedValue::String("Admiral Hopper".into()),
+                ResolvedValue::String("gold".into()),
+                ResolvedValue::Double(0.1),
+                // Grace has verified:false in social -> preserved over finance's true!
+                ResolvedValue::Bool(false),
+            ),
+            (
+                "Linus".into(),
+                ResolvedValue::String("Linus Torvalds".into()),
+                ResolvedValue::String("none".into()),
+                ResolvedValue::Double(1.0),
+                ResolvedValue::Null,
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_direct_at_enrichment_missing_nodes_and_labels_properties_border_cases() {
+    let ws = sample_workspace();
+    // Direct @finance lookup without a GRAPH block
+    let res = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               RETURN ?p, ?p@social.name AS ?name, ?p@finance.tier AS ?tier,
+                      LABELS(?p@finance) AS ?fin_labels,
+                      PROPERTIES(?p@finance) AS ?fin_props,
+                      COALESCE(LABELS(?p@finance), LABELS(?p@social)) AS ?prio_labels
+               ORDER BY ?p ASC"#,
+        )
+        .unwrap();
+
+    assert_eq!(res.len(), 4);
+    // Linus is absent from finance -> tier, LABELS, PROPERTIES are all Null; COALESCE falls back!
+    assert_eq!(node_str(res.get(3, 0).unwrap()), "Linus");
+    assert_eq!(res.get(3, 2), Some(&ResolvedValue::Null));
+    assert_eq!(res.get(3, 3), Some(&ResolvedValue::Null));
+    assert_eq!(res.get(3, 4), Some(&ResolvedValue::Null));
+    assert_eq!(
+        res.get(3, 5),
+        Some(&ResolvedValue::List(vec![ResolvedValue::String(
+            "Person".into()
+        )]))
+    );
+
+    // Blank exists in finance with 0 labels and 0 properties -> [] and {} (NOT null!)
+    let blank = ws
+        .query(
+            r#"RETURN LABELS(Blank@finance) AS ?bl,
+                      PROPERTIES(Blank@finance) AS ?bp,
+                      COALESCE(LABELS(Blank@finance), LABELS(Ada@social)) AS ?bl_coal,
+                      LABELS(Linus@finance) AS ?missing_l"#,
+        )
+        .unwrap();
+    assert_eq!(blank.get(0, 0), Some(&ResolvedValue::List(vec![])));
+    assert_eq!(blank.get(0, 1), Some(&ResolvedValue::Dict(BTreeMap::new())));
+    // [] is non-null, so COALESCE returns [] rather than falling through!
+    assert_eq!(blank.get(0, 2), Some(&ResolvedValue::List(vec![])));
+    assert_eq!(blank.get(0, 3), Some(&ResolvedValue::Null));
+}
+
+#[test]
+fn test_anti_join_not_exists_and_semi_join_exists_across_graphs() {
+    let ws = sample_workspace();
+    let never_paid = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               WHERE NOT EXISTS { GRAPH finance { (?p)-[:Paid]->(?any) } }
+               RETURN ?p, ?p@social.name AS ?name"#,
+        )
+        .unwrap();
+    assert_eq!(never_paid.len(), 1);
+    assert_eq!(node_str(never_paid.get(0, 0).unwrap()), "Linus");
+    assert_eq!(
+        never_paid.get(0, 1),
+        Some(&ResolvedValue::String("Linus Torvalds".into()))
+    );
+
+    let paid = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               WHERE EXISTS { GRAPH finance { (?p)-[:Paid]->(?any) } }
+               RETURN ?p
+               ORDER BY ?p ASC"#,
+        )
+        .unwrap();
+    let names: Vec<&str> = (0..paid.len())
+        .map(|i| node_str(paid.get(i, 0).unwrap()))
+        .collect();
+    assert_eq!(names, vec!["Ada", "Alan", "Grace"]);
+
+    // Fixed node `(BankX)` only exists in `finance`, NOT in `social`:
+    let paid_bank = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               WHERE EXISTS { GRAPH finance { (?p)-[:Paid]->(BankX) } }
+               RETURN ?p"#,
+        )
+        .unwrap();
+    assert_eq!(paid_bank.len(), 1);
+    assert_eq!(node_str(paid_bank.get(0, 0).unwrap()), "Grace");
+}
+
+#[test]
+fn test_group_by_and_having_across_graphs() {
+    let ws = sample_workspace();
+    let res = ws
+        .query(
+            r#"MATCH GRAPH social { (?p :Person) },
+                     GRAPH finance { (?p)-[?tx :Paid]->(?m) }
+               GROUP BY ?p
+               HAVING SUM(?tx@finance.amount) >= 300
+               ORDER BY ?total DESC
+               RETURN ?p, ?p@social.name AS ?name, SUM(?tx@finance.amount) AS ?total"#,
+        )
+        .unwrap();
+    assert_eq!(res.len(), 2);
+    assert_eq!(node_str(res.get(0, 0).unwrap()), "Alan");
+    assert_eq!(res.get(0, 2), Some(&ResolvedValue::Int(900)));
+    assert_eq!(node_str(res.get(1, 0).unwrap()), "Grace");
+    assert_eq!(res.get(1, 2), Some(&ResolvedValue::Int(400)));
+}
+
+#[test]
+fn test_union_deduplicates_nodes_by_name_and_distinguishes_edges_by_graph() {
+    let ws = sample_workspace();
+    // UNION deduplicates Ada, Alan, Grace across social & finance by NodeName -> 5 distinct nodes
+    let nodes = ws
+        .query(
+            r#"USE social MATCH (?p :Person) RETURN ?p
+               UNION
+               USE finance MATCH (?p :Customer) RETURN ?p"#,
+        )
+        .unwrap();
+    assert_eq!(nodes.len(), 4); // Ada, Alan, Grace, Linus
+
+    // UNION of edges: _e0 in social and _e0 in finance MUST NOT collapse into one row!
+    let edges = ws
+        .query(
+            r#"USE social MATCH (?a)-[?e :Knows]->(?b) RETURN ?e
+               UNION
+               USE finance MATCH (?a)-[?e :Paid]->(?b) RETURN ?e"#,
+        )
+        .unwrap();
+    assert_eq!(edges.len(), 6);
+    let soc_count = edges
+        .rows()
+        .iter()
+        .filter(|r| matches!(&r[0], ResolvedValue::ScopedEdge { graph, .. } if graph.as_ref() == "social"))
+        .count();
+    let fin_count = edges
+        .rows()
+        .iter()
+        .filter(|r| matches!(&r[0], ResolvedValue::ScopedEdge { graph, .. } if graph.as_ref() == "finance"))
+        .count();
+    assert_eq!(soc_count, 3);
+    assert_eq!(fin_count, 3);
+}
+
+#[test]
+fn test_independent_rpqs_joined_across_graphs() {
+    let ws = sample_workspace();
+    let res = ws
+        .query(
+            r#"MATCH
+                 GRAPH social  { (Ada)=[ANY SHORTEST ?social_path :Knows+]=>(?mid) },
+                 GRAPH finance { (?mid)=[ANY SHORTEST ?pay_path :Paid+]=>(BankX) }
+               RETURN ?mid, ?mid@social.name AS ?name, ?social_path, ?pay_path,
+                      STR(?pay_path, true) AS ?pay_str
+               ORDER BY ?mid ASC"#,
+        )
+        .unwrap();
+
+    // Alan and Grace are both reachable from Ada in social AND can reach BankX in finance!
+    assert_eq!(res.len(), 2);
+    assert_eq!(node_str(res.get(0, 0).unwrap()), "Alan");
+    assert_eq!(node_str(res.get(1, 0).unwrap()), "Grace");
+    assert!(matches!(
+        res.get(0, 2),
+        Some(ResolvedValue::Path(p)) if p.graph.as_deref() == Some("social")
+    ));
+    assert!(matches!(
+        res.get(0, 3),
+        Some(ResolvedValue::Path(p)) if p.graph.as_deref() == Some("finance")
+    ));
+    assert!(matches!(
+        res.get(1, 4),
+        Some(ResolvedValue::String(s)) if s.contains("@finance :Paid")
+    ));
+}
+
+#[test]
+fn test_namespaced_graphs_aliases_and_param_graph_names() {
+    let ws = GraphWorkspace::new();
+    let social = sample_workspace().get("social").unwrap();
+    let finance = sample_workspace().get("finance").unwrap();
+    ws.attach("org/team/social", social).unwrap();
+    ws.attach("org/team/finance", finance).unwrap();
+
+    // Quoted namespaced graphs with aliases
+    let res = ws
+        .query(
+            r#"USE "org/team/social" AS soc
+               MATCH (?p :Person)-[:Knows]->(?f),
+                     GRAPH "org/team/finance" AS fin { (?p)-[?tx :Paid]->(?f) }
+               RETURN ?p@soc.name AS ?name, ?tx@fin.amount AS ?amt, STR(?tx) AS ?tx_str
+               ORDER BY ?amt DESC"#,
+        )
+        .unwrap();
+    assert_eq!(res.len(), 2);
+    assert_eq!(res.get(0, 1), Some(&ResolvedValue::Int(900)));
+    // Canonical graph name quoted in STR(?tx) output (not temporary alias `fin`!)
+    assert!(matches!(
+        res.get(0, 2),
+        Some(ResolvedValue::String(s)) if s.ends_with("@\"org/team/finance\"")
+    ));
+
+    // Parameterized graph names ($src, $dst)
+    let params = Params::new()
+        .set("src", "org/team/social")
+        .set("dst", "org/team/finance");
+    let res_p = ws
+        .query_with_params(
+            r#"USE $src
+               MATCH (?p :Person)-[:Knows]->(?f),
+                     GRAPH $dst { (?p)-[?tx :Paid]->(?f) }
+               RETURN ?p@$src.name AS ?name, ?tx@$dst.amount AS ?amt
+               ORDER BY ?amt ASC"#,
+            &params,
+        )
+        .unwrap();
+    assert_eq!(res_p.len(), 2);
+    assert_eq!(
+        res_p.get(0, 0),
+        Some(&ResolvedValue::String("Ada Lovelace".into()))
+    );
+    assert_eq!(res_p.get(0, 1), Some(&ResolvedValue::Int(250)));
+
+    // Two distinct $g1/$g2 bound to the SAME graph work cleanly without deadlocking!
+    let same_params = Params::new()
+        .set("g1", "org/team/social")
+        .set("g2", "org/team/social");
+    let res_same = ws
+        .query_with_params(
+            "MATCH GRAPH $g1 { (?a)-[:Knows]->(?b) }, GRAPH $g2 { (?b)-[:Knows]->(?c) }
+             RETURN ?a@$g1.name AS ?a_name, ?c@$g2.name AS ?c_name
+             ORDER BY ?a_name ASC",
+            &same_params,
+        )
+        .unwrap();
+    assert_eq!(res_same.len(), 2);
+    assert_eq!(
+        res_same.get(0, 0),
+        Some(&ResolvedValue::String("Ada Lovelace".into()))
+    );
+    assert_eq!(
+        res_same.get(0, 1),
+        Some(&ResolvedValue::String("Grace Hopper".into()))
+    );
+}
+
+#[test]
+fn test_multi_graph_bm25_score_describe_nested_optional_and_explain() {
+    let ws = sample_workspace();
+    // Create a BM25 index on social.bio
+    ws.execute(r#"USE social CREATE BM25 INDEX "bio_bm25" WITH { property: "bio" }"#)
+        .unwrap();
+
+    // Score against social's BM25 index while joining with finance!
+    let scored = ws
+        .query(
+            r#"MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p) }
+               WHERE BM25_SCORE(?p@social, "bio_bm25", "analytical pioneer") > 0.0
+               RETURN ?p, ?p@finance.tier AS ?tier"#,
+        )
+        .unwrap();
+    assert_eq!(scored.len(), 1);
+    assert_eq!(node_str(scored.get(0, 0).unwrap()), "Ada");
+    assert_eq!(
+        scored.get(0, 1),
+        Some(&ResolvedValue::String("gold".into()))
+    );
+
+    // Qualified DESCRIBE standalone & pipeline
+    let desc_ada = ws.query("DESCRIBE LABELS PROPERTIES Ada@finance").unwrap();
+    assert_eq!(desc_ada.len(), 1);
+    assert_eq!(
+        desc_ada.get(0, 0),
+        Some(&ResolvedValue::List(vec![ResolvedValue::String(
+            "Customer".into()
+        )]))
+    );
+
+    let desc_pipe = ws
+        .query(
+            r#"MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p) }
+               ORDER BY ?p ASC
+               DESCRIBE LABELS ?p@finance LIMIT 2"#,
+        )
+        .unwrap();
+    assert_eq!(desc_pipe.len(), 2);
+    assert_eq!(node_str(desc_pipe.get(0, 0).unwrap()), "Ada");
+    assert_eq!(
+        desc_pipe.get(0, 1),
+        Some(&ResolvedValue::List(vec![ResolvedValue::String(
+            "Customer".into()
+        )]))
+    );
+
+    // Nested GRAPH inside OPTIONAL with single-graph inner WHERE
+    let nested = ws
+        .query(
+            r#"MATCH GRAPH social {
+                 (?a :Person)-[:Knows]->(?b :Person)
+                 WHERE ?a.city == "London"
+                 OPTIONAL {
+                   GRAPH finance {
+                     (?a)-[?tx :Paid]->(?b)
+                     WHERE ?tx.amount > 500
+                   }
+                 }
+               }
+               RETURN ?a, ?b, ?tx@finance.amount AS ?amt
+               ORDER BY ?a ASC"#,
+        )
+        .unwrap();
+    // Ada->Alan (amount 250 <= 500 => amt=null), Alan->Grace (amount 900 > 500 => amt=900)
+    assert_eq!(nested.len(), 2);
+    assert_eq!(node_str(nested.get(0, 0).unwrap()), "Ada");
+    assert_eq!(nested.get(0, 2), Some(&ResolvedValue::Null));
+    assert_eq!(node_str(nested.get(1, 0).unwrap()), "Alan");
+    assert_eq!(nested.get(1, 2), Some(&ResolvedValue::Int(900)));
+
+    // EXPLAIN ANALYZE prints GraphScope nodes and row count
+    let report = ws
+        .explain(
+            "MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p) } RETURN ?p, ?p@social.name",
+            true,
+        )
+        .unwrap();
+    let text = report.to_string();
+    assert!(text.contains("GraphScope(social)"), "{text}");
+    assert!(text.contains("GraphScope(finance)"), "{text}");
+    assert_eq!(report.result_rows, Some(3));
+}
+
+#[test]
+fn test_cross_graph_etl_updates_and_rollback_isolation() {
+    let ws = sample_workspace();
+    let prod = mem_db("prod.db");
+    ws.attach("prod", Arc::clone(&prod)).unwrap();
+
+    // 1. Copy gold customers from social + finance into prod
+    let summary = ws
+        .execute(
+            r#"USE prod
+               MATCH GRAPH social  { (?p :Person) },
+                     GRAPH finance { (?p) WHERE ?p.tier == "gold" }
+               LET ?name = COALESCE(?p@finance.name, ?p@social.name)
+               INSERT (?p :VipCustomer {name: ?name, balance: ?p@finance.balance})"#,
+        )
+        .unwrap();
+    assert_eq!(summary.nodes_created, 2); // Ada and Grace
+
+    let vips = ws
+        .query("USE prod MATCH (?v :VipCustomer) RETURN ?v, ?v.name, ?v.balance ORDER BY ?v ASC")
+        .unwrap();
+    assert_eq!(vips.len(), 2);
+    assert_eq!(node_str(vips.get(0, 0).unwrap()), "Ada");
+    assert_eq!(
+        vips.get(0, 1),
+        Some(&ResolvedValue::String("A. Lovelace".into()))
+    );
+    assert_eq!(vips.get(0, 2), Some(&ResolvedValue::Int(5000)));
+    assert_eq!(node_str(vips.get(1, 0).unwrap()), "Grace");
+    assert_eq!(vips.get(1, 2), Some(&ResolvedValue::Int(8000)));
+
+    // 2. Update properties in `social` using values from `finance`
+    ws.execute(
+        r#"USE social
+           MATCH (?p :Person), GRAPH finance { (?p) WHERE ?p.tier == "gold" }
+           SET ?p.vip = true, ?p.balance_snapshot = ?p@finance.balance"#,
+    )
+    .unwrap();
+    let soc_vips = ws
+        .query("USE social MATCH (?p :Person) WHERE ?p.vip == true RETURN ?p, ?p.balance_snapshot ORDER BY ?p ASC")
+        .unwrap();
+    assert_eq!(soc_vips.len(), 2);
+    assert_eq!(soc_vips.get(0, 1), Some(&ResolvedValue::Int(5000)));
+
+    // 3. DELETE in `prod` only affects `prod` and never touches `social` or `finance`
+    ws.execute(
+        r#"USE prod
+           MATCH GRAPH finance { (?p :Customer) WHERE ?p.balance == 5000 }
+           DELETE ?p"#,
+    )
+    .unwrap();
+    let vips_after = ws
+        .query("USE prod MATCH (?v :VipCustomer) RETURN ?v")
+        .unwrap();
+    assert_eq!(vips_after.len(), 1);
+    assert_eq!(node_str(vips_after.get(0, 0).unwrap()), "Grace");
+    // Ada still exists intact in both social and finance!
+    assert_eq!(
+        ws.query("USE finance MATCH (?p) WHERE ?p == Ada RETURN ?p.balance")
+            .unwrap()
+            .get(0, 0),
+        Some(&ResolvedValue::Int(5000))
+    );
+
+    // 4. Failed DELETE (node with incident edges in `social`) rolls back cleanly
+    let err =
+        ws.execute("USE social MATCH GRAPH finance { (?p) WHERE ?p.tier == \"gold\" } DELETE ?p");
+    assert!(err.is_err());
+    // All 4 persons still exist in social after rollback
+    assert_eq!(
+        ws.query("USE social MATCH (?p :Person) RETURN ?p")
+            .unwrap()
+            .len(),
+        4
+    );
+}

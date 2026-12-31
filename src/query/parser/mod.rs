@@ -1,7 +1,7 @@
 pub mod expr_parser;
 pub mod lexer;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::catalog::ids::{EdgeId, NodeId};
@@ -64,11 +64,38 @@ pub fn parse_query_with_params(
     parser.parse()
 }
 
+/// Parses a single- or multi-graph MQL query with access to all locked graph catalogs by
+/// canonical name (plus optional default catalog and aliases), switching the active catalog
+/// whenever entering `USE <g>` or `GRAPH <g> { ... }`.
+pub fn parse_query_with_graphs(
+    input: &str,
+    var_mgr: &mut VarManager,
+    default_catalog: Option<Arc<GraphCatalog>>,
+    catalogs: &HashMap<String, Arc<GraphCatalog>>,
+    params: &Params,
+) -> Result<Op, String> {
+    let mut lexer = Lexer::new(input);
+    let tokens = lexer.tokenize()?;
+    let mut parser = QueryParser {
+        tokens,
+        pos: 0,
+        var_mgr,
+        catalog: default_catalog,
+        catalogs: Some(catalogs),
+        graph_aliases: HashMap::new(),
+        params: Some(params),
+        depth: 0,
+    };
+    parser.parse()
+}
+
 pub struct QueryParser<'a> {
     tokens: Vec<Token>,
     pos: usize,
     var_mgr: &'a mut VarManager,
     catalog: Option<Arc<GraphCatalog>>,
+    catalogs: Option<&'a HashMap<String, Arc<GraphCatalog>>>,
+    graph_aliases: HashMap<String, String>,
     params: Option<&'a Params>,
     depth: usize,
 }
@@ -80,6 +107,8 @@ impl<'a> QueryParser<'a> {
             pos: 0,
             var_mgr,
             catalog: None,
+            catalogs: None,
+            graph_aliases: HashMap::new(),
             params: None,
             depth: 0,
         }
@@ -95,6 +124,8 @@ impl<'a> QueryParser<'a> {
             pos: 0,
             var_mgr,
             catalog: Some(catalog),
+            catalogs: None,
+            graph_aliases: HashMap::new(),
             params: None,
             depth: 0,
         }
@@ -111,6 +142,8 @@ impl<'a> QueryParser<'a> {
             pos: 0,
             var_mgr,
             catalog: Some(catalog),
+            catalogs: None,
+            graph_aliases: HashMap::new(),
             params: Some(params),
             depth: 0,
         }
@@ -352,11 +385,14 @@ impl<'a> QueryParser<'a> {
 
     /// Parses an embedded graph pattern block (`<pattern> [OPTIONAL { ... }]* [WHERE <expr>]`)
     /// inside `EXISTS { ... }` or `OPTIONAL { ... }`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_embedded_pattern_block(
         tokens: &[Token],
         pos: &mut usize,
         var_mgr: &mut VarManager,
         catalog: Option<Arc<GraphCatalog>>,
+        catalogs: Option<&HashMap<String, Arc<GraphCatalog>>>,
+        graph_aliases: Option<&HashMap<String, String>>,
         params: Option<&Params>,
         depth: usize,
     ) -> Result<Op, String> {
@@ -365,6 +401,8 @@ impl<'a> QueryParser<'a> {
             pos: *pos,
             var_mgr,
             catalog,
+            catalogs,
+            graph_aliases: graph_aliases.cloned().unwrap_or_default(),
             params,
             depth,
         };
@@ -456,15 +494,7 @@ impl<'a> QueryParser<'a> {
                 op = op.let_bindings(bindings);
             } else if *self.peek_kind() == TokenKind::Where {
                 self.advance();
-                let expr = ExprParser::with_context(
-                    &self.tokens,
-                    &mut self.pos,
-                    self.var_mgr,
-                    self.catalog.clone(),
-                    self.params,
-                )
-                .with_depth(self.depth)
-                .parse(0)?;
+                let expr = self.parse_expr()?;
                 if expr_has_aggregate(&expr) {
                     return Err(
                         "Aggregate functions are not allowed in WHERE clauses (use HAVING instead)"
@@ -522,7 +552,12 @@ impl<'a> QueryParser<'a> {
 
     fn resolve_graph_ref_name(&self, gref: &GraphRef) -> Option<String> {
         match gref {
-            GraphRef::Name(s) => Some(s.clone()),
+            GraphRef::Name(s) => Some(
+                self.graph_aliases
+                    .get(s)
+                    .cloned()
+                    .unwrap_or_else(|| s.clone()),
+            ),
             GraphRef::Param(p) => self.params.and_then(|ps| match ps.get(p) {
                 Some(Value::String(s)) => Some(s.to_string()),
                 _ => None,
@@ -530,13 +565,28 @@ impl<'a> QueryParser<'a> {
         }
     }
 
+    fn lookup_catalog_for(&self, resolved_name: Option<&str>) -> Option<Arc<GraphCatalog>> {
+        let name = resolved_name?;
+        self.catalogs?.get(name).cloned()
+    }
+
     fn parse_graph_block(&mut self) -> Result<Op, String> {
         self.expect_ident_ci("GRAPH")?;
         let graph = self.parse_graph_ref("GRAPH")?;
         let alias = self.parse_optional_graph_alias()?;
         let resolved_name = self.resolve_graph_ref_name(&graph);
+        if let (Some(a), Some(r)) = (&alias, &resolved_name) {
+            self.graph_aliases.insert(a.clone(), r.clone());
+        }
+        let saved_catalog = self
+            .lookup_catalog_for(resolved_name.as_deref())
+            .map(|cat| self.catalog.replace(cat));
         self.expect(&TokenKind::LBrace)?;
-        let inner = self.parse_pattern_block()?;
+        let inner_res = self.parse_pattern_block();
+        if let Some(prev) = saved_catalog {
+            self.catalog = prev;
+        }
+        let inner = inner_res?;
         self.expect(&TokenKind::RBrace)?;
         Ok(Op::graph_scope(graph, alias, resolved_name, inner))
     }
@@ -1261,6 +1311,8 @@ impl<'a> QueryParser<'a> {
             self.catalog.clone(),
             self.params,
         )
+        .with_graphs(self.catalogs, &self.graph_aliases)
+        .with_depth(self.depth)
         .parse(0)
     }
 
@@ -1425,10 +1477,20 @@ impl<'a> QueryParser<'a> {
             let graph = self.parse_graph_ref("USE")?;
             let alias = self.parse_optional_graph_alias()?;
             let resolved_name = self.resolve_graph_ref_name(&graph);
+            if let (Some(a), Some(r)) = (&alias, &resolved_name) {
+                self.graph_aliases.insert(a.clone(), r.clone());
+            }
             if self.is_ident_ci("USE") {
                 return Err("Duplicate USE clause in the same query scope".to_string());
             }
-            let body = self.parse_query_body_without_use()?;
+            let saved_catalog = self
+                .lookup_catalog_for(resolved_name.as_deref())
+                .map(|cat| self.catalog.replace(cat));
+            let body_res = self.parse_query_body_without_use();
+            if let Some(prev) = saved_catalog {
+                self.catalog = prev;
+            }
+            let body = body_res?;
             return Ok(Op::graph_scope(graph, alias, resolved_name, body));
         }
         self.parse_query_body_without_use()
@@ -1480,14 +1542,7 @@ impl<'a> QueryParser<'a> {
                 sequence.push(base.let_bindings(bindings));
             } else if *self.peek_kind() == TokenKind::Where {
                 self.advance();
-                let expr = ExprParser::with_context(
-                    &self.tokens,
-                    &mut self.pos,
-                    self.var_mgr,
-                    self.catalog.clone(),
-                    self.params,
-                )
-                .parse(0)?;
+                let expr = self.parse_expr()?;
                 if expr_has_aggregate(&expr) {
                     return Err(
                         "Aggregate functions are not allowed in WHERE clauses (use HAVING instead)"
@@ -1569,14 +1624,7 @@ impl<'a> QueryParser<'a> {
             self.expect(&TokenKind::By)?;
             let mut items = Vec::new();
             loop {
-                let expr = ExprParser::with_context(
-                    &self.tokens,
-                    &mut self.pos,
-                    self.var_mgr,
-                    self.catalog.clone(),
-                    self.params,
-                )
-                .parse(0)?;
+                let expr = self.parse_expr()?;
                 if expr_has_aggregate(&expr) {
                     return Err(
                         "Aggregate functions are not allowed in GROUP BY clauses".to_string()
@@ -1595,14 +1643,7 @@ impl<'a> QueryParser<'a> {
         let mut having_expr: Option<LogicalExpr> = None;
         if *self.peek_kind() == TokenKind::Having {
             self.advance();
-            let expr = ExprParser::with_context(
-                &self.tokens,
-                &mut self.pos,
-                self.var_mgr,
-                self.catalog.clone(),
-                self.params,
-            )
-            .parse(0)?;
+            let expr = self.parse_expr()?;
             having_expr = Some(expr);
         }
 
@@ -2788,14 +2829,7 @@ impl<'a> QueryParser<'a> {
                 }
             };
             self.expect(&TokenKind::Eq)?;
-            let expr = ExprParser::with_context(
-                &self.tokens,
-                &mut self.pos,
-                self.var_mgr,
-                self.catalog.clone(),
-                self.params,
-            )
-            .parse(0)?;
+            let expr = self.parse_expr()?;
             let vt = match &expr {
                 LogicalExpr::Literal(Value::Node(_)) => VarType::Node,
                 LogicalExpr::Literal(Value::Edge(_)) => VarType::Edge,
@@ -2819,14 +2853,7 @@ impl<'a> QueryParser<'a> {
 
         let mut items = Vec::new();
         loop {
-            let expr = ExprParser::with_context(
-                &self.tokens,
-                &mut self.pos,
-                self.var_mgr,
-                self.catalog.clone(),
-                self.params,
-            )
-            .parse(0)?;
+            let expr = self.parse_expr()?;
             let asc = if *self.peek_kind() == TokenKind::Desc {
                 self.advance();
                 false
@@ -2979,14 +3006,7 @@ impl<'a> QueryParser<'a> {
     fn parse_return_items(&mut self) -> Result<Vec<(LogicalExpr, Var)>, String> {
         let mut projection = Vec::new();
         loop {
-            let expr = ExprParser::with_context(
-                &self.tokens,
-                &mut self.pos,
-                self.var_mgr,
-                self.catalog.clone(),
-                self.params,
-            )
-            .parse(0)?;
+            let expr = self.parse_expr()?;
 
             let out_var = if *self.peek_kind() == TokenKind::As {
                 self.advance();
@@ -3347,14 +3367,7 @@ impl<'a> QueryParser<'a> {
                 }
             };
             self.expect(&TokenKind::Colon)?;
-            let expr = ExprParser::with_context(
-                &self.tokens,
-                &mut self.pos,
-                self.var_mgr,
-                self.catalog.clone(),
-                self.params,
-            )
-            .parse(0)?;
+            let expr = self.parse_expr()?;
             props.push((key, expr));
 
             if *self.peek_kind() == TokenKind::Comma {

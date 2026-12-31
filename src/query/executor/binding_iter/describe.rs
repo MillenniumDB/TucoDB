@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::catalog::Value;
-use crate::catalog::ids::{EdgeId, LabelId, NodeId};
-use crate::error::Result;
+use crate::catalog::ids::{EdgeId, GraphSlot, LabelId, NodeId};
+use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
 use crate::query::explain::PlanNode;
@@ -33,6 +33,7 @@ pub struct DescribeIter {
     out_vars: Vec<Var>,
     limit: Option<u64>,
     offset: u64,
+    graph_slot: Option<GraphSlot>,
     // Standalone fixed-target state
     row: Option<Vec<Value>>,
     emitted: bool,
@@ -58,12 +59,55 @@ impl DescribeIter {
             out_vars,
             limit,
             offset: offset.unwrap_or(0),
+            graph_slot: None,
             row: None,
             emitted: false,
             seen: HashSet::new(),
             skipped_count: 0,
             emitted_count: 0,
         }
+    }
+
+    pub fn with_graph_slot(mut self, slot: GraphSlot) -> Self {
+        self.graph_slot = Some(slot);
+        self
+    }
+
+    fn describe_fixed_target(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
+        let unwrapped = match &self.target {
+            DescribeTarget::Qualified { target, .. } => target.as_ref(),
+            other => other,
+        };
+        match unwrapped {
+            DescribeTarget::NamedNode(name) => {
+                if let Some(nid) = ctx.catalog.get_node(name)? {
+                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
+                }
+            }
+            DescribeTarget::UintNode(id) => {
+                if let Some(nid) = ctx.catalog.get_node_by_uint64(*id)? {
+                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
+                }
+            }
+            DescribeTarget::HexNode(hex) => {
+                if let Some(nid) = ctx.catalog.get_node_by_hex(hex)? {
+                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
+                }
+            }
+            DescribeTarget::UuidNode(uuid) => {
+                if let Some(nid) = ctx.catalog.get_node_by_uuid(uuid)? {
+                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
+                }
+            }
+            DescribeTarget::Edge(id) => {
+                let eid = EdgeId::new(*id, ctx.graph_id);
+                if let Some(label) = ctx.catalog.get_edge_label(eid)? {
+                    self.row = Some(Self::describe_edge(&self.flags, ctx, eid, &label)?);
+                }
+            }
+            DescribeTarget::Var(_) | DescribeTarget::Qualified { .. } => {}
+        }
+        Ok(())
     }
 
     fn collect_node_outgoing(
@@ -265,42 +309,34 @@ impl BindingIter for DescribeIter {
             return child.begin(ctx);
         }
 
-        match &self.target {
-            DescribeTarget::NamedNode(name) => {
-                if let Some(nid) = ctx.catalog.get_node(name)? {
-                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
-                }
-            }
-            DescribeTarget::UintNode(id) => {
-                if let Some(nid) = ctx.catalog.get_node_by_uint64(*id)? {
-                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
-                }
-            }
-            DescribeTarget::HexNode(hex) => {
-                if let Some(nid) = ctx.catalog.get_node_by_hex(hex)? {
-                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
-                }
-            }
-            DescribeTarget::UuidNode(uuid) => {
-                if let Some(nid) = ctx.catalog.get_node_by_uuid(uuid)? {
-                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
-                }
-            }
-            DescribeTarget::Edge(id) => {
-                let eid = EdgeId::new(*id, ctx.graph_id);
-                if let Some(label) = ctx.catalog.get_edge_label(eid)? {
-                    self.row = Some(Self::describe_edge(&self.flags, ctx, eid, &label)?);
-                }
-            }
-            DescribeTarget::Var(_) | DescribeTarget::Qualified { .. } => {}
+        if let Some(slot) = self.graph_slot {
+            let target_cat = ctx.catalog_for(slot).cloned().ok_or_else(|| {
+                DatabaseError::QueryExecution(format!(
+                    "Graph slot {} is not attached to ExecutionContext",
+                    slot.0
+                ))
+            })?;
+            let prev_gid = std::mem::replace(&mut ctx.graph_id, target_cat.graph_id);
+            let prev_cat = std::mem::replace(&mut ctx.catalog, target_cat);
+            let res = self.describe_fixed_target(ctx);
+            ctx.catalog = prev_cat;
+            ctx.graph_id = prev_gid;
+            res?;
+        } else {
+            self.describe_fixed_target(ctx)?;
         }
         Ok(())
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
         if let Some(child) = self.child.as_mut() {
-            let DescribeTarget::Var(ref target_var) = self.target else {
-                return Ok(false);
+            let target_var = match &self.target {
+                DescribeTarget::Var(v) => v.clone(),
+                DescribeTarget::Qualified { target, .. } => match target.as_ref() {
+                    DescribeTarget::Var(v) => v.clone(),
+                    _ => return Ok(false),
+                },
+                _ => return Ok(false),
             };
 
             loop {
@@ -314,47 +350,88 @@ impl BindingIter for DescribeIter {
                 }
                 ctx.check_interrupted()?;
 
-                let target_val = ctx.binding.get(target_var).clone();
-                match target_val {
-                    Value::Node(nid) => {
+                let target_val = ctx.binding.get(&target_var).clone();
+                let swapped = if let Some(slot) = self.graph_slot {
+                    let target_cat = ctx.catalog_for(slot).cloned().ok_or_else(|| {
+                        DatabaseError::QueryExecution(format!(
+                            "Graph slot {} is not attached to ExecutionContext",
+                            slot.0
+                        ))
+                    })?;
+                    let prev_gid = std::mem::replace(&mut ctx.graph_id, target_cat.graph_id);
+                    let prev_cat = std::mem::replace(&mut ctx.catalog, target_cat);
+                    Some((prev_cat, prev_gid))
+                } else {
+                    None
+                };
+
+                let resolved_entity = match &target_val {
+                    Value::Node(nid) => Some(DescribedEntity::Node(*nid)),
+                    Value::NodeName(name) => ctx
+                        .catalog
+                        .get_node_by_name(name)?
+                        .map(DescribedEntity::Node),
+                    Value::Edge(eid) => Some(DescribedEntity::Edge(*eid)),
+                    Value::ScopedEdge(eslot, eid)
+                        if self.graph_slot.is_none_or(|s| s == *eslot) =>
+                    {
+                        Some(DescribedEntity::Edge(*eid))
+                    }
+                    _ => None,
+                };
+
+                let section_result = match resolved_entity {
+                    Some(DescribedEntity::Node(nid)) => {
                         if !self.seen.insert(DescribedEntity::Node(nid)) {
-                            continue;
-                        }
-                        if self.skipped_count < self.offset {
+                            None
+                        } else if self.skipped_count < self.offset {
                             self.skipped_count += 1;
-                            continue;
+                            None
+                        } else {
+                            Some(Self::describe_node(&self.flags, ctx, nid))
                         }
-                        let section_vals = Self::describe_node(&self.flags, ctx, nid)?;
-                        ctx.binding.set(&self.out_vars[0], Value::Node(nid));
-                        for (var, val) in self.out_vars[1..].iter().zip(section_vals) {
-                            ctx.binding.set(var, val);
-                        }
-                        self.emitted_count += 1;
-                        return Ok(true);
                     }
-                    Value::Edge(eid) => {
+                    Some(DescribedEntity::Edge(eid)) => {
                         if !self.seen.insert(DescribedEntity::Edge(eid)) {
-                            continue;
+                            None
+                        } else {
+                            match ctx.catalog.get_edge_label(eid) {
+                                Ok(Some(label)) => {
+                                    if self.skipped_count < self.offset {
+                                        self.skipped_count += 1;
+                                        None
+                                    } else {
+                                        Some(Self::describe_edge(&self.flags, ctx, eid, &label))
+                                    }
+                                }
+                                Ok(None) => None,
+                                Err(e) => Some(Err(e)),
+                            }
                         }
-                        let Some(label) = ctx.catalog.get_edge_label(eid)? else {
-                            continue;
-                        };
-                        if self.skipped_count < self.offset {
-                            self.skipped_count += 1;
-                            continue;
-                        }
-                        let section_vals = Self::describe_edge(&self.flags, ctx, eid, &label)?;
-                        ctx.binding.set(&self.out_vars[0], Value::Edge(eid));
-                        for (var, val) in self.out_vars[1..].iter().zip(section_vals) {
-                            ctx.binding.set(var, val);
-                        }
-                        self.emitted_count += 1;
-                        return Ok(true);
                     }
-                    _ => {
-                        // Skip NULL and non-entity values.
-                        continue;
+                    None => None,
+                };
+
+                if let Some((prev_cat, prev_gid)) = swapped {
+                    ctx.catalog = prev_cat;
+                    ctx.graph_id = prev_gid;
+                }
+
+                if let Some(res) = section_result {
+                    let section_vals = res?;
+                    let emit_target = match target_val {
+                        Value::NodeName(_) | Value::ScopedEdge(_, _) => target_val,
+                        _ => match resolved_entity.unwrap() {
+                            DescribedEntity::Node(nid) => Value::Node(nid),
+                            DescribedEntity::Edge(eid) => Value::Edge(eid),
+                        },
+                    };
+                    ctx.binding.set(&self.out_vars[0], emit_target);
+                    for (var, val) in self.out_vars[1..].iter().zip(section_vals) {
+                        ctx.binding.set(var, val);
                     }
+                    self.emitted_count += 1;
+                    return Ok(true);
                 }
             }
         }

@@ -4,6 +4,7 @@ pub mod edit_distance;
 pub mod len_fn;
 pub mod normalize_fn;
 pub mod regex;
+pub mod scoped;
 pub mod str_fn;
 
 pub use self::bm25_score::{Bm25IndexArg, Bm25ScoreExpr};
@@ -14,6 +15,9 @@ pub use self::edit_distance::{
 pub use self::len_fn::{LenExpr, value_len};
 pub use self::normalize_fn::{NormalizeExpr, NormalizeForm};
 pub use self::regex::{RegexExpr, compile_regex, validate_regex_flags};
+pub use self::scoped::{
+    ScopedEdgeLiteralExpr, ScopedLabelsExpr, ScopedPropertiesExpr, ScopedPropertyExpr,
+};
 pub use self::str_fn::{StrExpr, value_to_str};
 
 use std::borrow::Cow;

@@ -1627,7 +1627,13 @@ impl Database {
         )
     }
 
-    fn commit_tx_unlocked(&self) -> Result<()> {
+    pub(crate) fn begin_write_tx_unlocked(&self) -> Result<()> {
+        self.buffer_manager.begin_write_tx(self.catalog.graph_id)?;
+        self.catalog.begin_tensor_tx();
+        Ok(())
+    }
+
+    pub(crate) fn commit_tx_unlocked(&self) -> Result<()> {
         let commit_res = (|| -> Result<()> {
             self.catalog.prepare_tensor_commit()?;
             self.catalog.save_stats()?;
@@ -1644,7 +1650,7 @@ impl Database {
         Ok(())
     }
 
-    fn rollback_tx_unlocked(&self) -> Result<()> {
+    pub(crate) fn rollback_tx_unlocked(&self) -> Result<()> {
         self.buffer_manager
             .rollback_write_tx(self.catalog.graph_id)?;
         self.catalog.reload_in_memory_state()?;
@@ -1653,8 +1659,9 @@ impl Database {
     }
 }
 
-fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>) {
+pub(crate) fn compute_projection(op: &Op, optimizer: &Optimizer) -> (Vec<String>, Vec<Var>) {
     match op {
+        Op::GraphScope { op: inner, .. } => compute_projection(inner, optimizer),
         Op::Union {
             headers, out_vars, ..
         }

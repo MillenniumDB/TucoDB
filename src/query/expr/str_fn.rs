@@ -7,6 +7,7 @@ use crate::catalog::{GraphCatalog, NameCache, Tensor, Value};
 use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
 use crate::query::expr::BindingExpr;
+use crate::workspace::format_scoped_edge;
 
 /// Converts a non-null `Value` into its plain string representation for `STR(x)`,
 /// resolving node/label/key names from `catalog`. Returns `None` for `Value::Null`.
@@ -208,6 +209,36 @@ impl BindingExpr for StrExpr {
         match &*val {
             Value::Null => Ok(Cow::Owned(Value::Null)),
             Value::String(_) => Ok(val),
+            Value::ScopedEdge(slot, eid) => {
+                let gname = if ctx.is_multi_graph() {
+                    ctx.graph_name(*slot).map(|s| s.as_ref())
+                } else {
+                    None
+                };
+                Ok(Cow::Owned(Value::string(format_scoped_edge(eid.id, gname))))
+            }
+            Value::ScopedPath(slot, p) => {
+                let cat = ctx.catalog_for(*slot).unwrap_or(&ctx.catalog);
+                let mut local_names = NameCache::default();
+                let formatted = if include_edges && ctx.is_multi_graph() {
+                    let gname = ctx.graph_name(*slot).map(|s| s.as_ref());
+                    let mut out = format!("({})", local_names.node_name(p.start, cat));
+                    for step in &p.steps {
+                        let lbl = local_names.label_name(step.label_id, cat);
+                        let eid = format_scoped_edge(step.edge_id.id, gname);
+                        if step.inverse {
+                            let _ = write!(out, "<-[{eid} :{lbl}]-");
+                        } else {
+                            let _ = write!(out, "-[{eid} :{lbl}]->");
+                        }
+                        let _ = write!(out, "({})", local_names.node_name(step.node_id, cat));
+                    }
+                    out
+                } else {
+                    p.format_with_cache_options(cat, &mut local_names, include_edges)
+                };
+                Ok(Cow::Owned(Value::string(formatted)))
+            }
             other => {
                 let s = {
                     let mut names = self.names.lock().unwrap_or_else(|e| e.into_inner());

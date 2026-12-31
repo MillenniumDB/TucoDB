@@ -6,11 +6,22 @@
 //! lock acquisition across multiple graphs.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
-use crate::catalog::{GraphCatalog, GraphSlot};
-use crate::db::{Database, GraphLease, OwnedReadPermit, WritePermit};
+use crate::catalog::{GraphCatalog, GraphSlot, ResolvedValue, ValueResolver};
+use crate::db::{Database, GraphLease, OwnedReadPermit, WritePermit, compute_projection};
 use crate::error::{DatabaseError, Result};
+use crate::platform::time::Instant;
+use crate::query::executor::update::{MutationSummary, execute_update_with_graphs};
+use crate::query::explain::ExplainReport;
+use crate::query::logical::graph::scan_query_graphs;
+use crate::query::logical::op::Op;
+use crate::query::optimizer::Optimizer;
+use crate::query::params::Params;
+use crate::query::parser::parse_query_with_graphs;
+use crate::query::var::VarManager;
+use crate::storage::buffer_manager::BufferPoolStats;
 
 /// Maximum number of `/`-separated segments in a logical graph name (matches `tucodb serve`).
 pub const MAX_GRAPH_PATH_DEPTH: usize = 8;
@@ -253,6 +264,349 @@ impl GraphWorkspace {
     ) -> Result<GraphLockSet> {
         acquire_graph_locks(self, read_names, write_name)
     }
+
+    /// Executes a single- or multi-graph read query without parameters and returns self-contained
+    /// [`ResolvedValue`] rows (with graph provenance on edges/paths only when 2+ graphs participate).
+    pub fn query(&self, mql: &str) -> Result<ResolvedQueryResult> {
+        self.query_with_params(mql, &Params::new())
+    }
+
+    /// Executes a parameterized single- or multi-graph read query (`USE`, `GRAPH { ... }`,
+    /// `@graph`, `$param` graph names, `COALESCE`, `UNION`, `DESCRIBE`, etc.).
+    pub fn query_with_params(&self, mql: &str, params: &Params) -> Result<ResolvedQueryResult> {
+        let default_name = self.default_graph().map(|(n, _)| n.to_string());
+        let scanned = scan_query_graphs(mql, params, default_name.as_deref())
+            .map_err(DatabaseError::ParseError)?;
+        if scanned.write_graph.is_some() {
+            return Err(DatabaseError::QueryExecution(
+                "Update statements must be run via GraphWorkspace::execute / execute_with_params"
+                    .into(),
+            ));
+        }
+
+        let read_refs: Vec<&str> = scanned.read_graphs.iter().map(String::as_str).collect();
+        let locks = self.acquire_locks(&read_refs, None)?;
+        let (base_catalog, default_slot, catalogs_by_name, ref_to_slot) =
+            build_plan_bindings(&locks, &scanned, default_name.as_deref())?;
+
+        let mut var_mgr = VarManager::new();
+        let ambient_cat = scanned
+            .ambient_graph
+            .as_deref()
+            .and_then(|n| catalogs_by_name.get(n).cloned())
+            .or_else(|| default_slot.and_then(|s| locks.entry(s).map(|e| Arc::clone(&e.catalog))));
+        let op = parse_query_with_graphs(mql, &mut var_mgr, ambient_cat, &catalogs_by_name, params)
+            .map_err(DatabaseError::ParseError)?;
+        if matches!(op, Op::Explain { .. }) {
+            return Err(DatabaseError::QueryExecution(
+                "EXPLAIN queries must be run via GraphWorkspace::explain / explain_with_params"
+                    .into(),
+            ));
+        }
+        if matches!(op, Op::Update { .. })
+            || matches!(&op, Op::GraphScope { op: inner, .. } if matches!(inner.as_ref(), Op::Update { .. }))
+        {
+            return Err(DatabaseError::QueryExecution(
+                "Update statements must be run via GraphWorkspace::execute / execute_with_params"
+                    .into(),
+            ));
+        }
+
+        let mut optimizer = Optimizer::with_graphs(
+            Arc::clone(&base_catalog),
+            var_mgr,
+            locks.context_entries(),
+            ref_to_slot,
+            default_slot,
+        );
+        let mut plan = optimizer.optimize_with_params(&op, params)?;
+        let (headers, proj_vars) = compute_projection(&op, &optimizer);
+        let mut ctx = optimizer
+            .create_context()
+            .with_params(Arc::new(params.clone()));
+
+        plan.begin(&mut ctx)?;
+        let mut resolver = ValueResolver::with_graphs(&base_catalog, locks.entries());
+        let mut rows = Vec::new();
+        while plan.next(&mut ctx)? {
+            let mut row = Vec::with_capacity(proj_vars.len());
+            for v in &proj_vars {
+                row.push(resolver.resolve(ctx.binding.get(v).clone())?);
+            }
+            rows.push(row);
+        }
+
+        Ok(ResolvedQueryResult {
+            columns: Arc::from(headers),
+            rows,
+        })
+    }
+
+    /// Executes a single- or multi-graph update statement (`INSERT`, `SET`, `REMOVE`,
+    /// `[DETACH] DELETE`, or DDL) atomically against its single write target graph.
+    pub fn execute(&self, mql: &str) -> Result<MutationSummary> {
+        self.execute_with_params(mql, &Params::new())
+    }
+
+    /// Executes a parameterized single- or multi-graph update statement (reading from any number
+    /// of attached graphs and mutating at most one write target graph inside an ACID transaction).
+    pub fn execute_with_params(&self, mql: &str, params: &Params) -> Result<MutationSummary> {
+        let default_name = self.default_graph().map(|(n, _)| n.to_string());
+        let scanned = scan_query_graphs(mql, params, default_name.as_deref())
+            .map_err(DatabaseError::ParseError)?;
+        let write_name = scanned.write_graph.as_deref().ok_or_else(|| {
+            DatabaseError::QueryExecution(
+                "GraphWorkspace::execute requires an update statement (INSERT/SET/REMOVE/DELETE/DDL)"
+                    .into(),
+            )
+        })?;
+
+        let read_refs: Vec<&str> = scanned.read_graphs.iter().map(String::as_str).collect();
+        let locks = self.acquire_locks(&read_refs, Some(write_name))?;
+        let (_, write_db) = self.resolve_graph(write_name)?;
+        let (_, default_slot, catalogs_by_name, ref_to_slot) =
+            build_plan_bindings(&locks, &scanned, default_name.as_deref())?;
+
+        let mut var_mgr = VarManager::new();
+        let ambient_cat = Some(Arc::clone(write_db.catalog()));
+        let op = parse_query_with_graphs(mql, &mut var_mgr, ambient_cat, &catalogs_by_name, params)
+            .map_err(DatabaseError::ParseError)?;
+
+        let (input, actions) = match op {
+            Op::Update { input, actions } => (input, actions),
+            Op::GraphScope { op: inner, .. } => match *inner {
+                Op::Update { input, actions } => (input, actions),
+                _ => {
+                    return Err(DatabaseError::QueryExecution(
+                        "GraphWorkspace::execute requires an update statement".into(),
+                    ));
+                }
+            },
+            _ => {
+                return Err(DatabaseError::QueryExecution(
+                    "GraphWorkspace::execute requires an update statement".into(),
+                ));
+            }
+        };
+
+        write_db.begin_write_tx_unlocked()?;
+        let res = execute_update_with_graphs(
+            Arc::clone(write_db.catalog()),
+            locks.context_entries(),
+            ref_to_slot,
+            default_slot,
+            var_mgr,
+            input.as_deref(),
+            &actions,
+            Arc::new(params.clone()),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        );
+        match res {
+            Ok(summary) => {
+                write_db.commit_tx_unlocked()?;
+                Ok(summary)
+            }
+            Err(err) => {
+                let _ = write_db.rollback_tx_unlocked();
+                Err(err)
+            }
+        }
+    }
+
+    /// Generates an `EXPLAIN` (or `EXPLAIN ANALYZE`) report for a single- or multi-graph query.
+    pub fn explain(&self, mql: &str, analyze: bool) -> Result<ExplainReport> {
+        self.explain_with_params(mql, &Params::new(), analyze)
+    }
+
+    /// Generates a parameterized `EXPLAIN` (or `EXPLAIN ANALYZE`) report across workspace graphs.
+    pub fn explain_with_params(
+        &self,
+        mql: &str,
+        params: &Params,
+        analyze: bool,
+    ) -> Result<ExplainReport> {
+        let default_name = self.default_graph().map(|(n, _)| n.to_string());
+        let scanned = scan_query_graphs(mql, params, default_name.as_deref())
+            .map_err(DatabaseError::ParseError)?;
+        let read_refs: Vec<&str> = scanned.read_graphs.iter().map(String::as_str).collect();
+        let locks = self.acquire_locks(&read_refs, None)?;
+        let (base_catalog, default_slot, catalogs_by_name, ref_to_slot) =
+            build_plan_bindings(&locks, &scanned, default_name.as_deref())?;
+
+        let t_parse = Instant::now();
+        let mut var_mgr = VarManager::new();
+        let ambient_cat = scanned
+            .ambient_graph
+            .as_deref()
+            .and_then(|n| catalogs_by_name.get(n).cloned())
+            .or_else(|| default_slot.and_then(|s| locks.entry(s).map(|e| Arc::clone(&e.catalog))));
+        let parsed =
+            parse_query_with_graphs(mql, &mut var_mgr, ambient_cat, &catalogs_by_name, params)
+                .map_err(DatabaseError::ParseError)?;
+        let (logical_plan, effective_analyze) = match parsed {
+            Op::Explain { op, analyze: a } => (*op, analyze || a),
+            other => (other, analyze),
+        };
+        let parse_time = t_parse.elapsed();
+
+        let t_opt = Instant::now();
+        let mut optimizer = Optimizer::with_graphs(
+            Arc::clone(&base_catalog),
+            var_mgr,
+            locks.context_entries(),
+            ref_to_slot,
+            default_slot,
+        );
+        let mut plan = if effective_analyze {
+            optimizer.optimize_profiled_with_params(&logical_plan, params)?
+        } else {
+            optimizer.optimize_with_params(&logical_plan, params)?
+        };
+        let optimize_time = t_opt.elapsed();
+
+        let (execution_time, result_rows, buffer_pool_exec) = if effective_analyze {
+            let mut ctx = optimizer
+                .create_context()
+                .with_params(Arc::new(params.clone()));
+            let t_exec = Instant::now();
+            plan.begin(&mut ctx)?;
+            let mut count = 0u64;
+            while plan.next(&mut ctx)? {
+                count += 1;
+            }
+            (
+                Some(t_exec.elapsed()),
+                Some(count),
+                Some(BufferPoolStats::default()),
+            )
+        } else {
+            (None, None, None)
+        };
+
+        let physical_plan = plan.explain();
+        let vm = optimizer.var_manager();
+        let total_vars = vm.vars().len();
+        let named_vars = vm.vars().iter().filter(|v| !v.is_anonymous()).count();
+        let anonymous_vars = total_vars - named_vars;
+        let binding_id_bytes = vm.total_binding_id_size();
+
+        Ok(ExplainReport {
+            analyze: effective_analyze,
+            logical_plan,
+            physical_plan,
+            parse_time,
+            optimize_time,
+            execution_time,
+            result_rows,
+            total_vars,
+            named_vars,
+            anonymous_vars,
+            binding_id_bytes,
+            buffer_pool_exec,
+        })
+    }
+}
+
+/// Self-contained result set returned by [`GraphWorkspace::query`] and
+/// [`GraphWorkspace::query_with_params`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedQueryResult {
+    columns: Arc<[String]>,
+    rows: Vec<Vec<ResolvedValue>>,
+}
+
+impl ResolvedQueryResult {
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    pub fn rows(&self) -> &[Vec<ResolvedValue>] {
+        &self.rows
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn get(&self, row: usize, col: usize) -> Option<&ResolvedValue> {
+        self.rows.get(row).and_then(|r| r.get(col))
+    }
+
+    pub fn get_by_name(&self, row: usize, name: &str) -> Option<&ResolvedValue> {
+        let stripped = name.strip_prefix('?').unwrap_or(name);
+        let idx = self
+            .columns
+            .iter()
+            .position(|c| c == name || c.strip_prefix('?').unwrap_or(c) == stripped)?;
+        self.get(row, idx)
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn build_plan_bindings(
+    locks: &GraphLockSet,
+    scanned: &crate::query::logical::graph::ScannedGraphs,
+    default_name: Option<&str>,
+) -> Result<(
+    Arc<GraphCatalog>,
+    Option<GraphSlot>,
+    HashMap<String, Arc<GraphCatalog>>,
+    HashMap<String, GraphSlot>,
+)> {
+    let mut catalogs_by_name: HashMap<String, Arc<GraphCatalog>> = HashMap::new();
+    let mut ref_to_slot: HashMap<String, GraphSlot> = HashMap::new();
+
+    for (idx, entry) in locks.entries().iter().enumerate() {
+        let slot = GraphSlot(idx as u16);
+        catalogs_by_name.insert(entry.name.to_string(), Arc::clone(&entry.catalog));
+        ref_to_slot.insert(entry.name.to_string(), slot);
+    }
+
+    let default_slot = default_name.and_then(|d| locks.slot_of(d));
+    if let Some(dslot) = default_slot {
+        ref_to_slot.insert("default".to_string(), dslot);
+        if let Some(dentry) = locks.entry(dslot) {
+            catalogs_by_name
+                .entry("default".to_string())
+                .or_insert_with(|| Arc::clone(&dentry.catalog));
+        }
+    }
+
+    for (alias, canonical) in &scanned.aliases {
+        if let Some(slot) = locks.slot_of(canonical) {
+            ref_to_slot.insert(alias.clone(), slot);
+            if let Some(entry) = locks.entry(slot) {
+                catalogs_by_name
+                    .entry(alias.clone())
+                    .or_insert_with(|| Arc::clone(&entry.catalog));
+            }
+        }
+    }
+
+    for (param, canonical) in &scanned.param_graphs {
+        if let Some(slot) = locks.slot_of(canonical) {
+            ref_to_slot.insert(format!("${param}"), slot);
+        }
+    }
+
+    let base_catalog = scanned
+        .ambient_graph
+        .as_deref()
+        .and_then(|n| catalogs_by_name.get(n).cloned())
+        .or_else(|| locks.entries().first().map(|e| Arc::clone(&e.catalog)))
+        .ok_or_else(|| {
+            DatabaseError::QueryExecution(
+                "No active graph in workspace; attach a graph and specify USE <graph> or set_default"
+                    .into(),
+            )
+        })?;
+
+    Ok((base_catalog, default_slot, catalogs_by_name, ref_to_slot))
 }
 
 impl GraphResolver for GraphWorkspace {
