@@ -37,9 +37,10 @@ export function toggleTheme() {
   setTheme(currentTheme() === "dark" ? "light" : "dark");
 }
 
-/** Call fn() whenever the theme in effect may have changed. */
+/** Call fn() whenever the theme in effect may have changed. Returns an unsubscribe function. */
 export function onThemeChange(fn) {
   listeners.add(fn);
+  return () => listeners.delete(fn);
 }
 
 function apply(choice) {

@@ -231,18 +231,23 @@ export async function remove(db) {
 const schemas = new WeakMap(); // db -> { p: Promise<{ nodeLabels, edgeLabels, keys }>, epoch: its server's then }
 
 /** Run a read query and return all its rows. */
-async function rowsOf(db, text) {
-  const res = await db.run(text, { batchSize: 10_000 });
+export async function rowsOf(db, text) {
   const rows = [];
+  await eachRow(db, text, (row) => rows.push(row));
+  return rows;
+}
+
+/** Call fn with every row of a statement, without keeping them. */
+export async function eachRow(db, text, fn) {
+  const res = await db.run(text, { batchSize: 10_000 });
   try {
     for (let b = await res.next(10_000); b.rows.length; b = await res.next(10_000)) {
-      rows.push(...b.rows);
+      b.rows.forEach(fn);
       if (b.done) break;
     }
   } finally {
     await res.close();
   }
-  return rows;
 }
 
 async function loadSchema(db) {
@@ -300,7 +305,8 @@ export async function sampleProperties(db, kind, label) {
 // Dates come as text (TIPC): told apart by their format.
 const DATES = [["date", /^\d{4}-\d\d-\d\d$/], ["time", /^\d\d:\d\d:\d\d(\.\d+)?$/], ["datetime", /^\d{4}-\d\d-\d\dT\d\d:\d\d/]];
 
-function typeName(v) {
+/** The type of a value, in a word: "int", "list", "tensor[768]". */
+export function typeName(v) {
   if (v == null) return "null";
   if (typeof v === "bigint") return "int";
   if (typeof v === "number") return Number.isInteger(v) ? "int" : "float";
@@ -331,8 +337,14 @@ export async function execute(db, text, { signal } = {}) {
   schemaChanged(db);
 }
 
+const writes = new WeakMap(); // db -> how many times it changed
+
+/** Something that is different after db changes, as far as this tab knows. */
+export const version = (db) => `${writes.get(db) ?? 0} ${db.server?.epoch ?? db.epoch ?? 0}`;
+
 /** Forget db's schema after a write, so the next request reloads it. */
 export function schemaChanged(db) {
+  writes.set(db, (writes.get(db) ?? 0) + 1);
   schemas.delete(db);
   changed(); // the schema tree reloads it
 }

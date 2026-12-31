@@ -10,6 +10,7 @@
 // On top, a group per place, named as in the import drawer: saved in the browser, temporary, and each
 // server (server-rows.js). So every database looks the same, and its group says where it is.
 
+import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { contextMenu, h } from "../dom.js";
 import { icon } from "../icons.js";
@@ -85,6 +86,7 @@ export function initDbList(list, onEmpty) {
         ...(db.away ? [{ icon: "arrowRight", label: "Use it here", hint: "Another tab has it open", onClick: take }, "-"] : []),
         { icon: "play", label: "Run a query on it", kbd: "Enter", disabled: !!dbs.trouble(db), onClick: acts.onOpen },
         { icon: "copy", label: "Copy query", onClick: acts.extra[0].onClick },
+        { icon: "graph", label: "New graph", hint: "Explore its nodes and edges", disabled: !!dbs.trouble(db), onClick: () => actions.run("openGraph", { db }) },
         "-",
         ...(db.server ? [] : [
           ...(dbs.isTemporary(db) && !dbs.cantSave() ? [{ icon: "window", label: "Save in this browser", hint: "So it is here next time", onClick: () => saveHere(db) }] : []),

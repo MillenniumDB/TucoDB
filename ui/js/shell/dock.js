@@ -6,12 +6,13 @@ import * as actions from "../actions.js";
 import * as dbs from "../dbs.js";
 import { button, toast } from "../dom.js";
 import { tip } from "../platform.js";
+import * as graph from "../views/graph.js";
 import * as home from "../views/home.js";
 import * as query from "../views/query.js";
 import { Tab } from "./tab.js";
 import { initTabActions } from "./tab-actions.js";
 
-const VIEWS = { home, query };
+const VIEWS = { home, query, graph };
 const HOME = "home";
 // The least height of a pane when they are stacked: tabs, toolbar, status bar, and the minimums of the editor and the
 // results (views/query.js). So dragging the line between two panes never hides the results of one.
@@ -104,11 +105,15 @@ export function initDock() {
     if (db && !tab.use(db)) toast("Its tab is still running a query: stop it first", "info", 3000);
     else if (run) tab.run();
   });
-  // A copy of a query tab, unlinked from its snippet if it had one.
+  // A graph tab. opts: { db, rows, title }: with the nodes and edges in the rows of a query, or empty.
+  actions.register("openGraph", (opts) => newGraph(undefined, opts));
+  actions.register("newGraph", () => newGraph());
+  // A copy of a tab: a graph with the same nodes and edges, or a query unlinked from its snippet if it had one.
   actions.register("duplicateTab", (id) => {
     const inst = instances.get(id);
     const panel = dock.getPanel(id);
     if (!inst || !panel) return;
+    if (inst.contents) { newGraph(panel.group, { db: inst.db(), contents: inst.contents(), title: `${panel.title} (copy)` }); return; }
     newQuery(panel.group, inst.db(), { text: inst.text(), title: `${panel.title} (copy)` });
   });
   actions.register("saveQuery", () => !!activeWith("save")?.save());
@@ -161,6 +166,16 @@ function uniqueTitle(title) {
   let n = 2;
   while (taken.has(`${title} ${n}`)) n += 1;
   return `${title} ${n}`;
+}
+
+/** A new graph tab in `group` (default: the active one). opts: what views/graph.js takes, and title (made unique). */
+function newGraph(group, { title = "Graph", ...params } = {}) {
+  counter += 1;
+  const target = group ?? dock.activeGroup;
+  dock.addPanel({
+    id: `graph-${counter}`, component: "graph", title: uniqueTitle(title), params: { icon: "graph", ...params },
+    position: target ? { referenceGroup: target } : undefined,
+  });
 }
 
 /**

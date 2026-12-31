@@ -2,8 +2,10 @@
 // CSV. `tools` are its buttons, which results.js puts in the tab row. show(set) binds it to a result set
 // (result-set.js). How many rows there are is in the tab's status bar (tab-status.js).
 
+import * as actions from "../actions.js";
 import { button, contextMenu, h, toast } from "../dom.js";
 import { plainValue, plural, shortCount, toTsv } from "../format.js";
+import { hasGraph } from "../graph/from-rows.js";
 import { icon } from "../icons.js";
 import { tip } from "../platform.js";
 import { exportCsv } from "./export.js";
@@ -34,7 +36,10 @@ export function createResultGrid({ onSelect } = {}) {
   const exportText = h("span", { hidden: true });
   const exportBtn = button({ icon: "download", size: "sm", title: "Export CSV", onClick: () => runExport() });
   exportBtn.append(exportText);
-  const tools = h("div", { class: "rg-tools" }, filterBtn, exportBtn);
+  // Only for results with nodes, edges or paths in them
+  const graphBtn = button({ icon: "graph", label: "Graph", size: "sm", title: "Open the nodes and edges of these rows as a graph", hidden: true,
+    onClick: () => { if (el.isConnected) actions.run("openGraph", { db: set.db, rows: set.rows }); } });
+  const tools = h("div", { class: "rg-tools" }, graphBtn, filterBtn, exportBtn);
 
   const el = h("div", { class: "rg" }, h("div", { class: "rg-main" }, grid.el), filterBar);
 
@@ -140,6 +145,7 @@ export function createResultGrid({ onSelect } = {}) {
       set = next;
       closeFilter({ focus: false });
       grid.setData(set.columns, set.rows, set.db);
+      graphBtn.hidden = !hasGraph(set.rows);
       let shown = set.rows.length;
       off = set.onChange(() => {
         if (set.rows.length !== shown) { shown = set.rows.length; showMatches(grid.update()); }

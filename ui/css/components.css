@@ -162,9 +162,13 @@
 .menu button[disabled] { opacity: .45; pointer-events: none; }
 .menu button small { display: block; font-size: 11px; color: var(--tx3); }
 .menu button kbd { margin-left: auto; }
+.menu button .count { margin-left: auto; padding-left: 14px; font: 11.5px var(--font-mono); color: var(--tx3); }
 .menu button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .menu button .tick { color: var(--acc); }
 .menu button[aria-checked="true"] { color: var(--tx); }
+.menu button.strong { font-weight: 650; color: var(--tx); }
+.menu button[style*="--ink"] > .ic { color: var(--ink); }
+.menu-note { margin: 0; padding: 5px 9px 7px; font-size: 12px; color: var(--tx3); }
 .menu hr { border: 0; height: 1px; margin: 4px 2px; background: var(--line); }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 

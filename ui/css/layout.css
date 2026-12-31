@@ -29,7 +29,6 @@
 .rail-btn[aria-pressed="true"]::before { content: ""; position: absolute; left: -8px; top: 10px; bottom: 10px; width: 3px; border-radius: 3px; background: var(--acc); }
 .rail-btn[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
 .rail-btn[aria-disabled="true"]:hover { background: none; color: var(--tx3); }
-.rail-btn .soon { position: absolute; right: 0; bottom: 2px; padding: 0 3px; border-radius: 3px; font: 600 8px var(--font-ui); letter-spacing: .04em; text-transform: uppercase; background: var(--s3); color: var(--tx2); }
 .rail-spacer { flex: 1; }
 [data-tip]:hover::after {
   content: attr(data-tip); position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%); z-index: 30;

@@ -102,7 +102,9 @@ export function menu(trigger, items, { align } = {}) {
 /**
  * Menu entries: { icon, label, hint, kbd, act, checked, disabled, danger, onClick } or "-".
  * kbd: its shortcut, written "Ctrl+Shift+Enter" (platform.js).
- * { heading } is a title over the entries after it.
+ * count: how many things it is about, at the right.
+ * { heading } is a title over the entries after it, and { note } a line that only says something.
+ * strong: it stands out from those after it; ink: a CSS color for its icon.
  * An entry with items: [...] is a submenu, opened on hover, click or Right arrow (Left closes it).
  * swatch: a color key (css .coll-<key>) shown as a dot in the icon's place; color: one for the icon.
  */
@@ -110,13 +112,16 @@ function menuItems(items, close) {
   // If any entry has an icon, the others get an empty slot, so all labels line up.
   const slot = items.some((it) => it !== "-" && (it.icon || it.swatch)) ? () => h("i", { class: "ic", "aria-hidden": "true" }) : () => null; // an <i>: menu spans stretch
   const lead = (it) => (it.icon ? icon(it.icon, it.color ? `coll-${it.color}` : "") : it.swatch ? h("i", { class: `ic swatch coll-${it.swatch}`, "aria-hidden": "true" }) : slot());
-  return items.map((it) => it === "-" ? h("hr") : it.heading ? h("div", { class: "pick-group", text: it.heading }) : it.items ? submenu(it, slot, close) : h("button", {
+  return items.map((it) => it === "-" ? h("hr") : it.heading ? h("div", { class: "pick-group", text: it.heading }) : it.note ? menuNote(it) : it.items ? submenu(it, slot, close) : h("button", {
     type: "button", role: it.checked == null ? "menuitem" : "menuitemradio", "aria-checked": it.checked == null ? null : String(it.checked),
-    class: it.danger ? "danger" : null, disabled: it.disabled, data: it.act ? { act: it.act } : null,
+    class: [it.danger && "danger", it.strong && "strong"].filter(Boolean).join(" ") || null, style: it.ink ? { "--ink": it.ink } : null, disabled: it.disabled, data: it.act ? { act: it.act } : null,
     onClick: () => { close(); it.onClick?.(); },
-  }, lead(it), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.kbd && h("kbd", { text: menuKeys(it.kbd) }),
+  }, lead(it), h("span", {}, it.label, it.hint && h("small", { text: it.hint })), it.count != null && h("em", { class: "count", text: it.count }), it.kbd && h("kbd", { text: menuKeys(it.kbd) }),
     it.checked && icon("check", "tick")));
 }
+
+/** An entry that says something and does nothing. */
+const menuNote = (it) => h("p", { class: "menu-note", text: it.note });
 
 function submenu(it, slot, close) {
   const list = h("div", { class: "menu sub", role: "menu" }, menuItems(it.items, close));
@@ -135,7 +140,7 @@ function submenu(it, slot, close) {
     if (r.right > innerWidth - 8) wrap.classList.add("flip");
     if (r.bottom > innerHeight - 8) list.style.top = `${-5 - (r.bottom - innerHeight + 8)}px`;
   };
-  wrap.addEventListener("pointerenter", () => open(true));
+  wrap.addEventListener("pointerenter", () => { if (!it.disabled) open(true); });
   wrap.addEventListener("pointerleave", () => open(false));
   btn.addEventListener("click", (e) => { e.stopPropagation(); open(true); list.querySelector("button:not([disabled])")?.focus(); });
   btn.addEventListener("keydown", (e) => {

@@ -71,7 +71,7 @@ export function initTabActions({ dock, instances, newQuery }) {
 
   return {
     closed(api, view) {
-      if (!view.text) return; // not a query
+      if (!view.text) return; // Home, or a graph
       closed.push({ title: api.title, text: view.text(), db: view.db(), snippet: view.snippetId(), group: api.group });
       if (closed.length > KEEP) closed.shift();
     },

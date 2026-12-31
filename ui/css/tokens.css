@@ -60,6 +60,17 @@
   --path-other: var(--tx3); /* the types past the fortieth */
   --path-node: light-dark(oklch(0.62 0.02 var(--nh)), oklch(0.74 0.02 var(--nh)));
 
+  /* Node labels on a graph (js/graph/colors.js), and a node without any. */
+  --label-0: light-dark(oklch(0.66 0.11 195), oklch(0.76 0.11 195));
+  --label-1: light-dark(oklch(0.6 0.15 320), oklch(0.74 0.15 320));
+  --label-2: light-dark(oklch(0.75 0.14 80), oklch(0.83 0.14 80));
+  --label-3: light-dark(oklch(0.55 0.13 265), oklch(0.7 0.13 265));
+  --label-4: light-dark(oklch(0.64 0.14 145), oklch(0.77 0.14 145));
+  --label-5: light-dark(oklch(0.65 0.15 35), oklch(0.75 0.15 35));
+  --label-6: light-dark(oklch(0.5 0.1 230), oklch(0.66 0.1 230));
+  --label-7: light-dark(oklch(0.6 0.12 120), oklch(0.8 0.12 120));
+  --label-none: light-dark(oklch(0.8 0.012 var(--nh)), oklch(0.74 0.02 var(--nh)));
+
   /* Elevation. */
   --shadow-c: light-dark(oklch(0.3 0.02 var(--nh) / 0.3), oklch(0 0 0 / 0.7));
   --shadow: 0 10px 28px -14px var(--shadow-c);
