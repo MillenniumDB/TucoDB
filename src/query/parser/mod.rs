@@ -2571,7 +2571,6 @@ impl<'a> QueryParser<'a> {
             }
             TokenKind::Ident(name) => {
                 self.advance();
-                let graph_id = self.catalog.as_ref().map_or(0, |c| c.graph_id);
                 // In MQL grammar: fixedNode: identifier | NODE_NUM | UUID | HEX | STRING;
                 // An identifier without '?' is a fixed node name (String or uint64 _n<u64>)!
                 if let Some(id_str) = name.strip_prefix("_n")
@@ -2599,7 +2598,7 @@ impl<'a> QueryParser<'a> {
                             }
                         }
                     } else {
-                        VarOr::Term(NodeId::new(id, graph_id))
+                        VarOr::Term(NodeId::new(id))
                     }
                 } else if let Some(catalog) = &self.catalog {
                     match catalog.get_node(&name) {
@@ -2689,7 +2688,7 @@ impl<'a> QueryParser<'a> {
             }
             TokenKind::Integer(id) => {
                 self.advance();
-                VarOr::Term(NodeId::new(id as u64, 0))
+                VarOr::Term(NodeId::new(id as u64))
             }
             _ => {
                 // Anonymous node
@@ -2793,7 +2792,7 @@ impl<'a> QueryParser<'a> {
                 let mut items = Vec::new();
                 if *self.peek_kind() == TokenKind::RBracket {
                     self.advance();
-                    return Ok(Value::List(items));
+                    return Ok(Value::list(items));
                 }
                 loop {
                     items.push(self.parse_property_value(key)?);
@@ -2808,13 +2807,13 @@ impl<'a> QueryParser<'a> {
                         break;
                     }
                 }
-                Ok(Value::List(items))
+                Ok(Value::list(items))
             }
             TokenKind::LBrace => {
                 let mut map = std::collections::BTreeMap::new();
                 if *self.peek_kind() == TokenKind::RBrace {
                     self.advance();
-                    return Ok(Value::Dict(map));
+                    return Ok(Value::dict(map));
                 }
                 loop {
                     let k = match self.advance().kind.clone() {
@@ -2840,7 +2839,7 @@ impl<'a> QueryParser<'a> {
                         break;
                     }
                 }
-                Ok(Value::Dict(map))
+                Ok(Value::dict(map))
             }
             TokenKind::Parameter(param_name) => {
                 let Some(params) = self.params else {
@@ -3112,12 +3111,11 @@ impl<'a> QueryParser<'a> {
             }
             TokenKind::Ident(name) => {
                 self.advance();
-                let graph_id = self.catalog.as_ref().map_or(0, |c| c.graph_id);
                 if let Some(id_str) = name.strip_prefix("_e") {
                     let id = id_str
                         .parse::<u64>()
                         .map_err(|_| format!("Invalid edge ID: {}", name))?;
-                    *edge_term = Some(EdgeId::new(id, graph_id));
+                    *edge_term = Some(EdgeId::new(id));
                 } else {
                     return Err(format!(
                         "Edge variables must begin with '?' (e.g. '?{}'). Found identifier '{}'",
@@ -5293,10 +5291,7 @@ mod tests {
             Op::Return { op, .. } => match *op {
                 Op::BasicGraphPattern(bgp) => {
                     assert_eq!(bgp.node_labels.len(), 1);
-                    assert_eq!(
-                        bgp.node_labels[0].node.get_term().unwrap(),
-                        &NodeId::new(1, 0)
-                    );
+                    assert_eq!(bgp.node_labels[0].node.get_term().unwrap(), &NodeId::new(1));
                 }
                 other => panic!("Expected BGP, got {:?}", other),
             },

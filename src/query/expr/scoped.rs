@@ -185,12 +185,12 @@ impl BindingExpr for ScopedLabelsExpr {
             ResolvedSlotEntity::Node(nid) => {
                 let mut labels = catalog.get_node_labels(nid)?;
                 labels.sort();
-                Ok(Cow::Owned(Value::List(
+                Ok(Cow::Owned(Value::list(
                     labels.into_iter().map(Value::string).collect(),
                 )))
             }
             ResolvedSlotEntity::Edge(eid) => match catalog.get_edge_label(eid)? {
-                Some(label) => Ok(Cow::Owned(Value::List(vec![Value::string(label)]))),
+                Some(label) => Ok(Cow::Owned(Value::list(vec![Value::string(label)]))),
                 None => Ok(Cow::Owned(Value::Null)),
             },
         }
@@ -238,11 +238,11 @@ impl BindingExpr for ScopedPropertiesExpr {
         match entity {
             ResolvedSlotEntity::Node(nid) => {
                 let props: BTreeMap<String, Value> = catalog.get_node_properties(nid)?;
-                Ok(Cow::Owned(Value::Dict(props)))
+                Ok(Cow::Owned(Value::dict(props)))
             }
             ResolvedSlotEntity::Edge(eid) => {
                 let props: BTreeMap<String, Value> = catalog.get_edge_properties(eid)?;
-                Ok(Cow::Owned(Value::Dict(props)))
+                Ok(Cow::Owned(Value::dict(props)))
             }
         }
     }
@@ -278,11 +278,10 @@ impl fmt::Display for ScopedEdgeLiteralExpr {
 }
 
 impl BindingExpr for ScopedEdgeLiteralExpr {
-    fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
-        let gid = ctx.catalog_for(self.slot).map_or(0, |cat| cat.graph_id);
+    fn eval<'a>(&'a self, _ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         Ok(Cow::Owned(Value::ScopedEdge(
             self.slot,
-            EdgeId::new(self.edge_id, gid),
+            EdgeId::new(self.edge_id),
         )))
     }
 }

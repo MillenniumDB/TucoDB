@@ -91,9 +91,9 @@ mod tests {
 
     #[test]
     fn test_value_len_lists() {
-        assert_eq!(value_len(&Value::List(vec![])), Some(0));
+        assert_eq!(value_len(&Value::list(vec![])), Some(0));
         assert_eq!(
-            value_len(&Value::List(vec![
+            value_len(&Value::list(vec![
                 Value::Int(1),
                 Value::string("two"),
                 Value::Null
@@ -102,9 +102,9 @@ mod tests {
         );
         // Nested lists count only top-level elements.
         assert_eq!(
-            value_len(&Value::List(vec![
-                Value::List(vec![Value::Int(1), Value::Int(2)]),
-                Value::List(vec![]),
+            value_len(&Value::list(vec![
+                Value::list(vec![Value::Int(1), Value::Int(2)]),
+                Value::list(vec![]),
             ])),
             Some(2)
         );
@@ -112,14 +112,14 @@ mod tests {
 
     #[test]
     fn test_value_len_dicts() {
-        assert_eq!(value_len(&Value::Dict(BTreeMap::new())), Some(0));
+        assert_eq!(value_len(&Value::dict(BTreeMap::new())), Some(0));
         let mut map = BTreeMap::new();
         map.insert("a".to_string(), Value::Int(1));
         map.insert(
             "b".to_string(),
-            Value::Dict(BTreeMap::from([("nested".to_string(), Value::Bool(true))])),
+            Value::dict(BTreeMap::from([("nested".to_string(), Value::Bool(true))])),
         );
-        assert_eq!(value_len(&Value::Dict(map)), Some(2));
+        assert_eq!(value_len(&Value::dict(map)), Some(2));
     }
 
     #[test]
@@ -146,12 +146,12 @@ mod tests {
 
     #[test]
     fn test_value_len_paths() {
-        let n1 = NodeId::new(1, 0);
-        let n2 = NodeId::new(2, 0);
-        let n3 = NodeId::new(3, 0);
-        let e1 = EdgeId::new(10, 0);
-        let e2 = EdgeId::new(11, 0);
-        let l1 = LabelId::new(1, 0);
+        let n1 = NodeId::new(1);
+        let n2 = NodeId::new(2);
+        let n3 = NodeId::new(3);
+        let e1 = EdgeId::new(10);
+        let e2 = EdgeId::new(11);
+        let l1 = LabelId::new(1);
 
         let zero_hop = GraphPath::new(n1, vec![]);
         assert_eq!(value_len(&Value::Path(Arc::new(zero_hop))), Some(0));
@@ -192,9 +192,9 @@ mod tests {
             )),
             None
         );
-        assert_eq!(value_len(&Value::Node(NodeId::new(1, 0))), None);
-        assert_eq!(value_len(&Value::Edge(EdgeId::new(1, 0))), None);
-        assert_eq!(value_len(&Value::Label(LabelId::new(1, 0))), None);
-        assert_eq!(value_len(&Value::Key(KeyId::new(1, 0))), None);
+        assert_eq!(value_len(&Value::Node(NodeId::new(1))), None);
+        assert_eq!(value_len(&Value::Edge(EdgeId::new(1))), None);
+        assert_eq!(value_len(&Value::Label(LabelId::new(1))), None);
+        assert_eq!(value_len(&Value::Key(KeyId::new(1))), None);
     }
 }

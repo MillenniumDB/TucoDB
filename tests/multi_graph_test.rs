@@ -1424,14 +1424,14 @@ fn test_reject_storing_nested_multi_graph_entities_in_properties() {
 
     // Unit-level check on Value::to_lookup_record: nested multi-graph entities return Ok(None)
     // rather than matching a stored [String("Ada")] or [Edge(0)]!
-    let list_node = tucodb::Value::List(vec![tucodb::Value::NodeName(Arc::new(NodeName::string(
+    let list_node = tucodb::Value::list(vec![tucodb::Value::NodeName(Arc::new(NodeName::string(
         "Ada",
     )))]);
     assert_eq!(list_node.to_lookup_record(|_| Ok(Some(42))).unwrap(), None);
 
-    let dict_edge = tucodb::Value::Dict(BTreeMap::from([(
+    let dict_edge = tucodb::Value::dict(BTreeMap::from([(
         "e".to_string(),
-        tucodb::Value::ScopedEdge(tucodb::GraphSlot(1), tucodb::EdgeId::new(0, 0)),
+        tucodb::Value::ScopedEdge(tucodb::GraphSlot(1), tucodb::EdgeId::new(0)),
     )]));
     assert_eq!(dict_edge.to_lookup_record(|_| Ok(Some(42))).unwrap(), None);
 }

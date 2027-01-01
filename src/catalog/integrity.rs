@@ -369,11 +369,8 @@ impl GraphCatalog {
                 if count == 0 && referenced.is_empty() {
                     continue;
                 }
-                let Some(store) = self.get_tensor_store(
-                    KeyId::new(meta.key_id, self.graph_id),
-                    meta.ty,
-                    is_edge,
-                )?
+                let Some(store) =
+                    self.get_tensor_store(KeyId::new(meta.key_id), meta.ty, is_edge)?
                 else {
                     problems.push(format!(
                         "{what}: slots are referenced, but the store has none"
@@ -491,11 +488,7 @@ impl GraphCatalog {
                     meta.ty,
                     if is_edge { "edges" } else { "nodes" }
                 );
-                match self.get_tensor_store(
-                    KeyId::new(meta.key_id, self.graph_id),
-                    meta.ty,
-                    is_edge,
-                ) {
+                match self.get_tensor_store(KeyId::new(meta.key_id), meta.ty, is_edge) {
                     Ok(Some(store)) => {
                         for p in store.directory_pages() {
                             pages.claim(p, &format!("{owner} directory"));

@@ -35,7 +35,7 @@ pub(crate) fn collect_label_node_ids(
     {
         ctx.check_interrupted()?;
         let rec = rec_res?;
-        let nid = NodeId::from_6_bytes(rec[4..10].try_into().unwrap(), ctx.graph_id);
+        let nid = NodeId::from_6_bytes(rec[4..10].try_into().unwrap());
         ids.push(nid.id);
     }
     Ok(ids)
@@ -60,7 +60,7 @@ pub(crate) fn collect_label_edge_ids(
     {
         ctx.check_interrupted()?;
         let rec = rec_res?;
-        let eid = EdgeId::from_6_bytes(rec[16..22].try_into().unwrap(), ctx.graph_id);
+        let eid = EdgeId::from_6_bytes(rec[16..22].try_into().unwrap());
         ids.push(eid.id);
     }
     ids.sort_unstable();
@@ -216,7 +216,7 @@ fn collect_zero_and_null_backfill(
             {
                 ctx.check_interrupted()?;
                 let rec = rec_res?;
-                let eid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), ctx.graph_id).id;
+                let eid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap()).id;
                 if classify(eid)? {
                     break;
                 }
@@ -412,13 +412,12 @@ impl BindingIter for Bm25SearchScan {
         let item = &self.results[self.cursor];
         self.cursor += 1;
 
-        let gid = ctx.graph_id;
         for (slot, var) in &self.yield_vars {
             match slot.as_str() {
                 "object" => {
                     let val = match item.target {
-                        IndexTarget::NodeProperty => Value::Node(NodeId::new(item.entity_id, gid)),
-                        IndexTarget::EdgeProperty => Value::Edge(EdgeId::new(item.entity_id, gid)),
+                        IndexTarget::NodeProperty => Value::Node(NodeId::new(item.entity_id)),
+                        IndexTarget::EdgeProperty => Value::Edge(EdgeId::new(item.entity_id)),
                         _ => Value::Null,
                     };
                     ctx.binding.set(var, val);

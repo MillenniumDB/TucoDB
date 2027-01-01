@@ -196,6 +196,7 @@ impl<'a> ValueResolver<'a> {
             Value::Label(lid) => ResolvedValue::Label(self.resolve_label(lid)),
             Value::Key(kid) => ResolvedValue::Key(self.resolve_key(kid)),
             Value::List(items) => {
+                let items = Arc::unwrap_or_clone(items);
                 let mut resolved = Vec::with_capacity(items.len());
                 for item in items {
                     resolved.push(self.resolve(item)?);
@@ -203,6 +204,7 @@ impl<'a> ValueResolver<'a> {
                 ResolvedValue::List(resolved)
             }
             Value::Dict(map) => {
+                let map = Arc::unwrap_or_clone(map);
                 let mut resolved = BTreeMap::new();
                 for (k, v) in map {
                     resolved.insert(k, self.resolve(v)?);
@@ -388,14 +390,14 @@ mod tests {
         assert_eq!(ada.sort_cmp(&alan), std::cmp::Ordering::Less);
 
         // Same local edge ID in different graph slots are distinct!
-        let e_social = Value::ScopedEdge(GraphSlot(0), EdgeId::new(0, 0));
-        let e_finance = Value::ScopedEdge(GraphSlot(1), EdgeId::new(0, 0));
+        let e_social = Value::ScopedEdge(GraphSlot(0), EdgeId::new(0));
+        let e_finance = Value::ScopedEdge(GraphSlot(1), EdgeId::new(0));
         assert_ne!(e_social, e_finance);
         assert!(!e_social.query_eq(&e_finance));
         assert_eq!(e_social.sort_cmp(&e_finance), std::cmp::Ordering::Less);
 
         // Same slot and same edge ID are equal even if underlying BufferManager graph_id differs.
-        let e_finance_2 = Value::ScopedEdge(GraphSlot(1), EdgeId::new(0, 99));
+        let e_finance_2 = Value::ScopedEdge(GraphSlot(1), EdgeId::new(0));
         assert_eq!(e_finance, e_finance_2);
     }
 
@@ -418,7 +420,7 @@ mod tests {
         let single_locks = ws.acquire_locks(&["social"], None).unwrap();
         let mut single_res = ValueResolver::with_graphs(social.catalog(), single_locks.entries());
         let resolved_single = single_res
-            .resolve(Value::ScopedEdge(GraphSlot(0), EdgeId::new(0, 0)))
+            .resolve(Value::ScopedEdge(GraphSlot(0), EdgeId::new(0)))
             .unwrap();
         assert_eq!(resolved_single, ResolvedValue::Edge(0));
         drop(single_locks);
@@ -432,7 +434,7 @@ mod tests {
 
         assert_eq!(
             multi_res
-                .resolve(Value::ScopedEdge(slot_fin, EdgeId::new(0, 0)))
+                .resolve(Value::ScopedEdge(slot_fin, EdgeId::new(0)))
                 .unwrap(),
             ResolvedValue::ScopedEdge {
                 id: 0,
@@ -446,7 +448,7 @@ mod tests {
         let soc_path = GraphPath::new(
             ada_id,
             vec![PathStep {
-                edge_id: EdgeId::new(0, 0),
+                edge_id: EdgeId::new(0),
                 label_id: knows_id,
                 inverse: false,
                 node_id: alan_id,
@@ -459,7 +461,7 @@ mod tests {
         let fin_path = GraphPath::new(
             grace_id,
             vec![PathStep {
-                edge_id: EdgeId::new(0, 0),
+                edge_id: EdgeId::new(0),
                 label_id: paid_id,
                 inverse: false,
                 node_id: bank_id,

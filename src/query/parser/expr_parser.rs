@@ -363,7 +363,6 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     return self.parse_function_call(name.clone(), tok.span);
                 }
                 // In MQL, identifiers without '?' are fixed node names (String or uint64 _nN) or edge IDs (_eN)
-                let graph_id = self.catalog_ref().map_or(0, |c| c.graph_id);
                 if let Some(id_str) = name.strip_prefix("_n")
                     && !id_str.is_empty()
                     && id_str.bytes().all(|b| b.is_ascii_digit())
@@ -404,14 +403,14 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                         }
                     } else {
                         self.advance();
-                        return Ok(LogicalExpr::Literal(Value::Node(NodeId::new(id, graph_id))));
+                        return Ok(LogicalExpr::Literal(Value::Node(NodeId::new(id))));
                     }
                 }
                 if let Some(id_str) = name.strip_prefix("_e")
                     && let Ok(id) = id_str.parse::<u64>()
                 {
                     self.advance();
-                    return Ok(LogicalExpr::Literal(Value::Edge(EdgeId::new(id, graph_id))));
+                    return Ok(LogicalExpr::Literal(Value::Edge(EdgeId::new(id))));
                 }
                 if self.peek_next().is_some_and(|t| t.kind == TokenKind::At) {
                     let node_name = NodeName::string(name.clone());
@@ -483,7 +482,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
         let mut items = Vec::new();
         if self.peek().kind == TokenKind::RBracket {
             self.advance();
-            return Ok(LogicalExpr::Literal(Value::List(Vec::new())));
+            return Ok(LogicalExpr::Literal(Value::list(Vec::new())));
         }
         loop {
             items.push(self.parse(0)?);
@@ -506,7 +505,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                     _ => unreachable!(),
                 })
                 .collect();
-            Ok(LogicalExpr::Literal(Value::List(vals)))
+            Ok(LogicalExpr::Literal(Value::list(vals)))
         } else {
             Ok(LogicalExpr::List(items))
         }
@@ -517,7 +516,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
         let mut entries = Vec::new();
         if self.peek().kind == TokenKind::RBrace {
             self.advance();
-            return Ok(LogicalExpr::Literal(Value::Dict(BTreeMap::new())));
+            return Ok(LogicalExpr::Literal(Value::dict(BTreeMap::new())));
         }
         loop {
             let key_tok = self.advance().clone();
@@ -556,7 +555,7 @@ impl<'a, 'b> ExprParser<'a, 'b> {
                 };
                 map.insert(k, val);
             }
-            Ok(LogicalExpr::Literal(Value::Dict(map)))
+            Ok(LogicalExpr::Literal(Value::dict(map)))
         } else {
             Ok(LogicalExpr::Dict(entries))
         }

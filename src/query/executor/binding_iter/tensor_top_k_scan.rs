@@ -174,7 +174,7 @@ impl TensorTopKScan {
             .get_range(&Record::new(min_rec), &Record::new(max_rec))?
         {
             let rec = rec_res?;
-            let nid = NodeId::from_6_bytes(rec[4..10].try_into().unwrap(), ctx.graph_id);
+            let nid = NodeId::from_6_bytes(rec[4..10].try_into().unwrap());
             ids.push(nid.id);
         }
         Ok(ids)
@@ -196,7 +196,7 @@ impl TensorTopKScan {
         {
             ctx.check_interrupted()?;
             let rec = rec_res?;
-            let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), ctx.graph_id).id;
+            let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap()).id;
             if skip_valid.is_some_and(|set| set.contains(nid)) {
                 continue;
             }
@@ -455,10 +455,8 @@ impl BindingIter for TensorTopKScan {
         let (score, nid) = self.results[self.pos];
         self.pos += 1;
 
-        ctx.binding.set(
-            &self.target_var,
-            Value::Node(NodeId::new(nid, ctx.graph_id)),
-        );
+        ctx.binding
+            .set(&self.target_var, Value::Node(NodeId::new(nid)));
         if let Some(dv) = &self.dist_var {
             ctx.binding
                 .set(dv, score.map_or(Value::Null, Value::Double));

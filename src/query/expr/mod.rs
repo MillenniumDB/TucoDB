@@ -147,7 +147,7 @@ impl BindingExpr for ListExpr {
         for item in &self.items {
             out.push(item.eval(ctx)?.into_owned());
         }
-        Ok(Cow::Owned(Value::List(out)))
+        Ok(Cow::Owned(Value::list(out)))
     }
 }
 
@@ -221,7 +221,7 @@ impl BindingExpr for DictExpr {
         for (k, v) in &self.entries {
             map.insert(k.clone(), v.eval(ctx)?.into_owned());
         }
-        Ok(Cow::Owned(Value::Dict(map)))
+        Ok(Cow::Owned(Value::dict(map)))
     }
 }
 
@@ -310,11 +310,11 @@ impl BindingExpr for LabelsExpr {
             Value::Node(nid) => {
                 let labels = ctx.catalog.get_node_labels(*nid)?;
                 let list = labels.into_iter().map(Value::string).collect();
-                Ok(Cow::Owned(Value::List(list)))
+                Ok(Cow::Owned(Value::list(list)))
             }
             Value::Edge(eid) => match ctx.catalog.get_edge_label(*eid)? {
-                Some(label) => Ok(Cow::Owned(Value::List(vec![Value::string(label)]))),
-                None => Ok(Cow::Owned(Value::List(Vec::new()))),
+                Some(label) => Ok(Cow::Owned(Value::list(vec![Value::string(label)]))),
+                None => Ok(Cow::Owned(Value::list(Vec::new()))),
             },
             _ => Ok(Cow::Owned(Value::Null)),
         }
@@ -344,11 +344,11 @@ impl BindingExpr for PropertiesExpr {
         match &*val {
             Value::Node(nid) => {
                 let props = ctx.catalog.get_node_properties(*nid)?;
-                Ok(Cow::Owned(Value::Dict(props)))
+                Ok(Cow::Owned(Value::dict(props)))
             }
             Value::Edge(eid) => {
                 let props = ctx.catalog.get_edge_properties(*eid)?;
-                Ok(Cow::Owned(Value::Dict(props)))
+                Ok(Cow::Owned(Value::dict(props)))
             }
             _ => Ok(Cow::Owned(Value::Null)),
         }
@@ -992,8 +992,8 @@ mod tests {
             Value::Bool(false),
             Value::string(""),
             Value::Double(0.0),
-            Value::List(vec![]),
-            Value::Dict(BTreeMap::new()),
+            Value::list(vec![]),
+            Value::dict(BTreeMap::new()),
         ] {
             let e = CoalesceExpr::new(vec![
                 Box::new(ConstantExpr::new(falsy.clone())),

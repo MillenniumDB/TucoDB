@@ -675,10 +675,10 @@ N2->N1 :HasResident
         vec![
             (
                 Value::from("N1"),
-                Value::List(vec![Value::from("Employee"), Value::from("Person")]),
+                Value::list(vec![Value::from("Employee"), Value::from("Person")]),
             ),
-            (Value::from("N2"), Value::List(vec![Value::from("City")])),
-            (Value::from("N3"), Value::List(vec![])),
+            (Value::from("N2"), Value::list(vec![Value::from("City")])),
+            (Value::from("N3"), Value::list(vec![])),
         ]
     );
 
@@ -706,12 +706,12 @@ N2->N1 :HasResident
         all_lbls.push(ctx2.binding.get(&lbl_var).clone());
     }
     assert_eq!(all_lbls.len(), 3);
-    assert!(all_lbls.contains(&Value::List(vec![
+    assert!(all_lbls.contains(&Value::list(vec![
         Value::from("Employee"),
         Value::from("Person"),
     ])));
-    assert!(all_lbls.contains(&Value::List(vec![Value::from("City")])));
-    assert!(all_lbls.contains(&Value::List(vec![])));
+    assert!(all_lbls.contains(&Value::list(vec![Value::from("City")])));
+    assert!(all_lbls.contains(&Value::list(vec![])));
 }
 
 #[test]
@@ -783,14 +783,14 @@ N1->N3 :Mentions
             (
                 Value::from("N1"),
                 Value::from("C1"),
-                Value::List(vec![Value::from("Person")]),
-                Value::List(vec![Value::from("City")]),
+                Value::list(vec![Value::from("Person")]),
+                Value::list(vec![Value::from("City")]),
             ),
             (
                 Value::from("N1"),
                 Value::from("N3"),
-                Value::List(vec![Value::from("Person")]),
-                Value::List(vec![]),
+                Value::list(vec![Value::from("Person")]),
+                Value::list(vec![]),
             ),
         ]
     );
@@ -884,8 +884,8 @@ N1->C1 :LivesIn
     assert_eq!(
         edge_labels,
         vec![
-            Value::List(vec![Value::from("Knows")]),
-            Value::List(vec![Value::from("LivesIn")]),
+            Value::list(vec![Value::from("Knows")]),
+            Value::list(vec![Value::from("LivesIn")]),
         ]
     );
 
@@ -931,12 +931,12 @@ N1->C1 :LivesIn
         rows2,
         vec![
             (
-                Value::List(vec![Value::from("Knows")]),
-                Value::List(vec![Value::from("Person")]),
+                Value::list(vec![Value::from("Knows")]),
+                Value::list(vec![Value::from("Person")]),
             ),
             (
-                Value::List(vec![Value::from("LivesIn")]),
-                Value::List(vec![Value::from("Person")]),
+                Value::list(vec![Value::from("LivesIn")]),
+                Value::list(vec![Value::from("Person")]),
             ),
         ]
     );
@@ -965,7 +965,7 @@ N1->C1 :LivesIn
     assert!(plan3.next(&mut ctx3).unwrap());
     assert_eq!(
         ctx3.binding.get(&proj_vars3[0]),
-        &Value::List(vec![Value::from("Knows")])
+        &Value::list(vec![Value::from("Knows")])
     );
     assert_eq!(ctx3.binding.get(&proj_vars3[1]), &Value::Null);
     assert!(!plan3.next(&mut ctx3).unwrap());
@@ -1035,9 +1035,9 @@ N1->N3 :Owns
     assert_eq!(
         rows,
         vec![
-            (Value::from("N1"), Value::Dict(n1_dict.clone())),
-            (Value::from("N2"), Value::Dict(n2_dict.clone())),
-            (Value::from("N3"), Value::Dict(BTreeMap::new())),
+            (Value::from("N1"), Value::dict(n1_dict.clone())),
+            (Value::from("N2"), Value::dict(n2_dict.clone())),
+            (Value::from("N3"), Value::dict(BTreeMap::new())),
         ]
     );
     assert_eq!(
@@ -1098,9 +1098,9 @@ N1->N3 :Owns
     assert_eq!(
         matched,
         vec![(
-            Value::Dict(n1_dict),
-            Value::Dict(n2_dict),
-            Value::Dict(e0_dict.clone()),
+            Value::dict(n1_dict),
+            Value::dict(n2_dict),
+            Value::dict(e0_dict.clone()),
         )]
     );
 
@@ -1126,7 +1126,7 @@ N1->N3 :Owns
     let mut ctx3 = optimizer3.create_context();
     plan3.begin(&mut ctx3).unwrap();
     assert!(plan3.next(&mut ctx3).unwrap());
-    assert_eq!(ctx3.binding.get(&proj_vars3[0]), &Value::Dict(e0_dict));
+    assert_eq!(ctx3.binding.get(&proj_vars3[0]), &Value::dict(e0_dict));
     assert_eq!(ctx3.binding.get(&proj_vars3[1]), &Value::Null);
     assert!(!plan3.next(&mut ctx3).unwrap());
 }
@@ -2421,7 +2421,7 @@ fn test_describe_execution() {
     let row = &full.rows()[0];
     assert_eq!(
         row.get_by_name("labels"),
-        Some(&Value::List(vec![
+        Some(&Value::list(vec![
             Value::string("Alpha"),
             Value::string("Mid"),
             Value::string("Zeta"),
@@ -2429,7 +2429,7 @@ fn test_describe_execution() {
     );
     assert_eq!(
         row.get_by_name("properties"),
-        Some(&Value::Dict(BTreeMap::from([
+        Some(&Value::dict(BTreeMap::from([
             ("a".to_string(), Value::Int(1)),
             ("m".to_string(), Value::Int(2)),
             ("z".to_string(), Value::Int(3)),
@@ -2456,14 +2456,14 @@ fn test_describe_execution() {
     let lrow = &limited.rows()[0];
     assert_eq!(
         lrow.get_by_name("properties"),
-        Some(&Value::Dict(BTreeMap::from([
+        Some(&Value::dict(BTreeMap::from([
             ("a".to_string(), Value::Int(1)),
             ("m".to_string(), Value::Int(2)),
         ])))
     );
     assert_eq!(
         lrow.get_by_name("labels"),
-        Some(&Value::List(vec![Value::string("Alpha")]))
+        Some(&Value::list(vec![Value::string("Alpha")]))
     );
     assert!(matches!(lrow.get_by_name("outgoing"), Some(Value::List(v)) if v.len() == 1));
     assert!(matches!(lrow.get_by_name("incoming"), Some(Value::List(v)) if v.len() == 1));
@@ -2476,10 +2476,10 @@ fn test_describe_execution() {
     assert_eq!(
         zero.rows()[0].values(),
         &[
-            Value::List(vec![]),
-            Value::Dict(BTreeMap::new()),
-            Value::List(vec![]),
-            Value::List(vec![]),
+            Value::list(vec![]),
+            Value::dict(BTreeMap::new()),
+            Value::list(vec![]),
+            Value::list(vec![]),
         ]
     );
 
@@ -2499,10 +2499,10 @@ fn test_describe_execution() {
     assert_eq!(
         iso.rows()[0].values(),
         &[
-            Value::List(vec![]),
-            Value::Dict(BTreeMap::new()),
-            Value::List(vec![]),
-            Value::List(vec![]),
+            Value::list(vec![]),
+            Value::dict(BTreeMap::new()),
+            Value::list(vec![]),
+            Value::list(vec![]),
         ]
     );
 
@@ -2511,7 +2511,7 @@ fn test_describe_execution() {
     assert_eq!(q_res.rows().len(), 1);
     assert_eq!(
         q_res.rows()[0].get_by_name("labels"),
-        Some(&Value::List(vec![Value::string("Quoted")]))
+        Some(&Value::list(vec![Value::string("Quoted")]))
     );
 
     for (q, expected_label) in [
@@ -2526,7 +2526,7 @@ fn test_describe_execution() {
         assert_eq!(res.rows().len(), 1, "query: {q}");
         assert_eq!(
             res.rows()[0].get(0),
-            Some(&Value::List(vec![Value::string(expected_label)])),
+            Some(&Value::list(vec![Value::string(expected_label)])),
             "query: {q}"
         );
     }
@@ -2536,22 +2536,22 @@ fn test_describe_execution() {
     assert_eq!(edge_res.rows().len(), 1);
     assert_eq!(
         edge_res.rows()[0].get_by_name("labels"),
-        Some(&Value::List(vec![Value::string("Knows")]))
+        Some(&Value::list(vec![Value::string("Knows")]))
     );
     assert_eq!(
         edge_res.rows()[0].get_by_name("properties"),
-        Some(&Value::Dict(BTreeMap::from([
+        Some(&Value::dict(BTreeMap::from([
             ("since".to_string(), Value::Int(2020)),
             ("strong".to_string(), Value::Bool(true)),
         ])))
     );
     assert_eq!(
         edge_res.rows()[0].get_by_name("outgoing"),
-        Some(&Value::List(vec![]))
+        Some(&Value::list(vec![]))
     );
     assert_eq!(
         edge_res.rows()[0].get_by_name("incoming"),
-        Some(&Value::List(vec![]))
+        Some(&Value::list(vec![]))
     );
 
     // Unknown node and unknown edge return 0 rows with expected columns
@@ -2610,11 +2610,11 @@ fn test_match_describe_pipeline() {
     assert_eq!(dedup.rows().len(), 1); // A matched twice (B and C), deduplicated to 1 row
     assert_eq!(
         dedup.rows()[0].get_by_name("labels"),
-        Some(&Value::List(vec![Value::string("Person")]))
+        Some(&Value::list(vec![Value::string("Person")]))
     );
     assert_eq!(
         dedup.rows()[0].get_by_name("properties"),
-        Some(&Value::Dict(BTreeMap::from([
+        Some(&Value::dict(BTreeMap::from([
             ("age".to_string(), Value::Int(30)),
             ("name".to_string(), Value::string("Alice")),
         ])))
@@ -2628,7 +2628,7 @@ fn test_match_describe_pipeline() {
     assert_eq!(opt.rows().len(), 1); // A->C1, B->C1 (dedup), C->NULL (skipped)
     assert_eq!(
         opt.rows()[0].get_by_name("labels"),
-        Some(&Value::List(vec![Value::string("Company")]))
+        Some(&Value::list(vec![Value::string("Company")]))
     );
 
     // 3. ORDER BY + query LIMIT/OFFSET after dedup (and flag LIMIT before ?x)
@@ -2639,7 +2639,7 @@ fn test_match_describe_pipeline() {
     assert_eq!(ordered.rows().len(), 1); // Skips Bob (40), returns Alice (30)
     assert_eq!(
         ordered.rows()[0].get_by_name("properties"),
-        Some(&Value::Dict(BTreeMap::from([(
+        Some(&Value::dict(BTreeMap::from([(
             "age".to_string(),
             Value::Int(30),
         )])))
@@ -2653,7 +2653,7 @@ fn test_match_describe_pipeline() {
     assert!(matches!(alias_safe.rows()[0].get(0), Some(Value::Node(_))));
     assert_eq!(
         alias_safe.rows()[0].get(1),
-        Some(&Value::List(vec![Value::string("Company")]))
+        Some(&Value::list(vec![Value::string("Company")]))
     );
 
     // 5. Describing edge variables from MATCH
@@ -2665,7 +2665,7 @@ fn test_match_describe_pipeline() {
     assert!(matches!(edges.rows()[0].get(0), Some(Value::Edge(_))));
     assert_eq!(
         edges.rows()[0].get_by_name("properties"),
-        Some(&Value::Dict(BTreeMap::from([(
+        Some(&Value::dict(BTreeMap::from([(
             "since".to_string(),
             Value::Int(2020),
         )])))
@@ -2808,17 +2808,17 @@ fn test_declarative_dict_and_list_literals() {
         .query(r#"RETURN {}, [], {a: 1, "b c": [2, 3,], nested: {ok: true}} AS ?d, LEN({x: 1, y: 2}) AS ?n"#)
         .unwrap();
     assert_eq!(res.len(), 1);
-    assert_eq!(res.rows()[0].get(0), Some(&Value::Dict(BTreeMap::new())));
-    assert_eq!(res.rows()[0].get(1), Some(&Value::List(Vec::new())));
-    let expected_d = Value::Dict(BTreeMap::from([
+    assert_eq!(res.rows()[0].get(0), Some(&Value::dict(BTreeMap::new())));
+    assert_eq!(res.rows()[0].get(1), Some(&Value::list(Vec::new())));
+    let expected_d = Value::dict(BTreeMap::from([
         ("a".to_string(), Value::Int(1)),
         (
             "b c".to_string(),
-            Value::List(vec![Value::Int(2), Value::Int(3)]),
+            Value::list(vec![Value::Int(2), Value::Int(3)]),
         ),
         (
             "nested".to_string(),
-            Value::Dict(BTreeMap::from([("ok".to_string(), Value::Bool(true))])),
+            Value::dict(BTreeMap::from([("ok".to_string(), Value::Bool(true))])),
         ),
     ]));
     assert_eq!(res.rows()[0].get(2), Some(&expected_d));
@@ -2835,12 +2835,12 @@ fn test_declarative_dict_and_list_literals() {
     assert_eq!(dyn_res.len(), 2);
     assert_eq!(
         dyn_res.rows()[0].get(0),
-        Some(&Value::Dict(BTreeMap::from([
+        Some(&Value::dict(BTreeMap::from([
             ("doubled".to_string(), Value::Int(20)),
             ("name".to_string(), Value::from("Alpha")),
             (
                 "pair".to_string(),
-                Value::List(vec![Value::from("Alpha"), Value::Int(10)]),
+                Value::list(vec![Value::from("Alpha"), Value::Int(10)]),
             ),
         ])))
     );
@@ -2850,7 +2850,7 @@ fn test_declarative_dict_and_list_literals() {
         .unwrap();
     assert_eq!(
         agg_res.rows()[0].get(0),
-        Some(&Value::Dict(BTreeMap::from([
+        Some(&Value::dict(BTreeMap::from([
             ("count".to_string(), Value::Int(2)),
             ("total".to_string(), Value::Int(30)),
         ])))
@@ -2879,7 +2879,7 @@ fn test_declarative_dict_and_list_literals() {
         .unwrap();
     assert_eq!(
         updated.rows()[0].get(0),
-        Some(&Value::Dict(BTreeMap::from([
+        Some(&Value::dict(BTreeMap::from([
             ("label".to_string(), Value::from("Beta")),
             ("v".to_string(), Value::Int(25)),
         ])))

@@ -259,6 +259,7 @@ impl ResolvedValue {
                 Self::String(Arc::from(name))
             }
             Value::List(items) => {
+                let items = Arc::unwrap_or_clone(items);
                 let mut resolved = Vec::with_capacity(items.len());
                 for item in items {
                     resolved.push(Self::from_engine_value(item, catalog)?);
@@ -266,6 +267,7 @@ impl ResolvedValue {
                 Self::List(resolved)
             }
             Value::Dict(map) => {
+                let map = Arc::unwrap_or_clone(map);
                 let mut resolved = BTreeMap::new();
                 for (k, v) in map {
                     resolved.insert(k, Self::from_engine_value(v, catalog)?);
@@ -522,14 +524,14 @@ pub fn py_to_engine_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         for item in list.iter() {
             out.push(py_to_engine_value(&item)?);
         }
-        return Ok(Value::List(out));
+        return Ok(Value::list(out));
     }
     if let Ok(tuple) = obj.cast::<PyTuple>() {
         let mut out = Vec::with_capacity(tuple.len());
         for item in tuple.iter() {
             out.push(py_to_engine_value(&item)?);
         }
-        return Ok(Value::List(out));
+        return Ok(Value::list(out));
     }
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut out = BTreeMap::new();
@@ -539,7 +541,7 @@ pub fn py_to_engine_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
                 .map_err(|_| PyTypeError::new_err("Dict parameter keys must be strings"))?;
             out.insert(key, py_to_engine_value(&v)?);
         }
-        return Ok(Value::Dict(out));
+        return Ok(Value::dict(out));
     }
 
     // Standard library temporal types (`datetime.datetime` subclasses `datetime.date`).

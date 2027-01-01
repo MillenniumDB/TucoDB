@@ -303,13 +303,13 @@ mod tests {
 
     #[test]
     fn test_graph_path_reverse_and_helpers() {
-        let n1 = NodeId::new(1, 0);
-        let n2 = NodeId::new(2, 0);
-        let n3 = NodeId::new(3, 0);
-        let e1 = EdgeId::new(10, 0);
-        let e2 = EdgeId::new(20, 0);
-        let l1 = LabelId::new(1, 0);
-        let l2 = LabelId::new(2, 0);
+        let n1 = NodeId::new(1);
+        let n2 = NodeId::new(2);
+        let n3 = NodeId::new(3);
+        let e1 = EdgeId::new(10);
+        let e2 = EdgeId::new(20);
+        let l1 = LabelId::new(1);
+        let l2 = LabelId::new(2);
 
         let p = GraphPath::new(
             n1,

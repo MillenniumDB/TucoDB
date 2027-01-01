@@ -361,7 +361,7 @@ fn baseline_any_walks_enum(
     provider: &PathIndexProvider,
     dfa: &RpqDfa,
     start_id: u64,
-    graph_id: u32,
+    _graph_id: u32,
     materialize_path: bool,
 ) -> Result<usize> {
     if !provider.node_exists(start_id)? {
@@ -386,7 +386,7 @@ fn baseline_any_walks_enum(
         nodes.push(BaselineChainNode {
             node_id: start_id,
             edge_id: 0,
-            label_id: LabelId::new(0, graph_id),
+            label_id: LabelId::new(0),
             inverse: false,
             dfa_state: dfa.start_state,
             parent: u32::MAX,
@@ -452,7 +452,7 @@ fn baseline_any_walks_check(
     dfa: &RpqDfa,
     start_id: u64,
     end_id: u64,
-    graph_id: u32,
+    _graph_id: u32,
 ) -> Result<bool> {
     if !provider.node_exists(start_id)? || !provider.node_exists(end_id)? {
         return Ok(false);
@@ -461,7 +461,7 @@ fn baseline_any_walks_check(
         return Ok(true);
     }
 
-    let zero_label = LabelId::new(0, graph_id);
+    let zero_label = LabelId::new(0);
     let mut fwd: Vec<BaselineChainNode> = Vec::new();
     let mut bwd: Vec<BaselineChainNode> = Vec::new();
     let mut fwd_visited: HashMap<(u64, u32), u32> = HashMap::new();

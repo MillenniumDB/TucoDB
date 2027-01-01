@@ -272,7 +272,6 @@ struct BptSortedLabelCursor {
     label_id: LabelId,
     inverse: bool,
     label_b: [u8; 4],
-    graph_id: u32,
     continuing_node: Option<u64>,
     last_reached: u64,
     exhausted: bool,
@@ -295,7 +294,7 @@ impl Drop for BptSortedLabelCursor {
 impl BptSortedLabelCursor {
     #[inline]
     fn make_node_target(&self, node_id: u64) -> Record<22> {
-        let node_b = NodeId::new(node_id, self.graph_id).to_6_bytes();
+        let node_b = NodeId::new(node_id).to_6_bytes();
         let mut target = [0u8; 22];
         target[0..4].copy_from_slice(&self.label_b);
         target[4..10].copy_from_slice(&node_b);
@@ -332,7 +331,6 @@ impl BptSortedLabelCursor {
         }
 
         let label_b = self.label_b;
-        let graph_id = self.graph_id;
         let continuing_node = &mut self.continuing_node;
         let last_reached = &mut self.last_reached;
         let exhausted = &mut self.exhausted;
@@ -376,7 +374,7 @@ impl BptSortedLabelCursor {
                         continue;
                     }
                     if rec_node < u {
-                        let node_b = NodeId::new(u, graph_id).to_6_bytes();
+                        let node_b = NodeId::new(u).to_6_bytes();
                         let mut target = [0u8; 22];
                         target[0..4].copy_from_slice(&label_b);
                         target[4..10].copy_from_slice(&node_b);
@@ -472,7 +470,6 @@ enum SortedLabelBackend {
 pub struct WideAltBptCursor {
     inner: BptIter<22>,
     inverse: bool,
-    graph_id: u32,
     continuing_node: Option<u64>,
     exhausted: bool,
     min_label: u32,
@@ -498,7 +495,7 @@ impl Drop for WideAltBptCursor {
             for (i, &cnt) in self.heat_counts.iter().enumerate() {
                 if cnt > 0 {
                     catalog.csr_cache.record_scan(
-                        LabelId::new(self.targets[i].0, self.graph_id),
+                        LabelId::new(self.targets[i].0),
                         self.inverse,
                         cnt,
                     );
@@ -532,7 +529,7 @@ impl WideAltBptCursor {
         if self.continuing_node.is_none() {
             let target_u = item_node(&items[*pos]);
             let mut t_rec = [0u8; 22];
-            t_rec[0..6].copy_from_slice(&NodeId::new(target_u, self.graph_id).to_6_bytes());
+            t_rec[0..6].copy_from_slice(&NodeId::new(target_u).to_6_bytes());
             let target = Record::new(t_rec);
             if !self.inner.can_seek_in_current_leaf(&target)
                 && self.inner.seek_and_peek(&target)?.is_none()
@@ -544,7 +541,6 @@ impl WideAltBptCursor {
         }
 
         let inverse = self.inverse;
-        let graph_id = self.graph_id;
         let min_label = self.min_label;
         let max_label = self.max_label;
         let targets = &self.targets;
@@ -583,7 +579,7 @@ impl WideAltBptCursor {
                     }
                     if rec_node < u {
                         let mut t_rec = [0u8; 22];
-                        t_rec[0..6].copy_from_slice(&NodeId::new(u, graph_id).to_6_bytes());
+                        t_rec[0..6].copy_from_slice(&NodeId::new(u).to_6_bytes());
                         let Some(rec) = scanner.seek_in_leaf(&Record::new(t_rec)) else {
                             if scanner.exceeded_max() {
                                 *exhausted = true;
@@ -653,7 +649,7 @@ impl WideAltBptCursor {
                             item,
                             reached,
                             edge_id,
-                            LabelId::new(label_u32, graph_id),
+                            LabelId::new(label_u32),
                             target_state,
                         ) {
                             *continuing_node = Some(u);
@@ -1142,8 +1138,7 @@ impl PathIndexProvider {
 
     #[inline]
     pub fn node_exists(&self, node_id: u64) -> Result<bool> {
-        self.catalog
-            .node_exists(NodeId::new(node_id, self.catalog.graph_id))
+        self.catalog.node_exists(NodeId::new(node_id))
     }
 
     #[inline]
@@ -1165,7 +1160,7 @@ impl PathIndexProvider {
         const HUB_ESTIMATE: u64 = 10_000;
 
         let label_b = label_id.to_4_bytes();
-        let node_b = NodeId::new(node_id, self.catalog.graph_id).to_6_bytes();
+        let node_b = NodeId::new(node_id).to_6_bytes();
         let mut min = [0u8; 22];
         min[0..4].copy_from_slice(&label_b);
         min[4..10].copy_from_slice(&node_b);
@@ -1224,8 +1219,8 @@ impl PathIndexProvider {
         } else {
             (end_id, start_id)
         };
-        let from_b = NodeId::new(from_id, self.catalog.graph_id).to_6_bytes();
-        let to_b = NodeId::new(to_id, self.catalog.graph_id).to_6_bytes();
+        let from_b = NodeId::new(from_id).to_6_bytes();
+        let to_b = NodeId::new(to_id).to_6_bytes();
         let label_b = label_id.to_4_bytes();
 
         // `from_to_label_edge`: [From(6B) | To(6B) | Label(4B) | Edge(6B)]
@@ -1294,9 +1289,8 @@ impl PathIndexProvider {
         let min_label = targets[0].0;
         let max_label = targets[targets.len() - 1].0;
 
-        let graph_id = self.catalog.graph_id;
-        let first_b = NodeId::new(first_node, graph_id).to_6_bytes();
-        let last_b = NodeId::new(last_node, graph_id).to_6_bytes();
+        let first_b = NodeId::new(first_node).to_6_bytes();
+        let last_b = NodeId::new(last_node).to_6_bytes();
 
         let mut min = [0u8; 22];
         min[0..6].copy_from_slice(&first_b);
@@ -1318,7 +1312,6 @@ impl PathIndexProvider {
         Ok(Some(WideAltBptCursor {
             inner,
             inverse,
-            graph_id,
             continuing_node: None,
             exhausted: false,
             min_label,
@@ -1350,8 +1343,8 @@ impl PathIndexProvider {
         }
 
         let label_b = label_id.to_4_bytes();
-        let first_b = NodeId::new(first_node, self.catalog.graph_id).to_6_bytes();
-        let last_b = NodeId::new(last_node, self.catalog.graph_id).to_6_bytes();
+        let first_b = NodeId::new(first_node).to_6_bytes();
+        let last_b = NodeId::new(last_node).to_6_bytes();
 
         let mut min = [0u8; 22];
         min[0..4].copy_from_slice(&label_b);
@@ -1374,7 +1367,6 @@ impl PathIndexProvider {
                 label_id,
                 inverse,
                 label_b,
-                graph_id: self.catalog.graph_id,
                 continuing_node: None,
                 last_reached: u64::MAX,
                 exhausted: false,
@@ -1434,7 +1426,7 @@ impl PathIndexProvider {
         }
 
         let label_b = label_id.to_4_bytes();
-        let node_b = NodeId::new(node_id, self.catalog.graph_id).to_6_bytes();
+        let node_b = NodeId::new(node_id).to_6_bytes();
 
         let mut min = [0u8; 22];
         min[0..4].copy_from_slice(&label_b);
@@ -1511,7 +1503,7 @@ impl PathIndexProvider {
         }
 
         let label_b = label_id.to_4_bytes();
-        let node_b = NodeId::new(node_id, self.catalog.graph_id).to_6_bytes();
+        let node_b = NodeId::new(node_id).to_6_bytes();
 
         let mut min = [0u8; 22];
         min[0..4].copy_from_slice(&label_b);

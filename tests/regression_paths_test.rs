@@ -98,7 +98,7 @@ fn p6_nested_path_value_in_list_property_is_rejected_or_preserved() {
 
     let nested = db.execute_with_params(
         "MATCH (?a :Node) WHERE STR(?a) == \"A\" SET ?a.nested = $p",
-        &Params::new().set("p", Value::List(vec![path_val.clone()])),
+        &Params::new().set("p", Value::list(vec![path_val.clone()])),
     );
     assert!(nested.is_err(), "Value::Path nested in a List must error");
 
@@ -106,8 +106,8 @@ fn p6_nested_path_value_in_list_property_is_rejected_or_preserved() {
         "MATCH (?a :Node) WHERE STR(?a) == \"A\" SET ?a.in_dict = $p",
         &Params::new().set(
             "p",
-            Value::Dict(
-                [("p".to_string(), Value::List(vec![path_val]))]
+            Value::dict(
+                [("p".to_string(), Value::list(vec![path_val]))]
                     .into_iter()
                     .collect(),
             ),

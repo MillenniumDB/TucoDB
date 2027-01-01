@@ -111,7 +111,7 @@ fn test_insert_get_or_create_anonymous_and_typed_node_names() {
     );
     assert_eq!(
         alice.rows()[0].get_by_name("lbls"),
-        Some(&Value::List(vec![
+        Some(&Value::list(vec![
             Value::from("Admin"),
             Value::from("Person")
         ]))
@@ -185,7 +185,7 @@ fn test_set_remove_params_and_halloween_safety() {
     let params = Params::new()
         .set("name", "Alice")
         .set("age", 30i64)
-        .set("meta", Value::Dict(meta.clone()));
+        .set("meta", Value::dict(meta.clone()));
 
     db.execute_with_params(
         "INSERT (N1 :Person :Draft {name: $name, age: $age, meta: $meta, temp: \"drop_me\"})",
@@ -207,7 +207,7 @@ fn test_set_remove_params_and_halloween_safety() {
     assert_eq!(res.rows()[0].get_by_name("age"), Some(&Value::Int(35)));
     assert_eq!(
         res.rows()[0].get_by_name("lbls"),
-        Some(&Value::List(vec![
+        Some(&Value::list(vec![
             Value::from("Draft"),
             Value::from("Person"),
             Value::from("Verified"),
@@ -238,7 +238,7 @@ fn test_set_remove_params_and_halloween_safety() {
     assert_eq!(after.rows()[0].get_by_name("m"), Some(&Value::Null));
     assert_eq!(
         after.rows()[0].get_by_name("lbls"),
-        Some(&Value::List(vec![
+        Some(&Value::list(vec![
             Value::from("Person"),
             Value::from("Verified"),
         ]))

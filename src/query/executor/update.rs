@@ -662,8 +662,7 @@ fn execute_update_with_optimizer(
                                 if !deleted_edges_in_stmt.insert(*raw_id) {
                                     continue;
                                 }
-                                let out =
-                                    catalog.delete_edge(EdgeId::new(*raw_id, catalog.graph_id))?;
+                                let out = catalog.delete_edge(EdgeId::new(*raw_id))?;
                                 if out.deleted {
                                     summary.edges_deleted += 1;
                                     summary.properties_removed += out.properties_removed;

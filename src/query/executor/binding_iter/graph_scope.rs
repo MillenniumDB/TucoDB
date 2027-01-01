@@ -126,18 +126,20 @@ impl GraphScopeIter {
             Value::Edge(eid) => Value::ScopedEdge(self.slot, eid),
             Value::Path(p) => Value::ScopedPath(self.slot, p),
             Value::List(items) => {
+                let items = Arc::unwrap_or_clone(items);
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
                     out.push(self.portable_value(catalog, item)?);
                 }
-                Value::List(out)
+                Value::list(out)
             }
             Value::Dict(map) => {
+                let map = Arc::unwrap_or_clone(map);
                 let mut out = BTreeMap::new();
                 for (k, v) in map {
                     out.insert(k, self.portable_value(catalog, v)?);
                 }
-                Value::Dict(out)
+                Value::dict(out)
             }
             other => other,
         })

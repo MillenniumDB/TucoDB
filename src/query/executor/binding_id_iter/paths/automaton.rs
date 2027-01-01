@@ -667,9 +667,9 @@ mod tests {
 
     fn test_resolver(label: &str) -> Option<LabelId> {
         match label {
-            "A" => Some(LabelId::new(1, 0)),
-            "B" => Some(LabelId::new(2, 0)),
-            "C" => Some(LabelId::new(3, 0)),
+            "A" => Some(LabelId::new(1)),
+            "B" => Some(LabelId::new(2)),
+            "C" => Some(LabelId::new(3)),
             _ => None,
         }
     }
@@ -740,9 +740,9 @@ mod tests {
         assert_eq!(dfa.total_final_states, 1);
         assert!(dfa.is_final_state[0]);
         assert!(dfa.accepts(&[]));
-        assert!(dfa.accepts(&[(LabelId::new(1, 0), false)]));
-        assert!(dfa.accepts(&[(LabelId::new(1, 0), false), (LabelId::new(1, 0), false)]));
-        assert!(!dfa.accepts(&[(LabelId::new(2, 0), false)]));
+        assert!(dfa.accepts(&[(LabelId::new(1), false)]));
+        assert!(dfa.accepts(&[(LabelId::new(1), false), (LabelId::new(1), false)]));
+        assert!(!dfa.accepts(&[(LabelId::new(2), false)]));
     }
 
     #[test]
@@ -757,8 +757,8 @@ mod tests {
         assert_eq!(dfa.total_final_states, 1);
         assert!(!dfa.is_final_state[0]);
         assert!(!dfa.accepts(&[]));
-        assert!(dfa.accepts(&[(LabelId::new(1, 0), false)]));
-        assert!(dfa.accepts(&[(LabelId::new(1, 0), false), (LabelId::new(1, 0), false)]));
+        assert!(dfa.accepts(&[(LabelId::new(1), false)]));
+        assert!(dfa.accepts(&[(LabelId::new(1), false), (LabelId::new(1), false)]));
     }
 
     #[test]
@@ -772,9 +772,9 @@ mod tests {
         // Start --A--> mid --B|C--> accept (3 minimized states)
         assert_eq!(dfa.total_states, 3);
         assert_eq!(dfa.total_final_states, 1);
-        assert!(dfa.accepts(&[(LabelId::new(1, 0), false), (LabelId::new(2, 0), false)]));
-        assert!(dfa.accepts(&[(LabelId::new(1, 0), false), (LabelId::new(3, 0), false)]));
-        assert!(!dfa.accepts(&[(LabelId::new(1, 0), false)]));
+        assert!(dfa.accepts(&[(LabelId::new(1), false), (LabelId::new(2), false)]));
+        assert!(dfa.accepts(&[(LabelId::new(1), false), (LabelId::new(3), false)]));
+        assert!(!dfa.accepts(&[(LabelId::new(1), false)]));
     }
 
     #[test]
@@ -788,7 +788,7 @@ mod tests {
         let dfa = RpqDfa::compile_with(&expr, test_resolver).unwrap();
         assert_eq!(dfa.total_states, 4);
         assert_eq!(dfa.total_final_states, 2);
-        let a = (LabelId::new(1, 0), false);
+        let a = (LabelId::new(1), false);
         assert!(!dfa.accepts(&[]));
         assert!(!dfa.accepts(&[a]));
         assert!(dfa.accepts(&[a, a]));
@@ -829,12 +829,12 @@ mod tests {
         let inv_dfa = RpqDfa::compile_with(&expr.invert(), test_resolver).unwrap();
 
         let syms = [
-            (LabelId::new(1, 0), false),
-            (LabelId::new(1, 0), true),
-            (LabelId::new(2, 0), false),
-            (LabelId::new(2, 0), true),
-            (LabelId::new(3, 0), false),
-            (LabelId::new(3, 0), true),
+            (LabelId::new(1), false),
+            (LabelId::new(1), true),
+            (LabelId::new(2), false),
+            (LabelId::new(2), true),
+            (LabelId::new(3), false),
+            (LabelId::new(3), true),
         ];
 
         // Exhaustively verify for all words of length 0..=4 that `dfa.accepts(w) == inv_dfa.accepts(w^-1)`

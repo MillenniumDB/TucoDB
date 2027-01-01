@@ -60,6 +60,11 @@ harness = false
 required-features = ["bulk-import"]
 
 [[bench]]
+name = "value_layout_bench"
+harness = false
+required-features = ["bulk-import"]
+
+[[bench]]
 name = "path_bench"
 harness = false
 required-features = ["bulk-import"]

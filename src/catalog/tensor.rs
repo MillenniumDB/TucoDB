@@ -910,7 +910,7 @@ mod tests {
         assert_eq!(f64s(&[1.0, 0.1]).to_string(), "tensor([1.0, 0.1], FLOAT64)");
 
         // A tensor does not make every other value larger.
-        assert_eq!(size_of::<Value>(), 32);
+        assert_eq!(size_of::<Value>(), 24);
     }
 
     #[test]

@@ -280,7 +280,7 @@ impl CallArgs<Box<dyn BindingExpr>> {
                     continue;
                 }
                 Some(ArgExpr::One(e)) => e.eval(ctx)?.into_owned(),
-                Some(ArgExpr::List(es)) => Value::List(
+                Some(ArgExpr::List(es)) => Value::list(
                     es.iter()
                         .map(|e| Ok(e.eval(ctx)?.into_owned()))
                         .collect::<Result<_>>()?,
@@ -313,14 +313,15 @@ fn flatten(value: Value) -> Value {
     let Value::List(items) = value else {
         return value;
     };
+    let items = std::sync::Arc::unwrap_or_clone(items);
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         match item {
-            Value::List(inner) => out.extend(inner),
+            Value::List(inner) => out.extend(std::sync::Arc::unwrap_or_clone(inner)),
             other => out.push(other),
         }
     }
-    Value::List(out)
+    Value::list(out)
 }
 
 /// Checked argument values, read by the name the procedure declares.

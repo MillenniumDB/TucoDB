@@ -308,11 +308,11 @@ fn c4_nan_grouping_equality_and_sort_order() {
     );
     // MQL `==` is IEEE, also inside lists.
     assert!(!nan.query_eq(&nan));
-    assert!(!Value::List(vec![nan.clone()]).query_eq(&Value::List(vec![nan.clone()])));
+    assert!(!Value::list(vec![nan.clone()]).query_eq(&Value::list(vec![nan.clone()])));
     assert!(
-        Value::List(vec![Value::Double(-0.0)]).query_eq(&Value::List(vec![Value::Double(0.0)]))
+        Value::list(vec![Value::Double(-0.0)]).query_eq(&Value::list(vec![Value::Double(0.0)]))
     );
-    assert!(!Value::List(vec![Value::Int(1)]).query_eq(&Value::List(vec![Value::Double(1.0)])));
+    assert!(!Value::list(vec![Value::Int(1)]).query_eq(&Value::list(vec![Value::Double(1.0)])));
     assert_eq!(nan.partial_cmp(&Value::Int(1)), None);
     // Sorting: numbers < NaN == NaN < Bool.
     assert_eq!(
@@ -323,8 +323,8 @@ fn c4_nan_grouping_equality_and_sort_order() {
     assert_eq!(nan.sort_cmp(&other_nan), Ordering::Equal);
     assert_eq!(nan.sort_cmp(&Value::Bool(false)), Ordering::Less);
     assert_eq!(
-        Value::List(vec![Value::Int(1), nan.clone()])
-            .sort_cmp(&Value::List(vec![Value::Int(1), Value::Int(5)])),
+        Value::list(vec![Value::Int(1), nan.clone()])
+            .sort_cmp(&Value::list(vec![Value::Int(1), Value::Int(5)])),
         Ordering::Greater
     );
 }

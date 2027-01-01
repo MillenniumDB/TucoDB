@@ -137,24 +137,23 @@ impl BindingIter for BGPIter {
         }
         ctx.check_interrupted()?;
         if self.child.next(ctx)? {
-            let gid = ctx.graph_id;
             for var in &self.materialize_vars {
                 match var.var_type {
                     VarType::Node => {
                         let id = ctx.binding_id.read6(var.binding_id_pos);
-                        ctx.binding.set(var, Value::Node(NodeId::new(id, gid)));
+                        ctx.binding.set(var, Value::Node(NodeId::new(id)));
                     }
                     VarType::Edge => {
                         let id = ctx.binding_id.read6(var.binding_id_pos);
-                        ctx.binding.set(var, Value::Edge(EdgeId::new(id, gid)));
+                        ctx.binding.set(var, Value::Edge(EdgeId::new(id)));
                     }
                     VarType::Label => {
                         let id = ctx.binding_id.read4(var.binding_id_pos);
-                        ctx.binding.set(var, Value::Label(LabelId::new(id, gid)));
+                        ctx.binding.set(var, Value::Label(LabelId::new(id)));
                     }
                     VarType::Key => {
                         let id = ctx.binding_id.read4(var.binding_id_pos);
-                        ctx.binding.set(var, Value::Key(KeyId::new(id, gid)));
+                        ctx.binding.set(var, Value::Key(KeyId::new(id)));
                     }
                     VarType::Value => {
                         let slice =
@@ -166,7 +165,7 @@ impl BindingIter for BGPIter {
                     }
                     VarType::Path => {
                         let path_id = ctx.binding_id.read4(var.binding_id_pos);
-                        let val = ctx.path_store.materialize(path_id, gid);
+                        let val = ctx.path_store.materialize(path_id);
                         ctx.binding.set(var, val);
                     }
                     _ => {}

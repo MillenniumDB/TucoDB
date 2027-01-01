@@ -461,7 +461,7 @@ impl ShortestKWalksEnum {
 
     #[inline]
     fn write_binding_id(&self, ctx: &mut ExecutionContext) {
-        let b6 = NodeId::new(self.core.current_target, ctx.graph_id).to_6_bytes();
+        let b6 = NodeId::new(self.core.current_target).to_6_bytes();
         ctx.binding_id
             .write_bytes::<6>(self.end.binding_id_pos, &b6);
         if let Some(pv) = &self.path_var {
@@ -579,7 +579,7 @@ impl ShortestKGroupsWalksEnum {
 
     #[inline]
     fn write_binding_id(&self, ctx: &mut ExecutionContext) {
-        let b6 = NodeId::new(self.core.current_target, ctx.graph_id).to_6_bytes();
+        let b6 = NodeId::new(self.core.current_target).to_6_bytes();
         ctx.binding_id
             .write_bytes::<6>(self.end.binding_id_pos, &b6);
         if let Some(pv) = &self.path_var {

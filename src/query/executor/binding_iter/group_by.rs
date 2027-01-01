@@ -102,7 +102,7 @@ impl Accumulator {
 
     fn feed_star_distinct(&mut self, row_key: Vec<Value>) {
         if let Some(seen) = &mut self.distinct_seen
-            && !seen.insert(Value::List(row_key))
+            && !seen.insert(Value::list(row_key))
         {
             return;
         }
@@ -185,7 +185,7 @@ impl Accumulator {
                 }
             }
             AggregateKind::Min | AggregateKind::Max => self.best.unwrap_or(Value::Null),
-            AggregateKind::Collect => Value::List(self.collected),
+            AggregateKind::Collect => Value::list(self.collected),
         }
     }
 }

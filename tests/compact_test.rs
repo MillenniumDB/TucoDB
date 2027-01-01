@@ -121,9 +121,9 @@ fn build_fragmented_db(path: &std::path::Path) {
             let mut meta = BTreeMap::new();
             meta.insert("kind".to_string(), Value::string("paper"));
             meta.insert("rank".to_string(), Value::Int(i as i64));
-            let scores = Value::List(vec![Value::Int(i as i64), Value::Int(r as i64)]);
+            let scores = Value::list(vec![Value::Int(i as i64), Value::Int(r as i64)]);
             let params = Params::new()
-                .set("meta", Value::Dict(meta))
+                .set("meta", Value::dict(meta))
                 .set("scores", scores)
                 .set("emb64", Value::Tensor(Tensor::F64(vec![d, 1.0].into())));
             tx.execute_with_params(

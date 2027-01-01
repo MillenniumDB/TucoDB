@@ -130,8 +130,8 @@ impl BindingIter for ShowIndexesIter {
                 Value::String(Arc::from(index_kind_str(meta.kind))),
                 Value::String(Arc::from(index_target_str(meta.target))),
                 Value::String(Arc::from(meta.key_or_label)),
-                Value::Dict(options),
-                Value::Dict(stats),
+                Value::dict(options),
+                Value::dict(stats),
             ]);
         }
 

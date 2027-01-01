@@ -970,12 +970,12 @@ mod tests {
         assert_eq!(Value::DateTime(dt).type_order(), DATETIME_RANK);
         assert_eq!(Value::string("s").type_order(), STRING_RANK);
         use crate::catalog::ids::{EdgeId, KeyId, LabelId, NodeId};
-        assert_eq!(Value::Node(NodeId::new(1, 0)).type_order(), NODE_RANK);
-        assert_eq!(Value::Edge(EdgeId::new(1, 0)).type_order(), EDGE_RANK);
-        assert_eq!(Value::Label(LabelId::new(1, 0)).type_order(), LABEL_RANK);
-        assert_eq!(Value::Key(KeyId::new(1, 0)).type_order(), KEY_RANK);
-        assert_eq!(Value::List(Vec::new()).type_order(), LIST_RANK);
-        assert_eq!(Value::Dict(BTreeMap::new()).type_order(), DICT_RANK);
+        assert_eq!(Value::Node(NodeId::new(1)).type_order(), NODE_RANK);
+        assert_eq!(Value::Edge(EdgeId::new(1)).type_order(), EDGE_RANK);
+        assert_eq!(Value::Label(LabelId::new(1)).type_order(), LABEL_RANK);
+        assert_eq!(Value::Key(KeyId::new(1)).type_order(), KEY_RANK);
+        assert_eq!(Value::list(Vec::new()).type_order(), LIST_RANK);
+        assert_eq!(Value::dict(BTreeMap::new()).type_order(), DICT_RANK);
         assert_eq!(
             Value::Tensor(crate::catalog::Tensor::F32(Arc::from([1.0f32, 2.0]))).type_order(),
             TENSOR_F32_RANK

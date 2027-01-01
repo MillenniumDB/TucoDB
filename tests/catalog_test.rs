@@ -11,9 +11,9 @@ fn test_create_and_reopen_graph_catalog() {
 
     let buffer_manager = BufferManager::with_page_count(100).unwrap();
 
-    let node_alice = NodeId::new(1, 0);
-    let node_bob = NodeId::new(2, 0);
-    let edge_1 = EdgeId::new(100, 0);
+    let node_alice = NodeId::new(1);
+    let node_bob = NodeId::new(2);
+    let edge_1 = EdgeId::new(100);
 
     let person_label;
     let knows_label;
@@ -131,7 +131,7 @@ fn test_create_and_reopen_graph_catalog() {
         let rec = iter.next().expect("Edge must be found").unwrap();
         let mut edge_bytes = [0u8; 6];
         edge_bytes.copy_from_slice(&rec[16..22]);
-        let found_edge = EdgeId::from_6_bytes(&edge_bytes, graph_id2);
+        let found_edge = EdgeId::from_6_bytes(&edge_bytes);
         assert_eq!(found_edge, edge_1);
     }
 }
@@ -321,11 +321,11 @@ fn test_node_name_encoding_and_catalog_roundtrip() {
     let gid = bm.register_graph(temp_file.path()).unwrap();
     let catalog = GraphCatalog::create(bm.clone(), gid).unwrap();
 
-    let n_str = NodeId::new(1, gid);
-    let n_u64 = NodeId::new(2, gid);
-    let n_hex_inl = NodeId::new(3, gid);
-    let n_hex_ext = NodeId::new(4, gid);
-    let n_uuid = NodeId::new(5, gid);
+    let n_str = NodeId::new(1);
+    let n_u64 = NodeId::new(2);
+    let n_hex_inl = NodeId::new(3);
+    let n_hex_ext = NodeId::new(4);
+    let n_uuid = NodeId::new(5);
 
     catalog
         .insert_node_name_typed(n_str, &NodeName::string("MY NAME"))
@@ -433,7 +433,7 @@ fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
     assert!(Value::from(dt_utc_ms) < Value::from(t_plain));
 
     // Roundtrip inside List & Dict external blobs
-    let list_val = Value::List(vec![
+    let list_val = Value::list(vec![
         Value::from(d_plain),
         Value::from(dt_utc_ms),
         Value::from(t_plain),
@@ -450,7 +450,7 @@ fn test_temporal_value_inline_bptree_and_collections_roundtrip() {
     map.insert("d".to_string(), Value::from(d_plain));
     map.insert("dt".to_string(), Value::from(dt_tz));
     map.insert("t".to_string(), Value::from(t_tz_ms));
-    let dict_val = Value::Dict(map);
+    let dict_val = Value::dict(map);
     let dict_bytes = Value::encode_dict_bytes(dict_val.get_dict().unwrap());
     let decoded_dict = Value::decode_dict_bytes(&dict_bytes).unwrap();
     assert_eq!(decoded_dict, dict_val);
@@ -691,11 +691,11 @@ fn c7_reference_records() {
     let none = |_: &[u8]| -> tucodb::error::Result<u64> { unreachable!() };
     let get = |_: u64| -> tucodb::error::Result<Vec<u8>> { unreachable!() };
     let values = [
-        Value::Node(NodeId::new(7, 0)),
-        Value::Node(NodeId::new(300, 0)),
-        Value::Edge(EdgeId::new(5, 0)),
-        Value::Label(LabelId::new(3, 0)),
-        Value::Key(KeyId::new(9, 0)),
+        Value::Node(NodeId::new(7)),
+        Value::Node(NodeId::new(300)),
+        Value::Edge(EdgeId::new(5)),
+        Value::Label(LabelId::new(3)),
+        Value::Key(KeyId::new(9)),
     ];
     let records: Vec<_> = values.iter().map(|v| v.to_record(none).unwrap()).collect();
     for (v, r) in values.iter().zip(&records) {
@@ -718,7 +718,7 @@ fn c8_equal_lists_encode_identically() {
     let enc = |v: f64| Value::encode_list_bytes(&[Value::Double(v)]);
     assert_eq!(enc(-0.0), enc(0.0));
     assert_eq!(enc(f64::from_bits(0x7FF8_0000_0000_0001)), enc(f64::NAN));
-    let nested = |v: f64| Value::encode_list_bytes(&[Value::List(vec![Value::Double(v)])]);
+    let nested = |v: f64| Value::encode_list_bytes(&[Value::list(vec![Value::Double(v)])]);
     assert_eq!(nested(-0.0), nested(0.0));
     assert_ne!(enc(1.0), enc(0.0));
 }

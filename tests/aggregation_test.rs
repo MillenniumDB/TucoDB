@@ -126,7 +126,7 @@ fn test_global_aggregation_including_empty_input() {
     assert_eq!(vals[2], Value::Null);
     assert_eq!(vals[3], Value::Null);
     assert_eq!(vals[4], Value::Null);
-    assert_eq!(vals[5], Value::List(vec![]));
+    assert_eq!(vals[5], Value::list(vec![]));
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn test_grouped_entity_properties_after_where() {
     assert_eq!(res.rows()[0].values()[1], Value::Int(30));
     assert_eq!(
         res.rows()[0].values()[2],
-        Value::List(vec![Value::String("Person".into())])
+        Value::list(vec![Value::String("Person".into())])
     );
     assert_eq!(res.rows()[0].values()[3], Value::Int(2));
 

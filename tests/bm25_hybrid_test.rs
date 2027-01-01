@@ -1642,14 +1642,14 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
         assert_eq!(r0.get_by_name("property"), Some(&Value::string("title")));
         assert_eq!(
             r0.get_by_name("options"),
-            Some(&Value::Dict(BTreeMap::from([
+            Some(&Value::dict(BTreeMap::from([
                 ("normalization".to_string(), Value::string("nfkdCasefold")),
                 ("tokenization".to_string(), Value::string("wsSplitPunc")),
             ])))
         );
         assert_eq!(
             r0.get_by_name("stats"),
-            Some(&Value::Dict(BTreeMap::from([
+            Some(&Value::dict(BTreeMap::from([
                 ("indexed_elements".to_string(), Value::Int(2)),
                 ("indexed_tokens".to_string(), Value::Int(5)),
             ])))
@@ -1663,7 +1663,7 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
         assert_eq!(r1.get_by_name("property"), Some(&Value::string("body")));
         assert_eq!(
             r1.get_by_name("options"),
-            Some(&Value::Dict(BTreeMap::from([
+            Some(&Value::dict(BTreeMap::from([
                 ("b".to_string(), Value::Double(0.6)),
                 ("backend".to_string(), Value::string("bpt")),
                 ("k1".to_string(), Value::Double(1.5)),
@@ -1676,7 +1676,7 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
         // P1: 4 tokens ("rust", "graph", "database", "engine"); P2: 3 non-stopword tokens ("sparse", "search", "ranking")
         assert_eq!(
             r1.get_by_name("stats"),
-            Some(&Value::Dict(BTreeMap::from([
+            Some(&Value::dict(BTreeMap::from([
                 ("indexed_elements".to_string(), Value::Int(2)),
                 ("total_tokens".to_string(), Value::Int(7)),
             ])))
@@ -1693,14 +1693,14 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
         assert_eq!(r2.get_by_name("property"), Some(&Value::string("note")));
         assert_eq!(
             r2.get_by_name("options"),
-            Some(&Value::Dict(BTreeMap::from([
+            Some(&Value::dict(BTreeMap::from([
                 ("normalization".to_string(), Value::string("identity")),
                 ("tokenization".to_string(), Value::string("wsKeepPunc")),
             ])))
         );
         assert_eq!(
             r2.get_by_name("stats"),
-            Some(&Value::Dict(BTreeMap::from([
+            Some(&Value::dict(BTreeMap::from([
                 ("indexed_elements".to_string(), Value::Int(1)),
                 ("indexed_tokens".to_string(), Value::Int(2)),
             ])))
@@ -1717,9 +1717,9 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
         );
         assert_eq!(
             r3.get_by_name("options"),
-            Some(&Value::Dict(BTreeMap::new()))
+            Some(&Value::dict(BTreeMap::new()))
         );
-        assert_eq!(r3.get_by_name("stats"), Some(&Value::Dict(BTreeMap::new())));
+        assert_eq!(r3.get_by_name("stats"), Some(&Value::dict(BTreeMap::new())));
 
         // 3. Live stats reflect subsequent mutations
         db.execute(r#"INSERT (P3 :Article {title: "New Paper", body: "graph index"})"#)
@@ -1727,14 +1727,14 @@ fn test_show_indexes_mixed_metadata_live_stats_and_persistence() {
         let after_insert = db.query("SHOW INDEX").unwrap();
         assert_eq!(
             after_insert.rows()[0].get_by_name("stats"),
-            Some(&Value::Dict(BTreeMap::from([
+            Some(&Value::dict(BTreeMap::from([
                 ("indexed_elements".to_string(), Value::Int(3)),
                 ("indexed_tokens".to_string(), Value::Int(7)),
             ])))
         );
         assert_eq!(
             after_insert.rows()[1].get_by_name("stats"),
-            Some(&Value::Dict(BTreeMap::from([
+            Some(&Value::dict(BTreeMap::from([
                 ("indexed_elements".to_string(), Value::Int(3)),
                 ("total_tokens".to_string(), Value::Int(9)),
             ])))

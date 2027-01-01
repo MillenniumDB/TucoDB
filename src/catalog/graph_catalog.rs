@@ -405,9 +405,9 @@ impl GraphCatalog {
     pub fn get_label_id(&self, label: &str) -> LabelId {
         let stats = self.stats.read().unwrap();
         if let Some(info) = stats.labels.get(label) {
-            LabelId::new(info.id, self.graph_id)
+            LabelId::new(info.id)
         } else {
-            LabelId::new(LabelId::INVALID, self.graph_id)
+            LabelId::new(LabelId::INVALID)
         }
     }
 
@@ -429,14 +429,14 @@ impl GraphCatalog {
         {
             let stats = self.stats.read().unwrap();
             if let Some(info) = stats.labels.get(label) {
-                return Ok(LabelId::new(info.id, self.graph_id));
+                return Ok(LabelId::new(info.id));
             }
         }
 
         check_name_len("Label", label).map_err(DatabaseError::SchemaError)?;
         let mut stats = self.stats.write().unwrap();
         if let Some(info) = stats.labels.get(label) {
-            return Ok(LabelId::new(info.id, self.graph_id));
+            return Ok(LabelId::new(info.id));
         }
 
         let id = stats.labels.len() as u32;
@@ -458,16 +458,16 @@ impl GraphCatalog {
             &self.buffer_manager,
             &self.page_allocator,
         )?;
-        Ok(LabelId::new(id, self.graph_id))
+        Ok(LabelId::new(id))
     }
 
     /// Looks up a KeyId by name. Returns an invalid KeyId if not found.
     pub fn get_key_id(&self, key: &str) -> KeyId {
         let stats = self.stats.read().unwrap();
         if let Some(info) = stats.keys.get(key) {
-            KeyId::new(info.id, self.graph_id)
+            KeyId::new(info.id)
         } else {
-            KeyId::new(KeyId::INVALID, self.graph_id)
+            KeyId::new(KeyId::INVALID)
         }
     }
 
@@ -489,14 +489,14 @@ impl GraphCatalog {
         {
             let stats = self.stats.read().unwrap();
             if let Some(info) = stats.keys.get(key) {
-                return Ok(KeyId::new(info.id, self.graph_id));
+                return Ok(KeyId::new(info.id));
             }
         }
 
         check_name_len("Property key", key).map_err(DatabaseError::SchemaError)?;
         let mut stats = self.stats.write().unwrap();
         if let Some(info) = stats.keys.get(key) {
-            return Ok(KeyId::new(info.id, self.graph_id));
+            return Ok(KeyId::new(info.id));
         }
 
         let id = stats.keys.len() as u32;
@@ -518,7 +518,7 @@ impl GraphCatalog {
             &self.buffer_manager,
             &self.page_allocator,
         )?;
-        Ok(KeyId::new(id, self.graph_id))
+        Ok(KeyId::new(id))
     }
 
     pub fn node_count_estimation(&self) -> u64 {
@@ -565,7 +565,7 @@ impl GraphCatalog {
             .labels
             .values()
             .filter(|info| info.edge_count > 0)
-            .map(|info| LabelId::new(info.id, self.graph_id))
+            .map(|info| LabelId::new(info.id))
             .collect();
         ids.sort_unstable_by_key(|lid| lid.id);
         ids
@@ -734,7 +734,7 @@ impl GraphCatalog {
         if !key_id.is_valid() {
             return Ok(None);
         }
-        let entity_bytes = NodeId::new(entity_id, self.graph_id).to_6_bytes();
+        let entity_bytes = NodeId::new(entity_id).to_6_bytes();
         let key_bytes = key_id.to_4_bytes();
         let mut min = [0u8; 19];
         let mut max = [0xFFu8; 19];
@@ -857,7 +857,7 @@ impl GraphCatalog {
             {
                 let mut id_bytes = [0u8; 6];
                 id_bytes.copy_from_slice(&rec[13..19]);
-                out.push(NodeId::from_6_bytes(&id_bytes, self.graph_id).id);
+                out.push(NodeId::from_6_bytes(&id_bytes).id);
             }
         }
         out.sort_unstable();
@@ -994,7 +994,7 @@ impl GraphCatalog {
                 {
                     let mut id_bytes = [0u8; 6];
                     id_bytes.copy_from_slice(&rec[13..19]);
-                    let entity_id = NodeId::from_6_bytes(&id_bytes, self.graph_id).id;
+                    let entity_id = NodeId::from_6_bytes(&id_bytes).id;
                     entries.push((entity_id, s.to_string()));
                 }
             }
@@ -1196,7 +1196,7 @@ impl GraphCatalog {
                 {
                     let mut id_bytes = [0u8; 6];
                     id_bytes.copy_from_slice(&rec[13..19]);
-                    let entity_id = NodeId::from_6_bytes(&id_bytes, self.graph_id).id;
+                    let entity_id = NodeId::from_6_bytes(&id_bytes).id;
                     entries.push((entity_id, s.to_string()));
                 }
             }
@@ -1355,10 +1355,10 @@ impl GraphCatalog {
         }
         let recs = match target {
             IndexTarget::NodeProperty => {
-                self.collect_node_key_records(NodeId::new(entity_id, self.graph_id), key_id)?
+                self.collect_node_key_records(NodeId::new(entity_id), key_id)?
             }
             IndexTarget::EdgeProperty => {
-                self.collect_edge_key_records(EdgeId::new(entity_id, self.graph_id), key_id)?
+                self.collect_edge_key_records(EdgeId::new(entity_id), key_id)?
             }
             _ => return Ok(None),
         };
@@ -1538,7 +1538,7 @@ impl GraphCatalog {
             let record = record_res?;
             let mut b6 = [0u8; 6];
             b6.copy_from_slice(&record[9..15]);
-            return Ok(Some(NodeId::from_6_bytes(&b6, self.graph_id)));
+            return Ok(Some(NodeId::from_6_bytes(&b6)));
         }
 
         Ok(None)
@@ -1638,7 +1638,7 @@ impl GraphCatalog {
             let record = record_res?;
             let mut l_bytes = [0u8; 4];
             l_bytes.copy_from_slice(&record[6..10]);
-            let label_id = LabelId::from_4_bytes(&l_bytes, self.graph_id);
+            let label_id = LabelId::from_4_bytes(&l_bytes);
             if let Some(name) = self.get_label_name(label_id) {
                 labels.push(name);
             }
@@ -1665,7 +1665,7 @@ impl GraphCatalog {
             let record = record_res?;
             let mut l_bytes = [0u8; 4];
             l_bytes.copy_from_slice(&record[18..22]);
-            let label_id = LabelId::from_4_bytes(&l_bytes, self.graph_id);
+            let label_id = LabelId::from_4_bytes(&l_bytes);
             return Ok(self.get_label_name(label_id));
         }
 
@@ -1691,7 +1691,7 @@ impl GraphCatalog {
             let record = record_res?;
             let mut k_bytes = [0u8; 4];
             k_bytes.copy_from_slice(&record[6..10]);
-            let key_id = KeyId::from_4_bytes(&k_bytes, self.graph_id);
+            let key_id = KeyId::from_4_bytes(&k_bytes);
             if let Some(key_name) = self.get_key_name(key_id) {
                 let val_rec = Record::<9>::from_slice(&record[10..19]);
                 let val = self.decode_property_value(key_id, false, &val_rec)?;
@@ -1720,7 +1720,7 @@ impl GraphCatalog {
             let record = record_res?;
             let mut k_bytes = [0u8; 4];
             k_bytes.copy_from_slice(&record[6..10]);
-            let key_id = KeyId::from_4_bytes(&k_bytes, self.graph_id);
+            let key_id = KeyId::from_4_bytes(&k_bytes);
             if let Some(key_name) = self.get_key_name(key_id) {
                 let val_rec = Record::<9>::from_slice(&record[10..19]);
                 let val = self.decode_property_value(key_id, true, &val_rec)?;
@@ -1984,7 +1984,7 @@ impl GraphCatalog {
             let mut stats = self.stats.write().unwrap();
             let next_id = stats.node_count + stats.deleted_nodes;
             stats.node_count += 1;
-            NodeId::new(next_id, self.graph_id)
+            NodeId::new(next_id)
         };
 
         self.insert_node_name_typed(node_id, name)?;
@@ -2014,10 +2014,7 @@ impl GraphCatalog {
             let gap = next_id - (stats.node_count + stats.deleted_nodes);
             stats.deleted_nodes += gap;
             stats.node_count += 1;
-            (
-                NodeId::new(next_id, self.graph_id),
-                NodeName::Uint64(next_id),
-            )
+            (NodeId::new(next_id), NodeName::Uint64(next_id))
         };
 
         self.insert_node_name_typed(node_id, &name)?;
@@ -2304,7 +2301,7 @@ impl GraphCatalog {
             if let Some(info) = stats.labels.get_mut(label) {
                 info.edge_count += 1;
             }
-            EdgeId::new(next_id, self.graph_id)
+            EdgeId::new(next_id)
         };
 
         self.insert_edge(edge_id, from, to, label_id)?;
@@ -2510,9 +2507,9 @@ impl GraphCatalog {
         let mut label_b = [0u8; 4];
         label_b.copy_from_slice(&rec[18..22]);
 
-        let from = NodeId::from_6_bytes(&from_b, self.graph_id);
-        let to = NodeId::from_6_bytes(&to_b, self.graph_id);
-        let label_id = LabelId::from_4_bytes(&label_b, self.graph_id);
+        let from = NodeId::from_6_bytes(&from_b);
+        let to = NodeId::from_6_bytes(&to_b);
+        let label_id = LabelId::from_4_bytes(&label_b);
         let label_name = self.get_label_name(label_id).unwrap_or_default();
 
         // 1. Delete all properties belonging to this edge
@@ -2528,7 +2525,7 @@ impl GraphCatalog {
 
             let mut kb = [0u8; 4];
             kb.copy_from_slice(&prec[6..10]);
-            let kid = KeyId::from_4_bytes(&kb, self.graph_id);
+            let kid = KeyId::from_4_bytes(&kb);
             let kname = self.get_key_name(kid).unwrap_or_default();
             let val_rec = Record::<9>::from_slice(&prec[10..19]);
             let old_val = self.decode_property_value(kid, true, &val_rec)?;
@@ -2646,7 +2643,7 @@ impl GraphCatalog {
                 let rec = rec_res?;
                 let mut eb = [0u8; 6];
                 eb.copy_from_slice(&rec[16..22]);
-                incident_edge_ids.insert(EdgeId::from_6_bytes(&eb, self.graph_id).id);
+                incident_edge_ids.insert(EdgeId::from_6_bytes(&eb).id);
             }
 
             for rec_res in self
@@ -2656,7 +2653,7 @@ impl GraphCatalog {
                 let rec = rec_res?;
                 let mut eb = [0u8; 6];
                 eb.copy_from_slice(&rec[16..22]);
-                incident_edge_ids.insert(EdgeId::from_6_bytes(&eb, self.graph_id).id);
+                incident_edge_ids.insert(EdgeId::from_6_bytes(&eb).id);
             }
         }
 
@@ -2671,7 +2668,7 @@ impl GraphCatalog {
 
         // 2. Cascade-delete incident edges when detach == true
         for eid_raw in incident_edge_ids {
-            let e_out = self.delete_edge(EdgeId::new(eid_raw, self.graph_id))?;
+            let e_out = self.delete_edge(EdgeId::new(eid_raw))?;
             if e_out.deleted {
                 outcome.edges_deleted += 1;
                 outcome.deleted_edge_ids.push(eid_raw);
@@ -2703,7 +2700,7 @@ impl GraphCatalog {
 
             let mut lb = [0u8; 4];
             lb.copy_from_slice(&lrec[6..10]);
-            let lid = LabelId::from_4_bytes(&lb, self.graph_id);
+            let lid = LabelId::from_4_bytes(&lb);
             let lname = self.get_label_name(lid).unwrap_or_default();
 
             {
@@ -2734,7 +2731,7 @@ impl GraphCatalog {
 
             let mut kb = [0u8; 4];
             kb.copy_from_slice(&prec[6..10]);
-            let kid = KeyId::from_4_bytes(&kb, self.graph_id);
+            let kid = KeyId::from_4_bytes(&kb);
             let kname = self.get_key_name(kid).unwrap_or_default();
             let val_rec = Record::<9>::from_slice(&prec[10..19]);
             let old_val = self.decode_property_value(kid, false, &val_rec)?;

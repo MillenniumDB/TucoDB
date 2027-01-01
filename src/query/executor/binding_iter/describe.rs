@@ -101,7 +101,7 @@ impl DescribeIter {
                 }
             }
             DescribeTarget::Edge(id) => {
-                let eid = EdgeId::new(*id, ctx.graph_id);
+                let eid = EdgeId::new(*id);
                 if let Some(label) = ctx.catalog.get_edge_label(eid)? {
                     self.row = Some(Self::describe_edge(&self.flags, ctx, eid, &label)?);
                 }
@@ -118,7 +118,7 @@ impl DescribeIter {
         graph_slot: Option<GraphSlot>,
     ) -> Result<Value> {
         if limit == Some(0) {
-            return Ok(Value::List(Vec::new()));
+            return Ok(Value::list(Vec::new()));
         }
         let max_items = limit.unwrap_or(u64::MAX);
 
@@ -150,9 +150,9 @@ impl DescribeIter {
             let mut e_bytes = [0u8; 6];
             e_bytes.copy_from_slice(&record[16..22]);
 
-            let to_id = NodeId::from_6_bytes(&to_bytes, ctx.graph_id);
-            let label_id = LabelId::from_4_bytes(&l_bytes, ctx.graph_id);
-            let edge_id = EdgeId::from_6_bytes(&e_bytes, ctx.graph_id);
+            let to_id = NodeId::from_6_bytes(&to_bytes);
+            let label_id = LabelId::from_4_bytes(&l_bytes);
+            let edge_id = EdgeId::from_6_bytes(&e_bytes);
             let label_name = ctx.catalog.get_label_name(label_id).unwrap_or_default();
 
             let mut entry = BTreeMap::new();
@@ -173,9 +173,9 @@ impl DescribeIter {
             entry.insert("edge".to_string(), edge_val);
             entry.insert("label".to_string(), Value::string(label_name));
             entry.insert("to".to_string(), to_val);
-            out.push(Value::Dict(entry));
+            out.push(Value::dict(entry));
         }
-        Ok(Value::List(out))
+        Ok(Value::list(out))
     }
 
     fn collect_node_incoming(
@@ -185,7 +185,7 @@ impl DescribeIter {
         graph_slot: Option<GraphSlot>,
     ) -> Result<Value> {
         if limit == Some(0) {
-            return Ok(Value::List(Vec::new()));
+            return Ok(Value::list(Vec::new()));
         }
         let max_items = limit.unwrap_or(u64::MAX);
 
@@ -217,9 +217,9 @@ impl DescribeIter {
             let mut e_bytes = [0u8; 6];
             e_bytes.copy_from_slice(&record[16..22]);
 
-            let label_id = LabelId::from_4_bytes(&l_bytes, ctx.graph_id);
-            let from_id = NodeId::from_6_bytes(&from_bytes, ctx.graph_id);
-            let edge_id = EdgeId::from_6_bytes(&e_bytes, ctx.graph_id);
+            let label_id = LabelId::from_4_bytes(&l_bytes);
+            let from_id = NodeId::from_6_bytes(&from_bytes);
+            let edge_id = EdgeId::from_6_bytes(&e_bytes);
             let label_name = ctx.catalog.get_label_name(label_id).unwrap_or_default();
 
             let mut entry = BTreeMap::new();
@@ -240,9 +240,9 @@ impl DescribeIter {
             entry.insert("edge".to_string(), edge_val);
             entry.insert("from".to_string(), from_val);
             entry.insert("label".to_string(), Value::string(label_name));
-            out.push(Value::Dict(entry));
+            out.push(Value::dict(entry));
         }
-        Ok(Value::List(out))
+        Ok(Value::list(out))
     }
 
     fn describe_node(
@@ -257,18 +257,18 @@ impl DescribeIter {
             let val = match flag.kind {
                 DescribeFlagKind::Labels => {
                     if flag.limit == Some(0) {
-                        Value::List(Vec::new())
+                        Value::list(Vec::new())
                     } else {
                         let mut labels = ctx.catalog.get_node_labels(nid)?;
                         if let Some(lim) = flag.limit {
                             labels.truncate(lim.min(usize::MAX as u64) as usize);
                         }
-                        Value::List(labels.into_iter().map(Value::string).collect())
+                        Value::list(labels.into_iter().map(Value::string).collect())
                     }
                 }
                 DescribeFlagKind::Properties => {
                     if flag.limit == Some(0) {
-                        Value::Dict(BTreeMap::new())
+                        Value::dict(BTreeMap::new())
                     } else {
                         let props = ctx.catalog.get_node_properties(nid)?;
                         let props = match flag.limit {
@@ -278,7 +278,7 @@ impl DescribeIter {
                                 .collect(),
                             None => props,
                         };
-                        Value::Dict(props)
+                        Value::dict(props)
                     }
                 }
                 DescribeFlagKind::Outgoing => {
@@ -305,14 +305,14 @@ impl DescribeIter {
             let val = match flag.kind {
                 DescribeFlagKind::Labels => {
                     if flag.limit == Some(0) {
-                        Value::List(Vec::new())
+                        Value::list(Vec::new())
                     } else {
-                        Value::List(vec![Value::string(label)])
+                        Value::list(vec![Value::string(label)])
                     }
                 }
                 DescribeFlagKind::Properties => {
                     if flag.limit == Some(0) {
-                        Value::Dict(BTreeMap::new())
+                        Value::dict(BTreeMap::new())
                     } else {
                         let props = ctx.catalog.get_edge_properties(eid)?;
                         let props = match flag.limit {
@@ -322,10 +322,10 @@ impl DescribeIter {
                                 .collect(),
                             None => props,
                         };
-                        Value::Dict(props)
+                        Value::dict(props)
                     }
                 }
-                DescribeFlagKind::Outgoing | DescribeFlagKind::Incoming => Value::List(Vec::new()),
+                DescribeFlagKind::Outgoing | DescribeFlagKind::Incoming => Value::list(Vec::new()),
             };
             values.push(val);
         }

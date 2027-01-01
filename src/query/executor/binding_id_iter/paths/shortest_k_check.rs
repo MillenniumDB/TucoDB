@@ -372,7 +372,6 @@ impl<const GROUPS: bool> BidirShortestKCheck<GROUPS> {
     fn run_search(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         let start_id = resolve_endpoint(&self.start, ctx);
         let end_id = resolve_endpoint(&self.end, ctx);
-        let graph_id = ctx.graph_id;
 
         self.fwd.clear();
         self.bwd.clear();
@@ -490,7 +489,7 @@ impl<const GROUPS: bool> BidirShortestKCheck<GROUPS> {
                                     bwd_idx: bi,
                                     bridge: BidirBridge::new(
                                         pe.edge_id(),
-                                        pe.label_id(graph_id),
+                                        pe.label_id(),
                                         pe.inverse(),
                                     ),
                                 });
@@ -505,7 +504,7 @@ impl<const GROUPS: bool> BidirShortestKCheck<GROUPS> {
                                     bwd_idx: pe.prev_state,
                                     bridge: BidirBridge::new(
                                         pe.edge_id(),
-                                        pe.label_id(graph_id),
+                                        pe.label_id(),
                                         !pe.inverse(),
                                     ),
                                 });

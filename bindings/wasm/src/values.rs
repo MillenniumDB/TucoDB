@@ -224,13 +224,14 @@ impl<'a> ValueResolver<'a> {
                 ResolvedValue::String(Arc::from(name))
             }
             Value::List(items) => ResolvedValue::List(
-                items
+                Arc::unwrap_or_clone(items)
                     .into_iter()
                     .map(|item| self.resolve(item))
                     .collect::<tucodb::Result<_>>()?,
             ),
             Value::Dict(map) => ResolvedValue::Dict(
-                map.into_iter()
+                Arc::unwrap_or_clone(map)
+                    .into_iter()
                     .map(|(k, v)| Ok((k, self.resolve(v)?)))
                     .collect::<tucodb::Result<_>>()?,
             ),
@@ -565,15 +566,15 @@ fn js_to_entity_id(id: &JsValue) -> Result<u64, JsValue> {
 }
 
 /// Converts a node or edge in [`JsOutput::Wire`] form. Only the id, its first field, is used.
-fn wire_object_to_engine_value(map: &Map, graph_id: u32) -> Result<Value, JsValue> {
+fn wire_object_to_engine_value(map: &Map, _graph_id: u32) -> Result<Value, JsValue> {
     let id = |tag: &str| -> Option<JsValue> {
         let fields = map.get(&JsValue::from_str(tag));
         Array::is_array(&fields).then(|| Array::from(&fields).get(0))
     };
     if let Some(id) = id("node") {
-        Ok(Value::Node(NodeId::new(js_to_entity_id(&id)?, graph_id)))
+        Ok(Value::Node(NodeId::new(js_to_entity_id(&id)?)))
     } else if let Some(id) = id("edge") {
-        Ok(Value::Edge(EdgeId::new(js_to_entity_id(&id)?, graph_id)))
+        Ok(Value::Edge(EdgeId::new(js_to_entity_id(&id)?)))
     } else {
         Err(invalid_arg(
             "A Map cannot be a parameter: use a plain object",
@@ -614,11 +615,11 @@ pub fn js_to_engine_value(val: &JsValue, graph_id: u32) -> Result<Value, JsValue
         }
         if let Some(node) = val.dyn_ref::<JsGraphNode>() {
             let id = js_to_entity_id(&node.id())?;
-            return Ok(Value::Node(NodeId::new(id, graph_id)));
+            return Ok(Value::Node(NodeId::new(id)));
         }
         if let Some(edge) = val.dyn_ref::<JsGraphEdge>() {
             let id = js_to_entity_id(&edge.id())?;
-            return Ok(Value::Edge(EdgeId::new(id, graph_id)));
+            return Ok(Value::Edge(EdgeId::new(id)));
         }
         if val.is_instance_of::<JsGraphPath>() {
             return Err(invalid_arg(
@@ -650,7 +651,7 @@ pub fn js_to_engine_value(val: &JsValue, graph_id: u32) -> Result<Value, JsValue
             for i in 0..len {
                 out.push(js_to_engine_value(&arr.get(i), graph_id)?);
             }
-            return Ok(Value::List(out));
+            return Ok(Value::list(out));
         }
         if val.is_instance_of::<JsDate>() {
             let date: JsDate = val.clone().unchecked_into();
@@ -667,7 +668,7 @@ pub fn js_to_engine_value(val: &JsValue, graph_id: u32) -> Result<Value, JsValue
             let prop = Reflect::get(&obj, &key_js)?;
             out.insert(key, js_to_engine_value(&prop, graph_id)?);
         }
-        return Ok(Value::Dict(out));
+        return Ok(Value::dict(out));
     }
     Err(invalid_arg(
         "Unsupported parameter type. Supported types: null, boolean, number, bigint, string, Array, plain object, Date, Tensor, Float32Array, Float64Array, GraphNode, GraphEdge.",

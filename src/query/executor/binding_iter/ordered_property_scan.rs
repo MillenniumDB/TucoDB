@@ -305,7 +305,7 @@ impl BindingIter for OrderedPropertyScan {
                     Some(Ok(rec)) => {
                         let mut nb = [0u8; 6];
                         nb.copy_from_slice(&rec[4..10]);
-                        Step::NullRow(NodeId::from_6_bytes(&nb, self.catalog.graph_id))
+                        Step::NullRow(NodeId::from_6_bytes(&nb))
                     }
                     Some(Err(e)) => return Err(e),
                     None => Step::Done,
@@ -314,7 +314,7 @@ impl BindingIter for OrderedPropertyScan {
                     Some(Ok(rec)) => {
                         let mut nb = [0u8; 6];
                         nb.copy_from_slice(&rec[0..6]);
-                        Step::NullRow(NodeId::from_6_bytes(&nb, self.catalog.graph_id))
+                        Step::NullRow(NodeId::from_6_bytes(&nb))
                     }
                     Some(Err(e)) => return Err(e),
                     None => Step::Done,
@@ -326,7 +326,7 @@ impl BindingIter for OrderedPropertyScan {
                 Step::ValueRow(rec) => {
                     let mut nb = [0u8; 6];
                     nb.copy_from_slice(&rec[13..19]);
-                    let node_id = NodeId::from_6_bytes(&nb, self.catalog.graph_id);
+                    let node_id = NodeId::from_6_bytes(&nb);
                     if !self.node_matches_labels(node_id)? {
                         continue;
                     }

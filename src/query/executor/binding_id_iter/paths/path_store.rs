@@ -104,8 +104,8 @@ impl ChainNode {
     }
 
     #[inline]
-    pub const fn label_id(self, graph_id: u32) -> LabelId {
-        LabelId::new(self.label_id, graph_id)
+    pub const fn label_id(self) -> LabelId {
+        LabelId::new(self.label_id)
     }
 }
 
@@ -136,8 +136,8 @@ impl BidirBridge {
     }
 
     #[inline]
-    pub const fn label_id(self, graph_id: u32) -> LabelId {
-        LabelId::new(self.label_id, graph_id)
+    pub const fn label_id(self) -> LabelId {
+        LabelId::new(self.label_id)
     }
 }
 
@@ -181,8 +181,8 @@ impl PredEdge {
     }
 
     #[inline]
-    pub const fn label_id(self, graph_id: u32) -> LabelId {
-        LabelId::new(self.label_id, graph_id)
+    pub const fn label_id(self) -> LabelId {
+        LabelId::new(self.label_id)
     }
 }
 
@@ -236,7 +236,7 @@ pub enum PathArena {
 impl PathArena {
     /// Materializes the currently active path in this arena into a [`GraphPath`] in canonical
     /// `from -> ... -> to` order.
-    pub fn materialize(&self, graph_id: u32) -> Option<GraphPath> {
+    pub fn materialize(&self) -> Option<GraphPath> {
         match self {
             Self::Empty => None,
             Self::Chain {
@@ -258,15 +258,15 @@ impl PathArena {
                             break;
                         }
                         steps.push(PathStep {
-                            edge_id: EdgeId::new(entry.edge_id(), graph_id),
-                            label_id: entry.label_id(graph_id),
+                            edge_id: EdgeId::new(entry.edge_id()),
+                            label_id: entry.label_id(),
                             inverse: entry.inverse(),
-                            node_id: NodeId::new(entry.node_id(), graph_id),
+                            node_id: NodeId::new(entry.node_id()),
                         });
                         cur = entry.parent;
                     }
                     steps.reverse();
-                    Some(GraphPath::new(NodeId::new(start_id, graph_id), steps))
+                    Some(GraphPath::new(NodeId::new(start_id), steps))
                 } else {
                     let mut steps = Vec::new();
                     let mut cur = *active_idx;
@@ -275,14 +275,14 @@ impl PathArena {
                         let entry = nodes[cur as usize];
                         let next_node = nodes[entry.parent as usize].node_id();
                         steps.push(PathStep {
-                            edge_id: EdgeId::new(entry.edge_id(), graph_id),
-                            label_id: entry.label_id(graph_id),
+                            edge_id: EdgeId::new(entry.edge_id()),
+                            label_id: entry.label_id(),
                             inverse: !entry.inverse(),
-                            node_id: NodeId::new(next_node, graph_id),
+                            node_id: NodeId::new(next_node),
                         });
                         cur = entry.parent;
                     }
-                    Some(GraphPath::new(NodeId::new(start_id, graph_id), steps))
+                    Some(GraphPath::new(NodeId::new(start_id), steps))
                 }
             }
             Self::Bidirectional {
@@ -299,7 +299,7 @@ impl PathArena {
 
                 // 0-length path
                 let Some(br) = *bridge else {
-                    let start = NodeId::new(fwd[*meet_fwd as usize].node_id(), graph_id);
+                    let start = NodeId::new(fwd[*meet_fwd as usize].node_id());
                     return Some(GraphPath::new(start, Vec::new()));
                 };
 
@@ -314,10 +314,10 @@ impl PathArena {
                         break;
                     }
                     steps.push(PathStep {
-                        edge_id: EdgeId::new(entry.edge_id(), graph_id),
-                        label_id: entry.label_id(graph_id),
+                        edge_id: EdgeId::new(entry.edge_id()),
+                        label_id: entry.label_id(),
                         inverse: entry.inverse(),
-                        node_id: NodeId::new(entry.node_id(), graph_id),
+                        node_id: NodeId::new(entry.node_id()),
                     });
                     cur = entry.parent;
                 }
@@ -328,10 +328,10 @@ impl PathArena {
                     return None;
                 }
                 steps.push(PathStep {
-                    edge_id: EdgeId::new(br.edge_id(), graph_id),
-                    label_id: br.label_id(graph_id),
+                    edge_id: EdgeId::new(br.edge_id()),
+                    label_id: br.label_id(),
                     inverse: br.inverse(),
-                    node_id: NodeId::new(bwd[*meet_bwd as usize].node_id(), graph_id),
+                    node_id: NodeId::new(bwd[*meet_bwd as usize].node_id()),
                 });
 
                 // 3. Backward suffix: bwd[meet_bwd] -> ... -> end
@@ -340,15 +340,15 @@ impl PathArena {
                     let entry = bwd[cur_b as usize];
                     let next_node = bwd[entry.parent as usize].node_id();
                     steps.push(PathStep {
-                        edge_id: EdgeId::new(entry.edge_id(), graph_id),
-                        label_id: entry.label_id(graph_id),
+                        edge_id: EdgeId::new(entry.edge_id()),
+                        label_id: entry.label_id(),
                         inverse: !entry.inverse(),
-                        node_id: NodeId::new(next_node, graph_id),
+                        node_id: NodeId::new(next_node),
                     });
                     cur_b = entry.parent;
                 }
 
-                let path = GraphPath::new(NodeId::new(start_id, graph_id), steps);
+                let path = GraphPath::new(NodeId::new(start_id), steps);
                 Some(if *reversed { path.reverse() } else { path })
             }
             Self::Dag {
@@ -367,13 +367,13 @@ impl PathArena {
                     for &(st_idx, edge_idx) in active_stack[..active_stack.len() - 1].iter().rev() {
                         let e = edges[edge_idx as usize];
                         steps.push(PathStep {
-                            edge_id: EdgeId::new(e.edge_id(), graph_id),
-                            label_id: e.label_id(graph_id),
+                            edge_id: EdgeId::new(e.edge_id()),
+                            label_id: e.label_id(),
                             inverse: e.inverse(),
-                            node_id: NodeId::new(states[st_idx as usize].node_id, graph_id),
+                            node_id: NodeId::new(states[st_idx as usize].node_id),
                         });
                     }
-                    Some(GraphPath::new(NodeId::new(start_id, graph_id), steps))
+                    Some(GraphPath::new(NodeId::new(start_id), steps))
                 } else {
                     let start_id = states[active_stack[0].0 as usize].node_id;
                     let mut steps = Vec::with_capacity(active_stack.len().saturating_sub(1));
@@ -382,13 +382,13 @@ impl PathArena {
                         let (next_st_idx, _) = win[1];
                         let e = edges[edge_idx as usize];
                         steps.push(PathStep {
-                            edge_id: EdgeId::new(e.edge_id(), graph_id),
-                            label_id: e.label_id(graph_id),
+                            edge_id: EdgeId::new(e.edge_id()),
+                            label_id: e.label_id(),
                             inverse: !e.inverse(),
-                            node_id: NodeId::new(states[next_st_idx as usize].node_id, graph_id),
+                            node_id: NodeId::new(states[next_st_idx as usize].node_id),
                         });
                     }
-                    Some(GraphPath::new(NodeId::new(start_id, graph_id), steps))
+                    Some(GraphPath::new(NodeId::new(start_id), steps))
                 }
             }
             Self::BidirectionalDag {
@@ -409,7 +409,7 @@ impl PathArena {
 
                 // 0-length path
                 let Some(br) = *active_bridge else {
-                    return Some(GraphPath::new(NodeId::new(start_id, graph_id), Vec::new()));
+                    return Some(GraphPath::new(NodeId::new(start_id), Vec::new()));
                 };
                 if bwd_stack.is_empty() {
                     return None;
@@ -423,19 +423,19 @@ impl PathArena {
                 for &(st_idx, edge_idx) in fwd_stack[..fwd_stack.len() - 1].iter().rev() {
                     let e = fwd_edges[edge_idx as usize];
                     steps.push(PathStep {
-                        edge_id: EdgeId::new(e.edge_id(), graph_id),
-                        label_id: e.label_id(graph_id),
+                        edge_id: EdgeId::new(e.edge_id()),
+                        label_id: e.label_id(),
                         inverse: e.inverse(),
-                        node_id: NodeId::new(fwd_states[st_idx as usize].node_id, graph_id),
+                        node_id: NodeId::new(fwd_states[st_idx as usize].node_id),
                     });
                 }
 
                 // 2. Bridge edge: fwd_states[meet_fwd] -> bwd_states[meet_bwd]
                 steps.push(PathStep {
-                    edge_id: EdgeId::new(br.edge_id(), graph_id),
-                    label_id: br.label_id(graph_id),
+                    edge_id: EdgeId::new(br.edge_id()),
+                    label_id: br.label_id(),
                     inverse: br.inverse(),
-                    node_id: NodeId::new(bwd_states[bwd_stack[0].0 as usize].node_id, graph_id),
+                    node_id: NodeId::new(bwd_states[bwd_stack[0].0 as usize].node_id),
                 });
 
                 // 3. Backward suffix: bwd_states[meet_bwd] -> ... -> end
@@ -444,14 +444,14 @@ impl PathArena {
                     let (next_st_idx, _) = win[1];
                     let e = bwd_edges[edge_idx as usize];
                     steps.push(PathStep {
-                        edge_id: EdgeId::new(e.edge_id(), graph_id),
-                        label_id: e.label_id(graph_id),
+                        edge_id: EdgeId::new(e.edge_id()),
+                        label_id: e.label_id(),
                         inverse: !e.inverse(),
-                        node_id: NodeId::new(bwd_states[next_st_idx as usize].node_id, graph_id),
+                        node_id: NodeId::new(bwd_states[next_st_idx as usize].node_id),
                     });
                 }
 
-                let path = GraphPath::new(NodeId::new(start_id, graph_id), steps);
+                let path = GraphPath::new(NodeId::new(start_id), steps);
                 Some(if *reversed { path.reverse() } else { path })
             }
         }
@@ -611,7 +611,7 @@ impl PathStore {
 
     /// Materializes the path referenced by `path_id` into `Value::Path`, or `Value::Null` if
     /// `path_id == NO_PATH_ID` or the slot has no active path.
-    pub fn materialize(&self, path_id: u32, graph_id: u32) -> Value {
+    pub fn materialize(&self, path_id: u32) -> Value {
         if path_id == NO_PATH_ID {
             return Value::Null;
         }
@@ -619,7 +619,7 @@ impl PathStore {
         let Some(arena) = self.slots.get(slot) else {
             return Value::Null;
         };
-        match arena.materialize(graph_id) {
+        match arena.materialize() {
             Some(path) => Value::Path(Arc::new(path)),
             None => Value::Null,
         }
@@ -634,7 +634,7 @@ mod chain_node_tests {
     fn dfa_state_round_trips_beyond_16_bits() {
         for state in [0, 1, 0xFFFF, 0x1_0000, 0x1_2345, MAX_CHAIN_STATE] {
             for inverse in [false, true] {
-                let n = ChainNode::new(U48_MASK, U48_MASK, LabelId::new(7, 0), inverse, state, 3);
+                let n = ChainNode::new(U48_MASK, U48_MASK, LabelId::new(7), inverse, state, 3);
                 assert_eq!(n.dfa_state(), state);
                 assert_eq!(n.inverse(), inverse);
                 assert_eq!(n.node_id(), U48_MASK);

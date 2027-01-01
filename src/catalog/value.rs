@@ -102,8 +102,8 @@ pub enum Value {
     ScopedEdge(GraphSlot, EdgeId),
     Label(LabelId),
     Key(KeyId),
-    List(Vec<Value>),
-    Dict(BTreeMap<String, Value>),
+    List(Arc<Vec<Value>>),
+    Dict(Arc<BTreeMap<String, Value>>),
     Tensor(Tensor),
     Path(Arc<GraphPath>),
     /// Graph-scoped path value produced when crossing a `GraphScope` boundary in a
@@ -111,9 +111,19 @@ pub enum Value {
     ScopedPath(GraphSlot, Arc<GraphPath>),
 }
 
+const _: () = assert!(std::mem::size_of::<Value>() == 24);
+
 impl Value {
     pub fn string<S: AsRef<str>>(s: S) -> Self {
         Self::String(Arc::from(s.as_ref()))
+    }
+
+    pub fn list(items: Vec<Value>) -> Self {
+        Self::List(Arc::new(items))
+    }
+
+    pub fn dict(map: BTreeMap<String, Value>) -> Self {
+        Self::Dict(Arc::new(map))
     }
 
     pub fn type_order(&self) -> u8 {
@@ -470,7 +480,7 @@ impl Value {
                 format!("Trailing {} bytes in serialized list", cursor.remaining()),
             ));
         }
-        Ok(Self::List(list))
+        Ok(Self::list(list))
     }
 
     /// Deserializes a dictionary from its canonical byte representation.
@@ -486,7 +496,7 @@ impl Value {
                 ),
             ));
         }
-        Ok(Self::Dict(dict))
+        Ok(Self::dict(dict))
     }
 
     /// Decodes the 48-bit external file offset from bytes 3..9 of a 9-byte record.
@@ -647,7 +657,7 @@ impl Value {
                         .into(),
                 )),
                 Value::List(elems) => {
-                    for elem in elems {
+                    for elem in elems.iter() {
                         check(elem)?;
                     }
                     Ok(())
@@ -732,9 +742,9 @@ impl Value {
                     ));
                 }
                 Ok(if disk_type == ValueDiskType::Node {
-                    Self::Node(NodeId::new(id, 0))
+                    Self::Node(NodeId::new(id))
                 } else {
-                    Self::Edge(EdgeId::new(id, 0))
+                    Self::Edge(EdgeId::new(id))
                 })
             }
             ValueDiskType::Label | ValueDiskType::Key => {
@@ -746,9 +756,9 @@ impl Value {
                     )
                 })?;
                 Ok(if disk_type == ValueDiskType::Label {
-                    Self::Label(LabelId::new(id, 0))
+                    Self::Label(LabelId::new(id))
                 } else {
-                    Self::Key(KeyId::new(id, 0))
+                    Self::Key(KeyId::new(id))
                 })
             }
             ValueDiskType::Double => {
@@ -908,14 +918,14 @@ fn encode_nested_value(val: &Value, out: &mut Vec<u8>) {
         Value::List(elems) => {
             out.push(TAG_LIST);
             write_size(elems.len(), out);
-            for elem in elems {
+            for elem in elems.iter() {
                 encode_nested_value(elem, out);
             }
         }
         Value::Dict(map) => {
             out.push(TAG_DICT);
             write_size(map.len(), out);
-            for (k, v) in map {
+            for (k, v) in map.iter() {
                 let k_bytes = k.as_bytes();
                 write_size(k_bytes.len(), out);
                 out.extend_from_slice(k_bytes);
@@ -1099,21 +1109,14 @@ impl<'a> BinaryDecoder<'a> {
                 Ok(Value::DateTime(dt))
             }
             TAG_STRING => Ok(Value::string(self.read_string()?)),
-            TAG_LIST => Ok(Value::List(self.read_list(depth)?)),
-            TAG_DICT => Ok(Value::Dict(self.read_dict(depth)?)),
-            TAG_NODE => Ok(Value::Node(NodeId::from_6_bytes(
-                &self.read_exact::<6>()?,
-                0,
-            ))),
-            TAG_EDGE => Ok(Value::Edge(EdgeId::from_6_bytes(
-                &self.read_exact::<6>()?,
-                0,
-            ))),
+            TAG_LIST => Ok(Value::list(self.read_list(depth)?)),
+            TAG_DICT => Ok(Value::dict(self.read_dict(depth)?)),
+            TAG_NODE => Ok(Value::Node(NodeId::from_6_bytes(&self.read_exact::<6>()?))),
+            TAG_EDGE => Ok(Value::Edge(EdgeId::from_6_bytes(&self.read_exact::<6>()?))),
             TAG_LABEL => Ok(Value::Label(LabelId::from_4_bytes(
                 &self.read_exact::<4>()?,
-                0,
             ))),
-            TAG_KEY => Ok(Value::Key(KeyId::from_4_bytes(&self.read_exact::<4>()?, 0))),
+            TAG_KEY => Ok(Value::Key(KeyId::from_4_bytes(&self.read_exact::<4>()?))),
             TAG_TENSOR_F32 => Ok(Value::Tensor(Tensor::F32(self.read_tensor_elements()?))),
             TAG_TENSOR_F64 => Ok(Value::Tensor(Tensor::F64(self.read_tensor_elements()?))),
             other => Err(DatabaseError::InvalidNodeFormat(
@@ -1223,12 +1226,12 @@ impl Value {
                 Self::Int(_) | Self::Double(_) | Self::Decimal(_),
             ) => self.partial_cmp(other) == Some(std::cmp::Ordering::Equal),
             (Self::List(a), Self::List(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.strict_ieee_eq(y))
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.strict_ieee_eq(y))
             }
             (Self::Dict(a), Self::Dict(b)) => {
                 a.len() == b.len()
                     && a.iter()
-                        .zip(b)
+                        .zip(b.iter())
                         .all(|((ka, va), (kb, vb))| ka == kb && va.strict_ieee_eq(vb))
             }
             _ => self == other,
@@ -1256,7 +1259,7 @@ impl Value {
         use std::cmp::Ordering;
         match (self, other) {
             (Self::List(a), Self::List(b)) => {
-                for (x, y) in a.iter().zip(b) {
+                for (x, y) in a.iter().zip(b.iter()) {
                     let ord = x.sort_cmp(y);
                     if ord != Ordering::Equal {
                         return ord;
@@ -1265,7 +1268,7 @@ impl Value {
                 a.len().cmp(&b.len())
             }
             (Self::Dict(a), Self::Dict(b)) => {
-                for ((ka, va), (kb, vb)) in a.iter().zip(b) {
+                for ((ka, va), (kb, vb)) in a.iter().zip(b.iter()) {
                     let ord = ka.cmp(kb).then_with(|| va.sort_cmp(vb));
                     if ord != Ordering::Equal {
                         return ord;
@@ -1289,12 +1292,12 @@ impl Value {
         match (self, other) {
             (Self::DateTime(a), Self::DateTime(b)) => a.to_u64() == b.to_u64(),
             (Self::List(a), Self::List(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.storage_eq(y))
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.storage_eq(y))
             }
             (Self::Dict(a), Self::Dict(b)) => {
                 a.len() == b.len()
                     && a.iter()
-                        .zip(b)
+                        .zip(b.iter())
                         .all(|((k1, v1), (k2, v2))| k1 == k2 && v1.storage_eq(v2))
             }
             _ => self == other,
@@ -1446,12 +1449,12 @@ impl From<KeyId> for Value {
 
 impl From<Vec<Value>> for Value {
     fn from(v: Vec<Value>) -> Self {
-        Self::List(v)
+        Self::list(v)
     }
 }
 
 impl From<BTreeMap<String, Value>> for Value {
     fn from(v: BTreeMap<String, Value>) -> Self {
-        Self::Dict(v)
+        Self::dict(v)
     }
 }

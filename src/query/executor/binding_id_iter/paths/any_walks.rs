@@ -98,7 +98,7 @@ impl<const MATERIALIZE_PATH: bool> SingleLabelAnyWalksEnum<MATERIALIZE_PATH> {
 
     #[inline]
     fn write_end_and_path_id(&self, reached_id: u64, state_idx: u32, ctx: &mut ExecutionContext) {
-        let b6 = NodeId::new(reached_id, ctx.graph_id).to_6_bytes();
+        let b6 = NodeId::new(reached_id).to_6_bytes();
         ctx.binding_id
             .write_bytes::<6>(self.end.binding_id_pos, &b6);
 
@@ -425,7 +425,7 @@ impl<const MULTIPLE_FINAL: bool, const MATERIALIZE_PATH: bool>
 
     #[inline]
     fn write_end_and_path_id(&self, reached_id: u64, state_idx: u32, ctx: &mut ExecutionContext) {
-        let b6 = NodeId::new(reached_id, ctx.graph_id).to_6_bytes();
+        let b6 = NodeId::new(reached_id).to_6_bytes();
         ctx.binding_id
             .write_bytes::<6>(self.end.binding_id_pos, &b6);
 

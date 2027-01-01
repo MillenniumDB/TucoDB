@@ -2418,8 +2418,8 @@ fn parse_nested_value(
         Token::Tensor(args) => parse_tensor_args(args)
             .map(Value::Tensor)
             .map_err(|msg| ParseValueError::new(false, format!("invalid tensor literal: {}", msg))),
-        Token::LBracket => Ok(Value::List(parse_list_value(lexer, depth + 1)?)),
-        Token::LBrace => Ok(Value::Dict(parse_dict_value(lexer, depth + 1)?)),
+        Token::LBracket => Ok(Value::list(parse_list_value(lexer, depth + 1)?)),
+        Token::LBrace => Ok(Value::dict(parse_dict_value(lexer, depth + 1)?)),
         Token::Identifier(s) => Err(ParseValueError::new(
             false,
             format!(

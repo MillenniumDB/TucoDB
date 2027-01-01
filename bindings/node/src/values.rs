@@ -178,6 +178,7 @@ impl ResolvedValue {
                 Self::String(Arc::from(name))
             }
             Value::List(items) => {
+                let items = Arc::unwrap_or_clone(items);
                 let mut resolved = Vec::with_capacity(items.len());
                 for item in items {
                     resolved.push(Self::from_engine_value(item, catalog)?);
@@ -185,6 +186,7 @@ impl ResolvedValue {
                 Self::List(resolved)
             }
             Value::Dict(map) => {
+                let map = Arc::unwrap_or_clone(map);
                 let mut resolved = BTreeMap::new();
                 for (k, v) in map {
                     resolved.insert(k, Self::from_engine_value(v, catalog)?);
@@ -456,7 +458,7 @@ pub fn js_to_engine_value(val: Unknown<'_>) -> NapiResult<Value> {
                     })?;
                     out.push(js_to_engine_value(elem)?);
                 }
-                return Ok(Value::List(out));
+                return Ok(Value::list(out));
             }
 
             if val.is_date()? {
@@ -472,7 +474,7 @@ pub fn js_to_engine_value(val: Unknown<'_>) -> NapiResult<Value> {
                 let prop: Unknown = obj.get_named_property(&key)?;
                 out.insert(key, js_to_engine_value(prop)?);
             }
-            Ok(Value::Dict(out))
+            Ok(Value::dict(out))
         }
         other => Err(Error::new(
             Status::InvalidArg,

@@ -56,7 +56,6 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
             .with_read_only(true),
     )?;
     let catalog = db.catalog();
-    let graph_id = catalog.graph_id;
 
     if check_only {
         let problems = db.check_integrity()?;
@@ -200,7 +199,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut node_count = 0;
     for rec_res in node_iter {
         let rec = rec_res?;
-        let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
+        let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap());
         let val_rec = Record::<9>::from_slice(&rec[6..15]);
         let name = NodeName::from_record(&val_rec, |off| catalog.get_ext_bytes(off))?;
         println!("  Node #{}: name = {}", nid, name);
@@ -218,7 +217,7 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut nl_count = 0;
     for rec_res in nl_iter {
         let rec = rec_res?;
-        let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
+        let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap());
         let lid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
         println!(
             "  Node {} has label :{}",
@@ -239,10 +238,10 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut nkv_count = 0;
     for rec_res in nkv_iter {
         let rec = rec_res?;
-        let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
+        let nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap());
         let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-        let val = catalog.decode_property_value(KeyId::new(kid, graph_id), false, &val_rec)?;
+        let val = catalog.decode_property_value(KeyId::new(kid), false, &val_rec)?;
         println!(
             "  Node {} . {}: {}",
             resolve_node_name(nid),
@@ -263,10 +262,10 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut edge_count = 0;
     for rec_res in ftle_iter {
         let rec = rec_res?;
-        let from_nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
-        let to_nid = NodeId::from_6_bytes(rec[6..12].try_into().unwrap(), graph_id);
+        let from_nid = NodeId::from_6_bytes(rec[0..6].try_into().unwrap());
+        let to_nid = NodeId::from_6_bytes(rec[6..12].try_into().unwrap());
         let lid = u32::from_be_bytes(rec[12..16].try_into().unwrap());
-        let eid = EdgeId::from_6_bytes(rec[16..22].try_into().unwrap(), graph_id);
+        let eid = EdgeId::from_6_bytes(rec[16..22].try_into().unwrap());
         println!(
             "  Edge #{} : {} -> {} :{}",
             eid,
@@ -288,10 +287,10 @@ pub fn run(prog: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>
     let mut ekv_count = 0;
     for rec_res in ekv_iter {
         let rec = rec_res?;
-        let eid = EdgeId::from_6_bytes(rec[0..6].try_into().unwrap(), graph_id);
+        let eid = EdgeId::from_6_bytes(rec[0..6].try_into().unwrap());
         let kid = u32::from_be_bytes(rec[6..10].try_into().unwrap());
         let val_rec = Record::<9>::from_slice(&rec[10..19]);
-        let val = catalog.decode_property_value(KeyId::new(kid, graph_id), true, &val_rec)?;
+        let val = catalog.decode_property_value(KeyId::new(kid), true, &val_rec)?;
         println!("  Edge #{} . {}: {}", eid, get_key_name(kid), val);
         ekv_count += 1;
     }

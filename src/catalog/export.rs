@@ -62,7 +62,7 @@ fn write_properties<W: Write>(
     while let Some(rec) = records.next_of(id)? {
         let mut key_b = [0u8; 4];
         key_b.copy_from_slice(&rec[6..10]);
-        let key_id = KeyId::from_4_bytes(&key_b, catalog.graph_id);
+        let key_id = KeyId::from_4_bytes(&key_b);
         let name = names
             .entry(key_id.id)
             .or_insert_with(|| catalog.get_key_name(key_id).map(Arc::from));
@@ -275,8 +275,7 @@ pub fn export_qm_with_cancel<W: Write>(
         while let Some(rec) = node_labels.next_of(&id_bytes)? {
             let mut label_b = [0u8; 4];
             label_b.copy_from_slice(&rec[6..10]);
-            labels
-                .extend(catalog.get_label_name(LabelId::from_4_bytes(&label_b, catalog.graph_id)));
+            labels.extend(catalog.get_label_name(LabelId::from_4_bytes(&label_b)));
         }
         labels.sort();
         for label in labels.drain(..) {
@@ -346,9 +345,9 @@ pub fn export_qm_with_cancel<W: Write>(
         let mut label_b = [0u8; 4];
         label_b.copy_from_slice(&rec[18..22]);
 
-        let from_id = NodeId::from_6_bytes(&from_b, catalog.graph_id);
-        let to_id = NodeId::from_6_bytes(&to_b, catalog.graph_id);
-        let label_id = LabelId::from_4_bytes(&label_b, catalog.graph_id);
+        let from_id = NodeId::from_6_bytes(&from_b);
+        let to_id = NodeId::from_6_bytes(&to_b);
+        let label_id = LabelId::from_4_bytes(&label_b);
 
         let from_str = resolve_node(from_id, &mut name_cache)?;
         let to_str = resolve_node(to_id, &mut name_cache)?;
@@ -436,7 +435,7 @@ mod tests {
             cat.set_node_property(
                 alice_src,
                 "tags",
-                &Value::List(vec![
+                &Value::list(vec![
                     Value::string("rust"),
                     Value::string("db"),
                     Value::Null,
@@ -449,9 +448,9 @@ mod tests {
             src_dict.insert("k1".to_string(), Value::string("v1"));
             src_dict.insert(
                 "k2".to_string(),
-                Value::List(vec![Value::Int(1), Value::Int(2)]),
+                Value::list(vec![Value::Int(1), Value::Int(2)]),
             );
-            cat.set_node_property(alice_src, "meta", &Value::Dict(src_dict))
+            cat.set_node_property(alice_src, "meta", &Value::dict(src_dict))
                 .unwrap();
             let n_true = cat.create_node(&NodeName::String("true".into())).unwrap();
             cat.add_node_label(n_true, "My Label").unwrap();
@@ -512,7 +511,7 @@ mod tests {
         assert_eq!(alice_props.get("flag"), Some(&Value::Bool(false)));
         assert_eq!(
             alice_props.get("tags"),
-            Some(&Value::List(vec![
+            Some(&Value::list(vec![
                 Value::string("rust"),
                 Value::string("db"),
                 Value::Null,
@@ -524,9 +523,9 @@ mod tests {
         expected_dict.insert("k1".to_string(), Value::string("v1"));
         expected_dict.insert(
             "k2".to_string(),
-            Value::List(vec![Value::Int(1), Value::Int(2)]),
+            Value::list(vec![Value::Int(1), Value::Int(2)]),
         );
-        assert_eq!(alice_props.get("meta"), Some(&Value::Dict(expected_dict)));
+        assert_eq!(alice_props.get("meta"), Some(&Value::dict(expected_dict)));
 
         // Verify Bob's Decimal, DateTime, and Tensors (F32 & F64)
         let bob_id = reimported.catalog().get_node("Bob").unwrap().unwrap();

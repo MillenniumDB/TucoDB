@@ -1262,7 +1262,7 @@ mod tests {
         let csv = show(&tensor(9), OutputFormat::Csv);
         assert_eq!(csv, full8.replace("3.5]", "3.5, 4.0]"));
 
-        let list = Value::List(vec![tensor(9)]);
+        let list = Value::list(vec![tensor(9)]);
         assert_eq!(show(&list, OutputFormat::Table), format!("[{short}]"));
         assert_eq!(show(&list, OutputFormat::Csv), format!("[{csv}]"));
     }

@@ -332,17 +332,12 @@ impl BindingIter for HybridSearchScan {
         let item = &self.results[self.cursor];
         self.cursor += 1;
 
-        let gid = ctx.graph_id;
         for (slot, var) in &self.yield_vars {
             match slot.as_str() {
                 "object" => {
                     let val = match item.target {
-                        IndexTarget::NodeProperty => {
-                            Value::Node(NodeId::new(item.hit.entity_id, gid))
-                        }
-                        IndexTarget::EdgeProperty => {
-                            Value::Edge(EdgeId::new(item.hit.entity_id, gid))
-                        }
+                        IndexTarget::NodeProperty => Value::Node(NodeId::new(item.hit.entity_id)),
+                        IndexTarget::EdgeProperty => Value::Edge(EdgeId::new(item.hit.entity_id)),
                         _ => Value::Null,
                     };
                     ctx.binding.set(var, val);

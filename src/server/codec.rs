@@ -331,7 +331,7 @@ fn decode_param_value(param_name: &str, val: &JsonValue) -> Result<Value, ApiErr
             for item in items {
                 out.push(decode_param_value(param_name, item)?);
             }
-            Ok(Value::List(out))
+            Ok(Value::list(out))
         }
         JsonValue::Object(obj) => {
             if let Some(tag) = obj.get("$t").and_then(JsonValue::as_str)
@@ -343,7 +343,7 @@ fn decode_param_value(param_name: &str, val: &JsonValue) -> Result<Value, ApiErr
             for (k, v) in obj {
                 out.insert(k.clone(), decode_param_value(param_name, v)?);
             }
-            Ok(Value::Dict(out))
+            Ok(Value::dict(out))
         }
     }
 }
@@ -432,7 +432,7 @@ fn decode_tagged_param(
             for (k, v) in inner {
                 out.insert(k.clone(), decode_param_value(param_name, v)?);
             }
-            Ok(Value::Dict(out))
+            Ok(Value::dict(out))
         }
         "node" => {
             let id = obj
@@ -442,14 +442,14 @@ fn decode_tagged_param(
             if id > NodeId::MAX_ID {
                 return Err(invalid(format!("node id {id} exceeds 48-bit maximum")));
             }
-            Ok(Value::Node(NodeId::new(id, 0)))
+            Ok(Value::Node(NodeId::new(id)))
         }
         "edge" => {
             let id = obj
                 .get("id")
                 .and_then(JsonValue::as_u64)
                 .ok_or_else(|| invalid("edge envelope requires integer field 'id'".into()))?;
-            Ok(Value::Edge(EdgeId::new(id, 0)))
+            Ok(Value::Edge(EdgeId::new(id)))
         }
         "tensor" => decode_tensor_param(param_name, obj),
         other => Err(invalid(format!("unsupported tagged type '{other}'"))),

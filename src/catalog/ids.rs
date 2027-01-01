@@ -31,23 +31,19 @@ impl fmt::Display for GraphSlot {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId {
     pub id: u64,
-    pub graph_id: u32,
 }
 
 impl NodeId {
-    pub const MASK_TMP: u64 = 0x8000_0000_0000;
     pub const MAX_ID: u64 = 0x0000_FFFF_FFFF_FFFF;
 
-    pub const fn new(id: u64, graph_id: u32) -> Self {
-        Self { id, graph_id }
-    }
-
-    pub fn is_temporary(&self) -> bool {
-        (self.id & Self::MASK_TMP) != 0
+    #[inline]
+    pub const fn new(id: u64) -> Self {
+        Self { id }
     }
 
     /// Encodes the 48-bit ID into a 6-byte big-endian slice.
-    pub fn to_6_bytes(&self) -> [u8; 6] {
+    #[inline]
+    pub const fn to_6_bytes(&self) -> [u8; 6] {
         [
             ((self.id >> 40) & 0xFF) as u8,
             ((self.id >> 32) & 0xFF) as u8,
@@ -59,20 +55,23 @@ impl NodeId {
     }
 
     /// Decodes a 6-byte big-endian slice into a NodeId.
-    pub fn from_6_bytes(bytes: &[u8; 6], graph_id: u32) -> Self {
+    #[inline]
+    pub const fn from_6_bytes(bytes: &[u8; 6]) -> Self {
         let id = ((bytes[0] as u64) << 40)
             | ((bytes[1] as u64) << 32)
             | ((bytes[2] as u64) << 24)
             | ((bytes[3] as u64) << 16)
             | ((bytes[4] as u64) << 8)
             | (bytes[5] as u64);
-        Self { id, graph_id }
+        Self { id }
     }
 }
 
+const _: () = assert!(std::mem::size_of::<NodeId>() == 8);
+
 impl fmt::Debug for NodeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "NodeId(g{}:{})", self.graph_id, self.id)
+        write!(f, "NodeId({})", self.id)
     }
 }
 
@@ -86,15 +85,16 @@ impl fmt::Display for NodeId {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EdgeId {
     pub id: u64,
-    pub graph_id: u32,
 }
 
 impl EdgeId {
-    pub const fn new(id: u64, graph_id: u32) -> Self {
-        Self { id, graph_id }
+    #[inline]
+    pub const fn new(id: u64) -> Self {
+        Self { id }
     }
 
-    pub fn to_6_bytes(&self) -> [u8; 6] {
+    #[inline]
+    pub const fn to_6_bytes(&self) -> [u8; 6] {
         [
             ((self.id >> 40) & 0xFF) as u8,
             ((self.id >> 32) & 0xFF) as u8,
@@ -105,20 +105,23 @@ impl EdgeId {
         ]
     }
 
-    pub fn from_6_bytes(bytes: &[u8; 6], graph_id: u32) -> Self {
+    #[inline]
+    pub const fn from_6_bytes(bytes: &[u8; 6]) -> Self {
         let id = ((bytes[0] as u64) << 40)
             | ((bytes[1] as u64) << 32)
             | ((bytes[2] as u64) << 24)
             | ((bytes[3] as u64) << 16)
             | ((bytes[4] as u64) << 8)
             | (bytes[5] as u64);
-        Self { id, graph_id }
+        Self { id }
     }
 }
 
+const _: () = assert!(std::mem::size_of::<EdgeId>() == 8);
+
 impl fmt::Debug for EdgeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "EdgeId(g{}:{})", self.graph_id, self.id)
+        write!(f, "EdgeId({})", self.id)
     }
 }
 
@@ -132,35 +135,39 @@ impl fmt::Display for EdgeId {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LabelId {
     pub id: u32,
-    pub graph_id: u32,
 }
 
 impl LabelId {
     pub const INVALID: u32 = u32::MAX;
 
-    pub const fn new(id: u32, graph_id: u32) -> Self {
-        Self { id, graph_id }
+    #[inline]
+    pub const fn new(id: u32) -> Self {
+        Self { id }
     }
 
-    pub fn is_valid(&self) -> bool {
+    #[inline]
+    pub const fn is_valid(&self) -> bool {
         self.id != Self::INVALID
     }
 
-    pub fn to_4_bytes(&self) -> [u8; 4] {
+    #[inline]
+    pub const fn to_4_bytes(&self) -> [u8; 4] {
         self.id.to_be_bytes()
     }
 
-    pub fn from_4_bytes(bytes: &[u8; 4], graph_id: u32) -> Self {
+    #[inline]
+    pub const fn from_4_bytes(bytes: &[u8; 4]) -> Self {
         Self {
             id: u32::from_be_bytes(*bytes),
-            graph_id,
         }
     }
 }
 
+const _: () = assert!(std::mem::size_of::<LabelId>() == 4);
+
 impl fmt::Debug for LabelId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "LabelId(g{}:{})", self.graph_id, self.id)
+        write!(f, "LabelId({})", self.id)
     }
 }
 
@@ -174,35 +181,39 @@ impl fmt::Display for LabelId {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyId {
     pub id: u32,
-    pub graph_id: u32,
 }
 
 impl KeyId {
     pub const INVALID: u32 = u32::MAX;
 
-    pub const fn new(id: u32, graph_id: u32) -> Self {
-        Self { id, graph_id }
+    #[inline]
+    pub const fn new(id: u32) -> Self {
+        Self { id }
     }
 
-    pub fn is_valid(&self) -> bool {
+    #[inline]
+    pub const fn is_valid(&self) -> bool {
         self.id != Self::INVALID
     }
 
-    pub fn to_4_bytes(&self) -> [u8; 4] {
+    #[inline]
+    pub const fn to_4_bytes(&self) -> [u8; 4] {
         self.id.to_be_bytes()
     }
 
-    pub fn from_4_bytes(bytes: &[u8; 4], graph_id: u32) -> Self {
+    #[inline]
+    pub const fn from_4_bytes(bytes: &[u8; 4]) -> Self {
         Self {
             id: u32::from_be_bytes(*bytes),
-            graph_id,
         }
     }
 }
 
+const _: () = assert!(std::mem::size_of::<KeyId>() == 4);
+
 impl fmt::Debug for KeyId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "KeyId(g{}:{})", self.graph_id, self.id)
+        write!(f, "KeyId({})", self.id)
     }
 }
 

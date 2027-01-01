@@ -835,7 +835,7 @@ E1 -> E2 :BEFORE at: datetime("2026-12-04T09:14:00.500Z") on: date("2026-12-04")
 
     // Check edge properties
     let edge_props = catalog
-        .get_edge_properties(tucodb::catalog::EdgeId::new(0, gid))
+        .get_edge_properties(tucodb::catalog::EdgeId::new(0))
         .unwrap();
     assert_eq!(
         edge_props["at"].to_string(),
@@ -931,7 +931,7 @@ fn test_bulk_import_warns_and_ignores_from_error_to_eol() {
 
     // Line 11 kept edge :LINK with since:2020, ignored note and extra
     let edge_props = catalog
-        .get_edge_properties(tucodb::catalog::EdgeId::new(0, gid))
+        .get_edge_properties(tucodb::catalog::EdgeId::new(0))
         .unwrap();
     assert_eq!(edge_props.len(), 1);
     assert_eq!(edge_props.get("since"), Some(&Value::Int(2020)));

@@ -144,7 +144,7 @@ impl BindingIdIter for UnfixedComposite {
         }
 
         if let Some(node_id) = self.next_seed_node()? {
-            let b6 = NodeId::new(node_id, ctx.graph_id).to_6_bytes();
+            let b6 = NodeId::new(node_id).to_6_bytes();
             ctx.binding_id
                 .write_bytes::<6>(self.start_var.binding_id_pos, &b6);
             self.child_iter.begin(ctx)?;
@@ -160,7 +160,7 @@ impl BindingIdIter for UnfixedComposite {
                 return Ok(true);
             }
             if let Some(node_id) = self.next_seed_node()? {
-                let b6 = NodeId::new(node_id, ctx.graph_id).to_6_bytes();
+                let b6 = NodeId::new(node_id).to_6_bytes();
                 ctx.binding_id
                     .write_bytes::<6>(self.start_var.binding_id_pos, &b6);
                 self.child_iter.begin(ctx)?;

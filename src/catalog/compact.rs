@@ -280,7 +280,7 @@ impl<'a, 'g> ValueRewriter<'a, 'g> {
                 })?;
                 let store = self
                     .src
-                    .get_tensor_store(KeyId::new(kid, self.src.graph_id), ty, is_edge)?
+                    .get_tensor_store(KeyId::new(kid), ty, is_edge)?
                     .ok_or_else(|| {
                         DatabaseError::InvalidNodeFormat(
                             crate::storage::page::PageId::unassigned(),

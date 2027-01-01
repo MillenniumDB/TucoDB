@@ -312,7 +312,7 @@ fn ensure_database(cfg: &CliConfig) -> Result<Database> {
 
     if !needs_build {
         let db = Database::open_with_config(
-            &cfg.db_dir,
+            &db_file,
             DatabaseConfig::default()
                 .with_buffer_pool_mb(cfg.pool_mb)
                 .with_read_only(true),
@@ -321,7 +321,7 @@ fn ensure_database(cfg: &CliConfig) -> Result<Database> {
         if st.node_count as usize >= NUM_NODES && st.edge_count >= MIN_EXPECTED_EDGES {
             println!(
                 "Using cached DB at {} ({} nodes, {} edges, {} pages)",
-                cfg.db_dir.display(),
+                db_file.display(),
                 st.node_count,
                 st.edge_count,
                 st.page_count
@@ -338,12 +338,12 @@ fn ensure_database(cfg: &CliConfig) -> Result<Database> {
     println!(
         "Generating synthetic ORDER BY dataset ({} nodes, ~300k edges) into {}...",
         NUM_NODES,
-        cfg.db_dir.display()
+        db_file.display()
     );
     let t0 = Instant::now();
     let mut reader = OrderByGraphReader::new();
     let mut importer = BulkImporter::new(ImportConfig::default())?;
-    let summary = importer.import_from_reader(&mut reader, &cfg.db_dir)?;
+    let summary = importer.import_from_reader(&mut reader, &db_file)?;
     println!(
         "Imported {} nodes, {} edges ({} pages) in {:.2}s",
         summary.node_count,
@@ -353,7 +353,7 @@ fn ensure_database(cfg: &CliConfig) -> Result<Database> {
     );
 
     Database::open_with_config(
-        &cfg.db_dir,
+        &db_file,
         DatabaseConfig::default()
             .with_buffer_pool_mb(cfg.pool_mb)
             .with_read_only(true),

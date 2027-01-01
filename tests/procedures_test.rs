@@ -99,7 +99,7 @@ fn call_takes_arguments_by_position_or_name() {
     db.execute(r#"CREATE BM25 INDEX "ranked" WITH { property: "name", target: "node" }"#)
         .unwrap();
     let params = Params::new()
-        .set("labels", Value::List(vec![Value::string("Person")]))
+        .set("labels", Value::list(vec![Value::string("Person")]))
         .set("none", Value::Null);
     let found = |query: &str| db.query_with_params(query, &params).unwrap().len();
 
