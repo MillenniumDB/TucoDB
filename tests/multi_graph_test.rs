@@ -1435,3 +1435,85 @@ fn test_reject_storing_nested_multi_graph_entities_in_properties() {
     )]));
     assert_eq!(dict_edge.to_lookup_record(|_| Ok(Some(42))).unwrap(), None);
 }
+
+#[test]
+fn test_multi_graph_delete_then_insert_same_node_var_errors() {
+    let ws = sample_workspace();
+    let prod_db = mem_db("prod_del_ins.db");
+    ws.attach("prod", Arc::clone(&prod_db)).unwrap();
+
+    // 1. Multi-graph DETACH DELETE ?p followed by INSERT (?p :Ghost) must error just like single-graph
+    let err_var = ws
+        .execute(
+            r#"USE social
+               MATCH GRAPH social { (?p :Person) WHERE ?p == Ada },
+                     GRAPH finance { (?p :Customer) }
+               DETACH DELETE ?p
+               INSERT (?p :Ghost)"#,
+        )
+        .unwrap_err();
+    assert!(
+        err_var
+            .to_string()
+            .contains("deleted earlier in this statement"),
+        "unexpected error: {err_var}"
+    );
+    // Rollback preserved Ada in social
+    assert_eq!(
+        ws.query("USE social MATCH (?p :Person) WHERE ?p == Ada RETURN ?p")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 2. Named DETACH DELETE Ada followed by INSERT (?p :Ghost) where ?p is bound to Ada must also error
+    let err_named = ws
+        .execute(
+            r#"USE social
+               MATCH GRAPH social { (?p :Person) WHERE ?p == Ada },
+                     GRAPH finance { (?p :Customer) }
+               DETACH DELETE Ada
+               INSERT (?p :Ghost)"#,
+        )
+        .unwrap_err();
+    assert!(
+        err_named
+            .to_string()
+            .contains("deleted earlier in this statement"),
+        "unexpected error: {err_named}"
+    );
+
+    // 3. Deleted node variable used as an INSERT edge endpoint must also error
+    let err_edge = ws
+        .execute(
+            r#"USE social
+               MATCH GRAPH social { (?p :Person) WHERE ?p == Ada },
+                     GRAPH finance { (?p :Customer) }
+               DETACH DELETE ?p
+               INSERT (?p)-[:GHOST]->(Bob)"#,
+        )
+        .unwrap_err();
+    assert!(
+        err_edge
+            .to_string()
+            .contains("deleted earlier in this statement"),
+        "unexpected error: {err_edge}"
+    );
+
+    // 4. Control: if ?p was NOT present in the target write graph (so DELETE deleted nothing),
+    // INSERT (?p :Copied) creates it normally.
+    ws.execute(
+        r#"USE prod
+           MATCH GRAPH finance { (?p :Customer) WHERE ?p == Ada }
+           DETACH DELETE ?p
+           INSERT (?p :Copied)"#,
+    )
+    .unwrap();
+    assert_eq!(
+        prod_db
+            .query("MATCH (?p :Copied) WHERE ?p == Ada RETURN ?p")
+            .unwrap()
+            .len(),
+        1
+    );
+}

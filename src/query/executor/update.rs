@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use crate::catalog::{EdgeId, GraphCatalog, GraphSlot, IndexTarget, NodeId, Value};
+use crate::catalog::{EdgeId, GraphCatalog, GraphSlot, IndexTarget, NodeId, NodeName, Value};
 use crate::error::{DatabaseError, Result};
 use crate::query::context::InterruptHook;
 use crate::query::executor::binding::Binding;
@@ -388,6 +388,7 @@ fn execute_update_with_optimizer(
     // 4. Apply mutations row-by-row
     let mut summary = MutationSummary::default();
     let mut deleted_nodes_in_stmt: HashSet<u64> = HashSet::new();
+    let mut deleted_node_names_in_stmt: HashSet<NodeName> = HashSet::new();
     let mut deleted_edges_in_stmt: HashSet<u64> = HashSet::new();
 
     for binding in materialized_bindings {
@@ -407,6 +408,7 @@ fn execute_update_with_optimizer(
                         &mut ctx.binding,
                         &mut summary,
                         &deleted_nodes_in_stmt,
+                        &deleted_node_names_in_stmt,
                     )?;
                     for label in labels {
                         if catalog.add_node_label(nid, label)? {
@@ -436,6 +438,7 @@ fn execute_update_with_optimizer(
                         &mut ctx.binding,
                         &mut summary,
                         &deleted_nodes_in_stmt,
+                        &deleted_node_names_in_stmt,
                     )?;
                     let to_id = resolve_or_create_insert_node(
                         &catalog,
@@ -443,6 +446,7 @@ fn execute_update_with_optimizer(
                         &mut ctx.binding,
                         &mut summary,
                         &deleted_nodes_in_stmt,
+                        &deleted_node_names_in_stmt,
                     )?;
                     let eid = catalog.create_edge(from_id, to_id, label)?;
                     summary.edges_created += 1;
@@ -592,20 +596,29 @@ fn execute_update_with_optimizer(
                     for target in targets {
                         match target {
                             DeleteTarget::Var(var) => {
-                                let resolved = match ctx.binding.get(var).clone() {
+                                let (resolved, bound_name) = match ctx.binding.get(var).clone() {
                                     Value::NodeName(name) => {
                                         match catalog.get_node_by_name(&name)? {
-                                            Some(nid) => Value::Node(nid),
-                                            None => Value::Null,
+                                            Some(nid) => {
+                                                (Value::Node(nid), Some(name.as_ref().clone()))
+                                            }
+                                            None => (Value::Null, None),
                                         }
                                     }
-                                    Value::ScopedEdge(_, eid) => Value::Edge(eid),
-                                    other => other,
+                                    Value::ScopedEdge(_, eid) => (Value::Edge(eid), None),
+                                    other => (other, None),
                                 };
                                 match resolved {
                                     Value::Node(nid) => {
                                         if !deleted_nodes_in_stmt.insert(nid.id) {
                                             continue;
+                                        }
+                                        if let Some(name) = bound_name {
+                                            deleted_node_names_in_stmt.insert(name);
+                                        } else if let Some(name) =
+                                            catalog.get_node_name_typed(nid)?
+                                        {
+                                            deleted_node_names_in_stmt.insert(name);
                                         }
                                         let out = catalog.delete_node(nid, *detach)?;
                                         // DETACH also removed incident edges: later actions on them
@@ -642,6 +655,7 @@ fn execute_update_with_optimizer(
                                     if !deleted_nodes_in_stmt.insert(nid.id) {
                                         continue;
                                     }
+                                    deleted_node_names_in_stmt.insert(name.clone());
                                     let out = catalog.delete_node(nid, *detach)?;
                                     // DETACH also removed incident edges: later actions on them
                                     // in this statement must be skipped like explicit deletes.
@@ -728,6 +742,7 @@ fn resolve_or_create_insert_node(
     binding: &mut Binding,
     summary: &mut MutationSummary,
     deleted_nodes_in_stmt: &HashSet<u64>,
+    deleted_node_names_in_stmt: &HashSet<NodeName>,
 ) -> Result<NodeId> {
     match target {
         InsertNodeTarget::Named(name) => {
@@ -745,6 +760,12 @@ fn resolve_or_create_insert_node(
                 )))
             }
             Value::Node(nid) => Ok(nid),
+            Value::NodeName(name) if deleted_node_names_in_stmt.contains(name.as_ref()) => {
+                Err(DatabaseError::QueryExecution(format!(
+                    "INSERT target {} refers to node {} deleted earlier in this statement",
+                    var, name
+                )))
+            }
             Value::NodeName(name) => {
                 let (nid, created) = catalog.get_or_create_node(&name)?;
                 if created {
