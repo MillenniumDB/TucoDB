@@ -164,11 +164,21 @@ pub(crate) fn radix_sort_u64_pairs(pairs: &mut Vec<(u64, u32)>) {
 /// key-index sorting (`O(N)` LSB Radix Sort for homogeneous `Int`/`Double`/`DateTime`,
 /// 8-byte prefix-accelerated unstable sort for `String`, and index-only unstable sort for
 /// multi-key / mixed-type inputs).
+///
+/// When [`OrderBy::with_live_vars`] is configured by the optimizer, the arena stores ONLY
+/// those live variable slots per row (skipping dead anonymous vars, intermediate join/filter
+/// vars, and sibling `UNION`/`CALL` branch slots).
 #[derive(Debug)]
 pub struct OrderBy {
     child: Box<dyn BindingIter>,
     criteria: Vec<(Var, bool)>,
     criteria_ids: Vec<(usize, bool)>,
+    /// Optional sorted, deduplicated `Var::id`s to preserve in `arena`.
+    live_vars: Option<Vec<usize>>,
+    /// `criteria_ids` remapped to compact offsets `0..live_vars.len()` when `live_vars` is set.
+    compact_criteria_ids: Vec<(usize, bool)>,
+    /// Whether the current execution is using compact `live_vars` storage.
+    use_compact: bool,
     /// Contiguous arena storing `row_count * width` values in 1 allocation.
     arena: Vec<Value>,
     /// Sorted row indices into `arena` (`row i` spans `i * width .. (i + 1) * width`).
@@ -179,16 +189,42 @@ pub struct OrderBy {
 
 impl OrderBy {
     pub fn new(child: Box<dyn BindingIter>, criteria: Vec<(Var, bool)>) -> Self {
-        let criteria_ids = criteria.iter().map(|(v, asc)| (v.id, *asc)).collect();
+        let criteria_ids: Vec<(usize, bool)> =
+            criteria.iter().map(|(v, asc)| (v.id, *asc)).collect();
+        let compact_criteria_ids = criteria_ids.clone();
         Self {
             child,
             criteria,
             criteria_ids,
+            live_vars: None,
+            compact_criteria_ids,
+            use_compact: false,
             arena: Vec::new(),
             order: Vec::new(),
             width: 0,
             cursor: 0,
         }
+    }
+
+    /// Restricts materialization to `live_vars` (always including every sort-key variable).
+    pub fn with_live_vars(mut self, mut live_vars: Vec<usize>) -> Self {
+        for &(vid, _) in &self.criteria_ids {
+            live_vars.push(vid);
+        }
+        live_vars.sort_unstable();
+        live_vars.dedup();
+        self.compact_criteria_ids = self
+            .criteria_ids
+            .iter()
+            .map(|&(vid, asc)| {
+                let pos = live_vars
+                    .binary_search(&vid)
+                    .expect("sort criterion must be in live_vars");
+                (pos, asc)
+            })
+            .collect();
+        self.live_vars = Some(live_vars);
+        self
     }
 }
 
@@ -199,27 +235,64 @@ impl BindingIter for OrderBy {
         self.order.clear();
         self.cursor = 0;
 
-        let width = ctx.binding.len();
+        let binding_len = ctx.binding.len();
+        self.use_compact = self
+            .live_vars
+            .as_ref()
+            .is_some_and(|lv| lv.len() < binding_len);
+        let width = if self.use_compact {
+            self.live_vars.as_ref().unwrap().len()
+        } else {
+            binding_len
+        };
         self.width = width;
 
-        let single_key = if self.criteria_ids.len() == 1 {
+        let orig_single_key = if self.criteria_ids.len() == 1 {
             Some(self.criteria_ids[0])
         } else {
             None
         };
+        let active_criteria = if self.use_compact {
+            &self.compact_criteria_ids
+        } else {
+            &self.criteria_ids
+        };
+        let stored_single_key = if active_criteria.len() == 1 {
+            Some(active_criteria[0])
+        } else {
+            None
+        };
+
         let mut fast_kind = FastKeyKind::Unset;
         let mut row_count = 0usize;
 
-        while self.child.next(ctx)? {
-            ctx.check_interrupted()?;
-            let slice = ctx.binding.as_slice();
-            if let Some((key_id, _)) = single_key
-                && fast_kind != FastKeyKind::Mixed
-            {
-                fast_kind.observe(&slice[key_id]);
+        if self.use_compact {
+            let live = self.live_vars.as_ref().unwrap();
+            while self.child.next(ctx)? {
+                ctx.check_interrupted()?;
+                let slice = ctx.binding.as_slice();
+                if let Some((key_id, _)) = orig_single_key
+                    && fast_kind != FastKeyKind::Mixed
+                {
+                    fast_kind.observe(&slice[key_id]);
+                }
+                for &vid in live {
+                    self.arena.push(slice[vid].clone());
+                }
+                row_count += 1;
             }
-            self.arena.extend_from_slice(slice);
-            row_count += 1;
+        } else {
+            while self.child.next(ctx)? {
+                ctx.check_interrupted()?;
+                let slice = ctx.binding.as_slice();
+                if let Some((key_id, _)) = orig_single_key
+                    && fast_kind != FastKeyKind::Mixed
+                {
+                    fast_kind.observe(&slice[key_id]);
+                }
+                self.arena.extend_from_slice(slice);
+                row_count += 1;
+            }
         }
 
         if row_count == 0 {
@@ -231,7 +304,7 @@ impl BindingIter for OrderBy {
         }
 
         let arena = &self.arena;
-        match (single_key, fast_kind) {
+        match (stored_single_key, fast_kind) {
             (
                 Some((key_id, asc)),
                 FastKeyKind::Int | FastKeyKind::Double | FastKeyKind::DateTime,
@@ -267,11 +340,10 @@ impl BindingIter for OrderBy {
             }
             _ => {
                 let mut indices: Vec<u32> = (0..row_count as u32).collect();
-                let criteria_ids = &self.criteria_ids;
                 indices.sort_unstable_by(|&ia, &ib| {
                     let sa = &arena[ia as usize * width..(ia as usize + 1) * width];
                     let sb = &arena[ib as usize * width..(ib as usize + 1) * width];
-                    cmp_rows(sa, sb, criteria_ids)
+                    cmp_rows(sa, sb, active_criteria)
                 });
                 self.order = indices;
             }
@@ -287,8 +359,15 @@ impl BindingIter for OrderBy {
             let start = row_idx * self.width;
             let src = &mut self.arena[start..start + self.width];
             let dst = ctx.binding.as_mut_slice();
-            for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
-                *d = std::mem::replace(s, Value::Null);
+            if self.use_compact {
+                let live = self.live_vars.as_ref().unwrap();
+                for (&vid, s) in live.iter().zip(src.iter_mut()) {
+                    dst[vid] = std::mem::replace(s, Value::Null);
+                }
+            } else {
+                for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
+                    *d = std::mem::replace(s, Value::Null);
+                }
             }
             Ok(true)
         } else {

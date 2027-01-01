@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use crate::catalog::{Decimal, Value};
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
-use crate::query::executor::binding::Binding;
 use crate::query::executor::binding_iter::BindingIter;
 use crate::query::explain::PlanNode;
 use crate::query::expr::BindingExpr;
@@ -207,7 +206,11 @@ pub struct HashGroupBy {
     child: Box<dyn BindingIter>,
     group_exprs: Vec<(Box<dyn BindingExpr>, Var)>,
     aggregates: Vec<PhysicalAggregate>,
-    materialized: Vec<Binding>,
+    /// Target `Var::id` for each column in `output_arena` (`group_exprs` followed by `aggregates`).
+    output_var_ids: Vec<usize>,
+    /// Flat contiguous arena storing `num_groups * output_var_ids.len()` finalized values.
+    output_arena: Vec<Value>,
+    num_groups: usize,
     cursor: usize,
 }
 
@@ -217,11 +220,20 @@ impl HashGroupBy {
         group_exprs: Vec<(Box<dyn BindingExpr>, Var)>,
         aggregates: Vec<PhysicalAggregate>,
     ) -> Self {
+        let mut output_var_ids = Vec::with_capacity(group_exprs.len() + aggregates.len());
+        for (_, gvar) in &group_exprs {
+            output_var_ids.push(gvar.id);
+        }
+        for agg in &aggregates {
+            output_var_ids.push(agg.target_var.id);
+        }
         Self {
             child,
             group_exprs,
             aggregates,
-            materialized: Vec::new(),
+            output_var_ids,
+            output_arena: Vec::new(),
+            num_groups: 0,
             cursor: 0,
         }
     }
@@ -230,7 +242,8 @@ impl HashGroupBy {
 impl BindingIter for HashGroupBy {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         self.child.begin(ctx)?;
-        self.materialized.clear();
+        self.output_arena.clear();
+        self.num_groups = 0;
         self.cursor = 0;
 
         let mut group_order: Vec<Vec<Value>> = Vec::new();
@@ -276,20 +289,22 @@ impl BindingIter for HashGroupBy {
             group_order.push(Vec::new());
             group_accs.push(accs);
         } else {
+            let mut key_buf = Vec::with_capacity(self.group_exprs.len());
             while self.child.next(ctx)? {
                 ctx.check_interrupted()?;
 
-                let mut key = Vec::with_capacity(self.group_exprs.len());
+                key_buf.clear();
                 for (expr, _) in &self.group_exprs {
-                    key.push(expr.eval(ctx)?.into_owned());
+                    key_buf.push(expr.eval(ctx)?.into_owned());
                 }
 
-                let bucket_idx = if let Some(&idx) = group_map.get(&key) {
+                let bucket_idx = if let Some(&idx) = group_map.get(&key_buf) {
                     idx
                 } else {
                     let idx = group_accs.len();
-                    group_map.insert(key.clone(), idx);
-                    group_order.push(key);
+                    let owned_key = key_buf.clone();
+                    group_map.insert(owned_key.clone(), idx);
+                    group_order.push(owned_key);
                     let accs = self
                         .aggregates
                         .iter()
@@ -326,25 +341,30 @@ impl BindingIter for HashGroupBy {
             }
         }
 
-        let var_count = ctx.binding.len();
+        let stride = self.output_var_ids.len();
+        self.num_groups = group_order.len();
+        self.output_arena.reserve(self.num_groups * stride);
         for (key_vals, accs) in group_order.into_iter().zip(group_accs) {
-            let mut b = Binding::new(var_count);
-            for ((_, gvar), val) in self.group_exprs.iter().zip(key_vals) {
-                b.set(gvar, val);
+            self.output_arena.extend(key_vals);
+            for acc in accs {
+                self.output_arena.push(acc.finalize());
             }
-            for (agg, acc) in self.aggregates.iter().zip(accs) {
-                b.set(&agg.target_var, acc.finalize());
-            }
-            self.materialized.push(b);
         }
 
         Ok(())
     }
 
     fn next(&mut self, ctx: &mut ExecutionContext) -> Result<bool> {
-        if self.cursor < self.materialized.len() {
-            ctx.binding = self.materialized[self.cursor].clone();
+        if self.cursor < self.num_groups {
+            let stride = self.output_var_ids.len();
+            let start = self.cursor * stride;
             self.cursor += 1;
+            ctx.binding.clear();
+            let dst = ctx.binding.as_mut_slice();
+            let src = &mut self.output_arena[start..start + stride];
+            for (&vid, val) in self.output_var_ids.iter().zip(src.iter_mut()) {
+                dst[vid] = std::mem::replace(val, Value::Null);
+            }
             Ok(true)
         } else {
             Ok(false)

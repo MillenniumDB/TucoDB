@@ -11,14 +11,17 @@ use crate::query::var::Var;
 pub struct DistinctHash {
     child: Box<dyn BindingIter>,
     projected_vars: Vec<Var>,
+    projected_var_ids: Vec<usize>,
     seen: HashSet<Vec<Value>>,
 }
 
 impl DistinctHash {
     pub fn new(child: Box<dyn BindingIter>, projected_vars: Vec<Var>) -> Self {
+        let projected_var_ids: Vec<usize> = projected_vars.iter().map(|v| v.id).collect();
         Self {
             child,
             projected_vars,
+            projected_var_ids,
             seen: HashSet::new(),
         }
     }
@@ -36,11 +39,11 @@ impl BindingIter for DistinctHash {
             if !self.child.next(ctx)? {
                 return Ok(false);
             }
-            let key: Vec<Value> = self
-                .projected_vars
-                .iter()
-                .map(|v| ctx.binding.get(v).clone())
-                .collect();
+            let slice = ctx.binding.as_slice();
+            let mut key = Vec::with_capacity(self.projected_var_ids.len());
+            for &vid in &self.projected_var_ids {
+                key.push(slice[vid].clone());
+            }
 
             if self.seen.insert(key) {
                 return Ok(true);

@@ -23,7 +23,7 @@ use tucodb::catalog::tensor::{DistanceMetric, Tensor, compute_metric};
 use tucodb::query::context::ExecutionContext;
 use tucodb::query::executor::binding::Binding;
 use tucodb::query::executor::binding_iter::{
-    BindingIter, DistinctHash, HashGroupBy, HashJoin, HashJoinKind, PhysicalAggregate,
+    BindingIter, DistinctHash, HashGroupBy, HashJoin, HashJoinKind, OrderBy, PhysicalAggregate,
 };
 use tucodb::query::explain::PlanNode;
 use tucodb::query::expr::VarExpr;
@@ -531,6 +531,61 @@ fn main() -> Result<()> {
         results.push(r);
     }
 
+    // 9. OrderBy 16-wide Binding A/B: full 16 vars vs 2 live vars (same-run clock-independent)
+    {
+        let n = 100_000usize;
+        let mut rng = Rng::new(0xCAFE_1234_5678_9ABC);
+        let mut rows = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut b = Binding::new(16);
+            b.set_by_id(0, Value::Int(i as i64));
+            b.set_by_id(1, Value::Int((rng.next_u64() % 10_000_000) as i64));
+            for col in 2..16 {
+                if col % 3 == 0 {
+                    b.set_by_id(col, Value::string(format!("col{}_{}", col, i % 1000)));
+                } else {
+                    b.set_by_id(col, Value::Int((i * col) as i64));
+                }
+            }
+            rows.push(b);
+        }
+        let rows_arc: Arc<[Binding]> = Arc::from(rows);
+        let kvar = Var::new(1, "k", VarType::Value, 0);
+
+        let r_full = measure("micro_orderby_16w_full", &cfg, || {
+            let mut ob = OrderBy::new(
+                Box::new(VecBindingIter::new(Arc::clone(&rows_arc))),
+                vec![(kvar.clone(), false)],
+            );
+            let mut ctx = ExecutionContext::new(Arc::clone(&catalog), 0, 16);
+            ob.begin(&mut ctx).unwrap();
+            let mut count = 0u64;
+            while ob.next(&mut ctx).unwrap() {
+                count += 1;
+            }
+            count
+        });
+        print_result(&r_full, baseline.as_ref());
+        results.push(r_full);
+
+        let r_live = measure("micro_orderby_16w_2live", &cfg, || {
+            let mut ob = OrderBy::new(
+                Box::new(VecBindingIter::new(Arc::clone(&rows_arc))),
+                vec![(kvar.clone(), false)],
+            )
+            .with_live_vars(vec![0, 1]);
+            let mut ctx = ExecutionContext::new(Arc::clone(&catalog), 0, 16);
+            ob.begin(&mut ctx).unwrap();
+            let mut count = 0u64;
+            while ob.next(&mut ctx).unwrap() {
+                count += 1;
+            }
+            count
+        });
+        print_result(&r_live, baseline.as_ref());
+        results.push(r_live);
+    }
+
     println!(
         "\n=== End-to-End MQL Queries on 100k-node DB (warmup={}, iters={}) ===\n",
         cfg.warmup, cfg.iters
@@ -556,6 +611,18 @@ fn main() -> Result<()> {
         (
             "e2e_properties_dict_5k",
             "MATCH (?p :Person {tier: 0}) RETURN PROPERTIES(?p)",
+        ),
+        (
+            "e2e_orderby_wide_join_2cols",
+            "MATCH (?a :Person {tier: 0})-[?e1 :KNOWS]->(?b :Person)-[?e2 :KNOWS]->(?c :Person) ORDER BY ?c.score DESC RETURN ?c.score, ?c",
+        ),
+        (
+            "e2e_topk_wide_join_2cols",
+            "MATCH (?a :Person {tier: 0})-[?e1 :KNOWS]->(?b :Person)-[?e2 :KNOWS]->(?c :Person) ORDER BY ?c.score DESC RETURN ?c.score, ?c LIMIT 20",
+        ),
+        (
+            "e2e_call_subquery_5k",
+            "MATCH (?a :Person {tier: 0}) CALL { WITH ?a MATCH (?a)-[?e :KNOWS]->(?b :Person) RETURN ?b.score AS ?s } RETURN ?a, ?s",
         ),
     ];
 

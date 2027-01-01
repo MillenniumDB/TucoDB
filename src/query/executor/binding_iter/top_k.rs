@@ -58,11 +58,56 @@ where
     }
 }
 
+/// Compares an incoming full-`Binding` row against a stored (possibly compact) row.
+#[inline]
+fn cmp_incoming_vs_stored(
+    incoming: &[Value],
+    stored: &[Value],
+    orig_criteria: &[(usize, bool)],
+    stored_criteria: &[(usize, bool)],
+) -> Ordering {
+    for (&(in_id, asc), &(st_id, _)) in orig_criteria.iter().zip(stored_criteria) {
+        let ord = order_cmp(&incoming[in_id], &stored[st_id], asc);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    Ordering::Equal
+}
+
+#[inline]
+fn copy_row_new(incoming: &[Value], live: Option<&[usize]>) -> Vec<Value> {
+    match live {
+        Some(lv) => {
+            let mut row = Vec::with_capacity(lv.len());
+            for &vid in lv {
+                row.push(incoming[vid].clone());
+            }
+            row
+        }
+        None => incoming.to_vec(),
+    }
+}
+
+#[inline]
+fn copy_row_in_place(dst: &mut Vec<Value>, incoming: &[Value], live: Option<&[usize]>) {
+    match live {
+        Some(lv) => {
+            dst.clear();
+            for &vid in lv {
+                dst.push(incoming[vid].clone());
+            }
+        }
+        None => dst.clone_from_slice(incoming),
+    }
+}
+
 /// Fused `ORDER BY ... LIMIT K [OFFSET O]` operator with adaptive execution strategies:
 /// - `keep == 1`: zero-heap linear min/max scan (compare-before-clone)
 /// - `2 <= keep <= 1024`: bounded 4-ary max-heap with compare-before-clone and in-place slot reuse
 /// - `keep > 1024`: buffered chunked Quickselect (`select_nth_unstable_by`) over a flat arena
 /// - Optional `distinct_vars`: `O(K)` deduplication for `RETURN DISTINCT ... ORDER BY ... LIMIT K`
+/// - Optional `live_vars`: projects stored heap/arena rows to only live variables
 #[derive(Debug)]
 pub struct TopK {
     child: Box<dyn BindingIter>,
@@ -70,6 +115,11 @@ pub struct TopK {
     criteria_ids: Vec<(usize, bool)>,
     /// When non-empty, deduplicates rows by these projected variable IDs in `O(K)` memory.
     distinct_var_ids: Vec<usize>,
+    /// Optional sorted, deduplicated `Var::id`s to preserve in stored heap/arena rows.
+    live_vars: Option<Vec<usize>>,
+    /// `criteria_ids` remapped to compact offsets when `live_vars` is active.
+    compact_criteria_ids: Vec<(usize, bool)>,
+    use_compact: bool,
     offset: usize,
     limit: usize,
     materialized: Vec<Vec<Value>>,
@@ -83,12 +133,17 @@ impl TopK {
         offset: usize,
         limit: usize,
     ) -> Self {
-        let criteria_ids = criteria.iter().map(|(v, asc)| (v.id, *asc)).collect();
+        let criteria_ids: Vec<(usize, bool)> =
+            criteria.iter().map(|(v, asc)| (v.id, *asc)).collect();
+        let compact_criteria_ids = criteria_ids.clone();
         Self {
             child,
             criteria,
             criteria_ids,
             distinct_var_ids: Vec::new(),
+            live_vars: None,
+            compact_criteria_ids,
+            use_compact: false,
             offset,
             limit,
             materialized: Vec::new(),
@@ -100,13 +155,57 @@ impl TopK {
     /// only on the projected distinct variables).
     pub fn with_distinct(mut self, distinct_vars: Vec<Var>) -> Self {
         self.distinct_var_ids = distinct_vars.into_iter().map(|v| v.id).collect();
+        self.rebuild_compact_indices();
         self
     }
 
+    /// Restricts stored heap/arena rows to `live_vars` (always including every sort-key and
+    /// distinct variable).
+    pub fn with_live_vars(mut self, live_vars: Vec<usize>) -> Self {
+        self.live_vars = Some(live_vars);
+        self.rebuild_compact_indices();
+        self
+    }
+
+    fn rebuild_compact_indices(&mut self) {
+        let Some(live) = self.live_vars.as_mut() else {
+            self.compact_criteria_ids = self.criteria_ids.clone();
+            return;
+        };
+        for &(vid, _) in &self.criteria_ids {
+            live.push(vid);
+        }
+        for &vid in &self.distinct_var_ids {
+            live.push(vid);
+        }
+        live.sort_unstable();
+        live.dedup();
+        self.compact_criteria_ids = self
+            .criteria_ids
+            .iter()
+            .map(|&(vid, asc)| {
+                let pos = live
+                    .binary_search(&vid)
+                    .expect("sort criterion must be in live_vars");
+                (pos, asc)
+            })
+            .collect();
+    }
+
     fn run_limit_one(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
-        let criteria_ids = &self.criteria_ids;
-        let single_key = if criteria_ids.len() == 1 {
-            Some(criteria_ids[0])
+        let orig_criteria = &self.criteria_ids;
+        let live = if self.use_compact {
+            self.live_vars.as_deref()
+        } else {
+            None
+        };
+        let stored_criteria = if self.use_compact {
+            &self.compact_criteria_ids
+        } else {
+            &self.criteria_ids
+        };
+        let single_key = if orig_criteria.len() == 1 {
+            Some((orig_criteria[0].0, stored_criteria[0].0, orig_criteria[0].1))
         } else {
             None
         };
@@ -118,14 +217,19 @@ impl TopK {
             let replace = match &best {
                 None => true,
                 Some(cur_best) => match single_key {
-                    Some((k, asc)) => order_cmp(&incoming[k], &cur_best[k], asc) == Ordering::Less,
-                    None => cmp_rows(incoming, cur_best, criteria_ids) == Ordering::Less,
+                    Some((in_k, st_k, asc)) => {
+                        order_cmp(&incoming[in_k], &cur_best[st_k], asc) == Ordering::Less
+                    }
+                    None => {
+                        cmp_incoming_vs_stored(incoming, cur_best, orig_criteria, stored_criteria)
+                            == Ordering::Less
+                    }
                 },
             };
             if replace {
                 match &mut best {
-                    Some(slot) => slot.clone_from_slice(incoming),
-                    None => best = Some(incoming.to_vec()),
+                    Some(slot) => copy_row_in_place(slot, incoming, live),
+                    None => best = Some(copy_row_new(incoming, live)),
                 }
             }
         }
@@ -136,9 +240,19 @@ impl TopK {
     }
 
     fn run_heap_4ary(&mut self, ctx: &mut ExecutionContext, keep: usize) -> Result<()> {
-        let criteria_ids = &self.criteria_ids;
-        let single_key = if criteria_ids.len() == 1 {
-            Some(criteria_ids[0])
+        let orig_criteria = &self.criteria_ids;
+        let live = if self.use_compact {
+            self.live_vars.as_deref()
+        } else {
+            None
+        };
+        let stored_criteria = if self.use_compact {
+            &self.compact_criteria_ids
+        } else {
+            &self.criteria_ids
+        };
+        let single_key = if orig_criteria.len() == 1 {
+            Some((orig_criteria[0].0, stored_criteria[0].0, orig_criteria[0].1))
         } else {
             None
         };
@@ -150,9 +264,9 @@ impl TopK {
             ctx.check_interrupted()?;
             let incoming = ctx.binding.as_slice();
             if heap.len() < keep {
-                heap.push(incoming.to_vec());
+                heap.push(copy_row_new(incoming, live));
                 if heap.len() == keep {
-                    build_heap_4ary(&mut heap, |a, b| cmp_rows(a, b, criteria_ids));
+                    build_heap_4ary(&mut heap, |a, b| cmp_rows(a, b, stored_criteria));
                     heapified = true;
                 }
                 continue;
@@ -160,19 +274,24 @@ impl TopK {
 
             // Compare incoming directly against worst root BEFORE any allocation or clone!
             let is_better = match single_key {
-                Some((k, asc)) => order_cmp(&incoming[k], &heap[0][k], asc) == Ordering::Less,
-                None => cmp_rows(incoming, &heap[0], criteria_ids) == Ordering::Less,
+                Some((in_k, st_k, asc)) => {
+                    order_cmp(&incoming[in_k], &heap[0][st_k], asc) == Ordering::Less
+                }
+                None => {
+                    cmp_incoming_vs_stored(incoming, &heap[0], orig_criteria, stored_criteria)
+                        == Ordering::Less
+                }
             };
 
             if is_better {
                 // Reuse heap[0]'s Vec<Value> allocation in-place and sift down once
-                heap[0].clone_from_slice(incoming);
-                sift_down_4ary(&mut heap, 0, |a, b| cmp_rows(a, b, criteria_ids));
+                copy_row_in_place(&mut heap[0], incoming, live);
+                sift_down_4ary(&mut heap, 0, |a, b| cmp_rows(a, b, stored_criteria));
             }
         }
 
         let _ = heapified;
-        heap.sort_unstable_by(|a, b| cmp_rows(a, b, criteria_ids));
+        heap.sort_unstable_by(|a, b| cmp_rows(a, b, stored_criteria));
         self.materialized = heap
             .into_iter()
             .skip(self.offset)
@@ -182,7 +301,17 @@ impl TopK {
     }
 
     fn run_distinct_heap(&mut self, ctx: &mut ExecutionContext, keep: usize) -> Result<()> {
-        let criteria_ids = &self.criteria_ids;
+        let orig_criteria = &self.criteria_ids;
+        let live = if self.use_compact {
+            self.live_vars.as_deref()
+        } else {
+            None
+        };
+        let stored_criteria = if self.use_compact {
+            &self.compact_criteria_ids
+        } else {
+            &self.criteria_ids
+        };
         let distinct_ids = &self.distinct_var_ids;
         // `keep` is OFFSET + LIMIT from the query and can be huge: reserve no more than the
         // bounded-heap size and let the heap grow with the rows actually kept.
@@ -204,15 +333,17 @@ impl TopK {
                 }
                 let proj_key = key_buf.clone();
                 in_heap.insert(proj_key.clone());
-                heap.push((incoming.to_vec(), proj_key));
+                heap.push((copy_row_new(incoming, live), proj_key));
                 if heap.len() == keep {
-                    build_heap_4ary(&mut heap, |a, b| cmp_rows(&a.0, &b.0, criteria_ids));
+                    build_heap_4ary(&mut heap, |a, b| cmp_rows(&a.0, &b.0, stored_criteria));
                 }
                 continue;
             }
 
             // Fast rejection BEFORE touching HashSet or cloning!
-            if cmp_rows(incoming, &heap[0].0, criteria_ids) != Ordering::Less {
+            if cmp_incoming_vs_stored(incoming, &heap[0].0, orig_criteria, stored_criteria)
+                != Ordering::Less
+            {
                 continue;
             }
 
@@ -228,12 +359,12 @@ impl TopK {
             in_heap.remove(&heap[0].1);
             let proj_key = key_buf.clone();
             in_heap.insert(proj_key.clone());
-            heap[0].0.clone_from_slice(incoming);
+            copy_row_in_place(&mut heap[0].0, incoming, live);
             heap[0].1 = proj_key;
-            sift_down_4ary(&mut heap, 0, |a, b| cmp_rows(&a.0, &b.0, criteria_ids));
+            sift_down_4ary(&mut heap, 0, |a, b| cmp_rows(&a.0, &b.0, stored_criteria));
         }
 
-        heap.sort_unstable_by(|a, b| cmp_rows(&a.0, &b.0, criteria_ids));
+        heap.sort_unstable_by(|a, b| cmp_rows(&a.0, &b.0, stored_criteria));
         self.materialized = heap
             .into_iter()
             .skip(self.offset)
@@ -244,10 +375,24 @@ impl TopK {
     }
 
     fn run_chunked_quickselect(&mut self, ctx: &mut ExecutionContext, keep: usize) -> Result<()> {
-        let width = ctx.binding.len();
-        let criteria_ids = &self.criteria_ids;
-        let single_key = if criteria_ids.len() == 1 {
-            Some(criteria_ids[0])
+        let live = if self.use_compact {
+            self.live_vars.as_deref()
+        } else {
+            None
+        };
+        let width = live.map_or(ctx.binding.len(), |lv| lv.len());
+        let orig_single_key = if self.criteria_ids.len() == 1 {
+            Some(self.criteria_ids[0])
+        } else {
+            None
+        };
+        let stored_criteria = if self.use_compact {
+            &self.compact_criteria_ids
+        } else {
+            &self.criteria_ids
+        };
+        let stored_single_key = if stored_criteria.len() == 1 {
+            Some(stored_criteria[0])
         } else {
             None
         };
@@ -263,7 +408,7 @@ impl TopK {
                 if n <= keep {
                     return;
                 }
-                let winners: Vec<u32> = match (single_key, fast_kind) {
+                let winners: Vec<u32> = match (stored_single_key, fast_kind) {
                     (
                         Some((key_id, asc)),
                         FastKeyKind::Int | FastKeyKind::Double | FastKeyKind::DateTime,
@@ -285,7 +430,7 @@ impl TopK {
                         indices.select_nth_unstable_by(keep - 1, |&ia, &ib| {
                             let sa = &arena[ia as usize * width..(ia as usize + 1) * width];
                             let sb = &arena[ib as usize * width..(ib as usize + 1) * width];
-                            cmp_rows(sa, sb, criteria_ids)
+                            cmp_rows(sa, sb, stored_criteria)
                         });
                         indices.truncate(keep);
                         indices
@@ -306,12 +451,19 @@ impl TopK {
         while self.child.next(ctx)? {
             ctx.check_interrupted()?;
             let slice = ctx.binding.as_slice();
-            if let Some((key_id, _)) = single_key
+            if let Some((key_id, _)) = orig_single_key
                 && fast_kind != FastKeyKind::Mixed
             {
                 fast_kind.observe(&slice[key_id]);
             }
-            arena.extend_from_slice(slice);
+            match live {
+                Some(lv) => {
+                    for &vid in lv {
+                        arena.push(slice[vid].clone());
+                    }
+                }
+                None => arena.extend_from_slice(slice),
+            }
             row_count += 1;
             if row_count >= chunk_cap {
                 compact_arena(&mut arena, &mut row_count, fast_kind, keep);
@@ -322,7 +474,7 @@ impl TopK {
             return Ok(());
         }
 
-        let ordered_winners: Vec<u32> = match (single_key, fast_kind) {
+        let ordered_winners: Vec<u32> = match (stored_single_key, fast_kind) {
             (
                 Some((key_id, asc)),
                 FastKeyKind::Int | FastKeyKind::Double | FastKeyKind::DateTime,
@@ -352,14 +504,14 @@ impl TopK {
                     indices.select_nth_unstable_by(keep - 1, |&ia, &ib| {
                         let sa = &arena[ia as usize * width..(ia as usize + 1) * width];
                         let sb = &arena[ib as usize * width..(ib as usize + 1) * width];
-                        cmp_rows(sa, sb, criteria_ids)
+                        cmp_rows(sa, sb, stored_criteria)
                     });
                     indices.truncate(keep);
                 }
                 indices.sort_unstable_by(|&ia, &ib| {
                     let sa = &arena[ia as usize * width..(ia as usize + 1) * width];
                     let sb = &arena[ib as usize * width..(ib as usize + 1) * width];
-                    cmp_rows(sa, sb, criteria_ids)
+                    cmp_rows(sa, sb, stored_criteria)
                 });
                 indices
             }
@@ -392,6 +544,12 @@ impl BindingIter for TopK {
             return Ok(());
         }
 
+        let binding_len = ctx.binding.len();
+        self.use_compact = self
+            .live_vars
+            .as_ref()
+            .is_some_and(|lv| lv.len() < binding_len);
+
         let keep = self.offset.saturating_add(self.limit);
         if !self.distinct_var_ids.is_empty() {
             self.run_distinct_heap(ctx, keep)
@@ -409,8 +567,15 @@ impl BindingIter for TopK {
             let src = &mut self.materialized[self.cursor];
             self.cursor += 1;
             let dst = ctx.binding.as_mut_slice();
-            for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
-                *d = std::mem::replace(s, Value::Null);
+            if self.use_compact {
+                let live = self.live_vars.as_ref().unwrap();
+                for (&vid, s) in live.iter().zip(src.iter_mut()) {
+                    dst[vid] = std::mem::replace(s, Value::Null);
+                }
+            } else {
+                for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
+                    *d = std::mem::replace(s, Value::Null);
+                }
             }
             Ok(true)
         } else {

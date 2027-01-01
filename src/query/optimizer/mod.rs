@@ -28,7 +28,7 @@ use crate::query::expr::{
     ScopedLabelsExpr, ScopedPropertiesExpr, ScopedPropertyExpr, StrExpr, SubExpr,
     TensorDistanceExpr, TensorPropDistanceExpr, TensorQueryArg, VarExpr, compile_regex,
 };
-use crate::query::logical::expr::{AggregateKind, LogicalExpr};
+use crate::query::logical::expr::{AggregateKind, DerivedExpr, LogicalExpr};
 use crate::query::logical::graph::{GraphRef, op_is_self_contained_in_slot, resolve_ref_to_slot};
 use crate::query::logical::op::{DescribeTarget, Op};
 use crate::query::logical::pattern::VarOr;
@@ -56,6 +56,14 @@ enum PathVarUsage {
     ExistenceOnly,
     /// Full `Value::Path` content is required.
     Full,
+}
+
+/// Variables and derived expressions demanded by an enclosing `Op::Return` projection,
+/// used to compact `OrderBy` and `TopK` materialization to only live variable slots.
+#[derive(Debug, Clone)]
+struct ProjectionDemand {
+    vars: HashSet<Var>,
+    derived: Vec<DerivedExpr>,
 }
 
 /// Extracted operands of a `BM25_SCORE` rewrite candidate (top-k or threshold).
@@ -101,6 +109,8 @@ pub struct Optimizer {
     active_slot: Option<GraphSlot>,
     /// `true` while lowering inside a self-contained single-graph subtree wrapped by `GraphScopeIter`.
     inside_graph_scope: bool,
+    /// Downstream variable demand from an immediate `Op::Return` parent for `Op::OrderBy`/`Op::TopK`.
+    return_projection_demand: Option<ProjectionDemand>,
     profile: bool,
 }
 
@@ -126,6 +136,7 @@ impl Optimizer {
             default_slot: None,
             active_slot: None,
             inside_graph_scope: false,
+            return_projection_demand: None,
             profile: false,
         }
     }
@@ -1283,6 +1294,11 @@ impl Optimizer {
     }
 
     fn optimize_inner(&mut self, op: &Op) -> Result<Box<dyn BindingIter>> {
+        // Projection demand applies ONLY to an immediate `OrderBy`/`TopK` child of `Op::Return`.
+        if !matches!(op, Op::OrderBy { .. } | Op::TopK { .. }) {
+            self.return_projection_demand = None;
+        }
+
         // In multi-graph mode, wrap any maximal self-contained single-graph pattern subtree
         // (e.g., a bare BGP or `Where(BGP, ...)` under an ambient `USE` / `default` graph)
         // inside a `GraphScopeIter` that switches `ctx.catalog` and exports portable values.
@@ -1490,14 +1506,25 @@ impl Optimizer {
                 items,
                 ascending,
             } => {
-                if let Some(ordered_scan) =
-                    self.try_build_ordered_property_scan(op, items, ascending, u64::MAX, 0)?
-                {
+                let demand = self.return_projection_demand.take();
+                if let Some(ordered_scan) = self.try_build_ordered_property_scan(
+                    op,
+                    items,
+                    ascending,
+                    u64::MAX,
+                    0,
+                    demand.as_ref(),
+                )? {
                     return Ok(self.wrap_iter(ordered_scan));
                 }
                 let child = self.optimize_inner(op)?;
-                let (child_with_props, criteria) = self.prepare_order_criteria(child, items, ascending)?;
-                Ok(self.wrap_iter(Box::new(OrderBy::new(child_with_props, criteria))))
+                let (child_with_props, criteria) =
+                    self.prepare_order_criteria(child, items, ascending)?;
+                let mut order_by = OrderBy::new(child_with_props, criteria.clone());
+                if let Some(live_vars) = self.resolve_live_vars(demand.as_ref(), &criteria, &[]) {
+                    order_by = order_by.with_live_vars(live_vars);
+                }
+                Ok(self.wrap_iter(Box::new(order_by)))
             }
             Op::GroupBy {
                 op,
@@ -1569,6 +1596,7 @@ impl Optimizer {
                 offset,
                 distinct_exprs,
             } => {
+                let demand = self.return_projection_demand.take();
                 if distinct_exprs.is_empty() {
                     if let Some(fast_scan) =
                         self.try_build_tensor_top_k_scan(op, items, ascending, *limit, *offset)?
@@ -1580,9 +1608,14 @@ impl Optimizer {
                     {
                         return Ok(self.wrap_iter(fast_scan));
                     }
-                    if let Some(ordered_scan) =
-                        self.try_build_ordered_property_scan(op, items, ascending, *limit, *offset)?
-                    {
+                    if let Some(ordered_scan) = self.try_build_ordered_property_scan(
+                        op,
+                        items,
+                        ascending,
+                        *limit,
+                        *offset,
+                        demand.as_ref(),
+                    )? {
                         return Ok(self.wrap_iter(ordered_scan));
                     }
                 }
@@ -1592,14 +1625,24 @@ impl Optimizer {
                 let off = (*offset).try_into().unwrap_or(usize::MAX);
                 let lim = (*limit).try_into().unwrap_or(usize::MAX);
                 if distinct_exprs.is_empty() {
-                    Ok(self.wrap_iter(Box::new(TopK::new(child_with_props, criteria, off, lim))))
+                    let mut top_k = TopK::new(child_with_props, criteria.clone(), off, lim);
+                    if let Some(live_vars) =
+                        self.resolve_live_vars(demand.as_ref(), &criteria, &[])
+                    {
+                        top_k = top_k.with_live_vars(live_vars);
+                    }
+                    Ok(self.wrap_iter(Box::new(top_k)))
                 } else {
                     let (child_with_distinct, distinct_vars) =
                         self.materialize_key_exprs(child_with_props, distinct_exprs)?;
-                    Ok(self.wrap_iter(Box::new(
-                        TopK::new(child_with_distinct, criteria, off, lim)
-                            .with_distinct(distinct_vars),
-                    )))
+                    let mut top_k = TopK::new(child_with_distinct, criteria.clone(), off, lim)
+                        .with_distinct(distinct_vars.clone());
+                    if let Some(live_vars) =
+                        self.resolve_live_vars(demand.as_ref(), &criteria, &distinct_vars)
+                    {
+                        top_k = top_k.with_live_vars(live_vars);
+                    }
+                    Ok(self.wrap_iter(Box::new(top_k)))
                 }
             }
             Op::Return {
@@ -1609,7 +1652,19 @@ impl Optimizer {
                 limit,
                 offset,
             } => {
+                if matches!(op.as_ref(), Op::OrderBy { .. } | Op::TopK { .. })
+                    && !projection.iter().any(|(e, _)| e.contains_exists())
+                {
+                    let mut vars = HashSet::new();
+                    let mut derived = Vec::new();
+                    for (expr, _) in projection {
+                        expr.collect_vars(&mut vars);
+                        expr.collect_derived_exprs(&mut derived);
+                    }
+                    self.return_projection_demand = Some(ProjectionDemand { vars, derived });
+                }
                 let child = self.optimize_inner(op)?;
+                self.return_projection_demand = None;
                 let mut eval_exprs = Vec::new();
                 let mut proj_vars = Vec::with_capacity(projection.len());
 
@@ -1917,6 +1972,8 @@ impl Optimizer {
                 self.inside_graph_scope = saved_inside;
 
                 let inner_iter = inner_res?;
+                let inner_var_count = self.var_manager.total_var_count();
+                let inner_binding_id_size = self.var_manager.total_binding_id_size();
 
                 let mut export_specs = Vec::with_capacity(exported_vars.len());
                 for (inner_out, outer_out) in exported_vars {
@@ -1934,13 +1991,16 @@ impl Optimizer {
                     export_specs.push((inner_out.clone(), outer_out.clone(), already_bound));
                 }
 
-                Ok(self.wrap_iter(Box::new(CorrelatedApplyIter::new(
-                    outer_iter,
-                    inner_iter,
-                    imported_vars.clone(),
-                    export_specs,
-                    *optional,
-                ))))
+                Ok(self.wrap_iter(Box::new(
+                    CorrelatedApplyIter::new(
+                        outer_iter,
+                        inner_iter,
+                        imported_vars.clone(),
+                        export_specs,
+                        *optional,
+                    )
+                    .with_inner_sizes(inner_var_count, inner_binding_id_size),
+                )))
             }
             Op::GraphScope {
                 graph,
@@ -2708,6 +2768,52 @@ impl Optimizer {
         Ok(Some(Box::new(scan)))
     }
 
+    fn resolve_live_vars(
+        &self,
+        demand: Option<&ProjectionDemand>,
+        criteria: &[(Var, bool)],
+        distinct_vars: &[Var],
+    ) -> Option<Vec<usize>> {
+        let demand = demand?;
+        let mut ids = Vec::with_capacity(
+            criteria.len() + distinct_vars.len() + demand.vars.len() + demand.derived.len(),
+        );
+        for (v, _) in criteria {
+            ids.push(v.id);
+        }
+        for v in distinct_vars {
+            ids.push(v.id);
+        }
+        for v in &demand.vars {
+            ids.push(v.id);
+        }
+        for de in &demand.derived {
+            match de {
+                DerivedExpr::Property { var, key } => {
+                    if let Some(pv) = self.get_property_var(var, key) {
+                        ids.push(pv.id);
+                    }
+                }
+                DerivedExpr::Labels(var) => {
+                    if let Some(lv) = self.get_labels_var(var) {
+                        ids.push(lv.id);
+                    }
+                }
+                DerivedExpr::Properties(var) => {
+                    if let Some(ev) = self.get_entity_properties_var(var) {
+                        ids.push(ev.id);
+                    }
+                }
+                DerivedExpr::QualifiedProperty { .. }
+                | DerivedExpr::QualifiedLabels { .. }
+                | DerivedExpr::QualifiedProperties { .. } => {}
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Some(ids)
+    }
+
     /// Attempts to lower a single-node `ORDER BY ?n.prop [ASC|DESC] [LIMIT K [OFFSET O]]` query
     /// into [`OrderedPropertyScan`] over `key_value_node` (`ASC` via `BptIter`, `DESC` via
     /// `BptRevIter`), falling back transparently to `TopK`/`OrderBy` if runtime type probing
@@ -2719,6 +2825,7 @@ impl Optimizer {
         ascending: &[bool],
         limit: u64,
         offset: u64,
+        demand: Option<&ProjectionDemand>,
     ) -> Result<Option<Box<dyn BindingIter>>> {
         if items.len() != 1
             || ascending.len() != 1
@@ -2802,9 +2909,17 @@ impl Optimizer {
             limit.try_into().unwrap_or(usize::MAX)
         };
         let fallback: Box<dyn BindingIter> = if limit == u64::MAX {
-            Box::new(OrderBy::new(child_with_props, criteria))
+            let mut order_by = OrderBy::new(child_with_props, criteria.clone());
+            if let Some(live_vars) = self.resolve_live_vars(demand, &criteria, &[]) {
+                order_by = order_by.with_live_vars(live_vars);
+            }
+            Box::new(order_by)
         } else {
-            Box::new(TopK::new(child_with_props, criteria, off, lim))
+            let mut top_k = TopK::new(child_with_props, criteria.clone(), off, lim);
+            if let Some(live_vars) = self.resolve_live_vars(demand, &criteria, &[]) {
+                top_k = top_k.with_live_vars(live_vars);
+            }
+            Box::new(top_k)
         };
         // Profiled on its own so EXPLAIN ANALYZE shows the fallback's work as its own (E4).
         let fallback = self.wrap_iter(fallback);

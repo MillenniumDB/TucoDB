@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use tempfile::{NamedTempFile, TempDir};
 
-use tucodb::query::executor::binding_iter::{HashJoin, HashJoinKind};
+use tucodb::query::executor::binding_iter::{HashJoin, HashJoinKind, OrderBy, TopK};
 use tucodb::query::{Binding, BindingIter, ExecutionContext, Var, VarManager, VarType};
 use tucodb::storage::bplus_tree::{BPlusTree, Record};
 use tucodb::storage::buffer_manager::BufferManager;
@@ -601,4 +601,218 @@ fn test_mixed_bgp_leapfrog_with_ranges_rpq_self_loops_and_existence() {
     let q_false_exists = "MATCH (?a)-[:E]->(?b), (?b)-[:E]->(?c), (?a)-[:E]->(?c), \
                           (N2)-[:Flag]->(N1) RETURN ?a.name";
     assert_eq!(db.query(q_false_exists).unwrap().len(), 0);
+}
+
+#[test]
+fn test_compact_live_vars_order_by_and_topk_all_strategies() {
+    #[derive(Debug)]
+    struct SliceIter {
+        rows: Vec<Binding>,
+        cursor: usize,
+    }
+    impl BindingIter for SliceIter {
+        fn begin(&mut self, _ctx: &mut ExecutionContext) -> tucodb::Result<()> {
+            self.cursor = 0;
+            Ok(())
+        }
+        fn next(&mut self, ctx: &mut ExecutionContext) -> tucodb::Result<bool> {
+            if self.cursor < self.rows.len() {
+                ctx.binding = self.rows[self.cursor].clone();
+                self.cursor += 1;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        fn assign_nulls(&mut self, _ctx: &mut ExecutionContext) {}
+        fn explain(&self) -> tucodb::query::explain::PlanNode {
+            tucodb::query::explain::PlanNode::new("SliceIter")
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create(tmp.path().join("compact_sort.db")).unwrap();
+    let cat = db.catalog().clone();
+
+    // 1,200 wide rows (width = 10), live vars = {0 (id), 4 (key), 7 (payload)}
+    let n = 1200usize;
+    let mut rows = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut b = Binding::new(10);
+        b.set_by_id(0, Value::Int(i as i64));
+        b.set_by_id(1, Value::string("dead_col_1"));
+        b.set_by_id(4, Value::Int(((i * 37) % 100) as i64));
+        b.set_by_id(7, Value::string(format!("p_{i}")));
+        b.set_by_id(9, Value::Double(i as f64));
+        rows.push(b);
+    }
+
+    let v_id = Var::new(0, "id", VarType::Value, 0);
+    let v_key = Var::new(4, "k", VarType::Value, 0);
+    let v_pay = Var::new(7, "p", VarType::Value, 0);
+
+    // 1. OrderBy with_live_vars (multi-key: k DESC, id ASC)
+    {
+        let mut ob = OrderBy::new(
+            Box::new(SliceIter {
+                rows: rows.clone(),
+                cursor: 0,
+            }),
+            vec![(v_key.clone(), false), (v_id.clone(), true)],
+        )
+        .with_live_vars(vec![0, 4, 7]);
+        let mut ctx = ExecutionContext::new(cat.clone(), 0, 10);
+        ob.begin(&mut ctx).unwrap();
+        let mut out = Vec::new();
+        while ob.next(&mut ctx).unwrap() {
+            out.push((
+                ctx.binding.get(&v_key).get_int().unwrap(),
+                ctx.binding.get(&v_id).get_int().unwrap(),
+                ctx.binding.get(&v_pay).get_string().unwrap().to_string(),
+            ));
+        }
+        assert_eq!(out.len(), n);
+        assert_eq!(out[0].0, 99);
+        assert_eq!(out[0].2, format!("p_{}", out[0].1));
+        assert_eq!(out.last().unwrap().0, 0);
+    }
+
+    // 2. TopK limit=1 with_live_vars
+    {
+        let mut tk = TopK::new(
+            Box::new(SliceIter {
+                rows: rows.clone(),
+                cursor: 0,
+            }),
+            vec![(v_key.clone(), false), (v_id.clone(), true)],
+            0,
+            1,
+        )
+        .with_live_vars(vec![0, 7]);
+        let mut ctx = ExecutionContext::new(cat.clone(), 0, 10);
+        tk.begin(&mut ctx).unwrap();
+        assert!(tk.next(&mut ctx).unwrap());
+        assert_eq!(ctx.binding.get(&v_key), &Value::Int(99));
+        let id0 = ctx.binding.get(&v_id).get_int().unwrap();
+        assert_eq!(ctx.binding.get(&v_pay), &Value::string(format!("p_{id0}")));
+        assert!(!tk.next(&mut ctx).unwrap());
+    }
+
+    // 3. TopK 4-ary heap (limit=10, offset=5) with_live_vars
+    {
+        let mut tk = TopK::new(
+            Box::new(SliceIter {
+                rows: rows.clone(),
+                cursor: 0,
+            }),
+            vec![(v_key.clone(), false), (v_id.clone(), true)],
+            5,
+            10,
+        )
+        .with_live_vars(vec![0, 4, 7]);
+        let mut ctx = ExecutionContext::new(cat.clone(), 0, 10);
+        tk.begin(&mut ctx).unwrap();
+        let mut count = 0usize;
+        while tk.next(&mut ctx).unwrap() {
+            let id = ctx.binding.get(&v_id).get_int().unwrap();
+            assert_eq!(ctx.binding.get(&v_pay), &Value::string(format!("p_{id}")));
+            count += 1;
+        }
+        assert_eq!(count, 10);
+    }
+
+    // 4. TopK distinct heap with_live_vars
+    {
+        let mut tk = TopK::new(
+            Box::new(SliceIter {
+                rows: rows.clone(),
+                cursor: 0,
+            }),
+            vec![(v_key.clone(), false)],
+            0,
+            5,
+        )
+        .with_distinct(vec![v_key.clone()])
+        .with_live_vars(vec![4]);
+        let mut ctx = ExecutionContext::new(cat.clone(), 0, 10);
+        tk.begin(&mut ctx).unwrap();
+        let mut keys = Vec::new();
+        while tk.next(&mut ctx).unwrap() {
+            keys.push(ctx.binding.get(&v_key).get_int().unwrap());
+        }
+        assert_eq!(keys, vec![99, 98, 97, 96, 95]);
+    }
+
+    // 5. TopK chunked quickselect (keep = 1100 > HEAP_MAX_KEEP = 1024) with_live_vars
+    {
+        let mut tk = TopK::new(
+            Box::new(SliceIter { rows, cursor: 0 }),
+            vec![(v_key.clone(), true)],
+            10,
+            1090,
+        )
+        .with_live_vars(vec![0, 4, 7]);
+        let mut ctx = ExecutionContext::new(cat, 0, 10);
+        tk.begin(&mut ctx).unwrap();
+        let mut count = 0usize;
+        let mut prev = i64::MIN;
+        while tk.next(&mut ctx).unwrap() {
+            let k = ctx.binding.get(&v_key).get_int().unwrap();
+            let id = ctx.binding.get(&v_id).get_int().unwrap();
+            assert!(k >= prev);
+            assert_eq!(ctx.binding.get(&v_pay), &Value::string(format!("p_{id}")));
+            prev = k;
+            count += 1;
+        }
+        assert_eq!(count, 1090);
+    }
+}
+
+#[test]
+fn test_e2e_orderby_live_vars_with_cached_props_labels_and_exists() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::create(tmp.path().join("live_vars_e2e.db")).unwrap();
+    db.execute(
+        "INSERT (A :Person {name: \"Alice\", score: 10}),
+                (B :Person {name: \"Bob\", score: 30}),
+                (C :Person {name: \"Carol\", score: 20}),
+                (A)-[:KNOWS {w: 1}]->(B),
+                (B)-[:KNOWS {w: 2}]->(C),
+                (C)-[:KNOWS {w: 3}]->(A)",
+    )
+    .unwrap();
+
+    // OrderBy under Return with cached props, LABELS(), PROPERTIES(), and dead intermediate vars
+    let res = db
+        .query(
+            "MATCH (?a :Person)-[?e :KNOWS]->(?b :Person)
+             WHERE ?a.name != \"\"
+             ORDER BY ?b.score DESC
+             RETURN ?b.score, ?b.name, LABELS(?b), PROPERTIES(?b)",
+        )
+        .unwrap();
+    assert_eq!(res.len(), 3);
+    assert_eq!(res.rows()[0].get(0), Some(&Value::Int(30)));
+    assert_eq!(res.rows()[0].get(1), Some(&Value::string("Bob")));
+    assert_eq!(
+        res.rows()[0].get(2),
+        Some(&Value::list(vec![Value::string("Person")]))
+    );
+    let Some(Value::Dict(props)) = res.rows()[0].get(3) else {
+        panic!("expected Dict from PROPERTIES(?b)");
+    };
+    assert_eq!(props.get("name"), Some(&Value::string("Bob")));
+    assert_eq!(props.get("score"), Some(&Value::Int(30)));
+
+    // OrderBy + RETURN containing EXISTS (must safely keep correlated vars)
+    let res_exists = db
+        .query(
+            "MATCH (?a :Person)-[?e :KNOWS]->(?b :Person)
+             ORDER BY ?b.score DESC
+             RETURN ?b.name, EXISTS { (?b)-[:KNOWS]->(?c :Person) WHERE ?c.score == 20 } AS ?has_c",
+        )
+        .unwrap();
+    assert_eq!(res_exists.len(), 3);
+    assert_eq!(res_exists.rows()[0].get(0), Some(&Value::string("Bob")));
+    assert_eq!(res_exists.rows()[0].get(1), Some(&Value::Bool(true)));
 }

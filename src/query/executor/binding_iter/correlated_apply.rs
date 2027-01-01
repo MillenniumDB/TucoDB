@@ -27,6 +27,10 @@ pub struct CorrelatedApplyIter {
     /// `(inner_out_var, outer_out_var, already_bound_in_outer)` tuples exported by `RETURN`/`UNION`.
     exported_vars: Vec<(Var, Var, bool)>,
     optional: bool,
+    /// Optional upper bounds `(var_count, binding_id_size)` captured right after optimizing
+    /// `inner`, so `inner_binding` and `inner_binding_id` avoid allocating and clearing
+    /// trailing slots belonging to later outer/sibling branches.
+    inner_sizes: Option<(usize, usize)>,
     inner_binding: Binding,
     inner_binding_id: BindingId,
     has_outer: bool,
@@ -47,6 +51,7 @@ impl CorrelatedApplyIter {
             imported_vars,
             exported_vars,
             optional,
+            inner_sizes: None,
             inner_binding: Binding::new(0),
             inner_binding_id: BindingId::new(0),
             has_outer: false,
@@ -54,14 +59,23 @@ impl CorrelatedApplyIter {
         }
     }
 
+    pub fn with_inner_sizes(mut self, var_count: usize, binding_id_size: usize) -> Self {
+        self.inner_sizes = Some((var_count, binding_id_size));
+        self
+    }
+
     fn ensure_inner_buffers(&mut self, ctx: &ExecutionContext) {
-        if self.inner_binding.len() != ctx.binding.len() {
-            self.inner_binding = Binding::new(ctx.binding.len());
+        let (target_len, target_id_len) = match self.inner_sizes {
+            Some((vc, bid)) => (vc.min(ctx.binding.len()), bid.min(ctx.binding_id.len())),
+            None => (ctx.binding.len(), ctx.binding_id.len()),
+        };
+        if self.inner_binding.len() != target_len {
+            self.inner_binding = Binding::new(target_len);
         } else {
             self.inner_binding.clear();
         }
-        if self.inner_binding_id.len() != ctx.binding_id.len() {
-            self.inner_binding_id = BindingId::new(ctx.binding_id.len());
+        if self.inner_binding_id.len() != target_id_len {
+            self.inner_binding_id = BindingId::new(target_id_len);
         } else {
             self.inner_binding_id.as_mut_slice().fill(0);
         }

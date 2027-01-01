@@ -507,6 +507,76 @@ impl LogicalExpr {
         }
     }
 
+    /// Returns `true` if this expression contains an `EXISTS { ... }` subquery anywhere inside.
+    pub fn contains_exists(&self) -> bool {
+        match self {
+            Self::Exists(_) => true,
+            Self::Var(_) | Self::Param(_) | Self::Property { .. } | Self::Literal(_) => false,
+            Self::Qualified { target, .. } | Self::QualifiedProperty { target, .. } => {
+                target.contains_exists()
+            }
+            Self::Labels(e) | Self::Properties(e) | Self::Len(e) | Self::Not(e) => {
+                e.contains_exists()
+            }
+            Self::Str {
+                expr,
+                include_edges,
+            } => {
+                expr.contains_exists()
+                    || include_edges.as_deref().is_some_and(Self::contains_exists)
+            }
+            Self::Aggregate { expr, .. } => expr.as_deref().is_some_and(Self::contains_exists),
+            Self::Add(l, r)
+            | Self::Sub(l, r)
+            | Self::Mul(l, r)
+            | Self::Div(l, r)
+            | Self::Mod(l, r)
+            | Self::Eq(l, r)
+            | Self::Neq(l, r)
+            | Self::Lt(l, r)
+            | Self::Lte(l, r)
+            | Self::Gt(l, r)
+            | Self::Gte(l, r)
+            | Self::And(l, r)
+            | Self::Or(l, r)
+            | Self::TensorDistance { lhs: l, rhs: r, .. } => {
+                l.contains_exists() || r.contains_exists()
+            }
+            Self::Regex {
+                text,
+                pattern,
+                flags,
+            } => {
+                text.contains_exists()
+                    || pattern.contains_exists()
+                    || flags.as_deref().is_some_and(Self::contains_exists)
+            }
+            Self::EditDistance { lhs, rhs, metric } => {
+                lhs.contains_exists()
+                    || rhs.contains_exists()
+                    || metric.as_deref().is_some_and(Self::contains_exists)
+            }
+            Self::Normalize { expr, form } => {
+                expr.contains_exists() || form.as_deref().is_some_and(Self::contains_exists)
+            }
+            Self::Bm25Score {
+                object,
+                index_name,
+                query,
+                k1,
+                b,
+            } => {
+                object.contains_exists()
+                    || index_name.contains_exists()
+                    || query.contains_exists()
+                    || k1.as_deref().is_some_and(Self::contains_exists)
+                    || b.as_deref().is_some_and(Self::contains_exists)
+            }
+            Self::List(items) | Self::Coalesce(items) => items.iter().any(Self::contains_exists),
+            Self::Dict(entries) => entries.iter().any(|(_, v)| v.contains_exists()),
+        }
+    }
+
     /// Collects all variables referenced anywhere inside this expression.
     pub fn collect_vars(&self, out: &mut HashSet<Var>) {
         match self {
