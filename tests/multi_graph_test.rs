@@ -1382,3 +1382,56 @@ fn test_zero_ids_and_graph_id_zero_in_optional_and_bgp() {
     assert_eq!(edge_zero_cmp.get(0, 3), Some(&ResolvedValue::Bool(true)));
     assert_eq!(edge_zero_cmp.get(0, 4), Some(&ResolvedValue::Bool(true)));
 }
+
+#[test]
+fn test_reject_storing_nested_multi_graph_entities_in_properties() {
+    let ws = sample_workspace();
+    let prod = mem_db("prod_nested.db");
+    ws.attach("prod", Arc::clone(&prod)).unwrap();
+
+    // Storing a multi-graph NodeName inside a List must fail cleanly instead of degrading to String
+    let err_list_node = ws.execute(
+        r#"USE prod
+           MATCH GRAPH social { (?p :Person) WHERE ?p == Ada },
+                 GRAPH finance { (?p :Customer) }
+           INSERT (?p :Copy { refs: [?p] })"#,
+    );
+    assert!(
+        err_list_node.is_err(),
+        "expected storing [NodeName] to fail cleanly"
+    );
+
+    // Storing a multi-graph ScopedEdge inside a Dict must fail cleanly instead of stripping GraphSlot
+    let err_dict_edge = ws.execute(
+        r#"USE prod
+           MATCH GRAPH social { (?p :Person) WHERE ?p == Ada },
+                 GRAPH finance { (?p)-[?tx :Paid]->(?m) }
+           INSERT (?p :Copy { meta: { tx: ?tx } })"#,
+    );
+    assert!(
+        err_dict_edge.is_err(),
+        "expected storing {{tx: ScopedEdge}} to fail cleanly"
+    );
+
+    // Storing explicit STR(?p) / STR(?tx) inside collections succeeds as expected
+    let ok = ws.execute(
+        r#"USE prod
+           MATCH GRAPH social { (?p :Person) WHERE ?p == Ada },
+                 GRAPH finance { (?p)-[?tx :Paid]->(?m) }
+           INSERT (?p :Copy { refs: [STR(?p)], meta: { tx: STR(?tx) } })"#,
+    );
+    assert!(ok.is_ok(), "storing STR(...) in collections should succeed");
+
+    // Unit-level check on Value::to_lookup_record: nested multi-graph entities return Ok(None)
+    // rather than matching a stored [String("Ada")] or [Edge(0)]!
+    let list_node = tucodb::Value::List(vec![tucodb::Value::NodeName(Arc::new(NodeName::string(
+        "Ada",
+    )))]);
+    assert_eq!(list_node.to_lookup_record(|_| Ok(Some(42))).unwrap(), None);
+
+    let dict_edge = tucodb::Value::Dict(BTreeMap::from([(
+        "e".to_string(),
+        tucodb::Value::ScopedEdge(tucodb::GraphSlot(1), tucodb::EdgeId::new(0, 0)),
+    )]));
+    assert_eq!(dict_edge.to_lookup_record(|_| Ok(Some(42))).unwrap(), None);
+}

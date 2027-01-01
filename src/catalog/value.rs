@@ -599,13 +599,13 @@ impl Value {
                 bytes[1..9].copy_from_slice(&(k.id as u64).to_be_bytes());
             }
             Self::List(elems) => {
-                Self::reject_nested_path(self)?;
+                Self::validate_nested_storable(self)?;
                 let encoded = Self::encode_list_bytes(elems);
                 let offset = put_ext_fn(&encoded)?;
                 return Ok(Self::encode_list_ext(offset));
             }
             Self::Dict(map) => {
-                Self::reject_nested_path(self)?;
+                Self::validate_nested_storable(self)?;
                 let encoded = Self::encode_dict_bytes(map);
                 let offset = put_ext_fn(&encoded)?;
                 return Ok(Self::encode_dict_ext(offset));
@@ -630,33 +630,53 @@ impl Value {
         Ok(Record::new(bytes))
     }
 
-    /// Paths can't be stored as properties, not even inside a list or dictionary: the nested
-    /// encoding would only keep their display string, with internal IDs (P6).
-    fn reject_nested_path(value: &Value) -> Result<()> {
-        fn has_path(v: &Value) -> bool {
+    /// Rejects values that cannot be stored losslessly inside a persisted `List` or `Dict`:
+    /// - `Path` / `ScopedPath`: nested encoding would only keep their display string (P6).
+    /// - `NodeName` / `ScopedEdge`: nested encoding would silently degrade `NodeName` to a plain
+    ///   string or strip `GraphSlot` from `ScopedEdge` (aliasing an unrelated edge in the target
+    ///   graph).
+    fn validate_nested_storable(value: &Value) -> Result<()> {
+        fn check(v: &Value) -> Result<()> {
             match v {
-                Value::Path(_) | Value::ScopedPath(_, _) => true,
-                Value::List(elems) => elems.iter().any(has_path),
-                Value::Dict(map) => map.values().any(has_path),
-                _ => false,
+                Value::Path(_) | Value::ScopedPath(_, _) => Err(DatabaseError::QueryExecution(
+                    "Path values cannot be stored as graph properties, not even inside a list or dictionary"
+                        .into(),
+                )),
+                Value::NodeName(_) | Value::ScopedEdge(_, _) => Err(DatabaseError::QueryExecution(
+                    "Multi-graph entity references cannot be stored as graph properties, not even inside a list or dictionary"
+                        .into(),
+                )),
+                Value::List(elems) => {
+                    for elem in elems {
+                        check(elem)?;
+                    }
+                    Ok(())
+                }
+                Value::Dict(map) => {
+                    for val in map.values() {
+                        check(val)?;
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
             }
         }
-        if has_path(value) {
-            return Err(DatabaseError::QueryExecution(
-                "Path values cannot be stored as graph properties, not even inside a list or dictionary"
-                    .into(),
-            ));
-        }
-        Ok(())
+        check(value)
     }
 
     /// Encodes this value into a 9-byte lookup record without allocating external storage.
-    /// Returns `Ok(None)` if the value requires external storage and the bytes are not present.
+    /// Returns `Ok(None)` if the value requires external storage that is not present, or if the
+    /// value (or a nested element) is non-storable (`Path`, `NodeName`, `ScopedEdge`, `Tensor`).
     pub fn to_lookup_record<F>(&self, find_ext_fn: F) -> Result<Option<Record<9>>>
     where
         F: FnOnce(&[u8]) -> Result<Option<u64>>,
     {
         match self {
+            Self::Tensor(_)
+            | Self::NodeName(_)
+            | Self::ScopedEdge(_, _)
+            | Self::Path(_)
+            | Self::ScopedPath(_, _) => Ok(None),
             Self::String(s) if !Self::str_fits_inline(s.as_bytes()) => {
                 let s_bytes = s.as_bytes();
                 match find_ext_fn(s_bytes)? {
@@ -665,6 +685,9 @@ impl Value {
                 }
             }
             Self::List(elems) => {
+                if Self::validate_nested_storable(self).is_err() {
+                    return Ok(None);
+                }
                 let encoded = Self::encode_list_bytes(elems);
                 match find_ext_fn(&encoded)? {
                     Some(offset) => Ok(Some(Self::encode_list_ext(offset))),
@@ -672,6 +695,9 @@ impl Value {
                 }
             }
             Self::Dict(map) => {
+                if Self::validate_nested_storable(self).is_err() {
+                    return Ok(None);
+                }
                 let encoded = Self::encode_dict_bytes(map);
                 match find_ext_fn(&encoded)? {
                     Some(offset) => Ok(Some(Self::encode_dict_ext(offset))),

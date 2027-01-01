@@ -1,0 +1,4 @@
+USE social
+MATCH GRAPH social { (?p :Person) WHERE ?p == Ada },
+      GRAPH finance { (?p)-[?tx :Paid]->(?m) }
+SET ?p.bad_meta = { tx: ?tx }
